@@ -498,7 +498,6 @@ async function start(): Promise<void> {
       if (favicons) void siteIcons.favicons(pageUrl, favicons)
       else siteIcons.visited(pageUrl)
     },
-    picked: (event) => broadcast('browser:pick', event),
     annotated: (event) => broadcast('browser:annotated', event),
     profileMode: () => settings.get().browserProfiles.mode,
     downloadNote: (sessionId, note) => browserTools?.cdp.downloadNote(sessionId, note),
@@ -1709,7 +1708,7 @@ async function start(): Promise<void> {
     if (changed.has('features')) {
       const { features } = next
       if (!featureOn(features, 'portForwarding')) portForwards.stopAll()
-      if (!featureOn(features, 'pickElement')) browserViews.stopPicking()
+      if (!featureOn(features, 'pickElement')) browserViews.stopAnnotating()
       deviceHost.setEnabled(featureOn(features, 'devices'))
       remoteHost.featuresChanged()
     }

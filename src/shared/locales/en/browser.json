@@ -188,18 +188,6 @@
   },
   "title": "Browser",
   "pick": {
-    "toggle": "Pick an element to comment on",
-    "stop": "Stop picking elements",
-    "hint": "Point at an element and click it to comment. Esc stops.",
-    "done": "Done",
-    "unavailable": "This page can't be picked from right now",
-    "editorLabel": "Comment on {{element}}",
-    "placeholder": "What should the agent change here?",
-    "save": "Add comment",
-    "cancel": "Cancel",
-    "keys": "{{keys}} to add",
-    "full": "A page holds at most 20 comments at once; send or clear some first",
-    "failed": "Couldn't add the comment: {{error}}",
     "message": {
       "intro_one": "Please address my comment on an element of the page:",
       "intro_other": "Please address my {{count}} comments on elements of the page:",

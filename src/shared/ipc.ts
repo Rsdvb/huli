@@ -22,7 +22,6 @@ import type {
   PanePageSizeMode,
   SavedStateSummary,
 } from './browser'
-import type { PickColor, PickEvent } from './page-notes'
 import type { ForwardResult, PortForward, PortListResult } from './port-forwards'
 import type { ControlAgent, ControlOutcome } from './control'
 import type { DebugStatus } from './debug'
@@ -609,11 +608,6 @@ export interface IpcInvokeContract {
   // The page as it looks now, for the pane to show while an overlay would cover the view.
   'browser:freeze': { args: [sessionId: string]; result: string | null }
   'browser:capture': { args: [sessionId: string]; result: Uint8Array | null }
-  // Huli: pick mode on the selected tab, on (again after a pick) or off; whether it is on.
-  'browser:pick': {
-    args: [sessionId: string, on: boolean, color: PickColor | null]
-    result: boolean
-  }
   'browser:thaw': { args: [sessionId: string]; result: void }
   /** Take over: the page is the user's, and the agent's calls wait, until Hand back. */
   'browser:take-over': { args: [sessionId: string]; result: void }
@@ -752,8 +746,6 @@ export interface IpcEventContract {
   'browser:state': BrowserState
   /** Huli: the saved sign-in states changed. */
   'browser:saved-states': SavedStateSummary[]
-  /** Huli: pick mode picked an element, or ended in the page. */
-  'browser:pick': PickEvent
   /** Huli: the ports forwarded from other hosts changed. */
   'hosts:forwards': PortForward[]
   /** Huli: a move of a session to another computer went on, or ended. */
@@ -1332,9 +1324,6 @@ export interface KettuApi {
     thaw(sessionId: string): Promise<void>
     /** The page as PNG bytes, for attaching to a message; null when there is none to capture. */
     capture(sessionId: string): Promise<Uint8Array | null>
-    /** Huli: pick mode on the selected tab; whether it is on now. */
-    pick(sessionId: string, on: boolean, color: PickColor | null): Promise<boolean>
-    onPick(listener: (event: PickEvent) => void): () => void
     /** Take over: the page is the user's until Hand back; the agent's calls wait meanwhile. */
     takeOver(sessionId: string): Promise<void>
     /** Hand back: the agent goes on with the page. */

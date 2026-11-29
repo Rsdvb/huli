@@ -691,8 +691,6 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setAnnotate: async () => false,
       freeze: async () => null,
       capture: async () => null,
-      pick: async () => false,
-      onPick: never,
       thaw: async () => {},
       takeOver: () => unsupported('show the browser'),
       handBack: () => unsupported('show the browser'),

@@ -6,6 +6,7 @@ import {
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { BrowserElementAnnotation } from '@shared/browser'
+import { sourceText } from '@shared/page-notes'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import {
   browserAnnotationHost,
@@ -178,6 +179,16 @@ function BrowserAnnotationPreview({ annotation }: { annotation: BrowserElementAn
           {annotation.selector}
         </div>
       </div>
+
+      {/* Huli: where it comes from, as the page's dev build said. */}
+      {annotation.source && (
+        <div className="flex flex-col gap-0.5">
+          <span className="text-caption text-tertiary">{t('browserAnnotations.source')}</span>
+          <div className="font-mono text-caption break-all text-secondary">
+            {sourceText(annotation.source)}
+          </div>
+        </div>
+      )}
 
       {annotation.accessibleName && annotation.accessibleName !== annotation.text && (
         <div className="flex flex-col gap-0.5">

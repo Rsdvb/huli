@@ -4176,7 +4176,7 @@
       },
       "pickElement": {
         "name": "浏览器点选元素",
-        "description": "在侧栏浏览器里点选页面元素，写下意见交给 Agent。"
+        "description": "侧栏浏览器的「标注」：点选页面元素，作为引用放进发给 Agent 的消息，并带上它的样式；开发版页面还带上源码位置。"
       },
       "agentSync": {
         "name": "Agent 同步",

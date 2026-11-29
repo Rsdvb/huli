@@ -4256,7 +4256,7 @@
       },
       "pickElement": {
         "name": "Pick elements",
-        "description": "Pick elements of a page in the side browser and comment on them for the agent."
+        "description": "Annotate in the side browser: pick elements of a page to reference in your message to the agent, with their styles and, from a dev build, their source."
       },
       "agentSync": {
         "name": "Agent sync",

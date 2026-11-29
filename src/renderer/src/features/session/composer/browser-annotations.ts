@@ -10,6 +10,7 @@ import {
   type BrowserElementAnnotation,
   type BrowserElementAttributes,
 } from '@shared/browser'
+import { parseSourceText, parseStylesText, sourceText, stylesText } from '@shared/page-notes'
 import { readDraftBrowserAnnotations, writeDraftBrowserAnnotations } from './drafts'
 
 interface BrowserAnnotationsStore {
@@ -112,6 +113,28 @@ export function addDraftBrowserAnnotation(
   return { added: true, updated: false, limitReached: false }
 }
 
+/**
+ * Huli: the source and styles main read after a pick, merged into the reference it already made
+ * for that page and selector; nothing when the reference is gone.
+ */
+export function updateDraftBrowserAnnotation(
+  draft: string,
+  annotation: BrowserElementAnnotation,
+): boolean {
+  const current = draftBrowserAnnotations(draft)
+  const key = browserAnnotationKey(annotation)
+  const at = current.findIndex((item) => browserAnnotationKey(item) === key)
+  if (at < 0) return false
+  const next = [...current]
+  next[at] = {
+    ...current[at]!,
+    ...(annotation.source ? { source: annotation.source } : {}),
+    ...(annotation.styles ? { styles: annotation.styles } : {}),
+  }
+  setDraftBrowserAnnotations(draft, next)
+  return true
+}
+
 /** Removes a single browser element reference from `draft` by id. */
 export function removeDraftBrowserAnnotation(draft: string, annotationId: string): void {
   const current = draftBrowserAnnotations(draft)
@@ -205,6 +228,13 @@ function formatSingleAnnotation(item: BrowserElementAnnotation): string[] {
   }
   if (attrParts.length > 0) {
     lines.push(`  Attributes: ${attrParts.join(' | ')}`)
+  }
+  // Huli: where its source is and how it is styled, as Kite's pick mode said.
+  if (item.source) {
+    lines.push(`  Source: \`${sanitizeInlineCode(sourceText(item.source))}\` (${item.source.from})`)
+  }
+  if (item.styles && Object.keys(item.styles).length > 0) {
+    lines.push(`  Styles: \`${sanitizeInlineCode(stylesText(item.styles))}\``)
   }
   return lines
 }
@@ -347,6 +377,8 @@ function parseEntry(lines: string[], index: number): BrowserElementAnnotation | 
 
   let text: string | null = null
   const attributes: BrowserElementAttributes = {}
+  let source: BrowserElementAnnotation['source']
+  let styles: BrowserElementAnnotation['styles']
   for (const extra of lines.slice(3)) {
     if (extra.startsWith('  Text: ')) {
       const parsed = parseJsonString(extra.slice('  Text: '.length))
@@ -366,6 +398,18 @@ function parseEntry(lines: string[], index: number): BrowserElementAnnotation | 
       }
       continue
     }
+    const sourceMatch = /^ {2}Source: `([^`]+)` \(([a-z]+)\)$/.exec(extra)
+    if (sourceMatch) {
+      source = parseSourceText(sourceMatch[1]!, sourceMatch[2]!) ?? undefined
+      if (!source) return null
+      continue
+    }
+    const stylesMatch = /^ {2}Styles: `([^`]+)`$/.exec(extra)
+    if (stylesMatch) {
+      styles = parseStylesText(stylesMatch[1]!) ?? undefined
+      if (!styles) return null
+      continue
+    }
     return null
   }
 
@@ -382,6 +426,8 @@ function parseEntry(lines: string[], index: number): BrowserElementAnnotation | 
     attributes,
     rect,
     viewport,
+    ...(source ? { source } : {}),
+    ...(styles ? { styles } : {}),
   }
 }
 

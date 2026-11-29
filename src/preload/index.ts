@@ -100,7 +100,6 @@ const onRemoteOffer = subscribe('remote:offer')
 const onHostsChanged = subscribe('hosts:changed')
 const onHostPairing = subscribe('hosts:pairing')
 const onBrowserState = subscribe('browser:state')
-const onBrowserPick = subscribe('browser:pick')
 const onSavedStates = subscribe('browser:saved-states')
 const onHostForwards = subscribe('hosts:forwards')
 const onBrowserOpened = subscribe('browser:opened')
@@ -379,8 +378,6 @@ const api: KettuApi = {
     freeze: (id) => invoke('browser:freeze', id),
     thaw: (id) => invoke('browser:thaw', id),
     capture: (id) => invoke('browser:capture', id),
-    pick: (id, on, color) => invoke('browser:pick', id, on, color),
-    onPick: onBrowserPick,
     takeOver: (id) => invoke('browser:take-over', id),
     handBack: (id) => invoke('browser:hand-back', id),
     releaseTakeover: (id) => invoke('browser:release-takeover', id),

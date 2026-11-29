@@ -115,7 +115,6 @@ import type { ThemeStore } from './themes'
 import type { HuliAccountDevices } from './huli-account'
 import type { Updater } from './updater'
 import { isComputerOverlay, isOverlay, isPanel, ownPageOf } from './window'
-import { parsePickColor } from './browser/pick'
 import { folderArgs, forwardArgs, type PortForwards } from './port-forwards'
 
 const log = createLogger('ipc')
@@ -1178,20 +1177,14 @@ export function registerIpcHandlers({
       throw new Error('"browser:set-annotate" takes whether annotation mode is enabled')
     }
     const page = sessionId(id)
+    // Huli: Settings > Features turns it off.
+    if (enabled) featureNeeded('pickElement')
     if (enabled && !browserViews.paneControl(page)) return false
     return browserViews.setAnnotate(page, enabled)
   })
   handle('browser:freeze', 1, (_, id) => browserViews.freeze(sessionId(id)))
   handle('browser:thaw', 1, (_, id) => browserViews.thaw(sessionId(id)))
   handle('browser:capture', 1, (_, id) => browserViews.capture(sessionId(id)))
-  // Huli: pick mode; the outline takes the theme's accent, which only the window knows.
-  handle('browser:pick', 3, (_, id, on, color) => {
-    if (typeof on !== 'boolean') throw new Error('"browser:pick" takes whether to pick')
-    if (on) featureNeeded('pickElement')
-    const outline = parsePickColor(color)
-    if (on && !outline) throw new Error('"browser:pick" takes the outline color as r, g and b')
-    return browserViews.pick(sessionId(id), on, outline ?? { r: 0, g: 0, b: 0 })
-  })
   handle('browser:take-over', 1, (_, id) =>
     browserViews.controlRequest(sessionId(id), { type: 'take-over' }),
   )

@@ -1354,33 +1354,34 @@ to read and edit before anything is saved or sent to GitHub:
 - New branch: AI 建议, from the uncommitted changes; a new worktree's branch name page: AI 建议一个,
   from the task in the message box (`git.suggestBranch`); the reply is cleaned to a slug.
 
-### Comments on page elements (点选元素)
+### Picking page elements (点选元素)
 
-The browser pane's Pick element toggle (点选元素), in the address row, comments on elements of the
-page for the agent, as Cursor's Design Mode, Codex's browser comments and Factory's design mode
-do. They join the session's comment tray beside the diff's and go with them as one message.
+The browser pane has one button for pointing the agent at elements of a page: Kettu's Annotate
+(标注, #2990), in the address row. Kite's own Pick element toggle, which wrote a comment at each
+element with its screenshot, was a second button beside it until 2026-11-29; it is gone, and
+Annotate takes over what it gave the agent beyond Kettu's reference.
 
-- `src/shared/page-notes.ts`: the element's path as the page reports it, the selectors that may
-  name it (a steady id or test id, a name or label, tag and classes, under the nearest anchored
-  ancestor, and last the full path by place, which only it matches), a note (page, selector,
-  label, visible text, box, viewport, the screenshot's attachment record, the comment), its check
-  for stored drafts, and the message: for each, the page, selector, text, box and which attached
-  image is its screenshot, then the comment (`browser:pick.message.*`, the interface's language).
-- Main (`src/main/browser/pick.ts`): the page's own DevTools inspect overlay
-  (`Overlay.setInspectMode`, `searchForNode`) outlines the element under the pointer with its
-  tag, classes and size in the theme's accent, which the pane reads from `--pane-fox`. Nothing is
-  put in the page: Chromium draws the overlay in a layer of its own, which the page's styles and
-  scripts never reach, only while the mode is on. A click ends inspect mode until the comment
-  closes; the element is read in an isolated world (`Page.createIsolatedWorld`), its selector is
-  the first candidate that matches it alone there, a field's value is never read, and its
-  screenshot is `Page.captureScreenshot` clipped to its visible part. Escape in the page, another
-  tab, hiding the pane or the agent taking the page ends the mode (`browser:pick` event).
-- Renderer (`features/browser/pick-mode.tsx`, `features/page-notes/`): a click freezes the page
-  into its still, and the comment's box opens at the element over it; Add comment uploads the
-  screenshot with `attachments.add` on the session's host, as a pasted image, and keeps the note
-  in the draft's `pageNotes` (at most 20), then the page and the mode come back. The tray
-  (`NotesTray`) lists both kinds, under the page too, and Send to agent puts them in one message
-  with the screenshots as its images.
+- Kettu's engine (`src/main/browser/annotate.ts`, `views.ts` `setAnnotate`): a script in an
+  isolated world draws the hover box and takes the click without the page acting on it; the
+  element's selector, tag, role, name, text and box become a reference chip in the session's
+  composer (`browser-annotations.ts`, `browser-annotation-chips.tsx`), at most 10, which the
+  message carries as a block the agent reads and the thread shows as chips again. Escape, in the
+  page or the pane, Done, another tab, a navigation or the agent taking the page end the mode.
+- Kite's additions: right after the reference is made, main finds the element again by its
+  selector in an isolated world of Kite's own and reads its key computed styles and, from a dev
+  build, its source (`annotate-extras.ts`, `source-location.ts`: inspector attributes, React's
+  `_debugSource` or, since React 19, `_debugStack` mapped through the script's source map, read
+  from the page's own origin, or Svelte and Vue's records). They come as a second
+  `browser:annotated` with `update`, which fills the chip already made and never adds one; the
+  block gives them as `Source:` and `Styles:` lines, and the chip's card shows the source.
+- The selector is plain CSS, unique in the page when it was picked, so an agent can pass it to
+  `browser_wait_for` or use it in `browser_evaluate` on the same page.
+- Settings › Features › 浏览器点选元素 (`pickElement`) hides the button, main refuses
+  `browser:set-annotate` and every page leaves the mode.
+- A draft may still hold comments written with the old Pick (`pageNotes`, `@shared/page-notes`):
+  the tray lists them and Send to agent sends them with their screenshots as before; nothing makes
+  new ones. Its own screenshot and per-element comment are not carried over: the composer's text
+  says what to change, and the agent can take a screenshot of the page itself.
 
 ### Browser tools, second batch (浏览器工具第二批)
 
@@ -1424,10 +1425,8 @@ Nine more `browser_*` tools for agents testing web apps, and what the user sees 
   save the shown site's cookies and local storage under a name and restore them into another
   session's partition; `state/browser-states.json` keeps them sealed with the system encryption
   (as `market-keys.json`), never without it, and Settings lists them with Delete.
-- Pick (`pick.ts`, `source-location.ts`): a picked element also carries its key computed styles
-  and, from a dev build, its source: inspector attributes, React's `_debugSource` or, since React
-  19, `_debugStack` mapped through the script's source map (read from the page's own origin), or
-  Svelte and Vue's records. The note's message lists both.
+- Picked elements (`annotate-extras.ts`, `source-location.ts`) carry their key computed styles
+  and, from a dev build, their source; see Picking page elements.
 - `.claude/launch.json` (`src/shared/launch-configs.ts`, host `sessions.launchConfigs`): the
   session folder's configurations as presets in the browser pane (`launch-presets.tsx`) and the
   phone's 开发服务器 when opened from a session; Start runs the command with `sessions.runCommand`
@@ -2850,7 +2849,7 @@ feature already loaded leaves memory at the next launch).
 | 端口转发 (`portForwarding`)            | the browser's and the host page's Ports, a remote localhost through a forward, the terminal watch; forwards stop                        |
 | 手机预览开发服务器 (`devPreview`)      | the phone's 开发服务器 entries; the remote host refuses `preview.open` and closes open previews                                         |
 | 移动设备 (`devices`)                   | Settings › 移动设备, the devices pane and tabs, the `device_*` tools; main parks the device host and its polling                        |
-| 浏览器点选元素 (`pickElement`)         | the pick toggle, hint, layer and tray (now lazily loaded); main refuses `browser:pick` and ends pick mode                               |
+| 浏览器点选元素 (`pickElement`)         | the browser pane's Annotate button; main refuses `browser:set-annotate` and every page leaves annotation mode                           |
 | 密钥卡片 (`secrets`)                   | `request_secrets` and its line in Kite's MCP instructions                                                                               |
 | Agent 改主题 (`agentTheme`)            | `read_theme`, `set_theme_colors` and their line                                                                                         |
 | Agent 主动通知 (`agentNotify`)         | `notify` and its line in Kite's MCP instructions                                                                                        |
@@ -3409,8 +3408,8 @@ And as the 2026-11-28 merge settled it:
 - Claude Code's MCP servers go in a `--mcp-config` file (#2862); Kite's `addSecretServers` went with
   Kettu's, and `toggleMcp` still uses `setMcpServers`.
 - `session-router` takes Kite's `--dir-flag=` and Kettu's `--session-arg=` (#2726) together.
-- The browser's annotation mode (#2990) and Kite's pick mode are two buttons; turning one on turns
-  the other off.
+- The browser's annotation mode (#2990) and Kite's pick mode were two buttons, turning one on
+  turning the other off, until a follow-up made Annotate the one (Picking page elements).
 - A Changes row opens its diff inline (#2970); review findings and line notes are in the diff tab.
 - A file link has Kettu's hover preview and Mod+click (#2969, #2905) with Kite's `FileLinkMenu`,
   which gains Open with default app.

@@ -188,18 +188,6 @@
   },
   "title": "浏览器",
   "pick": {
-    "toggle": "点选元素，写意见",
-    "stop": "结束点选",
-    "hint": "指向一个元素，点它写意见。按 Esc 结束。",
-    "done": "完成",
-    "unavailable": "这个页面现在不能点选",
-    "editorLabel": "对 {{element}} 的意见",
-    "placeholder": "想让 Agent 怎么改这里？",
-    "save": "添加意见",
-    "cancel": "取消",
-    "keys": "{{keys}} 添加",
-    "full": "页面上一次最多 20 条意见，先发送或清空一些",
-    "failed": "意见没加上：{{error}}",
     "message": {
       "intro_one": "请处理我对页面上这个元素的意见：",
       "intro_other": "请处理我对页面上 {{count}} 个元素的意见：",
