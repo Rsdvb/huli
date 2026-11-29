@@ -160,6 +160,26 @@ describe('Plugin-driven BotChannelManager', () => {
     ).toBe(true)
   })
 
+  it("never starts a channel that needs Kettu's connector service, which Kite does not offer", async () => {
+    const connector = makeInstalledChannel('p333333333333', 'github', {
+      permissions: ['bots.bridge', 'kettu.connector'],
+    })
+    installed = [...installed, connector]
+    bots[0] = {
+      ...bots[0]!,
+      channels: { ...bots[0]!.channels, [connector.channelKey]: { enabled: true } },
+    }
+    await manager.configureChannel(connector.channelKey, { enabled: true, defaultBotId: 'bot-dev' })
+
+    expect(deliveredEvents.filter((e) => e.pluginId === 'p333333333333')).toEqual([])
+    const view = manager.listChannels().find((c) => c.channelKey === connector.channelKey)
+    expect(view).toMatchObject({ needsConnector: true, state: 'off' })
+    expect(await manager.testChannel(connector.channelKey)).toMatchObject({ ok: false })
+    // A channel of a plugin without the permission is listed as it was.
+    const telegram = manager.listChannels().find((c) => c.pluginId === 'p111111111111')
+    expect(telegram?.needsConnector).toBeUndefined()
+  })
+
   it('enforces shared /pair binding across all Bots and routes by @handle, /handle or defaultBotId', async () => {
     const key = botChannelKey('p111111111111', 'telegram')
     await manager.configureChannel(key, { enabled: true, defaultBotId: 'bot-dev' })

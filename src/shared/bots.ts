@@ -124,6 +124,11 @@ export interface BotChannelView {
   detail: string | null
   connectedAt: number | null
   pairingCode: BotPairingCode | null
+  /**
+   * Huli: the plugin needs Kettu's connector service (`kettu.connector`), which Kite does not
+   * offer, so the channel never starts and the Bot page says it is unavailable; absent otherwise.
+   */
+  needsConnector?: true
 }
 
 /** Target authorization mode controlling which computers and projects a Bot may dispatch to. */

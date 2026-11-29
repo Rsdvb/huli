@@ -3437,7 +3437,9 @@ And as the 2026-11-29 merge settled it:
   Kettu ships them; the Bots entry shows in the sidebar and Cmd+K. Plugins get no
   `connector.session`: the host passes no `connector`, and main's `account_context` Bot call hands
   out no token, since Kettu's connector service would get Kite Cloud's access token. A Bot channel
-  that needs that service does not connect.
+  whose plugin holds `kettu.connector` (Kettu's GitHub Bot) never starts (`needsConnector` on its
+  view, `channels/manager.ts`), and its row on the Bot page says it is not available in Kite. The
+  Bot copy names no GitHub channel or `@kettu-bots`.
 - Multi-repo projects (#3139, #3150, #3148, #3151): Kite's further folders are Kettu's added
   folders, the same `record.folders`, so nothing was migrated. The wire keeps Kite's
   `Project.folders` (further folders with name and state) and Kettu's code reads its primary-first

@@ -101,6 +101,14 @@ function defaultHowToAsk(decl: InstalledBotChannel): string {
   return decl.channel.howToAsk ?? '@{{handle}} ...'
 }
 
+/**
+ * Huli: whether the channel's plugin needs Kettu's connector service, whose `connector.session`
+ * Kite never offers (the host passes no connector), so the channel could only fail to connect.
+ */
+function needsConnector(decl: InstalledBotChannel): boolean {
+  return decl.permissions.includes('kettu.connector')
+}
+
 function defaultReplyMode(decl: InstalledBotChannel): BotChannelReplyMode {
   return decl.channel.capabilities?.replyModes?.[0] ?? 'summary'
 }
@@ -234,6 +242,9 @@ export class BotChannelManager {
     if (!installed) {
       return { ok: false, error: 'Channel plugin is not installed or enabled.' }
     }
+    if (needsConnector(installed)) {
+      return { ok: false, error: 'Kite does not offer the connector service this channel needs.' }
+    }
     if (installed.missingRequiredSettings.length > 0) {
       return {
         ok: false,
@@ -284,7 +295,11 @@ export class BotChannelManager {
         this.configs.set(item.channelKey, cfg)
       }
       const hasReadyBot = bots.some((b) => botAllowsChannel(b, item.channelKey, cfg.defaultBotId))
-      const shouldRun = cfg.enabled && item.missingRequiredSettings.length === 0 && hasReadyBot
+      const shouldRun =
+        cfg.enabled &&
+        item.missingRequiredSettings.length === 0 &&
+        hasReadyBot &&
+        !needsConnector(item)
 
       if (shouldRun && !this.runningKeys.has(item.channelKey)) {
         this.runningKeys.add(item.channelKey)
@@ -773,6 +788,7 @@ export class BotChannelManager {
       detail: rt?.detail ?? null,
       connectedAt: rt?.connectedAt ?? null,
       pairingCode: this.freshPairing(item.channelKey),
+      ...(needsConnector(item) ? { needsConnector: true as const } : {}),
     }
   }
 

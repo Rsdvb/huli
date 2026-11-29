@@ -26,7 +26,7 @@
   "sidebar": {
     "section": "Bots",
     "add": "New Bot",
-    "empty": "Create a persistent Bot to coordinate projects, receive Telegram, Feishu, GitHub & Routine triggers, and dispatch real sessions.",
+    "empty": "Create a persistent Bot to coordinate projects, receive Telegram, Feishu & Routine triggers, and dispatch real sessions.",
     "pendingHost": "{{count}} pending offline",
     "noActiveWork": "No active work"
   },
@@ -105,7 +105,7 @@
     "archivedCount": "Archived {{count}} finished session(s)",
     "emptyTitle": "No work dispatched yet",
     "emptyBody": "Ask {{name}} in chat, or connect a channel plugin or Routine to trigger sessions automatically.",
-    "empty": "No work dispatched yet. Ask this Bot in chat, or trigger it from Telegram, Feishu, GitHub or a Routine.",
+    "empty": "No work dispatched yet. Ask this Bot in chat, or trigger it from Telegram, Feishu or a Routine.",
     "dispatchNow": "Dispatch now",
     "cancel": "Cancel",
     "openSession": "Open session",
@@ -133,7 +133,7 @@
     "configProjectsCount": "{{count}} projects",
     "configMaxConcurrent": "Max {{count}} concurrent",
     "emptyTitle": "No channel plugins installed",
-    "emptyBody": "Install official Feishu, Telegram or GitHub plugins, or load a local custom plugin to connect your own internal tools.",
+    "emptyBody": "Install the official Feishu or Telegram plugin, or load a local custom plugin to connect your own internal tools.",
     "installChannelPlugin": "Browse channel plugins",
     "pluginNeedsSetup": "Required plugin settings are not configured yet",
     "configurePlugin": "Configure",
@@ -154,6 +154,8 @@
       "kettu_only": "Keep inside Kettu only"
     },
     "saved": "Channel settings saved",
+    "unavailable": "Not available in Kite",
+    "needsConnector": "This channel needs a connector service that Kite does not offer, so it cannot connect here.",
     "copied": "Copied {{label}}",
     "copy": "Copy",
     "test": "Test",
@@ -229,7 +231,7 @@
     "nameNote": "Shown in the sidebar and Bot workbench",
     "namePlaceholder": "e.g. Engineering Lead",
     "handle": "Handle",
-    "handleHint": "Mention with @{{handle}} in Kettu or @kettu-bots {{handle}} on GitHub.",
+    "handleHint": "Mention with @{{handle}} in any session; each connected channel shows how to summon it there.",
     "description": "Short description",
     "descriptionNote": "Shown on Bot cards and in the @mention menu",
     "descriptionPlaceholder": "Coordinates coding, review and external triggers across projects",
@@ -297,8 +299,8 @@
     "previewWebOn": "Web on",
     "previewWebOff": "No web",
     "previewLimitsVal": "{{concurrent}} conc · {{daily}}/day · {{minutes}}m",
-    "previewNextCreate": "Once created, connect Feishu, Telegram or GitHub plugins and bind Routines in the Channels tab.",
-    "previewNextEdit": "Manage connected Feishu, Telegram, GitHub plugins and bound Routines from the Channels tab.",
+    "previewNextCreate": "Once created, connect Feishu or Telegram plugins and bind Routines in the Channels tab.",
+    "previewNextEdit": "Manage connected Feishu and Telegram plugins and bound Routines from the Channels tab.",
     "scope": {
       "read": "Read only",
       "readDesc": "Inspect code, diffs and logs without modifying project files.",
@@ -366,7 +368,7 @@
     },
     "pr-reviewer": {
       "name": "PR Reviewer",
-      "description": "Responds to GitHub @kettu-bots reviewer mentions with focused read-only code reviews.",
+      "description": "Reviews pull requests and changes when you ask, with focused read-only code reviews.",
       "badge1": "Read only",
       "badge2": "Review",
       "role": "You are a strict, read-only PR reviewer.\n\n- Dispatch review sessions in read-only scope.\n- Focus on correctness, security, edge cases, race conditions and test coverage.\n- Group findings by severity and quote exact file paths."
@@ -407,7 +409,7 @@
     "anyProject": "Any project on demand",
     "starter1": "Summarize recent activity across my projects",
     "starter2": "Run tests and review pending changes",
-    "starter3": "Connect Telegram, Feishu or GitHub"
+    "starter3": "Connect Telegram or Feishu"
   },
   "changeCard": {
     "title_create": "Create Bot",
