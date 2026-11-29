@@ -324,3 +324,59 @@ describe('handleBrowserAnnotatedEvent', () => {
     expect(toastSpy).toHaveBeenCalledTimes(3)
   })
 })
+
+describe("Huli: a picked element's source and styles", () => {
+  const source = { file: 'src/components/Save.tsx', line: 42, column: 7, from: 'react' } as const
+  const styles = { display: 'inline-flex', color: 'rgb(255, 255, 255)', 'font-size': '13px' }
+
+  it('go with the reference to the agent and read back from the sent message', () => {
+    const item = { ...makeAnnotation(), source, styles }
+    const prompt = formatBrowserAnnotationsPrompt('Make it bigger', [item])
+    expect(prompt).toContain('  Source: `src/components/Save.tsx:42:7` (react)')
+    expect(prompt).toContain(
+      '  Styles: `display: inline-flex; color: rgb(255, 255, 255); font-size: 13px`',
+    )
+    const parsed = splitBrowserAnnotationsPrompt(prompt)
+    expect(parsed?.text).toBe('Make it bigger')
+    expect(parsed?.annotations[0]).toMatchObject({ selector: item.selector, source, styles })
+    // A reference without them reads as before.
+    expect(
+      splitBrowserAnnotationsPrompt(formatBrowserAnnotationsPrompt('x', [makeAnnotation()])),
+    ).not.toBeNull()
+  })
+
+  it('come after the pick, into its reference alone', () => {
+    useSessionsStore.setState({
+      byId: { s1: { id: 's1', status: 'ready', archivedAt: null } as SessionSummary },
+      loaded: true,
+    })
+    const update = (annotation: BrowserElementAnnotation): BrowserElementAnnotatedEvent => ({
+      sessionId: 's1',
+      tabId: 't1',
+      annotation,
+      update: true,
+    })
+    // Nothing to update: no reference is made.
+    expect(handleBrowserAnnotatedEvent(update({ ...makeAnnotation(), source }))).toBe(false)
+    expect(draftBrowserAnnotations('s1')).toEqual([])
+
+    expect(
+      handleBrowserAnnotatedEvent({ sessionId: 's1', tabId: 't1', annotation: makeAnnotation() }),
+    ).toBe(true)
+    expect(
+      handleBrowserAnnotatedEvent(update({ ...makeAnnotation({ id: 'ba_2' }), source, styles })),
+    ).toBe(true)
+    expect(draftBrowserAnnotations('s1')).toEqual([
+      expect.objectContaining({ id: 'ba_1', source, styles }),
+    ])
+    // Kept with the draft; one whose source does not read is dropped.
+    flushDraft('s1')
+    const kept = draftBrowserAnnotations('s1')[0]!
+    expect(parseDraft(storage.get('draft:s1')!).browserAnnotations).toEqual([kept])
+    const bad = { ...kept, source: { file: '', line: 1, column: null, from: 'react' } }
+    expect(
+      parseDraft(JSON.stringify({ text: '', attachments: [], browserAnnotations: [bad] }))
+        .browserAnnotations,
+    ).toEqual([])
+  })
+})

@@ -1,5 +1,6 @@
 import type { BrowserEmulation } from './browser-args'
 import type { ActiveControl, SurfaceControl } from './control'
+import { isPickSource, isPickStyles, type PickSource } from './page-notes'
 
 /** The partition every page in the side panel's browser uses, shared by all sessions. */
 export const BROWSER_PARTITION = 'persist:kettu-browser'
@@ -494,6 +495,10 @@ export interface BrowserElementAnnotation {
   rect: BrowserElementRect
   viewport: BrowserElementViewport
   tabId?: string
+  /** Huli: where its source is, as a dev build of the page tells it. */
+  source?: PickSource
+  /** Huli: its key computed styles, those that differ from a plain default. */
+  styles?: Record<string, string>
 }
 
 /** Event sent from main when the user picks an element in a session's browser annotation mode. */
@@ -501,6 +506,11 @@ export interface BrowserElementAnnotatedEvent {
   sessionId: string
   tabId: string
   annotation: BrowserElementAnnotation
+  /**
+   * Huli: the same pick again with the source and styles main read after it, for the reference
+   * it already made; it never adds one.
+   */
+  update?: true
 }
 
 /** Maximum browser element references attached to a single composer message. */
@@ -564,7 +574,9 @@ export function isBrowserElementAnnotation(value: unknown): value is BrowserElem
     !isNullableString(value.role) ||
     !isNullableString(value.accessibleName) ||
     !isNullableString(value.text) ||
-    !isOptionalString(value.tabId)
+    !isOptionalString(value.tabId) ||
+    (value.source !== undefined && !isPickSource(value.source)) ||
+    (value.styles !== undefined && !isPickStyles(value.styles))
   ) {
     return false
   }

@@ -7,10 +7,12 @@ import {
 } from '@shared/browser'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
-import { addDraftBrowserAnnotation } from '@renderer/features/session/composer/browser-annotations'
+import {
+  addDraftBrowserAnnotation,
+  updateDraftBrowserAnnotation,
+} from '@renderer/features/session/composer/browser-annotations'
 import { i18n } from '@renderer/lib/i18n'
 import { readJson, writeJson } from '@renderer/lib/storage'
-import type { ElementPick } from '@shared/page-notes'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
@@ -28,11 +30,6 @@ interface BrowserStore {
   stills: Record<string, string>
   /** Sessions whose page an agent opened while the pane showed something else. */
   unseen: Record<string, true>
-  /** Huli: the sessions whose pane is in pick mode, and the element each waits to comment on. */
-  picking: Record<string, true>
-  picked: Record<string, ElementPick>
-  setPicking(sessionId: string, on: boolean): void
-  setPicked(sessionId: string, pick: ElementPick | null): void
   receive(state: BrowserState): void
   setStill(sessionId: string, still: string | null): void
   /** The pane shows the page now, so the toggle's dot is no longer needed. */
@@ -44,26 +41,6 @@ export const useBrowserStore = create<BrowserStore>()((set) => ({
   bySession: {},
   stills: {},
   unseen: {},
-  picking: {},
-  picked: {},
-  setPicking(sessionId, on) {
-    set((s) => {
-      if (!!s.picking[sessionId] === on) return s
-      const picking = { ...s.picking }
-      if (on) picking[sessionId] = true
-      else delete picking[sessionId]
-      return { picking }
-    })
-  },
-  setPicked(sessionId, pick) {
-    set((s) => {
-      if (!pick && !s.picked[sessionId]) return s
-      const picked = { ...s.picked }
-      if (pick) picked[sessionId] = pick
-      else delete picked[sessionId]
-      return { picked }
-    })
-  },
   receive(state) {
     set((s) => ({ bySession: { ...s.bySession, [state.sessionId]: state } }))
   },
@@ -91,11 +68,7 @@ export const useBrowserStore = create<BrowserStore>()((set) => ({
       delete bySession[sessionId]
       delete stills[sessionId]
       delete unseen[sessionId]
-      const picking = { ...s.picking }
-      const picked = { ...s.picked }
-      delete picking[sessionId]
-      delete picked[sessionId]
-      return { bySession, stills, unseen, picking, picked }
+      return { bySession, stills, unseen }
     })
   },
 }))
@@ -221,6 +194,8 @@ export function markTakenOverBrowserTabClosing(sessionId: string): void {
  * session cannot accept composer references.
  */
 export function handleBrowserAnnotatedEvent(event: BrowserElementAnnotatedEvent): boolean {
+  // Huli: the source and styles of a pick already made, for its reference alone.
+  if (event.update) return updateDraftBrowserAnnotation(event.sessionId, event.annotation)
   const session = useSessionsStore.getState().byId[event.sessionId]
   const threadSession = useThreadsStore.getState().replicas[event.sessionId]?.state?.session
   const origin = threadSession?.origin ?? session?.origin
@@ -262,15 +237,6 @@ export function initBrowser(): void {
   window.kettu.browser.onState((state) => {
     useBrowserStore.getState().receive(state)
     rememberPages(state)
-  })
-  window.kettu.browser.onPick((event) => {
-    const store = useBrowserStore.getState()
-    if (event.kind === 'picked') {
-      if (store.picking[event.sessionId]) store.setPicked(event.sessionId, event.pick)
-      return
-    }
-    store.setPicking(event.sessionId, false)
-    store.setPicked(event.sessionId, null)
   })
   window.kettu.browser.onAnnotated(handleBrowserAnnotatedEvent)
   window.kettu.browser.onOpened(({ sessionId }) => {

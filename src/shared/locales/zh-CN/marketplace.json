@@ -394,8 +394,8 @@
         "description": "仅允许连接到你在该插件 URL 设置中亲手填写的服务地址（含自定义端口或内网服务）。"
       },
       "kettuConnector": {
-        "name": "接入 Kettu Cloud Connector",
-        "description": "使用 Kettu 账号连接 Kettu 云中继，接收并回复外部 Webhook 提及。纸鸢不提供此功能。"
+        "name": "使用云端连接服务",
+        "description": "通过另需账号的云端连接服务接收并回复外部 Webhook 提及（例如 GitHub 的）。纸鸢不提供这项服务，需要它的插件连不上。"
       },
       "network": {
         "name": "网络",

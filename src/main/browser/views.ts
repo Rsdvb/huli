@@ -62,7 +62,6 @@ import { forwardedKey } from '../artifacts/guards'
 import { sendEvent } from '../events'
 import { createLogger } from '../log'
 import type { AllowedSites } from '@shared/ipc'
-import type { PickColor, PickEvent } from '@shared/page-notes'
 import {
   ANNOTATE_BINDING,
   ANNOTATE_WORLD,
@@ -71,9 +70,9 @@ import {
   parseBindingMessage,
   sanitizeAnnotatedPayload,
 } from './annotate'
+import { readAnnotationExtras } from './annotate-extras'
 import { originOf, BrowserOrigins, type BrowserOriginStore } from './origins'
 import { PageOverlay, type OverlayParent } from './overlay'
-import { PagePicker } from './pick'
 import { BrowserPolicy, isAllowedNavigation, isHttp, stripElectronUserAgent } from './policy'
 import { MAX_LIVE_TABS, TabStrip, tabsToRelease } from './tabs'
 import { applyEmulation } from './emulation'
@@ -336,8 +335,6 @@ export interface BrowserViewsDeps {
   siteOpened?(pageUrl: string, favicons?: string[]): void
   /** An upload waits for the user's answer on the overlay: the pane should show the page. */
   uploadAsked?(sessionId: string): void
-  /** The pane's pick mode picked an element, or ended. */
-  picked?(event: PickEvent): void
   /** The user picked an element in a tab while annotation mode was active. */
   annotated?(event: BrowserElementAnnotatedEvent): void
   /** How long a new origin waits for the user; set only by tests, which cannot wait 2 minutes. */
@@ -459,30 +456,11 @@ export class BrowserViews {
     { consent: UploadConsent; settle: (answer: UploadAnswer) => void }
   >()
   private nextConsent = 1
-  private readonly picker: PagePicker
   private cover: Cover | null = null
   /** Last real pane bounds reported by any session, used as initial desktop layout hint before a new browser is framed. */
   private lastBounds: BrowserBounds | null = null
 
   constructor(private readonly deps: BrowserViewsDeps) {
-    this.picker = new PagePicker({
-      page: (sessionId) => {
-        const browser = this.browsers.get(sessionId)
-        const tab = browser?.shown ? this.selectedTab(browser) : null
-        const contents = this.contentsOf(tab)
-        if (!tab || !contents || this.holdsInput(tab)) return null
-        return { tabId: tab.id, contents, zoom: this.zoomOf(tab) }
-      },
-      event: (event) => deps.picked?.(event),
-      freeze: (sessionId) => {
-        const browser = this.browsers.get(sessionId)
-        if (!browser || browser.frozen) return
-        browser.frozen = true
-        this.present(browser)
-        this.syncOverlay()
-      },
-      log: (message) => log.warn(message),
-    })
     this.downloads = new AgentDownloads({
       ask: (sessionId, request) => this.askDownload(sessionId, request),
       note: (sessionId, note) => deps.downloadNote?.(sessionId, note),
@@ -1353,8 +1331,6 @@ export class BrowserViews {
       return false
     }
     if (tab.annotating) return true
-    // Huli: the pane's pick mode and annotation mode never run on a page at once.
-    this.picker.stop(sessionId, true)
     for (const other of this.tabsOf(browser)) {
       if (other !== tab && (other.annotating || other.annotateToken !== null)) {
         await this.disableAnnotate(other)
@@ -1639,23 +1615,9 @@ export class BrowserViews {
     }
   }
 
-  /**
-   * Turns the pane's pick mode on, or back on after a pick, on the selected tab; or off. True
-   * while it is on.
-   */
-  async pick(sessionId: string, on: boolean, color: PickColor): Promise<boolean> {
-    if (!on) {
-      this.picker.stop(sessionId, false)
-      return false
-    }
-    const browser = this.browsers.get(sessionId)
-    if (browser) this.disableBrowserAnnotate(browser)
-    return this.picker.start(sessionId, color)
-  }
-
-  /** Huli: pick mode was turned off in Settings > Features. */
-  stopPicking(): void {
-    this.picker.stopAll()
+  /** Huli: element picking was turned off in Settings > Features; every page leaves it. */
+  stopAnnotating(): void {
+    for (const browser of this.browsers.values()) this.disableBrowserAnnotate(browser)
   }
 
   async clearData(): Promise<void> {
@@ -1853,7 +1815,6 @@ export class BrowserViews {
       }
       this.setVisible(tab, on)
     }
-    this.picker.check(browser.sessionId)
   }
 
   /** Loads `url` in the tab, making its page when it has none, and waits for its end. */
@@ -2469,7 +2430,6 @@ export class BrowserViews {
   }
 
   private destroy(tab: Tab): void {
-    this.picker.tabGone(tab.id)
     if (this.overlayTab === tab.id) {
       this.overlay.hide()
       this.overlayTab = null
@@ -2598,7 +2558,6 @@ export class BrowserViews {
     contents.on('did-navigate', (_event, url, code) => {
       void this.disableAnnotate(tab, false)
       if (isAllowedNavigation(url)) tab.lastUrl = url
-      this.picker.navigated(tab.id)
       // A page that failed to load commits too, with no response.
       if (code > 0 && isHttp(url)) this.deps.siteOpened?.(url)
       emit()
@@ -2669,10 +2628,6 @@ export class BrowserViews {
     contents.on('will-prevent-unload', (event) => event.preventDefault())
     contents.setWindowOpenHandler((details) => this.windowOpen(tab, details))
     contents.on('before-input-event', (event, input) => {
-      if (this.picker.key(tab.id, input)) {
-        event.preventDefault()
-        return
-      }
       // A new tab is the user's own, whoever has this one.
       if (pageKey(input, process.platform) === 'new-tab') {
         event.preventDefault()
@@ -2718,7 +2673,6 @@ export class BrowserViews {
     contents.once('destroyed', () => {
       // The view drops its contents once they are destroyed, so it is compared itself.
       if (tab.view !== view) return
-      this.picker.tabGone(tab.id)
       const browser = this.browsers.get(tab.sessionId)
       if (browser && browser.strip.selected === tab.id) this.cancelFreeze(browser)
       const window = this.deps.window()
@@ -2862,6 +2816,20 @@ export class BrowserViews {
     const window = this.deps.window()
     if (window && !window.isDestroyed()) window.webContents.focus()
     this.deps.annotated?.({ sessionId: tab.sessionId, tabId: tab.id, annotation })
+    // Huli: the element's key styles and, from a dev build, its source, for the reference made.
+    const contents = this.contentsOf(tab)
+    if (!contents) return
+    void readAnnotationExtras(contents, annotation.selector)
+      .then((extras) => {
+        if (!extras.source && !extras.styles) return
+        this.deps.annotated?.({
+          sessionId: tab.sessionId,
+          tabId: tab.id,
+          annotation: { ...annotation, ...extras },
+          update: true,
+        })
+      })
+      .catch((error: unknown) => log.warn(`Could not read a picked element: ${String(error)}`))
   }
 
   /**
@@ -3150,7 +3118,6 @@ export class BrowserViews {
       this.syncDesktopFreeze(browser)
       this.emit(browser)
     }
-    this.picker.check(sessionId)
     this.syncOverlay()
   }
 }

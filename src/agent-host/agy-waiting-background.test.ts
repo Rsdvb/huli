@@ -14,11 +14,13 @@ import {
   type SessionUpdate,
 } from '@agentclientprotocol/sdk/unstable'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import type { HostSettings } from '@shared/settings'
+import { DEFAULT_SUPERVISOR, type StallMinutes } from '@shared/supervisor'
 import type { ThreadEntry } from '@shared/thread'
 import { inProcessTransport } from './acp/connection'
 import type { ExitInfo } from './agent-process'
 import type { AgentLauncher } from './agents'
-import { startTestHost, type TestHost } from './testing/harness'
+import { startTestHost, testSettings, type TestHost } from './testing/harness'
 
 vi.setConfig({ testTimeout: 30_000 })
 
@@ -208,11 +210,12 @@ function createScriptedAgy() {
   }
 }
 
-async function openAgySession() {
+async function openAgySession(settings?: HostSettings) {
   const agy = createScriptedAgy()
   const host = await startTestHost({
     fakeAs: ['antigravity'],
     launcher: agy.launcher,
+    ...(settings ? { settings } : {}),
   })
   hosts.push(host)
   const window = host.connect()
@@ -398,6 +401,45 @@ describe('Antigravity (agy) waiting on background tasks', () => {
     agy.finish('end_turn')
     await window.untilStatus(id, 'ready')
     expect(agentReplies(window.entries(id)).every((entry) => !entry.streaming)).toBe(true)
+  })
+
+  it('never flags a turn as stuck while agy waits only on background work', async () => {
+    // A threshold of a fifth of a second, which the settings never offer, so the test is quick.
+    const stallMs = 200
+    const { agy, window, id } = await openAgySession({
+      ...testSettings(['fake-agent', 'antigravity']),
+      supervisor: { ...DEFAULT_SUPERVISOR, stallMinutes: (stallMs / 60_000) as StallMinutes },
+    })
+    const stall = () => window.thread(id).session.stall ?? null
+
+    await window.request('sessions.queue', {
+      sessionId: id,
+      content: [{ type: 'text', text: 'Set a 1-minute timer and let me know.' }],
+    })
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(1))
+    // A turn that says nothing is flagged, so the threshold works here.
+    await window.until(() => stall() !== null)
+    await agy.sendTool('call-sched', 'schedule', 'in_progress')
+    await agy.sendTool('call-sched', 'schedule', 'completed')
+    await agy.sendUsage()
+    await agy.sendText('Timer set for 1 minute.')
+    await agy.sendUsage()
+    await window.until(() => window.thread(id).session.waitingBackground === true)
+    expect(window.summary(id)?.phase).toBe('waiting_background')
+
+    // Several thresholds of waiting on the timer alone raise no flag.
+    await new Promise((resolve) => setTimeout(resolve, stallMs * 4))
+    expect(window.thread(id).session.waitingBackground).toBe(true)
+    expect(stall()).toBeNull()
+
+    // Once the timer wakes agy and it goes quiet in its own work, the watch flags it again.
+    await agy.sendText('Timer fired; checking status.')
+    await window.until(() => window.thread(id).session.waitingBackground === false)
+    await window.until(() => stall() !== null)
+
+    agy.finish('end_turn')
+    await window.untilStatus(id, 'ready')
+    expect(stall()).toBeNull()
   })
 
   it("ends the turn's Live Activity progress while agy waits only on background work", async () => {

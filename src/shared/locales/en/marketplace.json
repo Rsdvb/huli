@@ -395,8 +395,8 @@
         "description": "Connect only to the custom or internal server origins you explicitly enter in this plugin's URL settings."
       },
       "kettuConnector": {
-        "name": "Use Kettu Cloud Connector",
-        "description": "Connect to Kettu Cloud Connectors with a signed-in Kettu account to receive and reply to webhook mentions. Kite does not offer it."
+        "name": "Use a hosted connector service",
+        "description": "Receive and reply to webhook mentions, such as GitHub's, through a hosted connector service and an account of its own. Kite does not offer that service, so a plugin that needs it cannot connect."
       },
       "network": {
         "name": "Network",

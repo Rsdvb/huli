@@ -60,6 +60,10 @@ mkdir -p "$KETTU_DAEMON_DATA"
 if [[ "${FLOWS:-}" == *session-order* ]]; then
   node tools/huli/ios/sim/seed-order.mjs "$KETTU_DAEMON_DATA" "$OUT/order-project"
 fi
+# Huli: another device paired besides the phone, for the other devices flow alone.
+if [[ "${FLOWS:-}" == *devices-others* ]]; then
+  node tools/huli/ios/sim/seed-devices.mjs "$KETTU_DAEMON_DATA"
+fi
 # Huli: a repository with an uncommitted change, for the review findings flow alone.
 if [[ "${FLOWS:-}" == *review-findings* ]]; then
   node tools/huli/ios/sim/seed-review.mjs "$KETTU_DAEMON_DATA" "$OUT/review-project"

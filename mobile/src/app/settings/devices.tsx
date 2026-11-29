@@ -1,7 +1,9 @@
-// Settings › 设备: the phones and computers paired with the computer, and taking one's access away;
-// and the simulators and phones its agents may always use, and taking one off that list.
+// Settings › 设备: the phones and computers paired with the computer, and taking one's access away
+// where the computer lets this phone; and the simulators and phones its agents may always use, and
+// taking one off that list.
 
 import { StyleSheet, View } from 'react-native'
+import { REMOVE_SELF_ONLY_FEATURE } from '@shared/remote/protocol'
 import type { RemoteStatus } from '@shared/remote/status'
 import { admin } from '../../admin'
 import { useHost } from '../../host'
@@ -57,6 +59,10 @@ export default function DevicesSettings() {
   )
   const actions = useActions()
   const me = host.state.kind === 'connected' ? host.state.welcome.device.id : null
+  // A host since Kettu's #3144 refuses a paired device removing another; an older one lets it.
+  const othersOnComputer =
+    host.state.kind === 'connected' &&
+    host.state.welcome.features.includes(REMOVE_SELF_ONLY_FEATURE)
 
   const removeDevice = async (id: string, name: string) => {
     const ok = await confirm({
@@ -100,7 +106,11 @@ export default function DevicesSettings() {
       ) : (
         <ListGroup
           header="已配对的设备"
-          footer="这些设备能使用这台电脑的会话。要移除这台手机，请到「已配对的电脑」里解除配对。"
+          footer={
+            othersOnComputer
+              ? '这些设备能使用这台电脑的会话。其他设备请在电脑上的纸鸢里移除（设置 › 远程访问）；要移除这台手机，请到「已配对的电脑」里解除配对。'
+              : '这些设备能使用这台电脑的会话。要移除这台手机，请到「已配对的电脑」里解除配对。'
+          }
         >
           {devices.map((device) => {
             const online = remote.value?.online.includes(device.id) ?? false
@@ -125,7 +135,7 @@ export default function DevicesSettings() {
                 trailing={
                   mine ? (
                     <Tag label="这台手机" tone="tint" />
-                  ) : (
+                  ) : othersOnComputer ? undefined : (
                     <Button
                       label="移除"
                       tone="danger"

@@ -1,6 +1,4 @@
 import {
-  lazy,
-  Suspense,
   useCallback,
   useEffect,
   useEffectEvent,
@@ -61,7 +59,6 @@ import { AddressField } from './address-field'
 import { attachBrowserGlideController } from './browser-glide'
 import { OriginBar } from './origin-bar'
 import { covers, observeOverlayGeometry } from './overlay-cover'
-import { startPicking, stopPicking } from './pick'
 import { PortsButton } from '@renderer/features/ports/ports-button'
 import { openOnHost } from '@renderer/features/ports/ports'
 import { useEntry } from '@renderer/lib/features'
@@ -72,13 +69,6 @@ import { BrowserDataButton } from './browser-data'
 import { LaunchPresets, LaunchPresetsButton } from './launch-presets'
 import { useLaunchConfigs } from './launch-configs'
 
-// Huli: pick mode's code loads only while the feature is on (Settings > Features).
-const pickMode = () => import('./pick-mode')
-const PickHint = lazy(() => pickMode().then((m) => ({ default: m.PickHint })))
-const PickLayer = lazy(() => pickMode().then((m) => ({ default: m.PickLayer })))
-const PickToggle = lazy(() => pickMode().then((m) => ({ default: m.PickToggle })))
-const PickTray = lazy(() => pickMode().then((m) => ({ default: m.PickTray })))
-
 /**
  * What a page's tab shows in the side panel: the context bar with its navigation and address,
  * and the selected tab's page, drawn by main over the page area.
@@ -86,14 +76,12 @@ const PickTray = lazy(() => pickMode().then((m) => ({ default: m.PickTray })))
 export function BrowserPane({ panel, maximized }: { panel: string; maximized: boolean }) {
   const { t } = useTranslation(['browser', 'common'])
   const sessionId = panelSession(panel)
+  // Huli: Settings > Features may turn picking elements off, Annotate's button with it.
   const pickOn = useEntry('browser.pick')
   const portsOn = useEntry('browser.ports')
-  // The session pick mode serves, none while it is off.
-  const pickId = pickOn ? sessionId : null
   const state = useBrowserStore((s) => (sessionId ? s.bySession[sessionId] : undefined))
   const still = useBrowserStore((s) => (sessionId ? s.stills[sessionId] : undefined))
   const hidden = useBrowserStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
-  const picked = useBrowserStore((s) => (sessionId ? s.picked[sessionId] : undefined))
   const agentId = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null)) ?? null
   const hostId = useSessionsStore((s) =>
     sessionId ? hostOfPath(s.byId[sessionId]?.projectPath ?? '') : null,
@@ -202,8 +190,6 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
       if (frozenSession.current === sessionId) frozenSession.current = null
       if (freezingSession.current === sessionId) freezingSession.current = null
       if (!needsThaw) return
-      // The still holds a picked element's comment, which ends it itself.
-      if (useBrowserStore.getState().picked[sessionId]) return
       const op = ++freezeOp.current
       void window.kettu.browser.thaw(sessionId).finally(() => {
         if (freezeOp.current === op) {
@@ -296,7 +282,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   useLayoutEffect(frameChanged)
 
   // The frame is another element once the pane has a page, which the observer must follow: the
-  // pick mode's hint and the comments under the page resize it without this pane rendering again.
+  // annotation bar resizes it without this pane rendering again.
   useLayoutEffect(() => {
     const element = page.current
     if (!element) return
@@ -321,25 +307,6 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     return observeOverlayGeometry(checkCover)
   }, [sessionId, hasOpenOverlays, checkCover])
 
-  // Huli: leaving the pane or its session ends pick mode.
-  useEffect(() => {
-    if (!sessionId) return
-    return () => stopPicking(sessionId)
-  }, [sessionId])
-
-  // Huli: a picked element's comment opens over the still of the page the pick carries, main having
-  // hidden the page; once it closes the page comes back, and picking goes on while the mode is on.
-  useEffect(() => {
-    if (!sessionId || !picked) return
-    useBrowserStore.getState().setStill(sessionId, picked.still)
-    return () => {
-      void window.kettu.browser.thaw(sessionId).finally(() => {
-        useBrowserStore.getState().setStill(sessionId, null)
-        if (useBrowserStore.getState().picking[sessionId]) void startPicking(sessionId)
-      })
-    }
-  }, [picked, sessionId])
-
   // Leaving the pane or its session drops a still that is no longer in front of anything.
   useEffect(() => {
     if (!sessionId) return
@@ -363,7 +330,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
   const annotating = state?.annotating === true
   const agentOwnsSelected =
     state?.control.kind === 'agent' && state.selected !== null && state.selected === state.agentTab
-  // Huli: pick mode and saving sign-ins stay off while the agent has the shown page.
+  // Huli: saving sign-ins stays off while the agent has the shown page.
   const agentHasPage = agentOwnsSelected
   const noticeBlocksAnnotate =
     state?.notice?.kind === 'load-failed' ||
@@ -414,8 +381,6 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
     (fitted.showSizeLine ||
       fitted.bounds.width < frameSize.width ||
       fitted.bounds.height < frameSize.height)
-  // Huli: the page fills the frame at its own scale, where a pick's outline lands on the still.
-  const drawnAsIs = !state?.viewport || (!!fitted && !hasLetterbox && fitted.scale === 1)
 
   return (
     <PaneBody data-browser-panel="" onKeyDown={onPaneKeyDown}>
@@ -469,18 +434,15 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
                   />
                 }
               />
-              {pickId && (
-                <Suspense fallback={null}>
-                  <PickToggle sessionId={pickId} disabled={agentHasPage} />
-                </Suspense>
+              {pickOn && (
+                <AnnotateToggleButton
+                  label={annotateLabel}
+                  tooltip={annotateHint}
+                  active={annotating}
+                  disabled={!annotating && !canAnnotate}
+                  onToggle={toggleAnnotate}
+                />
               )}
-              <AnnotateToggleButton
-                label={annotateLabel}
-                tooltip={annotateHint}
-                active={annotating}
-                disabled={!annotating && !canAnnotate}
-                onToggle={toggleAnnotate}
-              />
               {sessionId && hostId !== null && portsOn && (
                 <PortsButton hostId={hostId} sessionId={sessionId} />
               )}
@@ -572,11 +534,6 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
               />
             )}
             {state.notice && <Notice notice={state.notice} sessionId={sessionId} />}
-            {pickId && (
-              <Suspense fallback={null}>
-                <PickHint sessionId={pickId} />
-              </Suspense>
-            )}
             <div ref={page} className="kp-view" data-fitted={hasLetterbox ? '' : undefined}>
               {hasLetterbox && fitted && state.viewport ? (
                 <FittedPage
@@ -590,19 +547,7 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
               ) : (
                 still && <img src={still} alt="" aria-hidden className="kp-view__still" />
               )}
-              {/* Huli: a picked element's layer draws over the still at the frame's own size, so a
-                  page kept at a size of its own, scaled into the frame, offers none. */}
-              {pickId && picked && still && drawnAsIs && (
-                <Suspense fallback={null}>
-                  <PickLayer sessionId={pickId} pick={picked} hostId={hostId} zoom={zoom} />
-                </Suspense>
-              )}
             </div>
-            {pickId && (
-              <Suspense fallback={null}>
-                <PickTray sessionId={pickId} />
-              </Suspense>
-            )}
           </>
         ) : (
           <>

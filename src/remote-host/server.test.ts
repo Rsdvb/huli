@@ -250,6 +250,7 @@ describe('a paired device', () => {
         'session-list-delta',
         'session-scope',
         'response-stream',
+        'remove-self-only',
       ],
       role: 'owner',
       device: { id: t.phone.id, name: 'Phone' },
@@ -615,6 +616,7 @@ describe("a device's notifications", () => {
         'session-list-delta',
         'session-scope',
         'response-stream',
+        'remove-self-only',
         'push',
         'web-push',
         'standby',
@@ -655,6 +657,7 @@ describe("a device's notifications", () => {
         'session-list-delta',
         'session-scope',
         'response-stream',
+        'remove-self-only',
         'standby',
       ],
     })
@@ -672,6 +675,7 @@ describe("a device's notifications", () => {
         'session-list-delta',
         'session-scope',
         'response-stream',
+        'remove-self-only',
         'standby',
       ],
     })

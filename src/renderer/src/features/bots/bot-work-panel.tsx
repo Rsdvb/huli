@@ -218,7 +218,7 @@ function StatusText({
   return (
     <span
       className={cn(
-        'inline-flex items-center gap-1.5 text-[12px]',
+        'inline-flex shrink-0 items-center gap-1.5 text-[12px] whitespace-nowrap',
         tone === 'need'
           ? 'text-(--warning)'
           : tone === 'attn'
@@ -1607,6 +1607,8 @@ function PluginChannelRow({
   const title = pluginText(channel.title, channel.pluginTitle, i18n.language)
   const description = channel.description ? pluginText(channel.description, '', i18n.language) : ''
   const needsSetup = channel.missingRequiredSettings.length > 0
+  // Huli: its plugin needs Kettu's connector service, which Kite does not offer.
+  const unavailable = channel.needsConnector === true
   const bound = isBotBoundToChannel(bot, channel)
   const isDefault = channel.config.defaultBotId === bot.id
   const replyModes = channel.capabilities.replyModes ?? []
@@ -1614,18 +1616,22 @@ function PluginChannelRow({
     bot.channels?.[channel.channelKey]?.replyMode ?? replyModes[0] ?? 'summary'
   const howToAsk = formatChannelHowToAsk(channel.howToAsk, bot.handle)
 
-  const statusTone: 'ok' | 'need' | 'err' | 'off' = needsSetup
-    ? 'need'
-    : channel.state === 'connected'
-      ? 'ok'
-      : channel.state === 'connecting' || channel.state === 'reconnecting'
-        ? 'need'
-        : channel.state === 'error'
-          ? 'err'
-          : 'off'
-  const statusLabel = needsSetup
-    ? t('channels.state.needsSetup')
-    : t(`channels.state.${channel.state}`)
+  const statusTone: 'ok' | 'need' | 'err' | 'off' = unavailable
+    ? 'off'
+    : needsSetup
+      ? 'need'
+      : channel.state === 'connected'
+        ? 'ok'
+        : channel.state === 'connecting' || channel.state === 'reconnecting'
+          ? 'need'
+          : channel.state === 'error'
+            ? 'err'
+            : 'off'
+  const statusLabel = unavailable
+    ? t('channels.unavailable')
+    : needsSetup
+      ? t('channels.state.needsSetup')
+      : t(`channels.state.${channel.state}`)
 
   const toggleBotBinding = async (checked: boolean) => {
     setBusy(true)
@@ -1749,20 +1755,32 @@ function PluginChannelRow({
             </div>
             <div className="mt-0.5 flex min-w-0 items-center gap-1.5 text-[12px] text-tertiary">
               <StatusText tone={statusTone}>{statusLabel}</StatusText>
-              {description && !needsSetup && (
+              {unavailable ? (
                 <>
                   <span aria-hidden className="text-(--text-disabled)">
                     ·
                   </span>
-                  <span className="truncate">{description}</span>
+                  <span className="truncate" title={t('channels.needsConnector')}>
+                    {t('channels.needsConnector')}
+                  </span>
                 </>
+              ) : (
+                description &&
+                !needsSetup && (
+                  <>
+                    <span aria-hidden className="text-(--text-disabled)">
+                      ·
+                    </span>
+                    <span className="truncate">{description}</span>
+                  </>
+                )
               )}
             </div>
           </div>
         </button>
 
         <div className="flex shrink-0 items-center gap-2">
-          {needsSetup && (
+          {needsSetup && !unavailable && (
             <Button
               type="button"
               variant="secondary"
@@ -1775,7 +1793,7 @@ function PluginChannelRow({
           {/* 使用 Kettu 统一风格的软方开关 Switch */}
           <Switch
             checked={bound}
-            disabled={busy}
+            disabled={busy || (unavailable && !bound)}
             aria-label={title}
             onCheckedChange={(checked) => void toggleBotBinding(checked)}
           />
@@ -1784,6 +1802,9 @@ function PluginChannelRow({
 
       {(bound || expanded) && (
         <div className="flex flex-col gap-2.5 border-t border-(--border-subtle) bg-(--bg-hover)/45 py-2.5 pr-3 pl-[50px] text-[12px]">
+          {unavailable && (
+            <p className="text-[11.5px] text-secondary">{t('channels.needsConnector')}</p>
+          )}
           {replyModes.length > 1 && (
             <div className="flex items-center justify-between gap-2">
               <span className="text-secondary">{t('channels.replyPolicy')}</span>
@@ -1802,18 +1823,20 @@ function PluginChannelRow({
             </div>
           )}
 
-          <div className="flex items-center justify-between gap-2">
-            <span className="shrink-0 text-secondary">{t('channels.howToAskGeneric')}</span>
-            <button
-              type="button"
-              onClick={() => onCopy(howToAsk, title)}
-              title={t('channels.copy')}
-              className="inline-flex min-w-0 items-center gap-1 rounded px-1 py-0.5 font-mono text-[11.5px] text-primary transition-colors hover:bg-(--bg-selected)"
-            >
-              <span className="truncate">{howToAsk}</span>
-              <Glyph icon={Copy01Icon} size={11} className="shrink-0 text-tertiary" />
-            </button>
-          </div>
+          {!unavailable && (
+            <div className="flex items-center justify-between gap-2">
+              <span className="shrink-0 text-secondary">{t('channels.howToAskGeneric')}</span>
+              <button
+                type="button"
+                onClick={() => onCopy(howToAsk, title)}
+                title={t('channels.copy')}
+                className="inline-flex min-w-0 items-center gap-1 rounded px-1 py-0.5 font-mono text-[11.5px] text-primary transition-colors hover:bg-(--bg-selected)"
+              >
+                <span className="truncate">{howToAsk}</span>
+                <Glyph icon={Copy01Icon} size={11} className="shrink-0 text-tertiary" />
+              </button>
+            </div>
+          )}
 
           {channel.capabilities.scopes && (
             <div className="flex flex-col gap-1.5">
@@ -1868,7 +1891,7 @@ function PluginChannelRow({
             <Switch
               size="sm"
               checked={channel.config.enabled}
-              disabled={busy || needsSetup}
+              disabled={busy || needsSetup || (unavailable && !channel.config.enabled)}
               onCheckedChange={(checked) => void updateShared({ enabled: checked })}
             />
           </label>
@@ -1942,7 +1965,7 @@ function PluginChannelRow({
               type="button"
               variant="ghost"
               size="xs"
-              disabled={busy || needsSetup}
+              disabled={busy || needsSetup || unavailable}
               onClick={() => void runTest()}
             >
               {t('channels.test')}

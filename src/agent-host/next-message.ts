@@ -61,15 +61,16 @@ export function suggestionRoute(
 }
 
 /**
- * Huli: whether suggestions given this way are on. Claude Code's own follow the main switch alone;
- * every other way costs a request of the user's plan each turn, so it takes the second switch too.
+ * Huli: whether suggestions given this way are on. Claude Code's own and Antigravity's marker, a
+ * line at the end of its reply, follow the main switch alone; every other way costs a request of
+ * the user's plan each turn, so it takes the second switch too.
  */
 export function suggestsWith(
   route: SuggestionRoute | null,
   settings: { promptSuggestions: boolean; otherAgentSuggestions?: boolean },
 ): boolean {
   if (route === null || !settings.promptSuggestions) return false
-  return route === 'claude' || settings.otherAgentSuggestions === true
+  return route === 'claude' || route === 'marker' || settings.otherAgentSuggestions === true
 }
 
 /** Whether the session is in plan mode, where no suggestion is given, as Claude Code gives none. */

@@ -26,7 +26,7 @@
   "sidebar": {
     "section": "Bots",
     "add": "新建 Bot",
-    "empty": "创建一个常驻 Bot，统一承接 Telegram、飞书、GitHub 与定时任务，并按需跨项目或跨电脑调度工作会话。",
+    "empty": "创建一个常驻 Bot，统一承接 Telegram、飞书与定时任务，并按需跨项目或跨电脑调度工作会话。",
     "pendingHost": "{{count}} 条离线待办",
     "noActiveWork": "暂无进行中工作"
   },
@@ -105,7 +105,7 @@
     "archivedCount": "已归档 {{count}} 个完结会话",
     "emptyTitle": "还没有派发工作",
     "emptyBody": "在左侧直接告诉「{{name}}」，或接入渠道插件与定时任务自动触发工作会话。",
-    "empty": "还没有派发工作。在左侧对话里直接告诉 Bot，或通过 Telegram、飞书、GitHub、定时任务触发它。",
+    "empty": "还没有派发工作。在左侧对话里直接告诉 Bot，或通过 Telegram、飞书、定时任务触发它。",
     "dispatchNow": "立即派发",
     "cancel": "取消",
     "openSession": "查看会话",
@@ -133,7 +133,7 @@
     "configProjectsCount": "{{count}} 个项目",
     "configMaxConcurrent": "并发上限 {{count}}",
     "emptyTitle": "尚未安装渠道插件",
-    "emptyBody": "通过插件接入飞书、Telegram、GitHub，或从本地加载自建插件连接企业内网与自定义服务。",
+    "emptyBody": "通过插件接入飞书、Telegram，或从本地加载自建插件连接企业内网与自定义服务。",
     "installChannelPlugin": "前往安装渠道插件",
     "pluginNeedsSetup": "尚未完成插件凭据配置",
     "configurePlugin": "去配置",
@@ -154,6 +154,8 @@
       "kettu_only": "仅保留在 Kettu 内"
     },
     "saved": "渠道配置已保存",
+    "unavailable": "不可用",
+    "needsConnector": "这个渠道要用纸鸢没有提供的连接服务，在纸鸢里连不上。",
     "copied": "已复制 {{label}}",
     "copy": "复制",
     "test": "测试连接",
@@ -229,7 +231,7 @@
     "nameNote": "在侧边栏和工作台中展示",
     "namePlaceholder": "例如：研发管家",
     "handle": "代号",
-    "handleHint": "在任意会话输入 @{{handle}}，或在 GitHub 输入 @kettu-bots {{handle}} 即可召唤该 Bot。",
+    "handleHint": "在任意会话输入 @{{handle}} 即可召唤该 Bot；已接入的渠道会写明在那里怎么召唤。",
     "description": "一句话说明",
     "descriptionNote": "显示在 Bot 卡片与 @ 提及选择列表里",
     "descriptionPlaceholder": "统筹多项目拆解、代码审查与外部渠道入口",
@@ -297,8 +299,8 @@
     "previewWebOn": "可联网",
     "previewWebOff": "禁用联网",
     "previewLimitsVal": "并发 {{concurrent}} · 日限 {{daily}} · {{minutes}}m",
-    "previewNextCreate": "创建完成后，可在工作台右侧「渠道」标签接入飞书、Telegram 或 GitHub 插件，并绑定定时任务。",
-    "previewNextEdit": "可在工作台右侧「渠道」标签管理已绑定的飞书、Telegram、GitHub 插件与定时任务。",
+    "previewNextCreate": "创建完成后，可在工作台右侧「渠道」标签接入飞书或 Telegram 插件，并绑定定时任务。",
+    "previewNextEdit": "可在工作台右侧「渠道」标签管理已绑定的飞书、Telegram 插件与定时任务。",
     "scope": {
       "read": "只读（审阅与分析）",
       "readDesc": "仅允许读取项目代码、检视变更并输出结论，不能写入文件。",
@@ -366,7 +368,7 @@
     },
     "pr-reviewer": {
       "name": "PR 审查官",
-      "description": "承接 GitHub @kettu-bots reviewer 召唤，在本地隔离分支执行只读代码与架构审查。",
+      "description": "按你的要求审查 PR 和改动，在本地隔离分支执行只读代码与架构审查。",
       "badge1": "仅只读",
       "badge2": "审查清单",
       "role": "你是严格的只读 PR 审查官。\n\n- 始终以只读（read）权限派发审阅会话。\n- 重点检查逻辑正确性、并发竞态、安全隐患与测试覆盖。\n- 按严重程度分组汇报，并给出精确文件路径。"
@@ -407,7 +409,7 @@
     "anyProject": "按需跨项目调度",
     "starter1": "汇总近期各项目的进展与待办",
     "starter2": "运行测试并审查近期代码改动",
-    "starter3": "接入 Telegram、飞书或 GitHub 渠道"
+    "starter3": "接入 Telegram 或飞书渠道"
   },
   "changeCard": {
     "title_create": "新建 Bot",
