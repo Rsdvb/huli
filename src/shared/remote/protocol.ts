@@ -113,6 +113,13 @@ export const SESSION_SCOPE_FEATURE = 'session-scope'
  */
 export const RESPONSE_STREAM_FEATURE = 'response-stream'
 
+/**
+ * Huli: the welcome's feature of a host whose `remote.removeDevice` lets a paired device remove
+ * only itself, as Kettu's #3144 made it; the phone then offers no 移除 for the others. An older
+ * host names none and lets a device remove any.
+ */
+export const REMOVE_SELF_ONLY_FEATURE = 'remove-self-only'
+
 /** 大响应走字节流分块发送时的控制头消息。 */
 export interface ResponseStream {
   type: 'response.stream'

@@ -80,6 +80,7 @@ import {
   negotiate,
   parseHello,
   parsePromote,
+  REMOVE_SELF_ONLY_FEATURE,
   RESPONSE_STREAM_FEATURE,
   RESUME_MS,
   RESUME_VERSION,
@@ -1722,6 +1723,7 @@ class DeviceSession {
         SESSION_LIST_DELTA_FEATURE,
         SESSION_SCOPE_FEATURE,
         RESPONSE_STREAM_FEATURE,
+        REMOVE_SELF_ONLY_FEATURE,
         ...(this.version >= PUSH_VERSION && this.server.options.notifications?.()
           ? [PUSH_FEATURE, WEB_PUSH_FEATURE]
           : []),

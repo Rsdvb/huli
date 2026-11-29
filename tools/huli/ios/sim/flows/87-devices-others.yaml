@@ -1,0 +1,25 @@
+# Settings › 设备 with another device paired besides this phone (seed-devices.mjs): a computer that
+# lets a paired device remove only itself (Kettu's #3144, `remove-self-only` in its welcome) shows
+# no 移除 on the other device's row, and the footer says to remove it on the computer; this phone's
+# row keeps its tag. run.sh seeds the device for this flow alone.
+appId: io.github.rsdvb.huli
+---
+- launchApp:
+    stopApp: true
+    arguments:
+      huliNoAsk: 'YES'
+- tapOn:
+    text: '允许'
+    optional: true
+- tapOn: '账户与设置'
+- scrollUntilVisible:
+    element: '设备'
+- tapOn: '设备'
+- extendedWaitUntil:
+    visible: '旧 iPad'
+    timeout: 20000
+- assertVisible: '这台手机'
+- assertNotVisible: '移除'
+- assertVisible:
+    text: '.*其他设备请在电脑上的纸鸢里移除.*'
+- takeScreenshot: d01-devices-others

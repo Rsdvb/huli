@@ -3458,8 +3458,10 @@ And as the 2026-11-29 merge settled it:
   `REGION_KEYS`; `trustedFor()` in `remote-host/client.ts` keeps Kite's stricter trust, and Huli
   Cloud's address is never an own relay (`parseRelayOwn`). `cloud/` is unchanged.
 - Remote security (#3144, #3145, #3100) is Kettu's: a paired device no longer pairs, answers a
-  discovery, changes the remote switches or removes another device (the phone's 移除 gets the
-  host's refusal). The phone's waiting text names the verification code (`PairScreen.tsx`), which
+  discovery, changes the remote switches or removes another device. Kite's host names
+  `remove-self-only` in its welcome (`REMOVE_SELF_ONLY_FEATURE`), and the phone's Settings › 设备
+  then offers 移除 on no other device and says to remove it on the computer; an older host, which
+  names none and still lets it, keeps the button. Unpairing the phone still removes itself. The phone's waiting text names the verification code (`PairScreen.tsx`), which
   both sides derive from the handshake. The cleartext web client on the direct port needs
   `direct.web`.
 - Push (#3186, #3153, #3055, #3016, #3010, #3008, #3004): Kite's progress and waiting activities
@@ -3667,7 +3669,9 @@ disables every other workflow after each merge, new ones included.
   resting states (`measure.sh`), and `long-reply`, a session with a finished 120 KB reply opened
   afresh (`long-reply.sh`). The `99-phone-removed` flow has the computer remove the phone while
   it shows a session, through `kettu devices remove` on a POST to `removal-server.mjs`, which
-  `run.sh` starts for it; it runs last, as the phone stays removed. A flow whose header says
+  `run.sh` starts for it; it runs last, as the phone stays removed. The `87-devices-others` flow
+  has another device paired besides the phone (`seed-devices.mjs`, seeded for it alone) and
+  checks Settings › 设备 offers no 移除 for it. A flow whose header says
   `# Ends: both appearances` is shot at its end in dark and in light (`<flow>-dark.png`,
   `<flow>-light.png`), as the system's own screens, such as Quick Look, follow the system's appearance rather than the app's theme. The screenshots,
   recordings and logs are the run's `huli-sim` artifact, kept for a day. With `platform` android
