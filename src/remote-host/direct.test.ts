@@ -4,6 +4,7 @@ import { connect, type Server, type Socket } from 'node:net'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import WebSocket from 'ws'
 import type { Transport } from '@shared/remote/transport'
 import { DirectListener, MAX_UNREAD, MAX_UNREAD_PER_SOURCE } from './direct'
 import { HandshakeLimits } from './limits'
@@ -262,6 +263,48 @@ describe('DirectListener cleartext LAN HTTP web toggle', () => {
       peer.client.write(Buffer.from([0x00, 0x04, 0xde, 0xad, 0xbe, 0xef]))
       await expect.poll(() => harness!.accepted.length).toBe(1)
       expect(peer.serverSocket.destroyed).toBe(false)
+    } finally {
+      rmSync(webRoot, { recursive: true, force: true })
+    }
+  })
+
+  // Huli: the phone app has no raw TCP and opens its channel as a WebSocket at /channel, with an
+  // Origin of the address it dials, as React Native's WebSocket sends one.
+  function openWebSocket(
+    port: number,
+    pathname = '/channel',
+    origin = `http://127.0.0.1:${port}`,
+  ): Promise<WebSocket> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(`ws://127.0.0.1:${port}${pathname}`, { headers: { Origin: origin } })
+      ws.once('open', () => resolve(ws))
+      ws.once('error', reject)
+    })
+  }
+
+  it("takes the phone app's WebSocket channel when direct.web is false, and nothing else over HTTP", async () => {
+    const webRoot = makeWebRoot()
+    try {
+      harness = await startListener({ web: false, webRoot })
+
+      const phone = await openWebSocket(harness.port)
+      await expect.poll(() => harness!.accepted.length).toBe(1)
+      const received: Uint8Array[] = []
+      harness.accepted[0]!.onMessage((message) => received.push(message))
+      phone.send(Buffer.from([0x00, 0x01, 0x02]))
+      await expect.poll(() => received.length).toBe(1)
+      expect(Array.from(received[0]!)).toEqual([0x00, 0x01, 0x02])
+      phone.close()
+
+      // The web client's page and assets stay off, as do a WebSocket at another path and one a
+      // page of another site opens.
+      await expect(httpGet(harness.port, '/')).rejects.toThrow()
+      await expect(httpGet(harness.port, '/pair')).rejects.toThrow()
+      await expect(openWebSocket(harness.port, '/')).rejects.toThrow()
+      await expect(
+        openWebSocket(harness.port, '/channel', 'http://attacker.example'),
+      ).rejects.toThrow()
+      expect(harness.accepted).toHaveLength(1)
     } finally {
       rmSync(webRoot, { recursive: true, force: true })
     }

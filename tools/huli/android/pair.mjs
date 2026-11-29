@@ -16,7 +16,8 @@ let named = false
 // and the computer's addresses.
 child.stdout.on('data', (chunk) => {
   seen += chunk.toString()
-  const code = /\S+\/pair#(\S+)/.exec(seen)?.[1]
+  // The whole code: the line ends after it.
+  const code = /\S+\/pair#(\S+)\r?\n/.exec(seen)?.[1]
   if (code && !opened) {
     opened = true
     execFileSync('adb', [

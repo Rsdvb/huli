@@ -16,12 +16,15 @@ let seen = ''
 let launched = false
 let added = false
 let named = false
-// Nothing of what it prints goes to the log, which a public repository shows: it holds the code
-// and the computer's addresses.
+// How far it came, for a run that fails to tell where; never the code or the addresses.
+let stage = 'the daemon showed no code'
+// Nothing of what the daemon prints goes to the log, which a public repository shows: it holds
+// the code and the computer's addresses.
 child.stdout.on('data', (chunk) => {
   const text = chunk.toString()
   seen += text
-  const link = /\S+\/pair#\S+/.exec(seen)?.[0]
+  // The whole link: the line ends after it.
+  const link = /(\S+\/pair#\S+)\r?\n/.exec(seen)?.[1]
   if (link && !launched) {
     launched = true
     try {
@@ -41,9 +44,16 @@ child.stdout.on('data', (chunk) => {
       '-huliPair',
       link,
     ])
+    stage = 'the app was launched with the code, but never reached the daemon with it'
+    console.log('The daemon showed a code; the app was launched with it.')
   }
   if (!added && /Add this device\?/.test(seen)) {
     added = true
+    const verified = /Verification code: \d{3} \d{3}/.test(seen)
+    stage = 'the app used the code, and the device was not added'
+    console.log(
+      `The app used the code; adding it (${verified ? 'with' : 'WITHOUT'} a verification code).`,
+    )
     child.stdin.write('y\n')
   }
   if (added && !named && /Name: /.test(seen.slice(seen.indexOf('Add this device?')))) {
@@ -52,12 +62,12 @@ child.stdout.on('data', (chunk) => {
   }
 })
 const timer = setTimeout(() => {
-  console.error('No device paired within 3 minutes')
+  console.error(`No device paired within 3 minutes: ${stage}.`)
   child.kill()
   process.exit(1)
 }, 180_000)
 child.on('exit', (code) => {
   clearTimeout(timer)
-  console.log(code === 0 ? 'Paired.' : `kettu pair ended with ${code}`)
+  console.log(code === 0 ? 'Paired.' : `kettu pair ended with ${code}: ${stage}.`)
   process.exit(code ?? 1)
 })

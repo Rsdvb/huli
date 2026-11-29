@@ -5,6 +5,7 @@ import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import net from 'node:net'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import WebSocket from 'ws'
 import type { HostMethod } from '@shared/agent-host'
 import type { PortChannel } from '@shared/port-channel'
 import { deviceId } from '@shared/remote/device'
@@ -17,6 +18,7 @@ import {
   type DiscoveryRequestEvent,
 } from '@shared/remote/discovery'
 import { isHostAdminEvent, type HostAdminEvent } from '@shared/remote/host-admin'
+import { awaitWelcome, hello, openChannel } from '@shared/remote/link'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
 import { pair, type PairProgress } from '@shared/remote/pair'
 import { pairingCode, parsePairingLink, type PairingState } from '@shared/remote/pairing'
@@ -29,8 +31,10 @@ import { DiscoveryRequests } from './discovery'
 import { DeviceNotifications } from './notifications'
 import { PairingCodes } from './pairing'
 import { dial } from './dial'
+import { DirectListener } from './direct'
 import { RemoteServer, type RemoteServerOptions } from './server'
 import type { Transport } from '@shared/remote/transport'
+import { webSocketTransport } from '@shared/remote/websocket-transport'
 import { connectDevice, type TestDevice, type TestDeviceOptions } from './testing/device'
 import { memoryPorts, memoryTransports } from './testing/memory'
 
@@ -2210,5 +2214,75 @@ describe('a device of another account', () => {
     if (!('code' in next)) throw new Error('The host refused the exchange')
     await next.channel.send({ ...LAPTOP_HELLO, account: 'account-a' })
     await expect.poll(() => t.discoveryEvents.length).toBe(1)
+  })
+})
+
+// Huli: the phone app pairs and connects as the shared device side over a WebSocket to the direct
+// port's /channel, since React Native has no raw TCP; its Origin is the address it dials.
+describe('the phone app at the direct port, while the LAN web client is off', () => {
+  async function listen(t: Awaited<ReturnType<typeof setup>>) {
+    const direct = new DirectListener({
+      server: t.server,
+      changed: () => {},
+      log: () => {},
+      host: '127.0.0.1',
+      interfaces: () => ({}),
+      webRoot: null,
+    })
+    cleanups.push(async () => direct.stop())
+    await direct.apply({ enabled: true, web: false, port: 0, addresses: [] })
+    const status = direct.status
+    if (status.state !== 'listening') throw new Error(`The direct port is ${status.state}`)
+    const origin = `http://127.0.0.1:${status.port}`
+    return (): Promise<Transport> => {
+      const socket = new WebSocket(`ws://127.0.0.1:${status.port}/channel`, {
+        headers: { Origin: origin },
+      })
+      return webSocketTransport(socket as unknown as globalThis.WebSocket)
+    }
+  }
+
+  const PHONE = {
+    client: { kind: 'ios', version: '1.0.0', platform: 'iOS 26.1' },
+    device: { name: 'iPhone', model: 'iPhone 17 Pro' },
+  }
+
+  it('pairs with the code, both sides showing one verification code, then connects again', async () => {
+    const t = await setup()
+    const phoneDial = await listen(t)
+    t.openCode()
+    const waiting = await t.until(1, 'waiting')
+    const payload = waiting.state === 'waiting' ? parsePairingLink(waiting.link) : null
+    if (!payload) throw new Error('The code has no payload')
+    const key = await generateKeyPair()
+    const progress: PairProgress[] = []
+    const pairing = pair({ dial: phoneDial, payload, key, ...PHONE }, (state) =>
+      progress.push(state),
+    )
+
+    const asked = await t.until(1, 'confirm')
+    if (asked.state !== 'confirm') throw new Error('The owner was not asked')
+    expect(asked.code).toMatch(/^\d{6}$/)
+    expect(asked.device).toMatchObject({ name: 'iPhone', kind: 'ios' })
+    await expect.poll(() => progress.at(-1)).toEqual({ state: 'waiting', code: asked.code })
+    t.pairing.answer(1, { add: true, name: 'iPhone' })
+
+    const paired = await pairing
+    const id = await deviceId(key.publicKey)
+    expect(paired?.welcome).toMatchObject({ type: 'welcome', device: { id, name: 'iPhone' } })
+    expect(await t.until(1, 'added')).toMatchObject({ state: 'added', device: { id } })
+    paired!.opened.channel.close()
+    await expect.poll(() => t.server.online()).toEqual([])
+
+    // A paired phone comes back the same way, without the code.
+    const again = await openChannel(phoneDial, {
+      hostKey: payload.hostKey,
+      key,
+      hello: hello(PHONE.client, PHONE.device),
+    })
+    expect(await awaitWelcome(again, 5_000)).toMatchObject({
+      welcome: { type: 'welcome', device: { id } },
+    })
+    again.channel.close()
   })
 })

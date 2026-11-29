@@ -82,8 +82,13 @@ for _ in $(seq 1 120); do
 done
 node out/daemon/main.cjs status
 for attempt in 1 2 3; do
-  node tools/huli/ios/sim/pair.mjs "$UDID" | tee -a "$RESULTS/pair.log" && break
-  [ "$attempt" = 3 ] && exit 1
+  node tools/huli/ios/sim/pair.mjs "$UDID" 2>&1 | tee -a "$RESULTS/pair.log" && break
+  # What the app said, such as that it could not reach the computer.
+  xcrun simctl io "$UDID" screenshot "$RESULTS/pair-failed-$attempt.png" || true
+  if [ "$attempt" = 3 ]; then
+    cp -R "$KETTU_DAEMON_DATA/logs" "$RESULTS/daemon-logs" 2>/dev/null || true
+    exit 1
+  fi
   sleep 10
 done
 sleep 5

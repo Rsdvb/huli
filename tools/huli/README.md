@@ -3464,7 +3464,10 @@ And as the 2026-11-29 merge settled it:
   then offers 移除 on no other device and says to remove it on the computer; an older host, which
   names none and still lets it, keeps the button. Unpairing the phone still removes itself. The phone's waiting text names the verification code (`PairScreen.tsx`), which
   both sides derive from the handshake. The cleartext web client on the direct port needs
-  `direct.web`.
+  `direct.web`; its channel, a WebSocket at `/channel`, does not, since the phone has no raw TCP
+  and opens that WebSocket to pair and to connect (`web.ts` takes nothing else while the switch is
+  off). Kettu's gate refused every HTTP connection, which left the phone unable to reach the
+  computer without the relay; the simulator run could not pair.
 - Push (#3186, #3153, #3055, #3016, #3010, #3008, #3004): Kite's progress and waiting activities
   stay the one engine; Kettu's rich activity needs `activity.version`, which Kite's phone never
   sends. Its stale-turn and away catch-up limits, alert TTLs, `occurredAt` and `isJobValid` came
