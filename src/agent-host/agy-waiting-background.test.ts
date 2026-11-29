@@ -400,6 +400,49 @@ describe('Antigravity (agy) waiting on background tasks', () => {
     expect(agentReplies(window.entries(id)).every((entry) => !entry.streaming)).toBe(true)
   })
 
+  it("ends the turn's Live Activity progress while agy waits only on background work", async () => {
+    const { agy, host, window, id } = await openAgySession()
+    // The session as the host last told the devices' Live Activities of it, a second after a change.
+    const progress = () => {
+      const last = host.sent.findLast((message) => message.type === 'host:progress')
+      return last?.type === 'host:progress' ? last.sessions[id] : undefined
+    }
+    const waitFor = { timeout: 5_000 }
+
+    await window.request('sessions.queue', {
+      sessionId: id,
+      content: [{ type: 'text', text: 'Launch worker sub-agent' }],
+    })
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(1))
+    await agy.sendTool('call-sub', 'invoke_subagent', 'in_progress')
+    await agy.sendTool('call-sub', 'invoke_subagent', 'completed')
+    await agy.sendUsage()
+    await agy.sendText('Worker started.')
+    await vi.waitFor(
+      () => expect(progress()).toMatchObject({ phase: 'writing', endedAt: null }),
+      waitFor,
+    )
+    await agy.sendUsage()
+    await window.until(() => window.thread(id).session.waitingBackground === true)
+
+    // Between turns, as the desktop counts it: the activity ends as a finished turn's does.
+    await vi.waitFor(
+      () => expect(progress()).toMatchObject({ phase: 'done', endedAt: expect.any(Number) }),
+      waitFor,
+    )
+
+    // The wakeup is work of the turn's own again.
+    await agy.sendText('Worker finished with 0 errors.')
+    await window.until(() => window.thread(id).session.waitingBackground === false)
+    await vi.waitFor(
+      () => expect(progress()).toMatchObject({ phase: 'writing', endedAt: null }),
+      waitFor,
+    )
+
+    agy.finish('end_turn')
+    await window.untilStatus(id, 'ready')
+  })
+
   it('does not auto-steer or enter waitingBackground while a permission card waits for the user', async () => {
     const { agy, window, id } = await openAgySession()
 

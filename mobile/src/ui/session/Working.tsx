@@ -1,12 +1,14 @@
 // While a turn runs and nothing is being written: a softly pulsing line with how long it has run,
 // what it has added to the context and what it does now, its dots and pulse stepped on the step
 // clock (steps.ts) rather than redrawn on every frame.
+// Huli: while only background work runs on, a still line in its place says what runs.
 // And the button that brings a scrolled-up conversation back to its newest message.
 
 import { createContext, useContext, useEffect, useRef } from 'react'
 import {
   Animated,
   Easing,
+  Pressable,
   StyleSheet,
   Text,
   View,
@@ -29,6 +31,7 @@ import { GlassButton, useGlassMode } from '../Glass'
 import { StepOpacity } from '../StepMarks'
 import { stepsIn, useSteps } from '../steps'
 import { useSessionTokens } from './palette'
+import { motion } from '../tokens'
 
 /**
  * Whether the marks inside show on screen: false holds them still, as the working line's while the
@@ -107,16 +110,18 @@ function patternFrames(name: TurnDotPatternName): number[][] {
  * The running turn's mark: three by three dots acting out what the turn does now, the desktop's
  * patterns (@shared/turn-dots) played here from the phase this phone knows, never in step with the
  * desktop, a few steps a second. It holds still while `on` is false or its marks don't show, while
- * its screen is covered by another, and under Reduce Motion.
+ * its screen is covered by another, and under Reduce Motion; `still` draws its first step alone.
  */
 export function WorkingDots(props: {
   color: string
   size?: number
   phase?: string | null
   on?: boolean
+  still?: boolean
 }) {
   const shown = useContext(MarksShown)
-  const steps = useSteps((props.on ?? true) && shown)
+  const clock = useSteps((props.on ?? true) && shown && !props.still)
+  const steps = props.still ? null : clock
   const frames = patternFrames(turnDotPattern(props.phase))
   return (
     <View
@@ -212,6 +217,32 @@ export function WorkingRow(props: {
         </StepOpacity>
       )}
     </View>
+  )
+}
+
+/**
+ * Huli: while the session waits only on background work, the line at the conversation's end, as
+ * the desktop's: 「后台运行中 · 2 条命令」, its dots grey and still, as nothing of a turn runs. It
+ * opens the session's background tasks.
+ */
+export function BackgroundRow(props: { label: string; onPress(): void }) {
+  const { c } = useSessionTokens()
+  return (
+    <Pressable
+      onPress={props.onPress}
+      accessibilityRole="button"
+      accessibilityLabel={props.label}
+      accessibilityHint="查看后台任务"
+      style={({ pressed }) => [styles.row, { opacity: pressed ? motion.pressOpacity : 1 }]}
+    >
+      <WorkingDots color={c.textTertiary} phase="working" still />
+      <View style={styles.line}>
+        <Text style={[styles.label, { color: c.textSecondary }]} numberOfLines={1}>
+          {props.label}
+        </Text>
+      </View>
+      <Icon icon={G.right} size={12} color={c.textTertiary} weight="semibold" />
+    </Pressable>
   )
 }
 

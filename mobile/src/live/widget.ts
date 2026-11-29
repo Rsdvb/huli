@@ -9,7 +9,7 @@
 import { AppState } from 'react-native'
 import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import { HuliLive } from '../../modules/huli-live'
-import { needsYou, sessionTitle } from '../sessions'
+import { needsYou, sessionTitle, turnRuns } from '../sessions'
 
 const MAX_ROWS = 12
 
@@ -19,7 +19,7 @@ const RANK: Record<RowState, number> = { waiting: 0, running: 1, error: 2, done:
 
 function stateOf(s: SessionSummary): RowState {
   if (needsYou(s)) return 'waiting'
-  if (s.status === 'running' || s.status === 'starting') return 'running'
+  if (turnRuns(s)) return 'running'
   if (s.status === 'failed' || s.attention === 'error') return 'error'
   if (s.attention === 'unread') return 'done'
   return 'idle'

@@ -76,6 +76,7 @@ import {
   greeting,
   needsYou,
   sessionTitle,
+  turnRuns,
   withChildWaits,
 } from '../../sessions'
 import { isRunning as turnRunning } from '../../sessionMenu'
@@ -115,10 +116,6 @@ import {
 // The session screen beside the list is for a wide window only; a phone never loads it here, so
 // the conversation, the composer and their menus stay off the start's path.
 const SessionScreen = lazy(() => import('../session/[id]'))
-
-function isRunning(s: SessionSummary): boolean {
-  return s.status === 'running' || s.status === 'starting'
-}
 
 /** The agents of some sessions as small overlapping avatars, inside a line of the greeting. */
 function Inline(props: { agents: SessionSummary[] }) {
@@ -566,7 +563,7 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
     ).length + needingTasks.length
   // Only what is known to run now: a list not live says what ran when last heard of.
   const runningNow = live.filter(
-    (p) => !needsYou(p.session) && isRunning(p.session) && !staleOn(p.computer),
+    (p) => !needsYou(p.session) && turnRuns(p.session) && !staleOn(p.computer),
   )
   const subagents = useMemo(
     () => subagentCounts([...byComputer.values()].flatMap((v) => [...v.sessions.values()])),
