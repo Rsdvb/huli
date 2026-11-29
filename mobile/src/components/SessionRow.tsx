@@ -400,6 +400,7 @@ export const SessionRow = memo(function SessionRow(props: {
                       : stateColor(c, stateText.kind),
                   fontWeight: '500',
                 },
+                stateText.kind === 'background' && styles.shrink,
               ]}
               numberOfLines={1}
             >
