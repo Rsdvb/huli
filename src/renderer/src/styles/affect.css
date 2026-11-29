@@ -8661,11 +8661,18 @@ button.kettu-ctx__part-row:focus-visible {
 }
 .kettu-ctx__link-name {
   display: inline-flex;
+  flex-shrink: 0;
   align-items: center;
   gap: 7px;
+  white-space: nowrap;
 }
+/* Huli: the popover is narrower since its details fold away, so the hint gives way. */
 .kettu-ctx__link-hint {
+  min-width: 0;
+  overflow: hidden;
   font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .kettu-ctx__note--alert {
   padding-top: 6px;
