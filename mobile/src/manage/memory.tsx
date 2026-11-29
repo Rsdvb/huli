@@ -34,13 +34,17 @@ export async function memoryCall<T>(run: () => Promise<T>): Promise<T> {
   }
 }
 
-/** The scope as a route parameter: `global`, or the project's path. */
+/** The scope as a route parameter: `global`, `bot:<id>` for a Bot's, or the project's path. */
 export function scopeParam(scope: MemoryScope): string {
-  return scope.layer === 'global' ? 'global' : scope.project
+  if (scope.layer === 'global') return 'global'
+  return scope.layer === 'bot' ? `bot:${scope.botId}` : scope.project
 }
 
 export function scopeOf(param: string): MemoryScope {
-  return param === 'global' ? { layer: 'global' } : { layer: 'project', project: param }
+  if (param === 'global') return { layer: 'global' }
+  // A project's path is absolute, so it never starts so.
+  if (param.startsWith('bot:')) return { layer: 'bot', botId: param.slice(4) }
+  return { layer: 'project', project: param }
 }
 
 /** 「Claude Code · 3 分钟前」, or 「你 · …」 for the user's own entry. */
