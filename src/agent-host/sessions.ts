@@ -6317,14 +6317,16 @@ export class SessionManager {
           : {}),
       }
     }
+    const background = live.thread.session.waitingBackground === true
     this.emit(live, [{ op: 'session.update', changes: next }])
     // Huli: the session no longer waits for the sign-in, which its notice asked for.
     if (next.status !== undefined && next.status !== 'auth_required') {
       this.dropSignInNotice(live)
     }
-    if ('status' in next) {
-      this.refreshRelease(live)
-      // A wait for the user's answer, the turn's own or a subagent's, holds the stuck-turn watch.
+    if ('status' in next) this.refreshRelease(live)
+    // A wait for the user's answer, the turn's own or a subagent's, or the turn's on its background
+    // work alone, holds the stuck-turn watch.
+    if ('status' in next || background !== (live.thread.session.waitingBackground === true)) {
       const root = this.rootOf(live)
       if (root) this.stalls.waitChanged(root.id)
     }
@@ -17025,10 +17027,12 @@ export class SessionManager {
   ): { running: boolean; waiting: boolean; retrying: boolean } | null {
     const live = this.live.get(sessionId)
     if (!live) return null
-    const { status } = live.thread.session
+    const { status, waitingBackground } = live.thread.session
     const running = live.turn !== null && (status === 'running' || status === 'awaiting_permission')
+    // Antigravity's turn idle on background work alone (`waiting_background`) waits too.
     const waiting =
       status === 'awaiting_permission' ||
+      (status === 'running' && waitingBackground === true) ||
       waitingCount(live) > 0 ||
       this.workingSubagents(live).some((item) => item.waiting)
     return { running, waiting, retrying: retrying(live.thread) }

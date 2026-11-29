@@ -1,9 +1,10 @@
 // Huli: flags a running turn that has produced nothing for a while, so the user hears of a turn
 // that may be stuck instead of finding it hours later. Any update the agent sends counts as
 // output, a tool's progress too; the notices Kite writes itself, such as a retry's, do not, so a
-// request retried over and over still counts as silence. A turn that waits for the user's answer
-// is never flagged, and its silence counts from when the wait ended. A flag clears by itself once
-// output comes again; Keep waiting clears it and counts the silence from then.
+// request retried over and over still counts as silence. A turn that waits for the user's answer,
+// or only on its background work as Antigravity's does, is never flagged, and its silence counts
+// from when the wait ended. A flag clears by itself once output comes again; Keep waiting clears it
+// and counts the silence from then.
 
 import type { Stall } from '@shared/supervisor'
 import type { ThreadState } from '@shared/thread'
@@ -13,7 +14,7 @@ import type { MapperOutput } from './session-updates'
 export interface StallState {
   /** A turn runs. */
   running: boolean
-  /** The turn, or a subagent of it, waits for the user's answer. */
+  /** The turn, or a subagent of it, waits for the user's answer, or the turn on background work. */
   waiting: boolean
   /** Its latest update is a retry that has not gone through yet. */
   retrying: boolean
