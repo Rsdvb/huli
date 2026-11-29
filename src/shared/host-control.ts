@@ -8,7 +8,13 @@ import type { RuntimeAnswer } from './artifact-capabilities'
 import type { ArtifactImportResult } from './artifacts'
 import type { ArtifactExportFormat, ArtifactTypeInfo, ExportedFile } from './artifact-types'
 import type { AttachmentGrant } from './attachments'
-import type { BrowserForward, BrowserOriginAnswer, BrowserOriginDecision } from './browser'
+import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from './bots'
+import type {
+  BrowserForward,
+  BrowserOriginAnswer,
+  BrowserOriginDecision,
+  SessionBrowserTab,
+} from './browser'
 import type { ComputerApp, ComputerFrame, ComputerHold } from './computer-use'
 import type { ControlOutcome } from './control'
 import type { Locale } from './locale'
@@ -30,6 +36,7 @@ import type {
 } from './remote/discovery'
 import type { HostAdminEvent, HostAdminMethod, JoinedDevice, JoinedVia } from './remote/host-admin'
 import type {
+  ClientRelayNodes,
   HostPairingState,
   HostStatus,
   SshAddress,
@@ -41,7 +48,7 @@ import type { DirectAddress } from './remote/protocol'
 import type { ReportBuildResult, ReportRequest } from './report'
 import type { TerminalCall, TerminalCallAnswer } from './terminal-agent'
 import type { ClosedTerminal } from './terminal-idle'
-import type { RelayStatus } from './remote/relay-host'
+import type { RelayConnection, RelayRegionStatus, RelayStatus } from './remote/relay-host'
 import type { ProgressPhase } from './remote/push'
 import type {
   DirectSettings,
@@ -249,6 +256,8 @@ export type MainToHost =
   | { type: 'market-result'; callId: number; answer: MarketCallAnswer }
   // The answer to a host:trash-call: null once every path is in the trash, else why one is not.
   | { type: 'trash-result'; callId: number; error: string | null }
+  // `host:reveal-path` 的应答：主进程在本地文件管理器定位或打开路径是否成功。
+  | { type: 'reveal-path-result'; callId: number; ok: boolean }
   // The answer to a host:settings-call.
   | { type: 'settings-result'; callId: number; answer: SettingsCallAnswer }
   // Huli: the answer to a host:theme-call.
@@ -263,6 +272,10 @@ export type MainToHost =
   | { type: 'host:browser-origin-answer'; requestId: number; decision: BrowserOriginAnswer }
   // The user handed the session's page back after taking it over: the thread says for how long.
   | { type: 'host:browser-handed-back'; sessionId: string; durationMs: number }
+  // The host's own desktop window's browser tabs for one session; empty clears what main reported.
+  | { type: 'host:browser-tabs'; sessionId: string; tabs: SessionBrowserTab[] }
+  // Replaces every session's browser tabs reported by main (on host start/restart or window close).
+  | { type: 'host:browser-tabs-sync'; sessions: Record<string, SessionBrowserTab[]> }
   // The floating label's buttons and the stop shortcut, for the session holding the computer.
   | { type: 'host:computer-control'; sessionId: string; action: ComputerControlAction }
   // Where the window the holding session uses is now; answered by host:computer-frame.
@@ -277,6 +290,10 @@ export type MainToHost =
   // The plugin host is ready. In the desktop app its port travels in the transfer list; under
   // Node.js `socketPath` names the socket to connect to.
   | { type: 'host:plugin-port'; socketPath?: string }
+  // Result of a cross-computer Bot bridge call returned from main.
+  | { type: 'bot-remote-result'; callId: number; answer: BotRemoteAnswer }
+  // Remote host online/offline and session state updates forwarded from main to BotManager.
+  | { type: 'host:bot-remote-event'; event: BotRemoteEvent }
   | { type: 'host:shutdown' }
   /** Huli: main's own request of a host method, answered by host:main-answer. */
   | { type: 'host:main-call'; callId: number; method: string; params: unknown }
@@ -556,6 +573,10 @@ export type HostToMain =
   | { type: 'host:browser-ask-answer'; sessionId: string; outcome: ControlOutcome }
   // An agent's device tool call for the device host; answered by device-result.
   | { type: 'host:device-call'; callId: number; call: DeviceCall }
+  // Cross-computer Bot bridge calls routed through main's HostSessions; answered via bot-remote-result.
+  | { type: 'host:bot-remote-call'; callId: number; call: BotRemoteCall }
+  // Whether local Bots currently need remote host/session events forwarded from main.
+  | { type: 'host:bot-remote-events'; needed: boolean }
   // The turn of a session whose agent used a device ended: its devices are nobody's now.
   | { type: 'host:device-turn-ended'; sessionId: string }
   // An agent's terminal tool call for the terminal host; answered by terminal-result.
@@ -567,6 +588,8 @@ export type HostToMain =
   | { type: 'host:market-call'; callId: number; call: MarketCall }
   // Absolute paths for the system's trash, which only main reaches; answered by trash-result.
   | { type: 'host:trash-call'; callId: number; paths: string[] }
+  // 请求主进程在系统文件管理器中打开目录或高亮文件，仅桌面端支持，由 reveal-path-result 应答。
+  | { type: 'host:reveal-path'; callId: number; path: string; isDirectory: boolean }
   // Keeps a plugin's secret in the key store, or with a null value clears it; with a null key it
   // clears every secret of the plugin. Answered by plugin-secret-result, after host:market-keys.
   | {
@@ -744,6 +767,8 @@ export type MainToRemoteHost =
        * welcomes offer `remote.addReverseHost`. Absent, as under the daemon, they do not.
        */
       reverseHosts?: boolean
+      /** Initial outbound patch pace (ms) for connected remote hosts; 0 for foreground streaming. */
+      clientPaceMs?: number
     }
   // The answer to remote-host:open-port: the agent host's port travels in the transfer list, and
   // none comes while the agent host is not running. It answers remote-host:open-terminal-port the
@@ -776,9 +801,14 @@ export type MainToRemoteHost =
       /** The Ed25519 seed to sign in to the relay with, in base64. Never logged. */
       relayKey?: string
     }
-  // Use the Kettu relay turned on or off, or the owner's own relay chosen, changed or left, which
-  // `own` gives in place of the Kettu relay.
-  | { type: 'remote-host:relay'; enabled: boolean; own?: OwnRelayInit | null }
+  // Use the Kettu relay turned on or off, explicit official regions changed, or the owner's own
+  // relay chosen, changed or left.
+  | {
+      type: 'remote-host:relay'
+      enabled: boolean
+      own?: OwnRelayInit | null
+      regions?: string[] | null
+    }
   // Whether devices of the account find this host on the relay; off ends the open request.
   | { type: 'remote-host:discoverable'; enabled: boolean }
   // An answer to the discovery request `discoveryId`, with the name to add the device under and
@@ -817,6 +847,13 @@ export type MainToRemoteHost =
   | { type: 'remote-host:account'; account: string | null }
   // Retry on the relay: tries every relay now, a conflict included.
   | { type: 'remote-host:relay-retry' }
+  // Measures latency to every official relay region; answered by remote-host:relay-measured.
+  | { type: 'remote-host:relay-measure'; requestId: number }
+  // Updates the desktop client's preferred relay node for connecting to remote hosts.
+  | { type: 'remote-host:relay-preference'; preference: string }
+  // Measures latency to every official region and known own relay for the client; answered by
+  // remote-host:relay-measured.
+  | { type: 'remote-host:hosts-measure-relays'; requestId: number }
   // Remote access turned off: devices hear `remote_off` and nothing listens, while the
   // connections to other hosts go on. Answered by remote-host:stop-serving once the device files
   // are written for the last time, which main then reads and changes itself.
@@ -901,6 +938,8 @@ export type MainToRemoteHost =
   // The desktop app's user is at the computer: its screen unlocked and input in the last two
   // minutes. The daemon sends none, since it cannot tell.
   | { type: 'remote-host:presence'; present: boolean }
+  // Outbound patch pace (ms) requested from connected remote hosts (0 when visible, throttled when hidden).
+  | { type: 'remote-host:client-pace'; ms: number }
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
 
@@ -932,6 +971,10 @@ export interface RelayInit {
   relayToken?: string | null
   /** The owner's own relay, used in place of the Kettu relay; null or absent for none. */
   own?: OwnRelayInit | null
+  /** Explicit host-selected official relay region ids, or null/absent for automatic selection. */
+  regions?: string[] | null
+  /** Serialized client-side relay preference (`'auto'`, `'official:<id>'`, or `'own:<origin>'`). */
+  preference?: string
 }
 
 /** What the remote host reports to main, for Settings. */
@@ -955,6 +998,8 @@ export interface RemoteHostStatus {
   sshPort?: number | null
   /** Each relay the host signs in to and how it is doing; none while it signs in to none. */
   relays: RelayStatus[]
+  /** Every usable official region from the signed list with connection state and measured RTT. */
+  availableRelays?: RelayRegionStatus[]
   /** The owner's own relay while it is the one in use, as its `GET /v1` and pings say. */
   ownRelay?: OwnRelayStatus
 }
@@ -967,6 +1012,8 @@ export interface OwnRelayStatus {
   rtt: number | null
   /** It serves the web client, which a browser pairs on. */
   web: boolean
+  /** Independent connection state of the own relay socket. */
+  connection?: RelayConnection
 }
 
 /** Direct connections, as the remote host runs them. */
@@ -998,8 +1045,8 @@ export type RemoteHostToMain =
   | { type: 'remote-host:device-joined'; device: JoinedDevice; via: JoinedVia }
   // The answer to remote-host:add-reverse-host: this computer's device, or null when it could not.
   | { type: 'remote-host:reverse-host'; requestId: number; grant: ReverseGrant | null }
-  // The known hosts and their connections, whenever they change.
-  | { type: 'remote-host:hosts'; hosts: HostStatus[] }
+  // The known hosts, their connections, and client relay node snapshots, whenever they change.
+  | { type: 'remote-host:hosts'; hosts: HostStatus[]; relayNodes?: ClientRelayNodes }
   | { type: 'remote-host:host-pairing'; pairId: number; pairing: HostPairingState }
   // A port for a host's device session, which carries the host protocol; answered by
   // remote-host:host-port.
@@ -1019,6 +1066,7 @@ export type RemoteHostToMain =
       params: unknown
     }
   | { type: 'remote-host:events-flushed'; requestId: number }
+  | { type: 'remote-host:relay-measured'; requestId: number }
   | { type: 'remote-host:reset'; requestId: number }
   | { type: 'remote-host:stop-serving'; requestId: number }
   | { type: 'remote-host:stopped' }

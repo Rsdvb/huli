@@ -14,9 +14,9 @@ import {
   type PairingPayload,
 } from '@shared/remote/pairing'
 import { loadPlatformPrimitives } from '@shared/remote/primitives'
-import { devicePlatform, pageAddress } from './api'
+import { devicePlatform, pageAddress } from './browser-env'
+import { installStaleChunkReload, stripRefreshQueryParam } from './cache-refresh'
 import { browserDevice, deviceName } from './device-name'
-import { launchApp } from './launch'
 import { channelUrl, dialWebSocket } from '@shared/remote/link'
 import type { Paired, PairProgress } from '@shared/remote/pair'
 import type { PairingNotice } from './pairing-page'
@@ -34,9 +34,12 @@ function storage(kind: 'localStorage' | 'sessionStorage'): Storage | null {
   }
 }
 
+stripRefreshQueryParam()
+installStaleChunkReload()
+
 const settings = new WebSettings(storage('localStorage'))
 const browser = browserDevice(navigator.userAgent)
-const client = { kind: 'web', version: __KETTU_VERSION__, platform: browser.system || 'Web' }
+const client = { kind: 'web', version: __KETTU_VERSION__, platform: browser.platform }
 const root = document.getElementById('root')!
 
 window.kettu = {
@@ -44,6 +47,7 @@ window.kettu = {
   client: 'web',
   ...(__KETTU_HOSTED__ ? { hosted: true } : {}),
   ...(__KETTU_RELAY_BUILD__ ? { relayPage: true } : {}),
+  clientVersion: __KETTU_VERSION__,
   systemLocale: matchLocale(navigator.languages),
   settings: {
     get: async () => settings.get(),
@@ -98,6 +102,7 @@ async function showPairing(
 }
 
 async function showApp(device: WebDevice, paired: Paired | null): Promise<void> {
+  const { launchApp } = await import('./launch')
   let host = device.host!
   await launchApp(
     {

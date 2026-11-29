@@ -48,6 +48,7 @@ import {
   muteSession,
   pinSession,
   renameSession,
+  treeIds,
   unarchiveSession,
 } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -1266,28 +1267,46 @@ function useWorkAtStake(ids: readonly string[], open: boolean): WorkItem[] | nul
 }
 
 /**
- * Deletes one by one: their rows in sight turn to dust, and one whose delete fails comes back.
- * First asks about the worktrees no other session uses, since the host keeps them on delete and
- * no session would be left to ask from.
+ * Top-level targets in a multi-session delete: drops any session whose ancestor is also in `ids`,
+ * since deleting an ancestor already deletes its descendants on the host.
+ */
+function rootDeleteIds(ids: readonly string[], byId: Record<string, SessionSummary>): string[] {
+  const picked = new Set(ids)
+  return [...picked].filter((id) => {
+    let parentId = byId[id]?.parentId ?? null
+    while (parentId) {
+      if (picked.has(parentId)) return false
+      parentId = byId[parentId]?.parentId ?? null
+    }
+    return true
+  })
+}
+
+/**
+ * Deletes the picked sessions together: their rows in sight turn to dust and leave the list at
+ * once so the surrounding rows collapse without waiting on the host RPC, and any session whose
+ * delete fails comes back. First asks about worktrees no other session uses, since the host keeps
+ * them on delete and no session would be left to ask from.
  */
 async function deleteAll(ids: readonly string[]): Promise<void> {
   const { byId } = useSessionsStore.getState()
   const summaries = ids.flatMap((id) => (byId[id] ? [byId[id]] : []))
   await offerWorktreeRemoval(summaries, 'deleting')
   const dust = await dissolveRows(ids)
-  for (const [i, id] of ids.entries()) {
-    try {
-      await deleteSession(id)
-    } catch (error) {
-      dust.restore(ids.slice(i))
-      // Huli: the ones already gone wait in the recycle bin, with Undo.
-      const done = new Set(ids.slice(0, i))
-      binnedSessionsToast(summaries.filter((summary) => done.has(summary.id)))
-      throw error
-    }
-  }
-  // Huli: they wait in the recycle bin; Undo puts them back.
-  binnedSessionsToast(summaries)
+  const roots = rootDeleteIds(ids, useSessionsStore.getState().byId)
+  const { done, errors } = await settle(roots, (id) => {
+    const affected = treeIds(id)
+    return deleteSession(id, {
+      onRestore: () => {
+        markReturning(affected)
+        dust.restore(affected)
+      },
+    })
+  })
+  // Huli: the ones gone wait in the recycle bin; Undo puts them back.
+  const gone = new Set(done)
+  binnedSessionsToast(summaries.filter((summary) => gone.has(summary.id)))
+  if (errors.length > 0) throw errors[0]
 }
 
 /**

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { ArrowDown01Icon, ArrowRight01Icon, BotIcon } from '@hugeicons/core-free-icons'
+import { ArrowDown01Icon, ArrowRight01Icon, GitBranchIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import {
@@ -140,7 +140,7 @@ function BadgeCard({
           />
         }
       >
-        <Glyph icon={BotIcon} size={11} className="size-[11px]! text-tertiary" />
+        <Glyph icon={GitBranchIcon} size={11} className="size-[11px]! text-tertiary" />
         {count}
         {waiting ? (
           <span aria-hidden className="mx-px size-1.5 rounded-full bg-attention-dot" />
@@ -311,7 +311,7 @@ function SubagentItem({
         }
       >
         <span className="grid size-[22px] shrink-0 place-items-center rounded-tile bg-subtle text-secondary">
-          <Glyph icon={BotIcon} size={13} />
+          <Glyph icon={GitBranchIcon} size={13} />
         </span>
         <span className="flex min-w-0 flex-1 flex-col leading-[1.3]">
           <span className="truncate text-[13px] text-primary">

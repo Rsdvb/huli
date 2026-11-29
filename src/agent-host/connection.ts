@@ -32,6 +32,8 @@ import type {
 import type { RiskSubject } from './risk/classify'
 import type { SessionSandbox } from './sandbox/native'
 import type { Shell } from './command-safety'
+import type { AgySuggestMode } from './next-message'
+import type { MarkerSuggestStatus } from './next-message-marker'
 import type { MapperContext, MapperOutput } from './session-updates'
 
 /** Huli: an agent's own reading of a session's background processes. */
@@ -128,6 +130,15 @@ export interface SessionTarget {
    * when it lies elsewhere, is not there or is not text.
    */
   readProjectFile?(path: string): Promise<string | null>
+  /**
+   * 查询宿主是否已经登记或持久化了指定 `acpSessionId` 对应的子代理（即使它当前已从活跃内存卸载）。
+   */
+  hasSubagent?(acpSessionId: string): boolean
+  /**
+   * 在向父进程重新加载历史子代理前，按需将该子代理从本地持久化存储恢复到活跃内存并注册目标，
+   * 确保增量更新接续既有历史位置且不重复回放旧消息。
+   */
+  prepareSubagent?(acpSessionId: string): Promise<void>
 }
 
 export interface ConnectionHooks {
@@ -218,6 +229,8 @@ export interface AgentInit {
     rewindFiles?: boolean
     /** Browses and switches native branches inside a single session (Pi). */
     branches?: boolean
+    /** Grants extra directories outside `cwd` when opening or resuming a session. */
+    additionalDirectories?: boolean
     /** MCP servers over HTTP, which the artifacts service needs. */
     mcpHttp: boolean
     /** MCP servers over the older SSE transport. */
@@ -245,6 +258,8 @@ export interface SessionSetup {
 /** A session the agent opened, with its own id for it. */
 export interface OpenedSession extends SessionSetup {
   sessionId: string
+  /** The ids of the prompts copied into a fork, by the ids they had, where the fork gave them new ones. */
+  refs?: Record<string, string>
 }
 
 export interface ListedSession {
@@ -277,6 +292,17 @@ export class AgentRequestError extends Error {
   ) {
     super(message)
     this.name = 'AgentRequestError'
+  }
+}
+
+/**
+ * The agent's own history does not hold the prompt a rewind names — either it never reached the
+ * agent (for example, a turn that failed before being recorded) or history changed outside Kettu.
+ */
+export class RewindPointMissingError extends AgentRequestError {
+  constructor(message: string, code: number | null = null, data?: unknown) {
+    super('agent_error', message, code, data)
+    this.name = 'RewindPointMissingError'
   }
 }
 
@@ -491,6 +517,8 @@ export interface PromptResult {
   models: ModelTokens[]
   /** Huli: why the model refused the turn, for a turn that ended in a refusal. */
   refusal?: TurnRefusal
+  /** Next-message suggestion extracted from a hidden reply-tail marker (`<!--kettu-next: ...-->`). */
+  markerSuggestion?: { text: string | null; status: MarkerSuggestStatus }
 }
 
 /** What Kettu opens a session no thread shows for. */
@@ -532,6 +560,12 @@ export interface SessionOptions {
    * handed over the way the guide and memory are, and ahead of its prompts in the cases they are.
    */
   role?: string
+  /** Multi-directory workspace context block injected alongside Kettu's guide, memory, and role. */
+  workspace?: string
+  /** Bot main conversation context block (role, memory, authorized targets, active work). */
+  botContext?: string
+  /** Extra authorized directories outside `cwd` granted to this session. */
+  additionalDirectories?: readonly string[]
   /**
    * Kettu's guide and memory worded for an agent with `systemPromptAppend`, which adds them to the
    * system prompt of a session it starts; the agent keeps them with the session, so only
@@ -582,10 +616,17 @@ export interface SessionOptions {
    * agy's flag, which would otherwise cost a restart right after `session/new`.
    */
   fullAccess?: boolean
+  /** Antigravity next-message suggestion route chosen for this attach, persisted on `session/new`. */
+  agySuggestRoute?: AgySuggestMode
   /** The session already has a fixed title, so the agent does not need to generate one. */
   titled?: boolean
   /** Native branch leaf id to restore when reopening or reconnecting the session (Pi). */
   branchLeafId?: string | null
+  /**
+   * Enforce Kettu's permission gate on every tool call (used for Routines and workflow steps on
+   * harnesses such as Pi that enforce tool permissions through Kettu's extension hook).
+   */
+  enforcePermissions?: boolean
 }
 
 /** Huli: the MCP servers a session's agent has, as it reports them, and what it can do with them. */
@@ -667,6 +708,15 @@ export interface AgentConnection {
   newSession(cwd: string, options?: SessionOptions): Promise<OpenedSession>
   /** Opens a session again, replaying its history to its target. */
   loadSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
+  /**
+   * 在独立临时子进程中按需单条回放已结束的历史子代理（不挂入父会话进程、不级联加载其下级子代理）；
+   * 调用方完成回放并落盘后应立即调用 `closeSession(sessionId)` 回收临时进程。
+   */
+  loadStandaloneSubagent?(
+    sessionId: string,
+    cwd: string,
+    options?: SessionOptions,
+  ): Promise<SessionSetup>
   /** Opens a session again without replaying its history. */
   resumeSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
   /** A new session that starts from this one, up to `point` for an agent with `forkAtMessage`. */

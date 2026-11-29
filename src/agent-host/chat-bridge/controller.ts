@@ -385,7 +385,8 @@ export class ChatController {
   // ---- Sessions
 
   private async sessions(): Promise<SessionSummary[]> {
-    const all = await this.deps.host.request('sessions.list', {})
+    // Without `since` the list is always whole.
+    const all = (await this.deps.host.request('sessions.list', {})) as SessionSummary[]
     return all.filter(
       (session) =>
         session.parentId === null &&

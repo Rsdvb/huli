@@ -557,6 +557,29 @@
         "accepted": "已从全局记忆里忘掉",
         "declined": "留着了"
       }
+    },
+    "botProposal": {
+      "remember": {
+        "action": "记一条到 Bot 记忆",
+        "allow": "记住",
+        "deny": "不记",
+        "accepted": "已记进 Bot 记忆",
+        "declined": "没有记"
+      },
+      "update": {
+        "action": "改一条 Bot 记忆",
+        "allow": "改",
+        "deny": "不改",
+        "accepted": "已改好 Bot 记忆",
+        "declined": "没有改"
+      },
+      "forget": {
+        "action": "忘掉一条 Bot 记忆",
+        "allow": "忘掉",
+        "deny": "留着",
+        "accepted": "已从 Bot 记忆里忘掉",
+        "declined": "留着了"
+      }
     }
   },
   "computerBar": {
@@ -763,6 +786,19 @@
     "handoff": "已接力到 <title>{{title}}</title>",
     "handoffMissing": "已接力到一个新会话"
   },
+  "remoteDelegation": {
+    "delegatedTo": "已派发到 {{host}}",
+    "statusStopped": "已停止",
+    "hostOffline": "已离线",
+    "reportFinished": "{{host}} 上的 {{agent}} 做完了",
+    "reportStopped": "{{host}} 上的 {{agent}} 已停止",
+    "reportFailed": "{{host}} 上的 {{agent}} 出错了",
+    "openSession": "打开 {{host}} 上的 {{title}}",
+    "authRequired": "目标电脑上的 {{agent}} 需要登录",
+    "failedGeneric": "目标电脑上的派发会话执行失败",
+    "sessionRemoved": "目标会话在完成前已被移除",
+    "hostDisconnected": "与 {{host}} 的配对在任务完成前已移除"
+  },
   "handoff": {
     "menu": "接力到新会话",
     "asked": "正在写交接摘要，写好后会开一个新会话接着做",
@@ -866,15 +902,37 @@
   "changes": {
     "label": "改动",
     "files_other": "{{count}} 个文件有改动",
+    "repositories_other": "{{count}} 个仓库",
+    "otherGroup": "其他",
+    "collapseCard": "收起改动列表",
+    "expandCard": "展开改动列表",
+    "collapseGroup": "收起 {{name}}",
+    "expandGroup": "展开 {{name}}",
+    "groupFiles_other": "{{count}} 个文件",
     "undo": "撤销更改",
     "undone": "已撤销",
     "alreadyUndone": "这一轮的文件改动已撤销",
     "undoBusy": "会话运行中，结束后可撤销",
     "review": "查看",
+    "reviewRepo": "查看 {{repo}} 的改动",
     "commit": "提交并创建 PR",
+    "commitShort": "提交",
+    "commitRepo": "提交 {{repo}} 的改动",
     "more_other": "再显示 {{count}} 个文件",
     "fewer": "收起",
     "openInFiles": "在文件面板中打开"
+  },
+  "workspace": {
+    "title": "会话工作区",
+    "chip_other": "{{name}} + {{count}} 个目录",
+    "writable": "可写",
+    "readOnly": "只读",
+    "primary": "主目录 cwd",
+    "insideCwd": "主目录内",
+    "granted": "已授权",
+    "notGranted": "未授权",
+    "cwdOnlyHint": "{{agent}} 仅支持访问主工作目录（cwd），外部额外目录不会授予其沙箱。",
+    "acpDependsHint": "外部额外目录授权取决于 {{agent}} 的 ACP 适配器是否声明支持。"
   },
   "undoTurn": {
     "title": "撤销本轮更改",
@@ -883,6 +941,8 @@
     "applying": "正在撤销…",
     "recheck": "重新核对",
     "applied_other": "已撤销 {{count}} 个文件的改动",
+    "groupFiles_other": "{{count}} 个文件",
+    "groupConflicts_other": "{{count}} 处冲突",
     "alreadyUndone": "这一轮的文件改动已经撤销过了。",
     "noChanges": "这一轮没有可撤销的文件改动记录。",
     "errorTitle": "无法撤销本轮更改",
@@ -1197,7 +1257,7 @@
       "worktreeHint": "需求在自己的工作树和分支上进行。",
       "worktreeNote": "需求在自己的工作树里进行，从 <base>{{base}}</base> 切出新分支，发出时由 Kettu 起名。",
       "textOnly": "需求只能是文字：去掉附件后再发出。",
-      "stepAgents": "工作流的步骤只能由 Claude Code 和 Codex 的智能体来做：请选其中一个。",
+      "stepAgents": "工作流的步骤只能由 Claude Code、Codex 和 Pi 的智能体来做：请选其中一个。",
       "previewFoot": "Pace：{{pace}} · Auto 的步骤开始时才选人"
     },
     "signInFirst": "先登录 {{agent}}",
@@ -1367,7 +1427,9 @@
     "outline": {
       "label_other": "大纲，{{count}} 条消息",
       "noText": "没有文字",
-      "matches_other": "{{count}} 处"
+      "matches_other": "{{count}} 处",
+      "copyPrompt": "复制提示词",
+      "copiedPrompt": "已复制提示词"
     },
     "jump": {
       "label": "跳到最新",
@@ -1448,6 +1510,11 @@
     "download": "下载",
     "diagram": "图表",
     "diagramFailed": "无法绘制这个图表。",
+    "drawingDiagram": "正在绘制流程图…",
+    "drawingSvg": "正在绘制 SVG…",
+    "showSource": "查看源码",
+    "hideSource": "收起源码",
+    "toggleBackdrop": "切换浅色纸底",
     "copyLatex": "复制 LaTeX",
     "copyMarkdown": "复制为 Markdown",
     "downloadCsv": "下载 CSV",
@@ -1682,6 +1749,18 @@
     "new": "新工作树",
     "localTrigger": "本地 · <name>{{branch}}</name>",
     "newTrigger": "工作树 · <name>{{branch}}</name>",
+    "newMultiTrigger_other": "新工作树 · {{count}} 个仓库",
+    "reposHeading": "工作树仓库",
+    "reposCount": "{{selected}} / {{total}}",
+    "selectAllRepos": "全选",
+    "clearRepos": "清空",
+    "cwdSuffix": "(cwd)",
+    "defaultLimitHint": "≤ 8 个仓库时默认全选",
+    "sameBranch": "同名分支",
+    "plainFolderShareHint": "仓库外的顶层文件通过链接共享，修改会影响所有会话。",
+    "selectAtLeastOneRepo": "请至少选择一个仓库以创建工作树。",
+    "noteMultiAuto_other": "为 {{count}} 个仓库创建任务文件夹并切出同名新分支，发出时由 Kettu 起名。",
+    "noteMultiNamed_other": "为 {{count}} 个仓库创建任务文件夹并切出 <branch/>。",
     "localWorks": "在项目文件夹里的 <name>{{branch}}</name> 上工作",
     "localHint": "这个项目的别的会话改的是同一批文件。选新工作树，这个会话就有自己的分支和文件夹。",
     "switchBranch": "切换分支",
@@ -1948,7 +2027,7 @@
       "codex": "Codex"
     },
     "everyAgent": "所有智能体",
-    "stepAgents": "Claude Code 和 Codex",
+    "stepAgents": "Claude Code、Codex 和 Pi",
     "visibleTo": "谁能看到",
     "asBefore": "和之前一样",
     "adds": "会加",
@@ -2142,6 +2221,26 @@
     "removeQuote": "去掉引用",
     "seconds": "{{n}} 秒",
     "by": "由 {{agent}} 回答"
+  },
+  "genui": {
+    "waiting": "等待确认",
+    "dismiss": "暂不配置",
+    "reset": "重置默认",
+    "submitted": "已提交",
+    "dismissed": "已跳过",
+    "expand": "展开参数",
+    "collapse": "收起",
+    "viewParams": "查看参数",
+    "hideParams": "收起",
+    "searchTable": "搜索表格…",
+    "filterAll": "全部",
+    "selectAll": "全选",
+    "emptyTable": "无匹配数据",
+    "copied": "已复制到剪贴板",
+    "copyFailed": "复制失败",
+    "promoteArtifact": "升格为 Artifact",
+    "promotingArtifact": "保存中…",
+    "openArtifact": "打开 Artifact"
   },
   "quota": {
     "out": "{{limit}}已用完 · {{time}} 恢复",

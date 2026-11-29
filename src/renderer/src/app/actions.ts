@@ -5,7 +5,7 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import type { GroupRunStart } from '@shared/run-groups'
-import type { AgentId, UserContent } from '@shared/thread'
+import { stripLegacyBotContext, type AgentId, type UserContent } from '@shared/thread'
 import type { SandboxChoice } from '@shared/sandbox'
 import {
   clearDraft,
@@ -251,7 +251,7 @@ export async function createSession(
   options: OptionValues | null = null,
   preparedId: string | null = null,
   paneId: string = newSessionAt() ?? '',
-  worktree: { base: string; branch?: string } | null = null,
+  worktree: { base: string; branch?: string; repositories?: string[] } | null = null,
   profileId?: string | null,
   sandbox?: SandboxChoice,
   role: string | null = null,
@@ -390,7 +390,7 @@ export async function editFromMessage(sessionId: string, entryId: string): Promi
     ...attachmentContent(held),
   ]
   const { content } = await host('sessions.rewind', { sessionId, entryId, draft })
-  const rawMessage = promptText(content)
+  const rawMessage = stripLegacyBotContext(promptText(content))
   const parsedArtifacts = splitAttachedArtifactsPrompt(rawMessage)
   const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : rawMessage
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
@@ -429,7 +429,7 @@ export async function rewindToMessage(sessionId: string, entryId: string): Promi
 /** Put back: the turns an edit set aside return, and the composer holds what it did before it. */
 export async function putBackRewound(sessionId: string): Promise<void> {
   const { draft } = await host('sessions.putBack', { sessionId })
-  const raw = promptText(draft)
+  const raw = stripLegacyBotContext(promptText(draft))
   const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
   const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
   const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
@@ -506,7 +506,7 @@ export async function takeReturnedMessages(
   }
   for (const { sessionId, content } of messages) {
     const draft = sessionId ?? NEW_SESSION_DRAFT
-    const raw = promptText(content)
+    const raw = stripLegacyBotContext(promptText(content))
     const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
     const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
     const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
@@ -571,7 +571,7 @@ export function startNewSession(
   prompt: UserContent[],
   options: OptionValues | null,
   preparedId: string | null = null,
-  worktree: { base: string; branch?: string } | null = null,
+  worktree: { base: string; branch?: string; repositories?: string[] } | null = null,
   profileId?: string | null,
   sandbox?: SandboxChoice,
   role: string | null = null,
@@ -774,16 +774,32 @@ export async function renameSession(sessionId: string, title: string | null): Pr
   await host('sessions.rename', { sessionId, title })
 }
 
-/** Removing it from the list takes it off screen too, through `followShownSession`. */
-export async function deleteSession(sessionId: string): Promise<void> {
-  await host('sessions.delete', { sessionId })
-  forgetSession(sessionId)
-  forgetDraft(sessionId)
-  setDraftArtifactAttachments(sessionId, [])
-  setDraftBrowserAnnotations(sessionId, [])
-  dropAttachments(sessionId)
-  useSessionsStore.getState().remove(sessionId)
-  closeSessionInSplit(sessionId)
+/**
+ * Deletes the session and its descendants. Its row leaves at once, and its view with it through
+ * `followShownSession`; the host deletes it behind, and a failure brings it back.
+ */
+export async function deleteSession(
+  sessionId: string,
+  options?: { onRestore?: () => void },
+): Promise<void> {
+  const removed = treeIds(sessionId)
+  const settle = useSessionsStore.getState().deleteNow(sessionId)
+  try {
+    await host('sessions.delete', { sessionId })
+  } catch (error) {
+    options?.onRestore?.()
+    settle(false)
+    throw error
+  }
+  settle(true)
+  for (const id of removed) {
+    forgetSession(id)
+    forgetDraft(id)
+    setDraftArtifactAttachments(id, [])
+    setDraftBrowserAnnotations(id, [])
+    dropAttachments(id)
+    closeSessionInSplit(id)
+  }
 }
 
 /** A session the host removed: off the list, its replica dropped and its draft cleared. */

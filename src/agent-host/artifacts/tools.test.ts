@@ -633,4 +633,124 @@ describe('deleting a comment thread', () => {
     expect(remaining.map((t) => t.id)).toEqual([second.id])
     await expect(store.deleteThread(id, first.id)).rejects.toMatchObject({ code: 'not_found' })
   })
+
+  it('deletes individual unsent comments, notifies watchers, restores sent state, and refuses sent/agent history', async () => {
+    const id = await create({ html: '<h1>Title</h1><p>Body</p>' })
+    const anchor = {
+      version: 1,
+      path: 'index.html',
+      page: null,
+      offset: 14,
+      tag: 'p',
+      text: 'Body',
+      missing: false,
+    }
+    const thread = await store.addThread(id, {
+      anchor,
+      author: { person: 'owner', session: null },
+      body: 'First sent comment',
+    })
+    await store.markSent(id, [thread.id], caller.sessionId)
+    await store.reply(id, thread.id, {
+      author: { person: 'owner', session: caller.sessionId },
+      body: 'Agent reply',
+    })
+    await store.reply(id, thread.id, {
+      author: { person: 'owner', session: null },
+      body: 'Unsent follow-up 1',
+    })
+    const withFollowUps = await store.reply(id, thread.id, {
+      author: { person: 'owner', session: null },
+      body: 'Unsent follow-up 2',
+    })
+    expect(isPending(withFollowUps)).toBe(true)
+    expect(withFollowUps.comments.map((c) => [c.n, c.sentAt !== null])).toEqual([
+      [0, true],
+      [1, false],
+      [2, false],
+      [3, false],
+    ])
+
+    await expect(store.deleteComment(id, thread.id, 0)).rejects.toMatchObject({
+      reason: 'conflict',
+    })
+    await expect(store.deleteComment(id, thread.id, 1)).rejects.toMatchObject({
+      reason: 'conflict',
+    })
+
+    const notified: string[] = []
+    const deps = (
+      store as unknown as { deps: { comments?: (ports: Iterable<string>, id: string) => void } }
+    ).deps
+    const prevComments = deps.comments
+    deps.comments = (_ports, artifactId) => {
+      notified.push(artifactId)
+    }
+    store.watch(id, 'port-1')
+    try {
+      const afterOne = await store.deleteComment(id, thread.id, 2)
+      expect(afterOne).not.toBeNull()
+      expect(isPending(afterOne!)).toBe(true)
+      expect(afterOne!.comments.map((c) => c.n)).toEqual([0, 1, 3])
+
+      const afterAll = await store.deleteComment(id, thread.id, 3)
+      expect(afterAll).not.toBeNull()
+      expect(isPending(afterAll!)).toBe(false)
+      expect(afterAll!.sentTo).toBe(caller.sessionId)
+
+      const solo = await store.addThread(id, {
+        anchor,
+        author: { person: 'owner', session: null },
+        body: 'Single unsent draft',
+      })
+      const removedThread = await store.deleteComment(id, solo.id, 0)
+      expect(removedThread).toBeNull()
+      expect((await store.threads(id)).map((t) => t.id)).toEqual([thread.id])
+    } finally {
+      store.unwatch(id, 'port-1')
+      deps.comments = prevComments
+    }
+
+    expect(notified).toEqual([id, id, id, id])
+  })
+
+  it('treats null optional arguments as omitted across artifact tools', async () => {
+    const created = await tools.call(caller, 'create_artifact', {
+      title: 'Null optional test',
+      html: '<p>Hello</p>',
+      files: null,
+      capabilities: null,
+      note: null,
+    })
+    expect(created.isError).toBeUndefined()
+    const id = (created.structuredContent as { id: string }).id
+
+    const read = await tools.call(caller, 'read_artifact', {
+      id,
+      version: null,
+      path: null,
+      offset: null,
+      limit: null,
+    })
+    expect(read.isError).toBeUndefined()
+
+    const updated = await tools.call(caller, 'update_artifact', {
+      id,
+      base_version: 1,
+      html: null,
+      files: null,
+      edits: [{ path: null, old_text: 'Hello', new_text: 'World' }],
+      capabilities: null,
+      canvas: null,
+      title: null,
+      note: null,
+    })
+    expect(updated.isError).toBeUndefined()
+
+    const listed = await tools.call(caller, 'list_artifacts', { query: null, limit: null })
+    expect(listed.isError).toBeUndefined()
+
+    const comments = await tools.call(caller, 'read_comments', { id, resolved: null })
+    expect(comments.isError).toBeUndefined()
+  })
 })

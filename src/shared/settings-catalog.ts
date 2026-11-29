@@ -25,7 +25,6 @@ import {
   RUNNING_SENDS,
   ZOOM_LEVELS,
   type SidebarPage,
-  type RelayChoice,
   type SettingsFile,
   type SettingsPatch,
 } from './settings'
@@ -126,7 +125,7 @@ export interface SettingOption {
 /** A setting a plugin declares, as the catalog lists it: its words are the plugin's own. */
 export interface CatalogPluginSetting {
   key: string
-  type: 'boolean' | 'string' | 'select' | 'secret'
+  type: 'boolean' | 'string' | 'select' | 'secret' | 'url'
   title: string
   description?: string
   options?: readonly { value: string; title: string }[]
@@ -1122,6 +1121,16 @@ const ENTRIES = {
     kind: 'list',
     on: (ctx) => ctx.desktop && ctx.cloud,
   },
+  'hosts.relay-nodes': {
+    section: 'hosts',
+    row: 'relay-nodes',
+    group: 'hosts.relayNodes.group',
+    name: 'hosts.relayNodes.group',
+    description: 'hosts.relayNodes.description',
+    keywords: 'hosts.relayNodes.keywords',
+    part: 'desktop',
+    kind: 'info',
+  },
   // The web client's own page: the host that served it, and this browser's name there.
   'hosts.web-host': {
     section: 'hosts',
@@ -1769,6 +1778,43 @@ const ENTRIES = {
       WORKING_STEP_LIMITS.map((n) => ({ value: n, label: { text: String(n) } })),
     ),
   },
+  'agents.bots-manage': {
+    section: 'agents',
+    row: 'bots-manage',
+    group: 'agents.bots.group',
+    name: 'agents.bots.manage.name',
+    description: 'agents.bots.manage.description',
+    keywords: 'agents.bots.keywords',
+    part: 'host',
+    kind: 'list',
+  },
+  'agents.bots-max-concurrent': {
+    section: 'agents',
+    row: 'bots-max-concurrent',
+    group: 'agents.bots.group',
+    name: 'agents.bots.maxConcurrent.name',
+    description: 'agents.bots.maxConcurrent.description',
+    keywords: 'agents.bots.keywords',
+    part: 'host',
+    access: 'raise',
+    warning: 'agentSettings.warning.startedLimits',
+    kind: 'number',
+    min: 1,
+    max: 50,
+    get: (file) => file.bots.maxConcurrent,
+    patch: (value) => ({ bots: { maxConcurrent: Number(value) } }),
+  },
+  'agents.bots-allow-handoff': {
+    section: 'agents',
+    row: 'bots-allow-handoff',
+    group: 'agents.bots.group',
+    name: 'agents.bots.allowHandoff.name',
+    description: 'agents.bots.allowHandoff.description',
+    keywords: 'agents.bots.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('bots', 'allowAgentHandoff', (file) => file.bots.allowAgentHandoff),
+  },
 
   // ---- Manager mode (Huli): its roster and choices, the user's alone; agents never change them.
   'manager.scope': {
@@ -2275,6 +2321,21 @@ const ENTRIES = {
     get: (file) => file.remote.direct.enabled,
     patch: (value) => ({ remote: { direct: { enabled: value === true } } }),
   },
+  'remote.direct-web': {
+    section: 'remote',
+    row: 'direct-web',
+    group: 'remote.direct.group',
+    name: 'remote.direct.web.name',
+    description: 'remote.direct.web.description',
+    keywords: 'remote.direct.web.keywords',
+    part: 'host',
+    access: 'ask',
+    warning: 'agentSettings.warning.directWeb',
+    kind: 'switch',
+    options: ON_OFF,
+    get: (file) => file.remote.direct.web,
+    patch: (value) => ({ remote: { direct: { web: value === true } } }),
+  },
   'remote.direct-port': {
     section: 'remote',
     row: 'direct-port',
@@ -2341,21 +2402,26 @@ const ENTRIES = {
     section: 'remote',
     row: 'relay',
     group: 'remote.groups.relay',
-    name: 'remote.relay.group',
-    description: 'remote.relay.groupDescription',
+    name: 'remote.relay.official.name',
+    description: 'remote.relay.official.description',
     keywords: 'remote.relay.keywords',
     part: 'host',
     access: 'ask',
     warning: 'agentSettings.warning.relay',
-    kind: 'choice',
-    // Your own relay is chosen once its check passed, which Use this relay runs.
-    options: (ctx) =>
-      choices(
-        ctx.cloud ? ['kettu', 'own', 'off'] : ['own', 'off'],
-        (value) => `remote.relay.choice.${value}.name`,
-      ),
-    get: (file) => file.remote.relay,
-    patch: (value) => ({ remote: { relay: value as RelayChoice } }),
+    on: (ctx) => ctx.cloud,
+    ...flag('remote', 'relay', (file) => file.remote.relay),
+  },
+  'remote.own-relay': {
+    section: 'remote',
+    row: 'own-relay',
+    group: 'remote.groups.relay',
+    name: 'remote.relay.own.toggleName',
+    description: 'remote.relay.own.toggleDescription',
+    keywords: 'remote.relay.keywords',
+    part: 'host',
+    access: 'ask',
+    warning: 'agentSettings.warning.relay',
+    ...flag('remote', 'ownRelayEnabled', (file) => file.remote.ownRelayEnabled),
   },
   'remote.relay-regions': {
     section: 'remote',
@@ -2457,7 +2523,7 @@ const ENTRIES = {
     name: 'advanced.logs.name',
     description: 'advanced.logs.description',
     keywords: 'advanced.logs.keywords',
-    part: 'desktop',
+    part: 'host',
     kind: 'action',
   },
   'advanced.record-steps': {
@@ -2477,7 +2543,7 @@ const ENTRIES = {
     name: 'advanced.detailedRecords.name',
     description: 'advanced.detailedRecords.description',
     keywords: 'advanced.detailedRecords.keywords',
-    part: 'desktop',
+    part: 'host',
     kind: 'info',
     get: (file) => file.diagnostics.verboseUntil !== null,
   },
@@ -2512,6 +2578,18 @@ const ENTRIES = {
   },
 
   // ---- About
+  // Browser-only action to pull fresh static web assets without clearing pairing or sign-in state.
+  'about.web-cache': {
+    section: 'about',
+    row: 'web-cache',
+    group: 'about.groups.web',
+    name: 'about.webCache.name',
+    description: 'about.webCache.description',
+    keywords: 'about.webCache.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: () => false,
+  },
   'about.update': {
     section: 'about',
     row: 'update',

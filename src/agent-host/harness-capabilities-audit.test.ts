@@ -19,7 +19,6 @@ const DIRECT_LIMITS_HARNESSES = new Set<HarnessId>([
   'claude-code',
   'codex',
   'opencode',
-  'antigravity',
   'grok',
   'mistral-vibe',
   'copilot',
@@ -72,6 +71,14 @@ describe('harness capability matrix vs agent-host registries', () => {
       expect(entry.status).toBe('supported')
       expect(entry.gapReason).toBeUndefined()
     }
+
+    expect(ANTIGRAVITY.limitsReason).toBe('vendor-disallows')
+    expect(HARNESS_CAPABILITIES.antigravity.planLimits).toEqual({
+      status: 'unavailable',
+      gapReason: 'upstream',
+      note: 'limitsVendorDisallows',
+    })
+    expect(HARNESS_CAPABILITIES.antigravity.usageHistory).toEqual({ status: 'supported' })
   })
 
   it('matches workflowsAndRoutines against STEP_HARNESSES and ROUTINE_HARNESSES', () => {
@@ -174,5 +181,35 @@ describe('harness capability matrix vs agent-host registries', () => {
       status: 'unavailable',
       gapReason: 'upstream',
     })
+  })
+
+  it('matches additionalDirectories support across native and ACP harnesses', () => {
+    expect(HARNESS_CAPABILITIES['claude-code'].additionalDirectories).toEqual({
+      status: 'supported',
+    })
+    expect(HARNESS_CAPABILITIES.codex.additionalDirectories).toEqual({
+      status: 'supported',
+    })
+    for (const native of ['opencode', 'pi', 'cline', 'deepseek'] as const) {
+      expect(HARNESS_CAPABILITIES[native].additionalDirectories).toEqual({
+        status: 'unavailable',
+        gapReason: 'upstream',
+      })
+    }
+    // Huli: Doubao's CLI has a protocol of its own, which takes no further folders.
+    expect(HARNESS_CAPABILITIES.doubao.additionalDirectories).toEqual({
+      status: 'unavailable',
+      gapReason: 'upstream',
+    })
+    for (const def of catalog) {
+      if (
+        ['claude-code', 'codex', 'opencode', 'pi', 'cline', 'deepseek', 'doubao'].includes(def.id)
+      )
+        continue
+      expect(HARNESS_CAPABILITIES[def.id].additionalDirectories).toEqual({
+        status: 'partial',
+        note: 'dependsOnAcpAdapter',
+      })
+    }
   })
 })

@@ -19,7 +19,16 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { PLUGIN_REF_LIMITS } from '@shared/plugin-refs'
+import type { BotView } from '@shared/bots'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { sortedBots, useBotsStore } from '@renderer/stores/bots'
 import { rememberReferenceSummary, useGitStore } from '@renderer/stores/git'
+import {
+  collectProjectGitHubRepos,
+  findProjectForRepoPath,
+  resolveActiveRepository,
+} from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { TextDialog, type TextDialogTarget } from '../attachments/text-dialog'
@@ -30,19 +39,27 @@ import { BrowserAnnotationChips } from './browser-annotation-chips'
 import { DelegateAgentPickerPopover, DelegateRecipientChip } from './delegate-picker'
 import type { DelegateTarget } from './delegation'
 import { ComposerEditor, type GhostPrompt } from './editor'
-import { hashPickerShown, hashRefAt, replaceHashRef, type GitHubRefRow } from './github-picker'
+import {
+  formatGitHubRefInsertion,
+  hashPickerShown,
+  hashRefAt,
+  replaceHashRef,
+  type GitHubRefRow,
+} from './github-picker'
 import { GitHubRefFooter, GitHubRefHeading, GitHubRefItem } from './github-ref-popover'
 import {
+  BrowserTabMentionItem,
   MentionFooter,
   MentionItem,
   PluginGroupHeading,
   PluginGroupNote,
   PluginItem,
 } from './mention-popover'
+import { useMentionBrowserTabs, type BrowserTabMentionRow } from './mention-surfaces'
 import {
+  mentionAttachName,
   mentionAt,
-  mentionName,
-  rowPath,
+  mentionInsertName,
   mentionShown,
   moveHighlight,
   popoverKey,
@@ -92,10 +109,20 @@ import { newSessionPanel } from '@renderer/stores/view'
 // and `#` popovers and the attachments, kept in a draft, inside the Chat Composer's writing area.
 // What sends, and how, is each one's own.
 
-type PopoverItem = SlashCommand | MentionRow | SessionMention | PluginRow | GitHubRefRow
+type BotMentionRow = { kind: 'bot'; bot: BotView }
+type PopoverItem =
+  | SlashCommand
+  | BotMentionRow
+  | MentionRow
+  | SessionMention
+  | BrowserTabMentionRow
+  | PluginRow
+  | GitHubRefRow
 
-/** What the mention list shows: the project's files and what the plugins offer. */
+/** What the mention list shows: matching Bots, the project's files, session browser tabs, and plugin offers. */
 interface MentionView extends MentionList {
+  bots: BotMentionRow[]
+  browserTabs: BrowserTabMentionRow[]
   plugins: PluginMentions
 }
 
@@ -105,8 +132,10 @@ type PopoverView =
 /** Why there are no commands to list yet: none reported so far, or no project chosen. */
 export type SlashNote = 'loading' | 'chooseProject'
 
+const isBotRow = (item: PopoverItem): item is BotMentionRow => 'kind' in item && item.kind === 'bot'
 const isMentionRow = (item: PopoverItem): item is MentionRow =>
   'positions' in item && !isSessionMention(item)
+const isBrowserTabRow = (item: PopoverItem): item is BrowserTabMentionRow => 'browserTab' in item
 const isPluginRow = (item: PopoverItem): item is PluginRow => 'plugin' in item
 const isGitHubRefRow = (item: PopoverItem): item is GitHubRefRow => 'githubRef' in item
 /** A source with no items still shows a line when it is searching or failed. */
@@ -161,7 +190,7 @@ export function PromptBox({
   /** Called after a delegation recipient is picked from the popover. */
   onDelegateSelect?: (target: DelegateTarget) => void
   /** A key the popovers left to the composer, which calls preventDefault on one it takes. */
-  onKeyDown: (event: KeyboardEvent) => void
+  onKeyDown: (event: KeyboardEvent, state?: { popoverOpen: boolean }) => void
 }) {
   const { t } = useTranslation('composer')
   const { draft, projectPath, disabled, source, attachments, update, editor, setCaret } = box
@@ -183,16 +212,60 @@ export function PromptBox({
   const group = useRef<HTMLDivElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   const listId = useId()
-  const githubOwner = useGitStore((s) =>
-    !box.noProject && projectPath ? (s.status[projectPath]?.remote?.github?.owner ?? null) : null,
+  const projects = useProjectsStore((s) => s.projects)
+  const ownerProject = useMemo(
+    () =>
+      !box.noProject && projectPath ? findProjectForRepoPath(projects, projectPath) : undefined,
+    [box.noProject, projectPath, projects],
   )
-  const githubRepoName = useGitStore((s) =>
-    !box.noProject && projectPath ? (s.status[projectPath]?.remote?.github?.repo ?? null) : null,
+  const ownerPath = ownerProject?.path ?? null
+  const summaries = useGitStore((s) => (ownerPath ? s.repositories[ownerPath] : undefined))
+  const selectedRepo = useGitStore((s) => (ownerPath ? s.selectedRepo[ownerPath] : undefined))
+  const statusMap = useGitStore((s) => s.status)
+  const activeRepoRoot = useMemo(
+    () =>
+      !box.noProject && projectPath
+        ? resolveActiveRepository({
+            project: ownerProject,
+            summaries,
+            sessionFolder: projectPath,
+            selectedRepo,
+          })
+        : null,
+    [box.noProject, projectPath, ownerProject, summaries, selectedRepo],
   )
-  const githubRepo = useMemo(
-    () => (githubOwner && githubRepoName ? { owner: githubOwner, repo: githubRepoName } : null),
-    [githubOwner, githubRepoName],
-  )
+  const githubReposKey = useMemo(() => {
+    if (box.noProject || !projectPath) return ''
+    const { repos, currentRepo } = collectProjectGitHubRepos({
+      project: ownerProject,
+      sessionFolder: projectPath,
+      activeRepoRoot,
+      statusMap,
+      summaries,
+    })
+    const cur = currentRepo ? `${currentRepo.owner}/${currentRepo.repo}` : ''
+    return `${cur}\0${repos.map((r) => `${r.owner}/${r.repo}`).join(',')}`
+  }, [box.noProject, projectPath, ownerProject, activeRepoRoot, statusMap, summaries])
+  const { githubRepos, currentGitHubRepo } = useMemo(() => {
+    if (!githubReposKey) return { githubRepos: [], currentGitHubRepo: null }
+    const sep = githubReposKey.indexOf('\0')
+    const curStr = githubReposKey.slice(0, sep)
+    const listStr = githubReposKey.slice(sep + 1)
+    const parse = (raw: string) => {
+      const slash = raw.indexOf('/')
+      return slash > 0 ? { owner: raw.slice(0, slash), repo: raw.slice(slash + 1) } : null
+    }
+    return {
+      currentGitHubRepo: curStr ? parse(curStr) : null,
+      githubRepos: listStr
+        ? listStr
+            .split(',')
+            .map(parse)
+            .filter((item): item is { owner: string; repo: string } => item !== null)
+        : [],
+    }
+  }, [githubReposKey])
+  const hasGitHubRepos = githubRepos.length > 0
 
   // Read from the text as values, so a key or a caret move renders the box only when one changes.
   const completedAlive = useBoxText(box, (text, caret) =>
@@ -236,9 +309,22 @@ export function PromptBox({
   }, [mentionKey])
   if (mentionDismissed !== null && mention?.start !== mentionDismissed) setMentionDismissed(null)
   const shown = mentionShown(mention, mentionDismissed, composition)
+  const botsById = useBotsStore((s) => s.byId)
+  const botRows = useMemo<BotMentionRow[]>(() => {
+    if (!shown || !mention) return []
+    const q = mention.query.trim().toLowerCase()
+    return sortedBots(botsById)
+      .filter((b) => !q || b.handle.includes(q) || b.name.toLowerCase().includes(q))
+      .slice(0, 6)
+      .map((bot) => ({ kind: 'bot', bot }))
+  }, [shown, mention, botsById])
   const files = useMentionList(draft, projectPath, shown ? mention!.query : null)
+  const browserTabs = useMentionBrowserTabs(box.sessionId, shown ? mention!.query : null)
   const plugins = usePluginMentions(hostId, shown ? mention!.query : null)
-  const mentions = useMemo<MentionView>(() => ({ ...files, plugins }), [files, plugins])
+  const mentions = useMemo<MentionView>(
+    () => ({ ...files, bots: botRows, browserTabs, plugins }),
+    [files, botRows, browserTabs, plugins],
+  )
   // Huli: the box's other sessions whose title has what is typed (@ a session).
   const panel = box.sessionId ?? (projectPath ? newSessionPanel(projectPath) : null)
   const sessionRows = useSessionMentions(shown ? mention!.query : null, panel)
@@ -253,19 +339,21 @@ export function PromptBox({
   )
   const filesReady = !!files.files && !(files.files.error && !files.files.paths.length)
   // With nothing typed it shows the files the session used and how many there are to search;
-  // typed, only while something matches. With no project it says to choose one. What a plugin
-  // offers opens it too, but a plugin still searching never does.
+  // typed, only while something matches. With no project it says to choose one. Browser tabs and
+  // what a plugin offers open it too, but a plugin still searching never does.
   const mentionOpen =
     shown &&
-    (files.noProject ||
+    (botRows.length > 0 ||
+      files.noProject ||
       files.used ||
       files.rows.length > 0 ||
       sessionRows.length > 0 ||
+      browserTabs.length > 0 ||
       plugins.visible ||
       (mention!.query !== '' && !filesReady))
 
   const hashKey = useBoxText(box, (text, caret) => {
-    if (!githubRepo) return null
+    if (!hasGitHubRepos) return null
     const found = hashRefAt(text, caret)
     return found ? `${found.start}:${found.query}` : null
   })
@@ -275,8 +363,13 @@ export function PromptBox({
     return { start: Number(hashKey.slice(0, colon)), query: hashKey.slice(colon + 1) }
   }, [hashKey])
   if (hashDismissed !== null && hash?.start !== hashDismissed) setHashDismissed(null)
-  const hashShown = githubRepo !== null && hashPickerShown(hash, hashDismissed, composition)
-  const githubRefs = useGitHubRefPicker(hostId, githubRepo, hashShown ? hash!.query : null)
+  const hashShown = hasGitHubRepos && hashPickerShown(hash, hashDismissed, composition)
+  const githubRefs = useGitHubRefPicker(
+    hostId,
+    githubRepos,
+    hashShown ? hash!.query : null,
+    currentGitHubRepo,
+  )
   const hashOpen = hashShown
 
   const mentionPopover = useMemo<PopoverView>(
@@ -311,7 +404,13 @@ export function PromptBox({
     showing === 'slash'
       ? slashMatches
       : listing
-        ? [...(sessionCount > 0 ? sessionRows : []), ...listing.rows, ...listing.plugins.rows]
+        ? [
+            ...listing.bots,
+            ...(sessionCount > 0 ? sessionRows : []),
+            ...listing.rows,
+            ...listing.browserTabs,
+            ...listing.plugins.rows,
+          ]
         : hashListing
           ? hashListing.rows
           : []
@@ -395,9 +494,23 @@ export function PromptBox({
   }, [open, active, listId])
   const choose = (row: MentionRow) => {
     if (!mention || !projectPath) return
-    const next = replaceMention(source.text, mention, mentionName(row))
+    const inserted = mentionInsertName(row, projectPath)
+    const next = replaceMention(source.text, mention, inserted)
     update(next.text, next.caret)
-    box.limitError(attachMention(draft, row.root?.path ?? projectPath, rowPath(row), row.folder))
+    box.limitError(
+      attachMention(
+        draft,
+        row.rootPath ?? projectPath,
+        row.path,
+        row.folder,
+        mentionAttachName(row, projectPath),
+      ),
+    )
+  }
+  const chooseBrowserTab = (row: BrowserTabMentionRow) => {
+    if (!mention) return
+    const next = replaceMention(source.text, mention, row.mention)
+    update(next.text, next.caret)
   }
   const chooseSession = (row: SessionMention) => {
     if (!mention) return
@@ -430,13 +543,21 @@ export function PromptBox({
     if (!hash) return
     rememberReferenceSummary(row.item, hostId)
     const current = editor.current?.text() ?? source.text
-    const next = replaceHashRef(current, hash, row.item.url)
+    const insertion = formatGitHubRefInsertion(row.item, currentGitHubRepo)
+    const next = replaceHashRef(current, hash, insertion)
+    update(next.text, next.caret)
+  }
+  const chooseBot = (row: BotMentionRow) => {
+    if (!mention) return
+    const next = replaceMention(source.text, mention, row.bot.handle)
     update(next.text, next.caret)
   }
   const chooseItem = (item: PopoverItem | undefined) => {
     if (!item) return
     if (isSessionMention(item)) chooseSession(item)
     else if (isGitHubRefRow(item)) chooseGitHubRef(item)
+    else if (isBotRow(item)) chooseBot(item)
+    else if (isBrowserTabRow(item)) chooseBrowserTab(item)
     else if (isPluginRow(item)) choosePlugin(item)
     else if (isMentionRow(item)) choose(item)
     else if (slash) {
@@ -472,11 +593,15 @@ export function PromptBox({
     popoverOpen: open,
   })
 
-  // Tab on a folder lists what is in it, as the query `folder/`.
+  // Tab on a folder lists what is in it, as the query `folder/` (or `<root>/folder/` for external roots).
   const openFolder = (row: MentionRow) => {
     if (!mention) return
     const text = source.text
-    const before = `${text.slice(0, mention.start)}@${row.path}/`
+    const target =
+      row.rootPath && row.rootLabel && row.rootPath !== projectPath
+        ? `${row.rootLabel}/${row.path}/`
+        : `${row.path}/`
+    const before = `${text.slice(0, mention.start)}@${target}`
     update(`${before}${text.slice(mention.start + 1 + mention.query.length)}`, before.length)
   }
 
@@ -487,7 +612,12 @@ export function PromptBox({
       modified,
       slashOpen,
       mentionOpen,
-      mentionRows: files.rows.length > 0 || sessionRows.length > 0 || plugins.rows.length > 0,
+      mentionRows:
+        botRows.length > 0 ||
+        sessionRows.length > 0 ||
+        files.rows.length > 0 ||
+        browserTabs.length > 0 ||
+        plugins.rows.length > 0,
       hashOpen,
       hashRows: githubRefs.rows.length > 0,
     })
@@ -527,7 +657,7 @@ export function PromptBox({
       box.moveHistory(event.key === 'ArrowDown')
     )
       return true
-    onKeyDown(event)
+    onKeyDown(event, { popoverOpen: open })
     return event.defaultPrevented
   }
   useOverlayPresence(open, { dismissible: true })
@@ -630,7 +760,9 @@ export function PromptBox({
                 showing === 'slash'
                   ? 'w-[min(var(--anchor-width),540px)]'
                   : hashListing
-                    ? 'w-96 max-w-(--available-width)'
+                    ? (hashListing.repos?.length ?? 0) > 1
+                      ? 'w-[440px] max-w-(--available-width)'
+                      : 'w-96 max-w-(--available-width)'
                     : 'w-85 max-w-(--available-width)',
               )}
             >
@@ -675,13 +807,57 @@ export function PromptBox({
                   rows.length === 0 && !listing?.plugins.groups.some(shownNote) && 'hidden',
                 )}
               >
+                {listing && listing.bots.length > 0 && (
+                  <div
+                    role="group"
+                    className={cn(
+                      (listing.rows.length + sessionCount > 0 ||
+                        listing.browserTabs.length > 0 ||
+                        listing.plugins.rows.length > 0) &&
+                        'mb-1 border-b border-subtle pb-1',
+                    )}
+                  >
+                    <div className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary">
+                      {t('mentions.bots')}
+                    </div>
+                    {listing.bots.map((row, index) => (
+                      <div
+                        key={row.bot.id}
+                        role="option"
+                        id={optionId(index)}
+                        aria-selected={index === active}
+                        data-highlighted={index === active ? '' : undefined}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onMouseMove={() => highlightRow(index)}
+                        onClick={() => chooseBot(row)}
+                        className="flex min-h-7.5 cursor-default items-center gap-2 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
+                      >
+                        <BotAvatar
+                          avatar={row.bot.avatar}
+                          name={row.bot.name}
+                          botId={row.bot.id}
+                          size={20}
+                          status={row.bot.status}
+                        />
+                        <span className="truncate font-medium text-primary">{row.bot.name}</span>
+                        <span className="shrink-0 font-mono text-hint text-tertiary">
+                          @{row.bot.handle}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                )}
                 {rows.map((item, index) =>
-                  isPluginRow(item) ? null : isGitHubRefRow(item) ? (
+                  isBotRow(item) ||
+                  isPluginRow(item) ||
+                  isBrowserTabRow(item) ? null : isGitHubRefRow(item) ? (
                     <GitHubRefItem
-                      key={`${item.item.kind}:${item.item.number}`}
+                      key={`${item.item.owner}/${item.item.repo}:${item.item.kind}:${item.item.number}`}
                       id={optionId(index)}
                       row={item}
                       highlighted={index === active}
+                      repos={hashListing?.repos}
+                      currentRepo={hashListing?.currentRepo}
                       onHighlight={() => highlightRow(index)}
                       onChoose={chooseGitHubRef}
                     />
@@ -695,9 +871,11 @@ export function PromptBox({
                       onChoose={chooseSession}
                     />
                   ) : isMentionRow(item) ? (
-                    <Fragment key={`${item.folder ? 'd' : 'f'}:${item.path}`}>
+                    <Fragment
+                      key={`${item.folder ? 'd' : 'f'}:${item.rootPath ?? ''}\0${item.path}`}
+                    >
                       {/* Huli: the files under the sessions keep a label of their own. */}
-                      {index === sessionCount && sessionCount > 0 && (
+                      {index === listing!.bots.length + sessionCount && sessionCount > 0 && (
                         <div
                           role="presentation"
                           className="flex h-6.5 items-center px-2 text-small font-medium text-tertiary"
@@ -725,8 +903,40 @@ export function PromptBox({
                     />
                   ),
                 )}
+                {listing && listing.browserTabs.length > 0 && (
+                  <div
+                    role="group"
+                    aria-labelledby={`${listId}-browser-tabs`}
+                    className={cn(listing.rows.length > 0 && 'mt-1 border-t border-subtle pt-1')}
+                  >
+                    <div
+                      id={`${listId}-browser-tabs`}
+                      className="flex h-6.5 shrink-0 items-center px-2 text-small font-medium text-tertiary"
+                    >
+                      {t('mentions.browserTabs')}
+                    </div>
+                    {listing.browserTabs.map((row, i) => {
+                      const index = listing.bots.length + sessionCount + listing.rows.length + i
+                      return (
+                        <BrowserTabMentionItem
+                          key={row.id}
+                          id={optionId(index)}
+                          row={row}
+                          highlighted={index === active}
+                          onHighlight={() => highlightRow(index)}
+                          onChoose={chooseBrowserTab}
+                        />
+                      )
+                    })}
+                  </div>
+                )}
                 {listing?.plugins.groups.map((group, g) => {
-                  const start = sessionCount + listing.rows.length + listing.plugins.starts[g]!
+                  const start =
+                    listing.bots.length +
+                    sessionCount +
+                    listing.rows.length +
+                    listing.browserTabs.length +
+                    listing.plugins.starts[g]!
                   if (group.items.length === 0 && !shownNote(group)) return null
                   return (
                     <div
@@ -734,7 +944,9 @@ export function PromptBox({
                       role="group"
                       aria-labelledby={`${listId}-group-${g}`}
                       className={cn(
-                        (listing.rows.length + sessionCount > 0 || g > 0) &&
+                        (listing.rows.length + sessionCount > 0 ||
+                          listing.browserTabs.length > 0 ||
+                          g > 0) &&
                           'mt-1 border-t border-subtle pt-1',
                       )}
                     >
@@ -760,7 +972,14 @@ export function PromptBox({
                   )
                 })}
               </div>
-              {listing && <MentionFooter list={listing} more={listing.plugins.rows.length} />}
+              {listing && (
+                <MentionFooter
+                  list={listing}
+                  more={
+                    listing.bots.length + listing.browserTabs.length + listing.plugins.rows.length
+                  }
+                />
+              )}
               {hashListing && <GitHubRefFooter picker={hashListing} />}
               {showing === 'slash' && rows.length === 0 && noteShown && (
                 <p className="shrink-0 px-3 pt-1 pb-1.5 text-small text-tertiary">

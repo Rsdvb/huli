@@ -20,6 +20,7 @@ import type { MarketServer } from '@shared/marketplace'
 import {
   AgentRequestError,
   LimitsReadFailed,
+  RewindPointMissingError,
   SideQuestionUnsupported,
   type PermissionAnswer,
   type PermissionRequest,
@@ -2521,6 +2522,124 @@ describe('a turn', () => {
     await settle()
     expect(turns().at(-1)).toMatchObject({ kind: 'agentTurn', phase: 'failed' })
   })
+
+  it('settles a result arriving while already idle without waiting for another idle state', async () => {
+    // Turn 1 establishes session.states = true and leaves session.busy = false.
+    await s.connection.prompt(sessionId, [{ type: 'text', text: 'First' }])
+    // Turn 2 emits a result directly without a running -> idle transition (e.g. fast failure or
+    // synthetic response). It must settle instead of hanging forever waiting for idle.
+    s.sdk.script = (query) => {
+      query.emit({
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+        errors: ['Rate limit reached'],
+        stop_reason: null,
+        total_cost_usd: 0,
+        usage: {},
+        modelUsage: {},
+        session_id: query.sessionId,
+      } as SdkMessage)
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Second' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: 'Rate limit reached' })
+    // Even if idle precedes result without running, the result still settles cleanly.
+    s.sdk.script = (query) => {
+      query.emit(
+        {
+          type: 'system',
+          subtype: 'session_state_changed',
+          state: 'idle',
+          session_id: query.sessionId,
+        } as SdkMessage,
+        {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: '',
+          stop_reason: 'end_turn',
+          total_cost_usd: 0,
+          usage: { input_tokens: 5, output_tokens: 2 },
+          modelUsage: {},
+          session_id: query.sessionId,
+        } as SdkMessage,
+      )
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Third' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('settles a turn at its result when a non-shell background task holds idle back', async () => {
+    const system = (query: FakeQuery, fields: Record<string, unknown>) =>
+      ({ type: 'system', session_id: query.sessionId, ...fields }) as SdkMessage
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        system(query, {
+          subtype: 'task_started',
+          task_id: 'mon-1',
+          description: 'Watch deployment logs',
+          task_type: 'monitor_mcp',
+        }),
+        assistant(query, 'msg_mon', [{ type: 'text', text: 'Monitoring in the background.' }]),
+        {
+          type: 'result',
+          subtype: 'success',
+          is_error: false,
+          result: '',
+          stop_reason: 'end_turn',
+          terminal_reason: 'completed',
+          total_cost_usd: 0,
+          usage: { input_tokens: 10, output_tokens: 5 },
+          modelUsage: {},
+          session_id: query.sessionId,
+        } as SdkMessage,
+      )
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Watch logs' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('rejects a second concurrent prompt without pushing input or invoking sent', async () => {
+    s.sdk.script = (query) => query.running()
+    const first = s.connection.prompt(sessionId, [{ type: 'text', text: 'First' }])
+    await settle()
+    const query = s.sdk.last
+    expect(query.inputs).toHaveLength(1)
+    const sent = vi.fn()
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Second while running' }], sent),
+    ).rejects.toMatchObject({ kind: 'agent_error' })
+    expect(query.inputs).toHaveLength(1)
+    expect(sent).not.toHaveBeenCalled()
+    query.finish()
+    await expect(first).resolves.toMatchObject({ stopReason: 'end_turn' })
+  })
+
+  it('tags missing-session errors returned in a result frame with RESOURCE_NOT_FOUND and marks stale', async () => {
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({
+        subtype: 'error_during_execution',
+        is_error: true,
+        errors: [`No conversation found with session ID: ${query.sessionId}`],
+      })
+    }
+    const queriesBefore = s.sdk.queries.length
+    const error = await s.connection
+      .prompt(sessionId, [{ type: 'text', text: 'Hi' }])
+      .catch((e: unknown) => e)
+    expect(error).toMatchObject({ kind: 'agent_error', code: -32002 })
+    // Because the session was marked stale, the next prompt reopens a fresh query.
+    s.sdk.script = new FakeClaudeSdk().script
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Retry' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(s.sdk.queries.length).toBeGreaterThan(queriesBefore)
+  })
 })
 
 describe('terminal-only commands', () => {
@@ -3020,6 +3139,80 @@ describe('permissions', () => {
     await settle()
     target.asked[2]!.answer('cancelled')
     expect(await answer).toMatchObject({ behavior: 'deny' })
+  })
+
+  it('auto-allows mid-turn and subagent tool callbacks after switching to bypassPermissions, while keeping questions, plans, and PLUG-7 denials', async () => {
+    if (process.getuid?.() === 0) return
+    await s.connection.setConfigOption(sessionId, 'mode', 'plan')
+
+    // 注册一个原生子代理 target，模拟主会话在 plan 模式下派生的子代理。
+    const subTarget = new Target()
+    const childId = 'agent-sub-1'
+    s.connection.register(childId, subTarget)
+    ;(s.connection as unknown as { children: Map<string, string> }).children.set(childId, sessionId)
+
+    await s.connection.setConfigOption(sessionId, 'mode', 'bypassPermissions')
+
+    // 主会话和子代理若仍触发普通工具 canUseTool，均自动放行且不弹出审批卡。
+    const mainAllowed = await s.sdk.last.options.canUseTool!(
+      'Bash',
+      { command: 'npm test' },
+      { signal: new AbortController().signal, toolUseID: 'toolu_bypass_main' },
+    )
+    expect(mainAllowed).toEqual({
+      behavior: 'allow',
+      updatedInput: { command: 'npm test' },
+      toolUseID: 'toolu_bypass_main',
+    })
+
+    const subAllowed = await s.sdk.last.options.canUseTool!(
+      'Bash',
+      { command: 'git status' },
+      { signal: new AbortController().signal, toolUseID: 'toolu_bypass_sub', agentID: childId },
+    )
+    expect(subAllowed).toEqual({
+      behavior: 'allow',
+      updatedInput: { command: 'git status' },
+      toolUseID: 'toolu_bypass_sub',
+    })
+    expect(target.asked).toHaveLength(0)
+    expect(subTarget.asked).toHaveLength(0)
+
+    // PLUG-7：插件预检拒绝时必须返回 deny，不放行。
+    const guarded = new Target()
+    const guardedTarget: SessionTarget = Object.assign(guarded, {
+      hasPermissionPlugins: () => true,
+      checkPermissionPlugin: async () => ({ optionId: 'reject' }),
+    })
+    s.connection.register(sessionId, guardedTarget)
+    const pluginDenied = await s.sdk.last.options.canUseTool!(
+      'Bash',
+      { command: 'rm -rf build' },
+      { signal: new AbortController().signal, toolUseID: 'toolu_bypass_deny' },
+    )
+    expect(pluginDenied).toMatchObject({ behavior: 'deny', toolUseID: 'toolu_bypass_deny' })
+    expect(guarded.asked).toHaveLength(0)
+    s.connection.register(sessionId, target)
+
+    // AskUserQuestion 和 ExitPlanMode 仍保留给用户确认，不自动放行。
+    const questionPending = s.sdk.last.options.canUseTool!(
+      'AskUserQuestion',
+      {
+        questions: [
+          {
+            question: 'Proceed?',
+            header: 'Confirm',
+            options: [{ label: 'Yes', description: '' }],
+            multiSelect: false,
+          },
+        ],
+      },
+      { signal: new AbortController().signal, toolUseID: 'toolu_bypass_q' },
+    )
+    await settle()
+    expect(target.asked).toHaveLength(1)
+    target.asked[0]!.answer({ optionId: 'answer:0' })
+    expect(await questionPending).toMatchObject({ behavior: 'allow' })
   })
 
   function askQuestions(questions: unknown[]) {
@@ -3555,6 +3748,21 @@ describe('sessions', () => {
     expect(error).toMatchObject({ kind: 'agent_error', code: -32002 })
   })
 
+  it('detects missing-session stderr when initialization fails with a generic exit error', async () => {
+    const s = await setup()
+    s.sdk.initError = (query) => {
+      const child = query.process as FakeChild
+      child.stderr.write('No conversation found with session ID: gone-stderr\n')
+      return new Error('Claude Code process exited with code 1')
+    }
+    const error = await s.connection.resumeSession('gone-stderr', '/repo').catch((e: unknown) => e)
+    expect(error).toMatchObject({
+      kind: 'agent_error',
+      code: -32002,
+      message: expect.stringContaining('No conversation found with session ID: gone-stderr'),
+    })
+  })
+
   it('forks from a reply by its message, as this connection or the history knows it', async () => {
     const s = await setup()
     const target = new Target()
@@ -3798,8 +4006,87 @@ describe('sessions', () => {
     expect(s.sdk.calls.filter((call) => call.method === 'forkSession')).toHaveLength(1)
     const missing = { ref: null, text: 'Three', occurrence: 1 }
     await expect(s.connection.rewindSession!('s1', '/repo', missing, null)).rejects.toBeInstanceOf(
-      AgentRequestError,
+      RewindPointMissingError,
     )
+    await expect(
+      s.connection.rewindSession!('no-transcript-yet', '/repo', missing, null),
+    ).rejects.toBeInstanceOf(RewindPointMissingError)
+
+    // A second fork chains earlier forkedFrom ids through so stale refs still remap cleanly.
+    await writeFile(
+      path.join(folder, 'fork-of-s1.jsonl'),
+      lines([
+        { ...said('f1', null, 'One'), forkedFrom: { sessionId: 's1', messageUuid: 'u1' } },
+        { ...done('f2', 'f1'), forkedFrom: { sessionId: 's1', messageUuid: 'a1' } },
+        said('f3', 'f2', 'Two v2'),
+      ]),
+    )
+    await writeFile(
+      path.join(folder, 'fork-of-fork-of-s1.jsonl'),
+      lines([
+        { ...said('g1', null, 'One'), forkedFrom: { sessionId: 'fork-of-s1', messageUuid: 'f1' } },
+        { ...done('g2', 'g1'), forkedFrom: { sessionId: 'fork-of-s1', messageUuid: 'f2' } },
+      ]),
+    )
+    expect(
+      await s.connection.rewindSession!(
+        'fork-of-s1',
+        '/repo',
+        { ref: 'f3', text: 'Two v2', occurrence: 1 },
+        null,
+      ),
+    ).toEqual({
+      sessionId: 'fork-of-fork-of-s1',
+      refs: { f1: 'g1', f2: 'g2', u1: 'g1', a1: 'g2' },
+    })
+  })
+
+  it('returns forked prompt ref mappings from forkSession when transcripts exist', async () => {
+    const config = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-fork-refs-'))
+    dirs.push(config)
+    const s = await setup({ CLAUDE_CONFIG_DIR: config })
+    const folder = path.join(config, 'projects', '-repo')
+    await mkdir(folder, { recursive: true })
+    const lines = (records: unknown[]) => records.map((r) => JSON.stringify(r)).join('\n')
+    await writeFile(
+      path.join(folder, 's1.jsonl'),
+      lines([
+        {
+          type: 'user',
+          uuid: 'u1',
+          parentUuid: null,
+          message: { role: 'user', content: [{ type: 'text', text: 'One' }] },
+        },
+        {
+          type: 'assistant',
+          uuid: 'a1',
+          parentUuid: 'u1',
+          message: { content: [{ type: 'text', text: 'Done.' }] },
+        },
+      ]),
+    )
+    await writeFile(
+      path.join(folder, 'fork-of-s1.jsonl'),
+      lines([
+        {
+          type: 'user',
+          uuid: 'f1',
+          parentUuid: null,
+          forkedFrom: { sessionId: 's1', messageUuid: 'u1' },
+          message: { role: 'user', content: [{ type: 'text', text: 'One' }] },
+        },
+        {
+          type: 'assistant',
+          uuid: 'f2',
+          parentUuid: 'f1',
+          forkedFrom: { sessionId: 's1', messageUuid: 'a1' },
+          message: { content: [{ type: 'text', text: 'Done.' }] },
+        },
+      ]),
+    )
+    const forked = await s.connection.forkSession('s1', '/repo')
+    expect(forked.sessionId).toBe('fork-of-s1')
+    expect(forked.refs).toEqual({ u1: 'f1', a1: 'f2' })
   })
 
   it('copies a session under a new id without opening it', async () => {
@@ -5766,5 +6053,44 @@ describe("Huli: a session's MCP panel", () => {
     s.sdk.settings = { permissions: { defaultMode: 'acceptEdits' } }
     expect(await s.connection.defaultMode?.('/repo')).toBe('acceptEdits')
     expect(s.sdk.queries).toEqual([])
+  })
+
+  it('passes additionalDirectories and workspace context to SDK queries on new, resume, and fork', async () => {
+    const { sdk, connection } = await setup()
+    const extra = ['/code/kettu-cloud', '/code/kettu-ios']
+    const workspace = '<kettu-workspace>\n- kettu (primary cwd): /repo\n</kettu-workspace>'
+
+    const opened = await connection.newSession('/repo', {
+      additionalDirectories: extra,
+      workspace,
+    })
+    expect(sdk.last.options.additionalDirectories).toEqual(extra)
+    expect(sdk.last.options.systemPrompt).toEqual({
+      type: 'preset',
+      preset: 'claude_code',
+      append: workspace,
+    })
+
+    await connection.closeSession(opened.sessionId)
+    await connection.resumeSession(opened.sessionId, '/repo', {
+      additionalDirectories: extra,
+      workspace,
+    })
+    expect(sdk.last.options.additionalDirectories).toEqual(extra)
+
+    await connection.forkSession(opened.sessionId, '/repo', {
+      additionalDirectories: extra,
+      workspace,
+    })
+    expect(sdk.last.options.additionalDirectories).toEqual(extra)
+
+    // Bare hidden sample sessions receive neither additionalDirectories nor workspace instructions.
+    await connection.newSession('/repo', {
+      hidden: 'sample',
+      additionalDirectories: extra,
+      workspace,
+    })
+    expect(sdk.last.options.additionalDirectories).toBeUndefined()
+    expect(sdk.last.options.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code' })
   })
 })

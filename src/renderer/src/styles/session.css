@@ -165,16 +165,16 @@
   line-height: inherit;
   color: inherit;
 }
-/* An explicit fenced code block inside a user message bubble: a crisp card with a copy action,
-   resetting the bubble's anywhere-wrapping so code lines scroll cleanly. */
+/* An explicit fenced code block inside a user message bubble: a quiet inner surface with hover
+   copy, resetting the bubble's anywhere-wrapping so code lines scroll cleanly. */
 .ks-user-code {
   position: relative;
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
   border-radius: var(--radius-code);
-  background: var(--thread-card);
-  box-shadow: var(--thread-card-shadow);
+  background: var(--bg-app);
+  box-shadow: inset 0 0 0 var(--hairline) var(--border-subtle);
   color: var(--text-primary);
   font-family: var(--font-sans);
   font-size: 12.5px;
@@ -188,15 +188,31 @@
   align-items: center;
   gap: 8px;
   height: 30px;
-  padding: 0 4px 0 12px;
-  box-shadow: inset 0 calc(var(--hairline) * -1) 0 var(--border-default);
+  padding: 0 6px 0 12px;
   color: var(--text-secondary);
   white-space: nowrap;
+  & .block-frame-action {
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity var(--duration-fast);
+  }
+}
+.ks-user-code:hover .ks-user-code__header .block-frame-action,
+.ks-user-code:focus-within .ks-user-code__header .block-frame-action,
+.ks-user-code__header .block-frame-action[data-copied] {
+  opacity: 1;
+  pointer-events: auto;
+}
+@media (hover: none), (pointer: coarse), (max-width: 719px) {
+  .ks-user-code__header .block-frame-action {
+    opacity: 1;
+    pointer-events: auto;
+  }
 }
 .ks-user-code__pre {
   margin: 0;
   overflow-x: auto;
-  padding: 10px 12px;
+  padding: 2px 12px 10px;
   font-family: var(--font-mono);
   font-size: calc(var(--prose-size) - 2.5px + var(--code-size-offset));
   font-variant-ligatures: none;
@@ -445,6 +461,9 @@
 .ks-answer .ui-ansc__answer {
   font-size: inherit;
   line-height: inherit;
+}
+.ks-answer :is(.ui-ansc__card, .ui-ansc__body, .ui-ansc__inner, .ui-ansc__answer) {
+  min-width: 0;
 }
 .ks-answer :is(.ui-ansc__foot, .ui-ansc__reasons) {
   display: none;
@@ -789,37 +808,49 @@
 .ks-status__label {
   position: relative;
 }
-/* Matches AIAnswer's writing shimmer so active turn status shares the same motion language. */
-.ks-status__label--shimmer::after {
-  content: attr(data-text);
-  content: attr(data-text) / '';
+/* Composited transform-only sweep (matching ToolCallCard's Glint) so active turn status avoids
+   per-frame main-thread background-position repaints while preserving the label's textContent. */
+.ks-status__glint {
   position: absolute;
   inset: 0;
+  pointer-events: none;
+  user-select: none;
+  mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100%
+    no-repeat;
+  animation: ks-status-glint 1.6s linear infinite;
+}
+.ks-status__glint::after {
+  content: attr(data-text);
+  content: attr(data-text) / '';
+  display: block;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: transparent;
-  background: linear-gradient(90deg, transparent 38%, var(--thread-shimmer) 50%, transparent 62%)
-    100% 0 / 300% 100% no-repeat;
-  -webkit-background-clip: text;
-  background-clip: text;
-  animation: ks-status-sweep 1.6s linear infinite;
-  pointer-events: none;
+  color: var(--thread-shimmer);
+  animation: ks-status-glint-back 1.6s linear infinite;
 }
-@keyframes ks-status-sweep {
+@keyframes ks-status-glint {
   from {
-    background-position: 100% 0;
+    transform: translateX(-100%);
   }
   to {
-    background-position: 0% 0;
+    transform: translateX(100%);
+  }
+}
+@keyframes ks-status-glint-back {
+  from {
+    transform: translateX(100%);
+  }
+  to {
+    transform: translateX(-100%);
   }
 }
 @media (prefers-reduced-motion: reduce) {
-  .ks-status__label--shimmer::after {
+  .ks-status__glint {
     display: none;
   }
 }
-:root[data-reduce-motion='always'] .ks-status__label--shimmer::after {
+:root[data-reduce-motion='always'] .ks-status__glint {
   display: none;
 }
 @keyframes ks-fade-in {
@@ -903,7 +934,7 @@
   --ks-gutter: 26px;
 }
 .ks-thread .ui-tcc-group__head {
-  color: var(--ui-tcc-text);
+  color: var(--thread-quiet);
   font-size: 13px;
 }
 .ks-thread .ui-tcc-group__head:hover {
@@ -1240,11 +1271,13 @@
    standing in for the header's, and its line numbers from the section's edge. */
 .ks-thread .ui-tcc__sections .block-frame {
   background: none;
+  box-shadow: none;
   border-radius: 0;
   &::after {
     content: none;
   }
-  & .block-frame-header {
+  & .block-frame-header,
+  & .block-frame-float {
     display: none;
   }
   & [data-streamdown='code-block-body'] {
@@ -1255,16 +1288,26 @@
   & [data-streamdown='code-block-body'] code > span {
     padding: 0 0 0 calc(14px + max(18px, var(--code-digits, 2) * 1ch));
   }
+  &[data-compact] [data-streamdown='code-block-body'] code > span {
+    padding: 0;
+  }
   & [data-streamdown='code-block-body'] code > span::before {
     left: 0;
     color: var(--ui-tcc-faint);
     text-align: right;
   }
+  & .block-frame-fold {
+    justify-content: flex-start;
+    margin-top: 2px;
+    padding: 0;
+    background: none;
+  }
   & .block-frame-more {
     width: auto;
     height: auto;
-    margin-top: 2px;
+    padding: 0;
     border-radius: var(--radius-sm);
+    background: none;
     box-shadow: none;
     color: var(--ui-tcc-faint);
     font-size: 11.5px;
@@ -1684,14 +1727,27 @@
   box-shadow: none;
 }
 
-/* A request for permission on Permission Request, across the column as the screen sets it: the
-   target in mono, what it touches two to a row and the answers as buttons at the right, which
-   wrap when the agent offers more of them. */
+/* A request for permission on Permission Request, across the column as the screen sets it: clean
+   neutral surface while awaiting input, ghost secondary actions, and a soft sunken settled row
+   once answered. */
 .ks-thread .ui-prc.ks-permission {
   max-width: none;
   --ui-prc-text: var(--thread-prose);
   --ui-prc-muted: var(--thread-quiet);
   --ui-prc-icon: var(--thread-quiet);
+}
+.ks-thread .ui-prc.ks-permission .ui-prc__card {
+  position: relative;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-card);
+}
+.ks-thread .ui-prc.ks-permission .ui-prc__card:has(> .ui-prc__result) {
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
 }
 .ks-permission .ui-prc__head {
   padding: 12px 12px 0 14px;
@@ -1724,51 +1780,64 @@
   flex-wrap: wrap;
   align-items: center;
   gap: 8px 12px;
-  padding: 6px 10px 6px 14px;
+  padding: 8px 12px 10px 14px;
 }
 .ks-permission .ui-prc__buttons {
   flex-wrap: wrap;
   justify-content: flex-end;
   margin-left: auto;
 }
-/* The answers: white buttons with a line, told apart by an icon and its color. Deny is the
-   danger red, a lasting allow the success green; any other answer (Huli: a button like them, a
-   denial in red) is in the agent's words. */
-.ks-permission .ui-prc__btn {
+/* Quiet ghost answers distinguished by icon and semantic tint; primary stays restrained blue.
+   Huli: any other answer, in the agent's words, is a button like them, a denial in red. */
+.ks-thread .ui-prc.ks-permission .ui-prc__btn {
   gap: 6px;
-  height: 32px;
+  height: 30px;
   padding: 0 10px 0 11px;
   border-radius: 8px;
 }
-.ks-permission .ui-prc__btn:not(.ui-prc__btn--primary) {
-  box-shadow: inset 0 0 0 1px var(--border-default);
+.ks-thread .ui-prc.ks-permission .ui-prc__btn:not(.ui-prc__btn--primary) {
+  background: transparent;
+  box-shadow: none;
+}
+.ks-thread .ui-prc.ks-permission .ui-prc__btn:not(.ui-prc__btn--primary):hover {
+  background: var(--thread-hover);
 }
 .ks-permission .ui-prc__btn-label {
   display: inline-flex;
   align-items: center;
   gap: 6px;
 }
-.ks-permission .ui-prc__btn--deny {
+.ks-thread .ui-prc.ks-permission .ui-prc__btn--deny {
   color: var(--ui-prc-danger-fg);
 }
-.ks-permission .ks-permission__always {
+.ks-thread .ui-prc.ks-permission .ui-prc__btn--deny:hover {
+  background: var(--danger-tint);
+}
+.ks-thread .ui-prc.ks-permission .ks-permission__always {
   padding-right: 12px;
   color: var(--ui-prc-ok-fg);
 }
-.ks-permission .ks-permission__other {
+.ks-thread .ui-prc.ks-permission .ks-permission__always:hover {
+  background: var(--success-tint);
+}
+.ks-thread .ui-prc.ks-permission .ks-permission__other {
   padding-right: 12px;
 }
-.ks-permission .ks-permission__other[data-reject] {
+.ks-thread .ui-prc.ks-permission .ks-permission__other[data-reject] {
   color: var(--ui-prc-danger-fg);
+}
+.ks-thread .ui-prc.ks-permission .ks-permission__other[data-reject]:hover {
+  background: var(--danger-tint);
 }
 .ks-permission .ui-prc__more-body {
   padding: 10px 14px 0;
 }
 .ks-permission__command {
   min-width: 0;
-  padding: 8px 12px;
-  border-radius: 8px;
+  padding: 9px 12px;
+  border-radius: var(--radius-code);
   background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
   font: 12px/18px var(--font-mono);
   color: var(--thread-ink);
 }
@@ -2130,9 +2199,38 @@
   color: var(--thread-del);
 }
 
-/* An agent's questions on Experiment Card as a question, across the column. */
+/* An agent's questions on Experiment Card as a question: quiet elevated card with a 2.5 px left
+   fox rail and borderless option rows that tint cleanly on hover and selection. */
 .ks-thread .ui-xcc.ks-question {
   max-width: none;
+}
+.ks-thread .ui-xcc.ks-question > .ui-xcc__card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-card);
+}
+.ks-thread .ui-xcc.ks-question[data-kind='choice'] .ui-xcc__rows {
+  gap: 2px;
+  margin-top: 8px;
+}
+.ks-thread .ui-xcc.ks-question[data-kind='choice'] .ui-xcc__row {
+  min-height: 36px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  box-shadow: none;
+}
+.ks-thread .ui-xcc.ks-question[data-kind='choice'] .ui-xcc__row[data-hot] {
+  background: var(--thread-hover);
+}
+.ks-thread
+  .ui-xcc.ks-question[data-kind='choice']
+  :is(.ui-xcc__row[aria-checked='true'], .ui-xcc__other[data-picked]) {
+  background: var(--control-on-tint);
+  box-shadow: none;
 }
 
 /* Huli: a question whose options carry previews: the preview of the option pointed at or picked
@@ -2152,9 +2250,11 @@
 }
 .ks-option-preview {
   min-width: 0;
-  border-radius: 10px;
-  background: var(--thread-card);
-  box-shadow: var(--thread-card-shadow);
+  border-radius: 12px;
+  background: var(--bg-surface);
+  box-shadow:
+    0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-card);
   overflow: hidden;
 }
 .ks-option-preview__head {
@@ -2186,13 +2286,13 @@
   color: var(--thread-muted);
 }
 
-/* An ask once answered, in the folded permission card's look: what it came to, then each
-   question in gray over its answer. */
+/* An ask once answered, settled onto a quiet sunken surface without heavy shadows: what it came
+   to, then each question in gray over its answer. */
 .ks-answered {
   min-width: 0;
-  border-radius: 10px;
-  background: var(--thread-card);
-  box-shadow: var(--thread-card-shadow);
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
   font-size: 13px;
   line-height: 20px;
 }
@@ -2283,18 +2383,33 @@
   height: 10px;
 }
 
-/* A plan on Approval Card: its text, the mode it builds in and a note for keeping on planning. */
-.ks-thread .ui-apc.ks-plan {
+/* Approval Card (plan, elicitation, workflow suggestion, setup): drop the outer gray tray so
+   only a single clean neutral surface card remains. */
+.ks-thread .ui-apc:is(.ks-plan, .ks-suggest, .ks-setup) {
   max-width: none;
+  padding: 0;
+  overflow: visible;
+  border-radius: 12px;
+  background: transparent;
+}
+.ks-thread .ui-apc:is(.ks-plan, .ks-suggest, .ks-setup) .ui-apc__card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 12px;
+  background: var(--bg-surface);
+  box-shadow:
+    inset 0 0 0 var(--hairline) var(--border-default),
+    var(--elevation-card);
+}
+.ks-thread .ui-apc:is(.ks-plan, .ks-suggest, .ks-setup) .ui-apc__pending[data-leaving] {
+  top: 0;
+  right: 0;
+  left: 0;
 }
 /* The plan clamps itself, so the card's own scroller would hide the mode and the note under it. */
 .ks-plan .ui-apc__preview {
   max-height: none;
   overflow: visible;
-}
-/* A suggestion to run the work as a workflow, its steps' rows open under it. */
-.ks-thread .ui-apc.ks-suggest {
-  max-width: none;
 }
 .ks-suggest .ui-apc__preview {
   max-height: none;
@@ -2721,6 +2836,134 @@
 }
 .ks-chip__dim {
   color: var(--shell-faint);
+}
+.ks-chip--warn {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+.ks-chip--warn .ks-chip__text {
+  color: var(--warning);
+}
+.ks-chip--warn:hover,
+.ks-chip--warn[data-popup-open] {
+  background: var(--tone-amber-fill);
+  color: var(--warning);
+}
+.ks-workspace-pop {
+  overflow: hidden;
+}
+.ks-workspace-pop__head {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 12px 8px;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+}
+.ks-workspace-pop__title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--text-primary);
+}
+.ks-workspace-pop__mode {
+  display: inline-flex;
+  align-items: center;
+  height: 19px;
+  padding: 0 7px;
+  border-radius: 999px;
+  font-size: 11px;
+  font-weight: 500;
+}
+.ks-workspace-pop__mode--writable {
+  background: var(--success-tint);
+  color: var(--success);
+}
+.ks-workspace-pop__mode--readonly {
+  background: var(--info-tint);
+  color: var(--text-secondary);
+}
+.ks-workspace-pop__warn {
+  display: flex;
+  gap: 7px;
+  align-items: flex-start;
+  margin: 8px 10px 2px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--warning-tint);
+  box-shadow: inset 0 0 0 var(--hairline) var(--tone-amber-edge);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--warning);
+}
+.ks-workspace-pop__note {
+  margin: 8px 10px 2px;
+  padding: 7px 10px;
+  border-radius: 8px;
+  background: var(--info-tint);
+  font-size: 12px;
+  line-height: 1.4;
+  color: var(--text-secondary);
+}
+.ks-workspace-pop__list {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: 280px;
+  overflow-y: auto;
+  padding: 6px;
+}
+.ks-workspace-pop__row {
+  display: flex;
+  gap: 8px;
+  align-items: flex-start;
+  padding: 6px 8px;
+  border-radius: 7px;
+}
+.ks-workspace-pop__row--dim {
+  opacity: 0.72;
+}
+.ks-workspace-pop__name-line {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+}
+.ks-workspace-pop__name {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-primary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-workspace-pop__tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 16px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  font-size: 10.5px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+}
+.ks-workspace-pop__tag--primary {
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.ks-workspace-pop__tag--warn {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+.ks-workspace-pop__path {
+  overflow: hidden;
+  margin-top: 1px;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+  text-overflow: ellipsis;
 }
 .ks-plan-chip {
   flex: 0 1 auto;
@@ -3590,18 +3833,21 @@
   opacity: 1;
 }
 
-/* A turn's changes: the count and the repository's actions, then a row per file. */
+/* A turn's changes: a quiet sunken container with ghost secondary actions and a restrained primary
+   Commit action, followed by borderless file rows. */
 .ks-changes {
   display: flex;
   flex-direction: column;
   gap: 2px;
   margin: 14px 0 6px;
   padding: 8px;
-  border-radius: 12px;
-  background: var(--thread-card);
-  box-shadow:
-    inset 0 0 0 0.5px var(--thread-line-strong),
-    var(--thread-card-shadow);
+  border-radius: var(--radius-code);
+  background: var(--bg-code-block);
+  box-shadow: var(--code-block-ring);
+}
+.ks-changes [data-diff-block] {
+  border: 0;
+  box-shadow: none;
 }
 .ks-changes__head {
   display: flex;
@@ -3613,9 +3859,155 @@
   color: var(--thread-ink);
   container-type: inline-size;
 }
+.ks-changes[data-changes-collapsed] > .ks-changes__head {
+  padding-bottom: 2px;
+}
+.ks-changes__toggle {
+  display: inline-flex;
+  flex: 1 1 auto;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  align-items: center;
+  min-width: 0;
+  margin: -2px -4px;
+  padding: 2px 6px 2px 4px;
+  border-radius: 6px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ks-changes__toggle:hover {
+  background: var(--thread-hover);
+}
+.ks-changes__chevron {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--thread-muted);
+  transition: transform var(--duration-fast);
+}
+.ks-changes__toggle:hover .ks-changes__chevron,
+.ks-changes__repo-toggle:hover .ks-changes__chevron {
+  color: var(--thread-ink);
+}
+.ks-changes__chevron--closed {
+  transform: rotate(-90deg);
+}
 .ks-changes__head b {
   font-weight: 500;
   white-space: nowrap;
+}
+.ks-changes__repos {
+  font-size: 12.5px;
+  color: var(--thread-muted);
+  white-space: nowrap;
+}
+.ks-changes__list,
+.ks-changes__group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.ks-changes__groups {
+  display: flex;
+  flex-direction: column;
+}
+.ks-changes__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 6px 0 4px;
+  border-top: var(--hairline) solid var(--border-subtle);
+}
+.ks-changes__group[data-changes-group-collapsed] {
+  gap: 0;
+  padding-bottom: 4px;
+}
+.ks-changes__repo-head {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  min-height: 26px;
+  padding: 0 4px 2px;
+  font-size: 12px;
+}
+.ks-changes__group[data-changes-group-collapsed] > .ks-changes__repo-head {
+  padding-bottom: 0;
+}
+.ks-changes__repo-toggle {
+  display: inline-flex;
+  flex: 1 1 auto;
+  gap: 6px;
+  align-items: center;
+  min-width: 0;
+  min-height: 24px;
+  margin: -1px -4px;
+  padding: 1px 6px 1px 4px;
+  border-radius: 6px;
+  color: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.ks-changes__repo-toggle:hover {
+  background: var(--thread-hover);
+}
+.ks-changes__repo-name {
+  font-weight: 600;
+  color: var(--thread-ink);
+  white-space: nowrap;
+}
+.ks-changes__repo-branch {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 11.5px;
+  color: var(--thread-faint);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-changes__repo-summary {
+  display: inline-flex;
+  flex: none;
+  gap: 6px;
+  align-items: center;
+  font-size: 11.5px;
+  color: var(--thread-muted);
+  white-space: nowrap;
+}
+.ks-changes__repo-count {
+  white-space: nowrap;
+}
+.ks-changes__repo-actions {
+  display: flex;
+  flex: none;
+  gap: 4px;
+  margin-left: auto;
+}
+.ks-btn--repo {
+  height: 22px;
+  padding: 0 7px;
+  border-radius: 6px;
+  font-size: 11.5px;
+  gap: 4px;
+}
+.ks-changes__repo-actions .ks-btn--repo:not(.ks-btn--solid) {
+  background: transparent;
+  box-shadow: none;
+  color: var(--thread-muted);
+}
+.ks-changes__repo-actions .ks-btn--repo:not(.ks-btn--solid):hover {
+  background: var(--thread-hover);
+  color: var(--thread-ink);
+}
+.ks-changes__repo-actions .ks-btn--repo.ks-btn--solid,
+.ks-changes__repo-actions .ks-btn--repo.ks-btn--solid:hover {
+  background: var(--primary-from);
+  box-shadow: none;
+  color: var(--primary-foreground);
+  opacity: 1;
+}
+.ks-changes__repo-actions .ks-btn--repo.ks-btn--solid:hover {
+  background: var(--primary-hover-from);
 }
 .ks-changes__counts {
   display: inline-flex;
@@ -3634,7 +4026,7 @@
 }
 .ks-changes__actions {
   display: flex;
-  gap: 6px;
+  gap: 4px;
   margin-left: auto;
 }
 .ks-changes__actions .ks-btn svg {
@@ -3679,6 +4071,25 @@
 }
 .ks-btn--solid:hover {
   opacity: 0.88;
+}
+.ks-changes__actions .ks-btn:not(.ks-btn--solid) {
+  background: transparent;
+  box-shadow: none;
+  color: var(--thread-muted);
+}
+.ks-changes__actions .ks-btn:not(.ks-btn--solid):hover {
+  background: var(--thread-hover);
+  color: var(--thread-ink);
+}
+.ks-changes__actions .ks-btn--solid,
+.ks-changes__actions .ks-btn--solid:hover {
+  background: var(--primary-from);
+  box-shadow: none;
+  color: var(--primary-foreground);
+  opacity: 1;
+}
+.ks-changes__actions .ks-btn--solid:hover {
+  background: var(--primary-hover-from);
 }
 .ks-btn--stop,
 .ks-btn--stop:hover {
@@ -3834,6 +4245,47 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
+}
+.ks-undo__groups {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.ks-undo__group {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.ks-undo__group-head {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  padding: 0 2px;
+  font-size: 12px;
+}
+.ks-undo__group-name {
+  font-weight: 600;
+  color: var(--thread-ink);
+}
+.ks-undo__group-meta {
+  color: var(--thread-faint);
+  font-size: 11.5px;
+}
+.ks-undo__group-conflict {
+  color: var(--danger);
+}
+.ks-undo__repo-pill {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 17px;
+  padding: 0 6px;
+  border-radius: 5px;
+  background: var(--bg-surface);
+  box-shadow: inset 0 0 0 var(--hairline) var(--danger-border);
+  font-size: 11px;
+  font-weight: 600;
+  color: var(--danger);
 }
 .ks-undo__file {
   border-radius: 10px;

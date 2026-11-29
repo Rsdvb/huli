@@ -93,6 +93,17 @@ import { isWebhookPort, WEBHOOK_PORT_MAX, WEBHOOK_PORT_MIN } from '@shared/routi
 import { bindingsProblem, screenshotKeysProblem } from '@shared/shortcuts'
 import { TOOL_CALL_VIEWS } from '@shared/zen-view'
 import { isRelayPin, ownRelayProblem } from '@shared/remote/own-relay'
+import {
+  BOT_GLOBAL_CONCURRENT_MAX,
+  BOT_GLOBAL_CONCURRENT_MIN,
+  DEFAULT_BOT_GLOBAL_SETTINGS,
+} from '@shared/bots'
+import { MAX_REGIONS } from '@shared/remote/relay'
+import {
+  isRegionId,
+  parseRelayPreference,
+  serializeRelayPreference,
+} from '@shared/remote/relay-regions'
 import { isStartedLimit, STARTED_LIMIT_MAX, STARTED_LIMIT_MIN } from '@shared/started-sessions'
 import { THEME_ID } from '@shared/themes'
 import { WORKING_STEP_LIMITS } from '@shared/workflow'
@@ -145,6 +156,7 @@ const isVerboseUntil: Check = (value, path) =>
   value === null ||
   (typeof value === 'number' &&
     Number.isFinite(value) &&
+    value >= 0 &&
     value <= Date.now() + VERBOSE_FOR_MS + VERBOSE_SLACK_MS)
     ? null
     : `"${path}" must be null or a time within a day`
@@ -447,6 +459,16 @@ const SECTION_FIELDS = {
     working: isStartedLimitValue,
     daily: isStartedLimitValue,
     reports: isStartedLimitValue,
+  },
+  bots: {
+    maxConcurrent: (value: unknown, path: string): string | null =>
+      typeof value === 'number' &&
+      Number.isInteger(value) &&
+      value >= BOT_GLOBAL_CONCURRENT_MIN &&
+      value <= BOT_GLOBAL_CONCURRENT_MAX
+        ? null
+        : `${path} must be an integer between ${BOT_GLOBAL_CONCURRENT_MIN} and ${BOT_GLOBAL_CONCURRENT_MAX}`,
+    allowAgentHandoff: isBoolean,
   },
   computerUse: {
     enabled: isBoolean,
@@ -1296,14 +1318,57 @@ const isOwnRelaySettings: Check = (value, path) => {
     : `"${path}" has unknown fields`
 }
 
-/** The own relay a check passed, now the one in use. */
+/** The own relay a check passed; saved and enabled without changing the official relay toggle. */
 export function withOwnRelay(current: SettingsFile, own: OwnRelaySettings): SettingsFile {
   if (isOwnRelaySettings(own, 'ownRelay')) throw new SettingsError(t('settings.ownRelayUnset'))
   const next = structuredClone(current)
   next.remote.ownRelay = { url: own.url, pin: own.pin }
-  next.remote.relay = 'own'
+  next.remote.ownRelayEnabled = true
   holdForRemote(next)
   return next
+}
+
+/** Maximum number of explicit regional relays a host may select alongside the main relay. */
+const MAX_SELECTED_RELAY_REGIONS = MAX_REGIONS - 1
+
+/** Deduplicates explicit region ids, excludes `'main'`, and normalizes an empty list to `null`. */
+function normalizeRelayRegions(ids: readonly string[]): string[] | null {
+  const unique: string[] = []
+  for (const id of ids) {
+    if (id === 'main' || unique.includes(id)) continue
+    unique.push(id)
+  }
+  return unique.length > 0 ? unique : null
+}
+
+/** Validates `remote.relayRegions`: `null` (automatic) or up to `MAX_REGIONS - 1` valid region ids. */
+function checkRelayRegions(value: unknown, path: string): string | null {
+  if (value === null) return null
+  if (!Array.isArray(value)) return `"${path}" must be null or a list of relay region ids`
+  if (value.length > MAX_REGIONS * 2) {
+    return `"${path}" may hold at most ${MAX_SELECTED_RELAY_REGIONS} relay regions`
+  }
+  const unique = new Set<string>()
+  for (const entry of value) {
+    if (!isRegionId(entry)) return `"${path}" must hold valid relay region ids`
+    if (entry !== 'main') unique.add(entry)
+  }
+  if (unique.size > MAX_SELECTED_RELAY_REGIONS) {
+    return `"${path}" may hold at most ${MAX_SELECTED_RELAY_REGIONS} relay regions`
+  }
+  return null
+}
+
+/** Validates `remote.relayPreference`: `'auto'`, `'official:<id>'`, or `'own:<origin>'`. */
+function checkRelayPreference(value: unknown, path: string): string | null {
+  if (typeof value !== 'string') {
+    return `"${path}" must be "auto", "official:<id>", or "own:<origin>"`
+  }
+  const trimmed = value.trim()
+  if (trimmed === 'auto') return null
+  return parseRelayPreference(trimmed).kind === 'automatic'
+    ? `"${path}" must be "auto", "official:<id>", or "own:<origin>"`
+    : null
 }
 
 /** `remote` in a patch. */
@@ -1315,12 +1380,19 @@ function checkRemote(value: unknown, problems: string[]): void {
   for (const [key, fieldValue] of Object.entries(value)) {
     if (key === 'relay') {
       if (typeof fieldValue !== 'boolean' && !RELAY_CHOICES.includes(fieldValue as RelayChoice)) {
-        problems.push('"remote.relay" must be "kettu", "own", "off" or a boolean')
+        problems.push('"remote.relay" must be a boolean or "kettu", "own", "off"')
       }
+    } else if (key === 'relayRegions') {
+      const problem = checkRelayRegions(fieldValue, 'remote.relayRegions')
+      if (problem) problems.push(problem)
+    } else if (key === 'relayPreference') {
+      const problem = checkRelayPreference(fieldValue, 'remote.relayPreference')
+      if (problem) problems.push(problem)
     } else if (
       key === 'enabled' ||
       key === 'name' ||
       key === 'terminal' ||
+      key === 'ownRelayEnabled' ||
       key === 'discoverable'
     ) {
       const problem = (key === 'name' ? isHostName : isBoolean)(fieldValue, `remote.${key}`)
@@ -1333,7 +1405,7 @@ function checkRemote(value: unknown, problems: string[]): void {
       for (const [directKey, directValue] of Object.entries(fieldValue)) {
         const path = `remote.direct.${directKey}`
         const problem =
-          directKey === 'enabled'
+          directKey === 'enabled' || directKey === 'web'
             ? isBoolean(directValue, path)
             : directKey === 'port'
               ? isOwnPort(directValue, path)
@@ -1546,13 +1618,16 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
 function holdForRemote(settings: SettingsFile): void {
   if (!settings.remote.enabled) return
   settings.general.background = true
-  if (settings.remote.relay === 'off') settings.remote.direct.enabled = true
+  const hasOwn = settings.remote.ownRelayEnabled && settings.remote.ownRelay !== null
+  if (!settings.remote.relay && !hasOwn) settings.remote.direct.enabled = true
 }
 
-/** The direct connections as the remote host applies them: on as well while the relay is not in use. */
+/** The direct connections as the remote host applies them: on as well while no relay is active. */
 export function effectiveDirect(settings: SettingsFile, signedIn: boolean): DirectSettings {
-  const { enabled, relay, direct } = settings.remote
-  const held = enabled && !((relay === 'kettu' && signedIn) || relay === 'own')
+  const { enabled, relay, ownRelayEnabled, ownRelay, direct } = settings.remote
+  const hasOfficial = relay && signedIn
+  const hasOwn = ownRelayEnabled && ownRelay !== null
+  const held = enabled && !hasOfficial && !hasOwn
   return held && !direct.enabled ? { ...direct, enabled: true } : direct
 }
 
@@ -1693,20 +1768,48 @@ export function mergeSettings(
     }
   }
   if (patch.remote) {
-    const { enabled, name, direct, terminal, relay, discoverable } = patch.remote
+    const {
+      enabled,
+      name,
+      direct,
+      terminal,
+      relay,
+      relayRegions,
+      relayPreference,
+      ownRelayEnabled,
+      discoverable,
+    } = patch.remote
     if (enabled !== undefined) next.remote.enabled = enabled
     if (name !== undefined) next.remote.name = name
     if (terminal !== undefined) next.remote.terminal = terminal
     if (relay !== undefined) {
-      const choice = relay === true ? 'kettu' : relay === false ? 'off' : relay
-      // Only a relay that passed its check has an address to sign in to.
-      if (choice === 'own' && !next.remote.ownRelay) {
+      if (typeof relay === 'boolean') {
+        next.remote.relay = relay
+      } else {
+        // Legacy choice patches from older clients switch between the three modes.
+        if (relay === 'own' && !next.remote.ownRelay) {
+          throw new SettingsError(t('settings.ownRelayUnset'))
+        }
+        next.remote.relay = relay === 'kettu'
+        next.remote.ownRelayEnabled = relay === 'own'
+      }
+    }
+    if (relayRegions !== undefined) {
+      next.remote.relayRegions = relayRegions === null ? null : normalizeRelayRegions(relayRegions)
+    }
+    if (relayPreference !== undefined) {
+      next.remote.relayPreference = serializeRelayPreference(parseRelayPreference(relayPreference))
+    }
+    if (ownRelayEnabled !== undefined) {
+      // Only an own relay that passed its check has an address to turn on.
+      if (ownRelayEnabled && !next.remote.ownRelay) {
         throw new SettingsError(t('settings.ownRelayUnset'))
       }
-      next.remote.relay = choice
+      next.remote.ownRelayEnabled = ownRelayEnabled
     }
     if (discoverable !== undefined) next.remote.discoverable = discoverable
     if (direct?.enabled !== undefined) next.remote.direct.enabled = direct.enabled
+    if (direct?.web !== undefined) next.remote.direct.web = direct.web
     if (direct?.port !== undefined) next.remote.direct.port = direct.port
     if (direct?.addresses) {
       next.remote.direct.addresses = direct.addresses.map(({ host, port }) => ({ host, port }))
@@ -2166,17 +2269,32 @@ function readRemote(raw: Record<string, unknown>, problems: string[]): SettingsF
   read(raw.terminal, 'remote.terminal', isBoolean, () => {
     remote.terminal = raw.terminal as boolean
   })
-  // A file from before the own relay keeps Use the Kettu relay as a boolean.
-  if (typeof raw.relay === 'boolean') remote.relay = raw.relay ? 'kettu' : 'off'
+  let legacyChoice: RelayChoice | null = null
+  if (typeof raw.relay === 'boolean') remote.relay = raw.relay
   else
     read(raw.relay, 'remote.relay', oneOf(...RELAY_CHOICES), () => {
-      remote.relay = raw.relay as RelayChoice
+      legacyChoice = raw.relay as RelayChoice
+      remote.relay = legacyChoice === 'kettu'
     })
+  read(raw.relayRegions, 'remote.relayRegions', checkRelayRegions, () => {
+    remote.relayRegions =
+      raw.relayRegions === null ? null : normalizeRelayRegions(raw.relayRegions as string[])
+  })
+  read(raw.relayPreference, 'remote.relayPreference', checkRelayPreference, () => {
+    remote.relayPreference = serializeRelayPreference(parseRelayPreference(raw.relayPreference))
+  })
   read(raw.ownRelay, 'remote.ownRelay', isOwnRelaySettings, () => {
     remote.ownRelay = raw.ownRelay as OwnRelaySettings | null
   })
-  // Without an address the own relay cannot be used, so the host is reached without a relay.
-  if (remote.relay === 'own' && !remote.ownRelay) remote.relay = 'off'
+  if (raw.ownRelayEnabled !== undefined) {
+    read(raw.ownRelayEnabled, 'remote.ownRelayEnabled', isBoolean, () => {
+      remote.ownRelayEnabled = raw.ownRelayEnabled as boolean
+    })
+  } else if (legacyChoice === 'own') {
+    remote.ownRelayEnabled = true
+  }
+  // Without an address the own relay cannot be used.
+  if (remote.ownRelayEnabled && !remote.ownRelay) remote.ownRelayEnabled = false
   read(
     raw.discoverable,
     'remote.discoverable',
@@ -2191,6 +2309,9 @@ function readRemote(raw: Record<string, unknown>, problems: string[]): SettingsF
   }
   read(direct.enabled, 'remote.direct.enabled', isBoolean, () => {
     remote.direct.enabled = direct.enabled as boolean
+  })
+  read(direct.web, 'remote.direct.web', isBoolean, () => {
+    remote.direct.web = direct.web as boolean
   })
   const isStoredPort: Check = (value, path) =>
     value === null || isPort(value) ? null : `"${path}" must be a port from 1 to 65535 or null`
@@ -2293,6 +2414,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     webhooks: { ...settings.webhooks },
     workflow: { ...settings.workflow },
     startedSessions: { ...settings.startedSessions },
+    bots: { ...(settings.bots ?? DEFAULT_BOT_GLOBAL_SETTINGS) },
     usage: { fromComputer: settings.usage.fromComputer },
     sessionTitles: settings.general.sessionTitles,
     claudeTestEntrypoint: settings.general.claudeTestEntrypoint
@@ -2348,6 +2470,7 @@ const HOST_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   'webhooks',
   'workflow',
   'startedSessions',
+  'bots',
   'usage',
   'computerUse',
   'agentNetwork',

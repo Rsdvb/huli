@@ -83,7 +83,7 @@ import type { CatalogInstallResult, CatalogState, ThemeInstallResult, ThemesStat
 import type { IslandState } from './island'
 import type { AgentId, HarnessId } from './thread'
 import type { TrayHostAgents, TrayTarget } from './tray'
-import type { UpdateStatus } from './updates'
+import type { ReleaseNotes, UpdateStatus } from './updates'
 
 /** How a host of the account is connected to: alone, or in a batch under one code. */
 export interface DiscoveredPairOptions {
@@ -399,6 +399,7 @@ export interface IpcInvokeContract {
   'update:restart-when-idle': { args: []; result: void }
   'update:cancel-restart-when-idle': { args: []; result: void }
   'update:dismiss': { args: []; result: void }
+  'update:release-notes': { args: [version: string]; result: ReleaseNotes }
   'agent-host:restart': { args: []; result: void }
   'terminal-host:restart': { args: []; result: void }
   'terminal-host:running': { args: []; result: boolean }
@@ -410,6 +411,10 @@ export interface IpcInvokeContract {
   }
   'artifact:open': { args: [id: string]; result: ArtifactOpenResult }
   'artifact:close': { args: [url: string]; result: void }
+  /** Registers an isolated Tier-2 GenUI HTML document bound to the calling window and returns its URL. */
+  'genui:open-frame': { args: [html: string]; result: string }
+  /** Releases and revokes an isolated Tier-2 GenUI frame URL previously opened by the calling window. */
+  'genui:close-frame': { args: [url: string]; result: void }
   'artifact:thumbnail': {
     args: [id: string, version: number, layout: ThumbnailPage[] | null]
     result: string | null
@@ -519,6 +524,8 @@ export interface IpcInvokeContract {
   'remote:retry-direct': { args: []; result: void }
   // Tries every relay now, as after a conflict with another copy of Kettu or an error.
   'remote:retry-relay': { args: []; result: void }
+  // Measures latency to every official relay region and refreshes host region status.
+  'remote:measure-relays': { args: []; result: void }
   'remote:use-own-relay': { args: [input: OwnRelayInput]; result: OwnRelayCheck }
   'hosts:status': { args: []; result: HostsStatus }
   // Pairs with the host of a pasted link, its progress as `hosts:pairing` under the id.
@@ -555,6 +562,8 @@ export interface IpcInvokeContract {
   'hosts:remove': { args: [id: string]; result: 'unknown_host' | null }
   // Tries the hosts not connected now, without waiting for the next try.
   'hosts:retry': { args: []; result: void }
+  // Measures latency to all official relay regions and known hosts' own relays on demand.
+  'hosts:measure-relays': { args: []; result: void }
   // A host added over SSH, from its page, over SSH: installs this computer's version there,
   // moves it to another address of the same machine, tries it now, or uninstalls Kettu there and
   // forgets it here.
@@ -761,6 +770,8 @@ export interface IpcEventContract {
   'sign-ins:changed': BroughtSite[]
   /** To the menu bar panel: it came forward. */
   'tray:shown': null
+  /** To the menu bar panel: it was hidden, so it can pause animations and timers. */
+  'tray:hidden': null
   /** Huli: the backup's status changed. */
   'backup:changed': BackupStatus
   /** Huli: the chat bridges' view changed: a connection, an account, the binding. */
@@ -819,10 +830,12 @@ export interface IpcSendContract {
   'capture:cancel': []
 }
 
-/** Payload of `agent-host:reset` and `terminal-host:reset`. */
+/** Payload of `agent-host:reset`, `terminal-host:reset`, and `device-host:reset`. */
 export interface HostResetEvent {
   /** The host crashed too often and stays down until the renderer calls `restart()`. */
   failed: boolean
+  /** Main revoked this window's IPC access until it reloads; the host itself may still be running. */
+  revoked?: boolean
 }
 
 /** Messages main sends to the preload alone; they are never forwarded to the page. */
@@ -846,6 +859,8 @@ export interface KettuApi {
   hosted?: true
   /** The web client a relay the owner runs serves, with no account: it reaches hosts through it. */
   relayPage?: true
+  /** The web client's own build version, set only by the web build. */
+  clientVersion?: string
   /** The system of the host whose paths the page shows: this computer's, or the one connected. */
   hostPlatform(): Platform
   /** The interface language the system's preferred languages pick, for Language › System. */
@@ -929,6 +944,13 @@ export interface KettuApi {
       page: ArtifactPngPage['page'],
       size: { width: number; height: number },
     ): Promise<string | null>
+  }
+  /** Desktop isolated frames for Tier-2 GenUI HTML micro-apps; absent in the web client. */
+  genui?: {
+    /** Registers an isolated HTML document bound to this window and returns its `kettu-genui://` URL. */
+    openFrame(html: string): Promise<string>
+    /** Revokes and frees a previously opened `kettu-genui://` frame URL. */
+    closeFrame(url: string): Promise<void>
   }
   /** The Kettu account; main holds its tokens and makes every request. */
   account: {
@@ -1046,6 +1068,8 @@ export interface KettuApi {
     retryDirect(): Promise<void>
     /** Tries every relay again. */
     retryRelay(): Promise<void>
+    /** Measures latency to every official relay region on the host. */
+    measureRelays(): Promise<void>
     /**
      * Checks the owner's own relay and its key, and makes it the one in use once both pass; the
      * key is written to the host alone and never read back.
@@ -1083,6 +1107,8 @@ export interface KettuApi {
     remove(id: string): Promise<'unknown_host' | null>
     /** Tries the hosts not connected now, without waiting for the next try. */
     retry(): Promise<void>
+    /** Measures latency to all official relay regions and known hosts' own relays. */
+    measureRelays(): Promise<void>
     /** Installs this computer's version on a host added over SSH, then connects to it again. */
     updateSsh(id: string): Promise<SshManageResult>
     /** Reaches a host added over SSH at another address, once it reaches the same daemon there. */
@@ -1260,6 +1286,8 @@ export interface KettuApi {
     /** Stops waiting to restart; the update stays ready. */
     cancelRestartWhenIdle(): Promise<void>
     dismiss(): Promise<void>
+    /** Fetches or reads cached Markdown release notes for a specific version. */
+    releaseNotes(version: string): Promise<ReleaseNotes>
     onChanged(listener: (status: UpdateStatus) => void): () => void
   }
   /** Agents using the desktop apps of this computer. */

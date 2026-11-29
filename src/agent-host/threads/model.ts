@@ -6,15 +6,16 @@ import { parseStoredReview, type ReviewRun } from '@shared/review'
 import { parseSideChat, type StoredSideChat } from './side-chat'
 import type { ContextBreakdown } from '@shared/context'
 import { isContextImages } from '@shared/traffic'
-import type {
-  AgentId,
-  ConfigOption,
-  ContextImages,
-  SessionUsage,
-  SessionView,
-  SlashCommand,
-  SubagentInfo,
-  ThreadEntry,
+import {
+  stripLegacyBotContextFromEntry,
+  type AgentId,
+  type ConfigOption,
+  type ContextImages,
+  type SessionUsage,
+  type SessionView,
+  type SlashCommand,
+  type SubagentInfo,
+  type ThreadEntry,
 } from '@shared/thread'
 
 /** A page reaches back at least this many entries, then on to the start of their turn... */
@@ -258,6 +259,8 @@ export interface StoredThread {
  */
 export function settled(entry: ThreadEntry): ThreadEntry {
   switch (entry.kind) {
+    case 'user':
+      return stripLegacyBotContextFromEntry(entry)
     case 'agent':
     case 'thought':
       return entry.streaming ? { ...entry, streaming: false } : entry
@@ -298,6 +301,12 @@ export function settled(entry: ThreadEntry): ThreadEntry {
     case 'mcp_change':
       // And a theme, Routine or MCP card, which changed nothing.
       return entry.outcome === null ? { ...entry, outcome: { kind: 'ended' } } : entry
+    case 'bot_change':
+      // Unanswered Bot confirmation cards end with the turn without applying changes.
+      return entry.outcome === null ? { ...entry, outcome: { kind: 'ended' } } : entry
+    case 'genui':
+      // Blocking GenUI cards waiting on a turn dismiss on disconnect; passive cards stay active.
+      return entry.status === 'waiting' ? { ...entry, status: 'dismissed' } : entry
     case 'tool': {
       const open = entry.status === 'pending' || entry.status === 'in_progress'
       if (!open && entry.permission === null) return entry

@@ -2,6 +2,7 @@
 "use client";
 
 import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
 
 /*
  * Agent Steering – steer an agent while it works, without stopping it, in a single self-contained file.
@@ -91,29 +92,53 @@ const clock = (time: number) => {
 const seconds = (time: number) => (!Number.isFinite(time) ? "" : time < 60_000 ? `${(Math.max(0, time) / 1000).toFixed(1)}s` : clock(time));
 const count = new Intl.NumberFormat("en");
 
-// One shared tick for every clock on the page – only the clocks render again, not the whole plan
-const ticker = { subs: new Set<() => void>(), id: 0 };
-const useNow = (live: boolean) => {
+/** Next delay until the formatted clock changes, pausing while the page is hidden. */
+const nextElapsedDelay = (elapsed: number, tenths: boolean) => {
+  const safe = Math.max(0, elapsed);
+  if (tenths && safe < 60_000) return 100 - (safe % 100) + 5;
+  if (safe < 3_600_000) return 1000 - (safe % 1000) + 5;
+  if (safe < 86_400_000) return 60_000 - (safe % 60_000) + 50;
+  return 3_600_000 - (safe % 3_600_000) + 500;
+};
+
+/** Time since `from`, ticking at the precision `format` displays and pausing while hidden. */
+const Elapsed = ({ from, live, format }: { from: number; live: boolean; format: (time: number) => string }) => {
+  const tenths = format === seconds;
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
     if (!live) return;
-    const tick = () => setNow(Date.now());
-    tick();
-    ticker.subs.add(tick);
-    if (!ticker.id) ticker.id = window.setInterval(() => ticker.subs.forEach((f) => f()), 100);
-    return () => {
-      ticker.subs.delete(tick);
-      if (!ticker.subs.size) {
-        window.clearInterval(ticker.id);
-        ticker.id = 0;
+    let timer: number | null = null;
+    const stop = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
       }
     };
-  }, [live]);
-  return now;
-};
-/** Time since `from`, ticking while `live` – stops where it is when the run pauses or ends */
-const Elapsed = ({ from, live, format }: { from: number; live: boolean; format: (time: number) => string }) => {
-  const now = useNow(live);
+    const schedule = () => {
+      if (isPageHidden()) return;
+      const elapsed = Math.max(0, Date.now() - from);
+      timer = window.setTimeout(() => {
+        timer = null;
+        setNow(Date.now());
+        schedule();
+      }, nextElapsedDelay(elapsed, tenths));
+    };
+    setNow(Date.now());
+    schedule();
+    const unsubVisibility = subscribePageVisibility((hidden) => {
+      if (hidden) {
+        stop();
+      } else {
+        setNow(Date.now());
+        stop();
+        schedule();
+      }
+    });
+    return () => {
+      stop();
+      unsubVisibility();
+    };
+  }, [live, from, tenths]);
   return <>{format(now - from)}</>;
 };
 const reduced = () => typeof window !== "undefined" && window.matchMedia("(prefers-reduced-motion: reduce)").matches;
@@ -397,6 +422,9 @@ export function AgentSteering({
                   <StepIcon status={st} />
                   <span className="ui-stc__step-title" dir="auto" title={s.title}>
                     {s.title}
+                    {status === "running" && st === "active" && (
+                      <span className="ui-stc__glint" aria-hidden="true" data-text={s.title} />
+                    )}
                   </span>
                   <span className="ui-stc__step-time">
                     {st === "done" && s.duration !== undefined ? (
@@ -596,19 +624,30 @@ const css = /* css */ `
 .ui-stc__step-icon[data-status="done"] { color: var(--ui-stc-accent); animation: ui-stc-pop 360ms var(--ui-stc-ease) both; }
 .ui-stc__step-icon[data-status="active"] { color: var(--ui-stc-accent); }
 .ui-stc__step-icon[data-status="active"] svg { animation: ui-stc-spin 900ms linear infinite; }
-.ui-stc__step-title { flex: 1; min-width: 0; text-align: start; overflow: hidden; color: var(--ui-stc-ink); white-space: nowrap; text-overflow: ellipsis; transition: color 240ms ease; }
+.ui-stc__step-title { position: relative; flex: 1; min-width: 0; text-align: start; overflow: hidden; color: var(--ui-stc-ink); white-space: nowrap; text-overflow: ellipsis; transition: color 240ms ease; }
 .ui-stc__step[data-status="done"] .ui-stc__step-title { color: var(--ui-stc-text); }
 .ui-stc__step[data-status="pending"] .ui-stc__step-title { color: var(--ui-stc-muted); }
-/* The active step shimmers while it runs */
-.ui-stc[data-status="running"] .ui-stc__step[data-status="active"] .ui-stc__step-title {
-  font-weight: 500;
-  background: linear-gradient(90deg, var(--ui-stc-ink) 0%, var(--ui-stc-ink) 40%, var(--ui-stc-faint) 50%, var(--ui-stc-ink) 60%, var(--ui-stc-ink) 100%) 0 0 / 300% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: ui-stc-shimmer 2200ms linear infinite;
-}
+/* The active step shimmers while it runs via a composited transform-only masked sweep */
 .ui-stc__step[data-status="active"] .ui-stc__step-title { font-weight: 500; }
+.ui-stc__glint {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  user-select: none;
+  mask: linear-gradient(90deg, transparent 40%, black 50%, transparent 60%) center / 300% 100% no-repeat;
+  animation: ui-stc-glint 2200ms linear infinite;
+}
+.ui-stc__glint::after {
+  content: attr(data-text);
+  content: attr(data-text) / "";
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ui-stc-card);
+  opacity: 0.69;
+  animation: ui-stc-glint-back 2200ms linear infinite;
+}
 .ui-stc__step-time { flex: none; font-size: 12px; color: var(--ui-stc-faint); font-variant-numeric: tabular-nums; }
 
 /* A note the agent took in – attached to its step */
@@ -649,7 +688,8 @@ const css = /* css */ `
 @keyframes ui-stc-spin { to { transform: rotate(360deg); } }
 @keyframes ui-stc-pop { from { opacity: 0; transform: scale(0.6); } }
 @keyframes ui-stc-pulse { from { opacity: 0.45; transform: scale(0.6); } to { opacity: 0; transform: scale(1.8); } }
-@keyframes ui-stc-shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+@keyframes ui-stc-glint { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes ui-stc-glint-back { from { transform: translateX(100%); } to { transform: translateX(-100%); } }
 @keyframes ui-stc-land { 0%, 30% { background-color: var(--ui-stc-accent-bg); box-shadow: inset 0 0 0 0.5px var(--ui-stc-focus); } }
 
 /* Narrow containers: tighter padding */
@@ -670,7 +710,7 @@ const css = /* css */ `
 }
 @media (prefers-reduced-motion: reduce) {
   .ui-stc *, .ui-stc *::before, .ui-stc *::after { animation: none !important; transition: none !important; }
-  .ui-stc[data-status="running"] .ui-stc__step[data-status="active"] .ui-stc__step-title { background: none; color: var(--ui-stc-ink); }
+  .ui-stc__glint { display: none; }
 }
 
 /* Dark mode: follows a .dark class or data-theme="dark" on any ancestor, e.g. <html> */

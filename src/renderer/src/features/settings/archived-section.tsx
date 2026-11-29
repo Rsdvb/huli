@@ -38,12 +38,14 @@ import { binnedSessionsToast } from '@renderer/features/recycle-bin/undo'
 import { useHostHasBin } from '@renderer/features/recycle-bin/support'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
 import { RemoveProjectDialog } from '@renderer/features/sidebar/remove-project'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { offerWorktreeRemoval } from '@renderer/features/worktrees/remove-worktree-model'
 import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -1208,6 +1210,8 @@ function FullArchivedRow({
         <Highlight text={entry.title} query={query} />
       </span>
 
+      {entry.summary.bot && <ArchivedBotBadge bot={entry.summary.bot} />}
+
       {entry.parentTitle !== null && (
         <span className="k-ar-sub" title={t('archived.parent', { title: entry.parentTitle })}>
           <Icon icon={ArrowMoveDownRightIcon} size={12} />
@@ -1259,6 +1263,22 @@ function FullArchivedRow({
         </span>
       )}
     </div>
+  )
+}
+
+function ArchivedBotBadge({ bot }: { bot: NonNullable<ArchivedEntry['summary']['bot']> }) {
+  const { t } = useTranslation('bots')
+  const live = useBotsStore((s) => s.byId[bot.botId])
+  const name = live?.name ?? bot.botName ?? (bot.botHandle ? `@${bot.botHandle}` : 'Bot')
+  const label = bot.role === 'main' ? `${name} · ${t('sourceShort.main')}` : name
+  return (
+    <span
+      className="k-ar-kids inline-flex items-center gap-1"
+      title={bot.botHandle ? `@${bot.botHandle}` : name}
+    >
+      {live && <BotAvatar avatar={live.avatar} name={live.name} botId={live.id} size={14} />}
+      <span>{label}</span>
+    </span>
   )
 }
 

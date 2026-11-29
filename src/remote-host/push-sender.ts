@@ -39,6 +39,24 @@ const RETRY: PushRetry = { firstMs: 1000, maxMs: 60_000, attempts: 6 }
 
 /** How long one request to the gateway may take. */
 const REQUEST_TIMEOUT_MS = 15_000
+/** Transient Live Activity pushes (`start`/`update`) older than this are dropped instead of retried. */
+const MAX_TRANSIENT_ACTIVITY_AGE_MS = 45_000
+/** APNs expiration TTL (seconds) for transient turn/routine completion alerts. */
+export const TURN_ALERT_TTL_S = 10 * 60
+/** APNs expiration TTL (seconds) for high-priority alerts (approvals, errors, limits, device requests). */
+export const IMPORTANT_ALERT_TTL_S = 60 * 60
+
+/** Chooses the APNs expiration window in seconds for an alert event. */
+export function alertTtlSeconds(event: PushEvent): number {
+  switch (event.kind) {
+    case 'turn-ended':
+    case 'routine-ended':
+    case 'device-joined':
+      return TURN_ALERT_TTL_S
+    default:
+      return IMPORTANT_ALERT_TTL_S
+  }
+}
 
 /** Which of a device's tokens a push went to, which Apple may say is gone. */
 export type PushTokenKind = 'device' | 'activity-start' | 'activity-update' | 'activity-progress'
@@ -55,7 +73,11 @@ export interface PushSenderOptions {
   /** A device's key and notifications, or null when it is gone. */
   device(id: string): { publicKey: string; push: DevicePush } | null
   /** Apple no longer takes one of the device's tokens. */
-  unregistered(deviceId: string, token: PushTokenKind): void
+  unregistered(deviceId: string, token: PushTokenKind, tokenValue?: string): void
+  /** Re-validates a job right before sending or retrying; returning false drops it. */
+  shouldSend?(job: PushJob, ageMs: number): boolean
+  /** Called when a Live Activity `start` job is dropped or cancelled before reaching APNs. */
+  activityStartNotSent?(job: PushJob): void
   log: LogFn
   fetch?: typeof fetch
   now?: () => number
@@ -64,13 +86,28 @@ export interface PushSenderOptions {
 
 interface Entry {
   job: PushJob
-  /** What a newer push replaces: the subject's notification, or the Live Activity. */
+  /**
+   * Cancellation key: notification subject tag, a Live Activity's start or update (`activity` or
+   * `progress`), or a token-scoped end (`activity-end:<token>`, `progress-end:<token>`), which a
+   * newer start or update never cancels.
+   */
   key: string
   token: { kind: PushTokenKind; token: string; environment: ApnsEnvironment }
-  /** 推送入队时刻（毫秒），用于统计从入队到网关接收的总耗时。 */
+  /** Enqueue timestamp in ms, kept as the sealed content's `at` and latency baseline. */
   queuedAt: number
   cancelled: boolean
+  /** True once the gateway accepted this entry with a 2xx response. */
+  delivered: boolean
+  /** True while a gateway fetch is in flight or terminated without a definitive HTTP refusal. */
+  uncertainDelivery: boolean
+  /** Ensures `activityStartNotSent` is invoked at most once for an entry. */
+  notifiedNotSent: boolean
+  /** Aborts an in-flight request or retry backoff when superseded or explicitly cancelled. */
+  abort: AbortController
 }
+
+const activityEndKey = (type: 'activity' | 'progress', token: string): string =>
+  `${type}-end:${token}`
 
 /** Why a try failed: to try again, maybe after a wait the gateway asked for, or to give up. */
 type Failure = { retry: true; afterMs: number | null; reason: string } | { retry: false }
@@ -92,6 +129,8 @@ const REFUSALS: readonly string[] = [
 
 export class PushSender {
   private readonly queues = new Map<string, Entry[]>()
+  /** Per device, the entry being sent or waiting to retry, which a newer one of its key aborts. */
+  private readonly active = new Map<string, Entry>()
   private readonly running = new Set<string>()
   private readonly retry: PushRetry
   private readonly now: () => number
@@ -108,10 +147,21 @@ export class PushSender {
 
   /** Queues a push for its device; the token it goes to is the one the device has now. */
   send(job: PushJob): void {
-    if (this.stopped) return
+    const notifyStartNotSent = (): void => {
+      if (job.type === 'activity' && job.action === 'start') {
+        this.options.activityStartNotSent?.(job)
+      }
+    }
+    if (this.stopped) {
+      notifyStartNotSent()
+      return
+    }
     const device = this.options.device(job.deviceId)
     const token = device && tokenOf(device.push, job)
-    if (!token) return
+    if (!device || !token) {
+      notifyStartNotSent()
+      return
+    }
     if (!this.options.token()) {
       if (!this.signedOutLogged) {
         this.options.log(
@@ -120,20 +170,84 @@ export class PushSender {
         )
         this.signedOutLogged = true
       }
+      notifyStartNotSent()
       return
     }
     this.signedOutLogged = false
-    const key = job.type === 'activity' || job.type === 'progress' ? job.type : `tag:${job.subject}`
+    let key: string
+    if (job.type === 'activity' || job.type === 'progress') {
+      if (job.action === 'end') {
+        // An end supersedes pending pushes of its activity, but never aborts an earlier end.
+        this.cancel(job.deviceId, job.type)
+        key = activityEndKey(job.type, token.token)
+        if (this.hasPendingKey(job.deviceId, key)) return
+      } else {
+        // A newer start or update replaces older ones without touching an end on its way.
+        key = job.type
+        this.cancel(job.deviceId, job.type)
+      }
+    } else {
+      key = `tag:${job.subject}`
+      this.cancel(job.deviceId, key)
+    }
     const queue = this.queues.get(job.deviceId) ?? []
-    for (const entry of queue) if (entry.key === key) entry.cancelled = true
-    queue.push({ job, key, token, queuedAt: this.now(), cancelled: false })
+    queue.push({
+      job,
+      key,
+      token,
+      queuedAt: this.now(),
+      cancelled: false,
+      delivered: false,
+      uncertainDelivery: false,
+      notifiedNotSent: false,
+      abort: new AbortController(),
+    })
     this.queues.set(job.deviceId, queue)
     void this.run(job.deviceId)
+  }
+
+  /** Immediately cancels queued and in-flight entries matching `key` for a device. */
+  cancel(deviceId: string, key: string): void {
+    const queue = this.queues.get(deviceId)
+    if (queue) {
+      for (const entry of queue) {
+        if (entry.key === key && !entry.cancelled) {
+          entry.cancelled = true
+          entry.abort.abort()
+          // Queued entries have never started a gateway request, so unsent starts can be cleared now.
+          if (
+            entry.job.type === 'activity' &&
+            entry.job.action === 'start' &&
+            !entry.notifiedNotSent
+          ) {
+            entry.notifiedNotSent = true
+            this.options.activityStartNotSent?.(entry.job)
+          }
+        }
+      }
+    }
+    const current = this.active.get(deviceId)
+    if (current?.key === key && !current.cancelled) {
+      current.cancelled = true
+      current.abort.abort()
+    }
+  }
+
+  private hasPendingKey(deviceId: string, key: string): boolean {
+    const current = this.active.get(deviceId)
+    if (current && !current.cancelled && current.key === key) return true
+    const queue = this.queues.get(deviceId)
+    return Boolean(queue?.some((entry) => !entry.cancelled && entry.key === key))
   }
 
   /** Ends every wait; what is queued is dropped. */
   stop(): void {
     this.stopped = true
+    for (const entry of this.active.values()) {
+      entry.cancelled = true
+      entry.abort.abort()
+    }
+    this.active.clear()
     for (const timer of this.timers) clearTimeout(timer)
     this.timers.clear()
     this.queues.clear()
@@ -156,37 +270,73 @@ export class PushSender {
   }
 
   private async deliver(deviceId: string, entry: Entry): Promise<void> {
-    for (let attempt = 1; ; attempt++) {
-      if (entry.cancelled || this.stopped) return
-      const failure = await this.attempt(deviceId, entry, attempt).catch(
-        (error: unknown): Failure => ({
-          retry: true,
-          afterMs: null,
-          reason: (error as Error)?.name === 'TimeoutError' ? 'no answer' : 'unreachable',
-        }),
-      )
-      if (!failure) return
-      if (!failure.retry) return
-      if (attempt >= this.retry.attempts) {
-        this.options.log(
-          'warn',
-          `Gave up a notification for device ${deviceId} after ${attempt} tries: ${failure.reason}`,
+    this.active.set(deviceId, entry)
+    try {
+      for (let attempt = 1; ; attempt++) {
+        if (entry.cancelled || this.stopped) return
+        const ageMs = Math.max(0, this.now() - entry.queuedAt)
+        // A start or update of the activity of what waits that got old while retried is dropped.
+        if (
+          entry.job.type === 'activity' &&
+          entry.job.action !== 'end' &&
+          ageMs > MAX_TRANSIENT_ACTIVITY_AGE_MS
+        ) {
+          return
+        }
+        if (this.options.shouldSend && !this.options.shouldSend(entry.job, ageMs)) return
+        const failure = await this.attempt(deviceId, entry, attempt).catch(
+          (error: unknown): Failure => {
+            if (entry.cancelled || this.stopped || entry.abort.signal.aborted) {
+              return { retry: false }
+            }
+            return {
+              retry: true,
+              afterMs: null,
+              reason: (error as Error)?.name === 'TimeoutError' ? 'no answer' : 'unreachable',
+            }
+          },
         )
-        return
+        if (!failure) return
+        if (!failure.retry || entry.cancelled || this.stopped) return
+        if (attempt >= this.retry.attempts) {
+          this.options.log(
+            'warn',
+            `Gave up a notification for device ${deviceId} after ${attempt} tries: ${failure.reason}`,
+          )
+          return
+        }
+        const backoff = Math.min(this.retry.maxMs, this.retry.firstMs * 2 ** (attempt - 1))
+        await this.wait(Math.min(this.retry.maxMs, failure.afterMs ?? backoff), entry.abort.signal)
       }
-      const backoff = Math.min(this.retry.maxMs, this.retry.firstMs * 2 ** (attempt - 1))
-      await this.wait(Math.min(this.retry.maxMs, failure.afterMs ?? backoff))
+    } finally {
+      if (this.active.get(deviceId) === entry) this.active.delete(deviceId)
+      if (
+        !this.stopped &&
+        entry.job.type === 'activity' &&
+        entry.job.action === 'start' &&
+        !entry.delivered &&
+        !entry.uncertainDelivery &&
+        !entry.notifiedNotSent
+      ) {
+        entry.notifiedNotSent = true
+        this.options.activityStartNotSent?.(entry.job)
+      }
     }
   }
 
-  private wait(ms: number): Promise<void> {
+  private wait(ms: number, signal: AbortSignal): Promise<void> {
+    if (signal.aborted) return Promise.resolve()
     return new Promise((resolve) => {
-      const timer = setTimeout(() => {
+      const done = (): void => {
+        clearTimeout(timer)
         this.timers.delete(timer)
+        signal.removeEventListener('abort', done)
         resolve()
-      }, ms)
+      }
+      const timer = setTimeout(done, ms)
       timer.unref?.()
       this.timers.add(timer)
+      signal.addEventListener('abort', done, { once: true })
     })
   }
 
@@ -198,10 +348,13 @@ export class PushSender {
   ): Promise<Failure | null> {
     const device = this.options.device(deviceId)
     const accessToken = this.options.token()
-    if (!device || !accessToken) return { retry: false }
+    if (!device || !accessToken) {
+      return { retry: false }
+    }
     const devicePublicKey = publicKeyBytes(device.publicKey)
     if (!devicePublicKey) return { retry: false }
-    const push = await this.gatewayPush(entry.job, device.push, devicePublicKey)
+    const push = await this.gatewayPush(entry.job, device.push, devicePublicKey, entry.queuedAt)
+    if (entry.cancelled || this.stopped) return { retry: false }
     if (!push) {
       this.options.log('warn', `A notification for device ${deviceId} is too long to send`)
       return { retry: false }
@@ -214,14 +367,18 @@ export class PushSender {
       push,
     })
     const headers = await pushRequestHeaders(key, url, hostId, body, accessToken)
+    if (entry.cancelled || this.stopped) return { retry: false }
     const sentAt = this.now()
+    entry.uncertainDelivery = true
     const response = await this.fetch(`${url}${PUSH_PATH}`, {
       method: 'POST',
       headers,
       body,
-      signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+      signal: AbortSignal.any([AbortSignal.timeout(REQUEST_TIMEOUT_MS), entry.abort.signal]),
     })
     if (response.ok) {
+      entry.delivered = true
+      entry.uncertainDelivery = false
       const acceptedAt = this.now()
       logDevicePush({
         device: deviceId,
@@ -232,10 +389,11 @@ export class PushSender {
       })
       return null
     }
+    entry.uncertainDelivery = false
     const refusal = await refusalOf(response)
     if (response.status === 410 || refusal === 'unregistered') {
       this.options.log('info', `Apple no longer takes a push token of device ${deviceId}`)
-      this.options.unregistered(deviceId, entry.token.kind)
+      this.options.unregistered(deviceId, entry.token.kind, entry.token.token)
       return { retry: false }
     }
     const reason = refusal ?? `status ${response.status}`
@@ -254,15 +412,17 @@ export class PushSender {
     job: PushJob,
     push: DevicePush,
     devicePublicKey: Uint8Array,
+    at: number,
   ): Promise<GatewayPush | null> {
     const { hostId, key } = this.options
     const details = push.choices.details
     const tag = await pushTag(devicePublicKey, hostId, job.subject)
+    const contentAt = job.type === 'alert' ? (job.occurredAt ?? at) : at
     const base = {
       v: 1 as const,
       host: hostId,
       hostName: this.options.hostName(),
-      at: this.now(),
+      at: contentAt,
       tag,
     }
     const seal = async (content: PushContent): Promise<string | null> => {
@@ -279,7 +439,9 @@ export class PushSender {
         // A text too long once sealed goes without it, as with details off.
         const sealed =
           (await seal({ ...base, ...text, ...event })) ?? (await seal({ ...base, ...event }))
-        return sealed ? { type: 'alert', sealed, collapse: tag } : null
+        return sealed
+          ? { type: 'alert', sealed, collapse: tag, ttl: alertTtlSeconds(job.event) }
+          : null
       }
       case 'background': {
         const sealed = await seal({ ...base, ...job.event })
@@ -367,7 +529,7 @@ export function withoutActions(event: PushEvent): PushEvent {
         kind,
         sessionId,
         ...(requestId === undefined ? {} : { requestId }),
-        // 仅保留提问类别标记以在隐私模式区分「等待审批」与「Agent 提问」，不暴露任何内容。
+        // Only the question mark stays, so a private notification tells a question from a request.
         ...(actionKind === 'question' ? { actionKind } : {}),
       }
     }

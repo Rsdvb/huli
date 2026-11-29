@@ -3,6 +3,7 @@
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { handleSessionLinkAuxClick, handleSessionLinkClick, useLinkSessionId } from "@renderer/features/session/open-link";
+import { isPageHidden, subscribePageVisibility } from "@renderer/lib/page-visibility";
 
 /*
  * Thinking State (Clean) – the "working…" panel of an AI chat, in a single self-contained file.
@@ -124,6 +125,7 @@ export function ThinkingState({
             <>
               <span className="ui-thinkc__shimmer" data-text="Thinking">
                 Thinking
+                <span className="ui-thinkc__glint" aria-hidden="true" data-text="Thinking" />
               </span>
               <span className="ui-thinkc__time">
                 {/* Only the clock ticks – the steps below don't render again every quarter second */}
@@ -167,6 +169,7 @@ export function ThinkingState({
                       dir="auto"
                     >
                       {label}
+                      {isActive && <span className="ui-thinkc__glint" aria-hidden="true" data-text={label} />}
                     </span>
                     {step.kind === "search" && (
                       <div className="ui-thinkc__sources">
@@ -282,13 +285,47 @@ const format = (secs: number) => {
   return `${Math.floor(h / 24)}d ${h % 24}h`;
 };
 
-/** The live clock in the header – ticks on its own */
+/** The live clock in the header – ticks on whole-second/minute boundaries and pauses while hidden */
 function Elapsed({ since }: { since: number }) {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
-    const t = window.setInterval(() => setNow(Date.now()), 250);
-    return () => clearInterval(t);
-  }, []);
+    let timer: number | null = null;
+    const stop = () => {
+      if (timer !== null) {
+        window.clearTimeout(timer);
+        timer = null;
+      }
+    };
+    const schedule = () => {
+      if (isPageHidden()) return;
+      const elapsed = Math.max(0, Date.now() - since);
+      const delay =
+        elapsed < 3_600_000
+          ? 1000 - (elapsed % 1000) + 5
+          : elapsed < 86_400_000
+            ? 60_000 - (elapsed % 60_000) + 50
+            : 3_600_000 - (elapsed % 3_600_000) + 500;
+      timer = window.setTimeout(() => {
+        timer = null;
+        setNow(Date.now());
+        schedule();
+      }, delay);
+    };
+    const unsubVisibility = subscribePageVisibility((hidden) => {
+      if (hidden) {
+        stop();
+      } else {
+        setNow(Date.now());
+        stop();
+        schedule();
+      }
+    });
+    schedule();
+    return () => {
+      stop();
+      unsubVisibility();
+    };
+  }, [since]);
   return <>{format((now - since) / 1000)}</>;
 }
 
@@ -664,25 +701,27 @@ a.ui-thinkc__source:hover {
   height: 100%;
 }
 
-/* Shimmer over the working label – a darker band runs through the gray text */
+/* Shimmer over the working label – transform-only masked sweep so it runs on the compositor */
 .ui-thinkc__shimmer {
   position: relative;
 }
-.ui-thinkc__shimmer::after {
-  content: attr(data-text);
-  content: attr(data-text) / "";
+.ui-thinkc__glint {
   position: absolute;
   inset: 0;
+  pointer-events: none;
+  user-select: none;
+  mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100% no-repeat;
+  animation: ui-thinkc-glint 1.6s linear infinite;
+}
+.ui-thinkc__glint::after {
+  content: attr(data-text);
+  content: attr(data-text) / "";
+  display: block;
   /* wraps exactly like the text below it, so a long label keeps its sweep inside the card */
   white-space: inherit;
   overflow-wrap: inherit;
-  color: transparent;
-  background: linear-gradient(90deg, transparent 38%, var(--ui-tkc-shine) 50%, transparent 62%) 100% 0 / 300% 100%
-    no-repeat;
-  -webkit-background-clip: text;
-  background-clip: text;
-  animation: ui-thinkc-sweep 1.6s linear infinite;
-  pointer-events: none;
+  color: var(--ui-tkc-shine);
+  animation: ui-thinkc-glint-back 1.6s linear infinite;
 }
 
 @keyframes ui-thinkc-in {
@@ -716,9 +755,13 @@ a.ui-thinkc__source:hover {
 @keyframes ui-thinkc-draw {
   to { stroke-dashoffset: 0; }
 }
-@keyframes ui-thinkc-sweep {
-  from { background-position: 100% 0; }
-  to { background-position: 0% 0; }
+@keyframes ui-thinkc-glint {
+  from { transform: translateX(-100%); }
+  to { transform: translateX(100%); }
+}
+@keyframes ui-thinkc-glint-back {
+  from { transform: translateX(100%); }
+  to { transform: translateX(-100%); }
 }
 
 /* Narrow (phones) */
@@ -740,7 +783,7 @@ a.ui-thinkc__source:hover {
     animation-iteration-count: 1 !important;
     transition-duration: 1ms !important;
   }
-  .ui-thinkc__shimmer::after {
+  .ui-thinkc__glint {
     display: none;
   }
   .ui-thinkc__check path {

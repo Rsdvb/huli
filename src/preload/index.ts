@@ -173,6 +173,10 @@ const api: KettuApi = {
     onStopped: onArtifactStopped,
     onFrameFailed: onArtifactFrameFailed,
   },
+  genui: {
+    openFrame: (html) => invoke('genui:open-frame', html),
+    closeFrame: (url) => invoke('genui:close-frame', url),
+  },
   remote: {
     status: () => invoke('remote:status'),
     pair: () => invoke('remote:pair'),
@@ -193,6 +197,7 @@ const api: KettuApi = {
     reset: () => invoke('remote:reset'),
     retryDirect: () => invoke('remote:retry-direct'),
     retryRelay: () => invoke('remote:retry-relay'),
+    measureRelays: () => invoke('remote:measure-relays'),
     useOwnRelay: (input) => invoke('remote:use-own-relay', input),
     onChanged: onRemoteChanged,
     onPairing: onRemotePairing,
@@ -212,6 +217,7 @@ const api: KettuApi = {
     setAddresses: (id, addresses) => invoke('hosts:set-addresses', id, addresses),
     remove: (id) => invoke('hosts:remove', id),
     retry: () => invoke('hosts:retry'),
+    measureRelays: () => invoke('hosts:measure-relays'),
     updateSsh: (id) => invoke('hosts:update-ssh', id),
     changeSsh: (id, address) => invoke('hosts:change-ssh', id, address),
     reconnect: (id) => invoke('hosts:reconnect', id),
@@ -438,6 +444,7 @@ const api: KettuApi = {
     restartWhenIdle: () => invoke('update:restart-when-idle'),
     cancelRestartWhenIdle: () => invoke('update:cancel-restart-when-idle'),
     dismiss: () => invoke('update:dismiss'),
+    releaseNotes: (version) => invoke('update:release-notes', version),
     onChanged: onUpdateChanged,
   },
   agents: {

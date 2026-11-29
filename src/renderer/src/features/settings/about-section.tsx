@@ -1,19 +1,28 @@
 import { useState, type ReactNode } from 'react'
-import { GithubIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { GithubIcon, RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AppInfo } from '@shared/ipc'
 import type { SettingsFile } from '@shared/settings'
-import { releaseUrl, type UpdateStatus } from '@shared/updates'
+import type { UpdateStatus } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { BrandIcon } from '@renderer/components/brand'
 import { useRefresh } from '@renderer/components/refresh'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
+import { isWeb, webMode, webVersion } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { checkForUpdates, restartToUpdate, useUpdatesStore } from '@renderer/stores/updates'
+import {
+  checkForUpdates,
+  openReleaseNotes,
+  restartToUpdate,
+  useUpdatesStore,
+  type ReleaseNotesContext,
+} from '@renderer/stores/updates'
+import { useWebHostStore } from '@renderer/stores/web-host'
 import { AboutStarButton } from '@renderer/features/github-star/star-prompts'
+import { refreshWebCache } from '@renderer/web/cache-refresh'
 import { ControlError, LinkButton, SetButton, SettingSelect, Skel, Spin } from './controls'
 import { FlashMark, PageHeader, RowText } from './rows'
 import { useApply } from './use-apply'
@@ -30,6 +39,7 @@ const NEW_ISSUE_URL = `${SOURCE_URL}/issues/new/choose`
  */
 export function AboutHero({ info }: { info: AppInfo | null }) {
   const { t } = useTranslation('settings')
+  const hostName = useWebHostStore((s) => s.host?.name ?? '')
   return (
     <>
       <PageHeader id="settings-about" title={t('sections.about')}>
@@ -42,9 +52,28 @@ export function AboutHero({ info }: { info: AppInfo | null }) {
           <small>{t('about.version.description')}</small>
           {/* Huli: the fork's attribution, which the rebrand leaves naming Kettu. */}
           <small>{t('about.version.basedOn')}</small>
+          {isWeb && webVersion && webMode && (
+            <small data-selectable="" className="k-num">
+              {t('about.version.webLine', {
+                version: webVersion,
+                mode: t(`about.version.modes.${webMode}`),
+              })}
+            </small>
+          )}
           {info ? (
             <small data-selectable="" className="k-num">
-              {t('about.version.line', { version: info.version, system: info.system })}
+              {isWeb
+                ? hostName
+                  ? t('about.version.hostLineNamed', {
+                      host: hostName,
+                      version: info.version,
+                      system: info.system,
+                    })
+                  : t('about.version.hostLine', {
+                      version: info.version,
+                      system: info.system,
+                    })
+                : t('about.version.line', { version: info.version, system: info.system })}
             </small>
           ) : (
             <Skel width={176} className="k-about__skel" />
@@ -59,6 +88,25 @@ export function AboutHero({ info }: { info: AppInfo | null }) {
         </span>
       </div>
     </>
+  )
+}
+
+/**
+ * Web-only button in Settings > About that clears static web caches and reloads with a one-time
+ * cache-bust query parameter while keeping pairing keys, sign-in, settings, and push intact.
+ */
+export function RefreshWebCache() {
+  const { t } = useTranslation('settings')
+  const [busy, setBusy] = useState(false)
+  const run = (): void => {
+    if (busy) return
+    setBusy(true)
+    void refreshWebCache().catch(() => setBusy(false))
+  }
+  return (
+    <SetButton icon={<Icon icon={RefreshIcon} size={14} />} loading={busy} onClick={run}>
+      {t(busy ? 'about.webCache.refreshing' : 'about.webCache.button')}
+    </SetButton>
   )
 }
 
@@ -83,8 +131,23 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
     )
   }
   const { state } = status
-  const whatsNew = (version: string) => (
-    <LinkButton href={releaseUrl(version)}>{t('about.updates.whatsNew')}</LinkButton>
+  const whatsNew = (
+    version: string,
+    context: ReleaseNotesContext = 'about',
+    fromVersion: string | null = null,
+  ) => (
+    <SetButton
+      onClick={() =>
+        openReleaseNotes({
+          version,
+          fromVersion,
+          context,
+          overDialog: true,
+        })
+      }
+    >
+      {t('about.updates.whatsNew')}
+    </SetButton>
   )
   // While a check runs the button stays, busy, so the row does not change shape. It stays beside
   // an update already found or downloaded too, since a newer release replaces it.
@@ -120,7 +183,12 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
           detail = t('about.updates.checkedAgo', { ago: mediumAgo(state.checkedAt, now) })
         }
       } else title = t('about.updates.notChecked')
-      action = check
+      action = (
+        <>
+          {whatsNew(status.current, 'about', null)}
+          {check}
+        </>
+      )
       break
     case 'checking':
       title = t('about.updates.checking')
@@ -166,7 +234,11 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
       action = (
         <>
           {check}
-          {whatsNew(state.version)}
+          {whatsNew(
+            state.version,
+            'pending',
+            status.current !== state.version ? status.current : null,
+          )}
           <SetButton
             variant="primary"
             disabled={hostConfirming || restarting}
@@ -185,7 +257,11 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
       action = (
         <>
           {check}
-          {whatsNew(state.version)}
+          {whatsNew(
+            state.version,
+            'about',
+            status.current !== state.version ? status.current : null,
+          )}
           <SetButton variant="primary" onClick={() => run(window.kettu.updates.download)}>
             {state.mode === 'link' ? t('about.updates.download') : t('about.updates.update')}
           </SetButton>

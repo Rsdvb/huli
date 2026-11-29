@@ -4,6 +4,7 @@
 
 import { stat } from 'node:fs/promises'
 import path from 'node:path'
+import type { ComputerUseStatus } from '@shared/computer-use'
 import type { AdminAnswer, HostToMain } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import type { MarketKeyState } from '@shared/marketplace'
@@ -19,8 +20,11 @@ import {
 import {
   hostSettingsPart,
   isHostAdminMethod,
+  readOnlyHostKeys,
   splitSettingsPatch,
   type DeviceReport,
+  type DiagnosticsStatus,
+  type DiagnosticsStopRecordingResult,
   type HostAdminEvent,
   type HostAdminMethod,
   type HostAdminResult,
@@ -44,6 +48,8 @@ import type { CatalogInstallResult, CatalogState, ThemeInstallResult } from '@sh
 import { isHarnessId } from '@shared/thread'
 import {
   isUpdateConfirmationAction,
+  normalizeReleaseVersion,
+  type ReleaseNotes,
   type UpdateConfirmationAction,
   type UpdateInitiator,
   type UpdateStatus,
@@ -56,7 +62,6 @@ import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
 import type { SettingsStore } from './settings'
 import { SettingsError } from './settings-schema'
-import { parseOwnRelayInput } from './own-relay'
 import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
 import { checkThemeText, type ThemeReadResult, type ThemeSelect } from './themes'
 
@@ -153,6 +158,7 @@ export interface AdminRemote {
   reset(): Promise<void>
   retryDirect(): void
   retryRelay(): void
+  measureRelays(): Promise<void>
   /** Checks the owner's own relay and switches to it once it passed; the key is never answered. */
   useOwnRelay(input: OwnRelayInput): Promise<OwnRelayCheck>
 }
@@ -200,6 +206,20 @@ export interface AdminUpdates {
   ): UpdateStatus
   revokeRemoteDevice?(deviceId: string): void
   dismiss(): void
+  releaseNotes?(version: unknown): Promise<ReleaseNotes>
+}
+
+/**
+ * Host diagnostics exposed to paired devices: reading recording and debug state, starting and
+ * stopping a reproduction recording, clearing detailed records while off, and restarting the app
+ * normally. Turning debug mode on stays strictly local and is never part of this interface.
+ */
+export interface AdminDiagnostics {
+  status(): DiagnosticsStatus
+  startRecording?(): DiagnosticsStatus
+  stopRecording?(): DiagnosticsStopRecordingResult
+  clearVerbose?(): Promise<void>
+  restartNormally?(): void
 }
 
 export interface HostAdminDeps {
@@ -215,6 +235,10 @@ export interface HostAdminDeps {
   sharing: AdminSharing | null
   /** Null where Kettu is not updated from Settings, as under the daemon. */
   updates: AdminUpdates | null
+  /** Read-only computer use status of this host; null where unavailable, as under the daemon. */
+  computerStatus?: (() => Promise<ComputerUseStatus>) | null
+  /** Host diagnostics actions and live status; null where unavailable. */
+  diagnostics?: AdminDiagnostics | null
   /** Optional per-device host update permission check beyond paired-owner membership. */
   canUpdateDevice?: (deviceId: string) => boolean
   themes: AdminThemes
@@ -240,18 +264,17 @@ export interface HostAdminDeps {
   submitReport?: (ref: string) => Promise<ReportSubmitResult>
   /** Remote access is always on, as under the daemon, so a device may not turn it off. */
   remoteAlwaysOn?: boolean
+  /** Kettu's cloud services have no switch on this host, as under the daemon, so they stay on. */
+  cloudAlwaysOn?: boolean
   /** Tells every owner's device but `except`, or only `deviceId`. */
   send(event: HostAdminEvent, deviceId: string | null, except?: string): void
 }
 
 /** Answers the owner's devices and tells them what changes on the host. */
 export class HostAdmin {
-  /** The device that opened each pairing code, which alone hears it and answers it. */
-  private readonly codes = new Map<number, string>()
   private sentSettings: string
   private sentRemote: string | null = null
-  /** The devices with a session open as remote access last said, which a new one is not among. */
-  private online = new Set<string>()
+  private sentDiagnostics: string | null = null
   /** Themes a device's install showed, which its answer tells it to show. */
   private readonly shown = new Set<string>()
   private readonly showOnDevice: ThemeSelect = (id) => void this.shown.add(id)
@@ -296,24 +319,8 @@ export class HostAdmin {
     this.deps.send({ type: 'settings.changed', settings: part }, null)
   }
 
-  /**
-   * Remote access changed: devices hear its status when it is not what they last heard, and a
-   * code whose device has no session open any more is void, as a closed window's is.
-   */
+  /** Remote access changed: devices hear its status when it is not what they last heard. */
   remoteChanged(status: RemoteStatus): void {
-    for (const [codeId, deviceId] of [...this.codes]) {
-      if (status.online.includes(deviceId)) continue
-      this.codes.delete(codeId)
-      this.deps.remote.closePairing(codeId)
-    }
-    // A device that connects while a request waits hears of it, as the others did.
-    const pending = this.deps.remote.pendingDiscovery()
-    for (const deviceId of status.online) {
-      if (pending && !this.online.has(deviceId)) {
-        this.deps.send({ type: 'remote.discovery', event: pending }, deviceId)
-      }
-    }
-    this.online = new Set(status.online)
     const pendingConfirmation = this.deps.updates?.getStatus().confirmation
     if (
       pendingConfirmation?.initiator.kind === 'remote' &&
@@ -328,9 +335,12 @@ export class HostAdmin {
     this.deps.send({ type: 'remote.changed', status }, null)
   }
 
-  /** A device of the account asks to be added, or that request ended: every device hears it. */
+  /**
+   * Discovery approval is restricted to the host itself, so pending discovery requests are not
+   * broadcast to paired devices.
+   */
   discoveryChanged(event: DiscoveryRequestEvent): void {
-    this.deps.send({ type: 'remote.discovery', event }, null)
+    void event
   }
 
   /** A device joined: every other device hears it. */
@@ -344,6 +354,14 @@ export class HostAdmin {
 
   updatesChanged(status: UpdateStatus): void {
     this.deps.send({ type: 'updates.changed', status }, null)
+  }
+
+  /** Diagnostics changed (recording or debug ports): devices hear it when it differs from last sent. */
+  diagnosticsChanged(status: DiagnosticsStatus): void {
+    const sent = JSON.stringify(status)
+    if (sent === this.sentDiagnostics) return
+    this.sentDiagnostics = sent
+    this.deps.send({ type: 'diagnostics.changed', status }, null)
   }
 
   themesChanged(themes: HostThemes): void {
@@ -405,6 +423,8 @@ export class HostAdmin {
     const part = hostSettingsPart(file)
     // The file keeps the desktop app's default, which a host that always serves never reads.
     if (this.deps.remoteAlwaysOn) part.remote.enabled = true
+    if (this.deps.cloudAlwaysOn) part.cloud = { enabled: true }
+    if (!this.deps.computerStatus) delete part.computerUse
     return part
   }
 
@@ -412,11 +432,6 @@ export class HostAdmin {
   private deviceNamed(deviceId: string): string {
     const device = this.deps.remoteStatus().devices.find((entry) => entry.id === deviceId)
     return device?.name ?? deviceId.slice(0, 8)
-  }
-
-  private ownCode(deviceId: string, value: unknown): number | null {
-    const codeId = pairingCode(value)
-    return this.codes.get(codeId) === deviceId ? codeId : null
   }
 
   private sharing(): AdminSharing {
@@ -469,15 +484,20 @@ export class HostAdmin {
         return this.hostPart()
       case 'settings.update': {
         const { patch } = fields(params)
-        const { client } = splitSettingsPatch(fields(patch) as SettingsPatch)
+        const record = fields(patch)
+        const readOnly = readOnlyHostKeys(record)
+        if (readOnly.length > 0) {
+          throw invalid(`Only the host itself can change these settings: ${readOnly.join(', ')}`)
+        }
+        const { client } = splitSettingsPatch(record as SettingsPatch)
         if (client) {
           const keys = Object.keys(client).join(', ')
           throw invalid(`A device keeps these settings itself, not the host: ${keys}`)
         }
-        if (this.deps.remoteAlwaysOn && (patch as SettingsPatch).remote?.enabled === false) {
+        if (this.deps.remoteAlwaysOn && (record as SettingsPatch).remote?.enabled === false) {
           throw invalid(t('hostAdmin.remoteAlwaysOn'))
         }
-        settings.update(patch)
+        settings.update(record)
         return this.hostPart()
       }
       case 'settings.addAgent': {
@@ -550,43 +570,14 @@ export class HostAdmin {
       }
       case 'remote.status':
         return this.deps.remoteStatus()
-      case 'remote.pair': {
-        const codeId = remote.pair((pairing) => {
-          if (pairing.state === 'added' || pairing.state === 'void') this.codes.delete(codeId!)
-          this.deps.send({ type: 'remote.pairing', event: { codeId: codeId!, pairing } }, deviceId)
-        })
-        if (codeId !== null) this.codes.set(codeId, deviceId)
-        return codeId
-      }
-      case 'remote.closePairing': {
-        const owned = this.ownCode(deviceId, fields(params).codeId)
-        if (owned !== null) {
-          this.codes.delete(owned)
-          remote.closePairing(owned)
-        }
-        return null
-      }
-      case 'remote.answerPairing': {
-        const { codeId, add, name } = fields(params)
-        if (typeof add !== 'boolean') throw invalid('"add" must be a boolean')
-        const owned = this.ownCode(deviceId, codeId)
-        if (owned !== null) remote.answerPairing(owned, add, add ? deviceName(name) : '')
-        return null
-      }
+      case 'remote.pair':
+      case 'remote.closePairing':
+      case 'remote.answerPairing':
+        throw new AdminError('forbidden', t('hostAdmin.pairHostOnly'))
       case 'remote.pendingDiscovery':
         return remote.pendingDiscovery()
-      case 'remote.answerDiscovery': {
-        const { requestId, add, name } = fields(params)
-        if (typeof add !== 'boolean') throw invalid('"add" must be a boolean')
-        const by = this.deviceNamed(deviceId)
-        const counted = await remote.answerDiscovery(
-          pairingCode(requestId),
-          add,
-          add ? deviceName(name) : '',
-          by,
-        )
-        return counted ? null : 'gone'
-      }
+      case 'remote.answerDiscovery':
+        throw new AdminError('forbidden', t('hostAdmin.discoveryHostOnly'))
       case 'remote.addReverseHost': {
         const host = parseReverseHost(params)
         if (!host) throw invalid("params must be the calling computer's own host")
@@ -598,24 +589,28 @@ export class HostAdmin {
         const { id, name } = fields(params)
         return (await remote.renameDevice(deviceIdArg(id), deviceName(name))) ? null : 'not_renamed'
       }
-      case 'remote.removeDevice':
-        return (await remote.removeDevice(deviceIdArg(fields(params).id))) ? null : 'not_removed'
+      case 'remote.removeDevice': {
+        const targetId = deviceIdArg(fields(params).id)
+        if (targetId !== deviceId) {
+          throw new AdminError('forbidden', t('hostAdmin.removeOtherDeviceHostOnly'))
+        }
+        return (await remote.removeDevice(targetId)) ? null : 'not_removed'
+      }
       case 'remote.activity':
         return remote.activity(deviceIdArg(fields(params).id))
       case 'remote.reset':
-        await remote.reset()
-        return null
+        throw new AdminError('forbidden', t('hostAdmin.resetHostOnly'))
       case 'remote.retryDirect':
         remote.retryDirect()
         return null
       case 'remote.retryRelay':
         remote.retryRelay()
         return null
-      case 'remote.useOwnRelay': {
-        const input = parseOwnRelayInput(params)
-        if (!input) throw invalid('params must be an address, a key or null, and a pin or null')
-        return remote.useOwnRelay(input)
-      }
+      case 'remote.measureRelays':
+        await remote.measureRelays()
+        return null
+      case 'remote.useOwnRelay':
+        throw new AdminError('forbidden', t('hostAdmin.ownRelayHostOnly'))
       case 'host.info':
         return this.deps.info()
       case 'host.restart': {
@@ -730,6 +725,60 @@ export class HostAdmin {
       case 'updates.dismiss':
         this.updates().dismiss()
         return null
+      case 'updates.releaseNotes': {
+        const version = normalizeReleaseVersion(fields(params).version)
+        if (!version) throw invalid('"version" must be a valid release version')
+        const updates = this.updates()
+        if (!updates.releaseNotes) {
+          throw new AdminError('unavailable', t('hostAdmin.noUpdates'))
+        }
+        return updates.releaseNotes(version)
+      }
+      case 'computer.status': {
+        if (!this.deps.computerStatus) {
+          throw new AdminError('unavailable', t('hostAdmin.noComputerUse'))
+        }
+        return this.deps.computerStatus()
+      }
+      case 'diagnostics.status': {
+        if (!this.deps.diagnostics) {
+          throw new AdminError('unavailable', t('hostAdmin.noDiagnostics'))
+        }
+        return this.deps.diagnostics.status()
+      }
+      case 'diagnostics.startRecording': {
+        if (!this.deps.diagnostics?.startRecording) {
+          throw new AdminError('unavailable', t('hostAdmin.noRecording'))
+        }
+        return this.deps.diagnostics.startRecording()
+      }
+      case 'diagnostics.stopRecording': {
+        if (!this.deps.diagnostics?.stopRecording) {
+          throw new AdminError('unavailable', t('hostAdmin.noRecording'))
+        }
+        return this.deps.diagnostics.stopRecording()
+      }
+      case 'diagnostics.clearVerbose': {
+        if (!this.deps.diagnostics?.clearVerbose) {
+          throw new AdminError('unavailable', t('hostAdmin.noDiagnostics'))
+        }
+        const until = settings.get().diagnostics.verboseUntil
+        if (until !== null && until > Date.now()) {
+          throw invalid(t('hostAdmin.verboseStillOn'))
+        }
+        await this.deps.diagnostics.clearVerbose()
+        return null
+      }
+      case 'diagnostics.restartNormally': {
+        if (params !== undefined && params !== null) {
+          throw invalid('diagnostics.restartNormally takes no parameters')
+        }
+        if (!this.deps.diagnostics?.restartNormally) {
+          throw new AdminError('unavailable', t('hostAdmin.noRestartNormally'))
+        }
+        this.deps.diagnostics.restartNormally()
+        return null
+      }
       case 'themes.get':
         await this.deps.themes.refresh()
         return this.deps.themes.hostThemes()

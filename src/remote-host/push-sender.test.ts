@@ -18,7 +18,7 @@ import {
   verifyRelaySignature,
 } from '@shared/remote/relay'
 import type { PushJob } from './notifier'
-import { PushSender } from './push-sender'
+import { IMPORTANT_ALERT_TTL_S, PushSender, TURN_ALERT_TTL_S } from './push-sender'
 
 const URL = 'https://push.example.test'
 const DEVICE_TOKEN = 'a1'.repeat(32)
@@ -370,5 +370,532 @@ describe('sending a push', () => {
     expect(redacted).not.toHaveProperty('title')
     expect(redacted).not.toHaveProperty('agentId')
     expect(redacted).not.toHaveProperty('changedFiles')
+  })
+
+  it('新推送取代正在退避重试中的同键旧推送时，立即中止旧重试并直接发送最新推送', async () => {
+    const key = await importRelayKey(await newRelaySeed())
+    const hostId = await relayHostId(key.publicKey)
+    const device = await currentPrimitives().generateKeyPair(false)
+    const sent: string[] = []
+    let firstAttemptDone: () => void = () => {}
+    const waitedFirst = new Promise<void>((resolve) => (firstAttemptDone = resolve))
+    let secondSent: () => void = () => {}
+    const finished = new Promise<void>((resolve) => (secondSent = resolve))
+
+    const sender = new PushSender({
+      url: URL,
+      key,
+      hostId,
+      hostName: () => 'Studio',
+      token: () => ACCESS_TOKEN,
+      device: () => ({
+        publicKey: Buffer.from(device.publicKey).toString('base64'),
+        push: {
+          target: {
+            apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+            activity: { start: 'b2'.repeat(32), update: 'c3'.repeat(32) },
+          },
+          choices: DEFAULT_CHOICES,
+        },
+      }),
+      unregistered: () => {},
+      log: () => {},
+      // 设长退避，验证新推送无需等旧退避超时即可立即中断并发送。
+      retry: { firstMs: 30_000, maxMs: 60_000, attempts: 3 },
+      fetch: async (_input, init) => {
+        const body = init!.body as string
+        sent.push(body)
+        if (sent.length === 1) {
+          firstAttemptDone()
+          return Response.json({ error: 'apns' }, { status: 502 })
+        }
+        secondSent()
+        return Response.json({ ok: true }, { status: 200 })
+      },
+    })
+
+    sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'update',
+      count: 1,
+      sessionId: 's1',
+      title: 'Old waiting',
+      staleS: 300,
+      low: false,
+    })
+    await waitedFirst
+    // 稍微让出事件循环，使旧任务进入 30s 退避等待。
+    await new Promise((resolve) => setTimeout(resolve, 10))
+
+    sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'end',
+      count: 0,
+      sessionId: null,
+      title: null,
+      staleS: 300,
+      low: false,
+    })
+    await finished
+    sender.stop()
+
+    expect(sent).toHaveLength(2)
+    expect(parsePushRequest(sent[0]!)!.push).toMatchObject({
+      type: 'liveactivity',
+      event: 'update',
+    })
+    expect(parsePushRequest(sent[1]!)!.push).toMatchObject({ type: 'liveactivity', event: 'end' })
+  })
+
+  it('发送前 shouldSend 返回 false 时放弃重试，且密文 at 保留入队时刻不被重试刷新', async () => {
+    let clock = 10_000
+    let stillValid = true
+    const key = await importRelayKey(await newRelaySeed())
+    const hostId = await relayHostId(key.publicKey)
+    const device = await currentPrimitives().generateKeyPair(false)
+    const bodies: string[] = []
+    let firstDone: () => void = () => {}
+    const waitedFirst = new Promise<void>((resolve) => (firstDone = resolve))
+
+    const sender = new PushSender({
+      url: URL,
+      key,
+      hostId,
+      hostName: () => 'Studio',
+      token: () => ACCESS_TOKEN,
+      device: () => ({
+        publicKey: Buffer.from(device.publicKey).toString('base64'),
+        push: {
+          target: { apns: { token: DEVICE_TOKEN, environment: 'sandbox' } },
+          choices: DEFAULT_CHOICES,
+        },
+      }),
+      unregistered: () => {},
+      shouldSend: () => stillValid,
+      log: () => {},
+      now: () => clock,
+      retry: { firstMs: 5, maxMs: 10, attempts: 3 },
+      fetch: async (_input, init) => {
+        bodies.push(init!.body as string)
+        clock += 5000
+        stillValid = false
+        firstDone()
+        return Response.json({ error: 'apns' }, { status: 502 })
+      },
+    })
+
+    sender.send(job)
+    await waitedFirst
+    await new Promise((resolve) => setTimeout(resolve, 30))
+    sender.stop()
+
+    // 第一次失败后请求已失效，不应发起第二次重试。
+    expect(bodies).toHaveLength(1)
+    const envelope = decodeSealed(parsePushRequest(bodies[0]!)!.push.sealed)!
+    const openedBody = (await openPush(envelope, device))!
+    const parsed = JSON.parse(new TextDecoder().decode(openedBody.body)) as PushContent
+    expect(parsed.at).toBe(10_000)
+  })
+
+  it('does not abort an in-flight Live Activity end when a new start arrives, and delivers end before start', async () => {
+    const startToken = 'b2'.repeat(32)
+    const oldUpdateToken = 'c3'.repeat(32)
+    const key = await importRelayKey(await newRelaySeed())
+    const hostId = await relayHostId(key.publicKey)
+    const device = await currentPrimitives().generateKeyPair(false)
+    const push: DevicePush = {
+      target: {
+        apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+        activity: { start: startToken, update: oldUpdateToken },
+      },
+      choices: DEFAULT_CHOICES,
+    }
+
+    const events: { token: string; event: string; aborted: boolean }[] = []
+    let releaseEnd: () => void = () => {}
+    const endInFlight = new Promise<void>((resolve) => {
+      releaseEnd = resolve
+    })
+    let endStarted: () => void = () => {}
+    const waitEndStarted = new Promise<void>((resolve) => {
+      endStarted = resolve
+    })
+    let startCompleted: () => void = () => {}
+    const waitStartCompleted = new Promise<void>((resolve) => {
+      startCompleted = resolve
+    })
+
+    const sender = new PushSender({
+      url: URL,
+      key,
+      hostId,
+      hostName: () => 'Studio',
+      token: () => ACCESS_TOKEN,
+      device: () => ({
+        publicKey: Buffer.from(device.publicKey).toString('base64'),
+        push,
+      }),
+      unregistered: () => {},
+      log: () => {},
+      retry: { firstMs: 5, maxMs: 10, attempts: 3 },
+      fetch: async (_input, init) => {
+        const parsed = parsePushRequest(init!.body as string)!
+        const signal = init!.signal!
+        const pushEvent = parsed.push.type === 'liveactivity' ? parsed.push.event : parsed.push.type
+        if (pushEvent === 'end') {
+          endStarted()
+          await endInFlight
+          events.push({ token: parsed.token, event: pushEvent, aborted: signal.aborted })
+          return Response.json({ ok: true }, { status: 200 })
+        }
+        events.push({ token: parsed.token, event: pushEvent, aborted: signal.aborted })
+        startCompleted()
+        return Response.json({ ok: true }, { status: 200 })
+      },
+    })
+
+    sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'end',
+      count: 0,
+      sessionId: null,
+      title: null,
+      staleS: 300,
+      low: false,
+    })
+    await waitEndStarted
+
+    // Simulate dropActivityToken clearing update while `end` is still in flight, then a new `start`.
+    push.target = {
+      apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+      activity: { start: startToken },
+    }
+    sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'start',
+      count: 1,
+      sessionId: 's2',
+      title: 'New request',
+      staleS: 300,
+      low: false,
+    })
+
+    // Give the event loop a tick to verify `start` stays queued behind the in-flight `end`.
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    expect(events).toEqual([])
+
+    releaseEnd()
+    await waitStartCompleted
+    sender.stop()
+
+    expect(events).toEqual([
+      { token: oldUpdateToken, event: 'end', aborted: false },
+      { token: startToken, event: 'start', aborted: false },
+    ])
+  })
+
+  it('keeps in-flight end alive when cancel("activity") drops a queued start and reports activityStartNotSent', async () => {
+    const startToken = 'b2'.repeat(32)
+    const oldUpdateToken = 'c3'.repeat(32)
+    const key = await importRelayKey(await newRelaySeed())
+    const hostId = await relayHostId(key.publicKey)
+    const device = await currentPrimitives().generateKeyPair(false)
+    const delivered: string[] = []
+    const notSent: PushJob[] = []
+    let releaseEnd: () => void = () => {}
+    const endGate = new Promise<void>((resolve) => {
+      releaseEnd = resolve
+    })
+    let endStarted: () => void = () => {}
+    const waitEndStarted = new Promise<void>((resolve) => {
+      endStarted = resolve
+    })
+    let endDone: () => void = () => {}
+    const waitEndDone = new Promise<void>((resolve) => {
+      endDone = resolve
+    })
+
+    const sender = new PushSender({
+      url: URL,
+      key,
+      hostId,
+      hostName: () => 'Studio',
+      token: () => ACCESS_TOKEN,
+      device: () => ({
+        publicKey: Buffer.from(device.publicKey).toString('base64'),
+        push: {
+          target: {
+            apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+            activity: { start: startToken, update: oldUpdateToken },
+          },
+          choices: DEFAULT_CHOICES,
+        },
+      }),
+      unregistered: () => {},
+      activityStartNotSent: (dropped) => notSent.push(dropped),
+      log: () => {},
+      fetch: async (_input, init) => {
+        const parsed = parsePushRequest(init!.body as string)!
+        const event = parsed.push.type === 'liveactivity' ? parsed.push.event : parsed.push.type
+        if (event === 'end') {
+          endStarted()
+          await endGate
+          expect(init!.signal!.aborted).toBe(false)
+          delivered.push(`${event}:${parsed.token}`)
+          endDone()
+          return Response.json({ ok: true }, { status: 200 })
+        }
+        delivered.push(`${event}:${parsed.token}`)
+        return Response.json({ ok: true }, { status: 200 })
+      },
+    })
+
+    sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'end',
+      count: 0,
+      sessionId: null,
+      title: null,
+      staleS: 300,
+      low: false,
+    })
+    await waitEndStarted
+
+    const queuedStart: PushJob = {
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'start',
+      count: 1,
+      sessionId: 's-cancel',
+      title: 'Brief wait',
+      staleS: 300,
+      low: false,
+    }
+    sender.send(queuedStart)
+    sender.cancel('phone', 'activity')
+    expect(notSent).toEqual([queuedStart])
+
+    releaseEnd()
+    await waitEndDone
+    await new Promise((resolve) => setTimeout(resolve, 15))
+    sender.stop()
+
+    expect(delivered).toEqual([`end:${oldUpdateToken}`])
+  })
+
+  it('coalesces a newer update over an in-flight update while preserving distinct end tokens', async () => {
+    const startToken = 'b2'.repeat(32)
+    const tokenA = 'c3'.repeat(32)
+    const tokenB = 'd4'.repeat(32)
+    const key = await importRelayKey(await newRelaySeed())
+    const hostId = await relayHostId(key.publicKey)
+    const device = await currentPrimitives().generateKeyPair(false)
+    let currentUpdateToken = tokenA
+    const delivered: { event: string; token: string; count?: number }[] = []
+    let releaseFirst: () => void = () => {}
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+    let firstStarted: () => void = () => {}
+    const waitFirstStarted = new Promise<void>((resolve) => {
+      firstStarted = resolve
+    })
+    let allDone: () => void = () => {}
+    const waitAllDone = new Promise<void>((resolve) => {
+      allDone = resolve
+    })
+
+    const sender = new PushSender({
+      url: URL,
+      key,
+      hostId,
+      hostName: () => 'Studio',
+      token: () => ACCESS_TOKEN,
+      device: () => ({
+        publicKey: Buffer.from(device.publicKey).toString('base64'),
+        push: {
+          target: {
+            apns: { token: DEVICE_TOKEN, environment: 'sandbox' },
+            activity: { start: startToken, update: currentUpdateToken },
+          },
+          choices: DEFAULT_CHOICES,
+        },
+      }),
+      unregistered: () => {},
+      log: () => {},
+      retry: { firstMs: 5, maxMs: 10, attempts: 2 },
+      fetch: async (_input, init) => {
+        const parsed = parsePushRequest(init!.body as string)!
+        const event = parsed.push.type === 'liveactivity' ? parsed.push.event : parsed.push.type
+        if (delivered.length === 0 && event === 'update') {
+          firstStarted()
+          await firstGate
+          if (init!.signal!.aborted) throw new DOMException('Aborted', 'AbortError')
+        }
+        const envelope = decodeSealed(parsed.push.sealed)!
+        const openedBody = (await openPush(envelope, device))!
+        const content = JSON.parse(new TextDecoder().decode(openedBody.body)) as PushContent
+        delivered.push({
+          event,
+          token: parsed.token,
+          ...(content.kind === 'waiting' ? { count: content.count } : {}),
+        })
+        if (delivered.length === 3) allDone()
+        return Response.json({ ok: true }, { status: 200 })
+      },
+    })
+
+    // First update gets superseded by a newer update before it completes.
+    sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'update',
+      count: 1,
+      sessionId: 's1',
+      title: 'One',
+      staleS: 300,
+      low: false,
+    })
+    await waitFirstStarted
+    sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'update',
+      count: 2,
+      sessionId: 's1',
+      title: 'Two',
+      staleS: 300,
+      low: false,
+    })
+    releaseFirst()
+
+    // Wait for update(count: 2) to finish, then queue two distinct `end` tokens back-to-back.
+    await expect.poll(() => delivered.length).toBe(1)
+    expect(delivered[0]).toEqual({ event: 'update', token: tokenA, count: 2 })
+
+    sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'end',
+      count: 0,
+      sessionId: null,
+      title: null,
+      staleS: 300,
+      low: false,
+    })
+    // Duplicate end for tokenA is deduplicated without aborting.
+    sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'end',
+      count: 0,
+      sessionId: null,
+      title: null,
+      staleS: 300,
+      low: false,
+    })
+    // A second end for tokenB is preserved alongside tokenA's end.
+    currentUpdateToken = tokenB
+    sender.send({
+      deviceId: 'phone',
+      subject: 'activity',
+      type: 'activity',
+      action: 'end',
+      count: 0,
+      sessionId: null,
+      title: null,
+      staleS: 300,
+      low: false,
+    })
+
+    await waitAllDone
+    sender.stop()
+    expect(delivered).toEqual([
+      { event: 'update', token: tokenA, count: 2 },
+      { event: 'end', token: tokenA, count: 0 },
+      { event: 'end', token: tokenB, count: 0 },
+    ])
+  })
+
+  it('sets per-event alert TTL and seals original occurredAt while keeping gateway request time current', async () => {
+    const key = await importRelayKey(await newRelaySeed())
+    const hostId = await relayHostId(key.publicKey)
+    const device = await currentPrimitives().generateKeyPair(false)
+    const requests: string[] = []
+    let allDone: () => void = () => {}
+    const finished = new Promise<void>((resolve) => (allDone = resolve))
+    const sendNow = 1_762_560_180_000
+    const occurredAt = sendNow - 3 * 60_000
+
+    const sender = new PushSender({
+      url: URL,
+      key,
+      hostId,
+      hostName: () => 'Studio',
+      token: () => ACCESS_TOKEN,
+      device: () => ({
+        publicKey: Buffer.from(device.publicKey).toString('base64'),
+        push: {
+          target: { apns: { token: DEVICE_TOKEN, environment: 'sandbox' } },
+          choices: DEFAULT_CHOICES,
+        },
+      }),
+      unregistered: () => {},
+      log: () => {},
+      now: () => sendNow,
+      fetch: async (_input, init) => {
+        requests.push(init!.body as string)
+        if (requests.length === 2) allDone()
+        return Response.json({ ok: true }, { status: 200 })
+      },
+    })
+
+    sender.send({
+      deviceId: 'phone',
+      subject: 's-turn',
+      type: 'alert',
+      event: { kind: 'turn-ended', sessionId: 's-turn' },
+      title: 'Refactor',
+      body: 'Done',
+      occurredAt,
+    })
+    sender.send({
+      deviceId: 'phone',
+      subject: 's-perm',
+      type: 'alert',
+      event: { kind: 'permission', sessionId: 's-perm', requestId: 'r-1' },
+      title: 'Approve',
+      body: 'Wants to run test',
+      occurredAt,
+    })
+
+    await finished
+    sender.stop()
+
+    const turnReq = parsePushRequest(requests[0]!)!
+    const permReq = parsePushRequest(requests[1]!)!
+    expect(turnReq.time).toBe(sendNow)
+    expect(turnReq.push).toMatchObject({ type: 'alert', ttl: TURN_ALERT_TTL_S })
+    expect(permReq.time).toBe(sendNow)
+    expect(permReq.push).toMatchObject({ type: 'alert', ttl: IMPORTANT_ALERT_TTL_S })
+
+    const openedTurn = await openPush(decodeSealed(turnReq.push.sealed)!, device)
+    const contentTurn = JSON.parse(new TextDecoder().decode(openedTurn!.body)) as PushContent
+    expect(contentTurn.at).toBe(occurredAt)
   })
 })

@@ -298,7 +298,9 @@ export class DeviceNotifications {
         const push = devices.push(id)
         return device && push ? { publicKey: device.publicKey, push } : null
       },
-      unregistered: (deviceId, token) => void this.unregistered(deviceId, token),
+      unregistered: (deviceId, token, value) => void this.unregistered(deviceId, token, value),
+      shouldSend: (job) => this.notifier.isJobValid(job),
+      activityStartNotSent: (job) => this.notifier.activityStartNotSent(job),
       log: options.log,
       ...(options.fetch ? { fetch: options.fetch } : {}),
       ...(options.retry ? { retry: options.retry } : {}),
@@ -337,11 +339,18 @@ export class DeviceNotifications {
       },
       foreground: options.foreground,
       send: (job) => {
+        const activity = devices.push(job.deviceId)?.target?.activity
+        const spentToken =
+          job.type === 'activity' && job.action === 'end'
+            ? activity?.update
+            : job.type === 'progress' && job.action === 'end'
+              ? activity?.progress?.token
+              : undefined
         this.sender.send(job)
         this.sendWeb(job)
-        // An ended activity's token is spent; the next activity brings its own.
-        if ((job.type === 'activity' || job.type === 'progress') && job.action === 'end') {
-          void this.dropActivityToken(job.deviceId, job.type === 'progress' ? 'progress' : 'update')
+        // An ended activity's token is spent; only the exact token the end went to is dropped.
+        if (spentToken && (job.type === 'activity' || job.type === 'progress')) {
+          void this.dropActivityToken(job.deviceId, job.type, spentToken)
         }
       },
       ...(options.mergeMs === undefined ? {} : { mergeMs: options.mergeMs }),
@@ -362,6 +371,9 @@ export class DeviceNotifications {
         activityStart: Boolean(target?.activity?.start),
         activityUpdate: Boolean(target?.activity?.update),
         progress: Boolean(target?.activity?.progress),
+        ...(target?.activity?.version === undefined
+          ? {}
+          : { activityVersion: target.activity.version }),
       },
       web: push?.web
         ? { endpoint: push.web.endpoint, withdrawn: withdrawn ? [...withdrawn.values()] : [] }
@@ -523,10 +535,29 @@ export class DeviceNotifications {
     this.notifier.deviceChanged()
   }
 
-  private async unregistered(deviceId: string, token: PushTokenKind): Promise<void> {
+  private async unregistered(
+    deviceId: string,
+    token: PushTokenKind,
+    tokenValue?: string,
+  ): Promise<void> {
     const { devices } = this.options
     const push = devices.push(deviceId)
     if (!push?.target) return
+    // Ignore stale 410s from an older token that has already been replaced.
+    if (token === 'device' && tokenValue && push.target.apns.token !== tokenValue) return
+    if (token === 'activity-start' && tokenValue && push.target.activity?.start !== tokenValue) {
+      return
+    }
+    if (token === 'activity-update' && tokenValue && push.target.activity?.update !== tokenValue) {
+      return
+    }
+    if (
+      token === 'activity-progress' &&
+      tokenValue &&
+      push.target.activity?.progress?.token !== tokenValue
+    ) {
+      return
+    }
     // A dead device token ends every push to it; a dead activity token only that activity's.
     if (token === 'activity-progress') this.notifier.progressGone(deviceId)
     const target =
@@ -547,10 +578,17 @@ export class DeviceNotifications {
     this.notifier.deviceChanged()
   }
 
-  private async dropActivityToken(deviceId: string, which: 'update' | 'progress'): Promise<void> {
+  private async dropActivityToken(
+    deviceId: string,
+    type: 'activity' | 'progress',
+    spentToken: string,
+  ): Promise<void> {
     const { devices } = this.options
     const push = devices.push(deviceId)
-    if (!push?.target?.activity?.[which]) return
+    const activity = push?.target?.activity
+    const current = type === 'activity' ? activity?.update : activity?.progress?.token
+    if (!push?.target || current !== spentToken) return
+    const which = type === 'activity' ? 'update' : 'progress'
     const target = withoutEmptyActivity({
       ...push.target,
       activity: { ...push.target.activity, [which]: undefined },
@@ -559,19 +597,21 @@ export class DeviceNotifications {
   }
 }
 
-/** A target without the Live Activity tokens that are gone, and without the object when none is left. */
+/** A target without the Live Activity tokens that are gone, preserving capability metadata. */
 function withoutEmptyActivity(target: NonNullable<DevicePush['target']>): DevicePush['target'] {
   const start = target.activity?.start
   const update = target.activity?.update
   const progress = target.activity?.progress
+  const version = target.activity?.version
   const { apns } = target
-  if (!start && !update && !progress) return { apns }
+  if (!start && !update && !progress && version === undefined) return { apns }
   return {
     apns,
     activity: {
       ...(start ? { start } : {}),
       ...(update ? { update } : {}),
       ...(progress ? { progress } : {}),
+      ...(version === undefined ? {} : { version }),
     },
   }
 }

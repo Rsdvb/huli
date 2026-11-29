@@ -17,11 +17,14 @@ patchedDependencies:
   '@shadcn/react@0.3.1':
     hash: 4eec62efefce84832f13383434d198fce937833824156bd9998713cbcb925c18
     path: patches/@shadcn__react@0.3.1.patch
+  '@xterm/addon-webgl@0.19.0':
+    hash: 6fea0f7d0df3faeff6baa557d4d369dbe7a45cce70629e4bbefe986e2617d1e2
+    path: patches/@xterm__addon-webgl@0.19.0.patch
   pdfjs-dist@6.5.438:
     hash: 1d56cfe7b75eafe26334d16367c8953e078180feeaa523eaf5f6b137e1b56093
     path: patches/pdfjs-dist@6.5.438.patch
   streamdown@2.7.1:
-    hash: 8f0984a9b6cf258f76d0beef150ece77691ac00182c8d35992196bf84ef3f168
+    hash: 9eeaccf4c7297c9039cd1ef887081632219fccde4bd1d3df3b97b2b2a27f7fcd
     path: patches/streamdown@2.7.1.patch
 
 importers:
@@ -160,7 +163,7 @@ importers:
         version: 0.12.0
       '@xterm/addon-webgl':
         specifier: 0.19.0
-        version: 0.19.0
+        version: 0.19.0(patch_hash=6fea0f7d0df3faeff6baa557d4d369dbe7a45cce70629e4bbefe986e2617d1e2)
       '@xterm/xterm':
         specifier: 6.0.0
         version: 6.0.0
@@ -277,7 +280,7 @@ importers:
         version: 4.5.0
       streamdown:
         specifier: 2.7.1
-        version: 2.7.1(patch_hash=8f0984a9b6cf258f76d0beef150ece77691ac00182c8d35992196bf84ef3f168)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
+        version: 2.7.1(patch_hash=9eeaccf4c7297c9039cd1ef887081632219fccde4bd1d3df3b97b2b2a27f7fcd)(react-dom@19.3.1(react@19.3.1))(react@19.3.1)
       tailwindcss:
         specifier: ^4.3.3
         version: 4.3.3
@@ -6735,7 +6738,7 @@ snapshots:
 
   '@xterm/addon-web-links@0.12.0': {}
 
-  '@xterm/addon-webgl@0.19.0': {}
+  '@xterm/addon-webgl@0.19.0(patch_hash=6fea0f7d0df3faeff6baa557d4d369dbe7a45cce70629e4bbefe986e2617d1e2)': {}
 
   '@xterm/xterm@6.0.0': {}
 
@@ -10039,7 +10042,7 @@ snapshots:
 
   stdin-discarder@0.2.2: {}
 
-  streamdown@2.7.1(patch_hash=8f0984a9b6cf258f76d0beef150ece77691ac00182c8d35992196bf84ef3f168)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
+  streamdown@2.7.1(patch_hash=9eeaccf4c7297c9039cd1ef887081632219fccde4bd1d3df3b97b2b2a27f7fcd)(react-dom@19.3.1(react@19.3.1))(react@19.3.1):
     dependencies:
       clsx: 2.1.1
       hast-util-to-jsx-runtime: 2.3.6

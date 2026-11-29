@@ -1,7 +1,7 @@
 import { useEffect } from 'react'
 import { PaneBody } from '@renderer/features/shell/panel-button'
 import { openDiff, showOpenFile, useFilesStore, watchFiles } from '@renderer/stores/files'
-import { docRoot, panelSession, shownDoc, useViewStore, type DocTab } from '@renderer/stores/view'
+import { panelSession, shownDoc, useViewStore, type DocTab } from '@renderer/stores/view'
 import { useFileChanges } from './changes'
 import { DiffPreview } from './diff-preview'
 import { FilePreview, Lines } from './file-preview'
@@ -12,17 +12,22 @@ const BESIDE = { preview: true, fromPanel: true }
 /** What the panel's selected file or diff tab shows. */
 export default function DocPane({ projectPath, panel }: { projectPath: string; panel: string }) {
   const tab = useViewStore((s) => shownDoc(s, panel))
-  // Huli: a tab of a further folder of the project reads from that folder.
-  const root = docRoot(tab, projectPath)
+  const fileRoot = tab?.kind === 'file' && tab.root && tab.root !== projectPath ? tab.root : null
   // The shown file or change is read again after each change on disk, as the tree is.
-  useEffect(() => watchFiles(root), [root])
+  useEffect(() => watchFiles(projectPath), [projectPath])
+  useEffect(() => (fileRoot ? watchFiles(fileRoot) : undefined), [fileRoot])
   if (tab?.kind === 'file') {
-    return <FileDoc key={tab.id} projectPath={root} panel={panel} tab={tab} />
+    return <FileDoc key={tab.id} projectPath={projectPath} panel={panel} tab={tab} />
   }
   if (tab?.kind === 'diff') {
     return (
       <PaneBody>
-        <DiffPreview key={tab.id} projectPath={root} tab={tab} sessionId={panelSession(panel)} />
+        <DiffPreview
+          key={tab.id}
+          projectPath={projectPath}
+          tab={tab}
+          sessionId={panelSession(panel)}
+        />
       </PaneBody>
     )
   }
@@ -39,14 +44,16 @@ function FileDoc({
   tab: Extract<DocTab, { kind: 'file' }>
 }) {
   const file = useFilesStore((s) => s.open[projectPath]?.find((other) => other.path === tab.id))
-  const changes = useFileChanges(projectPath)
+  const changeRoot = tab.root ?? projectPath
+  const relPath = tab.filePath ?? tab.id
+  const changes = useFileChanges(changeRoot)
   // Read as the tab shows: again after it was left, and after a restart brought it back.
   useEffect(() => {
     showOpenFile(projectPath, tab)
     // The tab's place in the preview slot does not change what it reads.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [projectPath, tab.id])
-  const change = tab.agent ? undefined : changes.list?.find((other) => other.path === tab.id)
+  const change = tab.agent ? undefined : changes.list?.find((other) => other.path === relPath)
   return (
     <PaneBody>
       <div className="kp-doc">
@@ -66,6 +73,7 @@ function FileDoc({
                         oldPath: change.file.oldPath,
                         ref: null,
                         projectFile: change.file.status === 'deleted' ? null : change.path,
+                        ...(tab.root && tab.root !== projectPath && { repoPath: tab.root }),
                       },
                       BESIDE,
                     )

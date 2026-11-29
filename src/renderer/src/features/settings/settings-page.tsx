@@ -63,7 +63,6 @@ import {
   useArchivedSection,
   useRecycleBinSection,
   useArtifactsSection,
-  useAdvancedSection,
   useAgentsSection,
   useHarnessesSection,
   useAppearanceSection,
@@ -77,6 +76,7 @@ import {
   useTerminalSection,
   useUsageSection,
 } from './section-defs'
+import { useAdvancedSection } from './advanced-section'
 import { useComputerUseSection } from './computer-section'
 import { useAgentNetworkSection } from './agent-network-section'
 import { useBackupSection } from './backup-section'
@@ -149,7 +149,6 @@ export function SettingsContent({ titleId }: { titleId?: string }) {
     useHostsSection(),
     useBrowserSection(),
     ...(devicesOn ? [devices] : []),
-    useComputerUseSection(),
     useAgentNetworkSection(),
     ...(chatBridgeOn ? [chatBridge] : []),
     useBackupSection(),
@@ -213,6 +212,7 @@ function SettingsLayout({
       useArtifactsSection(),
       useSharingSection(),
       useTerminalSection(),
+      useComputerUseSection(),
     ],
     [useRemoteSection(), useAdvancedSection()],
     [about],

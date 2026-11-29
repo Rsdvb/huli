@@ -71,6 +71,7 @@ import {
   type OptionValues,
 } from '@renderer/stores/agent-options'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { sortedBots, useBotsStore } from '@renderer/stores/bots'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { loadRoutinePage, routinesRead, useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -412,6 +413,8 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             routine={routine}
             trigger={routine.trigger}
             onTrigger={(trigger) => save({ trigger })}
+            botId={routine.botId ?? null}
+            onBotId={(botId) => save({ botId })}
             schedule={routine.trigger.schedule}
             savedSchedule={routine.trigger.schedule}
             done={routine.state === 'done'}
@@ -510,6 +513,7 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
   const [kept, setKept] = useState<KeptRunSessions>(DEFAULT_KEPT_RUN_SESSIONS)
   const [onLimit, setOnLimit] = useState<OnLimit>(DEFAULT_ON_LIMIT)
   const [scope, setScope] = useState<PermissionScope>(seed?.scope ?? DEFAULT_SCOPE)
+  const [botId, setBotId] = useState<string | null>(null)
   const [schedule, setSchedule] = useState<Schedule>(seed?.schedule ?? DEFAULT_SCHEDULE)
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
   // Huli: the GitHub event it runs on instead of its schedule, or its webhook, when chosen.
@@ -559,6 +563,7 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
           options: entry ? routineOptions(entry, values) : optionsFrom(values),
           trigger,
           scope,
+          ...(hostId === null && botId ? { botId } : {}),
           timeLimitMinutes: timeLimit,
           keptRunSessions: kept,
           onLimit,
@@ -675,6 +680,8 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
               setEvent(next.kind === 'github' ? next.event : null)
               setWebhook(next.kind === 'webhook')
             }}
+            botId={hostId === null ? botId : null}
+            onBotId={setBotId}
             schedule={schedule}
             savedSchedule={null}
             onSchedule={setSchedule}
@@ -750,6 +757,8 @@ function RoutineFields({
   onScope,
   trigger,
   onTrigger,
+  botId,
+  onBotId,
   schedule,
   savedSchedule,
   done = false,
@@ -785,6 +794,8 @@ function RoutineFields({
   /** Huli: on its schedule, on a GitHub event or on its webhook. */
   trigger: RoutineTrigger
   onTrigger: (trigger: RoutineTrigger) => void
+  botId: string | null
+  onBotId: (botId: string | null) => void
   schedule: Schedule
   savedSchedule: Schedule | null
   /** A one-time routine that has run. */
@@ -794,9 +805,11 @@ function RoutineFields({
   /** Huli: the saved routine, whose webhook card shows its address; absent while it is new. */
   routine?: RoutineView
 }) {
-  const { t } = useTranslation('routines')
+  const { t } = useTranslation(['routines', 'bots'])
   const triggerOn = useEntry('routine.trigger')
   const projects = useProjectsStore((s) => s.projects)
+  const botsById = useBotsStore((s) => s.byId)
+  const localBots = hostId === null ? sortedBots(botsById) : []
   const project: Project | null =
     projectPath === null
       ? null
@@ -859,6 +872,25 @@ function RoutineFields({
             />
           </span>
         </Row>
+        {localBots.length > 0 && (
+          <Row
+            title={t('bots:channels.routineAssignTitle')}
+            note={t('bots:channels.routineAssignHint')}
+          >
+            <Select
+              label={t('bots:channels.routineAssignTitle')}
+              value={botId ?? ''}
+              options={[
+                { value: '', label: t('bots:channels.routineAssignNone') },
+                ...localBots.map((bot) => ({
+                  value: bot.id,
+                  label: `${bot.name} (@${bot.handle})`,
+                })),
+              ]}
+              onChange={(value) => onBotId(value ? value : null)}
+            />
+          </Row>
+        )}
       </div>
       {/* Huli: GitHub events while GitHub automation is on or it runs on one, and the webhook. */}
       <Head title={t('on.title')} />

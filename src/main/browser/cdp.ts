@@ -2,6 +2,7 @@
 // to every page for its dialogs. The page's snapshot is its accessibility tree; every action is a
 // real input event, so a framework that listens for one behaves as it would for the user.
 
+import { AsyncLocalStorage } from 'node:async_hooks'
 import type { WebContents } from 'electron'
 import {
   BROWSER_CONSOLE_LEVELS,
@@ -84,6 +85,17 @@ export const MAX_CONSOLE = 200
 export const MAX_REQUESTS = 300
 /** The longest JSON value browser_evaluate returns. */
 export const MAX_VALUE_BYTES = 64 * 1024
+/**
+ * Bounded execution timeout for standard tools in main, below the agent host's. Huli: that is 20 s,
+ * since click, type and select wait up to 5 s for their element and then for the page.
+ */
+export const ACTION_CALL_TIMEOUT_MS = 19_000
+/** Bounded execution timeout for screenshot calls so recovery completes before agent-host times out. */
+export const SCREENSHOT_CALL_TIMEOUT_MS = 8_500
+/** Bounded execution timeout for navigation and tab tools in main (below agent-host's 30 s). */
+export const NAVIGATION_CALL_TIMEOUT_MS = 29_000
+/** Extra margin above browser_wait_for's own duration for snapshot capture and cleanup. */
+export const WAIT_CALL_EXTRA_MS = 4_000
 
 const POLL_MS = 50
 
@@ -135,7 +147,11 @@ export interface BrowserCdpDeps {
   /** The scale a tab's page draws at in its view, once the page has its latest size. */
   pointScale?(tabId: string): Promise<number>
   /** Runs a screenshot of a tab's page, which the pane goes on showing as it was meanwhile. */
-  steady?<T>(tabId: string, capture: () => Promise<T>): Promise<T>
+  steady?<T>(
+    tabId: string,
+    capture: () => Promise<T>,
+    options?: { timeoutMs?: number; signal?: AbortSignal },
+  ): Promise<T>
   /** The agent acts on the page, at a point for a click or a field, for its pointer and light. */
   acted?(sessionId: string, at: { x: number; y: number } | null, click: boolean): void
   log(level: 'warn' | 'error', message: string): void
@@ -186,6 +202,59 @@ export interface SavedStateTools {
     name: string,
   ): Promise<{ sites: string[]; cookies: number; storage: number }>
   list(): Promise<{ name: string; sites: string[]; savedAt: number }[]>
+}
+
+/** Optional coordination hooks for a single `BrowserCdp.call` execution. */
+export interface BrowserCdpCallOptions {
+  /** Overrides the default bounded execution timeout for this call; `null` disables it. */
+  timeoutMs?: number | null
+  /** Whether the call is already paused waiting on the user (for example, an origin prompt). */
+  isWaiting?: () => boolean
+  /** Subscribes to user-wait state changes so execution timeouts pause while the user decides. */
+  onWaitChange?: (listener: (waiting: boolean) => void) => () => void
+}
+
+interface CallContext {
+  sessionId: string
+  /** Tab pinned for this call only so a popup opened mid-action takes over only in afterAction. */
+  tabId: string | null
+  /** Wait options for SurfaceControls gating during this call. */
+  wait: ControlWaitOptions
+  /** Aborted when this call times out or the underlying page fails/closes. */
+  controller: AbortController
+  /** Terminal failure recorded when this call is aborted. */
+  abortedWith: ToolFailure | null
+}
+
+/** Bounded main-process execution timeout for a browser tool call; null for user-driven ask calls. */
+export function callTimeoutFor(
+  tool: BrowserToolName,
+  args: Record<string, unknown>,
+): number | null {
+  // Huli: an upload waits for the user's file as an ask does.
+  if (tool === 'browser_ask_user' || tool === 'browser_upload_file') return null
+  if (tool === 'browser_take_screenshot') return SCREENSHOT_CALL_TIMEOUT_MS
+  if (
+    tool === 'browser_navigate' ||
+    tool === 'browser_navigate_back' ||
+    tool === 'browser_reload' ||
+    tool === 'browser_tabs'
+  ) {
+    return NAVIGATION_CALL_TIMEOUT_MS
+  }
+  if (tool === 'browser_wait_for') {
+    const raw = args.time === undefined ? 30 : Number(args.time)
+    const seconds = Number.isFinite(raw) && raw >= 0 && raw <= 30 ? raw : 30
+    return Math.round(seconds * 1000) + WAIT_CALL_EXTRA_MS
+  }
+  // Huli: as the agent host's limits for the second batch (`timeoutFor` in browser-tools.ts).
+  if (tool === 'browser_trace') {
+    const raw = args.seconds === undefined ? 3 : Number(args.seconds)
+    const seconds = Number.isFinite(raw) && raw >= 0 ? raw : 3
+    return Math.round(seconds * 1000) + NAVIGATION_CALL_TIMEOUT_MS
+  }
+  if (tool === 'browser_pdf' || tool === 'browser_storage_state') return NAVIGATION_CALL_TIMEOUT_MS
+  return ACTION_CALL_TIMEOUT_MS
 }
 
 interface ConsoleMessage extends ConsoleEntry {
@@ -516,15 +585,10 @@ export function waitFailure(wait: ControlWait): ToolFailure {
 
 export class BrowserCdp {
   private readonly pages = new Map<string, PageState>()
-  /** Each session's calls in flight, by the function that fails one at once. */
+  /** Each session's calls in flight, by the function that aborts one at once. */
   private readonly running = new Map<string, Set<(failure: ToolFailure) => void>>()
-  /** How each session's latest call waits on the user, for its steps after the first. */
-  private readonly waits = new Map<string, ControlWaitOptions>()
-  /**
-   * The tab each session's running call acts on, held for the call so that a popup its click
-   * opens takes over only once the action is done.
-   */
-  private readonly acting = new Map<string, string>()
+  /** Per-call execution context so a timed-out or concurrent call can never pin another call's tab. */
+  private readonly context = new AsyncLocalStorage<CallContext>()
   /** Huli: each session's network mocking rules. */
   private readonly routes = new RouteBook()
   /** Huli: what each session's downloads said since the agent's last action, for its result. */
@@ -568,6 +632,35 @@ export class BrowserCdp {
     }
     this.pages.set(tabId, page)
     if (page.agentUsed) void this.syncRoutes(page)
+    this.enableDomains(page, contents)
+    contents.debugger.on('message', (_event, method, params, session?: string) => {
+      this.event(page, method, params as Record<string, unknown>, session || null)
+    })
+  }
+
+  /**
+   * Re-enables CDP domains on a tab whose debugger was detached and reattached after a stalled
+   * command. Electron preserves existing `message` listeners across detach/attach, so no listener
+   * is added again.
+   */
+  reattached(tabId: string, contents: WebContents): void {
+    const page = this.pages.get(tabId)
+    if (!page) return
+    // Drop transient network/loading trackers whose completion events were lost across detach.
+    page.inFlight.clear()
+    page.loading = false
+    // Huli: the detach ended the frames' targets, the network rules and the objects' handles, so
+    // the next snapshot attaches the frames again and the rules go on again now.
+    page.children.clear()
+    page.slots.clear()
+    page.objects.clear()
+    page.attaching = false
+    page.fetchKey = ''
+    this.enableDomains(page, contents)
+    if (page.agentUsed) void this.syncRoutes(page)
+  }
+
+  private enableDomains(page: PageState, contents: WebContents): void {
     for (const method of [
       'DOM.enable',
       'Runtime.enable',
@@ -584,9 +677,6 @@ export class BrowserCdp {
         return tree
       })
       .catch(() => {})
-    contents.debugger.on('message', (_event, method, params, session?: string) => {
-      this.event(page, method, params as Record<string, unknown>, session || null)
-    })
   }
 
   /**
@@ -773,14 +863,16 @@ export class BrowserCdp {
   /**
    * Runs a tool call on the session's page and answers its result or throws a ToolFailure. The
    * turn uses the page from the call on; while the user holds it, the call waits as `wait` says.
+   * Execution is bounded in main so a stalled CDP command always cleans up and never locks later calls.
    */
   async call(
     sessionId: string,
     tool: BrowserToolName,
     args: Record<string, unknown>,
     wait: ControlWaitOptions,
+    options?: BrowserCdpCallOptions,
   ): Promise<BrowserCallResult> {
-    if (tool === 'browser_ask_user') return this.askUser(sessionId, args, wait)
+    if (tool === 'browser_ask_user') return this.askUser(sessionId, args, wait, options)
     // Huli: main checks the second batch's arguments itself, as another computer's host sends
     // calls too; each tool reads them again through its parser.
     if (isArgsTool(tool)) {
@@ -798,32 +890,90 @@ export class BrowserCdp {
     } catch (error) {
       throw failure(error)
     }
-    this.waits.set(sessionId, wait)
-    const tab = this.deps.tab(sessionId)
-    const pinned = !this.acting.has(sessionId) && tab !== null
-    if (pinned) this.acting.set(sessionId, tab)
+    const timeoutMs =
+      options?.timeoutMs !== undefined ? options.timeoutMs : callTimeoutFor(tool, args)
     // Huli: a tab the agent acts on takes the session's rules from now on.
+    const tab = this.deps.tab(sessionId)
     const acted = tab === null ? undefined : this.pages.get(tab)
-    if (acted && (!acted.agentUsed || acted.session !== sessionId)) {
-      acted.agentUsed = true
-      acted.session = sessionId
-      await this.syncRoutes(acted)
-    }
     let stop!: (failure: ToolFailure) => void
     const stopped = new Promise<never>((_, reject) => (stop = reject))
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const clearTimer = (): void => {
+      if (timer) {
+        clearTimeout(timer)
+        timer = undefined
+      }
+    }
+    let localWaits = 0
+    const callWait: ControlWaitOptions = options?.onWaitChange
+      ? wait
+      : {
+          deadline: wait.deadline,
+          waiting: (on) => {
+            localWaits = Math.max(0, localWaits + (on ? 1 : -1))
+            wait.waiting?.(on)
+            if (localWaits === (on ? 1 : 0)) handleWaitChange(on)
+          },
+        }
+    const ctx: CallContext = {
+      sessionId,
+      // Navigation and tab-management tools pick or create the target tab themselves.
+      tabId: tool === 'browser_navigate' || tool === 'browser_tabs' ? null : tab,
+      wait: callWait,
+      controller: new AbortController(),
+      abortedWith: null,
+    }
+    const abort = (err: ToolFailure): void => {
+      if (ctx.abortedWith) return
+      ctx.abortedWith = err
+      clearTimer()
+      // Abort the signal before rejecting `stopped` so synchronous recovery in `steady()` completes
+      // before `call()` returns to its caller.
+      ctx.controller.abort(err)
+      stop(err)
+    }
+    const armTimer = (): void => {
+      clearTimer()
+      if (timeoutMs === null || ctx.abortedWith) return
+      timer = setTimeout(() => {
+        const seconds = Math.max(1, Math.round(timeoutMs / 1000))
+        abort(
+          new ToolFailure(
+            'timeout',
+            `The browser did not answer within ${seconds} s. Check the page and try again.`,
+          ),
+        )
+      }, timeoutMs)
+    }
+    const handleWaitChange = (waiting: boolean): void => {
+      if (waiting) clearTimer()
+      else armTimer()
+    }
+    const unsubscribeWait = options?.onWaitChange?.(handleWaitChange)
     const running = this.running.get(sessionId) ?? new Set()
     this.running.set(sessionId, running)
-    running.add(stop)
+    running.add(abort)
+    if (!(options?.isWaiting?.() ?? false)) armTimer()
     try {
-      return await Promise.race([this.dispatch(sessionId, tool, args), stopped])
+      const work = this.context.run(ctx, async () => {
+        if (acted && (!acted.agentUsed || acted.session !== sessionId)) {
+          acted.agentUsed = true
+          acted.session = sessionId
+          await this.syncRoutes(acted)
+        }
+        return this.dispatch(sessionId, tool, args)
+      })
+      // Suppress unhandled rejections if an abandoned CDP command settles after abort/timeout.
+      void work.catch(() => {})
+      return await Promise.race([work, stopped])
     } catch (error) {
       throw failure(error)
     } finally {
-      if (pinned) this.acting.delete(sessionId)
-      running.delete(stop)
+      clearTimer()
+      unsubscribeWait?.()
+      running.delete(abort)
       if (running.size === 0 && this.running.get(sessionId) === running) {
         this.running.delete(sessionId)
-        if (this.waits.get(sessionId) === wait) this.waits.delete(sessionId)
       }
       end()
     }
@@ -837,6 +987,7 @@ export class BrowserCdp {
     sessionId: string,
     args: Record<string, unknown>,
     wait: ControlWaitOptions,
+    options?: BrowserCdpCallOptions,
   ): Promise<BrowserCallResult> {
     const contents = this.contentsOf(sessionId)
     const step = isControlStep(args.step) ? args.step : 'other'
@@ -854,7 +1005,7 @@ export class BrowserCdp {
         value: { outcome, url: contents.getURL(), title: contents.getTitle() },
       }
     }
-    const result = await this.call(sessionId, 'browser_snapshot', {}, wait)
+    const result = await this.call(sessionId, 'browser_snapshot', {}, wait, options)
     return {
       text: `The user did the step and pressed Done. ${result.text}`,
       value: { outcome, ...result.value },
@@ -977,16 +1128,26 @@ export class BrowserCdp {
     return contents
   }
 
-  /** The tab the session's call acts on: the one held for the running call, else the agent's. */
+  /** The tab the current call acts on: the one held for this call, else the agent's current tab. */
   private tabOf(sessionId: string): string | null {
-    return this.acting.get(sessionId) ?? this.deps.tab(sessionId)
+    const ctx = this.context.getStore()
+    if (ctx && ctx.sessionId === sessionId && ctx.tabId !== null) return ctx.tabId
+    return this.deps.tab(sessionId)
   }
 
-  /** Waits while the user holds the page, as the session's call in flight waits. */
+  /** The abort signal of the currently running call for `sessionId`, if any. */
+  private signalOf(sessionId: string): AbortSignal | undefined {
+    const ctx = this.context.getStore()
+    return ctx && ctx.sessionId === sessionId ? ctx.controller.signal : undefined
+  }
+
+  /** Waits while the user holds the page, as the current call in flight waits. */
   private async gate(sessionId: string): Promise<void> {
-    const wait = this.waits.get(sessionId)
-    if (!wait) return
-    await this.deps.controls.gate(sessionId, wait)
+    const ctx = this.context.getStore()
+    if (!ctx || ctx.sessionId !== sessionId) return
+    if (ctx.abortedWith) throw ctx.abortedWith
+    await this.deps.controls.gate(sessionId, ctx.wait)
+    if (ctx.abortedWith) throw ctx.abortedWith
   }
 
   /**
@@ -1020,6 +1181,8 @@ export class BrowserCdp {
       // The debugger takes the point in the view's pixels, and a page of a fixed size draws
       // scaled there. Nothing runs between reading the scale and sending the event.
       const scale = await this.deps.pointScale(tab)
+      const ctx = this.context.getStore()
+      if (ctx && ctx.sessionId === sessionId && ctx.abortedWith) throw ctx.abortedWith
       if (scale !== 1) {
         params = { ...params, x: Number(params.x) * scale, y: Number(params.y) * scale }
       }
@@ -1439,15 +1602,16 @@ export class BrowserCdp {
   ): Promise<BrowserCallResult> {
     // A popup the action opened becomes the agent's tab, and the result is that tab's. Its first
     // request shows on the opener too and never ends there, so the opener is not waited for.
-    const held = this.acting.get(sessionId)
+    const ctx = this.context.getStore()
+    const held = ctx && ctx.sessionId === sessionId ? ctx.tabId : null
     const moved = (): string | null => {
       const now = this.deps.tab(sessionId)
-      return held !== undefined && now !== null && now !== held ? now : null
+      return held !== null && now !== null && now !== held ? now : null
     }
     await this.settle(sessionId, page, () => moved() !== null)
     const now = moved()
     const switched = now !== null
-    if (switched) this.acting.set(sessionId, now)
+    if (switched && ctx && ctx.sessionId === sessionId) ctx.tabId = now
     const current = this.pageOf(sessionId)
     if (switched) await this.settle(sessionId, current)
     const contents = this.contentsOf(sessionId)
@@ -1463,7 +1627,7 @@ export class BrowserCdp {
     // A popup that closed itself is gone; its opener is the agent's tab again.
     const opened = !switched
       ? []
-      : held !== undefined && this.pages.has(held)
+      : held !== null && this.pages.has(held)
         ? ['It opened a new tab, which is now your current tab.']
         : ['The page closed itself, and the tab that opened it is your current tab again.']
     return {
@@ -1946,7 +2110,8 @@ export class BrowserCdp {
         `${describe(args, 'The file input')} takes one file. Give one path.`,
       )
     }
-    const wait = this.waits.get(sessionId)
+    const ctx = this.context.getStore()
+    const wait = ctx && ctx.sessionId === sessionId ? ctx.wait : undefined
     if (!wait) throw new ToolFailure('stopped', 'The call ended before the user was asked.')
     const nav = page.nav
     const names = files.map((file) => JSON.stringify(file.name)).join(', ')
@@ -2093,6 +2258,7 @@ export class BrowserCdp {
     const capture = (): Promise<{ data: string }> =>
       this.send<{ data: string }>(sessionId, 'Page.captureScreenshot', {
         format: 'png',
+        fromSurface: true,
         ...(clip
           ? {
               clip: { ...clip, scale },
@@ -2101,9 +2267,14 @@ export class BrowserCdp {
             }
           : { captureBeyondViewport: false }),
       })
+    // Wait for control before covering the page so takeover pauses never leave a still over it.
+    await this.gate(sessionId)
     const tab = this.tabOf(sessionId)
+    const signal = this.signalOf(sessionId)
     const captured =
-      tab !== null && this.deps.steady ? await this.deps.steady(tab, capture) : await capture()
+      tab !== null && this.deps.steady
+        ? await this.deps.steady(tab, capture, signal ? { signal } : undefined)
+        : await capture()
     const contents = this.contentsOf(sessionId)
     return {
       text: `Took a screenshot of ${what} at ${contents.getURL() || 'about:blank'}.`,

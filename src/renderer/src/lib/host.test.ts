@@ -4,6 +4,7 @@ import {
   artifactRefOf,
   forgetHostSessions,
   fromHost,
+  fromHostEvent,
   learnArtifactHost,
   learnRoutineHost,
   routeOf,
@@ -30,6 +31,13 @@ describe('the host an artifact request goes to', () => {
       routeOf('artifacts.deleteComment', {
         id: id(1),
         threadId: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+      }),
+    ).toBe(HOST_A)
+    expect(
+      routeOf('artifacts.deleteCommentMessage', {
+        id: id(1),
+        threadId: 'thr_01J9Z3K4V5W6X7Y8Z9A0B1C2D3',
+        commentN: 2,
       }),
     ).toBe(HOST_A)
     expect(routeOf('artifacts.runtime', { artifactId: id(1), message: {} })).toBe(HOST_A)
@@ -139,12 +147,58 @@ describe('project update and multi-folder host path qualification', () => {
       agentId: 'fake-agent',
       projectPath: '/work/docs',
       projectOwner: '/work/app',
+      folders: ['/work/docs', '/work/app', '/work/api'],
     })
     expect(session).toEqual({
       id: 's1',
       agentId: 'fake-agent',
       projectPath: onHost(HOST_A, '/work/docs'),
       projectOwner: onHost(HOST_A, '/work/app'),
+      folders: [
+        onHost(HOST_A, '/work/docs'),
+        onHost(HOST_A, '/work/app'),
+        onHost(HOST_A, '/work/api'),
+      ],
+    })
+
+    const listedSessions = fromHost(HOST_A, 'sessions.list', [
+      {
+        id: 's2',
+        agentId: 'codex',
+        projectPath: '/work/app',
+        folders: ['/work/app', '/work/app/api', '/srv/cloud'],
+      },
+    ])
+    expect(listedSessions).toEqual([
+      {
+        id: 's2',
+        agentId: 'codex',
+        projectPath: onHost(HOST_A, '/work/app'),
+        folders: [
+          onHost(HOST_A, '/work/app'),
+          onHost(HOST_A, '/work/app/api'),
+          onHost(HOST_A, '/srv/cloud'),
+        ],
+      },
+    ])
+
+    const summaryEvent = fromHostEvent(HOST_A, {
+      type: 'session.summary',
+      summary: {
+        id: 's3',
+        agentId: 'claude-code',
+        projectPath: '/work/app',
+        folders: ['/work/app', '/srv/cloud'],
+      } as never,
+    })
+    expect(summaryEvent).toEqual({
+      type: 'session.summary',
+      summary: {
+        id: 's3',
+        agentId: 'claude-code',
+        projectPath: onHost(HOST_A, '/work/app'),
+        folders: [onHost(HOST_A, '/work/app'), onHost(HOST_A, '/srv/cloud')],
+      },
     })
   })
 
@@ -237,5 +291,317 @@ describe('project update and multi-folder host path qualification', () => {
         settings: { branchTemplate: 'kettu/{slug}', copy: [], setup: null, waitForSetup: true },
       }),
     ).toBe(HOST_A)
+  })
+
+  it('qualifies Project.repositories, projects.rescan and git.repositories across hosts', () => {
+    const rescanParams = { path: onHost(HOST_A, '/work/app') }
+    expect(routeOf('projects.rescan', rescanParams)).toBe(HOST_A)
+    expect(toHost('projects.rescan', rescanParams, 0)).toEqual({ path: '/work/app' })
+
+    const rescanned = fromHost(HOST_A, 'projects.rescan', {
+      path: '/work/app',
+      name: 'App',
+      missing: false,
+      lastOpenedAt: 1,
+      ignoreRepositories: ['vendor/pkg'],
+      repositories: [
+        { path: '/work/app', name: 'app', source: 'root', git: false },
+        { path: '/work/app/api', name: 'api', source: 'discovered', git: true },
+      ],
+      suggestedFolders: [{ path: '/work/cloud', name: 'Cloud' }],
+    })
+    expect(rescanned).toEqual({
+      path: onHost(HOST_A, '/work/app'),
+      name: 'App',
+      missing: false,
+      lastOpenedAt: 1,
+      ignoreRepositories: ['vendor/pkg'],
+      repositories: [
+        { path: onHost(HOST_A, '/work/app'), name: 'app', source: 'root', git: false },
+        { path: onHost(HOST_A, '/work/app/api'), name: 'api', source: 'discovered', git: true },
+      ],
+      suggestedFolders: [{ path: onHost(HOST_A, '/work/cloud'), name: 'Cloud' }],
+    })
+
+    const event = fromHostEvent(HOST_A, {
+      type: 'projects.changed',
+      projects: [
+        {
+          path: '/work/app',
+          name: 'App',
+          missing: false,
+          lastOpenedAt: 1,
+          repositories: [{ path: '/work/app/web', name: 'web', source: 'discovered', git: true }],
+        },
+      ],
+      noProject: { pinnedAt: null },
+    })
+    expect(event).toEqual({
+      type: 'projects.changed',
+      projects: [
+        {
+          path: onHost(HOST_A, '/work/app'),
+          name: 'App',
+          missing: false,
+          lastOpenedAt: 1,
+          repositories: [
+            { path: onHost(HOST_A, '/work/app/web'), name: 'web', source: 'discovered', git: true },
+          ],
+        },
+      ],
+      noProject: { pinnedAt: null },
+    })
+
+    const repoParams = { projectPath: onHost(HOST_A, '/work/app') }
+    expect(routeOf('git.repositories', repoParams)).toBe(HOST_A)
+    expect(toHost('git.repositories', repoParams, 0)).toEqual({ projectPath: '/work/app' })
+    const summaries = fromHost(HOST_A, 'git.repositories', [
+      {
+        root: '/work/app/api',
+        name: 'api',
+        source: 'discovered',
+        branch: 'main',
+        upstream: 'origin/main',
+        ahead: 1,
+        behind: 0,
+        changed: 2,
+        github: { owner: 'acme', repo: 'api' },
+      },
+    ])
+    expect(summaries).toEqual([
+      {
+        root: onHost(HOST_A, '/work/app/api'),
+        name: 'api',
+        source: 'discovered',
+        branch: 'main',
+        upstream: 'origin/main',
+        ahead: 1,
+        behind: 0,
+        changed: 2,
+        github: { owner: 'acme', repo: 'api' },
+      },
+    ])
+  })
+
+  it('qualifies multi-repo SessionWorktree paths and strips host prefixes for worktree requests', () => {
+    const oid = 'a'.repeat(40)
+    const createParams = {
+      agentId: 'codex' as const,
+      projectPath: onHost(HOST_A, '/work/ws'),
+      worktree: {
+        base: 'main',
+        repositories: [onHost(HOST_A, '/work/ws/a'), onHost(HOST_A, '/work/ws/b')],
+      },
+    }
+    expect(routeOf('sessions.create', createParams)).toBe(HOST_A)
+    expect(toHost('sessions.create', createParams, 0)).toEqual({
+      agentId: 'codex',
+      projectPath: '/work/ws',
+      worktree: {
+        base: 'main',
+        repositories: ['/work/ws/a', '/work/ws/b'],
+      },
+    })
+
+    const created = fromHost(HOST_A, 'sessions.create', {
+      id: 's-wt-1',
+      agentId: 'codex',
+      projectPath: '/work/ws',
+      worktree: {
+        path: '/work/ws-worktrees/ws-feat',
+        cwd: '/work/ws-worktrees/ws-feat/app',
+        branch: 'kettu/feat',
+        base: 'main',
+        baseOid: oid,
+        state: 'ready',
+        repositories: [
+          {
+            repo: '/work/ws/a',
+            path: '/work/ws-worktrees/ws-feat/a',
+            base: 'main',
+            baseOid: oid,
+          },
+        ],
+        kept: [
+          {
+            repo: '/work/ws/b',
+            path: '/work/ws-worktrees/ws-feat/b',
+            reason: 'Kept b (1 uncommitted change)',
+          },
+        ],
+      },
+    })
+    expect(created).toEqual({
+      id: 's-wt-1',
+      agentId: 'codex',
+      projectPath: onHost(HOST_A, '/work/ws'),
+      worktree: {
+        path: onHost(HOST_A, '/work/ws-worktrees/ws-feat'),
+        cwd: onHost(HOST_A, '/work/ws-worktrees/ws-feat/app'),
+        branch: 'kettu/feat',
+        base: 'main',
+        baseOid: oid,
+        state: 'ready',
+        repositories: [
+          {
+            repo: onHost(HOST_A, '/work/ws/a'),
+            path: onHost(HOST_A, '/work/ws-worktrees/ws-feat/a'),
+            base: 'main',
+            baseOid: oid,
+          },
+        ],
+        kept: [
+          {
+            repo: onHost(HOST_A, '/work/ws/b'),
+            path: onHost(HOST_A, '/work/ws-worktrees/ws-feat/b'),
+            reason: 'Kept b (1 uncommitted change)',
+          },
+        ],
+      },
+    })
+
+    const addParams = {
+      sessionId: 's-wt-1',
+      repositoryPath: onHost(HOST_A, '/work/ws/c'),
+    }
+    expect(routeOf('worktrees.addRepository', addParams)).toBe(HOST_A)
+    expect(toHost('worktrees.addRepository', addParams, 0)).toEqual({
+      sessionId: 's-wt-1',
+      repositoryPath: '/work/ws/c',
+    })
+    const addedResult = fromHost(HOST_A, 'worktrees.addRepository', {
+      path: '/work/ws-worktrees/ws-feat',
+      branch: 'kettu/feat',
+      base: 'main',
+      baseOid: oid,
+      state: 'ready',
+      repositories: [
+        { repo: '/work/ws/a', path: '/work/ws-worktrees/ws-feat/a', base: 'main', baseOid: oid },
+        { repo: '/work/ws/c', path: '/work/ws-worktrees/ws-feat/c', base: 'main', baseOid: oid },
+      ],
+    })
+    expect(addedResult).toEqual({
+      path: onHost(HOST_A, '/work/ws-worktrees/ws-feat'),
+      branch: 'kettu/feat',
+      base: 'main',
+      baseOid: oid,
+      state: 'ready',
+      repositories: [
+        {
+          repo: onHost(HOST_A, '/work/ws/a'),
+          path: onHost(HOST_A, '/work/ws-worktrees/ws-feat/a'),
+          base: 'main',
+          baseOid: oid,
+        },
+        {
+          repo: onHost(HOST_A, '/work/ws/c'),
+          path: onHost(HOST_A, '/work/ws-worktrees/ws-feat/c'),
+          base: 'main',
+          baseOid: oid,
+        },
+      ],
+    })
+
+    const settingsParams = {
+      path: onHost(HOST_A, '/work/ws'),
+      settings: {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+        repositories: [onHost(HOST_A, '/work/ws/a')],
+      },
+    }
+    expect(toHost('projects.setWorktreeSettings', settingsParams, 0)).toEqual({
+      path: '/work/ws',
+      settings: {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+        repositories: ['/work/ws/a'],
+      },
+    })
+    expect(
+      fromHost(HOST_A, 'projects.worktreeSettings', {
+        branchTemplate: 'kettu/{slug}',
+        copy: [],
+        setup: null,
+        waitForSetup: true,
+        repositories: ['/work/ws/a'],
+      }),
+    ).toEqual({
+      branchTemplate: 'kettu/{slug}',
+      copy: [],
+      setup: null,
+      waitForSetup: true,
+      repositories: [onHost(HOST_A, '/work/ws/a')],
+    })
+  })
+
+  it('fast-paths append patches in fromHostEvent while still qualifying path-bearing patches', () => {
+    const appendPatch = { op: 'entry.appendText' as const, id: 'a1', text: 'hello' }
+    const outputPatch = { op: 'entry.appendOutput' as const, id: 't1', text: 'out\n' }
+    let unexpectedPropertyRead = false
+    const guardedAppend = new Proxy(appendPatch, {
+      get(target, prop, receiver) {
+        if (prop === 'projectPath' || prop === 'worktree') unexpectedPropertyRead = true
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+    const guardedOutput = new Proxy(outputPatch, {
+      get(target, prop, receiver) {
+        if (prop === 'projectPath' || prop === 'worktree') unexpectedPropertyRead = true
+        return Reflect.get(target, prop, receiver)
+      },
+    })
+
+    const patchEvent = fromHostEvent(HOST_A, {
+      type: 'session.patches',
+      batch: {
+        sessionId: 's-patch-1',
+        seq: 5,
+        patches: [
+          guardedAppend,
+          guardedOutput,
+          { op: 'session.update', changes: { projectPath: '/work/app' } },
+          {
+            op: 'entry.add',
+            entry: {
+              kind: 'bot_dispatch',
+              id: 'b1',
+              requestId: 'r1',
+              botId: 'bot1',
+              title: 'Task',
+              projectPath: '/work/other',
+              projectName: 'other',
+              targetHostId: null,
+              targetHostName: 'Mac',
+              targetPlatform: 'darwin',
+              agentId: 'claude-code',
+              sessionId: 's-child',
+              status: 'running',
+              summary: null,
+              error: null,
+              after: null,
+            } as never,
+          },
+        ],
+      },
+    })
+
+    expect(unexpectedPropertyRead).toBe(false)
+    expect(routeOf('sessions.open', { sessionId: 's-patch-1' })).toBe(HOST_A)
+    expect(patchEvent.type).toBe('session.patches')
+    if (patchEvent.type === 'session.patches') {
+      const sessionUpdate = patchEvent.batch.patches[2]
+      expect(sessionUpdate?.op === 'session.update' && sessionUpdate.changes.projectPath).toBe(
+        onHost(HOST_A, '/work/app'),
+      )
+      const added = patchEvent.batch.patches[3]
+      expect(
+        added?.op === 'entry.add' && (added.entry as { projectPath?: string }).projectPath,
+      ).toBe(onHost(HOST_A, '/work/other'))
+    }
   })
 })

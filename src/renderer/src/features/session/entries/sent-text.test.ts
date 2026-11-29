@@ -521,4 +521,112 @@ describe('UserContentView integration', () => {
     )
     expect(withRepo).toContain('data-streamdown="inline-code">#123</code>')
   })
+
+  it('strips legacy <kettu-bot-context> preamble in UserContentView and userText while preserving inline mentions', async () => {
+    const { stripLegacyBotContext } = await import('@shared/thread')
+    const { UserContentView } = await import('./user-content')
+    const { userText } = await import('./user-text')
+
+    const legacy =
+      '<kettu-bot-context>\nYou are Kettu Bot "Dev Manager" (@dev).\n## Role instructions (ROLE.md)\nLead.\n</kettu-bot-context>\n\n1'
+    expect(stripLegacyBotContext(legacy)).toBe('1')
+    expect(stripLegacyBotContext('<kettu-bot-context>\nOnly preamble\n</kettu-bot-context>')).toBe(
+      '',
+    )
+    expect(
+      stripLegacyBotContext('Please inspect <kettu-bot-context>\nblock\n</kettu-bot-context>'),
+    ).toBe('Please inspect <kettu-bot-context>\nblock\n</kettu-bot-context>')
+
+    const html = renderToStaticMarkup(
+      createElement(UserContentView, {
+        content: [{ type: 'text', text: legacy }],
+      }),
+    )
+    expect(html).not.toContain('kettu-bot-context')
+    expect(html).not.toContain('Role instructions')
+    expect(html).toContain('>1<')
+
+    expect(userText([{ type: 'text', text: legacy }])).toBe('1')
+    expect(
+      userText([
+        { type: 'text', text: '<kettu-bot-context>\nOnly preamble\n</kettu-bot-context>' },
+        { type: 'text', text: 'actual prompt' },
+      ]),
+    ).toBe('actual prompt')
+  })
+
+  it('gives truncated link and mention chips enough line-height so descenders are not clipped (#3201)', async () => {
+    const { UserContentView } = await import('./user-content')
+    const { ChipView } = await import('../composer/chip-view')
+
+    const bubbleHtml = renderToStaticMarkup(
+      createElement(UserContentView, {
+        content: [{ type: 'text', text: '看看这个 https://github.com/KettuAI/Kettu 链接' }],
+      }),
+    )
+    const chipOpenTag = bubbleHtml.match(/<span[^>]*data-chip="link"[^>]*>/)?.[0] ?? ''
+    expect(chipOpenTag).toContain('leading-5')
+    expect(chipOpenTag).toContain('h-5.5')
+    expect(chipOpenTag).not.toContain('leading-none')
+    expect(bubbleHtml).toContain('github.com')
+    expect(bubbleHtml).toContain('/KettuAI/Kettu')
+
+    const variants: { chip: Chip; surface: boolean }[] = [
+      {
+        chip: {
+          kind: 'link',
+          from: 0,
+          to: 31,
+          url: 'https://github.com/KettuAI/Kettu',
+          host: 'github.com',
+          path: '/KettuAI/Kettu',
+          local: false,
+        },
+        surface: false,
+      },
+      {
+        chip: {
+          kind: 'link',
+          from: 0,
+          to: 43,
+          url: 'https://github.com/KettuAI/Kettu/issues/3201',
+          host: 'github.com',
+          path: '/KettuAI/Kettu/issues/3201',
+          local: false,
+        },
+        surface: true,
+      },
+      {
+        chip: {
+          kind: 'plugin',
+          from: 0,
+          to: 12,
+          label: 'github-page',
+          name: 'Plugin page',
+          lines: null,
+        },
+        surface: true,
+      },
+      {
+        chip: {
+          kind: 'file',
+          from: 0,
+          to: 9,
+          label: 'page.tsx',
+          path: 'src/page.tsx',
+          lines: null,
+        },
+        surface: false,
+      },
+    ]
+
+    for (const { chip, surface } of variants) {
+      const html = renderToStaticMarkup(createElement(ChipView, { chip, surface }))
+      const tag = html.match(/<span[^>]*data-chip="[^"]+"[^>]*>/)?.[0] ?? ''
+      expect(tag).toContain('leading-5')
+      expect(tag).not.toContain('leading-none')
+      expect(tag).toContain(surface ? 'h-5.5' : 'h-6')
+      expect(html).toContain('min-w-0 truncate')
+    }
+  })
 })

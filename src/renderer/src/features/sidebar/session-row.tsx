@@ -27,7 +27,8 @@ import { backTime } from '@renderer/lib/format'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { awayHosts, isAway, sidebarHosts, useOtherHost } from '@renderer/stores/hosts'
-import { useProjectsStore } from '@renderer/stores/projects'
+import { sessionDirectoryTag } from '@renderer/stores/project-repos'
+import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import {
   clearSelection,
   selectionFor,
@@ -71,6 +72,7 @@ import { BoardRowMark } from '@renderer/features/task-board/status'
 import { onBoard } from '@shared/session-board'
 import { useEntry } from '@renderer/lib/features'
 import { SubagentBadge } from './subagent-badge'
+import { prefetchOutputs } from './use-outputs'
 import { useRenaming } from './use-renaming'
 import { moveRow } from './row-drag'
 import { WaitingMark } from './waiting-mark'
@@ -216,6 +218,13 @@ export const SessionRow = memo(function SessionRow({
   const allowing = quickAllow && waiting
   // Huli: a manager's worker shows the task its manager gave it.
   const title = summary.worker?.title || sessionTitle(summary)
+  const ownerProject = useProjectsStore((s) =>
+    summary.scratch ? undefined : findProjectForSession(s.projects, summary),
+  )
+  const dirTag = useMemo(
+    () => (context ? null : sessionDirectoryTag(summary, ownerProject)),
+    [context, summary, ownerProject],
+  )
 
   // Mod-click and Shift-click pick rows for a menu that acts on all of them; a plain click opens
   // the session and lets go of the picked ones.
@@ -334,6 +343,18 @@ export const SessionRow = memo(function SessionRow({
             className="shrink-0 text-[12px] font-normal text-(--faint) tabular-nums"
           >
             {backTime(summary.snooze.until)}
+          </span>
+        )}
+        {dirTag && (
+          <span
+            data-session-dir-tag=""
+            title={dirTag.fullPath}
+            className={cn(
+              'inline-flex h-4.25 max-w-18 shrink-0 items-center truncate rounded px-1.25 text-caption leading-none text-tertiary',
+              current ? 'bg-surface' : 'bg-subtle',
+            )}
+          >
+            <span className="truncate">{dirTag.label}</span>
           </span>
         )}
         {showHost && hostName && (
@@ -503,6 +524,7 @@ export const SessionRow = memo(function SessionRow({
                 <HoverCardTrigger
                   delay={600}
                   closeDelay={150}
+                  onPointerEnter={() => void prefetchOutputs(summary)}
                   render={<ContextMenuTrigger render={button} />}
                 />
                 <HoverCardContent

@@ -28,6 +28,7 @@ import type { LaunchSpec } from '../catalog'
 import {
   AgentRequestError,
   optionAnswer,
+  RewindPointMissingError,
   type AgentConnection,
   type AgentMcp,
   type AgentProcesses,
@@ -58,7 +59,13 @@ import type { Env } from '../find-command'
 import { t } from '../i18n'
 import { versionAtLeast } from '../versions'
 import { planMarkdown } from '../plan-revision'
-import { addEntry, mergeConfig, type MapperEffect, type MapperOutput } from '../session-updates'
+import {
+  addEntry,
+  mergeConfig,
+  titleWithoutAhead,
+  type MapperEffect,
+  type MapperOutput,
+} from '../session-updates'
 import { isWebUrl } from '../elicitation'
 import { shownError } from '../session-mcp/text'
 import { SIDE_INSTRUCTIONS, sideTurnText } from '../side-chat'
@@ -106,6 +113,7 @@ import {
   serviceTierParam,
   STANDARD_SERVICE_TIER,
   ultrafastTier,
+  type ModeId,
   type Settings,
 } from './config'
 import { estimateMcpServers, estimateSkills } from './context'
@@ -441,7 +449,9 @@ function sessionConfig(
   const config: Record<string, JsonValue> = {
     ...desktop,
     // Codex keeps a folder's trust by its repository's root, which the user may have trusted.
-    projects: Object.fromEntries([cwd, ...folders].map((folder) => [folder, { trust_level }])),
+    projects: Object.fromEntries(
+      [...new Set([cwd, ...folders])].map((folder) => [folder, { trust_level }]),
+    ),
     features,
     // Codex warns in the thread that an under-development feature is on.
     suppress_unstable_features_warning: true,
@@ -528,6 +538,8 @@ function developerInstructions(
     ),
     ...(options.memory ? [options.memory.text] : []),
     ...(options.role ? [options.role] : []),
+    ...(options.workspace ? [options.workspace] : []),
+    ...(options.botContext ? [options.botContext] : []),
   ]
   return prompts.length > 0 ? { developerInstructions: prompts.join('\n\n') } : {}
 }
@@ -551,6 +563,8 @@ interface ThreadRecord {
   id: string
   /** The folder the session was opened in; null for a thread Kettu only saw. */
   cwd: string | null
+  /** Extra directories outside `cwd` granted to this thread's writable sandbox. */
+  additionalDirectories: string[]
   /** Whether history uses paginated item listing or legacy `thread/read` turns. */
   historyMode?: string
   settings: Settings
@@ -587,12 +601,15 @@ interface ThreadRecord {
 function threadRecord(
   id: string,
   settings: Settings,
-  fields: Pick<ThreadRecord, 'cwd' | 'known' | 'hidden' | 'prompted' | 'mapper'>,
+  fields: Pick<ThreadRecord, 'cwd' | 'known' | 'hidden' | 'prompted' | 'mapper'> & {
+    additionalDirectories?: readonly string[]
+  },
 ): ThreadRecord {
   return {
     id,
     settings,
     ...fields,
+    additionalDirectories: [...(fields.additionalDirectories ?? [])],
     running: null,
     prompting: null,
     usage: null,
@@ -605,6 +622,27 @@ function threadRecord(
     asked: new Set(),
     sandbox: null,
     folders: [],
+  }
+}
+
+/**
+ * Huli: a thread's folders beyond its own: the ones granted to it and its project's further
+ * folders, each once.
+ */
+function beyondCwd(
+  record: Pick<ThreadRecord, 'folders' | 'additionalDirectories'>,
+): readonly string[] {
+  if (record.additionalDirectories.length === 0) return record.folders
+  return [...new Set([...record.additionalDirectories, ...record.folders])]
+}
+
+/** Huli: the folders a session's options give beyond its own, as a thread record holds them. */
+function sessionFolders(
+  options: SessionOptions,
+): Pick<ThreadRecord, 'folders' | 'additionalDirectories'> {
+  return {
+    folders: [...(options.folders ?? [])],
+    additionalDirectories: [...(options.additionalDirectories ?? [])],
   }
 }
 
@@ -694,6 +732,8 @@ export class CodexConnection implements AgentConnection {
   /** Subagent threads, to the thread each runs under. */
   private readonly parents = new Map<string, string>()
   private extras: { balances: ProviderBalance[] } | null = null
+  /** 当前各线程正阻塞等待用户确认的审批请求数，用于避免切换模式时与阻塞审批互锁。 */
+  private readonly openApprovals = new Map<string, number>()
   /** Who waits for `thread/closed`, by thread: a resume refused while it unloads, Kite's reload. */
   private readonly closedWaiters = new Map<string, Set<() => void>>()
   /** The models as last listed, which each turn's service tier is read from. */
@@ -875,6 +915,7 @@ export class CodexConnection implements AgentConnection {
         logout: this.launch !== null,
         steering: true,
         rewind: true,
+        additionalDirectories: true,
         mcpHttp: true,
         // Codex speaks streamable HTTP and stdio to MCP servers; it has no SSE client.
         mcpSse: false,
@@ -1009,12 +1050,21 @@ export class CodexConnection implements AgentConnection {
     void this.readModels()
   }
 
+  private async trustRoots(cwd: string, options: SessionOptions): Promise<string[]> {
+    const extra = options.additionalDirectories?.filter((dir) => dir.length > 0) ?? []
+    if (extra.length === 0) return projectRoots(cwd)
+    const dirs = [cwd, ...extra]
+    const all = await Promise.all(dirs.map((dir) => projectRoots(dir)))
+    return [...new Set([...dirs, ...all.flat()])]
+  }
+
   private async record(
     id: string,
     cwd: string,
     response: ThreadResponse,
     hidden: boolean,
     base?: Settings,
+    additionalDirectories?: readonly string[],
   ): Promise<ThreadRecord> {
     const models = await this.listModels()
     this.rereadModels()
@@ -1039,6 +1089,10 @@ export class CodexConnection implements AgentConnection {
       known: true,
       prompted: false,
       mapper,
+      additionalDirectories:
+        additionalDirectories !== undefined
+          ? additionalDirectories
+          : (seen?.additionalDirectories ?? []),
     })
     record.historyMode = response.thread.historyMode ?? seen?.historyMode
     record.usage = seen?.usage ?? null
@@ -1136,15 +1190,22 @@ export class CodexConnection implements AgentConnection {
       config: sessionConfig(
         cwd,
         options,
-        await projectRoots(cwd),
+        await this.trustRoots(cwd, options),
         desktopConfig(desktop, NO_SERVERS),
       ),
       ...developerInstructions(options),
-      ...workspaceRoots(cwd, options.folders),
+      ...workspaceRoots(cwd, beyondCwd(sessionFolders(options))),
       ephemeral: hidden,
       experimentalRawEvents: false,
     })
-    const record = await this.record(response.thread.id, cwd, response, hidden)
+    const record = await this.record(
+      response.thread.id,
+      cwd,
+      response,
+      hidden,
+      undefined,
+      options.additionalDirectories ?? [],
+    )
     record.settings = { ...record.settings, mode: DEFAULT_MODE }
     record.sandbox = sandbox
     record.folders = [...(options.folders ?? [])]
@@ -1185,12 +1246,24 @@ export class CodexConnection implements AgentConnection {
         : sandbox
           ? { sandbox: sandboxMode(heldPolicy(modeOf(DEFAULT_MODE)!.sandbox, sandbox)) }
           : {}),
-      config: sessionConfig(cwd, options, await projectRoots(cwd), desktopConfig(desktop, allowed)),
+      config: sessionConfig(
+        cwd,
+        options,
+        await this.trustRoots(cwd, options),
+        desktopConfig(desktop, allowed),
+      ),
       ...developerInstructions(options),
-      ...workspaceRoots(cwd, options.folders),
+      ...workspaceRoots(cwd, beyondCwd(sessionFolders(options))),
       excludeTurns: true,
     })
-    const record = await this.record(threadId, cwd, response, options.hidden !== undefined, known)
+    const record = await this.record(
+      threadId,
+      cwd,
+      response,
+      options.hidden !== undefined,
+      known,
+      options.additionalDirectories ?? [],
+    )
     record.settings = sandboxedSettings(record.settings, sandbox)
     record.sandbox = sandbox
     record.folders = [...(options.folders ?? [])]
@@ -1338,13 +1411,25 @@ export class CodexConnection implements AgentConnection {
       sandbox: sandboxMode(heldPolicy(mode.sandbox, sandbox)),
       // A fork takes the model and effort of the configuration, not of its source.
       ...(source ? { model: source.model } : {}),
-      config: sessionConfig(cwd, options, await projectRoots(cwd), desktopConfig(desktop, allowed)),
+      config: sessionConfig(
+        cwd,
+        options,
+        await this.trustRoots(cwd, options),
+        desktopConfig(desktop, allowed),
+      ),
       ...developerInstructions(options),
-      ...workspaceRoots(cwd, options.folders),
+      ...workspaceRoots(cwd, beyondCwd(sessionFolders(options))),
       ephemeral: hidden,
       excludeTurns: true,
     })
-    const record = await this.record(response.thread.id, cwd, response, hidden, held)
+    const record = await this.record(
+      response.thread.id,
+      cwd,
+      response,
+      hidden,
+      held,
+      options.additionalDirectories ?? [],
+    )
     record.sandbox = sandbox
     record.folders = [...(options.folders ?? [])]
     record.prompted = true
@@ -1409,7 +1494,7 @@ export class CodexConnection implements AgentConnection {
       : []
     const found = same[point.occurrence - 1]
     if (found) return found.turnId
-    throw new AgentRequestError('agent_error', t('rewind.noPoint'))
+    throw new RewindPointMissingError(t('rewind.noPoint'))
   }
 
   private async turnIds(threadId: string): Promise<Set<string>> {
@@ -1485,11 +1570,11 @@ export class CodexConnection implements AgentConnection {
       config: sessionConfig(
         cwd,
         { ...options, mcpServers: servers },
-        await projectRoots(cwd),
+        await this.trustRoots(cwd, options),
         this.desktopOf(sessionId),
       ),
       developerInstructions: own ? `${own}\n\n${SIDE_INSTRUCTIONS}` : SIDE_INSTRUCTIONS,
-      ...workspaceRoots(cwd, parent.folders),
+      ...workspaceRoots(cwd, beyondCwd(parent)),
       ephemeral: true,
       excludeTurns: true,
     })
@@ -1568,7 +1653,7 @@ export class CodexConnection implements AgentConnection {
         this.desktopOf(sessionId),
       ),
       ...developerInstructions(options),
-      ...workspaceRoots(cwd, parent.folders),
+      ...workspaceRoots(cwd, beyondCwd(parent)),
       ephemeral: true,
       excludeTurns: true,
     })
@@ -1767,7 +1852,7 @@ export class CodexConnection implements AgentConnection {
   private child(id: string, parent: string): ThreadRecord {
     const from = this.threads.get(parent)
     const cwd = from?.cwd ?? null
-    const record = threadRecord(id, from?.settings ?? UNKNOWN_SETTINGS, {
+    const record = threadRecord(id, from ? { ...from.settings } : { ...UNKNOWN_SETTINGS }, {
       cwd,
       hidden: false,
       known: false,
@@ -1776,6 +1861,83 @@ export class CodexConnection implements AgentConnection {
     })
     this.threads.set(id, record)
     return record
+  }
+
+  /** 沿父链查找线程所属的顶层父线程 ID，原生子代理随父线程权限模式变化生效。 */
+  private rootThreadId(threadId: string): string {
+    let current = threadId
+    for (let depth = 0; depth < 16; depth++) {
+      const parent = this.parents.get(current)
+      if (!parent) break
+      current = parent
+    }
+    return current
+  }
+
+  /** 解析线程当前生效的权限模式；原生子代理始终继承其根会话的最新模式。 */
+  private effectiveMode(threadId: string): ModeId {
+    const rootId = this.rootThreadId(threadId)
+    return (this.threads.get(rootId) ?? this.threads.get(threadId))?.settings.mode ?? DEFAULT_MODE
+  }
+
+  /** 返回挂在指定父线程下的所有已发现原生子代理线程 ID。 */
+  private descendantsOf(rootId: string): string[] {
+    const children: string[] = []
+    for (const childId of this.parents.keys()) {
+      let current: string | undefined = childId
+      for (let depth = 0; depth < 16 && current; depth++) {
+        const parent = this.parents.get(current)
+        if (!parent) break
+        if (parent === rootId) {
+          children.push(childId)
+          break
+        }
+        current = parent
+      }
+    }
+    return children
+  }
+
+  /** 判断线程或其任一原生子代理当前是否存在正等待用户回答的审批请求。 */
+  private hasOpenApprovals(rootId: string): boolean {
+    if ((this.openApprovals.get(rootId) ?? 0) > 0) return true
+    return this.descendantsOf(rootId).some((childId) => (this.openApprovals.get(childId) ?? 0) > 0)
+  }
+
+  /** 将变更后的权限模式推送至 Codex app-server（含其原生子代理线程），兼容不支持该 RPC 的旧版。 */
+  private async syncModeSettings(record: ThreadRecord): Promise<void> {
+    try {
+      await this.call('thread/settings/update', this.settingsParams(record))
+    } catch (error) {
+      if (this.isClosed) throw error
+      this.hooks.log(
+        'warn',
+        `Could not update Codex thread settings for ${record.id}: ${(error as Error).message}`,
+      )
+    }
+    const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
+    for (const childId of this.descendantsOf(record.id)) {
+      const child = this.threads.get(childId)
+      if (child) child.settings = { ...child.settings, mode: record.settings.mode }
+      if (this.isClosed) break
+      await this.call('thread/settings/update', {
+        threadId: childId,
+        approvalPolicy: mode.approvalPolicy,
+        approvalsReviewer: mode.approvalsReviewer,
+        // Huli: a sub-agent runs held as its parent's turns are.
+        sandboxPolicy: withFolders(
+          heldPolicy(withWorkspace(mode.sandbox, this.workspace), record.sandbox),
+          beyondCwd(record),
+        ),
+      }).catch((error: unknown) => {
+        if (!this.isClosed) {
+          this.hooks.log(
+            'warn',
+            `Could not update Codex subagent settings for ${childId}: ${(error as Error).message}`,
+          )
+        }
+      })
+    }
   }
 
   private thread(id: string): ThreadRecord {
@@ -2233,7 +2395,51 @@ export class CodexConnection implements AgentConnection {
       this.hooks.ignored(threadId, `${method} that Kettu cannot ask`)
       return refusal(method)
     }
-    const answer = await target.requestPermission(approval.request, signal)
+    // 运行中回合开始时可能快照了旧的只读/询问策略；当用户已切到完全访问时，对工具审批自动放行，
+    // 提问（requestUserInput）与 MCP 交互请求（elicitation）仍始终交由用户处理。
+    const isToolApproval =
+      method === 'item/commandExecution/requestApproval' ||
+      method === 'item/fileChange/requestApproval' ||
+      method === 'item/permissions/requestApproval'
+    if (isToolApproval && this.effectiveMode(threadId) === 'agent-full-access') {
+      const autoOption =
+        method === 'item/permissions/requestApproval'
+          ? (approval.request.options.find((o) => o.id === 'allow_permissions_session') ??
+            approval.request.options.find(
+              (o) => o.kind === 'allow_once' || o.kind === 'allow_always',
+            ))
+          : (approval.request.options.find((o) => o.id === 'allow_once') ??
+            approval.request.options.find(
+              (o) => o.kind === 'allow_once' || o.kind === 'allow_always',
+            ))
+      if (autoOption) {
+        // 遵守 PLUG-7：自动放行前必须先经已安装插件的权限预检（插件可拒绝、不能批准）。
+        if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+          const denied = await target.checkPermissionPlugin(approval.request, signal)
+          if (denied !== null) return approval.respond(optionAnswer(denied))
+        }
+        target.apply(approval.request.output)
+        if (method === 'item/permissions/requestApproval') {
+          const settledOut: MapperOutput = { patches: [], effects: [] }
+          record.mapper.tool(target.context(), settledOut, approval.request.toolCallId, {
+            status: 'completed',
+            permission: null,
+            permissionResult: { optionId: autoOption.id, kind: autoOption.kind },
+          })
+          target.apply(settledOut)
+        }
+        return approval.respond({ optionId: autoOption.id })
+      }
+    }
+    this.openApprovals.set(threadId, (this.openApprovals.get(threadId) ?? 0) + 1)
+    let answer: PermissionAnswer
+    try {
+      answer = await target.requestPermission(approval.request, signal)
+    } finally {
+      const left = (this.openApprovals.get(threadId) ?? 1) - 1
+      if (left > 0) this.openApprovals.set(threadId, left)
+      else this.openApprovals.delete(threadId)
+    }
     if (approval.settled) {
       const out: MapperOutput = { patches: [], effects: [] }
       const ctx = target.context()
@@ -2275,9 +2481,9 @@ export class CodexConnection implements AgentConnection {
       approvalsReviewer: mode.approvalsReviewer,
       sandboxPolicy: withFolders(
         heldPolicy(withWorkspace(mode.sandbox, this.workspace), record.sandbox),
-        record.folders,
+        beyondCwd(record),
       ),
-      ...workspaceRoots(record.cwd, record.folders),
+      ...workspaceRoots(record.cwd, beyondCwd(record)),
       summary: 'auto',
       ...(settings.model ? { model: settings.model } : {}),
       ...(settings.effort ? { effort: settings.effort } : {}),
@@ -2597,6 +2803,23 @@ export class CodexConnection implements AgentConnection {
     if (record.settings.model !== previousModel) {
       if (record.skills !== null) this.emitCommands(record, models)
       else if (record.skillsSeq === 0) void this.publishCommands(sessionId)
+    }
+    if (optionId === MODE_ID) {
+      // 同步新权限模式给 Codex app-server 及已存在的原生子代理线程；若当前正卡在审批回调上，
+      // 异步发送以避免 app-server 等待审批回复而与 setConfigOption 互相阻塞。
+      const syncing = this.syncModeSettings(record)
+      if (this.hasOpenApprovals(record.id)) {
+        void syncing.catch((error: unknown) => {
+          if (!this.isClosed) {
+            this.hooks.log(
+              'warn',
+              `Could not sync Codex mode update for ${record.id}: ${(error as Error).message}`,
+            )
+          }
+        })
+      } else {
+        await syncing
+      }
     }
     return buildConfig(record.settings, models)
   }
@@ -3288,9 +3511,10 @@ export class CodexConnection implements AgentConnection {
   async readLimits(): Promise<PlanLimit[]> {
     const response = await this.call<GetAccountRateLimitsResponse>('account/rateLimits/read')
     const now = Date.now()
-    const snapshots = response.rateLimitsByLimitId
+    const byId = response.rateLimitsByLimitId
       ? Object.values(response.rateLimitsByLimitId).filter((s) => s !== undefined)
-      : [response.rateLimits]
+      : []
+    const snapshots = byId.length > 0 ? byId : response.rateLimits ? [response.rateLimits] : []
     this.extras = mapPlanExtras(response, snapshots)
     return snapshots.flatMap((snapshot) => mapRateLimits(snapshot, now))
   }
@@ -3315,7 +3539,8 @@ export function listedEverywhere(thread: Thread): ListedEverywhere {
 
 function listedTitle(thread: Thread): string | null {
   for (const title of [thread.name, thread.preview]) {
-    const collapsed = title?.replace(/\s+/g, ' ').trim() ?? ''
+    if (!title) continue
+    const collapsed = titleWithoutAhead(title).replace(/\s+/g, ' ').trim()
     if (collapsed !== '') return collapsed
   }
   return null

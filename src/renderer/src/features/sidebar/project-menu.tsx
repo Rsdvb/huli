@@ -104,8 +104,13 @@ export function ProjectMenuItems({
   const gone = project.missing
   // Only this computer's folders open in its file manager.
   const revealable = !isWeb && local
-  // Left out once the project is known not to be a Git repository.
-  const git = useGitStore((s) => s.status[project.path]?.repo !== null)
+  // Left out once the project is known not to contain any Git repository.
+  const git = useGitStore((s) => {
+    if (project.repositories) {
+      return project.repositories.some((repo) => repo.git && !repo.missing)
+    }
+    return s.status[project.path]?.repo !== null
+  })
   // Huli: left out once its remote is known not to be on GitHub.
   const github = useGitStore((s) => {
     const status = s.status[project.path]

@@ -2,18 +2,19 @@
 // acts on. Every protocol's mapper produces these, and the helpers here hold for each of them.
 
 import type { PlanLimit } from '@shared/agent-host'
-import type {
-  BackgroundTaskView,
-  ConfigOption,
-  ForegroundTaskView,
-  Patch,
-  StopReason,
-  ThreadEntry,
-  ThreadState,
-  TokenTotals,
-  ToolContent,
-  ToolEntry,
-  ToolKind,
+import {
+  stripLegacyBotContextFromContent,
+  type BackgroundTaskView,
+  type ConfigOption,
+  type ForegroundTaskView,
+  type Patch,
+  type StopReason,
+  type ThreadEntry,
+  type ThreadState,
+  type TokenTotals,
+  type ToolContent,
+  type ToolEntry,
+  type ToolKind,
 } from '@shared/thread'
 import type { PromptResult } from './connection'
 
@@ -161,9 +162,8 @@ export function firstUserMessage(thread: ThreadState): string | null {
   for (const id of thread.order) {
     const entry = thread.byId[id]
     if (entry?.kind !== 'user') continue
-    const text = entry.content
-      .flatMap((part) => (part.type === 'text' ? [part.text] : []))
-      .join('\n')
+    const content = stripLegacyBotContextFromContent(entry.content) ?? entry.content
+    const text = content.flatMap((part) => (part.type === 'text' ? [part.text] : [])).join('\n')
     return text === '' ? null : text
   }
   return null
@@ -186,23 +186,28 @@ export function repeatsFirstMessage(title: string, message: string | null): bool
 }
 
 /**
- * What Kettu sends ahead of a session's first prompt, its guide, its memory index or both, and
- * the blank lines the host adds; Huli: and before them the note naming the project's further
- * folders.
+ * One Kettu internal preamble block sent ahead of a prompt (guide, memory index, role, workspace,
+ * or Bot main context) and any blank lines the host added after it; Huli: also the note naming
+ * the project's further folders.
  */
-const KETTU_AHEAD =
-  /(?:<kettu-guide>[\s\S]*?<\/kettu-guide>(?:\r?\n){0,2}(?:<kettu-memory>[\s\S]*?<\/kettu-memory>(?:\r?\n){0,2})?|<kettu-memory>[\s\S]*?<\/kettu-memory>(?:\r?\n){0,2})/
-const FOLDERS_AHEAD = /<kite-project-folders>[\s\S]*?<\/kite-project-folders>(?:\r?\n){0,2}/
-const AHEAD = new RegExp(
-  `^\\s*(?:${FOLDERS_AHEAD.source}(?:${KETTU_AHEAD.source})?|${KETTU_AHEAD.source})`,
-)
+const AHEAD_BLOCK =
+  /^\s*<(?:kettu-guide>[\s\S]*?<\/kettu-guide>|kettu-memory>[\s\S]*?<\/kettu-memory>|kettu-role(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-role>|kettu-workspace>[\s\S]*?<\/kettu-workspace>|kettu-bot-context>[\s\S]*?<\/kettu-bot-context>|kite-project-folders>[\s\S]*?<\/kite-project-folders>)(?:[ \t]*\r?\n)*/
 
-/** A replayed user message's text without what Kettu sent ahead of it. */
+/** A replayed user message's text without any internal Kettu preamble blocks sent ahead of it. */
 export function withoutAhead(text: string): string {
-  return text.replace(AHEAD, '')
+  if (!text.includes('<kettu-') && !text.includes('<kite-project-folders>')) return text
+  let rest = text
+  for (;;) {
+    const next = rest.replace(AHEAD_BLOCK, '')
+    if (next === rest) break
+    rest = next
+  }
+  if (rest !== text && rest.trim() === '') return ''
+  return rest
 }
 
-const AHEAD_TAG = /^\s*<(?:kettu-(?:guide|memory)|kite-project-folders)>/
+const AHEAD_TAG =
+  /^\s*(?:<kettu-(?:guide|memory|workspace|bot-context)>|<kettu-role(?:[\s>]|$)|<kite-project-folders>)/
 
 /**
  * A title an agent made from the first prompt, without what Kettu sent ahead of it. Empty when

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react'
 import { AlertCircleIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { AnimatePresence } from 'motion/react'
@@ -72,15 +72,33 @@ import { sessionFolder } from '@renderer/lib/session-folder'
 import { WorktreeGoneComposer, WorktreeState } from './worktree/worktree-state'
 
 /** A session: its thread, and the composer or the subagent bar under it. */
-export function SessionView({ sessionId }: { sessionId: string }) {
+export function SessionView({
+  sessionId,
+  hideHeader = false,
+  archivedBar,
+}: {
+  sessionId: string
+  /** Omits the standalone SessionHeader when embedded inside a host view such as BotWorkbench. */
+  hideHeader?: boolean
+  /** Optional custom footer replacing the default ArchivedComposer when viewing archived sessions. */
+  archivedBar?: ReactNode
+}) {
   const summary = useSessionsStore((s) => s.byId[sessionId])
   if (!summary) return null
-  return <SessionBody summary={summary} />
+  return <SessionBody summary={summary} hideHeader={hideHeader} archivedBar={archivedBar} />
 }
 
-function SessionBody({ summary }: { summary: SessionSummary }) {
+function SessionBody({
+  summary,
+  hideHeader,
+  archivedBar,
+}: {
+  summary: SessionSummary
+  hideHeader: boolean
+  archivedBar?: ReactNode
+}) {
   const managerStrip = useEntry('composer.managerStrip')
-  const { t } = useTranslation(['session', 'common'])
+  const { t } = useTranslation(['session', 'common', 'control'])
   const sessionId = summary.id
   const replicaStatus = useThreadsStore((s) => s.replicas[sessionId]?.status ?? 'loading')
   const replicaError = useThreadsStore((s) => s.replicas[sessionId]?.error ?? null)
@@ -246,7 +264,7 @@ function SessionBody({ summary }: { summary: SessionSummary }) {
   return (
     <LinkSessionContext value={sessionId}>
       <div className="ks-session relative flex h-full min-h-0 flex-col" {...drop.handlers}>
-        <SessionHeader summary={summary} session={session} />
+        {!hideHeader && <SessionHeader summary={summary} session={session} />}
         <div className="relative flex min-h-0 flex-1">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             <ProjectPathContext value={folder}>
@@ -380,7 +398,11 @@ function SessionBody({ summary }: { summary: SessionSummary }) {
                       ) : summary.origin === 'subagent' ? (
                         <SubagentBar summary={summary} session={session} />
                       ) : sessionIsArchived && !summary.movedTo?.sameComputer ? (
-                        <ArchivedComposer sessionId={sessionId} />
+                        archivedBar !== undefined ? (
+                          archivedBar
+                        ) : (
+                          <ArchivedComposer sessionId={sessionId} />
+                        )
                       ) : summary.movedTo ? (
                         // Huli: one moved within its computer is archived too, and says where
                         // it went.

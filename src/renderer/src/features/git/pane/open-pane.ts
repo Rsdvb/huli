@@ -1,9 +1,19 @@
+import type { Project } from '@shared/agent-host'
+import { newSession } from '@renderer/app/actions'
 import { focusedPane } from '@renderer/features/split/layout'
-import { setGitPaneTab, type GitPaneTab } from '@renderer/stores/git'
-import { useGitStore } from '@renderer/stores/git'
-import { useProjectsStore } from '@renderer/stores/projects'
 import {
-  chooseGitRoot,
+  selectProjectRepository,
+  setGitPaneTab,
+  setPaneGraphRepo,
+  useGitStore,
+  type GitPaneTab,
+} from '@renderer/stores/git'
+import { findProjectForRepoPath, sameRepoPath } from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
+import { projectGroupSummaries, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  newSessionPanel,
+  openSession,
   openSingleTab,
   paneProjectPath,
   panelOf,
@@ -20,6 +30,8 @@ export interface OpenGitPane {
   commit?: { only: string[] | null; andPush: boolean }
   /** The side panel to open it in; the one in focus when it works in the project, by default. */
   panel?: string
+  /** Repository root to select in the Git pane for multi-repository projects. */
+  repoRoot?: string
 }
 
 /** Shows the Git pane on a page, in the session's side panel or, without one, the focused pane's. */
@@ -27,29 +39,73 @@ export function openGitPane(projectPath: string, request: OpenGitPane): void {
   const state = useViewStore.getState()
   const projects = useProjectsStore.getState().projects
   const view = focusedPane(state.layout).view
-  const shown = paneProjectPath(view, state.projectPath, projects)
-  // Huli: or on a further folder of the project it works in, as the Files pane shows one.
-  const further = () =>
-    projects.some(
-      (p) =>
-        (p.path === shown || p.path === view.projectPath) &&
-        !!p.folders?.some((f) => f.path === projectPath),
-    )
+  const focusedPath = paneProjectPath(view, state.projectPath, projects)
+  const targetOwner = findProjectForRepoPath(projects, projectPath)
+  const focusedOwner = findProjectForRepoPath(projects, focusedPath)
+  const matchesFocused =
+    sameRepoPath(focusedPath, projectPath) ||
+    (targetOwner !== undefined &&
+      focusedOwner !== undefined &&
+      targetOwner.path === focusedOwner.path)
   const panel =
-    request.panel ??
-    (shown === projectPath || further() ? panelOf(view, state.projectPath, projects) : null)
+    request.panel ?? (matchesFocused ? panelOf(view, state.projectPath, projects) : null)
   if (!panel) return
-  if (request.commit) {
-    useGitStore.setState((s) => ({ commitAsk: { ...s.commitAsk, [projectPath]: request.commit! } }))
+  // Huli: a further folder's branch link names the folder itself, whose repository it then shows.
+  const repoRoot =
+    request.repoRoot ??
+    (targetOwner && !sameRepoPath(targetOwner.path, projectPath) ? projectPath : undefined)
+  if (targetOwner && repoRoot) {
+    selectProjectRepository(targetOwner.path, repoRoot)
   }
-  // Huli: a further folder's branch link shows that repository; the pane falls back to the panel's
-  // own folder for any other path.
-  chooseGitRoot(panel, projectPath)
+  if (request.commit) {
+    const commitKey = repoRoot ?? projectPath
+    useGitStore.setState((s) => ({ commitAsk: { ...s.commitAsk, [commitKey]: request.commit! } }))
+  }
   setGitPaneTab(panel, request.tab)
   toggleSidePane(panel, 'git', true)
 }
 
+/**
+ * Selects `repoRoot` under `project` and opens the Git pane for it, switching to the project's
+ * latest session (or New session if it has none) when the focused pane belongs to another project.
+ */
+export function openProjectRepoInGitPane(project: Project, repoRoot: string): void {
+  selectProjectRepository(project.path, repoRoot)
+  const state = useViewStore.getState()
+  const projects = useProjectsStore.getState().projects
+  const view = focusedPane(state.layout).view
+  const showingSplit = state.main.kind === 'session' || state.main.kind === 'new'
+  const focusedPath = paneProjectPath(view, state.projectPath, projects)
+  const focusedOwner = findProjectForRepoPath(projects, focusedPath)
+
+  if (showingSplit && focusedOwner?.path === project.path) {
+    const panel = panelOf(view, state.projectPath, projects)
+    if (panel) {
+      setGitPaneTab(panel, 'changes')
+      toggleSidePane(panel, 'git', true)
+      return
+    }
+  }
+
+  const summaries = projectGroupSummaries(useSessionsStore.getState().byId, project, null, projects)
+  const latest = summaries
+    .filter((s) => s.archivedAt === null && s.origin !== 'subagent')
+    .sort((a, b) => b.updatedAt - a.updatedAt)[0]
+  if (latest) {
+    openSession(latest.id, latest.projectPath)
+    setGitPaneTab(latest.id, 'changes')
+    toggleSidePane(latest.id, 'git', true)
+    return
+  }
+
+  newSession(project.path)
+  const panel = newSessionPanel(project.path)
+  setGitPaneTab(panel, 'changes')
+  toggleSidePane(panel, 'git', true)
+}
+
 /** Opens or focuses the dedicated read-only Branch Graph tab in `panel`. */
-export function openBranchGraph(panel: string): void {
+export function openBranchGraph(panel: string, repoRoot?: string): void {
+  if (repoRoot) setPaneGraphRepo(panel, repoRoot)
   openSingleTab(panel, 'gitGraph', { fromPanel: true })
 }

@@ -34,6 +34,12 @@ import {
 import { linkTrigger, mentionTrigger, type PluginRefSource } from '@shared/plugin-refs'
 import { channelTrigger, type PluginNoticeKind } from '@shared/plugin-channels'
 import {
+  botChannelKey,
+  botChannelTrigger,
+  customUrlOrigin,
+  type PluginBotChannelDecl,
+} from '@shared/plugin-bot-channels'
+import {
   actionTrigger,
   viewTrigger,
   type PluginActionDecl,
@@ -132,7 +138,7 @@ export interface PluginsDeps {
   /** A plugin was removed, so what it kept elsewhere goes: its secrets and its storage. */
   removed?(pluginId: string): void
   /** A setting of a plugin was set, which its script is told of when it is loaded. */
-  settingChanged?(pluginId: string, key: string): void
+  settingChanged?(pluginId: string, key: string): void | Promise<void>
   fetch?: typeof fetch
   now?: () => number
 }
@@ -144,6 +150,18 @@ export interface ChannelRoute {
   kinds: readonly PluginNoticeKind[]
   /** The permissions of the version in place, which say what a notice tells the script. */
   permissions: readonly string[]
+}
+
+/** A bidirectional Bot channel declared by an enabled plugin holding `bots.bridge`. */
+export interface InstalledBotChannel {
+  channelKey: string
+  pluginId: string
+  pluginName: string
+  pluginTitle: string
+  pluginIcon: string | null
+  channel: PluginBotChannelDecl
+  permissions: readonly string[]
+  missingRequiredSettings: string[]
 }
 
 /** A tool of a plugin that is on, with the plugin it belongs to. */
@@ -342,6 +360,7 @@ export class PluginsService {
         mentions: record.contents.mentions,
         links: record.contents.links,
         tools: toolsOf(record),
+        revision: `${record.dir}:${record.updatedAt}`,
       }))
   }
 
@@ -368,8 +387,15 @@ export class PluginsService {
                   : []),
                 ...(record.contents.actions ?? []).map((action) => actionTrigger(action.id)),
                 ...(record.contents.channels ?? []).map((channel) => channelTrigger(channel.id)),
+                ...(record.contents.permissions.includes('bots.bridge')
+                  ? (record.contents.botChannels ?? []).map((channel) =>
+                      botChannelTrigger(channel.id),
+                    )
+                  : []),
               ],
-              revision: `${record.dir}:${record.updatedAt}`,
+              // Track only the installed package copy so setting changes deliver
+              // `settings.changed` without unloading and restarting a running script.
+              revision: `${record.dir}:${record.contents.script.entry}`,
               permissions: [...record.contents.permissions],
             },
           ]
@@ -425,6 +451,56 @@ export class PluginsService {
     if (record.status === status) return
     record.status = status
     this.save()
+  }
+
+  /** All bidirectional Bot channels declared by enabled plugins with the `bots.bridge` permission. */
+  botChannels(): InstalledBotChannel[] {
+    return Object.values(this.data?.plugins ?? {})
+      .filter(
+        (record) =>
+          record.enabled &&
+          record.contents.script !== null &&
+          record.contents.permissions.includes('bots.bridge') &&
+          (record.contents.botChannels?.length ?? 0) > 0,
+      )
+      .sort((a, b) => a.installedAt - b.installedAt || a.id.localeCompare(b.id))
+      .flatMap((record) => {
+        const secrets = new Set(this.deps.secretsSet?.(record.id) ?? [])
+        const missingRequiredSettings = record.contents.settings
+          .filter((setting) => {
+            if (!setting.required) return false
+            if (setting.type === 'secret') return !secrets.has(setting.key)
+            if (setting.type !== 'string' && setting.type !== 'url') return false
+            const value = effectiveSetting(setting, record.values[setting.key])
+            return typeof value !== 'string' || value.trim() === ''
+          })
+          .map((setting) => setting.key)
+        return (record.contents.botChannels ?? []).map((channel) => ({
+          channelKey: botChannelKey(record.id, channel.id),
+          pluginId: record.id,
+          pluginName: record.contents.name,
+          pluginTitle: record.contents.title,
+          pluginIcon: record.contents.icon,
+          channel,
+          permissions: [...record.contents.permissions],
+          missingRequiredSettings,
+        }))
+      })
+  }
+
+  /** Normalized origins (`http(s)://host[:port]`) explicitly entered in `url` settings of a plugin. */
+  customOrigins(pluginId: string): string[] {
+    const record = this.data?.plugins[pluginId]
+    if (!record) return []
+    const origins: string[] = []
+    for (const setting of record.contents.settings) {
+      if (setting.type !== 'url') continue
+      const value = effectiveSetting(setting, record.values[setting.key])
+      if (typeof value !== 'string' || !value.trim()) continue
+      const origin = customUrlOrigin(value)
+      if (origin && !origins.includes(origin)) origins.push(origin)
+    }
+    return origins
   }
 
   /**
@@ -502,9 +578,21 @@ export class PluginsService {
       if ('error' in checked) throw new HostError('invalid_params', checked.error)
       if (effectiveSetting(setting, record.values[key]) !== checked.value) {
         record.values[key] = checked.value
+        this.touch(record)
+        await this.deps.settingChanged?.(id, key)
         this.save()
-        this.deps.settingChanged?.(id, key)
       }
+      return this.installed(record)
+    })
+  }
+
+  /** Records that a plugin's secret changed so views and link cards refresh. */
+  secretChanged(id: string): Promise<InstalledKettuPlugin | null> {
+    return this.queued(async () => {
+      const record = (await this.load()).plugins[id]
+      if (!record) return null
+      this.touch(record)
+      this.save()
       return this.installed(record)
     })
   }
@@ -622,6 +710,7 @@ export class PluginsService {
       await this.deps.editSettings({ skills: { put: skills }, servers: { put: servers } })
       record.wasOn = enabled ? [] : [...skills, ...servers].map((item) => item.id)
       record.enabled = enabled
+      this.touch(record)
       this.save()
       this.deps.workflows.changed()
       return this.installed(record)
@@ -700,7 +789,7 @@ export class PluginsService {
       record.previous = null
       record.declined = left.revision
       record.held = null
-      record.updatedAt = this.now()
+      this.touch(record)
       this.save()
       await rm(this.packageDir({ id, dir: left.dir }), { recursive: true, force: true })
       return this.installed(record)
@@ -823,7 +912,8 @@ export class PluginsService {
     record.origin = fetched.origin
     record.held = null
     record.declined = null
-    record.updatedAt = this.now()
+    if (before) this.touch(record)
+    else record.updatedAt = this.now()
     file.plugins[id] = record
     this.save()
     for (const gone of [stale, record.previous ? undefined : old?.dir]) {
@@ -1127,6 +1217,11 @@ export class PluginsService {
     const next = this.queue.then(run, run)
     this.queue = next.catch(() => undefined)
     return next
+  }
+
+  /** Moves `updatedAt` forward strictly so rapid updates still advance revisions. */
+  private touch(record: PluginRecord): void {
+    record.updatedAt = Math.max(this.now(), record.updatedAt + 1)
   }
 
   private save(): void {

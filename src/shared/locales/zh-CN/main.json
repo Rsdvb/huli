@@ -220,6 +220,11 @@
     "notFolder": "“{{path}}”不是这台电脑上的文件夹",
     "noPublish": "这台电脑不支持发布",
     "noUpdates": "这台电脑不能在设置里更新",
+    "noComputerUse": "这台电脑不支持 Computer use",
+    "noDiagnostics": "这台电脑不支持远程诊断",
+    "noRecording": "这台电脑不支持录制复现步骤",
+    "noRestartNormally": "无法从这里重启这台电脑上的 Kettu",
+    "verboseStillOn": "请先关闭详细记录，再删除它们",
     "updateNotAllowed": "这台设备已没有更新此主机的权限",
     "updateConfirmationStale": "这条更新确认请求已失效或已处理",
     "updateConfirmationWrongCaller": "只有发起本次更新的设备才能选择更新时机",
@@ -228,7 +233,12 @@
     "noPrint": "这台电脑不支持打印",
     "noReports": "这台电脑不生成问题报告",
     "noSubmit": "这台电脑不提交问题报告",
-    "noReverseHost": "这台电脑没能把另一台加为主机"
+    "noReverseHost": "这台电脑没能把另一台加为主机",
+    "pairHostOnly": "只能在主机电脑上配对新设备",
+    "discoveryHostOnly": "只能在主机电脑上批准设备的连接请求",
+    "resetHostOnly": "只能在主机电脑上重置远程访问",
+    "ownRelayHostOnly": "只能在主机电脑上配置自建中继",
+    "removeOtherDeviceHostOnly": "已配对的设备只能移除自己；移除其他设备请在主机电脑上操作"
   },
   "remoteHost": {
     "notOn": "远程访问没有打开",
@@ -303,7 +313,15 @@
     "stalled": "下载已经 {{seconds}} 秒没有进展",
     "noDiskImage": "这个更新没有适用于这台 Mac 的安装程序",
     "diskImageMismatch": "下载的安装程序与发布版的校验和不一致",
-    "openFailed": "无法打开已下载的安装程序：{{reason}}"
+    "openFailed": "无法打开已下载的安装程序：{{reason}}",
+    "invalidVersion": "无效的版本号",
+    "releaseNotesNotFound": "在 GitHub 上未找到 v{{version}} 的更新说明。",
+    "releaseNotesRateLimited": "GitHub API 请求频率受限（HTTP {{status}}）。",
+    "releaseNotesHttpError": "读取更新说明时 GitHub 返回 HTTP {{status}}。",
+    "releaseNotesInvalid": "从 GitHub 返回的更新说明格式无效。",
+    "releaseNotesTooLarge": "更新说明内容过大，无法读取。",
+    "releaseNotesTimeout": "连接 GitHub 读取更新说明超时。",
+    "releaseNotesFailed": "无法读取更新说明：{{reason}}"
   },
   "marketKeys": {
     "valueEmpty": "“{{name}}”的值是空的；要删除请清除这一项",

@@ -12,6 +12,7 @@ import type { ConfigOption, QuestionAnswer, SlashCommand, StopReason } from '@sh
 import {
   AgentRequestError,
   optionAnswer,
+  RewindPointMissingError,
   type AgentConnection,
   type AgentInit,
   type ConnectionHooks,
@@ -218,6 +219,8 @@ function instructions(options: SessionOptions): string | null {
     ),
     ...(options.memory ? [options.memory.text] : []),
     ...(options.role ? [options.role] : []),
+    ...(options.workspace ? [options.workspace] : []),
+    ...(options.botContext ? [options.botContext] : []),
   ]
   return parts.length > 0 ? parts.join('\n\n') : null
 }
@@ -919,9 +922,12 @@ export class ClineConnection implements AgentConnection {
     if (error instanceof AgentRequestError) return error
     if (error instanceof RpcClosed) return new AgentRequestError('closed', 'Cline stopped')
     if (error instanceof RpcError) {
+      const reason = (error.data as { reason?: unknown } | null | undefined)?.reason
+      const message = refusalText(error.data) ?? error.message
+      if (reason === 'noPoint') return new RewindPointMissingError(message, error.code)
       return new AgentRequestError(
         error.code === ERROR.authRequired ? 'auth_required' : 'agent_error',
-        refusalText(error.data) ?? error.message,
+        message,
         error.code,
       )
     }

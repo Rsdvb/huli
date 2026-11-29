@@ -72,7 +72,7 @@ export type PushJob = {
   /** What the notification's tag is made of: a session's id, `routines:<agent>` or `activity`. */
   subject: string
 } & (
-  | { type: 'alert'; event: PushEvent; title: string; body: string }
+  | { type: 'alert'; event: PushEvent; title: string; body: string; occurredAt?: number }
   | { type: 'background'; event: PushEvent }
   | {
       type: 'activity'
@@ -169,6 +169,16 @@ export interface DeviceNotice {
 }
 
 const MERGE_MS = 1000
+/** The oldest turn's end, failure or routine's end a device still hears of once the user leaves. */
+export const AWAY_CATCHUP_MAX_AGE_MS = 5 * 60_000
+/** The oldest turn's end, failure or routine's end still sent, rather than dropped as stale. */
+export const STALE_TURN_ALERT_MS = 15 * 60_000
+
+/** What may still need the user, and when it happened. */
+interface OpenAttention {
+  attention: Attention
+  at: number
+}
 
 /**
  * How long the state of the activity of what waits stays fresh, and when one that did not change
@@ -313,12 +323,15 @@ export class Notifier {
   private waiting = new Map<string, Set<string>>()
   /** Sessions by when a request in them last started waiting, the newest last. */
   private order: string[] = []
-  /** Per subject, what a device may still need to hear: a request that waits or a turn not seen. */
-  private readonly open = new Map<string, Attention>()
+  /** Per subject, what a device may still need to hear: a request that waits or a recent turn not seen. */
+  private readonly open = new Map<string, OpenAttention>()
   /** Per device, what its notification of each subject is about. */
   private readonly told = new Map<string, Map<string, Told>>()
   /** Per device and subject, the notification waiting to merge with a newer one. */
-  private readonly queued = new Map<string, { attention: Attention; timer: NodeJS.Timeout }>()
+  private readonly queued = new Map<
+    string,
+    { attention: Attention; occurredAt: number; timer: NodeJS.Timeout }
+  >()
   private readonly activities = new Map<string, Activity>()
   private readonly activityTimers = new Map<string, NodeJS.Timeout>()
   /** Per device, the subjects of the device notices it was sent. */
@@ -352,11 +365,13 @@ export class Notifier {
     // A turn that ended in front of someone was seen there.
     if (attention.kind === 'turn-ended' && attention.inFront) return
     const subject = subjectOf(attention)
-    if (!ofAgent(attention.kind)) this.open.set(subject, attention)
+    const now = this.now()
+    this.pruneStaleOpen(now)
+    if (!ofAgent(attention.kind)) this.open.set(subject, { attention, at: now })
     if (attention.kind === 'permission') {
       this.order = [...this.order.filter((id) => id !== subject), subject]
     }
-    for (const device of this.options.devices()) this.consider(device, subject, attention)
+    for (const device of this.options.devices()) this.consider(device, subject, attention, now)
     if (attention.kind === 'permission') this.activitiesChanged()
   }
 
@@ -368,9 +383,10 @@ export class Notifier {
         .map(([sessionId, ids]) => [sessionId, new Set(ids)]),
     )
     this.order = this.order.filter((sessionId) => this.waiting.has(sessionId))
-    for (const [subject, attention] of this.open) {
-      if (attention.kind === 'permission' && !this.stillWaiting(attention))
+    for (const [subject, entry] of this.open) {
+      if (entry.attention.kind === 'permission' && !this.stillWaiting(entry.attention)) {
         this.open.delete(subject)
+      }
     }
     for (const [key, queued] of this.queued) {
       if (queued.attention.kind === 'permission' && !this.stillWaiting(queued.attention)) {
@@ -391,8 +407,8 @@ export class Notifier {
 
   /** A session was seen: its turn's notifications no longer apply. */
   seen(sessionId: string): void {
-    const attention = this.open.get(sessionId)
-    if (attention && attention.kind !== 'permission') this.open.delete(sessionId)
+    const entry = this.open.get(sessionId)
+    if (entry && entry.attention.kind !== 'permission') this.open.delete(sessionId)
     for (const [key, queued] of this.queued) {
       if (subjectOf(queued.attention) === sessionId && queued.attention.kind !== 'permission') {
         clearTimeout(queued.timer)
@@ -407,21 +423,65 @@ export class Notifier {
 
   /**
    * Whether the user is at the desktop app now. Once they leave, what still waits and the turns
-   * not seen reach the devices that held them back.
+   * not seen in the last `AWAY_CATCHUP_MAX_AGE_MS` reach the devices that held them back; older
+   * ones ended while the user was at the desktop and are not replayed.
    */
   setPresent(present: boolean): void {
     const was = this.present
     this.present = present
     if (present || was !== true) return
+    const now = this.now()
+    this.pruneStaleOpen(now)
+    for (const [subject, entry] of this.open) {
+      if (entry.attention.kind === 'permission' && !this.stillWaiting(entry.attention)) {
+        this.open.delete(subject)
+      }
+    }
     for (const device of this.options.devices()) {
-      for (const [subject, attention] of this.open) {
+      for (const [subject, { attention, at }] of this.open) {
+        if (attention.kind !== 'permission' && now - at > AWAY_CATCHUP_MAX_AGE_MS) continue
         const what = this.told.get(device.id)?.get(subject)
         if (what?.kind === attention.kind && what.requestId === attention.requestId) continue
-        this.consider(device, subject, attention)
+        this.consider(device, subject, attention, at)
       }
       this.updateProgress(device.id)
     }
     this.activitiesChanged()
+  }
+
+  /**
+   * Whether a push still applies right before it goes to the gateway, or goes again after a
+   * failure: a request answered, a turn seen or one that waited too long is dropped. Withdrawals
+   * and the Live Activities, which the notifier keeps in step itself, always go.
+   */
+  isJobValid(job: PushJob): boolean {
+    const device = this.options.devices().find((entry) => entry.id === job.deviceId)
+    if (!device || !reachable(device.push)) return false
+    if (job.type !== 'alert') return true
+    if (this.held(device.push.choices)) return false
+    const { event } = job
+    if (event.kind === 'permission') {
+      const ids = this.waiting.get(event.sessionId)
+      if (!ids) return false
+      return event.requestId === undefined || ids.has(event.requestId)
+    }
+    if (event.kind === 'turn-ended' || event.kind === 'routine-ended' || event.kind === 'error') {
+      if (job.occurredAt !== undefined && this.now() - job.occurredAt > STALE_TURN_ALERT_MS) {
+        return false
+      }
+      return this.open.has(job.subject)
+    }
+    return true
+  }
+
+  /**
+   * The sender says a push that starts the activity of what waits never reached Apple: it is let
+   * go, so the next change starts another rather than waiting for a token that never comes.
+   */
+  activityStartNotSent(job: PushJob): void {
+    if (job.type !== 'activity' || job.action !== 'start') return
+    const state = this.activities.get(job.deviceId)
+    if (state && state.token === null) this.dropActivity(job.deviceId)
   }
 
   /** Tells every device that wants notices about devices, but `except`. */
@@ -439,7 +499,15 @@ export class Notifier {
         noticed.add(subject)
         this.noticed.set(device.id, noticed)
       }
-      this.options.send({ deviceId: device.id, subject, type: 'alert', event, title, body })
+      this.options.send({
+        deviceId: device.id,
+        subject,
+        type: 'alert',
+        event,
+        title,
+        body,
+        occurredAt: this.now(),
+      })
     }
   }
 
@@ -536,8 +604,22 @@ export class Notifier {
     return choices.onlyAway && this.present === true
   }
 
+  /** Forgets turns' ends and failures not seen that are too old to send. */
+  private pruneStaleOpen(now: number): void {
+    for (const [subject, entry] of this.open) {
+      if (entry.attention.kind !== 'permission' && now - entry.at > STALE_TURN_ALERT_MS) {
+        this.open.delete(subject)
+      }
+    }
+  }
+
   /** Queues the attention for a device that wants it now. */
-  private consider(device: NotifierDevice, subject: string, attention: Attention): void {
+  private consider(
+    device: NotifierDevice,
+    subject: string,
+    attention: Attention,
+    occurredAt: number,
+  ): void {
     const { choices } = device.push
     if (!reachable(device.push) || !wants(choices, attention.kind) || this.held(choices)) return
     if (this.options.notifiesItself?.(device.id)) return
@@ -552,13 +634,18 @@ export class Notifier {
     if (queued) clearTimeout(queued.timer)
     const timer = setTimeout(() => {
       this.queued.delete(key)
-      this.deliver(device.id, subject, attention)
+      this.deliver(device.id, subject, attention, occurredAt)
     }, this.mergeMs)
     timer.unref?.()
-    this.queued.set(key, { attention, timer })
+    this.queued.set(key, { attention, occurredAt, timer })
   }
 
-  private deliver(deviceId: string, subject: string, attention: Attention): void {
+  private deliver(
+    deviceId: string,
+    subject: string,
+    attention: Attention,
+    occurredAt: number,
+  ): void {
     const device = this.options.devices().find((entry) => entry.id === deviceId)
     if (!device || !reachable(device.push) || this.held(device.push.choices)) return
     if (this.options.notifiesItself?.(deviceId)) return
@@ -579,6 +666,7 @@ export class Notifier {
       event: pushEvent(attention),
       title: attention.title,
       body: attention.body,
+      occurredAt,
     })
   }
 
@@ -586,7 +674,7 @@ export class Notifier {
   private applies(subject: string, attention: Attention): boolean {
     if (ofAgent(attention.kind)) return true
     if (attention.kind === 'permission') return this.stillWaiting(attention)
-    return this.open.get(subject) === attention
+    return this.open.get(subject)?.attention === attention
   }
 
   private stillWaiting(attention: Attention): boolean {
@@ -632,7 +720,7 @@ export class Notifier {
       }
       latest = this.order.findLast((sessionId) => !choices.muted.includes(sessionId)) ?? null
     }
-    const title = latest ? (this.open.get(latest)?.title ?? null) : null
+    const title = latest ? (this.open.get(latest)?.attention.title ?? null) : null
     const now = this.now()
     // The update token is the one of the activity the device runs, once the app saw it: the one
     // its target named when the host started this one was an earlier activity's.
@@ -662,7 +750,7 @@ export class Notifier {
         if (!tokens?.start || this.held(choices!)) return
         // An activity that follows a turn says what waits too.
         if (this.progressActivities.has(deviceId)) return
-        send('start')
+        // Kept before the push goes, so a start the sender drops at once lets it go again.
         this.activities.set(deviceId, {
           token: null,
           before: given,
@@ -672,6 +760,7 @@ export class Notifier {
           startedAt: now,
           timer: null,
         })
+        send('start')
         return
       }
       if (state.token === null) {

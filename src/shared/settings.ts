@@ -1,5 +1,6 @@
 import { DEFAULT_AGENT_NETWORK, type AgentNetworkSettings } from './agent-network'
 import type { ComputerUseSettings } from './computer-use'
+import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleSessionsSettings } from './idle-release'
 import type { LanguageSetting, Locale } from './locale'
 import { DEFAULT_MANAGER_SETTINGS, type ManagerSettings } from './manager'
@@ -64,7 +65,7 @@ export interface SettingsFile {
   general: {
     language: LanguageSetting
     defaultAgent: AgentId | null // null: pick one on the New session screen each time
-    sendKey: 'enter' | 'mod-enter' // the other key inserts a newline
+    sendKey: 'enter' | 'mod-enter' // Shift+Enter adds a new line for 'enter'; Enter does for 'mod-enter'
     runningSend: RunningSend // what sending while a turn runs does; the other shortcut flips it
     restoreLastSession: boolean
     newSessionList: NewSessionList // what New session lists under the input
@@ -181,6 +182,8 @@ export interface SettingsFile {
   workflow: { maxWorkingSteps: WorkingStepLimit }
   // How far a session's agent may go starting sessions through Kettu's session tools.
   startedSessions: StartedSessionLimits
+  // Host-wide Bot concurrency cap and agent handoff toggle.
+  bots: BotGlobalSettings
   // source: where updates come from; GitHub only never reaches Kettu's download service.
   updates: { automatic: 'download' | 'restart' | 'notify' | 'off'; source: 'auto' | 'github' }
   privacy: { hideAccount: boolean } // kept so older files still parse; loading turns it off
@@ -197,19 +200,25 @@ export interface SettingsFile {
   remote: {
     enabled: boolean // paired devices may connect to this computer; keeps Kettu in the background
     name: string | null // the name devices show for this computer; null for the system's
-    // Held on while remote access is and the relay is off, when devices have no other way.
+    // Held on while remote access is on and no relay can carry connections, when devices have no
+    // other way.
     direct: DirectSettings
     terminal: boolean // devices may use this computer's terminals, which run any command
-    // Which relay devices reach this computer through: the Kettu relay while it is signed in to a
-    // Kettu account, the owner's own relay, or none.
-    relay: RelayChoice
-    // The owner's own relay, kept while another is chosen; its access key is kept apart, like the
-    // host's private key, and never in this file.
+    // Whether the official relay (Huli Cloud's) is enabled while signed in to Huli Cloud.
+    relay: boolean
+    // Host-selected official relay region ids; null picks automatically by measured latency.
+    relayRegions: string[] | null
+    // Client-side preferred relay node for connecting to remote hosts ('auto', 'official:<id>', or 'own:<origin>').
+    relayPreference: string
+    // Whether the owner's own relay is enabled alongside or instead of the Kettu relay.
+    ownRelayEnabled: boolean
+    // The owner's own relay, kept while turned off; its access key is kept apart, like the host's
+    // private key, and never in this file.
     ownRelay: OwnRelaySettings | null
-    // Devices of the same Kettu account find this computer on the relay and ask to be added.
+    // Devices of the same Kettu account find this computer on the official relay and ask to be added.
     discoverable: boolean
   }
-  // Agents using this computer's desktop apps; a paired device can neither see nor change it.
+  // Agents using this computer's desktop apps; paired devices can read it, only this computer changes it.
   computerUse: ComputerUseSettings
   // Huli: agents' network through a node of the user's subscriptions; a paired device can neither
   // see nor change it. The subscriptions' addresses are the agent host's, never in this file.
@@ -264,7 +273,7 @@ export function isBackupKeep(value: unknown): value is number {
   )
 }
 
-/** The relay a host uses: Kettu's, the owner's own, or none. */
+/** Legacy single relay selector preserved for patch/file migration from older hosts or clients. */
 export type RelayChoice = 'kettu' | 'own' | 'off'
 
 export const RELAY_CHOICES: readonly RelayChoice[] = ['kettu', 'own', 'off']
@@ -278,6 +287,8 @@ export interface OwnRelaySettings {
 /** Devices connecting over TCP on the same network or a VPN, without the relay. */
 export interface DirectSettings {
   enabled: boolean
+  /** Serve the web client over cleartext HTTP on the direct port (opt-in; off by default). */
+  web: boolean
   // Picked at random the first time direct connections turn on, then kept, so firewall rules and
   // forwarded ports stay valid.
   port: number | null
@@ -581,6 +592,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   webhooks: { port: DEFAULT_WEBHOOK_PORT },
   workflow: { maxWorkingSteps: DEFAULT_WORKING_STEPS },
   startedSessions: { ...DEFAULT_STARTED_LIMITS },
+  bots: { ...DEFAULT_BOT_GLOBAL_SETTINGS },
   updates: { automatic: 'download', source: 'auto' },
   privacy: { hideAccount: false },
   browserProfiles: { mode: 'shared' },
@@ -589,11 +601,14 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   remote: {
     enabled: false,
     name: null,
-    direct: { enabled: true, port: null, addresses: [] },
+    direct: { enabled: true, web: false, port: null, addresses: [] },
     terminal: false,
     // Huli Cloud's own relay, used only while Huli Cloud is on and signed in; the account's phones
     // and browsers may ask to be added through it, which the owner still allows here each time.
-    relay: 'kettu',
+    relay: true,
+    relayRegions: null,
+    relayPreference: 'auto',
+    ownRelayEnabled: false,
     ownRelay: null,
     discoverable: true,
   },
@@ -698,6 +713,7 @@ export interface SettingsPatch {
   webhooks?: Partial<SettingsFile['webhooks']>
   workflow?: Partial<SettingsFile['workflow']>
   startedSessions?: Partial<SettingsFile['startedSessions']>
+  bots?: Partial<BotGlobalSettings>
   updates?: Partial<SettingsFile['updates']>
   privacy?: Partial<SettingsFile['privacy']>
   browserProfiles?: Partial<SettingsFile['browserProfiles']>
@@ -711,11 +727,16 @@ export interface SettingsPatch {
     enabled?: boolean
     name?: string | null
     // `port` from 1024: below it a port may need privileges; the list is replaced whole.
-    direct?: { enabled?: boolean; port?: number; addresses?: DirectAddress[] }
+    direct?: { enabled?: boolean; web?: boolean; port?: number; addresses?: DirectAddress[] }
     terminal?: boolean
-    // A boolean from older clients: true is the Kettu relay, false none. `own` needs a relay that
-    // passed its check before, since only that check sets its address.
+    // Boolean switches the official relay independently; legacy choice strings remain accepted.
     relay?: RelayChoice | boolean
+    // Explicit official relay region ids for the host, or null for automatic selection.
+    relayRegions?: string[] | null
+    // Client-side preferred relay node ('auto', 'official:<id>', or 'own:<origin>').
+    relayPreference?: string
+    // Enables or disables the saved own relay without touching the official relay toggle.
+    ownRelayEnabled?: boolean
     discoverable?: boolean
   }
   permissions?: Partial<SettingsFile['permissions']>
@@ -756,6 +777,7 @@ export interface HostSettings {
   webhooks?: SettingsFile['webhooks']
   workflow: SettingsFile['workflow']
   startedSessions: SettingsFile['startedSessions']
+  bots?: BotGlobalSettings
   usage: { fromComputer: boolean }
   sessionTitles: boolean // write a title for a session its agent leaves untitled
   claudeTestEntrypoint: string | null

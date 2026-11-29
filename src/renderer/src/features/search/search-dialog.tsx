@@ -1,6 +1,7 @@
 import { Fragment, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { Dialog as DialogPrimitive } from '@base-ui/react/dialog'
 import {
+  Add01Icon,
   ArrowRight01Icon,
   Clock01Icon,
   DashboardSquare02Icon,
@@ -49,6 +50,7 @@ import { useRoutinesStore } from '@renderer/stores/routines'
 import {
   openArtifact,
   openArtifacts,
+  openBotEditor,
   openMarketplace,
   openOverview,
   openRoutine,
@@ -102,6 +104,9 @@ function runAction(action: SearchAction): void {
   switch (action) {
     case 'newSession':
       newSession()
+      break
+    case 'newBot':
+      openBotEditor(null)
       break
     case 'openProject':
       void openProjectDialog()
@@ -398,6 +403,7 @@ function SearchPalette() {
 
 const ACTION_ICON: Record<SearchAction, IconSvgElement> = {
   newSession: PencilEdit02Icon,
+  newBot: Add01Icon,
   openProject: FolderOpenIcon,
   openOverview: KanbanIcon,
   openUsage: PieChartIcon,

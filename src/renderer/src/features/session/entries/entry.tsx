@@ -20,6 +20,9 @@ import { MarketPublishEntry } from './market-publish-entry'
 import { PluginDenialEntry } from './plugin-denial-entry'
 import { RoutineChangeEntry } from './routine-change-entry'
 import { McpChangeEntry } from './mcp-change-entry'
+import { BotChangeEntry } from './bot-change-entry'
+import { BotDispatchEntry } from './bot-dispatch-entry'
+import { BotHandoffEntry } from './bot-handoff-entry'
 import { SettingsChangeEntry } from './settings-change-entry'
 import { SecretRequestEntry } from './secret-request-entry'
 import { ThemeChangeEntry } from './theme-change-entry'
@@ -31,10 +34,12 @@ import { ProjectHooksEntry } from './project-hooks-entry'
 import { ProjectMcpEntry } from './project-mcp-entry'
 import { ComputerSetupEntry } from './computer-setup-entry'
 import { SessionStartedEntry } from './session-started-entry'
+import { RemoteDelegationEntry } from './remote-delegation-entry'
 import { SubagentCard } from './subagent-card'
 import { TakeoverEntry } from './takeover-entry'
 import { TaskDeliveryEntry } from './task-delivery-entry'
 import { ToolCard } from './tool-card'
+import { GenUiEntry } from '../genui/genui-card'
 
 /** One thread entry, by its kind. */
 export const Entry = memo(function Entry({
@@ -114,6 +119,12 @@ export const Entry = memo(function Entry({
       return <RoutineChangeEntry {...props} agentName={agentName} />
     case 'mcp_change':
       return <McpChangeEntry {...props} agentName={agentName} />
+    case 'bot_change':
+      return <BotChangeEntry {...props} agentName={agentName} />
+    case 'bot_dispatch':
+      return <BotDispatchEntry {...props} />
+    case 'bot_handoff':
+      return <BotHandoffEntry {...props} />
     case 'control_ask':
       return <ControlAskEntry {...props} agentName={agentName} />
     case 'control_note':
@@ -122,6 +133,10 @@ export const Entry = memo(function Entry({
       return <TaskDeliveryEntry {...props} />
     case 'plugin_denial':
       return <PluginDenialEntry {...props} />
+    case 'remote_delegation':
+      return <RemoteDelegationEntry {...props} />
+    case 'genui':
+      return <GenUiEntry {...props} />
     default:
       return null
   }

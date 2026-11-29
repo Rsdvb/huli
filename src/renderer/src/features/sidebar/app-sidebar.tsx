@@ -19,6 +19,7 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Button } from '@renderer/components/ui/button'
+import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { toast } from '@renderer/components/ui/toast'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -32,6 +33,8 @@ import { useUpdates } from '@renderer/features/updates/use-updates'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
 import { cn } from '@renderer/lib/utils'
+import { loadProjectRepositories } from '@renderer/stores/git'
+import { isMultiRepoProject } from '@renderer/stores/project-repos'
 import { isAway, shownHosts, useOtherHost, useOtherHosts } from '@renderer/stores/hosts'
 import { useInsecureState } from '@renderer/stores/insecure-notice'
 import {
@@ -86,6 +89,7 @@ import { AddProjectButton } from './add-project'
 import { GroupOrderItems } from './group-order-menu'
 import { ArchiveProjectDialog } from './archive-project'
 import { EditProjectDialog } from './edit-project'
+import { BotsGroup } from './bot-group'
 import { HostEmpty, HostHeading, NeedsYouGroup } from './host-groups'
 import { useHostLabel } from './host-label'
 import { ImportSessionsDialog } from './import-sessions'
@@ -95,6 +99,7 @@ import { useRemoteOffer } from './use-remote-offer'
 import { signInLabel, useNotices } from './notices'
 import { SignInEndCard } from './sign-in-end-card'
 import { NoProjectMenuItems, ProjectMenuItems } from './project-menu'
+import { ProjectReposCard, ProjectRepoSummaryBadge } from './project-repos-card'
 import { RemoveProjectDialog } from './remove-project'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
@@ -207,6 +212,7 @@ export function SidebarList() {
         ) : hosts ? (
           <>
             <NeedsYouGroup hosts={hosts} away={away} />
+            <BotsGroup />
             <PinnedGroup
               projects={visibleProjects}
               allProjects={projects}
@@ -243,6 +249,7 @@ export function SidebarList() {
           </>
         ) : (
           <>
+            <BotsGroup />
             <PinnedGroup
               projects={visibleProjects}
               allProjects={projects}
@@ -533,6 +540,10 @@ function ProjectGroup({
   )
   const [moreOpen, setMoreOpen] = useState(false)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [reposCardOpen, setReposCardOpen] = useState(false)
+  const [reposCardMounted, setReposCardMounted] = useState(false)
+  if (reposCardOpen && !reposCardMounted) setReposCardMounted(true)
+  const multiRepo = !!project && isMultiRepoProject(project)
   const noProject = useProjectsStore((s) =>
     project ? undefined : s.noProjects[noProjectKey(hostId)],
   )
@@ -652,6 +663,7 @@ function ProjectGroup({
             {hostName}
           </span>
         )}
+        {multiRepo && project && <ProjectRepoSummaryBadge project={project} />}
         {folderSummary && (
           <SessionIndicator status={folderSummary.row} expiring={null} label={folderLabel} />
         )}
@@ -731,11 +743,41 @@ function ProjectGroup({
         data-row-group-head={key}
       >
         <ContextMenu onOpenChange={setMenuOpen}>
-          {/* A trigger's render must take its props, so the tooltip Root wraps the menu trigger. */}
-          <Tooltip>
-            <TooltipTrigger render={<ContextMenuTrigger render={row} />} delay={700} />
-            {tooltip}
-          </Tooltip>
+          {/* Multi-repo projects replace the path tooltip with an interactive repositories card. */}
+          {multiRepo && project ? (
+            <HoverCard
+              open={reposCardOpen && !menuOpen && !moreOpen}
+              onOpenChange={setReposCardOpen}
+            >
+              <HoverCardTrigger
+                delay={400}
+                closeDelay={150}
+                onPointerEnter={() => void loadProjectRepositories(project.path).catch(() => {})}
+                render={<ContextMenuTrigger render={row} />}
+              />
+              <HoverCardContent
+                side="right"
+                align="start"
+                sideOffset={10}
+                alignOffset={-4}
+                className="w-[320px] p-1.25"
+              >
+                {reposCardMounted && (
+                  <ProjectReposCard
+                    project={project}
+                    open={open}
+                    folderLabel={folderLabel}
+                    onClose={() => setReposCardOpen(false)}
+                  />
+                )}
+              </HoverCardContent>
+            </HoverCard>
+          ) : (
+            <Tooltip>
+              <TooltipTrigger render={<ContextMenuTrigger render={row} />} delay={700} />
+              {tooltip}
+            </Tooltip>
+          )}
           <ContextMenuContent>{menuItems}</ContextMenuContent>
         </ContextMenu>
         <span className="ui-as-chat-row__tools">

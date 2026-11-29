@@ -89,6 +89,11 @@ import { DeviceRow } from '@renderer/features/devices/device-row'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
 import { requestCloseAllTerminals } from '@renderer/features/terminal/close-all-terminals-model'
+import { TerminalFolderSubmenu } from '@renderer/features/terminal/terminal-folder-menu'
+import {
+  openTerminalForFolder,
+  type TerminalFolderOption,
+} from '@renderer/features/terminal/terminal-folders'
 import { toast } from '@renderer/components/ui/toast'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -113,6 +118,7 @@ import { asksBeforeClose, closeFileDoc, notePanel, useFilesStore } from '@render
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useSideChatNews } from '@renderer/stores/side-chat'
 import {
   arrangeSurfaceKeys,
@@ -141,7 +147,6 @@ import {
   closeDoc,
   closeSidePanel,
   docKey,
-  docRoot,
   isDocKind,
   keepDoc,
   leaveEmptySidePanel,
@@ -298,7 +303,13 @@ function useDocItems(panel: string, projectPath: string, hostId: string | null):
   return useMemo(() => {
     const agent = sessionAgent ? agentName(sessionAgent, hostId) : ''
     // Two tabs of one kind and one name tell themselves apart by their folder.
-    const fileOf = (tab: DocTab) => (tab.kind === 'diff' ? tab.path : tab.id)
+    const fileOf = (tab: DocTab) =>
+      tab.kind === 'diff'
+        ? tab.path
+        : tab.kind === 'file'
+          ? (tab.filePath ??
+            (tab.id.includes('\0') ? tab.id.slice(tab.id.indexOf('\0') + 1) : tab.id))
+          : tab.id
     const names = new Map<string, number>()
     for (const tab of docs) {
       if (tab.kind === 'artifact' || tab.kind === 'plugin') continue
@@ -374,11 +385,14 @@ function useDocItems(panel: string, projectPath: string, hostId: string | null):
       // A file of the agent's own folder carries the agent's mark, and says whose it is.
       const owner = tab.agent ? agentName(tab.agent.agentId, hostId) : null
       const dirty = !!files?.some((file) => file.path === tab.id && file.dirty)
+      const rootName = tab.root ? nameOf(tab.root.replace(/\\/g, '/').replace(/\/+$/, '')) : ''
+      const fileNote = note || (rootName && names.get(`${tab.kind}:${name}`)! > 1 ? rootName : '')
+      const fullTitle = rootName ? `${rootName}/${path}` : path
       return {
         ...item,
         name,
-        note,
-        detail: owner ? `${path}\n${t('files:tabs.agentFile', { agent: owner })}` : path,
+        note: fileNote,
+        detail: owner ? `${fullTitle}\n${t('files:tabs.agentFile', { agent: owner })}` : fullTitle,
         icon: tab.agent ? (
           <AgentMark agent={tab.agent.agentId} hostId={hostId} size={14} dot={null} />
         ) : (
@@ -683,42 +697,78 @@ function selectSurface(panel: string, item: Pick<SurfaceItem, 'kind' | 'id' | 'k
   } else if (sessionId) selectDevice(sessionId, item.id)
 }
 
-/** Whether the row's measure of its tabs says only icons fit, and how wide the others may be. */
+/** What the row's measure keeps until its tabs change: their widths and what else the head holds. */
+interface RowMeasure {
+  widths: number[]
+  selected: number
+  othersWidth: number
+  othersCount: number
+  headGap: number
+  rowGap: number
+}
+
+/**
+ * Whether the row's measure of its tabs says only icons fit, and how wide the others may be. The
+ * tabs are measured when they change, or the type, zoom or language does; a resize only reads the
+ * head's width, so the side panel's glide lays out no tab.
+ */
 function useRowFit(signature: string): {
   stripRef: RefObject<HTMLDivElement | null>
   tight: boolean
 } {
   const stripRef = useRef<HTMLDivElement>(null)
+  const refit = useRef<((fresh: boolean) => void) | null>(null)
   const [tight, setTight] = useState(false)
+  const { i18n } = useTranslation()
+  const textSize = useSettingsStore((s) => s.settings.appearance.textSize)
+  const uiFont = useSettingsStore((s) => s.settings.appearance.fonts.ui)
+  const uiCjkFont = useSettingsStore((s) => s.settings.appearance.fonts.uiCjk)
+  const zoom = useSettingsStore((s) => s.settings.appearance.zoom)
+  const fullSignature = `${signature}\0${textSize}|${uiFont ?? ''}|${uiCjkFont ?? ''}|${zoom}|${i18n.language}`
   useLayoutEffect(() => {
     const row = stripRef.current
     // The row lies in a box with its page buttons, in the head's main part.
     const box = row?.parentElement
     const head = box?.parentElement
     if (!row || !box || !head) return
-    const measure = (): void => {
+    // The count shows only while icons alone fit, so it must not keep the row that way.
+    const othersOf = (): HTMLElement[] =>
+      [...head.children].filter(
+        (child): child is HTMLElement => child !== box && !child.classList.contains('kp-tabcount'),
+      )
+    let kept: RowMeasure | null = null
+    let lastKeep: number | null = null
+    let lastCap: number | null = null
+    const measure = (): RowMeasure | null => {
       // Every tab at its full width once, the selected one included, which always keeps it.
       row.dataset.measuring = ''
       const tabs = [...row.querySelectorAll<HTMLElement>(':scope > .kp-stab')]
       const widths = tabs.map((tab) => tab.offsetWidth)
       delete row.dataset.measuring
-      const selected = tabs.findIndex((tab) => tab.dataset.selected !== undefined)
-      // The count shows only while icons alone fit, so it must not keep the row that way.
-      const others = [...head.children].filter(
-        (child) => child !== box && !child.classList.contains('kp-tabcount'),
-      )
-      const othersWidth = others.reduce((sum, child) => sum + (child as HTMLElement).offsetWidth, 0)
-      const headGap = parseFloat(getComputedStyle(head).columnGap) || 0
-      const rowGap = parseFloat(getComputedStyle(row).columnGap) || 0
-      const space = head.clientWidth - othersWidth - headGap * others.length
+      // Not laid out yet: measured again on the first resize that has a width.
+      if (tabs.length > 0 && widths.every((width) => width === 0)) return null
+      const others = othersOf()
+      return {
+        widths,
+        selected: tabs.findIndex((tab) => tab.dataset.selected !== undefined),
+        othersWidth: others.reduce((sum, child) => sum + child.offsetWidth, 0),
+        othersCount: others.length,
+        headGap: parseFloat(getComputedStyle(head).columnGap) || 0,
+        rowGap: parseFloat(getComputedStyle(row).columnGap) || 0,
+      }
+    }
+    const apply = ({ widths, selected, othersWidth, othersCount, headGap, rowGap }: RowMeasure) => {
+      const space = head.clientWidth - othersWidth - headGap * othersCount
       // While only icons fit, the row scrolls, so the selected tab keeps its whole name unless
       // that takes most of the row.
-      if (selected >= 0) {
-        const keep = Math.min(widths[selected]!, Math.max(MIN_TAB_PX, space * KEEP_SHARE))
-        row.style.setProperty('--stab-keep', `${Math.floor(keep)}px`)
-      }
+      const keep =
+        selected >= 0
+          ? Math.floor(Math.min(widths[selected]!, Math.max(MIN_TAB_PX, space * KEEP_SHARE)))
+          : null
+      if (keep !== null && keep !== lastKeep) row.style.setProperty('--stab-keep', `${keep}px`)
+      lastKeep = keep
       const room =
-        space - rowGap * Math.max(0, tabs.length - 1) - (selected >= 0 ? widths[selected]! : 0)
+        space - rowGap * Math.max(0, widths.length - 1) - (selected >= 0 ? widths[selected]! : 0)
       // Long names give way first: the others share what is left, each up to its own width.
       const rest = widths.filter((_, index) => index !== selected).sort((a, b) => a - b)
       let left = room
@@ -732,15 +782,35 @@ function useRowFit(signature: string): {
         }
       }
       const narrow = cap < MIN_TAB_PX
-      if (narrow || cap === Number.POSITIVE_INFINITY) row.style.removeProperty('--stab-cap')
-      else row.style.setProperty('--stab-cap', `${Math.floor(cap)}px`)
+      const capped = narrow || cap === Number.POSITIVE_INFINITY ? null : Math.floor(cap)
+      if (capped !== lastCap) {
+        if (capped === null) row.style.removeProperty('--stab-cap')
+        else row.style.setProperty('--stab-cap', `${capped}px`)
+        lastCap = capped
+      }
       setTight(narrow)
     }
-    measure()
-    const observer = new ResizeObserver(measure)
+    refit.current = (fresh) => {
+      if (head.clientWidth <= 0) return
+      if (fresh || kept === null || othersOf().length !== kept.othersCount) kept = measure()
+      if (kept) apply(kept)
+    }
+    const observer = new ResizeObserver(() => refit.current?.(false))
     observer.observe(head)
-    return () => observer.disconnect()
-  }, [signature])
+    let cancelled = false
+    const fonts = typeof document !== 'undefined' ? document.fonts : undefined
+    if (fonts && fonts.status !== 'loaded') {
+      void fonts.ready.then(() => {
+        if (!cancelled) refit.current?.(true)
+      })
+    }
+    return () => {
+      cancelled = true
+      observer.disconnect()
+      refit.current = null
+    }
+  }, [])
+  useLayoutEffect(() => refit.current?.(true), [fullSignature])
   return { stripRef, tight }
 }
 
@@ -796,7 +866,7 @@ export function SurfaceTabs({
   const signature = items
     .map(
       (item) =>
-        `${item.key}|${item.name}|${item.note}|${item.selected}|${item.dot?.tone}|${item.code}|${item.needs}`,
+        `${item.key}|${item.name}|${item.note}|${item.preview}|${item.selected}|${item.control}|${item.dot?.tone}|${item.code}|${item.needs}`,
     )
     .join('\n')
   const { stripRef, tight } = useRowFit(`${signature}|${starting}`)
@@ -914,10 +984,7 @@ export function SurfaceTabs({
   const requestClose = useCallback(
     (item: SurfaceItem) => {
       if (endsRun(item)) setClosing((waiting) => [...waiting, item])
-      else if (
-        item.kind === 'file' &&
-        asksBeforeClose(panel, docRoot(item.doc, projectPath), item.id)
-      ) {
+      else if (item.kind === 'file' && asksBeforeClose(panel, projectPath, item.id)) {
         return
       } else if (item.kind !== 'artifact' || mayLeave(item.id)) close(item)
     },
@@ -984,6 +1051,18 @@ export function SurfaceTabs({
     }
     const slow = window.setTimeout(() => setStarting(true), SLOW_START_MS)
     void createTerminal(projectPath, panel).finally(() => {
+      window.clearTimeout(slow)
+      setStarting(false)
+    })
+  }
+
+  const newTerminalInFolder = (option: TerminalFolderOption) => {
+    if (terminalInBottom) {
+      void openTerminalForFolder(option, projectPath, panel)
+      return
+    }
+    const slow = window.setTimeout(() => setStarting(true), SLOW_START_MS)
+    void openTerminalForFolder(option, projectPath, panel).finally(() => {
       window.clearTimeout(slow)
       setStarting(false)
     })
@@ -1124,6 +1203,7 @@ export function SurfaceTabs({
           projectPath={projectPath}
           listShown={shown === 'surfaces'}
           onTerminal={newTerminal}
+          onTerminalFolder={newTerminalInFolder}
         />
       </div>
       <div className="kp-head__tools app-region-no-drag">
@@ -1474,11 +1554,13 @@ function SurfaceMenu({
   panel,
   projectPath,
   onTerminal,
+  onTerminalFolder,
 }: {
   panel: string
   projectPath: string
   /** Starts a terminal in the list's place, where the row shows one that takes a while. */
   onTerminal?: () => void
+  onTerminalFolder?: (option: TerminalFolderOption) => void
 }) {
   const sessionId = panelSession(panel)
   const rows = useSurfaceRows(panel, projectPath)
@@ -1501,6 +1583,16 @@ function SurfaceMenu({
       }
       onArtifact={(id) => startArtifact(panel, id)}
       onPane={(pane) => startPluginPane(panel, pane)}
+      afterTerminal={
+        <TerminalFolderSubmenu
+          projectPath={projectPath}
+          onPick={(option) =>
+            onTerminalFolder
+              ? onTerminalFolder(option)
+              : void openTerminalForFolder(option, projectPath, panel)
+          }
+        />
+      }
       devices={(row) =>
         sessionId && (
           <DropdownMenuSub key={row.id}>
@@ -1524,12 +1616,14 @@ function AddMenu({
   projectPath,
   listShown,
   onTerminal,
+  onTerminalFolder,
 }: {
   panel: string
   projectPath: string
   /** The panel shows the list itself, with the same rows. */
   listShown: boolean
   onTerminal: () => void
+  onTerminalFolder: (option: TerminalFolderOption) => void
 }) {
   const { t } = useTranslation('shell')
   const trigger = (
@@ -1553,7 +1647,12 @@ function AddMenu({
         className="w-68"
         onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
       >
-        <SurfaceMenu panel={panel} projectPath={projectPath} onTerminal={onTerminal} />
+        <SurfaceMenu
+          panel={panel}
+          projectPath={projectPath}
+          onTerminal={onTerminal}
+          onTerminalFolder={onTerminalFolder}
+        />
       </DropdownMenuContent>
     </DropdownMenu>
   )

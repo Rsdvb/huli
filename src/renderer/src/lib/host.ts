@@ -1,5 +1,6 @@
 import type { HostEvent, HostMethod, HostParams, HostResult } from '@shared/agent-host'
 import { ARTIFACT_ID, artifactRef } from '@shared/artifacts'
+import { portErrorCode } from '@shared/port-rpc'
 import { DEVICE_ID } from '@shared/remote/device'
 import type {
   TerminalEvent,
@@ -258,10 +259,18 @@ export function toHost(method: string, params: unknown, depth: number): unknown 
     if (
       typeof value === 'string' &&
       (key === 'projectPath' ||
-        ((key === 'path' || key === 'folder' || key === 'before') && isProjectCall(method)))
+        ((key === 'path' || key === 'folder' || key === 'before') && isProjectCall(method)) ||
+        (key === 'repositoryPath' && method === 'worktrees.addRepository'))
     ) {
       copy[key] = hostPath(value)
-    } else if (key === 'folders' && isProjectCall(method) && Array.isArray(value)) {
+    } else if (
+      ((key === 'folders' && isProjectCall(method)) ||
+        (key === 'repositories' &&
+          (method === 'sessions.create' ||
+            method === 'tasks.start' ||
+            method === 'projects.setWorktreeSettings'))) &&
+      Array.isArray(value)
+    ) {
       copy[key] = value.map((item) =>
         typeof item === 'string' ? hostPath(item) : toHost(method, item, depth + 1),
       )
@@ -282,6 +291,7 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
     method === 'projects.list' ||
     method === 'projects.add' ||
     method === 'projects.update' ||
+    method === 'projects.rescan' ||
     method === 'projects.archive' ||
     method === 'projects.unarchive' ||
     method === 'projects.addFolder' ||
@@ -293,6 +303,10 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
   }
   // Huli: a suggested folder is that host's folder, which adding names again.
   if (method === 'projects.suggestFolders') qualifyProjects(hostId, result)
+  if (method === 'git.repositories') qualifyRepositorySummaries(hostId, result)
+  if (method === 'sessions.list') qualifySessions(hostId, result)
+  if (method === 'worktrees.addRepository') qualifyWorktree(hostId, result)
+  if (method === 'projects.worktreeSettings') qualifyWorktreeSettings(hostId, result)
   if (method === 'artifacts.list') qualifyArtifacts(hostId, result)
   if (method === 'artifacts.hidden' && Array.isArray(result)) {
     for (const id of result) {
@@ -307,8 +321,30 @@ export function fromHost(hostId: string, method: string, result: unknown): unkno
 
 /** A host's event as the window names folders, with the sessions it names learned. */
 export function fromHostEvent(hostId: string, event: HostEvent): HostEvent {
+  if (event.type === 'session.patches') {
+    sessionHosts.set(event.batch.sessionId, hostId)
+    for (const patch of event.batch.patches) {
+      switch (patch.op) {
+        case 'entry.appendText':
+        case 'entry.appendOutput':
+        case 'thread.reset':
+        case 'thread.truncate':
+          break
+        case 'entry.add':
+          qualify(hostId, patch.entry, 0)
+          break
+        case 'entry.update':
+        case 'session.update':
+          qualify(hostId, patch.changes, 0)
+          break
+        default:
+          qualify(hostId, patch, 0)
+          break
+      }
+    }
+    return event
+  }
   if (event.type === 'projects.changed') qualifyProjects(hostId, event.projects)
-  if (event.type === 'session.patches') sessionHosts.set(event.batch.sessionId, hostId)
   if (event.type.startsWith('artifacts.')) {
     const { id, artifactId } = event as { id?: unknown; artifactId?: unknown }
     const named = typeof id === 'string' ? id : artifactId
@@ -337,6 +373,8 @@ function qualifyProjects(hostId: string, value: unknown): void {
       path?: unknown
       folders?: unknown
       missingFolders?: unknown
+      repositories?: unknown
+      suggestedFolders?: unknown
     } | null
     if (typeof record?.path === 'string' && hostOfPath(record.path) === null) {
       record.path = onHost(hostId, record.path)
@@ -357,6 +395,109 @@ function qualifyProjects(hostId: string, value: unknown): void {
     if (Array.isArray(record?.missingFolders)) {
       record.missingFolders = record.missingFolders.map(onThisHost)
     }
+    if (Array.isArray(record?.repositories)) {
+      for (const repository of record.repositories) {
+        const entry = repository as { path?: unknown } | null
+        if (typeof entry?.path === 'string' && hostOfPath(entry.path) === null) {
+          entry.path = onHost(hostId, entry.path)
+        }
+      }
+    }
+    if (Array.isArray(record?.suggestedFolders)) {
+      for (const suggested of record.suggestedFolders) {
+        const entry = suggested as { path?: unknown } | null
+        if (typeof entry?.path === 'string' && hostOfPath(entry.path) === null) {
+          entry.path = onHost(hostId, entry.path)
+        }
+      }
+    }
+  }
+}
+
+function qualifyRepositorySummaries(hostId: string, value: unknown): void {
+  if (!Array.isArray(value)) return
+  for (const summary of value) {
+    const entry = summary as { root?: unknown } | null
+    if (typeof entry?.root === 'string' && hostOfPath(entry.root) === null) {
+      entry.root = onHost(hostId, entry.root)
+    }
+  }
+}
+
+function qualifySession(hostId: string, value: unknown): void {
+  const record = value as {
+    id?: unknown
+    agentId?: unknown
+    projectPath?: unknown
+    projectOwner?: unknown
+    folders?: unknown
+  } | null
+  if (!record || typeof record.id !== 'string' || typeof record.agentId !== 'string') return
+  if (typeof record.projectPath === 'string' && hostOfPath(record.projectPath) === null) {
+    record.projectPath = onHost(hostId, record.projectPath)
+  }
+  if (typeof record.projectOwner === 'string' && hostOfPath(record.projectOwner) === null) {
+    record.projectOwner = onHost(hostId, record.projectOwner)
+  }
+  if (Array.isArray(record.folders)) {
+    record.folders = record.folders.map((folder) =>
+      typeof folder === 'string' && hostOfPath(folder) === null ? onHost(hostId, folder) : folder,
+    )
+  }
+  sessionHosts.set(record.id, hostId)
+}
+
+function qualifySessions(hostId: string, value: unknown): void {
+  for (const session of Array.isArray(value) ? value : [value]) {
+    qualifySession(hostId, session)
+  }
+}
+
+function qualifyWorktreeSettings(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const settings = value as { repositories?: unknown }
+  if (Array.isArray(settings.repositories)) {
+    settings.repositories = settings.repositories.map((item) =>
+      typeof item === 'string' && hostOfPath(item) === null ? onHost(hostId, item) : item,
+    )
+  }
+}
+
+function qualifyWorktree(hostId: string, value: unknown): void {
+  if (typeof value !== 'object' || value === null) return
+  const folder = value as {
+    path?: unknown
+    cwd?: unknown
+    repositories?: unknown
+    kept?: unknown
+  }
+  if (typeof folder.path === 'string' && folder.path !== '' && hostOfPath(folder.path) === null) {
+    folder.path = onHost(hostId, folder.path)
+  }
+  if (typeof folder.cwd === 'string' && folder.cwd !== '' && hostOfPath(folder.cwd) === null) {
+    folder.cwd = onHost(hostId, folder.cwd)
+  }
+  if (Array.isArray(folder.repositories)) {
+    for (const repo of folder.repositories) {
+      const entry = repo as { repo?: unknown; path?: unknown } | null
+      if (typeof entry?.repo === 'string' && entry.repo !== '' && hostOfPath(entry.repo) === null) {
+        entry.repo = onHost(hostId, entry.repo)
+      }
+      if (typeof entry?.path === 'string' && entry.path !== '' && hostOfPath(entry.path) === null) {
+        entry.path = onHost(hostId, entry.path)
+      }
+    }
+  }
+  if (Array.isArray(folder.kept)) {
+    for (const item of folder.kept) {
+      const entry = item as { repo?: unknown; path?: unknown } | null
+      if (typeof entry?.repo === 'string' && entry.repo !== '' && hostOfPath(entry.repo) === null) {
+        entry.repo = onHost(hostId, entry.repo)
+      }
+      if (typeof entry?.path === 'string' && entry.path !== '' && hostOfPath(entry.path) === null) {
+        entry.path = onHost(hostId, entry.path)
+      }
+    }
   }
 }
 
@@ -369,15 +510,15 @@ function qualify(hostId: string, value: unknown, depth: number): void {
     return
   }
   const record = value as Record<string, unknown>
-  if (typeof record.projectPath === 'string' && hostOfPath(record.projectPath) === null) {
-    record.projectPath = onHost(hostId, record.projectPath)
-    // A session's summary or view: its id, agent and folder.
-    if (typeof record.id === 'string' && typeof record.agentId === 'string') {
-      sessionHosts.set(record.id, hostId)
+  if (typeof record.id === 'string' && typeof record.agentId === 'string') {
+    qualifySession(hostId, record)
+  } else {
+    if (typeof record.projectPath === 'string' && hostOfPath(record.projectPath) === null) {
+      record.projectPath = onHost(hostId, record.projectPath)
     }
-  }
-  if (typeof record.projectOwner === 'string' && hostOfPath(record.projectOwner) === null) {
-    record.projectOwner = onHost(hostId, record.projectOwner)
+    if (typeof record.projectOwner === 'string' && hostOfPath(record.projectOwner) === null) {
+      record.projectOwner = onHost(hostId, record.projectOwner)
+    }
   }
   if (
     typeof record.importedProjectPath === 'string' &&
@@ -386,17 +527,11 @@ function qualify(hostId: string, value: unknown, depth: number): void {
     record.importedProjectPath = onHost(hostId, record.importedProjectPath)
   }
   // A session's worktrees are folders of its host too, which its panels open.
-  for (const key of ['worktree', 'agentWorktree']) {
-    const folder = record[key] as { path?: unknown } | null | undefined
-    if (
-      typeof folder?.path === 'string' &&
-      folder.path !== '' &&
-      hostOfPath(folder.path) === null
-    ) {
-      folder.path = onHost(hostId, folder.path)
-    }
-  }
-  for (const item of Object.values(record)) {
+  if (record.worktree !== undefined) qualifyWorktree(hostId, record.worktree)
+  if (record.agentWorktree !== undefined) qualifyWorktree(hostId, record.agentWorktree)
+  for (const key in record) {
+    if (!Object.hasOwn(record, key)) continue
+    const item = record[key]
     if (typeof item === 'object' && item !== null) qualify(hostId, item, depth + 1)
   }
 }
@@ -449,24 +584,24 @@ function learnTerminals(hostId: string, value: unknown): void {
 }
 
 /** The code of a host or port error, if it has one. */
-export function errorCode(error: unknown): string | null {
-  if (typeof error === 'object' && error !== null && 'code' in error) {
-    const code = (error as { code: unknown }).code
-    return typeof code === 'string' ? code : null
-  }
-  return null
-}
+export const errorCode = portErrorCode
+
+const UNTRUSTED_IPC_ERROR = /Rejected "[^"]+" (?:call|message) from untrusted sender/
 
 /** What to show for a failed request: the host's own words, or the port's in the user's language. */
 export function errorMessage(error: unknown): string {
   // The preload cannot translate, so its one error a user meets is worded here.
+  if (errorCode(error) === 'window_revoked') return i18n.t('errors.windowRevoked')
   if (errorCode(error) === 'host_restarted') return i18n.t('errors.hostRestarted')
   if (errorCode(error) === 'host_offline') return i18n.t('errors.hostOffline')
   if (errorCode(error) === 'timeout') return i18n.t('errors.hostTimeout')
   if (errorCode(error) === 'terminal_not_allowed') return i18n.t('errors.terminalNotAllowed')
-  if (error instanceof Error) return error.message
-  if (typeof error === 'object' && error !== null && 'message' in error) {
-    return String((error as { message: unknown }).message)
-  }
-  return String(error)
+  const raw =
+    error instanceof Error
+      ? error.message
+      : typeof error === 'object' && error !== null && 'message' in error
+        ? String((error as { message: unknown }).message)
+        : String(error)
+  if (UNTRUSTED_IPC_ERROR.test(raw)) return i18n.t('errors.windowRevoked')
+  return raw
 }

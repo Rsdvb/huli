@@ -21,7 +21,15 @@ import type { ArtifactBrief } from '@shared/host-control'
 import { githubReferenceFromLink, schemelessGitHubLinks } from '@shared/git'
 import { OUTLINE_TEXT } from '@shared/outline'
 import { isRoutineRun, type RoutineRun } from '@shared/routines'
-import { isStopReason, isThreadEntry, type SessionUsage, type ThreadEntry } from '@shared/thread'
+import {
+  isStopReason,
+  isThreadEntry,
+  stripLegacyBotContext,
+  stripLegacyBotContextFromEntry,
+  type SessionUsage,
+  type ThreadEntry,
+} from '@shared/thread'
+import { titleWithoutAhead } from '../session-updates'
 import {
   contentHash,
   moveContent,
@@ -79,9 +87,9 @@ import {
 } from './runtime-db'
 
 // Huli: Kite's databases took version 10 for MEDIA before Kettu numbered ORIGINS, SET_ASIDE,
-// ARTIFACT_SEEN, TOKENS_APART and ARTIFACT_OWNER 10 to 14, so here those come one later; a merge
-// renumbers each new one of Kettu's.
-export const SCHEMA_VERSION = 15
+// ARTIFACT_SEEN, TOKENS_APART, ARTIFACT_OWNER and ARTIFACT_COMMENT_SENT 10 to 15, so here those
+// come one later; a merge renumbers each new one of Kettu's.
+export const SCHEMA_VERSION = 16
 
 // `turn` is the position of the entry that opened the entry's turn, so a page that starts at a
 // turn is one range of the primary key.
@@ -344,6 +352,66 @@ const ARTIFACT_OWNER = `
   CREATE INDEX artifacts_by_owner ON artifacts (owner_account_id);
 `
 
+// Per-message sent tracking on artifact comments so unsent user drafts can be identified and
+// deleted individually without disturbing sent history or agent replies. Existing rows are
+// backfilled from thread-level sent metadata and prior agent replies.
+const ARTIFACT_COMMENT_SENT = `
+  ALTER TABLE artifact_comments ADD COLUMN sent_at INTEGER;
+  ALTER TABLE artifact_comments ADD COLUMN sent_to TEXT;
+  UPDATE artifact_comments
+  SET
+    sent_at = (
+      SELECT t.sent_at
+      FROM artifact_threads t
+      WHERE t.artifact_id = artifact_comments.artifact_id
+        AND t.id = artifact_comments.thread_id
+    ),
+    sent_to = (
+      SELECT t.sent_to
+      FROM artifact_threads t
+      WHERE t.artifact_id = artifact_comments.artifact_id
+        AND t.id = artifact_comments.thread_id
+    )
+  WHERE session_id IS NULL
+    AND EXISTS (
+      SELECT 1 FROM artifact_threads t
+      WHERE t.artifact_id = artifact_comments.artifact_id
+        AND t.id = artifact_comments.thread_id
+        AND t.sent_at IS NOT NULL
+    );
+  UPDATE artifact_comments
+  SET
+    sent_at = (
+      SELECT a.created_at
+      FROM artifact_comments a
+      WHERE a.artifact_id = artifact_comments.artifact_id
+        AND a.thread_id = artifact_comments.thread_id
+        AND a.session_id IS NOT NULL
+        AND a.n > artifact_comments.n
+      ORDER BY a.n ASC
+      LIMIT 1
+    ),
+    sent_to = (
+      SELECT a.session_id
+      FROM artifact_comments a
+      WHERE a.artifact_id = artifact_comments.artifact_id
+        AND a.thread_id = artifact_comments.thread_id
+        AND a.session_id IS NOT NULL
+        AND a.n > artifact_comments.n
+      ORDER BY a.n ASC
+      LIMIT 1
+    )
+  WHERE session_id IS NULL
+    AND sent_at IS NULL
+    AND EXISTS (
+      SELECT 1 FROM artifact_comments a
+      WHERE a.artifact_id = artifact_comments.artifact_id
+        AND a.thread_id = artifact_comments.thread_id
+        AND a.session_id IS NOT NULL
+        AND a.n > artifact_comments.n
+    );
+`
+
 /** What brings a database of the version before each key up to it; a new one runs them all. */
 const MIGRATIONS: Record<number, string> = {
   2: ARTIFACTS,
@@ -360,6 +428,7 @@ const MIGRATIONS: Record<number, string> = {
   13: ARTIFACT_SEEN,
   14: TOKENS_APART,
   15: ARTIFACT_OWNER,
+  16: ARTIFACT_COMMENT_SENT,
 }
 
 /** The tables of a database at schema `version`, as a new one made then had them. */
@@ -560,11 +629,18 @@ function prepareAll(db: DatabaseSync) {
       'SELECT turn FROM entries WHERE session_id = ? AND pos >= ? ORDER BY pos LIMIT 1',
     ),
     // A message's text as `outlineText` reads it, in two parts: the length, then the session.
+    // Legacy Bot prompts that start with `<kettu-bot-context>` are read uncut here so JS can strip
+    // a preamble longer than `OUTLINE_TEXT` before slicing the actual user message.
     userMessages: sql(`
       SELECT e.pos, e.entry_id, t.title,
-        substr((SELECT group_concat(json_extract(part.value, '$.text'), char(10))
-          FROM json_each(e.json, '$.content') AS part
-          WHERE json_extract(part.value, '$.type') = 'text'), 1, ?) AS text,
+        CASE WHEN instr(e.json, '<kettu-bot-context>') > 0
+          THEN (SELECT group_concat(json_extract(part.value, '$.text'), char(10))
+            FROM json_each(e.json, '$.content') AS part
+            WHERE json_extract(part.value, '$.type') = 'text')
+          ELSE substr((SELECT group_concat(json_extract(part.value, '$.text'), char(10))
+            FROM json_each(e.json, '$.content') AS part
+            WHERE json_extract(part.value, '$.type') = 'text'), 1, ?)
+        END AS text,
         (SELECT group_concat(COALESCE(
             json_extract(part.value, '$.ref.attachment.name'),
             json_extract(part.value, '$.ref.name')), ', ')
@@ -770,17 +846,32 @@ function prepareAll(db: DatabaseSync) {
     ),
     threadCount: sql('SELECT COUNT(*) AS n FROM artifact_threads WHERE artifact_id = ?'),
     commentsOf: sql(
-      'SELECT thread_id, person, session_id, body, created_at FROM artifact_comments WHERE artifact_id = ? ORDER BY thread_id, n',
+      'SELECT thread_id, n, person, session_id, body, created_at, sent_at FROM artifact_comments WHERE artifact_id = ? ORDER BY thread_id, n',
     ),
     commentsIn: sql(
-      'SELECT thread_id, person, session_id, body, created_at FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? ORDER BY n',
+      'SELECT thread_id, n, person, session_id, body, created_at, sent_at FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? ORDER BY n',
+    ),
+    commentAt: sql(
+      'SELECT n, person, session_id, body, created_at, sent_at, sent_to FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? AND n = ?',
     ),
     insertThread: sql(
       'INSERT INTO artifact_threads (artifact_id, id, anchor, created_at) VALUES (?, ?, ?, ?)',
     ),
     insertComment: sql(`
       INSERT INTO artifact_comments (artifact_id, thread_id, n, person, session_id, body, created_at)
-      VALUES (?, ?, (SELECT COUNT(*) FROM artifact_comments WHERE artifact_id = ? AND thread_id = ?), ?, ?, ?, ?)`),
+      VALUES (?, ?, COALESCE((SELECT MAX(n) FROM artifact_comments WHERE artifact_id = ? AND thread_id = ?), -1) + 1, ?, ?, ?, ?)`),
+    deleteCommentAt: sql(
+      'DELETE FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? AND n = ?',
+    ),
+    markCommentsSent: sql(
+      'UPDATE artifact_comments SET sent_at = ?, sent_to = ? WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NULL',
+    ),
+    lastSentComment: sql(
+      'SELECT sent_at, sent_to FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? AND session_id IS NULL AND sent_at IS NOT NULL ORDER BY sent_at DESC, n DESC LIMIT 1',
+    ),
+    lastAgentComment: sql(
+      'SELECT created_at, session_id FROM artifact_comments WHERE artifact_id = ? AND thread_id = ? AND session_id IS NOT NULL ORDER BY n DESC LIMIT 1',
+    ),
     setResolved: sql(
       'UPDATE artifact_threads SET resolved_at = ? WHERE artifact_id = ? AND id = ?',
     ),
@@ -1131,7 +1222,7 @@ export class ThreadDb {
         return restored
       })
     }
-    if (isThreadEntry(value)) return value
+    if (isThreadEntry(value)) return stripLegacyBotContextFromEntry(value)
     this.log('error', `Entry ${String(row.pos)} of session ${sessionId} does not parse`)
     return null
   }
@@ -1248,12 +1339,18 @@ export class ThreadDb {
     return this.guard((sql) => {
       const head = this.headOf(sql, sessionId)
       if (!head) return null
-      const entries: OutlineRow[] = sql.userMessages.all(OUTLINE_TEXT, sessionId).map((row) => ({
-        pos: Number(row.pos),
-        entryId: String(row.entry_id),
-        text: optionalText(row.text) || (optionalText(row.names) ?? ''),
-        title: optionalText(row.title),
-      }))
+      const entries: OutlineRow[] = sql.userMessages.all(OUTLINE_TEXT, sessionId).map((row) => {
+        const rawText = optionalText(row.text)
+        const text = rawText !== null ? stripLegacyBotContext(rawText).slice(0, OUTLINE_TEXT) : ''
+        const rawTitle = optionalText(row.title)
+        const title = rawTitle === null ? null : titleWithoutAhead(rawTitle).trim() || null
+        return {
+          pos: Number(row.pos),
+          entryId: String(row.entry_id),
+          text: text || (optionalText(row.names) ?? ''),
+          title,
+        }
+      })
       const { session, ...rest } = head
       return { head: rest, session, entries }
     }, null)
@@ -1291,7 +1388,10 @@ export class ThreadDb {
     return this.guard((sql) => {
       const out: IndexedMessage[] = []
       for (const row of sql.messagesIn.all(sessionId, from, to)) {
-        const text = optionalText(row.text)?.trim()
+        const raw = optionalText(row.text)
+        const text = (
+          row.kind === 'user' && raw !== null ? stripLegacyBotContext(raw) : raw
+        )?.trim()
         if (!text) continue
         out.push({
           pos: Number(row.pos),
@@ -2356,8 +2456,10 @@ export class ThreadDb {
       id: String(row.id),
       anchor: JSON.parse(String(row.anchor)) as CommentAnchor,
       comments: comments.map((c) => ({
+        n: Number(c.n),
         author: { person: String(c.person), session: optionalText(c.session_id) },
         createdAt: Number(c.created_at),
+        sentAt: c.sent_at === null || c.sent_at === undefined ? null : Number(c.sent_at),
         body: String(c.body),
       })),
       resolvedAt: row.resolved_at === null ? null : Number(row.resolved_at),
@@ -2462,6 +2564,67 @@ export class ThreadDb {
     )
   }
 
+  /**
+   * Permanently deletes one unsent user comment in a thread. Rejects agent replies and already-sent
+   * user comments. Deletes the thread automatically if no comments remain, or restores thread-level
+   * sent state if no unsent user comments remain alongside earlier sent/agent history.
+   */
+  deleteComment({
+    id,
+    project,
+    threadId,
+    commentN,
+    accountId,
+  }: ArtifactCalls['deleteComment']['params']): CommentThread | null {
+    return this.must((sql, db) =>
+      this.transaction(db, () => {
+        this.artifactIn(sql, id, project, true, accountId ?? null)
+        this.threadRow(sql, id, threadId)
+        const comment = sql.commentAt.get(id, threadId, commentN)
+        if (!comment) {
+          throw new ThreadDbError(
+            `${threadId} has no comment ${commentN}`,
+            'not_found',
+            undefined,
+            { key: 'artifacts.noComment', params: { thread: threadId, comment: commentN } },
+          )
+        }
+        if (comment.session_id !== null || comment.sent_at !== null) {
+          throw new ThreadDbError(
+            `Comment ${commentN} in ${threadId} cannot be deleted individually`,
+            'conflict',
+            undefined,
+            { key: 'artifacts.commentCannotDelete' },
+          )
+        }
+        sql.deleteCommentAt.run(id, threadId, commentN)
+        const remaining = sql.commentsIn.all(id, threadId)
+        if (remaining.length === 0) {
+          sql.deleteArtifactThread.run(id, threadId)
+          return null
+        }
+        const hasUnsent = remaining.some((c) => c.session_id === null && c.sent_at === null)
+        if (!hasUnsent) {
+          const lastSent = sql.lastSentComment.get(id, threadId)
+          if (lastSent && lastSent.sent_at !== null) {
+            sql.setSent.run(Number(lastSent.sent_at), optionalText(lastSent.sent_to), id, threadId)
+          } else {
+            const lastAgent = sql.lastAgentComment.get(id, threadId)
+            if (lastAgent) {
+              sql.setSent.run(
+                Number(lastAgent.created_at),
+                optionalText(lastAgent.session_id),
+                id,
+                threadId,
+              )
+            }
+          }
+        }
+        return this.threadNow(sql, id, threadId)
+      }),
+    )
+  }
+
   markThreadsSent({
     id,
     threadIds,
@@ -2475,6 +2638,7 @@ export class ThreadDb {
         for (const threadId of threadIds) {
           this.threadRow(sql, id, threadId)
           sql.setSent.run(at, sessionId, id, threadId)
+          sql.markCommentsSent.run(at, sessionId, id, threadId)
         }
         return null
       }),

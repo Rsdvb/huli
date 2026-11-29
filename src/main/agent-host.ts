@@ -18,12 +18,14 @@ import {
   type ArtifactImportResult,
 } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
+import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from '@shared/bots'
 import {
   isOriginDecision,
   type BrowserCallAnswer,
   type BrowserCallRequest,
   type BrowserOriginAnswer,
   type BrowserOriginDecision,
+  type SessionBrowserTab,
 } from '@shared/browser'
 import {
   type ArtifactExportFormat,
@@ -97,6 +99,23 @@ async function trashAll(paths: unknown): Promise<string | null> {
   return null
 }
 
+/** 在桌面系统文件管理器中打开目录或高亮文件；路径非法或打开失败时安全返回 false。 */
+async function revealLocalPath(target: unknown, isDirectory: unknown): Promise<boolean> {
+  if (typeof target !== 'string' || !target || !isAbsolute(target) || target.includes('\0')) {
+    return false
+  }
+  try {
+    if (isDirectory === true) {
+      const error = await shell.openPath(target)
+      return error === ''
+    }
+    shell.showItemInFolder(target)
+    return true
+  } catch {
+    return false
+  }
+}
+
 export interface AgentHostDeps {
   settings(): HostSettings
   /** The Marketplace's key store, values and OAuth sign-ins, which follows init at each start. */
@@ -121,6 +140,8 @@ export interface AgentHostDeps {
   colorMode(): 'light' | 'dark'
   /** On Windows, whether the computer runs on battery, which follows init at each start. */
   onBattery?(): boolean | null
+  /** Local sessions' current desktop browser tabs, synced right after init at every start. */
+  browserTabs?(): Record<string, SessionBrowserTab[]>
   /** Makes a Marketplace API call of the host's with the account's access token. */
   market?: (call: MarketCall) => Promise<MarketCallAnswer>
   /** An agent's settings tool reads or changes the settings. */
@@ -172,6 +193,8 @@ export interface AgentHostDeps {
   pluginHost?: (run: boolean) => void
   /** Runs an agent's terminal call on the terminal host. */
   terminal?: (call: TerminalCall) => Promise<TerminalCallAnswer>
+  /** Cross-computer Bot bridge: calls paired remote hosts via main's HostSessions. */
+  botRemote?: (call: BotRemoteCall) => Promise<BotRemoteAnswer>
   /** A window's or device's answer to the new origin a page of main's asked for. */
   onOriginDecided?(sessionId: string, requestId: number, decision: BrowserOriginDecision): void
   /** The last running turn that used a page of main's ended. */
@@ -432,6 +455,8 @@ export class AgentHost {
   private readonly runtimeRequests = new Map<number, (answer: RuntimeAnswer) => void>()
   private nextRuntimeId = 1
   private migratingNow = false
+  /** Whether local agent-host Bots currently need remote host/session events forwarded. */
+  private botRemoteEventsNeeded = false
 
   constructor(private readonly deps: AgentHostDeps) {
     this.host = new UtilityHost<MainToHost, HostToMain>({
@@ -474,6 +499,9 @@ export class AgentHost {
           ...(onBattery === null ? [] : [{ type: 'host:battery' as const, onBattery }]),
           ...(deps.chatBridge
             ? [{ type: 'host:chat-bridge' as const, config: deps.chatBridge() }]
+            : []),
+          ...(deps.browserTabs
+            ? [{ type: 'host:browser-tabs-sync' as const, sessions: deps.browserTabs() }]
             : []),
         ]
       },
@@ -851,6 +879,16 @@ export class AgentHost {
     })
   }
 
+  /** `host:browser-tabs`: reports the desktop window's current browser tabs for one session. */
+  browserTabs(sessionId: string, tabs: SessionBrowserTab[]): void {
+    this.host.post({ type: 'host:browser-tabs', sessionId, tabs })
+  }
+
+  /** `host:browser-tabs-sync`: replaces every session's browser tabs reported by main. */
+  syncBrowserTabs(sessions: Record<string, SessionBrowserTab[]>): void {
+    this.host.post({ type: 'host:browser-tabs-sync', sessions })
+  }
+
   /** `host:browser-origin-ask`: the session's thread shows the page's new origin, waiting. */
   originAsked(request: { sessionId: string; id: number; origin: string }): void {
     this.host.post({
@@ -952,6 +990,33 @@ export class AgentHost {
         ).then((answer) => this.host.post({ type: 'device-result', callId, answer }))
         break
       }
+      case 'host:bot-remote-events': {
+        if (typeof message.needed === 'boolean') {
+          this.botRemoteEventsNeeded = message.needed
+        }
+        break
+      }
+      case 'host:bot-remote-call': {
+        const { callId, call } = message
+        if (!Number.isSafeInteger(callId) || typeof call !== 'object' || call === null) break
+        const run = this.deps.botRemote
+        void (
+          run
+            ? run(call)
+            : Promise.resolve<BotRemoteAnswer>({
+                ok: false,
+                code: 'offline',
+                message: 'Remote host bridge is not available.',
+              })
+        )
+          .catch<BotRemoteAnswer>((error: unknown) => ({
+            ok: false,
+            code: 'failed',
+            message: error instanceof Error ? error.message : String(error),
+          }))
+          .then((answer) => this.host.post({ type: 'bot-remote-result', callId, answer }))
+        break
+      }
       case 'host:trash-call': {
         const { callId, paths } = message
         if (!Number.isSafeInteger(callId)) break
@@ -967,6 +1032,14 @@ export class AgentHost {
         void (run ? run(message.call) : Promise.resolve({ error: 'This build shows no themes.' }))
           .catch((error: unknown) => ({ error: (error as Error).message }))
           .then((answer) => this.host.post({ type: 'theme-result', callId, answer }))
+        break
+      }
+      case 'host:reveal-path': {
+        const { callId, path: targetPath, isDirectory } = message
+        if (!Number.isSafeInteger(callId)) break
+        void revealLocalPath(targetPath, isDirectory).then((ok) =>
+          this.host.post({ type: 'reveal-path-result', callId, ok }),
+        )
         break
       }
       case 'host:mcp-install': {
@@ -1301,12 +1374,24 @@ export class AgentHost {
     )
   }
 
+  /** Whether local Bots currently need remote host/session events forwarded to agent-host. */
+  get wantsBotRemoteEvents(): boolean {
+    return this.botRemoteEventsNeeded
+  }
+
+  /** Pushes remote host online/offline and session state updates into local agent-host. */
+  pushBotRemoteEvent(event: BotRemoteEvent): void {
+    if (!this.botRemoteEventsNeeded) return
+    this.host.post({ type: 'host:bot-remote-event', event })
+  }
+
   private exited(clean: boolean): void {
     this.migratingNow = false
     for (const call of this.mainCalls.values()) {
       call.reject(new PortRequestError({ code: 'host_restarted', message: 'The host stopped' }))
     }
     this.mainCalls.clear()
+    this.botRemoteEventsNeeded = false
     // The plugins it woke are gone with it; its next process asks again.
     this.deps.pluginHost?.(false)
     for (const resolve of this.busyRequests.values()) resolve([])

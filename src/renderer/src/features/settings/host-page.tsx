@@ -340,6 +340,16 @@ function ConfiguredRelayText({ host }: { host: HostStatus }) {
   const configured = configuredRelay(host)
   if (configured.kind === 'none') return t('hosts.via.noRelay')
   if (configured.kind === 'kettu') return t('hosts.via.relay')
+  if (configured.kind === 'both') {
+    return (
+      <>
+        {t('hosts.via.bothRelays')} ·{' '}
+        <span data-selectable="" className="k-mono">
+          {configured.host}
+        </span>
+      </>
+    )
+  }
   return (
     <>
       {t('hosts.via.ownRelay')} ·{' '}
@@ -402,8 +412,10 @@ function UpdateHostRelayFlow({
         kind: 'failed',
         reason: reason as Extract<AddHostStep, { kind: 'failed' }>['reason'],
       })
-    } else if (state.state === 'connecting' || state.state === 'confirm') {
-      setStep({ kind: state.state })
+    } else if (state.state === 'connecting') {
+      setStep({ kind: 'connecting' })
+    } else if (state.state === 'confirm') {
+      setStep({ kind: 'confirm', ...(state.code ? { code: state.code } : {}) })
     }
   }
 

@@ -31,9 +31,14 @@ type OwnEntry = Extract<
       | 'theme_change'
       | 'routine_change'
       | 'mcp_change'
+      | 'bot_change'
+      | 'bot_dispatch'
+      | 'bot_handoff'
       | 'task_delivery'
       | 'plugin_denial'
+      | 'remote_delegation'
       | 'takeover'
+      | 'genui'
   }
 >
 
@@ -170,12 +175,17 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
     case 'theme_change':
     case 'routine_change':
     case 'mcp_change':
+    case 'bot_change':
+    case 'bot_dispatch':
+    case 'bot_handoff':
     case 'task_delivery':
     case 'plugin_denial':
+    case 'remote_delegation':
     case 'session_started':
     case 'git':
     case 'turn_end':
     case 'takeover':
+    case 'genui':
       return true
     case 'notice':
       return entry.after !== undefined

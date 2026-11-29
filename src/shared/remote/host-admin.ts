@@ -3,8 +3,16 @@
 // desktop app's main process or the daemon, which runs it with the checks of the local page.
 
 import type { ThumbnailPage, ThumbnailPart } from '../artifacts'
+import {
+  ELEVATED_MODES,
+  isComputerApp,
+  isStopShortcut,
+  type ComputerUseStatus,
+  type ElevatedMode,
+} from '../computer-use'
+import type { DebugStatus } from '../debug'
 import type { HostToMain } from '../host-control'
-import type { AppInfo, RemotePairingEvent } from '../ipc'
+import type { AppInfo, RemotePairingEvent, ReportRecording } from '../ipc'
 import type { AgentNetworkChoice, DefaultRoute } from '../agent-network'
 import type { MarketKeysPatch, MarketKeyState } from '../marketplace'
 import type { ProfileDraft } from '../provider-profiles'
@@ -32,10 +40,12 @@ import type {
   ThemeInstallResult,
   ThemeLoadFailure,
 } from '../themes'
-import type { UpdateConfirmationAction, UpdateStatus } from '../updates'
+import type { ReleaseNotes, UpdateConfirmationAction, UpdateStatus } from '../updates'
 import type { DeviceActivity } from './activity'
 import type { DiscoveryRequestEvent, ReverseGrant, ReverseHost } from './discovery'
 import type { OwnRelayCheck, OwnRelayInput } from './own-relay'
+import { MAX_REGIONS } from './relay'
+import { isRegionId } from './relay-regions'
 import type { RemoteStatus } from './status'
 
 /**
@@ -67,8 +77,19 @@ export const HOST_SETTING_KEYS = {
   workflow: 'all',
   startedSessions: 'all',
   updates: 'all',
+  diagnostics: 'all',
   usage: ['fromComputer'],
-  remote: 'all',
+  remote: ['name', 'relayRegions'],
+} as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
+
+/**
+ * Host settings a paired device reads through `settings.get` and `settings.changed`, but cannot
+ * change over the channel; only the host itself switches them.
+ */
+export const READ_ONLY_HOST_SETTING_KEYS = {
+  cloud: ['enabled'],
+  computerUse: 'all',
+  remote: ['enabled', 'terminal', 'direct', 'relay', 'ownRelayEnabled', 'ownRelay', 'discoverable'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
 /** The host's part of the settings file. */
@@ -98,16 +119,34 @@ export interface HostSettingsPart {
   workflow: SettingsFile['workflow']
   startedSessions: SettingsFile['startedSessions']
   updates: SettingsFile['updates']
+  /** Detailed records window of the host; absent from older hosts, which default to off. */
+  diagnostics?: SettingsFile['diagnostics']
   usage: Pick<SettingsFile['usage'], 'fromComputer'>
   /**
-   * `relay` as the boolean clients before the own relay read, true for the Kettu relay alone, and
-   * the whole choice in `relayChoice`; absent from older hosts, whose `relay` is the choice.
+   * `relay` holds the official Kettu relay boolean; `ownRelayEnabled` holds the independent own-relay
+   * boolean (absent from older hosts, which encoded both in `relayChoice`). `relayRegions` holds
+   * explicit official relay region ids or null for automatic selection (absent from older hosts).
    */
-  remote: Omit<SettingsFile['remote'], 'relay' | 'ownRelay'> & {
+  remote: Omit<
+    SettingsFile['remote'],
+    'relay' | 'relayRegions' | 'relayPreference' | 'ownRelay' | 'ownRelayEnabled'
+  > & {
     relay: boolean
+    relayRegions?: SettingsFile['remote']['relayRegions']
+    ownRelayEnabled?: boolean
     relayChoice?: RelayChoice
     ownRelay?: SettingsFile['remote']['ownRelay']
   }
+  /**
+   * Whether Kettu's cloud services are on for the host; absent from older hosts, which are treated
+   * as on. Read-only for paired devices.
+   */
+  cloud?: Pick<SettingsFile['cloud'], 'enabled'>
+  /**
+   * Computer use settings of the host; absent from older hosts and from hosts without computer
+   * use (such as the daemon), which default to off. Read-only for paired devices.
+   */
+  computerUse?: SettingsFile['computerUse']
 }
 
 type Keys = 'all' | readonly string[]
@@ -117,32 +156,127 @@ function hostKeys(section: string): Keys | undefined {
 }
 
 function pick(value: object, keys: readonly string[], kept: boolean): Record<string, unknown> {
-  return Object.fromEntries(Object.entries(value).filter(([key]) => keys.includes(key) === kept))
+  return Object.fromEntries(
+    Object.entries(value).filter(([key, v]) => v !== undefined && keys.includes(key) === kept),
+  )
 }
 
 /** The host's part of a settings file. */
 export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
   const part: Record<string, unknown> = {}
-  for (const [section, keys] of Object.entries(HOST_SETTING_KEYS) as [keyof SettingsFile, Keys][]) {
+  for (const [section, keys] of [
+    ...Object.entries(HOST_SETTING_KEYS),
+    ...Object.entries(READ_ONLY_HOST_SETTING_KEYS),
+  ] as [keyof SettingsFile, Keys][]) {
     const value = file[section]
-    part[section] = keys === 'all' ? structuredClone(value) : pick(value as object, keys, true)
+    if (keys === 'all') {
+      part[section] = structuredClone(value)
+    } else {
+      const picked = structuredClone(pick(value as object, keys, true))
+      const existing = part[section]
+      part[section] =
+        typeof existing === 'object' && existing !== null
+          ? { ...(existing as Record<string, unknown>), ...picked }
+          : picked
+    }
   }
   const remote = part.remote as SettingsFile['remote']
-  part.remote = { ...remote, relay: remote.relay === 'kettu', relayChoice: remote.relay }
+  part.remote = {
+    ...remote,
+    relay: remote.relay,
+    ownRelayEnabled: remote.ownRelayEnabled,
+    relayChoice: remote.relay ? 'kettu' : remote.ownRelayEnabled ? 'own' : 'off',
+  }
   return part as unknown as HostSettingsPart
 }
 
 /** The host's remote section as a client keeps it, from a host of any version. */
-function remoteOf(part: HostSettingsPart['remote'] | undefined): SettingsFile['remote'] {
-  if (!part) return structuredClone(DEFAULT_SETTINGS.remote)
-  const { relayChoice, relay, ownRelay, ...rest } = part
-  const choice =
-    relayChoice === 'kettu' || relayChoice === 'own' || relayChoice === 'off'
-      ? relayChoice
-      : relay
-        ? 'kettu'
-        : 'off'
-  return { ...structuredClone(rest), relay: choice, ownRelay: ownRelay ?? null }
+function remoteOf(
+  part: HostSettingsPart['remote'] | undefined,
+  localPreference: string,
+): SettingsFile['remote'] {
+  if (!part)
+    return { ...structuredClone(DEFAULT_SETTINGS.remote), relayPreference: localPreference }
+  const { relayChoice, relay, relayRegions, ownRelay, ownRelayEnabled, ...rest } = part
+  const hasDual = ownRelayEnabled !== undefined
+  const official = hasDual
+    ? Boolean(relay)
+    : relayChoice === 'kettu'
+      ? true
+      : relayChoice === 'own' || relayChoice === 'off'
+        ? false
+        : Boolean(relay)
+  const ownOn = hasDual
+    ? ownRelayEnabled && Boolean(ownRelay)
+    : relayChoice === 'own' && Boolean(ownRelay)
+  const selectedRegions: string[] | null = Array.isArray(relayRegions)
+    ? [
+        ...new Set(relayRegions.filter((id): id is string => isRegionId(id) && id !== 'main')),
+      ].slice(0, MAX_REGIONS - 1)
+    : null
+  const direct = rest.direct
+    ? { ...structuredClone(rest.direct), web: rest.direct.web === true }
+    : structuredClone(DEFAULT_SETTINGS.remote.direct)
+  return {
+    ...structuredClone(rest),
+    direct,
+    relay: official,
+    relayRegions: selectedRegions && selectedRegions.length > 0 ? selectedRegions : null,
+    relayPreference: localPreference,
+    ownRelayEnabled: ownOn,
+    ownRelay: ownRelay ?? null,
+  }
+}
+
+/** The host's cloud section as a client keeps it, from a host of any version. */
+function cloudOf(part: HostSettingsPart['cloud'] | undefined): SettingsFile['cloud'] {
+  return typeof part?.enabled === 'boolean'
+    ? { enabled: part.enabled }
+    : structuredClone(DEFAULT_SETTINGS.cloud)
+}
+
+/** The host's computer use section as a client keeps it, from a host of any version. */
+function computerUseOf(
+  part: HostSettingsPart['computerUse'] | undefined,
+): SettingsFile['computerUse'] {
+  if (!part || typeof part.enabled !== 'boolean') {
+    return structuredClone(DEFAULT_SETTINGS.computerUse)
+  }
+  return {
+    enabled: part.enabled,
+    allowedApps: Array.isArray(part.allowedApps)
+      ? part.allowedApps.filter(isComputerApp).map((app) => ({ id: app.id, name: app.name }))
+      : [],
+    pauseOnUse:
+      typeof part.pauseOnUse === 'boolean'
+        ? part.pauseOnUse
+        : DEFAULT_SETTINGS.computerUse.pauseOnUse,
+    stopShortcut:
+      typeof part.stopShortcut === 'string' && isStopShortcut(part.stopShortcut)
+        ? part.stopShortcut
+        : DEFAULT_SETTINGS.computerUse.stopShortcut,
+    allowForeground:
+      typeof part.allowForeground === 'boolean'
+        ? part.allowForeground
+        : DEFAULT_SETTINGS.computerUse.allowForeground,
+    elevated: ELEVATED_MODES.includes(part.elevated as ElevatedMode)
+      ? part.elevated
+      : DEFAULT_SETTINGS.computerUse.elevated,
+  }
+}
+
+/** The host's diagnostics section as a client keeps it, from a host of any version. */
+function diagnosticsOf(
+  part: HostSettingsPart['diagnostics'] | undefined,
+): SettingsFile['diagnostics'] {
+  if (!part || typeof part !== 'object') return structuredClone(DEFAULT_SETTINGS.diagnostics)
+  const { verboseUntil } = part
+  return {
+    verboseUntil:
+      typeof verboseUntil === 'number' && Number.isFinite(verboseUntil) && verboseUntil >= 0
+        ? verboseUntil
+        : null,
+  }
 }
 
 /** A client's settings file with the host's part in place of its own. */
@@ -151,7 +285,14 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
   for (const [section, keys] of Object.entries(HOST_SETTING_KEYS) as [string, Keys][]) {
     const value = (part as unknown as Record<string, unknown>)[section]
     if (section === 'remote') {
-      next.remote = remoteOf(value as HostSettingsPart['remote'] | undefined)
+      next.remote = remoteOf(
+        value as HostSettingsPart['remote'] | undefined,
+        file.remote.relayPreference,
+      )
+      continue
+    }
+    if (section === 'diagnostics') {
+      next.diagnostics = diagnosticsOf(value as HostSettingsPart['diagnostics'] | undefined)
       continue
     }
     if (keys === 'all') {
@@ -164,7 +305,38 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
     const own = pick(next[section] as object, keys, false)
     next[section] = { ...own, ...(value as object) }
   }
+  next.cloud = cloudOf(part.cloud)
+  next.computerUse = computerUseOf(part.computerUse)
   return next as unknown as SettingsFile
+}
+
+/** Read-only host setting sections or keys touched by `patch`, which paired devices may not change. */
+export function readOnlyHostKeys(patch: Record<string, unknown>): string[] {
+  const touched: string[] = []
+  for (const [section, keys] of Object.entries(READ_ONLY_HOST_SETTING_KEYS) as [string, Keys][]) {
+    const value = patch[section]
+    if (value === undefined) continue
+    if (keys === 'all' || typeof value !== 'object' || value === null || Array.isArray(value)) {
+      touched.push(section)
+      continue
+    }
+    const entries = Object.entries(value as Record<string, unknown>).filter(
+      ([, v]) => v !== undefined,
+    )
+    const writable = hostKeys(section)
+    if (entries.length === 0) {
+      if (!writable) touched.push(section)
+      continue
+    }
+    const matched = entries.filter(([key]) => keys.includes(key)).map(([key]) => key)
+    if (matched.length === 0) continue
+    if (writable) {
+      for (const key of matched) touched.push(`${section}.${key}`)
+    } else {
+      touched.push(section)
+    }
+  }
+  return touched
 }
 
 /** A patch split into what the host keeps and what the client keeps; null for an empty side. */
@@ -179,7 +351,9 @@ export function splitSettingsPatch(patch: SettingsPatch): {
     const keys = hostKeys(section)
     if (keys === 'all') host[section] = value
     else if (!keys) client[section] = value
-    else {
+    else if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+      host[section] = value
+    } else {
       const kept = pick(value as object, keys, true)
       const rest = pick(value as object, keys, false)
       if (Object.keys(kept).length > 0) host[section] = kept
@@ -190,6 +364,35 @@ export function splitSettingsPatch(patch: SettingsPatch): {
     host: Object.keys(host).length > 0 ? (host as SettingsPatch) : null,
     client: Object.keys(client).length > 0 ? (client as SettingsPatch) : null,
   }
+}
+
+/** A finished recording's time span in Unix milliseconds, matching a `span` report range. */
+export interface RecordedSpan {
+  from: number
+  to: number
+}
+
+/**
+ * The host's live diagnostics state and which diagnostics actions this host supports. Turning
+ * debug mode on stays strictly local on the host computer itself and is never exposed remotely.
+ */
+export interface DiagnosticsStatus {
+  /** Active reproduction recording, or null when idle. */
+  recording: ReportRecording | null
+  /** Current debug mode status and open local debugging ports of this host. */
+  debug: DebugStatus
+  /** Whether this host supports starting and stopping a reproduction recording remotely. */
+  canRecord: boolean
+  /** Whether this host can delete detailed records while verbose logging is off. */
+  canClearVerbose: boolean
+  /** Whether this host can restart normally (exiting debug mode; never enabling it). */
+  canRestartNormally: boolean
+}
+
+/** Answer to `diagnostics.stopRecording`: updated diagnostics state and the recorded span, if any. */
+export interface DiagnosticsStopRecordingResult {
+  status: DiagnosticsStatus
+  span: RecordedSpan | null
 }
 
 /** A bundle built for an owner's device, or why there is none. */
@@ -220,6 +423,10 @@ export interface HostInfo extends AppInfo {
   thumbnails: boolean
   /** Choosing the owner's own relay, with `remote.useOwnRelay`; absent from hosts before it. */
   ownRelay?: boolean
+  /** Supporting independent official and own relay toggles; absent from older hosts. */
+  dualRelay?: boolean
+  /** Measuring official relay region latency and selecting host relay regions; absent from older hosts. */
+  relayMeasure?: boolean
   /**
    * Capturing a preview of one frame, one slide, or a document in one theme, as
    * `artifacts.partThumbnail`; absent from hosts before it.
@@ -232,6 +439,18 @@ export interface HostInfo extends AppInfo {
   pinnedModels?: boolean
   /** Listing a Windows host's drives, with `paths.drives`; absent from hosts before it. */
   drives?: boolean
+  /**
+   * Reading the host's computer use state (`computer.status` and read-only `computerUse` in
+   * `settings.get`), which the desktop app has and the daemon does not; absent from hosts before
+   * it.
+   */
+  computerUse?: boolean
+  /**
+   * Reaching the host's diagnostics (`diagnostics.verboseUntil` in settings, `diagnostics.status`,
+   * `diagnostics.clearVerbose`, `diagnostics.startRecording`, `diagnostics.stopRecording`,
+   * `diagnostics.restartNormally` and `diagnostics.changed` events); absent from hosts before it.
+   */
+  diagnostics?: boolean
   /**
    * What the host's agent host keeps of its artifacts beyond the versions, as its requests and
    * fields name them; absent from hosts before any of them.
@@ -251,7 +470,8 @@ export interface HostInfo extends AppInfo {
  * script the host serves its pages with reports their uncaught errors. `documentSheet`: comment
  * threads anchor on a document's blocks in its Markdown, and the page script passes on what the
  * document viewer reports of its layout. `repin`: `artifacts.repin`. `deleteComment`:
- * `artifacts.deleteComment`.
+ * `artifacts.deleteComment`. `deleteCommentMessage`: `artifacts.deleteCommentMessage` and
+ * per-message `n` / `sentAt` fields on `ArtifactComment`.
  */
 export const ARTIFACT_RECORDS = [
   'seen',
@@ -262,6 +482,7 @@ export const ARTIFACT_RECORDS = [
   'documentSheet',
   'repin',
   'deleteComment',
+  'deleteCommentMessage',
 ] as const
 export type ArtifactRecord = (typeof ARTIFACT_RECORDS)[number]
 
@@ -331,13 +552,15 @@ export interface HostAdminContract {
   'profiles.remove': { params: { agentId: string; profileId: string }; result: void }
   'profiles.setDefault': { params: { agentId: string; profileId: string | null }; result: void }
   'remote.status': { params: undefined; result: RemoteStatus }
-  /** Opens a pairing code whose progress goes to this device alone; null while remote access is off. */
+  /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.pair': { params: undefined; result: number | null }
+  /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.closePairing': { params: { codeId: number }; result: null }
+  /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.answerPairing': { params: { codeId: number; add: boolean; name: string }; result: null }
   /** The request of a device of the account that waits now, if any. */
   'remote.pendingDiscovery': { params: undefined; result: DiscoveryRequestEvent | null }
-  /** The first answer counts; `gone` when it was answered elsewhere, expired or closed. */
+  /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.answerDiscovery': {
     params: { requestId: number; add: boolean; name: string }
     result: 'gone' | null
@@ -348,12 +571,16 @@ export interface HostAdminContract {
    */
   'remote.addReverseHost': { params: ReverseHost; result: ReverseGrant | 'unsupported' }
   'remote.renameDevice': { params: { id: string; name: string }; result: 'not_renamed' | null }
+  /** A paired device may only remove itself (`id === calling deviceId`); other ids are forbidden. */
   'remote.removeDevice': { params: { id: string }; result: 'not_removed' | null }
   'remote.activity': { params: { id: string }; result: DeviceActivity[] }
+  /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.reset': { params: undefined; result: null }
   'remote.retryDirect': { params: undefined; result: null }
   'remote.retryRelay': { params: undefined; result: null }
-  /** The key goes to the host alone, which never answers with it. */
+  /** Measures latency to every available official relay region on the host. */
+  'remote.measureRelays': { params: undefined; result: null }
+  /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.useOwnRelay': { params: OwnRelayInput; result: OwnRelayCheck }
   'host.info': { params: undefined; result: HostInfo }
   'host.restart': { params: { process: 'agent' | 'terminal' }; result: null }
@@ -386,6 +613,22 @@ export interface HostAdminContract {
     result: UpdateStatus
   }
   'updates.dismiss': { params: undefined; result: null }
+  'updates.releaseNotes': { params: { version: string }; result: ReleaseNotes }
+  /** Read-only computer use status of the host (driver and system permissions). */
+  'computer.status': { params: undefined; result: ComputerUseStatus }
+  /** Current diagnostics state (recording, debug mode status and supported diagnostics actions). */
+  'diagnostics.status': { params: undefined; result: DiagnosticsStatus }
+  /** Starts recording steps to reproduce on the host; desktop hosts only. */
+  'diagnostics.startRecording': { params: undefined; result: DiagnosticsStatus }
+  /** Stops recording steps to reproduce and returns the recorded span; desktop hosts only. */
+  'diagnostics.stopRecording': { params: undefined; result: DiagnosticsStopRecordingResult }
+  /** Deletes detailed record log files on the host; refused while detailed records are on. */
+  'diagnostics.clearVerbose': { params: undefined; result: null }
+  /**
+   * Restarts the desktop app normally (leaving debug mode); takes no parameters and never enables
+   * debug mode.
+   */
+  'diagnostics.restartNormally': { params: undefined; result: null }
   'themes.get': { params: undefined; result: HostThemes }
   /** Installs a theme file the device read, named `file`, or names the theme it would replace. */
   'themes.add': {
@@ -462,6 +705,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'remote.reset': true,
   'remote.retryDirect': true,
   'remote.retryRelay': true,
+  'remote.measureRelays': true,
   'remote.useOwnRelay': true,
   'host.info': true,
   'host.restart': true,
@@ -484,6 +728,13 @@ const METHODS: Record<HostAdminMethod, true> = {
   'updates.restart': true,
   'updates.confirm': true,
   'updates.dismiss': true,
+  'updates.releaseNotes': true,
+  'computer.status': true,
+  'diagnostics.status': true,
+  'diagnostics.startRecording': true,
+  'diagnostics.stopRecording': true,
+  'diagnostics.clearVerbose': true,
+  'diagnostics.restartNormally': true,
   'themes.get': true,
   'themes.add': true,
   'themes.replace': true,
@@ -515,6 +766,7 @@ export type HostAdminEvent =
   | { type: 'remote.deviceJoined'; device: JoinedDevice; via: JoinedVia }
   | { type: 'sharing.changed'; status: SharingStatus }
   | { type: 'updates.changed'; status: UpdateStatus }
+  | { type: 'diagnostics.changed'; status: DiagnosticsStatus }
   | { type: 'themes.changed'; themes: HostThemes }
   | { type: 'attention'; attention: HostAttention }
 
@@ -535,6 +787,7 @@ const EVENTS: Record<HostAdminEvent['type'], true> = {
   'remote.deviceJoined': true,
   'sharing.changed': true,
   'updates.changed': true,
+  'diagnostics.changed': true,
   'themes.changed': true,
   attention: true,
 }

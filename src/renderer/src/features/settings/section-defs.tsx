@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import {
   AiBrain01Icon,
   Archive01Icon,
@@ -13,11 +13,9 @@ import {
   PaintBoardIcon,
   PieChartIcon,
   ServerStack02Icon,
-  Setting07Icon,
   Settings02Icon,
   Share08Icon,
   UserCircleIcon,
-  Wifi01Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -44,7 +42,6 @@ import { useAppInfo } from '@renderer/lib/use-app-info'
 import { useEntry, useFeature } from '@renderer/lib/features'
 import { agentName, awaitsPackage, harnessStatuses, usableAgents } from '@renderer/stores/agents'
 import { useAccountStore } from '@renderer/stores/account'
-import { useDebugStore } from '@renderer/stores/debug'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -52,15 +49,17 @@ import { loadHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useUpdatesStore } from '@renderer/stores/updates'
-import {
-  openAgentSettings,
-  openHarnessSettings,
-  openSettings,
-  openSettingsItem,
-} from '@renderer/stores/view'
+import { openAgentSettings, openHarnessSettings, openSettingsItem } from '@renderer/stores/view'
 import { useAgentHistoryRow } from '@renderer/features/agent-history/settings-row'
 import { pageRow } from '@renderer/features/sidebar/sidebar-pages'
-import { AboutHero, AutomaticUpdates, NewIssue, NoUpdates, UpdateRow } from './about-section'
+import {
+  AboutHero,
+  AutomaticUpdates,
+  NewIssue,
+  NoUpdates,
+  RefreshWebCache,
+  UpdateRow,
+} from './about-section'
 import { useIdleSessionRows } from './idle-sessions'
 import { useTrafficRows } from './traffic-rows'
 import { useAutoApproveRows } from './auto-approve'
@@ -73,6 +72,7 @@ import { usePluginChannelRows } from './plugin-channels'
 import { useIslandDescription } from './island-state'
 import { useStartedSessionRows } from './started-sessions'
 import { useWorkflowRows } from './workflow-settings'
+import { useBotSettingsRows } from './bot-settings'
 import {
   AgentListItem,
   AgentPage,
@@ -88,10 +88,8 @@ import {
 } from './harness-section'
 import { ArchivedSection } from './archived-section'
 import { BinKeepDays, RecycleBinPage } from './recycle-bin-section'
-import { useHostHasBin } from '@renderer/features/recycle-bin/support'
 import { CloudSwitchRow, OtherConnections } from './cloud-section'
 import { useCloudOffHere } from './use-cloud-off-here'
-import { DebugModeRow } from './debug-mode'
 import { FontFamily, FontsCard } from './font-family'
 import { ConsentRow, ConsentsState } from './artifacts-section'
 import { GroupNote } from './rows'
@@ -115,23 +113,7 @@ import {
   OtherAccountHosts,
   SelfRow,
 } from './hosts-section'
-import { DevicePage } from './remote-device'
-import { DirectPortField, FoundAddresses, OwnAddresses } from './remote-direct'
-import { DirectSwitch, DiscoverableSwitch } from './remote-relay'
-import { RelayCard, RelayNote } from './remote-relay-choice'
-import { relayInUse } from './relay-text'
-import {
-  AddDeviceButton,
-  DeviceRow,
-  HostNameField,
-  NoDevices,
-  PlainKeyNote,
-  RemoteSwitchRow,
-  ResetRemote,
-  StaleNote,
-  TerminalSwitch,
-} from './remote-section'
-import { deviceLine } from './remote-text'
+import { ClientRelayNodesCard, ClientRelayNodesMeasureButton } from './client-relay-nodes'
 import {
   AutoPublishSwitch,
   KettuSharingAccount,
@@ -143,6 +125,7 @@ import {
 } from './sharing-section'
 import { useLoginItemStatus } from './use-login-item'
 import { environmentText } from './environment-text'
+import { sendKeyDescription } from './send-key-text'
 import {
   AccountNote,
   AccountRow,
@@ -166,10 +149,6 @@ import {
   ColorMode,
   ConfirmLinks,
   ConversationWidth,
-  DataFolderActions,
-  DetailedRecords,
-  LogsFolderActions,
-  DataFolderText,
   DefaultAgent,
   EffortControl,
   FontSize,
@@ -187,12 +166,8 @@ import {
   OpenLinksIn,
   OutlineSummaries,
   PromptCacheDropNotice,
-  Proxy,
-  RecordSteps,
   ReduceMotion,
   RememberedSitesList,
-  RemoveAll,
-  ReportProblem,
   RunningSend,
   SendKey,
   ShellPicker,
@@ -201,7 +176,6 @@ import {
   TextSize,
   WorktreeLocation,
   WorktreePorts,
-  WebhookPort,
   Zoom,
 } from './sections'
 import { BrowserProfiles, SavedStateRow, SavedStatesEmpty } from './browser-data-rows'
@@ -210,8 +184,6 @@ import { useAllowedSites } from './allowed-sites'
 import { SidebarCard } from './sidebar-pages'
 import { ThemeTiles } from './theme-section'
 import { ClearRecord, FromComputer, LogRow, SidebarEnd, SyncLogs } from './usage-section'
-import { StorageRow } from './storage-rows'
-import { OpenBackupSettings } from './backup-rows'
 import { BrowserNameField, ForgetHost, OtherWebHosts, WebHostRow } from './web-host-section'
 
 // The sections of the Settings page as data, so search and the match counts read the same rows
@@ -224,6 +196,7 @@ function group(id: string, label: string, extra?: Omit<GroupDef, 'id' | 'label'>
 export function useGeneralSection(): SectionDef {
   const { t } = useTranslation('settings')
   const input = group('input', t('general.groups.input'))
+  const sendKey = useSettingsStore((s) => s.settings.general.sendKey)
   // Devices reach the computer only while Kettu runs, so remote access holds it on.
   const remoteOn = useSettingsStore((s) => s.settings.remote.enabled)
   const sessions = group('sessions', t('general.groups.sessions'), {
@@ -263,6 +236,7 @@ export function useGeneralSection(): SectionDef {
       {
         id: 'send-key',
         setting: 'general.send-key',
+        description: sendKeyDescription(t, sendKey),
         group: input,
         render: () => <SendKey />,
       },
@@ -880,6 +854,7 @@ export function useAgentsSection(): SectionDef {
   const sandboxOn = useEntry('settings.sandbox')
   const startedRows = useStartedSessionRows()
   const workflowRows = useWorkflowRows()
+  const botRows = useBotSettingsRows()
   // The footer goes under the list, so the workflow groups after it keep their own notes.
   const list: GroupDef =
     agents.length === 0
@@ -955,6 +930,7 @@ export function useAgentsSection(): SectionDef {
       },
       ...startedRows,
       ...workflowRows,
+      ...botRows,
     ],
     itemPage: (agentId) => <AgentPage agentId={agentId as AgentId} />,
   }
@@ -1264,120 +1240,13 @@ export function useBrowserSection(): SectionDef {
   }
 }
 
-export function useAdvancedSection(): SectionDef {
-  const { t } = useTranslation('settings')
-  const onHost = useHostContext()
-  const { hostId } = useHostScope()
-  const debugOn = useDebugStore((s) => s.status.on)
-  const data = group('data', t('advanced.groups.data'))
-  const webhooksOn = useEntry('settings.webhookPort')
-  // Huli: a host older than the recycle bin clears its list for good.
-  const binOn = useHostHasBin(hostId)
-  return {
-    id: 'advanced',
-    title: t('sections.advanced'),
-    description: t('pages.advanced', onHost),
-    icon: Setting07Icon,
-    rows: [
-      {
-        id: 'proxy',
-        setting: 'advanced.proxy',
-        group: group('network', t('advanced.groups.network')),
-        layout: 'block',
-        render: (text) => <Proxy label={text} />,
-      },
-      ...(webhooksOn
-        ? [
-            {
-              id: 'webhook-port',
-              setting: 'advanced.webhook-port',
-              group: group('network', t('advanced.groups.network')),
-              render: () => <WebhookPort />,
-            } satisfies RowDef,
-          ]
-        : []),
-      {
-        id: 'report',
-        setting: 'advanced.report',
-        group: data,
-        render: () => <ReportProblem />,
-      },
-      // The log files and their switch are this computer's; a host elsewhere keeps its own.
-      ...(isWeb || hostId !== null
-        ? []
-        : ([
-            {
-              id: 'logs',
-              setting: 'advanced.logs',
-              group: data,
-              render: () => <LogsFolderActions />,
-            },
-            {
-              id: 'record-steps',
-              setting: 'advanced.record-steps',
-              group: data,
-              render: () => <RecordSteps />,
-            },
-            {
-              id: 'detailed-records',
-              setting: 'advanced.detailed-records',
-              group: data,
-              render: () => <DetailedRecords label={t('advanced.detailedRecords.name')} />,
-            },
-            {
-              id: 'debug-mode',
-              setting: 'advanced.debug-mode',
-              description: debugOn
-                ? t('advanced.debugMode.descriptionOn')
-                : t('advanced.debugMode.description'),
-              group: data,
-              layout: 'block' as const,
-              render: (text: ReactNode) => <DebugModeRow text={text} />,
-            },
-          ] satisfies RowDef[])),
-      {
-        id: 'data-folder',
-        setting: 'advanced.data-folder',
-        rich: <DataFolderText />,
-        group: data,
-        render: () => <DataFolderActions />,
-      },
-      {
-        id: 'storage',
-        setting: 'advanced.storage',
-        group: data,
-        layout: 'block' as const,
-        render: (text: ReactNode) => <StorageRow text={text} />,
-      },
-      // Huli: the daily backup, this computer's, on a page of its own beside the storage.
-      ...(isWeb || hostId !== null
-        ? []
-        : [
-            {
-              id: 'backup',
-              setting: 'advanced.backup' as const,
-              group: data,
-              render: () => <OpenBackupSettings />,
-              open: () => openSettings('backup'),
-            },
-          ]),
-      {
-        id: 'remove-sessions',
-        setting: 'advanced.remove-sessions',
-        ...(binOn ? {} : { description: t('advanced.removeSessions.descriptionForGood') }),
-        group: group('danger', t('advanced.groups.danger')),
-        render: () => <RemoveAll />,
-      },
-    ],
-  }
-}
-
 export function useAboutSection(): SectionDef {
   const { t } = useTranslation('settings')
   const status = useUpdatesStore((s) => s.status)
   const info = useAppInfo()
   // A host whose Kettu Settings cannot update, as the daemon's, says so in the row.
   const updatable = useHostHas('updates')
+  const web = group('web', t('about.groups.web'))
   const updates = group('updates', t('about.groups.updates'))
   const contact = group('contact', t('about.groups.contact'))
   return {
@@ -1387,6 +1256,16 @@ export function useAboutSection(): SectionDef {
     icon: InformationCircleIcon,
     hero: <AboutHero info={info} />,
     rows: [
+      ...(isWeb
+        ? ([
+            {
+              id: 'web-cache',
+              setting: 'about.web-cache',
+              group: web,
+              render: () => <RefreshWebCache />,
+            },
+          ] satisfies RowDef[])
+        : []),
       {
         id: 'update',
         setting: 'about.update',
@@ -1469,8 +1348,21 @@ export function useRecycleBinSection(): SectionDef {
 function useWebHostsSection(): SectionDef {
   const { t } = useTranslation('settings')
   const host = useWebHostStore((s) => s.host)
+  const relayNodes = useWebHostStore((s) => s.relayNodes)
+  const setRelayPreference = useWebHostStore((s) => s.setRelayPreference)
+  const measureRelays = useWebHostStore((s) => s.measureRelays)
   const name = host?.name ?? ''
   const online = host?.connection.state === 'online'
+  const showRelayNodes =
+    isHosted && relayNodes !== null && (relayNodes.official.length > 0 || relayNodes.own.length > 0)
+  const relayNodesGroup = showRelayNodes
+    ? group('relay-nodes', t('hosts.relayNodes.group'), {
+        actions: measureRelays ? (
+          <ClientRelayNodesMeasureButton onMeasure={measureRelays} />
+        ) : undefined,
+        note: <GroupNote>{t('hosts.relayNodes.note')}</GroupNote>,
+      })
+    : null
   return {
     id: 'hosts',
     title: t('sections.hosts'),
@@ -1495,6 +1387,24 @@ function useWebHostsSection(): SectionDef {
         layout: 'custom',
         render: () => (host ? <WebHostRow host={host} /> : <HostsLoading />),
       },
+      ...(showRelayNodes && relayNodesGroup
+        ? ([
+            {
+              id: 'relay-nodes',
+              setting: 'hosts.relay-nodes',
+              group: relayNodesGroup,
+              layout: 'custom' as const,
+              render: () => (
+                <ClientRelayNodesCard
+                  nodes={relayNodes}
+                  onSelect={(next) => {
+                    setRelayPreference?.(next)
+                  }}
+                />
+              ),
+            },
+          ] satisfies RowDef[])
+        : []),
       {
         id: 'device-name',
         setting: 'hosts.device-name',
@@ -1540,6 +1450,7 @@ export function useHostsSection(): SectionDef {
 function useDesktopHostsSection(): SectionDef {
   const { t } = useTranslation('settings')
   const status = useHostsStore((s) => s.status)
+  const relayPreference = useSettingsStore((s) => s.settings.remote.relayPreference)
   const discovered = useDiscoveredHosts()
   const cloudOff = useCloudOff()
   // Read when Settings opens: the computer's model is read only then.
@@ -1604,6 +1515,30 @@ function useDesktopHostsSection(): SectionDef {
       render: () => <HostsLoading />,
     })
   }
+  const relayNodes = status?.relayNodes
+  if (relayNodes && (relayNodes.official.length > 0 || relayNodes.own.length > 0)) {
+    const relayNodesGroup = group('relay-nodes', t('hosts.relayNodes.group'), {
+      actions: (
+        <ClientRelayNodesMeasureButton onMeasure={() => window.kettu.hosts.measureRelays()} />
+      ),
+      note: <GroupNote>{t('hosts.relayNodes.note')}</GroupNote>,
+    })
+    rows.push({
+      id: 'relay-nodes',
+      setting: 'hosts.relay-nodes',
+      group: relayNodesGroup,
+      layout: 'custom',
+      render: () => (
+        <ClientRelayNodesCard
+          nodes={relayNodes}
+          preference={relayPreference}
+          onSelect={async (next) => {
+            await window.kettu.settings.update({ remote: { relayPreference: next } })
+          }}
+        />
+      ),
+    })
+  }
   const account = group('account-hosts', t('hosts.account.group'), {
     actions: <AccountHostsActions signedOut={discovered?.state === 'signed_out'} />,
     note: <GroupNote>{t('hosts.account.note')}</GroupNote>,
@@ -1658,171 +1593,7 @@ function useDesktopHostsSection(): SectionDef {
   }
 }
 
-export function useRemoteSection(): SectionDef {
-  const { t } = useTranslation('settings')
-  const onHost = useHostContext()
-  const { useSettingsStore, useRemoteStore } = useHostScope()
-  const enabled = useSettingsStore((s) => s.settings.remote.enabled)
-  const relayChoice = useSettingsStore((s) => s.settings.remote.relay)
-  const status = useRemoteStore((s) => s.status)
-  const resettable = useHostHas('remoteReset')
-  // Finding this computer and the relay are the account's, so self-hosted it shows neither.
-  const cloudOff = useCloudOffHere()
-  const state = group('status', t('remote.switch'), {
-    unlabeled: true,
-    note: enabled && <PlainKeyNote />,
-  })
-  const switchRow: RowDef = {
-    id: 'remote',
-    setting: 'remote.remote',
-    params: onHost,
-    group: state,
-    layout: 'custom',
-    render: () => <RemoteSwitchRow />,
-  }
-  const base = {
-    id: 'remote' as const,
-    title: t('sections.remote'),
-    description: t('pages.remote', onHost),
-    icon: Wifi01Icon,
-    itemPage: (id: string) => <DevicePage id={id} />,
-  }
-  const devices = status?.devices ?? []
-  const online = status?.online ?? []
-  const list = group('devices', t('remote.devices.group'), {
-    count: devices.length > 0 ? devices.length : undefined,
-    actions: devices.length > 0 && <AddDeviceButton disabled={!enabled} />,
-    note: enabled ? (
-      <StaleNote />
-    ) : (
-      <>
-        <StaleNote />
-        <GroupNote>{t('remote.devices.addOff')}</GroupNote>
-      </>
-    ),
-  })
-  const deviceRows: RowDef[] = [
-    ...devices.map((device): RowDef => ({
-      id: device.id,
-      setting: 'remote.devices',
-      item: { name: device.name, description: deviceLine(t, device) },
-      group: list,
-      layout: 'custom',
-      render: () => <DeviceRow device={device} online={online.includes(device.id)} />,
-      open: () => openSettingsItem('remote', device.id),
-    })),
-    {
-      id: 'add-device',
-      setting: 'remote.add-device',
-      group: list,
-      layout: devices.length === 0 ? 'custom' : undefined,
-      searchOnly: devices.length > 0,
-      render: () => (devices.length === 0 ? <NoDevices /> : null),
-    },
-  ]
-  // Off, the devices are still listed to rename and remove; only adding one waits.
-  if (!enabled)
-    return { ...base, rows: devices.length > 0 ? [switchRow, ...deviceRows] : [switchRow] }
-  const direct = group('direct', t('remote.direct.group'))
-  // The card draws its rows itself, since the choice decides which rows follow it.
-  const relayGroup = group('relay', t('remote.relay.group'), {
-    note: <RelayNote />,
-    card: () => <RelayCard />,
-  })
-  const permissions = group('permissions', t('remote.groups.permissions'))
-  const rows: RowDef[] = [
-    switchRow,
-    {
-      id: 'host-name',
-      setting: 'remote.host-name',
-      params: onHost,
-      group: state,
-      render: () => <HostNameField label={t('remote.hostName.name', onHost)} />,
-    },
-    ...deviceRows,
-    {
-      id: 'relay',
-      setting: 'remote.relay',
-      params: onHost,
-      group: relayGroup,
-      render: () => null,
-    },
-    ...(relayChoice === 'kettu' && !cloudOff
-      ? [
-          {
-            id: 'relay-regions',
-            setting: 'remote.relay-regions',
-            group: relayGroup,
-            // Drawn by the relay's card, under the Relay row.
-            searchOnly: true,
-            render: () => null,
-          } satisfies RowDef,
-        ]
-      : []),
-    {
-      id: 'direct',
-      setting: 'remote.direct',
-      description: t(
-        relayInUse(status) && (!cloudOff || relayChoice === 'own')
-          ? 'remote.direct.descriptionFree'
-          : 'remote.direct.description',
-      ),
-      group: direct,
-      render: () => <DirectSwitch label={t('remote.direct.name')} />,
-    },
-    {
-      id: 'direct-port',
-      setting: 'remote.direct-port',
-      group: direct,
-      render: () => <DirectPortField label={t('remote.direct.port.name')} />,
-    },
-    {
-      id: 'direct-found',
-      setting: 'remote.direct-found',
-      params: onHost,
-      group: direct,
-      layout: 'block',
-      render: (text) => <FoundAddresses text={text} />,
-    },
-    {
-      id: 'direct-own',
-      setting: 'remote.direct-own',
-      group: direct,
-      layout: 'block',
-      render: (text) => <OwnAddresses text={text} />,
-    },
-    {
-      id: 'terminal',
-      setting: 'remote.terminal',
-      params: onHost,
-      group: permissions,
-      render: () => <TerminalSwitch label={t('remote.terminal.name')} />,
-    },
-    ...(cloudOff
-      ? []
-      : [
-          {
-            id: 'discoverable',
-            setting: 'remote.discoverable',
-            params: onHost,
-            // Only the Kettu relay names this computer to the account; dimmed, it says so.
-            description: relayChoice === 'own' ? t('remote.relay.onlyKettu') : undefined,
-            group: permissions,
-            render: () => <DiscoverableSwitch label={t('remote.discoverable.name')} />,
-          } satisfies RowDef,
-        ]),
-  ]
-  if (resettable !== false) {
-    rows.push({
-      id: 'reset',
-      setting: 'remote.reset',
-      params: onHost,
-      group: group('danger', t('remote.groups.danger')),
-      render: () => <ResetRemote />,
-    })
-  }
-  return { ...base, rows }
-}
+export { useRemoteSection } from './remote-section-def'
 
 /** Each published artifact's title, read while there are published pages to name. */
 function usePublishedTitles(some: boolean): ReadonlyMap<string, string> {

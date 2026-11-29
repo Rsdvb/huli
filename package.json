@@ -158,7 +158,8 @@
       "@expo/serve-sim@0.13.3": "patches/@expo__serve-sim@0.13.3.patch",
       "@shadcn/react@0.3.1": "patches/@shadcn__react@0.3.1.patch",
       "streamdown@2.7.1": "patches/streamdown@2.7.1.patch",
-      "pdfjs-dist@6.5.438": "patches/pdfjs-dist@6.5.438.patch"
+      "pdfjs-dist@6.5.438": "patches/pdfjs-dist@6.5.438.patch",
+      "@xterm/addon-webgl@0.19.0": "patches/@xterm__addon-webgl@0.19.0.patch"
     }
   },
   "optionalDependencies": {

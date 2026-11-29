@@ -18,6 +18,11 @@ interface SentCommand {
 class FakeDebugger extends EventEmitter {
   private attached = false
   readonly commands: SentCommand[] = []
+  attachCount = 0
+  detachCount = 0
+  commandHandler:
+    ((method: string, params: Record<string, unknown>) => Promise<unknown> | unknown) | null = null
+  private readonly pendingRejects = new Set<(error: Error) => void>()
 
   isAttached(): boolean {
     return this.attached
@@ -25,13 +30,55 @@ class FakeDebugger extends EventEmitter {
 
   attach(): void {
     this.attached = true
+    this.attachCount += 1
+  }
+
+  detach(): void {
+    this.attached = false
+    this.detachCount += 1
+    // Mirror real Electron: detach rejects in-flight commands while preserving message listeners.
+    for (const reject of [...this.pendingRejects]) {
+      reject(new Error('target closed while handling command'))
+    }
+    this.pendingRejects.clear()
   }
 
   async sendCommand(method: string, params: Record<string, unknown> = {}): Promise<unknown> {
     this.commands.push({ method, params })
+    if (!this.attached) throw new Error('Debugger is not attached to the tab with id.')
+    if (this.commandHandler) {
+      const result = this.commandHandler(method, params)
+      if (result !== undefined) {
+        return new Promise((resolve, reject) => {
+          this.pendingRejects.add(reject)
+          Promise.resolve(result).then(
+            (value) => {
+              this.pendingRejects.delete(reject)
+              resolve(value)
+            },
+            (error) => {
+              this.pendingRejects.delete(reject)
+              reject(error)
+            },
+          )
+        })
+      }
+    }
     if (method === 'Accessibility.getFullAXTree') return { nodes: [] }
     if (method === 'Page.getFrameTree') return { frameTree: { frame: { id: 'f1' } } }
     if (method === 'Page.createIsolatedWorld') return { executionContextId: 42 }
+    if (method === 'Page.getLayoutMetrics') {
+      return {
+        cssVisualViewport: { clientWidth: 1280, clientHeight: 800 },
+        cssContentSize: { width: 1280, height: 1600 },
+      }
+    }
+    if (method === 'Runtime.evaluate') {
+      if (params.expression === 'window.devicePixelRatio') return { result: { value: 2 } }
+      if (params.expression === 'globalThis') return { result: { objectId: 'global-1' } }
+      return { result: { value: '' } }
+    }
+    if (method === 'Runtime.callFunctionOn') return { result: { value: 'ok' } }
     return {}
   }
 }
@@ -55,9 +102,20 @@ class FakeWebContents extends EventEmitter {
   private url = ''
   private title = ''
   private destroyed = false
+  private crashed = false
+  private loading = false
   private zoomFactor = 1
   readonly loadUrls: string[] = []
+  readonly events: string[] = []
+  throttling: boolean[] = []
   reloadCount = 0
+  frameCallback: ((image: unknown, dirtyRect: unknown) => void) | null = null
+  captureHandler:
+    | ((
+        rect?: unknown,
+      ) => Promise<{ isEmpty(): boolean; toDataURL(): string; toBitmap?(): Buffer }>)
+    | null = null
+  executeHandler: ((code: string) => Promise<unknown>) | null = null
 
   getURL(): string {
     return this.url
@@ -76,18 +134,76 @@ class FakeWebContents extends EventEmitter {
   }
 
   isCrashed(): boolean {
-    return false
+    return this.crashed
+  }
+
+  setCrashed(crashed: boolean): void {
+    this.crashed = crashed
+  }
+
+  isLoading(): boolean {
+    return this.loading
+  }
+
+  setLoading(loading: boolean): void {
+    this.loading = loading
   }
 
   getZoomFactor(): number {
     return this.zoomFactor
   }
 
-  setBackgroundThrottling(): void {}
+  setBackgroundThrottling(allowed: boolean): void {
+    this.throttling.push(allowed)
+    this.events.push(`throttle:${allowed}`)
+  }
+
   setWindowOpenHandler(): void {}
   stop(): void {}
   reload(): void {
     this.reloadCount += 1
+  }
+
+  invalidate(): void {
+    this.events.push('invalidate')
+  }
+
+  beginFrameSubscription(
+    onlyDirtyOrCallback: boolean | ((image: unknown, dirtyRect: unknown) => void),
+    maybeCallback?: (image: unknown, dirtyRect: unknown) => void,
+  ): void {
+    this.events.push('beginFrameSubscription')
+    this.frameCallback =
+      typeof onlyDirtyOrCallback === 'function' ? onlyDirtyOrCallback : (maybeCallback ?? null)
+  }
+
+  endFrameSubscription(): void {
+    this.events.push('endFrameSubscription')
+    this.frameCallback = null
+  }
+
+  async capturePage(
+    rect?: unknown,
+  ): Promise<{ isEmpty(): boolean; toDataURL(): string; toBitmap(): Buffer }> {
+    this.events.push(rect ? 'capturePage:rect' : 'capturePage:full')
+    if (this.captureHandler) {
+      const result = await this.captureHandler(rect)
+      return {
+        ...result,
+        toBitmap: result.toBitmap ?? (() => Buffer.from('STILL')),
+      }
+    }
+    return {
+      isEmpty: () => false,
+      toDataURL: () => 'data:image/png;base64,STILL',
+      toBitmap: () => Buffer.from('STILL'),
+    }
+  }
+
+  async executeJavaScript(code: string): Promise<unknown> {
+    this.events.push('executeJavaScript')
+    if (this.executeHandler) return this.executeHandler(code)
+    return true
   }
 
   async loadURL(url: string): Promise<void> {
@@ -127,6 +243,7 @@ class FakeWebContentsView {
 
   setVisible(visible: boolean): void {
     this.visible = visible
+    this.webContents.events.push(`setVisible:${visible}`)
   }
 }
 
@@ -158,6 +275,9 @@ vi.mock('electron', () => ({
 
 const overlayDismissCalls: number[] = []
 const overlaySentEvents: unknown[] = []
+let overlayCovers = false
+const overlayShowStillCalls: string[] = []
+const overlayDropStillCalls: number[] = []
 
 vi.mock('./overlay', () => ({
   PageOverlay: class {
@@ -167,12 +287,15 @@ vi.mock('./overlay', () => ({
     }
     move(): void {}
     covers(): boolean {
-      return false
+      return overlayCovers
     }
-    async showStill(): Promise<boolean> {
-      return false
+    async showStill(image: string): Promise<boolean> {
+      overlayShowStillCalls.push(image)
+      return true
     }
-    dropStill(): void {}
+    dropStill(): void {
+      overlayDropStillCalls.push(Date.now())
+    }
     hide(): void {
       this.sessionId = null
     }
@@ -209,7 +332,10 @@ if (!process.versions.chrome) {
   Object.defineProperty(process.versions, 'chrome', { value: '152.0.0.0', configurable: true })
 }
 
-const { BrowserViews } = await import('./views')
+const { BrowserViews, CAPTURE_TIMEOUT_MS, THAW_FRAME_TIMEOUT_MS, THAW_PAINT_TIMEOUT_MS } =
+  await import('./views')
+const { ACTION_CALL_TIMEOUT_MS, NAVIGATION_CALL_TIMEOUT_MS, SCREENSHOT_CALL_TIMEOUT_MS } =
+  await import('./cdp')
 const { BrowserTools } = await import('./tools')
 
 const TALL_PANE: BrowserBounds = { x: 400, y: 64, width: 780, height: 920, radius: 10 }
@@ -256,6 +382,9 @@ beforeEach(() => {
   createdViews.length = 0
   overlayDismissCalls.length = 0
   overlaySentEvents.length = 0
+  overlayCovers = false
+  overlayShowStillCalls.length = 0
+  overlayDropStillCalls.length = 0
 })
 
 describe('BrowserViews desktop full-height layout & viewport modes (#2764)', () => {
@@ -676,9 +805,10 @@ describe('BrowserViews.openLink session tab reuse and creation (#2858)', () => {
   })
 })
 
-function makeToolsHarness() {
+function makeToolsHarness(options?: { bounds?: BrowserBounds; originWaitMs?: number }) {
   const states: BrowserState[] = []
   const opened: string[] = []
+  const originRequests: { id: number; sessionId: string; origin: string }[] = []
   const fakeWindow = {
     isDestroyed: () => false,
     contentView: { addChildView: vi.fn(), removeChildView: vi.fn() },
@@ -688,15 +818,19 @@ function makeToolsHarness() {
   const views = new BrowserViews({
     window: () => fakeWindow as never,
     send: (state) => states.push(state),
+    dialogOpened: (tabId, type, accepted) => toolsRef.current?.dialogOpened(tabId, type, accepted),
     control: (sessionId) => toolsRef.current?.control(sessionId) ?? IDLE_CONTROL,
     isInjecting: (tabId) => toolsRef.current?.isInjecting(tabId) ?? false,
     created: (tabId, contents) => toolsRef.current?.watch(tabId, contents),
+    reattached: (tabId, contents) => toolsRef.current?.reattached(tabId, contents),
     closed: (tabId) => toolsRef.current?.forgetTab(tabId),
     ended: (sessionId) => toolsRef.current?.forget(sessionId),
     agentTabClosed: (sessionId) => toolsRef.current?.agentTabClosed(sessionId),
     panelClosed: (sessionId) => {
       toolsRef.current?.releaseTakeover(sessionId)
     },
+    originAsked: (request) => originRequests.push(request),
+    ...(options?.originWaitMs !== undefined ? { originWaitMs: options.originWaitMs } : {}),
     settings: () => ({ appearance: { zoom: 1 } }) as never,
     themes: () => ({}) as never,
     origins: {
@@ -712,9 +846,9 @@ function makeToolsHarness() {
   })
   toolsRef.current = tools
   views.show('s1')
-  views.setBounds('s1', WIDE_PANE)
+  views.setBounds('s1', options?.bounds ?? WIDE_PANE)
   const latestState = () => states.at(-1)
-  return { views, tools, states, opened, latestState }
+  return { views, tools, states, opened, originRequests, latestState }
 }
 
 /** Starts a tool call and waits until it enters SurfaceControls' waiting state (waiting(true)). */
@@ -1147,5 +1281,647 @@ describe('BrowserViews element annotation mode (#1812)', () => {
       true,
     )
     expect(await views.setAnnotate('s1', true)).toBe(false)
+  })
+})
+
+describe('BrowserViews freeze and thaw anti-flash lifecycle (#3106)', () => {
+  function deferred<T>() {
+    let resolve!: (value: T) => void
+    let reject!: (reason?: unknown) => void
+    const promise = new Promise<T>((res, rej) => {
+      resolve = res
+      reject = rej
+    })
+    return { promise, resolve, reject }
+  }
+
+  it('warms a fresh compositor frame before showing the view and unsubscribes only after setVisible(true)', async () => {
+    const { views } = makeHarness()
+    views.show('s1')
+    views.setBounds('s1', WIDE_PANE)
+    views.navigate('s1', 'https://example.com/video')
+    const view = createdViews.at(-1)!
+
+    // 1. 冻结：截屏后关闭后台节流再隐藏视图，避免短暂覆盖时页面被后台节流。
+    view.webContents.events.length = 0
+    const still = await views.freeze('s1')
+    expect(still).toBe('data:image/png;base64,STILL')
+    expect(view.visible).toBe(false)
+    expect(view.webContents.events).toEqual([
+      'capturePage:full',
+      'throttle:false',
+      'setVisible:false',
+    ])
+
+    // 2. 解冻：先订阅帧并在隐藏状态下触发重绘；在首帧到达前不得提前 setVisible(true)。
+    const microCapture = deferred<{ isEmpty(): boolean; toDataURL(): string }>()
+    const paintConfirm = deferred<boolean>()
+    view.webContents.captureHandler = () => microCapture.promise
+    view.webContents.executeHandler = () => paintConfirm.promise
+    view.webContents.events.length = 0
+
+    let thawed = false
+    const thawPromise = views.thaw('s1').then(() => {
+      thawed = true
+    })
+    await Promise.resolve()
+
+    expect(view.visible).toBe(false)
+    expect(view.webContents.frameCallback).not.toBeNull()
+    expect(view.webContents.events).toEqual([
+      'beginFrameSubscription',
+      'invalidate',
+      'capturePage:rect',
+    ])
+
+    // 模拟合成器提交首帧：必须先 setVisible(true) 恢复显示并恢复后台节流，再结束帧订阅。
+    view.webContents.frameCallback?.({}, { x: 0, y: 0, width: 100, height: 100 })
+    await Promise.resolve()
+    await Promise.resolve()
+
+    expect(view.visible).toBe(true)
+    expect(thawed).toBe(false)
+    const showIdx = view.webContents.events.indexOf('setVisible:true')
+    const endSubIdx = view.webContents.events.indexOf('endFrameSubscription')
+    const execIdx = view.webContents.events.indexOf('executeJavaScript')
+    expect(showIdx).toBeGreaterThan(-1)
+    expect(endSubIdx).toBeGreaterThan(showIdx)
+    expect(execIdx).toBeGreaterThan(endSubIdx)
+    expect(view.webContents.throttling.at(-1)).toBe(true)
+
+    // 页面完成一帧 rAF 提交后，thaw Promise 才结束，渲染进程此时安全撤掉 .kp-view__still。
+    paintConfirm.resolve(true)
+    await thawPromise
+    expect(thawed).toBe(true)
+  })
+
+  it('completes thaw promptly on static pages via 1x1 capturePage without waiting for timeout', async () => {
+    const { views } = makeHarness()
+    views.show('s1')
+    views.setBounds('s1', WIDE_PANE)
+    views.navigate('s1', 'https://example.com/static')
+    const view = createdViews.at(-1)!
+
+    expect(await views.freeze('s1')).toBe('data:image/png;base64,STILL')
+
+    const microCapture = deferred<{ isEmpty(): boolean; toDataURL(): string }>()
+    view.webContents.captureHandler = () => microCapture.promise
+    view.webContents.events.length = 0
+
+    const thawPromise = views.thaw('s1')
+    await Promise.resolve()
+    expect(view.visible).toBe(false)
+
+    // 静止页面未触发 beginFrameSubscription 回调，但 1x1 capturePage 确认表面就绪。
+    microCapture.resolve({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,PX' })
+    await thawPromise
+
+    expect(view.visible).toBe(true)
+    expect(view.webContents.events.indexOf('setVisible:true')).toBeLessThan(
+      view.webContents.events.indexOf('endFrameSubscription'),
+    )
+  })
+
+  it('falls back cleanly after bounded timeouts when a page stalls and never hangs thaw()', async () => {
+    vi.useFakeTimers()
+    try {
+      const { views } = makeHarness()
+      views.show('s1')
+      views.setBounds('s1', WIDE_PANE)
+      views.navigate('s1', 'https://example.com/stalled')
+      const view = createdViews.at(-1)!
+
+      expect(await views.freeze('s1')).toBe('data:image/png;base64,STILL')
+
+      // 模拟卡死页面：帧订阅不回调、capturePage 永不返回、executeJavaScript 永不返回。
+      view.webContents.captureHandler = () => new Promise(() => {})
+      view.webContents.executeHandler = () => new Promise(() => {})
+
+      let done = false
+      const thawPromise = views.thaw('s1').then(() => {
+        done = true
+      })
+
+      await vi.advanceTimersByTimeAsync(THAW_FRAME_TIMEOUT_MS - 1)
+      expect(view.visible).toBe(false)
+      expect(done).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(1)
+      expect(view.visible).toBe(true)
+      expect(done).toBe(false)
+
+      await vi.advanceTimersByTimeAsync(THAW_PAINT_TIMEOUT_MS)
+      await thawPromise
+      expect(done).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('aborts an in-flight thaw and reuses the cached still if freeze() is called again mid-thaw', async () => {
+    const { views } = makeHarness()
+    views.show('s1')
+    views.setBounds('s1', WIDE_PANE)
+    views.navigate('s1', 'https://example.com/race')
+    const view = createdViews.at(-1)!
+
+    const firstStill = await views.freeze('s1')
+    expect(firstStill).toBe('data:image/png;base64,STILL')
+    expect(view.visible).toBe(false)
+
+    // 启动解冻并暂停在等待帧阶段。
+    view.webContents.captureHandler = () => new Promise(() => {})
+    view.webContents.events.length = 0
+    const thawPromise = views.thaw('s1')
+    await Promise.resolve()
+    expect(view.webContents.frameCallback).not.toBeNull()
+
+    // 解冻未完成时新浮层再次触发 freeze()：应取消在途解冻、不调用 setVisible(true)，并复用截图。
+    const secondStill = await views.freeze('s1')
+    await thawPromise
+
+    expect(secondStill).toBe(firstStill)
+    expect(view.visible).toBe(false)
+    expect(view.webContents.events).toContain('endFrameSubscription')
+    expect(view.webContents.events).not.toContain('setVisible:true')
+  })
+
+  it('drops a stale freeze() if thaw() or hide() runs while capturePage() is still pending', async () => {
+    const { views } = makeHarness()
+    views.show('s1')
+    views.setBounds('s1', WIDE_PANE)
+    views.navigate('s1', 'https://example.com/slow-capture')
+    const view = createdViews.at(-1)!
+
+    const pendingCapture = deferred<{ isEmpty(): boolean; toDataURL(): string }>()
+    view.webContents.captureHandler = () => pendingCapture.promise
+
+    const freezePromise = views.freeze('s1')
+    await Promise.resolve()
+
+    // 截屏尚未完成时浮层已关闭并调用 thaw()：待截屏返回后不得再隐藏视图。
+    await views.thaw('s1')
+    pendingCapture.resolve({ isEmpty: () => false, toDataURL: () => 'data:image/png;base64,LATE' })
+    expect(await freezePromise).toBeNull()
+    expect(view.visible).toBe(true)
+  })
+
+  it('resolves thaw() safely without throwing when the tab closes or crashes mid-thaw', async () => {
+    const { views } = makeHarness()
+    views.show('s1')
+    views.setBounds('s1', WIDE_PANE)
+    views.navigate('s1', 'https://example.com/closing')
+    const view = createdViews.at(-1)!
+
+    expect(await views.freeze('s1')).toBe('data:image/png;base64,STILL')
+    view.webContents.captureHandler = () => new Promise(() => {})
+
+    // 解冻等待期间关闭浏览器，Promise 应立即安全结束，不抛错也不访问已销毁视图。
+    const thawPromise = views.thaw('s1')
+    await Promise.resolve()
+    views.close('s1')
+    await expect(thawPromise).resolves.toBeUndefined()
+    expect(view.webContents.isDestroyed()).toBe(true)
+
+    // 页面崩溃后解冻应跳过等待帧，直接同步恢复状态。
+    views.navigate('s1', 'https://example.com/crashed')
+    const crashedView = createdViews.at(-1)!
+    expect(await views.freeze('s1')).toBe('data:image/png;base64,STILL')
+    crashedView.webContents.setCrashed(true)
+    crashedView.webContents.events.length = 0
+    await views.thaw('s1')
+    expect(crashedView.visible).toBe(true)
+    expect(crashedView.webContents.events).not.toContain('beginFrameSubscription')
+  })
+})
+
+describe('Browser screenshot timeout recovery and tab isolation (#3176)', () => {
+  it('times out cleanly in main when Page.captureScreenshot stalls, releases control and cover, and routes follow-up new tab calls to the new tab', async () => {
+    vi.useFakeTimers()
+    try {
+      overlayCovers = true
+      const { views, tools, latestState } = makeToolsHarness({ bounds: TALL_PANE })
+
+      const nav1Promise = tools.call(1, 's1', 'browser_navigate', {
+        url: 'http://localhost:3000/page-1',
+      })
+      await vi.advanceTimersByTimeAsync(1_000)
+      const nav1 = await nav1Promise
+      expect('result' in nav1).toBe(true)
+
+      const view1 = createdViews[0]!
+      const tab1Id = views.agentTab('s1')!
+      // Stall Page.captureScreenshot indefinitely on tab 1.
+      view1.webContents.debugger.commandHandler = (method) => {
+        if (method === 'Page.captureScreenshot') return new Promise(() => {})
+        return undefined
+      }
+
+      const shotPromise = tools.call(2, 's1', 'browser_take_screenshot', {})
+      // Advance through coverPage and almost to the main-process screenshot timeout.
+      await vi.advanceTimersByTimeAsync(SCREENSHOT_CALL_TIMEOUT_MS - 10)
+      expect(tools.control('s1')).toEqual({ kind: 'agent', acting: true })
+      expect(overlayShowStillCalls).toHaveLength(1)
+      expect(overlayDropStillCalls).toHaveLength(0)
+
+      // Crossing SCREENSHOT_CALL_TIMEOUT_MS aborts cleanly in main and runs synchronous recovery.
+      await vi.advanceTimersByTimeAsync(20)
+      const shot = await shotPromise
+      expect(shot).toEqual({
+        error: {
+          code: 'timeout',
+          message: expect.stringMatching(/did not answer/i),
+        },
+      })
+
+      // SurfaceControls.acting is released and the overlay still cover is dropped immediately.
+      expect(tools.control('s1')).toEqual({ kind: 'agent', acting: false })
+      expect(overlayDropStillCalls.length).toBeGreaterThanOrEqual(1)
+      expect(view1.webContents.debugger.detachCount).toBe(1)
+      expect(view1.webContents.debugger.attachCount).toBe(2)
+      expect(view1.webContents.events).toContain('invalidate')
+      expect(
+        view1.webContents.debugger.commands.filter(
+          (c) => c.method === 'Emulation.clearDeviceMetricsOverride',
+        ).length,
+      ).toBeGreaterThanOrEqual(2)
+
+      // Open a new tab and run navigate, evaluate, and resize: all must target tab 2, never tab 1.
+      const newTabRes = await tools.call(3, 's1', 'browser_tabs', { action: 'new' })
+      expect('result' in newTabRes).toBe(true)
+      const tab2Id = views.agentTab('s1')!
+      expect(tab2Id).not.toBe(tab1Id)
+
+      const nav2Promise = tools.call(4, 's1', 'browser_navigate', {
+        url: 'http://localhost:3000/page-2',
+      })
+      await vi.advanceTimersByTimeAsync(1_000)
+      const nav2 = await nav2Promise
+      expect('result' in nav2).toBe(true)
+
+      const view2 = createdViews[1]!
+      view2.webContents.debugger.commandHandler = (method) => {
+        if (method === 'Runtime.callFunctionOn') return { result: { value: 'from-tab-2' } }
+        return undefined
+      }
+
+      const view1CommandsBefore = view1.webContents.debugger.commands.length
+      const evalRes = await tools.call(5, 's1', 'browser_evaluate', {
+        function: '() => "check"',
+      })
+      expect('result' in evalRes && evalRes.result.value).toEqual({ value: '"from-tab-2"' })
+      expect(view1.webContents.debugger.commands.length).toBe(view1CommandsBefore)
+
+      const resizePromise = tools.call(6, 's1', 'browser_resize', { size: 'phone' })
+      await vi.advanceTimersByTimeAsync(1_000)
+      const resizeRes = await resizePromise
+      expect('result' in resizeRes).toBe(true)
+      expect(latestState()?.viewport).toEqual(PAGE_SIZES.phone)
+      expect(view1.webContents.debugger.commands.length).toBe(view1CommandsBefore)
+      expect(
+        view2.webContents.debugger.commands.some(
+          (c) => c.method === 'Emulation.setDeviceMetricsOverride' && c.params.mobile === true,
+        ),
+      ).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('reattaches stalled debugger without duplicating message listeners and restores domains, dialogs, and mobile emulation', async () => {
+    vi.useFakeTimers()
+    try {
+      const { tools } = makeToolsHarness({ bounds: TALL_PANE })
+
+      const navPromise = tools.call(1, 's1', 'browser_navigate', {
+        url: 'http://localhost:3000/mobile',
+      })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await navPromise
+
+      const resizePromise = tools.call(2, 's1', 'browser_resize', { size: 'phone' })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await resizePromise
+
+      const view = createdViews[0]!
+      const dbg = view.webContents.debugger
+      const listenersBefore = dbg.listenerCount('message')
+      expect(listenersBefore).toBeGreaterThan(0)
+
+      // Simulate an in-flight network request before the stall; reattach must clear stale inFlight.
+      dbg.emit('message', {}, 'Network.requestWillBeSent', {
+        requestId: 'req-stale',
+        request: { method: 'GET', url: 'http://localhost:3000/slow' },
+        type: 'XHR',
+      })
+
+      dbg.commandHandler = (method) => {
+        if (method === 'Page.captureScreenshot') return new Promise(() => {})
+        return undefined
+      }
+      const cmdCountBefore = dbg.commands.length
+      const shotPromise = tools.call(3, 's1', 'browser_take_screenshot', {})
+      await vi.advanceTimersByTimeAsync(SCREENSHOT_CALL_TIMEOUT_MS + 10)
+      const shot = await shotPromise
+      expect('error' in shot && shot.error.code).toBe('timeout')
+
+      // Listener count did not grow across detach/reattach.
+      expect(dbg.listenerCount('message')).toBe(listenersBefore)
+      expect(dbg.detachCount).toBe(1)
+      expect(dbg.attachCount).toBe(2)
+
+      // All CDP domains and mobile emulation overrides (metrics + touch + UA) were re-applied.
+      const afterMethods = dbg.commands.slice(cmdCountBefore).map((c) => c.method)
+      expect(afterMethods).toContain('Page.enable')
+      expect(afterMethods).toContain('DOM.enable')
+      expect(afterMethods).toContain('Runtime.enable')
+      expect(afterMethods).toContain('Log.enable')
+      expect(afterMethods).toContain('Network.enable')
+      expect(afterMethods).toContain('Accessibility.enable')
+      expect(afterMethods).toContain('Emulation.clearDeviceMetricsOverride')
+      expect(afterMethods).toContain('Emulation.setDeviceMetricsOverride')
+      expect(afterMethods).toContain('Emulation.setTouchEmulationEnabled')
+      expect(afterMethods).toContain('Emulation.setUserAgentOverride')
+
+      // Events flow exactly once to both BrowserCdp and BrowserViews.silenceDialogs after reattach.
+      dbg.emit('message', {}, 'Runtime.consoleAPICalled', {
+        type: 'log',
+        args: [{ value: 'after-reattach' }],
+      })
+      const logs = await tools.call(4, 's1', 'browser_console_messages', {})
+      expect('result' in logs && logs.result.value).toEqual({
+        messages: [{ level: 'log', text: 'after-reattach', url: '', line: 1 }],
+      })
+
+      const dialogCmdsBefore = dbg.commands.filter(
+        (c) => c.method === 'Page.handleJavaScriptDialog',
+      ).length
+      dbg.emit('message', {}, 'Page.javascriptDialogOpening', { type: 'alert' })
+      const dialogCmdsAfter = dbg.commands.filter(
+        (c) => c.method === 'Page.handleJavaScriptDialog',
+      ).length
+      expect(dialogCmdsAfter - dialogCmdsBefore).toBe(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('drops cover and recovers stalled debugger on BrowserViews.capture() timeout without leaking cover state', async () => {
+    vi.useFakeTimers()
+    try {
+      overlayCovers = true
+      const { views } = makeHarness()
+      views.show('s1')
+      views.setBounds('s1', TALL_PANE)
+      await views.load('s1', 'http://localhost:3000/manual-shot')
+
+      const view = createdViews[0]!
+      const dbg = view.webContents.debugger
+      dbg.commandHandler = (method) => {
+        if (method === 'Page.captureScreenshot') return new Promise(() => {})
+        return undefined
+      }
+
+      const firstCapture = views.capture('s1')
+      await vi.advanceTimersByTimeAsync(CAPTURE_TIMEOUT_MS + 10)
+      expect(await firstCapture).toBeNull()
+
+      expect(overlayShowStillCalls).toHaveLength(1)
+      expect(overlayDropStillCalls).toHaveLength(1)
+      expect(dbg.detachCount).toBe(1)
+      expect(dbg.attachCount).toBe(2)
+      expect(view.webContents.events).toContain('invalidate')
+
+      // Subsequent capture succeeds and acquires a fresh cover (proving no cover.uses leak).
+      dbg.commandHandler = (method) => {
+        if (method === 'Page.captureScreenshot') {
+          return { data: Buffer.from('PNG_OK').toString('base64') }
+        }
+        return undefined
+      }
+      const secondCapture = await views.capture('s1')
+      expect(secondCapture).not.toBeNull()
+      expect(Buffer.from(secondCapture!).toString('utf8')).toBe('PNG_OK')
+      expect(overlayShowStillCalls).toHaveLength(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('wakes hidden views with a shared frame subscription during screenshot without clobbering concurrent thaw()', async () => {
+    const { views, tools } = makeToolsHarness({ bounds: TALL_PANE })
+    await tools.call(1, 's1', 'browser_navigate', { url: 'http://localhost:3000/hidden' })
+    const view = createdViews[0]!
+
+    // Hide the panel so the view is hidden when the agent requests a screenshot.
+    views.hide('s1')
+    expect(view.visible).toBe(false)
+    view.webContents.events.length = 0
+    view.webContents.debugger.commandHandler = (method, params) => {
+      if (method === 'Page.captureScreenshot') {
+        expect(params.fromSurface).toBe(true)
+        // Frame subscription must be active while Page.captureScreenshot runs on a hidden view.
+        expect(view.webContents.events).toContain('beginFrameSubscription')
+        expect(view.webContents.events).toContain('invalidate')
+        expect(view.webContents.events).not.toContain('endFrameSubscription')
+        return { data: Buffer.from('HIDDEN_PNG').toString('base64') }
+      }
+      return undefined
+    }
+
+    const hiddenShot = await tools.call(2, 's1', 'browser_take_screenshot', {})
+    expect('result' in hiddenShot).toBe(true)
+    expect(view.webContents.events).toContain('endFrameSubscription')
+
+    // Concurrent thaw() + steady() share one frame subscription without ending early.
+    views.show('s1')
+    expect(await views.freeze('s1')).toBe('data:image/png;base64,STILL')
+    view.webContents.captureHandler = () => new Promise(() => {})
+    view.webContents.executeHandler = async () => true
+    view.webContents.events.length = 0
+
+    const thawPromise = views.thaw('s1')
+    await Promise.resolve()
+    expect(view.webContents.events.filter((e) => e === 'beginFrameSubscription')).toHaveLength(1)
+
+    const tabId = views.agentTab('s1')!
+    await views.steady(tabId, async () => 'done')
+    // thaw() still holds its subscriber, so endFrameSubscription must NOT have run yet.
+    expect(view.webContents.events).not.toContain('endFrameSubscription')
+
+    view.webContents.frameCallback?.({}, { x: 0, y: 0, width: 10, height: 10 })
+    await thawPromise
+    expect(view.webContents.events.filter((e) => e === 'endFrameSubscription')).toHaveLength(1)
+  })
+
+  it('pauses main execution timeout while waiting on user takeover or new-origin approval', async () => {
+    vi.useFakeTimers()
+    try {
+      const { views, tools, originRequests } = makeToolsHarness({
+        bounds: TALL_PANE,
+        originWaitMs: 60_000,
+      })
+
+      const nav1Promise = tools.call(1, 's1', 'browser_navigate', {
+        url: 'http://localhost:3000/takeover',
+      })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await nav1Promise
+
+      const view = createdViews[0]!
+      view.webContents.debugger.commandHandler = (method) => {
+        if (method === 'Page.captureScreenshot') {
+          return { data: Buffer.from('AFTER_HANDBACK').toString('base64') }
+        }
+        return undefined
+      }
+
+      // 1) User takes over: screenshot waits for 20 s (> 8.5 s timeout, < 45 s CONTROL_WAIT_MS).
+      tools.takeOver('s1')
+      const { promise: heldShot, enteredWait } = startWaitingCall(
+        tools,
+        2,
+        's1',
+        'browser_take_screenshot',
+        {},
+      )
+      await enteredWait
+
+      let shotSettled = false
+      void heldShot.then(() => {
+        shotSettled = true
+      })
+      await vi.advanceTimersByTimeAsync(20_000)
+      expect(shotSettled).toBe(false)
+
+      tools.handBack('s1')
+      await vi.advanceTimersByTimeAsync(1_000)
+      const shotResult = await heldShot
+      expect('result' in shotResult).toBe(true)
+
+      // 2) New origin prompt: wait past NAVIGATION_CALL_TIMEOUT_MS before approving.
+      const nav2Promise = tools.call(3, 's1', 'browser_navigate', {
+        url: 'https://new-origin.example/dashboard',
+      })
+      await vi.advanceTimersByTimeAsync(10)
+      expect(originRequests).toHaveLength(1)
+
+      let nav2Settled = false
+      void nav2Promise.then(() => {
+        nav2Settled = true
+      })
+      await vi.advanceTimersByTimeAsync(NAVIGATION_CALL_TIMEOUT_MS + 6_000)
+      expect(nav2Settled).toBe(false)
+
+      views.answerOrigin('s1', originRequests[0]!.id, 'session')
+      await vi.advanceTimersByTimeAsync(1_000)
+      const nav2 = await nav2Promise
+      expect('result' in nav2).toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('times out a stalled non-screenshot CDP tool in main and cleans up control state', async () => {
+    vi.useFakeTimers()
+    try {
+      const { tools } = makeToolsHarness({ bounds: WIDE_PANE })
+      const navPromise = tools.call(1, 's1', 'browser_navigate', {
+        url: 'http://localhost:3000/eval-stall',
+      })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await navPromise
+
+      const view = createdViews[0]!
+      view.webContents.debugger.commandHandler = (method) => {
+        if (method === 'Runtime.callFunctionOn') return new Promise(() => {})
+        return undefined
+      }
+
+      const evalPromise = tools.call(2, 's1', 'browser_evaluate', {
+        function: '() => new Promise(() => {})',
+      })
+      await vi.advanceTimersByTimeAsync(ACTION_CALL_TIMEOUT_MS - 10)
+      expect(tools.control('s1')).toEqual({ kind: 'agent', acting: true })
+
+      await vi.advanceTimersByTimeAsync(20)
+      const evalResult = await evalPromise
+      expect(evalResult).toEqual({
+        error: {
+          code: 'timeout',
+          message: expect.stringMatching(/did not answer/i),
+        },
+      })
+      expect(tools.control('s1')).toEqual({ kind: 'agent', acting: false })
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('pauses main execution timeout when takeover interrupts mid-call at gate() and recovers cover on fast capture errors without detaching', async () => {
+    vi.useFakeTimers()
+    try {
+      overlayCovers = true
+      const { tools } = makeToolsHarness({ bounds: TALL_PANE })
+      const navPromise = tools.call(1, 's1', 'browser_navigate', {
+        url: 'http://localhost:3000/mid-takeover',
+      })
+      await vi.advanceTimersByTimeAsync(1_000)
+      await navPromise
+
+      const view = createdViews[0]!
+      const dbg = view.webContents.debugger
+      let resolveDpr!: (value: unknown) => void
+      dbg.commandHandler = (method, params) => {
+        if (method === 'Runtime.evaluate' && params.expression === 'window.devicePixelRatio') {
+          return new Promise((resolve) => {
+            resolveDpr = resolve
+          })
+        }
+        if (method === 'Page.captureScreenshot') {
+          return { data: Buffer.from('MID_TAKEOVER_OK').toString('base64') }
+        }
+        return undefined
+      }
+
+      const shotPromise = tools.call(2, 's1', 'browser_take_screenshot', {})
+      await vi.advanceTimersByTimeAsync(1_000)
+
+      // User takes over mid-call before Page.captureScreenshot starts; gate() pauses timeout.
+      tools.takeOver('s1')
+      resolveDpr({ result: { value: 2 } })
+      await vi.advanceTimersByTimeAsync(20_000)
+
+      let settled = false
+      void shotPromise.then(() => {
+        settled = true
+      })
+      await Promise.resolve()
+      expect(settled).toBe(false)
+
+      tools.handBack('s1')
+      await vi.advanceTimersByTimeAsync(1_000)
+      const shot = await shotPromise
+      expect('result' in shot).toBe(true)
+
+      // Fast CDP failure drops the still cover immediately and refreshes metrics without detaching.
+      overlayShowStillCalls.length = 0
+      overlayDropStillCalls.length = 0
+      const detachBefore = dbg.detachCount
+      dbg.commandHandler = (method) => {
+        if (method === 'Page.captureScreenshot') {
+          return Promise.reject(new Error('Cannot take screenshot with 0 width.'))
+        }
+        return undefined
+      }
+      const failed = await tools.call(3, 's1', 'browser_take_screenshot', {})
+      expect('error' in failed && failed.error.code).toBe('invalid')
+      expect(overlayShowStillCalls).toHaveLength(1)
+      expect(overlayDropStillCalls).toHaveLength(1)
+      expect(dbg.detachCount).toBe(detachBefore)
+      expect(tools.control('s1')).toEqual({ kind: 'agent', acting: false })
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

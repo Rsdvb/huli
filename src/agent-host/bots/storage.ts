@@ -1,0 +1,819 @@
+// Local persistence for Bots: each Bot gets its own folder (bot.json, ROLE.md, avatar and
+// empty isolated workspace); the dispatch ledger lives in <userDataPath>/state/bots-requests.json.
+
+import {
+  lstat,
+  mkdir,
+  open,
+  readdir,
+  readFile,
+  realpath,
+  rm,
+  stat,
+  writeFile,
+} from 'node:fs/promises'
+import path from 'node:path'
+import {
+  BOT_AVATAR_MAX_BYTES,
+  BOT_AVATAR_MIME_TYPES,
+  BOT_DESCRIPTION_CHARS,
+  BOT_NAME_CHARS,
+  BOT_ROLE_CHARS,
+  BOT_WORKSPACE_READ_MAX_BYTES,
+  DEFAULT_BOT_LIMITS,
+  isBotAvatar,
+  isBotHandle,
+  isBotLimits,
+  isBotTargetRef,
+  migrateLegacyBotTargetMode,
+  normalizeBotChannels,
+  normalizeBotLimits,
+  type Bot,
+  type BotAvatarMimeType,
+  type BotRequest,
+  type BotWorkspaceEntry,
+  type BotWorkspaceFileContent,
+  type BotWorkspaceList,
+} from '@shared/bots'
+import { isAgentId } from '@shared/agents'
+import type { Platform } from '@shared/platform'
+import { isPermissionScope } from '@shared/routines'
+import { invalidParams, notFound } from '../errors'
+import { isAbsolutePath, isInside, samePath } from '../paths'
+import { writeFileAtomic, type LogFn } from '../storage'
+
+/** Bot ID validation pattern preventing path traversal. */
+export const BOT_ID_RE = /^bot-[a-z0-9]{6,24}$/
+
+const AVATAR_EXT: Record<BotAvatarMimeType, string> = {
+  'image/webp': 'webp',
+  'image/png': 'png',
+  'image/jpeg': 'jpg',
+}
+
+const MIME_BY_EXT: Record<string, BotAvatarMimeType> = {
+  '.webp': 'image/webp',
+  '.png': 'image/png',
+  '.jpg': 'image/jpeg',
+  '.jpeg': 'image/jpeg',
+}
+
+/** Single Bot record persisted on disk. */
+export interface StoredBot {
+  bot: Bot
+  roleMarkdown: string
+}
+
+/** Lifecycle phase of an active @Bot handoff tracked across main turns and dispatched work. */
+export type BotHandoffPhase = 'awaiting_main' | 'waiting_requests' | 'awaiting_summary'
+
+/** Persisted tracking record for an in-flight @Bot handoff awaiting its final outcome. */
+export interface BotHandoffRecord {
+  id: string
+  botId: string
+  sourceSessionId: string
+  entryId: string
+  prompt: string
+  phase: BotHandoffPhase
+  /** Ordered BotRequest IDs dispatched by the Bot on behalf of this handoff. */
+  requestIds: string[]
+  createdAt: number
+  updatedAt: number
+}
+
+/** On-disk dispatch ledger envelope. */
+interface RequestsEnvelope {
+  version: 1
+  requests: BotRequest[]
+}
+
+/** On-disk active handoffs envelope. */
+interface HandoffsEnvelope {
+  version: 1
+  handoffs: BotHandoffRecord[]
+}
+
+const MAX_STORED_REQUESTS = 500
+/** 工作域递归统计总字节数时的最大目录深度，防止异常深层嵌套或符号链接环。 */
+const MAX_WORKSPACE_WALK_DEPTH = 32
+/** 探测二进制 NUL 字节时检查的最大前缀字节数（与 git 一致）。 */
+const WORKSPACE_BINARY_PROBE_BYTES = 8_000
+/** 常见二进制扩展名集合：直接标记为二进制文件，跳过文本解码。 */
+const BINARY_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.gif',
+  '.webp',
+  '.ico',
+  '.bmp',
+  '.tiff',
+  '.avif',
+  '.heic',
+  '.pdf',
+  '.zip',
+  '.tar',
+  '.gz',
+  '.tgz',
+  '.bz2',
+  '.xz',
+  '.7z',
+  '.rar',
+  '.exe',
+  '.dll',
+  '.so',
+  '.dylib',
+  '.bin',
+  '.dmg',
+  '.pkg',
+  '.wasm',
+  '.mp3',
+  '.wav',
+  '.ogg',
+  '.flac',
+  '.m4a',
+  '.mp4',
+  '.mov',
+  '.avi',
+  '.mkv',
+  '.webm',
+  '.ttf',
+  '.otf',
+  '.woff',
+  '.woff2',
+  '.sqlite',
+  '.sqlite3',
+  '.db',
+  '.docx',
+  '.xlsx',
+  '.pptx',
+  '.pyc',
+  '.class',
+  '.o',
+  '.a',
+])
+
+/** 校验并拆分相对 workspace 路径，拒绝绝对路径、NUL 字符与任何 `..` 穿越段。 */
+function splitWorkspaceRelPath(relPath: string | undefined, platform: Platform): string[] {
+  if (relPath === undefined || relPath === '') return []
+  if (relPath.includes('\0')) throw invalidParams('path contains a NUL character')
+  if (isAbsolutePath(relPath, platform) || relPath.startsWith('/') || relPath.startsWith('\\')) {
+    throw invalidParams('path must be relative to Bot workspace')
+  }
+  const rawSegments = relPath.split(/[\\/]+/)
+  const segments: string[] = []
+  for (const seg of rawSegments) {
+    if (seg === '' || seg === '.') continue
+    if (seg === '..') throw invalidParams('path must not contain ".."')
+    segments.push(seg)
+  }
+  return segments
+}
+
+/** 判定绝对路径是否等于或在工作域真实根目录之内。 */
+function withinWorkspaceRoot(candidate: string, rootReal: string, platform: Platform): boolean {
+  return samePath(candidate, rootReal, platform) || isInside(candidate, rootReal, platform)
+}
+
+/** 将相对路径段格式化为标准正斜杠路径（根目录为 ""）。 */
+function toPosixRelPath(segments: readonly string[]): string {
+  return segments.join('/')
+}
+
+/** 按文件夹优先、同类型按名称不区分大小写排序。 */
+function compareWorkspaceEntries(a: BotWorkspaceEntry, b: BotWorkspaceEntry): number {
+  if (a.kind !== b.kind) return a.kind === 'folder' ? -1 : 1
+  return (
+    a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }) ||
+    (a.name < b.name ? -1 : a.name > b.name ? 1 : 0)
+  )
+}
+
+/** 递归统计工作域普通文件总字节数（不跟随软链接，严守目录边界）。 */
+async function sumWorkspaceBytes(dir: string, depth = 0): Promise<number> {
+  if (depth > MAX_WORKSPACE_WALK_DEPTH) return 0
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  let total = 0
+  for (const entry of entries) {
+    if (entry.isSymbolicLink()) continue
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) {
+      total += await sumWorkspaceBytes(full, depth + 1)
+    } else if (entry.isFile()) {
+      try {
+        const info = await lstat(full)
+        if (info.isFile()) total += info.size
+      } catch {
+        // 忽略并发删除的文件
+      }
+    }
+  }
+  return total
+}
+
+/** 统计文件夹内未逃逸出工作域的直接子项数量。 */
+async function countDirectWorkspaceItems(
+  dir: string,
+  rootReal: string,
+  platform: Platform,
+): Promise<number> {
+  let entries
+  try {
+    entries = await readdir(dir, { withFileTypes: true })
+  } catch {
+    return 0
+  }
+  let count = 0
+  for (const entry of entries) {
+    if (!entry.isSymbolicLink()) {
+      count++
+      continue
+    }
+    try {
+      const targetReal = await realpath(path.join(dir, entry.name))
+      if (withinWorkspaceRoot(targetReal, rootReal, platform)) count++
+    } catch {
+      // 跳过悬空或越界的软链接
+    }
+  }
+  return count
+}
+
+async function readText(file: string): Promise<string | null> {
+  try {
+    return await readFile(file, 'utf8')
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+    throw error
+  }
+}
+
+function parseBotJson(raw: unknown): Bot | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  if (
+    typeof o.id !== 'string' ||
+    !BOT_ID_RE.test(o.id) ||
+    typeof o.name !== 'string' ||
+    o.name.length === 0 ||
+    o.name.length > BOT_NAME_CHARS ||
+    !isBotHandle(o.handle) ||
+    !isAgentId(o.agentId)
+  ) {
+    return null
+  }
+  const description =
+    typeof o.description === 'string' ? o.description.slice(0, BOT_DESCRIPTION_CHARS) : ''
+  const avatar = isBotAvatar(o.avatar)
+    ? o.avatar
+    : { kind: 'preset' as const, preset: 'architect' as const, palette: 'fox' as const }
+  const targets = Array.isArray(o.targets) ? o.targets.filter(isBotTargetRef) : []
+  const targetMode = migrateLegacyBotTargetMode(o.targetMode, targets)
+  const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
+  const limits = isBotLimits(o.limits) ? o.limits : normalizeBotLimits(DEFAULT_BOT_LIMITS)
+  const channels = normalizeBotChannels(o.channels)
+  const createdAt =
+    typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
+  const updatedAt =
+    typeof o.updatedAt === 'number' && Number.isFinite(o.updatedAt) ? o.updatedAt : createdAt
+  return {
+    id: o.id,
+    name: o.name,
+    handle: o.handle,
+    description,
+    avatar,
+    agentId: o.agentId,
+    model: typeof o.model === 'string' && o.model.length > 0 ? o.model : null,
+    effort: typeof o.effort === 'string' && o.effort.length > 0 ? o.effort : null,
+    targetMode,
+    targets,
+    scope,
+    limits,
+    ...(Object.keys(channels).length > 0 ? { channels } : {}),
+    paused: o.paused === true,
+    mainSessionId: typeof o.mainSessionId === 'string' ? o.mainSessionId : null,
+    createdAt,
+    updatedAt,
+  }
+}
+
+function parseRequest(raw: unknown): BotRequest | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  if (
+    typeof o.id !== 'string' ||
+    typeof o.botId !== 'string' ||
+    !BOT_ID_RE.test(o.botId) ||
+    typeof o.title !== 'string' ||
+    typeof o.prompt !== 'string' ||
+    typeof o.projectPath !== 'string' ||
+    typeof o.projectName !== 'string' ||
+    !isAgentId(o.agentId) ||
+    typeof o.status !== 'string'
+  ) {
+    return null
+  }
+  const source =
+    typeof o.source === 'object' && o.source !== null
+      ? (o.source as BotRequest['source'])
+      : { kind: 'main' as const }
+  const platform =
+    o.targetPlatform === 'darwin' || o.targetPlatform === 'win32' || o.targetPlatform === 'linux'
+      ? o.targetPlatform
+      : 'darwin'
+  const scope = isPermissionScope(o.scope) ? o.scope : { level: 'edit' as const, web: true }
+  return {
+    id: o.id,
+    botId: o.botId,
+    title: o.title,
+    prompt: o.prompt,
+    source,
+    targetHostId: typeof o.targetHostId === 'string' ? o.targetHostId : null,
+    targetHostName: typeof o.targetHostName === 'string' ? o.targetHostName : 'This computer',
+    targetPlatform: platform,
+    projectPath: o.projectPath,
+    projectName: o.projectName,
+    agentId: o.agentId,
+    model: typeof o.model === 'string' ? o.model : null,
+    scope,
+    worktree: o.worktree === true,
+    branch: typeof o.branch === 'string' ? o.branch : null,
+    sessionId: typeof o.sessionId === 'string' ? o.sessionId : null,
+    status: o.status as BotRequest['status'],
+    summary: typeof o.summary === 'string' ? o.summary : null,
+    error: typeof o.error === 'string' ? o.error : null,
+    dedupKey: typeof o.dedupKey === 'string' ? o.dedupKey : null,
+    createdAt: typeof o.createdAt === 'number' ? o.createdAt : 0,
+    updatedAt: typeof o.updatedAt === 'number' ? o.updatedAt : 0,
+    startedAt: typeof o.startedAt === 'number' ? o.startedAt : null,
+    endedAt: typeof o.endedAt === 'number' ? o.endedAt : null,
+    archivedAt: typeof o.archivedAt === 'number' ? o.archivedAt : null,
+  }
+}
+
+function parseHandoff(raw: unknown): BotHandoffRecord | null {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+  const o = raw as Record<string, unknown>
+  if (
+    typeof o.id !== 'string' ||
+    o.id.length === 0 ||
+    typeof o.botId !== 'string' ||
+    !BOT_ID_RE.test(o.botId) ||
+    typeof o.sourceSessionId !== 'string' ||
+    o.sourceSessionId.length === 0 ||
+    typeof o.entryId !== 'string' ||
+    o.entryId.length === 0 ||
+    (o.phase !== 'awaiting_main' &&
+      o.phase !== 'waiting_requests' &&
+      o.phase !== 'awaiting_summary')
+  ) {
+    return null
+  }
+  const seen = new Set<string>()
+  const requestIds: string[] = []
+  if (Array.isArray(o.requestIds)) {
+    for (const item of o.requestIds) {
+      if (typeof item === 'string' && item.length > 0 && !seen.has(item)) {
+        seen.add(item)
+        requestIds.push(item)
+      }
+    }
+  }
+  const createdAt =
+    typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
+  const updatedAt =
+    typeof o.updatedAt === 'number' && Number.isFinite(o.updatedAt) ? o.updatedAt : createdAt
+  return {
+    id: o.id,
+    botId: o.botId,
+    sourceSessionId: o.sourceSessionId,
+    entryId: o.entryId,
+    prompt: typeof o.prompt === 'string' ? o.prompt : '',
+    phase: o.phase,
+    requestIds,
+    createdAt,
+    updatedAt,
+  }
+}
+
+/** File-backed storage for Bot configs, ROLE.md files, avatars, and dispatch ledger. */
+export class BotStorage {
+  readonly botsRoot: string
+  readonly requestsFile: string
+  readonly handoffsFile: string
+
+  constructor(
+    userDataPath: string,
+    private readonly log: LogFn,
+  ) {
+    this.botsRoot = path.join(userDataPath, 'bots')
+    this.requestsFile = path.join(userDataPath, 'state', 'bots-requests.json')
+    this.handoffsFile = path.join(userDataPath, 'state', 'bots-handoffs.json')
+  }
+
+  /** Directory holding a single Bot's files. */
+  botDir(botId: string): string {
+    if (!BOT_ID_RE.test(botId)) throw new Error(`Invalid botId: ${botId}`)
+    return path.join(this.botsRoot, botId)
+  }
+
+  /** Physically isolated empty workspace directory for the Bot's main conversation. */
+  workspaceDir(botId: string): string {
+    return path.join(this.botDir(botId), 'workspace')
+  }
+
+  /** Ensures the Bot's isolated workspace exists. */
+  async ensureWorkspace(botId: string): Promise<string> {
+    const dir = this.workspaceDir(botId)
+    await mkdir(dir, { recursive: true })
+    return dir
+  }
+
+  /**
+   * 校验并将工作域内的相对路径解析为真实绝对路径：
+   * 先通过词法 `path.resolve` 防越界，再通过 `realpath` 杜绝软链接逃逸。
+   */
+  private async resolveExistingWorkspaceTarget(
+    botId: string,
+    relPath: string | undefined,
+    platform: Platform,
+  ): Promise<{ rootReal: string; targetReal: string; relPosix: string }> {
+    const rootDir = await this.ensureWorkspace(botId)
+    const rootReal = await realpath(rootDir)
+    const segments = splitWorkspaceRelPath(relPath, platform)
+    if (segments.length === 0) {
+      return { rootReal, targetReal: rootReal, relPosix: '' }
+    }
+    const candidate = path.resolve(rootReal, ...segments)
+    if (!withinWorkspaceRoot(candidate, rootReal, platform)) {
+      throw invalidParams('Path escapes Bot workspace')
+    }
+    let targetReal: string
+    try {
+      targetReal = await realpath(candidate)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw notFound(`Workspace path not found: ${toPosixRelPath(segments)}`)
+      }
+      throw error
+    }
+    if (!withinWorkspaceRoot(targetReal, rootReal, platform)) {
+      throw invalidParams('Path escapes Bot workspace via symlink')
+    }
+    return { rootReal, targetReal, relPosix: toPosixRelPath(segments) }
+  }
+
+  /** 列出 Bot 专属工作域下指定相对目录的条目并统计整个工作域的总大小。 */
+  async listWorkspace(
+    botId: string,
+    handle: string,
+    relPath: string | undefined,
+    platform: Platform,
+  ): Promise<BotWorkspaceList> {
+    const { rootReal, targetReal, relPosix } = await this.resolveExistingWorkspaceTarget(
+      botId,
+      relPath,
+      platform,
+    )
+    const targetStat = await stat(targetReal)
+    if (!targetStat.isDirectory()) {
+      throw invalidParams('Workspace path is not a directory')
+    }
+    const [dirents, totalBytes] = await Promise.all([
+      readdir(targetReal, { withFileTypes: true }),
+      sumWorkspaceBytes(rootReal),
+    ])
+    const entries: BotWorkspaceEntry[] = []
+    for (const dirent of dirents) {
+      const fullPath = path.join(targetReal, dirent.name)
+      const entryRelPath = relPosix ? `${relPosix}/${dirent.name}` : dirent.name
+      let resolvedPath = fullPath
+      if (dirent.isSymbolicLink()) {
+        try {
+          resolvedPath = await realpath(fullPath)
+        } catch {
+          // 忽略悬空软链接
+          continue
+        }
+        if (!withinWorkspaceRoot(resolvedPath, rootReal, platform)) {
+          // 忽略指向工作域外部的软链接，避免暴露外部文件信息
+          continue
+        }
+      }
+      let info
+      try {
+        info = await stat(resolvedPath)
+      } catch {
+        continue
+      }
+      if (info.isDirectory()) {
+        const itemCount = await countDirectWorkspaceItems(resolvedPath, rootReal, platform)
+        entries.push({
+          name: dirent.name,
+          path: entryRelPath,
+          kind: 'folder',
+          size: 0,
+          itemCount,
+          updatedAt: Math.round(info.mtimeMs),
+        })
+      } else if (info.isFile()) {
+        entries.push({
+          name: dirent.name,
+          path: entryRelPath,
+          kind: 'file',
+          size: info.size,
+          updatedAt: Math.round(info.mtimeMs),
+        })
+      }
+    }
+    entries.sort(compareWorkspaceEntries)
+    return {
+      botId,
+      displayPath: `bots/${handle}/workspace`,
+      currentPath: relPosix,
+      totalBytes,
+      entries,
+    }
+  }
+
+  /** 读取 Bot 专属工作域中单个文本文件的内容（上限 512 KB，自动识别二进制文件）。 */
+  async readWorkspaceFile(
+    botId: string,
+    relPath: string,
+    platform: Platform,
+  ): Promise<BotWorkspaceFileContent> {
+    const { targetReal, relPosix } = await this.resolveExistingWorkspaceTarget(
+      botId,
+      relPath,
+      platform,
+    )
+    if (!relPosix) throw invalidParams('path must refer to a file')
+    const info = await stat(targetReal)
+    if (!info.isFile()) throw invalidParams('Workspace path is not a file')
+
+    const ext = path.extname(targetReal).toLowerCase()
+    if (BINARY_EXTENSIONS.has(ext)) {
+      return { path: relPosix, content: '', truncated: false, size: info.size, binary: true }
+    }
+
+    const handle = await open(targetReal, 'r')
+    try {
+      const readLimit = BOT_WORKSPACE_READ_MAX_BYTES + 1
+      const buffer = Buffer.allocUnsafe(Math.min(info.size, readLimit))
+      let totalRead = 0
+      while (totalRead < buffer.length) {
+        const { bytesRead } = await handle.read(
+          buffer,
+          totalRead,
+          buffer.length - totalRead,
+          totalRead,
+        )
+        if (bytesRead === 0) break
+        totalRead += bytesRead
+      }
+      const sample = buffer.subarray(0, totalRead)
+      const probeLen = Math.min(sample.length, WORKSPACE_BINARY_PROBE_BYTES)
+      for (let i = 0; i < probeLen; i++) {
+        if (sample[i] === 0) {
+          return { path: relPosix, content: '', truncated: false, size: info.size, binary: true }
+        }
+      }
+      const truncated =
+        totalRead > BOT_WORKSPACE_READ_MAX_BYTES || info.size > BOT_WORKSPACE_READ_MAX_BYTES
+      const slice = truncated ? sample.subarray(0, BOT_WORKSPACE_READ_MAX_BYTES) : sample
+      const content = new TextDecoder('utf-8', { fatal: false }).decode(slice)
+      return { path: relPosix, content, truncated, size: info.size, binary: false }
+    } finally {
+      await handle.close()
+    }
+  }
+
+  /**
+   * 清理 Bot 专属工作域：
+   * - 指定 `relPath` 时安全删除该文件/目录（软链接仅删链接自身，绝不越界跟随删除）；
+   * - 省略 `relPath` 时清空 `workspace/` 根下所有条目但保留 `workspace/` 目录本身。
+   */
+  async cleanWorkspace(
+    botId: string,
+    relPath: string | undefined,
+    platform: Platform,
+  ): Promise<{ removed: number }> {
+    const rootDir = await this.ensureWorkspace(botId)
+    const rootReal = await realpath(rootDir)
+    const segments = splitWorkspaceRelPath(relPath, platform)
+
+    if (segments.length === 0) {
+      const items = await readdir(rootReal, { withFileTypes: true })
+      let removed = 0
+      for (const item of items) {
+        const full = path.join(rootReal, item.name)
+        await rm(full, { recursive: !item.isSymbolicLink(), force: true })
+        removed++
+      }
+      return { removed }
+    }
+
+    const candidate = path.resolve(rootReal, ...segments)
+    if (!isInside(candidate, rootReal, platform)) {
+      throw invalidParams('Path escapes Bot workspace')
+    }
+    // 校验父目录的真实路径，防止经由父级软链接逃逸到外部删除文件
+    let parentReal: string
+    try {
+      parentReal = await realpath(path.dirname(candidate))
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw notFound(`Workspace path not found: ${toPosixRelPath(segments)}`)
+      }
+      throw error
+    }
+    if (!withinWorkspaceRoot(parentReal, rootReal, platform)) {
+      throw invalidParams('Path escapes Bot workspace via symlink')
+    }
+    const safeTarget = path.join(parentReal, path.basename(candidate))
+    let linkInfo
+    try {
+      linkInfo = await lstat(safeTarget)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+        throw notFound(`Workspace path not found: ${toPosixRelPath(segments)}`)
+      }
+      throw error
+    }
+    if (linkInfo.isSymbolicLink()) {
+      await rm(safeTarget, { force: true })
+      return { removed: 1 }
+    }
+    const targetReal = await realpath(safeTarget)
+    if (!isInside(targetReal, rootReal, platform)) {
+      throw invalidParams('Path escapes Bot workspace via symlink')
+    }
+    await rm(targetReal, { recursive: true, force: true })
+    return { removed: 1 }
+  }
+
+  /** 解析并校验 `bots.workspaceReveal` 的宿主机绝对路径及是否为目录。 */
+  async resolveWorkspaceRevealTarget(
+    botId: string,
+    relPath: string | undefined,
+    platform: Platform,
+  ): Promise<{ absolutePath: string; isDirectory: boolean }> {
+    const { targetReal } = await this.resolveExistingWorkspaceTarget(botId, relPath, platform)
+    const info = await stat(targetReal)
+    return { absolutePath: targetReal, isDirectory: info.isDirectory() }
+  }
+
+  /** Loads all persisted Bots and their ROLE.md files from disk. */
+  async loadAllBots(): Promise<StoredBot[]> {
+    let entries: string[]
+    try {
+      entries = await readdir(this.botsRoot)
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return []
+      throw error
+    }
+    const result: StoredBot[] = []
+    for (const entry of entries) {
+      if (!BOT_ID_RE.test(entry)) continue
+      const dir = path.join(this.botsRoot, entry)
+      const jsonText = await readText(path.join(dir, 'bot.json'))
+      if (!jsonText) continue
+      try {
+        const parsed = parseBotJson(JSON.parse(jsonText))
+        if (!parsed) {
+          this.log('warn', `Skipping malformed bot config in ${entry}`)
+          continue
+        }
+        const roleText = (await readText(path.join(dir, 'ROLE.md'))) ?? ''
+        result.push({ bot: parsed, roleMarkdown: roleText.slice(0, BOT_ROLE_CHARS) })
+      } catch (error) {
+        this.log('warn', `Could not read bot ${entry}: ${(error as Error).message}`)
+      }
+    }
+    return result.sort((a, b) => a.bot.createdAt - b.bot.createdAt)
+  }
+
+  /** Atomically writes bot.json and ROLE.md and ensures the isolated workspace exists. */
+  async saveBot(bot: Bot, roleMarkdown: string): Promise<void> {
+    const dir = this.botDir(bot.id)
+    await mkdir(this.workspaceDir(bot.id), { recursive: true })
+    await writeFileAtomic(path.join(dir, 'bot.json'), `${JSON.stringify(bot, null, 2)}\n`)
+    await writeFileAtomic(path.join(dir, 'ROLE.md'), roleMarkdown)
+  }
+
+  /** Removes a Bot's directory on disk (session retention is handled by BotManager). */
+  async deleteBotDir(botId: string): Promise<void> {
+    await rm(this.botDir(botId), { recursive: true, force: true })
+  }
+
+  /** Saves an uploaded custom avatar after validating MIME type and <= 64 KB limit. */
+  async saveAvatar(
+    botId: string,
+    mimeType: BotAvatarMimeType,
+    dataBase64: string,
+  ): Promise<string> {
+    if (!(BOT_AVATAR_MIME_TYPES as readonly string[]).includes(mimeType)) {
+      throw new Error('Unsupported avatar image format')
+    }
+    const clean = dataBase64.replace(/^data:[^;]+;base64,/, '')
+    const bytes = Buffer.from(clean, 'base64')
+    if (bytes.byteLength === 0 || bytes.byteLength > BOT_AVATAR_MAX_BYTES) {
+      throw new Error(`Avatar image must be between 1 byte and ${BOT_AVATAR_MAX_BYTES} bytes`)
+    }
+    const dir = this.botDir(botId)
+    await mkdir(dir, { recursive: true })
+    const fileName = `avatar.${AVATAR_EXT[mimeType]}`
+    const target = path.join(dir, fileName)
+    await writeFile(target, bytes)
+    // Remove stale avatar files left behind under other extensions.
+    for (const ext of Object.values(AVATAR_EXT)) {
+      const other = `avatar.${ext}`
+      if (other !== fileName) {
+        await rm(path.join(dir, other), { force: true }).catch(() => {})
+      }
+    }
+    return fileName
+  }
+
+  /** Reads a local custom avatar image as a data URL for renderer display. */
+  async readAvatarDataUrl(botId: string, fileName: string): Promise<string | null> {
+    if (!/^[a-z0-9._-]+$/i.test(fileName)) return null
+    const ext = path.extname(fileName).toLowerCase()
+    const mime = MIME_BY_EXT[ext]
+    if (!mime) return null
+    try {
+      const bytes = await readFile(path.join(this.botDir(botId), fileName))
+      if (bytes.byteLength === 0 || bytes.byteLength > BOT_AVATAR_MAX_BYTES * 2) return null
+      return `data:${mime};base64,${bytes.toString('base64')}`
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return null
+      throw error
+    }
+  }
+
+  /** Loads the Home Host local dispatch ledger and offline pending queue. */
+  async loadRequests(): Promise<BotRequest[]> {
+    const text = await readText(this.requestsFile)
+    if (!text) return []
+    try {
+      const parsed = JSON.parse(text) as Partial<RequestsEnvelope>
+      if (!Array.isArray(parsed.requests)) return []
+      return parsed.requests.map(parseRequest).filter((item): item is BotRequest => item !== null)
+    } catch (error) {
+      this.log('warn', `Could not read bot requests ledger: ${(error as Error).message}`)
+      return []
+    }
+  }
+
+  /** Atomically persists the dispatch ledger (keeps all active/waiting/pinned items plus up to 500 recent). */
+  async saveRequests(
+    requests: readonly BotRequest[],
+    pinnedIds?: ReadonlySet<string>,
+  ): Promise<void> {
+    const active = requests.filter(
+      (r) =>
+        r.status === 'received' ||
+        r.status === 'queued' ||
+        r.status === 'waiting_host' ||
+        r.status === 'running' ||
+        r.status === 'waiting_user' ||
+        pinnedIds?.has(r.id) === true,
+    )
+    const activeSet = new Set(active)
+    const rest = requests
+      .filter((r) => !activeSet.has(r))
+      .sort((a, b) => b.updatedAt - a.updatedAt)
+      .slice(0, Math.max(0, MAX_STORED_REQUESTS - active.length))
+    const kept = [...active, ...rest].sort((a, b) => b.createdAt - a.createdAt)
+    const payload: RequestsEnvelope = { version: 1, requests: kept }
+    await writeFileAtomic(this.requestsFile, `${JSON.stringify(payload, null, 2)}\n`)
+  }
+
+  /** Loads in-flight @Bot handoffs persisted across host restarts. */
+  async loadHandoffs(): Promise<BotHandoffRecord[]> {
+    const text = await readText(this.handoffsFile)
+    if (!text) return []
+    try {
+      const parsed = JSON.parse(text) as Partial<HandoffsEnvelope>
+      if (!Array.isArray(parsed.handoffs)) return []
+      return parsed.handoffs
+        .map(parseHandoff)
+        .filter((item): item is BotHandoffRecord => item !== null)
+    } catch (error) {
+      this.log('warn', `Could not read bot handoffs ledger: ${(error as Error).message}`)
+      return []
+    }
+  }
+
+  /** Atomically persists in-flight @Bot handoffs ordered by creation time. */
+  async saveHandoffs(handoffs: readonly BotHandoffRecord[]): Promise<void> {
+    const ordered = [...handoffs].sort((a, b) => a.createdAt - b.createdAt)
+    const payload: HandoffsEnvelope = { version: 1, handoffs: ordered }
+    await writeFileAtomic(this.handoffsFile, `${JSON.stringify(payload, null, 2)}\n`)
+  }
+}

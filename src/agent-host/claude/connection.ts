@@ -30,6 +30,7 @@ import {
   AgentRequestError,
   LimitsReadFailed,
   optionAnswer,
+  RewindPointMissingError,
   SideQuestionUnsupported,
   type AgentConnection,
   type AgentInit,
@@ -758,10 +759,11 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   /** A session's transcript as records, read whole; a cut needs the turns a compaction folded. */
-  private async transcript(sessionId: string, cwd: string) {
+  private async transcript(sessionId: string, cwd: string, missingPoint = false) {
     const root = path.join(this.configFolder(), 'projects')
     const file = await findClaudeTranscript(root, cwd, sessionId)
     if (!file) {
+      if (missingPoint) throw new RewindPointMissingError(t('rewind.noPoint'))
       throw new AgentRequestError('agent_error', t('agentRun.noSession', { id: sessionId }))
     }
     return transcriptRecords(await readFile(file, 'utf8'))
@@ -818,6 +820,7 @@ export class ClaudeConnection implements AgentConnection {
         logout: true,
         steering: true,
         rewind: true,
+        additionalDirectories: true,
         mcpHttp: true,
         mcpSse: true,
         mcpStdio: true,
@@ -1002,7 +1005,14 @@ export class ClaudeConnection implements AgentConnection {
       sdk.forkSession(sessionId, { dir: cwd, ...(upTo ? { upToMessageId: upTo } : {}) }),
     )
     const session = await this.open(forked.sessionId, cwd, options, { resume: true })
-    return { sessionId: forked.sessionId, ...setupOf(session) }
+    const refs = await this.transcript(forked.sessionId, cwd)
+      .then(async (records) => {
+        const source = await this.transcript(sessionId, cwd).catch(() => undefined)
+        const mapped = forkedUuids(records, source)
+        return Object.keys(mapped).length > 0 ? mapped : undefined
+      })
+      .catch(() => undefined)
+    return { sessionId: forked.sessionId, ...(refs ? { refs } : {}), ...setupOf(session) }
   }
 
   /**
@@ -1088,12 +1098,14 @@ export class ClaudeConnection implements AgentConnection {
     title: string | null,
   ): Promise<RewoundSession> {
     const sdk = this.requireSdk()
+    let source: ReturnType<typeof transcriptRecords>
     let upTo: string | null
     try {
-      upTo = rewindCut(await this.transcript(sessionId, cwd), point)
+      source = await this.transcript(sessionId, cwd, true)
+      upTo = rewindCut(source, point)
     } catch (error) {
       if (!(error instanceof RewindPointMissing)) throw error
-      throw new AgentRequestError('agent_error', t('rewind.noPoint'))
+      throw new RewindPointMissingError(t('rewind.noPoint'))
     }
     if (upTo === null) return { sessionId: '' }
     const forked = await this.withConfigDir(() =>
@@ -1103,7 +1115,7 @@ export class ClaudeConnection implements AgentConnection {
         ...(title ? { title } : {}),
       }),
     )
-    const refs = forkedUuids(await this.transcript(forked.sessionId, cwd))
+    const refs = forkedUuids(await this.transcript(forked.sessionId, cwd), source)
     return { sessionId: forked.sessionId, refs }
   }
 
@@ -1361,6 +1373,8 @@ export class ClaudeConnection implements AgentConnection {
           ...servers.flatMap((server) => (server.type === 'stdio' ? [] : (server.prompt ?? []))),
           ...(options.memory ? [options.memory.text] : []),
           ...(options.role ? [options.role] : []),
+          ...(options.workspace ? [options.workspace] : []),
+          ...(options.botContext ? [options.botContext] : []),
         ]
     const cli = await this.runnableCli()
     // Written last, so nothing that could still fail leaves them behind.
@@ -1381,8 +1395,17 @@ export class ClaudeConnection implements AgentConnection {
       throw error
     }
     let spawned = false
+    const STDERR_TAIL_LIMIT = 4 * 1024
+    let stderrTail = ''
+    const stderrCleanup: (() => void)[] = []
+    const extra = [
+      ...new Set([...(options.additionalDirectories ?? []), ...(options.folders ?? [])]),
+    ]
     const queryOptions: QueryOptions = {
       cwd,
+      // The folders granted to the session and, Huli, its project's further folders, which its
+      // tools may read and edit as the project's.
+      ...(!bare && extra.length > 0 ? { additionalDirectories: extra } : {}),
       env,
       pathToClaudeCodeExecutable: cli,
       spawnClaudeCodeProcess: (spawn) => {
@@ -1397,6 +1420,18 @@ export class ClaudeConnection implements AgentConnection {
         })
         spawned = true
         session.process = child
+        // Capture startup stderr because the SDK's ProcessTransport leaves stderrTail empty when
+        // using a custom spawnClaudeCodeProcess callback.
+        if (child.stderr) {
+          const onStderr = (chunk: Buffer | string): void => {
+            stderrTail += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+            if (stderrTail.length > STDERR_TAIL_LIMIT) {
+              stderrTail = stderrTail.slice(-STDERR_TAIL_LIMIT)
+            }
+          }
+          child.stderr.on('data', onStderr)
+          stderrCleanup.push(() => child.stderr?.off('data', onStderr))
+        }
         // Kept while the process runs, which hands the paths on to the processes it starts.
         if (launchFiles.length > 0) {
           let removed = false
@@ -1471,8 +1506,6 @@ export class ClaudeConnection implements AgentConnection {
       },
       ...(plugins.length > 0 ? { plugins } : {}),
       ...(settingsFile ? { settings: settingsFile } : {}),
-      // Huli: the project's further folders, which its tools may read and edit as the project's.
-      ...(options.folders?.length && !bare ? { additionalDirectories: [...options.folders] } : {}),
       ...runLimits(this.context.claudeRun?.() ?? null, options, mainModel),
       // Only for the user's own sessions: Kettu's own never offer a next prompt.
       ...(!hidden && !how.quiet && this.context.claudePromptSuggestions?.()
@@ -1520,10 +1553,15 @@ export class ClaudeConnection implements AgentConnection {
       query.close()
       if (!spawned) for (const file of launchFiles) this.removeFlags(file)
       void reading
-      if (how.resume && missingSession(error)) {
-        throw new AgentRequestError('agent_error', errorText(error), RESOURCE_NOT_FOUND)
+      const detail = errorText(error)
+      const stderr = stderrTail.trim()
+      const message = stderr && !detail.includes(stderr) ? `${detail}\n${stderr}` : detail
+      if (how.resume && (missingSession(error) || missingSession(stderr))) {
+        throw new AgentRequestError('agent_error', message, RESOURCE_NOT_FOUND)
       }
-      throw new AgentRequestError('agent_error', errorText(error))
+      throw new AgentRequestError('agent_error', message)
+    } finally {
+      for (const off of stderrCleanup.splice(0)) off()
     }
     if (this.done) {
       query.close()
@@ -1801,21 +1839,27 @@ export class ClaudeConnection implements AgentConnection {
         turn.notice ||
         result.subtype
       const signIn = turn.failure === 'authentication_failed' || SIGN_IN_TEXT.test(text)
+      const missing = !signIn && missingSession(text)
       // The error Claude Code gave its message tells a used-up plan window from other failures.
-      turn.error = signIn
-        ? new AgentRequestError('auth_required', text)
-        : new AgentRequestError(
-            'agent_error',
-            text,
-            null,
-            turn.failure ? { failure: turn.failure } : undefined,
-          )
+      turn.error = new AgentRequestError(
+        signIn ? 'auth_required' : 'agent_error',
+        text,
+        missing ? RESOURCE_NOT_FOUND : null,
+        !signIn && turn.failure ? { failure: turn.failure } : undefined,
+      )
+      if (missing) session.stale = true
     } else {
       turn.stopReason = 'end_turn'
     }
-    // A Claude Code that does not send its states ends the turn with its result. So do a stopped
-    // turn and one that leaves background agents running, which keep Claude Code from going idle.
-    if (!session.states || turn.cancelled || (!aborted && session.mapper.holdsIdleBack())) {
+    // A Claude Code that does not send its states ends the turn with its result. So do a result
+    // arriving while the session is already idle (no running -> idle transition will follow), a
+    // stopped turn, and one that leaves non-shell background work running which holds idle back.
+    if (
+      !session.states ||
+      !session.busy ||
+      turn.cancelled ||
+      (!aborted && session.mapper.holdsIdleBack())
+    ) {
       this.settle(session)
     }
   }
@@ -2150,7 +2194,7 @@ export class ClaudeConnection implements AgentConnection {
       })
     }
     if (current) {
-      return Promise.reject(new AgentRequestError('agent_error', t('agentRun.turnRunning')))
+      throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     }
     return new Promise((resolve, reject) => {
       session.turn = newTurn(resolve, reject, texts)
@@ -2725,6 +2769,43 @@ export class ClaudeConnection implements AgentConnection {
     const targetId = own ? permission.agentID! : session.id
     const target = this.targets.get(targetId)
     if (!target) return permissionResult(null, input, permission)
+    // 会话已切到完全访问时，对运行中回合或已启动原生子代理仍发来的普通工具审批自动放行；
+    // 提问（AskUserQuestion）与退出计划审批（ExitPlanMode）始终保留给用户确认。
+    if (
+      session.choices.mode === 'bypassPermissions' &&
+      toolName !== 'AskUserQuestion' &&
+      toolName !== 'ExitPlanMode'
+    ) {
+      const options = permissionOptions(toolName, permission, session.modes)
+      const output = session.mapper.permissionTool(
+        target.context(),
+        { type: 'tool_use', id: permission.toolUseID, name: toolName, input },
+        targetId,
+      )
+      if (target.hasPermissionPlugins?.() && target.checkPermissionPlugin) {
+        const denied = await target.checkPermissionPlugin(
+          {
+            toolCallId: permission.toolUseID,
+            toolEntryId: `t:${permission.toolUseID}`,
+            output,
+            options,
+            ...(toolName === 'PowerShell' ? { shell: 'powershell' as const } : {}),
+          },
+          permission.signal,
+        )
+        if (denied !== null) {
+          const picked = optionAnswer(denied)
+          return permissionResult(
+            picked === 'cancelled' ? null : picked.optionId,
+            input,
+            permission,
+          )
+        }
+      }
+      target.apply(output)
+      target.apply(session.mapper.toolStatus(target.context(), permission.toolUseID, 'in_progress'))
+      return { behavior: 'allow', updatedInput: input, toolUseID: permission.toolUseID }
+    }
     if (targetId === session.id)
       return this.ask(session, target, targetId, toolName, input, permission)
     // A subagent waits while any of its permissions is open, as its parent's card shows.

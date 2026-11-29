@@ -23,6 +23,7 @@ import type { Platform } from '@shared/platform'
 import { parseHostRenamed, type DirectAddress } from '@shared/remote/protocol'
 import {
   parseJoined,
+  type DiagnosticsStatus,
   type HostAdminEvent,
   type HostAdminMethod,
   type HostAdminParams,
@@ -33,6 +34,7 @@ import { parseDiscoveryEvent } from '@shared/remote/discovery'
 import type { TerminalEvent } from '@shared/terminal-host'
 import { copyPath } from '@renderer/lib/copy-path'
 import { useWebHostStore, type WebHost } from '@renderer/stores/web-host'
+import { devicePlatform, pageAddress } from './browser-env'
 import { exportAs } from './exports'
 import { closeFrame, exportFiles, openFrame } from './frames'
 import { folderOf, homeStart } from './host-path'
@@ -80,16 +82,54 @@ async function saveProgress(name: string, cancel: () => void): Promise<SaveProgr
   }
 }
 
+export { devicePlatform, pageAddress }
+
+type ReceiveWebDiagnostics = (status: DiagnosticsStatus | null) => void
+
+/**
+ * Lazily loads `@renderer/stores/diagnostics` on first use so evaluating `web/api.ts` before
+ * `window.kettu` is initialized never imports `@renderer/lib/platform`. Applies snapshots with a
+ * monotonic sequence guard so slower async imports never overwrite newer snapshots or `null`
+ * resets, and runs synchronously once the store module has loaded.
+ */
+export function createWebDiagnosticsSync(
+  load: () => Promise<ReceiveWebDiagnostics> = () =>
+    import('@renderer/stores/diagnostics').then((mod) => mod.receiveWebDiagnostics),
+): (status: DiagnosticsStatus | null) => Promise<void> {
+  let receive: ReceiveWebDiagnostics | null = null
+  let loading: Promise<ReceiveWebDiagnostics> | null = null
+  let seq = 0
+
+  return (status: DiagnosticsStatus | null): Promise<void> => {
+    const current = ++seq
+    if (receive) {
+      receive(status)
+      return Promise.resolve()
+    }
+    loading ??= load()
+      .then((fn) => {
+        receive = fn
+        return fn
+      })
+      .catch((error: unknown) => {
+        loading = null
+        throw error
+      })
+    return loading
+      .then((fn) => {
+        if (current === seq) fn(status)
+      })
+      .catch((error: unknown) => {
+        console.warn('Could not update web diagnostics state', error)
+      })
+  }
+}
+
+const syncWebDiagnostics = createWebDiagnosticsSync()
+
 /** A call whose answer means nothing beyond having come. */
 async function done(call: Promise<unknown>): Promise<void> {
   await call
-}
-
-/** The device's own system, which picks the shortcuts' modifier. */
-export function devicePlatform(agent: Pick<Navigator, 'userAgent'>): Platform {
-  if (/Macintosh|Mac OS X|iPhone|iPad|iPod/.test(agent.userAgent)) return 'darwin'
-  if (/Windows/.test(agent.userAgent)) return 'win32'
-  return 'linux'
 }
 
 /** A host's connection state as a window's port reports it. */
@@ -114,16 +154,6 @@ export interface WebHostContext {
   storage: Pick<Storage, 'getItem' | 'setItem'> | null
   /** The host's Web Push to this browser, absent in tests. */
   push?: WebPush
-}
-
-/** The page's address as a direct one, with the port its scheme implies when it names none. */
-export function pageAddress(
-  location: Pick<Location, 'hostname' | 'port' | 'protocol'>,
-): DirectAddress {
-  return {
-    host: location.hostname.replace(/^\[(.*)\]$/, '$1'),
-    port: Number(location.port) || (location.protocol === 'https:' ? 443 : 80),
-  }
 }
 
 /** The host as Settings shows it, once the link's state changed to `state` at `now`. */
@@ -186,10 +216,35 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
 
   // The host's facts, read again at each connection, as the host may have been updated.
   let info: Promise<HostInfo> | null = null
+  let diagnostics: Promise<DiagnosticsStatus | null> | null = null
+  const readDiagnostics = (known?: HostInfo | null): Promise<DiagnosticsStatus | null> => {
+    const current = known ?? useWebHostStore.getState().info
+    if (current && !current.diagnostics) {
+      return syncWebDiagnostics(null).then(() => null)
+    }
+    return (diagnostics ??= (current ? Promise.resolve(current) : hostInfo())
+      .then(async (resolved) => {
+        if (!resolved.diagnostics) {
+          await syncWebDiagnostics(null)
+          return null
+        }
+        const status = await admin('diagnostics.status')
+        await syncWebDiagnostics(status)
+        return status
+      })
+      .catch((error: unknown) => {
+        diagnostics = null
+        console.warn("Could not read the host's diagnostics", error)
+        return null
+      }))
+  }
   const hostInfo = (): Promise<HostInfo> =>
     (info ??= admin('host.info').then(
       (read) => {
         useWebHostStore.setState({ info: read })
+        diagnostics = null
+        if (read.diagnostics) void readDiagnostics(read)
+        else void syncWebDiagnostics(null)
         return read
       },
       (error: unknown) => {
@@ -246,6 +301,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     window.focus()
     for (const listener of commands) listener(command)
   }
+  adminEvent('diagnostics.changed', ({ status }) => {
+    void syncWebDiagnostics(status)
+  })
   adminEvent('attention', ({ attention }) => {
     noteTabAttention(attention, { settings: () => settings.current(), inFront })
     notifyAttention(attention, {
@@ -283,7 +341,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     hostPlatform: () => hostSystem ?? devicePlatform(navigator),
     systemLocale: matchLocale(navigator.languages),
     app: {
-      // The web client is the host's own build, so its version is the host's.
+      // Info of the connected host computer; the browser's own bundle version is `clientVersion`.
       getInfo: () => hostInfo(),
       // Links open in this browser itself, which the page cannot name.
       defaultBrowser: async () => ({ name: null, icon: null }),
@@ -415,6 +473,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       reset: () => done(admin('remote.reset')),
       retryDirect: () => done(admin('remote.retryDirect')),
       retryRelay: () => done(admin('remote.retryRelay')),
+      measureRelays: () => done(admin('remote.measureRelays')),
       useOwnRelay: (input) => admin('remote.useOwnRelay', input),
       onChanged: (listener) => adminEvent('remote.changed', (event) => listener(event.status)),
       onPairing: (listener) => adminEvent('remote.pairing', (event) => listener(event.event)),
@@ -435,6 +494,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setAddresses: () => unsupported('connect to other hosts'),
       remove: () => unsupported('connect to other hosts'),
       retry: () => unsupported('connect to other hosts'),
+      measureRelays: () => unsupported('connect to other hosts'),
       updateSsh: () => unsupported('connect to other hosts'),
       changeSsh: () => unsupported('connect to other hosts'),
       reconnect: () => unsupported('connect to other hosts'),
@@ -509,15 +569,25 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         return true
       },
     },
-    // A browser opens no debugging ports of its own; the host's are on the host.
+    // Paired devices can see debug mode and restart normally, but never turn debug mode on.
     debug: {
-      get: async () => DEBUG_OFF,
-      restart: () => unsupported('restart in debug mode'),
-      onChanged: () => () => {},
+      get: async () => (await readDiagnostics())?.debug ?? DEBUG_OFF,
+      restart: (debug) => {
+        if (debug) return unsupported('restart in debug mode')
+        return done(admin('diagnostics.restartNormally'))
+      },
+      onChanged: (listener) =>
+        adminEvent('diagnostics.changed', (event) => listener(event.status.debug)),
     },
-    report: webReports(admin),
+    report: webReports(admin, {
+      diagnosticsStatus: () => readDiagnostics(),
+      onDiagnosticsChanged: (listener) =>
+        adminEvent('diagnostics.changed', (event) => listener(event.status)),
+      onDiagnosticsUpdate: syncWebDiagnostics,
+      onRecorded: (span) => open({ kind: 'report-problem', span }),
+    }),
     diagnostics: {
-      clearVerbose: () => unsupported("delete the host's detailed records"),
+      clearVerbose: () => done(admin('diagnostics.clearVerbose')),
       // The host logs what a browser's requests do; the page itself keeps no log.
       recordActions: () => undefined,
     },
@@ -591,17 +661,12 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       restartWhenIdle: () => unsupported('restart the computer once its sessions finish'),
       cancelRestartWhenIdle: () => done(admin('updates.cancel')),
       dismiss: () => done(admin('updates.dismiss')),
+      releaseNotes: (version) => admin('updates.releaseNotes', { version }),
       onChanged: (listener) => adminEvent('updates.changed', (event) => listener(event.status)),
     },
-    // Computer use drives the apps of the computer the desktop app runs on.
+    // Computer use drives the apps of the host; paired devices can only read its status.
     computer: {
-      status: async () => ({
-        driver: false,
-        accessibility: null,
-        screenRecording: null,
-        sessionType: null,
-        desktop: null,
-      }),
+      status: () => admin('computer.status'),
       requestPermission: () => unsupported('use the computer'),
       // The app's icon lies on the host, which the page cannot read; the label shows a generic one.
       appIcon: async () => null,

@@ -226,6 +226,11 @@
     "notFolder": "“{{path}}” is not a folder on this host",
     "noPublish": "This host does not publish",
     "noUpdates": "This host is not updated from Settings",
+    "noComputerUse": "This host does not support computer use",
+    "noDiagnostics": "This host does not expose diagnostics",
+    "noRecording": "This host cannot record steps to reproduce",
+    "noRestartNormally": "This host cannot be restarted from here",
+    "verboseStillOn": "Turn detailed records off before deleting them",
     "updateNotAllowed": "This device no longer has permission to update this host",
     "updateConfirmationStale": "This update confirmation is no longer pending",
     "updateConfirmationWrongCaller": "Only the device that started this update can respond to it",
@@ -234,7 +239,12 @@
     "noPrint": "This host does not print",
     "noReports": "This host makes no reports",
     "noSubmit": "This host submits no reports",
-    "noReverseHost": "This computer could not keep the other one as a host"
+    "noReverseHost": "This computer could not keep the other one as a host",
+    "pairHostOnly": "Only the host computer can pair new devices",
+    "discoveryHostOnly": "Only the host computer can approve device connection requests",
+    "resetHostOnly": "Only the host computer can reset remote access",
+    "ownRelayHostOnly": "Only the host computer can configure its own relay",
+    "removeOtherDeviceHostOnly": "A paired device can only remove itself; remove other devices on the host computer"
   },
   "remoteHost": {
     "notOn": "Remote access is not on",
@@ -309,7 +319,15 @@
     "stalled": "The download made no progress for {{seconds}} s",
     "noDiskImage": "This update has no installer for this Mac",
     "diskImageMismatch": "The downloaded installer does not match the release’s checksum",
-    "openFailed": "Could not open the downloaded installer: {{reason}}"
+    "openFailed": "Could not open the downloaded installer: {{reason}}",
+    "invalidVersion": "Invalid release version",
+    "releaseNotesNotFound": "Release notes for v{{version}} were not found on GitHub.",
+    "releaseNotesRateLimited": "GitHub API rate limit reached (HTTP {{status}}).",
+    "releaseNotesHttpError": "GitHub returned HTTP {{status}} while loading release notes.",
+    "releaseNotesInvalid": "Received an invalid release notes response from GitHub.",
+    "releaseNotesTooLarge": "Release notes response exceeded the size limit.",
+    "releaseNotesTimeout": "Timed out while loading release notes from GitHub.",
+    "releaseNotesFailed": "Could not load release notes: {{reason}}"
   },
   "marketKeys": {
     "valueEmpty": "The value of “{{name}}” is empty; clear it instead",

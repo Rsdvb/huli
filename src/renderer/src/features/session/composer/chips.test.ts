@@ -1,7 +1,13 @@
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { findChips, type ChipContext } from './chips'
+import {
+  findChips,
+  mentionResolver,
+  NO_SURFACES,
+  type BotMentionRef,
+  type ChipContext,
+} from './chips'
 
 const ctx = (extra: Partial<ChipContext> = {}): ChipContext => ({
   commands: ['compact', 'status'],
@@ -132,6 +138,65 @@ describe('findChips with exclusive commands and stackable skills', () => {
         local: false,
       },
     ])
+
+    // When cwd is a plain root folder with child GitHub repos, qualified owner/repo#N still resolves while bare #N stays text.
+    expect(
+      findChips(
+        text,
+        ctx({
+          githubRepo: null,
+          githubRepos: [{ owner: 'other', repo: 'repo' }],
+        }),
+      ),
+    ).toEqual([
+      {
+        kind: 'link',
+        from: 11,
+        to: 24,
+        url: 'https://github.com/other/repo/issues/42',
+        host: 'github.com',
+        path: '/other/repo/issues/42',
+        local: false,
+      },
+      {
+        kind: 'link',
+        from: 62,
+        to: 87,
+        url: 'https://example.com/p#123',
+        host: 'example.com',
+        path: '/p#123',
+        local: false,
+      },
+    ])
+  })
+
+  it('resolves @bot mentions case-insensitively with Bot metadata and trailing punctuation stripped', () => {
+    const bots: BotMentionRef[] = [
+      {
+        id: 'bot-1',
+        handle: 'oncall',
+        name: 'CI On-Call',
+        avatar: { kind: 'preset', preset: 'sentinel', palette: 'indigo' },
+        description: 'Handles CI failures',
+      },
+    ]
+    const resolve = mentionResolver([], null, NO_SURFACES, [], bots)
+    const chips = findChips('请 @oncall，帮我看下 @ONCALL 的告警', { commands: [], resolve })
+    expect(chips).toHaveLength(2)
+    expect(chips[0]).toMatchObject({
+      kind: 'bot',
+      from: 2,
+      to: 9,
+      label: 'CI On-Call',
+      bot: bots[0],
+    })
+    expect(chips[1]).toMatchObject({
+      kind: 'bot',
+      from: 15,
+      to: 22,
+      label: 'CI On-Call',
+      bot: bots[0],
+    })
   })
 })
 
@@ -139,6 +204,7 @@ describe('composer skill feedback and popover dismissal wiring', () => {
   const promptBox = readFileSync(join(import.meta.dirname, 'prompt-box.tsx'), 'utf8')
   const usePromptBoxSource = readFileSync(join(import.meta.dirname, 'use-prompt-box.ts'), 'utf8')
   const promptChips = readFileSync(join(import.meta.dirname, 'prompt-chips.tsx'), 'utf8')
+  const chipPreview = readFileSync(join(import.meta.dirname, 'chip-preview.tsx'), 'utf8')
   const chipView = readFileSync(join(import.meta.dirname, 'chip-view.tsx'), 'utf8')
   const editorChips = readFileSync(join(import.meta.dirname, 'editor-chips.tsx'), 'utf8')
 
@@ -160,5 +226,19 @@ describe('composer skill feedback and popover dismissal wiring', () => {
     expect(chipView).toContain("chip.kind === 'skill'")
     expect(chipView).toContain('SparklesIcon')
     expect(editorChips).toContain('findSkillTokens(line.text, hooks.skills)')
+  })
+
+  it('confines composer chip hover previews to the session column boundary and clamps width to --available-width (#3106)', () => {
+    expect(promptChips).toContain('collisionBoundary={hoverBoundary}')
+    expect(promptChips).toContain('collisionAvoidance={HOVER_COLLISION_AVOIDANCE}')
+    expect(promptChips).toContain(
+      'max-w-[min(var(--available-width,100vw),calc(100vw-24px))] overflow-hidden',
+    )
+    // ChipPreview 内部所有固定宽度卡片容器均带 max-w-full，跟随外层 Popup 在窄会话列内收缩。
+    expect(chipPreview).toContain('w-85 max-w-full')
+    expect(chipPreview).toContain('w-75 max-w-full')
+    expect(chipPreview).toContain('w-72 max-w-full')
+    expect(chipPreview).toContain('w-70 max-w-full')
+    expect(chipPreview).toContain("cn(REFERENCE_CARD_CLASS, 'max-w-full')")
   })
 })

@@ -5,8 +5,14 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import enSettings from '@shared/locales/en/settings.json'
 import zhSettings from '@shared/locales/zh-CN/settings.json'
 import { CODE_SIZES, DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
+import {
+  hostSettingsPart,
+  type HostAdminEvent,
+  type HostSettingsPart,
+} from '@shared/remote/host-admin'
+import type { LinkState } from '@shared/remote/link'
 import type { SectionDef } from '@renderer/features/settings/model'
-import { WebSettings } from '@renderer/web/settings'
+import { WebSettings, type SettingsLink } from '@renderer/web/settings'
 import { applyAppearance, applyCodeSize, applyUserFonts } from './settings'
 
 function fakeRoot() {
@@ -249,5 +255,431 @@ describe('code font size appearance, web persistence and CSS tokens', () => {
     expect(zhSettings.appearance.codeSize.small).toBe('小')
     expect(zhSettings.appearance.codeSize.default).toBe('默认')
     expect(zhSettings.appearance.codeSize.large).toBe('大')
+  })
+})
+
+describe('WebSettings host cloud.enabled sync', () => {
+  function fakeLink(initialPart: HostSettingsPart) {
+    let adminListener: ((event: HostAdminEvent) => void) | null = null
+    let stateListener: ((state: LinkState) => void) | null = null
+    const request = vi.fn(async (method: string) => {
+      if (method === 'settings.get') return initialPart
+      throw new Error(`Unexpected method: ${method}`)
+    })
+    const link: SettingsLink = {
+      request,
+      onAdminEvent: (listener) => {
+        adminListener = listener
+        return () => {
+          adminListener = null
+        }
+      },
+      onState: (listener) => {
+        stateListener = listener
+        return () => {
+          stateListener = null
+        }
+      },
+    }
+    return {
+      link,
+      request,
+      emitConnected: () =>
+        stateListener?.({ kind: 'connected' } as unknown as Extract<
+          LinkState,
+          { kind: 'connected' }
+        >),
+      emitAdmin: (event: HostAdminEvent) => adminListener?.(event),
+    }
+  }
+
+  it('reads cloud.enabled from settings.get, follows settings.changed live, and ignores browser storage', async () => {
+    // Stale browser storage cannot force cloud.enabled away from the default. Huli: the default
+    // is off, so the stale value says on.
+    const storage = memoryStorage({
+      'kettu.settings': JSON.stringify({ cloud: { enabled: !DEFAULT_SETTINGS.cloud.enabled } }),
+    })
+    const web = new WebSettings(storage)
+    expect(web.current().cloud.enabled).toBe(DEFAULT_SETTINGS.cloud.enabled)
+
+    const hostOn = structuredClone(DEFAULT_SETTINGS)
+    hostOn.cloud.enabled = true
+    const partOn = hostSettingsPart(hostOn)
+
+    const changes: boolean[] = []
+    web.onChanged((next) => changes.push(next.cloud.enabled))
+
+    const fake = fakeLink(partOn)
+    web.attach(fake.link)
+    fake.emitConnected()
+
+    const loaded = await web.get()
+    expect(loaded.cloud.enabled).toBe(true)
+    expect(changes).toEqual([true])
+
+    // Live toggle on the host propagates immediately through settings.changed.
+    const hostOff = structuredClone(DEFAULT_SETTINGS)
+    hostOff.cloud.enabled = false
+    fake.emitAdmin({ type: 'settings.changed', settings: hostSettingsPart(hostOff) })
+    expect(web.current().cloud.enabled).toBe(false)
+    expect(changes).toEqual([true, false])
+
+    // Saving a client setting does not persist cloud into browser localStorage.
+    await web.update({ appearance: { codeSize: 'large' } })
+    expect(JSON.parse(storage.getItem('kettu.settings') ?? '{}')).not.toHaveProperty('cloud')
+  })
+
+  it('defaults cloud.enabled to the default when an older host omits cloud from settings.get', async () => {
+    const hostOn = structuredClone(DEFAULT_SETTINGS)
+    hostOn.cloud.enabled = true
+    const olderPart = hostSettingsPart(hostOn)
+    delete olderPart.cloud
+
+    const web = new WebSettings(memoryStorage())
+    const fake = fakeLink(olderPart)
+    web.attach(fake.link)
+    fake.emitConnected()
+
+    const loaded = await web.get()
+    expect(loaded.cloud.enabled).toBe(DEFAULT_SETTINGS.cloud.enabled)
+  })
+})
+
+describe('WebSettings host computerUse sync', () => {
+  function fakeLink(initialPart: HostSettingsPart) {
+    let adminListener: ((event: HostAdminEvent) => void) | null = null
+    let stateListener: ((state: LinkState) => void) | null = null
+    const request = vi.fn(async (method: string) => {
+      if (method === 'settings.get') return initialPart
+      throw new Error(`Unexpected method: ${method}`)
+    })
+    const link: SettingsLink = {
+      request,
+      onAdminEvent: (listener) => {
+        adminListener = listener
+        return () => {
+          adminListener = null
+        }
+      },
+      onState: (listener) => {
+        stateListener = listener
+        return () => {
+          stateListener = null
+        }
+      },
+    }
+    return {
+      link,
+      request,
+      emitConnected: () =>
+        stateListener?.({ kind: 'connected' } as unknown as Extract<
+          LinkState,
+          { kind: 'connected' }
+        >),
+      emitAdmin: (event: HostAdminEvent) => adminListener?.(event),
+    }
+  }
+
+  it('reads computerUse from settings.get, follows settings.changed live, ignores browser storage, and rejects writes', async () => {
+    // Stale browser storage cannot force computerUse on.
+    const storage = memoryStorage({
+      'kettu.settings': JSON.stringify({
+        computerUse: {
+          enabled: true,
+          allowedApps: [{ id: 'com.fake.App', name: 'Fake' }],
+        },
+      }),
+    })
+    const web = new WebSettings(storage)
+    expect(web.current().computerUse).toEqual(DEFAULT_SETTINGS.computerUse)
+
+    const hostOn = structuredClone(DEFAULT_SETTINGS)
+    hostOn.computerUse = {
+      enabled: true,
+      allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+      pauseOnUse: false,
+      stopShortcut: 'Control+Alt+Command+K',
+      allowForeground: true,
+      elevated: 'off',
+    }
+    const partOn = hostSettingsPart(hostOn)
+
+    const fake = fakeLink(partOn)
+    web.attach(fake.link)
+    fake.emitConnected()
+
+    const loaded = await web.get()
+    expect(loaded.computerUse).toEqual(hostOn.computerUse)
+
+    // Live updates on the host propagate through settings.changed.
+    const hostOff = structuredClone(DEFAULT_SETTINGS)
+    fake.emitAdmin({ type: 'settings.changed', settings: hostSettingsPart(hostOff) })
+    expect(web.current().computerUse).toEqual(DEFAULT_SETTINGS.computerUse)
+
+    // Saving a client setting never persists computerUse into browser localStorage.
+    await web.update({ appearance: { codeSize: 'large' } })
+    expect(JSON.parse(storage.getItem('kettu.settings') ?? '{}')).not.toHaveProperty('computerUse')
+
+    // Attempting to update read-only computerUse locally is rejected without calling the host.
+    await expect(web.update({ computerUse: { enabled: true } })).rejects.toThrow(/computerUse/)
+    expect(fake.request).toHaveBeenCalledTimes(1)
+  })
+
+  it('defaults computerUse to off when an older host omits it from settings.get', async () => {
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.computerUse
+
+    const web = new WebSettings(memoryStorage())
+    const fake = fakeLink(olderPart)
+    web.attach(fake.link)
+    fake.emitConnected()
+
+    const loaded = await web.get()
+    expect(loaded.computerUse).toEqual(DEFAULT_SETTINGS.computerUse)
+  })
+
+  it('keeps computer-use visible in webClusters', async () => {
+    vi.doMock('@renderer/lib/platform', () => ({
+      isHosted: false,
+      isWeb: true,
+    }))
+    const { webClusters } = await import('@renderer/features/settings/web-sections')
+    const computerUse: SectionDef = {
+      id: 'computer-use',
+      title: 'Computer use',
+      description: 'Read-only host state',
+      icon: PaintBoardIcon,
+      rows: [{ id: 'enabled', setting: 'computer-use.enabled', render: () => null }],
+    }
+    const filtered = webClusters([[computerUse]])
+    expect(filtered[0]?.[0]?.id).toBe('computer-use')
+  })
+})
+
+describe('WebSettings host diagnostics sync', () => {
+  function fakeLink(initialPart: HostSettingsPart) {
+    let currentPart = structuredClone(initialPart)
+    let adminListener: ((event: HostAdminEvent) => void) | null = null
+    let stateListener: ((state: LinkState) => void) | null = null
+    const request = vi.fn(async (method: string, params: unknown) => {
+      if (method === 'settings.get') return structuredClone(currentPart)
+      if (method === 'settings.update') {
+        const patch = (params as { patch: { diagnostics?: { verboseUntil?: number | null } } })
+          .patch
+        if (patch.diagnostics) {
+          currentPart = {
+            ...currentPart,
+            diagnostics: { verboseUntil: patch.diagnostics.verboseUntil ?? null },
+          }
+        }
+        return structuredClone(currentPart)
+      }
+      throw new Error(`Unexpected method: ${method}`)
+    })
+    const link: SettingsLink = {
+      request,
+      onAdminEvent: (listener) => {
+        adminListener = listener
+        return () => {
+          adminListener = null
+        }
+      },
+      onState: (listener) => {
+        stateListener = listener
+        return () => {
+          stateListener = null
+        }
+      },
+    }
+    return {
+      link,
+      request,
+      emitConnected: () =>
+        stateListener?.({ kind: 'connected' } as unknown as Extract<
+          LinkState,
+          { kind: 'connected' }
+        >),
+      emitAdmin: (event: HostAdminEvent) => adminListener?.(event),
+    }
+  }
+
+  it('reads, updates, and follows diagnostics.verboseUntil on the host without storing it in browser localStorage', async () => {
+    const staleUntil = Date.now() + 60_000
+    const storage = memoryStorage({
+      'kettu.settings': JSON.stringify({ diagnostics: { verboseUntil: staleUntil } }),
+    })
+    const web = new WebSettings(storage)
+    expect(web.current().diagnostics.verboseUntil).toBeNull()
+
+    const hostOn = structuredClone(DEFAULT_SETTINGS)
+    const initialUntil = Date.now() + 4 * 60 * 60 * 1000
+    hostOn.diagnostics.verboseUntil = initialUntil
+    const fake = fakeLink(hostSettingsPart(hostOn))
+    web.attach(fake.link)
+    fake.emitConnected()
+
+    const loaded = await web.get()
+    expect(loaded.diagnostics.verboseUntil).toBe(initialUntil)
+
+    // Updating diagnostics.verboseUntil writes to the host through settings.update.
+    const nextUntil = Date.now() + 12 * 60 * 60 * 1000
+    const updated = await web.update({ diagnostics: { verboseUntil: nextUntil } })
+    expect(updated.diagnostics.verboseUntil).toBe(nextUntil)
+    expect(fake.request).toHaveBeenCalledWith('settings.update', {
+      patch: { diagnostics: { verboseUntil: nextUntil } },
+    })
+
+    // Live updates from another device or the host propagate through settings.changed.
+    fake.emitAdmin({ type: 'settings.changed', settings: hostSettingsPart(DEFAULT_SETTINGS) })
+    expect(web.current().diagnostics.verboseUntil).toBeNull()
+
+    // Saving a client setting never persists diagnostics into browser localStorage.
+    await web.update({ appearance: { codeSize: 'large' } })
+    expect(JSON.parse(storage.getItem('kettu.settings') ?? '{}')).not.toHaveProperty('diagnostics')
+  })
+
+  it('defaults diagnostics.verboseUntil to null when an older host omits diagnostics from settings.get', async () => {
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.diagnostics
+
+    const web = new WebSettings(memoryStorage())
+    const fake = fakeLink(olderPart)
+    web.attach(fake.link)
+    fake.emitConnected()
+
+    const loaded = await web.get()
+    expect(loaded.diagnostics).toEqual({ verboseUntil: null })
+  })
+})
+
+describe('WebSettings host remote read-only vs writable sync', () => {
+  function fakeLink(initialPart: HostSettingsPart) {
+    let currentPart = structuredClone(initialPart)
+    let adminListener: ((event: HostAdminEvent) => void) | null = null
+    let stateListener: ((state: LinkState) => void) | null = null
+    const request = vi.fn(async (method: string, params: unknown) => {
+      if (method === 'settings.get') return structuredClone(currentPart)
+      if (method === 'settings.update') {
+        const patch = (
+          params as { patch: { remote?: { name?: string | null; relayRegions?: string[] | null } } }
+        ).patch
+        if (patch.remote) {
+          currentPart = {
+            ...currentPart,
+            remote: {
+              ...currentPart.remote,
+              ...(patch.remote.name !== undefined ? { name: patch.remote.name } : {}),
+              ...(patch.remote.relayRegions !== undefined
+                ? { relayRegions: patch.remote.relayRegions }
+                : {}),
+            },
+          }
+        }
+        return structuredClone(currentPart)
+      }
+      throw new Error(`Unexpected method: ${method}`)
+    })
+    const link: SettingsLink = {
+      request,
+      onAdminEvent: (listener) => {
+        adminListener = listener
+        return () => {
+          adminListener = null
+        }
+      },
+      onState: (listener) => {
+        stateListener = listener
+        return () => {
+          stateListener = null
+        }
+      },
+    }
+    return {
+      link,
+      request,
+      emitConnected: () =>
+        stateListener?.({ kind: 'connected' } as unknown as Extract<
+          LinkState,
+          { kind: 'connected' }
+        >),
+      emitAdmin: (event: HostAdminEvent) => adminListener?.(event),
+    }
+  }
+
+  it('syncs all host remote fields, allows name/relayRegions/relayPreference, and rejects read-only remote writes locally', async () => {
+    // Stale browser storage cannot override read-only or host-owned remote keys.
+    const storage = memoryStorage({
+      'kettu.settings': JSON.stringify({
+        remote: {
+          enabled: true,
+          terminal: true,
+          discoverable: false,
+          relayPreference: 'official:gz-1',
+        },
+      }),
+    })
+    const web = new WebSettings(storage)
+    expect(web.current().remote.terminal).toBe(false)
+    expect(web.current().remote.relayPreference).toBe('official:gz-1')
+
+    const hostFile = structuredClone(DEFAULT_SETTINGS)
+    hostFile.remote = {
+      enabled: true,
+      name: 'Studio Mac',
+      direct: {
+        enabled: true,
+        web: false,
+        port: 43210,
+        addresses: [{ host: '10.0.0.8', port: 43210 }],
+      },
+      terminal: true,
+      relay: true,
+      relayRegions: ['gz-1'],
+      relayPreference: 'auto',
+      ownRelayEnabled: false,
+      ownRelay: null,
+      discoverable: false,
+    }
+    const fake = fakeLink(hostSettingsPart(hostFile))
+    web.attach(fake.link)
+    fake.emitConnected()
+
+    const loaded = await web.get()
+    expect(loaded.remote).toEqual({
+      ...hostFile.remote,
+      relayPreference: 'official:gz-1',
+    })
+
+    // Writable remote.name and remote.relayRegions reach the host.
+    const renamed = await web.update({ remote: { name: 'Build Mac', relayRegions: ['sh-1'] } })
+    expect(renamed.remote.name).toBe('Build Mac')
+    expect(renamed.remote.relayRegions).toEqual(['sh-1'])
+    expect(fake.request).toHaveBeenLastCalledWith('settings.update', {
+      patch: { remote: { name: 'Build Mac', relayRegions: ['sh-1'] } },
+    })
+
+    // Client-only relayPreference persists in browser storage without calling the host.
+    const callsBeforeClient = fake.request.mock.calls.length
+    await web.update({ remote: { relayPreference: 'auto' } })
+    expect(fake.request).toHaveBeenCalledTimes(callsBeforeClient)
+    const persisted = JSON.parse(storage.getItem('kettu.settings') ?? '{}') as {
+      remote?: Record<string, unknown>
+    }
+    expect(persisted.remote).toEqual({ relayPreference: 'auto' })
+
+    // Every read-only remote setting is rejected locally without sending a host RPC.
+    for (const patch of [
+      { remote: { enabled: false } },
+      { remote: { terminal: false } },
+      { remote: { direct: { enabled: false } } },
+      { remote: { direct: { port: 45000 } } },
+      { remote: { relay: false } },
+      { remote: { ownRelayEnabled: true } },
+      { remote: { discoverable: true } },
+      { remote: { name: 'Sneaky', terminal: false } },
+    ]) {
+      await expect(web.update(patch)).rejects.toThrow(/remote\./)
+    }
+    expect(fake.request).toHaveBeenCalledTimes(callsBeforeClient)
   })
 })

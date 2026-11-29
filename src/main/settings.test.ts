@@ -2,7 +2,12 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { hostSettingsPart, splitSettingsPatch, withHostSettings } from '@shared/remote/host-admin'
+import {
+  hostSettingsPart,
+  readOnlyHostKeys,
+  splitSettingsPatch,
+  withHostSettings,
+} from '@shared/remote/host-admin'
 import { DEFAULT_FEATURES, FEATURE_IDS } from '@shared/features'
 import { RELAY_URL } from '@shared/remote/relay'
 import { APP_ICONS, CODE_SIZES, CONVERSATION_WIDTHS, DEFAULT_SETTINGS } from '@shared/settings'
@@ -1563,86 +1568,321 @@ describe("Huli: the keyboard's settings from the renderer", () => {
 describe('the relay a host uses', () => {
   const own = { url: 'https://relay.example.com', pin: null }
 
-  it('reads a file from before the own relay, whose relay is a switch', async () => {
+  it('reads legacy boolean and enum relay settings and migrates them to independent toggles', async () => {
     await save({ version: 1, remote: { relay: true } })
-    expect((await SettingsStore.load(dir)).get().remote.relay).toBe('kettu')
+    expect((await SettingsStore.load(dir)).get().remote).toMatchObject({
+      relay: true,
+      ownRelayEnabled: false,
+    })
     await save({ version: 1, remote: { relay: false } })
-    expect((await SettingsStore.load(dir)).get().remote.relay).toBe('off')
+    expect((await SettingsStore.load(dir)).get().remote).toMatchObject({
+      relay: false,
+      ownRelayEnabled: false,
+    })
+    await save({ version: 1, remote: { relay: 'kettu', ownRelay: own } })
+    expect((await SettingsStore.load(dir)).get().remote).toMatchObject({
+      relay: true,
+      ownRelayEnabled: false,
+      ownRelay: own,
+    })
   })
 
-  it('keeps the own relay with its address, and goes without a relay without one', async () => {
+  it('keeps the own relay with its address, supports both toggles on, and disables own without an address', async () => {
     await save({ version: 1, remote: { relay: 'own', ownRelay: own } })
     expect((await SettingsStore.load(dir)).get().remote).toMatchObject({
-      relay: 'own',
+      relay: false,
+      ownRelayEnabled: true,
+      ownRelay: own,
+    })
+    await save({ version: 1, remote: { relay: true, ownRelayEnabled: true, ownRelay: own } })
+    expect((await SettingsStore.load(dir)).get().remote).toMatchObject({
+      relay: true,
+      ownRelayEnabled: true,
       ownRelay: own,
     })
     await save({ version: 1, remote: { relay: 'own' } })
-    expect((await SettingsStore.load(dir)).get().remote.relay).toBe('off')
+    expect((await SettingsStore.load(dir)).get().remote).toMatchObject({
+      relay: false,
+      ownRelayEnabled: false,
+    })
     // Kettu's (Huli Cloud's) address or plain http to another computer is never kept as the
     // owner's relay.
     for (const url of [RELAY_URL, 'http://203.0.113.7:8080']) {
       await save({ version: 1, remote: { relay: 'own', ownRelay: { url, pin: null } } })
       expect((await SettingsStore.load(dir)).get().remote).toMatchObject({
-        relay: 'off',
+        relay: false,
+        ownRelayEnabled: false,
         ownRelay: null,
       })
     }
   })
 
-  it('takes the switch of older clients and the choice in a change', () => {
+  it('toggles official and own relays independently while still accepting legacy choice patches', () => {
     const before = structuredClone(DEFAULT_SETTINGS)
     expect(
-      mergeSettings(before, validateSettingsPatch({ remote: { relay: false } })).remote.relay,
-    ).toBe('off')
+      mergeSettings(before, validateSettingsPatch({ remote: { relay: false } })).remote,
+    ).toMatchObject({ relay: false, ownRelayEnabled: false })
     expect(
-      mergeSettings(before, validateSettingsPatch({ remote: { relay: true } })).remote.relay,
-    ).toBe('kettu')
+      mergeSettings(before, validateSettingsPatch({ remote: { relay: true } })).remote,
+    ).toMatchObject({ relay: true, ownRelayEnabled: false })
     expect(() => validateSettingsPatch({ remote: { relay: 'elsewhere' } })).toThrow()
-    // The own relay is chosen only once its check passed, which gives it its address.
+    // The own relay can only be enabled after its check saved an address.
+    expect(() =>
+      mergeSettings(before, validateSettingsPatch({ remote: { ownRelayEnabled: true } })),
+    ).toThrow()
     expect(() =>
       mergeSettings(before, validateSettingsPatch({ remote: { relay: 'own' } })),
     ).toThrow()
     expect(() => validateSettingsPatch({ remote: { ownRelay: own } })).toThrow()
+    // Saving a checked own relay preserves the official relay toggle.
     const checked = withOwnRelay(before, own)
-    expect(checked.remote).toMatchObject({ relay: 'own', ownRelay: own })
-    expect(
-      mergeSettings(checked, validateSettingsPatch({ remote: { relay: 'kettu' } })).remote,
-    ).toMatchObject({ relay: 'kettu', ownRelay: own })
+    expect(checked.remote).toMatchObject({ relay: true, ownRelayEnabled: true, ownRelay: own })
+    // Toggling official off leaves own relay on, and vice versa.
+    const ownOnly = mergeSettings(checked, validateSettingsPatch({ remote: { relay: false } }))
+    expect(ownOnly.remote).toMatchObject({ relay: false, ownRelayEnabled: true, ownRelay: own })
+    const officialOnly = mergeSettings(
+      checked,
+      validateSettingsPatch({ remote: { ownRelayEnabled: false } }),
+    )
+    expect(officialOnly.remote).toMatchObject({
+      relay: true,
+      ownRelayEnabled: false,
+      ownRelay: own,
+    })
     expect(() => withOwnRelay(before, { url: RELAY_URL, pin: null })).toThrow()
   })
 
-  it('holds direct connections on with no relay, and frees them on the own relay', () => {
+  it('holds direct connections on with no relay active, and frees them with either relay', () => {
     const on = structuredClone(DEFAULT_SETTINGS)
     on.remote.enabled = true
     on.remote.direct.enabled = false
-    expect(effectiveDirect({ ...on, remote: { ...on.remote, relay: 'off' } }, true).enabled).toBe(
-      true,
-    )
     expect(
-      effectiveDirect({ ...on, remote: { ...on.remote, relay: 'kettu' } }, false).enabled,
+      effectiveDirect(
+        { ...on, remote: { ...on.remote, relay: false, ownRelayEnabled: false } },
+        true,
+      ).enabled,
     ).toBe(true)
     expect(
-      effectiveDirect({ ...on, remote: { ...on.remote, relay: 'own', ownRelay: own } }, false)
-        .enabled,
+      effectiveDirect(
+        { ...on, remote: { ...on.remote, relay: true, ownRelayEnabled: false } },
+        false,
+      ).enabled,
+    ).toBe(true)
+    expect(
+      effectiveDirect(
+        { ...on, remote: { ...on.remote, relay: false, ownRelayEnabled: true, ownRelay: own } },
+        false,
+      ).enabled,
+    ).toBe(false)
+    expect(
+      effectiveDirect(
+        { ...on, remote: { ...on.remote, relay: true, ownRelayEnabled: true, ownRelay: own } },
+        true,
+      ).enabled,
     ).toBe(false)
   })
 
-  it('tells older clients a switch and newer ones the choice', () => {
+  it('defaults remote.direct.web to false, validates patches, and never force-enables it during migration', async () => {
+    expect(DEFAULT_SETTINGS.remote.direct.web).toBe(false)
+
+    // Patch validation accepts booleans and rejects non-booleans.
+    const enabled = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({ remote: { direct: { web: true } } }),
+    )
+    expect(enabled.remote.direct.web).toBe(true)
+    const disabled = mergeSettings(
+      enabled,
+      validateSettingsPatch({ remote: { direct: { web: false } } }),
+    )
+    expect(disabled.remote.direct.web).toBe(false)
+    expect(() => validateSettingsPatch({ remote: { direct: { web: 'yes' } } })).toThrow()
+
+    // Existing config missing `web` (even before remoteDirectVersion migration) keeps `web: false`.
+    await save({
+      version: 1,
+      remote: {
+        enabled: true,
+        direct: { enabled: false, port: 47821, addresses: [] },
+      },
+    })
+    const migrated = (await SettingsStore.load(dir)).get()
+    expect(migrated.remote.direct.enabled).toBe(true)
+    expect(migrated.remote.direct.web).toBe(false)
+
+    // Holding direct connections on with no relay never turns `web` on.
+    const noRelay = structuredClone(DEFAULT_SETTINGS)
+    noRelay.remote.enabled = true
+    noRelay.remote.relay = false
+    noRelay.remote.direct.enabled = false
+    noRelay.remote.direct.web = false
+    expect(effectiveDirect(noRelay, false)).toMatchObject({ enabled: true, web: false })
+
+    // Host settings sync carries `direct.web` and defaults missing older hosts to false.
+    expect(
+      withHostSettings(structuredClone(DEFAULT_SETTINGS), hostSettingsPart(enabled)).remote.direct
+        .web,
+    ).toBe(true)
+    const legacyPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete (legacyPart.remote.direct as { web?: boolean }).web
+    expect(withHostSettings(enabled, legacyPart).remote.direct.web).toBe(false)
+  })
+
+  it('sends both independent booleans plus a legacy fallback field to older clients', () => {
     const file = withOwnRelay(structuredClone(DEFAULT_SETTINGS), own)
-    const part = hostSettingsPart(file)
-    expect(part.remote).toMatchObject({ relay: false, relayChoice: 'own', ownRelay: own })
-    expect(withHostSettings(structuredClone(DEFAULT_SETTINGS), part).remote).toMatchObject({
-      relay: 'own',
+    const bothPart = hostSettingsPart(file)
+    expect(bothPart.remote).toMatchObject({
+      relay: true,
+      ownRelayEnabled: true,
+      relayChoice: 'kettu',
       ownRelay: own,
     })
-    // A host from before sends its switch alone.
-    const older = { ...part, remote: { ...part.remote, relay: true } }
+    expect(withHostSettings(structuredClone(DEFAULT_SETTINGS), bothPart).remote).toMatchObject({
+      relay: true,
+      ownRelayEnabled: true,
+      ownRelay: own,
+    })
+    // A host from before independent booleans sends relayChoice alone.
+    const legacyOwn = {
+      ...bothPart,
+      remote: { ...bothPart.remote, relay: false, relayChoice: 'own' as const },
+    }
+    delete legacyOwn.remote.ownRelayEnabled
+    expect(withHostSettings(structuredClone(DEFAULT_SETTINGS), legacyOwn).remote).toMatchObject({
+      relay: false,
+      ownRelayEnabled: true,
+      ownRelay: own,
+    })
+    // An even older host sends only boolean `relay`.
+    const older = { ...bothPart, remote: { ...bothPart.remote, relay: true } }
+    delete older.remote.ownRelayEnabled
     delete (older.remote as { relayChoice?: unknown }).relayChoice
     delete (older.remote as { ownRelay?: unknown }).ownRelay
     expect(withHostSettings(structuredClone(DEFAULT_SETTINGS), older).remote).toMatchObject({
-      relay: 'kettu',
+      relay: true,
+      ownRelayEnabled: false,
       ownRelay: null,
+      relayRegions: null,
     })
+  })
+
+  it('validates, deduplicates, normalizes, and forwards remote.relayRegions with legacy fallback', async () => {
+    // Missing field in older settings.json defaults to null (automatic) without problems.
+    await save({ version: 1, remote: { relay: true } })
+    expect((await SettingsStore.load(dir)).get().remote.relayRegions).toBeNull()
+
+    // Valid region list is deduplicated and strips 'main'.
+    await save({ version: 1, remote: { relayRegions: ['main', 'gz-1', 'sh-1', 'gz-1'] } })
+    expect((await SettingsStore.load(dir)).get().remote.relayRegions).toEqual(['gz-1', 'sh-1'])
+
+    // Empty array or ['main'] normalizes to null (automatic).
+    await save({ version: 1, remote: { relayRegions: ['main'] } })
+    expect((await SettingsStore.load(dir)).get().remote.relayRegions).toBeNull()
+
+    const before = structuredClone(DEFAULT_SETTINGS)
+    const manual = mergeSettings(
+      before,
+      validateSettingsPatch({ remote: { relayRegions: ['main', 'gz-1', 'sh-1', 'gz-1'] } }),
+    )
+    expect(manual.remote.relayRegions).toEqual(['gz-1', 'sh-1'])
+    expect(
+      mergeSettings(manual, validateSettingsPatch({ remote: { relayRegions: [] } })).remote
+        .relayRegions,
+    ).toBeNull()
+    expect(
+      mergeSettings(manual, validateSettingsPatch({ remote: { relayRegions: null } })).remote
+        .relayRegions,
+    ).toBeNull()
+
+    // Rejects invalid region ids, non-arrays, and lists exceeding MAX_REGIONS - 1 (7).
+    expect(() => validateSettingsPatch({ remote: { relayRegions: 'gz-1' } })).toThrow()
+    expect(() => validateSettingsPatch({ remote: { relayRegions: ['BAD_ID'] } })).toThrow()
+    expect(() => validateSettingsPatch({ remote: { relayRegions: [''] } })).toThrow()
+    expect(() =>
+      validateSettingsPatch({
+        remote: { relayRegions: ['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7', 'r8'] },
+      }),
+    ).toThrow()
+    // Exactly 7 unique regions (plus 'main' stripped) is accepted.
+    expect(
+      mergeSettings(
+        before,
+        validateSettingsPatch({
+          remote: { relayRegions: ['main', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7'] },
+        }),
+      ).remote.relayRegions,
+    ).toEqual(['r1', 'r2', 'r3', 'r4', 'r5', 'r6', 'r7'])
+
+    // HostAdmin settings projection preserves relayRegions and falls back to null for older hosts.
+    const part = hostSettingsPart(manual)
+    expect(part.remote.relayRegions).toEqual(['gz-1', 'sh-1'])
+    expect(withHostSettings(structuredClone(DEFAULT_SETTINGS), part).remote.relayRegions).toEqual([
+      'gz-1',
+      'sh-1',
+    ])
+    const withoutField = structuredClone(part)
+    delete withoutField.remote.relayRegions
+    expect(
+      withHostSettings(structuredClone(DEFAULT_SETTINGS), withoutField).remote.relayRegions,
+    ).toBeNull()
+  })
+
+  it('validates, normalizes, and keeps remote.relayPreference strictly on the client', async () => {
+    // Missing field in older settings.json defaults to 'auto' without problems.
+    await save({ version: 1, remote: { relay: true } })
+    expect((await SettingsStore.load(dir)).get().remote.relayPreference).toBe('auto')
+
+    // Valid values normalize cleanly on load (trailing slash stripped for own relay origins).
+    await save({ version: 1, remote: { relayPreference: 'official:gz-1' } })
+    expect((await SettingsStore.load(dir)).get().remote.relayPreference).toBe('official:gz-1')
+
+    await save({ version: 1, remote: { relayPreference: 'own:https://relay.example.com:8443/' } })
+    expect((await SettingsStore.load(dir)).get().remote.relayPreference).toBe(
+      'own:https://relay.example.com:8443',
+    )
+
+    // Invalid stored values fall back safely to 'auto'.
+    for (const bad of ['garbage', 'official:BAD_ID', 'own:http://bad/path', 42, null]) {
+      await save({ version: 1, remote: { relayPreference: bad } })
+      expect((await SettingsStore.load(dir)).get().remote.relayPreference).toBe('auto')
+    }
+
+    // Patch validation normalizes valid preferences and rejects malformed ones.
+    const before = structuredClone(DEFAULT_SETTINGS)
+    const official = mergeSettings(
+      before,
+      validateSettingsPatch({ remote: { relayPreference: 'official:sh-1' } }),
+    )
+    expect(official.remote.relayPreference).toBe('official:sh-1')
+
+    const own = mergeSettings(
+      official,
+      validateSettingsPatch({ remote: { relayPreference: 'own:https://relay.example.com/' } }),
+    )
+    expect(own.remote.relayPreference).toBe('own:https://relay.example.com')
+
+    const auto = mergeSettings(own, validateSettingsPatch({ remote: { relayPreference: 'auto' } }))
+    expect(auto.remote.relayPreference).toBe('auto')
+
+    for (const bad of [
+      '',
+      'garbage',
+      'official:BAD_ID',
+      'own:https://relay.example.com/p',
+      null,
+      1,
+    ]) {
+      expect(() => validateSettingsPatch({ remote: { relayPreference: bad } })).toThrow()
+    }
+
+    // Client-only boundary: never sent in hostSettingsPart, split to client, preserved by withHostSettings.
+    const patch = validateSettingsPatch({ remote: { relayPreference: 'official:gz-1' } })
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+    const hostPart = hostSettingsPart(own)
+    expect('relayPreference' in hostPart.remote).toBe(false)
+    expect(withHostSettings(own, hostSettingsPart(before)).remote.relayPreference).toBe(
+      'own:https://relay.example.com',
+    )
   })
 })
 
@@ -1858,5 +2098,247 @@ describe('code font size setting', () => {
     for (const bad of ['medium', 'tiny', '', 14, null, []]) {
       expect(() => validateSettingsPatch({ appearance: { codeSize: bad } })).toThrow()
     }
+  })
+})
+
+describe('host cloud setting exposure to paired devices', () => {
+  it('includes cloud.enabled in hostSettingsPart as read-only and defaults missing older parts to the default', () => {
+    const cloudOff = structuredClone(DEFAULT_SETTINGS)
+    cloudOff.cloud.enabled = false
+    const cloudOn = structuredClone(DEFAULT_SETTINGS)
+    cloudOn.cloud.enabled = true
+
+    const offPart = hostSettingsPart(cloudOff)
+    const onPart = hostSettingsPart(cloudOn)
+    expect(offPart.cloud).toEqual({ enabled: false })
+    expect(onPart.cloud).toEqual({ enabled: true })
+
+    // Remote host cloud.enabled overrides the viewer's local setting in either direction.
+    expect(withHostSettings(cloudOn, offPart).cloud).toEqual({ enabled: false })
+    expect(withHostSettings(cloudOff, onPart).cloud).toEqual({ enabled: true })
+
+    // An older host omits cloud from settings.get; Huli: take the default (off) rather than
+    // inheriting the viewer's own choice.
+    const olderPart = structuredClone(onPart)
+    delete olderPart.cloud
+    expect(withHostSettings(cloudOn, olderPart).cloud).toEqual(DEFAULT_SETTINGS.cloud)
+
+    // Paired devices never treat cloud as a writable host setting.
+    expect(splitSettingsPatch({ cloud: { enabled: false } })).toEqual({
+      host: null,
+      client: { cloud: { enabled: false } },
+    })
+    expect(readOnlyHostKeys({ cloud: { enabled: false } })).toEqual(['cloud'])
+    expect(readOnlyHostKeys({ cloud: {} })).toEqual(['cloud'])
+    expect(readOnlyHostKeys({ git: { backgroundFetch: true } })).toEqual([])
+  })
+})
+
+describe('host computerUse setting exposure to paired devices', () => {
+  it('includes computerUse in hostSettingsPart as read-only and defaults missing older parts safely', () => {
+    const enabled = structuredClone(DEFAULT_SETTINGS)
+    enabled.computerUse = {
+      enabled: true,
+      allowedApps: [{ id: 'com.apple.Safari', name: 'Safari' }],
+      pauseOnUse: false,
+      stopShortcut: 'Control+Alt+Command+K',
+      allowForeground: true,
+      elevated: 'off',
+    }
+    const disabled = structuredClone(DEFAULT_SETTINGS)
+
+    const onPart = hostSettingsPart(enabled)
+    const offPart = hostSettingsPart(disabled)
+    expect(onPart.computerUse).toEqual(enabled.computerUse)
+    expect(offPart.computerUse).toEqual(disabled.computerUse)
+
+    // Remote host computerUse overrides the viewer's local setting in either direction.
+    expect(withHostSettings(disabled, onPart).computerUse).toEqual(enabled.computerUse)
+    expect(withHostSettings(enabled, offPart).computerUse).toEqual(disabled.computerUse)
+
+    // An older host omits computerUse from settings.get; fall back to defaults instead of local state.
+    const olderPart = structuredClone(onPart)
+    delete olderPart.computerUse
+    expect(withHostSettings(enabled, olderPart).computerUse).toEqual(DEFAULT_SETTINGS.computerUse)
+
+    // Malformed entries from a partial payload are sanitized safely.
+    const partialPart = structuredClone(offPart)
+    partialPart.computerUse = {
+      enabled: true,
+      allowedApps: [
+        { id: 'com.apple.Finder', name: 'Finder' },
+        { id: '', name: 'Bad' },
+      ],
+      pauseOnUse: 'yes' as unknown as boolean,
+      stopShortcut: 'not-a-shortcut',
+      allowForeground: true,
+      elevated: 'off',
+    }
+    expect(withHostSettings(disabled, partialPart).computerUse).toEqual({
+      enabled: true,
+      allowedApps: [{ id: 'com.apple.Finder', name: 'Finder' }],
+      pauseOnUse: DEFAULT_SETTINGS.computerUse.pauseOnUse,
+      stopShortcut: DEFAULT_SETTINGS.computerUse.stopShortcut,
+      allowForeground: true,
+      elevated: 'off',
+    })
+
+    // Paired devices never treat computerUse as a writable host setting.
+    expect(splitSettingsPatch({ computerUse: { enabled: true } })).toEqual({
+      host: null,
+      client: { computerUse: { enabled: true } },
+    })
+    expect(readOnlyHostKeys({ computerUse: { enabled: true } })).toEqual(['computerUse'])
+    expect(readOnlyHostKeys({ computerUse: { allowedApps: [] } })).toEqual(['computerUse'])
+    expect(readOnlyHostKeys({ computerUse: {} })).toEqual(['computerUse'])
+  })
+})
+
+describe('host diagnostics.verboseUntil exposure to paired devices', () => {
+  it('includes diagnostics.verboseUntil as a writable host setting and handles older or malformed parts safely', () => {
+    const until = Date.now() + 2 * 60 * 60 * 1000
+    const enabled = structuredClone(DEFAULT_SETTINGS)
+    enabled.diagnostics = { verboseUntil: until }
+    const disabled = structuredClone(DEFAULT_SETTINGS)
+
+    const onPart = hostSettingsPart(enabled)
+    const offPart = hostSettingsPart(disabled)
+    expect(onPart.diagnostics).toEqual({ verboseUntil: until })
+    expect(offPart.diagnostics).toEqual({ verboseUntil: null })
+
+    // Remote host diagnostics overrides the viewer's local diagnostics in either direction.
+    expect(withHostSettings(disabled, onPart).diagnostics).toEqual({ verboseUntil: until })
+    expect(withHostSettings(enabled, offPart).diagnostics).toEqual({ verboseUntil: null })
+
+    // An older host omits diagnostics from settings.get; fall back to off instead of local state.
+    const olderPart = structuredClone(onPart)
+    delete olderPart.diagnostics
+    expect(withHostSettings(enabled, olderPart).diagnostics).toEqual({ verboseUntil: null })
+
+    // Malformed payloads are sanitized to off.
+    const malformed = structuredClone(offPart)
+    malformed.diagnostics = { verboseUntil: -50 }
+    expect(withHostSettings(enabled, malformed).diagnostics).toEqual({ verboseUntil: null })
+
+    // Paired devices treat diagnostics.verboseUntil as a writable host setting.
+    expect(splitSettingsPatch({ diagnostics: { verboseUntil: until } })).toEqual({
+      host: { diagnostics: { verboseUntil: until } },
+      client: null,
+    })
+    expect(splitSettingsPatch({ diagnostics: { verboseUntil: null } })).toEqual({
+      host: { diagnostics: { verboseUntil: null } },
+      client: null,
+    })
+    expect(readOnlyHostKeys({ diagnostics: { verboseUntil: until } })).toEqual([])
+
+    // Patch validation allows null and times within a day, and rejects negative or far-future times.
+    expect(validateSettingsPatch({ diagnostics: { verboseUntil: until } })).toEqual({
+      diagnostics: { verboseUntil: until },
+    })
+    expect(validateSettingsPatch({ diagnostics: { verboseUntil: null } })).toEqual({
+      diagnostics: { verboseUntil: null },
+    })
+    for (const bad of [
+      -1,
+      Date.now() + 25 * 60 * 60 * 1000,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      'soon',
+      true,
+    ]) {
+      expect(() => validateSettingsPatch({ diagnostics: { verboseUntil: bad } })).toThrow()
+    }
+  })
+})
+
+describe('host remote read-only vs writable setting split', () => {
+  it('projects both writable and read-only remote keys in hostSettingsPart without dropping either', () => {
+    const file = structuredClone(DEFAULT_SETTINGS)
+    file.remote = {
+      enabled: true,
+      name: 'Lab Mac',
+      direct: {
+        enabled: false,
+        web: false,
+        port: 44444,
+        addresses: [{ host: '10.0.0.2', port: 44444 }],
+      },
+      terminal: true,
+      relay: true,
+      relayRegions: ['gz-1', 'sh-1'],
+      relayPreference: 'official:gz-1',
+      ownRelayEnabled: true,
+      ownRelay: { url: 'https://relay.example.com', pin: null },
+      discoverable: false,
+    }
+
+    const part = hostSettingsPart(file)
+    expect(part.remote).toMatchObject({
+      enabled: true,
+      name: 'Lab Mac',
+      direct: {
+        enabled: false,
+        web: false,
+        port: 44444,
+        addresses: [{ host: '10.0.0.2', port: 44444 }],
+      },
+      terminal: true,
+      relay: true,
+      relayRegions: ['gz-1', 'sh-1'],
+      ownRelayEnabled: true,
+      ownRelay: { url: 'https://relay.example.com', pin: null },
+      discoverable: false,
+    })
+    expect('relayPreference' in part.remote).toBe(false)
+
+    // Mutating the projected copy never mutates the host's settings file.
+    part.remote.direct.addresses.push({ host: '10.0.0.9', port: 44444 })
+    expect(file.remote.direct.addresses).toEqual([{ host: '10.0.0.2', port: 44444 }])
+
+    const merged = withHostSettings(structuredClone(DEFAULT_SETTINGS), hostSettingsPart(file))
+    expect(merged.remote).toEqual({
+      ...file.remote,
+      relayPreference: DEFAULT_SETTINGS.remote.relayPreference,
+    })
+  })
+
+  it('flags every read-only remote key including nested direct patches while permitting name, relayRegions, and client relayPreference', () => {
+    expect(readOnlyHostKeys({ remote: { name: 'Studio' } })).toEqual([])
+    expect(readOnlyHostKeys({ remote: { relayRegions: ['gz-1'] } })).toEqual([])
+    expect(readOnlyHostKeys({ remote: { name: 'Studio', relayRegions: null } })).toEqual([])
+    expect(readOnlyHostKeys({ remote: { relayPreference: 'official:gz-1' } })).toEqual([])
+    expect(readOnlyHostKeys({ remote: { name: 'Studio', enabled: undefined } })).toEqual([])
+
+    expect(readOnlyHostKeys({ remote: { enabled: false } })).toEqual(['remote.enabled'])
+    expect(readOnlyHostKeys({ remote: { terminal: true } })).toEqual(['remote.terminal'])
+    expect(readOnlyHostKeys({ remote: { direct: { enabled: true } } })).toEqual(['remote.direct'])
+    expect(readOnlyHostKeys({ remote: { direct: { port: 42000 } } })).toEqual(['remote.direct'])
+    expect(readOnlyHostKeys({ remote: { relay: false } })).toEqual(['remote.relay'])
+    expect(readOnlyHostKeys({ remote: { ownRelayEnabled: true } })).toEqual([
+      'remote.ownRelayEnabled',
+    ])
+    expect(
+      readOnlyHostKeys({ remote: { ownRelay: { url: 'https://relay.example.com', pin: null } } }),
+    ).toEqual(['remote.ownRelay'])
+    expect(readOnlyHostKeys({ remote: { discoverable: false } })).toEqual(['remote.discoverable'])
+    expect(
+      readOnlyHostKeys({ remote: { name: 'Studio', direct: { port: 42000 }, terminal: true } }),
+    ).toEqual(['remote.direct', 'remote.terminal'])
+    expect(readOnlyHostKeys({ remote: null })).toEqual(['remote'])
+
+    // Only writable remote keys go into the host side of splitSettingsPatch.
+    expect(splitSettingsPatch({ remote: { name: 'Studio', relayRegions: ['gz-1'] } })).toEqual({
+      host: { remote: { name: 'Studio', relayRegions: ['gz-1'] } },
+      client: null,
+    })
+    expect(
+      splitSettingsPatch({ remote: { name: 'Studio', relayPreference: 'official:gz-1' } }),
+    ).toEqual({
+      host: { remote: { name: 'Studio' } },
+      client: { remote: { relayPreference: 'official:gz-1' } },
+    })
+    expect(splitSettingsPatch({ remote: { enabled: false } }).host).toBeNull()
+    expect(splitSettingsPatch({ remote: { terminal: true } }).host).toBeNull()
+    expect(splitSettingsPatch({ remote: { direct: { port: 42000 } } }).host).toBeNull()
   })
 })

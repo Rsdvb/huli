@@ -1,16 +1,17 @@
 import { useDeferredValue, useEffect, useMemo } from 'react'
 import { useShallow } from 'zustand/react/shallow'
 import type { ThreadState } from '@shared/thread'
+import { resolveWorkspaceRoots } from '@renderer/features/files/multi-root'
 import { loadFiles, useFilesStore, watchFiles, type ProjectFiles } from '@renderer/stores/files'
-import { useFurtherFolders } from '@renderer/stores/projects'
+import { sameRepoPath } from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   foldersOf,
-  joinedFiles,
   matchMentions,
+  matchMultiRootMentions,
   usedFiles,
-  withRoots,
-  type MentionRoot,
+  usedMultiRootFiles,
   type MentionRow,
 } from './mentions'
 
@@ -19,13 +20,16 @@ export interface MentionList {
   /** Nothing is typed, so the rows are the files the session used. */
   used: boolean
   files: ProjectFiles | undefined
+  /** Number of folders searched (1 for single-folder projects, >1 for multi-folder projects). */
+  folderCount?: number
+  /** Combined file count across all searched folders when `folderCount > 1`. */
+  totalFiles?: number
   /** No project is chosen yet, as on New session, so there are no files to mention. */
   noProject: boolean
 }
 
 const NO_PATHS: string[] = []
 const NO_ROWS: MentionRow[] = []
-const NO_FILES: (ProjectFiles | undefined)[] = []
 
 const usedCache = new WeakMap<
   ThreadState,
@@ -49,73 +53,104 @@ function usedIn(
 /**
  * The rows for a mention's query, or none while no mention is typed. The project's files are
  * listed again as each mention starts, and while it is open, so files made since show up.
+ * Multi-folder projects search across every available folder in parallel.
  */
 export function useMentionList(
   sessionId: string,
   projectPath: string | null,
   query: string | null,
 ): MentionList {
+  const projects = useProjectsStore((s) => s.projects)
+  const roots = useMemo(
+    () => (projectPath ? resolveWorkspaceRoots(projectPath, projects) : []),
+    [projectPath, projects],
+  )
+  const multiRoot = roots.length > 1
+  const rootsKey = roots.map((r) => r.path).join('\0')
   const active = query !== null && projectPath !== null
+
   useEffect(() => {
     if (!active) return
-    void loadFiles(projectPath)
-    return watchFiles(projectPath)
-  }, [active, projectPath])
-  const files = useFilesStore((s) => (active ? s.byProject[projectPath] : undefined))
-  // Huli: a project's further folders are listed too, only while a mention is open.
-  const folders = useFurtherFolders(projectPath)
-  const roots = useMemo<MentionRoot[]>(
-    () =>
-      folders
-        .filter((folder) => !folder.missing)
-        .map((folder) => ({ path: folder.path, name: folder.name })),
-    [folders],
-  )
-  const rootKey = roots.map((root) => root.path).join('\n')
-  useEffect(() => {
-    if (!active || rootKey === '') return
-    const stops = rootKey.split('\n').map((root) => {
-      void loadFiles(root)
-      return watchFiles(root)
+    const paths = rootsKey ? rootsKey.split('\0') : [projectPath]
+    const stops = paths.map((path) => {
+      void loadFiles(path)
+      return watchFiles(path)
     })
-    return () => stops.forEach((stop) => stop())
-  }, [active, rootKey])
-  const furtherFiles = useFilesStore(
-    useShallow((s) => (active ? roots.map((root) => s.byProject[root.path]) : NO_FILES)),
-  )
-  const joined = useMemo(() => {
-    if (!files || roots.length === 0) return null
-    return joinedFiles(
-      files.paths,
-      roots.map((root, i) => ({ root, paths: furtherFiles[i]?.paths ?? NO_PATHS })),
-    )
-  }, [files, roots, furtherFiles])
+    return () => {
+      for (const stop of stops) stop()
+    }
+  }, [active, projectPath, rootsKey])
+
+  const files = useFilesStore((s) => (active ? s.byProject[projectPath] : undefined))
+  const byProject = useFilesStore((s) => (active && multiRoot ? s.byProject : undefined))
   // Matching tens of thousands of paths can trail the typing rather than hold it up; the rows
   // shown are always those of the query they were matched for.
   const typed = useDeferredValue(query)
+
   const used = useThreadsStore(
     useShallow((s) =>
-      typed === '' && files && projectPath
+      !multiRoot && typed === '' && files && projectPath
         ? usedIn(s.replicas[sessionId]?.state, projectPath, files.known)
         : NO_PATHS,
     ),
   )
-  const matched = useMemo(() => {
-    if (!files || !typed) return NO_ROWS
-    if (!joined) return matchMentions(typed, files.paths, foldersOf(files.paths))
-    const rows = matchMentions(typed, joined.paths, foldersOf(joined.paths))
-    return withRoots(rows, joined.roots, new Set(foldersOf(files.paths)), roots)
-  }, [files, typed, joined, roots])
-  const usedRows = useMemo(
-    () => used.map((path) => ({ path, folder: false, positions: [] })),
-    [used],
+  const threadState = useThreadsStore((s) =>
+    multiRoot && typed === '' ? s.replicas[sessionId]?.state : undefined,
   )
+
+  const multiUsedRows = useMemo(() => {
+    if (!multiRoot || typed !== '' || !byProject || !threadState) return NO_ROWS
+    const sources = roots.flatMap((root) => {
+      const entry = byProject[root.path]
+      return entry ? [{ rootPath: root.path, rootLabel: root.label, known: entry.known }] : []
+    })
+    return usedMultiRootFiles(threadState, sources)
+  }, [multiRoot, typed, byProject, threadState, roots])
+
+  const matched = useMemo(() => {
+    if (!typed) return NO_ROWS
+    if (!multiRoot) {
+      return files ? matchMentions(typed, files.paths, foldersOf(files.paths)) : NO_ROWS
+    }
+    if (!byProject || !projectPath) return NO_ROWS
+    const sources = roots.flatMap((root) => {
+      const entry = byProject[root.path]
+      if (!entry) return []
+      return [
+        {
+          rootPath: root.path,
+          rootLabel: root.label,
+          isCurrent: sameRepoPath(root.path, projectPath),
+          files: entry.paths,
+          folders: foldersOf(entry.paths),
+        },
+      ]
+    })
+    return sources.length > 0 ? matchMultiRootMentions(typed, sources) : NO_ROWS
+  }, [files, byProject, multiRoot, roots, projectPath, typed])
+
+  const usedRows = useMemo(
+    () =>
+      multiRoot ? multiUsedRows : used.map((path) => ({ path, folder: false, positions: [] })),
+    [multiRoot, multiUsedRows, used],
+  )
+
+  const totalFiles = useMemo(() => {
+    if (!multiRoot || !byProject) return undefined
+    let count = 0
+    for (const root of roots) count += byProject[root.path]?.paths.length ?? 0
+    return count
+  }, [multiRoot, byProject, roots])
+
   // The same object while nothing changed, so the composer can tell when the list did.
   const noProject = projectPath === null
   return useMemo(() => {
-    if (typed === null || noProject) return { rows: NO_ROWS, used: false, files, noProject }
+    const folderMeta = multiRoot ? { folderCount: roots.length, totalFiles } : {}
+    if (typed === null || noProject) {
+      return { rows: NO_ROWS, used: false, files, noProject, ...folderMeta }
+    }
     return typed === ''
-      ? { rows: usedRows, used: true, files, noProject }
-      : { rows: matched, used: false, files, noProject }
-  }, [typed, usedRows, matched, files, noProject])
+      ? { rows: usedRows, used: true, files, noProject, ...folderMeta }
+      : { rows: matched, used: false, files, noProject, ...folderMeta }
+  }, [typed, usedRows, matched, files, noProject, multiRoot, roots.length, totalFiles])
 }

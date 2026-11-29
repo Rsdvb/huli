@@ -48,6 +48,9 @@ import {
   foldedHost,
   PAIR_HOST_TIMEOUT_MS,
   sameSshAddress,
+  type ClientRelayNodes,
+  type ClientRelayOfficialNode,
+  type ClientRelayOwnNode,
   type HostConnection,
   type RelayProblem,
   type HostPairingFailure,
@@ -62,10 +65,11 @@ import {
   type SshRoute,
 } from '@shared/remote/hosts'
 import type { KeyPair } from '@shared/remote/noise'
-import type { PairingPayload } from '@shared/remote/pairing'
+import { pairingCode, type PairingPayload } from '@shared/remote/pairing'
 import {
   HOSTS_FEATURE,
   decodeRelayBytes,
+  hostOwnRelay,
   hostsPath,
   parseRelayHosts,
   parseRelayInfo,
@@ -74,22 +78,30 @@ import {
   relayList,
   trustedRelay,
   type HostRelay,
+  type RelayRegion,
 } from '@shared/remote/relay'
 import { dialRelay, type RelayAttempt, type RelayEndpoint } from '@shared/remote/relay-device'
 import {
   REGIONS_CHANNEL_FEATURE,
+  parseRelayOwn,
+  parseRelayPreference,
+  serializeRelayPreference,
   type RankedRegion,
   type RelayPreferMessage,
+  type RelayPreference,
 } from '@shared/remote/relay-regions'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import {
   BROWSER_FEATURE,
   IMAGE_REFS_FEATURE,
+  MAX_PACE_MS,
   MIN_PROTOCOL_VERSION,
   PROTOCOL_VERSION,
+  RESPONSE_STREAM_FEATURE,
   RESUME_MS,
   RESUME_VERSION,
   STANDBY_FEATURE,
+  TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
   parseAddresses,
   parseClosing,
@@ -99,6 +111,7 @@ import {
   type ClosingReason,
   type DirectAddress,
   type Hello,
+  type Pace,
   type Welcome,
 } from '@shared/remote/protocol'
 import { AsideConnection } from '@shared/remote/standby'
@@ -215,10 +228,30 @@ export interface ClientRegions {
   allowed(urls: string[]): string[]
   /** The origins of the active regions of the signed list this computer holds. */
   listed?(): string[]
+  /** The id the signed list gives the region at `url`, or null. */
+  regionId?(url: string): string | null
   /** The name the signed list gives the region at `url`, or null. */
   regionName?(url: string): string | null
-  /** 返回签名清单中指定 `url` 区域的多语言名称映射，未配置时返回 null。 */
+  /** Localized name map for the region at `url` from the signed list, or null. */
   regionNames?(url: string): Record<string, string> | null
+  /** Current client-side relay preference. */
+  getPreference?(): RelayPreference
+  /** Updates the client-side relay preference; returns true when it changed. */
+  setPreference?(next: RelayPreference): boolean
+  /** Last measured device-to-own-relay RTT for `origin`, or null when unmeasured. */
+  ownRtt?(origin: string): number | null
+  /** Measures device-to-own-relay RTT for self-hosted relays without sending Kettu tokens. */
+  measureOwnRelays?(relays: readonly RelayRegion[], all?: boolean): Promise<void>
+  /** Forces a fresh RTT probe across all official regions and known own relays. */
+  measureClientRelays?(ownRelays?: readonly RelayRegion[]): Promise<void>
+  /** All selectable official relay regions with device-measured RTTs. */
+  officialNodes?(): {
+    id: string
+    url: string
+    name?: string
+    names?: Record<string, string>
+    rtt: number | null
+  }[]
 }
 
 /** The Kettu relay, as this computer reaches hosts through it. */
@@ -276,6 +309,8 @@ export interface HostClientOptions {
   connect?: Connect
   /** The relay; absent, hosts are reached directly alone. */
   relay?: RelayClient
+  /** Initial client-side relay preference (`'auto'`, `'official:<id>'`, or `'own:<origin>'`). */
+  relayPreference?: RelayPreference | string
   /** How long a try has to finish a handshake. */
   timeoutMs?: number
   /** The same through SSH. */
@@ -502,6 +537,7 @@ const OWN: ReadonlySet<unknown> = new Set([
   'host.renamed',
   'terminal',
   'relay.regions',
+  'relay.own',
 ])
 
 /** The connection to one known host, tried again with backoff until it is forgotten. */
@@ -550,6 +586,8 @@ class HostLink {
   /** What the last welcome's host offers: resuming the session, and keeping a standby for it. */
   private resumable = false
   private standbys = false
+  /** The last patch pace (ms) sent to the host on the current resumable session. */
+  private sentPaceMs = 0
   private comparing: Promise<boolean> | null = null
   private joining = false
   private readonly compares = new CompareTimer(() => void this.compare())
@@ -710,6 +748,15 @@ class HostLink {
     if (!this.session?.open) return false
     this.session.send({ type: 'rename', name })
     return true
+  }
+
+  /** Sends the client's current outbound patch pace to this host when connected and supported. */
+  syncPace(session: HostSession | null = this.session): void {
+    if (!session?.open || !this.resumable) return
+    const paceMs = this.client.pace()
+    if (paceMs === this.sentPaceMs) return
+    this.sentPaceMs = paceMs
+    session.send({ type: 'pace', ms: paceMs } satisfies Pace)
   }
 
   /** A request of this computer's own on the host's session: its result, or why it failed. */
@@ -908,14 +955,16 @@ class HostLink {
 
   /**
    * Tries the host's other paths, each to a finished handshake, and moves the session to the best
-   * when it is clearly faster than the one it is on.
+   * when it is clearly faster than the one it is on. Respects manual relay preference while always
+   * allowing direct LAN routes to win over relays.
    */
   private async compareNow(failing: boolean): Promise<boolean> {
     const session = this.session
     const host = this.host
     if (this.closed || this.taking || !session?.open || !host || host.ssh) return false
     if (!this.resumable || this.resumeToken === null) return false
-    const candidates = this.candidates(host, session.via)
+    const preferred = this.preferredRelayUrl(host)
+    const candidates = this.candidates(host, session.via, failing)
     const standby = this.standby?.standby ? this.standby : null
     if (candidates.length === 0 && !standby) return false
     const { options } = this.client
@@ -938,14 +987,35 @@ class HostLink {
       return false
     }
     const current: PathRef = { key: pathKey(session.via), relay: 'relay' in session.via }
+    let move: PathRef | null = null
+    let target: (typeof opened)[number] | null = null
     const kept: PathRef[] = standby
       ? [{ key: pathKey(standby.via), relay: 'relay' in standby.via }]
       : []
-    const ranked = rankPaths([current, ...kept, ...opened], this.times)
-    // Off a failing path, the best of the others will do.
-    const best = failing ? ranked.find((path) => path !== current) : ranked[0]
-    const move = best && shouldMove(current, best, this.times, failing) ? best : null
-    const target = opened.find((path) => path === move) ?? null
+    if (!failing && preferred !== null) {
+      // Direct LAN always wins over relay; when already on direct or on the selected relay,
+      // background comparisons never move to another relay node.
+      const directOpened = opened.filter((path) => !path.relay)
+      if (directOpened.length > 0) {
+        const rankedDirect = rankPaths([current, ...directOpened], this.times)
+        const bestDirect = rankedDirect[0]
+        if (bestDirect && shouldMove(current, bestDirect, this.times, false)) {
+          move = bestDirect
+          target = directOpened.find((path) => path === bestDirect) ?? null
+        }
+      }
+      if (!target && 'relay' in session.via && session.via.relay !== preferred) {
+        // Switching to the manually chosen reachable relay bypasses MOVE_RATIO immediately.
+        target = opened.find((path) => 'relay' in path.via && path.via.relay === preferred) ?? null
+        move = target
+      }
+    } else {
+      const ranked = rankPaths([current, ...kept, ...opened], this.times)
+      // Off a failing path, the best of the others will do.
+      const best = failing ? ranked.find((path) => path !== current) : ranked[0]
+      move = best && shouldMove(current, best, this.times, failing) ? best : null
+      target = opened.find((path) => path === move) ?? null
+    }
     for (const path of opened) if (path !== target) path.channel.close()
     if (target) {
       this.move(target.channel, target.via)
@@ -961,7 +1031,7 @@ class HostLink {
    * The paths to try beside `current`: the other direct addresses, the relay without a standby,
    * and from the relay the regions that may be clearly faster.
    */
-  private candidates(host: KnownHost, current: Via): Candidate[] {
+  private candidates(host: KnownHost, current: Via, failing = false): Candidate[] {
     const list: Candidate[] = []
     for (const address of host.addresses) {
       if ('address' in current && addressKey(address) === addressKey(current.address)) continue
@@ -973,7 +1043,10 @@ class HostLink {
         }),
       })
     }
-    if ('relay' in current) return [...list, ...this.regionCandidates(host, current.relay)]
+    if ('relay' in current) {
+      return [...list, ...this.regionCandidates(host, current.relay, failing)]
+    }
+    if (!failing && this.preferredRelayUrl(host) !== null) return list
     const relay = this.standby ? null : this.relayRoute(host)
     if (typeof relay === 'function') {
       list.push({
@@ -989,15 +1062,33 @@ class HostLink {
 
   /**
    * The host's other ranked regions for a session on the relay at `current`: the best two whose
-   * whole path's round trip, as timed to each leg, is unknown or may be clearly faster.
+   * whole path's round trip, as timed to each leg, is unknown or may be clearly faster. Under a
+   * manual relay preference, stays locked on the chosen relay or probes only that chosen relay.
    */
-  private regionCandidates(host: KnownHost, current: string): Candidate[] {
+  private regionCandidates(host: KnownHost, current: string, failing = false): Candidate[] {
+    const preferred = this.preferredRelayUrl(host)
+    const routes = this.client.regionRoutes(host.relay, this.id, (url, leave) =>
+      this.regionDrained(url, leave),
+    )
+    if (!failing && preferred !== null) {
+      if (current === preferred) return []
+      const chosen = routes.find((entry) => entry.url === preferred)
+      if (!chosen) return []
+      return [
+        {
+          key: pathKey({ relay: chosen.url }),
+          open: async (signal) => {
+            const joined = await chosen.route(signal)
+            return { transport: joined.transport, via: { relay: joined.relay } }
+          },
+        },
+      ]
+    }
     const now = this.times.rtt(pathKey({ relay: current }))
-    return this.client
-      .regionRoutes(host.relay, this.id, (url, leave) => this.regionDrained(url, leave))
+    return routes
       .filter(
         ({ url, rtt }) =>
-          url !== current && (rtt === null || now === null || rtt <= now * MOVE_RATIO),
+          url !== current && (failing || rtt === null || now === null || rtt <= now * MOVE_RATIO),
       )
       .slice(0, MAX_REGION_CANDIDATES)
       .map(({ url, route }) => ({
@@ -1007,6 +1098,40 @@ class HostLink {
           return { transport: joined.transport, via: { relay: joined.relay } }
         },
       }))
+  }
+
+  /** Target relay URL when a manual relay preference matches a route on `host`; null otherwise. */
+  private preferredRelayUrl(host: KnownHost): string | null {
+    return this.client.preferredRelayUrl(host.relay, this.id)
+  }
+
+  /** The client's manual relay preference changed: switch paths right away when applicable. */
+  preferenceChanged(): void {
+    if (this.closed) return
+    const session = this.session
+    if (session?.open) {
+      if ('relay' in session.via) {
+        this.compareSoon(0)
+        return
+      }
+      // Keep the direct connection, but rotate any standby relay socket to the newly preferred node.
+      const host = this.host
+      const preferred = host ? this.preferredRelayUrl(host) : null
+      if (
+        this.standby &&
+        preferred !== null &&
+        'relay' in this.standby.via &&
+        this.standby.via.relay !== preferred
+      ) {
+        this.standby.close()
+        this.standby = null
+        void this.joinStandby(session)
+      }
+      return
+    }
+    if (!this.trying && !this.stoppedFor('removed', 'update_client', 'other_account')) {
+      this.retry()
+    }
   }
 
   /** The route through the host's relay regions, best first, which leaves a draining one. */
@@ -1265,13 +1390,15 @@ class HostLink {
       return this.set({ state: 'stopped', reason: 'other_account' })
     }
     this.failures = 0
-    this.set(this.online(session.via, welcome.terminal))
+    this.set(this.online(session.via, welcome.terminal, welcome.features))
     // The host read main's requests up to the one it names; the rest go again.
     this.requests.attach(session.wire(), resumed ? welcome.resumed!.request : 0)
     if (!resumed) void this.openPort(session, ++this.sessions)
     this.sendPreference()
     this.resumable = welcome.protocol >= RESUME_VERSION
     this.standbys = welcome.features.includes(STANDBY_FEATURE)
+    if (!resumed) this.sentPaceMs = 0
+    this.syncPace(session)
     const moved = this.taking === session
     if (moved) this.taking = null
     if (moved) {
@@ -1341,6 +1468,10 @@ class HostLink {
     if (type === 'relay') {
       const moved = parseRelayMoved(value)
       if (moved === undefined || !this.host || this.host.ssh) return
+      const main = this.client.options.relay?.main
+      if (!moved || (main && !hostOwnRelay(moved, main))) {
+        this.client.setOwnRelay(this.id, null)
+      }
       this.client.options.hosts.update(this.id, { relay: moved ?? undefined })
       this.client.options.changed()
       this.client.options.log(
@@ -1359,9 +1490,30 @@ class HostLink {
       }
       return
     }
+    if (type === 'relay.own') {
+      const main = this.client.options.relay?.main
+      if (!main) return
+      const parsed = parseRelayOwn(value, main)
+      if (!parsed) return
+      this.client.setOwnRelay(
+        this.id,
+        parsed.own
+          ? {
+              url: parsed.own.url,
+              ...(parsed.own.pin ? { pin: parsed.own.pin } : {}),
+              hostRtt: parsed.own.rtt,
+            }
+          : null,
+      )
+      this.regionsChanged()
+      this.client.options.regionsChanged?.(this.id)
+      return
+    }
     // The owner allowed devices the terminal, or stopped allowing it.
     if (type === 'terminal' && this.connection.state === 'online') {
-      return this.set(this.online(viaOf(this.connection), allowed === true))
+      return this.set(
+        this.online(viaOf(this.connection), allowed === true, session.welcome?.features),
+      )
     }
     if (OWN.has(type) || this.forwards.message(value)) return
     this.requests.received(value as Record<string, unknown>)
@@ -1489,8 +1641,11 @@ class HostLink {
   }
 
   /** Online through `via`, naming the relay's region when the signed list names it. */
-  private online(via: Via, terminal: boolean): HostConnection {
-    const allowed = terminal ? { terminal: true as const } : {}
+  private online(via: Via, terminal: boolean, features?: readonly string[]): HostConnection {
+    const allowed = {
+      ...(terminal ? { terminal: true as const } : {}),
+      ...(features && features.length > 0 ? { features: [...features] } : {}),
+    }
     if (!('relay' in via)) return { state: 'online', address: via.address, ...allowed }
     if (this.client.ownRelayUrl(via.relay)) {
       return { state: 'online', relay: via.relay, own: true, ...allowed }
@@ -1596,7 +1751,12 @@ class Pairing {
       if (problem === 'wrong_account' || problem === 'signed_out') return this.fail(problem)
       return this.fail('unreachable')
     }
-    this.say({ state: 'confirm' })
+    const code = await pairingCode(result.channel.handshakeHash)
+    if (this.done) {
+      result.channel.close()
+      return
+    }
+    this.say({ state: 'confirm', code })
     const session = new HostSession(result.channel, result.via, options.log, options.keepalive)
     this.session = session
     session.start(
@@ -2320,6 +2480,14 @@ export class HostClient {
   private readonly pairings = new Map<number, Pairing | SshAdding | DiscoveryPairing>()
   /** The hosts an action of their page runs on, which stopping the client aborts. */
   private readonly managing = new Map<string, AbortController>()
+  /** Latest host-reported own relay endpoint and RTT per paired host. */
+  private readonly ownRelays = new Map<
+    string,
+    { url: string; pin?: string; hostRtt: number | null }
+  >()
+  private relayPreference: RelayPreference
+  /** Desired patch pace (ms) requested from connected remote hosts; 0 for foreground streaming. */
+  private paceMs = 0
   private stopped = false
   private sleeping = false
   private networkTimer: ReturnType<typeof setInterval> | null = null
@@ -2344,12 +2512,153 @@ export class HostClient {
         }))
     this.retryDelay = options.retryDelay ?? retryDelay
     this.now = options.now ?? Date.now
+    this.relayPreference =
+      options.relayPreference !== undefined
+        ? typeof options.relayPreference === 'string'
+          ? parseRelayPreference(options.relayPreference)
+          : options.relayPreference
+        : (options.relay?.regions?.getPreference?.() ?? { kind: 'automatic' })
+    if (options.relayPreference !== undefined) {
+      options.relay?.regions?.setPreference?.(this.relayPreference)
+    }
+  }
+
+  /** Current client-side relay preference. */
+  getRelayPreference(): RelayPreference {
+    return this.relayPreference
   }
 
   /**
-   * How to reach a host through the relay: a route over its relays, the one that joined last
-   * first; why there is none, as while this computer is signed in to no account; or null for a
-   * host not on the relay.
+   * Updates the client-side relay preference, syncs `DeviceRegions`, notifies online hosts via
+   * `relay.prefer`, and triggers immediate route re-evaluation across links.
+   */
+  setRelayPreference(next: RelayPreference | string): void {
+    const parsed = typeof next === 'string' ? parseRelayPreference(next) : next
+    const same = serializeRelayPreference(parsed) === serializeRelayPreference(this.relayPreference)
+    this.relayPreference = parsed
+    this.options.relay?.regions?.setPreference?.(parsed)
+    if (same) return
+    for (const link of this.links.values()) {
+      link.sendPreference()
+      link.preferenceChanged()
+    }
+    this.options.changed()
+  }
+
+  /** Records or clears the own-relay metadata pushed by `relay.own` for a host. */
+  setOwnRelay(
+    hostId: string,
+    own: { url: string; pin?: string; hostRtt: number | null } | null,
+  ): void {
+    const before = this.ownRelays.get(hostId) ?? null
+    if (own) {
+      this.ownRelays.set(hostId, own)
+      void this.options.relay?.regions?.measureOwnRelays?.([
+        { id: 'own', url: own.url, ...(own.pin ? { pin: own.pin } : {}) },
+      ])
+    } else {
+      this.ownRelays.delete(hostId)
+    }
+    if (before?.url !== own?.url || before?.pin !== own?.pin) {
+      this.options.changed()
+    }
+  }
+
+  /** Deduplicated own relays known from paired hosts (stored metadata plus live `relay.own`). */
+  knownOwnRelays(): RelayRegion[] {
+    const main = this.options.relay?.main
+    const byUrl = new Map<string, RelayRegion>()
+    const currentAccount = this.account()
+    for (const host of this.options.hosts.list()) {
+      if (host.removed || foldedHost(host, currentAccount)) continue
+      const live = this.ownRelays.get(host.id)
+      const stored = main && host.relay ? hostOwnRelay(host.relay, main) : null
+      const candidate = live ?? stored
+      if (!candidate) continue
+      const existing = byUrl.get(candidate.url)
+      if (!existing || (!existing.pin && candidate.pin)) {
+        byUrl.set(candidate.url, {
+          id: 'own',
+          url: candidate.url,
+          ...(candidate.pin ? { pin: candidate.pin } : {}),
+        })
+      }
+    }
+    return [...byUrl.values()]
+  }
+
+  /** End-to-end RTT estimate (`hostRtt + deviceRtt`) for a host's own relay when both legs are known. */
+  private ownRelayTotalRtt(hostId: string | undefined, origin: string): number | null {
+    const deviceRtt = this.options.relay?.regions?.ownRtt?.(origin) ?? null
+    const hostRtt = hostId ? (this.ownRelays.get(hostId)?.hostRtt ?? null) : null
+    return deviceRtt !== null && hostRtt !== null ? deviceRtt + hostRtt : null
+  }
+
+  /**
+   * Whether the account's token may go to `url`: the main relay or a region of the signed list,
+   * whatever a code or a host names.
+   */
+  private trustedFor(url: string, client: RelayClient): boolean {
+    return trustedRelay(url, client.main, client.regions?.listed?.() ?? [])
+  }
+
+  /** Resolves the effective own relay endpoint for `relay` / `hostId`, if any. */
+  private ownRelayFor(
+    relay: HostRelay,
+    hostId: string | undefined,
+    main: string,
+  ): { url: string; pin?: string } | null {
+    const declared = hostOwnRelay(relay, main)
+    if (declared) return declared
+    const live = hostId ? this.ownRelays.get(hostId) : undefined
+    return live ? { url: live.url, ...(live.pin ? { pin: live.pin } : {}) } : null
+  }
+
+  /** Resolves the URL of an official region id from ranked entries, signed list, or main origin. */
+  private officialUrlForId(
+    id: string,
+    ranked: readonly RankedRegion[],
+    main: string,
+  ): string | null {
+    const inRanked = ranked.find((region) => region.id === id)
+    if (inRanked) return inRanked.url
+    if (id === 'main') return main
+    const listed = this.options.relay?.regions?.officialNodes?.().find((node) => node.id === id)
+    return listed?.url ?? null
+  }
+
+  /**
+   * Target relay URL when a manual relay preference matches an available route on `relay`, or null
+   * in automatic mode or when the chosen node does not apply to this host.
+   */
+  preferredRelayUrl(relay: HostRelay | undefined, hostId: string): string | null {
+    const client = this.options.relay
+    const pref = this.relayPreference
+    if (!relay || !client || pref.kind === 'automatic') return null
+    if (pref.kind === 'own') {
+      const own = this.ownRelayFor(relay, hostId, client.main)
+      return own?.url === pref.origin ? own.url : null
+    }
+    if (!client.token()) return null
+    const hasOfficial = relay.urls.some((url) => this.trustedFor(url, client))
+    if (!hasOfficial) return null
+    const ranked = this.relayRegions(hostId) ?? []
+    const targetUrl = this.officialUrlForId(pref.id, ranked, client.main)
+    if (!targetUrl) return null
+    const named = [...new Set([...relay.urls, client.main])].filter((url) =>
+      this.trustedFor(url, client),
+    )
+    const allowed = client.regions ? client.regions.allowed(named) : named
+    if (ranked.some((region) => region.url === targetUrl) || allowed.includes(targetUrl)) {
+      return targetUrl
+    }
+    return null
+  }
+
+  /**
+   * How to reach a host through its relays (official and/or own): honors `relayPreference`, ranks
+   * official regions and own relay by total RTT in automatic mode, tries own relays strictly with
+   * `token: null`, and returns `signed_out` when only official relays exist while signed out.
    */
   relayRoute(
     relay: HostRelay | undefined,
@@ -2359,55 +2668,238 @@ export class HostClient {
   ): RelayRoute | RelayProblem | null {
     const client = this.options.relay
     if (!relay || !client) return null
-    // A relay the host's owner runs takes no token and no account: it is dialed as it is, through
-    // its pin, and never gets the account's token.
-    if (isOwnRelay(relay, client.main)) {
-      const url = relay.urls[0]!
-      return this.relayVia(relay.id, null, [relay.pin ? { url, pin: relay.pin } : { url }], drained)
-    }
+    const own = this.ownRelayFor(relay, hostId, client.main)
     const token = client.token()
-    if (!token) return 'signed_out'
-    // The account's token goes only to the main relay and the regions of the signed list,
-    // whatever a code or a host names.
-    const listed = client.regions?.listed?.() ?? []
-    const named = [...new Set([...relay.urls, client.main])].filter((url) =>
-      trustedRelay(url, client.main, listed),
-    )
-    const urls = client.regions ? client.regions.allowed(named) : named
-    if (last && urls.includes(last)) urls.sort((a, b) => (a === last ? -1 : b === last ? 1 : 0))
-    // The host's regions by the whole path first, then those a welcome or a code named.
-    const ranked = hostId ? (this.relayRegions(hostId) ?? []) : []
-    const relays: RelayEndpoint[] = [
-      ...ranked.map((region) =>
-        region.pin ? { url: region.url, pin: region.pin } : { url: region.url },
-      ),
-      ...urls.filter((url) => !ranked.some((region) => region.url === url)).map((url) => ({ url })),
-    ]
-    return this.relayVia(relay.id, token, relays, drained)
+    const hasOfficial = relay.urls.some((url) => this.trustedFor(url, client))
+    const ranked = token && hasOfficial && hostId ? (this.relayRegions(hostId) ?? []) : []
+    const officialEndpoints: { endpoint: RelayEndpoint; rtt: number | null }[] = []
+    if (token && hasOfficial) {
+      // The account's token goes only to the project's relays, whatever a code or a host names.
+      const named = [...new Set([...relay.urls, client.main])].filter((url) =>
+        this.trustedFor(url, client),
+      )
+      const urls = client.regions ? client.regions.allowed(named) : named
+      if (last && urls.includes(last)) urls.sort((a, b) => (a === last ? -1 : b === last ? 1 : 0))
+      for (const region of ranked) {
+        officialEndpoints.push({
+          endpoint: region.pin
+            ? { url: region.url, pin: region.pin, token }
+            : { url: region.url, token },
+          rtt: region.rtt,
+        })
+      }
+      for (const url of urls) {
+        if (ranked.some((region) => region.url === url)) continue
+        officialEndpoints.push({ endpoint: { url, token }, rtt: null })
+      }
+    }
+    // Own relays NEVER receive Kettu account or relay tokens.
+    const ownEndpoint: RelayEndpoint | null = own
+      ? { url: own.url, ...(own.pin ? { pin: own.pin } : {}), token: null }
+      : null
+    if (!ownEndpoint && officialEndpoints.length === 0) {
+      return !token && hasOfficial ? 'signed_out' : null
+    }
+
+    const pref = this.relayPreference
+    const officialList = officialEndpoints.map((entry) => entry.endpoint)
+    let endpoints: RelayEndpoint[]
+    if (pref.kind === 'own' && ownEndpoint && ownEndpoint.url === pref.origin) {
+      endpoints = [ownEndpoint, ...officialList]
+    } else if (pref.kind === 'official') {
+      const targetUrl = this.officialUrlForId(pref.id, ranked, client.main)
+      const orderedOfficial = [...officialList]
+      if (targetUrl) {
+        const index = orderedOfficial.findIndex((entry) => entry.url === targetUrl)
+        if (index > 0) {
+          const chosen = orderedOfficial[index]!
+          orderedOfficial.splice(index, 1)
+          orderedOfficial.unshift(chosen)
+        }
+      }
+      endpoints = ownEndpoint ? [...orderedOfficial, ownEndpoint] : orderedOfficial
+    } else if (ownEndpoint && officialEndpoints.length > 0) {
+      const ownTotalRtt = this.ownRelayTotalRtt(hostId, ownEndpoint.url)
+      const hasAnyRtt =
+        ownTotalRtt !== null || officialEndpoints.some((entry) => entry.rtt !== null)
+      if (hasAnyRtt) {
+        const combined = [
+          ...officialEndpoints.map((entry, order) => ({
+            endpoint: entry.endpoint,
+            rtt: entry.rtt,
+            order,
+          })),
+          { endpoint: ownEndpoint, rtt: ownTotalRtt, order: officialEndpoints.length },
+        ]
+        combined.sort((a, b) => {
+          if (a.rtt !== null && b.rtt !== null && a.rtt !== b.rtt) return a.rtt - b.rtt
+          if (a.rtt === null && b.rtt !== null) return 1
+          if (a.rtt !== null && b.rtt === null) return -1
+          return a.order - b.order
+        })
+        endpoints = combined.map((entry) => entry.endpoint)
+      } else {
+        endpoints =
+          last === ownEndpoint.url ? [ownEndpoint, ...officialList] : [...officialList, ownEndpoint]
+      }
+    } else {
+      endpoints = ownEndpoint ? [ownEndpoint] : officialList
+    }
+    return this.relayVia(relay.id, null, endpoints, drained)
   }
 
   /**
-   * A route through each of a host's ranked regions, best first, with the whole path's round trip
-   * when known; none before the host said its regions, or while signed in to no account.
+   * A route through each of a host's ranked official regions plus its own relay (when configured),
+   * ordered by `relayPreference` and end-to-end RTT, for background path comparison.
    */
   regionRoutes(
     relay: HostRelay | undefined,
     hostId: string,
     drained?: RegionDrained,
   ): { url: string; rtt: number | null; route: RelayRoute }[] {
-    const token = this.options.relay?.token()
-    const ranked = this.relayRegions(hostId)
-    if (!relay || !token || !ranked || this.isOwnRelay(relay)) return []
-    return ranked.map((region) => ({
-      url: region.url,
-      rtt: region.rtt,
-      route: this.relayVia(
-        relay.id,
-        token,
-        [region.pin ? { url: region.url, pin: region.pin } : { url: region.url }],
-        drained,
-      ),
+    const client = this.options.relay
+    if (!relay || !client) return []
+    const token = client.token()
+    const hasOfficial = relay.urls.some((url) => this.trustedFor(url, client))
+    const ranked = token && hasOfficial ? (this.relayRegions(hostId) ?? []) : []
+    const officialEntries: { url: string; rtt: number | null; route: RelayRoute }[] = ranked.map(
+      (region) => ({
+        url: region.url,
+        rtt: region.rtt,
+        route: this.relayVia(
+          relay.id,
+          null,
+          [region.pin ? { url: region.url, pin: region.pin, token } : { url: region.url, token }],
+          drained,
+        ),
+      }),
+    )
+    if (token && hasOfficial) {
+      const named = [...new Set([...relay.urls, client.main])].filter((url) =>
+        this.trustedFor(url, client),
+      )
+      const allowed = client.regions ? client.regions.allowed(named) : named
+      for (const url of allowed) {
+        if (officialEntries.some((entry) => entry.url === url)) continue
+        officialEntries.push({
+          url,
+          rtt: null,
+          route: this.relayVia(relay.id, null, [{ url, token }], drained),
+        })
+      }
+    }
+    const own = this.ownRelayFor(relay, hostId, client.main)
+    const ownEntry: { url: string; rtt: number | null; route: RelayRoute } | null =
+      own && !officialEntries.some((entry) => entry.url === own.url)
+        ? {
+            url: own.url,
+            rtt: this.ownRelayTotalRtt(hostId, own.url),
+            route: this.relayVia(
+              relay.id,
+              null,
+              [{ url: own.url, ...(own.pin ? { pin: own.pin } : {}), token: null }],
+              drained,
+            ),
+          }
+        : null
+
+    const pref = this.relayPreference
+    if (pref.kind === 'own' && ownEntry && ownEntry.url === pref.origin) {
+      return [ownEntry, ...officialEntries]
+    }
+    if (pref.kind === 'official') {
+      const targetUrl = this.officialUrlForId(pref.id, ranked, client.main)
+      const orderedOfficial = [...officialEntries]
+      if (targetUrl) {
+        const index = orderedOfficial.findIndex((entry) => entry.url === targetUrl)
+        if (index > 0) {
+          const chosen = orderedOfficial[index]!
+          orderedOfficial.splice(index, 1)
+          orderedOfficial.unshift(chosen)
+        }
+      }
+      return ownEntry ? [...orderedOfficial, ownEntry] : orderedOfficial
+    }
+    if (!ownEntry) return officialEntries
+    const combined = [
+      ...officialEntries.map((entry, order) => ({ entry, order })),
+      { entry: ownEntry, order: officialEntries.length },
+    ]
+    combined.sort((a, b) => {
+      const x = a.entry.rtt
+      const y = b.entry.rtt
+      if (x !== null && y !== null && x !== y) return x - y
+      if (x === null && y !== null) return 1
+      if (x !== null && y === null) return -1
+      return a.order - b.order
+    })
+    return combined.map(({ entry }) => entry)
+  }
+
+  /** Client-side relay selection snapshot for Settings › Hosts. */
+  relayNodes(): ClientRelayNodes {
+    const activeUrls = new Set<string>()
+    for (const link of this.links.values()) {
+      if (link.connection.state === 'online' && 'relay' in link.connection) {
+        activeUrls.add(link.connection.relay)
+      }
+    }
+    const client = this.options.relay
+    const listed = client?.regions?.officialNodes?.() ?? []
+    const official: ClientRelayOfficialNode[] = listed.map((node) => ({
+      ...node,
+      inUse: activeUrls.has(node.url),
     }))
+    if (official.length === 0 && client && client.token() !== null) {
+      official.push({
+        id: 'main',
+        url: client.main,
+        rtt: null,
+        inUse: activeUrls.has(client.main),
+      })
+    }
+    for (const link of this.links.values()) {
+      if (
+        link.connection.state !== 'online' ||
+        !('relay' in link.connection) ||
+        link.connection.own
+      ) {
+        continue
+      }
+      const url = link.connection.relay
+      if (official.some((node) => node.url === url)) continue
+      const id = client?.regions?.regionId?.(url) ?? (url === client?.main ? 'main' : null)
+      if (!id) continue
+      official.push({
+        id,
+        url,
+        ...(link.connection.region !== undefined ? { name: link.connection.region } : {}),
+        ...(link.connection.regionNames ? { names: link.connection.regionNames } : {}),
+        rtt: null,
+        inUse: true,
+      })
+    }
+    const own: ClientRelayOwnNode[] = this.knownOwnRelays().map((relay) => ({
+      origin: relay.url,
+      rtt: client?.regions?.ownRtt?.(relay.url) ?? null,
+      inUse: activeUrls.has(relay.url),
+    }))
+    return {
+      preference: serializeRelayPreference(this.relayPreference),
+      official,
+      own,
+    }
+  }
+
+  /** Re-probes all official regions and known hosts' own relays, then notifies listeners. */
+  async measureRelays(): Promise<void> {
+    const ownRelays = this.knownOwnRelays()
+    if (this.options.relay?.regions?.measureClientRelays) {
+      await this.options.relay.regions.measureClientRelays(ownRelays)
+    } else if (ownRelays.length > 0) {
+      await this.options.relay?.regions?.measureOwnRelays?.(ownRelays, true)
+    }
+    this.options.changed()
   }
 
   /**
@@ -2429,6 +2921,7 @@ export class HostClient {
       link.regionsChanged()
       this.options.regionsChanged?.(link.id)
     }
+    this.options.changed()
   }
 
   /**
@@ -2442,8 +2935,7 @@ export class HostClient {
     drained: RegionDrained = (_url, leave) => leave(),
   ): RelayRoute {
     const client = this.options.relay!
-    // The owner's relay is not Kettu's: it is never counted in the day's report.
-    const regions = token === null ? undefined : client.regions
+    const regions = client.regions
     return async (signal) => {
       let joined: { close(): void } | null = null
       const result = await dialRelay({
@@ -2453,9 +2945,11 @@ export class HostClient {
         openSocket: client.openSocket,
         timeoutMs: this.timeoutMs,
         signal,
-        attempted: (url, outcome) => regions?.dialed(url, outcome),
+        attempted: (url, outcome) => {
+          if (!this.ownRelayUrl(url)) regions?.dialed(url, outcome)
+        },
         drained: (url) => {
-          regions?.drained(url)
+          if (!this.ownRelayUrl(url)) regions?.drained(url)
           drained(url, () => joined?.close())
         },
       })
@@ -2477,25 +2971,35 @@ export class HostClient {
     }
   }
 
-  /** Whether a host's relay is one its owner runs rather than the Kettu relay. */
+  /** Whether a host's relay uses ONLY the owner's own relay rather than the Kettu relay. */
   isOwnRelay(relay: HostRelay): boolean {
     const main = this.options.relay?.main
     return main !== undefined && isOwnRelay(relay, main)
   }
 
   /**
-   * Whether a relay a session joined through is the owner's: neither under the Kettu relay's
-   * domain nor a region its signed list names, as one reached by its IP address.
+   * Whether a relay a session joined through is the owner's: declared as `own` by a host, or
+   * neither under the Kettu relay's domain nor a region its signed list names.
    */
   ownRelayUrl(url: string): boolean {
     const relay = this.options.relay
     if (!relay || trustedRelay(url, relay.main)) return false
+    for (const entry of this.ownRelays.values()) {
+      if (entry.url === url) return true
+    }
+    for (const host of this.options.hosts.list()) {
+      if (host.relay && hostOwnRelay(host.relay, relay.main)?.url === url) return true
+    }
     return !relay.regions?.regionName?.(url)
   }
 
   /** Starts a connection to each known host, and watches the network for a change. */
   start(): void {
     for (const host of this.options.hosts.list()) this.linkFor(host.id).start()
+    const ownRelays = this.knownOwnRelays()
+    if (ownRelays.length > 0) {
+      void this.options.relay?.regions?.measureOwnRelays?.(ownRelays)
+    }
     this.watchNetwork()
   }
 
@@ -2538,16 +3042,33 @@ export class HostClient {
     for (const link of this.links.values()) link.accountChanged()
   }
 
+  /** Current outbound patch pace (ms) requested from connected remote hosts. */
+  pace(): number {
+    return this.paceMs
+  }
+
+  /** Sets how often connected remote hosts may batch patches (0 for immediate streaming). */
+  setPace(ms: number): void {
+    if (!Number.isFinite(ms)) return
+    const next = Math.min(MAX_PACE_MS, Math.max(0, Math.round(ms)))
+    if (next === this.paceMs) return
+    this.paceMs = next
+    if (this.stopped) return
+    for (const link of this.links.values()) link.syncPace()
+  }
+
   hello(model?: string): Hello {
     const hello: Hello = {
       type: 'hello',
       protocol: { min: MIN_PROTOCOL_VERSION, max: PROTOCOL_VERSION },
       client: this.options.client,
-      // Main runs the browser calls of the turns this computer sends.
+      // Main runs the browser calls of the turns this computer sends; pages expand digested tools on demand.
       features: [
         BROWSER_FEATURE,
         IMAGE_REFS_FEATURE,
+        TOOL_DIGESTS_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
+        RESPONSE_STREAM_FEATURE,
         ...(this.options.relay?.regions ? [REGIONS_CHANNEL_FEATURE] : []),
       ],
     }

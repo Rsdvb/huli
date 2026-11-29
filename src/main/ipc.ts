@@ -61,6 +61,7 @@ import type { AgentFolders } from './agent-folders'
 import type { AgentHost } from './agent-host'
 import { grantClipboardFiles, grantPaths } from './attachments'
 import type { Artifacts } from './artifacts'
+import type { GenUiFrames } from './genui/frames'
 import type { Avatars } from './avatars'
 import type { BackupService } from './backup/service'
 import type { ChatBridgeStore } from './chat-bridge'
@@ -132,6 +133,7 @@ export interface IpcDeps {
   terminalHost: TerminalHost
   deviceHost: DeviceHost
   artifacts: Artifacts
+  genUiFrames: GenUiFrames
   browserViews: BrowserViews
   siteIcons: SiteIcons
   mediaGrants: MediaGrants
@@ -519,6 +521,7 @@ export function registerIpcHandlers({
   terminalHost,
   deviceHost,
   artifacts,
+  genUiFrames,
   browserViews,
   siteIcons,
   mediaGrants,
@@ -805,6 +808,7 @@ export function registerIpcHandlers({
   handle('update:restart-when-idle', 0, () => updater.restartWhenIdle())
   handle('update:cancel-restart-when-idle', 0, () => updater.cancelRestartWhenIdle())
   handle('update:dismiss', 0, () => updater.dismiss())
+  handle('update:release-notes', 1, (_, version) => updater.releaseNotes(version))
 
   handle('agent-host:restart', 0, () => {
     agentHost.restart()
@@ -822,6 +826,8 @@ export function registerIpcHandlers({
 
   handle('artifact:open', 1, ({ event }, id) => artifacts.open(event.sender, id))
   handle('artifact:close', 1, ({ event }, url) => artifacts.close(event.sender, url))
+  handle('genui:open-frame', 1, ({ event }, html) => genUiFrames.open(event.sender, html))
+  handle('genui:close-frame', 1, ({ event }, url) => genUiFrames.close(event.sender, url))
   handle('artifact:thumbnail', 3, (_, id, version, layout) =>
     artifacts.thumbnail(id, version, layout),
   )
@@ -951,6 +957,7 @@ export function registerIpcHandlers({
   handle('remote:reset', 0, () => remoteHost.reset())
   handle('remote:retry-direct', 0, () => remoteHost.retryDirect())
   handle('remote:retry-relay', 0, () => remoteHost.retryRelay())
+  handle('remote:measure-relays', 0, () => remoteHost.measureRelays())
   handle('remote:use-own-relay', 1, (_, input) => {
     const parsed = parseOwnRelayInput(input)
     if (!parsed) throw new Error('"remote:use-own-relay" takes an address, a key and a pin')
@@ -1083,6 +1090,7 @@ export function registerIpcHandlers({
     remoteHost.removeHost(hostIdArg(id)) ? null : 'unknown_host',
   )
   handle('hosts:retry', 0, () => remoteHost.resume())
+  handle('hosts:measure-relays', 0, () => remoteHost.measureClientRelays())
   const manageSsh = (id: unknown, action: SshManageAction): Promise<SshManageResult> =>
     remoteHost.manageSshHost(hostIdArg(id), action)
   handle('hosts:update-ssh', 1, (_, id) => manageSsh(id, { kind: 'update' }))

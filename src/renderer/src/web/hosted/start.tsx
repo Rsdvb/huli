@@ -22,8 +22,8 @@ import type { RelayProblem } from '@shared/remote/hosts'
 import { isOwnRelay, type HostRelay } from '@shared/remote/relay'
 import type { Hello } from '@shared/remote/protocol'
 import { useWebHostStore } from '@renderer/stores/web-host'
+import { installStaleChunkReload, stripRefreshQueryParam } from '../cache-refresh'
 import { deviceName, type BrowserDevice } from '../device-name'
-import { launchApp } from '../launch'
 import type { HostLink, LinkRoute } from '@shared/remote/link'
 import type { Paired, PairFailure, PairProgress } from '@shared/remote/pair'
 import type { PairingNotice } from '../pairing-page'
@@ -106,21 +106,6 @@ const PAIR_FAILURES: Record<RelayProblem, PairFailure> = {
   signed_out: 'unreachable',
 }
 
-/** A chunk an open page asks for after a newer build replaced it: the page loads again, once. */
-function reloadOnStaleChunks(): void {
-  const key = 'kettu.reloaded'
-  window.addEventListener('vite:preloadError', (event) => {
-    try {
-      if (sessionStorage.getItem(key)) return
-      sessionStorage.setItem(key, '1')
-    } catch {
-      return
-    }
-    event.preventDefault()
-    location.reload()
-  })
-}
-
 let hostedRelay: HostedRelay | null = null
 
 /** The relay regions and tokens, once per page, for the account signed in. */
@@ -136,12 +121,13 @@ function relaysOf(account: HostedAccount): HostedRelay {
 const MAX_ROUTES = 3
 
 export async function startHosted(base: HostedBase): Promise<void> {
-  reloadOnStaleChunks()
+  stripRefreshQueryParam()
+  installStaleChunkReload()
   const account = new HostedAccount({
     accountUrl,
     client: {
       name: deviceName(base.browser),
-      os: base.browser.system || 'Web',
+      os: base.browser.platform,
       version: __KETTU_VERSION__,
     },
     locale: () => (document.documentElement.lang.startsWith('zh') ? 'zh-CN' : 'en'),
@@ -492,6 +478,14 @@ async function showApp(
       }),
     }
   }
+  const currentRelayUrl = (): string | null => {
+    const key = linked?.currentRoute?.key ?? null
+    return key?.startsWith('relay ') ? key.slice('relay '.length) : null
+  }
+  const syncRelayNodes = (): void => {
+    useWebHostStore.setState({ relayNodes: relays.snapshot(currentRelayUrl()) })
+  }
+  const { launchApp } = await import('../launch')
   await launchApp(
     {
       dial: relayDial(shown.relay, () => relays.token(), missed, relays),
@@ -500,6 +494,8 @@ async function showApp(
           .endpoints(shown.relay.id, namedRelays(shown.relay))
           .slice(0, MAX_ROUTES)
           .map(({ url }) => routeTo(url)),
+      preferredRelay: () => relays.preferredRouteKey(shown.relay.id, namedRelays(shown.relay)),
+      onRoute: () => syncRelayNodes(),
       features: HOSTED_FEATURES,
       key: device.key,
       hostKey: shown.hostKey,
@@ -552,10 +548,12 @@ async function showApp(
       virtualFrames: true,
       overrides: (link) => {
         linked = link
-        relaysOf(account).attach(link, shown.relay)
+        relays.attach(link, shown.relay)
         problems.follow(link)
+        relays.onChanged(() => syncRelayNodes())
         // Kept, folded away, until a welcome under this account brings it back.
         link.onState((state) => {
+          syncRelayNodes()
           if (state.kind !== 'stopped' || state.reason !== 'other_account') return
           shown = { ...shown, otherAccount: true }
           keep({
@@ -564,7 +562,15 @@ async function showApp(
           })
           problems.report('other_account')
         })
-        useWebHostStore.setState(othersOf(kept, shown, accountId))
+        useWebHostStore.setState({
+          ...othersOf(kept, shown, accountId),
+          relayNodes: relays.snapshot(currentRelayUrl()),
+          setRelayPreference: (preference) => {
+            relays.setPreference(preference)
+            link.recheckRoutes()
+          },
+          measureRelays: () => relays.refreshSpeeds(),
+        })
         return {
           hosted: true,
           account: accountApi,

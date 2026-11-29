@@ -1,12 +1,23 @@
 import { afterEach, describe, expect, it } from 'vitest'
-import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
+import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
+import {
+  ToolListChangedNotificationSchema,
+  type CallToolResult,
+  type Tool,
+} from '@modelcontextprotocol/sdk/types.js'
 import type { MarketTools } from '../marketplace/publish-tools'
 import { FEATURE_IDS, FEATURES, type FeatureDef } from '@shared/features'
 import type { PluginTools } from '../plugin-runtime/tools'
-import { SUGGEST_PROMPT, SUGGEST_TOOL } from '../next-message'
-import { PLAN_PROMPT } from '../plan-tool'
+import { SUGGEST_MARKER_PROMPT, SUGGEST_PROMPT, SUGGEST_TOOL } from '../next-message'
+import { PLAN_PROMPT, PLAN_TOOL } from '../plan-tool'
 import { CORE_TOOLS, declared, GATEWAY_TOOL } from '../tool-gateway'
-import { ArtifactService, type AgentProcess, type ArtifactServiceDeps } from './service'
+import {
+  ArtifactService,
+  type AgentProcess,
+  type ArtifactServiceDeps,
+  type ServiceSuggestMode,
+} from './service'
 
 const services: ArtifactService[] = []
 
@@ -119,6 +130,19 @@ describe('the servers a session attaches with', () => {
       'check_mcp_server',
       'add_mcp_server',
       'switch_mcp_servers',
+      // Every change of a Bot asks the user in Kettu's own card, in every mode.
+      'list_bots',
+      'list_bot_targets',
+      'dispatch_bot_session',
+      'read_bot_work',
+      'send_to_bot_session',
+      'archive_bot_session',
+      'handoff_to_bot',
+      'create_bot',
+      'update_bot',
+      'delete_bot',
+      // Declarative inline GenUI cards are pure safe UI and never execute arbitrary code.
+      'render_ui',
       'read_kettu_guide',
       // It only searches the descriptions of the tools behind the gateway.
       'find_tools',
@@ -203,9 +227,10 @@ async function answer<T>(
   method: string,
   params: unknown,
   gateway = false,
-  suggests = false,
+  suggests: ServiceSuggestMode = false,
+  plan = true,
 ): Promise<{ result?: T; error?: { message: string } }> {
-  const [server] = service.servers('s1', '/repo', gateway, suggests)
+  const [server] = service.servers('s1', '/repo', gateway, suggests, plan)
   if (!server || server.type !== 'http') throw new Error('No server')
   const response = await fetch(server.url, {
     method: 'POST',
@@ -259,6 +284,7 @@ async function everythingOn(): Promise<ArtifactService> {
     market: { on: true },
     computer: { call: () => Promise.reject(new Error('not in this test')) },
     workflow: { library: { suggest: true }, isStep: () => false },
+    genui: {},
     skills: { of: () => [] },
   } as unknown as ArtifactServiceDeps
   const service = new ArtifactService(deps)
@@ -697,6 +723,116 @@ describe("a plugin's tools", () => {
     const wrong = await viaGateway(service, { tool: tool.name, arguments: { word: 'clock' } })
     expect(wrong.isError).toBe(true)
     expect(texts(wrong)).toContain(`Arguments of ${tool.name} (JSON Schema): {`)
+    const describedWithNulls = await viaGateway(service, {
+      tool: tool.name,
+      server: null,
+      arguments: null,
+    })
+    expect(describedWithNulls.isError).toBeUndefined()
+    expect(texts(describedWithNulls)).toContain(`Arguments of ${tool.name} (JSON Schema): {`)
+  })
+
+  it('pushes notifications/tools/list_changed to live MCP sessions and isolates sessions per grant', async () => {
+    const listedTools: Tool[] = []
+    const dynamicPlugins = {
+      listed: () => [...listedTools],
+      has: (name: string) => listedTools.some((entry) => entry.name === name),
+      argumentsWrong: () => false,
+      call: () => ({ content: [{ type: 'text', text: 'ok' }] }),
+    } as unknown as PluginTools
+    const deps = {
+      log: () => {},
+      appVersion: '0.1.36',
+      plan: {},
+      sessions: {},
+      plugins: dynamicPlugins,
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const [s1Server] = service.servers('s1', '/repo')
+    const [s2Server] = service.servers('s2', '/repo')
+    if (!s1Server || s1Server.type !== 'http' || !s2Server || s2Server.type !== 'http') {
+      throw new Error('Expected HTTP servers')
+    }
+    const headersOf = (srv: typeof s1Server) =>
+      Object.fromEntries(srv.headers.map((header) => [header.name, header.value]))
+
+    // Session 1 connects with a full Streamable HTTP client (which opens the GET SSE stream).
+    const notifications: number[] = []
+    const client = new Client({ name: 'test-client', version: '1' })
+    client.setNotificationHandler(ToolListChangedNotificationSchema, () => {
+      notifications.push(Date.now())
+    })
+    const transport = new StreamableHTTPClientTransport(new URL(s1Server.url), {
+      requestInit: { headers: headersOf(s1Server) },
+    })
+    await client.connect(transport)
+    try {
+      expect(client.getServerCapabilities()?.tools).toMatchObject({ listChanged: true })
+      const before = await client.listTools()
+      expect(before.tools.map((entry) => entry.name)).not.toContain(tool.name)
+
+      // Session 2 initializes without opening a GET SSE stream: notifyToolsChanged must still
+      // succeed without throwing or disrupting session 1.
+      const initRes = await fetch(s2Server.url, {
+        method: 'POST',
+        headers: {
+          ...headersOf(s2Server),
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: INITIALIZE }),
+      })
+      expect(initRes.status).toBe(200)
+      const s2McpId = initRes.headers.get('mcp-session-id')
+      expect(s2McpId).toBeTruthy()
+
+      // A different grant token must not reach session 2's MCP session id.
+      const crossGrant = await fetch(s1Server.url, {
+        method: 'POST',
+        headers: {
+          ...headersOf(s1Server),
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'Mcp-Session-Id': s2McpId!,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }),
+      })
+      expect(crossGrant.status).toBe(404)
+
+      // Add a plugin tool and notify live sessions.
+      listedTools.push(tool)
+      await service.notifyToolsChanged()
+      await new Promise<void>((resolve, reject) => {
+        const deadline = Date.now() + 2000
+        const check = () => {
+          if (notifications.length >= 1) return resolve()
+          if (Date.now() > deadline) return reject(new Error('Did not receive tools/list_changed'))
+          setTimeout(check, 10)
+        }
+        check()
+      })
+      const after = await client.listTools()
+      expect(after.tools.map((entry) => entry.name)).toContain(tool.name)
+
+      // Revoking session 2 tears down its stateful MCP session.
+      service.revoke('s2')
+      const afterRevoke = await fetch(s2Server.url, {
+        method: 'POST',
+        headers: {
+          ...headersOf(s2Server),
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+          'Mcp-Session-Id': s2McpId!,
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }),
+      })
+      expect(afterRevoke.status).toBe(401)
+    } finally {
+      await client.close()
+    }
   })
 })
 
@@ -787,5 +923,94 @@ describe("a terminal's bridge", () => {
     ).toContain('101')
     expect(await connect(service, { ...auth, 'Kettu-Agent': 'codex' })).toContain('101')
     expect(upgrades).toEqual(['github', 'empty:github', 'empty:github'])
+  })
+})
+
+describe('per-grant built-in plan and hidden-marker suggestions (#3185)', () => {
+  it('hides set_plan and PLAN_PROMPT per-grant for gateway and non-gateway sessions while keeping toolSummaries intact', async () => {
+    const service = await everythingOn()
+    for (const gateway of [false, true]) {
+      const { result } = await answer<{ tools: Tool[] }>(
+        service,
+        'tools/list',
+        {},
+        gateway,
+        'marker',
+        false,
+      )
+      const names = result!.tools.map((tool) => tool.name)
+      expect(names).not.toContain(PLAN_TOOL)
+      expect(names).not.toContain(SUGGEST_TOOL)
+
+      const init = await answer<{ instructions?: string }>(
+        service,
+        'initialize',
+        INITIALIZE,
+        gateway,
+        'marker',
+        false,
+      )
+      expect(init.result!.instructions).not.toContain(`Plan: ${PLAN_TOOL}`)
+
+      const [server] = service.servers('s1', '/repo', gateway, 'marker', false)
+      expect(server?.type).toBe('http')
+      if (server?.type === 'http') {
+        expect(server.prompt).not.toContain(PLAN_PROMPT)
+        expect(server.prompt).not.toContain(SUGGEST_PROMPT)
+        expect(server.prompt).toContain(SUGGEST_MARKER_PROMPT)
+        expect(server.autoAllow).not.toContain(PLAN_TOOL)
+        expect(server.autoAllow).not.toContain(SUGGEST_TOOL)
+      }
+
+      const guide = service.guidePrompt(false, gateway, 'marker', false)
+      expect(guide).not.toContain(PLAN_PROMPT)
+      expect(guide).not.toContain(SUGGEST_PROMPT)
+      expect(guide).toContain(SUGGEST_MARKER_PROMPT)
+    }
+
+    // Gateway rejects set_plan and suggest_next_message lookups and omits them from topic tools.
+    const gatedPlan = await answer<CallToolResult>(
+      service,
+      'tools/call',
+      { name: GATEWAY_TOOL, arguments: { tool: PLAN_TOOL } },
+      true,
+      'marker',
+      false,
+    )
+    expect(gatedPlan.result?.isError).toBe(true)
+
+    const sessionsGuide = await answer<CallToolResult>(
+      service,
+      'tools/call',
+      { name: 'read_kettu_guide', arguments: { topic: 'sessions' } },
+      true,
+      'marker',
+      false,
+    )
+    expect(texts(sessionsGuide.result!)).not.toContain(`### ${PLAN_TOOL}`)
+    expect(texts(sessionsGuide.result!)).not.toContain(`### ${SUGGEST_TOOL}`)
+
+    // Marketplace tool summary list (where grant is omitted) still lists both tools.
+    const summaryNames = service.toolSummaries().map((tool) => tool.name)
+    expect(summaryNames).toContain(PLAN_TOOL)
+    expect(summaryNames).toContain(SUGGEST_TOOL)
+  })
+
+  it('keeps set_plan and PLAN_PROMPT when plan is enabled and switches between marker, tool, and none', async () => {
+    const service = await everythingOn()
+    const legacy = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, 'tool', true)
+    const legacyNames = legacy.result!.tools.map((tool) => tool.name)
+    expect(legacyNames).toContain(PLAN_TOOL)
+    expect(legacyNames).toContain(SUGGEST_TOOL)
+
+    const legacyGuide = service.guidePrompt(false, true, 'tool', true)
+    expect(legacyGuide).toContain(PLAN_PROMPT)
+    expect(legacyGuide).toContain(SUGGEST_PROMPT)
+    expect(legacyGuide).not.toContain(SUGGEST_MARKER_PROMPT)
+
+    const offGuide = service.guidePrompt(false, true, 'none', false)
+    expect(offGuide).not.toContain(PLAN_PROMPT)
+    expect(offGuide).not.toContain(SUGGEST_PROMPT)
+    expect(offGuide).not.toContain(SUGGEST_MARKER_PROMPT)
   })
 })

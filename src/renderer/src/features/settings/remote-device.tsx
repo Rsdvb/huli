@@ -14,7 +14,8 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { basename, monthDay } from '@renderer/lib/format'
-import { useHostContext } from '@renderer/lib/host-features'
+import { useHostContext, useHostHas } from '@renderer/lib/host-features'
+import { isWeb } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { useNow } from '@renderer/lib/use-now'
 import { useHostScope, useSettingsHostStore } from '@renderer/stores/host-scope'
@@ -25,8 +26,7 @@ import { useWebHostStore } from '@renderer/stores/web-host'
 import { Fact } from './agent-parts'
 import { CONFIRM, ControlError, DangerButton, IconAction, Pill, Spin } from './controls'
 import { useDeviceRemove } from './device-remove'
-import { DeviceIcon, DeviceTile } from './remote-parts'
-import { ThisBrowserBadge } from './remote-section'
+import { DeviceIcon, DeviceTile, ThisBrowserBadge } from './remote-parts'
 import { changeDevice, deviceLine, nextDeviceName, olderDeviceVersion, whenAt } from './remote-text'
 import { GroupLabel, GroupNote, ItemPageHeader, RowFrame, RowGroup, RowText } from './rows'
 
@@ -68,8 +68,14 @@ function DevicePageBody({
   /** Its last connection named another account than the host's, so it cannot connect. */
   away: boolean
 }) {
+  const { hostId } = useHostScope()
   const { t } = useTranslation('settings')
   const onHost = useHostContext()
+  const hostName = onHost.host ?? ''
+  const readOnly = isWeb || hostId !== null
+  const ownWebDevice = useWebHostStore((s) => isWeb && s.host?.device.id === device.id)
+  const isDaemon = useHostHas('remoteSwitch') === false
+  const canRemove = !readOnly || ownWebDevice
   const now = useNow()
   const events = useActivity(device)
   const old = olderDeviceVersion(device, useAppInfo()?.version)
@@ -124,20 +130,35 @@ function DevicePageBody({
           {away && <GroupNote>{t('remote.device.otherAccount', onHost)}</GroupNote>}
         </section>
         <Activity device={device} events={events} />
-        <section aria-label={t('remote.device.remove.name')} className="k-group">
-          <RowGroup>
-            <RowFrame
-              text={
-                <RowText
-                  name={t('remote.device.remove.name')}
-                  description={t('remote.device.remove.description', onHost)}
-                />
-              }
-            >
-              <RemoveDevice device={device} />
-            </RowFrame>
-          </RowGroup>
-        </section>
+        {canRemove ? (
+          <section aria-label={t('remote.device.remove.name')} className="k-group">
+            <RowGroup>
+              <RowFrame
+                text={
+                  <RowText
+                    name={t('remote.device.remove.name')}
+                    description={t('remote.device.remove.description', onHost)}
+                  />
+                }
+              >
+                <RemoveDevice device={device} />
+              </RowFrame>
+            </RowGroup>
+          </section>
+        ) : (
+          <GroupNote>
+            {t(
+              isDaemon
+                ? hostName
+                  ? 'remote.readOnly.removeOtherDaemon'
+                  : 'remote.readOnly.removeOtherDaemonGeneric'
+                : hostName
+                  ? 'remote.readOnly.removeOther'
+                  : 'remote.readOnly.removeOtherGeneric',
+              { host: hostName },
+            )}
+          </GroupNote>
+        )}
       </div>
     </>
   )

@@ -29,6 +29,7 @@ import {
 import { newSessionFolder, newSessionProject } from '@renderer/features/split/new-session-project'
 import { isFolderMissing } from '@renderer/stores/projects'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
+import type { BotExampleId } from '@shared/bots'
 import { NARROW_WINDOW, PHONE_WINDOW } from '@renderer/features/shell/narrow'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeJson } from '@renderer/lib/storage'
@@ -59,6 +60,9 @@ type PageView =
   // example on the empty Routines page fills in.
   | { kind: 'routines' }
   | { kind: 'routine'; routineId: string | null; example?: RoutineExampleId }
+  // Bot workbench and create/edit configuration screens.
+  | { kind: 'bot'; botId: string }
+  | { kind: 'bot-edit'; botId: string | null; example?: BotExampleId }
   // The Artifacts page, opened from the sidebar; with `deleted`, its Recently deleted view.
   | { kind: 'artifacts'; deleted?: true }
   // The Marketplace, opened from the sidebar: its directory on a tab, or with `item`, the listing
@@ -170,12 +174,14 @@ export type SingleTab = Exclude<SidePane, 'terminal' | 'browser' | 'devices' | '
 export type DocTarget =
   | {
       kind: 'file'
-      /** The file's path: relative to the project, or absolute in the session agent's folder. */
+      /** The file's path: relative to the project, encoded `root\0path` for another root, or absolute in the session agent's folder. */
       id: string
+      /** Workspace root when opening a file from an added folder of a multi-folder project. */
+      root?: string
+      /** Path relative to `root` when `root` differs from the panel's primary projectPath. */
+      filePath?: string
       /** For a file of that folder, the session it is read through. */
       agent?: { sessionId: string; agentId: AgentId }
-      /** Huli: a further folder of the project the file is in, which `id` is relative to. */
-      root?: string
     }
   | {
       kind: 'diff'
@@ -187,8 +193,8 @@ export type DocTarget =
       ref: string | null
       /** The same file as the project names it, or null when it lies outside the project. */
       projectFile: string | null
-      /** Huli: a further folder of the project whose repository the change is in. */
-      root?: string
+      /** Repository root when viewing a diff from a sub-repository or added repository folder. */
+      repoPath?: string
     }
   | { kind: 'artifact'; id: string }
   | {
@@ -209,14 +215,9 @@ export function isDocKind(pane: SidePane | null | undefined): pane is DocKind {
   return !!pane && DOC_KINDS.includes(pane)
 }
 
-/** A tab's key in the row: its kind, then its id within the kind; Huli: and its further folder. */
-export function docKey(tab: Pick<DocTab, 'kind' | 'id'> & { root?: string }): string {
-  return tab.root ? `${tab.kind}:${tab.id}\0${tab.root}` : `${tab.kind}:${tab.id}`
-}
-
-/** Huli: the folder a file or diff tab reads from: its further folder, or the panel's project. */
-export function docRoot(tab: DocTab | null | undefined, projectPath: string): string {
-  return tab && (tab.kind === 'file' || tab.kind === 'diff') && tab.root ? tab.root : projectPath
+/** A tab's key in the row: its kind, then its id within the kind. */
+export function docKey(tab: Pick<DocTab, 'kind' | 'id'>): string {
+  return `${tab.kind}:${tab.id}`
 }
 
 const SINGLE_TABS: readonly SidePane[] = [
@@ -331,16 +332,6 @@ interface ViewStore {
   sideDocs: Record<string, DocTab[]>
   /** Per panel, the key of the one of those tabs it shows, or showed last. */
   sideDoc: Record<string, string>
-  /**
-   * Huli: the folder each panel's Files pane shows, for a project with further folders; absent
-   * for the panel's own folder.
-   */
-  filesRoot: Record<string, string>
-  /**
-   * Huli: the repository each panel's Git pane shows, a further folder of its project; absent for
-   * the panel's own folder.
-   */
-  gitRoot: Record<string, string>
   /** A canvas page asked to be shown in a panel's artifact pane, until it is. Not persisted. */
   sideArtifactPage: Record<string, ArtifactPageRequest>
   sidePaneMaximized: boolean
@@ -411,8 +402,6 @@ export const useViewStore = create<ViewStore>()(() => ({
   showFinishedSubagents: saved.showFinishedSubagents === true,
   renamingIn: null,
   ...savedPanels(saved),
-  filesRoot: {},
-  gitRoot: {},
   sideArtifactPage: {},
   sidePaneMaximized: false,
   artifactsView: { arrange: savedArrange(saved.artifactsDisplay) },
@@ -945,6 +934,31 @@ export function openRoutine(
   const open = () =>
     useViewStore.setState((s) => ({
       main: example ? { kind: 'routine', routineId, example } : { kind: 'routine', routineId },
+      settings: { ...s.settings, open: false },
+    }))
+  if (replace) inPlace(open)
+  else open()
+}
+
+/** Opens the workbench view for a specific Bot. */
+export function openBot(botId: string, { replace = false }: { replace?: boolean } = {}): void {
+  const open = () =>
+    useViewStore.setState((s) => ({
+      main: { kind: 'bot', botId },
+      settings: { ...s.settings, open: false },
+    }))
+  if (replace) inPlace(open)
+  else open()
+}
+
+/** Opens the Bot create/edit view (botId === null creates a new Bot). */
+export function openBotEditor(
+  botId: string | null,
+  { replace = false, example }: { replace?: boolean; example?: BotExampleId } = {},
+): void {
+  const open = () =>
+    useViewStore.setState((s) => ({
+      main: example ? { kind: 'bot-edit', botId, example } : { kind: 'bot-edit', botId },
       settings: { ...s.settings, open: false },
     }))
   if (replace) inPlace(open)
@@ -1536,17 +1550,12 @@ export function toggleSideChat(sessionId: string, open?: boolean): void {
 
 /**
  * Shows the pane in the side panel in view, when the pane in focus works in `projectPath`; Huli:
- * or the Files pane on a further folder of the project it works in, which it then shows.
+ * or the Files pane for a further folder of the project it works in, whose tree lists every folder.
  */
 export function showSidePane(projectPath: string, pane: SidePane): void {
   const view = focusedPane(useViewStore.getState().layout).view
   const panel = panelOf(view)
   if (!panel) return
-  if (view.projectPath === projectPath) {
-    if (pane === 'files') chooseFilesRoot(panel, null)
-    toggleSidePane(panel, pane, true)
-    return
-  }
   const further =
     pane === 'files' &&
     useProjectsStore
@@ -1554,31 +1563,7 @@ export function showSidePane(projectPath: string, pane: SidePane): void {
       .projects.some(
         (p) => p.path === view.projectPath && !!p.folders?.some((f) => f.path === projectPath),
       )
-  if (!further) return
-  chooseFilesRoot(panel, projectPath)
-  toggleSidePane(panel, 'files', true)
-}
-
-/** Huli: the repository the panel's Git pane shows; null for the panel's own folder. */
-export function chooseGitRoot(panel: string, root: string | null): void {
-  useViewStore.setState((s) => {
-    if ((s.gitRoot[panel] ?? null) === root) return s
-    const gitRoot = { ...s.gitRoot }
-    if (root === null) delete gitRoot[panel]
-    else gitRoot[panel] = root
-    return { gitRoot }
-  })
-}
-
-/** Huli: the folder the panel's Files pane shows; null for the panel's own. */
-export function chooseFilesRoot(panel: string, root: string | null): void {
-  useViewStore.setState((s) => {
-    if ((s.filesRoot[panel] ?? null) === root) return s
-    const filesRoot = { ...s.filesRoot }
-    if (root === null) delete filesRoot[panel]
-    else filesRoot[panel] = root
-    return { filesRoot }
-  })
+  if (view.projectPath === projectPath || further) toggleSidePane(panel, pane, true)
 }
 
 /** A canvas page the artifact pane brings into view once it has laid it out. */
@@ -2026,6 +2011,10 @@ export function viewKey(view: HistoryView): string {
       return `new:${view.parentId ?? ''}`
     case 'routine':
       return `routine:${view.routineId ?? view.example ?? ''}`
+    case 'bot':
+      return `bot:${view.botId}`
+    case 'bot-edit':
+      return `bot-edit:${view.botId ?? view.example ?? 'new'}`
     case 'artifacts':
       return view.deleted ? 'artifacts:deleted' : 'artifacts'
     case 'marketplace': {

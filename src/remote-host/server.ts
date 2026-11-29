@@ -9,6 +9,7 @@
 import { addLogSecret } from '@shared/log/process-log'
 import { randomBytes } from 'node:crypto'
 import { open, realpath, type FileHandle } from 'node:fs/promises'
+import { deflateRawSync } from 'node:zlib'
 import type { ArtifactTypeInfo } from '@shared/artifact-types'
 import type { HostMethod, HostResult } from '@shared/agent-host'
 import { errorAnswer, messageHeader } from '@shared/artifact-capabilities'
@@ -29,7 +30,7 @@ import {
   PREVIEW_OPEN,
   type PreviewOpened,
 } from '@shared/dev-preview'
-import { Channel, type ChannelMessage } from '@shared/remote/channel'
+import { Channel, MAX_MESSAGE, type ChannelMessage } from '@shared/remote/channel'
 import {
   normalizeDeviceName,
   otherAccount,
@@ -66,6 +67,7 @@ import {
   type Pong,
 } from '@shared/remote/keepalive'
 import { Handshake, type KeyPair, type TransportCiphers } from '@shared/remote/noise'
+import { pairingCode } from '@shared/remote/pairing'
 import { bytesOf, findPlaces, isBinary, type Place } from '@shared/remote/places'
 import {
   BACKGROUND_PACE_MS,
@@ -78,8 +80,11 @@ import {
   negotiate,
   parseHello,
   parsePromote,
+  RESPONSE_STREAM_FEATURE,
   RESUME_MS,
   RESUME_VERSION,
+  SESSION_LIST_DELTA_FEATURE,
+  SESSION_SCOPE_FEATURE,
   STANDBY_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
   type Addresses,
@@ -90,6 +95,7 @@ import {
   type Hello,
   type HostRenamed,
   type Renamed,
+  type ResponseStream,
   type Standby,
   type FeaturesOff,
   type TerminalAccess,
@@ -110,12 +116,17 @@ import {
   isUploadRef,
   MAX_MEDIA_STREAMS,
   MAX_UPLOADS,
+  STREAMED_RESPONSE_BYTES,
   type MediaReadResult,
   type StreamCancel,
   type StreamRef,
 } from '@shared/remote/streams'
 import { decodeRelayBytes, encodeRelayBytes, type HostRelay } from '@shared/remote/relay'
-import { REGIONS_CHANNEL_FEATURE, type RelayRegionsMessage } from '@shared/remote/relay-regions'
+import {
+  REGIONS_CHANNEL_FEATURE,
+  type RelayOwnMessage,
+  type RelayRegionsMessage,
+} from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
 import type { ActivityLog } from './activity'
@@ -186,6 +197,8 @@ export interface ServerRegions {
   /** Whether the host holds a verified region list, which welcomes then name. */
   offered(): boolean
   message(): RelayRegionsMessage | null
+  /** Current enabled own-relay latency message, or null when off. */
+  ownMessage?(): RelayOwnMessage | null
   /** A device's `relay.prefer`, checked there. */
   preferred(deviceId: string, value: unknown): void
   /** A device connected, which keeps its preference. */
@@ -503,6 +516,11 @@ export class RemoteServer {
     for (const session of this.sessions) session.regionsChanged()
   }
 
+  /** The host's own relay endpoint or host-to-own-relay RTT changed. */
+  ownRelayChanged(): void {
+    for (const session of this.sessions) session.ownRelayChanged()
+  }
+
   /** The host's new name: the devices connected now hear it, and the next welcomes carry it. */
   setHostName(name: string): void {
     if (name.length === 0 || name.length > MAX_HOST_NAME || name === this.options.host.name) return
@@ -702,6 +720,8 @@ class DeviceConnection {
   device: PairedDevice | null = null
   /** Whether the device's hello said it reads `relay.regions`. */
   readsRegions = false
+  /** 客户端是否在 hello 中声明支持超过 64 KiB 的大响应走字节流分块传输。 */
+  responseStream = false
   /** The removed device whose key the handshake named, told why at its hello. */
   private removed: RemovedDevice | null = null
   private state: ConnectionState = 'handshake'
@@ -712,8 +732,9 @@ class DeviceConnection {
   private readonly timer: ReturnType<typeof setTimeout>
   /** Watches a welcomed device that answers pings for a silence, which ends the connection. */
   private keepalive: Keepalive | null = null
-  /** The code this connection's handshake used, and the key it revealed, until it is added. */
-  private pairing: { code: PairingCode; publicKey: Uint8Array } | null = null
+  /** The code this connection's handshake used, its key and handshake hash, until it is added. */
+  private pairing: { code: PairingCode; publicKey: Uint8Array; hash: Uint8Array | null } | null =
+    null
   /** False once the first message named a key, so it was no attempt at the pairing code. */
   private mayPair = true
   private discovery: Discovery | null = null
@@ -782,6 +803,7 @@ class DeviceConnection {
       reply = await responder.writeMessage()
       ciphers = await responder.split()
       if (this.discovery) this.discovery.hash = responder.handshakeHash
+      if (this.pairing) this.pairing.hash = responder.handshakeHash
     } catch {
       // An unknown key, or a first message that is not a handshake's: only counted, never logged
       // with the key or where it came from.
@@ -950,7 +972,7 @@ class DeviceConnection {
       })
       await responder.readMessage(message)
       if (!publicKey || !options.pairing.claim(code)) return null
-      this.pairing = { code, publicKey }
+      this.pairing = { code, publicKey, hash: null }
       return responder
     } catch {
       options.pairing.failed(code)
@@ -983,6 +1005,7 @@ class DeviceConnection {
     if (!hello) return this.failPairing('invalid')
     clearTimeout(this.timer)
     this.readsRegions = hello.features?.includes(REGIONS_CHANNEL_FEATURE) === true
+    this.responseStream = hello.features?.includes(RESPONSE_STREAM_FEATURE) === true
     const version = negotiate(hello.protocol)
     if (typeof version !== 'number') return this.failPairing(version)
     const joining = this.pairing !== null || this.discovery !== null
@@ -1012,7 +1035,12 @@ class DeviceConnection {
       return this.close('removed')
     }
     this.device = device
-    if (!joining) this.server.options.devices.noteAccount(device.id, account)
+    if (!joining) {
+      this.server.options.devices.noteAccount(device.id, account)
+      if (this.server.options.devices.notePlatform(device.id, hello.client.platform)) {
+        this.device = this.server.options.devices.get(device.id) ?? device
+      }
+    }
     if (hello.resume && version >= RESUME_VERSION && !joining) {
       if (hello.standby === 'join') {
         const kept = this.server.findSession(hello.resume.token, device.id)
@@ -1040,7 +1068,7 @@ class DeviceConnection {
     })
     if (this.state !== 'opening') return port?.close()
     if (!port) return this.close('unavailable')
-    const session = new DeviceSession(this.server, device, version, port)
+    const session = new DeviceSession(this.server, this.device, version, port)
     this.session = session
     this.state = 'session'
     session.start(this)
@@ -1068,22 +1096,28 @@ class DeviceConnection {
    * as added, or null when it was not.
    */
   private async confirm(hello: Hello): Promise<PairedDevice | null> {
-    const { code, publicKey } = this.pairing!
+    const { code, publicKey, hash } = this.pairing!
     const { options } = this.server
     if (!hello.device) {
       this.failPairing('invalid')
       return null
     }
     this.state = 'confirming'
+    const verificationCode = hash ? await pairingCode(hash) : undefined
+    if (this.state !== 'confirming') return null
     const { name, model } = hello.device
     const { kind, platform } = hello.client
-    const answer = await options.pairing.ask(code, {
-      name,
-      model,
-      kind,
-      platform,
-      known: options.devices.withKey(publicKey) !== null,
-    })
+    const answer = await options.pairing.ask(
+      code,
+      {
+        name,
+        model,
+        kind,
+        platform,
+        known: options.devices.withKey(publicKey) !== null,
+      },
+      verificationCode,
+    )
     if (this.state !== 'confirming') return null
     if (!answer?.add) {
       void this.close('rejected')
@@ -1176,11 +1210,14 @@ class DeviceConnection {
   }
 
   /**
-   * Sends on this connection, outside the session's numbered messages; settles once it was handed
-   * to the transport, or could not be.
+   * Sends on this connection, outside the session's numbered messages, ahead of what waits in the
+   * channel's normal queue; settles once it was handed to the transport, or could not be.
    */
   private sendNow(value: Ping | Pong): Promise<void> {
-    return this.channel?.send({ kind: 'json', value }).catch(() => {}) ?? Promise.resolve()
+    return (
+      this.channel?.send({ kind: 'json', value }, { priority: 'high' }).catch(() => {}) ??
+      Promise.resolve()
+    )
   }
 
   private end(): void {
@@ -1218,8 +1255,11 @@ class DeviceSession {
   private closing: Promise<void> | null = null
   /** The id of the last request the device sent that was read here, which a resume reports. */
   private lastRequest = 0
-  /** 已解密、尚待写出回答最后一帧的设备请求，按请求 ID 记录方法名与解密时刻。 */
-  private readonly pendingRequests = new Map<number, { method: string; decryptedAt: number }>()
+  /** 已解密、尚待写出回答最后一帧的设备请求，按请求 ID 记录方法名、会话 ID 与解密时刻。 */
+  private readonly pendingRequests = new Map<
+    number,
+    { method: string; sessionId?: string; decryptedAt: number }
+  >()
   private readonly now: () => number
   private port: PortChannel | null
   private terminal: DeviceTerminal | null = null
@@ -1251,9 +1291,14 @@ class DeviceSession {
   /** Whether the last welcome named the regions, and whether the device reads them. */
   private regionsOffered = false
   private readsRegions = false
+  /** 设备当前连接是否支持 `response-stream` 大响应流式分块传输。 */
+  private responseStream = false
   /** What the device last heard of the regions, and when; and the send held back meanwhile. */
   private regionsSent: { shape: string; rtts: string; at: number } | null = null
   private regionsTimer: ReturnType<typeof setTimeout> | null = null
+  /** What the device last heard of the host's own relay, and any deferred RTT update timer. */
+  private ownRelaySent: { key: string; rtt: number | null; at: number } | null = null
+  private ownRelayTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private readonly server: RemoteServer,
@@ -1401,10 +1446,44 @@ class DeviceSession {
 
   /** After each welcome: a device that reads the regions hears them at once. */
   private welcomed(): void {
+    this.ownRelaySent = null
+    this.sendOwnRelay(true)
     if (!this.readsRegions) return
     this.server.options.regions?.seen(this.device.id)
     this.regionsSent = null
     this.sendRegions()
+  }
+
+  /** The host's own relay changed or measured a new round trip. */
+  ownRelayChanged(): void {
+    this.sendOwnRelay(false)
+  }
+
+  private sendOwnRelay(initial: boolean): void {
+    if (this.state !== 'open') return
+    const message = this.server.options.regions?.ownMessage?.() ?? null
+    if (!message) return
+    if (initial && message.own === null) return
+    if (!message.own && !this.ownRelaySent) return
+    const key = message.own ? `${message.own.url} ${message.own.pin ?? ''}` : 'none'
+    const rtt = message.own?.rtt ?? null
+    const now = (this.server.options.now ?? Date.now)()
+    const sent = this.ownRelaySent
+    if (sent?.key === key) {
+      if (sent.rtt === rtt || this.ownRelayTimer) return
+      const wait = sent.at + REGIONS_RTT_MS - now
+      if (wait > 0) {
+        this.ownRelayTimer = setTimeout(() => {
+          this.ownRelayTimer = null
+          this.sendOwnRelay(false)
+        }, wait)
+        return
+      }
+    }
+    if (this.ownRelayTimer) clearTimeout(this.ownRelayTimer)
+    this.ownRelayTimer = null
+    this.ownRelaySent = message.own ? { key, rtt, at: now } : null
+    this.send(message)
   }
 
   /** The regions changed: heard at once, or within a minute when only a round trip did. */
@@ -1434,6 +1513,8 @@ class DeviceSession {
     }
     if (this.regionsTimer) clearTimeout(this.regionsTimer)
     this.regionsTimer = null
+    if (this.ownRelayTimer) clearTimeout(this.ownRelayTimer)
+    this.ownRelayTimer = null
     this.regionsSent = { shape, rtts, at: now }
     this.send(message)
   }
@@ -1470,13 +1551,14 @@ class DeviceSession {
       return
     }
     if (connection !== this.connection) return
+    const wasForeground = this.foreground
     this.connection = null
     this.outbox.detach()
     if (this.state !== 'open') return
     if (!this.resumable) return this.end()
     this.state = 'away'
     this.server.options.log('info', `Device ${this.device.id} went away; its session waits`)
-    this.frontChanged(this.paceMs < BACKGROUND_PACE_MS)
+    this.frontChanged(wasForeground)
     // Their bytes on the way are lost; the device sends them again in uploads of their own.
     this.uploads.dropUnfinished()
     this.forwards.dropConnections()
@@ -1494,7 +1576,9 @@ class DeviceSession {
     if (this.state === 'closing' || this.state === 'closed') {
       return this.closing ?? Promise.resolve()
     }
+    const before = this.foreground
     this.state = 'closing'
+    this.frontChanged(before)
     const port = this.port
     this.port = null
     port?.close()
@@ -1523,6 +1607,8 @@ class DeviceSession {
     this.awayTimer = null
     if (this.regionsTimer) clearTimeout(this.regionsTimer)
     this.regionsTimer = null
+    if (this.ownRelayTimer) clearTimeout(this.ownRelayTimer)
+    this.ownRelayTimer = null
     this.server.forgetToken(this.token)
     this.token = null
     this.outbox.close()
@@ -1623,6 +1709,7 @@ class DeviceSession {
     if (this.resumable) this.token = this.server.issueToken(this, this.token)
     this.regionsOffered = this.server.options.regions?.offered() === true
     this.readsRegions = this.regionsOffered && connection.readsRegions
+    this.responseStream = connection.responseStream
     const welcome: Welcome = {
       type: 'welcome',
       protocol: this.version,
@@ -1632,6 +1719,9 @@ class DeviceSession {
         LOAD_FEATURE,
         LEAN_THREADS_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
+        SESSION_LIST_DELTA_FEATURE,
+        SESSION_SCOPE_FEATURE,
+        RESPONSE_STREAM_FEATURE,
         ...(this.version >= PUSH_VERSION && this.server.options.notifications?.()
           ? [PUSH_FEATURE, WEB_PUSH_FEATURE]
           : []),
@@ -1665,8 +1755,16 @@ class DeviceSession {
           const oldest = this.pendingRequests.keys().next().value
           if (oldest !== undefined) this.pendingRequests.delete(oldest)
         }
+        const reqParams = (value as { params?: unknown }).params
+        const reqSessionId =
+          typeof reqParams === 'object' &&
+          reqParams !== null &&
+          typeof (reqParams as { sessionId?: unknown }).sessionId === 'string'
+            ? (reqParams as { sessionId: string }).sessionId
+            : undefined
         this.pendingRequests.set(id, {
           method: typeof method === 'string' ? method : 'unknown',
+          ...(reqSessionId ? { sessionId: reqSessionId } : {}),
           decryptedAt: this.now(),
         })
       }
@@ -2195,12 +2293,51 @@ class DeviceSession {
 
   /** A message from the agent host on its way to the device, a result's binary values as streams. */
   private toDevice(data: unknown): void {
-    const response = data as { type?: unknown; result?: unknown }
+    const response = data as { type?: unknown; id?: unknown; result?: unknown }
     const binary =
       typeof data === 'object' && data !== null && response.type === 'response'
         ? findPlaces(response as Record<string, unknown>, 'result', isBinary)
         : []
-    if (binary.length === 0) return this.send(data)
+    if (binary.length === 0) {
+      // 客户端支持 response-stream 时，超过 64 KiB 的纯 JSON 回答改走字节流分块发送，避免阻塞高优控制帧。
+      if (
+        this.responseStream &&
+        typeof data === 'object' &&
+        data !== null &&
+        response.type === 'response' &&
+        typeof response.id === 'number' &&
+        response.result !== undefined
+      ) {
+        const json = JSON.stringify(response.result)
+        if (json !== undefined) {
+          const raw = Buffer.from(json, 'utf8')
+          if (raw.length > STREAMED_RESPONSE_BYTES) {
+            if (raw.length > MAX_MESSAGE) {
+              return this.send({
+                type: 'error',
+                id: response.id,
+                error: { code: 'internal', message: t('remote.answerTooLong') },
+              })
+            }
+            const deflated = deflateRawSync(raw)
+            const useDeflate = deflated.length < raw.length
+            const payload = useDeflate ? deflated : raw
+            const { stream } = this.downloads.open(bytesSource(payload))
+            const header: ResponseStream = {
+              type: 'response.stream',
+              id: response.id,
+              stream,
+              size: payload.length,
+              ...(useDeflate ? { encoding: 'deflate' } : {}),
+            }
+            this.send(header)
+            this.downloads.start(stream)
+            return
+          }
+        }
+      }
+      return this.send(data)
+    }
     const streams = binary.map(({ holder, key }) => {
       const bytes = bytesOf(holder[key] as ArrayBuffer | ArrayBufferView)
       const { stream } = this.downloads.open(bytesSource(bytes))
@@ -2237,7 +2374,10 @@ class DeviceSession {
   private traceFor(value: unknown): OutboxTrace | undefined {
     if (typeof value !== 'object' || value === null) return undefined
     const msg = value as Record<string, unknown>
-    if ((msg.type === 'response' || msg.type === 'error') && typeof msg.id === 'number') {
+    if (
+      (msg.type === 'response' || msg.type === 'response.stream' || msg.type === 'error') &&
+      typeof msg.id === 'number'
+    ) {
       const pending = this.pendingRequests.get(msg.id)
       if (!pending) return undefined
       this.pendingRequests.delete(msg.id)
@@ -2251,6 +2391,7 @@ class DeviceSession {
       return {
         kind: 'answer',
         method: pending.method,
+        ...(pending.sessionId ? { sessionId: pending.sessionId } : {}),
         startedAt: pending.decryptedAt,
         ...(errorCode ? { error: errorCode } : {}),
       }

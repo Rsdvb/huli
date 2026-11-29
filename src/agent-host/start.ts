@@ -8,6 +8,7 @@ import type { HostEvent } from '@shared/agent-host'
 import { setLogLevel, setVerboseRecords, writeLog } from '@shared/log/process-log'
 import { ARTIFACT_ID } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
+import { parseSessionBrowserTabs, type SessionBrowserTab } from '@shared/browser'
 import type { HostToMain, MainToHost } from '@shared/host-control'
 import type { AgentToPluginHost } from '@shared/plugin-host'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
@@ -238,6 +239,11 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withHost((h) => h.trashResult(message.callId, message.error))
         }
         break
+      case 'reveal-path-result':
+        if (Number.isSafeInteger(message.callId) && typeof message.ok === 'boolean') {
+          withHost((h) => h.revealPathResult(message.callId, message.ok))
+        }
+        break
       case 'host:busy-request':
         withHost((h) => h.busy(message.requestId))
         break
@@ -299,6 +305,16 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withHost((h) => h.terminalResult(message.callId, message.answer))
         }
         break
+      case 'bot-remote-result':
+        if (Number.isSafeInteger(message.callId) && typeof message.answer === 'object') {
+          withHost((h) => h.botRemoteResult(message.callId, message.answer))
+        }
+        break
+      case 'host:bot-remote-event':
+        if (typeof message.event === 'object' && message.event !== null) {
+          withHost((h) => h.botRemoteEvent(message.event))
+        }
+        break
       case 'host:browser-waiting':
         if (Number.isSafeInteger(message.callId) && typeof message.waiting === 'boolean') {
           withHost((h) => h.browserWaiting(message.callId, message.waiting))
@@ -350,6 +366,35 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           withHost((h) => h.browserHandedBack(message.sessionId, message.durationMs))
         }
         break
+      case 'host:browser-tabs': {
+        const tabs = parseSessionBrowserTabs(message.tabs)
+        if (typeof message.sessionId === 'string' && message.sessionId.length > 0 && tabs) {
+          const { sessionId } = message
+          withHost((h) => h.browserTabsChanged(sessionId, tabs))
+        }
+        break
+      }
+      case 'host:browser-tabs-sync': {
+        const raw = message.sessions
+        if (typeof raw === 'object' && raw !== null && !Array.isArray(raw)) {
+          const sessions: Record<string, SessionBrowserTab[]> = {}
+          let valid = true
+          for (const [id, value] of Object.entries(raw)) {
+            if (id.length === 0) {
+              valid = false
+              break
+            }
+            const tabs = parseSessionBrowserTabs(value)
+            if (!tabs) {
+              valid = false
+              break
+            }
+            sessions[id] = tabs
+          }
+          if (valid) withHost((h) => h.browserTabsSynced(sessions))
+        }
+        break
+      }
       case 'host:power':
         withHost((h) => h.power(message.state))
         break

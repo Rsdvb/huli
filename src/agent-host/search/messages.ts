@@ -1,6 +1,6 @@
 // What the search index keeps of a thread: the text of finished user messages and agent replies.
 
-import type { ThreadEntry } from '@shared/thread'
+import { stripLegacyBotContextFromContent, type ThreadEntry } from '@shared/thread'
 
 export interface IndexedMessage {
   pos: number
@@ -16,8 +16,15 @@ export interface IndexedMessage {
  */
 export function messageText(entry: ThreadEntry): string {
   if (entry.kind === 'agent') return entry.markdown.trim()
+  if (entry.kind === 'genui') {
+    const parts = [entry.title, entry.fallbackMarkdown ?? '', entry.submission?.summary ?? '']
+      .map((part) => part.trim())
+      .filter(Boolean)
+    return parts.join('\n')
+  }
   if (entry.kind !== 'user' || entry.approval || entry.kettu) return ''
-  return entry.content
+  const cleaned = stripLegacyBotContextFromContent(entry.content) ?? entry.content
+  return cleaned
     .flatMap((part) => (part.type === 'text' ? [part.text] : []))
     .join('\n')
     .trim()
@@ -34,10 +41,11 @@ export function messageChanges(entries: readonly { pos: number; entry: ThreadEnt
   const upserts: IndexedMessage[] = []
   const removed: number[] = []
   for (const { pos, entry } of entries) {
-    if (entry.kind !== 'user' && entry.kind !== 'agent') continue
+    if (entry.kind !== 'user' && entry.kind !== 'agent' && entry.kind !== 'genui') continue
     if (entry.kind === 'agent' && entry.streaming) continue
     const text = messageText(entry)
-    if (text) upserts.push({ pos, entryId: entry.id, role: entry.kind, text })
+    const role: 'user' | 'agent' = entry.kind === 'user' ? 'user' : 'agent'
+    if (text) upserts.push({ pos, entryId: entry.id, role, text })
     else removed.push(pos)
   }
   return { upserts, removed }

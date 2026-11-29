@@ -25,7 +25,7 @@ export type AppEvent =
   // To the side panel `panel` names, a session's or New session's, once it shows.
   | { kind: 'run-in-terminal'; panel: string; command: string }
   // A new terminal starting in `folder`, relative to the side panel's project.
-  | { kind: 'open-terminal'; panel: string; folder: string }
+  | { kind: 'open-terminal'; panel: string; folder: string; projectPath?: string }
   | { kind: 'sign-in-terminal'; panel: string; command: string; agentId: string }
   // Huli: a sign-in command started, in a terminal or copied for one, on the host `hostId`.
   | { kind: 'sign-in-started'; agentId: string; hostId: string | null }

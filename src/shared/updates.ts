@@ -186,7 +186,50 @@ export const UPDATE_CHANNEL_READY = /\/u\/[0-9a-f]{32}$/.test(RELEASES_URL)
  */
 export const CHANNEL_ONLY = true
 
+export interface ReleaseNotes {
+  /** Normalized semver version without a leading `v`, e.g. `0.1.35`. */
+  version: string
+  /** ISO 8601 publication timestamp from GitHub Release, or null when unavailable. */
+  publishedAt: string | null
+  /** Full Markdown release notes body (unmodified for client-side parsing or Markdown fallback). */
+  body: string
+  /** Canonical GitHub release page URL for explicit external opening. */
+  htmlUrl: string
+}
+
+const RELEASE_VERSION_MAX_LENGTH = 64
+const RELEASE_VERSION_PATTERN = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$/
+
+/**
+ * Validates and normalizes a release version tag (`0.1.35` or `v0.1.35` -> `0.1.35`).
+ * Rejects path separators, query/fragment characters, `..` segments, whitespace, and oversized input.
+ */
+export function normalizeReleaseVersion(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  if (/[\p{Cc}]/u.test(value)) return null
+  const trimmed = value.trim()
+  if (trimmed.length === 0 || trimmed.length > RELEASE_VERSION_MAX_LENGTH) return null
+  const normalized = trimmed.startsWith('v') || trimmed.startsWith('V') ? trimmed.slice(1) : trimmed
+  if (normalized.includes('..')) return null
+  return RELEASE_VERSION_PATTERN.test(normalized) ? normalized : null
+}
+
+// Huli: the channel serves files only; release notes are the repository's own releases, which the
+// in-app notes read too (never Kettu's, whose versions are not Kite's).
+const RELEASE_PAGES_URL = 'https://github.com/Rsdvb/huli/releases'
+export const GITHUB_RELEASE_API_URL = 'https://api.github.com/repos/Rsdvb/huli/releases/tags'
+
 export function releaseUrl(version: string): string {
-  // Huli: the channel serves files only; release notes are on the repository's releases.
-  return `https://github.com/Rsdvb/huli/releases/tag/v${version}`
+  const normalized = normalizeReleaseVersion(version) ?? version.replace(/^v/i, '')
+  return `${RELEASE_PAGES_URL}/tag/v${normalized}`
+}
+
+export function releaseApiUrl(version: string): string {
+  const normalized = normalizeReleaseVersion(version)
+  if (!normalized) throw new Error(`Invalid release version: ${version}`)
+  return `${GITHUB_RELEASE_API_URL}/v${encodeURIComponent(normalized)}`
+}
+
+export function releaseIssueUrl(number: number | string): string {
+  return `https://github.com/Rsdvb/huli/issues/${number}`
 }

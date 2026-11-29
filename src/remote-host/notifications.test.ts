@@ -152,6 +152,8 @@ describe('a plan limit on the devices', () => {
         event: { kind: 'plan-limit', agentId: 'claude-code', window: 'five_hour' },
         title: attention.title,
         body: attention.body,
+        // When the limit was reached, which the alert's freshness is judged by.
+        occurredAt: expect.any(Number),
       },
     ])
   })

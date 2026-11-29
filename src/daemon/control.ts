@@ -83,6 +83,8 @@ export interface DaemonStatus {
 export interface DirectReport {
   /** The port the settings name, picked at random on the first run. */
   port: number | null
+  /** Whether the cleartext HTTP web client is enabled on the direct port. */
+  web?: boolean
   /** The owner's own addresses, which devices try first. */
   own: DirectAddress[]
   /** As the remote host runs them, or null while remote access is not running. */
@@ -132,6 +134,8 @@ export interface ControlCalls {
   /** Adds an address of the owner's own, which devices online get at once. */
   'direct.add': { params: DirectAddress; result: DirectReport }
   'direct.remove': { params: DirectAddress; result: DirectReport }
+  /** Enables or disables the cleartext LAN HTTP web client on the direct port. */
+  'direct.web': { params: { enabled: boolean }; result: DirectReport }
   /** Whether devices may use this computer's terminal. */
   'terminal.get': { params: undefined; result: TerminalReport }
   /** Allows devices the terminal, or stops allowing it, which closes their terminals at once. */
@@ -140,8 +144,11 @@ export interface ControlCalls {
   'relay.get': { params: undefined; result: RelayReport }
   /** Checks the owner's own relay from the link it printed, and uses it once the check passed. */
   'relay.use': { params: { link: string }; result: OwnRelayCheck }
-  /** Uses the Kettu relay, or no relay. */
-  'relay.set': { params: { choice: 'kettu' | 'off' }; result: RelayReport }
+  /** Enables or disables the official Kettu relay and/or the owner's own relay. */
+  'relay.set': {
+    params: { choice?: 'kettu' | 'off'; official?: boolean; own?: boolean }
+    result: RelayReport
+  }
   /**
    * What a computer adding this one over SSH connects with, after adding its `device`, whose key
    * came over the login, as a device of the owner's.
@@ -295,6 +302,13 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
   },
   'direct.add': address,
   'direct.remove': address,
+  'direct.web': (raw) => {
+    const { enabled } = record(raw)
+    if (typeof enabled !== 'boolean') {
+      throw new ControlError('invalid_params', 'enabled must be a boolean')
+    }
+    return { enabled }
+  },
   'terminal.get': none,
   'relay.get': none,
   'relay.use': (raw) => {
@@ -305,11 +319,24 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     return { link }
   },
   'relay.set': (raw) => {
-    const { choice } = record(raw)
-    if (choice !== 'kettu' && choice !== 'off') {
+    const { choice, official, own } = record(raw)
+    if (choice !== undefined && choice !== 'kettu' && choice !== 'off') {
       throw new ControlError('invalid_params', 'choice must be kettu or off')
     }
-    return { choice }
+    if (official !== undefined && typeof official !== 'boolean') {
+      throw new ControlError('invalid_params', 'official must be a boolean')
+    }
+    if (own !== undefined && typeof own !== 'boolean') {
+      throw new ControlError('invalid_params', 'own must be a boolean')
+    }
+    if (choice === undefined && official === undefined && own === undefined) {
+      throw new ControlError('invalid_params', 'Name official, own or choice')
+    }
+    return {
+      ...(choice !== undefined ? { choice } : {}),
+      ...(official !== undefined ? { official } : {}),
+      ...(own !== undefined ? { own } : {}),
+    }
   },
   'account.reload': none,
   'terminal.set': (raw) => {

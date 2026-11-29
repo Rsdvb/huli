@@ -142,7 +142,9 @@ function ToolCardBody({ sessionId, entryId, projectPath, agentName }: ToolCardPr
       />
     )
   }
-  const { glyph, ...facts } = stepFacts(sessionId, entry)!
+  const step = stepFacts(sessionId, entry)
+  if (!step) return null
+  const { glyph, ...facts } = step
   return (
     <div ref={ref} className={cn('min-w-0', animation)}>
       <StepCard

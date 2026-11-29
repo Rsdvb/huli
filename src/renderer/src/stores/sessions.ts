@@ -54,16 +54,40 @@ interface SessionsStore {
    * failed brings them back.
    */
   archiveNow(sessionId: string, leaving?: readonly string[]): (archived: boolean) => void
+  /**
+   * Removes the session and its descendants from the list before the host has deleted them; the
+   * returned function says how the host's delete went, and one that failed brings them back.
+   */
+  deleteNow(sessionId: string): (deleted: boolean) => void
 }
 
 /** Sessions archived here that the host has not answered for yet, with when. */
 const archiving = new Map<string, number>()
+
+/** Sessions deleted here that the host has not answered for yet, with their restore snapshots. */
+const deleting = new Map<string, { token: symbol; summary: SessionSummary }>()
 
 /**
  * Sub-sessions an archive here leaves in the list, by that archive's time, with their parent and
  * the parent the host last reported for them.
  */
 const leaving = new Map<string, { at: number; parentId: string; reported: string | null }>()
+
+/** Collects `sessionId` and all of its descendants currently present in `byId`. */
+function collectSubtreeIds(byId: Record<string, SessionSummary>, sessionId: string): string[] {
+  const ids: string[] = []
+  const seen = new Set<string>()
+  const walk = (id: string) => {
+    if (seen.has(id) || !(id in byId)) return
+    seen.add(id)
+    ids.push(id)
+    for (const s of Object.values(byId)) {
+      if (s.parentId === id) walk(s.id)
+    }
+  }
+  walk(sessionId)
+  return ids
+}
 
 /**
  * A summary as the list shows it: one archived here stays archived, and a sub-session it leaves
@@ -85,49 +109,46 @@ function listed(received: SessionSummary): SessionSummary {
   return shown.parentId === null ? shown : { ...shown, parentId: null }
 }
 
-/** Whether two values parsed from the host's JSON hold the same data. */
-function sameValue(a: unknown, b: unknown): boolean {
-  if (a === b) return true
-  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
-  if (Array.isArray(a) !== Array.isArray(b)) return false
-  const keys = Object.keys(a)
-  if (keys.length !== Object.keys(b).length) return false
-  return keys.every(
-    (key) =>
-      Object.hasOwn(b, key) &&
-      sameValue((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]),
+/** Sessions listed under Projects: routines, workflow steps, and active Bot sessions live in their own areas. */
+export function listedOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
+  return (
+    summary.origin !== 'routine' &&
+    summary.origin !== 'task' &&
+    summary.origin !== 'bot_main' &&
+    summary.origin !== 'bot_work'
   )
 }
 
-/** Sessions listed under their projects: a routine's runs and a task's steps are listed elsewhere. */
-export function listedOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
-  return summary.origin !== 'routine' && summary.origin !== 'task'
+function sameJsonValue(a: unknown, b: unknown): boolean {
+  if (Object.is(a, b)) return true
+  if (typeof a !== 'object' || typeof b !== 'object' || a === null || b === null) return false
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false
+    for (let i = 0; i < a.length; i++) {
+      if (!sameJsonValue(a[i], b[i])) return false
+    }
+    return true
+  }
+  if (Array.isArray(b)) return false
+  const recA = a as Record<string, unknown>
+  const recB = b as Record<string, unknown>
+  let countA = 0
+  for (const key in recA) {
+    if (!Object.hasOwn(recA, key) || recA[key] === undefined) continue
+    countA++
+    if (!sameJsonValue(recA[key], recB[key])) return false
+  }
+  let countB = 0
+  for (const key in recB) {
+    if (!Object.hasOwn(recB, key) || recB[key] === undefined) continue
+    countB++
+  }
+  return countA === countB
 }
 
-/** Shallow equality for session summaries so identical `session.summary` pushes keep `byId` stable. */
-function sameSummary(a: SessionSummary, b: SessionSummary): boolean {
-  if (a === b) return true
-  const keysA = Object.keys(a) as (keyof SessionSummary)[]
-  const keysB = Object.keys(b) as (keyof SessionSummary)[]
-  if (keysA.length !== keysB.length) return false
-  for (const key of keysA) {
-    const va = a[key]
-    const vb = b[key]
-    if (va === vb) continue
-    if (key === 'routine' && va && vb && typeof va === 'object' && typeof vb === 'object') {
-      const ra = va as NonNullable<SessionSummary['routine']>
-      const rb = vb as NonNullable<SessionSummary['routine']>
-      if (
-        ra.routineId === rb.routineId &&
-        ra.trigger === rb.trigger &&
-        ra.scheduledFor === rb.scheduledFor
-      ) {
-        continue
-      }
-    }
-    return false
-  }
-  return true
+/** Structural equality for session summaries so identical `session.summary` pushes keep `byId` stable. */
+export function sameSummary(a: SessionSummary, b: SessionSummary): boolean {
+  return sameJsonValue(a, b)
 }
 
 export interface HarnessSessionCount {
@@ -444,26 +465,40 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
   loaded: false,
   error: null,
   setAll(summaries, hostId = null) {
-    // The list leaves out a routine's run sessions; one that is open stays for its view, which
-    // the host still knows, and its removal comes as a session.removed event.
+    // The list leaves out routine runs and task steps; ones already open stay for their view, and
+    // their removal comes as a session.removed event.
     const kept = (summary: SessionSummary) =>
-      hostOfPath(summary.projectPath) !== hostId || (hostId === null && !listedOrigin(summary))
+      hostOfPath(summary.projectPath) !== hostId ||
+      (hostId === null && (summary.origin === 'routine' || summary.origin === 'task'))
+    const incoming: [string, SessionSummary][] = []
+    for (const summary of summaries) {
+      const pending = deleting.get(summary.id)
+      if (pending) {
+        pending.summary = summary
+        continue
+      }
+      incoming.push([summary.id, listed(summary)])
+    }
     set((state) => ({
       byId: {
         ...Object.fromEntries(Object.entries(state.byId).filter(([, summary]) => kept(summary))),
-        ...Object.fromEntries(summaries.map((summary) => [summary.id, listed(summary)])),
+        ...Object.fromEntries(incoming),
       },
       loaded: hostId === null ? true : state.loaded,
       error: hostId === null ? null : state.error,
     }))
   },
   upsert(summary) {
+    const pending = deleting.get(summary.id)
+    if (pending) {
+      pending.summary = summary
+      return
+    }
     set((state) => {
       const next = listed(summary)
       const prev = state.byId[summary.id]
-      // A summary sent again as it was keeps its object, so nothing that reads it renders. Huli:
-      // compared in depth, as each push is parsed anew.
-      if (prev && (sameSummary(prev, next) || sameValue(prev, next))) return state
+      // A summary sent again as it was keeps its object, so nothing that reads it renders.
+      if (prev && sameSummary(prev, next)) return state
       const byId = { ...state.byId, [summary.id]: next }
       const prevIndex = prev ? sessionIndexes.get(state.byId) : undefined
       if (prev && prevIndex) {
@@ -474,6 +509,7 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
     })
   },
   remove(sessionId) {
+    deleting.delete(sessionId)
     set((state) => {
       if (!(sessionId in state.byId)) return state
       const byId = { ...state.byId }
@@ -532,6 +568,47 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
       })
       if (!archived) mark(at, null)
       reparent(back, true)
+    }
+  },
+  deleteNow(sessionId) {
+    const current = get().byId
+    const ids = collectSubtreeIds(current, sessionId)
+    if (ids.length === 0) return () => {}
+    const token = Symbol('deleteNow')
+    for (const id of ids) {
+      const summary = current[id]
+      if (summary) deleting.set(id, { token, summary })
+    }
+    set((state) => {
+      const byId = { ...state.byId }
+      let changed = false
+      for (const id of ids) {
+        if (id in byId) {
+          delete byId[id]
+          changed = true
+        }
+      }
+      return changed ? { byId } : state
+    })
+    return (deleted) => {
+      const restored: SessionSummary[] = []
+      for (const id of ids) {
+        const entry = deleting.get(id)
+        if (entry?.token !== token) continue
+        deleting.delete(id)
+        if (!deleted) restored.push(entry.summary)
+      }
+      if (restored.length === 0) return
+      set((state) => {
+        const byId = { ...state.byId }
+        let changed = false
+        for (const summary of restored) {
+          if (summary.id in byId) continue
+          byId[summary.id] = listed(summary)
+          changed = true
+        }
+        return changed ? { byId } : state
+      })
     }
   },
 }))
@@ -711,7 +788,7 @@ export function needsYouTree(byId: Record<string, SessionSummary>): SessionNode[
   index.needsYouTree ??= buildTree(
     byId,
     index.needsYouRelated,
-    (s) => listedOrigin(s),
+    (s) => listedOrigin(s) || s.origin === 'bot_work' || s.origin === 'bot_main',
     (s) => !s.archivedAt,
   )
     .filter((node) => node.permissionCount > 0 || node.summary.attention === 'error')
@@ -785,13 +862,28 @@ export function archivedSessions(
   return Object.values(byId)
     .filter(
       (s) =>
-        listedOrigin(s) &&
+        (listedOrigin(s) ||
+          s.origin === 'bot_work' ||
+          (s.origin === 'bot_main' && s.empty !== true)) &&
         s.origin !== 'subagent' &&
         !!s.archivedAt &&
         hostOfSession(s) === hostId &&
         !(s.parentId && sessionArchived(byId, s.parentId)),
     )
     .sort((a, b) => (b.archivedAt ?? 0) - (a.archivedAt ?? 0))
+}
+
+/** Archived non-empty main conversations owned by a Bot, newest archived first. */
+export function archivedBotMainSessions(
+  byId: Record<string, SessionSummary>,
+  botId: string,
+): SessionSummary[] {
+  return Object.values(byId)
+    .filter(
+      (s) =>
+        s.origin === 'bot_main' && s.bot?.botId === botId && !!s.archivedAt && s.empty !== true,
+    )
+    .sort((a, b) => (b.archivedAt ?? b.updatedAt) - (a.archivedAt ?? a.updatedAt))
 }
 
 function buildTree(

@@ -18,7 +18,8 @@ import {
 } from '@shared/remote/discovery'
 import { isHostAdminEvent, type HostAdminEvent } from '@shared/remote/host-admin'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
-import { parsePairingLink, type PairingState } from '@shared/remote/pairing'
+import { pair, type PairProgress } from '@shared/remote/pair'
+import { pairingCode, parsePairingLink, type PairingState } from '@shared/remote/pairing'
 import { BACKGROUND_PACE_MS, PROTOCOL_VERSION } from '@shared/remote/protocol'
 import { encodeRelayBytes, importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
 import { startTestHost, type TestHost } from '../agent-host/testing/harness'
@@ -207,6 +208,7 @@ async function setup(
   return {
     agent,
     server,
+    notifications,
     hostKey,
     signedIn,
     devices,
@@ -240,7 +242,15 @@ describe('a paired device', () => {
       type: 'welcome',
       protocol: 1,
       host: { name: 'Studio', platform: process.platform, version: '0.0.0-test' },
-      features: ['bytes', 'load', 'lean-threads', 'tool-output-append'],
+      features: [
+        'bytes',
+        'load',
+        'lean-threads',
+        'tool-output-append',
+        'session-list-delta',
+        'session-scope',
+        'response-stream',
+      ],
       role: 'owner',
       device: { id: t.phone.id, name: 'Phone' },
       terminal: false,
@@ -602,6 +612,9 @@ describe("a device's notifications", () => {
         'load',
         'lean-threads',
         'tool-output-append',
+        'session-list-delta',
+        'session-scope',
+        'response-stream',
         'push',
         'web-push',
         'standby',
@@ -634,7 +647,16 @@ describe("a device's notifications", () => {
     const older = await t.connect(undefined, { protocol: { min: 1, max: 3 } })
     expect(await older.first).toMatchObject({
       protocol: 3,
-      features: ['bytes', 'load', 'lean-threads', 'tool-output-append', 'standby'],
+      features: [
+        'bytes',
+        'load',
+        'lean-threads',
+        'tool-output-append',
+        'session-list-delta',
+        'session-scope',
+        'response-stream',
+        'standby',
+      ],
     })
     await expect(ask(older, 'notifications.get', undefined)).rejects.toMatchObject({
       code: 'unavailable',
@@ -642,7 +664,16 @@ describe("a device's notifications", () => {
     const plain = await setup()
     const device = await plain.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
     expect(await device.first).toMatchObject({
-      features: ['bytes', 'load', 'lean-threads', 'tool-output-append', 'standby'],
+      features: [
+        'bytes',
+        'load',
+        'lean-threads',
+        'tool-output-append',
+        'session-list-delta',
+        'session-scope',
+        'response-stream',
+        'standby',
+      ],
     })
     await expect(ask(device, 'notifications.set', { target })).rejects.toMatchObject({
       code: 'unavailable',
@@ -692,6 +723,27 @@ describe("a device's notifications", () => {
     await device.send({ type: 'pace', ms: 0 })
     await device.port.request('sessions.show', { sessionIds: [] })
     expect(t.server.showing(t.phone.id, session.id)).toBe(false)
+  })
+
+  it('tells notifications when a device comes to the front, leaves it or disconnects', async () => {
+    const t = await setup({ push: true })
+    const spy = vi.spyOn(t.notifications!, 'frontChanged')
+    const device = await t.connect(undefined, { protocol: { min: 1, max: PROTOCOL_VERSION } })
+    await device.first
+    expect(t.server.foreground(t.phone.id)).toBe(true)
+
+    await device.send({ type: 'pace', ms: BACKGROUND_PACE_MS })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    expect(spy).toHaveBeenCalledTimes(1)
+
+    await device.send({ type: 'pace', ms: 0 })
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(true)
+    expect(spy).toHaveBeenCalledTimes(2)
+
+    device.close()
+    await expect.poll(() => t.server.foreground(t.phone.id)).toBe(false)
+    expect(spy).toHaveBeenCalledTimes(3)
+    expect(spy).toHaveBeenCalledWith(t.phone.id)
   })
 })
 
@@ -1006,8 +1058,13 @@ describe('pairing', () => {
     const padKey = await generateKeyPair()
     const pad = await t.pairWith(secret, padKey)
     const asked = await t.until(1, 'confirm')
+    const clientHash = await pad.handshakeHash
+    expect(clientHash).not.toBeNull()
+    const expectedCode = await pairingCode(clientHash!)
+    expect(expectedCode).toMatch(/^\d{6}$/)
     expect(asked).toEqual({
       state: 'confirm',
+      code: expectedCode,
       device: {
         name: 'iPad Air',
         model: 'iPad Air',
@@ -1155,6 +1212,46 @@ describe('pairing', () => {
       expect(await device.first).toEqual({ type: 'closing', reason: 'invalid' })
     }
     expect(await t.until(1, 'void')).toEqual({ state: 'void', reason: 'attempts' })
+  })
+
+  it('derives the exact same 6-digit verification code on both host and client during Noise IKpsk1 pairing', async () => {
+    const t = await setup()
+    t.pairing.open(1)
+    const waiting = await t.until(1, 'waiting')
+    if (waiting.state !== 'waiting') throw new Error('Expected waiting state')
+    const payload = parsePairingLink(waiting.link)!
+    const clientKey = await generateKeyPair()
+    const progress: PairProgress[] = []
+
+    const pairingPromise = pair(
+      {
+        dial: async () => {
+          const [deviceEnd, hostEnd] = memoryTransports()
+          t.server.accept(hostEnd)
+          return deviceEnd
+        },
+        payload,
+        key: clientKey,
+        client: { kind: 'web', version: '1.0.0', platform: 'macOS' },
+        device: { name: 'Chrome · macOS', model: 'Chrome' },
+      },
+      (state) => progress.push(state),
+    )
+
+    const asked = await t.until(1, 'confirm')
+    if (asked.state !== 'confirm') throw new Error('Expected confirm state')
+    await expect.poll(() => progress.find((state) => state.state === 'waiting')).toBeDefined()
+    const clientWaiting = progress.find((state) => state.state === 'waiting')!
+    if (clientWaiting.state !== 'waiting') throw new Error('Expected waiting progress')
+
+    expect(asked.code).toMatch(/^\d{6}$/)
+    expect(clientWaiting.code).toBe(asked.code)
+
+    t.pairing.answer(1, { add: true, name: 'Chrome · macOS' })
+    const paired = await pairingPromise
+    expect(paired).not.toBeNull()
+    expect(await pairingCode(paired!.opened.channel.handshakeHash)).toBe(asked.code)
+    paired!.opened.channel.close()
   })
 })
 
@@ -1691,6 +1788,8 @@ describe("the host's events", () => {
     t.server.adminEvent(restarting, null)
     await t.server.flushAdminEvents()
     await t.server.stop('stopping')
+    // 等待设备侧通道读完关闭前到达的帧后再断言，避免内存传输与异步解密尚未落地。
+    expect(await phone.closing).toEqual({ type: 'closing', reason: 'stopping' })
     expect(phone.port.events.filter(isHostAdminEvent)).toContainEqual(restarting)
   })
 })
@@ -1899,6 +1998,107 @@ describe("a desktop app's browser", () => {
         answer: { result: { text: 'no', value: {} } },
       }),
     ).rejects.toMatchObject({ code: 'forbidden' })
+    await expect(
+      phone.port.request('browser.reportTabs', {
+        sessionId: created.id,
+        tabs: [],
+      }),
+    ).rejects.toMatchObject({ code: 'forbidden' })
+  })
+
+  it('lists and streams session browser tabs to paired devices with strict isolation and cleanup', async () => {
+    const t = await setup()
+    const phone = await t.connect()
+    await phone.first
+    const app = await t.connect(undefined, {
+      client: { kind: 'desktop', version: '1.0.0', platform: 'macOS 26.1' },
+      features: ['browser'],
+    })
+    await app.first
+
+    const s1 = await phone.port.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: t.agent.project,
+      prompt: [{ type: 'text', text: 'First session' }],
+    })
+    const s2 = await phone.port.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: t.agent.project,
+      prompt: [{ type: 'text', text: 'Second session' }],
+    })
+    await phone.port.untilStatus(s1.id, 'ready')
+    await phone.port.untilStatus(s2.id, 'ready')
+
+    // Unknown sessions and sessions with no open tabs return an empty list.
+    expect(await phone.port.request('browser.tabs', { sessionId: 'missing-session' })).toEqual({
+      tabs: [],
+    })
+    expect(await phone.port.request('browser.tabs', { sessionId: s1.id })).toEqual({ tabs: [] })
+
+    // Host's desktop window reports tabs for s1; phone can query them and receives them on watch.
+    const hostTab = {
+      id: 't1',
+      url: 'https://example.com/docs',
+      title: 'Docs',
+      active: true,
+      by: 'user' as const,
+      allowed: false,
+    }
+    t.agent.host.browserTabsChanged(s1.id, [hostTab])
+    expect(await phone.port.request('browser.tabs', { sessionId: s1.id })).toEqual({
+      tabs: [hostTab],
+    })
+    // Strict session isolation: s2 has no tabs.
+    expect(await phone.port.request('browser.tabs', { sessionId: s2.id })).toEqual({ tabs: [] })
+
+    await phone.port.request('sessions.watch', { sessionId: s1.id })
+    await phone.port.until(() =>
+      phone.port.events.some((event) => event.type === 'browser.tabs' && event.sessionId === s1.id),
+    )
+
+    // Subsequent updates from main push to watchers of s1; s2 updates never leak to s1 watchers.
+    const hostTabUpdated = { ...hostTab, title: 'API Reference', allowed: true }
+    t.agent.host.browserTabsChanged(s1.id, [hostTabUpdated])
+    t.agent.host.browserTabsChanged(s2.id, [{ ...hostTab, id: 't-other', title: 'Secret' }])
+    await phone.port.until(() =>
+      phone.port.events.some(
+        (event) =>
+          event.type === 'browser.tabs' &&
+          event.sessionId === s1.id &&
+          event.tabs[0]?.title === 'API Reference',
+      ),
+    )
+    expect(
+      phone.port.events.some((event) => event.type === 'browser.tabs' && event.sessionId === s2.id),
+    ).toBe(false)
+
+    // Closing the host's tabs clears s1 and notifies watchers with an empty list.
+    t.agent.host.browserTabsChanged(s1.id, [])
+    await phone.port.until(() =>
+      phone.port.events.some(
+        (event) =>
+          event.type === 'browser.tabs' && event.sessionId === s1.id && event.tabs.length === 0,
+      ),
+    )
+    expect(await phone.port.request('browser.tabs', { sessionId: s1.id })).toEqual({ tabs: [] })
+
+    // A paired desktop app can report tabs for s1; disconnecting clears them automatically.
+    const remoteTab = {
+      id: 't9',
+      url: 'http://localhost:5173/',
+      title: 'Local Dev',
+      active: true,
+      by: 'agent' as const,
+      allowed: true,
+    }
+    await app.port.request('browser.reportTabs', { sessionId: s1.id, tabs: [remoteTab] })
+    expect(await phone.port.request('browser.tabs', { sessionId: s1.id })).toEqual({
+      tabs: [remoteTab],
+    })
+    await app.close()
+    await expect
+      .poll(() => phone.port.request('browser.tabs', { sessionId: s1.id }))
+      .toEqual({ tabs: [] })
   })
 })
 

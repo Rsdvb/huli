@@ -25,13 +25,17 @@ import {
 import { emitAppEvent } from '@renderer/app/events'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { errorMessage, host } from '@renderer/lib/host'
+import { formatShortcut } from '@renderer/lib/platform'
 import { useClock } from '@renderer/lib/use-now'
+import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { hostOfSession } from '@renderer/stores/sessions'
 import { restoreAttachments } from './composer/attachments'
+import { composerRunState } from './composer/composer-state'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { reportState } from './entries/helpers'
 import { openSessionReport, sessionReportDisplay, useSender } from './entries/session-report'
+import { canSendQueuedPromptNow, firstSendableQueuedPrompt, runQueuedSendNow } from './queue-send'
 
 function promptText(item: QueuedPrompt): string {
   return item.content
@@ -61,6 +65,19 @@ const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v
 const lerp = (a: number, b: number, t: number) => a + (b - a) * t
 
 /**
+ * Vertical pixels the queue stack extends above its 58px base tab box so siblings above it
+ * (such as `SessionLiveDock` or above-editor extension widgets) stay clear of both folded peek
+ * cards and fanned-open rows.
+ */
+function queueStackRise(count: number, open: boolean): number {
+  if (count <= 1) return 0
+  if (!open) return Math.min(count - 1, 2) * PEEK
+  const shown = Math.min(count, SHOWN)
+  const foldedAbove = Math.min(Math.max(0, count - SHOWN), 3)
+  return (shown - 1) * STEP + foldedAbove * PEEK
+}
+
+/**
  * The prompts waiting for the running turn, tucked behind the composer: the next one in front, the
  * next two peeking above. Pointing at it, or focusing it, fans them out as layers, each further
  * back narrower, fainter and tucked under the one in front, each offering Send now while a turn
@@ -84,8 +101,17 @@ export function QueueStack({
   const steering = useAgentsStore(
     (s) => !!agentsOn(s, hostId).byId[session.agentId]?.capabilities.steering,
   )
+  const phone = usePhoneWindow()
   const { queue, queuePaused, status } = session
   const running = status === 'running' || status === 'awaiting_permission'
+  const runState = composerRunState({
+    status,
+    waitingBackground: session.waitingBackground,
+    heldOutside: session.heldOutside === true,
+  })
+  const firstSendable = firstSendableQueuedPrompt(queue)
+  const canHintShortcut =
+    !phone && !session.heldOutside && runState.activeRunning && !runState.awaiting
   const sessionId = session.id
   const n = queue.length
   const root = useRef<HTMLDivElement>(null)
@@ -191,8 +217,12 @@ export function QueueStack({
     onError(null)
     request.catch((e: unknown) => onError(errorMessage(e)))
   }
-  const sendNow = (item: QueuedPrompt) =>
-    act(host('sessions.sendNow', { sessionId, itemId: item.id }))
+  const sendNow = (item: QueuedPrompt) => {
+    const request = runQueuedSendNow(sessionId, item.id, () =>
+      host('sessions.sendNow', { sessionId, itemId: item.id }),
+    )
+    if (request) act(request)
+  }
   const edit = (item: QueuedPrompt) =>
     act(
       host('sessions.unqueue', { sessionId, itemId: item.id }).then(() => {
@@ -268,6 +298,8 @@ export function QueueStack({
     }
   }
 
+  const rise = queueStackRise(n, open)
+
   return (
     <div
       ref={root}
@@ -277,7 +309,7 @@ export function QueueStack({
       data-single={(n === 1 && !readOnly) || undefined}
       data-read-only={readOnly || undefined}
       data-scrolling={scrolling || undefined}
-      style={{ '--shown': Math.min(n, SHOWN) } as CSSProperties}
+      style={{ '--shown': Math.min(n, SHOWN), '--rise': `${rise}px` } as CSSProperties}
       aria-label={t('queue.label', { count: n })}
       onPointerEnter={show}
       onPointerLeave={hide}
@@ -379,13 +411,16 @@ export function QueueStack({
             </span>
             {!readOnly && (
               <span className="kettu-queue__actions">
-                {running && (
+                {running && canSendQueuedPromptNow(item) && (
                   <QueueAction
                     label={t(report ? 'sessionReport.tellNow' : 'queue.sendNow')}
                     tip={
                       report
                         ? t(steering ? 'sessionReport.tellNowSteer' : 'sessionReport.tellNowStop')
                         : t(steering ? 'queue.steer' : 'queue.stopAndSend')
+                    }
+                    shortcut={
+                      canHintShortcut && firstSendable?.id === item.id ? 'Mod+Enter' : undefined
                     }
                     onClick={() => sendNow(item)}
                   >
@@ -484,11 +519,13 @@ export function QueueReportRow({ from, ended }: { from: FromSession; ended: From
 function QueueAction({
   label,
   tip = label,
+  shortcut,
   onClick,
   children,
 }: {
   label: string
   tip?: string
+  shortcut?: string
   onClick: () => void
   children: ReactNode
 }) {
@@ -497,7 +534,10 @@ function QueueAction({
       <TooltipTrigger render={<button type="button" aria-label={label} onClick={onClick} />}>
         {children}
       </TooltipTrigger>
-      <TooltipContent>{tip}</TooltipContent>
+      <TooltipContent>
+        {tip}
+        {shortcut && <span className="opacity-60">{formatShortcut(shortcut)}</span>}
+      </TooltipContent>
     </Tooltip>
   )
 }

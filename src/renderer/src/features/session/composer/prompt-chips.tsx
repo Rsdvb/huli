@@ -15,17 +15,30 @@ import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import type { DraftAttachment } from '@renderer/stores/attachments'
 import { ensureFiles, openFile, useFilesStore } from '@renderer/stores/files'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useGitStore } from '@renderer/stores/git'
+import {
+  collectProjectGitHubRepos,
+  findProjectForRepoPath,
+  resolveActiveRepository,
+} from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
 import { useOverlayPresence } from '@renderer/stores/overlays'
+import {
+  HOVER_COLLISION_AVOIDANCE,
+  hoverCollisionPadding,
+  resolveHoverCollisionBoundary,
+  useOverlayBoundary,
+} from '@renderer/features/shell/overlay-boundary'
 import { revealSurface } from '@renderer/features/shell/open-surfaces'
-import { newSessionPanel } from '@renderer/stores/view'
+import { newSessionPanel, openBot } from '@renderer/stores/view'
 import { openViewer } from '@renderer/stores/viewer'
 import { openAttachmentPath } from '../attachments/open-attachment'
 import { draftKey } from '../media/viewer-items'
 import { ChipPreview } from './chip-preview'
 import { removeAttachment } from './attachments'
 import { ChipView } from './chip-view'
-import { isSurfaceMention, mentionResolver, type Chip } from './chips'
+import { isSurfaceMention, mentionResolver, type BotMentionRef, type Chip } from './chips'
 import { useMentionSurfaces } from './mention-surfaces'
 import { useDraftMentions } from './plugin-mentions'
 import type { ComposerEditorHandle } from './editor'
@@ -95,16 +108,41 @@ export function usePromptChips({
 }) {
   const { t } = useTranslation('composer')
   const files = useFilesStore((s) => (projectPath ? s.byProject[projectPath] : undefined))
-  const githubOwner = useGitStore((s) =>
-    projectPath ? (s.status[projectPath]?.remote?.github?.owner ?? null) : null,
+  const projects = useProjectsStore((s) => s.projects)
+  const ownerProject = useMemo(
+    () => (projectPath ? findProjectForRepoPath(projects, projectPath) : undefined),
+    [projectPath, projects],
   )
-  const githubRepoName = useGitStore((s) =>
-    projectPath ? (s.status[projectPath]?.remote?.github?.repo ?? null) : null,
+  const ownerPath = ownerProject?.path ?? null
+  const summaries = useGitStore((s) => (ownerPath ? s.repositories[ownerPath] : undefined))
+  const selectedRepo = useGitStore((s) => (ownerPath ? s.selectedRepo[ownerPath] : undefined))
+  const statusMap = useGitStore((s) => s.status)
+  const activeRepoRoot = useMemo(
+    () =>
+      projectPath
+        ? resolveActiveRepository({
+            project: ownerProject,
+            summaries,
+            sessionFolder: projectPath,
+            selectedRepo,
+          })
+        : null,
+    [projectPath, ownerProject, summaries, selectedRepo],
   )
-  const githubRepo = useMemo(
-    () => (githubOwner && githubRepoName ? { owner: githubOwner, repo: githubRepoName } : null),
-    [githubOwner, githubRepoName],
-  )
+  const { githubRepo, githubRepos } = useMemo(() => {
+    if (!projectPath) return { githubRepo: null, githubRepos: undefined }
+    const { repos, currentRepo } = collectProjectGitHubRepos({
+      project: ownerProject,
+      sessionFolder: projectPath,
+      activeRepoRoot,
+      statusMap,
+      summaries,
+    })
+    return {
+      githubRepo: currentRepo,
+      githubRepos: repos.length > 0 ? repos : undefined,
+    }
+  }, [projectPath, ownerProject, activeRepoRoot, statusMap, summaries])
   const mentions = useBoxText({ source }, (text) => /[@＠]/.test(text))
   useEffect(() => {
     if (projectPath && mentions) ensureFiles(projectPath)
@@ -113,9 +151,21 @@ export function usePromptChips({
   const panel = sessionId ?? (projectPath ? newSessionPanel(projectPath) : null)
   const surfaces = useMentionSurfaces(panel)
   const plugins = useDraftMentions(draft)
+  const botsById = useBotsStore((s) => s.byId)
+  const bots = useMemo<BotMentionRef[]>(
+    () =>
+      Object.values(botsById).map((bot) => ({
+        id: bot.id,
+        handle: bot.handle,
+        name: bot.name,
+        avatar: bot.avatar,
+        description: bot.description,
+      })),
+    [botsById],
+  )
   const resolve = useMemo(
-    () => mentionResolver(attachments, project, surfaces, plugins),
-    [attachments, project, surfaces, plugins],
+    () => mentionResolver(attachments, project, surfaces, plugins, bots),
+    [attachments, project, surfaces, plugins, bots],
   )
   const exclusiveNames = useMemo(
     () => commands.filter((c) => !isSkillCommand(c)).map((c) => c.name),
@@ -175,6 +225,10 @@ export function usePromptChips({
   const open = (chip: Chip) => {
     setHover(null)
     if (chip.kind === 'command' || chip.kind === 'skill') return
+    if (chip.kind === 'bot') {
+      if (chip.bot) openBot(chip.bot.id)
+      return
+    }
     if (chip.kind === 'link') {
       links.open(chip.url)
       return
@@ -234,6 +288,7 @@ export function usePromptChips({
       skills: skillNames,
       resolve,
       githubRepo,
+      githubRepos,
       onHover: (chip, element) => handlers.current.onHover(chip, element),
       onOpen: (chip) => handlers.current.open(chip),
       onLinkPasted: (from, to) => handlers.current.onLinkPasted(from, to),
@@ -243,7 +298,7 @@ export function usePromptChips({
       projectPath,
       hostId,
     }),
-    [exclusiveNames, skillNames, resolve, githubRepo, pasted, projectPath, hostId],
+    [exclusiveNames, skillNames, resolve, githubRepo, githubRepos, pasted, projectPath, hostId],
   )
 
   const keyDown = (event: KeyboardEvent): boolean => {
@@ -287,6 +342,12 @@ export function usePromptChips({
   useOverlayPresence(!!pasted)
   useOverlayPresence(strip)
 
+  // 右侧面板打开时将悬停预览和粘贴气泡约束在左侧会话列内，避免越界覆盖浏览器原生视图触发冻结。
+  const contextBoundary = useOverlayBoundary()
+  const hoverBoundary = resolveHoverCollisionBoundary(null, contextBoundary, hover?.element)
+  const pastedBoundary = resolveHoverCollisionBoundary(null, contextBoundary, anchor.current)
+  const collisionPadding = hoverCollisionPadding()
+
   const overlays: ReactNode = (
     <>
       {links.dialog}
@@ -297,13 +358,19 @@ export function usePromptChips({
             side="top"
             align="start"
             sideOffset={8}
+            collisionBoundary={hoverBoundary}
+            collisionPadding={collisionPadding}
+            collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
             className="pointer-events-none isolate z-(--layer-menu) outline-none"
           >
             <Popover.Popup
               data-overlay-layer=""
               initialFocus={false}
               finalFocus={false}
-              className={cn(POPUP, 'pointer-events-none')}
+              className={cn(
+                POPUP,
+                'pointer-events-none max-w-[min(var(--available-width,100vw),calc(100vw-24px))] overflow-hidden',
+              )}
             >
               {hover && (
                 <ChipPreview
@@ -331,6 +398,9 @@ export function usePromptChips({
             side="top"
             align="start"
             sideOffset={4}
+            collisionBoundary={pastedBoundary}
+            collisionPadding={collisionPadding}
+            collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
             className="isolate z-(--layer-menu) outline-none app-region-no-drag"
           >
             <Popover.Popup

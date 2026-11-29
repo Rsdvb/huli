@@ -33,6 +33,7 @@ import { useDark } from '@renderer/hooks/use-dark'
 import { i18n } from '@renderer/lib/i18n'
 import { getBuffer, putBuffer, setDirty, type Buffer, type OpenFile } from '@renderer/stores/files'
 import { editorTheme } from './code-theme'
+import { mountCodeEditorView, reconfigureEditorThemeIfNeeded } from './code-editor-init'
 import { noteRange } from './code-note-mark'
 import { lineBreakOf, lineChange } from './editor-text'
 import { nameOf } from './paths'
@@ -255,6 +256,7 @@ function createBuffer(
   path: string,
   content: TextContent,
   colors: Extension,
+  filenamePath = path,
 ): Buffer {
   const buffer: Buffer = {
     path,
@@ -279,7 +281,7 @@ function createBuffer(
     EditorState.lineSeparator.of(lineBreakOf(content.text)),
     theme.of(colors),
     language.of([]),
-    loadLanguage(LanguageDescription.matchFilename(LANGUAGES, nameOf(path))),
+    loadLanguage(LanguageDescription.matchFilename(LANGUAGES, nameOf(filenamePath))),
     readOnly.of(EditorState.readOnly.of(!content.editable)),
     marked,
     noteRange,
@@ -303,8 +305,9 @@ function startBuffer(
   path: string,
   content: TextContent,
   colors: Extension,
+  filenamePath = path,
 ): void {
-  const buffer = createBuffer(projectPath, path, content, colors)
+  const buffer = createBuffer(projectPath, path, content, colors, filenamePath)
   putBuffer(projectPath, buffer)
   editor.setState(buffer.state)
 }
@@ -316,10 +319,11 @@ function reload(
   buffer: Buffer,
   content: TextContent,
   colors: Extension,
+  filenamePath = buffer.path,
 ): void {
   const { state } = view
   if (lineBreakOf(content.text) !== state.lineBreak) {
-    startBuffer(view, projectPath, buffer.path, content, colors)
+    startBuffer(view, projectPath, buffer.path, content, colors, filenamePath)
     return
   }
   const change = lineChange(state.doc.toJSON(), content.text.split(state.lineBreak))
@@ -356,26 +360,33 @@ export default function CodeEditor({
   const [first] = useState(() => editorTheme(codeTheme, isDark))
   const colors = useRef(use(first))
 
-  // A buffer kept from before shows as it was left; otherwise the file starts one.
-  const show = useEffectEvent((editor: EditorView) => {
-    const buffer = getBuffer(projectPath, file.path)
-    if (!buffer) {
-      startBuffer(editor, projectPath, file.path, content, colors.current)
-      return
-    }
-    editor.setState(buffer.state)
-    const scroll = viewScroll.get(`${projectPath}\0${panel}\0${file.path}`)
-    editor.dispatch({
-      effects: [theme.reconfigure(colors.current), ...(scroll ? [scroll] : [])],
+  // Mount directly with the file's resolved buffer state; a cached buffer keeps its edits,
+  // history and scroll position without an intermediate empty EditorView or redundant reconfigure.
+  const mountEditor = useEffectEvent((parent: HTMLDivElement): EditorView => {
+    const { view: editor } = mountCodeEditorView({
+      existingBuffer: getBuffer(projectPath, file.path),
+      createBuffer: () =>
+        createBuffer(
+          projectPath,
+          file.path,
+          content,
+          colors.current,
+          file.relativePath ?? file.path,
+        ),
+      saveBuffer: (buffer) => putBuffer(projectPath, buffer),
+      themeCompartment: theme,
+      colors: colors.current,
+      scroll: viewScroll.get(`${projectPath}\0${panel}\0${file.path}`),
+      createView: (state) => new EditorView({ parent, state }),
     })
+    return editor
   })
 
   // One view per file shown; each file's state outlives it as a buffer, with its edits, history
   // and scroll position.
   useEffect(() => {
-    const editor = new EditorView({ parent: box.current! })
+    const editor = mountEditor(box.current!)
     view.current = editor
-    show(editor)
     // Taken as it scrolls: by the time this cleans up, the editor may be off the page and read 0.
     const remember = () => {
       const buffer = getBuffer(projectPath, file.path)
@@ -397,7 +408,7 @@ export default function CodeEditor({
     void editorTheme(codeTheme, isDark).then((extension) => {
       if (!latest) return
       colors.current = extension
-      view.current?.dispatch({ effects: theme.reconfigure(extension) })
+      reconfigureEditorThemeIfNeeded(view.current, theme, extension)
     })
     return () => {
       latest = false
@@ -409,9 +420,9 @@ export default function CodeEditor({
     const buffer = getBuffer(projectPath, file.path)
     if (!editor || !buffer || file.dirty) return
     if (content.version !== buffer.version) {
-      reload(editor, projectPath, buffer, content, colors.current)
+      reload(editor, projectPath, buffer, content, colors.current, file.relativePath ?? file.path)
     }
-  }, [projectPath, file.path, file.dirty, content])
+  }, [projectPath, file.path, file.relativePath, file.dirty, content])
 
   // Once per request: coming back to a tab leaves the scroll position it had.
   useEffect(() => {

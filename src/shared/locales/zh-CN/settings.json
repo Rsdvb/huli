@@ -69,8 +69,10 @@
     },
     "sendKey": {
       "name": "发送快捷键",
-      "description": "另一个按键用于换行。",
-      "keywords": "回车 换行 输入框 enter newline composer"
+      "description": "选 Enter 发送时按 Shift+Enter 换行，否则按 Enter 换行。",
+      "descriptionEnter": "按 Shift+Enter 换行。",
+      "descriptionModEnter": "按 Enter 换行。",
+      "keywords": "回车 换行 输入框 enter shift newline composer"
     },
     "runningSend": {
       "name": "运行中发送消息",
@@ -806,11 +808,33 @@
     "groups": {
       "use": "电脑操控",
       "permissions": "这台电脑",
+      "permissions_web": "{{host}}",
+      "permissionsRemote": "主机",
       "allowedApps": "始终允许"
+    },
+    "state": {
+      "on": "已开启",
+      "off": "已关闭"
+    },
+    "readOnly": {
+      "note": "Computer use 的设置和权限只能在 {{host}} 上更改。",
+      "noteGeneric": "Computer use 的设置和权限只能在那台电脑上更改。"
+    },
+    "none": {
+      "title": "Computer use 需要桌面应用",
+      "body": "操作桌面应用由 Kettu 桌面应用来做，而 {{host}} 上运行的 Kettu 不带桌面应用。",
+      "bodyGeneric": "操作桌面应用由 Kettu 桌面应用来做，而这台主机上运行的 Kettu 不带桌面应用。"
+    },
+    "older": {
+      "title": "无法查看 Computer use 状态",
+      "body": "更新 {{host}} 上的 Kettu 后，就可以在这里查看它的 Computer use 状态、权限和始终允许的应用。",
+      "bodyGeneric": "更新这台主机上的 Kettu 后，就可以在这里查看它的 Computer use 状态、权限和始终允许的应用。"
     },
     "enabled": {
       "name": "允许智能体使用这台电脑",
+      "name_web": "允许智能体使用 {{host}}",
       "description": "在你从这台电脑发出的回合里，智能体可以读取应用的窗口，并在后台点击和输入。每个应用在一个会话里第一次使用前都会先问你。",
+      "description_web": "在从 {{host}} 发出的回合里，智能体可以读取 {{host}} 上应用的窗口，并在后台点击和输入。每个应用在一个会话里第一次使用前都会先询问。",
       "keywords": "computer use 电脑 桌面 应用 屏幕 鼠标 键盘 辅助功能 自动化"
     },
     "pauseOnUse": {
@@ -878,9 +902,14 @@
     },
     "permission": {
       "granted": "已允许",
+      "denied": "已拒绝",
+      "notAllowed": "未允许",
+      "unknown": "未知",
       "ask": "允许…",
       "open": "打开系统设置",
       "none": "无需授权",
+      "unavailable": "未能读取 {{host}} 的权限状态。",
+      "unavailableGeneric": "未能读取这台主机的权限状态。",
       "note": "这两项权限由 macOS 授予 Kettu。允许屏幕录制后如果截图仍然失败，请退出并重新打开 Kettu。"
     },
     "windows": {
@@ -926,7 +955,8 @@
       "description": "重现问题时打开详细记录，最长 30 分钟，结束后只报告这段时间。",
       "keywords": "复现 录制 详细记录 调试 reproduce verbose",
       "start": "开始录制",
-      "recording": "录制中…"
+      "recording": "录制中…",
+      "stop": "结束并报告"
     },
     "logs": {
       "name": "日志",
@@ -948,6 +978,15 @@
       "keywords": "调试 开发者工具 devtools inspector cdp 端口",
       "restart": "以调试模式重启…",
       "restartNormally": "正常重启",
+      "restarting": "正在重启…",
+      "restarted": "正在正常重启 {{host}}…",
+      "restartedGeneric": "正在正常重启 Kettu…",
+      "off": "已关闭",
+      "on": "已打开",
+      "localOnly": "调试模式只能在 {{host}} 上打开。",
+      "localOnlyGeneric": "调试模式只能在这台电脑本机上打开。",
+      "restartOnHost": "请在 {{host}} 上重启 Kettu 以关闭调试模式。",
+      "restartOnHostGeneric": "请在该电脑上重启 Kettu 以关闭调试模式。",
       "cdp": "DevTools Protocol",
       "pipe": "经管道",
       "cdpFailed": "没有打开，端口可能被占用",
@@ -1520,6 +1559,7 @@
       "loginKeyHintOpenAi": "OpenAI 的 API key。",
       "loginKeyHintDeepSeek": "DeepSeek 的 API key。",
       "loginKeyHintCodebuddy": "上面所选站点的 API key。",
+      "loginKeyHintGlm": "Z.AI Coding Plan 的 API key。",
       "submit": "添加智能体",
       "notListed": "已添加「{{name}}」，但 10 秒内没看到它出现，请再试一次。",
       "made": "已添加「{{name}}」。改好下面的问题后再点「添加智能体」，不会再新建一个。"
@@ -1531,6 +1571,7 @@
       "notSetOpenAi": "用 OpenAI 的 API key 代替登录。",
       "notSetDeepSeek": "用 DeepSeek 的 API key 代替登录。",
       "notSetCodebuddy": "用这个智能体所在站点的 API key 代替登录。",
+      "notSetGlm": "用于 GLM Agent 的 Z.AI Coding Plan API key。",
       "setButton": "设置…",
       "replace": "重新填写…",
       "clear": "清除",
@@ -1546,6 +1587,7 @@
       "noteClaude": "key 交给 Claude Code，存进这个智能体配置目录里的 settings.json；Kettu 不留副本，也不读回。终端里用这个目录运行 {{command}} 也能用。",
       "noteCodex": "key 经 Codex 自己的 codex login 保存；Kettu 不留副本。要接别的服务商，在这个目录的 config.toml 里自己配。",
       "noteCodebuddy": "key 交给 Codebuddy Code，存进这个智能体配置目录里的 settings.json；Kettu 不留副本，也不读回。要在这个智能体用的站点上创建 key：国际站在 codebuddy.ai/profile/keys，国内站在 copilot.tencent.com/profile。",
+      "noteGlm": "key 交给 GLM Agent，存进它配置目录里的 credentials.json；Kettu 不留副本，也不读回。在 z.ai/manage-apikey/apikey-list 创建 Coding Plan API key；环境里的 Z_AI_API_KEY 会优先于它。",
       "baseUrlOptional": "Base URL（可选）",
       "modelOptional": "模型（可选）",
       "presets": "快速填入：",
@@ -1755,14 +1797,32 @@
       "auto": {
         "group": "Auto 能选的智能体",
         "note": "步骤是 Auto 时，交棒给它的智能体从这些里选一个，连同模型和推理强度。你仍可以在市场里工作流的页面上把其中任何一个固定到某一步。",
-        "apiKeys": "只有 Claude Code 和 Codex 的智能体能做步骤，所以别的智能体不在这里。用 API key 登录的智能体默认关着，因为它做的每一步都按 token 付费。",
-        "noneTitle": "没有 Claude Code 或 Codex 的智能体",
-        "noneHint": "步骤由 Claude Code 和 Codex 来做。添加其中一个，Auto 才能选它。",
+        "apiKeys": "只有 Claude Code、Codex 和 Pi 的智能体能做步骤，所以别的智能体不在这里。用 API key 登录的智能体默认关着，因为它做的每一步都按 token 付费。",
+        "noneTitle": "没有 Claude Code、Codex 或 Pi 的智能体",
+        "noneHint": "步骤由 Claude Code、Codex 和 Pi 来做。添加其中一个，Auto 才能选它。",
         "rowName": "Auto 能选 {{agent}}",
         "switch": "Auto 能选 {{agent}}",
         "offByDefault": "默认关：按 token 付费",
         "reset": "恢复默认",
         "readFailed": "无法读取工作流设置"
+      }
+    },
+    "bots": {
+      "group": "Bots",
+      "note": "限额对这台电脑上所有 Bot 共同生效。",
+      "keywords": "bot bots 协调 派发 并发 交接",
+      "invalid": "填 {{min}} 到 {{max}} 之间的整数。",
+      "manage": {
+        "name": "管理 Bots",
+        "description": "创建常驻 Bot 统筹项目，并接入 Telegram、飞书、GitHub 与定时任务。"
+      },
+      "maxConcurrent": {
+        "name": "同时工作的 Bot 会话",
+        "description": "这台电脑上所有 Bot 合起来最多同时运行多少个工作会话。"
+      },
+      "allowHandoff": {
+        "name": "智能体能把活交接给 Bot",
+        "description": "允许普通会话里的智能体调用 handoff_to_bot 把任务委派给你的 Bot。"
       }
     },
     "signOutShared": {
@@ -1969,6 +2029,7 @@
         "fork": "会话分叉",
         "imageInput": "图片输入",
         "mcp": "MCP 服务器",
+        "additionalDirectories": "多目录工作区授权",
         "contextBreakdown": "上下文构成拆解",
         "usageHistory": "用量与费用统计",
         "planLimits": "套餐限额与账号",
@@ -1994,7 +2055,6 @@
         "limitsVendorDisallows": "厂商不允许第三方应用读取套餐用量",
         "noSilentSessionDelete": "上游不支持静默删除临时侧边会话",
         "piExtensionRequired": "通过 Kettu 的 Pi 扩展接入（需 Pi 1.0 及以上）",
-        "piNoPermissionPrompts": "Pi 不发起工具权限询问，无法强制执行作用域边界",
         "routinesOnlyNoWorkflows": "已支持定时任务权限模式，工作流步骤尚未开放",
         "sideChatHiddenCopyOnly": "通过隐藏会话携带对话摘要副本回答"
       }
@@ -2004,7 +2064,22 @@
     "version": {
       "description": "面向 Claude Code、Codex、opencode 和 Pi 的桌面工作台。",
       "line": "版本 {{version}} · {{system}}",
+      "webLine": "网页客户端 {{version}} · {{mode}}",
+      "hostLine": "主机 · 版本 {{version}} · {{system}}",
+      "hostLineNamed": "{{host}} · 版本 {{version}} · {{system}}",
+      "modes": {
+        "hosted": "Kettu 托管",
+        "relay": "自建中继",
+        "direct": "直连"
+      },
       "basedOn": "基于 Kettu 的个人构建，以 AGPL-3.0 许可发布。"
+    },
+    "webCache": {
+      "name": "刷新网页缓存",
+      "description": "强制拉取最新网页文件，不会清除已配对电脑、登录状态、设置和通知订阅。",
+      "keywords": "刷新 重载 网页 缓存 强刷 强制更新 静态资源 版本 refresh reload web cache",
+      "button": "刷新网页缓存",
+      "refreshing": "正在刷新…"
     },
     "updates": {
       "name": "更新",
@@ -2074,6 +2149,7 @@
       "open": "新建 issue"
     },
     "groups": {
+      "web": "网页客户端",
       "updates": "更新",
       "contact": "联系我们"
     }
@@ -2106,6 +2182,7 @@
     "hostsWeb": "这个页面连着的电脑。会话、项目和智能体都在那台电脑上，这里只管这个浏览器怎么连它。",
     "devices": "智能体不用先问就能使用的模拟器和手机。",
     "computer-use": "让智能体读取并操作这台电脑上的桌面应用，同一时间只用一个应用、只给一个会话。",
+    "computer-use_web": "让智能体读取并操作 {{host}} 上的桌面应用，同一时间只用一个应用、只给一个会话。",
     "agent-network": "让每个 Agent 的流量经由你的机场订阅里的节点出去，绝不绕开它。",
     "backup": "每天把 Kettu 自己的数据备份一份，存在这台电脑上，丢失后可以恢复。",
     "chat-bridge": "在飞书、钉钉、企业微信、QQ 或 Telegram 里看会话、回答请求、给 Agent 发消息。",
@@ -2367,15 +2444,33 @@
     "via": {
       "direct": "直连",
       "directAt": "直连 · {{address}}",
-      "lan": "同一网络",
-      "lanAt": "同一网络 · {{address}}",
+      "lan": "内网",
+      "lanAt": "内网 · {{address}}",
       "ssh": "SSH",
       "sshAt": "SSH · {{target}}",
       "relay": "Kettu 中继",
       "relayAt": "Kettu 中继 · {{region}}",
-      "ownRelay": "自己的中继",
-      "ownRelayAt": "自己的中继 · {{host}}",
+      "ownRelay": "自建中继",
+      "ownRelayAt": "自建中继 · {{host}}",
+      "bothRelays": "Kettu 中继与自建中继",
+      "bothRelaysAt": "Kettu 中继与 {{host}}",
       "noRelay": "无中继 · 仅直连"
+    },
+    "relayNodes": {
+      "group": "中继节点",
+      "description": "选择此设备连接远程电脑时优先使用的中继节点。",
+      "keywords": "中继 节点 区域 延迟 测速 自动 自建 relay node region latency",
+      "note": "局域网直连可用时始终优先于中继。",
+      "ownLabel": "自建中继",
+      "auto": {
+        "name": "自动",
+        "description": "按实测延迟自动选择最快的官方中继区域",
+        "descriptionBoth": "在官方中继与自建中继之间按延迟自动择优"
+      },
+      "state": {
+        "inUse": "使用中",
+        "standby": "待命"
+      }
     },
     "failed": {
       "not_connected": "{{name}} 没有连上，等它在线后再试。",
@@ -2414,6 +2509,7 @@
       "waiting": "等那台电脑确认…",
       "confirmTitle": "在那台电脑上确认",
       "confirmBody": "已连上，正在等那台电脑上点添加。确认之后才算添加，别人拿到这个链接也连不进来。",
+      "confirmBodyCode": "确认那台电脑上显示相同的 6 位验证码后再点击添加。在那之前不会完成添加。",
       "invalid": "这不是 Kettu 的配对链接，或者没复制完整。",
       "void": "这个配对码已经失效：过期了、用过了，或者那台电脑换了新码。在那台电脑上点添加设备，换一个新码再粘贴。",
       "rejected": "那台电脑没有添加这台电脑。",
@@ -2747,13 +2843,43 @@
       "left": "还能用 {{time}}",
       "minutes": "{{m}} 分钟",
       "hoursMinutes": "{{h}} 小时 {{m}} 分钟",
+      "powerLabel": "功耗 {{watts}}",
+      "cpuPower": "CPU {{watts}}",
+      "cpuPowerLabel": "CPU 功耗 {{watts}}",
+      "systemPowerDetail": "整机功耗 {{watts}}",
+      "cpuPowerDetail": "CPU 功耗 {{watts}}",
+      "batteryPowerCharging": "电池充电 {{watts}}",
+      "batteryPowerDischarging": "电池放电 {{watts}}",
+      "batteryPowerIdle": "电池功率 {{watts}}",
       "old": "更新 {{name}} 上的 Kettu 后，这里才能显示它的负载。",
-      "note": "只读这几项总数：CPU、内存、磁盘、网络和电池，而且只在你看着时读。它们只在 {{name}} 和你自己的设备之间端到端加密地传，不留存，Kettu 的服务器也收不到。"
+      "note": "只读这几项总数：CPU、内存、磁盘、网络、功耗和电池，而且只在你看着时读。它们只在 {{name}} 和你自己的设备之间端到端加密地传，不留存，Kettu 的服务器也收不到。"
     }
   },
   "remote": {
     "keywords": "远程 访问 手机 平板 安卓 设备 配对 二维码 扫码 连接 remote device pair qr iphone ipad android",
     "switch": "远程访问",
+    "state": {
+      "on": "已开启",
+      "off": "已关闭"
+    },
+    "readOnly": {
+      "note": "远程访问设置、设备配对和设备管理只能在 {{host}} 上更改。",
+      "noteGeneric": "远程访问设置、设备配对和设备管理只能在那台电脑上更改。",
+      "noteDaemon": "远程访问设置、设备配对和设备管理只能在 {{host}} 上操作（例如运行 kettu pair）。",
+      "noteDaemonGeneric": "远程访问设置、设备配对和设备管理只能在该主机上操作（例如运行 kettu pair）。",
+      "devicesNote": "要添加或移除其他设备，请在 {{host}} 上打开 设置 › 远程访问。",
+      "devicesNoteGeneric": "要添加或移除其他设备，请在那台电脑上打开 设置 › 远程访问。",
+      "devicesNoteDaemon": "要添加或移除其他设备，请在 {{host}} 上运行 kettu pair 或直接管理设备。",
+      "devicesNoteDaemonGeneric": "要添加或移除其他设备，请在该主机上运行 kettu pair 或直接管理设备。",
+      "emptyHint": "请在 {{host}} 上配对新设备。",
+      "emptyHintGeneric": "请在那台电脑上配对新设备。",
+      "emptyHintDaemon": "在 {{host}} 上运行 kettu pair 来添加设备。",
+      "emptyHintDaemonGeneric": "在该主机上运行 kettu pair 来添加设备。",
+      "removeOther": "只能在 {{host}} 上移除其他设备。",
+      "removeOtherGeneric": "只能在那台电脑上移除其他设备。",
+      "removeOtherDaemon": "请在 {{host}} 上使用 kettu 命令行管理或移除其他设备。",
+      "removeOtherDaemonGeneric": "请在该主机上使用 kettu 命令行管理或移除其他设备。"
+    },
     "status": {
       "on": "已打开",
       "listening": "在端口 {{port}} 监听",
@@ -2776,9 +2902,10 @@
       "serviceKey": "这台电脑的密钥存在只有当前用户能读的文件里，因为开机就启动的服务不能指望钥匙串已经解锁。",
       "serviceKey_web": "{{host}} 的密钥存在只有它的用户能读的文件里，因为开机就启动的服务不能指望钥匙串已经解锁。",
       "offLine": "已关闭",
-      "firewall": "同一网络里的设备会直接连到这台电脑，所以系统可能会问一次是否允许 Kettu 接受传入连接。",
+      "firewall": "内网里的设备会直接连到这台电脑，所以系统可能会问一次是否允许 Kettu 接受传入连接。",
       "relay": "在哪都连得上",
-      "ownRelay": "经 {{host}}"
+      "ownRelay": "经 {{host}}",
+      "relaysBoth": "经 Kettu 中继与 {{host}}"
     },
     "hostName": {
       "name": "这台电脑的名字",
@@ -2808,9 +2935,15 @@
       "description": "设备用不了中继时一直开启。走的是普通 TCP，只转发 HTTPS 的隧道传不了。",
       "descriptionFree": "在同一网络、VPN 或你转发的端口上连接。走的是普通 TCP，只转发 HTTPS 的隧道传不了。",
       "keywords": "直连 端口 地址 局域网 网络 VPN tailscale frp 转发 direct port address",
+      "web": {
+        "name": "局域网 HTTP 网页端",
+        "description": "在直连端口上通过明文 HTTP（无 HTTPS）提供网页客户端。仅在可信的私有局域网或 VPN（如 Tailscale）中开启。",
+        "keywords": "局域网 http 网页 浏览器 明文 直连 端口 tailscale vpn"
+      },
       "port": {
         "name": "端口",
         "description": "第一次随机选定，之后保持不变。",
+        "unset": "自动",
         "invalid": "端口要在 1024 到 65535 之间",
         "confirmTitle": "换成端口 {{port}}？",
         "confirmBody": "在线的设备会收到新端口；不在线的设备只认得旧端口，要重新添加才连得上。做了端口转发的话，也要跟着改。",
@@ -2826,6 +2959,7 @@
       "own": {
         "name": "自己的地址",
         "description": "比如 frp 转发到这里的公网地址。",
+        "none": "未配置。",
         "label": "添加自己的地址",
         "placeholder": "主机或 IP:端口",
         "add": "添加",
@@ -2913,6 +3047,7 @@
         "again": "添加过，刚用这个码重新连上",
         "name": "名字",
         "nameHint": "设备上也能改。",
+        "codeHint": "点击添加前，请确认对方设备上显示相同的 6 位验证码。",
         "reject": "拒绝",
         "add": "添加"
       },
@@ -2921,7 +3056,8 @@
       "description_web": "只添加一台设备。码过期前，任何看到它的人都能用它。",
       "expiresIn": "{{time}} 后过期",
       "ownRelay": "经 {{host}} 连接：配对码里带着你的中继，设备不用登录账号，也不用设置什么。",
-      "browserHintOwnRelay": "也可以在任何网络的浏览器里打开链接：网页版由你的中继提供。"
+      "browserHintOwnRelay": "也可以在任何网络的浏览器里打开链接：网页版由你的中继提供。",
+      "browserUnavailable": "默认关闭明文局域网 HTTP 浏览器配对。建议开启中继以通过加密的 HTTPS 使用网页端，或在可信局域网/VPN 下前往 设置 › 远程访问 › 直连 开启“局域网 HTTP 网页端”。"
     },
     "device": {
       "rename": "改名",
@@ -3011,14 +3147,23 @@
       "relay": "中继"
     },
     "relay": {
-      "keywords": "中继 云 远程 任何地方 区域 账号 自建 自己的中继 服务器 访问密钥 relay",
+      "keywords": "中继 云 远程 任何地方 区域 节点 延迟 测速 账号 自建 自己的中继 服务器 访问密钥 relay",
       "regions": "中继区域",
-      "regionsDescription": "同时登录每一个，设备用最先接上的那个。",
+      "regionsDescription": "默认登录主中继并按实测延迟自动选择最快的区域，也可以在下方手动指定节点。",
       "regionsNone": "登录中继后显示。",
       "regionMain": "主中继",
       "region": "区域 {{id}}",
+      "measure": "测速",
+      "alwaysOn": "始终连接",
+      "rtt": "{{ms}} ms",
+      "maxSelected": "除主中继外最多可选择 {{max}} 个区域",
+      "auto": {
+        "name": "自动选择",
+        "description": "按实测延迟自动选择最快的区域"
+      },
       "state": {
         "connected": "已连接",
+        "standby": "待命",
         "connecting": "正在连接",
         "conflict": "身份被占用",
         "refused": "被拒绝",
@@ -3038,9 +3183,15 @@
       "signInHint": "登录 Kettu 账号后，在哪都连得上这台电脑。直连照样能用。",
       "signInHint_web": "在 {{host}} 上登录 Kettu 账号后，在哪都连得上它。直连照样能用。",
       "group": "中继",
-      "groupDescription": "设备在别的网络里怎么连到这台电脑：Kettu 中继、你自己运行的中继，或者不用中继。",
-      "groupDescription_web": "设备在别的网络里怎么连到 {{host}}：Kettu 中继、你自己运行的中继，或者不用中继。",
-      "onlyKettu": "只在用 Kettu 中继时可用。",
+      "groupDescription": "设备在别的网络怎么连到这台电脑：Kettu 官方中继、自建中继，或者两个同时开启自动择优。",
+      "groupDescription_web": "设备在别的网络怎么连到 {{host}}：Kettu 官方中继、自建中继，或者两个同时开启自动择优。",
+      "onlyKettu": "只在开启官方 Kettu 中继时可用。",
+      "official": {
+        "name": "使用官方 Kettu 中继",
+        "description": "由 Kettu 运行，使用你的 Kettu 账号；与自建中继同时开启时会自动择优切换。",
+        "description_web": "由 Kettu 运行，使用 {{host}} 登录的 Kettu 账号；可与自建中继同时开启自动择优。",
+        "descriptionLocal": "本地模式下不可用。在“通用”里开启 Kettu 云服务后才能使用官方中继。"
+      },
       "choice": {
         "kettu": {
           "name": "Kettu 中继",
@@ -3062,12 +3213,12 @@
         }
       },
       "note": {
-        "switch": "Kettu 先检查中继和密钥，过了才切换。现在在线的设备马上跟过去；不在线的设备下次在同一网络连到这台电脑时跟过去，或在设备上粘贴新的配对链接更新。",
-        "own": "一次只用一个中继。你的 Kettu 账号照旧把这台电脑的通知发到 iPhone。",
-        "pinned": "电脑、iPhone、iPad 和 Android 手机上的 Kettu 应用连得上它。浏览器没法按指纹认证书，要用有域名的中继。",
+        "switch": "Kettu 先检查中继和密钥，过了才启用。现在在线的设备马上同步过去；不在线的设备下次在内网连到这台电脑时更新，或在设备上粘贴新的配对链接更新。",
+        "own": "自建中继可以单独使用，也可以与官方中继同时开启。你的 Kettu 账号照旧把这台电脑的通知发到 iPhone。",
+        "pinned": "电脑、iPhone、iPad 和 Android 手机上的 Kettu 应用都能连。浏览器没法按指纹认证书，要用有域名的中继。",
         "local": "本地模式下 Kettu 不向自己的服务发送任何东西。中继是你自己的，所以照用。",
-        "switch_web": "Kettu 先检查中继和密钥，过了才切换。现在在线的设备马上跟过去；不在线的设备下次在同一网络连到 {{host}} 时跟过去，或在设备上粘贴新的配对链接更新。",
-        "own_web": "一次只用一个中继。你的 Kettu 账号照旧把 {{host}} 的通知发到 iPhone。"
+        "switch_web": "Kettu 先检查中继和密钥，过了才启用。现在在线的设备马上同步过去；不在线的设备下次在内网连到 {{host}} 时更新，或在设备上粘贴新的配对链接更新。",
+        "own_web": "自建中继可以单独使用，也可以与官方中继同时开启。你的 Kettu 账号照旧把 {{host}} 的通知发到 iPhone。"
       },
       "confirm": {
         "offTitle": "切换到不用中继？",
@@ -3083,6 +3234,10 @@
         "offlineBody_web_other": "只有现在在线的设备会马上收到新中继。不在线的设备之后需要在同一网络直连 {{host}}，或在设备上粘贴新的配对链接来更新中继。"
       },
       "own": {
+        "toggleName": "使用自建中继",
+        "toggleDescription": "运行在你自己服务器上的中继。无需 Kettu 账号，可与官方中继同时开启。",
+        "toggleDescriptionLocal": "运行在你自己服务器上的中继，什么都不发给 Kettu。",
+        "savedAt": "已保存：{{host}}，打开开关即可启用。",
         "address": "地址",
         "addressHint": "粘贴中继启动时打印的链接，密钥会一起填上。",
         "pinnedHint": "按链接里的指纹认它的证书，用于只有 IP 地址的中继。",
@@ -3347,6 +3502,8 @@
     "empty": {
       "globalTitle": "全局记忆里还没有内容",
       "globalHint": "智能体会在工作中记下关于你的事，记之前会先问你。你也可以自己添加。",
+      "botTitle": "Bot 记忆里还没有内容",
+      "botHint": "这个 Bot 在协作中记下的经验与偏好会出现在这里。你也可以自己添加。",
       "projectTitle": "还没有记下 {{project}} 的事",
       "projectHint": "智能体会在工作中记下怎么运行它、踩过的坑和做过的决定。你也可以自己添加。",
       "noProjectsTitle": "还没有项目",
@@ -3394,6 +3551,7 @@
       },
       "more": "更多",
       "globalTag": "全局",
+      "botTag": "Bot",
       "written": "{{when}}写下",
       "changed": "{{when}}改过",
       "openSession": "回到写它的会话：{{title}}"
@@ -3676,6 +3834,7 @@
       "kettuMcp": "关掉后，这个智能体就没有 Kettu 的工具和随附的说明了。",
       "remote": "配对的设备将能连接这台电脑、使用它的会话。",
       "direct": "同一网络、VPN 或转发的端口上的设备将能直接连到这台电脑。",
+      "directWeb": "将在直连端口上通过无 HTTPS 保护的明文 HTTP 提供网页客户端。",
       "terminal": "配对的设备将能在这台电脑上运行任何命令。",
       "discoverable": "登录同一个 Kettu 账号的设备将能找到这台电脑并请求添加。",
       "relay": "会改变设备从别的网络经哪个中继连到这台电脑。",

@@ -11,6 +11,7 @@ import {
   type Welcome,
 } from '@shared/remote/protocol'
 import { webApi } from './api'
+import { refreshWebCache } from './cache-refresh'
 import { hello, HostLink, type Dial, type LinkRoute } from '@shared/remote/link'
 import { startMediaWorker } from './media'
 import mediaWorker from './media-worker.ts?worker&url'
@@ -23,6 +24,10 @@ export interface LaunchOptions {
   dial: Dial
   /** The routes to the host the link races and moves between; `dial` alone when absent. */
   routes?: () => LinkRoute[]
+  /** Manually selected relay route key (`relay <url>`), or null in automatic mode. */
+  preferredRelay?: () => string | null
+  /** Called whenever the active session's route changes. */
+  onRoute?: (route: LinkRoute | null) => void
   key: KeyPair
   hostKey: Uint8Array
   /** The names this browser kept from the last welcome, shown until the next one. */
@@ -65,6 +70,8 @@ export async function launchApp(options: LaunchOptions, root: HTMLElement): Prom
     routes:
       options.routes ??
       (() => [{ key: 'host', relay: options.address === null, dial: options.dial }]),
+    ...(options.preferredRelay ? { preferredRelay: options.preferredRelay } : {}),
+    ...(options.onRoute ? { onRoute: options.onRoute } : {}),
     hostKey: options.hostKey,
     key: options.key,
     hello: withFeatures(hello(options.client, undefined, options.account), options.features ?? []),
@@ -186,6 +193,6 @@ async function offerReload(): Promise<void> {
   ])
   toast(i18n.t('web:connection.updated'), {
     label: i18n.t('web:connection.reload'),
-    onClick: () => location.reload(),
+    onClick: () => void refreshWebCache(),
   })
 }

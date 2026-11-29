@@ -579,6 +579,29 @@
         "accepted": "Forgotten from global memory",
         "declined": "Kept"
       }
+    },
+    "botProposal": {
+      "remember": {
+        "action": "remember something in Bot memory",
+        "allow": "Remember",
+        "deny": "Don’t remember",
+        "accepted": "Saved to Bot memory",
+        "declined": "Not remembered"
+      },
+      "update": {
+        "action": "change something in Bot memory",
+        "allow": "Change",
+        "deny": "Don’t change",
+        "accepted": "Bot memory updated",
+        "declined": "Not changed"
+      },
+      "forget": {
+        "action": "forget something from Bot memory",
+        "allow": "Forget",
+        "deny": "Keep it",
+        "accepted": "Forgotten from Bot memory",
+        "declined": "Kept"
+      }
     }
   },
   "computerBar": {
@@ -793,6 +816,19 @@
     "handoff": "Handed off to <title>{{title}}</title>",
     "handoffMissing": "Handed off to a new session"
   },
+  "remoteDelegation": {
+    "delegatedTo": "Delegated to {{host}}",
+    "statusStopped": "Stopped",
+    "hostOffline": "Offline",
+    "reportFinished": "{{agent}} on {{host}} finished",
+    "reportStopped": "{{agent}} on {{host}} was stopped",
+    "reportFailed": "{{agent}} on {{host}} failed",
+    "openSession": "Open {{title}} on {{host}}",
+    "authRequired": "{{agent}} on the target computer requires sign-in",
+    "failedGeneric": "The delegated session failed on the target computer",
+    "sessionRemoved": "The delegated session was removed before it finished",
+    "hostDisconnected": "Lost pairing with {{host}} before the delegated session finished"
+  },
   "handoff": {
     "menu": "Hand off to a new session",
     "asked": "Writing a handoff summary; a new session carries on from it once it is written",
@@ -906,16 +942,41 @@
     "label": "Changes",
     "files_one": "{{count}} file changed",
     "files_other": "{{count}} files changed",
+    "repositories_one": "{{count}} repository",
+    "repositories_other": "{{count}} repositories",
+    "otherGroup": "Other",
+    "collapseCard": "Collapse file changes",
+    "expandCard": "Expand file changes",
+    "collapseGroup": "Collapse {{name}}",
+    "expandGroup": "Expand {{name}}",
+    "groupFiles_one": "{{count}} file",
+    "groupFiles_other": "{{count}} files",
     "undo": "Undo",
     "undone": "Undone",
     "alreadyUndone": "This turn’s file changes were already undone",
     "undoBusy": "Wait until the session finishes running to undo",
     "review": "Review",
+    "reviewRepo": "Review changes in {{repo}}",
     "commit": "Commit and open PR",
+    "commitShort": "Commit",
+    "commitRepo": "Commit changes in {{repo}}",
     "more_one": "Show {{count}} more file",
     "more_other": "Show {{count}} more files",
     "fewer": "Show fewer files",
     "openInFiles": "Open in Files"
+  },
+  "workspace": {
+    "title": "Session workspace",
+    "chip_one": "{{name}} + {{count}} folder",
+    "chip_other": "{{name}} + {{count}} folders",
+    "writable": "Writable",
+    "readOnly": "Read-only",
+    "primary": "Primary cwd",
+    "insideCwd": "In cwd",
+    "granted": "Granted",
+    "notGranted": "Not granted",
+    "cwdOnlyHint": "{{agent}} can only access the primary working directory (cwd). Additional external folders are not granted to its sandbox.",
+    "acpDependsHint": "Additional folder access depends on whether {{agent}}’s ACP adapter declares support."
   },
   "undoTurn": {
     "title": "Undo turn changes",
@@ -925,6 +986,10 @@
     "recheck": "Re-check",
     "applied_one": "Undid changes in {{count}} file",
     "applied_other": "Undid changes in {{count}} files",
+    "groupFiles_one": "{{count}} file",
+    "groupFiles_other": "{{count}} files",
+    "groupConflicts_one": "{{count}} conflict",
+    "groupConflicts_other": "{{count}} conflicts",
     "alreadyUndone": "This turn’s file changes have already been undone.",
     "noChanges": "There are no reversible file changes recorded for this turn.",
     "errorTitle": "Could not undo turn changes",
@@ -1244,7 +1309,7 @@
       "worktreeHint": "A task works in a worktree and on a branch of its own.",
       "worktreeNote": "A task works in its own worktree, on a new branch cut from <base>{{base}}</base>. Kettu names it when you send.",
       "textOnly": "A task takes text only: remove the attachments to send it.",
-      "stepAgents": "Only Claude Code and Codex agents work on workflow steps: choose one of them.",
+      "stepAgents": "Only Claude Code, Codex and Pi agents work on workflow steps: choose one of them.",
       "previewFoot": "Pace: {{pace}} · Auto steps are picked when they start"
     },
     "signInFirst": "Sign in to {{agent}} first",
@@ -1426,7 +1491,9 @@
       "label_other": "Outline, {{count}} messages",
       "noText": "No text",
       "matches_one": "{{count}} match",
-      "matches_other": "{{count}} matches"
+      "matches_other": "{{count}} matches",
+      "copyPrompt": "Copy prompt",
+      "copiedPrompt": "Prompt copied"
     },
     "jump": {
       "label": "Jump to latest",
@@ -1513,6 +1580,11 @@
     "download": "Download",
     "diagram": "Diagram",
     "diagramFailed": "Could not draw this diagram.",
+    "drawingDiagram": "Drawing diagram…",
+    "drawingSvg": "Drawing SVG…",
+    "showSource": "Show source",
+    "hideSource": "Hide source",
+    "toggleBackdrop": "Toggle light backdrop",
     "copyLatex": "Copy LaTeX",
     "copyMarkdown": "Copy as Markdown",
     "downloadCsv": "Download CSV",
@@ -1758,6 +1830,21 @@
     "new": "New worktree",
     "localTrigger": "Local · <name>{{branch}}</name>",
     "newTrigger": "Worktree · <name>{{branch}}</name>",
+    "newMultiTrigger_one": "New worktree · {{count}} repo",
+    "newMultiTrigger_other": "New worktree · {{count}} repos",
+    "reposHeading": "Worktree repositories",
+    "reposCount": "{{selected}} of {{total}}",
+    "selectAllRepos": "Select all",
+    "clearRepos": "Clear",
+    "cwdSuffix": "(cwd)",
+    "defaultLimitHint": "All selected when ≤ 8 repos",
+    "sameBranch": "Same branch",
+    "plainFolderShareHint": "Files outside repositories are shared via links across sessions.",
+    "selectAtLeastOneRepo": "Select at least one repository to start in a worktree.",
+    "noteMultiAuto_one": "Starts a task folder for {{count}} repository on a new branch. Kettu names it when you send.",
+    "noteMultiAuto_other": "Starts a task folder for {{count}} repositories on the same new branch. Kettu names it when you send.",
+    "noteMultiNamed_one": "Starts a task folder for {{count}} repository on <branch/>.",
+    "noteMultiNamed_other": "Starts a task folder for {{count}} repositories on <branch/>.",
     "localWorks": "Works on <name>{{branch}}</name> in the project folder",
     "localHint": "Other sessions in this project edit the same files. Pick New worktree to give this one a branch and a folder of its own.",
     "switchBranch": "Switch branch",
@@ -2035,7 +2122,7 @@
       "codex": "Codex"
     },
     "everyAgent": "Every agent",
-    "stepAgents": "Claude Code and Codex",
+    "stepAgents": "Claude Code, Codex and Pi",
     "visibleTo": "Visible to",
     "asBefore": "as before",
     "adds": "Adds",
@@ -2244,6 +2331,26 @@
     "removeQuote": "Remove the quote",
     "seconds": "{{n}} s",
     "by": "Answered by {{agent}}"
+  },
+  "genui": {
+    "waiting": "Awaiting confirmation",
+    "dismiss": "Dismiss",
+    "reset": "Reset to defaults",
+    "submitted": "Submitted",
+    "dismissed": "Dismissed",
+    "expand": "Details",
+    "collapse": "Hide",
+    "viewParams": "Parameters",
+    "hideParams": "Hide",
+    "searchTable": "Search rows…",
+    "filterAll": "All",
+    "selectAll": "Select all rows",
+    "emptyTable": "No matching rows",
+    "copied": "Copied to clipboard",
+    "copyFailed": "Could not copy",
+    "promoteArtifact": "Save as Artifact",
+    "promotingArtifact": "Saving…",
+    "openArtifact": "Open Artifact"
   },
   "quota": {
     "out": "{{limit}} limit used up · back {{time}}",

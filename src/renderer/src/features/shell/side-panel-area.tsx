@@ -1,4 +1,13 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   useDefaultLayout,
   useGroupRef,
@@ -16,10 +25,12 @@ import {
 import { useToastArea } from '@renderer/components/ui/toast'
 import { TerminalBottomDock } from '@renderer/features/terminal/terminal-bottom-dock'
 import { TerminalPanel } from '@renderer/features/terminal/terminal-panel'
+import { terminalFolderOptions } from '@renderer/features/terminal/terminal-folders'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
+import { useProjectsStore } from '@renderer/stores/projects'
 import {
   createTerminal,
   finishTerminalLoad,
@@ -37,7 +48,17 @@ import {
   type TerminalPlacement,
 } from '@renderer/stores/view'
 import { usePhoneWindow } from './narrow'
+import { OverlayBoundaryContext } from './overlay-boundary'
 import { SHEET, SHEET_PANEL } from './sheet'
+import {
+  clearPaneGlideDom,
+  finishPaneGlideState,
+  initialPaneGlideState,
+  nextPaneGlideState,
+  preparePaneGlideDom,
+  readTranslateX,
+  SIDE_PANEL_GLIDE_MS,
+} from './side-panel-glide'
 import { SurfacesPane, SurfaceTabs } from './surface-tabs'
 
 const FilesPanel = lazy(() => import('@renderer/features/files/files-panel'))
@@ -50,7 +71,7 @@ const BoardPane = lazy(() => import('@renderer/features/board/board-pane'))
 const SideChatPane = lazy(() => import('@renderer/features/side-chat/side-chat-rail'))
 const WorkersPane = lazy(() => import('@renderer/features/manager/workers-pane'))
 // Huli: through the pick of a project's repositories, for one with further folders.
-const GitPane = lazy(() => import('@renderer/features/git/pane/git-repos'))
+const GitPane = lazy(() => import('@renderer/features/git/pane/git-pane'))
 const BranchGraphPane = lazy(() => import('@renderer/features/git/pane/branch-graph-pane'))
 const PluginPane = lazy(() => import('@renderer/features/plugin-views/plugin-pane'))
 const BrowserPane = lazy(() =>
@@ -64,49 +85,38 @@ const MIN_WIDTH = 360
 // The panel keeps one width whatever tab it shows.
 const PANEL = { id: 'side-panel', defaultSize: '480px', minSize: MIN_WIDTH } as const
 
-// As long as App Shell's columns take to glide.
-const GLIDE_MS = 420
-
 /**
- * The pane the side panel holds and how it moves. Opening or closing glides the columns; a closed
- * pane stays until its glide ends. Switching panes or sessions, dragging and resizing the window
- * do not glide.
+ * The pane the side panel holds and how it moves. Opening or closing glides the pane on the
+ * compositor; a closed pane stays until its glide ends. Switching panes or sessions, dragging and
+ * resizing the window do not glide.
  */
 function usePaneGlide(
   panel: string | null,
   pane: SidePane | undefined,
   placement: TerminalPlacement,
+  maximized: boolean,
 ) {
-  const [held, setHeld] = useState(pane)
-  const [heldPanel, setHeldPanel] = useState(panel)
-  const [heldPlacement, setHeldPlacement] = useState(placement)
-  const [glide, setGlide] = useState<'open' | 'close' | null>(null)
-  const still = prefersReducedMotion()
-  // Switching terminal placement between side and bottom snaps immediately so the live xterm
-  // instance moves straight to its new dock without staying mounted in a closing side pane.
-  if (panel !== heldPanel || placement !== heldPlacement) {
-    setHeldPanel(panel)
-    setHeldPlacement(placement)
-    setHeld(pane)
-    setGlide(null)
-  } else if (pane && pane !== held) {
-    setHeld(pane)
-    setGlide(!still && (held === undefined || glide === 'close') ? 'open' : null)
-  } else if (pane && glide === 'close') {
-    setGlide('open')
-  } else if (!pane && held && glide !== 'close') {
-    if (still) setHeld(undefined)
-    else setGlide('close')
-  }
+  const [state, setState] = useState(() => initialPaneGlideState(panel, pane, placement, maximized))
+  const next = nextPaneGlideState(state, {
+    panel,
+    pane,
+    placement,
+    maximized,
+    reducedMotion: prefersReducedMotion(),
+  })
+  if (next !== state) setState(next)
+  const { held, glide, wasMaximized } = next
+  const cancelGlide = useCallback(() => {
+    setState((current) => finishPaneGlideState(current))
+  }, [])
   useEffect(() => {
     if (!glide) return
     const timer = setTimeout(() => {
-      setGlide(null)
-      if (glide === 'close') setHeld(undefined)
-    }, GLIDE_MS)
+      setState((current) => finishPaneGlideState(current))
+    }, SIDE_PANEL_GLIDE_MS)
     return () => clearTimeout(timer)
   }, [glide])
-  return { held, glide }
+  return { held, glide, wasMaximized, cancelGlide }
 }
 
 /**
@@ -151,7 +161,7 @@ export function SidePanelArea({
   const artifactId = doc?.kind === 'artifact' ? doc.id : undefined
   const maximized = (useViewStore((s) => s.sidePaneMaximized) || phone) && !!pane
   const terminalOpen = placement === 'bottom' ? bottomOpen : pane === 'terminal'
-  const { held, glide } = usePaneGlide(panel, pane, placement)
+  const { held, glide, wasMaximized, cancelGlide } = usePaneGlide(panel, pane, placement, maximized)
   const layout = useDefaultLayout({
     id: 'side-panel',
     panelIds: held ? ['content', PANEL.id] : ['content'],
@@ -159,13 +169,51 @@ export function SidePanelArea({
     onlySaveAfterUserInteractions: true,
   })
   const groupRef = useGroupRef()
+  const areaRef = useRef<HTMLDivElement>(null)
   const contentRef = usePanelRef()
   const contentBox = useRef<HTMLDivElement>(null)
+  const sidePanelBox = useRef<HTMLDivElement>(null)
   const mainColRef = useRef<HTMLDivElement>(null)
+  const [mainCol, setMainCol] = useState<HTMLDivElement | null>(null)
+  const setMainColElement = useCallback((node: HTMLDivElement | null) => {
+    mainColRef.current = node
+    setMainCol(node)
+  }, [])
   const paneRef = usePanelRef()
   // The layout before the drag that folds the content, which Restore brings back.
   const settled = useRef<Layout | null>(null)
   const [folded, setFolded] = useState(false)
+  const overlayGlide = maximized || phone || folded || (glide === 'close' && wasMaximized)
+  const interruptedTx = useRef<number | null>(null)
+  useLayoutEffect(() => {
+    const area = areaRef.current
+    if (!area || !glide) {
+      interruptedTx.current = null
+      clearPaneGlideDom(area)
+      return
+    }
+    const sideEl = sidePanelBox.current
+    const gapPx = Number.parseFloat(getComputedStyle(area).getPropertyValue('--sheet-gap')) || 8
+    const previousTx = interruptedTx.current
+    interruptedTx.current = null
+    preparePaneGlideDom({
+      area,
+      content: contentBox.current,
+      sidePanel: sideEl,
+      glide,
+      overlay: overlayGlide,
+      gapPx,
+      previousTx,
+    })
+    return () => {
+      if (area.dataset.glideReady === 'split' && sideEl) {
+        interruptedTx.current = readTranslateX(getComputedStyle(sideEl).transform)
+      } else {
+        interruptedTx.current = null
+      }
+      clearPaneGlideDom(area)
+    }
+  }, [glide, overlayGlide])
   // Toasts centre over the content, clear of the pane's native page; once the pane covers the
   // area they centre over all of it.
   useToastArea('content', contentBox, !maximized && !folded)
@@ -207,7 +255,20 @@ export function SidePanelArea({
     previous.current = now
     if (!terminalOpen || !panel) return
     let stale = false
-    void loadTerminals(projectPath, panel).then((loaded) => {
+    const sessionId = panelSession(panel)
+    const extraRoots = sessionId
+      ? [
+          ...new Set(
+            terminalFolderOptions(projectPath, useProjectsStore.getState().projects)
+              .map((option) => option.targetProjectPath)
+              .filter((target) => target !== projectPath),
+          ),
+        ]
+      : []
+    void Promise.all([
+      loadTerminals(projectPath, panel),
+      ...extraRoots.map((root) => loadTerminals(root)),
+    ]).then(([loaded]) => {
       finishTerminalLoad(projectPath, panel, { explicitOpen: tracked.explicitOpen, stale, loaded })
     })
     return () => {
@@ -219,7 +280,18 @@ export function SidePanelArea({
   // on the side.
   const listed = placement === 'side' && !!pane && pane !== 'terminal' && terminal
   useEffect(() => {
-    if (listed && panel) void loadTerminals(projectPath)
+    if (!listed || !panel) return
+    void loadTerminals(projectPath)
+    if (panelSession(panel)) {
+      const extraRoots = [
+        ...new Set(
+          terminalFolderOptions(projectPath, useProjectsStore.getState().projects)
+            .map((option) => option.targetProjectPath)
+            .filter((target) => target !== projectPath),
+        ),
+      ]
+      for (const root of extraRoots) void loadTerminals(root)
+    }
   }, [projectPath, panel, listed])
 
   useEffect(
@@ -234,7 +306,13 @@ export function SidePanelArea({
           void createTerminal(projectPath, panel, undefined, { text: event.command, run: false })
         } else if (event.kind === 'open-terminal' && event.panel === panel) {
           toggleTerminal(panel, true)
-          void createTerminal(projectPath, panel, undefined, { folder: event.folder })
+          const targetProject = event.projectPath ?? projectPath
+          void createTerminal(
+            targetProject,
+            panel,
+            undefined,
+            event.folder ? { folder: event.folder } : undefined,
+          )
         } else if (event.kind === 'sign-in-terminal' && event.panel === panel) {
           toggleTerminal(panel, true)
           void createTerminal(projectPath, panel, undefined, {
@@ -251,6 +329,7 @@ export function SidePanelArea({
     <ResizablePanelGroup
       orientation="horizontal"
       groupRef={groupRef}
+      elementRef={areaRef}
       defaultLayout={layout.defaultLayout}
       onLayoutChanged={onLayoutChanged}
       className="kettu-pane-area relative"
@@ -270,20 +349,31 @@ export function SidePanelArea({
         {/* Under the maximized panel, or folded away, the content keeps its state but is not
             rendered, and its sheet's edge gives way to the panel's. */}
         <div
-          ref={mainColRef}
+          ref={setMainColElement}
           inert={maximized || folded}
           className={cn('kp-main-col', (maximized || folded) && '[content-visibility:hidden]')}
         >
-          <div className="kp-main-col__body">{children}</div>
+          {/* 右侧面板展开且主列可见时，向主列内的悬停预览提供边界约束，避免越过中缝覆盖浏览器原生视图。 */}
+          <OverlayBoundaryContext value={held && !maximized && !folded ? mainCol : null}>
+            <div className="kp-main-col__body">{children}</div>
+          </OverlayBoundaryContext>
           {bottomOpen && panel && (
             <TerminalBottomDock panel={panel} projectPath={projectPath} containerRef={mainColRef} />
           )}
         </div>
+        {glide === 'open' && !overlayGlide && (
+          <span aria-hidden className="kp-glide-wing-clip">
+            <span className="kp-glide-wing" />
+          </span>
+        )}
       </ResizablePanel>
       {held && (
         <>
           {/* The desk between the two sheets, with a faint line along it while it is dragged. */}
           <ResizableHandle
+            onPointerDown={() => {
+              if (glide) cancelGlide()
+            }}
             className={cn(
               'kp-resizer app-region-no-drag w-(--sheet-gap)',
               maximized && 'pointer-events-none',
@@ -291,6 +381,7 @@ export function SidePanelArea({
           />
           <ResizablePanel
             panelRef={paneRef}
+            elementRef={sidePanelBox}
             {...PANEL}
             groupResizeBehavior="preserve-pixel-size"
             className="min-w-0"
@@ -301,7 +392,7 @@ export function SidePanelArea({
                 <div
                   data-side-panel={panel}
                   data-pane={held}
-                  data-maximized={maximized || undefined}
+                  data-maximized={maximized || (glide === 'close' && wasMaximized) || undefined}
                   className={cn('kp-pane', SHEET)}
                 >
                   <SurfaceTabs panel={panel} projectPath={projectPath} maximized={maximized} />

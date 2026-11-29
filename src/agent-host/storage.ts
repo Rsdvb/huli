@@ -15,7 +15,9 @@ import {
   GITHUB_ISSUE_URL,
   GITHUB_PULL_REQUEST_URL,
   type ProjectWorktreeSettings,
+  type WorktreeRepositoryRecord,
 } from '@shared/git'
+import { isBotRequestSourceKind, type BotSessionRef } from '@shared/bots'
 import { isGithubEvent } from '@shared/github-flow'
 import type { Platform } from '@shared/platform'
 import {
@@ -380,6 +382,8 @@ export interface ProjectRecord {
   customName?: true
   /** Custom sidebar icon (built-in icon with optional color, or emoji). */
   icon?: ProjectIcon
+  /** Found repositories to leave out, relative to `path` with `/` separators. */
+  ignoreRepositories?: string[]
   addedAt: number
   lastOpenedAt: number
   pinnedAt?: number
@@ -405,9 +409,13 @@ export interface ProjectRecord {
  */
 export interface WorktreeRecord {
   path: string
+  /** Working directory inside a task folder matching projectPath; omitted when equal to `path`. */
+  cwd?: string
   branch: string
   base: string
   baseOid: string
+  /** Linked repository worktrees inside a task folder; omitted for single-repository records. */
+  repositories?: WorktreeRepositoryRecord[]
   removed?: 'worktree' | 'branch'
   pending?: true // its preparation has not finished, so a restart shows it as failed
 }
@@ -438,15 +446,18 @@ export interface SessionRecord {
   projectPath: string
   /** Primary path of the owning project when `projectPath` is an additional source folder. */
   projectOwner?: string
+  /** Authorized directory snapshot captured when the session was created (omitted for single-folder sessions). */
+  folders?: string[]
   title: string | null
   titleSource?: 'agent' | 'written' | 'given' // absent: the cut first line (or none); 'given': set explicitly by an agent, plugin or workflow
   createdAt: number
   updatedAt: number
   lastViewedAt: number | null
   parentId: string | null
-  origin: 'user' | 'subagent' | 'routine' | 'task'
+  origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
   routine?: RoutineRef // a routine's run, when origin is 'routine'
   task?: SessionTaskRef // a workflow step's session, when origin is 'task'
+  bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
@@ -485,6 +496,11 @@ export interface SessionRecord {
    * which that session keeps: nothing of theirs goes ahead of its prompts.
    */
   systemPromptSentTo?: string
+  /**
+   * The next-message suggestion route pinned when this Antigravity session received its prompt
+   * instructions, so resumed sessions stay aligned with what the agent was told at start.
+   */
+  suggestRoute?: 'marker' | 'tool' | 'off'
   /**
    * How its agent's own session last ran outside Kettu, as in a terminal: its first attach here
    * takes the same values, so the prompt cache that run left still matches; cleared once taken.
@@ -575,6 +591,8 @@ export interface SessionRecord {
   branchLeafId?: string | null
   /** Brought into Kettu via `sessions.import`, so its history comes from the agent on first open. */
   imported?: true
+  /** True once the session has recorded at least one conversation message or dispatch card. */
+  hasMessages?: true
 }
 
 /** An edit from a message, until the next send cuts the agent's own session or Put back undoes it. */
@@ -694,16 +712,17 @@ export interface RememberedInit {
 }
 
 /**
- * What the last update check found for each package agent: the newest adapter and the CLI it
- * carries. Whether that is an update follows from what is installed, so it is not stored. Beside
- * it, which version of Kettu's own install runs, and what moved it.
+ * What the last update check found for each harness: the newest package adapter (and the CLI it
+ * carries) and/or the newest version of the user's own program. Whether that is an update follows
+ * from what is installed, so it is not stored. Beside it, which version of Kettu's own install
+ * runs, and what moved it.
  */
 export interface AgentUpdatesFile {
   version: 1
   /**
-   * `attemptedAt`: when a check last ran, found or failed, null before any; `checkedAt` and
-   * `latest`: the last one that found something, or null. Files written before `attemptedAt` take
-   * `checkedAt` for it.
+   * `attemptedAt`: when a check last ran, found or failed, null before any; `checkedAt`, `latest`
+   * and `cli`: the last check that found a package or program version, or null. Files written
+   * before `attemptedAt` take `checkedAt` for it.
    */
   agents: Partial<
     Record<
@@ -712,7 +731,7 @@ export interface AgentUpdatesFile {
         checkedAt: number | null
         attemptedAt: number | null
         latest: AgentUpdate | null
-        /** The newest version of the user's own CLI on npm. */
+        /** The newest version of the user's own CLI (from npm, Homebrew or an official endpoint). */
         cli?: string
         /** The update whose notice the user dismissed, until a newer one is found. */
         skipped?: AgentUpdate
@@ -828,6 +847,7 @@ function routineOf(value: unknown): Routine | null {
     prompt,
     agentId: agentId as Routine['agentId'],
     projectPath: value.projectPath as string | null,
+    ...(typeof value.botId === 'string' && value.botId.length > 0 ? { botId: value.botId } : {}),
     options,
     trigger:
       value.trigger.kind === 'github' && isGithubEvent(value.trigger.event)
@@ -1015,6 +1035,7 @@ export function parseProjectsFile(
       ...projectManagerOf(item.manager),
       ...sandboxField(item.sandbox),
       ...projectFoldersOf(item.folders, item.path, platform),
+      ...ignoredRepositoriesOf(item.ignoreRepositories),
       ...sessionOrderOf('sessionOrder', item.sessionOrder),
       ...(isTime(item.deletedAt) ? { deletedAt: item.deletedAt } : {}),
     })
@@ -1066,6 +1087,23 @@ function projectFoldersOf(
     folders.push(resolved)
   }
   return folders.length > 0 ? { folders } : {}
+}
+
+/**
+ * Huli: the found repositories a project leaves out, as `Projects` stores them (relative, `/`
+ * separators); `Projects` normalizes them again, so this only drops what is no path.
+ */
+function ignoredRepositoriesOf(value: unknown): { ignoreRepositories?: string[] } {
+  if (!Array.isArray(value)) return {}
+  const ignored = [
+    ...new Set(
+      value.filter(
+        (item): item is string =>
+          isString(item) && item !== '' && item.length <= MAX_FOLDER_PATH && !item.includes('\0'),
+      ),
+    ),
+  ]
+  return ignored.length > 0 ? { ignoreRepositories: ignored } : {}
 }
 
 // A queue that does not parse is dropped rather than failing the whole index.
@@ -1187,6 +1225,29 @@ function routineRefOf(value: unknown): { routine?: RoutineRef } {
   }
 }
 
+function botRefOf(value: unknown): { bot?: BotSessionRef } {
+  if (
+    !isRecord(value) ||
+    !isString(value.botId) ||
+    (value.role !== 'main' && value.role !== 'work')
+  ) {
+    return {}
+  }
+  return {
+    bot: {
+      botId: value.botId,
+      role: value.role,
+      ...(isString(value.requestId) ? { requestId: value.requestId } : {}),
+      ...(value.homeHostId === null || isString(value.homeHostId)
+        ? { homeHostId: value.homeHostId }
+        : {}),
+      ...(isString(value.botName) ? { botName: value.botName } : {}),
+      ...(isString(value.botHandle) ? { botHandle: value.botHandle } : {}),
+      ...(isBotRequestSourceKind(value.sourceKind) ? { sourceKind: value.sourceKind } : {}),
+    },
+  }
+}
+
 /** The earlier agents a session lists; one that does not read is dropped, not the session. */
 function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
   if (!Array.isArray(value)) return {}
@@ -1300,15 +1361,17 @@ function carryOf(value: unknown): { carry?: PendingCarry } {
 }
 
 export const MAX_WORKTREE_COPY_PATHS = 100
+export const MAX_WORKTREE_REPOSITORIES = 128
 const MAX_BRANCH_TEMPLATE = 200
 const MAX_SETUP_COMMAND = 8192
+const MAX_WORKTREE_REPO_PATH_CHARS = 32_767
 const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 
 /** A project's worktree settings, key by key; one that does not read is dropped alone. */
 function projectWorktreeOf(value: unknown): { worktree?: Partial<ProjectWorktreeSettings> } {
   if (!isRecord(value)) return {}
   const worktree: Partial<ProjectWorktreeSettings> = {}
-  const { branchTemplate, copy, setup, waitForSetup } = value
+  const { branchTemplate, copy, setup, waitForSetup, repositories } = value
   if (isString(branchTemplate) && branchTemplate.length <= MAX_BRANCH_TEMPLATE) {
     worktree.branchTemplate = branchTemplate
   }
@@ -1321,6 +1384,18 @@ function projectWorktreeOf(value: unknown): { worktree?: Partial<ProjectWorktree
     worktree.setup = setup
   }
   if (typeof waitForSetup === 'boolean') worktree.waitForSetup = waitForSetup
+  if (repositories === 'all') {
+    worktree.repositories = 'all'
+  } else if (Array.isArray(repositories)) {
+    worktree.repositories = [
+      ...new Set(
+        repositories.filter(
+          (item): item is string =>
+            isString(item) && item !== '' && item.length <= MAX_WORKTREE_REPO_PATH_CHARS,
+        ),
+      ),
+    ].slice(0, MAX_WORKTREE_REPOSITORIES)
+  }
   return Object.keys(worktree).length > 0 ? { worktree } : {}
 }
 
@@ -1331,6 +1406,27 @@ const UNREADABLE_WORKTREE: WorktreeRecord = {
   base: '',
   baseOid: '',
   removed: 'branch',
+}
+
+function worktreeRepositoriesOf(value: unknown): WorktreeRepositoryRecord[] | null {
+  if (!Array.isArray(value)) return null
+  const out: WorktreeRepositoryRecord[] = []
+  for (const item of value) {
+    if (
+      !isRecord(item) ||
+      !isString(item.repo) ||
+      item.repo === '' ||
+      !isString(item.path) ||
+      item.path === '' ||
+      !isString(item.base) ||
+      !isString(item.baseOid) ||
+      !OBJECT_ID.test(item.baseOid)
+    ) {
+      return null
+    }
+    out.push({ repo: item.repo, path: item.path, base: item.base, baseOid: item.baseOid })
+  }
+  return out
 }
 
 function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
@@ -1344,16 +1440,27 @@ function worktreeOf(value: unknown): { worktree?: WorktreeRecord } {
     !isString(value.base) ||
     !isString(value.baseOid) ||
     !OBJECT_ID.test(value.baseOid) ||
+    (value.cwd !== undefined && (!isString(value.cwd) || value.cwd === '')) ||
     (value.removed !== undefined && value.removed !== 'worktree' && value.removed !== 'branch')
   ) {
     return { worktree: { ...UNREADABLE_WORKTREE } }
   }
+  let repositories: WorktreeRepositoryRecord[] | undefined
+  if (value.repositories !== undefined) {
+    const parsed = worktreeRepositoriesOf(value.repositories)
+    if (parsed === null || (parsed.length === 0 && value.removed === undefined)) {
+      return { worktree: { ...UNREADABLE_WORKTREE } }
+    }
+    if (parsed.length > 0) repositories = parsed
+  }
   return {
     worktree: {
       path: value.path,
+      ...(isString(value.cwd) && value.cwd !== '' ? { cwd: value.cwd } : {}),
       branch: value.branch,
       base: value.base,
       baseOid: value.baseOid,
+      ...(repositories ? { repositories } : {}),
       ...(value.removed === undefined ? {} : { removed: value.removed }),
       ...(value.pending === true ? { pending: true as const } : {}),
     },
@@ -1506,6 +1613,14 @@ function binnedOf(
   }
 }
 
+function sessionFoldersOf(value: unknown): { folders?: string[] } {
+  if (!Array.isArray(value)) return {}
+  const folders = [
+    ...new Set(value.filter((folder): folder is string => isString(folder) && folder !== '')),
+  ]
+  return folders.length > 1 ? { folders } : {}
+}
+
 export function parseSessionsFile(data: Record<string, unknown>): SessionsFile | string {
   if (!Array.isArray(data.sessions)) return 'sessions is not a list'
   const sessions: SessionRecord[] = []
@@ -1525,7 +1640,9 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       (item.origin !== 'user' &&
         item.origin !== 'subagent' &&
         item.origin !== 'routine' &&
-        item.origin !== 'task') ||
+        item.origin !== 'task' &&
+        item.origin !== 'bot_main' &&
+        item.origin !== 'bot_work') ||
       !nullableString(item.description) ||
       !nullableString(item.branch)
     ) {
@@ -1539,6 +1656,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isString(item.projectOwner) && item.projectOwner !== ''
         ? { projectOwner: item.projectOwner }
         : {}),
+      ...sessionFoldersOf(item.folders),
       title: item.title,
       ...(item.titleSource === 'agent' ||
       item.titleSource === 'written' ||
@@ -1552,6 +1670,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       origin: item.origin,
       ...routineRefOf(item.routine),
       ...taskRefOf(item.task),
+      ...botRefOf(item.bot),
       description: item.description,
       branch: item.branch,
       ...queueOf(item.queue),
@@ -1582,6 +1701,11 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         : {}),
       ...(isString(item.systemPromptSentTo) && item.systemPromptSentTo !== ''
         ? { systemPromptSentTo: item.systemPromptSentTo }
+        : {}),
+      ...(item.suggestRoute === 'marker' ||
+      item.suggestRoute === 'tool' ||
+      item.suggestRoute === 'off'
+        ? { suggestRoute: item.suggestRoute }
         : {}),
       ...outsideOf(item.outside),
       ...(isString(item.outsideTail) && item.outsideTail !== ''
@@ -1617,6 +1741,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         ? { branchLeafId: item.branchLeafId }
         : {}),
       ...(item.imported === true ? { imported: true as const } : {}),
+      ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
     })
   }
   return {
@@ -1843,14 +1968,26 @@ export function parseAgentUpdatesFile(data: Record<string, unknown>): AgentUpdat
     const entry = data.agents[id]
     if (!isRecord(entry)) continue
     const latest = isRecord(entry.latest) ? entry.latest : null
+    const rawCheckedAt = isTime(entry.checkedAt) ? entry.checkedAt : null
     const found =
       latest &&
-      isTime(entry.checkedAt) &&
+      rawCheckedAt !== null &&
       isVersion(latest.adapterVersion) &&
       (latest.cliVersion === null || isVersion(latest.cliVersion))
         ? { adapterVersion: latest.adapterVersion, cliVersion: latest.cliVersion }
         : null
-    const checkedAt = found && isTime(entry.checkedAt) ? entry.checkedAt : null
+    const rawCli = isVersion(entry.cli) ? entry.cli : null
+    // Earlier versions dropped `checkedAt` on load whenever `latest` was null (CLI-only harnesses)
+    // and then persisted `checkedAt: null` alongside `attemptedAt` and `cli`. Recover that time
+    // only for `checkedAt === null` so corrupt non-time values are still rejected.
+    const cliCheckedAt =
+      rawCli && rawCheckedAt !== null
+        ? rawCheckedAt
+        : rawCli && entry.checkedAt === null && isTime(entry.attemptedAt)
+          ? entry.attemptedAt
+          : null
+    const cli = cliCheckedAt !== null ? rawCli : null
+    const checkedAt = found && rawCheckedAt !== null ? rawCheckedAt : cliCheckedAt
     const attemptedAt = isTime(entry.attemptedAt) ? entry.attemptedAt : checkedAt
     const skippedEntry = isRecord(entry.skipped) ? entry.skipped : null
     const skipped =
@@ -1862,7 +1999,6 @@ export function parseAgentUpdatesFile(data: Record<string, unknown>): AgentUpdat
             cliVersion: skippedEntry.cliVersion,
           }
         : null
-    const cli = isVersion(entry.cli) ? entry.cli : null
     const skippedCli = isVersion(entry.skippedCli) ? entry.skippedCli : null
     const versions = parseRunVersions(entry)
     if (attemptedAt === null && Object.keys(versions).length === 0) continue

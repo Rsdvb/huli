@@ -67,12 +67,12 @@ export function DiffPreview({
   tab: Extract<DocTab, { kind: 'diff' }>
   sessionId: string | null
 }) {
-  const { path, oldPath, ref, projectFile } = tab
+  const { path, oldPath, ref, projectFile, repoPath } = tab
   const view = useFilesStore((s) => s.diffs[diffKey(projectPath, diffId(tab))] ?? UNREAD)
   // Read as the tab shows: again after it was left, and after a restart brought it back.
   useEffect(() => {
-    showOpenDiff(projectPath, { path, oldPath, ref, projectFile })
-  }, [projectPath, path, oldPath, ref, projectFile])
+    showOpenDiff(projectPath, { path, oldPath, ref, projectFile, ...(repoPath && { repoPath }) })
+  }, [projectPath, path, oldPath, ref, projectFile, repoPath])
   const { result, error } = view
   const drawn =
     result && !result.binary && !result.tooLarge && result.oldText !== result.newText

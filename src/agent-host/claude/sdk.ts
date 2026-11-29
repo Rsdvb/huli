@@ -226,6 +226,8 @@ export interface ClaudeSandboxOption {
 
 export interface QueryOptions {
   cwd: string
+  /** Extra directories outside `cwd` granted to the session. */
+  additionalDirectories?: string[]
   env: Record<string, string | undefined>
   pathToClaudeCodeExecutable: string
   spawnClaudeCodeProcess: (options: SpawnOptions) => ChildProcess
@@ -271,8 +273,6 @@ export interface QueryOptions {
    * `sandbox` goes in the file too, since the SDK refuses its sandbox option beside a file.
    */
   settings?: string
-  /** Huli: folders Claude Code may work in beside `cwd`, as its `--add-dir` takes them. */
-  additionalDirectories?: string[]
   extraArgs?: Record<string, string | null>
   persistSession?: boolean
   /** Taken while the main model is overloaded or unavailable; the SDK throws when it is `model`. */

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, type ReactNode } from 'react'
+import { lazy, Suspense, useEffect, useMemo, type ReactNode } from 'react'
 import { LaunchState } from '@renderer/features/shell/launch-state'
 import { SHEET } from '@renderer/features/shell/sheet'
 import { SidePanelArea } from '@renderer/features/shell/side-panel-area'
@@ -6,7 +6,15 @@ import { SplitView } from '@renderer/features/split/split-view'
 import { focusedPane } from '@renderer/features/split/layout'
 import { useEntry } from '@renderer/lib/features'
 import { cn } from '@renderer/lib/utils'
-import { showProjects } from '@renderer/stores/git'
+import { loadProjectRepositories, showProjects, useGitStore } from '@renderer/stores/git'
+import {
+  findProjectForRepoPath,
+  isPathWithinRepo,
+  isSingleRootRepoProject,
+  needsRepositorySummaries,
+  resolveActiveRepository,
+  sameRepoPath,
+} from '@renderer/stores/project-repos'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
 import {
   paneProjectPath,
@@ -24,6 +32,8 @@ const OverviewPage = lazy(() => import('@renderer/features/overview/overview-pag
 const UsagePage = lazy(() => import('@renderer/features/usage/usage-page'))
 const RoutinesPage = lazy(() => import('@renderer/features/routines/routines-page'))
 const RoutinePage = lazy(() => import('@renderer/features/routines/routine-page'))
+const BotWorkbench = lazy(() => import('@renderer/features/bots/bot-workbench'))
+const BotEditorPage = lazy(() => import('@renderer/features/bots/bot-editor'))
 const ArtifactsPage = lazy(() => import('@renderer/features/artifacts/artifacts-page'))
 const ArtifactViewer = lazy(() => import('@renderer/features/artifacts/artifact-viewer'))
 const MarketplacePage = lazy(() => import('@renderer/features/marketplace/marketplace-page'))
@@ -43,23 +53,60 @@ export function MainArea() {
   const layout = useViewStore((s) => s.layout)
   const paths = useViewStore((s) => shownProjects(s, projects))
   const shownSessions = useViewStore((s) => shownLayoutSessions(s).join('\n'))
+  const selectedRepos = useGitStore((s) => s.selectedRepo)
   // The worktrees the sessions in view work in, which their panels follow.
   const worktrees = useSessionsStore((s) =>
     shownSessions
       .split('\n')
       .flatMap((id) => {
-        const path = s.byId[id]?.worktree?.path
-        return path ? [path] : []
+        const wt = s.byId[id]?.worktree
+        if (!wt?.path) return []
+        if (wt.repositories && wt.repositories.length > 0) {
+          const picked = selectedRepos[wt.path]
+          const matched = picked
+            ? wt.repositories.find((entry) => sameRepoPath(entry.path, picked))
+            : undefined
+          if (matched) return [matched.path]
+          const cwd = wt.cwd ?? wt.path
+          const cwdRepo = wt.repositories.find((entry) => isPathWithinRepo(cwd, entry.path))
+          return [cwdRepo?.path ?? wt.repositories[0]!.path]
+        }
+        return [wt.path]
       })
       .join('\n'),
   )
   const focused = focusedPane(layout).view
   const focusedFolder = useSessionFolder(focused.kind === 'session' ? focused.sessionId : null)
+  const repositories = useGitStore((s) => s.repositories)
   const taskFolder = useTasksStore((s) => {
     if (main.kind !== 'task') return null
     const task = s.summaries[main.taskId]
     return task ? (task.worktreePath ?? task.projectPath) : null
   })
+
+  // Stable key of sidebar-visible multi-repo projects so summaries load once on discovery/change.
+  const multiRepoSignature = useMemo(
+    () =>
+      activeProjects(projects)
+        .filter((project) => needsRepositorySummaries(project))
+        .map((project) => {
+          const repos = (project.repositories ?? [])
+            .filter((r) => r.git && !r.missing)
+            .map((r) => r.path)
+            .join(',')
+          return `${project.path}\0${repos}`
+        })
+        .join('\n'),
+    [projects],
+  )
+
+  useEffect(() => {
+    if (!multiRepoSignature) return
+    for (const line of multiRepoSignature.split('\n')) {
+      const projectPath = line.slice(0, line.indexOf('\0'))
+      if (projectPath) void loadProjectRepositories(projectPath).catch(() => {})
+    }
+  }, [multiRepoSignature])
 
   // Huli: and each further folder of those projects, which their trays and Files panes show.
   const further = useProjectsStore((s) =>
@@ -75,11 +122,29 @@ export function MainArea() {
       : '',
   )
 
-  // Every project or worktree a pane in view works in keeps its git status live.
+  // Every shown project's active repository (and any worktree) keeps its git status live.
+  // Non-selected sub-repositories are not watched to keep resource usage bounded.
   useEffect(() => {
-    const folders = [paths, worktrees, further].filter(Boolean).join('\n')
-    showProjects(folders ? [...new Set(folders.split('\n'))] : [])
-  }, [paths, worktrees, further])
+    const rawPaths = [paths, worktrees].filter(Boolean).join('\n')
+    const rawList = rawPaths ? [...new Set(rawPaths.split('\n'))] : []
+    const resolved: string[] = []
+    for (const folder of rawList) {
+      const project = findProjectForRepoPath(projects, folder)
+      if (!project || isSingleRootRepoProject(project)) {
+        resolved.push(folder)
+        continue
+      }
+      const active = resolveActiveRepository({
+        project,
+        summaries: repositories[project.path],
+        sessionFolder: sameRepoPath(folder, project.path) ? focusedFolder : folder,
+        selectedRepo: selectedRepos[project.path],
+      })
+      if (active) resolved.push(active)
+    }
+    // Huli: the further folders too, whose branches the composer's tray shows.
+    showProjects([...new Set([...resolved, ...(further ? further.split('\n') : [])])])
+  }, [paths, worktrees, further, projects, repositories, selectedRepos, focusedFolder])
 
   // Huli: a page whose feature Settings > Features turned off gives way to the Overview.
   const routinesOn = useEntry('page.routines')
@@ -128,6 +193,26 @@ export function MainArea() {
           <RoutinePage
             key={main.routineId ?? `new:${main.example ?? ''}`}
             routineId={main.routineId}
+            example={main.example ?? null}
+          />
+        </Suspense>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'bot') {
+    return (
+      <Suspense fallback={<PageSheet>{null}</PageSheet>}>
+        <BotWorkbench key={main.botId} botId={main.botId} />
+      </Suspense>
+    )
+  }
+  if (main.kind === 'bot-edit') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <BotEditorPage
+            key={main.botId ?? `new:${main.example ?? ''}`}
+            botId={main.botId}
             example={main.example ?? null}
           />
         </Suspense>

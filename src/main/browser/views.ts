@@ -90,7 +90,7 @@ export const DEFAULT_BOUNDS: BrowserBounds = { x: 0, y: 0, width: 1280, height: 
 export const NAVIGATION_TIMEOUT_MS = 30_000
 
 /** How long a screenshot for a message may take before it gives up. */
-const CAPTURE_MS = 10_000
+export const CAPTURE_TIMEOUT_MS = 10_000
 
 /** How long the overlay stays after the turn ended, while its light and pill leave. */
 const OVERLAY_LEAVE_MS = 480
@@ -104,6 +104,12 @@ const COVER_TRIES = 6
 
 /** How long a still of a page may take; a page that draws no frame gets no cover. */
 const STILL_MS = 500
+
+/** 解冻恢复可见前等待合成器产出首个有效帧的最长时限（毫秒），超时后降级直接显示以避免阻塞。 */
+export const THAW_FRAME_TIMEOUT_MS = 120
+
+/** 恢复可见后等待页面提交一帧绘制再通知渲染进程移除静态截图的最长时限（毫秒）。 */
+export const THAW_PAINT_TIMEOUT_MS = 48
 
 /** How long a page may take to confirm its size before what waits on it goes on. */
 const SIZE_MS = 2_000
@@ -122,6 +128,14 @@ export interface AgentTabInfo {
   released: boolean
   by: 'agent' | 'user'
   usable: boolean
+}
+
+/** Controls timeout and cancellation for a screenshot run through `BrowserViews.steady`. */
+export interface SteadyOptions {
+  /** Bounded time limit for the capture; when exceeded, cover and stalled CDP state are recovered. */
+  timeoutMs?: number
+  /** Aborts the capture immediately when the caller's tool call times out or is cancelled. */
+  signal?: AbortSignal
 }
 
 /** The viewport mode chosen for a tab: native pane fill, responsive desktop, or a fixed device size. */
@@ -165,6 +179,8 @@ interface Tab {
   sizing: Promise<void> | null
   /** Huli: what it emulates (browser_emulate), which its page gets again when made anew. */
   emulation: BrowserEmulation
+  /** Active frame-subscription listeners shared by thaw warmup and hidden-view screenshots. */
+  frameSubscribers: Set<() => void>
   /** Whether element annotation mode is active on this tab. */
   annotating: boolean
   /** Random token validating CDP binding messages from the active annotation overlay. */
@@ -188,9 +204,26 @@ function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
 }
 
+function abortReason(signal?: AbortSignal): unknown {
+  return signal?.reason ?? new Error('aborted')
+}
+
 /** What a page's view shows now, or null when it cannot be read in time. */
 function stillOf(contents: WebContents): Promise<Electron.NativeImage | null> {
-  return Promise.race([contents.capturePage().catch(() => null), delay(STILL_MS).then(() => null)])
+  return new Promise((resolve) => {
+    let settled = false
+    const finish = (image: Electron.NativeImage | null): void => {
+      if (settled) return
+      settled = true
+      clearTimeout(timer)
+      resolve(image)
+    }
+    const timer = setTimeout(() => finish(null), STILL_MS)
+    void contents
+      .capturePage()
+      .then((image) => finish(image))
+      .catch(() => finish(null))
+  })
 }
 
 interface Browser {
@@ -201,6 +234,14 @@ interface Browser {
   framed: boolean
   shown: boolean
   frozen: boolean
+  /** 当前会话是否处于 Agent 驱动态（用于配合冻结状态统一同步后台节流策略）。 */
+  driving: boolean
+  /** 单调递增的冻结/解冻操作序号，用于取消并发 freeze/thaw 或面板/标签切换时的过期异步流程。 */
+  freezeOp: number
+  /** 最近一次成功冻结捕获的截图 dataURL，供解冻中途被再次冻结时直接复用。 */
+  frozenStill: string | null
+  /** 中断正在等待新帧或绘制确认的解冻流程。 */
+  abortThaw: (() => void) | null
   /** The session's agent, as the pane names it, for the overlay's pill. */
   agent: ControlAgent | null
   /** Huli: the partition its pages use, chosen with its first page until its last one closes. */
@@ -271,6 +312,8 @@ export interface BrowserViewsDeps {
   systemLocale?: string
   /** A tab's web contents is ready, before its first navigation starts. */
   created?(tabId: string, contents: WebContents, sessionId: string): void
+  /** A tab's debugger was detached and reattached to recover a stalled CDP command; re-enable domains without re-binding listeners. */
+  reattached?(tabId: string, contents: WebContents): void
   /** A tab's web contents is gone: its next one starts afresh. */
   closed?(tabId: string): void
   /** The agent's tab crashed or stopped responding: a call waiting on it fails with `message`. */
@@ -673,8 +716,11 @@ export class BrowserViews {
     callId: number,
     waiting: ((waiting: boolean) => void) | null,
   ): void {
-    if (!waiting) this.originWaits.delete(sessionId)
-    else this.originWaits.set(sessionId, { callId, waiting })
+    if (!waiting) {
+      if (this.originWaits.get(sessionId)?.callId === callId) this.originWaits.delete(sessionId)
+    } else {
+      this.originWaits.set(sessionId, { callId, waiting })
+    }
   }
 
   /** The pane's or the card's answer to a new origin; both show the one request. */
@@ -743,12 +789,17 @@ export class BrowserViews {
     for (const other of this.browsers.values()) {
       if (other !== browser && other.shown) {
         other.shown = false
+        other.frozen = false
+        this.cancelFreeze(other)
+        this.syncThrottling(other)
         this.disableBrowserAnnotate(other)
         this.present(other)
       }
     }
     browser.shown = true
     browser.frozen = false
+    this.cancelFreeze(browser)
+    this.syncThrottling(browser)
     this.present(browser)
     this.emit(browser)
     this.syncOverlay()
@@ -759,6 +810,8 @@ export class BrowserViews {
     if (!browser) return
     browser.shown = false
     browser.frozen = false
+    this.cancelFreeze(browser)
+    this.syncThrottling(browser)
     this.disableBrowserAnnotate(browser)
     this.present(browser)
     this.syncOverlay()
@@ -773,6 +826,8 @@ export class BrowserViews {
     if (browser) {
       browser.shown = false
       browser.frozen = false
+      this.cancelFreeze(browser)
+      this.syncThrottling(browser)
       this.disableBrowserAnnotate(browser)
       this.present(browser)
     }
@@ -788,6 +843,8 @@ export class BrowserViews {
   close(sessionId: string): void {
     const browser = this.browsers.get(sessionId)
     if (!browser) return
+    browser.frozen = false
+    this.cancelFreeze(browser)
     this.disableBrowserAnnotate(browser, false)
     for (const tab of this.tabsOf(browser)) this.dropTab(tab)
     browser.strip.clear()
@@ -804,8 +861,10 @@ export class BrowserViews {
   newTab(sessionId: string): string | null {
     const browser = this.browser(sessionId)
     if (browser.strip.size >= MAX_SESSION_TABS) return null
+    this.cancelFreeze(browser)
     this.disableBrowserAnnotate(browser)
     const tab = this.addTab(browser, { select: true, agent: false })
+    this.syncThrottling(browser)
     this.present(browser)
     this.emit(browser)
     this.syncOverlay()
@@ -816,6 +875,8 @@ export class BrowserViews {
   selectTab(sessionId: string, tabId: string): void {
     const browser = this.browsers.get(sessionId)
     if (!browser?.strip.select(tabId)) return
+    this.cancelFreeze(browser)
+    this.syncThrottling(browser)
     this.disableBrowserAnnotate(browser)
     this.present(browser)
     this.emit(browser)
@@ -827,6 +888,8 @@ export class BrowserViews {
     const browser = this.browsers.get(sessionId)
     if (!browser?.strip.has(tabId)) return
     if (browser.strip.size === 1) return this.close(sessionId)
+    const wasSelected = browser.strip.selected === tabId
+    if (wasSelected) this.cancelFreeze(browser)
     const wasAgent = browser.strip.agent === tabId
     const tab = this.tabs.get(tabId)
     if (tab) {
@@ -834,6 +897,7 @@ export class BrowserViews {
       this.dropTab(tab)
     }
     browser.strip.remove(tabId)
+    this.syncThrottling(browser)
     this.disableBrowserAnnotate(browser)
     if (wasAgent && browser.strip.agent === null) {
       this.deps.agentTabClosed?.(sessionId)
@@ -894,6 +958,8 @@ export class BrowserViews {
         : null
     if (match) {
       if (browser.strip.select(match.id)) {
+        this.cancelFreeze(browser)
+        this.syncThrottling(browser)
         this.disableBrowserAnnotate(browser)
         this.present(browser)
         this.emit(browser)
@@ -912,6 +978,8 @@ export class BrowserViews {
           : (this.tabsOf(browser).findLast((tab) => !this.holdsInput(tab)) ?? selected)
       if (!fallback) return
       if (browser.strip.select(fallback.id)) {
+        this.cancelFreeze(browser)
+        this.syncThrottling(browser)
         this.disableBrowserAnnotate(browser)
         this.present(browser)
       }
@@ -919,8 +987,10 @@ export class BrowserViews {
       this.syncOverlay()
       return
     }
+    this.cancelFreeze(browser)
     this.disableBrowserAnnotate(browser)
     const tab = this.addTab(browser, { select: true, agent: false })
+    this.syncThrottling(browser)
     this.present(browser)
     this.open(tab, url)
     this.syncOverlay()
@@ -948,9 +1018,8 @@ export class BrowserViews {
   setDriving(sessionId: string, driving: boolean): void {
     const browser = this.browsers.get(sessionId)
     if (!browser) return
-    for (const tab of this.tabsOf(browser)) {
-      this.contentsOf(tab)?.setBackgroundThrottling(!driving)
-    }
+    browser.driving = driving
+    this.syncThrottling(browser)
   }
 
   /**
@@ -1071,20 +1140,121 @@ export class BrowserViews {
   }
 
   /**
-   * Runs a screenshot of a tab's page. Chromium draws a page of a fixed size unscaled for a moment
-   * to capture it, so while the page's overlay covers it, the overlay draws a still of it
-   * meanwhile. Only another page's view draws over a page's view, and the overlay is one.
+   * Runs a screenshot of a tab's page with bounded timeout/cancellation and compositor recovery.
+   * Hidden views subscribe to frames temporarily so Chromium's compositor produces a surface frame
+   * instead of stalling `Page.captureScreenshot`, and emulated visible views are masked with a
+   * still on the overlay while Chromium briefly draws unscaled.
    */
-  async steady<T>(tabId: string, capture: () => Promise<T>): Promise<T> {
+  async steady<T>(tabId: string, capture: () => Promise<T>, options?: SteadyOptions): Promise<T> {
     const tab = this.tabs.get(tabId)
-    if (!tab || !tab.told) return capture()
-    await this.coverPage(tab)
+    if (!tab) return capture()
+    const signal = options?.signal
+    if (signal?.aborted) throw abortReason(signal)
+
+    const timeoutMs = options?.timeoutMs
+    const startedAt = timeoutMs !== undefined ? Date.now() : 0
+    // Hidden views (sidebar closed, another tab/session shown, frozen, or hidden window) do not
+    // pump compositor frames on macOS Chromium unless a frame subscription holds a capturer ref.
+    let releaseFrames: (() => void) | null = null
+    if (!this.isShown(tab) || !this.isWindowVisible()) {
+      releaseFrames = this.subscribeFrames(tab)
+      this.invalidateTab(tab)
+    }
+
+    let covered = false
+    let cleaned = false
+    const cleanup = (kind: 'ok' | 'error' | 'stalled'): void => {
+      if (cleaned) return
+      cleaned = true
+      releaseFrames?.()
+      releaseFrames = null
+      if (kind === 'ok') {
+        // The capture ends by putting back the scale it began with, which a resize may have changed.
+        if (tab.told) this.size(tab, true)
+        if (covered) void this.uncover(tab)
+        return
+      }
+      // On failure, timeout, or abort, drop the still cover immediately instead of polling capturePage.
+      if (covered) this.dropCover(tab.id)
+      if (kind === 'stalled') {
+        this.recoverStalledDebugger(tab)
+      } else {
+        if (tab.told) this.size(tab, 'afresh')
+        this.invalidateTab(tab)
+      }
+    }
+
     try {
-      return await capture()
-    } finally {
-      // The capture ends by putting back the scale it began with, which a resize may have changed.
-      this.size(tab, true)
-      void this.uncover(tab)
+      if (tab.told) covered = await this.coverPage(tab)
+      if (signal?.aborted) {
+        cleanup('error')
+        throw abortReason(signal)
+      }
+      const remainingMs =
+        timeoutMs !== undefined ? Math.max(0, timeoutMs - (Date.now() - startedAt)) : undefined
+      if (remainingMs !== undefined && remainingMs === 0) {
+        cleanup('error')
+        throw new Error('timed out')
+      }
+
+      let captureSettled = false
+      const pending = Promise.resolve().then(capture)
+      // Suppress unhandled rejections if the underlying CDP command rejects after abort/timeout.
+      void pending.catch(() => {})
+
+      return await new Promise<T>((resolve, reject) => {
+        let done = false
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const detach = (): void => {
+          if (timer) clearTimeout(timer)
+          signal?.removeEventListener('abort', onAbort)
+        }
+        const onAbort = (): void => {
+          if (done) return
+          done = true
+          detach()
+          // Run recovery synchronously before rejecting so follow-up calls see a healthy debugger.
+          cleanup(captureSettled ? 'error' : 'stalled')
+          reject(abortReason(signal))
+        }
+        if (signal) {
+          if (signal.aborted) {
+            onAbort()
+            return
+          }
+          signal.addEventListener('abort', onAbort, { once: true })
+        }
+        if (remainingMs !== undefined) {
+          timer = setTimeout(() => {
+            if (done) return
+            done = true
+            detach()
+            cleanup('stalled')
+            reject(new Error('timed out'))
+          }, remainingMs)
+        }
+        pending.then(
+          (value) => {
+            captureSettled = true
+            if (done) return
+            done = true
+            detach()
+            cleanup('ok')
+            resolve(value)
+          },
+          (error) => {
+            captureSettled = true
+            if (done) return
+            done = true
+            detach()
+            cleanup('error')
+            reject(error)
+          },
+        )
+      })
+    } catch (error) {
+      cleanup('error')
+      throw error
     }
   }
 
@@ -1117,7 +1287,10 @@ export class BrowserViews {
   agentNewTab(sessionId: string): string | null {
     const browser = this.browser(sessionId)
     if (browser.strip.size >= MAX_SESSION_TABS) return null
-    const tab = this.addTab(browser, { select: this.following(browser), agent: true })
+    const select = this.following(browser)
+    if (select) this.cancelFreeze(browser)
+    const tab = this.addTab(browser, { select, agent: true })
+    this.syncThrottling(browser)
     this.present(browser)
     this.emit(browser)
     this.syncOverlay()
@@ -1132,9 +1305,11 @@ export class BrowserViews {
     const follow = this.following(browser)
     browser.strip.setAgent(tabId)
     if (follow) {
+      this.cancelFreeze(browser)
       this.disableBrowserAnnotate(browser)
       browser.strip.select(tabId)
     }
+    this.syncThrottling(browser)
     this.syncDesktopFreeze(browser)
     this.present(browser)
     this.emit(browser)
@@ -1295,13 +1470,35 @@ export class BrowserViews {
   async freeze(sessionId: string): Promise<string | null> {
     const browser = this.browsers.get(sessionId)
     const tab = browser ? this.selectedTab(browser) : null
-    if (!browser || !tab?.view || !browser.shown || browser.frozen) return null
-    const image = await tab.view.webContents.capturePage()
-    if (image.isEmpty()) return null
+    const contents = this.contentsOf(tab)
+    if (!browser || !tab?.view || !contents || !browser.shown) return null
+    // 若正在解冻过程中再次收到冻结请求，立即取消在途解冻并复用尚未释放的静态截图。
+    if (browser.frozen) {
+      browser.freezeOp += 1
+      this.abortPendingThaw(browser)
+      return browser.frozenStill
+    }
+    const op = ++browser.freezeOp
+    this.abortPendingThaw(browser)
+    const image = await stillOf(contents)
+    if (!image || image.isEmpty()) return null
+    // 截屏异步期间若发生了 thaw / hide / close / tab 切换或页面销毁，直接丢弃本次冻结。
+    if (
+      browser.freezeOp !== op ||
+      !browser.shown ||
+      this.selectedTab(browser) !== tab ||
+      this.contentsOf(tab) !== contents
+    ) {
+      return null
+    }
+    const still = image.toDataURL()
     browser.frozen = true
+    browser.frozenStill = still
+    // 短暂覆盖冻结期间关闭当前标签的后台节流，减少恢复可见时的合成器唤醒延迟。
+    this.syncThrottling(browser)
     this.present(browser)
     this.syncOverlay()
-    return image.toDataURL()
+    return still
   }
 
   /**
@@ -1315,31 +1512,131 @@ export class BrowserViews {
     const contents = this.contentsOf(tab)
     if (!browser?.shown || browser.frozen || !tab || !contents) return null
     if (contents.isCrashed() || !contents.getURL() || !contents.debugger.isAttached()) return null
-    let timer: NodeJS.Timeout | undefined
     try {
-      const shot = (await Promise.race([
-        this.steady(tab.id, () =>
-          contents.debugger.sendCommand('Page.captureScreenshot', { format: 'png' }),
-        ),
-        new Promise<never>((_, reject) => {
-          timer = setTimeout(() => reject(new Error('timed out')), CAPTURE_MS)
-        }),
-      ])) as { data: string }
+      const shot = (await this.steady(
+        tab.id,
+        () =>
+          contents.debugger.sendCommand('Page.captureScreenshot', {
+            format: 'png',
+            fromSurface: true,
+          }),
+        { timeoutMs: CAPTURE_TIMEOUT_MS },
+      )) as { data: string }
       return Buffer.from(shot.data, 'base64')
     } catch (error) {
       log.warn(`Could not capture a page: ${(error as Error).message}`)
       return null
-    } finally {
-      clearTimeout(timer)
     }
   }
 
-  thaw(sessionId: string): void {
+  async thaw(sessionId: string): Promise<void> {
     const browser = this.browsers.get(sessionId)
     if (!browser) return
-    browser.frozen = false
-    this.present(browser)
-    this.syncOverlay()
+    const op = ++browser.freezeOp
+    this.abortPendingThaw(browser)
+    if (!browser.frozen) {
+      browser.frozenStill = null
+      this.syncThrottling(browser)
+      return
+    }
+    const tab = this.selectedTab(browser)
+    const contents = this.contentsOf(tab)
+    const shouldWarm =
+      browser.shown &&
+      browser.framed &&
+      tab?.view != null &&
+      contents !== null &&
+      !contents.isCrashed()
+
+    if (!shouldWarm) {
+      browser.frozen = false
+      browser.frozenStill = null
+      this.syncThrottling(browser)
+      this.present(browser)
+      this.syncOverlay()
+      return
+    }
+
+    let releaseFrames: (() => void) | null = null
+    const endSubscription = (): void => {
+      const release = releaseFrames
+      releaseFrames = null
+      release?.()
+    }
+
+    try {
+      // Hold a shared frame subscription while the view stays hidden under the renderer still
+      // so Chromium composites a fresh GPU frame before `setVisible(true)`.
+      await new Promise<void>((resolve) => {
+        let settled = false
+        const finish = (): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          if (browser.abortThaw === finish) browser.abortThaw = null
+          resolve()
+        }
+        const timer = setTimeout(finish, THAW_FRAME_TIMEOUT_MS)
+        browser.abortThaw = finish
+
+        let hasSignal = false
+        releaseFrames = this.subscribeFrames(tab, finish)
+        if (releaseFrames) hasSignal = true
+        this.invalidateTab(tab)
+        // Static pages may not emit a new frame immediately; sample 1x1 to confirm surface readiness.
+        if (typeof contents.capturePage === 'function') {
+          hasSignal = true
+          void contents
+            .capturePage({ x: 0, y: 0, width: 1, height: 1 })
+            .then((image) => {
+              if (!image.isEmpty()) finish()
+            })
+            .catch(() => {})
+        }
+        if (!hasSignal) finish()
+      })
+
+      // Abort reveal if freeze / hide / close / tab switch intervened during warmup.
+      if (browser.freezeOp !== op) return
+
+      // Show the view before releasing the frame subscription so the GPU surface hands off cleanly.
+      browser.frozen = false
+      browser.frozenStill = null
+      this.syncThrottling(browser)
+      this.present(browser)
+      this.syncOverlay()
+    } finally {
+      endSubscription()
+    }
+
+    // 视图可见后再等待页面提交一帧绘制（受短超时保护），确保原生画面已上屏后渲染进程才撤掉 .kp-view__still。
+    if (
+      browser.freezeOp === op &&
+      !contents.isDestroyed() &&
+      !contents.isCrashed() &&
+      !tab.loading &&
+      !(typeof contents.isLoading === 'function' && contents.isLoading()) &&
+      typeof contents.executeJavaScript === 'function'
+    ) {
+      await new Promise<void>((resolve) => {
+        let settled = false
+        const finish = (): void => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          if (browser.abortThaw === finish) browser.abortThaw = null
+          resolve()
+        }
+        const timer = setTimeout(finish, THAW_PAINT_TIMEOUT_MS)
+        browser.abortThaw = finish
+        void contents
+          .executeJavaScript('new Promise((r) => requestAnimationFrame(() => r(true)))', false)
+          .then(
+            () => finish(),
+            () => finish(),
+          )
+      })
+    }
   }
 
   /**
@@ -1378,11 +1675,29 @@ export class BrowserViews {
     }
   }
 
+  /** Closes every open browser across all sessions (for example once the last app window closes). */
+  closeAll(): void {
+    for (const [sessionId, browser] of [...this.browsers]) {
+      browser.frozen = false
+      this.cancelFreeze(browser)
+      this.disableBrowserAnnotate(browser, false)
+      for (const tab of this.tabsOf(browser)) this.dropTab(tab)
+      browser.strip.clear()
+      this.origins.close(sessionId)
+      this.browsers.delete(sessionId)
+      this.deps.ended?.(sessionId)
+      this.deps.removed?.(sessionId)
+    }
+    this.syncOverlay()
+  }
+
   /** Closes the browser of every session that no longer exists in the renderer's list. */
   setSessions(sessionIds: readonly string[]): void {
     const live = new Set(sessionIds)
     for (const [sessionId, browser] of this.browsers) {
       if (live.has(sessionId)) continue
+      browser.frozen = false
+      this.cancelFreeze(browser)
       for (const tab of this.tabsOf(browser)) this.dropTab(tab)
       this.consents.get(sessionId)?.settle('deny')
       browser.downloadAsk?.settle(false)
@@ -1407,6 +1722,10 @@ export class BrowserViews {
         framed: false,
         shown: false,
         frozen: false,
+        driving: false,
+        freezeOp: 0,
+        frozenStill: null,
+        abortThaw: null,
         agent: null,
         profile: null,
         downloadAsk: null,
@@ -1414,6 +1733,31 @@ export class BrowserViews {
       this.browsers.set(sessionId, browser)
     }
     return browser
+  }
+
+  /** 中断当前挂起的解冻等待回调（不改动 freezeOp）。 */
+  private abortPendingThaw(browser: Browser): void {
+    const abort = browser.abortThaw
+    browser.abortThaw = null
+    abort?.()
+  }
+
+  /** 递增操作序号并终止当前会话在途的异步冻结/解冻流程，同时清理缓存的静态截图。 */
+  private cancelFreeze(browser: Browser): void {
+    browser.freezeOp += 1
+    browser.frozenStill = null
+    this.abortPendingThaw(browser)
+  }
+
+  /** 统一同步会话内各标签的后台节流：Agent 驱动态或当前显示标签处于临时覆盖冻结时保持非节流。 */
+  private syncThrottling(browser: Browser): void {
+    const driving =
+      browser.driving || (this.deps.control?.(browser.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
+    const selectedId = browser.strip.selected
+    for (const tab of this.tabsOf(browser)) {
+      const keepWarm = driving || (browser.shown && browser.frozen && tab.id === selectedId)
+      this.contentsOf(tab)?.setBackgroundThrottling(!keepWarm)
+    }
   }
 
   private tabsOf(browser: Browser): Tab[] {
@@ -1470,6 +1814,7 @@ export class BrowserViews {
       told: null,
       sizing: null,
       emulation: NO_EMULATION,
+      frameSubscribers: new Set(),
       annotating: false,
       annotateToken: null,
       annotateContextId: null,
@@ -1724,8 +2069,12 @@ export class BrowserViews {
     }
     this.deps.created?.(tab.id, view.webContents, tab.sessionId)
     this.syncOverlay()
-    const driving = (this.deps.control?.(tab.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
-    view.webContents.setBackgroundThrottling(!driving)
+    // Huli: the session's browser is made above, so it is always there.
+    this.syncThrottling(browser)
+    if (!browser.strip.tabs.some((entry) => entry.id === tab.id)) {
+      const driving = (this.deps.control?.(tab.sessionId) ?? IDLE_CONTROL).kind !== 'idle'
+      view.webContents.setBackgroundThrottling(!driving)
+    }
     return view
   }
 
@@ -1953,21 +2302,139 @@ export class BrowserViews {
     tab.sizing = sent
   }
 
+  /** Whether the host window can currently present native browser views. */
+  private isWindowVisible(): boolean {
+    const window = this.deps.window()
+    if (!window || window.isDestroyed()) return false
+    if (typeof window.isVisible === 'function' && !window.isVisible()) return false
+    if (typeof window.isMinimized === 'function' && window.isMinimized()) return false
+    return true
+  }
+
+  /** Requests a repaint from Chromium's compositor when supported by the tab's webContents. */
+  private invalidateTab(tab: Tab): void {
+    const contents = this.contentsOf(tab)
+    if (!contents || typeof contents.invalidate !== 'function') return
+    try {
+      contents.invalidate()
+    } catch {
+      // Ignore views that do not support explicit invalidation or are tearing down.
+    }
+  }
+
+  /**
+   * Acquires a reference-counted frame subscription on `tab` so concurrent thaw warmups and
+   * hidden-view screenshots share one `beginFrameSubscription` without clobbering each other.
+   * Returns a release callback, or null when the tab cannot subscribe.
+   */
+  private subscribeFrames(tab: Tab, onFrame?: () => void): (() => void) | null {
+    const contents = this.contentsOf(tab)
+    if (!contents || typeof contents.beginFrameSubscription !== 'function') return null
+    const listener = onFrame ?? (() => {})
+    const first = tab.frameSubscribers.size === 0
+    tab.frameSubscribers.add(listener)
+    if (first) {
+      try {
+        contents.beginFrameSubscription(true, () => {
+          for (const subscriber of [...tab.frameSubscribers]) subscriber()
+        })
+      } catch {
+        tab.frameSubscribers.delete(listener)
+        return null
+      }
+    }
+    let active = true
+    return () => {
+      if (!active) return
+      active = false
+      tab.frameSubscribers.delete(listener)
+      if (tab.frameSubscribers.size === 0 && !contents.isDestroyed()) {
+        try {
+          contents.endFrameSubscription()
+        } catch {
+          // Ignore teardown errors when the view is already destroyed or unsubscribed.
+        }
+      }
+    }
+  }
+
+  /**
+   * Recovers a tab whose `Page.captureScreenshot` stalled past its timeout: detaching and
+   * reattaching the debugger cancels Chromium's in-flight `PageHandler::CaptureScreenshot`
+   * callback and compositor/emulation lock, then re-enables CDP domains and re-applies metrics
+   * afresh without duplicating `debugger.on('message')` listeners.
+   */
+  private recoverStalledDebugger(tab: Tab): void {
+    const contents = this.contentsOf(tab)
+    if (!contents || contents.isCrashed()) return
+    const debuggerSession = contents.debugger
+    if (debuggerSession.isAttached() && typeof debuggerSession.detach === 'function') {
+      if (tab.annotating || tab.annotateToken !== null) void this.disableAnnotate(tab, false)
+      try {
+        debuggerSession.detach()
+      } catch (error) {
+        log.warn(`Could not detach stalled page debugger: ${(error as Error).message}`)
+      }
+      if (!debuggerSession.isAttached()) {
+        try {
+          debuggerSession.attach('1.3')
+        } catch (error) {
+          log.warn(`Could not reattach page debugger: ${(error as Error).message}`)
+          this.invalidateTab(tab)
+          return
+        }
+      }
+      // Electron preserves existing `message` listeners across detach/attach; only re-enable domains.
+      void debuggerSession.sendCommand('Page.enable').catch(() => {})
+      this.deps.reattached?.(tab.id, contents)
+      // Detach clears Chromium-side device metrics, touch, and mobile UA overrides.
+      tab.told = null
+      this.size(tab, 'afresh')
+      // Huli: and what the tab emulates (browser_emulate), which goes on again as on a page made anew.
+      if (emulating(tab.emulation)) {
+        void applyEmulation(
+          (method, params) => contents.debugger.sendCommand(method, params),
+          NO_EMULATION,
+          tab.emulation,
+          stripElectronUserAgent(contents.session.getUserAgent()),
+          true,
+        )
+          .then(() =>
+            this.viewportOf(tab)?.mobile ? this.sendDeviceCommands(tab, contents) : null,
+          )
+          .catch((error: unknown) => {
+            log.warn(`Could not emulate on a page again: ${(error as Error).message}`)
+          })
+      }
+    } else if (tab.told) {
+      this.size(tab, 'afresh')
+    }
+    this.invalidateTab(tab)
+  }
+
   /** Has the tab's overlay draw a still of its page over it, while the overlay covers the page. */
-  private async coverPage(tab: Tab): Promise<void> {
+  private async coverPage(tab: Tab): Promise<boolean> {
     const reuse = (): boolean => {
       if (!this.cover) return false
-      if (this.cover.tabId === tab.id) this.cover.uses += 1
-      return true
+      if (this.cover.tabId === tab.id) {
+        this.cover.uses += 1
+        return true
+      }
+      return false
     }
     const contents = this.contentsOf(tab)
-    if (reuse() || !contents || !this.overlay.covers(contents)) return
+    if (reuse()) return true
+    if (this.cover || !contents || !this.overlay.covers(contents)) return false
     const image = await stillOf(contents)
     // The page may have gone, or the overlay left it, while it was captured.
-    if (!image || image.isEmpty() || reuse()) return
-    if (this.contentsOf(tab) !== contents || !this.overlay.covers(contents)) return
+    if (!image || image.isEmpty()) return false
+    if (reuse()) return true
+    if (this.cover || this.contentsOf(tab) !== contents || !this.overlay.covers(contents)) {
+      return false
+    }
     this.cover = { tabId: tab.id, bitmap: image.toBitmap(), uses: 1 }
     await this.overlay.showStill(image.toDataURL())
+    return this.cover?.tabId === tab.id
   }
 
   /**
@@ -2008,6 +2475,7 @@ export class BrowserViews {
       this.overlayTab = null
     }
     this.dropCover(tab.id)
+    tab.frameSubscribers.clear()
     const view = tab.view
     tab.view = null
     tab.loading = false
@@ -2173,6 +2641,8 @@ export class BrowserViews {
     contents.on('render-process-gone', (_event, details) => {
       // A page closed on purpose is gone before its renderer.
       if (tab.view?.webContents !== contents) return
+      const browser = this.browsers.get(tab.sessionId)
+      if (browser && browser.strip.selected === tab.id) this.abortPendingThaw(browser)
       log.warn(`A page's renderer is gone: ${details.reason} (${details.exitCode})`)
       fail('crashed', 'The page crashed.')
     })
@@ -2249,6 +2719,8 @@ export class BrowserViews {
       // The view drops its contents once they are destroyed, so it is compared itself.
       if (tab.view !== view) return
       this.picker.tabGone(tab.id)
+      const browser = this.browsers.get(tab.sessionId)
+      if (browser && browser.strip.selected === tab.id) this.cancelFreeze(browser)
       const window = this.deps.window()
       if (window && !window.isDestroyed()) window.contentView.removeChildView(view)
       if (this.overlayTab === tab.id) {
@@ -2256,6 +2728,7 @@ export class BrowserViews {
         this.overlayTab = null
       }
       this.dropCover(tab.id)
+      tab.frameSubscribers.clear()
       tab.view = null
       tab.loading = false
       tab.asking = false
@@ -2673,6 +3146,7 @@ export class BrowserViews {
           void this.disableAnnotate(tab)
         }
       }
+      this.syncThrottling(browser)
       this.syncDesktopFreeze(browser)
       this.emit(browser)
     }

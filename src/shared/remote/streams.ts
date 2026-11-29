@@ -11,6 +11,12 @@ import type { PortError } from '../port-rpc'
 export const BYTES_FEATURE = 'bytes'
 
 /**
+ * A plain JSON RPC answer past this many UTF-8 bytes goes as a byte stream in chunks when the
+ * client takes `response-stream`.
+ */
+export const STREAMED_RESPONSE_BYTES = 64 * 1024
+
+/**
  * The largest upload: an attachment's file, which `attachments.add` takes from the upload folder
  * on disk. Any other request that names an upload gets its bytes read into memory, so it takes one
  * of at most `MEMORY_UPLOAD_BYTES`.

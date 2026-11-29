@@ -21,6 +21,7 @@ import type {
 import {
   AgentRequestError,
   optionAnswer,
+  RewindPointMissingError,
   type AgentConnection,
   type AgentInit,
   type ConnectionHooks,
@@ -324,6 +325,8 @@ function instructionsFor(options: SessionOptions): string | null {
     ),
     ...(options.memory ? [options.memory.text] : []),
     ...(options.role ? [options.role] : []),
+    ...(options.workspace ? [options.workspace] : []),
+    ...(options.botContext ? [options.botContext] : []),
   ]
   return parts.length > 0 ? parts.join('\n\n') : null
 }
@@ -1185,7 +1188,7 @@ export class OpenCodeConnection implements AgentConnection {
     )
     const found = same[point.occurrence - 1]
     if (found) return found.id
-    throw new AgentRequestError('agent_error', t('rewind.noPoint'))
+    throw new RewindPointMissingError(t('rewind.noPoint'))
   }
 
   async closeSession(sessionId: string): Promise<void> {

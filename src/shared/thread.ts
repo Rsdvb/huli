@@ -3,6 +3,15 @@
 
 import { isAgentId, type AgentId } from './agents'
 import { DIGEST_ITEMS_MAX, isDigestItem, type DigestItem } from './manager'
+import {
+  isBotCardFields,
+  type BotCardFields,
+  type BotChangeAction,
+  type BotChangeOutcome,
+  type BotRequestStatus,
+  type BotSessionRef,
+} from './bots'
+import type { Platform } from './platform'
 import type { LastRequest } from './model-requests'
 import type { PermissionRisk } from './risk'
 import type { PromptCacheDrop } from './prompt-cache'
@@ -59,6 +68,17 @@ import {
   type McpSwitchTarget,
 } from './mcp-switch'
 import type { TaskDeliverable, Workflow } from './workflow'
+import {
+  GENUI_FORMAT,
+  validateGenUiSpec,
+  validateGenUiState,
+  type GenUiInteraction,
+  type GenUiMode,
+  type GenUiSpec,
+  type GenUiState,
+  type GenUiStatus,
+  type GenUiSubmission,
+} from './genui'
 
 export {
   AUTO_AGENT_HARNESSES,
@@ -108,9 +128,11 @@ export interface SessionView {
   createdAt: number
   updatedAt: number
   parentId: string | null // the parent session, for sub-sessions
-  origin: 'user' | 'subagent' | 'routine' | 'task'
+  origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
   subagent: SubagentInfo | null // set when origin is 'subagent'
   routine: RoutineRef | null // set when origin is 'routine'
+  /** Owning Bot metadata when this session is a Bot main or work session. */
+  bot?: BotSessionRef | null
   queue: QueuedPrompt[] // prompts waiting for the running turn to end, oldest first
   queuePaused: boolean // after Stop, a failed turn or a restart, until the user resumes it
   /**
@@ -993,10 +1015,16 @@ export type ThreadEntry =
   | SettingsChangeEntry // Kettu's own record of an agent's change to Kettu's settings, and its answer
   | RoutineChangeEntry // Kettu's own record of an agent's change to a Routine, and its answer
   | McpChangeEntry // Kettu's own record of an agent adding or switching an MCP server, and its answer
+  | BotChangeEntry // Confirmation card for an agent proposing to create, update or delete a Bot
+  | BotDispatchEntry // Status card for a local or cross-computer session dispatched by a Bot
+  | BotHandoffEntry // Inline event row for a normal session handing work off to a Bot via @handle
   | TaskDeliveryEntry // Kettu's own record of a task this session started ending, and what it delivered
   | SecretRequestEntry // Kite's own record of an agent asking for secrets, never their values
   | ThemeChangeEntry // Kite's own record of an agent's change to the theme colors, and its undo
   | PluginDenialEntry // Kettu's own record of a plugin denying a permission request
+  | RemoteDelegationEntry // Kettu's own record of a manual cross-host delegation and its outcome
+  | GenUiEntry // In-session interactive Generative UI card rendered by the agent
+
 /**
  * Huli: why a model refused a turn: the explanation its provider gave, to show and never parse, the
  * category of the refusal, and the model; each null when the agent did not say.
@@ -1129,6 +1157,37 @@ export interface ArtifactEntry {
 }
 
 export type ArtifactAction = 'create' | 'update' | 'restore' | 'delete'
+
+/**
+ * An in-session Generative Interactive UI (GenUI) card created or updated by `render_ui`.
+ * Keeps its validated declarative spec, latest interactive state, submission record, and
+ * Markdown fallback so all platforms and replays preserve the exact card state.
+ */
+export interface GenUiEntry {
+  kind: 'genui'
+  id: string
+  format: typeof GENUI_FORMAT
+  mode: GenUiMode
+  title: string
+  interaction: GenUiInteraction
+  status: GenUiStatus
+  /** Declarative Tier-1 spec when `mode === 'spec'`. */
+  spec?: GenUiSpec
+  /** Sandboxed Tier-2 inline HTML micro-app when `mode === 'html'`. */
+  html?: string
+  /** Optional initial viewport height in px (160..680) for `mode === 'html'`. */
+  height?: number
+  /** Artifact id once promoted via `genui.promote`. */
+  artifactId?: string
+  state: GenUiState
+  initialState?: GenUiState
+  submission?: GenUiSubmission
+  fallbackMarkdown?: string
+  device?: FromDevice
+  /** The agent's entry before it, to put it back after a replay. */
+  after: string | null
+  at?: number
+}
 
 /**
  * An agent's page asked to open a new site. `decision` is null while it waits for the user, then
@@ -1493,6 +1552,50 @@ export interface TaskDeliveryEntry {
   after: string | null
 }
 
+/** Phase of a manual cross-host delegation record stored in the origin session's thread. */
+export type RemoteDelegationPhase = 'started' | 'report'
+
+/** Outcome reported back from a delegated session running on another paired computer. */
+export type RemoteDelegationOutcome = 'completed' | 'stopped' | 'failed'
+
+/**
+ * Kettu's own record of a user-initiated cross-host delegation from this session to another
+ * paired computer: written once when the target session starts (`phase: 'started'`) and once when
+ * its delegated run finishes or fails (`phase: 'report'`).
+ */
+export interface RemoteDelegationEntry {
+  kind: 'remote_delegation'
+  id: string
+  /** Shared id linking the `'started'` notice and its `'report'` outcome in this thread. */
+  delegationId: string
+  phase: RemoteDelegationPhase
+  /** Target computer id, or null when targeting the local host from a remote origin session. */
+  targetHostId: string | null
+  targetHostName: string
+  targetHostPlatform?: string
+  targetSessionId: string
+  /** Unqualified project path on the target computer, or null for No project (scratch). */
+  targetProjectPath: string | null
+  /** Project display name at delegation time, or null for No project. */
+  targetProjectName: string | null
+  targetAgentId: AgentId
+  targetAgentName: string
+  /** Target session title as known when recorded. */
+  targetTitle: string
+  /** Short preview of the confirmed task text (set on `'started'`). */
+  promptPreview?: string
+  /** Final outcome of the remote run (set on `'report'`). */
+  outcome?: RemoteDelegationOutcome
+  /** Concise summary extracted from the remote reply when available (set on `'report'`). */
+  summary?: string
+  /** Error or cancellation detail when the remote run failed or stopped (set on `'report'`). */
+  error?: string
+  /** Epoch ms when the delegation started or settled. */
+  at: number
+  /** The agent's entry before it, to put it back after a replay. */
+  after: string | null
+}
+
 /** One row an agent's change sets, as its card and line show it, in the host's words when asked. */
 export interface SettingChangeItem {
   /** The row as the settings tools name it, such as `appearance.color-mode`. */
@@ -1746,6 +1849,84 @@ export interface McpChangeEntry {
   after: string | null
 }
 
+/** Confirmation card proposed by an agent to create, update, or delete a Bot or edit ROLE.md. */
+export interface BotChangeEntry {
+  kind: 'bot_change'
+  id: string
+  action: BotChangeAction
+  /** Target Bot ID; null when proposing a new Bot. */
+  botId: string | null
+  /** Snapshot of the proposed Bot fields. */
+  bot: BotCardFields
+  /** Snapshot prior to modification or deletion for diff display. */
+  before: BotCardFields | null
+  /** Number of historical work sessions owned by the Bot (delete action only). */
+  sessions: number | null
+  /** Expiry timestamp (ms) after which an unanswered card auto-declines. */
+  expiresAt: number
+  outcome: BotChangeOutcome | null
+  device?: FromDevice
+  after: string | null
+}
+
+export type { BotChangeAction, BotChangeOutcome, BotCardFields, BotSessionRef } from './bots'
+
+/** Dispatch card inside a Bot's main conversation tracking a local or cross-computer session. */
+export interface BotDispatchEntry {
+  kind: 'bot_dispatch'
+  id: string
+  requestId: string
+  botId: string
+  title: string
+  targetHostId: string | null
+  targetHostName: string
+  targetPlatform: Platform
+  projectPath: string
+  projectName: string
+  agentId: AgentId
+  model: string | null
+  branch: string | null
+  scope: PermissionScope
+  sessionId: string | null
+  status: BotRequestStatus
+  /** Trigger source kind (e.g. main, telegram, feishu, github, routine). */
+  sourceKind?: import('./bots').BotRequestSourceKind
+  /** Human-readable external source label (e.g. repo/issue or chat title). */
+  sourceLabel?: string | null
+  /** Timestamp when the result was posted back to the external channel. */
+  repliedAt?: number | null
+  summary: string | null
+  error: string | null
+  after: string | null
+}
+
+/** Lightweight link to a Bot work request dispatched on behalf of a handoff. */
+export interface BotHandoffDispatchRef {
+  requestId: string
+  title: string
+  status: BotRequestStatus
+  sessionId: string | null
+  targetHostId: string | null
+  projectPath: string
+  projectName: string
+}
+
+/** Lightweight inline row inside a normal session showing an @Bot handoff and its summary. */
+export interface BotHandoffEntry {
+  kind: 'bot_handoff'
+  id: string
+  botId: string
+  botName: string
+  botHandle: string
+  botSessionId: string | null
+  prompt: string
+  status: 'sent' | 'completed' | 'failed'
+  summary: string | null
+  /** Optional linked work requests dispatched by the Bot while fulfilling this handoff. */
+  dispatches?: BotHandoffDispatchRef[]
+  after: string | null
+}
+
 /** What a publish or an unlisting asks the user, whether in a session's card or a dialog. */
 export type MarketPublishAsk = Omit<
   MarketPublishEntry,
@@ -1753,16 +1934,17 @@ export type MarketPublishAsk = Omit<
 >
 
 /**
- * An agent's write to Kettu's memory, at its tool call. A project write is done when it appears and
- * `undo` names the record that takes it back, null once undone; a global write is only proposed,
- * `draft` holding what would be written until the user answers.
+ * An agent's write to Kettu's memory, at its tool call. A direct project or Bot write is done when
+ * it appears and `undo` names the record that takes it back, null once undone; a global write or a
+ * confirmation-gated Bot write is only proposed, `draft` holding what would be written until the
+ * user answers.
  */
 export interface MemoryWriteEntry {
   kind: 'memory'
   id: string
   layer: MemoryLayer
   action: MemoryAction
-  /** The entry written; null for a proposed new global entry until it is accepted. */
+  /** The entry written; null for a proposed new entry until it is accepted. */
   memoryId: string | null
   title: string
   status: MemoryWriteStatus
@@ -1772,6 +1954,27 @@ export interface MemoryWriteEntry {
   device?: FromDevice
   /** The agent's entry before it, to put it back after a replay. */
   after: string | null
+}
+
+/**
+ * Whether a memory thread entry is a user-confirmation proposal (any global memory entry, or a Bot
+ * memory entry with a proposal status) rather than an immediate write step.
+ */
+export function isMemoryProposal(entry: Pick<MemoryWriteEntry, 'layer' | 'status'>): boolean {
+  return (
+    entry.layer === 'global' ||
+    entry.status === 'proposed' ||
+    entry.status === 'accepted' ||
+    entry.status === 'declined'
+  )
+}
+
+/**
+ * Whether a memory thread entry is an immediate write step (`written` or `undone` in project or
+ * Bot memory) that renders as a step card and folds into a work run.
+ */
+export function isMemoryStep(entry: Pick<MemoryWriteEntry, 'layer' | 'status'>): boolean {
+  return !isMemoryProposal(entry)
 }
 
 export type ToolKind =
@@ -3088,7 +3291,7 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
       )
     case 'memory':
       return (
-        (value.layer === 'global' || value.layer === 'project') &&
+        (value.layer === 'global' || value.layer === 'project' || value.layer === 'bot') &&
         (value.action === 'remember' || value.action === 'update' || value.action === 'forget') &&
         (value.memoryId === null || typeof value.memoryId === 'string') &&
         typeof value.title === 'string' &&
@@ -3165,12 +3368,83 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.outcome === null || isMcpChangeOutcome(value.outcome)) &&
         (value.after === null || typeof value.after === 'string')
       )
+    case 'bot_change':
+      return (
+        (value.action === 'create' ||
+          value.action === 'update' ||
+          value.action === 'delete' ||
+          value.action === 'role_edit') &&
+        (value.botId === null || typeof value.botId === 'string') &&
+        isBotCardFields(value.bot) &&
+        (value.before === null || isBotCardFields(value.before)) &&
+        (value.sessions === null || typeof value.sessions === 'number') &&
+        typeof value.expiresAt === 'number' &&
+        (value.outcome === null || isBotChangeOutcome(value.outcome)) &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_dispatch':
+      return (
+        typeof value.requestId === 'string' &&
+        typeof value.botId === 'string' &&
+        typeof value.title === 'string' &&
+        (value.targetHostId === null || typeof value.targetHostId === 'string') &&
+        typeof value.targetHostName === 'string' &&
+        (value.targetPlatform === 'darwin' ||
+          value.targetPlatform === 'win32' ||
+          value.targetPlatform === 'linux') &&
+        typeof value.projectPath === 'string' &&
+        typeof value.projectName === 'string' &&
+        isAgentId(value.agentId) &&
+        (value.model === null || typeof value.model === 'string') &&
+        (value.branch === null || typeof value.branch === 'string') &&
+        isPermissionScope(value.scope) &&
+        (value.sessionId === null || typeof value.sessionId === 'string') &&
+        typeof value.status === 'string' &&
+        (value.summary === null || typeof value.summary === 'string') &&
+        (value.error === null || typeof value.error === 'string') &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'bot_handoff':
+      return (
+        typeof value.botId === 'string' &&
+        typeof value.botName === 'string' &&
+        typeof value.botHandle === 'string' &&
+        (value.botSessionId === null || typeof value.botSessionId === 'string') &&
+        typeof value.prompt === 'string' &&
+        (value.status === 'sent' || value.status === 'completed' || value.status === 'failed') &&
+        (value.summary === null || typeof value.summary === 'string') &&
+        (value.dispatches === undefined || isListOf(value.dispatches, isBotHandoffDispatchRef)) &&
+        (value.after === null || typeof value.after === 'string')
+      )
     case 'plugin_denial':
       return (
         typeof value.pluginId === 'string' &&
         typeof value.plugin === 'string' &&
         typeof value.request === 'string' &&
         typeof value.reason === 'string' &&
+        (value.after === null || typeof value.after === 'string')
+      )
+    case 'remote_delegation':
+      return (
+        typeof value.delegationId === 'string' &&
+        (value.phase === 'started' || value.phase === 'report') &&
+        (value.targetHostId === null || typeof value.targetHostId === 'string') &&
+        typeof value.targetHostName === 'string' &&
+        (value.targetHostPlatform === undefined || typeof value.targetHostPlatform === 'string') &&
+        typeof value.targetSessionId === 'string' &&
+        (value.targetProjectPath === null || typeof value.targetProjectPath === 'string') &&
+        (value.targetProjectName === null || typeof value.targetProjectName === 'string') &&
+        isAgentId(value.targetAgentId) &&
+        typeof value.targetAgentName === 'string' &&
+        typeof value.targetTitle === 'string' &&
+        (value.promptPreview === undefined || typeof value.promptPreview === 'string') &&
+        (value.outcome === undefined ||
+          value.outcome === 'completed' ||
+          value.outcome === 'stopped' ||
+          value.outcome === 'failed') &&
+        (value.summary === undefined || typeof value.summary === 'string') &&
+        (value.error === undefined || typeof value.error === 'string') &&
+        typeof value.at === 'number' &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'task_delivery':
@@ -3219,9 +3493,46 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.decision === null || isProjectAnswer(value.decision)) &&
         (value.after === null || typeof value.after === 'string')
       )
+    case 'genui':
+      return (
+        value.format === GENUI_FORMAT &&
+        (value.mode === 'spec' || value.mode === 'html') &&
+        typeof value.title === 'string' &&
+        (value.interaction === 'passive' || value.interaction === 'blocking') &&
+        (value.status === 'active' ||
+          value.status === 'waiting' ||
+          value.status === 'submitted' ||
+          value.status === 'dismissed' ||
+          value.status === 'error') &&
+        (value.mode === 'spec'
+          ? validateGenUiSpec(value.spec).ok
+          : typeof value.html === 'string' && value.html.trim() !== '') &&
+        (value.height === undefined ||
+          (typeof value.height === 'number' &&
+            Number.isFinite(value.height) &&
+            value.height > 0)) &&
+        (value.artifactId === undefined || typeof value.artifactId === 'string') &&
+        validateGenUiState(value.state).ok &&
+        (value.initialState === undefined || validateGenUiState(value.initialState).ok) &&
+        (value.submission === undefined || isGenUiSubmission(value.submission)) &&
+        (value.fallbackMarkdown === undefined || typeof value.fallbackMarkdown === 'string') &&
+        (value.at === undefined || typeof value.at === 'number') &&
+        (value.after === null || typeof value.after === 'string')
+      )
     default:
       return false
   }
+}
+
+function isGenUiSubmission(value: unknown): value is GenUiSubmission {
+  return (
+    isRecord(value) &&
+    typeof value.action === 'string' &&
+    validateGenUiState(value.state).ok &&
+    (value.payload === undefined || validateGenUiState(value.payload).ok) &&
+    (value.summary === undefined || typeof value.summary === 'string') &&
+    typeof value.submittedAt === 'number'
+  )
 }
 
 const DECLARED_KINDS: ReadonlySet<unknown> = new Set([
@@ -3385,6 +3696,35 @@ function isRoutineChangeOutcome(value: unknown): value is RoutineChangeOutcome {
   }
 }
 
+function isBotChangeOutcome(value: unknown): value is BotChangeOutcome {
+  if (!isRecord(value)) return false
+  switch (value.kind) {
+    case 'done':
+      return typeof value.botId === 'string'
+    case 'declined':
+    case 'expired':
+    case 'ended':
+      return true
+    case 'failed':
+      return typeof value.message === 'string'
+    default:
+      return false
+  }
+}
+
+function isBotHandoffDispatchRef(value: unknown): value is BotHandoffDispatchRef {
+  return (
+    isRecord(value) &&
+    typeof value.requestId === 'string' &&
+    typeof value.title === 'string' &&
+    typeof value.status === 'string' &&
+    (value.sessionId === null || typeof value.sessionId === 'string') &&
+    (value.targetHostId === null || typeof value.targetHostId === 'string') &&
+    typeof value.projectPath === 'string' &&
+    typeof value.projectName === 'string'
+  )
+}
+
 function isPluginAttached(value: unknown): value is PluginAttached {
   return (
     isRecord(value) &&
@@ -3503,3 +3843,59 @@ export function coalescePatches(patches: readonly Patch[]): Patch[] {
 }
 
 const ARTIFACT_ACTIONS = new Set<string>(['create', 'update', 'restore', 'delete'])
+
+const LEGACY_BOT_CONTEXT_BLOCK_RE =
+  /^\s*<kettu-bot-context>[\s\S]*?<\/kettu-bot-context>(?:(?:[ \t]*\r?\n)+|[ \t]+)?/
+
+/**
+ * Strips one or more leading legacy `<kettu-bot-context>...</kettu-bot-context>` system preambles
+ * (with optional leading whitespace and trailing blank lines) that earlier builds prepended
+ * directly into a Bot main conversation's user message text, without altering body text or inline
+ * mentions.
+ */
+export function stripLegacyBotContext(text: string): string {
+  if (!text.includes('<kettu-bot-context>')) return text
+  let rest = text
+  for (;;) {
+    const next = rest.replace(LEGACY_BOT_CONTEXT_BLOCK_RE, '')
+    if (next === rest) break
+    rest = next
+  }
+  if (rest !== text && rest.trim() === '') return ''
+  return rest
+}
+
+/**
+ * Returns user content with leading legacy `<kettu-bot-context>` preambles removed from text parts
+ * (dropping text parts that held only the preamble), or null when nothing changed.
+ */
+export function stripLegacyBotContextFromContent(
+  content: readonly UserContent[],
+): UserContent[] | null {
+  let changed = false
+  const out: UserContent[] = []
+  for (const part of content) {
+    if (part.type !== 'text') {
+      out.push(part)
+      continue
+    }
+    const stripped = stripLegacyBotContext(part.text)
+    if (stripped === part.text) {
+      out.push(part)
+      continue
+    }
+    changed = true
+    if (stripped !== '') out.push({ ...part, text: stripped })
+  }
+  return changed ? out : null
+}
+
+/**
+ * Returns a thread entry with legacy `<kettu-bot-context>` preambles stripped from user text parts,
+ * preserving the original object reference when nothing changed.
+ */
+export function stripLegacyBotContextFromEntry<T extends ThreadEntry>(entry: T): T {
+  if (entry.kind !== 'user') return entry
+  const content = stripLegacyBotContextFromContent(entry.content)
+  return content ? { ...entry, content } : entry
+}

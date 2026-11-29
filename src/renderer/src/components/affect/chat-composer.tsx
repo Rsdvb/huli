@@ -14,6 +14,7 @@ import {
   type ReactNode,
   type RefObject,
 } from "react";
+import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
 
 /*
  * Chat Composer (Clean) – a single self-contained file.
@@ -658,8 +659,8 @@ export function ChatComposer({
           </div>
         </div>
 
-        {/* The last row on the gray layer: your own, or the folder to work in on the left and the apps on the right */}
-        {foot ? (
+        {/* The last row on the gray layer: your own, null to omit the tray, or the folder to work in on the left and the apps on the right */}
+        {foot === null ? null : foot ? (
           <div className="ui-ccc__foot" data-custom="">
             {foot}
           </div>
@@ -945,6 +946,7 @@ function PopMenu({
   // The menu opens in two steps: first the closed shape moves to the button, then it morphs open.
   // In one step the very first opening had no start shape and just appeared.
   const [visible, setVisible] = useState(false);
+  useComposerMenuOpen(visible);
   const [placing, setPlacing] = useState(false);
   // More rows below the visible ones: the list fades out at its lower edge
   const [more, setMore] = useState(false);

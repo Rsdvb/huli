@@ -14,7 +14,6 @@
     "showIgnored": "Show ignored files",
     "close": "Close panel",
     "title": "Files",
-    "folder": "Project folder",
     "more": "More"
   },
   "browser": {
@@ -24,6 +23,7 @@
     "searchHint": "Type after ? to search inside the files.",
     "searching": "Searching…",
     "noLine": "No line contains “{{query}}”.",
+    "partialSearchError": "Some folders could not be searched.",
     "truncated_one": "Showing the first line.",
     "truncated_other": "Showing the first {{count}} lines."
   },
@@ -120,12 +120,12 @@
     "openFullFile": "Open full file",
     "lineBadge": "L{{lines}}",
     "empty": "Empty file.",
-    "truncatedRange": "Showing lines {{start}}\u2013{{end}} of {{total, number}}",
+    "truncatedRange": "Showing lines {{start}}–{{end}} of {{total, number}}",
     "truncatedClipped": "Long lines clipped to fit preview",
     "folderTitle": "Folder",
     "folderDescription": "Folder reference. Click to open in the file manager.",
     "externalFileDescription": "File outside this project. Click to open.",
-    "imageDimensions": "{{width}} \u00d7 {{height}}",
+    "imageDimensions": "{{width}} × {{height}}",
     "mediaAudioTitle": "Audio file",
     "mediaVideoTitle": "Video file",
     "mediaDocumentTitle": "Document",

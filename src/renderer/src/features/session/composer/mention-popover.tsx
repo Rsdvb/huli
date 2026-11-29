@@ -1,12 +1,14 @@
-import { File01Icon, Folder01Icon } from '@hugeicons/core-free-icons'
+import { File01Icon, Folder01Icon, GlobalIcon } from '@hugeicons/core-free-icons'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useTranslation } from 'react-i18next'
 import { pluginText } from '@shared/plugins'
 import { Spinner } from '@renderer/components/ui/spinner'
+import { addressText } from '@renderer/features/browser/address'
 import { VIEW_ICONS } from '@renderer/features/plugin-views/icons'
 import { PluginMark } from '@renderer/features/plugin-views/plugin-mark'
 import { cn } from '@renderer/lib/utils'
 import { markedRuns, type MentionRow } from './mentions'
+import type { BrowserTabMentionRow } from './mention-surfaces'
 import type { MentionList } from './use-mention-list'
 import type { PluginMentionGroup, PluginRow } from './use-plugin-mentions'
 
@@ -39,9 +41,8 @@ export function MentionItem({
 }) {
   const { t } = useTranslation('composer')
   const nameStart = row.path.lastIndexOf('/') + 1
-  // Huli: a further folder's name leads its rows' paths; the row says it in a tag instead.
-  const skip = row.root ? row.root.name.length + 1 : 0
   const icon = row.folder ? Folder01Icon : File01Icon
+  const titlePath = row.rootLabel ? `${row.rootLabel}/${row.path}` : row.path
   return (
     <div
       role="option"
@@ -52,29 +53,61 @@ export function MentionItem({
       onMouseDown={(event) => event.preventDefault()}
       onMouseMove={onHighlight}
       onClick={() => onChoose(row)}
-      title={row.folder ? `${row.path}/` : row.path}
+      title={row.folder ? `${titlePath}/` : titlePath}
       className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
     >
       <Glyph icon={icon} className="size-3.75 shrink-0 text-icon" />
       <span className="min-w-0 flex-1 truncate font-mono text-hint">
         <span className="text-tertiary">
-          <Runs
-            text={row.path.slice(skip, Math.max(skip, nameStart))}
-            offset={skip}
-            positions={row.positions}
-          />
+          <Runs text={row.path.slice(0, nameStart)} offset={0} positions={row.positions} />
         </span>
         <Runs text={row.path.slice(nameStart)} offset={nameStart} positions={row.positions} />
         {row.folder && '/'}
       </span>
-      {row.root && (
-        <span className="max-w-28 shrink-0 truncate rounded-sm bg-subtle px-1.5 text-hint text-secondary">
-          {row.root.name}
-        </span>
+      {row.rootLabel && (
+        <span className="shrink-0 pl-3 text-hint text-tertiary">{row.rootLabel}</span>
       )}
       {row.folder && (
-        <span className="shrink-0 pl-4 text-hint text-tertiary">{t('mentions.folder')}</span>
+        <span className="shrink-0 pl-2 text-hint text-tertiary">{t('mentions.folder')}</span>
       )}
+    </div>
+  )
+}
+
+/** A session browser tab row in the `@` mention popover: globe icon, title, and short address. */
+export function BrowserTabMentionItem({
+  id,
+  row,
+  highlighted,
+  onHighlight,
+  onChoose,
+}: {
+  id: string
+  row: BrowserTabMentionRow
+  highlighted: boolean
+  onHighlight: () => void
+  onChoose: (row: BrowserTabMentionRow) => void
+}) {
+  const address = row.url ? (addressText(row.url) ?? row.url) : null
+  const subtitle = address && address !== row.name ? address : null
+  return (
+    <div
+      role="option"
+      id={id}
+      aria-selected={highlighted}
+      data-highlighted={highlighted ? '' : undefined}
+      // Pressing a row keeps the focus, and with it the caret, in the box.
+      onMouseDown={(event) => event.preventDefault()}
+      onMouseMove={onHighlight}
+      onClick={() => onChoose(row)}
+      title={row.url ? `${row.name}\n${row.url}` : row.name}
+      className="flex min-h-7.5 cursor-default items-center gap-2.25 rounded-md px-2 text-menu outline-none select-none data-highlighted:bg-selected"
+    >
+      <Glyph icon={GlobalIcon} className="size-3.75 shrink-0 text-icon" />
+      <span className="min-w-0 flex-1 truncate">
+        <span className="text-primary">{row.name}</span>
+        {subtitle && <span className="pl-2 font-mono text-hint text-tertiary">{subtitle}</span>}
+      </span>
     </div>
   )
 }
@@ -195,7 +228,13 @@ export function MentionFooter({ list, more = 0 }: { list: MentionList; more?: nu
   } else if (files.error && files.paths.length === 0) {
     line = <span className="text-danger">{files.error}</span>
   } else if (list.used) {
-    line = t('mentions.toSearch', { count: files.paths.length })
+    line =
+      list.folderCount && list.folderCount > 1
+        ? t('mentions.toSearchFolders', {
+            count: list.totalFiles ?? files.paths.length,
+            folders: list.folderCount,
+          })
+        : t('mentions.toSearch', { count: files.paths.length })
   } else {
     return null
   }

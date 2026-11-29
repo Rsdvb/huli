@@ -2,7 +2,13 @@
 
 import { realpath as fsRealpath, stat } from 'node:fs/promises'
 import path from 'node:path'
-import { MAX_PROJECT_FOLDERS, type NoProject, type Project } from '@shared/agent-host'
+import {
+  MAX_PROJECT_FOLDERS,
+  type NoProject,
+  type Project,
+  type ProjectRepository,
+  type SuggestedFolder,
+} from '@shared/agent-host'
 import { validateProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import { DEFAULT_WORKTREE_SETTINGS, type ProjectWorktreeSettings } from '@shared/git'
 import type { ProjectManagerSettings } from '@shared/manager'
@@ -10,8 +16,17 @@ import type { Platform } from '@shared/platform'
 import type { AutoApprove } from '@shared/risk'
 import { sameSandbox, type SandboxChoice } from '@shared/sandbox'
 import { invalidParams, notFound } from './errors'
+import type { Exec } from './git/exec'
 import { t } from './i18n'
-import { canonicalizePath, folderName, isAbsolutePath, pathKey } from './paths'
+import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey } from './paths'
+import {
+  MAX_IGNORED_REPOSITORIES,
+  normalizeRepositoryPath,
+  ProjectRepositoryIndex,
+  type ProjectScan,
+  type ScanRequest,
+  type WatchFolder,
+} from './project-repositories'
 import { folderProblem, type MountProblem } from './sandbox/mounts'
 import type { JsonFile, ProjectRecord, ProjectsFile } from './storage'
 
@@ -24,6 +39,11 @@ export interface ProjectsDeps {
   now?: () => number
   realpath?: (value: string) => Promise<string>
   isDirectory?: (value: string) => Promise<boolean>
+  /** Runs git, to leave out the found repositories a project's own repository ignores. */
+  exec?: Exec
+  /** Replaces the folder watching that keeps the found repositories current, for tests. */
+  watchFolder?: WatchFolder
+  rescanDebounceMs?: number
   /**
    * Huli: the home and data folders a further folder may be neither of, nor hold; without them
    * only the file system's roots are refused.
@@ -60,7 +80,11 @@ export interface ProjectUpdate {
   name?: string | null
   folders?: string[]
   icon?: ProjectIcon | null
+  ignoreRepositories?: string[]
 }
+
+/** How long a list waits for the projects' first scans before it goes without them. */
+const SCAN_WAIT_MS = 500
 
 async function isDirectory(value: string): Promise<boolean> {
   try {
@@ -82,17 +106,53 @@ export class Projects {
   private readonly now: () => number
   private readonly realpath: (value: string) => Promise<string>
   private readonly isDirectory: (value: string) => Promise<boolean>
+  private readonly repositories: ProjectRepositoryIndex
 
   constructor(private readonly deps: ProjectsDeps) {
     this.now = deps.now ?? Date.now
     this.realpath = deps.realpath ?? ((value) => fsRealpath(value))
     this.isDirectory = deps.isDirectory ?? isDirectory
+    this.repositories = new ProjectRepositoryIndex({
+      platform: deps.platform,
+      exec: deps.exec,
+      watch: deps.watchFolder,
+      debounceMs: deps.rescanDebounceMs,
+      realpath: this.realpath,
+      isDirectory: this.isDirectory,
+      onChange: () => this.notify(),
+    })
   }
 
   async load(): Promise<void> {
     const file = await this.deps.file.load()
-    this.records = file.projects.filter((record) => record.deletedAt === undefined)
-    this.binned = file.projects.filter((record) => record.deletedAt !== undefined)
+    const tidy = (record: ProjectRecord): ProjectRecord => {
+      const seen = new Set<string>([this.key(record.path)])
+      const folders = (record.folders ?? []).filter((folder) => {
+        const key = this.key(folder)
+        if (seen.has(key)) return false
+        seen.add(key)
+        return true
+      })
+      const seenIgnore = new Set<string>()
+      const ignoreRepositories = (record.ignoreRepositories ?? []).flatMap((raw) => {
+        if (typeof raw !== 'string') return []
+        const normalized = normalizeRepositoryPath(raw)
+        if (normalized === null) return []
+        const key = this.deps.platform === 'win32' ? normalized.toLowerCase() : normalized
+        if (seenIgnore.has(key)) return []
+        seenIgnore.add(key)
+        return [normalized]
+      })
+      const tidied: ProjectRecord = { ...record }
+      if (folders.length > 0) tidied.folders = folders
+      else delete tidied.folders
+      if (ignoreRepositories.length > 0) tidied.ignoreRepositories = ignoreRepositories
+      else delete tidied.ignoreRepositories
+      return tidied
+    }
+    this.records = file.projects.filter((record) => record.deletedAt === undefined).map(tidy)
+    // Huli: removed projects in the recycle bin.
+    this.binned = file.projects.filter((record) => record.deletedAt !== undefined).map(tidy)
     this.noProjectPinnedAt = file.noProjectPinnedAt
     this.noProjectSessionOrder = file.noProjectSessionOrder
     this.newProjectParent = file.newProjectParent
@@ -108,6 +168,7 @@ export class Projects {
     const all = [record.path, ...extra]
     const missingFolders =
       extra.length > 0 ? all.filter((folder) => this.missing.get(this.key(folder)) ?? false) : []
+    const ignored = record.ignoreRepositories ?? []
     return {
       path: record.path,
       name: record.name,
@@ -128,11 +189,149 @@ export class Projects {
       })),
       ...(record.manager ? { manager: record.manager } : {}),
       sessionOrder: record.sessionOrder ? [...record.sessionOrder] : null,
+      ...(ignored.length > 0 ? { ignoreRepositories: [...ignored] } : {}),
+      ...this.repositoryField(record),
     }
+  }
+
+  private scanRequest(record: ProjectRecord): ScanRequest {
+    return { ignore: record.ignoreRepositories ?? [], folders: record.folders ?? [] }
+  }
+
+  private repositoryField(record: ProjectRecord): {
+    repositories?: ProjectRepository[]
+    suggestedFolders?: SuggestedFolder[]
+  } {
+    const scan = this.repositories.peek(record.path, this.scanRequest(record))
+    if (!scan) return {}
+    const suggested = scan.suggestedFolders.filter((item) => this.find(item.path) === undefined)
+    return {
+      repositories: this.repositoryList(record, scan),
+      ...(suggested.length > 0 ? { suggestedFolders: suggested } : {}),
+    }
+  }
+
+  /** The project folder, the repositories found in it and the added folders, each once. */
+  private repositoryList(record: ProjectRecord, scan: ProjectScan): ProjectRepository[] {
+    const api = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const missing = (folder: string): { missing?: true } =>
+      this.missing.get(this.key(folder)) ? { missing: true } : {}
+    const seen = new Set<string>([this.key(record.path)])
+    const list: ProjectRepository[] = [
+      {
+        path: record.path,
+        name: folderName(record.path, this.deps.platform),
+        source: 'root',
+        git: scan.discovery.inRepository,
+        ...missing(record.path),
+      },
+    ]
+    for (const relative of scan.discovery.repositories) {
+      const folder = api.join(record.path, ...relative.split('/'))
+      const key = this.key(folder)
+      if (seen.has(key)) continue
+      seen.add(key)
+      list.push({
+        path: folder,
+        name: relative.slice(relative.lastIndexOf('/') + 1),
+        source: 'discovered',
+        git: true,
+      })
+    }
+    for (const folder of record.folders ?? []) {
+      const key = this.key(folder)
+      if (seen.has(key)) continue
+      seen.add(key)
+      list.push({
+        path: folder,
+        name: folderName(folder, this.deps.platform),
+        source: 'added',
+        git: scan.addedInRepository.get(key) ?? false,
+        ...missing(folder),
+      })
+    }
+    return list
+  }
+
+  /**
+   * Scans the records not scanned yet, waiting at most `waitMs`; a scan that ends later is sent
+   * to the listeners then.
+   */
+  private async scan(records: ProjectRecord[], waitMs = SCAN_WAIT_MS): Promise<void> {
+    const pending = records.filter(
+      (record) => !this.repositories.peek(record.path, this.scanRequest(record)),
+    )
+    if (pending.length === 0) return
+    let late = false
+    const all = Promise.all(
+      pending.map((record) => this.repositories.get(record.path, this.scanRequest(record))),
+    ).then(() => {
+      if (late) this.notify()
+    })
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const waited = new Promise<void>((resolve) => {
+      timer = setTimeout(() => {
+        late = true
+        resolve()
+      }, waitMs)
+      timer.unref?.()
+    })
+    await Promise.race([all, waited])
+    clearTimeout(timer)
   }
 
   list(): Project[] {
     return this.ordered().map((record) => this.toProject(record))
+  }
+
+  /** The list with each project's repositories, scanning the projects not scanned yet. */
+  async listScanned(): Promise<Project[]> {
+    await this.scan(this.records)
+    return this.list()
+  }
+
+  /** A project's folders as its repository list has them, scanning it when it was not yet. */
+  async repositoriesOf(record: ProjectRecord): Promise<ProjectRepository[]> {
+    const scan = await this.repositories.get(record.path, this.scanRequest(record))
+    return this.repositoryList(record, scan)
+  }
+
+  /** Looks for a project's repositories again now; listeners hear of it when it changed. */
+  async rescan(record: ProjectRecord): Promise<Project> {
+    if (await this.repositories.rescan(record.path, this.scanRequest(record))) this.notify()
+    return this.toProject(record)
+  }
+
+  /**
+   * The project a repository found inside its folder belongs to. Only a found repository's own
+   * folder matches, never a folder inside it or a folder that is no repository.
+   */
+  async matchRepository(value: string): Promise<ProjectRecord | undefined> {
+    if (!isAbsolutePath(value, this.deps.platform)) return undefined
+    const api = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const key = this.key(value)
+    for (const record of this.records) {
+      if (!isInside(value, record.path, this.deps.platform)) continue
+      // Repositories are looked for two levels down at most.
+      const depth = api.relative(record.path, value).split(/[\\/]/).length
+      if (depth > 2) continue
+      const scan = await this.repositories.get(record.path, this.scanRequest(record))
+      const found = scan.discovery.repositories.some(
+        (relative) => this.key(api.join(record.path, ...relative.split('/'))) === key,
+      )
+      if (found) return record
+    }
+    return undefined
+  }
+
+  /**
+   * The project a canonical folder may be opened for: one of its own folders, or a repository
+   * found inside its folder. Throws `not_found` for any other folder.
+   */
+  async matchOpen(value: string): Promise<ProjectRecord> {
+    const record = this.find(value) ?? (await this.matchRepository(value))
+    if (!record) throw notFound(t('project.noProject', { path: value }))
+    return record
   }
 
   /** The user's order once they moved a project, the latest opened first until then. */
@@ -189,6 +388,28 @@ export class Projects {
     if (this.newProjectParent === value) return
     this.newProjectParent = value
     this.changed()
+  }
+
+  /**
+   * All folders a terminal may open in directly: every registered project folder (primary and
+   * added) plus every currently discovered nested repository root, deduplicated.
+   */
+  terminalPaths(): string[] {
+    const api = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const out = new Map<string, string>()
+    const add = (folder: string): void => {
+      const key = this.key(folder)
+      if (!out.has(key)) out.set(key, folder)
+    }
+    for (const record of this.records) {
+      for (const folder of this.foldersOf(record)) add(folder)
+      const scan = this.repositories.peek(record.path, this.scanRequest(record))
+      if (!scan) continue
+      for (const relative of scan.discovery.repositories) {
+        add(api.join(record.path, ...relative.split('/')))
+      }
+    }
+    return [...out.values()]
   }
 
   /** Matches a project strictly by its primary path. */
@@ -265,6 +486,7 @@ export class Projects {
       // Re-opening an archived project restores it to the sidebar while keeping its settings.
       delete existing.archivedAt
       this.missing.set(this.key(canonical), false)
+      await this.scan([existing])
       this.changed()
       return this.toProject(existing)
     }
@@ -280,6 +502,7 @@ export class Projects {
     }
     this.records.push(created)
     this.missing.set(this.key(canonical), false)
+    await this.scan([created])
     this.changed()
     return this.toProject(created)
   }
@@ -314,6 +537,8 @@ export class Projects {
       }
       record.folders = [...folders, canonical]
       this.missing.set(this.key(canonical), false)
+      // The repository list names the added folder, and whether it is a repository.
+      await this.scan([record])
       this.changed()
     }
     return this.list().find((project) => this.key(project.path) === this.key(record.path))!
@@ -333,6 +558,8 @@ export class Projects {
     else delete record.folders
     if (!this.isFolder(value) && !this.find(value)) this.missing.delete(key)
     this.changed()
+    // The repository list without it follows once the scan for the new folders ends.
+    void this.scan([record], 0).catch(() => {})
   }
 
   /** A folder the project does not hold yet may not be another project's, its own or further. */
@@ -431,6 +658,25 @@ export class Projects {
       nextFolders = resolvedList.filter((folder) => this.key(folder) !== primaryKey)
     }
 
+    let nextIgnore: string[] | undefined
+    if (changes.ignoreRepositories !== undefined) {
+      if (changes.ignoreRepositories.length > MAX_IGNORED_REPOSITORIES) {
+        throw invalidParams(`ignoreRepositories holds more than ${MAX_IGNORED_REPOSITORIES}`)
+      }
+      const seen = new Set<string>()
+      nextIgnore = []
+      for (const raw of changes.ignoreRepositories) {
+        const normalized = normalizeRepositoryPath(raw)
+        if (normalized === null) {
+          throw invalidParams(`ignoreRepositories holds an invalid path: ${raw.slice(0, 200)}`)
+        }
+        const key = this.deps.platform === 'win32' ? normalized.toLowerCase() : normalized
+        if (seen.has(key)) continue
+        seen.add(key)
+        nextIgnore.push(normalized)
+      }
+    }
+
     let nextIcon: ProjectIcon | null | undefined
     if (changes.icon !== undefined) {
       if (changes.icon === null) {
@@ -474,6 +720,12 @@ export class Projects {
       else delete record.folders
     }
 
+    if (nextIgnore !== undefined) {
+      if (nextIgnore.length > 0) record.ignoreRepositories = nextIgnore
+      else delete record.ignoreRepositories
+    }
+
+    await this.scan([record])
     this.changed()
     return this.toProject(record)
   }
@@ -481,7 +733,16 @@ export class Projects {
   /** How the project names and prepares its sessions' worktrees, with the defaults filled in. */
   worktreeSettings(value: string): ProjectWorktreeSettings {
     const stored = this.find(value)?.worktree ?? {}
-    return { ...DEFAULT_WORKTREE_SETTINGS, ...stored, copy: [...(stored.copy ?? [])] }
+    return {
+      ...DEFAULT_WORKTREE_SETTINGS,
+      ...stored,
+      copy: [...(stored.copy ?? [])],
+      ...(stored.repositories === 'all'
+        ? { repositories: 'all' as const }
+        : Array.isArray(stored.repositories)
+          ? { repositories: [...stored.repositories] }
+          : {}),
+    }
   }
 
   /** Stores only what differs from the defaults; a project that is not listed is refused. */
@@ -493,6 +754,9 @@ export class Projects {
       if (JSON.stringify(settings[key]) !== JSON.stringify(DEFAULT_WORKTREE_SETTINGS[key])) {
         Object.assign(differs, { [key]: settings[key] })
       }
+    }
+    if (settings.repositories !== undefined) {
+      differs.repositories = settings.repositories === 'all' ? 'all' : [...settings.repositories]
     }
     if (Object.keys(differs).length > 0) record.worktree = differs
     else delete record.worktree
@@ -539,6 +803,7 @@ export class Projects {
   /** Huli: into the recycle bin, with its settings; `purge` deletes it for good. */
   remove(record: ProjectRecord): void {
     this.records = this.records.filter((item) => item !== record)
+    this.repositories.forget(record.path)
     for (const folder of this.foldersOf(record)) {
       if (!this.isFolder(folder) && !this.find(folder)) this.missing.delete(this.key(folder))
     }
@@ -678,6 +943,9 @@ export class Projects {
       projects: [...this.records, ...this.binned].map((record) => ({
         ...record,
         ...(record.folders ? { folders: [...record.folders] } : {}),
+        ...(record.ignoreRepositories
+          ? { ignoreRepositories: [...record.ignoreRepositories] }
+          : {}),
       })),
       ...(this.noProjectPinnedAt === undefined
         ? {}
@@ -698,5 +966,10 @@ export class Projects {
 
   flush(): Promise<void> {
     return this.deps.file.flush()
+  }
+
+  /** Stops watching the projects' folders. */
+  dispose(): void {
+    this.repositories.dispose()
   }
 }

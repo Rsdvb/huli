@@ -28,11 +28,12 @@ export type Command =
   | { kind: 'direct-port'; port: number; yes: boolean }
   | { kind: 'direct-add'; address: DirectAddress }
   | { kind: 'direct-remove'; address: DirectAddress }
+  | { kind: 'direct-web'; enabled: boolean }
   | { kind: 'terminal' }
   | { kind: 'terminal-set'; allowed: boolean }
   | { kind: 'relay' }
   | { kind: 'relay-use'; link: string }
-  | { kind: 'relay-set'; choice: 'kettu' | 'off' }
+  | { kind: 'relay-set'; official?: boolean; own?: boolean }
   | { kind: 'service-install' }
   | { kind: 'service-uninstall' }
   | { kind: 'update' }
@@ -86,13 +87,16 @@ Commands:
   direct port <port>           Listen on another port, from 1024 to 65535
   direct add <host>:<port>     Add an address of your own, such as a forwarded port
   direct remove <host>:<port>  Remove an address of your own
+  direct web on|off            Serve the web client over cleartext HTTP on the direct port
+                               (off by default; trusted private network or VPN only)
   terminal                     Say whether devices may use this computer's terminal
   terminal on                  Let devices use the terminal, which runs any command
   terminal off                 Stop it; devices' terminals close but keep running here
-  relay status                 Say which relay devices reach this computer through
-  relay use <link>             Check your own relay from the link it printed, then use it
-  relay kettu                  Use the Kettu relay, with the Kettu account kettu login signed in
-  relay off                    Use no relay; devices connect directly, over a VPN or over SSH
+  relay status                 Say which relays devices reach this computer through
+  relay use <link>             Check your own relay from the link it printed, then enable it
+  relay kettu [on|off]         Enable or disable the official Kettu relay
+  relay own [on|off]           Enable or disable your own saved relay
+  relay off                    Turn off both the Kettu relay and your own relay
   service install              Run the daemon as a service that starts with the computer
   service uninstall            Stop the service and remove it
   update                       Update to the latest release, and the service with it
@@ -381,8 +385,22 @@ function parseWords(words: string[], yes: boolean): Command {
           return { kind: 'usage', message: 'Name the link the relay printed' }
         return extra(2) ?? { kind: 'relay-use', link: rest[1] }
       }
-      if (rest[0] === 'kettu' || rest[0] === 'off') {
-        return extra(1) ?? { kind: 'relay-set', choice: rest[0] }
+      if (rest[0] === 'kettu') {
+        if (rest[1] === undefined || rest[1] === 'on') {
+          return extra(rest[1] ? 2 : 1) ?? { kind: 'relay-set', official: true }
+        }
+        if (rest[1] === 'off') return extra(2) ?? { kind: 'relay-set', official: false }
+        return { kind: 'usage', message: `Unknown relay command ${quote(rest[1])}` }
+      }
+      if (rest[0] === 'own') {
+        if (rest[1] === undefined || rest[1] === 'on') {
+          return extra(rest[1] ? 2 : 1) ?? { kind: 'relay-set', own: true }
+        }
+        if (rest[1] === 'off') return extra(2) ?? { kind: 'relay-set', own: false }
+        return { kind: 'usage', message: `Unknown relay command ${quote(rest[1])}` }
+      }
+      if (rest[0] === 'off') {
+        return extra(1) ?? { kind: 'relay-set', official: false, own: false }
       }
       return { kind: 'usage', message: `Unknown relay command ${quote(rest[0])}` }
     case 'service':
@@ -398,16 +416,27 @@ function parseWords(words: string[], yes: boolean): Command {
 function parseDirect(rest: string[], yes: boolean): Command {
   const [action, value, extra] = rest
   if (action === undefined) return { kind: 'direct' }
-  if (action !== 'port' && action !== 'add' && action !== 'remove') {
+  if (action !== 'port' && action !== 'add' && action !== 'remove' && action !== 'web') {
     return { kind: 'usage', message: `Unknown direct command ${quote(action)}` }
   }
   if (value === undefined) {
     return {
       kind: 'usage',
-      message: action === 'port' ? 'Name the port to listen on' : 'Name the address, as host:port',
+      message:
+        action === 'port'
+          ? 'Name the port to listen on'
+          : action === 'web'
+            ? 'Name on or off'
+            : 'Name the address, as host:port',
     }
   }
   if (extra !== undefined) return { kind: 'usage', message: `Unexpected argument ${quote(extra)}` }
+  if (action === 'web') {
+    if (value !== 'on' && value !== 'off') {
+      return { kind: 'usage', message: `Unknown direct web command ${quote(value)}` }
+    }
+    return { kind: 'direct-web', enabled: value === 'on' }
+  }
   if (action === 'port') {
     const port = parsePort(value)
     return port === null

@@ -72,13 +72,10 @@ import {
 import type { VendorUsage } from './vendor-usage/common'
 import {
   ANTIGRAVITY_PLAN_SIGN_INS,
-  ANTIGRAVITY_USAGE_VERSION,
   antigravityAuthStateFile,
-  antigravityLimitsRead,
   antigravitySignIn,
   antigravitySignInMethod,
 } from './vendor-usage/antigravity'
-import { readAntigravityUsage } from './antigravity-usage'
 import { savedGoogleSignIn } from './antigravity-sign-in'
 import { signsInWithKeyOnly } from '@shared/agents'
 import { takesAutoCompact } from '@shared/auto-compact'
@@ -172,6 +169,13 @@ import {
 } from './api-key'
 import { DshAccounts, type DshReadReason } from './dsh/account'
 import { clearApiKey as clearDshKey, writeApiKey as writeDshKey } from './dsh/credentials'
+import {
+  GLM_API_KEY_VAR,
+  clearGlmKey,
+  glmCredentialsFile,
+  readGlmSignInState,
+  writeGlmKey,
+} from './glm/credentials'
 import {
   readClaudeDefaultMode,
   readClaudeSettings,
@@ -330,7 +334,7 @@ import {
   mergeReadLimits,
   planWindow,
 } from './session-updates'
-import { withHome, type EnvironmentService } from './shell-env'
+import type { EnvironmentService } from './shell-env'
 import type {
   AgentsFile,
   AgentUpdatesFile,
@@ -417,15 +421,6 @@ export interface AgentTimings {
   quitStopMs: number
 }
 
-// Personal fork: Kettu never runs agy on its own to read Antigravity's limits, neither its print
-// mode (`agy -p /usage`, `/credits`) nor a hidden ACP session, since Google treats a third-party
-// tool driving agy as a terms breach. The plan's name still comes from agy's own ACP answers. A
-// read the user asks for with a button (`ask`) still runs `/usage` once, as they would by hand.
-const READ_ANTIGRAVITY_LIMITS = false
-
-/** How often a read the user asks for may run agy, however many views ask within it. */
-const ASKED_READ_MS = 60_000
-
 /** How long the install window waits for the check that names the version a first install takes. */
 const OFFER_CHECK_MS = 5_000
 
@@ -475,6 +470,8 @@ export interface AgentRuntime {
 /** What the session layer tells the agents, and hears back. */
 export interface AgentSessionHooks {
   liveSessions(agentId: AgentId): number
+  /** Connected sessions excluding un-adopted prepared drafts; falls back to `liveSessions`. */
+  activeSessions?(agentId: AgentId): number
   agentExited(agentId: AgentId, info: ExitInfo): void
   signedIn(agentId: AgentId): void
   /** The agent's sign-in or account changed: release idle live sessions and defer busy ones. */
@@ -713,6 +710,12 @@ class Slot {
   remembered = ''
   limitsRun: Promise<void> | null = null
   limitsReadAt = 0
+  /** Earliest timestamp for the next non-forced limits read after a transient failure. */
+  limitsNextReadAt = 0
+  /** Consecutive non-permanent limits read failures for exponential backoff. */
+  limitsFailures = 0
+  /** Current auth mode cannot read plan limits (e.g. non-ChatGPT Codex provider). */
+  limitsUnsupported = false
   signInEndRun: Promise<void> | null = null
   signInEndReadAt = 0
   /** Why the last limits read failed; null once one succeeds. */
@@ -953,6 +956,30 @@ interface AccountSnapshot {
   providersKey: string | null
 }
 
+/**
+ * Whether two OpenCode provider account lists represent the same credentials. When
+ * `listCredentials` fails transiently, `active` is omitted on the fresh list, so missing `active`
+ * flags on either side must not be treated as an account switch.
+ */
+function sameOpenCodeAccounts(
+  before: readonly AgentProvider['accounts'][number][],
+  after: readonly AgentProvider['accounts'][number][],
+): boolean {
+  if (before.length !== after.length) return false
+  return before.every((prev, index) => {
+    const next = after[index]!
+    if (
+      prev.id !== next.id ||
+      prev.label !== next.label ||
+      prev.method !== next.method ||
+      prev.needsAuth !== next.needsAuth
+    ) {
+      return false
+    }
+    return prev.active === undefined || next.active === undefined || prev.active === next.active
+  })
+}
+
 function providersIdentity(slot: Slot): string | null {
   if (slot.def.id !== 'opencode' || slot.providersReadAt === 0) return null
   return JSON.stringify(
@@ -1039,6 +1066,17 @@ function accountIdentityChanged(before: AccountSnapshot, after: AccountSnapshot)
  */
 function throughGateway(slot: Slot): boolean {
   return slot.account?.kind === 'gateway'
+}
+
+/** Codex only exposes rate limits for ChatGPT subscriptions, never for API-key accounts. */
+function codexWithoutChatGptAuth(slot: Slot): boolean {
+  return slot.def.id === 'codex' && slot.account?.kind === 'api_key'
+}
+
+/** Whether a limits-read error reflects an auth mode that cannot read plan limits until auth changes. */
+function isPermanentLimitsError(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error ?? '')
+  return /chatgpt authentication required/i.test(message)
 }
 
 /** A state detection gives a harness that cannot run, for the reason it found. */
@@ -1150,8 +1188,6 @@ function registeredByDefault(harnessId: HarnessId, agents: HostSettings['agents'
 export class AgentManager {
   private readonly harnesses = new Map<HarnessId, Harness>()
   private readonly slots = new Map<AgentId, Slot>()
-  /** When a read the user asked for last ran, per agent, for agents only read when asked. */
-  private readonly askedReads = new Map<AgentId, number>()
   /** Processes their stop did not end, kept listed and reaped at quit until they exit. */
   private readonly givenUp = new Map<AgentRun, Slot>()
   private readonly timings: AgentTimings
@@ -1163,6 +1199,7 @@ export class AgentManager {
   private updateCheckAll = false
   private updateAbort: AbortController | null = null
   private updateTimer: ReturnType<typeof setTimeout> | null = null
+  private updateChecksScheduled = false
   private registryTimer: ReturnType<typeof setTimeout> | null = null
   /** The Registry's listing as last read, live or from disk; null until one is. */
   private listing: RegistryAgents | null = null
@@ -1411,6 +1448,11 @@ export class AgentManager {
         slot.detail = effective.state === 'available' ? null : effective.detail
       }
     }
+    if (h.def.id === 'glm') {
+      for (const slot of this.agentsOf(h)) {
+        if (this.has(slot.id)) await this.readGlmSignIn(slot)
+      }
+    }
     this.emit(this.home(h))
     if (program) h.binaryVersionAsked = this.askBinaryVersion(h, program, env)
   }
@@ -1539,6 +1581,13 @@ export class AgentManager {
   async redetect(): Promise<AgentStatus[]> {
     this.npmConfigs.clear()
     await this.refreshHarnesses([...this.harnesses.values()], true)
+    // A recovered login shell or reloaded environment may reveal checkable harnesses that were
+    // absent at startup, so re-evaluate the update check timer when background checks are active.
+    if (this.updateChecksScheduled && !this.stopped) {
+      if (this.updateTimer) clearTimeout(this.updateTimer)
+      this.updateTimer = null
+      this.scheduleUpdateChecks()
+    }
     return this.statuses()
   }
 
@@ -1555,7 +1604,11 @@ export class AgentManager {
       const after = registeredByDefault(h.def.id, next.agents)
       if (before && !after) removed.push(h.def.id)
       // A newly added default instance shows at once; its slot already exists for the harness.
-      else if (!before && after) this.emit(this.home(h))
+      else if (!before && after) {
+        const home = this.home(h)
+        if (h.def.id === 'glm') await this.readGlmSignIn(home)
+        this.emit(home)
+      }
     }
     await Promise.all(
       removed.map(async (agentId) => {
@@ -1931,6 +1984,9 @@ export class AgentManager {
             `${slot.name}: its sign-in read failed: ${(error as Error).message}`,
           )
         })
+      }
+      if (slot.def.id === 'glm') {
+        await this.readGlmSignIn(slot)
       }
       await this.signInWithKey(slot, connection, init, env)
       void this.readSignInMethod(slot)
@@ -2683,14 +2739,17 @@ export class AgentManager {
 
   /**
    * The rule for the user's own program: a harness that runs it as its program, whose versions the
-   * manifest names, or one whose own program runs in place of Kettu's install of it. A harness with
-   * a package of Kettu's, such as Claude Code's SDK beside the user's `claude`, has the package's
-   * versions there instead.
+   * manifest names, one whose own program runs in place of Kettu's install of it, or a harness
+   * whose user CLI carries its own manifest key beside Kettu's package (such as `claude-cli`
+   * beside `claude-code`'s SDK).
    */
   private programRule(h: Harness): HarnessRule | null {
     const detection = h.detection
     const own = detection?.state === 'available' && !!detection.release
     if (h.def.launch.kind === 'binary') return own ? null : this.rule(h)
+    if (h.def.cli?.manifestId) {
+      return ruleFor(this.manifest(), h.def.cli.manifestId, this.deps.appVersion)
+    }
     return this.replacesInstall(h) ? this.rule(h) : null
   }
 
@@ -3083,7 +3142,9 @@ export class AgentManager {
    * each check.
    */
   scheduleUpdateChecks(): void {
-    if (this.updateTimer || this.stopped) return
+    if (this.stopped) return
+    this.updateChecksScheduled = true
+    if (this.updateTimer) return
     const harnesses = this.checkable()
     if (harnesses.length === 0) return
     const next = Math.min(...harnesses.map((h) => this.checkDue(h)))
@@ -3112,7 +3173,7 @@ export class AgentManager {
 
   /**
    * Removes the registry's ACP server Kettu once downloaded to read Google Antigravity's plan
-   * limits, with its session's record, from Kettu's own folder; agy reads them now.
+   * limits, with its session's record, from Kettu's own folder.
    */
   async removeAntigravityUsageServer(): Promise<void> {
     const folder = path.join(this.deps.adaptersDir, 'antigravity')
@@ -3150,8 +3211,18 @@ export class AgentManager {
   startLimitReads(): void {
     if (this.limitsTimer || this.stopped) return
     this.limitsTimer = setInterval(() => {
+      const now = Date.now()
+      const activeCount = this.hooks.activeSessions ?? this.hooks.liveSessions
       for (const slot of this.slots.values()) {
-        if (!slot.runtime || this.hooks.liveSessions(slot.id) === 0) continue
+        if (!slot.runtime || activeCount(slot.id) === 0) continue
+        if (
+          throughGateway(slot) ||
+          codexWithoutChatGptAuth(slot) ||
+          slot.limitsUnsupported ||
+          now < slot.limitsNextReadAt
+        ) {
+          continue
+        }
         this.refreshLimits(slot.id).catch((error: unknown) => {
           const message = (error as Error).message
           this.deps.diagnostics.log('warn', `${slot.name}: the plan limits read failed: ${message}`)
@@ -4713,6 +4784,7 @@ export class AgentManager {
   async stopAll(): Promise<void> {
     this.stopped = true
     this.dshAccounts.close()
+    this.updateChecksScheduled = false
     if (this.updateTimer) clearTimeout(this.updateTimer)
     this.updateTimer = null
     if (this.registryTimer) clearTimeout(this.registryTimer)
@@ -4788,13 +4860,7 @@ export class AgentManager {
       signInShown: (method) => {
         slot.answeredSignIn = method
         slot.signInAnswered = true
-        // No session reports Google Antigravity's limits, so a Google sign-in it shows reads them.
-        if (antigravityLimitsRead(this.decideSignIn(slot)) !== 'read' || slot.limits.size > 0)
-          return
-        this.refreshLimits(slot.id).catch((error: unknown) => {
-          const message = (error as Error).message
-          this.deps.diagnostics.log('warn', `${slot.name}: the plan limits read failed: ${message}`)
-        })
+        this.decideSignIn(slot)
       },
       authState: (state) => {
         const before = accountSnapshot(slot)
@@ -4807,6 +4873,7 @@ export class AgentManager {
         }
         this.emit(slot)
         if (accountIdentityChanged(before, accountSnapshot(slot))) {
+          this.resetLimitsBackoff(slot)
           void this.hooks.accountChanged(slot.id)
         }
         // Huli: the sessions that waited for the sign-in go on, as after any other sign-in.
@@ -4848,6 +4915,12 @@ export class AgentManager {
     // signed in as another, they are not this agent's any more.
     if (named.kind === 'none' || (before && otherAccount(before, named))) forgetReadings(slot)
     slot.signIn = named.kind === 'none' ? 'required' : 'signed-in'
+    if (
+      before?.kind !== slot.account?.kind ||
+      accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))
+    ) {
+      this.resetLimitsBackoff(slot)
+    }
     this.emit(slot)
     if (accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))) {
       void this.hooks.accountChanged(slot.id)
@@ -5006,9 +5079,8 @@ export class AgentManager {
 
   /**
    * Notes a session of the agent opening until `start` settles. Meanwhile the agent's own reads
-   * wait when each session runs in a process of its own: every read starts another such process,
-   * which competes with the session's start (agy's `session/new` took up to twice as long beside
-   * its `/usage`).
+   * wait when each session runs in a process of its own, so they do not compete with the
+   * session's start.
    */
   whileOpening<T>(agentId: AgentId, start: Promise<T>): Promise<T> {
     const slot = this.slots.get(agentId)
@@ -5056,19 +5128,25 @@ export class AgentManager {
     }
     if (!this.hasLimits(agentId)) return
     await this.detectAll()
-    const ask = options?.ask === true
     // What the user asked for now is read now.
-    const force = options?.force === true || ask
+    const force = options?.force === true || options?.ask === true
+    if (force) this.resetLimitsBackoff(slot)
     // A forced read is how a finished sign-in clears "required": the last failure must not stick.
     if (!slot.runtime && slot.h.detection?.state !== 'available') return
     if (!force && slot.signIn === 'required') return
     if (slot.limitsRun) return slot.limitsRun
-    if (!force && Date.now() - slot.limitsReadAt < this.timings.limitsMs) return
+    const now = Date.now()
+    if (!force && (slot.limitsUnsupported || now < slot.limitsNextReadAt)) return
+    if (!force && now - slot.limitsReadAt < this.timings.limitsMs) return
     slot.limitsRun = this.afterOpenings(slot)
-      .then(() => this.limitedRead(slot, this.readLimits(slot, force, ask)))
+      .then(() => this.limitedRead(slot, this.readLimits(slot, force)))
       .then(
-        () => this.limitsReadEnded(slot, null),
+        () => {
+          this.resetLimitsBackoff(slot)
+          this.limitsReadEnded(slot, null)
+        },
         (error: unknown) => {
+          this.noteLimitsFailure(slot, error)
           // Huli: signed out is the sign-in's to say, in the user's language; the agent's own
           // words for it would stay on the page once it signs in again.
           const failed = agentError(error)
@@ -5080,6 +5158,23 @@ export class AgentManager {
         slot.limitsRun = null
       })
     return slot.limitsRun
+  }
+
+  private resetLimitsBackoff(slot: Slot): void {
+    slot.limitsFailures = 0
+    slot.limitsNextReadAt = 0
+    slot.limitsUnsupported = false
+  }
+
+  private noteLimitsFailure(slot: Slot, error: unknown): void {
+    if (isPermanentLimitsError(error)) {
+      slot.limitsUnsupported = true
+      slot.limitsNextReadAt = 0
+      return
+    }
+    slot.limitsFailures++
+    const wait = Math.min(this.timings.limitsBackgroundMs * 2 ** (slot.limitsFailures - 1), HOUR_MS)
+    slot.limitsNextReadAt = Date.now() + wait
   }
 
   /**
@@ -5121,17 +5216,9 @@ export class AgentManager {
       !!slot &&
       (slot.def.id === 'opencode' ||
         limitsReport(slot.def.id) !== null ||
-        [
-          'grok',
-          'mistral-vibe',
-          'copilot',
-          'qoder',
-          'qoder-cn',
-          'kilo',
-          'auggie',
-          'antigravity',
-          'glm',
-        ].includes(slot.def.id) ||
+        ['grok', 'mistral-vibe', 'copilot', 'qoder', 'qoder-cn', 'kilo', 'auggie', 'glm'].includes(
+          slot.def.id,
+        ) ||
         storedSignInReader(slot.def.id) !== null ||
         this.driver(slot).reads?.limits === true)
     )
@@ -5149,10 +5236,9 @@ export class AgentManager {
   }
 
   /** The limits from the connection when it reads them, else from the agent's report. */
-  private async readLimits(slot: Slot, force = false, ask = false): Promise<void> {
+  private async readLimits(slot: Slot, force = false): Promise<void> {
     const stored = storedSignInReader(slot.def.id)
     if (stored) return this.readWithStoredSignIn(slot, stored)
-    if (slot.def.id === 'antigravity') return this.readAntigravityLimits(slot, ask)
     const runtime = await this.ensureReady(slot.id)
     const { connection } = runtime
     if (slot.def.id === 'grok') return this.readGrokLimits(slot, runtime, force)
@@ -5211,6 +5297,18 @@ export class AgentManager {
       return
     }
     if (!connection.readLimits) return
+    if (throughGateway(slot)) {
+      const now = Date.now()
+      slot.limitsReadAt = now
+      slot.limitsError = null
+      slot.limits.clear()
+      this.emit(slot)
+      return
+    }
+    if (!force && codexWithoutChatGptAuth(slot)) {
+      slot.limitsUnsupported = true
+      return
+    }
     let limits: PlanLimit[]
     try {
       limits = await connection.readLimits()
@@ -5403,92 +5501,6 @@ export class AgentManager {
   }
 
   /**
-   * Google Antigravity's quota groups and G1 credits, from the user's `agy`, which needs no agy
-   * process running: only on a Google or Gemini Enterprise sign-in, since a signed-out agy answers
-   * by opening a browser to sign in. A sign-in Kettu does not know yet it asks agy for first.
-   */
-  private async readAntigravityLimits(slot: Slot, ask: boolean): Promise<void> {
-    if (!READ_ANTIGRAVITY_LIMITS && !ask) return
-    // Asked for by opening a view as well as by a button, so a minute of views runs agy once.
-    if (!READ_ANTIGRAVITY_LIMITS) {
-      const last = this.askedReads.get(slot.id) ?? 0
-      if (Date.now() - last < ASKED_READ_MS) return
-      this.askedReads.set(slot.id, Date.now())
-    }
-    let method = await this.readSignInMethod(slot)
-    if ((method === null && !slot.signInAnswered) || slot.signIn === 'required') {
-      method = await this.askAntigravitySignIn(slot)
-    }
-    const read = antigravityLimitsRead(method)
-    // Asked for, a read that cannot run says why, so the page has more to show than nothing.
-    if (read === 'none') {
-      if (!ask) return
-      throw new HostError('agent_error', t('agent.antigravityNoGooglePlan', { agent: slot.name }))
-    }
-    if (read === 'unknown') {
-      throw new HostError('agent_error', t('agent.antigravityNoPlan', { agent: slot.name }))
-    }
-    const version = slot.init?.version ?? slot.h.binaryVersion
-    if (!versionAtLeast(version, ANTIGRAVITY_USAGE_VERSION)) {
-      if (!ask) return
-      throw new HostError(
-        'agent_error',
-        t('agent.antigravityOldVersion', {
-          agent: slot.name,
-          version: version ?? '?',
-          needed: ANTIGRAVITY_USAGE_VERSION,
-        }),
-      )
-    }
-    const command = this.display(slot)
-    const base = this.deps.env.agentEnv(slot.id)
-    const env = this.commandEnv(slot, {
-      ...(this.deps.launchEnv?.(slot.id, base) ?? base),
-      ...command.env,
-    })
-    await mkdir(this.deps.reportsDir, { recursive: true })
-    const now = Date.now()
-    let usage: VendorUsage
-    try {
-      usage = await readAntigravityUsage(
-        {
-          name: slot.name,
-          program: command.command,
-          args: command.args.filter((arg) => arg !== 'acp'),
-          env,
-          cwd: this.deps.reportsDir,
-          platform: this.deps.platform,
-          timeoutMs: 30_000,
-        },
-        now,
-      )
-    } catch (error) {
-      throw this.limitsError(slot, error)
-    }
-    this.applyVendorUsage(slot, usage, now)
-  }
-
-  /**
-   * Asks agy how it is signed in, never signing it in: its answer to a hidden session names its
-   * plan when signed in with Google, and refuses the session when signed out.
-   */
-  private async askAntigravitySignIn(slot: Slot): Promise<string | null> {
-    const runtime = await this.ensureReady(slot.id)
-    if (!runtime.connection.unpromptedSessions) return slot.signInMethod
-    const log = (message: string): void =>
-      this.deps.diagnostics.log('warn', `${slot.name}: ${message}`)
-    try {
-      if (await this.readInHiddenSession(slot, runtime, log, undefined)) this.signedIn(slot.id)
-    } catch (error) {
-      throw this.limitsError(slot, error)
-    }
-    if (slot.signIn === 'required') {
-      throw new HostError('auth_required', t('agent.antigravitySignedOut', { agent: slot.name }))
-    }
-    return slot.signInMethod
-  }
-
-  /**
    * The method a `sharesSignIn` agent is signed in with, its own files read again; it may have
    * changed outside Kettu, in its terminal sign-in or its app.
    */
@@ -5616,7 +5628,10 @@ export class AgentManager {
   }
 
   private applyVendorUsage(slot: Slot, usage: VendorUsage, now: number): void {
-    setBalances(slot, usage.balances, now)
+    // Keep previously valid balances when a read returns empty limits and empty balances.
+    if (usage.balances.length > 0 || usage.limits.length > 0) {
+      setBalances(slot, usage.balances, now)
+    }
     const gateway = throughGateway(slot)
     if (usage.tier && !gateway) {
       slot.account = slot.account
@@ -5891,6 +5906,7 @@ export class AgentManager {
 
   /** What the agents reported in an earlier run, shown until each reports again. */
   restore(file: AgentsFile): void {
+    let pruned = false
     for (const [agentId, entry] of Object.entries(file.agents) as [
       AgentId,
       AgentsFile['agents'][AgentId],
@@ -5898,13 +5914,18 @@ export class AgentManager {
       const slot = this.slots.get(agentId)
       if (!slot || !entry) continue
       slot.account = entry.account
-      // A window an earlier run kept under one of Claude Code's other names is read again, and
-      // one without a reset whose reading is a period old is from a period gone by.
+      // Drop persisted limits for harnesses that do not read plan limits, and any window an
+      // earlier run kept under one of Claude Code's other names; Huli: and one without a reset
+      // whose reading is a period old, which is from a period gone by.
       const now = Date.now()
-      const kept = entry.limits.filter(
-        (limit) => planWindow(limit.window) === limit.window && !limitOutlived(limit, now),
-      )
+      const kept = this.hasLimits(agentId)
+        ? entry.limits.filter(
+            (limit) => planWindow(limit.window) === limit.window && !limitOutlived(limit, now),
+          )
+        : []
+      if (kept.length !== entry.limits.length) pruned = true
       slot.limits = new Map(kept.map((limit) => [limit.window, limit]))
+      slot.balances = []
       slot.initRecord = entry.init ?? null
       slot.apiKey = entry.apiKey === true
       slot.answeredSignIn = entry.signIn ?? null
@@ -5928,6 +5949,7 @@ export class AgentManager {
       if (slot.def.id === 'antigravity') this.decideSignIn(slot)
       this.emit(slot)
     }
+    if (pruned) this.remember()
   }
 
   /**
@@ -5966,6 +5988,11 @@ export class AgentManager {
       if (force && slot.signIn === 'required') await this.checkSignIn(slot)
       return
     }
+    if (slot.def.id === 'glm') {
+      await this.detectAll()
+      await this.readGlmSignIn(slot, { afterSignIn })
+      return
+    }
     const wasRequired = slot.signIn === 'required'
     if (slot.runtime?.init.capabilities.authStatus && slot.runtime.connection.readAuthStatus) {
       try {
@@ -5983,14 +6010,6 @@ export class AgentManager {
         if (force && wasRequired && slot.signIn === 'required') {
           await this.checkSignIn(slot)
           await this.readSignInMethod(slot)
-        } else if (afterSignIn && antigravityLimitsRead(slot.signInMethod) === 'read') {
-          slot.limitsReadAt = 0
-          this.refreshLimits(agentId, { force: true }).catch((error: unknown) => {
-            this.deps.diagnostics.log(
-              'warn',
-              `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
-            )
-          })
         }
         return
       }
@@ -6273,11 +6292,17 @@ export class AgentManager {
       const display = this.display(slot)
       const providers = (await this.openCodeClient(slot).providers()).map((provider) => {
         const previous = slot.providers.find((p) => p.id === provider.id)
-        const sameAccounts =
-          previous && JSON.stringify(previous.accounts) === JSON.stringify(provider.accounts)
+        const sameAccounts = previous
+          ? sameOpenCodeAccounts(previous.accounts, provider.accounts)
+          : false
         if (provider.usage?.state === 'error' && previous?.usage && sameAccounts) {
           return {
             ...provider,
+            accounts: provider.accounts.map((account, index) =>
+              account.active === undefined && previous.accounts[index]?.active !== undefined
+                ? { ...account, active: previous.accounts[index]!.active }
+                : account,
+            ),
             usage: {
               ...provider.usage,
               limits: previous.usage.limits,
@@ -6478,10 +6503,6 @@ export class AgentManager {
         await this.hooks.accountChanged(slot.id)
         this.hooks.signedIn(slot.id)
         void this.readSignInMethod(slot)
-        // The plan and limits shown were read under the method agy refused.
-        this.refreshLimits(slot.id, { force: true }).catch((error: unknown) => {
-          log('warn', `the plan limits read failed: ${agentError(error).message}`)
-        })
         return
       }
       log('info', 'refused a session and holds no Google sign-in')
@@ -7033,16 +7054,6 @@ export class AgentManager {
     return [flag.flag, paths.join(home, flag.under)]
   }
 
-  /**
-   * The environment of an agent's command that runs nothing of the user's, such as agy's print
-   * mode: an agent whose harness moves its folder with a flag gets its own folder as home.
-   */
-  private commandEnv(slot: Slot, env: Env): Env {
-    const home = this.ownHome(slot)
-    if (!home) return env
-    return withHome({ ...env, ...slot.def.addedEnv }, home, this.deps.platform)
-  }
-
   /** Whether Kettu's MCP server is on for this agent, from the settings. */
   private kettuOn(agentId: AgentId): boolean {
     return !this.deps.settings().mcp.kettu.off.includes(agentId)
@@ -7053,12 +7064,14 @@ export class AgentManager {
   /**
    * Hands the harness an API key for this agent to keep: Claude Code's and Codebuddy Code's in
    * their folder's settings.json, Codex's through `codex login --with-api-key`, DeepSeek
-   * Harness's in its `.credentials.yaml`. A process that runs keeps its
-   * credentials until it stops, so an idle one is stopped and the next start uses the key.
+   * Harness's in its `.credentials.yaml`, GLM Agent's in `credentials.json`. A process that runs
+   * keeps its credentials until it stops, so an idle one is stopped and the next start uses the
+   * key.
    */
   async setApiKey(agentId: AgentId, input: ApiKeyInput): Promise<void> {
     const slot = this.registeredSlot(agentId)
     await this.detectAll()
+    const wasRequired = slot.signIn === 'required'
     const checked = checkApiKey(input, slot.def.id === 'claude-code')
     if (slot.def.id === 'claude-code') {
       await writeClaudeKey(this.settingsFile(slot), checked)
@@ -7068,15 +7081,18 @@ export class AgentManager {
       await writeDshKey(this.dshFolder(slot), checked.key)
     } else if (slot.def.id === 'codebuddy') {
       await writeCodebuddyKey(this.settingsFile(slot), checked)
+    } else if (slot.def.id === 'glm') {
+      await writeGlmKey(this.glmCredentialsPath(slot), checked.key)
     } else {
       throw invalidParams(t('agent.noApiKey', { agent: slot.def.name }))
     }
     this.deps.diagnostics.event(agentId, 'api key', 'set')
     slot.apiKey = true
     await this.credentialsChanged(slot)
+    if (slot.def.id === 'glm') await this.readGlmSignIn(slot, { wasRequired })
   }
 
-  /** Removes what `setApiKey` handed over: the variables it wrote, or Codex's login. */
+  /** Removes what `setApiKey` handed over: the variables it wrote, Codex's login, or GLM's key. */
   async clearApiKey(agentId: AgentId): Promise<void> {
     const slot = this.registeredSlot(agentId)
     await this.detectAll()
@@ -7084,10 +7100,12 @@ export class AgentManager {
     else if (slot.def.id === 'codex') await this.runCodexLogin(slot, ['logout'])
     else if (slot.def.id === 'deepseek') await clearDshKey(this.dshFolder(slot))
     else if (slot.def.id === 'codebuddy') await clearCodebuddyKey(this.settingsFile(slot))
+    else if (slot.def.id === 'glm') await clearGlmKey(this.glmCredentialsPath(slot))
     else throw invalidParams(t('agent.noApiKey', { agent: slot.def.name }))
     this.deps.diagnostics.event(agentId, 'api key', 'cleared')
     slot.apiKey = false
     await this.credentialsChanged(slot)
+    if (slot.def.id === 'glm') await this.readGlmSignIn(slot)
   }
 
   /**
@@ -7109,6 +7127,7 @@ export class AgentManager {
 
   async agentEnvChanged(agentId: AgentId): Promise<void> {
     const slot = this.registeredSlot(agentId)
+    const wasRequired = slot.signIn === 'required'
     const key = slot.def.keySignIn
     slot.keySignInPending =
       key !== undefined && this.deps.envKeyIsSet?.(agentId, key.variable) === true
@@ -7116,6 +7135,47 @@ export class AgentManager {
     if (slot.keySignInPending) slot.answeredSignIn = null
     if (slot.def.id === 'antigravity') this.decideSignIn(slot)
     await this.credentialsChanged(slot)
+    if (slot.def.id === 'glm') await this.readGlmSignIn(slot, { wasRequired })
+  }
+
+  private glmCredentialsPath(slot: Slot): string {
+    return glmCredentialsFile(this.deps.env.agentEnv(slot.id), os.homedir(), this.deps.platform)
+  }
+
+  /**
+   * Reads GLM Agent's sign-in state from `Z_AI_API_KEY` or `credentials.json` without launching
+   * the process. Stops an idle running process when credentials change so the next turn uses them.
+   */
+  private async readGlmSignIn(
+    slot: Slot,
+    options?: { afterSignIn?: boolean; wasRequired?: boolean },
+  ): Promise<void> {
+    const env = this.deps.env.agentEnv(slot.id)
+    const hasEnvKey = this.deps.envKeyIsSet?.(slot.id, GLM_API_KEY_VAR) === true
+    const state = await readGlmSignInState({
+      env,
+      home: os.homedir(),
+      platform: this.deps.platform,
+      hasEnvKey,
+    })
+    const prevFileKey = slot.apiKey
+    const prevSignIn = slot.signIn
+    slot.apiKey = state.fileKey
+    if (
+      (options?.afterSignIn || prevFileKey !== state.fileKey) &&
+      slot.runtime &&
+      this.hooks.liveSessions(slot.id) === 0
+    ) {
+      await this.stopProcess(slot)
+    }
+    if (state.signedIn) {
+      this.setAccount(slot, { kind: 'api_key', label: t('glm.account.apiKey'), email: null })
+      if (options?.wasRequired && prevSignIn !== 'required') {
+        this.hooks.signedIn(slot.id)
+      }
+    } else {
+      this.signedOut(slot)
+    }
   }
 
   /**
@@ -7411,6 +7471,7 @@ export class AgentManager {
   private async credentialsChanged(slot: Slot): Promise<void> {
     slot.account = null
     forgetReadings(slot)
+    this.resetLimitsBackoff(slot)
     slot.providersReadAt = 0
     slot.signIn = 'unknown'
     const reads = this.readsSignInAgain(slot)
@@ -7549,7 +7610,10 @@ export class AgentManager {
     const shown = declared.filter(
       (method) =>
         (!delegates || method.id !== 'browser-auth') &&
-        !(slot.def.id === 'grok' && method.id === GROK_CACHED_SIGN_IN),
+        !(slot.def.id === 'grok' && method.id === GROK_CACHED_SIGN_IN) &&
+        // glm-acp-agent's `z-ai-api-key` authenticate() is a no-op and `z_ai_api_key` is handled
+        // directly through GLM's credentials.json API key row and `--setup` terminal command.
+        !(slot.def.id === 'glm' && (method.id === 'z-ai-api-key' || method.id === 'z_ai_api_key')),
     )
     const authMethods: AgentAuthMethod[] = shown.map((method) => ({
       id: method.id,
@@ -7660,6 +7724,28 @@ export class AgentManager {
         command: formatCommand({ ...display, args: ['auth', 'login'] }, platform),
       })
     }
+    if (slot.def.id === 'glm' && this.has(agentId)) {
+      // Offer `--setup` in a terminal once an executable launch spec is available; always offer the
+      // Settings API key entry so sessions and Settings › Agents work even before first install.
+      const runnable =
+        h.detection?.state === 'available' && (h.detection.spec !== null || this.running(slot))
+      if (runnable) {
+        authMethods.push({
+          id: 'glm-setup',
+          name: t('glm.auth.setup'),
+          description: t('glm.auth.setupDescription'),
+          type: 'terminal',
+          command: formatCommand({ ...display, args: [...display.args, '--setup'] }, platform),
+        })
+      }
+      authMethods.push({
+        id: 'glm-api-key',
+        name: t('glm.auth.apiKey'),
+        description: t('glm.auth.apiKeyDescription'),
+        type: 'env',
+        envVars: [],
+      })
+    }
     const capabilities = init?.capabilities ?? rememberedCapabilities(slot)
     const { launch } = slot.def
     const detection = h.detection
@@ -7703,7 +7789,8 @@ export class AgentManager {
         slot.def.id === 'claude-code' ||
         slot.def.id === 'codex' ||
         slot.def.id === 'deepseek' ||
-        slot.def.id === 'codebuddy'
+        slot.def.id === 'codebuddy' ||
+        slot.def.id === 'glm'
           ? { set: slot.apiKey, providers: slot.def.id === 'claude-code' }
           : null,
       ...profilesOf(this.deps.profiles?.(agentId)),
@@ -7858,7 +7945,10 @@ export class AgentManager {
         ...(capabilities?.rewind ? { rewind: true } : {}),
         ...(capabilities?.rewindFiles ? { rewindFiles: true } : {}),
         ...(capabilities?.branches || slot.def.protocol === 'pi-rpc' ? { branches: true } : {}),
-        reports: this.hasLimits(slot.id) && !consoleSignIn,
+        ...(capabilities?.additionalDirectories !== undefined
+          ? { additionalDirectories: capabilities.additionalDirectories }
+          : {}),
+        reports: this.hasLimits(slot.id),
         context: this.hasContext(slot.id),
         liveContext: this.driver(slot).reads?.context === true || slot.def.readsContext === true,
         ...(this.driver(slot).reads?.contextEstimates || slot.def.contextEstimates

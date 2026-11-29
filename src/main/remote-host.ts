@@ -36,9 +36,11 @@ import {
   type PortDevice,
 } from '@shared/remote/device'
 import {
+  parseClientRelayNodes,
   parseHostPairingState,
   parseHostStatus,
   parseSshManageResult,
+  type ClientRelayNodes,
   type HostPairingState,
   type HostStatus,
   type SshAddress,
@@ -54,7 +56,7 @@ import {
 } from '@shared/remote/host-admin'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
-import { parseRelayStatuses } from '@shared/remote/relay-host'
+import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
 import type { DirectSettings } from '@shared/settings'
 import remoteHostPath from '../remote-host/entry?modulePath'
 import { locale as currentLocale, t } from './i18n'
@@ -78,6 +80,8 @@ const MANAGE_SSH_TIMEOUT_MS = 13 * 60_000
 
 /** How long listing the account's hosts may take: the relay's regions, then each relay's list. */
 const DISCOVER_TIMEOUT_MS = 20_000
+/** How long probing latency to every official relay region may take. */
+const MEASURE_TIMEOUT_MS = 20_000
 
 export interface RemoteHostDeps {
   userDataPath: string
@@ -95,10 +99,12 @@ export interface RemoteHostDeps {
   /** The push gateway's origin. */
   pushUrl: string
   /**
-   * The relay to sign in to, as the settings are now: the Kettu relay while it may be used, or
-   * the owner's own relay with its access key.
+   * The relay to sign in to, as the settings are now: the Kettu relay while it may be used,
+   * explicit official relay regions (or null for automatic), and the owner's own relay.
    */
-  relay(): { enabled: boolean; own: OwnRelayInit | null }
+  relay(): { enabled: boolean; own: OwnRelayInit | null; regions?: string[] | null }
+  /** Serialized client-side relay preference (`'auto'`, `'official:<id>'`, or `'own:<origin>'`). */
+  relayPreference?(): string
   /** Checks the owner's own relay and switches to it once it passed. */
   useOwnRelay(input: OwnRelayInput): Promise<OwnRelayCheck>
   /** Whether devices of the account find this computer on the relay, as the setting is now. */
@@ -165,12 +171,11 @@ const folded = (host: HostStatus): boolean =>
 
 function isStatus(value: unknown): value is RemoteHostStatus {
   if (typeof value !== 'object' || value === null) return false
-  const { publicKey, plainTextKey, devices, online, refused, direct, relays } = value as Record<
-    string,
-    unknown
-  >
+  const { publicKey, plainTextKey, devices, online, refused, direct, relays, availableRelays } =
+    value as Record<string, unknown>
   return (
     parseRelayStatuses(relays) !== null &&
+    (availableRelays === undefined || parseRelayRegionStatuses(availableRelays) !== null) &&
     typeof publicKey === 'string' &&
     typeof plainTextKey === 'boolean' &&
     Array.isArray(devices) &&
@@ -204,6 +209,8 @@ export class RemoteHost {
   private featuresOff: string | null = null
   /** The relay, as the running process was last told, in JSON. */
   private relayOn: string | null = null
+  /** The client relay preference, as the running process was last told. */
+  private relayPreferenceOn: string | null = null
   /** Whether devices of the account find this computer, as the running process was last told. */
   private discoverableOn: boolean | null = null
   /** The account, as the running process was last told. */
@@ -230,6 +237,7 @@ export class RemoteHost {
   private launchRead: Promise<void> | null = null
   private known = false
   private hostList: HostStatus[] | null = null
+  private relayNodesState: ClientRelayNodes | undefined = undefined
   private readonly hostPorts = new Map<string, MessagePortMain>()
   private readonly askers = new Map<number, PairingListener>()
   private nextCode = 1
@@ -247,6 +255,7 @@ export class RemoteHost {
   private present: boolean | null = null
   /** Between the system's suspend and its wake, which a process starting meanwhile is told. */
   private asleep = false
+  private clientPaceMs = 0
 
   constructor(private readonly deps: RemoteHostDeps) {}
 
@@ -298,6 +307,11 @@ export class RemoteHost {
   /** How many known hosts belong to another account than the one signed in to now. */
   get otherAccountHosts(): number {
     return this.hostList?.filter(folded).length ?? 0
+  }
+
+  /** Client-side relay selection snapshot from the running remote host, when reported. */
+  get relayNodes(): ClientRelayNodes | undefined {
+    return this.relayNodesState
   }
 
   /** The device key is kept in a file only the user can read, without the system's encryption. */
@@ -372,8 +386,24 @@ export class RemoteHost {
     const relay = this.deps.relay()
     const sent = JSON.stringify(relay)
     if (sent === this.relayOn) return
-    if (this.host?.post({ type: 'remote-host:relay', enabled: relay.enabled, own: relay.own })) {
+    if (
+      this.host?.post({
+        type: 'remote-host:relay',
+        enabled: relay.enabled,
+        own: relay.own,
+        regions: relay.regions ?? null,
+      })
+    ) {
       this.relayOn = sent
+    }
+  }
+
+  /** Tells the process when the desktop client's relay preference changed; each start reads it. */
+  relayPreferenceChanged(): void {
+    const preference = this.deps.relayPreference?.() ?? 'auto'
+    if (preference === this.relayPreferenceOn) return
+    if (this.host?.post({ type: 'remote-host:relay-preference', preference })) {
+      this.relayPreferenceOn = preference
     }
   }
 
@@ -519,6 +549,24 @@ export class RemoteHost {
     this.toServer({ type: 'remote-host:relay-retry' })
   }
 
+  /** Measures latency to every official relay region and refreshes host region status. */
+  async measureRelays(): Promise<void> {
+    if (!this.serving || !this.host) return
+    await this.request(
+      (requestId) => ({ type: 'remote-host:relay-measure', requestId }),
+      MEASURE_TIMEOUT_MS,
+    )
+  }
+
+  /** Measures latency to every official region and known hosts' own relays for the client. */
+  async measureClientRelays(): Promise<void> {
+    if (!this.host) return
+    await this.request(
+      (requestId) => ({ type: 'remote-host:hosts-measure-relays', requestId }),
+      MEASURE_TIMEOUT_MS,
+    )
+  }
+
   /** Passes the same settings on again, so a port that could not be opened is tried again. */
   retryDirect(): void {
     const direct = this.deps.direct()
@@ -605,6 +653,15 @@ export class RemoteHost {
     if (present === this.present) return
     this.present = present
     this.host?.post({ type: 'remote-host:presence', present })
+  }
+
+  /** Sets outbound patch pacing (ms) for connected remote hosts (0 when visible, throttled when hidden). */
+  setClientPace(ms: number): void {
+    if (!Number.isFinite(ms)) return
+    const next = Math.max(0, Math.round(ms))
+    if (next === this.clientPaceMs) return
+    this.clientPaceMs = next
+    this.host?.post({ type: 'remote-host:client-pace', ms: next })
   }
 
   /** The name the next welcomes carry, and the one pairing suggests to a host. */
@@ -983,6 +1040,7 @@ export class RemoteHost {
       discoverable: this.initDiscoverable(),
       account: this.initAccount(),
       reverseHosts: true,
+      ...(this.clientPaceMs > 0 ? { clientPaceMs: this.clientPaceMs } : {}),
       ...(this.device
         ? { device: { privateKey: this.device.privateKey, platform: this.platform } }
         : {}),
@@ -1021,11 +1079,15 @@ export class RemoteHost {
   ): NonNullable<Extract<MainToRemoteHost, { type: 'remote-host:init' }>['relay']> {
     const relay = this.deps.relay()
     this.relayOn = JSON.stringify(relay)
+    const preference = this.deps.relayPreference?.() ?? 'auto'
+    this.relayPreferenceOn = preference
     const key = serving ? this.relayIdentity?.privateKey : undefined
     return {
       url: this.deps.relayUrl,
       enabled: relay.enabled,
       own: relay.own,
+      regions: relay.regions ?? null,
+      preference,
       token: this.token,
       relayToken: this.relayToken,
       ...(key ? { key } : {}),
@@ -1070,6 +1132,7 @@ export class RemoteHost {
     this.latest = null
     this.serving = false
     this.hostList = null
+    this.relayNodesState = undefined
     this.lost()
     await host.stop(undefined, { type: 'remote-host:shutdown', reason })
   }
@@ -1103,6 +1166,13 @@ export class RemoteHost {
           ? { ...entry, connection: { state: 'offline' } }
           : entry,
       ) ?? null
+    if (this.relayNodesState) {
+      this.relayNodesState = {
+        ...this.relayNodesState,
+        official: this.relayNodesState.official.map((node) => ({ ...node, inUse: false })),
+        own: this.relayNodesState.own.map((node) => ({ ...node, inUse: false })),
+      }
+    }
     for (const answer of [...this.requests.values()]) answer(null)
     this.deps.changed?.()
     this.deps.hostsChanged?.()
@@ -1227,6 +1297,10 @@ export class RemoteHost {
           log.warn('Ignored a hosts report with a host that is not one')
           break
         }
+        if (message.relayNodes !== undefined) {
+          const parsedNodes = parseClientRelayNodes(message.relayNodes)
+          if (parsedNodes) this.relayNodesState = parsedNodes
+        }
         this.hostList = hosts as HostStatus[]
         const known = this.hostList.length > 0
         const forgotten = this.known && !known
@@ -1270,6 +1344,7 @@ export class RemoteHost {
       case 'remote-host:discovery-answer':
       case 'remote-host:reverse-host':
       case 'remote-host:events-flushed':
+      case 'remote-host:relay-measured':
       case 'remote-host:reset':
       case 'remote-host:stop-serving':
       case 'remote-host:forwarding':

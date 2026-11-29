@@ -38,6 +38,7 @@ import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
 import { limitDecision } from './fallback'
 import type { RoutineSessionHooks, RoutineSessions, RunTurnResult } from './hooks'
+import { askingModeForScope } from './scope'
 import {
   LIMITS_FRESH_MS,
   RoutineScheduler,
@@ -88,12 +89,37 @@ export interface RoutineAgents {
   statuses(): readonly AgentStatus[]
 }
 
+export interface RoutineBotBridge {
+  /** Prepares a routine run assigned to a Bot: checks paused state, clamps scope and prepends role context. */
+  prepareRun(
+    botId: string,
+    routine: Routine,
+    run: RoutineRun,
+  ): Promise<
+    | { ok: true; scope: PermissionScope; prompt: string; agentId?: AgentId }
+    | { ok: false; reason: string }
+  >
+  /** Records the started routine session inside the Bot's ledger so it appears under the Bot subtree. */
+  recordRun(params: {
+    botId: string
+    routine: Routine
+    run: RoutineRun
+    sessionId: string
+    projectPath: string
+    scope: PermissionScope
+    agentId: AgentId
+  }): Promise<void>
+  /** Updates Bot ledger on completion and alerts owner's paired IM on failure or timeout. */
+  notifyRunEnded(botId: string, routine: Routine, run: RoutineRun): Promise<void>
+}
+
 export interface RoutinesDeps {
   userDataPath: string
   file: JsonFile<RoutinesFile>
   threads: ThreadStore | null
   sessions: RoutineSessions
   agents: RoutineAgents
+  bots?: RoutineBotBridge
   log: LogFn
   events: RoutineEvents
   /** A project folder, canonical; rejects when it is missing. */
@@ -264,8 +290,10 @@ export class RoutinesManager {
   async create(draft: RoutineDraft): Promise<RoutineView> {
     if (!this.loaded) await this.load()
     const now = this.now()
+    const { botId, ...rest } = draft
     const routine: Routine = {
-      ...draft,
+      ...rest,
+      ...(typeof botId === 'string' && botId.length > 0 ? { botId } : {}),
       id: `r-${randomBytes(6).toString('hex')}`,
       name: routineName(draft.name, draft.prompt),
       projectPath:
@@ -300,6 +328,10 @@ export class RoutinesManager {
     if (changes.prompt !== undefined) next.prompt = changes.prompt
     if (changes.agentId !== undefined) next.agentId = changes.agentId
     if (projectPath !== undefined) next.projectPath = projectPath
+    if (changes.botId !== undefined) {
+      if (changes.botId === null || changes.botId === '') delete next.botId
+      else next.botId = changes.botId
+    }
     if (changes.options !== undefined) next.options = changes.options
     if (changes.trigger !== undefined) next.trigger = changes.trigger
     if (changes.scope !== undefined) next.scope = changes.scope
@@ -986,7 +1018,7 @@ export class RoutinesManager {
         this.deps.sessions.continueRun(
           sessionId,
           to,
-          askingMode(to, routine.scope.level),
+          askingModeForScope(to, routine.scope.level),
           t('routines.continuePrompt'),
         ),
       )
@@ -1083,32 +1115,62 @@ export class RoutinesManager {
         return
       }
     }
-    // Another agent runs it without the routine's options, which name its own agent's models.
-    const agentId = live.run.switched?.to ?? routine.agentId
-    const options = live.run.switched
-      ? {}
-      : Object.fromEntries(routine.options.map((option) => [option.id, option.value]))
     let summary: SessionSummary
+    let effectiveScope = routine.scope
+    // Huli: a run on a GitHub event has its own prompt, the routine's with what happened.
+    let effectivePrompt = live.prompt ?? routine.prompt
+    // Huli: a run switched at a plan limit goes to the other agent.
+    let effectiveAgent = live.run.switched?.to ?? routine.agentId
+    let folder: string
     try {
-      const folder = routine.projectPath ?? (await this.routineFolder(routine.id))
+      if (routine.botId && this.deps.bots) {
+        const asked = live.prompt === undefined ? routine : { ...routine, prompt: live.prompt }
+        const prepared = await this.deps.bots.prepareRun(routine.botId, asked, live.run)
+        if (!prepared.ok) {
+          this.deps.log('info', `Routine ${routine.name} skipped by Bot: ${prepared.reason}`)
+          this.finish(live, 'skipped', { error: { message: prepared.reason } })
+          return
+        }
+        effectiveScope = prepared.scope
+        effectivePrompt = prepared.prompt
+        if (prepared.agentId && !live.run.switched) effectiveAgent = prepared.agentId
+      }
+      folder = routine.projectPath ?? (await this.routineFolder(routine.id))
       if (!this.isPresent(routine.id)) {
         this.discard(live)
         return
       }
       summary = await this.deps.sessions.createRun({
-        agentId,
+        agentId: effectiveAgent,
         projectPath: folder,
-        options,
-        prompt: live.prompt ?? routine.prompt,
+        // Another agent runs it without the routine's options, which name its own agent's models.
+        options:
+          effectiveAgent === routine.agentId
+            ? Object.fromEntries(routine.options.map((option) => [option.id, option.value]))
+            : {},
+        prompt: effectivePrompt,
         routine: {
           routineId: routine.id,
           runId: live.run.id,
           trigger: live.run.trigger,
           scheduledFor: live.run.scheduledFor,
         },
-        scope: routine.scope,
-        mode: askingMode(agentId, routine.scope.level),
+        scope: effectiveScope,
+        mode: askingModeForScope(effectiveAgent, effectiveScope.level),
       })
+      if (routine.botId && this.deps.bots) {
+        void this.deps.bots
+          .recordRun({
+            botId: routine.botId,
+            routine,
+            run: live.run,
+            sessionId: summary.id,
+            projectPath: folder,
+            scope: effectiveScope,
+            agentId: effectiveAgent,
+          })
+          .catch(() => {})
+      }
     } catch (error) {
       this.deps.log('warn', `The run of ${routine.name} could not start: ${messageOf(error)}`)
       this.finish(live, 'failed', { error: { message: messageOf(error) } })
@@ -1195,9 +1257,16 @@ export class RoutinesManager {
     void this.publish(run.routineId)
     this.setWorking()
     this.notify(run)
+    const finishedRoutine = this.routines.get(run.routineId)
+    if (finishedRoutine?.botId && this.deps.bots) {
+      void this.deps.bots
+        .notifyRunEnded(finishedRoutine.botId, finishedRoutine, run)
+        .catch(() => {})
+    }
     if (run.trigger !== 'manual') {
-      const routine = this.routines.get(run.routineId)
-      if (routine && scheduleOf(routine.trigger)?.kind === 'once') this.finishOnce(run.routineId)
+      if (finishedRoutine && scheduleOf(finishedRoutine.trigger)?.kind === 'once') {
+        this.finishOnce(run.routineId)
+      }
     }
     this.startNext()
   }
@@ -1531,19 +1600,8 @@ export function resetTime(at: number, now: number): string {
   return resetTimeText(at, now, currentLocale())
 }
 
-// Pi has no mode to set; its caption says it does not ask before it acts.
-const ASKING_MODES: Partial<Record<AgentId, Record<PermissionScope['level'], string>>> = {
-  'claude-code': { read: 'default', edit: 'default', commands: 'default' },
-  codex: { read: 'read-only', edit: 'workspace-write', commands: 'workspace-write' },
-  opencode: { read: 'plan', edit: 'build', commands: 'build' },
-  'fake-agent': { read: 'ask', edit: 'ask', commands: 'ask' },
-}
-
-/** The mode each level names for the agent, from the observed table. */
-function askingMode(agentId: AgentId, level: PermissionScope['level']): string | null {
-  return ASKING_MODES[agentId]?.[level] ?? null
-}
-
+// Pi has no mode menu to switch; Kettu enforces its routine scope via Kettu's Pi extension
+// `tool_call` hook (`SessionOptions.enforcePermissions`).
 function isWorking(run: RoutineRun): boolean {
   return run.status === 'starting' || run.status === 'running' || run.status === 'waiting'
 }

@@ -386,6 +386,18 @@
         "name": "Start sessions and send messages",
         "description": "Start sessions and send messages to them, with agents that work in Auto mode at most."
       },
+      "botsBridge": {
+        "name": "Bridge external Bot channels",
+        "description": "Route external messages to your Bots and send Bot replies back to the originating platform. Permission approvals stay inside Kettu."
+      },
+      "networkCustom": {
+        "name": "Connect to custom or private URLs",
+        "description": "Connect only to the custom or internal server origins you explicitly enter in this plugin's URL settings."
+      },
+      "kettuConnector": {
+        "name": "Use Kettu Cloud Connector",
+        "description": "Connect to Kettu Cloud Connectors with a signed-in Kettu account to receive and reply to webhook mentions. Kite does not offer it."
+      },
       "network": {
         "name": "Network",
         "description": "Connect to {{domain}} over https."
@@ -800,6 +812,7 @@
     },
     "facts": {
       "runBy": "Steps run by",
+      "stepAgents": "Claude Code, Codex and Pi",
       "added": "Added",
       "steps": "Steps",
       "stepsWait_one": "{{steps}} · {{count}} waits for you",
@@ -840,7 +853,7 @@
     },
     "pin": {
       "afterApproval": "Pin once it’s approved",
-      "notStepAgent": "Only Claude Code and Codex agents can do a step.",
+      "notStepAgent": "Only Claude Code, Codex and Pi agents can do a step.",
       "failed": "Couldn’t pin it: {{error}}",
       "autoLabel": "Who does {{step}}: Auto",
       "backToAuto": "Back to Auto",
@@ -890,7 +903,9 @@
     "signedOut": "Sign in to Kettu to see what the community published.",
     "servicesOff": "Turn on Kettu’s services to see what the community published.",
     "signIn": "Sign in",
+    "openAgain": "Open again",
     "openAccount": "Account settings",
+    "openSettings": "Open settings",
     "readFailed": "Couldn’t read this listing",
     "gone": "This is no longer in the Kettu Marketplace.",
     "goneTitle": "No longer listed",
@@ -1212,6 +1227,7 @@
       "theme": "Theme colors",
       "routines": "Routines",
       "mcp": "MCP servers",
+      "bots": "Bots",
       "plugins": "Plugins"
     },
     "new": "New",

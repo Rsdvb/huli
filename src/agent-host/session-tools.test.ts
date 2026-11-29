@@ -390,7 +390,8 @@ describe('get_session long replies', () => {
 
   it('rejects an offset that is not a whole number from 0, and unknown arguments', async () => {
     const t = getting(lines(10))
-    for (const offset of [-1, 1.5, '10', null, true]) {
+    // null reads as omitted (#3021), so it is not among them.
+    for (const offset of [-1, 1.5, '10', true]) {
       const out = await t.call(caller, 'get_session', { id: 'started', reply_offset: offset })
       expect(out.isError).toBe(true)
       expect(out.structuredContent).toMatchObject({ code: 'invalid' })
@@ -1097,6 +1098,7 @@ function reading(opts: { lastReply?: string | null; history?: RenderedTurn[] } =
   ]
   const deps = {
     info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+    list: () => sessions,
     lastReply: vi.fn(async () => opts.lastReply ?? null),
     history: vi.fn(async () => opts.history ?? []),
     mode: async () => null,
@@ -1271,5 +1273,27 @@ describe('read_session_history', () => {
     expect(data.turns[0]!.text).toContain(finalReply)
     expect(data.turns[0]!.text).toContain('[... earlier steps omitted ...]')
     expect(text(out)).toContain(finalReply)
+  })
+
+  it('treats null optional arguments as omitted across session tools', async () => {
+    const { tools: t } = reading({ lastReply: 'hello' })
+    const got = await t.call(caller, 'get_session', {
+      id: null,
+      reply_offset: null,
+      reply_limit: null,
+    })
+    expect(got.isError).toBeUndefined()
+    const listed = await t.call(caller, 'list_sessions', {
+      query: null,
+      include_archived: null,
+      limit: null,
+    })
+    expect(listed.isError).toBeUndefined()
+    const history = await t.call(caller, 'read_session_history', {
+      id: null,
+      before_turn: null,
+      limit: null,
+    })
+    expect(history.isError).toBeUndefined()
   })
 })

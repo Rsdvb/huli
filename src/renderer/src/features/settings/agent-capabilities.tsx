@@ -39,6 +39,7 @@ const ITEM_KEYS: Readonly<Record<HarnessCapabilityId, string>> = {
   fork: 'agents.capabilities.items.fork',
   imageInput: 'agents.capabilities.items.imageInput',
   mcp: 'agents.capabilities.items.mcp',
+  additionalDirectories: 'agents.capabilities.items.additionalDirectories',
   contextBreakdown: 'agents.capabilities.items.contextBreakdown',
   usageHistory: 'agents.capabilities.items.usageHistory',
   planLimits: 'agents.capabilities.items.planLimits',
@@ -65,7 +66,6 @@ const NOTE_KEYS: Readonly<Record<CapabilityNoteKey, string>> = {
   limitsVendorDisallows: 'agents.capabilities.notes.limitsVendorDisallows',
   noSilentSessionDelete: 'agents.capabilities.notes.noSilentSessionDelete',
   piExtensionRequired: 'agents.capabilities.notes.piExtensionRequired',
-  piNoPermissionPrompts: 'agents.capabilities.notes.piNoPermissionPrompts',
   routinesOnlyNoWorkflows: 'agents.capabilities.notes.routinesOnlyNoWorkflows',
   sideChatHiddenCopyOnly: 'agents.capabilities.notes.sideChatHiddenCopyOnly',
 }

@@ -6,6 +6,7 @@
 import { createContext, useContext } from 'react'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import type { HostEvent } from '@shared/agent-host'
+import type { ComputerUseStatus } from '@shared/computer-use'
 import type { GitTools } from '@shared/git'
 import type { AppInfo, KettuApi } from '@shared/ipc'
 import type { Platform } from '@shared/platform'
@@ -13,8 +14,11 @@ import {
   hostSettingsPart,
   isHostAdminEvent,
   parseJoined,
+  readOnlyHostKeys,
   splitSettingsPatch,
   withHostSettings,
+  type DiagnosticsStatus,
+  type DiagnosticsStopRecordingResult,
   type HostAdminEvent,
   type HostAdminMethod,
   type HostAdminParams,
@@ -36,6 +40,8 @@ import { host, hostAt, type HostRequest } from '@renderer/lib/host'
 import { folderOf, homeStart } from '@renderer/web/host-path'
 import { askHostPath, type HostPathPurpose } from '@renderer/web/host-path-request'
 import { createAgentsStore, useAgentsStore, type AgentsStoreHook } from './agents'
+import { useDebugStore } from './debug'
+import { useLocalDiagnosticsStore, type DiagnosticsStore } from './diagnostics'
 import { hostGitOf, loadGitTools, receiveGitTools, useGitStore } from './git'
 import { otherHosts, useHostsStore } from './hosts'
 import {
@@ -66,6 +72,15 @@ export interface ScopeApi {
   showItem(path: string): Promise<void>
   getInfo(): Promise<AppInfo>
   restart(process: 'agent' | 'terminal'): Promise<void>
+  /** Read-only computer use status of the host (driver and system permissions). */
+  computerStatus(): Promise<ComputerUseStatus>
+  /** Host diagnostics actions (recording, detailed records cleanup, normal restart). */
+  diagnostics: {
+    startRecording(): Promise<DiagnosticsStatus>
+    stopRecording(): Promise<DiagnosticsStopRecordingResult>
+    clearVerbose(): Promise<void>
+    restartNormally(): Promise<void>
+  }
   /** Sets or clears a variable an agent of the host starts with; the value is never read back. */
   setAgentEnv: KettuApi['marketplace']['setAgentEnv']
   /** Huli: the host's API provider profiles; their keys are never read back. */
@@ -89,6 +104,8 @@ export interface HostScope {
   loadGitTools(): Promise<void>
   /** What the host offers beyond its sessions, as it said; null until it has. */
   useInfoStore: ReadStore<{ info: HostInfo | null }>
+  /** The host's live diagnostics state (recording, debug mode and supported actions). */
+  useDiagnosticsStore: ReadStore<DiagnosticsStore>
   /** The Marketplace's reads of the host and what it is changing there. */
   useMarketplaceStore: MarketplaceStoreHook
   /** The host's MCP servers, Kettu's own among them, as Marketplace › Installed shows them. */
@@ -127,6 +144,38 @@ export const LOCAL_SCOPE: HostScope = {
     getInfo: () => window.kettu.app.getInfo(),
     restart: (process) =>
       process === 'agent' ? window.kettu.agents.restart() : window.kettu.terminals.restart(),
+    computerStatus: () => window.kettu.computer.status(),
+    diagnostics: {
+      startRecording: async () => {
+        const recording = await window.kettu.report.record(true)
+        const current = useLocalDiagnosticsStore.getState().status
+        return (
+          current ?? {
+            recording,
+            debug: useDebugStore.getState().status,
+            canRecord: true,
+            canClearVerbose: true,
+            canRestartNormally: true,
+          }
+        )
+      },
+      stopRecording: async () => {
+        await window.kettu.report.record(false)
+        const current = useLocalDiagnosticsStore.getState().status
+        return {
+          status: current ?? {
+            recording: null,
+            debug: useDebugStore.getState().status,
+            canRecord: true,
+            canClearVerbose: true,
+            canRestartNormally: true,
+          },
+          span: null,
+        }
+      },
+      clearVerbose: () => window.kettu.diagnostics.clearVerbose(),
+      restartNormally: () => window.kettu.debug.restart(false),
+    },
     setAgentEnv: (agentId, variable, value) =>
       window.kettu.marketplace.setAgentEnv(agentId, variable, value),
     profiles: {
@@ -143,6 +192,7 @@ export const LOCAL_SCOPE: HostScope = {
   useGitStore: gitToolsStore(null),
   loadGitTools: () => loadGitTools(null),
   useInfoStore: useWebHostStore,
+  useDiagnosticsStore: useLocalDiagnosticsStore,
   useMarketplaceStore,
   useMcpStore,
 }
@@ -160,6 +210,7 @@ interface OtherScope {
   remote: UseBoundStore<StoreApi<RemoteStore>>
   usage: UseBoundStore<StoreApi<{ status: UsageStatus | null }>>
   info: UseBoundStore<StoreApi<{ info: HostInfo | null }>>
+  diagnostics: UseBoundStore<StoreApi<DiagnosticsStore>>
   adminListeners: Set<(event: HostAdminEvent) => void>
 }
 
@@ -174,6 +225,15 @@ export function hostScope(hostId: string): HostScope {
     void load(other)
   }
   return other.scope
+}
+
+/**
+ * Whether Kettu's cloud services are off on `hostId` (null for this computer's host, or the
+ * connected host in the web client). Defaults to false until a remote host reports otherwise.
+ */
+export function useHostCloudOff(hostId: string | null): boolean {
+  const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
+  return scope.useSettingsStore((s) => !s.settings.cloud.enabled)
 }
 
 /** One of another host's events, for its scope, if Settings has shown it. */
@@ -238,6 +298,8 @@ function adminEvent(other: OtherScope, event: HostAdminEvent): void {
   else if (event.type === 'remote.changed') other.remote.setState({ status: event.status })
   else if (event.type === 'sharing.changed') {
     other.scope.sharing.useSharingStore.setState({ status: event.status })
+  } else if (event.type === 'diagnostics.changed') {
+    other.diagnostics.setState({ status: event.status })
   }
   for (const listener of other.adminListeners) listener(event)
 }
@@ -256,15 +318,35 @@ async function load(other: OtherScope): Promise<void> {
     ),
     admin('host.info').then(async (info) => {
       other.info.setState({ info })
-      if (!info.sharing) return
-      const status = await admin('sharing.status')
-      scope.sharing.useSharingStore.setState({ status })
+      const extra: Promise<unknown>[] = []
+      if (info.sharing) {
+        extra.push(
+          admin('sharing.status').then((status) => {
+            scope.sharing.useSharingStore.setState({ status })
+          }),
+        )
+      }
+      if (info.diagnostics) {
+        extra.push(
+          admin('diagnostics.status').then((status) => {
+            other.diagnostics.setState({ status })
+          }),
+        )
+      } else {
+        other.diagnostics.setState({ status: null })
+      }
+      if (extra.length > 0) {
+        for (const result of await Promise.allSettled(extra)) {
+          if (result.status === 'rejected') console.warn('Could not read a host', result.reason)
+        }
+      }
     }),
     scope.useAgentsStore.getState().refresh(),
     admin('remote.status').then((status) => other.remote.setState({ status })),
     scope.request('usage.status', undefined).then((status) => other.usage.setState({ status })),
     scope.loadGitTools(),
   ]
+  marketPluginsChanged(scope.useMarketplaceStore)
   for (const result of await Promise.allSettled(reads)) {
     if (result.status === 'rejected') console.warn('Could not read a host', result.reason)
   }
@@ -322,6 +404,7 @@ function createScope(hostId: string): OtherScope {
   const remote = create<RemoteStore>()(() => ({ status: null }))
   const usage = create<{ status: UsageStatus | null }>()(() => ({ status: null }))
   const info = create<{ info: HostInfo | null }>()(() => ({ info: null }))
+  const diagnostics = create<DiagnosticsStore>()(() => ({ status: null }))
   const adminListeners = new Set<(event: HostAdminEvent) => void>()
   const listen = <T extends HostAdminEvent['type']>(
     type: T,
@@ -351,6 +434,10 @@ function createScope(hostId: string): OtherScope {
     settings: merged(),
     loaded: false,
     async update(patch) {
+      const readOnly = readOnlyHostKeys(patch as Record<string, unknown>)
+      if (readOnly.length > 0) {
+        throw new Error(`Only the host itself can change these settings: ${readOnly.join(', ')}`)
+      }
       const split = splitSettingsPatch(patch)
       if (split.host) {
         const sent = split.host
@@ -427,6 +514,7 @@ function createScope(hostId: string): OtherScope {
     reset: () => done(admin('remote.reset')),
     retryDirect: () => done(admin('remote.retryDirect')),
     retryRelay: () => done(admin('remote.retryRelay')),
+    measureRelays: () => done(admin('remote.measureRelays')),
     useOwnRelay: (input) => admin('remote.useOwnRelay', input),
     onChanged: (listener) => listen('remote.changed', (event) => listener(event.status)),
     onPairing: (listener) => listen('remote.pairing', (event) => listener(event.event)),
@@ -482,6 +570,21 @@ function createScope(hostId: string): OtherScope {
         return read
       },
       restart: (process) => done(admin('host.restart', { process })),
+      computerStatus: () => admin('computer.status'),
+      diagnostics: {
+        startRecording: async () => {
+          const status = await admin('diagnostics.startRecording')
+          diagnostics.setState({ status })
+          return status
+        },
+        stopRecording: async () => {
+          const result = await admin('diagnostics.stopRecording')
+          diagnostics.setState({ status: result.status })
+          return result
+        },
+        clearVerbose: () => done(admin('diagnostics.clearVerbose')),
+        restartNormally: () => done(admin('diagnostics.restartNormally')),
+      },
       setAgentEnv: (agentId, variable, value) =>
         admin('marketplace.setAgentEnv', { agentId, variable, value }),
       profiles: {
@@ -498,12 +601,13 @@ function createScope(hostId: string): OtherScope {
     useGitStore: gitToolsStore(hostId),
     loadGitTools: () => loadGitTools(hostId),
     useInfoStore: info,
+    useDiagnosticsStore: diagnostics,
     useMarketplaceStore: createMarketplaceStore(request, (patch) =>
       admin('marketplace.setKeys', { patch }),
     ),
     useMcpStore: createMcpStore(request),
   }
-  return { scope, part, remote, usage, info, adminListeners }
+  return { scope, part, remote, usage, info, diagnostics, adminListeners }
 }
 
 /** Which host Settings' host sections show; null for this computer. */

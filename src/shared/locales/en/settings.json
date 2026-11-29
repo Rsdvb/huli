@@ -70,8 +70,10 @@
     },
     "sendKey": {
       "name": "Send with",
-      "description": "The other key adds a new line.",
-      "keywords": "enter newline composer"
+      "description": "Press Shift+Enter for a new line when sending with Enter, or Enter otherwise.",
+      "descriptionEnter": "Press Shift+Enter for a new line.",
+      "descriptionModEnter": "Press Enter for a new line.",
+      "keywords": "enter shift newline composer"
     },
     "runningSend": {
       "name": "While a turn is running",
@@ -811,11 +813,33 @@
     "groups": {
       "use": "Computer use",
       "permissions": "This computer",
+      "permissions_web": "{{host}}",
+      "permissionsRemote": "Host",
       "allowedApps": "Always allowed"
+    },
+    "state": {
+      "on": "On",
+      "off": "Off"
+    },
+    "readOnly": {
+      "note": "Computer use settings and permissions can only be changed on {{host}}.",
+      "noteGeneric": "Computer use settings and permissions can only be changed on that computer."
+    },
+    "none": {
+      "title": "Computer use needs the desktop app",
+      "body": "Kettu’s desktop app drives desktop apps, and {{host}} runs Kettu without it.",
+      "bodyGeneric": "Kettu’s desktop app drives desktop apps, and this host runs Kettu without it."
+    },
+    "older": {
+      "title": "Computer use state is not available",
+      "body": "Update Kettu on {{host}} to view its Computer use status, permissions and allowed apps here.",
+      "bodyGeneric": "Update Kettu on this host to view its Computer use status, permissions and allowed apps here."
     },
     "enabled": {
       "name": "Let agents use this computer",
+      "name_web": "Let agents use {{host}}",
       "description": "Agents read the windows of your apps and click and type in them, in the background, for turns you send from this computer. Each app asks you before its first use in a session.",
+      "description_web": "Agents read the windows of apps on {{host}} and click and type in them, in the background, for turns sent from {{host}}. Each app asks before its first use in a session.",
       "keywords": "computer use desktop apps screen mouse keyboard accessibility automation"
     },
     "pauseOnUse": {
@@ -883,9 +907,14 @@
     },
     "permission": {
       "granted": "Allowed",
+      "denied": "Denied",
+      "notAllowed": "Not allowed",
+      "unknown": "Unknown",
       "ask": "Allow…",
       "open": "Open System Settings",
       "none": "Nothing to allow",
+      "unavailable": "Could not read permissions from {{host}}.",
+      "unavailableGeneric": "Could not read permissions from this host.",
       "note": "macOS asks for these for Kettu. If screenshots still fail after allowing Screen Recording, quit and reopen Kettu."
     },
     "windows": {
@@ -931,7 +960,8 @@
       "description": "Turns on detailed records while you repeat the problem, for up to 30 minutes, then opens a report of just that time.",
       "keywords": "reproduce verbose debug record",
       "start": "Start recording",
-      "recording": "Recording…"
+      "recording": "Recording…",
+      "stop": "Stop and report"
     },
     "logs": {
       "name": "Logs",
@@ -954,6 +984,15 @@
       "keywords": "debug developer tools devtools inspector cdp port",
       "restart": "Restart in debug mode…",
       "restartNormally": "Restart normally",
+      "restarting": "Restarting…",
+      "restarted": "Restarting {{host}} normally…",
+      "restartedGeneric": "Restarting Kettu normally…",
+      "off": "Off",
+      "on": "On",
+      "localOnly": "Debug mode can only be turned on from {{host}}.",
+      "localOnlyGeneric": "Debug mode can only be turned on on the computer itself.",
+      "restartOnHost": "Restart Kettu on {{host}} to turn debug mode off.",
+      "restartOnHostGeneric": "Restart Kettu on the computer itself to turn debug mode off.",
       "cdp": "DevTools Protocol",
       "pipe": "Over a pipe",
       "cdpFailed": "Not open; the port may be taken",
@@ -1537,6 +1576,7 @@
       "loginKeyHintOpenAi": "An OpenAI API key.",
       "loginKeyHintDeepSeek": "A DeepSeek API key.",
       "loginKeyHintCodebuddy": "An API key from the site above.",
+      "loginKeyHintGlm": "A Z.AI Coding Plan API key.",
       "submit": "Add agent",
       "notListed": "“{{name}}” was added, but Kettu didn’t see it within 10 seconds. Try again.",
       "made": "“{{name}}” was added. Fix what’s below and choose Add agent again; no second agent is made."
@@ -1548,6 +1588,7 @@
       "notSetOpenAi": "An OpenAI API key, in place of a sign-in.",
       "notSetDeepSeek": "A DeepSeek API key, in place of a sign-in.",
       "notSetCodebuddy": "An API key from the Codebuddy site this agent uses, in place of a sign-in.",
+      "notSetGlm": "A Z.AI Coding Plan API key for GLM Agent.",
       "setButton": "Set…",
       "replace": "Replace…",
       "clear": "Clear",
@@ -1563,6 +1604,7 @@
       "noteClaude": "Claude Code keeps the key in the settings.json of this agent’s folder; Kettu keeps no copy and never reads it back. {{command}} in a terminal with this folder uses it too.",
       "noteCodex": "Codex keeps the key through its own codex login; Kettu keeps no copy. For another provider, set it up in this folder’s config.toml.",
       "noteCodebuddy": "Codebuddy Code keeps the key in the settings.json of this agent’s folder; Kettu keeps no copy and never reads it back. Create the key on the site this agent uses: codebuddy.ai/profile/keys for International, copilot.tencent.com/profile for China.",
+      "noteGlm": "GLM Agent keeps the key in credentials.json in its configuration folder; Kettu keeps no copy and never reads it back. Create a Coding Plan API key at z.ai/manage-apikey/apikey-list. Z_AI_API_KEY in your environment overrides it.",
       "baseUrlOptional": "Base URL (optional)",
       "modelOptional": "Model (optional)",
       "presets": "Fill in:",
@@ -1774,14 +1816,32 @@
       "auto": {
         "group": "Agents Auto can pick",
         "note": "When a step is Auto, the agent handing off to it picks one of these, with its model and effort. You can still pin any of them to a step on the workflow’s page in the Marketplace.",
-        "apiKeys": "Only Claude Code and Codex agents can run steps, so no other agent is listed. An agent signed in with an API key starts off here, since every step it runs is paid by the token.",
-        "noneTitle": "No Claude Code or Codex agent",
-        "noneHint": "Steps run on Claude Code and Codex. Add one of them to let Auto pick it.",
+        "apiKeys": "Only Claude Code, Codex and Pi agents can run steps, so no other agent is listed. An agent signed in with an API key starts off here, since every step it runs is paid by the token.",
+        "noneTitle": "No Claude Code, Codex or Pi agent",
+        "noneHint": "Steps run on Claude Code, Codex and Pi. Add one of them to let Auto pick it.",
         "rowName": "Auto can pick {{agent}}",
         "switch": "Auto can pick {{agent}}",
         "offByDefault": "Off by default: paid by the token",
         "reset": "Use the defaults",
         "readFailed": "Couldn’t read the workflow settings"
+      }
+    },
+    "bots": {
+      "group": "Bots",
+      "note": "Limits apply across every Bot on this computer.",
+      "keywords": "bot bots coordinator dispatch concurrent handoff",
+      "invalid": "Enter a whole number from {{min}} to {{max}}.",
+      "manage": {
+        "name": "Your Bots",
+        "description": "Create persistent Bots to coordinate projects and connect Telegram, Feishu, GitHub or Routines."
+      },
+      "maxConcurrent": {
+        "name": "Bot sessions working at once",
+        "description": "Maximum active work sessions across all Bots on this computer at the same time."
+      },
+      "allowHandoff": {
+        "name": "Agents can hand off to Bots",
+        "description": "Allow regular sessions to call handoff_to_bot to delegate work to your Bots."
       }
     },
     "signOutShared": {
@@ -1993,6 +2053,7 @@
         "fork": "Session forking",
         "imageInput": "Image input",
         "mcp": "MCP servers",
+        "additionalDirectories": "Additional project directories",
         "contextBreakdown": "Context breakdown",
         "usageHistory": "Usage & cost tracking",
         "planLimits": "Plan limits & account",
@@ -2018,7 +2079,6 @@
         "limitsVendorDisallows": "Vendor does not allow third-party apps to read plan usage",
         "noSilentSessionDelete": "Harness cannot delete temporary side-chat sessions silently",
         "piExtensionRequired": "Wired through Kettu's Pi extension (requires Pi 1.0+)",
-        "piNoPermissionPrompts": "Pi does not prompt for tool permissions to enforce scopes",
         "routinesOnlyNoWorkflows": "Routine permission modes are mapped; workflow steps are not enabled yet",
         "sideChatHiddenCopyOnly": "Answers in a hidden session with a copied conversation summary"
       }
@@ -2028,7 +2088,22 @@
     "version": {
       "description": "A desktop workbench for Claude Code, Codex, opencode and Pi.",
       "line": "Version {{version}} · {{system}}",
+      "webLine": "Web client {{version}} · {{mode}}",
+      "hostLine": "Host · Version {{version}} · {{system}}",
+      "hostLineNamed": "{{host}} · Version {{version}} · {{system}}",
+      "modes": {
+        "hosted": "Hosted",
+        "relay": "Relay",
+        "direct": "Direct"
+      },
       "basedOn": "A personal build based on Kettu, under the AGPL-3.0."
+    },
+    "webCache": {
+      "name": "Refresh web cache",
+      "description": "Reloads the latest web files without clearing paired computers, sign-in, settings, or notifications.",
+      "keywords": "refresh reload web cache clear static files stale version update",
+      "button": "Refresh web cache",
+      "refreshing": "Refreshing…"
     },
     "updates": {
       "name": "Updates",
@@ -2099,6 +2174,7 @@
       "open": "New issue"
     },
     "groups": {
+      "web": "Web client",
       "updates": "Updates",
       "contact": "Contact us"
     }
@@ -2131,6 +2207,7 @@
     "hostsWeb": "The computer this page connects to. Its sessions, projects and agents stay on it; here is only how this browser reaches it.",
     "devices": "Simulators and phones agents may use without asking.",
     "computer-use": "Lets agents read and drive the desktop apps of this computer, one app and one session at a time.",
+    "computer-use_web": "Lets agents read and drive the desktop apps on {{host}}, one app and one session at a time.",
     "agent-network": "Each agent’s traffic through a node of your proxy subscriptions, and never around it.",
     "backup": "A copy of Kettu’s own data each day, kept on this computer, to restore after a loss.",
     "chat-bridge": "See sessions, answer requests and write to the agents from Feishu, DingTalk, WeCom, QQ or Telegram.",
@@ -2412,15 +2489,33 @@
     "via": {
       "direct": "Direct",
       "directAt": "Direct · {{address}}",
-      "lan": "Same network",
-      "lanAt": "Same network · {{address}}",
+      "lan": "Local network",
+      "lanAt": "Local network · {{address}}",
       "ssh": "SSH",
       "sshAt": "SSH · {{target}}",
       "relay": "Kettu relay",
       "relayAt": "Kettu relay · {{region}}",
       "ownRelay": "Your relay",
       "ownRelayAt": "Your relay · {{host}}",
+      "bothRelays": "Kettu relay & your relay",
+      "bothRelaysAt": "Kettu relay & {{host}}",
       "noRelay": "No relay · direct only"
+    },
+    "relayNodes": {
+      "group": "Relay nodes",
+      "description": "Choose which relay node this device prefers when connecting to remote hosts.",
+      "keywords": "relay node region speed latency test auto own server",
+      "note": "Local network connections are always preferred over relays when available.",
+      "ownLabel": "Your relay",
+      "auto": {
+        "name": "Automatic",
+        "description": "Picks the fastest relay region by measured latency",
+        "descriptionBoth": "Picks the fastest path across official and own relays"
+      },
+      "state": {
+        "inUse": "In use",
+        "standby": "Standing by"
+      }
     },
     "failed": {
       "not_connected": "{{name}} is not connected. Try again once it is online.",
@@ -2461,6 +2556,7 @@
       "waiting": "Waiting for the host…",
       "confirmTitle": "Confirm on that host",
       "confirmBody": "Connected, and waiting for Add on the host. Nothing is added until then, and anyone else with this link cannot get in.",
+      "confirmBodyCode": "Check that the host shows this same 6-digit code before choosing Add there. Nothing is added until then.",
       "invalid": "This is not a Kettu pairing link, or it was not copied whole.",
       "void": "This pairing code no longer works: it expired, was used, or the host made a new one. Click Add device on the host for a new code and paste that.",
       "rejected": "The host did not add this computer.",
@@ -2797,13 +2893,43 @@
       "left": "{{time}} left",
       "minutes": "{{m}} min",
       "hoursMinutes": "{{h}} h {{m}} min",
+      "powerLabel": "Power {{watts}}",
+      "cpuPower": "CPU {{watts}}",
+      "cpuPowerLabel": "CPU power {{watts}}",
+      "systemPowerDetail": "System {{watts}}",
+      "cpuPowerDetail": "CPU {{watts}}",
+      "batteryPowerCharging": "Battery charging {{watts}}",
+      "batteryPowerDischarging": "Battery discharging {{watts}}",
+      "batteryPowerIdle": "Battery {{watts}}",
       "old": "Update Kettu on {{name}} to see its load here.",
-      "note": "Only these totals are read: CPU, memory, disk, network and battery, and only while you look. They travel only between {{name}} and your own devices, end-to-end encrypted; nothing is kept, and Kettu’s servers never receive them."
+      "note": "Only these totals are read: CPU, memory, disk, network, power and battery, and only while you look. They travel only between {{name}} and your own devices, end-to-end encrypted; nothing is kept, and Kettu’s servers never receive them."
     }
   },
   "remote": {
     "keywords": "remote access phone iphone ipad android tablet device devices pair pairing qr code scan connect",
     "switch": "Remote access",
+    "state": {
+      "on": "On",
+      "off": "Off"
+    },
+    "readOnly": {
+      "note": "Remote access settings, device pairing, and device management can only be changed on {{host}}.",
+      "noteGeneric": "Remote access settings, device pairing, and device management can only be changed on that computer.",
+      "noteDaemon": "Remote access settings, device pairing, and device management can only be changed on {{host}} (for example with kettu pair).",
+      "noteDaemonGeneric": "Remote access settings, device pairing, and device management can only be changed on that host (for example with kettu pair).",
+      "devicesNote": "To add or remove other devices, open Settings › Remote access on {{host}}.",
+      "devicesNoteGeneric": "To add or remove other devices, open Settings › Remote access on that computer.",
+      "devicesNoteDaemon": "To add or remove other devices, run kettu pair or manage devices on {{host}}.",
+      "devicesNoteDaemonGeneric": "To add or remove other devices, run kettu pair or manage devices on that host.",
+      "emptyHint": "Pair new devices on {{host}}.",
+      "emptyHintGeneric": "Pair new devices on that computer.",
+      "emptyHintDaemon": "Run kettu pair on {{host}} to add a device.",
+      "emptyHintDaemonGeneric": "Run kettu pair on that host to add a device.",
+      "removeOther": "Other devices can only be removed on {{host}}.",
+      "removeOtherGeneric": "Other devices can only be removed on that computer.",
+      "removeOtherDaemon": "Manage or remove other devices on {{host}} using the kettu CLI.",
+      "removeOtherDaemonGeneric": "Manage or remove other devices on that host using the kettu CLI."
+    },
     "status": {
       "on": "On",
       "listening": "listening on port {{port}}",
@@ -2827,9 +2953,10 @@
       "serviceKey": "This computer’s key is kept in a file only your user can read, because a service that starts with the computer cannot count on an unlocked keyring.",
       "serviceKey_web": "{{host}}’s key is kept in a file only its user can read, because a service that starts with the computer cannot count on an unlocked keyring.",
       "offLine": "Off",
-      "firewall": "Devices on the same network connect to it directly, so the system may ask once whether Kettu can accept incoming connections.",
+      "firewall": "Devices on your local network connect to it directly, so the system may ask once whether Kettu can accept incoming connections.",
       "relay": "reachable from anywhere",
-      "ownRelay": "through {{host}}"
+      "ownRelay": "through {{host}}",
+      "relaysBoth": "via Kettu relay & {{host}}"
     },
     "hostName": {
       "name": "This computer’s name",
@@ -2862,9 +2989,15 @@
       "description": "Always on while devices have no relay to use. Plain TCP, so a tunnel that only forwards HTTPS can’t carry them.",
       "descriptionFree": "On the same network, a VPN or a port you forward. Plain TCP, so a tunnel that only forwards HTTPS can’t carry them.",
       "keywords": "direct connection port address lan network vpn tailscale frp forward forwarding",
+      "web": {
+        "name": "LAN HTTP web client",
+        "description": "Serve the web client over cleartext HTTP (no HTTPS) on the direct port. Only enable on a trusted private network or VPN such as Tailscale.",
+        "keywords": "lan http web client browser cleartext direct port tailscale vpn"
+      },
       "port": {
         "name": "Port",
         "description": "Picked at random the first time, then kept.",
+        "unset": "Automatic",
         "invalid": "Use a port from 1024 to 65535",
         "confirmTitle": "Change the port to {{port}}?",
         "confirmBody": "Devices online now learn the new port. Devices that are not connected only know the old one and cannot connect until you add them again. A port you forward has to change too.",
@@ -2880,6 +3013,7 @@
       "own": {
         "name": "Your own addresses",
         "description": "Such as a public address that frp forwards here.",
+        "none": "None configured.",
         "label": "Add an address of your own",
         "placeholder": "Host or IP:port",
         "add": "Add",
@@ -2970,6 +3104,7 @@
         "again": "Added before; just connected with this code again",
         "name": "Name",
         "nameHint": "It can be changed on the device too.",
+        "codeHint": "Check that the device shows the same 6-digit code before choosing Add.",
         "reject": "Reject",
         "add": "Add"
       },
@@ -2978,7 +3113,8 @@
       "description_web": "It adds one device. Anyone who sees the code before then could use it.",
       "expiresIn": "Expires in {{time}}",
       "ownRelay": "It goes through {{host}}: the code carries your relay, so the device needs no account and nothing set up.",
-      "browserHintOwnRelay": "Or open the link in a browser on any network: your relay serves the web client."
+      "browserHintOwnRelay": "Or open the link in a browser on any network: your relay serves the web client.",
+      "browserUnavailable": "Browser pairing over cleartext LAN HTTP is off by default. Enable a relay for encrypted HTTPS browser access, or turn on “LAN HTTP web client” under Settings › Remote access › Direct connections on a trusted private network or VPN."
     },
     "device": {
       "rename": "Rename",
@@ -3068,14 +3204,23 @@
       "relay": "Relay"
     },
     "relay": {
-      "keywords": "relay cloud anywhere internet region account kettu self-hosted own server access key",
+      "keywords": "relay cloud anywhere internet region node latency speed account kettu self-hosted own server access key",
       "regions": "Relays",
-      "regionsDescription": "Signed in to each at once; a device uses whichever joins first.",
+      "regionsDescription": "Signed in to the main relay and the fastest regions by measured latency, or choose specific regions below.",
       "regionsNone": "Shown once signed in to the relay.",
       "regionMain": "Main relay",
       "region": "Region {{id}}",
+      "measure": "Test speeds",
+      "alwaysOn": "Always on",
+      "rtt": "{{ms}} ms",
+      "maxSelected": "Select up to {{max}} regions alongside the main relay",
+      "auto": {
+        "name": "Automatic",
+        "description": "Picks the fastest regions by measured latency"
+      },
       "state": {
         "connected": "Connected",
+        "standby": "Standing by",
         "connecting": "Connecting",
         "conflict": "Identity in use",
         "refused": "Refused",
@@ -3095,9 +3240,15 @@
       "signInHint": "Sign in to your Kettu account to reach this computer from anywhere. Direct connections still work.",
       "signInHint_web": "Sign in to a Kettu account on {{host}} to reach it from anywhere. Direct connections still work.",
       "group": "Relay",
-      "groupDescription": "How your devices reach this computer from other networks: the Kettu relay, a relay you run yourself, or none.",
-      "groupDescription_web": "How your devices reach {{host}} from other networks: the Kettu relay, a relay you run yourself, or none.",
-      "onlyKettu": "Only with the Kettu relay.",
+      "groupDescription": "How your devices reach this computer from other networks: Kettu’s official relay, a relay you run yourself, or both at once.",
+      "groupDescription_web": "How your devices reach {{host}} from other networks: Kettu’s official relay, a relay you run yourself, or both at once.",
+      "onlyKettu": "Only while the official Kettu relay is on.",
+      "official": {
+        "name": "Use official Kettu relay",
+        "description": "Run by Kettu using your Kettu account. Works alongside your own relay with automatic fastest-path switching.",
+        "description_web": "Run by Kettu using your Kettu account on {{host}}. Works alongside your own relay automatically.",
+        "descriptionLocal": "Unavailable in Local mode. Turn on Kettu services in General to use the official relay."
+      },
       "choice": {
         "kettu": {
           "name": "Kettu relay",
@@ -3119,12 +3270,12 @@
         }
       },
       "note": {
-        "switch": "Kettu checks the relay and the key before it switches. Devices online now move over at once; offline devices follow the next time they connect on the same network, or when you paste a new pairing link on the device.",
-        "own": "Only one relay at a time. Your Kettu account still sends this computer’s notifications to your iPhone.",
+        "switch": "Kettu checks the relay and the key before it switches. Devices online now move over at once; offline devices follow the next time they connect on your local network, or when you paste a new pairing link on the device.",
+        "own": "Your own relay works alone or alongside the official relay. Your Kettu account still sends this computer’s notifications to your iPhone.",
         "pinned": "The Kettu apps on computers, iPhones, iPads and Android phones reach it. Browsers can’t check a pinned certificate, so they need a relay with a domain.",
         "local": "In Local mode Kettu sends nothing to its own services. Your relay is yours, so it stays.",
-        "switch_web": "Kettu checks the relay and the key before it switches. Devices online now move over at once; offline devices follow the next time they connect to {{host}} on the same network, or when you paste a new pairing link on the device.",
-        "own_web": "Only one relay at a time. Your Kettu account still sends {{host}}’s notifications to your iPhone."
+        "switch_web": "Kettu checks the relay and the key before it switches. Devices online now move over at once; offline devices follow the next time they connect to {{host}} on your local network, or when you paste a new pairing link on the device.",
+        "own_web": "Your own relay works alone or alongside the official relay. Your Kettu account still sends {{host}}’s notifications to your iPhone."
       },
       "confirm": {
         "offTitle": "Switch to no relay?",
@@ -3147,6 +3298,10 @@
         "offlineBody_web_other": "Only devices online now learn the new relay right away. Offline devices will need a direct connection to {{host}} on the same network, or a new pairing link pasted on each device."
       },
       "own": {
+        "toggleName": "Use your own relay",
+        "toggleDescription": "A relay you run on your own server. Can stay on alongside the official relay, no Kettu account needed.",
+        "toggleDescriptionLocal": "A relay you run on your own server. Nothing goes to Kettu.",
+        "savedAt": "Saved: {{host}}. Turn on to use.",
         "address": "Address",
         "addressHint": "Paste the link the relay printed when it started; its key comes with it.",
         "pinnedHint": "Its certificate is pinned from the link, as for a relay at an IP address.",
@@ -3413,6 +3568,8 @@
     "empty": {
       "globalTitle": "Nothing in global memory yet",
       "globalHint": "Agents note what they learn about you as they work, and ask you before keeping it. You can add things yourself too.",
+      "botTitle": "Nothing in Bot memory yet",
+      "botHint": "Facts and preferences learned by this Bot appear here. You can add things yourself too.",
       "projectTitle": "Nothing remembered for {{project}} yet",
       "projectHint": "Agents note how to run it, its pitfalls and decisions as they work. You can add things yourself too.",
       "noProjectsTitle": "No projects yet",
@@ -3466,6 +3623,7 @@
       },
       "more": "More",
       "globalTag": "Global",
+      "botTag": "Bot",
       "written": "Written {{when}}",
       "changed": "Changed {{when}}",
       "openSession": "Go to the session that wrote it: {{title}}"
@@ -3753,6 +3911,7 @@
       "kettuMcp": "Without it, this agent loses Kettu’s tools and the guide that comes with them.",
       "remote": "Paired devices will be able to connect to this computer and use its sessions.",
       "direct": "Devices on the same network, a VPN or a forwarded port will reach this computer directly.",
+      "directWeb": "The web client will be served over cleartext HTTP without HTTPS on the direct port.",
       "terminal": "Paired devices will be able to run any command on this computer.",
       "discoverable": "Devices signed in to your Kettu account will be able to find this computer and ask to be added.",
       "relay": "Changes which relay your devices reach this computer through from other networks.",

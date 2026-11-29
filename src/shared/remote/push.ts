@@ -91,6 +91,13 @@ export const MAX_PUSH_BODY_TEXT = 400
 
 export type ApnsEnvironment = 'production' | 'sandbox'
 
+/** Legacy Live Activity payload version: waiting-only (`kind: 'waiting'` with `count`) and `end`. */
+export const LIVE_ACTIVITY_V1 = 1
+/** Multi-state Live Activity payload version (`waiting`, `error`, `running`, `limit`, `turn-ended`). */
+export const LIVE_ACTIVITY_V2 = 2
+
+const MAX_ACTIVITY_VERSION = 100
+
 /** Where the host sends a device's notifications. */
 export interface PushTarget {
   apns: { token: string; environment: ApnsEnvironment }
@@ -99,8 +106,10 @@ export interface PushTarget {
    * which the device sends once the activity has it. `progress` reaches the activity that follows
    * a session's turn, which the device started itself or the host started by push, with the
    * session it shows now; the host keeps it up to date while the device is not in front.
+   * `version` declares the highest Live Activity payload version the device supports (omitted or
+   * 1 = waiting-only; 2 = Kettu's multi-state v2, which Kite's phone never declares).
    */
-  activity?: { start?: string; update?: string; progress?: ProgressTarget }
+  activity?: { start?: string; update?: string; progress?: ProgressTarget; version?: number }
 }
 
 /** The activity that follows a session's turn, and the session it shows now. */
@@ -126,6 +135,11 @@ export interface NotificationChoices {
   limits: boolean
   /** A device of the account asks to be added, or a device joined the host. */
   device: boolean
+  /**
+   * Opt in to non-waiting Live Activity updates on devices advertising Live Activity v2
+   * (`target.activity.version >= 2`). Defaults to enabled for v2 devices unless set to false.
+   */
+  liveActivityProgress?: boolean
   /** Only while the user is not at the host, when the host can tell: the desktop app can. */
   onlyAway: boolean
   /** Titles and text; without them a notification says only which host needs the user. */
@@ -177,10 +191,16 @@ export interface NotificationsUpdate {
 export interface NotificationsState {
   choices: NotificationChoices
   /**
-   * Whether a target is set, and which Live Activity tokens. `progress`, absent from older hosts,
-   * says the host keeps a turn's activity up to date, and whether it has its token.
+   * Whether a target is set, and which Live Activity tokens and version. `progress`, absent from
+   * older hosts, says the host keeps a turn's activity up to date, and whether it has its token.
    */
-  target: { apns: boolean; activityStart: boolean; activityUpdate: boolean; progress?: boolean }
+  target: {
+    apns: boolean
+    activityStart: boolean
+    activityUpdate: boolean
+    progress?: boolean
+    activityVersion?: number
+  }
   /**
    * From a host with the `web-push` feature, the endpoint of the browser's subscription it keeps
    * and the tags of the notifications it withdrew since it last sent one of the same, which the
@@ -203,6 +223,23 @@ const isId = (value: unknown): value is string =>
 const isApnsToken = (value: unknown): value is string =>
   typeof value === 'string' && APNS_TOKEN.test(value)
 
+const isActivityVersion = (value: unknown): value is number =>
+  typeof value === 'number' &&
+  Number.isSafeInteger(value) &&
+  value >= LIVE_ACTIVITY_V1 &&
+  value <= MAX_ACTIVITY_VERSION
+
+/**
+ * Whether a device advertises Live Activity v2 support and accepts non-waiting updates
+ * (`running`, `error`, `turn-ended`, `limit`). Legacy devices (omitted or v1 `activity.version`)
+ * only receive legacy-compatible `waiting` payloads (with `count`) and `end`.
+ */
+export function supportsRichLiveActivity(push: DevicePush): boolean {
+  const version = push.target?.activity?.version ?? LIVE_ACTIVITY_V1
+  if (version < LIVE_ACTIVITY_V2) return false
+  return push.choices.liveActivityProgress !== false
+}
+
 /** A target as a device sends it, or null when it is not one. */
 export function parsePushTarget(value: unknown): PushTarget | null {
   if (typeof value !== 'object' || value === null) return null
@@ -214,9 +251,10 @@ export function parsePushTarget(value: unknown): PushTarget | null {
   const target: PushTarget = { apns: { token, environment } }
   if (activity === undefined) return target
   if (typeof activity !== 'object' || activity === null) return null
-  const { start, update, progress } = activity as Record<string, unknown>
+  const { start, update, progress, version } = activity as Record<string, unknown>
   if (start !== undefined && !isApnsToken(start)) return null
   if (update !== undefined && !isApnsToken(update)) return null
+  if (version !== undefined && !isActivityVersion(version)) return null
   let follows: ProgressTarget | undefined
   if (progress !== undefined) {
     if (typeof progress !== 'object' || progress === null) return null
@@ -224,11 +262,19 @@ export function parsePushTarget(value: unknown): PushTarget | null {
     if (!isApnsToken(progressToken) || !isId(sessionId)) return null
     follows = { token: progressToken, sessionId }
   }
-  if (start === undefined && update === undefined && follows === undefined) return target
+  if (
+    start === undefined &&
+    update === undefined &&
+    follows === undefined &&
+    version === undefined
+  ) {
+    return target
+  }
   target.activity = {
     ...(start === undefined ? {} : { start }),
     ...(update === undefined ? {} : { update }),
     ...(follows === undefined ? {} : { progress: follows }),
+    ...(version === undefined ? {} : { version }),
   }
   return target
 }
@@ -240,6 +286,7 @@ const SWITCHES = [
   'routines',
   'limits',
   'device',
+  'liveActivityProgress',
   'onlyAway',
   'details',
   'liveProgress',
@@ -560,9 +607,13 @@ export type PushRequest = {
   push: GatewayPush
 }
 
+/** Allowed APNs alert expiration TTL bounds (seconds) accepted by the push gateway. */
+export const MIN_ALERT_TTL_S = 60
+export const MAX_ALERT_TTL_S = 24 * 60 * 60
+
 export type GatewayPush =
   /** A notification the device shows; `collapse` replaces an earlier one of the same tag. */
-  | { type: 'alert'; sealed: string; collapse: string }
+  | { type: 'alert'; sealed: string; collapse: string; ttl?: number }
   /** A silent update for the app, as to withdraw a notification. */
   | { type: 'background'; sealed: string }
   /** Starts a Live Activity, its state and its fixed attributes each sealed. */
@@ -627,16 +678,22 @@ function parseTiming(value: Record<string, unknown>): ActivityTiming | null {
   }
 }
 
+const isAlertTtl = (value: unknown): value is number =>
+  typeof value === 'number' &&
+  Number.isSafeInteger(value) &&
+  value >= MIN_ALERT_TTL_S &&
+  value <= MAX_ALERT_TTL_S
+
 function parseGatewayPush(value: unknown): GatewayPush | null {
   if (typeof value !== 'object' || value === null) return null
   const fields = value as Record<string, unknown>
-  const { type, sealed, collapse, event, attributes } = fields
+  const { type, sealed, collapse, ttl, event, attributes } = fields
   if (!isSealed(sealed)) return null
   switch (type) {
     case 'alert':
-      return typeof collapse === 'string' && COLLAPSE.test(collapse)
-        ? { type, sealed, collapse }
-        : null
+      if (typeof collapse !== 'string' || !COLLAPSE.test(collapse)) return null
+      if (ttl !== undefined && !isAlertTtl(ttl)) return null
+      return ttl === undefined ? { type, sealed, collapse } : { type, sealed, collapse, ttl }
     case 'background':
       return { type, sealed }
     case 'liveactivity': {

@@ -35,7 +35,9 @@ function agent(id: AgentId, name: string, more: Partial<AgentStatus> = {}): Agen
 const AGENTS = [
   agent('claude-code', 'Claude Code'),
   agent('codex', 'Codex'),
+  agent('pi', 'Pi'),
   agent('opencode', 'OpenCode'),
+  agent('cline', 'Cline'),
   agent('codex~off', 'Codex (work)', { disabled: true }),
 ]
 
@@ -226,9 +228,10 @@ describe('the Routine tools that change something', () => {
 })
 
 describe('what a Routine may run', () => {
-  it('takes only Claude Code and Codex agents on this computer that are turned on', async () => {
+  it('takes only Claude Code, Codex and Pi agents on this computer that are turned on', async () => {
     for (const args of [
       { agent: 'opencode' },
+      { agent: 'cline' },
       { agent: 'claude-code~gone' },
       { agent: 'codex~off' },
     ]) {
@@ -241,7 +244,57 @@ describe('what a Routine may run', () => {
     const result = await create(own.tools)
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('codex (Codex)')
+    expect(text(result)).toContain('pi (Pi)')
     expect(own.asked).toEqual([])
+
+    const forPi = harness()
+    const pending = create(forPi.tools, { agent: 'pi' })
+    await vi.waitFor(() => expect(forPi.asked).toHaveLength(1))
+    expect(forPi.asked[0]!.routine.agentId).toBe('pi')
+    forPi.answer({ decision: 'decline' })
+    await pending
+  })
+
+  it('rejects Pi builds older than 1.0.0 that cannot run Kettu permission enforcement', async () => {
+    const oldPi = new RoutineTools({
+      list: async () => ({ routines: [], problem: null }),
+      create: async () => routine(),
+      update: async () => routine(),
+      delete: async () => {},
+      runNow: async () =>
+        ({ id: 'run-1', routineId: 'r-0123456789ab', status: 'starting' }) as RoutineRun,
+      agents: () => [
+        agent('pi', 'Pi', {
+          capabilities: {
+            loadSession: true,
+            listSessions: true,
+            resumeSession: true,
+            closeSession: true,
+            deleteSession: true,
+            forkSession: true,
+            forkAtMessage: true,
+            revertTurns: false,
+            steering: false,
+            reports: false,
+            context: false,
+            liveContext: false,
+            account: false,
+            mcpHttp: false,
+            prompt: { image: true, audio: false, embeddedContext: true },
+          },
+        }),
+      ],
+      agentOptions: () => null,
+      readOptions: async () => {},
+      sessionAgent: () => 'pi',
+      sessionProject: () => '/p',
+      project: async (p) => (p === '/p' ? p : null),
+      ask: () => null,
+      settle: () => {},
+    })
+    const result = await create(oldPi, { agent: 'pi' })
+    expect(result.isError).toBe(true)
+    expect(text(result)).toContain('Pi 1.0.0 or later')
   })
 
   it('takes a project of Kettu’s only, or null for its own folder', async () => {
@@ -328,5 +381,31 @@ describe('a call repeated while its card waits', () => {
     expect(text(await second)).toContain('is created')
     expect(h.asked).toHaveLength(1)
     expect(h.created).toHaveLength(1)
+  })
+})
+
+describe('strict-schema null optional arguments', () => {
+  it('treats null optional fields and inactive schedule fields as omitted while preserving project: null', async () => {
+    const h = harness()
+    const pending = h.tools.call(CALLER, CREATE_ROUTINE, {
+      name: null,
+      prompt: 'Check status',
+      schedule: { kind: 'every', minutes: 30, at: null, days: null, time: null, expression: null },
+      agent: null,
+      model: null,
+      effort: null,
+      project: null,
+      scope: null,
+      web: null,
+      timeLimitMinutes: null,
+    })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+    expect(h.asked[0]!.routine).toMatchObject({
+      projectPath: null,
+      scope: { level: 'read', web: false },
+      timeLimitMinutes: 60,
+    })
+    h.answer({ decision: 'decline' })
+    await pending
   })
 })

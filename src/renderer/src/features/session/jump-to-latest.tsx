@@ -38,9 +38,14 @@ const AFTER_END = new Set([
   'theme_change',
   'routine_change',
   'mcp_change',
+  'bot_change',
+  'bot_dispatch',
+  'bot_handoff',
   'task_delivery',
   'plugin_denial',
+  'remote_delegation',
   'session_started',
+  'genui',
 ])
 
 interface Ending {

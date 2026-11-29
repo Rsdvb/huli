@@ -1,5 +1,5 @@
 import { binChanged } from '@renderer/features/recycle-bin/events'
-import type { HostEvent } from '@shared/agent-host'
+import { isActivelyRunning, type HostEvent } from '@shared/agent-host'
 import { followScreenshots } from '@renderer/features/session/composer/screenshots'
 import type { AgentId } from '@shared/agents'
 import {
@@ -34,6 +34,7 @@ import { entryShown, whenEntryOn } from '@renderer/lib/features'
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isHosted, isWeb, platform } from '@renderer/lib/platform'
+import { followPageVisibility } from '@renderer/lib/page-visibility'
 import { initAccount, useAccountStore } from '@renderer/stores/account'
 import { receiveAgentNetwork } from '@renderer/stores/agent-network'
 import { receiveWebReader } from '@renderer/stores/web-reader'
@@ -85,8 +86,10 @@ import {
   receiveReference,
   refreshShownProject,
   rewatchGit,
+  scheduleProjectRepositoriesRefresh,
   syncReferences,
 } from '@renderer/stores/git'
+import { needsRepositorySummaries } from '@renderer/stores/project-repos'
 import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
 import {
   marketConnectionChanged,
@@ -96,12 +99,15 @@ import {
 } from '@renderer/stores/marketplace'
 import { marketPublishedChanged } from '@renderer/stores/market-published'
 import { loadKettuCommands } from '@renderer/stores/kettu-commands'
-import { pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
+import { loadPluginSurfaces, pluginSurfacesChanged } from '@renderer/stores/plugin-surfaces'
 import { loadKettuRoles } from '@renderer/stores/kettu-roles'
 import { loadPluginRefs } from '@renderer/stores/plugin-refs'
 import { memoryChanged } from '@renderer/stores/memory'
-import { useProjectsStore } from '@renderer/stores/projects'
+import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
+import { useBotsStore } from '@renderer/stores/bots'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
+import { toast } from '@renderer/components/ui/toast'
+import { i18n } from '@renderer/lib/i18n'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
 import { hostLoadClosed, hostLoadOpened, receiveLoad } from '@renderer/stores/host-load'
 import { useWorkflowsStore } from '@renderer/stores/workflows'
@@ -120,6 +126,12 @@ import {
   leaveUninstalledPluginTheme,
 } from '@renderer/stores/themes'
 import { keepWatched, receiveBatch, rewatchAll } from '@renderer/stores/threads'
+import {
+  clearHostSessionBrowserTabs,
+  forgetSessionBrowserTabs,
+  hostBrowserTabsOpened,
+  receiveSessionBrowserTabs,
+} from '@renderer/stores/session-browser-tabs'
 import { forgetViewers, receiveViewers } from '@renderer/stores/viewers'
 import { initUpdates } from '@renderer/stores/updates'
 import { initDebug } from '@renderer/stores/debug'
@@ -135,6 +147,7 @@ import {
   lastSessionId,
   layoutSessions,
   openArtifact,
+  openBot,
   openSession,
   resetLayout,
   restoreLayout,
@@ -151,6 +164,26 @@ import { goneHosts, hostListed, initHostSessions } from './host-sessions'
 import { showLimitAlert } from './limit-alerts'
 import { followWindowTitle } from './window-title'
 import { mcpPanelChanged } from '@renderer/features/session/mcp/mcp-panel'
+import {
+  handleCrossHostGone,
+  handleCrossHostOpened,
+  handleCrossHostSessionRemoved,
+  initCrossHostDelegationTracker,
+} from '@renderer/features/session/cross-host-delegation-tracker'
+
+/** Refreshes a host's plugin-backed commands, roles, surfaces and link/mention refs. */
+export function refreshHostPlugins(
+  hostId: string | null,
+  options: { loadSurfaces?: boolean } = {},
+): void {
+  void loadKettuCommands(hostId)
+  void loadKettuRoles(hostId)
+  if (options.loadSurfaces) void loadPluginSurfaces(hostId)
+  else pluginSurfacesChanged(hostId)
+  void loadPluginRefs(hostId, { retryFailed: true })
+  // A plugin uninstalled while off takes its chosen theme with it, though no theme changed.
+  if (hostId === null) void leaveUninstalledPluginTheme()
+}
 
 /** An event of this computer's agent host, or with `hostId` of another host's. */
 export function onHostEvent(event: HostEvent, hostId: string | null = null): void {
@@ -160,14 +193,28 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'session.patches':
       receiveBatch(event.batch)
       return
-    case 'session.summary':
+    case 'session.summary': {
       // A prepared session is New session's alone until its first message.
-      if (event.summary.prepared) receivePrepared(event.summary, hostId)
-      else useSessionsStore.getState().upsert(event.summary)
+      if (event.summary.prepared) {
+        receivePrepared(event.summary, hostId)
+        return
+      }
+      const previous = useSessionsStore.getState().byId[event.summary.id]
+      useSessionsStore.getState().upsert(event.summary)
+      // Refresh non-live repository summaries when an agent turn finishes in a multi-repo project.
+      if (previous && isActivelyRunning(previous) && !isActivelyRunning(event.summary)) {
+        const owner = findProjectForSession(useProjectsStore.getState().projects, event.summary)
+        if (owner && needsRepositorySummaries(owner)) {
+          scheduleProjectRepositoriesRefresh(owner.path)
+        }
+      }
       return
+    }
     case 'session.removed':
       forgetViewers(event.sessionId)
+      forgetSessionBrowserTabs(event.sessionId)
       if (!preparedRemoved(event.sessionId)) sessionRemoved(event.sessionId)
+      handleCrossHostSessionRemoved(event.sessionId)
       if (hostId !== null) forgetSessionHost(event.sessionId)
       return
     case 'session.returned':
@@ -178,6 +225,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'session.mcpChanged':
       mcpPanelChanged(event.sessionId, event.login)
+      return
+    case 'browser.tabs':
+      receiveSessionBrowserTabs(event.sessionId, event.tabs)
       return
     case 'projects.changed':
       useProjectsStore.getState().setAll(event.projects, hostId)
@@ -236,6 +286,33 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'routine.run':
       useRoutinesStore.getState().receiveRun(event.run, hostId)
       return
+    case 'bot.changed':
+      if (hostId === null) useBotsStore.getState().receiveBot(event.bot)
+      return
+    case 'bot.removed':
+      if (hostId === null) useBotsStore.getState().receiveRemoved(event.botId)
+      return
+    case 'bot.request':
+      if (hostId === null) useBotsStore.getState().receiveRequest(event.request)
+      return
+    case 'bot.channelsChanged':
+      if (hostId === null) useBotsStore.getState().receiveChannels(event.channels)
+      return
+    case 'bot.hostOnline':
+      if (hostId === null) {
+        const firstBotId = event.botIds[0]
+        toast(
+          i18n.t('bots:work.hostBackOnline', {
+            host: event.hostName,
+            count: event.pendingCount,
+          }),
+          firstBotId
+            ? { label: i18n.t('bots:handoff.openBot'), onClick: () => openBot(firstBotId) }
+            : undefined,
+          { tone: 'info' },
+        )
+      }
+      return
     case 'task.changed':
       useTasksStore.getState().receive(event.task, hostId)
       return
@@ -271,14 +348,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
   receiveArtifactEvent(event, hostId)
   if (event.type === 'artifacts.changed') artifactsChanged(hostId)
   if (event.type === 'memory.changed') memoryChanged(hostId)
-  if (event.type === 'plugins.changed') {
-    void loadKettuCommands(hostId)
-    void loadKettuRoles(hostId)
-    pluginSurfacesChanged(hostId)
-    void loadPluginRefs(hostId)
-    // A plugin uninstalled while off takes its chosen theme with it, though no theme changed.
-    if (hostId === null) void leaveUninstalledPluginTheme()
-  }
+  if (event.type === 'plugins.changed') refreshHostPlugins(hostId)
   // The rest is each host's own: another host's goes to its Settings, if they have shown it.
   if (hostId !== null && event.type === 'usage.changed') usageChanged(hostId)
   // Only this window's own host is asked to star, as the prompts show its record.
@@ -353,6 +423,7 @@ function loadSessionState(): Promise<unknown> {
     useProjectsStore.getState().refresh(),
     useSessionsStore.getState().refresh(),
     loadRoutines(),
+    useBotsStore.getState().load(),
     useTasksStore.getState().load(),
     loadAgentOptions(),
     loadFolders(),
@@ -390,7 +461,12 @@ export async function loadHostState(): Promise<void> {
  * is restarted, and its return reads it all again.
  */
 export async function retryHostState(): Promise<void> {
-  if (useConnectionStore.getState().agentHost !== 'failed') return loadHostState()
+  const state = useConnectionStore.getState().agentHost
+  if (state === 'revoked') {
+    window.location.reload()
+    return
+  }
+  if (state !== 'failed') return loadHostState()
   try {
     await window.kettu.agents.restart()
   } catch (error) {
@@ -499,14 +575,18 @@ export function bootstrap(): Promise<unknown> {
     if (state === 'resuming') return
     if (state !== 'connected') {
       wasDisconnected = true
+      clearHostSessionBrowserTabs(null)
       return
     }
     if (!wasDisconnected) return
     wasDisconnected = false
+    hostBrowserTabsOpened(null)
     // A host that stopped before it recorded the removal runs it now; one that did does nothing.
     void removeEmptySessions()
     void loadHostState()
     artifactsChanged()
+    refreshHostPlugins(null, { loadSurfaces: true })
+    marketPluginsChanged()
     suggestionsHostOpened(null)
     hostRestarted(null)
     rewatchAll((sessionId) => sessionHost(sessionId) === null)
@@ -559,9 +639,11 @@ export function bootstrap(): Promise<unknown> {
     initDebug().catch((error: unknown) => console.error('Could not read debug mode', error))
     initHosts()
     void loadHosts()
+    initCrossHostDelegationTracker()
     initHostSessions({
       event: (hostId, event) => onHostEvent(event, hostId),
       opened: (hostId) => {
+        hostBrowserTabsOpened(hostId)
         artifactsHostOpened(hostId)
         routinesHostOpened(hostId)
         tasksHostOpened(hostId)
@@ -571,20 +653,27 @@ export function bootstrap(): Promise<unknown> {
         hostRequestsOpened(hostId)
         hostRestarted(hostId)
         hostLoadOpened(hostId)
+        refreshHostPlugins(hostId, { loadSurfaces: true })
         rewatchAll((sessionId) => sessionHost(sessionId) === hostId)
         showFront(true)
         rewatchGit(hostId)
         void loadGitTools(hostId)
         rewatchFiles(hostId)
         if (waitingSessions.size > 0) closeUnlistedPanes(waitingSessions)
+        handleCrossHostOpened(hostId)
       },
       closed: (hostId) => {
+        clearHostSessionBrowserTabs(hostId)
         hostRequestsClosed(hostId)
         artifactsHostClosed(hostId)
         routinesHostClosed(hostId)
         tasksHostClosed(hostId)
         hostLoadClosed(hostId)
         gitHostClosed(hostId)
+        const hosts = useHostsStore.getState().status?.hosts ?? null
+        if (goneHosts([hostId], hosts).length > 0) {
+          handleCrossHostGone(hostId)
+        }
       },
       resync: (hostId) => rewatchAll((sessionId) => sessionHost(sessionId) === hostId),
     })
@@ -638,6 +727,7 @@ export function bootstrap(): Promise<unknown> {
   // detection and `gh auth status` can take seconds.
   void Promise.allSettled([settingsReady, sessionState]).then(finishLaunch)
 
+  followPageVisibility()
   window.addEventListener('focus', refreshShownProject)
   document.addEventListener('visibilitychange', () => syncReferences(true))
   return Promise.allSettled([settingsReady, themesReady])

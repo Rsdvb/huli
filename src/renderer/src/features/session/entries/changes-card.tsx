@@ -1,13 +1,16 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import {
   ArrowDown01Icon,
+  Book02Icon,
   BrowserIcon,
+  Folder01Icon,
   GitPullRequestIcon,
   Undo02Icon,
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import type { ProjectRepository } from '@shared/agent-host'
 import { isDiffContentItem, toolContentItems, type ToolEntry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
@@ -25,13 +28,27 @@ import { isLocalProject } from '@renderer/features/files/operations'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
 import { useDeletedGitPaths } from '@renderer/features/git/use-git-data'
 import { ReviewButton } from '@renderer/features/review/review-button'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { shownPath } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { openDiff, openFile } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
+import {
+  findProjectForRepoPath,
+  repoPathBasename,
+  sameRepoPath,
+} from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadFullEntry, useThreadsStore } from '@renderer/stores/threads'
 import { turnChanges, type TurnChange } from '../turn-work'
+import {
+  groupTurnChanges,
+  type GitStatusHint,
+  type GroupedTurnChange,
+  type TurnChangeRepoGroup,
+} from './change-groups'
 import { changeRowMenuModel, isChangeDeleted } from './change-row-menu'
 import { DiffBlock } from './diff-block'
 import { PANEL } from './helpers'
@@ -81,9 +98,77 @@ export const ChangesCard = memo(function ChangesCard({
   const settled = counted || diffsSettled(all)
   const ordered = useMemo(() => (counted ? byChangedLines(changes) : changes), [changes, counted])
   const [allShown, setAllShown] = useState(false)
+  const [cardOpen, setCardOpen] = useState(true)
+  const [expandedGroups, setExpandedGroups] = useState<Record<string, boolean>>({})
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({})
   const [undoOpen, setUndoOpen] = useState(false)
   const [undoneLocally, setUndoneLocally] = useState(false)
-  const root = useGitStore((s) => s.status[projectPath]?.repo?.root ?? null)
+  const summary = useSessionsStore((s) => s.byId[sessionId])
+  const worktree = summary?.worktree
+  const worktreeRepos = worktree?.repositories
+  const isTaskFolderWorktree = Boolean(worktreeRepos && worktreeRepos.length > 0)
+  const ownerProject = useProjectsStore((s) =>
+    worktree ? undefined : findProjectForRepoPath(s.projects, summary?.projectOwner ?? projectPath),
+  )
+  const rawFolders = summary?.folders
+  const sessionFolders = useMemo(() => {
+    if (!worktree) return rawFolders
+    if (!worktreeRepos || worktreeRepos.length === 0) return undefined
+    const cwd = worktree.cwd ?? worktree.path
+    return [cwd, ...worktreeRepos.map((entry) => entry.path)]
+  }, [worktree, rawFolders, worktreeRepos])
+  const ownerRepos = ownerProject?.repositories
+  const projectRepositories = useMemo((): readonly ProjectRepository[] | undefined => {
+    if (!worktree) return ownerRepos
+    if (!worktreeRepos || worktreeRepos.length === 0) return undefined
+    return worktreeRepos.map((entry) => ({
+      path: entry.path,
+      name: repoPathBasename(entry.path),
+      git: true,
+      source: 'discovered',
+    }))
+  }, [worktree, ownerRepos, worktreeRepos])
+  const repoSummaries = useGitStore((s) => {
+    if (isTaskFolderWorktree && worktree?.path) {
+      return s.repositories[worktree.path]
+    }
+    return ownerProject && !worktree ? s.repositories[ownerProject.path] : undefined
+  })
+  const statusKeys = useMemo(() => {
+    const keys = new Set<string>([projectPath])
+    for (const folder of sessionFolders ?? []) keys.add(folder)
+    for (const repo of projectRepositories ?? []) {
+      if (!repo.missing) keys.add(repo.path)
+    }
+    for (const item of repoSummaries ?? []) {
+      if (!item.failed) keys.add(item.root)
+    }
+    return [...keys]
+  }, [projectPath, sessionFolders, projectRepositories, repoSummaries])
+  const liveStatuses = useGitStore(
+    useShallow((s) => {
+      const out: Record<string, (typeof s.status)[string]> = {}
+      for (const key of statusKeys) out[key] = s.status[key]
+      return out
+    }),
+  )
+  const statusHints = useMemo((): Record<string, GitStatusHint> => {
+    const hints: Record<string, GitStatusHint> = {}
+    for (const key of statusKeys) {
+      const status = liveStatuses[key]
+      if (status?.repo) hints[key] = { root: status.repo.root, branch: status.head.branch }
+    }
+    if (isTaskFolderWorktree && worktree) {
+      const fallbackBranch = worktree.branch || null
+      for (const repo of worktreeRepos ?? []) {
+        if (!hints[repo.path]) {
+          hints[repo.path] = { root: repo.path, branch: fallbackBranch }
+        }
+      }
+    }
+    return hints
+  }, [statusKeys, liveStatuses, isTaskFolderWorktree, worktree, worktreeRepos])
+  const root = statusHints[projectPath]?.root ?? null
   const gitDeleted = useDeletedGitPaths(projectPath)
   const local = isLocalProject(projectPath)
   const previewable = useHtmlPreview(sessionId, projectPath)
@@ -96,13 +181,24 @@ export const ChangesCard = memo(function ChangesCard({
     )
     return diffTools.length > 0 && diffTools.every((entry) => entry.undone === true)
   }, [entries])
+  const grouping = useMemo(
+    () =>
+      groupTurnChanges({
+        changes: ordered,
+        projectPath,
+        sessionFolders,
+        repositories: projectRepositories,
+        repositorySummaries: repoSummaries,
+        gitStatuses: statusHints,
+      }),
+    [ordered, projectPath, sessionFolders, projectRepositories, repoSummaries, statusHints],
+  )
   const undone = undoneLocally || undoneFromEntries
   const busy =
     sessionStatus === 'running' ||
     sessionStatus === 'awaiting_permission' ||
     sessionStatus === 'starting'
   if (changes.length === 0) return null
-  const hidden = ordered.length - SHOWN
   const undoLabel = undone ? t('changes.undone') : t('changes.undo')
   const undoTitle = undone
     ? t('changes.alreadyUndone')
@@ -110,28 +206,15 @@ export const ChangesCard = memo(function ChangesCard({
       ? t('changes.undoBusy')
       : t('changes.undo')
 
-  const deletedOf = (change: TurnChange): boolean =>
+  const deletedOf = (change: TurnChange, repoRoot: string | null = root): boolean =>
     isChangeDeleted({
       changeDeleted: change.deleted,
       path: change.path,
       projectPath,
-      repoRoot: root,
+      repoRoot,
       gitDeleted,
     })
 
-  const review = (change: TurnChange): (() => void) | null => {
-    const file = relativeToRoot(change.path, projectPath)
-    const tracked = root === null ? null : relativeToRoot(change.path, root)
-    if (file === null || tracked === null) return null
-    const deleted = deletedOf(change)
-    return () =>
-      openDiff(
-        projectPath,
-        { path: tracked, oldPath: null, ref: null, projectFile: deleted ? null : file },
-        { preview: true },
-      )
-  }
-  const first = ordered.map((change) => review(change)).find((open) => open !== null)
   const page = (change: TurnChange): (() => void) | null => {
     if (deletedOf(change)) return null
     const file = previewable ? relativeToRoot(change.path, projectPath) : null
@@ -139,18 +222,189 @@ export const ChangesCard = memo(function ChangesCard({
   }
   // Every row keeps the room of a Preview button when one has it, so the counts stay in a column.
   const pages = ordered.some((change) => page(change) !== null)
+
+  const cardToggleLabel = cardOpen ? t('changes.collapseCard') : t('changes.expandCard')
+
+  if (grouping.grouped) {
+    const reviewGroup = (group: TurnChangeRepoGroup): (() => void) | null => {
+      if (!group.git || !group.repoRoot) return null
+      const target = group.items.find((item) => item.repoRelativePath !== null)
+      if (!target || !target.repoRelativePath) return null
+      const fileInProject = relativeToRoot(target.change.path, projectPath)
+      const deleted = deletedOf(target.change, group.repoRoot)
+      const repoPath = sameRepoPath(group.repoRoot, projectPath) ? undefined : group.repoRoot
+      return () =>
+        openDiff(
+          projectPath,
+          {
+            path: target.repoRelativePath!,
+            oldPath: null,
+            ref: null,
+            projectFile: deleted ? null : fileInProject,
+            ...(repoPath ? { repoPath } : {}),
+          },
+          { preview: true },
+        )
+    }
+
+    return (
+      <section
+        aria-label={t('changes.label')}
+        data-changes-grouped=""
+        data-changes-collapsed={cardOpen ? undefined : ''}
+        className={cn('ks-changes ks-changes--grouped', className)}
+      >
+        <div className="ks-changes__head">
+          <button
+            type="button"
+            className="ks-changes__toggle focus-ring"
+            aria-expanded={cardOpen}
+            aria-label={cardToggleLabel}
+            title={cardToggleLabel}
+            data-changes-toggle=""
+            onClick={() => setCardOpen((open) => !open)}
+          >
+            <span
+              className={cn('ks-changes__chevron', !cardOpen && 'ks-changes__chevron--closed')}
+              aria-hidden="true"
+            >
+              <Icon icon={ArrowDown01Icon} size={14} />
+            </span>
+            <b>{t('changes.files', { count: changes.length })}</b>
+            {grouping.repositoryCount > 0 && (
+              <span className="ks-changes__repos">
+                · {t('changes.repositories', { count: grouping.repositoryCount })}
+              </span>
+            )}
+            {totals && <Counts insertions={totals.insertions} deletions={totals.deletions} />}
+            {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
+          </button>
+          <span className="ks-changes__actions">
+            <Button
+              variant="outline"
+              className="ks-btn"
+              disabled={busy || undone}
+              aria-label={undoLabel}
+              title={undoTitle}
+              data-changes-undo=""
+              onClick={() => setUndoOpen(true)}
+            >
+              <Icon icon={Undo02Icon} size={14} />
+              <span className="ks-btn__label">{undoLabel}</span>
+            </Button>
+          </span>
+        </div>
+
+        <Collapsible open={cardOpen}>
+          <CollapsibleContent className={PANEL} keepMounted={false} data-changes-body="">
+            <div className="ks-changes__groups">
+              {grouping.groups.map((group) => {
+                const groupOpen = expandedGroups[group.key] === true
+                const groupCollapsed = collapsedGroups[group.key] === true
+                const committableInGroup =
+                  group.git && group.repoRoot
+                    ? group.items
+                        .map((item) => item.repoRelativePath)
+                        .filter((item): item is string => item !== null)
+                    : []
+                return (
+                  <ChangeGroupSection
+                    key={group.key}
+                    group={group}
+                    sessionId={sessionId}
+                    projectPath={projectPath}
+                    settled={settled}
+                    pages={pages}
+                    groupOpen={groupOpen}
+                    groupCollapsed={groupCollapsed}
+                    onToggleAllShown={() =>
+                      setExpandedGroups((prev) => ({ ...prev, [group.key]: !groupOpen }))
+                    }
+                    onToggleCollapsed={() =>
+                      setCollapsedGroups((prev) => ({ ...prev, [group.key]: !groupCollapsed }))
+                    }
+                    onReview={reviewGroup(group)}
+                    committableInGroup={committableInGroup}
+                    deletedOf={deletedOf}
+                    page={page}
+                  />
+                )
+              })}
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
+
+        <TurnUndoDialog
+          open={undoOpen}
+          onOpenChange={setUndoOpen}
+          sessionId={sessionId}
+          projectPath={projectPath}
+          toolIds={toolIds}
+          onApplied={() => setUndoneLocally(true)}
+        />
+      </section>
+    )
+  }
+
+  const singleGroup = grouping.groups[0]
+  const effectiveRoot = root ?? (singleGroup?.git ? singleGroup.repoRoot : null)
+  const useExternalRepoPath =
+    effectiveRoot !== null && root === null && !sameRepoPath(effectiveRoot, projectPath)
+  const hidden = ordered.length - SHOWN
+
+  const review = (change: TurnChange): (() => void) | null => {
+    const file = relativeToRoot(change.path, projectPath)
+    const tracked = effectiveRoot === null ? null : relativeToRoot(change.path, effectiveRoot)
+    if (tracked === null || (!useExternalRepoPath && file === null)) return null
+    const deleted = deletedOf(change, effectiveRoot)
+    return () =>
+      openDiff(
+        projectPath,
+        {
+          path: tracked,
+          oldPath: null,
+          ref: null,
+          projectFile: deleted ? null : file,
+          ...(useExternalRepoPath && effectiveRoot ? { repoPath: effectiveRoot } : {}),
+        },
+        { preview: true },
+      )
+  }
+  const first = ordered.map((change) => review(change)).find((open) => open !== null)
   const committable =
-    root === null
+    effectiveRoot === null
       ? []
-      : changes.map((change) => relativeToRoot(change.path, root)).filter((path) => path !== null)
+      : changes
+          .map((change) => relativeToRoot(change.path, effectiveRoot))
+          .filter((path) => path !== null)
 
   return (
-    <section aria-label={t('changes.label')} className={cn('ks-changes', className)}>
+    <section
+      aria-label={t('changes.label')}
+      data-changes-collapsed={cardOpen ? undefined : ''}
+      className={cn('ks-changes', className)}
+    >
       {/* In a narrow column the buttons keep only their icons. */}
       <div className="ks-changes__head">
-        <b>{t('changes.files', { count: changes.length })}</b>
-        {totals && <Counts insertions={totals.insertions} deletions={totals.deletions} />}
-        {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
+        <button
+          type="button"
+          className="ks-changes__toggle focus-ring"
+          aria-expanded={cardOpen}
+          aria-label={cardToggleLabel}
+          title={cardToggleLabel}
+          data-changes-toggle=""
+          onClick={() => setCardOpen((open) => !open)}
+        >
+          <span
+            className={cn('ks-changes__chevron', !cardOpen && 'ks-changes__chevron--closed')}
+            aria-hidden="true"
+          >
+            <Icon icon={ArrowDown01Icon} size={14} />
+          </span>
+          <b>{t('changes.files', { count: changes.length })}</b>
+          {totals && <Counts insertions={totals.insertions} deletions={totals.deletions} />}
+          {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
+        </button>
         <span className="ks-changes__actions">
           <Button
             variant="outline"
@@ -185,6 +439,7 @@ export const ChangesCard = memo(function ChangesCard({
               onClick={() =>
                 openGitPane(projectPath, {
                   tab: 'changes',
+                  ...(useExternalRepoPath && effectiveRoot ? { repoRoot: effectiveRoot } : {}),
                   commit: { only: committable, andPush: false },
                   panel: sessionId,
                 })
@@ -196,30 +451,36 @@ export const ChangesCard = memo(function ChangesCard({
           )}
         </span>
       </div>
-      {(allShown ? ordered : ordered.slice(0, SHOWN)).map((change) => (
-        <ChangeRow
-          key={change.path}
-          sessionId={sessionId}
-          change={change}
-          projectPath={projectPath}
-          local={local}
-          deleted={deletedOf(change)}
-          counting={!settled}
-          onPage={page(change)}
-          pages={pages}
-        />
-      ))}
-      {hidden > 0 && (
-        <button
-          type="button"
-          className={cn('ks-file ks-changes__more focus-ring', !settled && 'invisible')}
-          aria-expanded={allShown}
-          onClick={() => setAllShown(!allShown)}
-        >
-          <Icon icon={ArrowDown01Icon} size={16} />
-          {allShown ? t('changes.fewer') : t('changes.more', { count: hidden })}
-        </button>
-      )}
+      <Collapsible open={cardOpen}>
+        <CollapsibleContent className={PANEL} keepMounted={false} data-changes-body="">
+          <div className="ks-changes__list">
+            {(allShown ? ordered : ordered.slice(0, SHOWN)).map((change) => (
+              <ChangeRow
+                key={change.path}
+                sessionId={sessionId}
+                change={change}
+                projectPath={projectPath}
+                local={local}
+                deleted={deletedOf(change, effectiveRoot)}
+                counting={!settled}
+                onPage={page(change)}
+                pages={pages}
+              />
+            ))}
+            {hidden > 0 && (
+              <button
+                type="button"
+                className={cn('ks-file ks-changes__more focus-ring', !settled && 'invisible')}
+                aria-expanded={allShown}
+                onClick={() => setAllShown(!allShown)}
+              >
+                <Icon icon={ArrowDown01Icon} size={16} />
+                {allShown ? t('changes.fewer') : t('changes.more', { count: hidden })}
+              </button>
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
       <TurnUndoDialog
         open={undoOpen}
         onOpenChange={setUndoOpen}
@@ -231,6 +492,166 @@ export const ChangesCard = memo(function ChangesCard({
     </section>
   )
 })
+
+function ChangeGroupSection({
+  group,
+  sessionId,
+  projectPath,
+  settled,
+  pages,
+  groupOpen,
+  groupCollapsed,
+  onToggleAllShown,
+  onToggleCollapsed,
+  onReview,
+  committableInGroup,
+  deletedOf,
+  page,
+}: {
+  group: TurnChangeRepoGroup
+  sessionId: string
+  projectPath: string
+  settled: boolean
+  pages: boolean
+  groupOpen: boolean
+  groupCollapsed: boolean
+  onToggleAllShown: () => void
+  onToggleCollapsed: () => void
+  onReview: (() => void) | null
+  committableInGroup: string[]
+  deletedOf: (change: TurnChange, repoRoot: string | null) => boolean
+  page: (change: TurnChange) => (() => void) | null
+}) {
+  const { t } = useTranslation('session')
+  const groupDiffs = useMemo(() => group.items.flatMap((item) => item.change.diffs), [group.items])
+  const groupTotals = useDiffStats(groupDiffs)
+  const visible: GroupedTurnChange[] = groupOpen ? group.items : group.items.slice(0, SHOWN)
+  const hiddenInGroup = group.items.length - SHOWN
+  const rowProjectPath = group.repoRoot ?? projectPath
+  const groupTitle = group.name ?? t('changes.otherGroup')
+  const repoKey = group.name ?? 'other'
+  const groupToggleLabel = groupCollapsed
+    ? t('changes.expandGroup', { name: groupTitle })
+    : t('changes.collapseGroup', { name: groupTitle })
+
+  return (
+    <div
+      className="ks-changes__group"
+      data-changes-repo={repoKey}
+      data-changes-group-collapsed={groupCollapsed ? '' : undefined}
+    >
+      <div className="ks-changes__repo-head">
+        <button
+          type="button"
+          className="ks-changes__repo-toggle focus-ring"
+          aria-expanded={!groupCollapsed}
+          aria-label={groupToggleLabel}
+          title={groupToggleLabel}
+          data-changes-repo-toggle={repoKey}
+          onClick={onToggleCollapsed}
+        >
+          <span
+            className={cn(
+              'ks-changes__chevron ks-changes__chevron--repo',
+              groupCollapsed && 'ks-changes__chevron--closed',
+            )}
+            aria-hidden="true"
+          >
+            <Icon icon={ArrowDown01Icon} size={13} />
+          </span>
+          <Glyph
+            icon={group.git ? Book02Icon : Folder01Icon}
+            size={13}
+            className="shrink-0 text-tertiary"
+          />
+          <span className="ks-changes__repo-name" title={groupTitle}>
+            {groupTitle}
+          </span>
+          {group.branch && (
+            <span className="ks-changes__repo-branch font-mono" title={group.branch}>
+              {group.branch}
+            </span>
+          )}
+          {groupCollapsed && (
+            <span className="ks-changes__repo-summary" data-changes-repo-summary="">
+              <span className="ks-changes__repo-count">
+                · {t('changes.groupFiles', { count: group.items.length })}
+              </span>
+              {groupTotals && (
+                <Counts insertions={groupTotals.insertions} deletions={groupTotals.deletions} />
+              )}
+            </span>
+          )}
+        </button>
+        <span className="ks-changes__repo-actions">
+          {onReview && (
+            <Button
+              variant="outline"
+              className="ks-btn ks-btn--repo"
+              aria-label={t('changes.reviewRepo', { repo: groupTitle })}
+              title={t('changes.review')}
+              onClick={onReview}
+            >
+              <Icon icon={ViewIcon} size={13} />
+              <span>{t('changes.review')}</span>
+            </Button>
+          )}
+          {group.repoRoot && committableInGroup.length > 0 && (
+            <Button
+              className="ks-btn ks-btn--repo ks-btn--solid"
+              aria-label={t('changes.commitRepo', { repo: groupTitle })}
+              title={t('changes.commitShort')}
+              onClick={() =>
+                openGitPane(projectPath, {
+                  tab: 'changes',
+                  repoRoot: group.repoRoot!,
+                  commit: { only: committableInGroup, andPush: false },
+                  panel: sessionId,
+                })
+              }
+            >
+              <Icon icon={GitPullRequestIcon} size={13} />
+              <span>{t('changes.commitShort')}</span>
+            </Button>
+          )}
+        </span>
+      </div>
+
+      <Collapsible open={!groupCollapsed}>
+        <CollapsibleContent className={PANEL} keepMounted={false} data-changes-repo-body={repoKey}>
+          <div className="ks-changes__group-body">
+            {visible.map((item) => (
+              <ChangeRow
+                key={item.change.path}
+                sessionId={sessionId}
+                change={item.change}
+                projectPath={rowProjectPath}
+                displayPath={item.displayPath}
+                local={isLocalProject(rowProjectPath)}
+                deleted={deletedOf(item.change, group.repoRoot)}
+                counting={!settled}
+                onPage={page(item.change)}
+                pages={pages}
+              />
+            ))}
+
+            {hiddenInGroup > 0 && (
+              <button
+                type="button"
+                className={cn('ks-file ks-changes__more focus-ring', !settled && 'invisible')}
+                aria-expanded={groupOpen}
+                onClick={onToggleAllShown}
+              >
+                <Icon icon={ArrowDown01Icon} size={16} />
+                {groupOpen ? t('changes.fewer') : t('changes.more', { count: hiddenInGroup })}
+              </button>
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
+    </div>
+  )
+}
 
 function Counts({ insertions, deletions }: { insertions: number; deletions: number }) {
   return (
@@ -250,6 +671,7 @@ function ChangeRow({
   sessionId,
   change,
   projectPath,
+  displayPath,
   local,
   deleted,
   counting,
@@ -259,6 +681,7 @@ function ChangeRow({
   sessionId: string
   change: TurnChange
   projectPath: string
+  displayPath?: string
   local: boolean
   deleted: boolean
   counting: boolean
@@ -284,7 +707,7 @@ function ChangeRow({
   }, [open, needsFull, sessionId, change.entryIds, attempt])
   const activeError = loadError?.attempt === attempt ? loadError.message : null
   const stats = useDiffStats(change.diffs)
-  const shown = shownPath(change.path, projectPath)
+  const shown = displayPath ?? shownPath(change.path, projectPath)
   const cut = shown.lastIndexOf('/') + 1
   const menu = useMemo(
     () => changeRowMenuModel({ projectPath, path: change.path, local, deleted }),

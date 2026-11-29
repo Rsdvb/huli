@@ -7,6 +7,7 @@ import { githubReferenceFromLink } from '@shared/git'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
   isSkillCommand,
+  stripLegacyBotContext,
   type Attachment,
   type ContentRef,
   type ThreadEntry,
@@ -22,16 +23,29 @@ import { ProjectPathContext } from '@renderer/features/files/file-refs'
 import { ReferenceHoverCard } from '@renderer/features/git/gh-reference'
 import { useProjectRepository } from '@renderer/features/git/gh-reference-data'
 import { host } from '@renderer/lib/host'
-import { hostPlatform } from '@renderer/lib/platform'
+import { hostPlatform, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { ensureFiles, openFile, useFilesStore } from '@renderer/stores/files'
+import { useGitStore } from '@renderer/stores/git'
+import {
+  collectProjectGitHubRepos,
+  findProjectForRepoPath,
+  resolveActiveRepository,
+} from '@renderer/stores/project-repos'
+import { useProjectsStore } from '@renderer/stores/projects'
+import { useBotsStore } from '@renderer/stores/bots'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useDevicesStore } from '@renderer/stores/devices'
+import {
+  ensureSessionBrowserTabs,
+  useSessionBrowserTabsStore,
+} from '@renderer/stores/session-browser-tabs'
 import { useTerminalsStore } from '@renderer/stores/terminals'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { revealSurface } from '@renderer/features/shell/open-surfaces'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
+import { openBot } from '@renderer/stores/view'
 import { openViewer } from '@renderer/stores/viewer'
 import { AttachmentTile, type TileView } from '../attachments/attachment-tile'
 import { openAttachmentPath } from '../attachments/open-attachment'
@@ -47,6 +61,7 @@ import {
   mentioned,
   mentionResolver,
   NO_SURFACES,
+  type BotMentionRef,
   type Chip,
   type MentionItem,
   type MentionSurfaces,
@@ -113,9 +128,9 @@ export function UserContentView({
       : [],
   )
   return (
-    <div className="flex flex-col gap-2">
+    <div className="flex min-w-0 flex-col gap-2">
       {text && (
-        <div className="flex flex-col gap-1">
+        <div className="flex min-w-0 flex-col gap-1">
           <Clamp maxHeight={COLLAPSED_HEIGHT} buttonClassName="-mx-1.5 -mb-0.5">
             <ChipText
               text={text}
@@ -193,7 +208,8 @@ export function UserContentView({
 function textOf(content: readonly UserContent[]): string {
   return content
     .filter((c): c is Extract<UserContent, { type: 'text' }> => c.type === 'text')
-    .map((c) => c.text)
+    .map((c) => stripLegacyBotContext(c.text))
+    .filter(Boolean)
     .join('\n\n')
 }
 
@@ -252,6 +268,7 @@ function useSentResolver(
   surfaces: MentionSurfaces,
   plugins: readonly PluginMentionRef[],
   text: string,
+  sessionId?: string,
 ) {
   const projectPath = useContext(ProjectPathContext)
   const files = useFilesStore((s) => (projectPath ? s.byProject[projectPath] : undefined))
@@ -261,9 +278,19 @@ function useSentResolver(
       .map((t) => t.id)
       .join('\n'),
   )
-  const pages = useBrowserStore((s) =>
+  const localPages = useBrowserStore((s) =>
     surfaces.page
       .filter((p) => Object.values(s.bySession).some((b) => b.tabs.some((tab) => tab.id === p.id)))
+      .map((p) => p.id)
+      .join('\n'),
+  )
+  const reportedPages = useSessionBrowserTabsStore((s) =>
+    surfaces.page
+      .filter((p) =>
+        sessionId
+          ? (s.bySession[sessionId] ?? []).some((tab) => tab.id === p.id)
+          : Object.values(s.bySession).some((tabs) => tabs.some((tab) => tab.id === p.id)),
+      )
       .map((p) => p.id)
       .join('\n'),
   )
@@ -280,25 +307,55 @@ function useSentResolver(
       .map((x) => x.id)
       .join('\n'),
   )
+  const botsById = useBotsStore((s) => s.byId)
+  const bots = useMemo<BotMentionRef[]>(
+    () =>
+      Object.values(botsById).map((bot) => ({
+        id: bot.id,
+        handle: bot.handle,
+        name: bot.name,
+        avatar: bot.avatar,
+        description: bot.description,
+      })),
+    [botsById],
+  )
   const mentions = /[@＠]/.test(text)
+  const hasPageRefs = surfaces.page.length > 0
   useEffect(() => {
     if (projectPath && mentions) ensureFiles(projectPath)
   }, [projectPath, mentions])
+  useEffect(() => {
+    if (sessionId && hasPageRefs) ensureSessionBrowserTabs(sessionId)
+  }, [sessionId, hasPageRefs])
   return useMemo(() => {
     const resolve = mentionResolver(
       attachments.map((a) => ({ key: a.id, name: a.name, kind: a.type, thumb: a.thumb })),
       files ? projectOf(files.paths, files.known) : null,
       surfaces,
       plugins,
+      bots,
     )
-    const live = new Set([terminals, pages, devices, sessions].flatMap((ids) => ids.split('\n')))
+    const live = new Set(
+      [terminals, localPages, reportedPages, devices, sessions].flatMap((ids) => ids.split('\n')),
+    )
     return (token: string) => {
       const target = resolve(token)
       return target && isSurfaceMention(target.kind) && !live.has(target.surfaceId ?? '')
         ? { ...target, missing: true }
         : target
     }
-  }, [attachments, surfaces, plugins, files, terminals, pages, devices, sessions])
+  }, [
+    attachments,
+    surfaces,
+    plugins,
+    bots,
+    files,
+    terminals,
+    localPages,
+    reportedPages,
+    devices,
+    sessions,
+  ])
 }
 
 /** Opens a sent attachment as its tile does: an image in the viewer, a file or folder itself. */
@@ -347,17 +404,49 @@ function ChipText({
 }) {
   const projectPath = useContext(ProjectPathContext)
   const repo = useProjectRepository()
+  const projects = useProjectsStore((s) => s.projects)
+  const ownerProject = useMemo(
+    () => (projectPath ? findProjectForRepoPath(projects, projectPath) : undefined),
+    [projectPath, projects],
+  )
+  const ownerPath = ownerProject?.path ?? null
+  const summaries = useGitStore((s) => (ownerPath ? s.repositories[ownerPath] : undefined))
+  const selectedRepo = useGitStore((s) => (ownerPath ? s.selectedRepo[ownerPath] : undefined))
+  const statusMap = useGitStore((s) => s.status)
+  const activeRepoRoot = useMemo(
+    () =>
+      projectPath
+        ? resolveActiveRepository({
+            project: ownerProject,
+            summaries,
+            sessionFolder: projectPath,
+            selectedRepo,
+          })
+        : null,
+    [projectPath, ownerProject, summaries, selectedRepo],
+  )
   const repoOwner = repo?.owner ?? null
   const repoName = repo?.repo ?? null
   const githubRepo = useMemo(
     () => (repoOwner && repoName ? { owner: repoOwner, repo: repoName } : null),
     [repoOwner, repoName],
   )
+  const githubRepos = useMemo(() => {
+    if (!projectPath || githubRepo) return undefined
+    const { repos } = collectProjectGitHubRepos({
+      project: ownerProject,
+      sessionFolder: projectPath,
+      activeRepoRoot,
+      statusMap,
+      summaries,
+    })
+    return repos.length > 0 ? repos : undefined
+  }, [projectPath, githubRepo, ownerProject, activeRepoRoot, statusMap, summaries])
   const entry = useSentEntry(sessionId, entryId)
   const attachments = useMemo(() => attachmentsOf(entry), [entry])
   const surfaces = useMemo(() => surfacesOf(entry), [entry])
   const plugins = useMemo(() => pluginsOf(entry), [entry])
-  const resolve = useSentResolver(attachments, surfaces, plugins, text)
+  const resolve = useSentResolver(attachments, surfaces, plugins, text, sessionId)
   const commands = useThreadsStore((s) =>
     sessionId ? s.replicas[sessionId]?.state?.session.commands : undefined,
   )
@@ -370,8 +459,9 @@ function ChipText({
       skills: commands?.filter(isSkillCommand).map((c) => c.name) ?? [],
       resolve,
       githubRepo,
+      githubRepos,
     }),
-    [commands, command, resolve, githubRepo],
+    [commands, command, resolve, githubRepo, githubRepos],
   )
   const links = useLinkOpener(sessionId)
   const opener = (chip: Chip): ((from: HTMLElement) => void) | null => {
@@ -383,10 +473,21 @@ function ChipText({
         : null
     }
     if (chip.kind === 'link') return () => links.open(chip.url)
+    if (chip.kind === 'bot') {
+      const id = chip.bot?.id
+      return id ? () => openBot(id) : null
+    }
     if (isSurfaceMention(chip.kind)) {
       const id = chip.surfaceId
       const kind = chip.kind
-      return id && sessionId && !chip.missing ? () => revealSurface(sessionId, kind, id) : null
+      if (!id || !sessionId || chip.missing) return null
+      if (kind === 'page') {
+        const hasLocal =
+          !isWeb &&
+          !!useBrowserStore.getState().bySession[sessionId]?.tabs.some((tab) => tab.id === id)
+        return hasLocal ? () => revealSurface(sessionId, kind, id) : null
+      }
+      return () => revealSurface(sessionId, kind, id)
     }
     const attachment = attachments.find((a) => a.id === chip.attachmentKey)
     if (attachment) {
@@ -500,7 +601,7 @@ function ChipText({
     )
   }
   return (
-    <div data-selectable="">
+    <div className="min-w-0" data-selectable="">
       <SessionIdContext value={sessionId ?? null}>
         {markdown ? (
           <Suspense fallback={<div className="whitespace-pre-wrap">{text}</div>}>

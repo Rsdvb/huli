@@ -16,6 +16,8 @@ vi.mock('@renderer/stores/settings', () => ({
   useSettingsStore: { getState: () => ({ settings: { cloud: { enabled: true } } }) },
 }))
 
+import enBots from '@shared/locales/en/bots.json'
+import zhBots from '@shared/locales/zh-CN/bots.json'
 import enCommon from '@shared/locales/en/common.json'
 import zhCommon from '@shared/locales/zh-CN/common.json'
 import enComposer from '@shared/locales/en/composer.json'
@@ -24,6 +26,8 @@ import enSettings from '@shared/locales/en/settings.json'
 import zhSettings from '@shared/locales/zh-CN/settings.json'
 import enSidebar from '@shared/locales/en/sidebar.json'
 import zhSidebar from '@shared/locales/zh-CN/sidebar.json'
+import enUpdates from '@shared/locales/en/updates.json'
+import zhUpdates from '@shared/locales/zh-CN/updates.json'
 import { AppShell } from '@renderer/components/affect/app-shell'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { TextField } from '@renderer/components/affect/text-field'
@@ -71,10 +75,12 @@ describe('locale catalogs parity and remote access Android copy (#2887)', () => 
 
   it('keeps en and zh-CN base keys synchronized for updated namespaces', () => {
     const pairs: Array<[string, Record<string, unknown>, Record<string, unknown>]> = [
+      ['bots', enBots, zhBots],
       ['settings', enSettings, zhSettings],
       ['sidebar', enSidebar, zhSidebar],
       ['composer', enComposer, zhComposer],
       ['common', enCommon, zhCommon],
+      ['updates', enUpdates, zhUpdates],
     ]
     for (const [name, en, zh] of pairs) {
       expect([...flattenBaseKeys(zh)].sort(), `${name} base keys`).toEqual(
@@ -126,6 +132,22 @@ describe('locale catalogs parity and remote access Android copy (#2887)', () => 
     expect(kindLabel(tZh, 'android')).toBe('Android 应用')
     expect(platformName('android')).toBe('Android')
     expect(platformName('android 15')).toBe('Android 15')
+  })
+
+  it('documents cleartext LAN HTTP warnings and 6-digit pairing verification prompts in both locales', () => {
+    expect(enSettings.remote.direct.web.name).toContain('HTTP')
+    expect(enSettings.remote.direct.web.description).toContain('HTTP')
+    expect(enSettings.remote.direct.web.description).toContain('VPN')
+    expect(enSettings.remote.pair.browserUnavailable).toContain('HTTPS')
+    expect(enSettings.remote.pair.confirm.codeHint).toContain('6-digit')
+    expect(enSettings.hosts.add.confirmBodyCode).toContain('6-digit')
+
+    expect(zhSettings.remote.direct.web.name).toContain('HTTP')
+    expect(zhSettings.remote.direct.web.description).toContain('HTTP')
+    expect(zhSettings.remote.direct.web.description).toContain('VPN')
+    expect(zhSettings.remote.pair.browserUnavailable).toContain('HTTPS')
+    expect(zhSettings.remote.pair.confirm.codeHint).toContain('6 位')
+    expect(zhSettings.hosts.add.confirmBodyCode).toContain('6 位')
   })
 })
 

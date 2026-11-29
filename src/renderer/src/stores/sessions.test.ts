@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import type { BotRequest } from '@shared/bots'
+import { countBotHistoricalSessions } from './bots'
 import {
+  archivedBotMainSessions,
+  archivedSessions,
   hasNoProjectSessions,
   localHarnessCounts,
   needsYouSummaries,
@@ -59,6 +63,70 @@ describe('sessions store indexing and deduplication', () => {
 
     useSessionsStore.getState().upsert({ ...s1, updatedAt: 101 })
     expect(useSessionsStore.getState().byId).not.toBe(before)
+  })
+
+  it('deduplicates summaries with structurally identical nested fields and detects nested changes', () => {
+    const rich = makeSummary('s-rich', {
+      status: 'running',
+      folders: ['/proj/a', '/proj/b'],
+      cache: { lastRequestAt: 1000, ttl: 300_000 },
+      activity: {
+        entryId: 't1',
+        toolKind: 'execute',
+        title: 'Run tests',
+        detail: 'pnpm test',
+        startedAt: 900,
+      },
+      plan: {
+        done: 1,
+        total: 3,
+        current: { index: 1, text: 'Optimize renderer' },
+        lastCompleted: { index: 0, text: 'Profile traces' },
+      },
+      task: { taskId: 'task-1', stepId: 'step-1', roundId: 'round-1' },
+      bot: { botId: 'bot-1', role: 'work', botName: 'Builder', botHandle: 'builder' },
+      pr: { number: 42, state: 'open', url: 'https://github.com/a/b/pull/42' },
+      prs: [
+        {
+          url: 'https://github.com/a/b/pull/42',
+          owner: 'a',
+          repo: 'b',
+          number: 42,
+          state: 'open',
+          failing: false,
+        },
+      ],
+      worktree: {
+        path: '/wt/a',
+        branch: 'feat/x',
+        base: 'main',
+        baseOid: 'a'.repeat(40),
+        state: 'ready',
+      },
+      agentWorktree: { path: '/wt/sub', branch: 'sub' },
+      lastTurn: { reason: 'end_turn', endedAt: 500 },
+      stillRunning: { commands: 1, subagents: 0, reportsBack: true },
+    })
+
+    useSessionsStore.getState().upsert(rich)
+    const before = useSessionsStore.getState().byId
+
+    // Deep-cloned summary (as arrives over JSON RPC) must keep `byId` stable.
+    useSessionsStore.getState().upsert(structuredClone(rich))
+    expect(useSessionsStore.getState().byId).toBe(before)
+
+    // Changing a single nested field must update the store.
+    const nextPlan = structuredClone(rich)
+    nextPlan.plan!.done = 2
+    useSessionsStore.getState().upsert(nextPlan)
+    const afterPlan = useSessionsStore.getState().byId
+    expect(afterPlan).not.toBe(before)
+    expect(afterPlan['s-rich']?.plan?.done).toBe(2)
+
+    const nextCache = structuredClone(nextPlan)
+    nextCache.cache!.lastRequestAt = 2000
+    useSessionsStore.getState().upsert(nextCache)
+    expect(useSessionsStore.getState().byId).not.toBe(afterPlan)
   })
 
   it('indexes projects, scratch hosts, pinned trees, needs-you trees, and harness counts', () => {
@@ -189,5 +257,168 @@ describe('sessions store indexing and deduplication', () => {
     const [activeNode] = sessionTree({ 'agy-1': woken }, '/proj/a')
     expect(activeNode?.own.running).toBe(true)
     expect(activeNode?.running).toBe(true)
+  })
+
+  it('includes non-empty archived bot_main in archivedSessions and archivedBotMainSessions while hiding empty shells (#3116)', () => {
+    const archivedMainOlder = makeSummary('m-old', {
+      origin: 'bot_main',
+      projectPath: '/userData/bots/bot-1/workspace',
+      archivedAt: 100,
+      bot: { botId: 'bot-1', role: 'main', botName: 'Lead', botHandle: 'lead' },
+    })
+    const archivedMainNewer = makeSummary('m-new', {
+      origin: 'bot_main',
+      projectPath: '/userData/bots/bot-1/workspace',
+      archivedAt: 200,
+      bot: { botId: 'bot-1', role: 'main', botName: 'Lead', botHandle: 'lead' },
+    })
+    const archivedMainEmpty = makeSummary('m-empty', {
+      origin: 'bot_main',
+      projectPath: '/userData/bots/bot-1/workspace',
+      archivedAt: 300,
+      empty: true,
+      bot: { botId: 'bot-1', role: 'main', botName: 'Lead', botHandle: 'lead' },
+    })
+    const activeMain = makeSummary('m-live', {
+      origin: 'bot_main',
+      projectPath: '/userData/bots/bot-1/workspace',
+      archivedAt: null,
+      bot: { botId: 'bot-1', role: 'main', botName: 'Lead', botHandle: 'lead' },
+    })
+    const otherBotMain = makeSummary('m-other', {
+      origin: 'bot_main',
+      projectPath: '/userData/bots/bot-2/workspace',
+      archivedAt: 250,
+      bot: { botId: 'bot-2', role: 'main', botName: 'Other', botHandle: 'other' },
+    })
+    const archivedWork = makeSummary('w-1', {
+      origin: 'bot_work',
+      projectPath: '/proj/a',
+      archivedAt: 150,
+      bot: { botId: 'bot-1', role: 'work', botName: 'Lead', botHandle: 'lead' },
+    })
+
+    const byId = {
+      [archivedMainOlder.id]: archivedMainOlder,
+      [archivedMainNewer.id]: archivedMainNewer,
+      [archivedMainEmpty.id]: archivedMainEmpty,
+      [activeMain.id]: activeMain,
+      [otherBotMain.id]: otherBotMain,
+      [archivedWork.id]: archivedWork,
+    }
+
+    expect(archivedSessions(byId).map((s) => s.id)).toEqual(['m-other', 'm-new', 'w-1', 'm-old'])
+    expect(archivedBotMainSessions(byId, 'bot-1').map((s) => s.id)).toEqual(['m-new', 'm-old'])
+  })
+
+  it('drops deleted local bot sessions on setAll refresh while keeping routine/task sessions', () => {
+    const routine = makeSummary('r-1', { origin: 'routine' })
+    const botMain = makeSummary('bm-1', {
+      origin: 'bot_main',
+      projectPath: '/userData/bots/bot-1/workspace',
+      bot: { botId: 'bot-1', role: 'main' },
+    })
+    useSessionsStore.setState({ byId: { 'r-1': routine, 'bm-1': botMain }, loaded: true })
+
+    useSessionsStore.getState().setAll([])
+    expect(Object.keys(useSessionsStore.getState().byId)).toEqual(['r-1'])
+  })
+
+  it('counts Bot historical sessions including work, remote requests, and non-empty main threads', () => {
+    const byId: Record<string, SessionSummary> = {
+      'm-empty': makeSummary('m-empty', {
+        origin: 'bot_main',
+        empty: true,
+        bot: { botId: 'bot-1', role: 'main' },
+      }),
+      'm-current': makeSummary('m-current', {
+        origin: 'bot_main',
+        bot: { botId: 'bot-1', role: 'main' },
+      }),
+      'm-archived': makeSummary('m-archived', {
+        origin: 'bot_main',
+        archivedAt: 500,
+        bot: { botId: 'bot-1', role: 'main' },
+      }),
+      'w-local': makeSummary('w-local', {
+        origin: 'bot_work',
+        bot: { botId: 'bot-1', role: 'work' },
+      }),
+    }
+    const baseReq: BotRequest = {
+      id: 'req-1',
+      botId: 'bot-1',
+      title: 'Task',
+      prompt: 'Run',
+      source: { kind: 'main' },
+      targetHostId: null,
+      targetHostName: 'Mac',
+      targetPlatform: 'darwin',
+      projectPath: '/proj/a',
+      projectName: 'a',
+      agentId: 'claude-code',
+      model: null,
+      scope: { level: 'edit', web: true },
+      worktree: false,
+      branch: null,
+      sessionId: 'w-local',
+      status: 'delivered',
+      summary: null,
+      error: null,
+      dedupKey: null,
+      createdAt: 1,
+      updatedAt: 1,
+      startedAt: 1,
+      endedAt: 2,
+      archivedAt: null,
+    }
+    const requestsById: Record<string, BotRequest> = {
+      'req-local-dup': baseReq,
+      'req-remote': { ...baseReq, id: 'req-remote', targetHostId: 'host-b', sessionId: 'w-remote' },
+      'req-no-session': { ...baseReq, id: 'req-no-session', sessionId: null },
+    }
+    // 1 local work (deduplicated with req-local-dup) + 1 remote work + 2 non-empty main = 4 (empty main excluded).
+    expect(countBotHistoricalSessions('bot-1', byId, requestsById)).toBe(4)
+  })
+
+  it('optimistically removes a session tree via deleteNow, suppresses in-flight re-insertion, and restores on failure', () => {
+    const parent = makeSummary('p1', { projectPath: '/proj/a', title: 'Parent' })
+    const child = makeSummary('c1', { projectPath: '/proj/a', parentId: 'p1', title: 'Child' })
+    const sibling = makeSummary('s2', { projectPath: '/proj/a', title: 'Sibling' })
+    useSessionsStore.getState().setAll([parent, child, sibling])
+
+    const settle = useSessionsStore.getState().deleteNow('p1')
+    // Parent and child leave immediately so sidebar rows collapse without waiting on the host.
+    expect(Object.keys(useSessionsStore.getState().byId)).toEqual(['s2'])
+
+    // In-flight summary updates or list refreshes must not flash deleted rows back into the sidebar.
+    useSessionsStore.getState().upsert({ ...parent, title: 'Parent updated' })
+    useSessionsStore
+      .getState()
+      .setAll([{ ...parent, title: 'Parent latest' }, { ...child, title: 'Child latest' }, sibling])
+    expect(Object.keys(useSessionsStore.getState().byId)).toEqual(['s2'])
+
+    // On failure, rollback restores the latest snapshots for the entire removed tree.
+    settle(false)
+    expect(Object.keys(useSessionsStore.getState().byId).sort()).toEqual(['c1', 'p1', 's2'])
+    expect(useSessionsStore.getState().byId.p1?.title).toBe('Parent latest')
+    expect(useSessionsStore.getState().byId.c1?.title).toBe('Child latest')
+  })
+
+  it('keeps deleted sessions removed after settle(true) or an earlier session.removed event', () => {
+    const s1 = makeSummary('s1', { projectPath: '/proj/a' })
+    const s2 = makeSummary('s2', { projectPath: '/proj/a' })
+    useSessionsStore.getState().setAll([s1, s2])
+
+    const settleConfirmed = useSessionsStore.getState().deleteNow('s1')
+    expect(Object.keys(useSessionsStore.getState().byId)).toEqual(['s2'])
+    settleConfirmed(true)
+    expect(Object.keys(useSessionsStore.getState().byId)).toEqual(['s2'])
+
+    // If a host session.removed event already confirmed removal, rollback must not resurrect it.
+    const settleAfterEvent = useSessionsStore.getState().deleteNow('s2')
+    useSessionsStore.getState().remove('s2')
+    settleAfterEvent(false)
+    expect(useSessionsStore.getState().byId).toEqual({})
   })
 })

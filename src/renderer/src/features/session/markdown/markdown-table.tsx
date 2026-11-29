@@ -10,7 +10,7 @@ import {
 } from 'streamdown'
 import { BlockAction, BlockCopy } from './block-frame'
 import { downloadText } from './download'
-import { numericColumns, proseColumns, tableSize } from './table-columns'
+import { applyTableColumnMarks, numericColumns, proseColumnKinds } from './table-columns'
 
 type Overflow = { left: boolean; right: boolean }
 
@@ -96,9 +96,9 @@ function useOverflow(ref: React.RefObject<HTMLElement | null>): Overflow {
 }
 
 /**
- * A table in a thin frame: numeric columns line up on the right, a hovered row tints, a table
- * wider than the reply scrolls sideways with its hidden edge fading, and the footer counts rows
- * and columns and copies it as Markdown or saves it as CSV.
+ * A borderless magazine-style table: numeric columns align right, hovered rows tint subtly, wide
+ * tables scroll sideways with fading edges, and copy/CSV actions sit quietly below the bottom rule
+ * on the right, revealing on hover without ever overlapping table cells.
  */
 export function MarkdownTable({ node, children, className }: ComponentProps<'table'> & ExtraProps) {
   const { t } = useTranslation('session')
@@ -106,27 +106,16 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
   const scroller = useRef<HTMLDivElement>(null)
   const overflow = useOverflow(scroller)
   const numeric = useMemo(() => numericColumns(node), [node])
-  const prose = useMemo(() => proseColumns(node), [node])
-  const size = useMemo(() => tableSize(node), [node])
+  const prose = useMemo(() => proseColumnKinds(node), [node])
 
   // Streamdown draws the cells, so the column marks go on them once they are in the page.
   useLayoutEffect(() => {
     const el = table.current
     if (!el) return
-    const numericSet = new Set(numeric)
-    const proseSet = new Set(prose)
-    for (const row of el.rows) {
-      const cells = row.cells
-      for (let i = 0; i < cells.length; i++) {
-        const cell = cells[i]!
-        const isNum = numericSet.has(i)
-        if (cell.hasAttribute('data-numeric') !== isNum) cell.toggleAttribute('data-numeric', isNum)
-        const isProse = proseSet.has(i)
-        if (cell.hasAttribute('data-prose') !== isProse) cell.toggleAttribute('data-prose', isProse)
-      }
-    }
+    applyTableColumnMarks(el, numeric, prose)
   }, [numeric, prose, children])
 
+  const scrollable = overflow.left || overflow.right
   const data = () => (table.current ? extractTableDataFromElement(table.current) : null)
   return (
     <div data-table-frame="">
@@ -135,18 +124,13 @@ export function MarkdownTable({ node, children, className }: ComponentProps<'tab
         data-table-scroll=""
         data-fade-left={overflow.left || undefined}
         data-fade-right={overflow.right || undefined}
+        tabIndex={scrollable ? 0 : undefined}
       >
         <table ref={table} data-streamdown="table" className={className}>
           {children}
         </table>
       </div>
-      <div data-table-footer="">
-        <span className="flex-1 tabular">
-          {t('block.tableSize', {
-            rows: t('block.rows', { count: size.rows }),
-            columns: t('block.columns', { count: size.columns }),
-          })}
-        </span>
+      <div data-table-tools="">
         <BlockCopy
           label={t('block.copyMarkdown')}
           text={() => {

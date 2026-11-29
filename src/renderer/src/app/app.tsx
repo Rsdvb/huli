@@ -31,6 +31,7 @@ import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
 import { QuitConfirm } from '@renderer/features/updates/quit-confirm'
 import { CommandConfirmDialog } from '@renderer/features/updates/command-confirm'
 import { useInstallWindow } from '@renderer/features/settings/harness-install'
+import { ReleaseNotesDialog } from '@renderer/features/updates/release-notes-dialog'
 import { UpdateDialog } from '@renderer/features/updates/update-dialog'
 import { useAccountShell } from '@renderer/features/account/account-row'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
@@ -167,13 +168,14 @@ export function App() {
         <DragWarmup />
         <QuitConfirm />
         <UpdateDialog />
+        <ReleaseNotesDialog />
         <CommandConfirmDialog />
         {installMounted && (
           <Suspense fallback={null}>
             <InstallWindow />
           </Suspense>
         )}
-        <DebugRestartDialog />
+        {!isWeb && <DebugRestartDialog />}
         <ArtifactDialogs />
         <ArtifactConsentDialog />
         {cloud && <AutoPublishNotice />}

@@ -2,8 +2,11 @@
 // or project files and of the session's terminals, and links. Chips are only how the text looks;
 // the text is what is sent, with a ref for each terminal it mentions.
 
+import type { BotAvatar } from '@shared/bots'
 import {
+  githubIssueUrl,
   githubShortReferenceLinks,
+  githubTextReferences,
   schemelessGitHubLinks,
   type GitHubRepository,
 } from '@shared/git'
@@ -11,9 +14,20 @@ import type { PluginMentionRef } from '@shared/plugin-refs'
 import { findSkillTokens } from '@shared/slash'
 import { leadingCommand } from './slash'
 
+/** Metadata a Bot `@handle` chip carries so the composer and thread can render its avatar and name. */
+export interface BotMentionRef {
+  id: string
+  handle: string
+  name: string
+  avatar: BotAvatar
+  description?: string
+}
+
 /** What an `@` mention names, once resolved against the attachments and the project. */
 export interface MentionTarget {
-  kind: 'file' | 'folder' | 'image' | 'plugin' | SurfaceMention
+  kind: 'file' | 'folder' | 'image' | 'plugin' | 'bot' | SurfaceMention
+  /** The Bot a `@handle` mention stands for. */
+  bot?: BotMentionRef
   /** The item of a plugin it stands for; `name` is its title. */
   plugin?: PluginMentionRef
   /** The terminal, browser tab or device it stands for, and the name its tab shows. */
@@ -56,8 +70,10 @@ export interface ChipContext {
   skills?: readonly string[]
   /** What `@token` names, or null when nothing does and it stays text. */
   resolve: (token: string) => MentionTarget | null
-  /** Current project's GitHub repository for resolving `#123` references; null keeps plain text. */
+  /** Current session `cwd` GitHub repository for resolving bare `#123` references; null keeps plain text. */
   githubRepo?: GitHubRepository | null
+  /** All GitHub repositories in a multi-repo project so qualified `owner/repo#123` refs resolve even when `cwd` is a plain root folder. */
+  githubRepos?: readonly GitHubRepository[]
 }
 
 // A full-width at sign is what some input methods type for `@`. A mention starts at a space, the
@@ -155,6 +171,7 @@ export function trimLink(url: string): string {
 export function findLinks(
   text: string,
   githubRepo: GitHubRepository | null = null,
+  githubRepos?: readonly GitHubRepository[],
 ): Extract<Chip, { kind: 'link' }>[] {
   const links: Extract<Chip, { kind: 'link' }>[] = []
   for (const match of text.matchAll(URL_TEXT)) {
@@ -176,6 +193,14 @@ export function findLinks(
       if (!parts || links.some((link) => from < link.to && to > link.from)) continue
       links.push({ kind: 'link', from, to, url, ...parts })
     }
+  } else if (githubRepos && githubRepos.length > 0) {
+    for (const ref of githubTextReferences(text, { skipInlineCode: true })) {
+      if (!ref.owner || !ref.repo) continue
+      const url = githubIssueUrl(ref.owner, ref.repo, ref.number)
+      const parts = linkParts(url)
+      if (!parts || links.some((link) => ref.from < link.to && ref.to > link.from)) continue
+      links.push({ kind: 'link', from: ref.from, to: ref.to, url, ...parts })
+    }
   }
   return links.sort((a, b) => a.from - b.from)
 }
@@ -192,17 +217,19 @@ export function findChips(text: string, context: ChipContext): Chip[] {
     const { token, name, lines, target } = found
     const label = isSurfaceMention(target.kind)
       ? (target.name ?? name)
-      : target.kind === 'plugin'
-        ? name
-        : target.kind === 'folder'
-          ? name.endsWith('/')
-            ? name
-            : `${name}/`
-          : basename(name)
+      : target.kind === 'bot'
+        ? (target.bot?.name ?? target.name ?? name)
+        : target.kind === 'plugin'
+          ? name
+          : target.kind === 'folder'
+            ? name.endsWith('/')
+              ? name
+              : `${name}/`
+            : basename(name)
     chips.push({ ...target, from, to: from + 1 + token.length, label, lines })
   }
   const taken = (from: number, to: number) => chips.some((c) => from < c.to && to > c.from)
-  for (const link of findLinks(text, context.githubRepo ?? null)) {
+  for (const link of findLinks(text, context.githubRepo ?? null, context.githubRepos)) {
     if (!taken(link.from, link.to)) chips.push(link)
   }
   if (context.skills && context.skills.length > 0) {
@@ -360,6 +387,7 @@ export function mentionResolver(
   project: { files: ReadonlySet<string>; folders: ReadonlySet<string> } | null,
   surfaces: MentionSurfaces = NO_SURFACES,
   plugins: readonly PluginMentionRef[] = [],
+  bots: readonly BotMentionRef[] = [],
 ): (token: string) => MentionTarget | null {
   return (token) => {
     const surface = surfaceOf(token, surfaces)
@@ -378,6 +406,9 @@ export function mentionResolver(
     }
     const mentioned = plugins.find((ref) => ref.word === token)
     if (mentioned) return { kind: 'plugin', name: mentioned.name, plugin: mentioned }
+    const lower = token.toLowerCase()
+    const bot = bots.find((entry) => entry.handle.toLowerCase() === lower)
+    if (bot) return { kind: 'bot', name: bot.name, bot }
     if (!project) return null
     const path = token.replace(/^\.\//, '')
     if (project.files.has(path)) return { kind: 'file', path }

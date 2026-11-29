@@ -2,6 +2,7 @@ import { threadQueue } from '@shared/permission-queue'
 import {
   answeredUnasked,
   diffPathOf,
+  isMemoryStep,
   toolContentItems,
   type ThreadEntry,
   type ThreadState,
@@ -10,8 +11,34 @@ import { isArtifactWrite } from './entries/artifact-writes'
 import { workflowCardOf } from './entries/workflow-tools'
 import { FOLDED_LINES, FOLD_OVER } from './markdown/code-meta'
 
-const stateSignatures = new WeakMap<ThreadState, string>()
+interface SignatureSlot {
+  value?: string
+}
+
+const stateSlots = new WeakMap<ThreadState, SignatureSlot>()
 const entryChars = new WeakMap<ThreadEntry, string>()
+
+/**
+ * Shares the cached signature slot from `previous` to `next` when a transition (such as
+ * `entry.appendText`, `entry.appendOutput`, or `session.update`) is known not to alter entry order
+ * or structural classification, keeping `signatureOf` O(1) across streaming deltas.
+ */
+export function shareSignatureSlot(previous: ThreadState, next: ThreadState): void {
+  if (previous === next) return
+  // Huli: the requests waiting behind an older one ('q') count only while the session waits.
+  if (
+    (previous.session.status === 'awaiting_permission') !==
+    (next.session.status === 'awaiting_permission')
+  ) {
+    return
+  }
+  let slot = stateSlots.get(previous)
+  if (!slot) {
+    slot = {}
+    stateSlots.set(previous, slot)
+  }
+  stateSlots.set(next, slot)
+}
 
 // One character per entry, so the thread re-renders only when its shape changes, not on every
 // streamed token: u user, s user message steered into a running turn, a agent, h thought, g
@@ -20,14 +47,14 @@ const entryChars = new WeakMap<ThreadEntry, string>()
 // card's answer, which the thread leaves out as the card shows it, x a finished write to an
 // artifact, which the thread leaves out as its artifact's card stands for it, d a notice the user
 // dismissed, which the thread leaves out, e normal turn end, E abnormal turn end (cancelled, token
-// limit, refusal), m an agent's write to project memory, which folds as work, q a request that
-// waits behind an older one (Huli: the older one's card counts it until its turn comes), which the
-// thread leaves out, o anything else, which a new site's request, an agent's question and a
-// proposed write to global memory are: of their own, never folded into a run.
+// limit, refusal), m an agent's direct write to project or Bot memory, which folds as work, q a
+// request that waits behind an older one (Huli: the older one's card counts it until its turn
+// comes), which the thread leaves out, o anything else, which a new site's request, an agent's
+// question and a proposed write to global or Bot memory are: of their own, never folded into a run.
 export function signatureOf(state: ThreadState | null | undefined): string {
   if (!state) return ''
-  const cached = stateSignatures.get(state)
-  if (cached !== undefined) return cached
+  const slot = stateSlots.get(state)
+  if (slot?.value !== undefined) return slot.value
   // Huli: a request that waits behind an older one is left out until its turn comes.
   const queue = threadQueue(state)
   const behind = queue.length > 1 ? new Set(queue.slice(1).map((entry) => entry.id)) : null
@@ -49,7 +76,8 @@ export function signatureOf(state: ThreadState | null | undefined): string {
     }
     signature += ch
   }
-  stateSignatures.set(state, signature)
+  if (slot) slot.value = signature
+  else stateSlots.set(state, { value: signature })
   return signature
 }
 
@@ -78,7 +106,7 @@ function charOf(entry: ThreadEntry | undefined): string {
   if (entry.kind === 'plan') return 'n'
   if (entry.kind === 'notice' && entry.dismissed) return 'd'
   if (entry.kind === 'compaction') return 'p'
-  if (entry.kind === 'memory') return entry.layer === 'project' ? 'm' : 'o'
+  if (entry.kind === 'memory') return isMemoryStep(entry) ? 'm' : 'o'
   // A question, a plan and an MCP server's request are the user's to answer, never folded work.
   if (
     entry.kind !== 'tool' ||
@@ -117,9 +145,9 @@ const isWork = (char: string | undefined): boolean =>
   char === 'm'
 
 /**
- * Tool calls, thoughts and project memory writes fold into a run. A request for permission ends
- * it, since it waits for the user below the work before it, and keeps standing apart once
- * answered; so does a compaction, which divides the thread.
+ * Tool calls, thoughts and direct project or Bot memory writes fold into a run. A request for
+ * permission ends it, since it waits for the user below the work before it, and keeps standing
+ * apart once answered; so does a compaction, which divides the thread.
  */
 const foldsIntoRun = (char: string | undefined): boolean =>
   char === 'h' || char === 'g' || char === 't' || char === 'm'

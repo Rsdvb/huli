@@ -13,6 +13,9 @@ import {
   prependEntries,
   retryableTurn,
   shareEntries,
+  stripLegacyBotContext,
+  stripLegacyBotContextFromContent,
+  stripLegacyBotContextFromEntry,
   textStep,
   stripToolOutputMeta,
   threadEntries,
@@ -1103,6 +1106,25 @@ describe('isThreadEntry', () => {
       decision: 'all',
       after: 'm:1',
     },
+    {
+      kind: 'remote_delegation',
+      id: 'rd:1',
+      delegationId: 'del-1',
+      phase: 'report',
+      targetHostId: '0123456789abcdef0123456789abcdef',
+      targetHostName: 'Work PC',
+      targetHostPlatform: 'win32',
+      targetSessionId: 'remote-1',
+      targetProjectPath: 'C:\\work\\repo',
+      targetProjectName: 'repo',
+      targetAgentId: 'codex',
+      targetAgentName: 'Codex',
+      targetTitle: 'Build Windows bundle',
+      outcome: 'completed',
+      summary: 'Build passed.',
+      at: 1_700_000_000_000,
+      after: 'm:1',
+    },
   ]
 
   it('accepts every kind of entry', () => {
@@ -1129,6 +1151,11 @@ describe('isThreadEntry', () => {
     expect(isThreadEntry({ ...delivery, status: 'running' })).toBe(false)
     expect(isThreadEntry({ ...delivery, deliverables: [{ kind: 'link', title: 'x' }] })).toBe(false)
     expect(isThreadEntry({ ...delivery, written: { agentId: 1 } })).toBe(false)
+    const remoteDelegation = valid.find((entry) => entry.kind === 'remote_delegation')!
+    expect(isThreadEntry({ ...remoteDelegation, phase: 'unknown' })).toBe(false)
+    expect(isThreadEntry({ ...remoteDelegation, outcome: 'running' })).toBe(false)
+    expect(isThreadEntry({ ...remoteDelegation, targetAgentId: 'not-a-valid-agent!' })).toBe(false)
+    expect(isThreadEntry({ ...remoteDelegation, at: 'now' })).toBe(false)
     const artifact = valid.find((entry) => entry.kind === 'artifact')!
     expect(isThreadEntry({ ...artifact, action: 'read' })).toBe(false)
     const mcpSwitch = valid.find(
@@ -1553,5 +1580,134 @@ describe('the value a model option takes for a model under another name', () => 
       { value: 'official:deepseek-chat', name: 'DeepSeek', modelId: 'deepseek-chat' },
     ])
     expect(configValueFor(listed, 'openrouter:deepseek-chat')).toBeNull()
+  })
+})
+
+describe('stripLegacyBotContext', () => {
+  const blockA =
+    '<kettu-bot-context>\nYou are Kettu Bot "Dev Manager" (@dev).\n## Role instructions (ROLE.md)\nLead.\n</kettu-bot-context>'
+  const blockB = '<kettu-bot-context>\nRefreshed context\n</kettu-bot-context>'
+
+  it('strips leading whitespace, one or more blocks, and trailing blank lines without hurting body text', () => {
+    expect(stripLegacyBotContext(`${blockA}\n\n1`)).toBe('1')
+    expect(stripLegacyBotContext(`  \n${blockA}\r\n\r\n${blockB}\r\n\r\n  indented line`)).toBe(
+      '  indented line',
+    )
+    expect(stripLegacyBotContext('<kettu-bot-context>inline</kettu-bot-context> hello')).toBe(
+      'hello',
+    )
+    expect(stripLegacyBotContext(`${blockA}\n\n   `)).toBe('')
+    expect(stripLegacyBotContext(`  ${blockA}  `)).toBe('')
+  })
+
+  it('leaves inline mentions, unclosed tags, and normal text untouched', () => {
+    expect(stripLegacyBotContext(`Please inspect ${blockA}`)).toBe(`Please inspect ${blockA}`)
+    expect(stripLegacyBotContext('<kettu-bot-context>\nUnclosed')).toBe(
+      '<kettu-bot-context>\nUnclosed',
+    )
+    expect(stripLegacyBotContext('  plain indented text')).toBe('  plain indented text')
+  })
+
+  it('strips legacy preambles from user content and entries while keeping references and unchanged identities', () => {
+    const attachment = {
+      type: 'ref' as const,
+      ref: {
+        kind: 'link' as const,
+        uri: 'file:///tmp/spec.md',
+        name: 'spec.md',
+      },
+    }
+    expect(
+      stripLegacyBotContextFromContent([
+        { type: 'text', text: blockA },
+        { type: 'text', text: `${blockB}\n\nFollow up` },
+        attachment,
+      ]),
+    ).toEqual([{ type: 'text', text: 'Follow up' }, attachment])
+
+    expect(stripLegacyBotContextFromContent([{ type: 'text', text: blockA }, attachment])).toEqual([
+      attachment,
+    ])
+    expect(stripLegacyBotContextFromContent([{ type: 'text', text: 'Normal prompt' }])).toBeNull()
+
+    const cleanUser: ThreadEntry = {
+      kind: 'user',
+      id: 'e:clean',
+      content: [{ type: 'text', text: 'Normal prompt' }],
+    }
+    expect(stripLegacyBotContextFromEntry(cleanUser)).toBe(cleanUser)
+    expect(stripLegacyBotContextFromEntry(agent)).toBe(agent)
+
+    const legacyUser: ThreadEntry = {
+      kind: 'user',
+      id: 'e:legacy',
+      content: [{ type: 'text', text: `${blockA}\n\nCheck status` }],
+    }
+    expect(stripLegacyBotContextFromEntry(legacyUser)).toEqual({
+      kind: 'user',
+      id: 'e:legacy',
+      content: [{ type: 'text', text: 'Check status' }],
+    })
+  })
+})
+
+describe('bot_handoff entry validation (#3214)', () => {
+  it('accepts legacy bot_handoff entries without dispatches and new entries with dispatches', () => {
+    expect(
+      isThreadEntry({
+        kind: 'bot_handoff',
+        id: 'h:1',
+        botId: 'bot-aabbcc112233',
+        botName: 'Ops Bot',
+        botHandle: 'ops',
+        botSessionId: 'main-1',
+        prompt: 'Fix CI',
+        status: 'sent',
+        summary: null,
+        after: null,
+      }),
+    ).toBe(true)
+
+    expect(
+      isThreadEntry({
+        kind: 'bot_handoff',
+        id: 'h:2',
+        botId: 'bot-aabbcc112233',
+        botName: 'Ops Bot',
+        botHandle: 'ops',
+        botSessionId: 'main-1',
+        prompt: 'Fix CI',
+        status: 'sent',
+        summary: null,
+        dispatches: [
+          {
+            requestId: 'req-1',
+            title: 'Fix CI',
+            status: 'running',
+            sessionId: 'work-1',
+            targetHostId: null,
+            projectPath: '/Users/dev/app',
+            projectName: 'app',
+          },
+        ],
+        after: 'e:1',
+      }),
+    ).toBe(true)
+
+    expect(
+      isThreadEntry({
+        kind: 'bot_handoff',
+        id: 'h:3',
+        botId: 'bot-aabbcc112233',
+        botName: 'Ops Bot',
+        botHandle: 'ops',
+        botSessionId: 'main-1',
+        prompt: 'Fix CI',
+        status: 'sent',
+        summary: null,
+        dispatches: [{ requestId: 123 }],
+        after: null,
+      }),
+    ).toBe(false)
   })
 })

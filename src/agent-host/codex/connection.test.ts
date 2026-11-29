@@ -1608,6 +1608,172 @@ describe('approvals', () => {
       ],
     })
   })
+
+  it('syncs mode via thread/settings/update and auto-approves mid-turn tool approvals after switching from read-only to agent-full-access', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    await connection.setConfigOption('thread-1', 'mode', 'read-only')
+    const t = threadTarget(() => ({ optionId: 'allow_once' }))
+    connection.register('thread-1', t.target)
+
+    const runningTurn = connection.prompt('thread-1', [{ type: 'text', text: 'edit files' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1') })
+
+    // 在只读回合运行期间，将模式切换为完全访问。
+    await connection.setConfigOption('thread-1', 'mode', 'agent-full-access')
+    const updates = server.sent('thread/settings/update')
+    expect(updates.at(-1)).toMatchObject({
+      threadId: 'thread-1',
+      approvalPolicy: 'never',
+      sandboxPolicy: { type: 'dangerFullAccess' },
+    })
+
+    // 同一运行中回合后续发来的命令、文件修改与额外权限请求均自动放行，不再弹窗。
+    const cmd = server.request('item/commandExecution/requestApproval', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'exec-auto',
+      command: "/bin/zsh -lc 'echo ok > a.txt'",
+      cwd: '/project',
+      commandActions: [{ type: 'unknown', command: 'echo ok > a.txt' }],
+    })
+    expect(await cmd.answer).toEqual({ decision: 'accept' })
+
+    const patch = server.request('item/fileChange/requestApproval', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'patch-auto',
+    })
+    expect(await patch.answer).toEqual({ decision: 'accept' })
+
+    const permissions = { network: { enabled: true } }
+    const perm = server.request('item/permissions/requestApproval', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'perm-auto',
+      cwd: '/project',
+      reason: null,
+      permissions,
+    })
+    expect(await perm.answer).toEqual({ permissions, scope: 'session' })
+    expect(t.entry('t:perm-auto')).toMatchObject({ status: 'completed' })
+    expect(t.requests).toHaveLength(0)
+
+    // 提问卡（requestUserInput）仍由用户亲自回答，绝不自动放行。
+    const asked = server.request('item/tool/requestUserInput', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'ask-keep',
+      questions: [{ ...question, options: [choice('A'), choice('B')] }],
+    })
+    await until(() => t.requests.length === 1)
+    expect(await asked.answer).toEqual({ answers: {} })
+
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    await runningTurn
+  })
+
+  it('propagates full-access upgrade to Codex native subagents and respects PLUG-7 plugin denials', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    await connection.setConfigOption('thread-1', 'mode', 'read-only')
+
+    const parentTarget = threadTarget(() => ({ optionId: 'allow_once' }))
+    connection.register('thread-1', parentTarget.target)
+    server.notify('thread/started', {
+      thread: { ...threadResponse('sub-1').thread, parentThreadId: 'thread-1' },
+    })
+
+    let denyCommand = false
+    const subBase = threadTarget(() => ({ optionId: 'allow_once' }))
+    const subTarget: SessionTarget = {
+      ...subBase.target,
+      hasPermissionPlugins: () => true,
+      checkPermissionPlugin: async () => (denyCommand ? { optionId: 'decline' } : null),
+    }
+    connection.register('sub-1', subTarget)
+
+    // 父会话切到完全访问后，同步推送给原生子代理线程，子代理的审批请求直接自动放行。
+    await connection.setConfigOption('thread-1', 'mode', 'agent-full-access')
+    expect(
+      server
+        .sent('thread/settings/update')
+        .some(
+          (params) =>
+            params.threadId === 'sub-1' &&
+            params.approvalPolicy === 'never' &&
+            (params.sandboxPolicy as { type?: string } | undefined)?.type === 'dangerFullAccess',
+        ),
+    ).toBe(true)
+
+    const allowed = server.request('item/commandExecution/requestApproval', {
+      threadId: 'sub-1',
+      turnId: 'sub-turn-1',
+      itemId: 'sub-exec-1',
+      command: 'echo hi',
+      cwd: '/project',
+      commandActions: [{ type: 'unknown', command: 'echo hi' }],
+    })
+    expect(await allowed.answer).toEqual({ decision: 'accept' })
+    expect(subBase.requests).toHaveLength(0)
+
+    // PLUG-7：插件预检拒绝时必须返回拒绝，不放行。
+    denyCommand = true
+    const blocked = server.request('item/commandExecution/requestApproval', {
+      threadId: 'sub-1',
+      turnId: 'sub-turn-1',
+      itemId: 'sub-exec-2',
+      command: 'rm -rf /',
+      cwd: '/project',
+      commandActions: [{ type: 'unknown', command: 'rm -rf /' }],
+    })
+    expect(await blocked.answer).toEqual({ decision: 'decline' })
+    expect(subBase.requests).toHaveLength(0)
+  })
+
+  it('does not deadlock setConfigOption when an approval request is open and blocks thread/settings/update', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    await connection.setConfigOption('thread-1', 'mode', 'read-only')
+
+    let resolveApproval!: (answer: PermissionAnswer) => void
+    const t = threadTarget(
+      () =>
+        new Promise<PermissionAnswer>((resolve) => {
+          resolveApproval = resolve
+        }),
+    )
+    connection.register('thread-1', t.target)
+
+    let releaseUpdate!: () => void
+    server.on(
+      'thread/settings/update',
+      () =>
+        new Promise<Record<string, never>>((resolve) => {
+          releaseUpdate = () => resolve({})
+        }),
+    )
+
+    const pending = server.request('item/commandExecution/requestApproval', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'exec-blocked',
+      command: 'touch x',
+      cwd: '/project',
+      commandActions: [{ type: 'unknown', command: 'touch x' }],
+    })
+    await until(() => t.requests.length === 1)
+
+    // 即使 thread/settings/update 在审批未回复前被服务端阻塞，setConfigOption 也必须立即返回。
+    const next = await connection.setConfigOption('thread-1', 'mode', 'agent-full-access')
+    expect(next.find((o) => o.id === 'mode')?.value).toBe('agent-full-access')
+
+    resolveApproval({ optionId: 'allow_once' })
+    expect(await pending.answer).toEqual({ decision: 'accept' })
+    await until(() => typeof releaseUpdate === 'function')
+    releaseUpdate()
+  })
 })
 
 describe('a question Codex asks without waiting', () => {
@@ -3800,5 +3966,116 @@ describe('speed tiers (Fast and Ultrafast)', () => {
         sources: [{ layer: 'user', path: '/home/.codex/config.toml' }],
       },
     })
+  })
+
+  it('passes additionalDirectories to writableRoots and trust while keeping read-only and full-access intact', async () => {
+    const { server, connection } = await connect()
+    const extra = ['/code/kettu-cloud', '/code/kettu-ios']
+    const workspace = '<kettu-workspace>\n- kettu (primary cwd): /project\n</kettu-workspace>'
+
+    const opened = await connection.newSession('/project', {
+      additionalDirectories: extra,
+      projectTrusted: true,
+      workspace,
+    })
+    expect(server.sent('thread/start')[0]).toMatchObject({
+      config: expect.objectContaining({
+        projects: expect.objectContaining({
+          '/project': { trust_level: 'trusted' },
+          '/code/kettu-cloud': { trust_level: 'trusted' },
+          '/code/kettu-ios': { trust_level: 'trusted' },
+        }),
+      }),
+      developerInstructions: workspace,
+    })
+
+    // Default 'agent' mode (workspaceWrite) grants writableRoots.
+    const agentTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'edit' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({
+      sandboxPolicy: {
+        type: 'workspaceWrite',
+        writableRoots: extra,
+      },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await agentTurn
+
+    // Switching to read-only must keep readOnly sandbox without granting writableRoots.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'read-only')
+    const roTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'inspect' }])
+    await until(() => server.sent('turn/start').length === 2)
+    expect(server.sent('turn/start')[1]).toMatchObject({
+      sandboxPolicy: { type: 'readOnly', networkAccess: false },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await roTurn
+
+    // Switching to agent-full-access keeps dangerFullAccess unchanged.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'agent-full-access')
+    const fullTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'run' }])
+    await until(() => server.sent('turn/start').length === 3)
+    expect(server.sent('turn/start')[2]).toMatchObject({
+      sandboxPolicy: { type: 'dangerFullAccess' },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-3', 'completed'),
+    })
+    await fullTurn
+
+    // Resuming updates additionalDirectories and trust roots for subsequent turns.
+    await connection.setConfigOption(opened.sessionId, 'mode', 'workspace-write')
+    const updatedExtra = ['/code/kettu-docs']
+    await connection.resumeSession(opened.sessionId, '/project', {
+      additionalDirectories: updatedExtra,
+    })
+    expect(server.sent('thread/resume')[0]).toMatchObject({
+      config: expect.objectContaining({
+        projects: expect.objectContaining({
+          '/project': { trust_level: 'untrusted' },
+          '/code/kettu-docs': { trust_level: 'untrusted' },
+        }),
+      }),
+    })
+    const resumedTurn = connection.prompt(opened.sessionId, [
+      { type: 'text', text: 'after resume' },
+    ])
+    await until(() => server.sent('turn/start').length === 4)
+    expect(server.sent('turn/start')[3]).toMatchObject({
+      sandboxPolicy: {
+        type: 'workspaceWrite',
+        writableRoots: updatedExtra,
+      },
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-4', 'completed'),
+    })
+    await resumedTurn
+  })
+
+  it('falls back to rateLimits when rateLimitsByLimitId is an empty object (#3188)', async () => {
+    const { server, connection } = await connect()
+    server.on('account/rateLimits/read', () => ({
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        primary: { usedPercent: 35, windowDurationMins: 300, resetsAt: 1_764_007_200 },
+        secondary: { usedPercent: 12, windowDurationMins: 10_080, resetsAt: 1_764_500_000 },
+      },
+      rateLimitsByLimitId: {},
+    }))
+    const limits = await connection.readLimits()
+    expect(limits).toEqual([
+      expect.objectContaining({ window: 'five_hour', usedPercent: 35 }),
+      expect.objectContaining({ window: 'seven_day', usedPercent: 12 }),
+    ])
   })
 })

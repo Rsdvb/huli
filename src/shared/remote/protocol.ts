@@ -94,6 +94,36 @@ export const TOOL_OUTPUT_APPEND_FEATURE = 'tool-output-append'
  */
 export const LOAD_FEATURE = 'load'
 
+/**
+ * 会话列表增量同步能力：主机在 welcome 中声明后，客户端可传 `since` 调用 `sessions.list`
+ * 拉取指定修订号之后的增量变更与删除列表，并配合实时事件中的 `rev` 持续推进修订号。
+ */
+export const SESSION_LIST_DELTA_FEATURE = 'session-list-delta'
+
+/**
+ * The welcome's feature of a host whose `sessions.create` enforces `scope` and records `bot`
+ * ownership metadata for cross-host Bot work dispatches.
+ */
+export const SESSION_SCOPE_FEATURE = 'session-scope'
+
+/**
+ * 大响应流式分块传输能力：客户端在 hello 中声明后，超过 64 KiB 的纯 JSON RPC 回答
+ * 改以 `response.stream` 控制头配合 `bytes` 字节流与 `stream.end` 分块发送，避免阻塞高优控制帧与实时补丁；
+ * 未声明的旧客户端仍接收常规单条 `response`。
+ */
+export const RESPONSE_STREAM_FEATURE = 'response-stream'
+
+/** 大响应走字节流分块发送时的控制头消息。 */
+export interface ResponseStream {
+  type: 'response.stream'
+  id: number
+  stream: number
+  /** 字节流传输的精确字节数（压缩后长度或原始 UTF-8 长度）。 */
+  size: number
+  /** 可选压缩算法：`'deflate'` 为 RFC 1951 raw deflate，缺省为未压缩 UTF-8 JSON。 */
+  encoding?: 'deflate'
+}
+
 /** The most features a hello names that the host reads. */
 const MAX_FEATURES = 16
 
@@ -105,9 +135,13 @@ export interface Hello {
   type: 'hello'
   protocol: ProtocolRange
   client: {
-    /** `ios`, `web` or `desktop`. */
+    /** `ios`, `android`, `web` or `desktop`. */
     kind: string
     version: string
+    /**
+     * Human-readable OS name with version when known, as "macOS 27.0.1", "iOS 26.1",
+     * "Android 15", or "macOS" from a browser.
+     */
     platform: string
   }
   /** While pairing: the name the device suggests for itself and its model, as "iPhone 17 Pro". */

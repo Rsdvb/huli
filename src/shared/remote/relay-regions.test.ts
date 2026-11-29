@@ -10,17 +10,21 @@ import {
   parseRegionNames,
   parseRegionPayload,
   parseRelayPrefer,
+  parseRelayPreference,
   parseRelayRegions,
   rankRegions,
   regionKeys,
   regionOrigin,
+  serializeRelayPreference,
   verifyRegionList,
   type ListedRegion,
   type RegionList,
 } from './relay-regions'
 import { decodeRelayBytes, RELAY_URL } from './relay'
-import { parseRelayStatuses } from './relay-host'
+import { DeviceRegions, RegionSource, RegionTimes } from './region-source'
+import { parseRelayRegionStatuses, parseRelayStatuses } from './relay-host'
 import { RelayStats, localDay, reportBody } from './relay-report'
+import { relayReport } from './status'
 
 const { regions: v } = vectors
 const KEYS = { ...REGION_KEYS, [v.key.id]: v.key.publicKey }
@@ -142,6 +146,143 @@ describe('the regions a host signs in to', () => {
       draining: new Set(['https://hk-1.relay.kettu.sh']),
     })
     expect(picked.map((r) => r.id)).toEqual(['main', 'sh-1'])
+  })
+
+  it('ranks automatic own-list picks by measured hostRtt ascending when proxy GeoIP order is skewed', () => {
+    const own: RegionList = {
+      serial: 1,
+      issuedAt: 1000,
+      place: { country: 'US', asn: null },
+      regions: [
+        region('main', { url: MAIN }),
+        region('la-1'),
+        region('hk-1'),
+        region('sh-1'),
+        region('gz-1'),
+        region('probe-1', { state: 'probe' }),
+      ],
+      stun: [],
+    }
+    const rtts: Record<string, number | null> = {
+      'la-1': 220,
+      'hk-1': 180,
+      'sh-1': 36,
+      'gz-1': 28,
+      'probe-1': 5,
+    }
+    const picked = hostRegions({
+      main: MAIN,
+      own,
+      preferred: [],
+      hostRtt: (r) => rtts[r.id] ?? null,
+    })
+    expect(picked.map((r) => r.id)).toEqual(['main', 'gz-1', 'sh-1'])
+
+    // Known RTTs rank ahead of unmeasured ones; ties preserve list order.
+    const partial: Record<string, number | null> = { 'gz-1': 40 }
+    expect(
+      hostRegions({
+        main: MAIN,
+        own,
+        preferred: [],
+        hostRtt: (r) => partial[r.id] ?? null,
+      }).map((r) => r.id),
+    ).toEqual(['main', 'gz-1', 'la-1'])
+  })
+
+  it('uses explicit selected regions in manual mode without device preference overrides', () => {
+    const own: RegionList = {
+      serial: 1,
+      issuedAt: 1000,
+      place: { country: 'CN', asn: 4134 },
+      regions: [
+        region('main', { url: MAIN }),
+        region('bj-1'),
+        region('sh-1'),
+        region('gz-1'),
+        region('hk-1'),
+        region('probe-1', { state: 'probe' }),
+        ...['r1', 'r2', 'r3', 'r4', 'r5', 'r6'].map((id) => region(id)),
+      ],
+      stun: [],
+    }
+    const manual = hostRegions({
+      main: MAIN,
+      own,
+      preferred: [region('hk-1'), region('bj-1')],
+      draining: new Set([region('bj-1').url]),
+      hostRtt: (r) => (r.id === 'hk-1' ? 10 : 90),
+      selected: ['main', 'gz-1', 'bj-1', 'probe-1', 'missing', 'sh-1', 'gz-1'],
+    })
+    expect(manual.map((r) => r.id)).toEqual(['main', 'gz-1', 'sh-1'])
+
+    // Caps manual selection at MAX_REGIONS (8 total including main).
+    const capped = hostRegions({
+      main: MAIN,
+      own,
+      preferred: [],
+      selected: ['gz-1', 'sh-1', 'hk-1', 'r1', 'r2', 'r3', 'r4', 'r5', 'r6'],
+    })
+    expect(capped.map((r) => r.id)).toEqual([
+      'main',
+      'gz-1',
+      'sh-1',
+      'hk-1',
+      'r1',
+      'r2',
+      'r3',
+      'r4',
+    ])
+
+    // Empty or null selection falls back to automatic mode.
+    expect(
+      hostRegions({
+        main: MAIN,
+        own,
+        preferred: [],
+        hostRtt: (r) => (r.id === 'gz-1' ? 15 : r.id === 'sh-1' ? 20 : 100),
+        selected: [],
+      }).map((r) => r.id),
+    ).toEqual(['main', 'gz-1', 'sh-1'])
+  })
+})
+
+describe('RelayPreference parsing and serialization', () => {
+  it('parses and serializes automatic, official, and own relay preferences', () => {
+    expect(parseRelayPreference('auto')).toEqual({ kind: 'automatic' })
+    expect(parseRelayPreference('')).toEqual({ kind: 'automatic' })
+    expect(parseRelayPreference(null)).toEqual({ kind: 'automatic' })
+    expect(parseRelayPreference(42)).toEqual({ kind: 'automatic' })
+
+    expect(parseRelayPreference('official:gz-1')).toEqual({ kind: 'official', id: 'gz-1' })
+    expect(parseRelayPreference('official:main')).toEqual({ kind: 'official', id: 'main' })
+    expect(parseRelayPreference('official:BAD_ID')).toEqual({ kind: 'automatic' })
+    expect(parseRelayPreference('official:')).toEqual({ kind: 'automatic' })
+
+    expect(parseRelayPreference('own:https://relay.example.com')).toEqual({
+      kind: 'own',
+      origin: 'https://relay.example.com',
+    })
+    expect(parseRelayPreference('own:https://relay.example.com:8443/')).toEqual({
+      kind: 'own',
+      origin: 'https://relay.example.com:8443',
+    })
+    expect(parseRelayPreference('own:https://relay.example.com/extra')).toEqual({
+      kind: 'automatic',
+    })
+    expect(parseRelayPreference('own:https://user:pass@relay.example.com')).toEqual({
+      kind: 'automatic',
+    })
+    expect(parseRelayPreference('own:ftp://relay.example.com')).toEqual({ kind: 'automatic' })
+    expect(parseRelayPreference('unknown:gz-1')).toEqual({ kind: 'automatic' })
+
+    expect(serializeRelayPreference({ kind: 'automatic' })).toBe('auto')
+    expect(serializeRelayPreference({ kind: 'official', id: 'sh-1' })).toBe('official:sh-1')
+    expect(serializeRelayPreference({ kind: 'official', id: 'INVALID' })).toBe('auto')
+    expect(serializeRelayPreference({ kind: 'own', origin: 'https://relay.example.com/' })).toBe(
+      'own:https://relay.example.com',
+    )
+    expect(serializeRelayPreference({ kind: 'own', origin: 'not a url' })).toBe('auto')
   })
 })
 
@@ -283,6 +424,55 @@ describe('parseRelayStatuses', () => {
       ]),
     ).toBeNull()
   })
+
+  it('preserves optional measured rtt and parses standby RelayRegionStatus lists', () => {
+    expect(
+      parseRelayStatuses([{ id: 'main', url: MAIN, connection: { state: 'connected' }, rtt: 42 }]),
+    ).toEqual([{ id: 'main', url: MAIN, connection: { state: 'connected' }, rtt: 42 }])
+    expect(
+      parseRelayStatuses([{ id: 'main', url: MAIN, connection: { state: 'connected' }, rtt: -1 }]),
+    ).toBeNull()
+
+    const available = [
+      { id: 'main', url: MAIN, connection: { state: 'connected' as const }, rtt: 180 },
+      {
+        id: 'gz-1',
+        url: 'https://gz-1.relay.example',
+        name: 'Guangzhou',
+        names: { en: 'Guangzhou', 'zh-CN': '广州' },
+        connection: { state: 'standby' as const },
+        rtt: 28,
+      },
+    ]
+    expect(parseRelayRegionStatuses(available)).toEqual(available)
+    expect(
+      parseRelayRegionStatuses([
+        {
+          id: 'gz-1',
+          url: 'https://gz-1.relay.example',
+          connection: { state: 'standby' },
+          rtt: 'bad',
+        },
+      ]),
+    ).toBeNull()
+
+    const report = relayReport({
+      official: true,
+      ownEnabled: false,
+      cloud: true,
+      signedIn: true,
+      relays: [{ id: 'main', url: MAIN, connection: { state: 'connected' }, rtt: 180 }],
+      available,
+      own: null,
+      ownStatus: null,
+      keyEnd: null,
+    })
+    expect(report).toEqual({
+      state: 'on',
+      relays: [{ id: 'main', url: MAIN, connection: { state: 'connected' }, rtt: 180 }],
+      available,
+    })
+  })
 })
 
 describe('多语言区域名称解析与回退', () => {
@@ -330,5 +520,113 @@ describe('多语言区域名称解析与回退', () => {
     expect(localizedRegionName('Shanghai', names, 'en-US')).toBe('Shanghai')
     expect(localizedRegionName('Shanghai', names, 'ja-JP')).toBe('Shanghai')
     expect(localizedRegionName('Shanghai', undefined, 'zh-CN')).toBe('Shanghai')
+  })
+})
+
+describe('DeviceRegions relay preference', () => {
+  const HK = v.list.regions.find((r) => r.id === 'hk-1')!.url
+  const SH = 'https://203.0.113.7:7443'
+
+  async function setupDeviceRegions(options: {
+    pinned: boolean
+    rtts?: Record<string, number>
+  }): Promise<DeviceRegions> {
+    let clock = 1_000
+    const source = new RegionSource({
+      main: MAIN,
+      keys: KEYS,
+      saved: { signed: v.signed, etag: null, serial: v.list.serial },
+      fetchList: async () => ({ status: 304, etag: null, body: null }),
+      changed: () => {},
+      log: () => {},
+      now: () => clock,
+    })
+    await source.load()
+    const rtts = options.rtts ?? {}
+    const times = new RegionTimes({
+      ping: async (region) => {
+        const ms = rtts[region.url]
+        if (ms === undefined) throw new Error('unreachable')
+        clock += ms
+      },
+      concurrency: 1,
+      changed: () => {},
+      now: () => clock,
+    })
+    const devices = new DeviceRegions({
+      source,
+      times,
+      pinned: options.pinned,
+      now: () => clock,
+    })
+    await times.measure(devices.ownRegions(), true)
+    await devices.received('host-1', {
+      type: 'relay.regions',
+      list: v.signed,
+      regions: [
+        { id: 'main', rtt: 150 },
+        { id: 'hk-1', rtt: 10 },
+        { id: 'sh-1', rtt: 40 },
+      ],
+    })
+    return devices
+  }
+
+  it('moves the preferred official region to index 0 while keeping drained handling sane', async () => {
+    const devices = await setupDeviceRegions({
+      pinned: true,
+      rtts: { [MAIN]: 100, [HK]: 10, [SH]: 40 },
+    })
+
+    // Automatic ranks by total RTT: hk-1 (20), sh-1 (80), main (250).
+    expect(devices.getPreference()).toEqual({ kind: 'automatic' })
+    expect(devices.ranked('host-1')?.map((r) => r.id)).toEqual(['hk-1', 'sh-1', 'main'])
+
+    // Selecting sh-1 moves sh-1 ahead of the faster hk-1.
+    expect(devices.setPreference({ kind: 'official', id: 'sh-1' })).toBe(true)
+    expect(devices.setPreference({ kind: 'official', id: 'sh-1' })).toBe(false)
+    expect(devices.ranked('host-1')?.map((r) => r.id)).toEqual(['sh-1', 'hk-1', 'main'])
+
+    // Selecting main moves the main URL first.
+    expect(devices.setPreference({ kind: 'official', id: 'main' })).toBe(true)
+    expect(devices.ranked('host-1')?.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1'])
+
+    // Own preference keeps standard RTT ranking for official regions.
+    expect(devices.setPreference({ kind: 'own', origin: 'https://own.example.com' })).toBe(true)
+    expect(devices.ranked('host-1')?.map((r) => r.id)).toEqual(['hk-1', 'sh-1', 'main'])
+
+    // A draining preferred region still sorts behind healthy regions.
+    expect(devices.setPreference({ kind: 'official', id: 'sh-1' })).toBe(true)
+    devices.drain(SH)
+    expect(devices.ranked('host-1')?.map((r) => r.id)).toEqual(['hk-1', 'main', 'sh-1'])
+  })
+
+  it('places a preferred active region first in relay.prefer and omits pinned regions in browsers', async () => {
+    const desktop = await setupDeviceRegions({
+      pinned: true,
+      rtts: { [MAIN]: 100, [HK]: 10, [SH]: 80 },
+    })
+    expect(desktop.prefer()?.regions).toEqual(['hk-1', 'sh-1'])
+
+    desktop.setPreference({ kind: 'official', id: 'sh-1' })
+    expect(desktop.prefer()?.regions).toEqual(['sh-1', 'hk-1'])
+
+    // Selecting main leaves relay.prefer on the fastest regional picks.
+    desktop.setPreference({ kind: 'official', id: 'main' })
+    expect(desktop.prefer()?.regions).toEqual(['hk-1', 'sh-1'])
+
+    // Unmeasured preferred region is still announced first so hosts sign in to it.
+    const unmeasured = await setupDeviceRegions({ pinned: true, rtts: {} })
+    expect(unmeasured.prefer()).toBeNull()
+    unmeasured.setPreference({ kind: 'official', id: 'sh-1' })
+    expect(unmeasured.prefer()?.regions).toEqual(['sh-1'])
+
+    // In browsers (pinned=false), a pinned IP-only region is never announced in relay.prefer.
+    const browser = await setupDeviceRegions({
+      pinned: false,
+      rtts: { [MAIN]: 100, [HK]: 10 },
+    })
+    browser.setPreference({ kind: 'official', id: 'sh-1' })
+    expect(browser.prefer()?.regions).toEqual(['hk-1', 'main'])
   })
 })

@@ -145,6 +145,10 @@
         "noChange": "找不到这次设置更改",
         "noUndo": "这次更改不能撤销"
       },
+      "genui": {
+        "gone": "这张交互卡片已不在这个会话里",
+        "answered": "这张交互卡片已经提交或关闭了"
+      },
       "routine": {
         "gone": "这张定时任务卡片已不再等待回答",
         "answered": "这张定时任务卡片已经回答过了"
@@ -154,6 +158,10 @@
         "answered": "这张 MCP 服务器卡片已经回答过了",
         "noChange": "找不到这次对 MCP 服务器的更改",
         "noUndo": "这次更改不能撤销"
+      },
+      "bot": {
+        "gone": "这张 Bot 确认卡片已不再等待回答",
+        "answered": "这张 Bot 确认卡片已经回答过了"
       },
       "step": {
         "gone": "这一步已不再等待回答",
@@ -349,6 +357,7 @@
     "marketPublish": "想把 {{name}} 发布到 Kettu 市场",
     "marketUnlist": "想把 {{name}} 从 Kettu 市场下架",
     "settingsChange_other": "想修改 {{count}} 项设置",
+    "genui": "等待确认「{{title}}」",
     "routineCreate": "想新建定时任务「{{name}}」",
     "routineUpdate": "想修改定时任务「{{name}}」",
     "routineDelete": "想删除定时任务「{{name}}」",
@@ -356,6 +365,10 @@
     "mcpAdd": "想添加 MCP 服务器「{{name}}」",
     "mcpOn": "想开启 MCP 服务器「{{name}}」",
     "mcpOff": "想关闭 MCP 服务器「{{name}}」",
+    "botCreate": "想新建 Bot「{{name}}」",
+    "botUpdate": "想修改 Bot「{{name}}」",
+    "botDelete": "想删除 Bot「{{name}}」",
+    "botRoleEdit": "想修改 Bot「{{name}}」的职责",
     "secretRequest": "需要你提供 {{title}}",
     "themeChange": "想更换纸鸢的主题颜色"
   },
@@ -475,9 +488,6 @@
     "noResets": "{{agent}} 的这个登录没有可用的重置卡",
     "resetSignInExpired": "{{agent}} 的登录已过期，没有使用重置卡。请先运行一次让它续期，再重试。",
     "unreadableLimits": "Kettu 没能从 {{agent}} 的 {{command}} 回复里读出套餐限额",
-    "antigravitySignedOut": "{{agent}} 已登出。请在终端里重新登录，才能读取套餐限额。",
-    "antigravityLimitsFailed": "{{agent}} 没能读出套餐限额：{{error}}",
-    "antigravityNoPlan": "{{agent}} 没有报出 Google 套餐，所以没有可读的套餐限额。如果你用的是 Google 账号，请在终端里重新登录。",
     "antigravityNoGooglePlan": "{{agent}} 是用 API Key 或 Google Cloud 项目登录的，用量要在 Google AI Studio 或 Google Cloud 控制台查看，这里读不到。",
     "antigravityOldVersion": "{{agent}} 的 agy 版本 {{version}} 太旧，读不了套餐限额，请更新到 {{needed}} 或更新的版本。",
     "limitsReadFailed": "{{agent}} 这次没能读到套餐限额，请稍后再试。",
@@ -595,10 +605,6 @@
     "noConfigFolder": "{{agent}} 没有配置文件夹",
     "noSettingsFile": "{{agent}} 没有设置文件",
     "noProgram": "{{name}} 已安装，但没有可运行的程序。",
-    "antigravity": {
-      "noAnswer": "agy /{{command}} 没有在 {{seconds}} 秒内给出回复",
-      "noJson": "agy /{{command}} 已退出，退出码 {{code}}，没有 JSON 回复"
-    },
     "protocolVersion": "{{agent}} 使用了不支持的协议版本（{{version}}）。",
     "theAgent": "智能体",
     "noSignInPage": "智能体没有给出登录页面",
@@ -783,6 +789,13 @@
     "notOfProject": "这个文件夹不是该项目的工作树",
     "branchGone": "分支 {{branch}} 已不存在",
     "setupStopped": "已停止",
+    "keptUncommitted_other": "已保留 {{repo}}（{{count}} 处未提交更改）",
+    "noValidRepos": "没有包含提交的 Git 仓库可用于创建工作树",
+    "tooManyRepos": "请先选择要加入此工作树的仓库",
+    "repoNotInProject": "{{path}} 不是当前项目中可用的 Git 仓库",
+    "repoUnborn": "{{path}} 尚无提交，无法加入工作树",
+    "notTaskFolder": "只有多仓库任务文件夹工作树支持追加仓库",
+    "targetExists": "任务文件夹中已存在 {{path}}",
     "includeProblem": {
       "nul": "含有 NUL 字符",
       "glob": "不支持通配符",
@@ -1479,6 +1492,17 @@
     "credentialsInvalid": "{{file}} 不是有效的 YAML，请先修好它，或自己删除那里的 key",
     "credentialsNotMap": "{{file}} 里没有凭据映射"
   },
+  "glm": {
+    "account": {
+      "apiKey": "Z.AI API key"
+    },
+    "auth": {
+      "setup": "在终端中配置",
+      "setupDescription": "运行 `glm-acp-agent --setup`，将 Z.AI Coding Plan API key 保存到本地。",
+      "apiKey": "Z.AI API key",
+      "apiKeyDescription": "在下方填写 Z.AI Coding Plan API key，或在环境变量中设置 Z_AI_API_KEY。"
+    }
+  },
   "opencode": {
     "option": {
       "model": "模型",
@@ -1611,6 +1635,9 @@
     "changelog": {
       "missing": "找不到更新日志：无法定位 pi 的安装包。"
     },
+    "permissions": {
+      "requiresExtension": "需要 Pi {{version}} 或更高版本，Kettu 才能强制执行工具权限。"
+    },
     "option": {
       "model": "模型",
       "modelDescription": "这个会话用的模型",
@@ -1703,6 +1730,8 @@
     "noVersion": "{{id}} 没有版本 {{version}}",
     "notDeleted": "{{id}} 不在最近删除中",
     "noThread": "{{id}} 里没有评论 {{thread}}",
+    "noComment": "评论 {{thread}} 里没有第 {{comment}} 条消息",
+    "commentCannotDelete": "只有尚未发出的消息可以单条删除",
     "threadsFull": "{{id}} 已有 {{count}} 条评论，不能再添加",
     "commentsFull": "评论 {{thread}} 已满 {{count}} 条，不能再回复",
     "changedSince": "{{id}} 已是版本 {{head}}，自版本 {{base}} 起 {{changed}} 有改动",
@@ -2432,7 +2461,6 @@
     },
     "own": "这是项目本身的文件夹",
     "tooMany": "一个项目最多 {{count}} 个文件夹",
-    "worktree": "有多个文件夹的项目不能用工作树：工作树只能隔开项目本身的文件夹，Agent 仍会直接改动其他文件夹。请在项目文件夹里开始会话，或先把额外的文件夹移出项目。",
     "note": "除了你工作的文件夹，这个项目还包括下面这些文件夹。完成任务时你也可以按完整路径读取和修改其中的文件：",
     "mount": "沙盒无法挂载项目文件夹 {{folder}}：{{reason}}"
   },

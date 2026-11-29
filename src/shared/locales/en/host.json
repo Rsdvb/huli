@@ -145,6 +145,10 @@
         "noChange": "This settings change is no longer on record",
         "noUndo": "This change cannot be undone"
       },
+      "genui": {
+        "gone": "This interactive card is no longer in the session",
+        "answered": "This interactive card was already submitted or dismissed"
+      },
       "routine": {
         "gone": "This Routine card is no longer waiting for an answer",
         "answered": "This Routine card was already answered"
@@ -154,6 +158,10 @@
         "answered": "This MCP server card was already answered",
         "noChange": "This MCP server change is no longer on record",
         "noUndo": "This change cannot be undone"
+      },
+      "bot": {
+        "gone": "This Bot confirmation card is no longer waiting for an answer",
+        "answered": "This Bot confirmation card was already answered"
       },
       "step": {
         "gone": "This step is no longer waiting for an answer",
@@ -352,6 +360,7 @@
     "marketUnlist": "Wants to unlist {{name}} from the Kettu Marketplace",
     "settingsChange_one": "Wants to change {{count}} setting",
     "settingsChange_other": "Wants to change {{count}} settings",
+    "genui": "Waiting on {{title}}",
     "routineCreate": "Wants to create the Routine {{name}}",
     "routineUpdate": "Wants to change the Routine {{name}}",
     "routineDelete": "Wants to delete the Routine {{name}}",
@@ -359,6 +368,10 @@
     "mcpAdd": "Wants to add the MCP server {{name}}",
     "mcpOn": "Wants to turn on the MCP server {{name}}",
     "mcpOff": "Wants to turn off the MCP server {{name}}",
+    "botCreate": "Wants to create the Bot {{name}}",
+    "botUpdate": "Wants to update the Bot {{name}}",
+    "botDelete": "Wants to delete the Bot {{name}}",
+    "botRoleEdit": "Wants to update the role of Bot {{name}}",
     "secretRequest": "Needs {{title}} from you",
     "themeChange": "Wants to change Kettu’s theme colors"
   },
@@ -481,9 +494,6 @@
     "noResets": "{{agent}} has no reset to use on this sign-in",
     "resetSignInExpired": "{{agent}}’s sign-in has expired, so nothing was used. Run it once so it renews its sign-in, then try again.",
     "unreadableLimits": "Kettu could not find plan limits in {{agent}}'s {{command}} reply",
-    "antigravitySignedOut": "{{agent}} is signed out. Sign in again in a terminal to read its plan limits.",
-    "antigravityLimitsFailed": "{{agent}} could not read its plan limits: {{error}}",
-    "antigravityNoPlan": "{{agent}} named no Google plan, so it has no plan limits to read. If you use it with a Google account, sign in again in a terminal.",
     "antigravityNoGooglePlan": "{{agent}} is signed in with an API key or a Google Cloud project, whose usage shows in Google AI Studio or the Google Cloud console rather than here.",
     "antigravityOldVersion": "{{agent}}'s agy {{version}} is too old to report plan limits; update it to {{needed}} or later.",
     "limitsReadFailed": "{{agent}} couldn't read the plan limits this time. Try again later.",
@@ -603,10 +613,6 @@
     "noConfigFolder": "{{agent}} has no configuration folder",
     "noSettingsFile": "{{agent}} has no settings file",
     "noProgram": "{{name}} was installed without a program to run.",
-    "antigravity": {
-      "noAnswer": "agy /{{command}} gave no answer within {{seconds}} s",
-      "noJson": "agy /{{command}} exited with code {{code}} and no JSON reply"
-    },
     "protocolVersion": "{{agent}} speaks an unsupported protocol version ({{version}}).",
     "theAgent": "The agent",
     "noSignInPage": "The agent gave no sign-in page",
@@ -791,6 +797,14 @@
     "notOfProject": "The folder is not a worktree of this project",
     "branchGone": "Branch {{branch}} no longer exists",
     "setupStopped": "stopped",
+    "keptUncommitted_one": "Kept {{repo}} (1 uncommitted change)",
+    "keptUncommitted_other": "Kept {{repo}} ({{count}} uncommitted changes)",
+    "noValidRepos": "No Git repository with commits is available for a worktree",
+    "tooManyRepos": "Select which repositories to include in this worktree",
+    "repoNotInProject": "{{path}} is not an available Git repository in this project",
+    "repoUnborn": "{{path}} has no commits yet and cannot be added to a worktree",
+    "notTaskFolder": "Repositories can only be added to a multi-repository task-folder worktree",
+    "targetExists": "A folder or file already exists at {{path}} in the task folder",
     "includeProblem": {
       "nul": "contains a NUL character",
       "glob": "globs are not supported",
@@ -1498,6 +1512,17 @@
     "credentialsInvalid": "{{file}} is not valid YAML; fix it or remove the key there",
     "credentialsNotMap": "{{file}} does not hold a credential map"
   },
+  "glm": {
+    "account": {
+      "apiKey": "Z.AI API key"
+    },
+    "auth": {
+      "setup": "Setup in terminal",
+      "setupDescription": "Run `glm-acp-agent --setup` to store your Z.AI Coding Plan API key on disk.",
+      "apiKey": "Z.AI API key",
+      "apiKeyDescription": "Set your Z.AI Coding Plan API key below, or export Z_AI_API_KEY in your environment."
+    }
+  },
   "opencode": {
     "option": {
       "model": "Model",
@@ -1630,6 +1655,9 @@
     "changelog": {
       "missing": "Changelog not found: pi's package could not be located."
     },
+    "permissions": {
+      "requiresExtension": "Pi {{version}} or later is required so Kettu can enforce tool permissions."
+    },
     "option": {
       "model": "Model",
       "modelDescription": "Select the model for this session",
@@ -1722,6 +1750,8 @@
     "noVersion": "{{id}} has no version {{version}}",
     "notDeleted": "{{id}} is not in Recently deleted",
     "noThread": "{{id}} has no thread {{thread}}",
+    "noComment": "Thread {{thread}} has no comment {{comment}}",
+    "commentCannotDelete": "Only unsent comments can be deleted individually",
     "threadsFull": "{{id}} holds {{count}} threads",
     "commentsFull": "{{thread}} holds {{count}} comments",
     "changedSince": "{{id}} is at version {{head}}, and {{changed}} changed since version {{base}}",
@@ -2453,7 +2483,6 @@
     },
     "own": "This is the project’s own folder",
     "tooMany": "A project holds at most {{count}} folders",
-    "worktree": "Worktrees are off in a project with several folders: a worktree would set apart only the project’s own folder, while the agent would still change the other folders in place. Start the session in the project’s folder, or take the extra folders out of the project first.",
     "note": "This project also has these folders beside the one you work in. You may read and change files in them as part of the task, by their full paths:",
     "mount": "The sandbox cannot mount the project folder {{folder}}: {{reason}}"
   },

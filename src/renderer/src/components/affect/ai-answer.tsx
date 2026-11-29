@@ -470,11 +470,7 @@ export function AIAnswer({
               {mark ?? <AssistantMark />}
               <span key={label} className="ui-ansc__label-text">
                 {label}
-                {!finished && (
-                  <span className="ui-ansc__shimmer" aria-hidden="true">
-                    <span>{label}</span>
-                  </span>
-                )}
+                {!finished && <span className="ui-ansc__glint" aria-hidden="true" data-text={label} />}
               </span>
             </div>
 
@@ -872,7 +868,7 @@ a.ui-ansc__source:hover { background: var(--ui-ansc-wash); }
 .ui-ansc[data-phase="writing"] .ui-ansc__mark-big { animation: ui-ansc-breathe 1.4s ease-in-out infinite; }
 .ui-ansc[data-phase="reading"] .ui-ansc__mark-small,
 .ui-ansc[data-phase="writing"] .ui-ansc__mark-small { animation: ui-ansc-twinkle 1.4s ease-in-out infinite; }
-.ui-ansc__label-text { position: relative; animation: ui-ansc-fade 320ms var(--ui-ansc-ease) both; }
+.ui-ansc__label-text { position: relative; overflow: hidden; animation: ui-ansc-fade 320ms var(--ui-ansc-ease) both; }
 .ui-ansc[data-phase="done"] .ui-ansc__label-text,
 .ui-ansc[data-phase="stopped"] .ui-ansc__label-text { color: var(--ui-ansc-text); }
 
@@ -1056,30 +1052,22 @@ a.ui-ansc__source:hover { background: var(--ui-ansc-wash); }
 }
 .ui-ansc__reasons button:hover { color: var(--ui-ansc-ink); background: var(--ui-ansc-fill); }
 
-/* Shimmer over the working label – a darker band runs through the gray text.
-   Huli: a copy of the label in the shine's color, under a band-shaped mask three labels wide that
-   slides across while the copy slides back as far, so it stays on the label: both are transforms,
-   which the compositor runs; sliding a text-clipped gradient repainted the label every frame. */
-.ui-ansc__shimmer {
+/* Shimmer over the working label – transform-only masked sweep so it runs on the compositor */
+.ui-ansc__glint {
   position: absolute;
-  top: 0;
-  bottom: 0;
-  left: -200%;
-  width: 300%;
-  -webkit-mask-image: linear-gradient(90deg, transparent 38%, #000 50%, transparent 62%);
-  mask-image: linear-gradient(90deg, transparent 38%, #000 50%, transparent 62%);
-  animation: ui-ansc-sweep 1.6s linear infinite;
+  inset: 0;
   pointer-events: none;
   user-select: none;
+  mask: linear-gradient(90deg, transparent 38%, black 50%, transparent 62%) center / 300% 100% no-repeat;
+  animation: ui-ansc-glint 1.6s linear infinite;
 }
-.ui-ansc__shimmer > span {
-  position: absolute;
-  top: 0;
-  left: calc(200% / 3);
-  width: calc(100% / 3);
+.ui-ansc__glint::after {
+  content: attr(data-text);
+  content: attr(data-text) / "";
+  display: block;
   white-space: nowrap;
   color: var(--ui-ansc-shine);
-  animation: ui-ansc-sweep-back 1.6s linear infinite;
+  animation: ui-ansc-glint-back 1.6s linear infinite;
 }
 
 @keyframes ui-ansc-word { from { opacity: 0; filter: blur(3px); } to { opacity: 1; filter: none; } }
@@ -1090,8 +1078,8 @@ a.ui-ansc__source:hover { background: var(--ui-ansc-wash); }
 @keyframes ui-ansc-pulse { 50% { opacity: 0.3; } }
 @keyframes ui-ansc-breathe { 50% { transform: scale(0.86); } }
 @keyframes ui-ansc-twinkle { 0%, 100% { opacity: 1; transform: none; } 50% { opacity: 0.3; transform: scale(0.6) rotate(45deg); } }
-@keyframes ui-ansc-sweep { from { transform: none; } to { transform: translateX(calc(200% / 3)); } }
-@keyframes ui-ansc-sweep-back { from { transform: none; } to { transform: translateX(-200%); } }
+@keyframes ui-ansc-glint { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+@keyframes ui-ansc-glint-back { from { transform: translateX(100%); } to { transform: translateX(-100%); } }
 
 /* Narrow (phones) */
 @container (max-width: 480px) {

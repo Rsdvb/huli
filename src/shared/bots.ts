@@ -1,0 +1,1119 @@
+// Shared domain contracts for Kettu Bots: coordinator definitions, origami/monogram/image
+// avatars, cross-computer targets, plugin-provided external channels, Routines,
+// 6-step dispatch ledger, confirmation cards and starter templates.
+
+import { isAgentId, type AgentId } from './agents'
+import type { Platform } from './platform'
+import {
+  isBotChannelReplyMode,
+  parseBotChannelKey,
+  type BotChannelReplyMode,
+  type PluginBotChannelCapabilities,
+} from './plugin-bot-channels'
+import type { PluginTexts } from './plugins'
+import {
+  isPermissionScope,
+  isTimeLimit,
+  type PermissionScope,
+  type TimeLimitMinutes,
+} from './routines'
+
+/** Eight flagship origami character presets (never reuse underlying agent vendor logos). */
+export const BOT_AVATAR_PRESETS = [
+  'architect',
+  'owl',
+  'sentinel',
+  'scribe',
+  'courier',
+  'compass',
+  'anvil',
+  'spark',
+] as const
+export type BotAvatarPreset = (typeof BOT_AVATAR_PRESETS)[number]
+
+/** Eight curated avatar theme palettes mapped to --bot-avatar-* tokens in tokens.css. */
+export const BOT_AVATAR_PALETTES = [
+  'fox',
+  'slate',
+  'sage',
+  'indigo',
+  'amber',
+  'rose',
+  'cyan',
+  'plum',
+] as const
+export type BotAvatarPalette = (typeof BOT_AVATAR_PALETTES)[number]
+
+/** Bot avatar descriptor: flagship origami preset, monogram tile, or cropped local image. */
+export type BotAvatar =
+  | { kind: 'preset'; preset: BotAvatarPreset; palette: BotAvatarPalette }
+  | { kind: 'monogram'; text: string; palette: BotAvatarPalette }
+  | {
+      kind: 'image'
+      /** File name relative to the Bot directory, e.g. avatar.webp. */
+      file: string
+      crop?: { x: number; y: number; scale: number }
+    }
+
+/** Bot status ordered by visual priority: needs_you > running > paused > idle. */
+export type BotStatus = 'needs_you' | 'running' | 'paused' | 'idle'
+
+/** Live connection state of a plugin-provided Bot channel. */
+export type BotChannelConnectionState =
+  'off' | 'connecting' | 'connected' | 'reconnecting' | 'error'
+
+/** Per-Bot lightweight binding to an installed plugin Bot channel (`plugin:<pluginId>:<channelId>`). */
+export interface BotChannelBinding {
+  enabled: boolean
+  /** Optional reply strategy override when supported by the channel plugin. */
+  replyMode?: BotChannelReplyMode
+  /** Optional routing scopes matched by the channel (e.g. `owner/repo` on GitHub). */
+  scope?: string[]
+}
+
+/** Per-Bot channel bindings keyed by `plugin:<pluginId>:<channelId>` (zero plaintext secrets). */
+export type BotChannelsConfig = Record<string, BotChannelBinding>
+
+/** Host-level shared configuration for one plugin Bot channel (persisted once across all Bots). */
+export interface BotChannelConfig {
+  enabled: boolean
+  /** Default Bot receiving messages that omit an explicit `@handle` or `/handle`. */
+  defaultBotId: string | null
+  /** Authorized owner sender IDs paired via 6-digit `/pair <code>` (shared across all Bots). */
+  ownerIds: string[]
+  /** Whether group/topic mentions are accepted (always isolated from main chat). */
+  allowGroupMention: boolean
+  /** Optional allowlist of group/room chat IDs; empty allows any group where an owner mentions a Bot. */
+  allowedChatIds: string[]
+}
+
+export const DEFAULT_BOT_CHANNEL_CONFIG: Readonly<BotChannelConfig> = {
+  enabled: false,
+  defaultBotId: null,
+  ownerIds: [],
+  allowGroupMention: false,
+  allowedChatIds: [],
+}
+
+/** Active 6-digit owner pairing code generated for a channel on the Home Host. */
+export interface BotPairingCode {
+  code: string
+  expiresAt: number
+}
+
+/** Live snapshot of an installed Bot channel plugin broadcast to desktop and mobile clients. */
+export interface BotChannelView {
+  /** Global channel key: `plugin:<pluginId>:<channelId>`. */
+  channelKey: string
+  pluginId: string
+  pluginName: string
+  pluginTitle: string
+  pluginIcon: string | null
+  channelId: string
+  title: PluginTexts
+  description?: PluginTexts
+  /** Short badge text shown on Bot headers and dispatch cards (e.g. TG, FS, GH). */
+  shortLabel: string
+  capabilities: PluginBotChannelCapabilities
+  /** Template illustrating how to address a Bot on this channel, e.g. `@{{handle}} ...`. */
+  howToAsk: string
+  /** Required plugin settings not yet configured in the plugin's settings page. */
+  missingRequiredSettings: string[]
+  config: BotChannelConfig
+  state: BotChannelConnectionState
+  detail: string | null
+  connectedAt: number | null
+  pairingCode: BotPairingCode | null
+}
+
+/** Target authorization mode controlling which computers and projects a Bot may dispatch to. */
+export const BOT_TARGET_MODES = ['local', 'selected', 'all'] as const
+export type BotTargetMode = (typeof BOT_TARGET_MODES)[number]
+
+/** Safe default for newly created Bots: local Home Host registered projects only. */
+export const DEFAULT_BOT_TARGET_MODE: BotTargetMode = 'local'
+
+/** Single managed project target; hostId === null refers to the local Home Host. */
+export interface BotTargetRef {
+  hostId: string | null
+  projectPath: string
+  projectName?: string
+}
+
+/** Per-Bot configurable runtime guardrails. */
+export interface BotLimits {
+  /** Maximum concurrent in-flight work sessions for this Bot. */
+  maxConcurrent: number
+  /** Maximum work sessions this Bot can dispatch per local calendar day. */
+  maxDaily: number
+  /** Single work session timeout in minutes. */
+  timeLimitMinutes: TimeLimitMinutes
+  /** Maximum unattended back-and-forth wakeups before pausing for the user. */
+  maxUnattendedRounds: number
+}
+
+/** Host-wide Bot settings persisted in SettingsFile.bots. */
+export interface BotGlobalSettings {
+  /** Combined concurrency cap across all Bots on this host. */
+  maxConcurrent: number
+  /** Whether agents inside normal sessions may invoke handoff_to_bot. */
+  allowAgentHandoff: boolean
+}
+
+export const DEFAULT_BOT_LIMITS: Readonly<BotLimits> = {
+  maxConcurrent: 3,
+  maxDaily: 50,
+  timeLimitMinutes: 60,
+  maxUnattendedRounds: 10,
+}
+
+export const DEFAULT_BOT_GLOBAL_SETTINGS: Readonly<BotGlobalSettings> = {
+  maxConcurrent: 6,
+  allowAgentHandoff: true,
+}
+
+export const BOT_NAME_CHARS = 60
+export const BOT_HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+export const BOT_DESCRIPTION_CHARS = 240
+export const BOT_ROLE_CHARS = 20_000
+export const BOT_MAX_TARGETS = 100
+export const BOT_MAX_CONCURRENT_MIN = 1
+export const BOT_MAX_CONCURRENT_MAX = 20
+export const BOT_MAX_DAILY_MIN = 1
+export const BOT_MAX_DAILY_MAX = 500
+export const BOT_MAX_ROUNDS_MIN = 1
+export const BOT_MAX_ROUNDS_MAX = 50
+export const BOT_GLOBAL_CONCURRENT_MIN = 1
+export const BOT_GLOBAL_CONCURRENT_MAX = 50
+export const BOT_AVATAR_MAX_BYTES = 64 * 1024
+export const BOT_AVATAR_MIME_TYPES = ['image/webp', 'image/png', 'image/jpeg'] as const
+export type BotAvatarMimeType = (typeof BOT_AVATAR_MIME_TYPES)[number]
+
+/** Bot configuration persisted in <userData>/bots/<botId>/bot.json. */
+export interface Bot {
+  id: string
+  name: string
+  /** Unique lowercase handle used for @mentions and external channel routing. */
+  handle: string
+  description: string
+  avatar: BotAvatar
+  /** Harness / Agent driving the Bot's isolated main conversation. */
+  agentId: AgentId
+  model: string | null
+  effort: string | null
+  /** Target scope mode: local projects only (default), explicit selected targets, or all paired computers. */
+  targetMode: BotTargetMode
+  /** Explicit allowlist of (hostId, projectPath) targets used when targetMode === 'selected'. */
+  targets: BotTargetRef[]
+  /** Maximum permission ceiling for dispatched work sessions. */
+  scope: PermissionScope
+  limits: BotLimits
+  /** External channels attached to this Bot (Telegram, Feishu, GitHub). */
+  channels?: BotChannelsConfig
+  paused: boolean
+  /** Bound main conversation session ID; created lazily on first message. */
+  mainSessionId: string | null
+  createdAt: number
+  updatedAt: number
+}
+
+/** Full Bot view sent to clients, combining bot.json, ROLE.md and live aggregate counts. */
+export interface BotView extends Bot {
+  roleMarkdown: string
+  status: BotStatus
+  /** Unarchived requests currently active or waiting for user approval. */
+  activeCount: number
+  /** Requests requiring user approval or attention after failure. */
+  needsYouCount: number
+  /** Local pending dispatches waiting for an offline target host to reconnect. */
+  pendingHostCount: number
+  /** Dispatches initiated today on the local calendar day. */
+  todayCount: number
+  /** Number of entries in this Bot's dedicated memory layer. */
+  memoryCount: number
+  lastActivityAt: number | null
+}
+
+/** Payload for creating a new Bot. */
+export interface BotDraft {
+  name: string
+  handle?: string
+  description?: string
+  avatar?: BotAvatar
+  agentId: AgentId
+  model?: string | null
+  effort?: string | null
+  targetMode?: BotTargetMode
+  targets?: BotTargetRef[]
+  scope?: PermissionScope
+  limits?: Partial<BotLimits>
+  channels?: BotChannelsConfig
+  roleMarkdown?: string
+}
+
+/** Partial update payload for an existing Bot. */
+export interface BotChanges {
+  name?: string
+  handle?: string
+  description?: string
+  avatar?: BotAvatar
+  agentId?: AgentId
+  model?: string | null
+  effort?: string | null
+  targetMode?: BotTargetMode
+  targets?: BotTargetRef[]
+  scope?: PermissionScope
+  limits?: Partial<BotLimits>
+  channels?: BotChannelsConfig
+  roleMarkdown?: string
+  paused?: boolean
+}
+
+/** Lifecycle status of a single Bot dispatch / offline pending request. */
+export type BotRequestStatus =
+  | 'received'
+  | 'queued'
+  | 'waiting_host'
+  | 'running'
+  | 'waiting_user'
+  | 'delivered'
+  | 'failed'
+  | 'cancelled'
+  | 'expired'
+
+export const BOT_WORKING_STATUSES: ReadonlySet<BotRequestStatus> = new Set([
+  'received',
+  'queued',
+  'running',
+  'waiting_user',
+])
+
+export const BOT_TERMINAL_STATUSES: ReadonlySet<BotRequestStatus> = new Set([
+  'delivered',
+  'failed',
+  'cancelled',
+  'expired',
+])
+
+/** All possible request origins for Bot dispatches and isolated external threads. */
+export type BotRequestSourceKind = 'main' | 'mention' | 'handoff' | 'channel' | 'routine'
+
+/** Trigger provenance attached to a BotRequest for routing, UI badges and reply delivery. */
+export interface BotRequestSource {
+  kind: BotRequestSourceKind
+  /** Originating normal session and host when triggered via @Bot mention or handoff. */
+  sessionId?: string
+  hostId?: string | null
+  /** Plugin Bot channel key (`plugin:<pluginId>:<channelId>`) when kind === 'channel'. */
+  channelKey?: string
+  /** Display title of the originating channel plugin for UI badges. */
+  channelTitle?: string
+  /** Short badge label (e.g. TG, FS, GH, WS) supplied by the channel plugin. */
+  channelShortLabel?: string
+  /** Platform delivery/callback reference echoed back to the plugin on reply. */
+  deliveryId?: string | null
+  /** External chat, room, or repository identifier. */
+  chatId?: string
+  /** Isolated thread key (topic, root_id, issue/PR number); null for DM. */
+  threadId?: string | null
+  /** External message or comment ID used for reply threading. */
+  messageId?: string | null
+  /** Human-readable sender or thread label (display only; never used for auth). */
+  senderLabel?: string | null
+  /** Linked Routine and run IDs when triggered from a scheduled Routine. */
+  routineId?: string
+  runId?: string
+  /** Optional external link (e.g. issue, PR, or chat thread URL). */
+  externalUrl?: string | null
+  /** Timestamp when the final summary was posted back to the external channel. */
+  repliedAt?: number | null
+}
+
+/** Single work dispatch / offline pending item recorded in the Home Host ledger. */
+export interface BotRequest {
+  id: string
+  botId: string
+  title: string
+  prompt: string
+  source: BotRequestSource
+  /** Target computer ID; null means the local Home Host. */
+  targetHostId: string | null
+  targetHostName: string
+  targetPlatform: Platform
+  projectPath: string
+  projectName: string
+  agentId: AgentId
+  model: string | null
+  scope: PermissionScope
+  worktree: boolean
+  branch: string | null
+  /** Real session ID created on the target host once dispatched. */
+  sessionId: string | null
+  status: BotRequestStatus
+  /** Latest outcome summary or completion snippet. */
+  summary: string | null
+  error: string | null
+  /** Idempotency deduplication key (e.g. external channel delivery or issue key). */
+  dedupKey: string | null
+  createdAt: number
+  updatedAt: number
+  startedAt: number | null
+  endedAt: number | null
+  archivedAt: number | null
+}
+
+/** Live snapshot of a target host's online state, projects, agents and load. */
+export interface BotHostTarget {
+  /** null for this local Home Host. */
+  hostId: string | null
+  name: string
+  platform: Platform
+  online: boolean
+  self: boolean
+  projects: { path: string; name: string }[]
+  agents: { id: AgentId; name: string; ready: boolean; mcp: boolean }[]
+  load: { cpuPct: number | null; memPct: number | null; workingSessions: number } | null
+}
+
+/** Bot ownership metadata carried on a SessionSummary / SessionView. */
+export interface BotSessionRef {
+  botId: string
+  /** main for the Bot's isolated coordinator thread; work for dispatched or external threads. */
+  role: 'main' | 'work'
+  requestId?: string
+  homeHostId?: string | null
+  botName?: string
+  botHandle?: string
+  /** Source kind of this Bot session (external sessions trigger memory write confirmation). */
+  sourceKind?: BotRequestSourceKind
+}
+
+/** Controlled MCP self-management actions (always require user confirmation card). */
+export type BotChangeAction = 'create' | 'update' | 'delete' | 'role_edit'
+
+/** Snapshot of Bot fields shown on a confirmation card. */
+export interface BotCardFields {
+  name: string
+  handle: string
+  description: string
+  avatar: BotAvatar
+  agentId: AgentId
+  model: string | null
+  effort: string | null
+  targetMode?: BotTargetMode
+  targets: BotTargetRef[]
+  scope: PermissionScope
+  limits: BotLimits
+  roleMarkdown?: string
+  /** Delete action only: keep historical work sessions as normal project sessions (default true). */
+  keepSessions?: boolean
+}
+
+/** Outcome recorded on a Bot confirmation card. */
+export type BotChangeOutcome =
+  | { kind: 'done'; botId: string }
+  | { kind: 'declined' | 'expired' | 'ended' }
+  | { kind: 'failed'; message: string }
+
+/** Response payload for bots.list. */
+export interface BotList {
+  bots: BotView[]
+  requests: BotRequest[]
+  channels: BotChannelView[]
+}
+
+/** Bot 专属工作域（workspace/）中单个文件或目录的元数据。 */
+export interface BotWorkspaceEntry {
+  name: string
+  /** 相对 workspace 根目录的正斜杠路径。 */
+  path: string
+  kind: 'file' | 'folder'
+  /** 文件字节数（文件夹恒为 0）。 */
+  size: number
+  /** 仅文件夹：直接子项数量。 */
+  itemCount?: number
+  /** 最近修改时间（毫秒时间戳）。 */
+  updatedAt: number
+}
+
+/** `bots.workspaceList` 返回的目录条目与空间占用概览。 */
+export interface BotWorkspaceList {
+  botId: string
+  /** 展示路径，例如 `bots/<handle>/workspace`。 */
+  displayPath: string
+  /** 当前所在相对路径，根目录为 `""`。 */
+  currentPath: string
+  /** 整个 workspace 递归总字节数。 */
+  totalBytes: number
+  /** 目录条目列表：文件夹优先，再按名称排序。 */
+  entries: BotWorkspaceEntry[]
+}
+
+/** `bots.workspaceRead` 返回的文本文件预览结果。 */
+export interface BotWorkspaceFileContent {
+  path: string
+  content: string
+  truncated: boolean
+  size: number
+  binary: boolean
+}
+
+/** Bot 专属工作域单次文本预览读取上限（512 KB）。 */
+export const BOT_WORKSPACE_READ_MAX_BYTES = 512 * 1024
+
+/** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
+export type BotRemoteCall =
+  | { kind: 'list_targets' }
+  | { kind: 'account_context' }
+  | {
+      kind: 'dispatch_session'
+      hostId: string
+      projectPath: string
+      agentId: AgentId
+      model?: string | null
+      prompt: string
+      title: string
+      scope: PermissionScope
+      worktree?: boolean
+      bot: BotSessionRef
+    }
+  | { kind: 'send_session'; hostId: string; sessionId: string; text: string }
+  | { kind: 'archive_session'; hostId: string; sessionId: string }
+  | { kind: 'read_session_reply'; hostId: string; sessionId: string }
+
+/** Result returned by the main/remote-host bridge. */
+export type BotRemoteAnswer =
+  | { ok: true; data: unknown }
+  | { ok: false; code: 'offline' | 'not_found' | 'failed'; message: string }
+
+/** Remote host lifecycle and session events pushed into the local BotManager. */
+export type BotRemoteEvent =
+  | { kind: 'host_online'; hostId: string; hostName: string }
+  | { kind: 'host_offline'; hostId: string }
+  | {
+      kind: 'session_update'
+      hostId: string
+      sessionId: string
+      status: string
+      permissionCount: number
+      error?: string | null
+      title?: string | null
+      branch?: string | null
+      archivedAt?: number | null
+    }
+
+/** Three starter Bot template IDs. */
+export const BOT_EXAMPLE_IDS = ['dev-manager', 'pr-reviewer', 'ci-oncall'] as const
+export type BotExampleId = (typeof BOT_EXAMPLE_IDS)[number]
+
+export interface BotExampleSpec {
+  id: BotExampleId
+  defaultHandle: string
+  avatar: BotAvatar
+  scope: PermissionScope
+  limits: BotLimits
+}
+
+/** Starter Bot specs (localized copy lives in bots.json). */
+export const BOT_EXAMPLES: readonly BotExampleSpec[] = [
+  {
+    id: 'dev-manager',
+    defaultHandle: 'dev',
+    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    scope: { level: 'commands', web: true },
+    limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
+  },
+  {
+    id: 'pr-reviewer',
+    defaultHandle: 'reviewer',
+    avatar: { kind: 'preset', preset: 'owl', palette: 'indigo' },
+    scope: { level: 'read', web: false },
+    limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 3 },
+  },
+  {
+    id: 'ci-oncall',
+    defaultHandle: 'oncall',
+    avatar: { kind: 'preset', preset: 'sentinel', palette: 'amber' },
+    scope: { level: 'commands', web: true },
+    limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2, timeLimitMinutes: 30 },
+  },
+]
+
+export function isBotAvatarPreset(value: unknown): value is BotAvatarPreset {
+  return (BOT_AVATAR_PRESETS as readonly unknown[]).includes(value)
+}
+
+export function isBotAvatarPalette(value: unknown): value is BotAvatarPalette {
+  return (BOT_AVATAR_PALETTES as readonly unknown[]).includes(value)
+}
+
+export function isBotAvatar(value: unknown): value is BotAvatar {
+  if (typeof value !== 'object' || value === null) return false
+  const o = value as Record<string, unknown>
+  if (o.kind === 'preset') {
+    return isBotAvatarPreset(o.preset) && isBotAvatarPalette(o.palette)
+  }
+  if (o.kind === 'monogram') {
+    return (
+      typeof o.text === 'string' &&
+      o.text.trim().length >= 1 &&
+      [...o.text.trim()].length <= 2 &&
+      isBotAvatarPalette(o.palette)
+    )
+  }
+  if (o.kind === 'image') {
+    if (typeof o.file !== 'string' || !/^[a-z0-9._-]+$/i.test(o.file)) return false
+    if (o.crop !== undefined) {
+      if (typeof o.crop !== 'object' || o.crop === null) return false
+      const c = o.crop as Record<string, unknown>
+      if (
+        typeof c.x !== 'number' ||
+        typeof c.y !== 'number' ||
+        typeof c.scale !== 'number' ||
+        !Number.isFinite(c.x) ||
+        !Number.isFinite(c.y) ||
+        !Number.isFinite(c.scale) ||
+        c.scale < 0.5 ||
+        c.scale > 4
+      ) {
+        return false
+      }
+    }
+    return true
+  }
+  return false
+}
+
+export function isBotTargetMode(value: unknown): value is BotTargetMode {
+  return (BOT_TARGET_MODES as readonly unknown[]).includes(value)
+}
+
+/**
+ * Resolves the effective targetMode when creating a Bot or normalizing a draft:
+ * uses explicit targetMode if supplied, otherwise 'selected' when non-empty targets
+ * were explicitly passed, and 'local' otherwise.
+ */
+export function resolveInitialBotTargetMode(
+  targetMode: BotTargetMode | undefined,
+  targets: readonly BotTargetRef[] | undefined,
+): BotTargetMode {
+  if (targetMode !== undefined) return targetMode
+  return targets && targets.length > 0 ? 'selected' : DEFAULT_BOT_TARGET_MODE
+}
+
+/**
+ * Migrates a persisted legacy bot.json record that lacks a targetMode field:
+ * non-empty targets -> 'selected'; empty targets -> 'local' (closes silent cross-host exposure).
+ */
+export function migrateLegacyBotTargetMode(
+  rawTargetMode: unknown,
+  targets: readonly BotTargetRef[],
+): BotTargetMode {
+  if (isBotTargetMode(rawTargetMode)) return rawTargetMode
+  return targets.length > 0 ? 'selected' : DEFAULT_BOT_TARGET_MODE
+}
+
+export function isBotTargetRef(value: unknown): value is BotTargetRef {
+  if (typeof value !== 'object' || value === null) return false
+  const o = value as Record<string, unknown>
+  return (
+    (o.hostId === null || (typeof o.hostId === 'string' && o.hostId.length > 0)) &&
+    typeof o.projectPath === 'string' &&
+    o.projectPath.length > 0 &&
+    (o.projectName === undefined || typeof o.projectName === 'string')
+  )
+}
+
+/** Validates Bot ownership metadata attached to a session (used by remote sessions.create). */
+export function isBotSessionRef(value: unknown): value is BotSessionRef {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  const knownKeys = new Set([
+    'botId',
+    'role',
+    'requestId',
+    'homeHostId',
+    'botName',
+    'botHandle',
+    'sourceKind',
+  ])
+  for (const key of Object.keys(o)) {
+    if (!knownKeys.has(key)) return false
+  }
+  return (
+    typeof o.botId === 'string' &&
+    o.botId.length > 0 &&
+    o.botId.length <= 128 &&
+    (o.role === 'main' || o.role === 'work') &&
+    (o.requestId === undefined ||
+      (typeof o.requestId === 'string' && o.requestId.length > 0 && o.requestId.length <= 128)) &&
+    (o.homeHostId === undefined ||
+      o.homeHostId === null ||
+      (typeof o.homeHostId === 'string' &&
+        o.homeHostId.length > 0 &&
+        o.homeHostId.length <= 128)) &&
+    (o.botName === undefined ||
+      (typeof o.botName === 'string' && o.botName.length <= BOT_NAME_CHARS)) &&
+    (o.botHandle === undefined || isBotHandle(o.botHandle)) &&
+    (o.sourceKind === undefined || isBotRequestSourceKind(o.sourceKind))
+  )
+}
+
+/**
+ * Whether a PermissionScope requires explicit enforcement on a remote host.
+ * Every PermissionScope level ('read', 'edit', 'commands') enforces project boundaries,
+ * `.git` protection, and non-full-access asking mode, so none are unrestricted.
+ */
+export function isRestrictedBotScope(scope: PermissionScope): boolean {
+  return scope.level === 'read' || scope.level === 'edit' || scope.level === 'commands'
+}
+
+/** Strips Windows extended-length prefixes (`\\?\` and `\\?\UNC\`). */
+function stripWindowsExtendedPrefix(value: string): string {
+  if (value.startsWith('\\\\?\\UNC\\')) return `\\\\${value.slice(8)}`
+  if (value.startsWith('\\\\?\\')) return value.slice(4)
+  return value
+}
+
+/** Normalizes dot segments (`.` and `..`) inside path segments after the root. */
+function normalizeSegments(rawSegments: readonly string[], allowLeadingParent: boolean): string[] {
+  const out: string[] = []
+  for (const part of rawSegments) {
+    if (!part || part === '.') continue
+    if (part === '..') {
+      if (out.length > 0 && out[out.length - 1] !== '..') {
+        out.pop()
+      } else if (allowLeadingParent) {
+        out.push('..')
+      }
+      continue
+    }
+    out.push(part)
+  }
+  return out
+}
+
+/**
+ * Normalizes a project path for target comparison using the target host's platform rules.
+ * Windows paths use backslashes and case-insensitive matching; POSIX paths are case-sensitive.
+ */
+export function normalizeBotProjectPath(projectPath: string, platform: Platform): string {
+  const trimmed = projectPath.trim()
+  if (!trimmed) return ''
+  if (platform === 'win32') {
+    const cleaned = stripWindowsExtendedPrefix(trimmed).replace(/\//g, '\\')
+    const uncMatch = cleaned.match(/^\\\\([^\\]+)\\([^\\]+)(?:\\(.*))?$/)
+    if (uncMatch) {
+      const server = uncMatch[1]!
+      const share = uncMatch[2]!
+      const tail = uncMatch[3] ? normalizeSegments(uncMatch[3].split('\\'), false) : []
+      const joined =
+        tail.length > 0 ? `\\\\${server}\\${share}\\${tail.join('\\')}` : `\\\\${server}\\${share}`
+      return joined.toLowerCase()
+    }
+    const driveMatch = cleaned.match(/^([A-Za-z]:)(?:\\(.*))?$/)
+    if (driveMatch) {
+      const drive = driveMatch[1]!
+      const rest = driveMatch[2]
+      const segments = rest !== undefined ? normalizeSegments(rest.split('\\'), false) : []
+      const joined = segments.length > 0 ? `${drive}\\${segments.join('\\')}` : `${drive}\\`
+      return joined.toLowerCase()
+    }
+    const isRooted = cleaned.startsWith('\\')
+    const segments = normalizeSegments(cleaned.split('\\'), !isRooted)
+    const joined = isRooted ? `\\${segments.join('\\')}` : segments.join('\\')
+    return joined.toLowerCase()
+  }
+  const isAbsolute = trimmed.startsWith('/')
+  const segments = normalizeSegments(trimmed.split('/'), !isAbsolute)
+  return isAbsolute ? `/${segments.join('/')}` : segments.join('/')
+}
+
+/** Extracts the folder basename of a project path using the target host's platform separators. */
+export function botProjectBasename(projectPath: string, platform: Platform): string {
+  const cleaned =
+    platform === 'win32'
+      ? stripWindowsExtendedPrefix(projectPath.trim()).replace(/\//g, '\\').replace(/\\+$/, '')
+      : projectPath.trim().replace(/\/+$/, '')
+  if (!cleaned) return projectPath
+  const sep = platform === 'win32' ? '\\' : '/'
+  const idx = cleaned.lastIndexOf(sep)
+  return idx >= 0 ? cleaned.slice(idx + 1) || cleaned : cleaned
+}
+
+/** Result of checking whether a Bot is authorized to dispatch to a (hostId, projectPath) target. */
+export type AuthorizedBotTargetResult =
+  | { ok: true; host: BotHostTarget; project: { path: string; name: string } }
+  | { ok: false; reason: string }
+
+/**
+ * Filters a full list of discovered host targets down to only the hosts and registered projects
+ * authorized by the Bot's `targetMode` and `targets` allowlist.
+ */
+export function filterAuthorizedTargets(
+  bot: Pick<Bot, 'targetMode' | 'targets'>,
+  allTargets: readonly BotHostTarget[],
+): BotHostTarget[] {
+  if (bot.targetMode === 'local') {
+    return allTargets.filter((host) => host.hostId === null)
+  }
+  if (bot.targetMode === 'all') {
+    return allTargets.map((host) => ({ ...host, projects: [...host.projects] }))
+  }
+  // targetMode === 'selected': fail-closed when allowlist is empty.
+  if (bot.targets.length === 0) return []
+  const authorized: BotHostTarget[] = []
+  for (const host of allTargets) {
+    const refs = bot.targets.filter((ref) => ref.hostId === host.hostId)
+    if (refs.length === 0) continue
+    const allowedKeys = new Set(
+      refs.map((ref) => normalizeBotProjectPath(ref.projectPath, host.platform)),
+    )
+    if (host.hostId === null || host.online || host.projects.length > 0) {
+      const projects = host.projects.filter((proj) =>
+        allowedKeys.has(normalizeBotProjectPath(proj.path, host.platform)),
+      )
+      if (projects.length === 0) continue
+      authorized.push({ ...host, projects })
+    } else {
+      // Offline remote host whose live project list is unavailable: show explicit allowlist entries
+      // so the user and Bot can still inspect offline status and queue waiting_host requests.
+      const seen = new Set<string>()
+      const projects: { path: string; name: string }[] = []
+      for (const ref of refs) {
+        const key = normalizeBotProjectPath(ref.projectPath, host.platform)
+        if (!key || seen.has(key)) continue
+        seen.add(key)
+        projects.push({
+          path: ref.projectPath,
+          name: ref.projectName || botProjectBasename(ref.projectPath, host.platform),
+        })
+      }
+      if (projects.length > 0) {
+        authorized.push({ ...host, projects })
+      }
+    }
+  }
+  return authorized
+}
+
+/**
+ * Authoritatively checks whether a Bot may dispatch to `(targetHostId, projectPath)` against the
+ * discovered registered projects on each host. Never allows unregistered arbitrary directory paths
+ * or unauthorized remote computers.
+ */
+export function resolveAuthorizedTarget(
+  bot: Pick<Bot, 'targetMode' | 'targets'>,
+  targetHostId: string | null,
+  projectPath: string,
+  allTargets: readonly BotHostTarget[],
+): AuthorizedBotTargetResult {
+  const cleanPath = projectPath.trim()
+  if (!cleanPath) {
+    return { ok: false, reason: 'Project path is required.' }
+  }
+
+  if (bot.targetMode === 'local') {
+    if (targetHostId !== null) {
+      return {
+        ok: false,
+        reason:
+          'This Bot is restricted to projects on this computer (targetMode: local) and cannot dispatch to remote computers.',
+      }
+    }
+    const localHost = allTargets.find((host) => host.hostId === null)
+    if (!localHost) {
+      return { ok: false, reason: 'Local Home Host target is unavailable.' }
+    }
+    const wantKey = normalizeBotProjectPath(cleanPath, localHost.platform)
+    const matched = localHost.projects.find(
+      (proj) => normalizeBotProjectPath(proj.path, localHost.platform) === wantKey,
+    )
+    if (!matched) {
+      return {
+        ok: false,
+        reason: `Project "${cleanPath}" is not a registered project on this computer.`,
+      }
+    }
+    return { ok: true, host: localHost, project: matched }
+  }
+
+  if (bot.targetMode === 'selected') {
+    if (bot.targets.length === 0) {
+      return {
+        ok: false,
+        reason:
+          'This Bot has no authorized projects configured (targetMode: selected). Select at least one project before dispatching.',
+      }
+    }
+    const hostInfo = allTargets.find((host) => host.hostId === targetHostId)
+    if (!hostInfo) {
+      return {
+        ok: false,
+        reason:
+          targetHostId === null
+            ? 'Local Home Host target is unavailable.'
+            : `Remote computer "${targetHostId}" is not a paired host.`,
+      }
+    }
+    const wantKey = normalizeBotProjectPath(cleanPath, hostInfo.platform)
+    const allowedRef = bot.targets.find(
+      (ref) =>
+        ref.hostId === targetHostId &&
+        normalizeBotProjectPath(ref.projectPath, hostInfo.platform) === wantKey,
+    )
+    if (!allowedRef) {
+      return {
+        ok: false,
+        reason: `Project "${cleanPath}" on "${hostInfo.name}" is not in this Bot's authorized targets.`,
+      }
+    }
+    if (targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) {
+      const matched = hostInfo.projects.find(
+        (proj) => normalizeBotProjectPath(proj.path, hostInfo.platform) === wantKey,
+      )
+      if (!matched) {
+        return {
+          ok: false,
+          reason: `Project "${cleanPath}" is not a registered project on "${hostInfo.name}".`,
+        }
+      }
+      return { ok: true, host: hostInfo, project: matched }
+    }
+    // Offline remote host without a cached live project list: allow queuing waiting_host for an
+    // explicitly allowlisted target; retryPending re-verifies against the live project list on reconnect.
+    return {
+      ok: true,
+      host: hostInfo,
+      project: {
+        path: allowedRef.projectPath,
+        name:
+          allowedRef.projectName || botProjectBasename(allowedRef.projectPath, hostInfo.platform),
+      },
+    }
+  }
+
+  // targetMode === 'all'
+  const hostInfo = allTargets.find((host) => host.hostId === targetHostId)
+  if (!hostInfo) {
+    return {
+      ok: false,
+      reason:
+        targetHostId === null
+          ? 'Local Home Host target is unavailable.'
+          : `Remote computer "${targetHostId}" is not a paired host.`,
+    }
+  }
+  const wantKey = normalizeBotProjectPath(cleanPath, hostInfo.platform)
+  const matched = hostInfo.projects.find(
+    (proj) => normalizeBotProjectPath(proj.path, hostInfo.platform) === wantKey,
+  )
+  if (!matched) {
+    if (targetHostId !== null && !hostInfo.online && hostInfo.projects.length === 0) {
+      return {
+        ok: false,
+        reason: `Remote computer "${hostInfo.name}" is offline and its registered project list is unavailable.`,
+      }
+    }
+    return {
+      ok: false,
+      reason: `Project "${cleanPath}" is not a registered project on "${hostInfo.name}".`,
+    }
+  }
+  return { ok: true, host: hostInfo, project: matched }
+}
+
+export function isBotLimits(value: unknown): value is BotLimits {
+  if (typeof value !== 'object' || value === null) return false
+  const o = value as Record<string, unknown>
+  return (
+    typeof o.maxConcurrent === 'number' &&
+    Number.isInteger(o.maxConcurrent) &&
+    o.maxConcurrent >= BOT_MAX_CONCURRENT_MIN &&
+    o.maxConcurrent <= BOT_MAX_CONCURRENT_MAX &&
+    typeof o.maxDaily === 'number' &&
+    Number.isInteger(o.maxDaily) &&
+    o.maxDaily >= BOT_MAX_DAILY_MIN &&
+    o.maxDaily <= BOT_MAX_DAILY_MAX &&
+    isTimeLimit(o.timeLimitMinutes) &&
+    typeof o.maxUnattendedRounds === 'number' &&
+    Number.isInteger(o.maxUnattendedRounds) &&
+    o.maxUnattendedRounds >= BOT_MAX_ROUNDS_MIN &&
+    o.maxUnattendedRounds <= BOT_MAX_ROUNDS_MAX
+  )
+}
+
+export function isBotGlobalSettings(value: unknown): value is BotGlobalSettings {
+  if (typeof value !== 'object' || value === null) return false
+  const o = value as Record<string, unknown>
+  return (
+    typeof o.maxConcurrent === 'number' &&
+    Number.isInteger(o.maxConcurrent) &&
+    o.maxConcurrent >= BOT_GLOBAL_CONCURRENT_MIN &&
+    o.maxConcurrent <= BOT_GLOBAL_CONCURRENT_MAX &&
+    typeof o.allowAgentHandoff === 'boolean'
+  )
+}
+
+export function isBotHandle(value: unknown): value is string {
+  return typeof value === 'string' && BOT_HANDLE_RE.test(value)
+}
+
+export function isBotRequestSourceKind(value: unknown): value is BotRequestSourceKind {
+  return (
+    value === 'main' ||
+    value === 'mention' ||
+    value === 'handoff' ||
+    value === 'channel' ||
+    value === 'routine'
+  )
+}
+
+/** Whether a request originated from an external or unattended source rather than in-app user chat. */
+export function isExternalBotSource(kind: BotRequestSourceKind | undefined): boolean {
+  return kind === 'channel' || kind === 'routine'
+}
+
+function cleanStringList(value: unknown, max = 100): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (!trimmed || trimmed.length > 200 || seen.has(trimmed)) continue
+    seen.add(trimmed)
+    out.push(trimmed)
+    if (out.length >= max) break
+  }
+  return out
+}
+
+/** Normalizes per-Bot plugin channel bindings (`Record<channelKey, BotChannelBinding>`). */
+export function normalizeBotChannels(raw: unknown): BotChannelsConfig {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
+  const result: BotChannelsConfig = {}
+  for (const [key, entry] of Object.entries(raw as Record<string, unknown>)) {
+    if (!parseBotChannelKey(key)) continue
+    if (typeof entry !== 'object' || entry === null || Array.isArray(entry)) continue
+    const o = entry as Record<string, unknown>
+    const binding: BotChannelBinding = { enabled: o.enabled === true }
+    if (isBotChannelReplyMode(o.replyMode)) binding.replyMode = o.replyMode
+    const scope = cleanStringList(o.scope, 200)
+    if (scope.length > 0) binding.scope = scope
+    result[key] = binding
+  }
+  return result
+}
+
+/** Normalizes host-level shared config for a plugin Bot channel. */
+export function normalizeBotChannelConfig(raw: unknown): BotChannelConfig {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) {
+    return { ...DEFAULT_BOT_CHANNEL_CONFIG, ownerIds: [], allowedChatIds: [] }
+  }
+  const o = raw as Record<string, unknown>
+  return {
+    enabled: o.enabled === true,
+    defaultBotId:
+      typeof o.defaultBotId === 'string' && o.defaultBotId.trim().length > 0
+        ? o.defaultBotId.trim().slice(0, 128)
+        : null,
+    ownerIds: cleanStringList(o.ownerIds, 100),
+    allowGroupMention: o.allowGroupMention === true,
+    allowedChatIds: cleanStringList(o.allowedChatIds, 200),
+  }
+}
+
+/** Converts a user-provided Bot display name into a valid default @handle. */
+export function slugifyBotHandle(input: string): string {
+  const clean = input
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9_-]+/g, '-')
+    .replace(/^-+|-+$/g, '')
+    .slice(0, 32)
+  return clean && BOT_HANDLE_RE.test(clean) ? clean : 'bot'
+}
+
+/** Computes the highest-priority badge status for a Bot avatar. */
+export function computeBotStatus(
+  bot: Pick<Bot, 'paused'>,
+  counts: { needsYouCount: number; activeCount: number; mainRunning?: boolean },
+): BotStatus {
+  if (counts.needsYouCount > 0) return 'needs_you'
+  if (counts.activeCount > 0 || counts.mainRunning) return 'running'
+  if (bot.paused) return 'paused'
+  return 'idle'
+}
+
+/** Clamps and fills missing fields in a partial BotLimits object. */
+export function normalizeBotLimits(partial?: Partial<BotLimits>): BotLimits {
+  const clamp = (value: unknown, min: number, max: number, fallback: number): number =>
+    typeof value === 'number' && Number.isInteger(value)
+      ? Math.min(max, Math.max(min, value))
+      : fallback
+  return {
+    maxConcurrent: clamp(
+      partial?.maxConcurrent,
+      BOT_MAX_CONCURRENT_MIN,
+      BOT_MAX_CONCURRENT_MAX,
+      DEFAULT_BOT_LIMITS.maxConcurrent,
+    ),
+    maxDaily: clamp(
+      partial?.maxDaily,
+      BOT_MAX_DAILY_MIN,
+      BOT_MAX_DAILY_MAX,
+      DEFAULT_BOT_LIMITS.maxDaily,
+    ),
+    timeLimitMinutes: isTimeLimit(partial?.timeLimitMinutes)
+      ? partial.timeLimitMinutes
+      : DEFAULT_BOT_LIMITS.timeLimitMinutes,
+    maxUnattendedRounds: clamp(
+      partial?.maxUnattendedRounds,
+      BOT_MAX_ROUNDS_MIN,
+      BOT_MAX_ROUNDS_MAX,
+      DEFAULT_BOT_LIMITS.maxUnattendedRounds,
+    ),
+  }
+}
+
+/** Validates a BotCardFields snapshot used by thread entries and MCP tools. */
+export function isBotCardFields(value: unknown): value is BotCardFields {
+  if (typeof value !== 'object' || value === null) return false
+  const o = value as Record<string, unknown>
+  return (
+    typeof o.name === 'string' &&
+    o.name.length > 0 &&
+    o.name.length <= BOT_NAME_CHARS &&
+    isBotHandle(o.handle) &&
+    typeof o.description === 'string' &&
+    o.description.length <= BOT_DESCRIPTION_CHARS &&
+    isBotAvatar(o.avatar) &&
+    isAgentId(o.agentId) &&
+    (o.model === null || typeof o.model === 'string') &&
+    (o.effort === null || typeof o.effort === 'string') &&
+    (o.targetMode === undefined || isBotTargetMode(o.targetMode)) &&
+    Array.isArray(o.targets) &&
+    o.targets.length <= BOT_MAX_TARGETS &&
+    o.targets.every(isBotTargetRef) &&
+    isPermissionScope(o.scope) &&
+    isBotLimits(o.limits) &&
+    (o.roleMarkdown === undefined || typeof o.roleMarkdown === 'string') &&
+    (o.keepSessions === undefined || typeof o.keepSessions === 'boolean')
+  )
+}
+
+/** Extracts the target Bot handle and remaining text from a leading `@handle` message. */
+export function parseLeadingBotMention(text: string): { handle: string; body: string } | null {
+  const match = text.match(/^@([a-z0-9][a-z0-9_-]{0,31})(?:\s+([\s\S]*))?$/i)
+  if (!match) return null
+  return {
+    handle: match[1]!.toLowerCase(),
+    body: (match[2] ?? '').trim(),
+  }
+}
+
+/** Formats a channel's `howToAsk` template for a specific Bot handle. */
+export function formatChannelHowToAsk(template: string, handle: string): string {
+  return template.replace(/\{\{\s*handle\s*\}\}/g, handle)
+}

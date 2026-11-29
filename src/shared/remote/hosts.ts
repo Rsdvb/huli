@@ -6,7 +6,14 @@ import { parseDirectAddress } from './address'
 import { DEVICE_ID, isDeviceName } from './device'
 import { isAccountId, type DirectAddress } from './protocol'
 import { parseHostRelay, relayOrigin, type HostRelay } from './relay'
-import { isRegionName, parseRegionNames } from './relay-regions'
+import {
+  MAX_LISTED_REGIONS,
+  isRegionId,
+  isRegionName,
+  parseRegionNames,
+  parseRelayPreference,
+  serializeRelayPreference,
+} from './relay-regions'
 import { parseTranscript, type PairTranscript } from './discovery'
 
 /** How long pairing waits for a finished handshake before the host counts as unreachable. */
@@ -138,7 +145,7 @@ export type HostConnection =
    * `relay`, in the `region` its signed list names or, with `own`, the relay the host's owner runs;
    * `terminal` while its owner allows devices the terminal.
    */
-  | { state: 'online'; address: DirectAddress; terminal?: true }
+  | { state: 'online'; address: DirectAddress; terminal?: true; features?: string[] }
   | {
       state: 'online'
       relay: string
@@ -146,6 +153,7 @@ export type HostConnection =
       regionNames?: Record<string, string>
       own?: true
       terminal?: true
+      features?: string[]
     }
   /** Not reached; tried again with backoff. `relay` says what the relay answered, if anything. */
   | { state: 'offline'; relay?: RelayProblem }
@@ -168,6 +176,31 @@ const RELAY_PROBLEMS: readonly string[] = [
   'signed_out',
 ]
 
+/** An official relay region selectable by the client, with measured RTT and live usage state. */
+export interface ClientRelayOfficialNode {
+  id: string
+  url: string
+  name?: string
+  names?: Record<string, string>
+  rtt: number | null
+  inUse: boolean
+}
+
+/** A self-hosted own relay known from paired hosts, with measured RTT and live usage state. */
+export interface ClientRelayOwnNode {
+  origin: string
+  rtt: number | null
+  inUse: boolean
+}
+
+/** Client-side relay selection snapshot for Settings › Hosts on desktop and hosted web. */
+export interface ClientRelayNodes {
+  /** Serialized `RelayPreference` (`'auto'`, `'official:<id>'`, or `'own:<origin>'`). */
+  preference: string
+  official: ClientRelayOfficialNode[]
+  own: ClientRelayOwnNode[]
+}
+
 /** Settings › Hosts as main puts it together. */
 export interface HostsStatus {
   /** This computer, first in the list. */
@@ -183,6 +216,8 @@ export interface HostsStatus {
    * out; absent from a main before accounts were kept.
    */
   otherAccount?: number
+  /** Client-side relay nodes, measured RTTs, live usage flags, and active preference. */
+  relayNodes?: ClientRelayNodes
 }
 
 /** Why adding a machine over SSH added no host. */
@@ -318,8 +353,8 @@ export type SshStep =
 /** How pairing with a host goes, for the Add host that pasted its link or typed its SSH address. */
 export type HostPairingState =
   | { state: 'connecting' }
-  /** The secret checked out; the host's owner decides. */
-  | { state: 'confirm' }
+  /** The secret checked out; the host's owner decides. `code` is the 6-digit verification code. */
+  | { state: 'confirm'; code?: string }
   /**
    * Pairing with a host of the account: both screens show `code`; `matched` once this computer's
    * user said it is the same, while the host's owner still decides. `transcript`: what the code
@@ -458,12 +493,30 @@ export function parseKnownHost(value: unknown): KnownHost | null {
 
 const STOPS: readonly string[] = ['removed', 'update_client', 'update_host', 'other_account']
 
+function parseConnectionFeatures(value: unknown): string[] | undefined {
+  if (!Array.isArray(value)) return undefined
+  const kept: string[] = []
+  const seen = new Set<string>()
+  for (const item of value.slice(0, 32)) {
+    if (
+      typeof item === 'string' &&
+      item.length > 0 &&
+      item.length <= 64 &&
+      // eslint-disable-next-line no-control-regex
+      !/[\u0000-\u001f\u007f-\u009f]/.test(item) &&
+      !seen.has(item)
+    ) {
+      seen.add(item)
+      kept.push(item)
+    }
+  }
+  return kept.length > 0 ? kept : undefined
+}
+
 function parseConnection(value: unknown): HostConnection | null {
   if (typeof value !== 'object' || value === null) return null
-  const { state, address, relay, region, regionNames, own, reason, terminal } = value as Record<
-    string,
-    unknown
-  >
+  const { state, address, relay, region, regionNames, own, reason, terminal, features } =
+    value as Record<string, unknown>
   if (state === 'connecting') return { state }
   if (state === 'offline') {
     return RELAY_PROBLEMS.includes(relay as string)
@@ -471,7 +524,11 @@ function parseConnection(value: unknown): HostConnection | null {
       : { state }
   }
   if (state === 'online') {
-    const extra = terminal === true ? { terminal: true as const } : {}
+    const parsedFeatures = parseConnectionFeatures(features)
+    const extra = {
+      ...(terminal === true ? { terminal: true as const } : {}),
+      ...(parsedFeatures ? { features: parsedFeatures } : {}),
+    }
     if (typeof relay === 'string') {
       if (relayOrigin(relay) !== relay) return null
       if (own === true) return { state, relay, own: true, ...extra }
@@ -498,6 +555,61 @@ export function parseHostStatus(value: unknown): HostStatus | null {
   const host = parseKnownHost(value)
   const connection = parseConnection((value as { connection?: unknown } | null)?.connection)
   return host && connection ? { ...host, connection } : null
+}
+
+const isRtt = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0 && value <= 60_000
+
+/** Client relay nodes snapshot as the remote host reports it, checked where it crosses a process. */
+export function parseClientRelayNodes(value: unknown): ClientRelayNodes | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const fields = value as Record<string, unknown>
+  if (
+    typeof fields.preference !== 'string' ||
+    !Array.isArray(fields.official) ||
+    !Array.isArray(fields.own)
+  ) {
+    return null
+  }
+  const official: ClientRelayOfficialNode[] = []
+  for (const raw of fields.official.slice(0, MAX_LISTED_REGIONS * 2)) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+    const entry = raw as Record<string, unknown>
+    if (
+      !isRegionId(entry.id) ||
+      typeof entry.url !== 'string' ||
+      relayOrigin(entry.url) !== entry.url
+    ) {
+      return null
+    }
+    if (entry.name !== undefined && !isRegionName(entry.name)) return null
+    const names = parseRegionNames(entry.names)
+    if (names === null) return null
+    if (entry.rtt !== null && !isRtt(entry.rtt)) return null
+    if (typeof entry.inUse !== 'boolean') return null
+    official.push({
+      id: entry.id,
+      url: entry.url,
+      ...(entry.name !== undefined ? { name: entry.name } : {}),
+      ...(names ? { names } : {}),
+      rtt: entry.rtt,
+      inUse: entry.inUse,
+    })
+  }
+  const own: ClientRelayOwnNode[] = []
+  for (const raw of fields.own.slice(0, 100)) {
+    if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return null
+    const entry = raw as Record<string, unknown>
+    if (typeof entry.origin !== 'string' || relayOrigin(entry.origin) !== entry.origin) return null
+    if (entry.rtt !== null && !isRtt(entry.rtt)) return null
+    if (typeof entry.inUse !== 'boolean') return null
+    own.push({ origin: entry.origin, rtt: entry.rtt, inUse: entry.inUse })
+  }
+  return {
+    preference: serializeRelayPreference(parseRelayPreference(fields.preference)),
+    official,
+    own,
+  }
 }
 
 const FAILURES: readonly string[] = [
@@ -545,7 +657,12 @@ export function parseHostPairingState(value: unknown): HostPairingState | null {
   if (typeof value !== 'object' || value === null) return null
   const fields = value as Record<string, unknown>
   const { state, host, reason, detail } = fields
-  if (state === 'connecting' || state === 'confirm') return { state }
+  if (state === 'connecting') return { state }
+  if (state === 'confirm') {
+    const { code } = fields
+    if (code !== undefined && (typeof code !== 'string' || !/^\d{6}$/.test(code))) return null
+    return code === undefined ? { state } : { state, code }
+  }
   if (state === 'compare') {
     const { code, matched } = fields
     if (typeof code !== 'string' || !/^\d{6}$/.test(code) || typeof matched !== 'boolean') {
