@@ -7,7 +7,6 @@ import {
   FolderEditIcon,
   FolderMinusIcon,
   FolderOpenIcon,
-  FoldersIcon,
   GitBranchIcon,
   PencilEdit02Icon,
   PinIcon,
@@ -45,7 +44,6 @@ import { canArchiveProject } from '@renderer/stores/projects'
 import { openIssues, openSettings } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { ProjectApprovalsMenu } from './project-approvals'
-import { openProjectFolders } from './project-folders-model'
 import { ProjectSandboxMenu } from './project-sandbox'
 import {
   hostSupportsWorktreeSettings,
@@ -131,7 +129,6 @@ export function ProjectMenuItems({
     gone,
     away,
     startAgent: local,
-    folders: local && project.folders !== undefined,
     approvals: local,
     sandbox: local,
     issues: local && github && issues,
@@ -194,17 +191,6 @@ export function ProjectMenuItems({
           >
             <MenuGlyph icon={FolderOpenIcon} />
             {t('project.menu.showIn', { name: fileManagerName() })}
-          </DropdownMenuItem>
-        )
-      case 'folders':
-        return (
-          <DropdownMenuItem
-            key={item}
-            disabled={disabled}
-            onClick={() => openProjectFolders(project.path)}
-          >
-            <MenuGlyph icon={FoldersIcon} />
-            {t('project.menu.folders')}
           </DropdownMenuItem>
         )
       case 'approvals':

@@ -40,7 +40,6 @@ export type ProjectMenuItem =
   | 'openInTerminal'
   | 'startAgent'
   | 'showInFileManager'
-  | 'folders'
   | 'approvals'
   | 'sandbox'
   | 'issues'
@@ -69,8 +68,6 @@ export interface ProjectMenuContext {
   away: boolean
   /** Huli: this computer's agents with a CLI of their own can start in a terminal there. */
   startAgent?: boolean
-  /** Huli: its further folders can be chosen (a host that keeps them, this computer's). */
-  folders?: boolean
   /** Huli: its own choice of what the host allows by itself, and its sandbox. */
   approvals?: boolean
   sandbox?: boolean
@@ -94,7 +91,6 @@ export function projectMenuGroups(ctx: ProjectMenuContext): ProjectMenuItem[][] 
       ...(ctx.revealable ? (['showInFileManager'] as const) : []),
     ],
     [
-      ...(ctx.folders ? (['folders'] as const) : []),
       ...(ctx.approvals ? (['approvals'] as const) : []),
       ...(ctx.sandbox ? (['sandbox'] as const) : []),
       ...(ctx.git && ctx.issues ? (['issues'] as const) : []),
@@ -121,7 +117,6 @@ export function isProjectMenuItemDisabled(
     case 'openInTerminal':
     case 'startAgent':
     case 'showInFileManager':
-    case 'folders':
     case 'approvals':
     case 'sandbox':
     case 'issues':

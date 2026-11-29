@@ -42,7 +42,6 @@ import { ProjectApprovalsConfirm } from '@renderer/features/sidebar/project-appr
 import { CloseAllTerminalsDialog } from '@renderer/features/terminal/close-all-terminals'
 import { RemoveWorktreeDialog } from '@renderer/features/worktrees/remove-worktree-dialog'
 import { WorktreeSettingsDialog } from '@renderer/features/worktrees/worktree-settings-dialog'
-import { ProjectFoldersDialog } from '@renderer/features/sidebar/project-folders'
 import { SearchDialog } from '@renderer/features/search/search-dialog'
 import { ReportDialog } from '@renderer/features/report/report-dialog'
 import { SignInsDialog } from '@renderer/features/browser/sign-ins-dialog'
@@ -187,7 +186,6 @@ export function App() {
         <CloseAllTerminalsDialog />
         <RemoveWorktreeDialog />
         <WorktreeSettingsDialog />
-        <ProjectFoldersDialog />
         <ReportDialog />
         {/* Kettu's browser, which sign-ins are brought into, runs in the desktop app alone. */}
         {!isWeb && <SignInsDialog />}

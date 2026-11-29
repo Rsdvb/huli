@@ -205,6 +205,19 @@ function EditProjectForm({
     }
   }
 
+  // Huli: every suggestion at once, as the project's Folders dialog offered.
+  const addAllSuggested = () => {
+    const projects = useProjectsStore.getState().projects
+    let list = folders
+    for (const item of suggestions) {
+      const check = validateAdditionalFolder(item.path, liveProject, list, projects)
+      if (check.ok) list = [...list, check.path]
+    }
+    setFolders(list)
+    setFolderError(null)
+    setSubmitError(null)
+  }
+
   const addTypedPath = () => {
     if (appendFolder(pathDraft)) {
       setPathDraft('')
@@ -634,10 +647,22 @@ function EditProjectForm({
 
           {suggestions.length > 0 && (
             <div className="mt-3.5" data-slot="workspace-suggestions">
-              <div className="mb-1 flex items-baseline justify-between gap-2">
+              <div className="mb-1 flex items-center justify-between gap-2">
                 <span className="text-small font-medium text-secondary">
                   {t('project.edit.workspaceSuggestions')}
                 </span>
+                {suggestions.length > 1 && (
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="xs"
+                    disabled={saving}
+                    onClick={addAllSuggested}
+                    className="h-6 shrink-0 px-2 text-small text-secondary hover:text-primary"
+                  >
+                    {t('project.edit.addAllSuggested')}
+                  </Button>
+                )}
               </div>
               <div className="overflow-hidden rounded-[10px] border border-border bg-subtle/40">
                 <ul className="max-h-36 divide-y divide-border/70 overflow-y-auto">

@@ -129,15 +129,14 @@
       "remove": "Remove project…",
       "issues": "Issues",
       "autoApprove": "Auto-approve",
-      "sandbox": "Sandbox",
-      "folders": "Project folders…"
+      "sandbox": "Sandbox"
     },
     "edit": {
       "title": "Edit project",
       "nameLabel": "Display name",
       "nameHint": "Leave blank to use the folder name ({{name}}).",
       "foldersLabel": "Repositories & folders",
-      "foldersHint": "Discovered child repositories stay synced from disk. Added folders stay available across sessions.",
+      "foldersHint": "Sessions in this project read and change every folder listed here. Repositories found inside stay in step with the disk; new sessions get added folders at once, open ones when their agent next starts.",
       "primary": "Primary root",
       "plainFolder": "plain folder",
       "discovered": "Discovered",
@@ -153,6 +152,7 @@
       "workspaceSuggestions": "Suggested from .code-workspace",
       "workspaceSuggestionsHint": "Add an external folder to authorize it for this project.",
       "addSuggested": "Add {{name}}",
+      "addAllSuggested": "Add all",
       "addFolder": "Add folder",
       "enterPath": "Enter path",
       "pathPlaceholder": "/path/to/folder",
@@ -864,26 +864,6 @@
       "desktop": "other computer",
       "daemon": "other computer"
     }
-  },
-  "projectFolders": {
-    "title": "Folders of {{project}}",
-    "description": "Sessions in this project read and change every folder listed here, such as a frontend and a backend repository. New sessions get them at once; open ones when their agent next starts.",
-    "own": "Project folder",
-    "missing": "Not found",
-    "none": "No other folders yet. Add one that sessions here should work in too.",
-    "add": "Add folder…",
-    "remove": "Take {{name}} out of the project",
-    "removed": "{{name}} is out of the project. Its files stay where they are.",
-    "found": "Found in this project",
-    "foundHint": "Git repositories inside the folder, and folders a .code-workspace file lists.",
-    "addFound": "Add",
-    "addAll": "Add all",
-    "searching": "Looking for repositories…",
-    "noneFound": "No other repositories or workspace folders found.",
-    "repo": "Git",
-    "workspace": "Workspace",
-    "worktrees": "Worktrees are off while the project has several folders: one would set apart only the project folder.",
-    "done": "Done"
   },
   "order": {
     "label": "Sort sessions",

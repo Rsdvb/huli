@@ -124,15 +124,14 @@
       "remove": "移除项目…",
       "issues": "议题",
       "autoApprove": "自动批准",
-      "sandbox": "沙箱",
-      "folders": "项目文件夹…"
+      "sandbox": "沙箱"
     },
     "edit": {
       "title": "编辑项目",
       "nameLabel": "显示名称",
       "nameHint": "留空则使用文件夹名称（{{name}}）。",
       "foldersLabel": "仓库与文件夹",
-      "foldersHint": "项目内的子仓库会随磁盘自动同步，手动添加的外部目录可在会话中跨目录访问。",
+      "foldersHint": "这个项目里的会话可以读取和修改这里列出的每个文件夹。项目里找到的子仓库随磁盘自动同步；添加的文件夹新会话马上能用，已打开的会话在 Agent 下次启动时生效。",
       "primary": "主目录",
       "plainFolder": "普通文件夹",
       "discovered": "自动发现",
@@ -148,6 +147,7 @@
       "workspaceSuggestions": "来自 .code-workspace 的建议",
       "workspaceSuggestionsHint": "外部目录不会自动授权，点击添加后才会加入项目。",
       "addSuggested": "添加 {{name}}",
+      "addAllSuggested": "全部添加",
       "addFolder": "添加文件夹",
       "enterPath": "输入路径",
       "pathPlaceholder": "/path/to/folder",
@@ -780,26 +780,6 @@
       "desktop": "另一台电脑",
       "daemon": "另一台电脑"
     }
-  },
-  "projectFolders": {
-    "title": "{{project}} 的文件夹",
-    "description": "这个项目里的会话可以读取和修改这里列出的每个文件夹，比如前端和后端两个仓库。新会话马上就能用；已打开的会话在 Agent 下次启动时生效。",
-    "own": "项目文件夹",
-    "missing": "未找到",
-    "none": "还没有其他文件夹。添加这里的会话也要用到的文件夹。",
-    "add": "添加文件夹…",
-    "remove": "把 {{name}} 移出项目",
-    "removed": "{{name}} 已移出项目，里面的文件不会动。",
-    "found": "在项目里找到",
-    "foundHint": "项目文件夹里的 Git 仓库，以及 .code-workspace 文件列出的文件夹。",
-    "addFound": "添加",
-    "addAll": "全部添加",
-    "searching": "正在查找仓库…",
-    "noneFound": "没有找到其他仓库或工作区文件夹。",
-    "repo": "Git",
-    "workspace": "工作区",
-    "worktrees": "项目有多个文件夹时不能用工作树：工作树只能隔开项目文件夹。",
-    "done": "完成"
   },
   "order": {
     "label": "会话排序",
