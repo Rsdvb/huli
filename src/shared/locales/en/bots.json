@@ -154,7 +154,7 @@
       "kettu_only": "Keep inside Kettu only"
     },
     "saved": "Channel settings saved",
-    "unavailable": "Not available in Kite",
+    "unavailable": "Unavailable",
     "needsConnector": "This channel needs a connector service that Kite does not offer, so it cannot connect here.",
     "copied": "Copied {{label}}",
     "copy": "Copy",

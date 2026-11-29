@@ -154,7 +154,7 @@
       "kettu_only": "仅保留在 Kettu 内"
     },
     "saved": "渠道配置已保存",
-    "unavailable": "纸鸢里用不了",
+    "unavailable": "不可用",
     "needsConnector": "这个渠道要用纸鸢没有提供的连接服务，在纸鸢里连不上。",
     "copied": "已复制 {{label}}",
     "copy": "复制",
