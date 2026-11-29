@@ -2792,7 +2792,11 @@ export class SessionManager {
     if (record.parentId !== null || record.archivedAt || live.prepared) return null
     const session = live.thread.session
     const waiting = waitingCount(live)
-    const running = session.status === 'running' || session.status === 'awaiting_permission'
+    // Huli: a turn held open only for background work is between turns, as `updateBusy` counts it,
+    // so its activity ends as one does when Claude Code hands its work to the background.
+    const running =
+      (session.status === 'running' && session.waitingBackground !== true) ||
+      session.status === 'awaiting_permission'
     // A session that starts only to be read is no turn; one with its first message to send is.
     const starting = session.status === 'starting' && live.first !== null
     if (!running && !starting && waiting === 0) return null
