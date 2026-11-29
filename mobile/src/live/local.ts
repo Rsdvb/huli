@@ -12,7 +12,7 @@ import type { ThreadEntry } from '@shared/thread'
 import type { TurnPhaseName } from '@shared/turn-phase'
 import { HuliLive } from '../../modules/huli-live'
 import { sessionMuted } from '../push/muted'
-import { needsYou, sessionTitle } from '../sessions'
+import { needsYou, sessionTitle, turnRuns } from '../sessions'
 import { computerFollows, followedActivities, liveSnapshot, setProgressSource } from './activities'
 
 /** Seconds after its last update before an activity counts as stale. */
@@ -147,9 +147,11 @@ export function syncLocal(input: LocalInput): void {
 
 const topLevel = (s: SessionSummary): boolean => s.parentId === null && s.archivedAt === null
 
+// Work that runs on only in the background is between turns, as the desktop counts it: the turn's
+// activity ends, as it does once Claude Code's turn hands its work to the background.
 function busyAs(s: SessionSummary): 'waiting' | 'running' | null {
   if (needsYou(s)) return 'waiting'
-  if (s.status === 'running' || s.status === 'starting') return 'running'
+  if (turnRuns(s)) return 'running'
   return null
 }
 

@@ -11,7 +11,7 @@ import { shownFolders, type SessionFolder } from '@shared/session-folders'
 import { rankBy } from '@shared/session-order'
 import type { TaskSummary } from '@shared/workflow'
 import type { HomeGrouping } from './prefs'
-import { folder as folderName, listOrder, needsYou } from './sessions'
+import { folder as folderName, listOrder, needsYou, turnRuns } from './sessions'
 import { parked } from './tidy'
 
 /** A session with the computer it is on. */
@@ -86,10 +86,6 @@ export const placedKey = (p: Placed) => `${p.computer}\0${p.session.id}`
 export const projectKey = (computer: string, path: string) => `${computer}\0${path}`
 export const bestOfKey = (computer: string, groupId: string) => `bestOf:${computer}\0${groupId}`
 
-function isRunning(s: SessionSummary): boolean {
-  return s.status === 'running' || s.status === 'starting'
-}
-
 const byOrder = (a: Placed, b: Placed) => listOrder(a.session, b.session)
 const byTime = (a: Placed, b: Placed) => b.session.updatedAt - a.session.updatedAt
 
@@ -106,7 +102,7 @@ function bestOfGroups(sessions: readonly Placed[]): Map<string, { runs: Placed[]
     const key = bestOfKey(p.computer, group.id)
     runs.set(key, [...(runs.get(key) ?? []), p])
   }
-  const rank = (p: Placed) => (needsYou(p.session) ? 2 : isRunning(p.session) ? 1 : 0)
+  const rank = (p: Placed) => (needsYou(p.session) ? 2 : turnRuns(p.session) ? 1 : 0)
   const out = new Map<string, { runs: Placed[]; lead: Placed }>()
   for (const [key, list] of runs) {
     if (list.length < 2) continue
@@ -212,7 +208,7 @@ export function homeItems(input: HomeInput): HomeItem[] {
   }
 
   const running = take(
-    live.filter((p) => !taken.has(placedKey(p)) && isRunning(p.session)).sort(byTime),
+    live.filter((p) => !taken.has(placedKey(p)) && turnRuns(p.session)).sort(byTime),
   )
   if (running.length > 0) {
     out.push({ kind: 'section', key: '__running', title: '正在运行', count: running.length })

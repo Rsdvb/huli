@@ -8,7 +8,14 @@ import Reanimated, { FadeInDown } from 'react-native-reanimated'
 import Svg, { Circle } from 'react-native-svg'
 import { Bot } from 'lucide-react-native'
 import type { PlanProgress, SessionPullRequest, SessionSummary } from '@shared/agent-host'
-import { folder, listTime, sessionState, sessionTitle, type SessionState } from '../sessions'
+import {
+  folder,
+  listTime,
+  sessionState,
+  sessionTitle,
+  turnRuns,
+  type SessionState,
+} from '../sessions'
 import { backText } from '../tidy'
 import { sessionPullRequests, topPrState } from '../sessionMenu'
 import { SubagentMenu } from './SubagentMenu'
@@ -39,6 +46,7 @@ const BADGES: Record<SessionState, AvatarBadge> = {
   waiting: 'waiting',
   error: 'error',
   live: 'live',
+  background: 'background',
   auth: 'waiting',
   unread: 'unread',
 }
@@ -49,6 +57,7 @@ function stateColor(c: Palette, kind: SessionState): string {
     auth: c.warning,
     error: c.danger,
     live: c.success,
+    background: c.textSecondary,
     unread: c.tint,
   }[kind]
 }
@@ -239,10 +248,12 @@ export const SessionRow = memo(function SessionRow(props: {
   const known = sessionState(s)
   const state =
     known?.kind === 'live' && props.stale ? { kind: 'live' as const, text: '上次在运行' } : known
+  // Huli: work on in the background says what runs; a reply not yet read still marks the avatar.
+  const unreadBehind = state?.kind === 'background' && s.attention === 'unread'
   const place = s.scratch ? '无项目' : (props.projectName ?? folder(s.projectPath))
   const plan = s.plan && s.plan.total > 0 ? s.plan : null
   const prs = sessionPullRequests(s)
-  const running = !props.stale && (s.status === 'running' || s.status === 'starting')
+  const running = !props.stale && turnRuns(s)
   const subagents =
     props.stale && props.subagents ? { ...props.subagents, running: false } : props.subagents
   const since = running ? (s.turnStartedAt ?? null) : null
@@ -259,7 +270,7 @@ export const SessionRow = memo(function SessionRow(props: {
       {...(props.onLongPress ? { onLongPress: props.onLongPress, delayLongPress: 350 } : {})}
       scale={false}
       accessibilityRole={selecting ? 'checkbox' : 'button'}
-      accessibilityLabel={`${sessionTitle(s)}，${place}${props.mark ? `，${props.mark.name}` : ''}${state ? `，${state.text}` : ''}`}
+      accessibilityLabel={`${sessionTitle(s)}，${place}${props.mark ? `，${props.mark.name}` : ''}${state ? `，${state.text}` : ''}${unreadBehind ? '，有新回复' : ''}`}
       accessibilityHint={selecting ? '点按选择，按住拖到文件夹上' : '长按查看更多操作'}
       accessibilityState={
         selecting ? { checked: props.check } : props.selected ? { selected: true } : undefined
@@ -282,7 +293,15 @@ export const SessionRow = memo(function SessionRow(props: {
         size={sizes.rowAvatar}
         agentId={s.agentId}
         name={props.agentName}
-        badge={state ? (state.kind === 'live' && props.stale ? 'stale' : BADGES[state.kind]) : null}
+        badge={
+          state
+            ? state.kind === 'live' && props.stale
+              ? 'stale'
+              : unreadBehind
+                ? 'unread'
+                : BADGES[state.kind]
+            : null
+        }
       />
       <View style={styles.body}>
         <View style={styles.titleLine}>
@@ -376,7 +395,7 @@ export const SessionRow = memo(function SessionRow(props: {
                 typeScale.footnote,
                 {
                   color:
-                    props.stale && stateText.kind === 'live'
+                    props.stale && (stateText.kind === 'live' || stateText.kind === 'background')
                       ? c.textTertiary
                       : stateColor(c, stateText.kind),
                   fontWeight: '500',

@@ -1,7 +1,8 @@
 // An agent in a round avatar: its harness's mark on a quiet disc, or its initial when the phone has
 // no mark for it. A dot on the edge tells a running session (breathing), one that waits for the
 // user, or one that failed; a still grey one, a session that was running when last heard of.
-// A running one's typing bubble steps on the step clock (steps.ts).
+// A running one's typing bubble steps on the step clock (steps.ts); one whose work runs on only in
+// the background holds its bubble still, in grey.
 
 import { StyleSheet, Text, View } from 'react-native'
 import Svg from 'react-native-svg'
@@ -10,7 +11,7 @@ import { StepOpacity } from './StepMarks'
 import { stepsIn, useSteps } from './steps'
 import { size as sizes, useTokens } from './tokens'
 
-export type AvatarBadge = 'live' | 'stale' | 'waiting' | 'error' | 'unread' | null
+export type AvatarBadge = 'live' | 'background' | 'stale' | 'waiting' | 'error' | 'unread' | null
 
 export function AgentAvatar(props: {
   agentId: string
@@ -84,11 +85,12 @@ const TYPING = (() => {
 
 /**
  * A running session's mark: a small bubble whose three dots pulse in turn, as a typing one does,
- * stepped on the step clock.
+ * stepped on the step clock. `still`, for work that runs on in the background, holds them grey.
  */
-function Typing(props: { side: number; ring: string }) {
+function Typing(props: { side: number; ring: string; still?: boolean }) {
   const { c } = useTokens()
-  const steps = useSteps()
+  const clock = useSteps(!props.still)
+  const steps = props.still ? null : clock
   const height = Math.max(11, Math.round(props.side * 0.4))
   const width = Math.round(height * 1.9)
   const dot = Math.max(2.5, height * 0.22)
@@ -116,7 +118,12 @@ function Typing(props: { side: number; ring: string }) {
           steps={steps}
           // Held still, the bubble shows its dots evenly lit.
           frames={steps ? frames : STILL_TYPING}
-          style={{ width: dot, height: dot, borderRadius: dot / 2, backgroundColor: c.danger }}
+          style={{
+            width: dot,
+            height: dot,
+            borderRadius: dot / 2,
+            backgroundColor: props.still ? c.textTertiary : c.danger,
+          }}
         />
       ))}
     </View>
@@ -127,10 +134,15 @@ const STILL_TYPING = [0.8]
 
 function Badge(props: { kind: Exclude<AvatarBadge, null>; side: number; ring: string }) {
   if (props.kind === 'live') return <Typing side={props.side} ring={props.ring} />
+  if (props.kind === 'background') return <Typing side={props.side} ring={props.ring} still />
   return <Dot kind={props.kind} side={props.side} ring={props.ring} />
 }
 
-function Dot(props: { kind: Exclude<AvatarBadge, 'live' | null>; side: number; ring: string }) {
+function Dot(props: {
+  kind: Exclude<AvatarBadge, 'live' | 'background' | null>
+  side: number
+  ring: string
+}) {
   const { c } = useTokens()
   const color = {
     stale: c.textTertiary,

@@ -137,7 +137,7 @@ import {
   type HostData,
 } from '../../host'
 import { sessionMuted, useMuted } from '../../push/muted'
-import { folder, sessionTitle } from '../../sessions'
+import { backgroundLine, backgroundOnly, folder, sessionTitle } from '../../sessions'
 import { hostErrorText } from '../../hostErrors'
 import { sessionTerminals, useTerminalAllowed } from '../../terminals'
 import { useThread, useThreadSelector } from '../../thread'
@@ -177,7 +177,7 @@ import {
   turnDoing,
   writingId,
 } from '../../ui/session/work'
-import { WorkingRow } from '../../ui/session/Working'
+import { BackgroundRow, WorkingRow } from '../../ui/session/Working'
 import { devMode } from '../../dev/devMode'
 import { FrameMeter } from '../../dev/FrameMeter'
 import { openUrl } from '../../system/openUrl'
@@ -341,7 +341,20 @@ function Session() {
   const hasThread = useThreadSelector(view, selectHasThread)
   const config = useSessionConfig(id, session)
   const status = session?.status ?? summary?.status
-  const running = status === 'running' || status === 'awaiting_permission'
+  // Huli: a turn its agent holds open only while background work runs shows between turns, as on
+  // the desktop: the composer sends, and the conversation's end says what still runs.
+  const waitingBackground =
+    status === 'running' &&
+    (session ? session.waitingBackground === true : summary?.phase === 'waiting_background')
+  const running = (status === 'running' && !waitingBackground) || status === 'awaiting_permission'
+  const background =
+    status && summary
+      ? backgroundOnly({
+          status,
+          phase: waitingBackground ? 'waiting_background' : null,
+          stillRunning: summary.stillRunning,
+        })
+      : null
   const agentId = session?.agentId ?? summary?.agentId ?? ''
   const agent = agents.get(agentId)
   // Huli: the API profile it runs with, named where its agent keeps profiles.
@@ -967,6 +980,13 @@ function Session() {
           tokens={added}
           waiting={waitingYou || handBack || turn.asked !== null}
           phase={turn.phase}
+        />
+      </View>
+    ) : background ? (
+      <View style={styles.working}>
+        <BackgroundRow
+          label={`${backgroundLine(background)}${background.reportsBack ? ' · 跑完会接着汇报' : ''}`}
+          onPress={() => router.push({ pathname: '/background/[id]', params: { id } })}
         />
       </View>
     ) : undefined
