@@ -81,7 +81,11 @@ export function PairScreen(props: {
       const result = await pairWith(payload, (progress) => {
         if (progress.state === 'connecting') setStep({ kind: 'working', text: '正在连接电脑…' })
         if (progress.state === 'waiting') {
-          setStep({ kind: 'working', text: '请在电脑上点「允许」，让这台手机连接。' })
+          // Both sides derive the code from the handshake; only a newer computer shows it.
+          const code = progress.code
+            ? `\n电脑上若显示验证码，应为 ${progress.code.slice(0, 3)} ${progress.code.slice(3)}。`
+            : ''
+          setStep({ kind: 'working', text: `请在电脑上点「允许」，让这台手机连接。${code}` })
         }
         if (progress.state === 'failed') failure = progress.reason
       })
