@@ -34,7 +34,7 @@ Code (kept small so upstream merges stay clean):
 
 | File                                                                                                                                                   | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/agent-host/agents.ts`                                                                                                                             | `READ_ANTIGRAVITY_LIMITS = false`: never runs `agy -p /usage`, `/credits` or a hidden ACP session by itself to read Antigravity's limits; only a refresh the user presses (`agents.refreshLimits` with `ask: true`) runs `/usage` and `/credits` once                                                                                                                                                                                                                                                       |
+| `src/agent-host/agents.ts`                                                                                                                             | Antigravity's limits are never read: Kettu stopped reading them (#3053), so nothing runs `agy -p /usage`, `/credits` or a hidden ACP session, and the one-press refresh Kite kept is gone with its reader                                                                                                                                                                                                                                                                                                   |
 | `src/shared/settings.ts`                                                                                                                               | defaults: cloud off, relay on (Huli Cloud's, used only with the cloud on and signed in), discoverable (the account's phones and browsers may ask to be added; the owner allows each)                                                                                                                                                                                                                                                                                                                        |
 | `src/remote-host/start.ts`, `src/shared/remote/relay.ts`                                                                                               | signed in to the relay, the host always sends its profile, so Huli Cloud registers it as the account's computer; `pairable: false` in it while it is not discoverable                                                                                                                                                                                                                                                                                                                                       |
 | `src/main/update-keys.json`, `src/main/update-sources.ts`, `src/shared/updates.ts`, `src/daemon/update.ts`                                             | updates come from Huli's own channel on Huli Cloud's host, signed with Huli's own release keys (kept off the repository); its path is a placeholder the build fills in (see Update channel), and a build without it has no updates; nothing else, GitHub included, is a source (`updater.ts`, `use-github-only.ts`)                                                                                                                                                                                         |
@@ -3209,7 +3209,7 @@ conflict, someone on a branch:
   `harnesses`.
 - `git grep` for Kettu's domain (`kettu` dot `sh`) must find no more lines than
   before: 185 after the 2026-11-23 merge and again after the 2026-11-24 and 2026-11-25 ones, 184
-  after the 2026-11-26 one and 185 after the 2026-11-28 one, its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
+  after the 2026-11-26 one and 185 after the 2026-11-28 and 2026-11-29 ones, its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
   Kettu's services points at Kite Cloud or stays off; a test that spells out its download service
   as a place of its own takes one of its own (`downloads.example`); Kettu's own Android download
   lines stay out of the READMEs.
@@ -3220,9 +3220,10 @@ conflict, someone on a branch:
   `claudeRuns`, `promptSuggestions`, `agentNetwork`, …; Kettu's `continueAfterLimit`,
   `agentPasswords`, …).
 - The thread database: Kite's schema 10 is `MEDIA`, so each of Kettu's migrations takes the next
-  number up, and `SCHEMA_VERSION` with them (Kettu's 10–14 are Kite's 11–15: `ORIGINS`,
-  `SET_ASIDE`, `ARTIFACT_SEEN`, `TOKENS_APART`, `ARTIFACT_OWNER`), and so does a test that builds a
-  database at the version before one (`schemaAt(14)` for `ARTIFACT_OWNER`). Never renumber a
+  number up, and `SCHEMA_VERSION` with them (Kettu's 10–15 are Kite's 11–16: `ORIGINS`,
+  `SET_ASIDE`, `ARTIFACT_SEEN`, `TOKENS_APART`, `ARTIFACT_OWNER`, `ARTIFACT_COMMENT_SENT`), and so
+  does a test that builds a database at the version before one (`schemaAt(15)` for
+  `ARTIFACT_COMMENT_SENT`). Never renumber a
   migration an installed Kite has run.
 - The usage database: Kite's schema 4 is the image columns (`addImageColumns`), so a usage migration
   of Kettu's takes the next number up, and `SCHEMA_VERSION` with it (Kettu's 4, the cost column, is
@@ -3425,6 +3426,61 @@ And as the 2026-11-28 merge settled it:
 - The harness capability matrix (#2996) has Kite's kiro, fx and doubao.
 - Thread database 15 (`ARTIFACT_OWNER`), usage database 5 (cost). No new dependencies; a
   `pdfjs-dist` patch came in.
+
+And as the 2026-11-29 merge settled it:
+
+- Bots (#3091 and on) and GenUI (#3142, #3143, #3213, its `kettu-genui://` frames) are taken as
+  Kettu ships them; the Bots entry shows in the sidebar and Cmd+K. Plugins get no
+  `connector.session`: the host passes no `connector`, and main's `account_context` Bot call hands
+  out no token, since Kettu's connector service would get Kite Cloud's access token. A Bot channel
+  that needs that service does not connect.
+- Multi-repo projects (#3139, #3150, #3148, #3151): Kite's further folders are Kettu's added
+  folders, the same `record.folders`, so nothing was migrated. The wire keeps Kite's
+  `Project.folders` (further folders with name and state) and Kettu's code reads its primary-first
+  list through `projectFolders()`; `stores/project-repos.ts` reads `folder.path`. The project menu
+  has one Edit project…, Kettu's dialog, with Kite's Add all for the workspace suggestions and Kite's
+  hint; Kite's Folders dialog is gone, and `projects.addFolder`, `removeFolder` and `suggestFolders`
+  stay for the phone. Worktrees in such a project are Kettu's task folders, which replace Kite's
+  refusal; a worktree session gets no further folders (`agentFolders`). The connections merge
+  Kite's `folders` with Kettu's `additionalDirectories`, and Kite's folder note leaves out the
+  folders the session's `<kettu-workspace>` notice names.
+- The Files and Git panes are Kettu's multi-root tree and repository switcher; Kite's folder
+  pickers (`git-repos.tsx`, `filesRoot`, `gitRoot`, `docRoot`) are gone, and `furtherOwner()` in
+  `stores/files.ts` sends a caller that names a further folder to its project.
+- Relays (#3054, #3078, #3088): `remote.relay` is the official relay, which is Huli Cloud's
+  (`RELAY_URL`), beside `ownRelayEnabled` and `ownRelay`, the host's `relayRegions` and the
+  client's `relayPreference`; a stored `'kettu' | 'own' | 'off'` reads as before. Region lists and
+  latency pings go to Huli Cloud's relay alone (`/v1/regions`, `/v1/ping`), checked with Kite's
+  `REGION_KEYS`; `trustedFor()` in `remote-host/client.ts` keeps Kite's stricter trust, and Huli
+  Cloud's address is never an own relay (`parseRelayOwn`). `cloud/` is unchanged.
+- Remote security (#3144, #3145, #3100) is Kettu's: a paired device no longer pairs, answers a
+  discovery, changes the remote switches or removes another device (the phone's 移除 gets the
+  host's refusal). The phone's waiting text names the verification code (`PairScreen.tsx`), which
+  both sides derive from the handshake. The cleartext web client on the direct port needs
+  `direct.web`.
+- Push (#3186, #3153, #3055, #3016, #3010, #3008, #3004): Kite's progress and waiting activities
+  stay the one engine; Kettu's rich activity needs `activity.version`, which Kite's phone never
+  sends. Its stale-turn and away catch-up limits, alert TTLs, `occurredAt` and `isJobValid` came
+  in; `notifier-activity.test.ts` stays out.
+- The relay channel's work (#3156, #2956, #3034, #2960) came in; `sendNow` still returns its
+  promise for the keepalive's accounting, at high priority.
+- Antigravity's limits are never read (#3053), so `READ_ANTIGRAVITY_LIMITS` and Kite's one-press
+  refresh went. Its marker suggestions (#3191) wait for `general.otherAgentSuggestions` like every
+  route but Claude Code's.
+- Release notes (#3147, #3200) read the repository's own releases (`Rsdvb/huli`) when the dialog
+  opens, else the channel's signed manifest; `safeReleaseHtmlUrl` takes that repository. Kettu's
+  updater tests of them are left out: they need Kettu's sources.
+- The reply's markdown is Kite's chunked engine; Kettu's `preprocess.ts` (#3157), `chunks.test.ts`,
+  span turn dots and their test, and the status label's glint are left out. Tool timers are
+  Kettu's leaf timers on Kite's one shared second.
+- Toasts step aside through Kettu's `body[data-composer-menu-open]`; Kite's observer went.
+  Computer use is a host section, read-only for another host, with Kite's `allowForeground` and
+  `elevated`. Settings › Advanced lives in `advanced-section.tsx` with Kite's rows.
+- Kettu's MCP server instructions were tightened to fit 4096 characters with Kite's lines.
+- A paired host that leaves `cloud` out of `settings.get` reads as `DEFAULT_SETTINGS.cloud` (off).
+- README: Kettu's community and sponsor links are left out.
+- Thread database 16 (`ARTIFACT_COMMENT_SENT`), usage database 5. No new dependencies; an
+  `@xterm/addon-webgl` patch came in.
 
 ## Tests
 
