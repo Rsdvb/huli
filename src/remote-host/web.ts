@@ -154,6 +154,8 @@ interface WebFile {
 interface HttpConnection {
   timer: ReturnType<typeof setTimeout> | null
   source: string | null
+  /** Huli: whether it may load the web client's pages and frames, or only open the channel. */
+  pages: boolean
 }
 
 export interface WebServerOptions {
@@ -198,8 +200,11 @@ export class WebServer {
     })
   }
 
-  /** Answers a connection whose first bytes, still unread, are an HTTP request. */
-  take(socket: Socket): void {
+  /**
+   * Answers a connection whose first bytes, still unread, are an HTTP request. Without `pages`
+   * it may only open the channel: any other request ends it.
+   */
+  take(socket: Socket, { pages = true }: { pages?: boolean } = {}): void {
     if (socket.destroyed) return
     const source = socket.remoteAddress ? sourceOf(socket.remoteAddress) : null
     const sourceCount = source !== null ? (this.connectionsBySource.get(source) ?? 0) : 0
@@ -209,7 +214,7 @@ export class WebServer {
     ) {
       return void socket.destroy()
     }
-    this.connections.set(socket, { timer: null, source })
+    this.connections.set(socket, { timer: null, source, pages })
     if (source !== null) this.connectionsBySource.set(source, sourceCount + 1)
     socket.once('close', () => this.forget(socket))
     this.wait(socket, FIRST_REQUEST_TIMEOUT_MS)
@@ -250,6 +255,7 @@ export class WebServer {
 
   private respond(request: IncomingMessage, response: ServerResponse): void {
     const socket = request.socket as Socket
+    if (this.connections.get(socket)?.pages === false) return void socket.destroy()
     this.stopWaiting(socket)
     response.once('finish', () => this.wait(socket))
     this.answer(request, response).catch((error: unknown) => {

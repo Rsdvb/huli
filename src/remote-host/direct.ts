@@ -1,7 +1,8 @@
 // Direct connections on the same network or a VPN: TCP on every interface, IPv4 and IPv6, each
 // connection a stream transport the remote host answers as any other. No TLS: the channel inside
 // is the encryption. Browsers reach the same port: a connection that starts with an HTTP request
-// goes to the web server, which serves the web client and its channel as a WebSocket.
+// goes to the web server, which serves the web client, once `direct.web` is on, and its channel as
+// a WebSocket.
 // connectTransport is the other side, for a device or the desktop app.
 
 import { connect, createServer, type Server, type Socket } from 'node:net'
@@ -224,15 +225,10 @@ export class DirectListener {
       // message, about a hundred bytes and far below the 0x4100 an uppercase first byte would
       // mean, so only an HTTP request starts with a method's letter.
       const byte = chunk[0]!
-      if (byte >= 0x41 && byte <= 0x5a) {
-        if (!this.webEnabled) {
-          socket.destroy()
-          return
-        }
-        this.web.take(socket)
-      } else {
-        this.channel(socket)
-      }
+      // Huli: without the LAN web client the web server takes only the WebSocket channel, which
+      // the phone app opens since it has no raw TCP; the channel inside is the encryption.
+      if (byte >= 0x41 && byte <= 0x5a) this.web.take(socket, { pages: this.webEnabled })
+      else this.channel(socket)
       socket.resume()
     }
     socket.on('data', first)
