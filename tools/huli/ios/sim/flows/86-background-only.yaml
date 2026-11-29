@@ -1,0 +1,69 @@
+# Huli: a session that waits only on background work. The fake agent's turn starts a workflow and
+# ends while the workflow runs on (`/workflow --hold 900000`): the conversation ends with a still
+# 后台运行中 · 工作流 line over a composer that replies rather than queues, and the list row says the
+# same beside a still grey bubble. A next turn works as any (its Stop shows, the line goes), and once
+# it is stopped the line comes back while the workflow still runs.
+# Ends: both appearances
+appId: io.github.rsdvb.huli
+---
+- launchApp:
+    stopApp: true
+    arguments:
+      huliNoAsk: 'YES'
+- tapOn:
+    text: '允许'
+    optional: true
+- tapOn: '会话'
+- tapOn: '新会话'
+- waitForAnimationToEnd
+- tapOn:
+    text: '(想让|给) .*'
+- inputText: '/workflow --hold 900000'
+- tapOn:
+    text: '选一个项目，或者直接说你要什么。'
+    optional: true
+- tapOn: '发送'
+# The session opens once the agent has started, which on a fresh runner takes a while.
+- extendedWaitUntil:
+    visible:
+      text: '后台运行中 · 工作流.*'
+    timeout: 120000
+- assertVisible:
+    text: '给 .* 发消息 回复.*'
+- assertNotVisible: '停止这一轮'
+- takeScreenshot: bg01-session
+- tapOn: '返回'
+- waitForAnimationToEnd
+- assertVisible:
+    text: '.*后台运行中 · 工作流.*'
+- takeScreenshot: bg02-list
+- tapOn:
+    text: '.*后台运行中 · 工作流.*'
+- extendedWaitUntil:
+    visible:
+      text: '给 .* 发消息 回复.*'
+    timeout: 30000
+- tapOn:
+    text: '给 .* 发消息.*'
+- inputText: '/long-turn'
+- tapOn: '发送'
+- extendedWaitUntil:
+    visible: '停止这一轮'
+    timeout: 30000
+# The keyboard goes down as a reader takes it down, as in 10-session.
+- swipe:
+    start: 50%, 30%
+    end: 50%, 92%
+    duration: 500
+- tapOn:
+    text: '.*回到最新'
+    optional: true
+- assertNotVisible:
+    text: '后台运行中.*'
+- takeScreenshot: bg03-working
+- tapOn: '停止这一轮'
+- extendedWaitUntil:
+    visible:
+      text: '后台运行中 · 工作流.*'
+    timeout: 60000
+- takeScreenshot: bg04-back

@@ -3381,7 +3381,11 @@ And as the 2026-11-28 merge settled it:
   link and plan rules; the plan cards (#2937) are Kettu's wave fill with Kite's pace tick as a line
   across each card and its end line.
 - Waiting on background work (#2873, #2947) is `waiting_background` in `turnPhase()` only; the
-  summary's `TurnWork`, which phones read, stays `working`.
+  summary's `TurnWork`, which older phones read, stays `working`. Phones since tell it from the
+  summary's `phase` and `stillRunning` (`turnRuns`, `backgroundOnly` in `mobile/src/sessions.ts`),
+  as they do Claude Code's work left running after its turn: 后台运行中 · 2 条命令 on the row and
+  at the conversation's end, the composer idle, out of 正在运行 and the Live Activity, whose
+  host-kept progress ends too; flow `86-background-only`.
 - Kettu's five-state Live Activity (#2935), its quick options (#2952) and `host:live-activity` are
   left out: they draw Kettu's own iOS app, and Kite's phone reads any other content as a waiting
   state. Kite's progress and waiting activities are the one engine. Kettu's plan-limit push (#2957)
