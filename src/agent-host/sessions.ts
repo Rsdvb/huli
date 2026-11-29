@@ -8131,8 +8131,8 @@ export class SessionManager {
   }
 
   /**
-   * How the session's MCP server and guide should ask for next-message suggestions; Huli: a way
-   * other than Claude Code's own also waits for the second switch (`suggestsOn`).
+   * How the session's MCP server and guide should ask for next-message suggestions; Huli: the
+   * tool also waits for the second switch, the marker only for the main one (`suggestsOn`).
    */
   private suggestModeFor(
     record: SessionRecord,

@@ -6113,7 +6113,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       {
         agents,
         mcp,
-        // Huli: the tool and marker routes also wait for the second switch.
+        // Huli: the tool route also waits for the second switch.
         settings: {
           promptSuggestions: options.promptSuggestions ?? true,
           otherAgentSuggestions: true,

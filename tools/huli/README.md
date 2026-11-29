@@ -3469,8 +3469,9 @@ And as the 2026-11-29 merge settled it:
 - The relay channel's work (#3156, #2956, #3034, #2960) came in; `sendNow` still returns its
   promise for the keepalive's accounting, at high priority.
 - Antigravity's limits are never read (#3053), so `READ_ANTIGRAVITY_LIMITS` and Kite's one-press
-  refresh went. Its marker suggestions (#3191) wait for `general.otherAgentSuggestions` like every
-  route but Claude Code's.
+  refresh went. Its marker suggestions (#3191), a line at the end of its reply that costs no
+  request of its own, follow the main switch alone, as Claude Code's do (`suggestsWith`); every
+  other route still waits for `general.otherAgentSuggestions`.
 - Release notes (#3147, #3200) read the repository's own releases (`Rsdvb/huli`) when the dialog
   opens, else the channel's signed manifest; `safeReleaseHtmlUrl` takes that repository. Kettu's
   updater tests of them are left out: they need Kettu's sources.

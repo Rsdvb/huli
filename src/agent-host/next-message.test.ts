@@ -32,18 +32,22 @@ describe('the way an agent suggests', () => {
     expect(suggestionRoute('fake-agent', { forkSession: false }, true)).toBe('tool')
   })
 
-  it('is on for Claude Code with the main switch, for the others only with both', () => {
+  it('is on for Claude Code and the marker with the main switch, for the others only with both', () => {
     const off = { promptSuggestions: true, otherAgentSuggestions: false }
     const on = { promptSuggestions: true, otherAgentSuggestions: true }
-    expect(suggestsWith('claude', off)).toBe(true)
-    // A host whose parent is older than the second switch has none.
-    expect(suggestsWith('claude', { promptSuggestions: true })).toBe(true)
+    // Neither costs a request of its own: Claude Code's are its own, agy's marker ends its reply.
+    for (const route of ['claude', 'marker'] as const) {
+      expect(suggestsWith(route, off)).toBe(true)
+      expect(suggestsWith(route, on)).toBe(true)
+      // A host whose parent is older than the second switch has none.
+      expect(suggestsWith(route, { promptSuggestions: true })).toBe(true)
+    }
     for (const route of ['codex', 'fork', 'tool'] as const) {
       expect(suggestsWith(route, off)).toBe(false)
       expect(suggestsWith(route, { promptSuggestions: true })).toBe(false)
       expect(suggestsWith(route, on)).toBe(true)
     }
-    for (const route of ['claude', 'codex', 'fork', 'tool', null] as const) {
+    for (const route of ['claude', 'codex', 'fork', 'tool', 'marker', null] as const) {
       expect(suggestsWith(route, { promptSuggestions: false, otherAgentSuggestions: true })).toBe(
         false,
       )
