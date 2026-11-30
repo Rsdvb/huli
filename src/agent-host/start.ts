@@ -95,6 +95,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       mihomoPath: message.mihomoPath ?? null,
       ...(message.userAgent ? { userAgent: message.userAgent } : {}),
       accountId: message.accountId ?? null,
+      demo: typeof message.demo?.project === 'string' ? { project: message.demo.project } : null,
       send,
       git: (deps) => createGitService(deps),
       mirrorTraffic: !message.isPackaged && process.env.KETTU_ACP_LOG === '1',

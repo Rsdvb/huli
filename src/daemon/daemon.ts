@@ -3,7 +3,7 @@
 // settings, so a change from the CLI comes through the control socket and applies at once.
 
 import { bundleForDevice, ReportShelf } from '@shared/log/report-bundle'
-import { chmod, readdir, rm } from 'node:fs/promises'
+import { chmod, readdir, realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { DEBUG_OFF, DEBUG_PORTS_FILE, type DebugStatus } from '@shared/debug'
@@ -40,6 +40,20 @@ import type { HostAdmin } from '../main/host-admin'
 import { Account, NotSignedIn } from '../main/account'
 import { accountBaseUrl, AccountApi, clientInfo, DAEMON_CLIENT } from '../main/account/service'
 import { accountFile } from '../main/account/store'
+import { DemoSignIn } from './demo-account'
+import {
+  DEMO_PASSWORD_FILE_ENV,
+  demoAdminAllowed,
+  demoConfig,
+  demoInit,
+  demoRefusesControl,
+  demoSecret,
+  demoSettings,
+  demoSettingsHold,
+  rotateDemoSecret,
+  writeDemoProject,
+} from './demo'
+import { seedDemoOnce } from './demo-seeding'
 import { MarketUnauthorized, runMarketCall } from '../main/market-api'
 import { locale as currentLocale, setLocale, t } from '../main/i18n'
 import { createLogger } from '../main/log'
@@ -202,6 +216,12 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     if (!ownRelay) throw new ControlError('unavailable', 'The daemon is starting')
     return ownRelay(input)
   }
+  // Huli: the review demo computer, when KITE_DEMO says so (tools/huli/README.md).
+  const demo = demoConfig(options.dataPath, options.env)
+  const demoOnly = (): NonNullable<typeof demo> => {
+    if (!demo) throw new ControlError('unavailable', 'This daemon is not the review demo')
+    return demo
+  }
   // Only the connection that opened a code may answer for it.
   const codeOwners = new Map<number, ControlConnection>()
   const handlers: ControlHandlers = {
@@ -347,12 +367,47 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         version: options.version,
       }
     },
+    'demo.link': async () => demoLink(demoOnly()),
+    'demo.rotate': async ({ forget }) => {
+      const config = demoOnly()
+      const running = starting()
+      running.demoRotated(await rotateDemoSecret(config))
+      log.info('The demo code was rotated')
+      let forgotten = 0
+      if (forget) {
+        for (const device of running.devices()) {
+          await running.removeDevice(device.id)
+          forgotten++
+        }
+        log.info(`Forgot ${forgotten} demo devices`)
+      }
+      return { ...(await demoLink(config)), forgotten }
+    },
+  }
+  // Huli: what the demo refuses its own CLI too: the calls that would let devices or agents reach
+  // further than the demo, and the terminal host's socket.
+  if (demo) {
+    for (const method of Object.keys(handlers) as (keyof ControlHandlers)[]) {
+      if (!demoRefusesControl(method)) continue
+      handlers[method] = async () => {
+        throw new ControlError('forbidden', `The review demo refuses ${method}`)
+      }
+    }
+    const socket = handlers['host.socket']
+    handlers['host.socket'] = async (params, connection) => {
+      if (params.host !== 'agent') {
+        throw new ControlError('forbidden', 'The review demo has no terminal host')
+      }
+      return socket(params, connection)
+    }
   }
   const server = await claimControlSocket(options.controlSocket, () =>
     serveControl(options.controlSocket, handlers, (message) => log.warn(message)),
   )
 
   let settings: SettingsStore
+  let demoProject = ''
+  let demoCode = ''
   let identity: RemoteIdentity
   let relayKey: RemoteIdentity | null = null
   let sshPort: number | null
@@ -375,6 +430,16 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     // hold on while the relay is not in use.
     if (!settings.get().remote.enabled) settings.update({ remote: { enabled: true } })
     await clearReports(options.dataPath)
+    if (demo) {
+      // Without it the demo would have no agent at all.
+      if (!options.env.KETTU_FAKE_AGENT?.trim()) {
+        throw new Error('The review demo needs KETTU_FAKE_AGENT, the fake agent to run')
+      }
+      await writeDemoProject(demo.project)
+      demoProject = await realpath(demo.project)
+      demoCode = await demoSecret(demo)
+      holdDemoSettings(demo)
+    }
   } catch (error) {
     await release(server, options.controlSocket)
     throw error
@@ -417,6 +482,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }
   // `kettu login` writes the sign-in; the daemon refreshes its tokens for the relay from it.
   let account: Account | null = null
+  // Huli: the review demo's own sign-in, once the hosts run.
+  let demoSignIn: DemoSignIn | null = null
   let relayToken: RelayToken | null = null
   if (accountBase) {
     account = await Account.load({
@@ -447,6 +514,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         hosts?.accountChanged()
         hosts?.settingsChanged(new Set(['remote']))
         hosts?.marketAccountChanged()
+        demoSignIn?.check()
       },
       log: createLogger('account'),
     })
@@ -483,8 +551,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     ...options.env,
     ...logEnvironment(),
     ...(options.debug || marked ? { [INSPECT_ENV]: '1' } : {}),
+    // Huli: the demo's fake agent plays its scripted turn alone.
+    ...(demo ? { FAKE_AGENT_DEMO: '1' } : {}),
   }
   delete hostEnv[SERVICE_ENV]
+  // Huli: and nothing the daemon starts learns where the demo account's password is.
+  delete hostEnv[DEMO_PASSWORD_FILE_ENV]
+  delete hostEnv.CREDENTIALS_DIRECTORY
   const reportShelf = new ReportShelf(reportsFolder(options.dataPath))
   let signIn: DaemonSignIn | null = null
   try {
@@ -524,18 +597,24 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       void marketKeys.setProjectSecrets(project, values).catch(() => {}),
     webhookSecret: (routineId, secret) =>
       void marketKeys.setWebhookSecret(routineId, secret).catch(() => {}),
-    installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries),
-    mcpBackupKey: () =>
-      marketKeys.ensureBackupKey().then(
-        () => null,
-        (error: unknown) => (error as Error).message,
-      ),
-    pluginSecret: (pluginId, key, value) =>
-      marketKeys.setPluginSecret(pluginId, key, value).then(
-        () => null,
-        (error: unknown) => (error as Error).message,
-      ),
-    firstStart: (harnesses) => settings.firstStart(harnesses),
+    // Huli: the demo installs no MCP server or plugin secret and adds no agent of its own.
+    ...(demo
+      ? {}
+      : {
+          installMcp: (entries: Parameters<typeof installDiscoveredMcp>[2]) =>
+            installDiscoveredMcp(settings, marketKeys, entries),
+          mcpBackupKey: () =>
+            marketKeys.ensureBackupKey().then(
+              () => null,
+              (error: unknown) => (error as Error).message,
+            ),
+          pluginSecret: (pluginId: unknown, key: unknown, value: unknown) =>
+            marketKeys.setPluginSecret(pluginId, key, value).then(
+              () => null,
+              (error: unknown) => (error as Error).message,
+            ),
+          firstStart: (harnesses: unknown) => settings.firstStart(harnesses),
+        }),
     pluginThemes: () => admin?.refreshThemes(),
     privateKey: identity.privateKey,
     newIdentity: async () => (await newHostKey(options.dataPath)).privateKey,
@@ -550,16 +629,26 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       return status?.state === 'signed-in' ? status.account.id : null
     },
     marketAccount,
-    settingsCall: (call) =>
-      answerSettingsCall(call, {
-        settings,
-        desktop: false,
-        facts: () => ({
-          'remote.devices': hosts?.remoteAccess().devices.length ?? null,
-          'advanced.data-folder': options.dataPath,
+    // Huli: an agent of the demo neither reads nor changes its settings.
+    ...(demo
+      ? {}
+      : {
+          settingsCall: (call: unknown) =>
+            answerSettingsCall(call, {
+              settings,
+              desktop: false,
+              facts: () => ({
+                'remote.devices': hosts?.remoteAccess().devices.length ?? null,
+                'advanced.data-folder': options.dataPath,
+              }),
+            }),
         }),
-      }),
     marketCall: (call) => {
+      if (demo) {
+        return Promise.resolve({
+          error: { code: 'unavailable', status: null, message: 'Not on the review demo.' },
+        })
+      }
       const signed = account
       if (!signed || !accountBase) {
         return Promise.resolve({
@@ -584,10 +673,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         log.warn(`Could not keep the port for SSH: ${(error as Error).message}`)
       })
     },
-    admin: async (deviceId, method, params) =>
-      admin
+    admin: async (deviceId, method, params) => {
+      // Huli: a demo device reads the host and changes nothing of it.
+      if (demo && !demoAdminAllowed(method)) {
+        return { error: { code: 'forbidden', message: 'The review demo refuses this call.' } }
+      }
+      return admin
         ? admin.answer(deviceId, method, params)
-        : { error: { code: 'unavailable', message: t('hostAdmin.starting') } },
+        : { error: { code: 'unavailable', message: t('hostAdmin.starting') } }
+    },
     discoveryChanged: (event) => {
       admin?.discoveryChanged(event)
       if (event.request.state === 'confirm' && !event.request.deviceConfirmed) {
@@ -598,6 +692,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       admin?.deviceJoined(device, via)
       log.info(`Device ${device.id} joined (${via})`)
     },
+    demo: demo
+      ? { project: demoProject, init: demoInit({ ...demo, project: demoProject }, demoCode) }
+      : null,
   })
   hosts = running
   if (account) {
@@ -686,6 +783,46 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   })
   running.start()
   relayToken?.update()
+  // Huli: the demo signs in to its account by itself, and starts from its seed after a reset.
+  demoSignIn =
+    demo?.username && demo.passwordFile && account && accountBase
+      ? new DemoSignIn({
+          username: demo.username,
+          passwordFile: demo.passwordFile,
+          api: new AccountApi(
+            accountBase,
+            proxiedFetch(() => settings.get().proxy, options.env),
+          ),
+          fetch: proxiedFetch(() => settings.get().proxy, options.env),
+          file: accountFile(options.dataPath),
+          cipher: NO_SYSTEM_ENCRYPTION,
+          clientInfo: async () =>
+            clientInfo({
+              kind: 'daemon',
+              name: settings.get().remote.name ?? os.hostname(),
+              os: await nodeSystemReleaseForRun(),
+              arch: process.arch,
+              version: options.version,
+            }),
+          signedIn,
+          reload: async () => {
+            await account?.reload()
+          },
+          log: (level, message) => log[level](message),
+        })
+      : null
+  demoSignIn?.check()
+  if (demo) {
+    void running
+      .socket('agent')
+      .then((socket) => seedDemoOnce(socket, demoProject, demo.seededFile))
+      .then(
+        (seeded) => {
+          if (seeded) log.info('Seeded the demo project and its sessions')
+        },
+        (error: unknown) => log.error(`Could not seed the demo: ${(error as Error).message}`),
+      )
+  }
   // A container names its relay in the environment, checked and applied at every start.
   const relayLink = options.env[RELAY_LINK_ENV]?.trim()
   if (relayLink) void applyRelayLink(relayLink)
@@ -733,6 +870,32 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     }
   }
 
+  /** Huli: the demo code's link and its devices, as `kettu demo code` prints them. */
+  async function demoLink(config: NonNullable<typeof demo>) {
+    const running = starting()
+    return {
+      link: await running.demoLink(),
+      devices: running.remoteAccess().devices.length,
+      maxDevices: config.maxDevices,
+    }
+  }
+
+  /**
+   * Huli: holds the demo's settings now and after every change, whoever made it; a daemon whose
+   * settings would not hold does not start.
+   */
+  function holdDemoSettings(config: NonNullable<typeof demo>): void {
+    settings.update(demoSettings(config))
+    if (!demoSettingsHold(settings.get(), config)) {
+      throw new Error('The review demo settings do not hold; the demo does not start')
+    }
+    settings.onChange((next) => {
+      if (demoSettingsHold(next, config)) return
+      log.warn('Put the review demo settings back after a change')
+      settings.update(demoSettings(config))
+    })
+  }
+
   function terminalReport(): TerminalReport {
     return { allowed: settings.get().remote.terminal }
   }
@@ -759,6 +922,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         stopping = true
         log.info('Stopping')
         relayToken?.stop()
+        demoSignIn?.stop()
         account?.stop()
         await running.stop()
         await Promise.all([settings.flush(), marketKeys.flush()])

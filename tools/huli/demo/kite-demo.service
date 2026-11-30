@@ -1,0 +1,73 @@
+# Kite's review demo computer on oracle-relay (tools/huli/README.md, Review demo computer): the
+# daemon in demo mode, with the fake agent alone, for App Review's phones. install-demo.sh puts
+# this file in /etc/systemd/system. It runs as kitedemo, writes only its data folder and reaches
+# nothing but this server's loopback, where nginx and Huli Cloud are: /etc/kite-demo/hosts names
+# Huli Cloud's domain 127.0.0.1 inside the sandbox, so the relay, the account service and the push
+# gateway are reached through nginx on 127.0.0.1:443 under their own name and certificate.
+
+[Unit]
+Description=Kite review demo computer (the fake agent, for App Review)
+After=network-online.target huli-cloud.service nginx.service
+Wants=network-online.target
+
+[Service]
+User=kitedemo
+Group=kitedemo
+WorkingDirectory=/var/lib/kite-demo
+Environment=HOME=/var/lib/kite-demo/home
+Environment=KETTU_DAEMON_DATA=/var/lib/kite-demo
+Environment=KETTU_DAEMON_SERVICE=1
+Environment=KITE_DEMO=1
+Environment=KITE_DEMO_USERNAME=kite-demo
+Environment=KITE_DEMO_PASSWORD_FILE=%d/password
+Environment=KETTU_FAKE_AGENT=/opt/kite-demo/fake-agent/fake-agent.mjs
+Environment=PATH=/opt/huli-cloud/node/bin:/usr/bin:/bin
+# The demo account's password, root's alone on disk; systemd hands the service a copy only it reads.
+LoadCredential=password:/etc/kite-demo/password
+ExecStart=/opt/huli-cloud/node/bin/node /opt/kite-demo/daemon/main.cjs run
+Restart=always
+RestartSec=10
+UMask=0077
+LimitNOFILE=4096
+
+# Resources: the demo may not starve Huli Cloud on the same server.
+MemoryMax=1G
+CPUQuota=100%
+TasksMax=256
+
+# Files: read-only everywhere but its data folder; no homes, no devices, its own /tmp.
+NoNewPrivileges=true
+ProtectSystem=strict
+ReadWritePaths=/var/lib/kite-demo
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+InaccessiblePaths=-/var/lib/huli-cloud -/etc/huli-cloud.env -/var/backups -/etc/letsencrypt -/var/www/huli-updates -/var/lib/huli-upload
+BindReadOnlyPaths=/etc/kite-demo/hosts:/etc/hosts
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+ProtectHostname=true
+ProtectProc=invisible
+RestrictSUIDSGID=true
+RestrictNamespaces=true
+RestrictRealtime=true
+LockPersonality=true
+RemoveIPC=true
+KeyringMode=private
+CapabilityBoundingSet=
+AmbientCapabilities=
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+
+# Network: the loopback alone (nginx on 127.0.0.1:443 for Huli Cloud). Node.js reads the
+# interfaces' list over netlink, which changes nothing without a capability.
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+[Install]
+WantedBy=multi-user.target

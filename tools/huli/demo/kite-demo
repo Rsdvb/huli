@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# The review demo computer's admin command on oracle-relay (tools/huli/README.md, Review demo
+# computer). Run as root, as `sudo kite-demo <command>`; install-demo.sh puts it in
+# /usr/local/sbin. Everything the daemon's CLI does here runs as kitedemo, in the demo's data
+# folder; the demo account's password stays in /etc/kite-demo/password and is never printed.
+#
+#   kite-demo status              the daemon, its relay and account, the paired phones, the timer
+#   kite-demo code [file.png]     the demo code: QR code in the terminal, the link, and a PNG
+#                                 (~/kite-demo-qr.png of the sudo user unless named)
+#   kite-demo rotate [--forget]   a new code, the old one dead; --forget also unpairs every phone
+#   kite-demo reset               stop, put the project and sessions back to the seed, start
+#   kite-demo account             make the demo account from an invite (`huli-cloud.mjs user
+#                                 invite`), with a new random password, and restart
+#   kite-demo logs [kettu logs options]   the daemon's logs, such as --since 1h or --level warn
+#   kite-demo stop | start        take the demo down, or bring it back
+set -euo pipefail
+
+DATA=/var/lib/kite-demo
+NODE=/opt/huli-cloud/node/bin/node
+CLI=/opt/kite-demo/daemon/main.cjs
+PASSWORD=/etc/kite-demo/password
+USERNAME=kite-demo
+
+if [ "$(id -u)" != 0 ]; then
+  echo 'Run it as root: sudo kite-demo ...' >&2
+  exit 1
+fi
+
+kettu() {
+  runuser -u kitedemo -- env -i PATH=/usr/bin:/bin HOME="$DATA/home" KETTU_DAEMON_DATA="$DATA" \
+    KITE_DEMO=1 "$@"
+}
+cli() { kettu "$NODE" "$CLI" "$@"; }
+
+# Where a PNG for the owner goes: the sudo user's home, which scp reaches.
+owner_home() {
+  if [ -n "${SUDO_USER:-}" ] && [ "$SUDO_USER" != root ]; then
+    getent passwd "$SUDO_USER" | cut -d: -f6
+  else
+    echo /root
+  fi
+}
+
+save_png() {
+  local out=$1
+  install -m 644 "$DATA/home/kite-demo-qr.png" "$out"
+  [ -n "${SUDO_USER:-}" ] && chown "$SUDO_USER" "$out" 2>/dev/null || true
+  rm -f "$DATA/home/kite-demo-qr.png"
+  echo "PNG: $out"
+}
+
+command=${1:-status}
+shift || true
+case "$command" in
+  status)
+    systemctl --no-pager --lines=0 status kite-demo.service || true
+    cli status || true
+    cli devices || true
+    systemctl --no-pager list-timers kite-demo-reset.timer || true
+    ;;
+  code | rotate)
+    out="$(owner_home)/kite-demo-qr.png"
+    args=()
+    for arg in "$@"; do
+      case "$arg" in
+        --forget) args+=(--forget) ;;
+        *.png) out=$arg ;;
+        *) echo "Unknown argument $arg" >&2; exit 2 ;;
+      esac
+    done
+    if [ "$command" = code ] && [ ${#args[@]} -gt 0 ]; then
+      echo '--forget is for rotate' >&2
+      exit 2
+    fi
+    cli demo "$command" "${args[@]}" --png "$DATA/home/kite-demo-qr.png"
+    save_png "$out"
+    ;;
+  reset)
+    systemctl stop kite-demo.service
+    cli demo reset
+    systemctl start kite-demo.service
+    echo 'Started again; it seeds its sessions within a minute.'
+    ;;
+  account)
+    install -d -o root -g root -m 755 /etc/kite-demo
+    if [ ! -s "$PASSWORD" ]; then
+      (umask 077 && head -c 48 /dev/urandom | base64 | tr -d '\n/+=' | head -c 40 >"$PASSWORD")
+      chmod 600 "$PASSWORD"
+      echo "Made a new password in $PASSWORD (root's alone)."
+    fi
+    read -r -p 'Invite code (sudo -u huli ... huli-cloud.mjs user invite): ' invite
+    # Straight to Huli Cloud on the loopback; the password goes on standard input, never argv.
+    printf '%s\n%s\n' "$invite" "$(cat "$PASSWORD")" |
+      kettu KETTU_ACCOUNT_URL=http://127.0.0.1:3010 "$NODE" "$CLI" demo register --username "$USERNAME"
+    systemctl restart kite-demo.service
+    echo "The demo signs in as $USERNAME within a minute; see sudo kite-demo status."
+    ;;
+  logs)
+    cli logs "$@"
+    ;;
+  stop)
+    systemctl stop kite-demo.service
+    ;;
+  start)
+    systemctl start kite-demo.service
+    ;;
+  *)
+    sed -n '2,17p' "$0" >&2
+    exit 2
+    ;;
+esac

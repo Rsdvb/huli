@@ -66,6 +66,8 @@ export const SCENARIOS = [
   'review',
   // Huli: sessions started through Kite's tools, whose reports reach a long turn.
   'delegate',
+  // Huli: the review demo computer's scripted turn, which FAKE_AGENT_DEMO=1 plays for every prompt.
+  'demo-turn',
 ] as const
 
 export type ScenarioName = (typeof SCENARIOS)[number]
@@ -85,6 +87,9 @@ export const SCENARIO_DESCRIPTIONS: Record<ScenarioName, { description: string; 
   delegate: {
     description: 'Starts sessions through Kite, then works on while their reports come in',
     hint: '--count <1-3> --ask',
+  },
+  'demo-turn': {
+    description: 'A short scripted turn about the demo project: a thought, a read, an edit, a run',
   },
   'basic-turn': {
     description: 'A short answer with markdown, then reads, an edit, a new file and a test run',
@@ -358,7 +363,11 @@ export function chooseScenario(prompt: string, env: Env): ScenarioChoice {
   let args: string[] = []
   let text = trimmed
   const first = words[0] ?? ''
-  if (first === '/scenario' && words[1] && isScenario(words[1])) {
+  // Huli: the review demo computer plays its scripted turn whatever the prompt says, so no command
+  // reaches a scenario that writes files, runs long or calls Kite's tools.
+  if (env.FAKE_AGENT_DEMO === '1') {
+    scenario = 'demo-turn'
+  } else if (first === '/scenario' && words[1] && isScenario(words[1])) {
     scenario = words[1]
     args = words.slice(2)
   } else if (first.startsWith('/')) {
@@ -368,7 +377,7 @@ export function chooseScenario(prompt: string, env: Env): ScenarioChoice {
       args = words.slice(1)
     }
   }
-  if (scenario) {
+  if (scenario && scenario !== 'demo-turn') {
     const flag = args.findIndex((arg) => arg.startsWith('--'))
     text = (flag === -1 ? args : args.slice(0, flag)).join(' ')
   }

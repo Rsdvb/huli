@@ -37,7 +37,11 @@ export type Command =
   | { kind: 'service-install' }
   | { kind: 'service-uninstall' }
   | { kind: 'update' }
-  | { kind: 'login' }
+  /**
+   * Signs in with a device code confirmed in a browser; with `username` and `passwordFile`
+   * (`-` for standard input), Huli: confirms it itself with the account's password.
+   */
+  | { kind: 'login'; username: string | null; passwordFile: string | null }
   | { kind: 'logout' }
   /** `request`: the JSON the desktop app sends, or null for none. */
   | { kind: 'ssh-setup'; request: string | null }
@@ -66,6 +70,14 @@ export type Command =
   | { kind: 'verbose'; on: boolean }
   /** `mcp connect`: the bridge's own command line, which `bin/kettu` hands it without Node.js. */
   | { kind: 'mcp'; args: string[] }
+  /** Huli: the review demo computer's code, with its QR code, also as a PNG file when named. */
+  | { kind: 'demo-code'; png: string | null }
+  /** Huli: a new demo code in place of the old one; `forget` removes every paired device too. */
+  | { kind: 'demo-rotate'; forget: boolean; png: string | null }
+  /** Huli: puts the demo's project and sessions back as they start; the daemon must be stopped. */
+  | { kind: 'demo-reset' }
+  /** Huli: makes the demo account with an invite and a password, both read from standard input. */
+  | { kind: 'demo-register'; username: string }
   /** What was wrong with the command line, in a short sentence. */
   | { kind: 'usage'; message: string }
 
@@ -109,6 +121,11 @@ Commands:
   verbose off                  Turn detailed records off
   ssh-setup [<request>]        Run by Kettu's desktop app when it adds this computer over SSH
   mcp connect <server>         Connect an MCP client that speaks stdio to a server Kettu runs
+  demo code [--png <file>]     The review demo's pairing code, as a QR code and a link
+  demo rotate [--forget]       A new review demo code; --forget also removes every device
+  demo reset                   Put the review demo back as it starts (daemon stopped)
+  demo register --username <n> Make the review demo's account; reads the invite, then the
+                               password, from standard input
 
 Options:
   --debug                      With run or restart: open the daemon's and its hosts' Node.js
@@ -129,6 +146,12 @@ Options:
   --since <time>               kettu logs: from a time, or a span ago such as 30m, 2h or 1d
   --until <time>               kettu logs: up to a time, or a span ago
   -f, --follow                 kettu logs: keep showing new records
+  --username <name>            kettu login, kettu demo register: the account's username
+  --password-file <file>       kettu login: sign in with the password in the file (- reads
+                               standard input), confirming the code without a browser; only
+                               an account without two-step verification can
+  --png <file>                 kettu demo code and rotate: also save the QR code as a PNG
+  --forget                     kettu demo rotate: also remove every paired device
   -h, --help                   Show this help
   --version                    Show the version
 
@@ -138,6 +161,7 @@ Environment:
   KETTU_DIRECT_PORT            The port for direct connections, applied at every start; without
                                it the first start picks one at random and keeps it
   KETTU_RELAY_LINK             The link your own relay printed, checked and used at every start
+  KITE_DEMO                    1 runs the review demo computer (Huli; see its README)
 
 Write an IPv6 address in brackets, as [fd00::1]:4567.
 kettu status and the devices, requests, pair, direct, terminal, relay and verbose commands exit
@@ -161,12 +185,20 @@ const OPTIONS = {
   since: { type: 'string' },
   until: { type: 'string' },
   follow: { type: 'boolean', short: 'f' },
+  username: { type: 'string' },
+  'password-file': { type: 'string' },
+  png: { type: 'string' },
+  forget: { type: 'boolean' },
 } as const
 
 type OptionName = keyof typeof OPTIONS
 
-/** The command each option is for; help and version go with any. */
-const OPTION_COMMAND: Partial<Record<OptionName, Command['kind']>> = {
+/** The commands each option is for; help and version go with any. */
+const OPTION_COMMAND: Partial<Record<OptionName, Command['kind'] | Command['kind'][]>> = {
+  username: ['login', 'demo-register'],
+  'password-file': 'login',
+  png: ['demo-code', 'demo-rotate'],
+  forget: 'demo-rotate',
   yes: 'direct-port',
   message: 'report',
   range: 'report',
@@ -226,9 +258,10 @@ export function parseCommand(argv: readonly string[]): Command {
   const command = parseWords(words, given.has('yes'))
   if (command.kind === 'usage') return command
   for (const [name, { raw }] of given) {
-    const kind = OPTION_COMMAND[name]
-    if (kind && kind !== command.kind) {
-      return { kind: 'usage', message: `${quote(raw)} is only for kettu ${commandName(kind)}` }
+    const kinds = [OPTION_COMMAND[name] ?? []].flat()
+    if (kinds.length > 0 && !kinds.includes(command.kind)) {
+      const names = kinds.map((kind) => `kettu ${commandName(kind)}`).join(' and ')
+      return { kind: 'usage', message: `${quote(raw)} is only for ${names}` }
     }
   }
   const debug = given.has('debug')
@@ -236,11 +269,29 @@ export function parseCommand(argv: readonly string[]): Command {
   if (debug) return { kind: 'usage', message: "'--debug' is only for kettu run and kettu restart" }
   if (command.kind === 'report') return reportCommand(given)
   if (command.kind === 'logs') return logsCommand(given)
+  const value = (name: OptionName): string | null => given.get(name)?.value ?? null
+  if (command.kind === 'login') {
+    const username = value('username')
+    const passwordFile = value('password-file')
+    if ((username === null) !== (passwordFile === null)) {
+      return { kind: 'usage', message: "'--username' and '--password-file' go together" }
+    }
+    return { kind: 'login', username, passwordFile }
+  }
+  if (command.kind === 'demo-code') return { kind: 'demo-code', png: value('png') }
+  if (command.kind === 'demo-rotate') {
+    return { kind: 'demo-rotate', forget: given.has('forget'), png: value('png') }
+  }
+  if (command.kind === 'demo-register') {
+    const username = value('username')
+    if (!username) return { kind: 'usage', message: "Name the account with '--username'" }
+    return { kind: 'demo-register', username }
+  }
   return command
 }
 
 function commandName(kind: Command['kind']): string {
-  return kind === 'direct-port' ? 'direct port' : kind
+  return kind === 'direct-port' ? 'direct port' : kind.replace(/^demo-/, 'demo ')
 }
 
 function reportCommand(given: Given): Command {
@@ -315,7 +366,17 @@ function parseWords(words: string[], yes: boolean): Command {
     case 'update':
       return extra(0) ?? { kind: 'update' }
     case 'login':
-      return extra(0) ?? { kind: 'login' }
+      return extra(0) ?? { kind: 'login', username: null, passwordFile: null }
+    // Huli: the review demo computer's own commands; their options are read once known.
+    case 'demo':
+      if (rest[0] === 'code') return extra(1) ?? { kind: 'demo-code', png: null }
+      if (rest[0] === 'rotate') return extra(1) ?? { kind: 'demo-rotate', forget: false, png: null }
+      if (rest[0] === 'reset') return extra(1) ?? { kind: 'demo-reset' }
+      if (rest[0] === 'register') return extra(1) ?? { kind: 'demo-register', username: '' }
+      if (rest[0] === undefined) {
+        return { kind: 'usage', message: 'Name code, rotate, reset or register' }
+      }
+      return { kind: 'usage', message: `Unknown demo command ${quote(rest[0])}` }
     case 'logout':
       return extra(0) ?? { kind: 'logout' }
     case 'pair':

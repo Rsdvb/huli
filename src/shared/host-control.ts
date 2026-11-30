@@ -26,6 +26,7 @@ import type { PortError } from './port-rpc'
 import type { StoredProfile } from './provider-profiles'
 import type { ThemeCall, ThemeCallAnswer } from './theme-palette'
 import type { DeviceActivity, PairedVia } from './remote/activity'
+import type { DemoInit } from './remote/demo'
 import type { NewDevice, PairedDevice, PortDevice } from './remote/device'
 import type {
   DiscoveredHosts,
@@ -155,6 +156,9 @@ export type MainToHost =
       userAgent?: string
       // The currently signed-in Kettu account id when Kettu's services are on; null when signed out.
       accountId?: string | null
+      // Huli: the review demo computer's project, which its paired devices are kept to; only the
+      // daemon in demo mode sends it (tools/huli/README.md, Review demo computer).
+      demo?: { project: string }
     }
   | { type: 'host:connect'; windowId: number } // the port travels in the transfer list
   // A paired device's session, which may do less than a window. In the desktop app the port
@@ -769,6 +773,13 @@ export type MainToRemoteHost =
       reverseHosts?: boolean
       /** Initial outbound patch pace (ms) for connected remote hosts; 0 for foreground streaming. */
       clientPaceMs?: number
+      /**
+       * Huli: the review demo computer (tools/huli/README.md): its long-lived code, which adds
+       * devices without asking, and the project its devices are kept to; `loopback` listens for
+       * direct connections on 127.0.0.1 alone, for a local check. Only the daemon in demo mode
+       * sends it.
+       */
+      demo?: DemoInit & { project: string; loopback?: boolean }
     }
   // The answer to remote-host:open-port: the agent host's port travels in the transfer list, and
   // none comes while the agent host is not running. It answers remote-host:open-terminal-port the
@@ -847,6 +858,9 @@ export type MainToRemoteHost =
   | { type: 'remote-host:account'; account: string | null }
   // Retry on the relay: tries every relay now, a conflict included.
   | { type: 'remote-host:relay-retry' }
+  // Huli: the demo computer's code's link, answered by remote-host:demo-link; and its new secret.
+  | { type: 'remote-host:demo-link'; requestId: number }
+  | { type: 'remote-host:demo-secret'; secret: string }
   // Measures latency to every official relay region; answered by remote-host:relay-measured.
   | { type: 'remote-host:relay-measure'; requestId: number }
   // Updates the desktop client's preferred relay node for connecting to remote hosts.
@@ -1053,6 +1067,8 @@ export type RemoteHostToMain =
   | { type: 'remote-host:open-host-port'; requestId: number; hostId: string }
   // Newest first.
   | { type: 'remote-host:activity'; requestId: number; events: DeviceActivity[] }
+  // Huli: the demo computer's code's link, null when the host is not the demo or does not serve.
+  | { type: 'remote-host:demo-link'; requestId: number; link: string | null }
   // The port remote-host:forward listens on, null when the host's session or the port is not there.
   | { type: 'remote-host:forwarding'; requestId: number; port: number | null }
   | { type: 'remote-host:ssh-managed'; requestId: number; result: SshManageResult }

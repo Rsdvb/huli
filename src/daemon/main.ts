@@ -3,7 +3,7 @@
 import { logProcessFailures, openProcessLog } from '@shared/log/process-log'
 import { execFile, spawn } from 'node:child_process'
 import { constants } from 'node:fs'
-import { access, copyFile, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
+import { access, copyFile, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
@@ -24,7 +24,9 @@ import { accountFile, readAccount } from '../main/account/store'
 import { readJsonFile } from '../main/json-file'
 import { parseSettingsFile } from '../main/settings-schema'
 import { nodeSystemReleaseForRun } from '../main/system-name'
-import { accountLine, login, logout } from './account'
+import { accountLine, login, logout, passwordLogin } from './account'
+import { demoCode, DemoFailure, demoRegister, demoReset, readLines } from './demo-cli'
+import { PasswordSignInError } from './password-sign-in'
 import { HELP, parseCommand, type Command } from './args'
 import {
   callControl,
@@ -567,8 +569,21 @@ async function verbose(socket: string, on: boolean): Promise<number> {
   }
 }
 
+/** The password `kettu login --password-file` reads, from the file or standard input. */
+async function passwordFrom(file: string): Promise<string> {
+  const text =
+    file === '-' ? ((await readLines(process.stdin, 1))[0] ?? '') : await readFile(file, 'utf8')
+  const password = text.trim()
+  if (!password) throw new Failure(`No password in ${file === '-' ? 'standard input' : file}`)
+  return password
+}
+
 /** `kettu login` or `kettu logout`, which need no running daemon. */
-async function account(kind: 'login' | 'logout', data: string): Promise<number> {
+async function account(
+  kind: 'login' | 'logout',
+  data: string,
+  withPassword: { username: string; passwordFile: string } | null = null,
+): Promise<number> {
   let base: string
   try {
     base = accountBaseUrl(process.env)
@@ -584,11 +599,10 @@ async function account(kind: 'login' | 'logout', data: string): Promise<number> 
   const abort = (): void => stop.abort()
   process.once('SIGINT', abort)
   try {
+    const fetch = proxiedFetch(() => settings.proxy, process.env)
     const deps = {
-      api: new AccountApi(
-        base,
-        proxiedFetch(() => settings.proxy, process.env),
-      ),
+      api: new AccountApi(base, fetch),
+      fetch,
       file,
       cipher: NO_SYSTEM_ENCRYPTION,
       clientInfo: async () =>
@@ -603,6 +617,10 @@ async function account(kind: 'login' | 'logout', data: string): Promise<number> 
       write: out,
       error: (message: string) => void process.stderr.write(`kettu: ${message}\n`),
       signal: stop.signal,
+    }
+    if (kind === 'login' && withPassword) {
+      const password = await passwordFrom(withPassword.passwordFile)
+      return await passwordLogin({ ...deps, username: withPassword.username, password })
     }
     return await (kind === 'login' ? login(deps) : logout(deps))
   } finally {
@@ -716,7 +734,11 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
 
     case 'login':
     case 'logout': {
-      const code = await account(command.kind, data)
+      const withPassword =
+        command.kind === 'login' && command.username && command.passwordFile
+          ? { username: command.username, passwordFile: command.passwordFile }
+          : null
+      const code = await account(command.kind, data, withPassword)
       // A running daemon signs in to the relay, or out of it, with the new sign-in at once.
       await callControl(socket, 'account.reload', undefined, 5000).catch(() => null)
       return code
@@ -728,6 +750,33 @@ async function run(command: Exclude<Command, { kind: 'help' | 'version' | 'usage
     case 'direct-remove':
     case 'direct-web':
       return direct(socket, command)
+
+    // Huli: the review demo computer's own commands (tools/huli/README.md).
+    case 'demo-code':
+    case 'demo-rotate':
+    case 'demo-reset':
+    case 'demo-register':
+      try {
+        if (command.kind === 'demo-reset') {
+          return await demoReset(data, process.env, (await statusOf(socket)) !== null, out)
+        }
+        if (command.kind === 'demo-register') {
+          const base = accountBaseUrl(process.env)
+          const fetch = proxiedFetch(() => ({ mode: 'environment' }), process.env)
+          return await demoRegister(base, fetch, command.username, process.stdin, out)
+        }
+        return await demoCode(socket, command, out)
+      } catch (error) {
+        if (error instanceof NotRunning) throw new Failure(error.message, NOT_RUNNING)
+        if (
+          error instanceof ControlError ||
+          error instanceof DemoFailure ||
+          error instanceof PasswordSignInError
+        ) {
+          throw new Failure(error.message)
+        }
+        throw error
+      }
 
     case 'terminal':
     case 'terminal-set':

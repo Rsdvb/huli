@@ -21,6 +21,7 @@ import type { PortChannel } from '@shared/port-channel'
 import { isPortError, type PortError } from '@shared/port-rpc'
 import type { ActivityActor, NewActivity } from '@shared/remote/activity'
 import { forbiddenToDevices, namesUploadFile } from '@shared/remote/allow-list'
+import { demoAllows, demoAllowsAdmin, demoAllowsEvent, demoAllowsRemote } from '@shared/remote/demo'
 import { isPort, parsePortFolders, type ListeningPort } from '@shared/port-forwards'
 import {
   isPreviewPort,
@@ -131,6 +132,7 @@ import {
 import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
 import type { ActivityLog } from './activity'
+import type { DemoPairing } from './demo-pairing'
 import { DeviceDevices, isDeviceMethod } from './device-devices'
 import type { DiscoveryRequests, DiscoverySlot } from './discovery'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
@@ -182,6 +184,18 @@ const REMOTE_HOST_ONLY: ReadonlySet<string> = new Set<HostMethod>([
   'media.authorize',
   'artifacts.content',
   'artifacts.runtime',
+])
+
+/** Huli: requests the remote host answers itself, never the agent host. */
+const REMOTE_HOST_OWN: ReadonlySet<string> = new Set([
+  NOTIFICATIONS_GET,
+  NOTIFICATIONS_SET,
+  'media.read',
+  PREVIEW_OPEN,
+  PREVIEW_CLOSE,
+  'artifacts.openFrame',
+  'artifacts.closeFrame',
+  'artifacts.frameRuntime',
 ])
 
 /** The longest scope a device's port forward names: a session's id, or none. */
@@ -256,6 +270,11 @@ export interface RemoteServerOptions {
    * devices are refused these calls.
    */
   admin?(deviceId: string, method: HostAdminMethod, params: unknown): Promise<AdminAnswer>
+  /**
+   * Huli: the review demo computer: its long-lived code, which adds devices without asking, and
+   * the project its devices are kept to. Absent on every other host.
+   */
+  demo?: { pairing: DemoPairing; project: string }
   /** The devices or the sessions open changed, or refusals did, reported at most once a second. */
   changed(): void
   log: LogFn
@@ -487,6 +506,8 @@ export class RemoteServer {
 
   /** Tells the owner's devices something of the host: every one but `except`, or only `deviceId`. */
   adminEvent(event: HostAdminEvent, deviceId: string | null, except?: string): void {
+    // Huli: a demo device hears nothing of the other devices.
+    if (this.options.demo && !demoAllowsEvent(event.type)) return
     for (const session of this.sessions) {
       if (except !== undefined && session.device.id === except) continue
       if (deviceId === null || session.device.id === deviceId) session.adminEvent(event)
@@ -536,14 +557,35 @@ export class RemoteServer {
     this.sweeper = setInterval(() => void this.sweep(), SWEEP_MS)
   }
 
-  /** Removes the devices not seen for 90 days; one with a session open now is seen. */
+  /**
+   * Removes the devices not seen for 90 days, and on the demo computer those whose days are over;
+   * one with a session open now is left for the next sweep.
+   */
   async sweep(): Promise<void> {
     const open = new Set([...this.sessions].map((session) => session.device.id))
     const now = this.now()
+    const demo = this.options.demo?.pairing
     for (const device of this.options.devices.list()) {
-      if (!open.has(device.id) && removalAt(device) <= now) {
+      if (!open.has(device.id) && (removalAt(device) <= now || demo?.expired(device))) {
         await this.removeDevice(device.id, 'unseen')
       }
+    }
+  }
+
+  /**
+   * Huli: room for a device the demo code pairs: true once there is, letting go of the device used
+   * least recently that is away when the cap is reached; false while every one is connected.
+   */
+  async demoRoom(): Promise<boolean> {
+    const demo = this.options.demo?.pairing
+    if (!demo) return false
+    for (;;) {
+      const devices = this.options.devices.list()
+      const room = demo.room(devices, new Set(this.online()))
+      if (room === null) return true
+      if (room === 'full') return false
+      this.options.log('info', `Let demo device ${room} go to make room for another`)
+      if (!(await this.removeDevice(room, 'unseen'))) return false
     }
   }
 
@@ -733,9 +775,16 @@ class DeviceConnection {
   private readonly timer: ReturnType<typeof setTimeout>
   /** Watches a welcomed device that answers pings for a silence, which ends the connection. */
   private keepalive: Keepalive | null = null
-  /** The code this connection's handshake used, its key and handshake hash, until it is added. */
-  private pairing: { code: PairingCode; publicKey: Uint8Array; hash: Uint8Array | null } | null =
-    null
+  /**
+   * The code this connection's handshake used, its key and handshake hash, until it is added;
+   * `demo` for the demo computer's code, which asks nobody.
+   */
+  private pairing: {
+    code: PairingCode
+    publicKey: Uint8Array
+    hash: Uint8Array | null
+    demo: boolean
+  } | null = null
   /** False once the first message named a key, so it was no attempt at the pairing code. */
   private mayPair = true
   private discovery: Discovery | null = null
@@ -813,7 +862,7 @@ class DeviceConnection {
     }
     if (this.state !== 'handshake') {
       // The connection ended while its handshake was read, after it claimed the code.
-      if (this.pairing) this.server.options.pairing.release(this.pairing.code)
+      this.releasePairing()
       if (this.discovery) this.server.options.discovery?.release(this.discovery.slot)
       return
     }
@@ -953,17 +1002,44 @@ class DeviceConnection {
     }
   }
 
-  /** The first message as Noise IKpsk1 with the open code's secret, or null. */
+  /**
+   * The first message as Noise IKpsk1 with the demo computer's code, then with the open code's
+   * secret, or null. A message that is not the demo code's spends none of the open code's tries.
+   */
   private async pair(message: Uint8Array): Promise<Handshake | null> {
     const { options } = this.server
+    const demo = this.mayPair ? (options.demo?.pairing ?? null) : null
+    const demoCode = demo?.current() ?? null
+    if (demo && demoCode) {
+      const opened = await this.readPairing(message, demoCode)
+      if (opened && demo.claim(demoCode)) {
+        this.pairing = { code: demoCode, publicKey: opened.publicKey, hash: null, demo: true }
+        return opened.responder
+      }
+    }
     const code = this.mayPair ? options.pairing.current() : null
     if (!code) return null
+    const opened = await this.readPairing(message, code)
+    if (!opened) {
+      options.pairing.failed(code)
+      return null
+    }
+    if (!options.pairing.claim(code)) return null
+    this.pairing = { code, publicKey: opened.publicKey, hash: null, demo: false }
+    return opened.responder
+  }
+
+  /** The handshake's first message read with `code`'s secret, or null when it was not it. */
+  private async readPairing(
+    message: Uint8Array,
+    code: PairingCode,
+  ): Promise<{ responder: Handshake; publicKey: Uint8Array } | null> {
     let publicKey: Uint8Array | null = null
     try {
       const responder = await Handshake.create({
         pattern: 'IKpsk1',
         role: 'responder',
-        staticKey: options.staticKey,
+        staticKey: this.server.options.staticKey,
         psk: code.secret,
         // Any key may pair; nothing is trusted until the message's last tag shows the secret.
         accept: (key) => {
@@ -972,13 +1048,19 @@ class DeviceConnection {
         },
       })
       await responder.readMessage(message)
-      if (!publicKey || !options.pairing.claim(code)) return null
-      this.pairing = { code, publicKey, hash: null }
-      return responder
+      return publicKey ? { responder, publicKey } : null
     } catch {
-      options.pairing.failed(code)
       return null
     }
+  }
+
+  /** Lets go of the code this connection held, once. */
+  private releasePairing(): void {
+    const held = this.pairing
+    if (!held) return
+    this.pairing = null
+    if (held.demo) this.server.options.demo?.pairing.release()
+    else this.server.options.pairing.release(held.code)
   }
 
   private receive(message: ChannelMessage): void {
@@ -1097,13 +1179,14 @@ class DeviceConnection {
    * as added, or null when it was not.
    */
   private async confirm(hello: Hello): Promise<PairedDevice | null> {
-    const { code, publicKey, hash } = this.pairing!
+    const { code, publicKey, hash, demo } = this.pairing!
     const { options } = this.server
     if (!hello.device) {
       this.failPairing('invalid')
       return null
     }
     this.state = 'confirming'
+    if (demo) return this.addDemoDevice(hello, publicKey)
     const verificationCode = hash ? await pairingCode(hash) : undefined
     if (this.state !== 'confirming') return null
     const { name, model } = hello.device
@@ -1135,6 +1218,34 @@ class DeviceConnection {
     if (!added || this.state !== 'confirming') return null
     options.pairing.added(code, added)
     this.pairing = null
+    return added
+  }
+
+  /**
+   * Huli: adds the device that has the demo computer's code, under the name its hello gave, with
+   * nobody asked; once there is room for it, or never while every demo device is connected.
+   */
+  private async addDemoDevice(hello: Hello, publicKey: Uint8Array): Promise<PairedDevice | null> {
+    const { name, model } = hello.device!
+    const { kind, platform } = hello.client
+    const room = await this.server.demoRoom()
+    if (this.state !== 'confirming') return null
+    if (!room) {
+      this.server.options.log('info', 'Turned a demo device away: every demo device is connected')
+      void this.close('busy')
+      return null
+    }
+    const added = await this.server.addDevice({
+      publicKey: Buffer.from(publicKey).toString('base64'),
+      name: normalizeDeviceName(name) ?? 'Phone',
+      model,
+      kind,
+      platform,
+      account: hello.account ?? null,
+    })
+    if (!added || this.state !== 'confirming') return null
+    this.releasePairing()
+    this.server.options.log('info', `Added demo device ${added.id}`)
     return added
   }
 
@@ -1186,7 +1297,7 @@ class DeviceConnection {
 
   /** Closes the connection; a pairing one also spends one of its code's attempts. */
   private failPairing(reason: ClosingReason): Promise<void> {
-    const code = this.pairing?.code
+    const code = this.pairing?.demo ? undefined : this.pairing?.code
     const closed = this.close(reason)
     if (!code) return closed
     return closed.then(() => this.server.options.pairing.failed(code))
@@ -1227,7 +1338,7 @@ class DeviceConnection {
     clearTimeout(this.timer)
     this.keepalive?.stop()
     this.transport.close()
-    if (this.pairing) this.server.options.pairing.release(this.pairing.code)
+    this.releasePairing()
     if (this.discovery) this.server.options.discovery?.release(this.discovery.slot)
     if (this.session) this.session.detached(this)
     else this.server.connectionEnded(this)
@@ -1799,7 +1910,8 @@ class DeviceSession {
         if (!this.uploads.open(stream, size)) void this.close('invalid')
         return
       case 'forward.open':
-        if (!this.uploads.takeId(stream)) void this.close('invalid')
+        // Huli: the demo computer reaches nothing on its loopback for a device.
+        if (this.server.options.demo || !this.uploads.takeId(stream)) void this.close('invalid')
         else this.forwards.open(stream, value as Record<string, unknown>)
         return
       case 'stream.end':
@@ -1846,7 +1958,8 @@ class DeviceSession {
         namesUploadFile(method, params) ||
         REMOTE_HOST_ONLY.has(method) ||
         // A project's worktree setup is a command the host runs, so it needs the terminal's leave.
-        (method === 'projects.setWorktreeSettings' && !this.server.terminal))
+        (method === 'projects.setWorktreeSettings' && !this.server.terminal) ||
+        this.demoRefuses(method, params))
     if (refused) {
       this.server.options.log(
         'warn',
@@ -1888,6 +2001,26 @@ class DeviceSession {
     const named = findPlaces(value as Record<string, unknown>, 'params', isUploadRef)
     if (named.length === 0) return this.forward(value)
     void this.withUploads(value, id, named)
+  }
+
+  /**
+   * Huli: whether the demo computer refuses its device this request: the owner's calls past the
+   * reads, the remote host's own past the thread's media and notifications, and the agent host's
+   * past the demo list. Never on any other host.
+   */
+  private demoRefuses(method: string, params: unknown): boolean {
+    const demo = this.server.options.demo
+    if (!demo) return false
+    if (isHostAdminMethod(method)) return !demoAllowsAdmin(method)
+    if (
+      method.startsWith('ports.') ||
+      REMOTE_HOST_OWN.has(method) ||
+      isTerminalMethod(method) ||
+      isDeviceMethod(method)
+    ) {
+      return !demoAllowsRemote(method)
+    }
+    return !demoAllows(method, params, demo.project)
   }
 
   /**

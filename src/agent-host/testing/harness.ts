@@ -320,6 +320,8 @@ export interface TestHostOptions {
   pluginHost?: boolean
   /** The limits on the sessions agents start, the defaults unless given. */
   startedSessions?: HostSettings['startedSessions']
+  /** Huli: runs as the review demo computer, its project the test's. */
+  demo?: boolean
 }
 
 export interface TestHost {
@@ -507,6 +509,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     ...(options.usageReaders ? { usageReaders: options.usageReaders } : {}),
     ...(options.cacheTtl ? { cacheTtl: options.cacheTtl } : {}),
     homeDir: dir,
+    ...(options.demo ? { demo: { project: await realpath(project) } } : {}),
   })
   started = host
   let stopped = false

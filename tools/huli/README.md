@@ -3599,6 +3599,151 @@ describes it, the pairing without a code and its threat model.
   `mobile/src/components/AccountComputers.tsx`. Hosted web client:
   `src/renderer/src/web/hosted/account-pairing.tsx`.
 
+## Review demo computer
+
+App Review has no computer to pair the phone app with, so oracle-relay runs one for it: the daemon
+in demo mode (`KITE_DEMO=1`), as the systemd service `kite-demo` under the user `kitedemo`, with
+the fake agent alone and a project, `kite-demo-app`, that goes back to its seed every night. A
+reviewer signs in to the dedicated Kite Cloud account `kite-demo` on the phone, scans the demo
+code from the review notes and is in at once, with nobody asked; two sessions already show some
+work, and every message plays a scripted turn (a thought, a file read, an edit with its diff, a
+command with its output, sometimes a request to allow it, a reply). The relay joins a phone to a
+computer only for a token of the computer's own account, so the reviewer signs in to the demo
+account; the daemon signs in to it too, never the owner's account.
+
+**What a demo device may do, and how each part refuses the rest.** One list,
+`src/shared/remote/demo.ts`, checked three times so that one part that misbehaves cannot widen it:
+by the remote host before a request leaves it (`demoRefuses` in `src/remote-host/server.ts`), by
+the agent host (`src/agent-host/demo.ts` through `PortHub`'s `deviceRefuses`) and, for the owner's
+calls beyond sessions, by the daemon (`admin` in `src/daemon/daemon.ts`). A demo device may list
+and open sessions, start them with the fake agent in the demo project alone (no worktree, manager,
+sandbox, profile or role), send text and pictures (no file, terminal, page, session or plugin
+references, no Kite commands), queue, cancel, answer the agent's requests, rename, pin, archive or
+delete sessions, restore from the recycle bin, read the demo project's files and git status, read
+artifacts and the slash commands, and read `settings.get`, `host.info` and `themes.get`.
+Everything else is refused with `forbidden`, among it:
+
+| Refused                                                                     | How                                                                                                                                                                                                                                                                                                                                                     |
+| --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Terminals, shells, `sessions.runCommand`, `terminalCommand`, worktree setup | no terminal host ever starts (`Hosts.openTerminal`, `terminalCall`), `remote.terminal` held off, the remote host's `terminals.*` and the CLI's `terminal on` refused                                                                                                                                                                                    |
+| Computer use, the browser, mobile devices                                   | `computerUse.enabled` held off; the daemon answers browser calls unavailable as always; no device host starts; `devices.*` refused                                                                                                                                                                                                                      |
+| MCP servers, plugins, the Marketplace, skills, web reader, chat bridges     | no Kite MCP server for the fake agent (`mcp.kettu.off`), `marketplace.mcp` held empty, plugins never start (`host:plugin-host` ignored, `plugins.start` skipped), every optional feature held off, `market.*`, `plugins.*`, `webReader.*`, `bots.*` refused, the daemon's MCP and plugin installs not wired                                             |
+| Routines, webhooks, GitHub flow, tasks and workflows that run agents        | the scheduler never turns on, GitHub is never read, `routines.*`, `tasks.*`, `github.*` refused                                                                                                                                                                                                                                                         |
+| Other agents, harness installs, `npm`, downloads                            | the catalog holds the fake agent alone (`buildCatalog(…, demo)`), so nothing is detected, installed or run; update checks, registry reads, limit reads and first-start detection are skipped; `agents.install`/`setApiKey`/… refused                                                                                                                    |
+| Files outside the demo project                                              | every path-taking request must name the demo project (`projectPath`), `projects.add`/`create`/`clone`, `paths.*`, `files.readAgentFile` refused; the agent host still checks paths stay inside                                                                                                                                                          |
+| Writing files, git push, `gh`                                               | `files.write`/`create`/`rename`/`delete`/`upload`, every git write and `git.tools` refused; the fake agent writes nothing in demo mode                                                                                                                                                                                                                  |
+| Port forwards, dev server previews, artifact frames                         | `ports.*`, `forward.open` (closes the connection), `preview.*`, `artifacts.*Frame` refused; no direct listener but on 127.0.0.1 for a local check; no SSH channel listener                                                                                                                                                                              |
+| Settings changes, remote updates, pairing others, other devices' names      | all `settings.*`, `updates.*`, `remote.*`, `sharing.*`, `diagnostics.*` admin calls refused; the agent's settings tool unanswered; the settings held in place on every change (`holdDemoSettings`, and the daemon refuses to start when they do not hold); `remote.changed`/`deviceJoined` events and the "device joined" push never reach demo devices |
+| Discovery, own relay, `kettu relay use`, `direct web`                       | `discoverable` and `ownRelayEnabled` held off; the CLI's `direct port/add/remove/web`, `relay use/set`, `ssh-setup` and `requests add` refused                                                                                                                                                                                                          |
+
+The fake agent (`FAKE_AGENT_DEMO=1`) plays `demo-turn` (`tools/fake-agent/demo.ts`) for every
+prompt, slash commands and flags included, so no prompt reaches a scenario that writes, runs long
+or calls Kite's tools; its stories read and edit the seed's files (`demo-project.ts`, kept in step
+by a test).
+
+**Pairing.** The demo code is a normal pairing link (`huli.invalid/pair#…`, version 2: the host's
+key, a 32-byte secret, the relay id and the relay's own origin) whose secret lives in
+`/var/lib/kite-demo/demo/pairing.key` (0600), made on the first start and never in the repository.
+`DemoPairing` (`src/remote-host/demo-pairing.ts`) takes a first message that decrypts as Noise
+IKpsk1 with it, before the owner's own code, so a demo try spends none of the owner's code's
+attempts. A device whose secret checks out is added under the name its hello gives, without a
+question. Limits: 10 new devices in 10 minutes, 60 a day, 4 pairing at once (in memory, so a
+restart starts them afresh); at most 20 demo devices, a 21st letting go the one used least
+recently that is away, or turned away (`busy`) while all 20 are connected; each device is forgotten
+14 days after it paired (the hourly sweep). `KITE_DEMO_MAX_DEVICES` and `KITE_DEMO_DEVICE_DAYS`
+change the cap and the days. A wrong secret is refused like any stranger's handshake.
+
+**Account and sign-in.** An invite of Huli Cloud's own CLI makes the account `kite-demo` with a
+password alone (`kettu demo register` posts the sign-up form, `src/daemon/password-sign-in.ts`).
+The password is made on the server into `/etc/kite-demo/password` (root, 0600); systemd hands the
+service a copy (`LoadCredential`, `$CREDENTIALS_DIRECTORY/password`) and the daemon signs itself in
+with it (`DemoSignIn`): it asks for a device code and confirms it on the service's own `/web/login`
+and `/device` pages, as a person would, so the sign-in is the daemon's own (`kettu-daemon`), may put
+a host on the relay and refreshes like `kettu login`'s. Signed out later (its sign-in revoked), it
+signs in again, after a minute and doubling to an hour, an hour after a wrong password. Nothing
+logs or prints the password; the daemon's hosts get neither it nor its path. `kettu login
+--username <name> --password-file <file|->` does the same by hand. The same password is what App
+Review signs in with on the phone, so it goes into App Store Connect's sign-in fields.
+
+**Network.** No port opens. The daemon reaches Huli Cloud through nginx on this server's loopback:
+the sandbox's `/etc/hosts` (`/etc/kite-demo/hosts`, bound over the real one) names
+`huli.132-145-200-0.sslip.io` 127.0.0.1, so the relay, the account service and the push gateway
+are reached at 127.0.0.1:443 under their own name and certificate, and `IPAddressAllow=localhost`
+keeps everything else out. A plain `http://127.0.0.1:3010` relay URL would not do: a host signs
+the relay's origin when it signs in (`signInText`), the relay checks it against `HULI_ORIGIN`, and
+the pairing link would hand phones that URL.
+
+**Files.** `tools/huli/demo/`: `build-demo.ps1` (Windows, like `deploy-cloud.ps1`: a copy of HEAD,
+rebranded, the daemon bundle and the fake agent in `out/demo-deploy/kite-demo.tar.gz`, `-Deploy`
+to upload and install), `install-demo.sh`, `kite-demo.service` (kitedemo, `NoNewPrivileges`,
+`ProtectSystem=strict`, `ProtectHome`, `PrivateTmp`, `PrivateDevices`, `ReadWritePaths` the data
+folder alone, Huli Cloud's data and secrets inaccessible, no capabilities, `@system-service`
+syscalls, `AF_UNIX AF_INET AF_INET6 AF_NETLINK`, loopback only, `MemoryMax=1G`, `CPUQuota=100%`,
+`TasksMax=256`), `kite-demo-reset.service` and `.timer` (every night at 10:00 UTC), `hosts`, and
+`kite-demo`, the admin command in `/usr/local/sbin`. On the server: `/opt/kite-demo` (program,
+`.prev` the one before), `/var/lib/kite-demo` (data, kitedemo's, 0700), `/etc/kite-demo` (hosts,
+password). It runs on Huli Cloud's Node.js 24 (`/opt/huli-cloud/node`).
+
+**Deploy** (owner, from the checkout on Windows, Huli Cloud already installed):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\huli\demo\build-demo.ps1 -Deploy
+```
+
+Then once, on the server, the account and the code:
+
+```bash
+sudo -u huli env HULI_DATA_DIR=/var/lib/huli-cloud /opt/huli-cloud/node/bin/node \
+  /opt/huli-cloud/huli-cloud.mjs user invite --days 1    # prints the invite once
+sudo kite-demo account     # paste the invite; makes kite-demo with /etc/kite-demo/password
+sudo kite-demo status      # "Account: signed in as kite-demo", the relay connected
+sudo kite-demo code        # the QR code, the link, and ~/kite-demo-qr.png
+sudo cat /etc/kite-demo/password   # for App Store Connect's sign-in fields only
+```
+
+and from Windows `scp oracle-relay:kite-demo-qr.png .` for the review notes' attachment. Record the
+deploy in the ops log: what was installed, the user, the units, the paths and how to undo it.
+
+**Run it.**
+
+- Check: `sudo kite-demo status` (the service, `kettu status`, the paired phones, the timer);
+  `sudo kite-demo logs --since 1h` or `journalctl -u kite-demo`; a phone signed in to `kite-demo`
+  scanning the code. `systemd-analyze security kite-demo` rates the sandbox (1.4 when checked).
+- Rotate the code (it leaked, or before a new review): `sudo kite-demo rotate` prints the new one
+  and writes the PNG; the old one takes no device from then on; `--forget` also unpairs every
+  phone. Update the review notes with the new QR code.
+- Reset now: `sudo kite-demo reset` (stop, `kettu demo reset`, start; the start seeds the two
+  sessions). It keeps `remote/` (identity, relay key, paired devices, sign-in), `settings.json`,
+  `logs/` and the code, and removes everything else: sessions, threads, attachments, artifacts, the
+  recycle bin and the project's changes.
+- Take it down: `sudo systemctl disable --now kite-demo kite-demo-reset.timer`. Remove it:
+  also `rm /etc/systemd/system/kite-demo*.{service,timer} /usr/local/sbin/kite-demo`,
+  `rm -r /opt/kite-demo /opt/kite-demo.prev /etc/kite-demo /var/lib/kite-demo`, `userdel kitedemo`,
+  `systemctl daemon-reload`, and remove the account (`huli-cloud.mjs user remove kite-demo`, run as in cloud/README.md).
+
+**Review notes** (App Store Connect › TestFlight › Test Information › Beta App Review; attach the
+QR code PNG, and put `kite-demo` and its password in the sign-in fields):
+
+> Kite is a companion app for the Kite desktop app, which runs AI coding agents on a person's own
+> computer: the phone shows that computer's coding sessions, sends it messages and approves what
+> the agent asks to do. Since you have no computer to pair with, we run a demo computer for you.
+> On the first screen, tap 用 Kite Cloud 账号登录 (Sign in with Kite Cloud account) and sign in
+> with the demo account below, then tap 扫描二维码 (Scan QR code) and scan the attached QR code (or
+> tap 改用配对链接 and paste the link below); it connects at once. Open one of the sessions in the
+> kite-demo-app project, or start a new one, and send a message such as "Fix the date bug" or "Add
+> a greeting". The agent on the demo computer is a scripted demo agent, not a real AI model: it
+> shows its reasoning, reads a file, edits it, runs a command (sometimes asking you to allow it)
+> and replies. Nothing runs for real, and the demo resets every night.
+
+**Check by hand without the server** (WSL, Node.js 24): the end-to-end scripts of this change ran
+the built daemon in demo mode on 127.0.0.1 alone (`KITE_DEMO_LOOPBACK_PORT`) with every service URL
+on a closed port, and against a local Huli Cloud (`cloud/dist/huli-cloud.mjs serve` on
+127.0.0.1): a Node.js phone paired with the demo code with nobody asked, played turns, answered the
+agent's request, was refused every request above, and a rotated code and a reset behaved as said.
+Tests: `src/shared/remote/demo.test.ts`, `src/remote-host/demo.test.ts`,
+`src/agent-host/demo-host.test.ts`, `src/daemon/demo.test.ts`, `cloud/test/demo-account.test.ts`,
+`tools/fake-agent/demo.test.ts`.
+
 ## Workflows
 
 Only the `huli-*` workflows run here. Kettu's own (`ci.yml`, `docker.yml`, `issue-closed.yml`,

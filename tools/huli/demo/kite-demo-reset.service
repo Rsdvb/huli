@@ -1,0 +1,12 @@
+# Puts the review demo back as it starts (tools/huli/README.md, Review demo computer): stops it,
+# removes its sessions and the project's changes as kitedemo, and starts it, which seeds the
+# sessions again. Paired phones, the code and the sign-in stay. kite-demo-reset.timer runs it
+# every night; `sudo kite-demo reset` runs it now.
+
+[Unit]
+Description=Reset the Kite review demo computer to its seed
+After=kite-demo.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/kite-demo reset

@@ -9,6 +9,7 @@ import {
   AccountServiceError,
   DAEMON_CLIENT,
   type AccountApi,
+  type AccountFetch,
   type ClientInfo,
   type Me,
   type TokenSet,
@@ -21,9 +22,12 @@ import {
   writeAccount,
   type StoredAccount,
 } from '../main/account/store'
+import { signInWithPassword } from './password-sign-in'
 
 export interface AccountCommandDeps {
   api: AccountApi
+  /** Huli: the same fetch the api uses, for the service's own pages. */
+  fetch: AccountFetch
   file: string
   cipher: IdentityCipher
   clientInfo: () => Promise<ClientInfo>
@@ -164,4 +168,49 @@ export async function logout(deps: AccountCommandDeps): Promise<number> {
       : `Signed out here. To end the sign-in at the service too, sign this computer out on your account page.\n`,
   )
   return ended ? 0 : 1
+}
+
+/**
+ * Huli: `kettu login --username <name> --password-file <file>`: signs in as an account without
+ * two-step verification, confirming the device code itself with its password, as the review demo
+ * computer does unattended; 0 once signed in, 1 when it was refused.
+ */
+export async function passwordLogin(
+  deps: AccountCommandDeps & { username: string; password: string },
+): Promise<number> {
+  const existing = await readAccount(deps.file, deps.error)
+  if (existing) {
+    deps.write(
+      `Already signed in as ${existing.profile.email}. To use another account, run kettu logout first.\n`,
+    )
+    return 0
+  }
+  let tokens: TokenSet
+  try {
+    tokens = await signInWithPassword({
+      api: deps.api,
+      fetch: deps.fetch,
+      username: deps.username,
+      password: deps.password,
+      clientInfo: await deps.clientInfo(),
+      ...(deps.wait ? { wait: (ms: number) => deps.wait!(ms, deps.signal) } : {}),
+    })
+  } catch (error) {
+    deps.error(`Could not sign in as ${deps.username}: ${message(error)}`)
+    return 1
+  }
+  try {
+    const me = await deps.api.me(tokens.accessToken)
+    await writeAccount(deps.file, {
+      profile: me.account,
+      subscription: me.subscription,
+      ...(await sealToken(tokens.refreshToken, deps.cipher)),
+    })
+    deps.write(`Signed in as ${me.account.email}.\n`)
+    return 0
+  } catch (error) {
+    await deps.api.revoke(DAEMON_CLIENT, tokens.refreshToken).catch(() => undefined)
+    deps.error(`Could not finish signing in: ${message(error)}`)
+    return 1
+  }
 }
