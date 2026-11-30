@@ -376,8 +376,12 @@ export {
   VTCODE,
 }
 
-/** The catalog; the fake agent exists only when main passes its path. */
-export function buildCatalog(fakeAgentPath: string | null): AgentDefinition[] {
+/**
+ * The catalog; the fake agent exists only when main passes its path. Huli: the review demo
+ * computer's holds the fake agent alone, so no other harness is ever found, installed or run.
+ */
+export function buildCatalog(fakeAgentPath: string | null, demo = false): AgentDefinition[] {
+  if (demo) return fakeAgentPath ? [fakeAgent(fakeAgentPath)] : []
   const catalog = [
     CLAUDE_CODE,
     CODEX,

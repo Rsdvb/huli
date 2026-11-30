@@ -155,6 +155,9 @@ export type MainToHost =
       userAgent?: string
       // The currently signed-in Kettu account id when Kettu's services are on; null when signed out.
       accountId?: string | null
+      // Huli: the review demo computer's project, which its paired devices are kept to; only the
+      // daemon in demo mode sends it (tools/huli/README.md, Review demo computer).
+      demo?: { project: string }
     }
   | { type: 'host:connect'; windowId: number } // the port travels in the transfer list
   // A paired device's session, which may do less than a window. In the desktop app the port

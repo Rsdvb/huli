@@ -161,6 +161,7 @@ import {
   type AgentTimings,
 } from './agents'
 import { buildCatalog, configFolders, type AgentDefinition } from './catalog'
+import { demoRefuses } from './demo'
 import { MAIN_BROWSER_SOURCE, SessionBrowserTabs } from './browser-tabs'
 import {
   answerOf,
@@ -602,6 +603,11 @@ export interface HostOptions {
   userAgent?: string
   /** Initial active Kettu account id for artifact ownership and isolation; null when signed out. */
   accountId?: string | null
+  /**
+   * Huli: the review demo computer (tools/huli/README.md): the fake agent alone, paired devices
+   * kept to the demo list and its project, and nothing started that reaches beyond them.
+   */
+  demo?: { project: string } | null
 }
 
 /** What the desktop app gives the host for computer use. */
@@ -1089,7 +1095,7 @@ export class AgentHost {
       ...(options.resolveEnv ? { resolve: options.resolveEnv } : {}),
       ...(options.probeNode ? { probe: options.probeNode } : {}),
     })
-    const catalog = buildCatalog(options.fakeAgentPath)
+    const catalog = buildCatalog(options.fakeAgentPath, options.demo != null)
     this.catalog = catalog
     this.env.setProxy(options.settings.proxy)
     this.env.setConfigFolders(configFolders(catalog, options.settings))
@@ -3128,11 +3134,13 @@ export class AgentHost {
       send: (portId, event) => this.hub.send([portId], event),
       servicePort: () => this.artifactService.listeningPort,
     })
+    const demo = options.demo ?? null
     this.hub = new PortHub({
       handlers: this.gatedHandlers(this.handlers()),
       validators: createValidators(platform),
       closed: (portId) => this.portClosed(portId),
       log,
+      ...(demo ? { deviceRefuses: demoRefuses(demo.project) } : {}),
     })
     this.projects.onChange((projects, noProject) => {
       this.broadcast({ type: 'projects.changed', projects, noProject })
@@ -3234,15 +3242,20 @@ export class AgentHost {
     host.agents.restoreRegistry(listing)
     host.agents.restoreManifest(manifest)
     host.agents.restoreUpdates(updates)
-    host.routines.setOn(host.featureOn('routines'))
-    // Huli: reads GitHub only for what a session or a routine turned on.
-    host.routineTriggersChanged()
-    void host.githubFlow.refresh()
-    void host.marketSkills.sync()
-    host.plugins.start()
-    host.lastPluginTools = JSON.stringify(host.plugins.tools())
-    await host.pluginScripts.sync(host.plugins.scripts())
-    void host.pluginThemes.sync()
+    // Huli: the review demo computer starts nothing that runs on its own or reaches the network:
+    // no routines, GitHub reads, Marketplace sync, plugins, agents' network or update checks.
+    const demo = options.demo != null
+    host.routines.setOn(!demo && host.featureOn('routines'))
+    if (!demo) {
+      // Huli: reads GitHub only for what a session or a routine turned on.
+      host.routineTriggersChanged()
+      void host.githubFlow.refresh()
+      void host.marketSkills.sync()
+      host.plugins.start()
+      host.lastPluginTools = JSON.stringify(host.plugins.tools())
+      await host.pluginScripts.sync(host.plugins.scripts())
+      void host.pluginThemes.sync()
+    }
     host.sendFolders()
     const worktreesChecked = host.sessions.checkWorktrees()
     host.usage.start()
@@ -3259,20 +3272,23 @@ export class AgentHost {
     // Huli: the recycle bin's one timer purges deleted artifacts with the rest.
     host.recycleBin.start()
     host.idleRelease.start()
-    host.nodeProxy.start()
+    if (!demo) host.nodeProxy.start()
     options.send({ type: 'host:service-port', port: host.artifactService.listeningPort })
     await host.writeConnect()
     options.send({ type: 'host:ready' })
-    // Rewrites the bridge's path in agents' files when the app moved, and catches up on changes.
-    void host.mcpTerminal.sync()
     void host.trees.stopLeftovers()
-    // Huli: harness installs an uninstall or update moved aside that a quit left undeleted.
-    void host.agents.sweepTrash()
-    host.agents.startLimitReads()
-    host.agents.startSignInEndReads()
-    void host.agents.removeAntigravityUsageServer()
+    if (!demo) {
+      // Rewrites the bridge's path in agents' files when the app moved, and catches up on changes.
+      void host.mcpTerminal.sync()
+      // Huli: harness installs an uninstall or update moved aside that a quit left undeleted.
+      void host.agents.sweepTrash()
+      host.agents.startLimitReads()
+      host.agents.startSignInEndReads()
+      void host.agents.removeAntigravityUsageServer()
+    }
     const agentsDetected = host.agents.detectAll()
     void agentsDetected.then(() => {
+      if (demo) return
       host.agents.scheduleUpdateChecks()
       host.agents.scheduleRegistryReads()
       host.firstStart()

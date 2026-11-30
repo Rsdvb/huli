@@ -44,6 +44,12 @@ export interface PortHubDeps {
   /** A port closed: its watches and retains go with it. */
   closed(portId: string): void
   log(level: 'info' | 'warn' | 'error', message: string): void
+  /**
+   * Huli: whether a paired device is refused this request beyond what every host refuses, as the
+   * review demo computer refuses whatever is not on its list; `id` is negative for the remote
+   * host's own requests on the device's port.
+   */
+  deviceRefuses?(method: string, params: unknown, id: number): boolean
 }
 
 const METHODS: ReadonlySet<string> = new Set(HOST_METHODS)
@@ -375,7 +381,11 @@ export class PortHub {
       return
     }
     const device = this.devices.get(portId)
-    if (device && forbiddenToDevices(method, message.params)) {
+    if (
+      device &&
+      (forbiddenToDevices(method, message.params) ||
+        this.deps.deviceRefuses?.(method, message.params, id) === true)
+    ) {
       this.deps.log('warn', `Device ${device.id} asked for ${method}, which devices may not call`)
       reply({
         type: 'error',
