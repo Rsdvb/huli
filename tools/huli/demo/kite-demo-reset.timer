@@ -1,0 +1,13 @@
+# Every night at 10:00 UTC (02:00 or 03:00 in California, where App Review mostly works; 18:00 in
+# Beijing), the review demo goes back to its seed (kite-demo-reset.service).
+
+[Unit]
+Description=Reset the Kite review demo computer every night
+
+[Timer]
+OnCalendar=*-*-* 10:00:00 UTC
+Persistent=true
+RandomizedDelaySec=300
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,6 @@
+# The review demo daemon's /etc/hosts inside its sandbox (kite-demo.service): Huli Cloud's own
+# name points at this server's loopback, where nginx serves it, so the daemon reaches the relay,
+# the account service and the push gateway without leaving the loopback the sandbox allows.
+127.0.0.1 localhost
+::1 localhost
+127.0.0.1 huli.132-145-200-0.sslip.io
