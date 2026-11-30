@@ -21,7 +21,7 @@ import type { PortChannel } from '@shared/port-channel'
 import { isPortError, type PortError } from '@shared/port-rpc'
 import type { ActivityActor, NewActivity } from '@shared/remote/activity'
 import { forbiddenToDevices, namesUploadFile } from '@shared/remote/allow-list'
-import { demoAllows, demoAllowsAdmin, demoAllowsRemote } from '@shared/remote/demo'
+import { demoAllows, demoAllowsAdmin, demoAllowsEvent, demoAllowsRemote } from '@shared/remote/demo'
 import { isPort, parsePortFolders, type ListeningPort } from '@shared/port-forwards'
 import {
   isPreviewPort,
@@ -506,6 +506,8 @@ export class RemoteServer {
 
   /** Tells the owner's devices something of the host: every one but `except`, or only `deviceId`. */
   adminEvent(event: HostAdminEvent, deviceId: string | null, except?: string): void {
+    // Huli: a demo device hears nothing of the other devices.
+    if (this.options.demo && !demoAllowsEvent(event.type)) return
     for (const session of this.sessions) {
       if (except !== undefined && session.device.id === except) continue
       if (deviceId === null || session.device.id === deviceId) session.adminEvent(event)

@@ -38,7 +38,7 @@ import {
   type JoinedDevice,
   type JoinedVia,
 } from '@shared/remote/host-admin'
-import type { DemoInit } from '@shared/remote/demo'
+import { demoAllowsEvent, type DemoInit } from '@shared/remote/demo'
 import { isPairingState, type PairingState } from '@shared/remote/pairing'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
 import { relayReport, type RelayReport, type RemoteStatus } from '@shared/remote/status'
@@ -702,6 +702,8 @@ export class Hosts {
 
   /** Tells the owner's devices something of the host: every one but `except`, or only `deviceId`. */
   adminEvent(event: HostAdminEvent, deviceId: string | null, except?: string): void {
+    // Huli: a demo device hears nothing of the other devices.
+    if (this.options.demo && !demoAllowsEvent(event.type)) return
     this.remote.post({
       type: 'remote-host:admin-event',
       event,

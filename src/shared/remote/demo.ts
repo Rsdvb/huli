@@ -198,3 +198,13 @@ const DEMO_REMOTE: ReadonlySet<string> = new Set([
 export function demoAllowsRemote(method: string): boolean {
   return DEMO_REMOTE.has(method)
 }
+
+/**
+ * What the host tells a demo device of itself unasked: its settings and themes. Not the paired
+ * devices, their pairing or joining, which would show one reviewer the names of the others'.
+ */
+const DEMO_EVENTS: ReadonlySet<string> = new Set(['settings.changed', 'themes.changed'])
+
+export function demoAllowsEvent(type: string): boolean {
+  return DEMO_EVENTS.has(type)
+}

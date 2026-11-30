@@ -339,6 +339,22 @@ describe("Huli: a demo device's requests", () => {
     ])
   })
 
+  it('hear nothing of the other devices, which would name the other reviewers', async () => {
+    const t = await setup()
+    const phone = await t.pairWith(t.secret, await generateKeyPair())
+    await phone.first
+    const other = { id: 'f'.repeat(32), name: "Ada's iPhone" }
+    t.server.adminEvent({ type: 'remote.deviceJoined', device: other, via: 'code' }, null)
+    t.server.adminEvent({ type: 'settings.changed', settings: {} } as never, null)
+    const events = () =>
+      phone.messages.flatMap((message) => {
+        const { type, event } = message as { type?: string; event?: { type: string } }
+        return type === 'event' && event ? [event.type] : []
+      })
+    await expect.poll(events).toContain('settings.changed')
+    expect(events()).not.toContain('remote.deviceJoined')
+  })
+
   it('opens no port forward to the computer', async () => {
     const t = await setup()
     const phone = await t.pairWith(t.secret, await generateKeyPair())

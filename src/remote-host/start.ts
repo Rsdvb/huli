@@ -380,7 +380,8 @@ export function startRemoteHost(
       joined: (device, via) => {
         const { id, name, platform } = device
         send({ type: 'remote-host:device-joined', device: { id, name, platform }, via })
-        notifications?.deviceJoined(device)
+        // Huli: the demo's reviewers are not told of each other's phones.
+        if (!demo) notifications?.deviceJoined(device)
       },
       account: () => account,
       regions: {
