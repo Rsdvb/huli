@@ -57,6 +57,7 @@ import type { DirectSettings } from '@shared/settings'
 import type { LogFn } from '../agent-host/storage'
 import { ActivityLog } from './activity'
 import { HostClient } from './client'
+import { DemoPairing } from './demo-pairing'
 import { DeviceStore } from './devices'
 import { DiscoveryRequests } from './discovery'
 import { DirectListener } from './direct'
@@ -145,6 +146,8 @@ interface Serving {
   ownHost(): ReverseHost | null
   /** Sends the first status and every change after it. */
   report(): void
+  /** Huli: the review demo computer's code; null on every other host. */
+  demo: DemoPairing | null
 }
 
 interface ServeOptions {
@@ -155,6 +158,13 @@ interface ServeOptions {
 }
 
 type Init = Extract<MainToRemoteHost, { type: 'remote-host:init' }>
+
+/** Huli: the demo code's secret, as main sent it in base64, or null when it is not 32 bytes. */
+function demoSecret(value: unknown): Uint8Array | null {
+  if (typeof value !== 'string') return null
+  const bytes = new Uint8Array(Buffer.from(value, 'base64'))
+  return bytes.length === 32 ? bytes : null
+}
 
 /** Huli: the ids of the features turned off, as main sent them; nothing else. */
 function offList(value: unknown): string[] {
@@ -335,12 +345,25 @@ export function startRemoteHost(
     const changed = (): void => {
       if (ready) send({ type: 'remote-host:status', status: status() })
     }
+    // Huli: the review demo computer's code, kept to its project.
+    const demoInit = init!.demo
+    const secret = demoSecret(demoInit?.secret)
+    const demo =
+      demoInit && secret && typeof demoInit.project === 'string'
+        ? new DemoPairing({
+            secret,
+            maxDevices: demoInit.maxDevices,
+            deviceDays: demoInit.deviceDays,
+          })
+        : null
+    if (demoInit && !demo) log('error', 'The demo code is not valid; no device can pair with it')
     const server: RemoteServer = new RemoteServer({
       staticKey,
       devices,
       activity,
       pairing,
       discovery,
+      ...(demo && demoInit ? { demo: { pairing: demo, project: demoInit.project } } : {}),
       host: { name: hostName, platform, version: appVersion },
       uploads,
       openAgentPort: (device) => deps.openAgentPort(device),
@@ -474,12 +497,21 @@ export function startRemoteHost(
       })
       return ownHost
     })
-    const direct = new DirectListener({ server, changed, log, webRoot: init!.webRoot ?? null })
+    const direct = new DirectListener({
+      server,
+      changed,
+      log,
+      webRoot: init!.webRoot ?? null,
+      // Huli: the demo computer listens on its loopback alone, and only for a local check, so
+      // it names no address of its interfaces.
+      ...(demoInit ? { host: '127.0.0.1', interfaces: () => ({}) } : {}),
+    })
     // Ready once direct connections listen or have failed, so the first status says which.
-    await direct.apply(options.direct)
+    await direct.apply(demoInit && !demoInit.loopback ? undefined : options.direct)
     const sshPort = init!.sshPort
+    // Huli: nor does the demo computer take channels through SSH.
     const loopback =
-      sshPort === undefined ? null : await LoopbackListener.start(server, sshPort, log)
+      sshPort === undefined || demoInit ? null : await LoopbackListener.start(server, sshPort, log)
     server.startSweeping()
     relay.set(relayEnabled && relayUrl !== null, relayCredential())
     ownSwitch.set(ownRelay !== null, ownRelay?.key ?? null)
@@ -518,6 +550,7 @@ export function startRemoteHost(
       discovery,
       ownHost,
       report,
+      demo,
     }
     live = started
     applyDiscovery(started)
@@ -602,10 +635,36 @@ export function startRemoteHost(
     }
   }
 
+  /**
+   * Huli: the demo code's link: the host's key, the secret, the main relay while it is used, and
+   * the loopback address for a local check. The relay's own origin rather than its regions', so
+   * that the link printed once goes on working.
+   */
+  function demoLink({ demo, server, direct, relayId }: Serving): string | null {
+    if (!demo) return null
+    const status = direct.status
+    const addresses =
+      init?.demo?.loopback && status.state === 'listening'
+        ? [{ host: '127.0.0.1', port: status.port }]
+        : []
+    const relay =
+      relayEnabled && relayId && relayUrl && relayCredential()
+        ? { id: relayId, urls: [relayUrl] }
+        : null
+    // A link with no way in would only fail on the phone.
+    if (!relay && addresses.length === 0) return null
+    return demo.link(server.options.staticKey.publicKey, addresses, relay)
+  }
+
   /** Takes discovery requests while discoverable on the official Kettu relay and signed in. */
   function applyDiscovery({ discovery, relay }: Serving): void {
+    // Huli: the demo computer takes devices by its code alone.
     discovery.setEnabled(
-      discoverable && relay.current !== null && relayEnabled && relayCredential() !== null,
+      !init?.demo &&
+        discoverable &&
+        relay.current !== null &&
+        relayEnabled &&
+        relayCredential() !== null,
     )
     relay.current?.profileChanged()
   }
@@ -707,7 +766,7 @@ export function startRemoteHost(
   async function begin(message: Init): Promise<void> {
     init = message
     hostName = message.hostName
-    terminal = message.terminal === true
+    terminal = message.terminal === true && !message.demo
     featuresOff = offList(message.featuresOff)
     if (typeof message.push === 'string') pushUrl = message.push
     waiting = parseWaiting(message.waiting) ?? {}
@@ -883,7 +942,9 @@ export function startRemoteHost(
         }
         break
       case 'remote-host:direct':
-        withServing(({ direct }) => direct.apply(message.direct))
+        withServing(({ direct }) =>
+          direct.apply(init?.demo && !init.demo.loopback ? undefined : message.direct),
+        )
         break
       case 'remote-host:relay': {
         const own = message.own === undefined ? ownRelay : ownOf(message.own)
@@ -970,6 +1031,27 @@ export function startRemoteHost(
         withRunning(() => client?.accountChanged())
         break
       }
+      case 'remote-host:demo-link': {
+        const { requestId } = message
+        if (!Number.isSafeInteger(requestId)) break
+        const reply = (link: string | null): void =>
+          send({ type: 'remote-host:demo-link', requestId, link })
+        const answered = withServing(
+          (current) => reply(demoLink(current)),
+          () => reply(null),
+        )
+        if (!answered) reply(null)
+        break
+      }
+      case 'remote-host:demo-secret': {
+        const secret = demoSecret(message.secret)
+        if (!secret) {
+          log('error', 'The new demo code is not valid; the one before stays')
+          break
+        }
+        withServing(({ demo }) => demo?.setSecret(secret))
+        break
+      }
       case 'remote-host:relay-retry':
         withServing(({ relay, ownSwitch }) => {
           relay.current?.retry()
@@ -1015,7 +1097,8 @@ export function startRemoteHost(
         break
       }
       case 'remote-host:terminal': {
-        const allowed = message.allowed === true
+        // Huli: the demo computer has no terminal for its devices, whatever it is told.
+        const allowed = message.allowed === true && !init?.demo
         terminal = allowed
         withServing(({ server: s }) => s.setTerminal(allowed))
         break

@@ -2011,10 +2011,10 @@ class DeviceSession {
     if (!demo) return false
     if (isHostAdminMethod(method)) return !demoAllowsAdmin(method)
     if (
-      isTerminalMethod(method) ||
-      isDeviceMethod(method) ||
+      method.startsWith('ports.') ||
       REMOTE_HOST_OWN.has(method) ||
-      method.startsWith('ports.')
+      isTerminalMethod(method) ||
+      isDeviceMethod(method)
     ) {
       return !demoAllowsRemote(method)
     }

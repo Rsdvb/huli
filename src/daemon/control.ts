@@ -160,6 +160,18 @@ export interface ControlCalls {
   'verbose.set': { params: { on: boolean }; result: { until: number | null } }
   /** Reads the account file again, as after `kettu login` or `kettu logout` changed it. */
   'account.reload': { params: undefined; result: null }
+  /** Huli: the review demo computer's code, as its QR code carries it; null while it cannot. */
+  'demo.link': { params: undefined; result: DemoLink }
+  /** Huli: a new demo code in place of the old one; `forget` also removes every paired device. */
+  'demo.rotate': { params: { forget: boolean }; result: DemoLink & { forgotten: number } }
+}
+
+/** Huli: the demo code's link, null while the demo does not serve or reach its relay. */
+export interface DemoLink {
+  link: string | null
+  /** Paired demo devices now, and how many the code keeps. */
+  devices: number
+  maxDevices: number
 }
 
 export interface TerminalReport {
@@ -192,7 +204,13 @@ type Params<M extends ControlMethod> = ControlCalls[M]['params']
 type Result<M extends ControlMethod> = ControlCalls[M]['result']
 
 export type ControlErrorCode =
-  'unknown_method' | 'invalid_params' | 'not_found' | 'unavailable' | 'internal'
+  | 'unknown_method'
+  | 'invalid_params'
+  | 'not_found'
+  | 'unavailable'
+  | 'internal'
+  // Huli: what the review demo computer refuses.
+  | 'forbidden'
 
 export class ControlError extends Error {
   constructor(
@@ -364,6 +382,14 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     const { on } = record(raw)
     if (typeof on !== 'boolean') throw new ControlError('invalid_params', 'on must be a boolean')
     return { on }
+  },
+  'demo.link': none,
+  'demo.rotate': (raw) => {
+    const { forget } = record(raw)
+    if (typeof forget !== 'boolean') {
+      throw new ControlError('invalid_params', 'forget must be a boolean')
+    }
+    return { forget }
   },
 }
 

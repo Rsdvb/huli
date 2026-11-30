@@ -38,6 +38,7 @@ import {
   type JoinedDevice,
   type JoinedVia,
 } from '@shared/remote/host-admin'
+import type { DemoInit } from '@shared/remote/demo'
 import { isPairingState, type PairingState } from '@shared/remote/pairing'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
 import { relayReport, type RelayReport, type RemoteStatus } from '@shared/remote/status'
@@ -58,6 +59,7 @@ import {
   type SettingsSection,
 } from '../main/settings-schema'
 import { ControlError, type DeviceSummary, type HostName, type HostStatus } from './control'
+import { DEMO_FEATURES_OFF } from './demo'
 import { PluginHost } from './plugin-host'
 import { ForkedHost, type HostTimings } from './forked-host'
 import { daemonUserAgent } from './update'
@@ -197,6 +199,11 @@ export interface HostsOptions {
   discoveryChanged?(event: DiscoveryRequestEvent): void
   /** A device that was not paired was added, by any path. */
   deviceJoined?(device: JoinedDevice, via: JoinedVia): void
+  /**
+   * Huli: the review demo computer (tools/huli/README.md): its project and its code. Its devices
+   * get no terminal, mobile devices or plugins, which never start; absent on any other daemon.
+   */
+  demo?: { project: string; init: DemoInit & { project: string; loopback?: boolean } } | null
 }
 
 type AnyHost = ForkedHost<unknown, { type: string }>
@@ -286,6 +293,7 @@ export class Hosts {
         socketPath: socketPath ?? undefined,
         userAgent: daemonUserAgent(options.version, process.platform, process.arch),
         accountId: options.accountId?.() ?? null,
+        ...(options.demo ? { demo: { project: options.demo.project } } : {}),
       }),
       startMessages: () => [
         { type: 'host:market-keys', ...options.marketKeys() },
@@ -427,6 +435,7 @@ export class Hosts {
         progress: this.progress,
         account: this.sentAccount(),
         discoverable: this.initDiscoverable(),
+        ...(options.demo ? { demo: options.demo.init, featuresOff: DEMO_FEATURES_OFF } : {}),
       }),
       shutdownMessage: { type: 'remote-host:shutdown', reason: 'stopping' },
       readyType: 'remote-host:ready',
@@ -739,12 +748,12 @@ export class Hosts {
   private sentDiscoverable: boolean | null = null
 
   private initDiscoverable(): boolean {
-    this.sentDiscoverable = this.settings().remote.discoverable
+    this.sentDiscoverable = this.settings().remote.discoverable && !this.options.demo
     return this.sentDiscoverable
   }
 
   private discoverableChanged(): void {
-    const enabled = this.settings().remote.discoverable
+    const enabled = this.settings().remote.discoverable && !this.options.demo
     if (enabled === this.sentDiscoverable) return
     if (this.remote.post({ type: 'remote-host:discoverable', enabled })) {
       this.sentDiscoverable = enabled
@@ -919,6 +928,10 @@ export class Hosts {
   /** The direct connections as the remote host applies them, held on while no relay is used. */
   private direct(): DirectSettings {
     const { direct, relay, ownRelayEnabled, ownRelay } = this.settings().remote
+    // Huli: the demo computer listens on its loopback for a local check alone, else nowhere.
+    if (this.options.demo) {
+      return { ...direct, enabled: this.options.demo.init.loopback === true, web: false }
+    }
     const relayUsed = (relay && this.options.signedIn()) || (ownRelayEnabled && ownRelay !== null)
     return relayUsed ? direct : { ...direct, enabled: true }
   }
@@ -1009,12 +1022,29 @@ export class Hosts {
   }
 
   private initTerminal(): boolean {
-    this.sentTerminal = this.settings().remote.terminal
+    this.sentTerminal = this.settings().remote.terminal && !this.options.demo
     return this.sentTerminal
+  }
+
+  /** Huli: the demo code's link as the remote host makes it; null while it does not serve. */
+  async demoLink(): Promise<string | null> {
+    if (!this.options.demo) return null
+    const answer = await this.request((requestId) => ({ type: 'remote-host:demo-link', requestId }))
+    return answer?.type === 'remote-host:demo-link' && typeof answer.link === 'string'
+      ? answer.link
+      : null
+  }
+
+  /** Huli: the demo code's new secret: the old one takes no device from now on. */
+  demoRotated(secret: string): void {
+    if (!this.options.demo) return
+    this.options.demo.init = { ...this.options.demo.init, secret }
+    this.remote.post({ type: 'remote-host:demo-secret', secret })
   }
 
   /** Runs an agent's device call on the device host, starting it on the first one. */
   private async deviceCall(callId: number, call: DeviceCall): Promise<void> {
+    if (this.options.demo) return this.refuseDemoCall('device-result', callId)
     try {
       await this.deviceHost.ready()
       if (this.deviceHost.post({ type: 'device-host:call', callId, call })) return
@@ -1045,8 +1075,15 @@ export class Hosts {
     this.agent.post({ type: 'market-result', callId, answer })
   }
 
+  /** Huli: the demo computer starts no device or terminal host for its agent. */
+  private refuseDemoCall(type: 'device-result' | 'terminal-result', callId: number): void {
+    const message = 'The demo computer has no terminal or mobile devices.'
+    this.agent.post({ type, callId, answer: { error: { code: 'unavailable', message } } })
+  }
+
   /** Runs an agent's terminal call on the terminal host, starting it on the first one. */
   private async terminalCall(callId: number, call: TerminalCall): Promise<void> {
+    if (this.options.demo) return this.refuseDemoCall('terminal-result', callId)
     try {
       await this.terminal.ready()
       if (this.terminal.post({ type: 'terminal-host:call', callId, call })) return
@@ -1063,6 +1100,10 @@ export class Hosts {
   /** The device host's socket for a paired device's mobile devices, starting it. */
   private async openDevices(requestId: number): Promise<void> {
     let socketPath: string | null = null
+    if (this.options.demo) {
+      this.remote.post({ type: 'remote-host:device-socket', requestId, socketPath })
+      return
+    }
     try {
       await this.deviceHost.ready()
       socketPath = this.deviceHost.socketPath
@@ -1075,7 +1116,7 @@ export class Hosts {
   /** The terminal host's socket for a device's terminals, starting it; none while not allowed. */
   private async openTerminal(requestId: number): Promise<void> {
     let socketPath: string | null = null
-    if (this.settings().remote.terminal) {
+    if (this.settings().remote.terminal && !this.options.demo) {
       try {
         await this.terminal.ready()
         // Checked again, since it may have been turned off while the terminal host started.
@@ -1186,6 +1227,7 @@ export class Hosts {
         break
       }
       case 'remote-host:activity':
+      case 'remote-host:demo-link':
       case 'remote-host:relay-measured':
       case 'remote-host:reset':
       case 'remote-host:discovery-answer':
@@ -1241,7 +1283,8 @@ export class Hosts {
         }
         break
       case 'host:plugin-host':
-        this.pluginHost.setWanted(message.run === true)
+        // Huli: the demo computer runs no plugins' scripts.
+        this.pluginHost.setWanted(message.run === true && !this.options.demo)
         break
       case 'host:plugin-themes':
         this.options.pluginThemes?.()
