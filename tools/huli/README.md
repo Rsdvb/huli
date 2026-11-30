@@ -676,28 +676,36 @@ deterministic classifier, and the user may have the host answer low ones by itse
   project's tests runs its code, which edits allowed by the agent's own mode (or the edits level)
   may have changed.
 
-### Allowing from Needs you (一键允许)
+### Allowing from the sidebar (一键允许)
 
-The sidebar's 等你处理 (shown once other computers are added) answers plain requests without
-opening their sessions, through the same host requests as the thread's cards, so another
-computer's sessions work alike.
+Every session row of the sidebar (the project tree with its sub-sessions, folders, pinned rows,
+other computers' rows, 等你处理 and the Activity view) answers plain requests without opening the
+session, through the same host requests as the thread's cards, so another computer's sessions work
+alike. Settings › Appearance › 侧栏一键允许 (`appearance.sidebarQuickAllow`, on by default) turns it
+all off.
 
 - A row whose session's oldest request (`permission-queue.ts`) is a plain one the host does not
-  judge high shows 允许 on hover and keyboard focus, before More: allow once for that request
-  (`permissions.respond`). Its tooltip and accessible label say what it allows and the risk level
-  with the host's reason. With two or more plain requests waiting there, a second button lists them
-  and offers 全部允许（N） through `permissions.respondAll`, which leaves high requests, questions,
-  plans and forms for the user. A row whose oldest request is a question, a plan, a form or a high
-  one shows neither, and a click opens the session as before.
-- The group's title gets 全部允许 once two or more of its sessions wait. It reads each session's
-  requests when chosen and lists what it allows and what it leaves per session; nothing is sent
-  before the confirming click.
-- A row reads its session (`sessions.requests`) only while the pointer or the focus is on it, and
-  again when that session changes then; nothing is read for rows nobody points at.
+  judge high shows 允许 on hover and keyboard focus, before More and the wait's count: allow once
+  for that request (`permissions.respond`). Its tooltip and accessible label say what it allows and
+  the risk level with the host's reason. With two or more plain requests waiting there, a second
+  button lists them and offers 全部允许（N） through `permissions.respondAll`, which leaves high
+  requests, questions, plans and forms for the user. A row whose oldest request is a question, a
+  plan, a form or a high one shows no 允许, and a click opens the session as before.
+- A parent whose sub-sessions wait (a project tree's parent, or its row in 等你处理) lists every
+  session of its tree that waits instead: its second button, or 全部允许（N） in the pin's place when
+  the row has no 允许 of its own, as when only its sub-sessions wait. The list names each session,
+  what it allows and what it leaves, with the waits outside a queue (a site, a device, a
+  suggestion) counted as left; nothing is sent before the confirming click, and the toast says how
+  many are left. `allowAllOf` in the model splits them.
+- 等你处理's title gets 全部允许 once two or more of its sessions wait, with the same list.
+- Only a row with something waiting in its tree mounts the tools, and it reads its sessions
+  (`sessions.requests`) only while the pointer or the focus is on it, again for each session that
+  changes then; nothing is read or subscribed for idle rows or rows nobody points at.
+- A tool that goes while focused, as 允许 once its request is answered, hands the focus to its row.
 - A toast confirms, with no 撤销: the host hands an answer to the agent at once, so there is never a
   moment an undo could take it back.
 - `features/sidebar/quick-allow.tsx`, `quick-allow-model.ts`, `use-quick-allow.ts`; the row's
-  `quickAllow` in `session-row.tsx`.
+  tools in `session-row.tsx`.
 
 ### Sandbox (沙箱)
 

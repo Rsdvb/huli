@@ -118,7 +118,7 @@ export function NeedsYouGroup({
           <AnimatePresence initial={false}>
             {rows.map((row) =>
               row.kind === 'session' ? (
-                <SessionRow key={row.id} node={row.node} tabStopId={null} showHost quickAllow />
+                <SessionRow key={row.id} node={row.node} tabStopId={null} showHost />
               ) : row.kind === 'group' ? (
                 <RunGroupRow key={row.id} group={row.group} runs={row.runs} tabStopId={null} />
               ) : (

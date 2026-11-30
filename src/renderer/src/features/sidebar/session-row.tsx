@@ -106,8 +106,6 @@ interface SessionRowProps {
   indent?: boolean
   /** A sub-session's place under its parent, which the tree line follows. */
   branch?: 'middle' | 'last'
-  /** Huli: Needs you's row, whose tools offer 允许 for a plain request (quick-allow.tsx). */
-  quickAllow?: boolean
 }
 
 /** Whether the list's Tab stop is this row or one of its sub-sessions'. */
@@ -124,7 +122,6 @@ const sameRow = (a: SessionRowProps, b: SessionRowProps): boolean =>
   a.context === b.context &&
   a.indent === b.indent &&
   a.branch === b.branch &&
-  a.quickAllow === b.quickAllow &&
   (a.tabStopId === b.tabStopId ||
     (!holdsStop(a.node, a.tabStopId) && !holdsStop(b.node, b.tabStopId)))
 
@@ -135,7 +132,6 @@ export const SessionRow = memo(function SessionRow({
   context,
   indent = false,
   branch,
-  quickAllow = false,
 }: SessionRowProps) {
   const { t } = useTranslation('sidebar')
   const { summary, children } = node
@@ -215,7 +211,9 @@ export const SessionRow = memo(function SessionRow({
   const status = rowStatus(node, hasChildren && !expanded)
   // What waits gets a button of its own in the row's tools, over the status slot.
   const waiting = !away && status.waiting > 0
-  const allowing = quickAllow && waiting
+  // Huli: 一键允许 (quick-allow.tsx) for what waits here or, on a parent, in its sub-sessions.
+  // Only such a row mounts it, so an idle row reads and subscribes to nothing for it.
+  const allowing = !away && node.permissionCount > 0
   // Huli: a manager's worker shows the task its manager gave it.
   const title = summary.worker?.title || sessionTitle(summary)
   const ownerProject = useProjectsStore((s) =>
@@ -558,6 +556,7 @@ export const SessionRow = memo(function SessionRow({
                   row={row}
                   rootId={summary.id}
                   count={status.waiting}
+                  tree={!branch}
                   onRoom={setAllowRoom}
                   onOpenChange={setAllowOpen}
                 />
@@ -588,10 +587,11 @@ export const SessionRow = memo(function SessionRow({
                   {menuItems}
                 </DropdownMenuContent>
               </DropdownMenu>
+              {/* Pinning is also in the More menu, so the wait takes the pin's place, and so
+                  does a parent's 全部允许 for its sub-sessions. */}
               {waiting ? (
-                // Pinning is also in the More menu, so the wait takes the pin's place.
                 <WaitingMark rootId={summary.id} count={status.waiting} />
-              ) : (
+              ) : allowing && allowRoom === 'all' ? null : (
                 <button
                   type="button"
                   // One stop per row for the keyboard: pinning is also in the More menu.

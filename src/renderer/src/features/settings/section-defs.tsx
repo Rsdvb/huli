@@ -172,6 +172,7 @@ import {
   SendKey,
   ShellPicker,
   SidebarHover,
+  SidebarQuickAllow,
   WebNotificationsNote,
   TextSize,
   WorktreeLocation,
@@ -509,6 +510,12 @@ export function useAppearanceSection(): SectionDef {
         setting: 'appearance.sidebar-hover',
         group: sidebar,
         render: () => <SidebarHover label={t('appearance.sidebarHover.name')} />,
+      },
+      {
+        id: 'sidebar-quick-allow',
+        setting: 'appearance.sidebar-quick-allow',
+        group: sidebar,
+        render: () => <SidebarQuickAllow label={t('appearance.sidebarQuickAllow.name')} />,
       },
       {
         id: 'close-side-panel-with-last-tab',

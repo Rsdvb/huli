@@ -404,6 +404,7 @@ const SECTION_FIELDS = {
     zoom: oneOf(...ZOOM_LEVELS),
     sidebarHover: isBoolean,
     closeSidePanelWithLastTab: isBoolean,
+    sidebarQuickAllow: isBoolean,
     sidebarOrder: isSidebarOrder,
     sidebarHidden: isSidebarPages,
     fonts: isUserFonts,

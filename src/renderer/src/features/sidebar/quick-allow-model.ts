@@ -1,10 +1,9 @@
-// Huli: 一键允许 from the sidebar's Needs you. A row answers its session's oldest request with
-// allow once, and only when that request is a plain one the host does not judge high; 全部允许
-// answers as the thread's 全部同意 does (`permissions.respondAll`), leaving the rest for the user.
+// Huli: 一键允许 from the sidebar's rows. A row answers its session's oldest request with allow
+// once, and only when that request is a plain one the host does not judge high; 全部允许 answers
+// as the thread's 全部同意 does (`permissions.respondAll`), leaving the rest for the user, in one
+// session or across a parent's tree and Needs you.
 
-import { bulkOption, bulkSplit, requestQueue, type QueuedRequest } from '@shared/permission-queue'
-import type { ThreadEntry } from '@shared/thread'
-import { labelText, toolLabel } from '@renderer/features/session/entries/helpers'
+import { bulkOption, bulkSplit, type QueuedRequest } from '@shared/permission-queue'
 
 /** What a row's 允许 and 全部允许 would answer in one session, read from its waiting entries. */
 export interface QuickAllow {
@@ -30,26 +29,52 @@ export function quickAllowOf(
   return { sessionId, queue, head, optionId, ...bulkSplit(queue, 'allow') }
 }
 
-/** The quick allow of a session's waiting entries, as `sessions.requests` gives them. */
-export function quickAllowOfEntries(
-  sessionId: string,
-  entries: readonly ThreadEntry[],
-): QuickAllow | null {
-  return quickAllowOf(sessionId, requestQueue(entries))
+/** One session's requests as read for a 全部允许 over several sessions. */
+export interface SessionQueue {
+  sessionId: string
+  /** Its queue, oldest first, as read. */
+  queue: readonly QueuedRequest[]
+  /** What its row counts as waiting when read, waits outside the queue included. */
+  count: number
 }
 
-/** What is left once `requestIds` were answered: the next request's quick allow, if any. */
-export function afterAnswers(
-  allow: QuickAllow,
-  requestIds: ReadonlySet<string>,
-): QuickAllow | null {
-  return quickAllowOf(
-    allow.sessionId,
-    allow.queue.filter((entry) => !requestIds.has(entry.permission.requestId)),
-  )
+/** One session's part of a 全部允许 over several sessions. */
+export interface AllowPart {
+  sessionId: string
+  answered: QueuedRequest[]
+  skipped: QueuedRequest[]
+  /** Its waits outside the queue, such as a site's, a device's or a suggestion, left too. */
+  others: number
 }
 
-/** A request in words, on one line: what it runs, the file it touches or the tool it calls. */
-export function requestText(entry: QueuedRequest, projectPath: string): string {
-  return (entry.question ?? labelText(toolLabel(entry, projectPath))).split('\n')[0]!.trim()
+/** What a 全部允许 over several sessions answers and leaves, the sessions with nothing left out. */
+export interface AllowAll {
+  parts: AllowPart[]
+  /** The requests it allows once, across the sessions. */
+  total: number
+  /** The requests it leaves for the user: high or not plain ones, and waits outside a queue. */
+  left: number
+}
+
+/**
+ * 全部允许 over several sessions, each as the thread's 全部同意 answers it, with the requests
+ * answered from here (`done`) taken out.
+ */
+export function allowAllOf(
+  queues: readonly SessionQueue[],
+  done: ReadonlySet<string> = new Set(),
+): AllowAll {
+  const parts: AllowPart[] = []
+  let total = 0
+  let left = 0
+  for (const { sessionId, queue, count } of queues) {
+    const open = queue.filter((entry) => !done.has(entry.permission.requestId))
+    const { answered, skipped } = bulkSplit(open, 'allow')
+    const others = Math.max(0, count - queue.length)
+    if (answered.length + skipped.length + others === 0) continue
+    parts.push({ sessionId, answered, skipped, others })
+    total += answered.length
+    left += skipped.length + others
+  }
+  return { parts, total, left }
 }

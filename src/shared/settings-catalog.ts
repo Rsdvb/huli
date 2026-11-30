@@ -831,6 +831,18 @@ const ENTRIES = {
       (file) => file.appearance.closeSidePanelWithLastTab,
     ),
   },
+  // Huli: 侧栏一键允许. Agents may change it: it only shows a button the user clicks.
+  'appearance.sidebar-quick-allow': {
+    section: 'appearance',
+    row: 'sidebar-quick-allow',
+    group: 'appearance.groups.sidebar',
+    name: 'appearance.sidebarQuickAllow.name',
+    description: 'appearance.sidebarQuickAllow.description',
+    keywords: 'appearance.sidebarQuickAllow.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'sidebarQuickAllow', (file) => file.appearance.sidebarQuickAllow),
+  },
   'appearance.sidebar-overview': sidebarPage('overview'),
   'appearance.sidebar-artifacts': sidebarPage('artifacts'),
   'appearance.sidebar-routines': sidebarPage('routines'),
