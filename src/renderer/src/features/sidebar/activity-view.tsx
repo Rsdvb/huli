@@ -152,13 +152,5 @@ function ActivitySessionItem({
     showHost,
     separator: t('activity.separator'),
   })
-  // Huli: a request waiting here is allowed from its row, as in Needs you (quick-allow.tsx).
-  return (
-    <SessionRow
-      node={item.node}
-      tabStopId={tabStopId}
-      context={context}
-      quickAllow={item.bucket === 'waiting'}
-    />
-  )
+  return <SessionRow node={item.node} tabStopId={tabStopId} context={context} />
 }

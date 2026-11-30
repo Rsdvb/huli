@@ -811,6 +811,22 @@ export function SidebarHover({ label }: { label: string }) {
   )
 }
 
+/** Huli: 侧栏一键允许, the sidebar rows' 允许 and a parent's 全部允许 (sidebar/quick-allow.tsx). */
+export function SidebarQuickAllow({ label }: { label: string }) {
+  const checked = useSettings().appearance.sidebarQuickAllow
+  const [apply, error] = useApply()
+  return (
+    <>
+      <ControlError error={error} />
+      <SettingSwitch
+        label={label}
+        checked={checked}
+        onChange={(v) => apply({ appearance: { sidebarQuickAllow: v } })}
+      />
+    </>
+  )
+}
+
 export function CloseSidePanelWithLastTab({ label }: { label: string }) {
   const checked = useSettings().appearance.closeSidePanelWithLastTab
   const [apply, error] = useApply()

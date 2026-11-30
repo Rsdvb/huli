@@ -392,6 +392,11 @@
       "description": "With the sidebar collapsed, pointing at its button shows it over the page until the pointer leaves.",
       "keywords": "sidebar collapse expand peek reveal hover"
     },
+    "sidebarQuickAllow": {
+      "name": "One-click allow in the sidebar",
+      "description": "A row whose session waits for permission shows Allow on hover, which allows its oldest plain request once without opening it; a parent whose sub-sessions wait shows Allow all, which lists their requests first. High-risk requests, questions, plans and forms are always left for you.",
+      "keywords": "sidebar allow approve permission one click quick allow all sub-session 一键允许"
+    },
     "closeSidePanelWithLastTab": {
       "name": "Close the side panel with its last tab",
       "description": "Closing the last tab in the side panel collapses it instead of showing the panel list.",

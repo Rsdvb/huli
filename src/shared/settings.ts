@@ -112,6 +112,8 @@ export interface SettingsFile {
     zoom: ZoomLevel // Chromium's page zoom of the whole window
     sidebarHover: boolean // pointing at the toggle of a collapsed sidebar shows it over the page
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
+    // Huli: a waiting row of the sidebar offers 允许 and a parent's row 全部允许 (一键允许)
+    sidebarQuickAllow: boolean
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
     fonts: UserFonts // replaced whole; a role left out keeps the theme's face
@@ -558,6 +560,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     zoom: 1.1,
     sidebarHover: true,
     closeSidePanelWithLastTab: false,
+    sidebarQuickAllow: true,
     sidebarOrder: [...SIDEBAR_PAGES],
     sidebarHidden: [],
     fonts: {},
