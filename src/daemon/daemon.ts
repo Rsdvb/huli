@@ -431,6 +431,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     if (!settings.get().remote.enabled) settings.update({ remote: { enabled: true } })
     await clearReports(options.dataPath)
     if (demo) {
+      // Without it the demo would have no agent at all.
+      if (!options.env.KETTU_FAKE_AGENT?.trim()) {
+        throw new Error('The review demo needs KETTU_FAKE_AGENT, the fake agent to run')
+      }
       await writeDemoProject(demo.project)
       demoProject = await realpath(demo.project)
       demoCode = await demoSecret(demo)

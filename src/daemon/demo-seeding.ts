@@ -81,7 +81,14 @@ export async function seedDemoSessions(socketPath: string, project: string): Pro
       projectPath = added.path
       await client.request('projects.update', { path: projectPath, name: DEMO_PROJECT_NAME })
     }
+    // A seed cut short by a stop goes on where it was, without a second copy of a session.
+    const titles = new Set(
+      (await client.request<{ title: string | null }[]>('sessions.list', { projectPath })).map(
+        (session) => session.title,
+      ),
+    )
     for (const text of DEMO_SEED_PROMPTS) {
+      if (titles.has(text) || titles.has(text.slice(0, 50))) continue
       const session = await client.request<{ id: string }>('sessions.create', {
         agentId: DEMO_AGENT_ID,
         projectPath,
