@@ -52,6 +52,7 @@ import {
   serializeRelayPreference,
 } from '@shared/remote/relay-regions'
 import type { Transport } from '@shared/remote/transport'
+import type { UploadRoute } from '@shared/remote/upload-progress'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import type { DirectSettings } from '@shared/settings'
 import type { LogFn } from '../agent-host/storage'
@@ -1402,6 +1403,21 @@ export function startRemoteHost(
           : undefined
         const started = withRunning(async () =>
           answer(client ? await client.forward(hostId, sessionId, forward, reserved) : null),
+        )
+        if (!started) answer(null)
+        break
+      }
+      case 'remote-host:upload-route': {
+        const { requestId, hostId } = message
+        if (!Number.isSafeInteger(requestId)) break
+        const answer = (route: UploadRoute | null): void =>
+          send({ type: 'remote-host:upload-routed', requestId, route })
+        if (typeof hostId !== 'string') {
+          answer(null)
+          break
+        }
+        const started = withRunning(async () =>
+          answer(client ? await client.uploadRoute(hostId) : null),
         )
         if (!started) answer(null)
         break

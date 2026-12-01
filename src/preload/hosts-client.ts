@@ -1,7 +1,13 @@
 // The page's end of its port to the sessions on other hosts, which main relays. It asks for the
 // port on first use and never hands the port itself to the page.
 
-import { isOtherHostMethod, type FromHosts, type HostSessionChange } from '@shared/host-sessions'
+import {
+  isOtherHostMethod,
+  type FromHosts,
+  type HostRequestOptions,
+  type HostSessionChange,
+} from '@shared/host-sessions'
+import { isUploadProgress } from '@shared/remote/upload-progress'
 import type { ClientPort } from './port-client'
 import { portError, toError, type PortRejection } from './port-client'
 
@@ -14,6 +20,8 @@ export interface HostsTransport {
 interface Pending {
   resolve(value: unknown): void
   reject(error: PortRejection): void
+  progress?: HostRequestOptions['progress']
+  key?: string
 }
 
 interface Queued extends Pending {
@@ -22,27 +30,55 @@ interface Queued extends Pending {
   params: unknown
 }
 
+/** A request given up before it reached main. */
+const cancelled = (): PortRejection =>
+  portError('invalid_params', 'The upload was given up', { upload: 'cancelled' })
+
 export class HostsClient {
   private port: ClientPort | null = null
   private requested = false
   private nextId = 1
   private readonly inFlight = new Map<number, Pending>()
   private queued: Queued[] = []
+  /** The requests a page named, for it to give them up. */
+  private readonly keyed = new Map<string, { hostId: string; id: number }>()
   private readonly listeners = new Set<(hostId: string, change: HostSessionChange) => void>()
 
   constructor(private readonly transport: HostsTransport) {
     transport.onPort((port) => this.attach(port))
   }
 
-  request(hostId: string, method: string, params: unknown): Promise<unknown> {
+  request(
+    hostId: string,
+    method: string,
+    params: unknown,
+    options: HostRequestOptions = {},
+  ): Promise<unknown> {
     if (!isOtherHostMethod(method)) {
       return Promise.reject(portError('unknown_method', `Unknown method "${String(method)}"`))
     }
     this.connect()
+    const { progress, key } = options
+    const follow = {
+      ...(typeof progress === 'function' ? { progress } : {}),
+      ...(typeof key === 'string' ? { key } : {}),
+    }
     return new Promise((resolve, reject) => {
-      if (this.port) this.post(this.port, hostId, method, params, { resolve, reject })
-      else this.queued.push({ hostId, method, params, resolve, reject })
+      if (this.port) this.post(this.port, hostId, method, params, { resolve, reject, ...follow })
+      else this.queued.push({ hostId, method, params, resolve, reject, ...follow })
     })
+  }
+
+  /** Gives up the request named `key`: one still waiting for the port never goes. */
+  cancel(key: string): void {
+    const at = this.queued.findIndex((queued) => queued.key === key)
+    if (at >= 0) {
+      const [queued] = this.queued.splice(at, 1)
+      return queued!.reject(cancelled())
+    }
+    const named = this.keyed.get(key)
+    if (!named || !this.port) return
+    this.port.postMessage({ hostId: named.hostId, message: { type: 'cancel', id: named.id } })
   }
 
   onSession(listener: (hostId: string, change: HostSessionChange) => void): () => void {
@@ -68,11 +104,19 @@ export class HostsClient {
   ): void {
     const id = this.nextId++
     this.inFlight.set(id, pending)
+    if (pending.key !== undefined) this.keyed.set(pending.key, { hostId, id })
     try {
       port.postMessage({ hostId, message: { type: 'request', id, method, params } })
     } catch (error) {
-      this.inFlight.delete(id)
+      this.settle(id, pending)
       pending.reject(portError('invalid_params', (error as Error).message))
+    }
+  }
+
+  private settle(id: number, pending: Pending): void {
+    this.inFlight.delete(id)
+    if (pending.key !== undefined && this.keyed.get(pending.key)?.id === id) {
+      this.keyed.delete(pending.key)
     }
   }
 
@@ -86,8 +130,8 @@ export class HostsClient {
     port.start()
     const queued = this.queued
     this.queued = []
-    for (const { hostId, method, params, resolve, reject } of queued) {
-      this.post(port, hostId, method, params, { resolve, reject })
+    for (const { hostId, method, params, ...pending } of queued) {
+      this.post(port, hostId, method, params, pending)
     }
   }
 
@@ -109,7 +153,11 @@ export class HostsClient {
       return this.emit(message.hostId, { kind: 'event', event: inner.event })
     const pending = this.inFlight.get(inner.id)
     if (!pending) return
-    this.inFlight.delete(inner.id)
+    if (inner.type === 'progress') {
+      if (isUploadProgress(inner.progress)) pending.progress?.(inner.progress)
+      return
+    }
+    this.settle(inner.id, pending)
     if (inner.type === 'response') pending.resolve(inner.result)
     else pending.reject(toError(inner.error))
   }

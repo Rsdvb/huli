@@ -14,7 +14,7 @@ import {
   shell,
   type WebContents,
 } from 'electron'
-import { ATTACHMENT_LIMIT } from '@shared/attachments'
+import { ATTACHMENT_LIMIT, type AttachmentGrant } from '@shared/attachments'
 import { addressKey, parseDirectAddress } from '@shared/remote/address'
 import { DEVICE_ID } from '@shared/remote/device'
 import { accountComputers, parsePairGroup, type DiscoveredHosts } from '@shared/remote/discovery'
@@ -59,7 +59,7 @@ import { isTrayTarget } from '@shared/tray'
 import type { Account } from './account'
 import type { AgentFolders } from './agent-folders'
 import type { AgentHost } from './agent-host'
-import { grantClipboardFiles, grantPaths } from './attachments'
+import { grantClipboardFiles, grantedFiles, grantPaths } from './attachments'
 import type { Artifacts } from './artifacts'
 import type { GenUiFrames } from './genui/frames'
 import type { Avatars } from './avatars'
@@ -678,6 +678,11 @@ export function registerIpcHandlers({
     exportConversationFile(window, title, markdown),
   )
 
+  // Granted to this computer's agent host, and kept for a window to send to another host.
+  const grantToHost = (grants: AttachmentGrant[]): Promise<void> => {
+    grantedFiles.remember(grants)
+    return agentHost.grant(grants)
+  }
   handle('dialog:add-attachments', 2, async ({ window }, kind, defaultPath) => {
     if (kind !== 'files' && kind !== 'folder') throw new Error('kind must be files or folder')
     const options: Electron.OpenDialogOptions = {
@@ -693,18 +698,14 @@ export function registerIpcHandlers({
       ? await dialog.showOpenDialog(window, options)
       : await dialog.showOpenDialog(options)
     if (result.canceled) return []
-    const granted = await grantPaths(result.filePaths, (grants) => agentHost.grant(grants))
+    const granted = await grantPaths(result.filePaths, grantToHost)
     return granted.flatMap((item) => (item ? [item] : []))
   })
 
-  handle('attachments:grant', 1, (_, paths) =>
-    grantPaths(attachmentPaths(paths), (grants) => agentHost.grant(grants)),
-  )
+  handle('attachments:grant', 1, (_, paths) => grantPaths(attachmentPaths(paths), grantToHost))
 
   handle('attachments:clipboard-files', 1, async (_, pastedPath) =>
-    grantClipboardFiles(absolutePath(pastedPath), await clipboardUriList(), (grants) =>
-      agentHost.grant(grants),
-    ),
+    grantClipboardFiles(absolutePath(pastedPath), await clipboardUriList(), grantToHost),
   )
 
   const prepared = async (run: () => Promise<PreparedReport>): Promise<ReportPrepareResult> => {
@@ -1124,6 +1125,7 @@ export function registerIpcHandlers({
     portForwards.stop(args.hostId, args.port, args.sessionId)
   })
   handle('hosts:forwards', 0, () => portForwards.list())
+  handle('hosts:upload-route', 1, (_, id) => remoteHost.uploadRoute(hostIdArg(id)))
 
   handle('browser:show', 2, (_, id, agent) => browserViews.show(sessionId(id), controlAgent(agent)))
   handle('browser:hide', 1, (_, id) => browserViews.hide(sessionId(id)))

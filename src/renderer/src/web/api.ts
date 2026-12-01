@@ -507,6 +507,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onChanged: never,
       onPairing: never,
       request: () => unsupported('connect to other hosts'),
+      cancelRequest: () => {},
+      uploadRoute: async () => null,
       onSession: never,
     },
     settings: {

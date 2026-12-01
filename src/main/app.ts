@@ -78,6 +78,7 @@ import { broadcast, sendCommand } from './events'
 import { HostAdmin } from './host-admin'
 import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
+import { grantedFiles } from './attachments'
 import { PortForwards } from './port-forwards'
 import type { BotHostTarget, BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { SessionSnapshot } from '@shared/thread'
@@ -1032,6 +1033,7 @@ async function start(): Promise<void> {
     hostSessions.call(hostId, 'media.read', params),
   )
   const hostSessions: HostSessions = new HostSessions({
+    grantedFile: (grantId) => grantedFiles.path(grantId),
     browserCall: (hostId, call) => void remoteBrowser.call(hostId, call),
     originDecided: (hostId, event) => remoteBrowser.originDecided(hostId, event),
     browserEvent: (hostId, event) => remoteBrowser.browserEvent(hostId, event),

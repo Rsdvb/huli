@@ -1,5 +1,6 @@
 import type { HostEvent, HostMethod, HostParams, HostResult } from '@shared/agent-host'
 import { ARTIFACT_ID, artifactRef } from '@shared/artifacts'
+import type { HostRequestOptions } from '@shared/host-sessions'
 import { portErrorCode } from '@shared/port-rpc'
 import { DEVICE_ID } from '@shared/remote/device'
 import type {
@@ -219,15 +220,19 @@ export function host<M extends HostMethod>(
   return hostAt(routeOf(method, params), method, params)
 }
 
-/** A request to the host named, null being this computer. */
+/**
+ * A request to the host named, null being this computer; `options` follow one to another host,
+ * as an upload's progress.
+ */
 export function hostAt<M extends HostMethod>(
   hostId: string | null,
   method: M,
   params: HostParams<M>,
+  options?: HostRequestOptions,
 ): Promise<HostResult<M>> {
   if (hostId === null) return window.kettu.agents.request(method, params)
   return window.kettu.hosts
-    .request(hostId, method, toHost(method, params, 0))
+    .request(hostId, method, toHost(method, params, 0), options)
     .then((result) => fromHost(hostId, method, result) as HostResult<M>)
 }
 

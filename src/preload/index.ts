@@ -229,7 +229,10 @@ const api: KettuApi = {
     onForwards: onHostForwards,
     onChanged: onHostsChanged,
     onPairing: onHostPairing,
-    request: (hostId, method, params) => otherHosts.request(hostId, method, params),
+    request: (hostId, method, params, options) =>
+      otherHosts.request(hostId, method, params, options),
+    cancelRequest: (key) => otherHosts.cancel(key),
+    uploadRoute: (id) => invoke('hosts:upload-route', id),
     onSession: (listener) => otherHosts.onSession(listener),
   },
   account: {

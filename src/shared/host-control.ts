@@ -46,6 +46,7 @@ import type {
 } from './remote/hosts'
 import type { PairingState } from './remote/pairing'
 import type { DirectAddress } from './remote/protocol'
+import type { UploadRoute } from './remote/upload-progress'
 import type { ReportBuildResult, ReportRequest } from './report'
 import type { TerminalCall, TerminalCallAnswer } from './terminal-agent'
 import type { ClosedTerminal } from './terminal-idle'
@@ -918,6 +919,9 @@ export type MainToRemoteHost =
     }
   // The session's page is gone: its forwards on that host close.
   | { type: 'remote-host:forward-close'; hostId: string; sessionId: string }
+  // Before a large upload to a host: its session leaves the relay for a direct address that
+  // answers within a few seconds; answered by remote-host:upload-routed under the same id.
+  | { type: 'remote-host:upload-route'; requestId: number; hostId: string }
   // Huli: the user stopped one forward.
   | { type: 'remote-host:forward-stop'; hostId: string; sessionId: string; forward: BrowserForward }
   // The computer goes to sleep: devices' connections and those to other hosts close now, and no
@@ -1084,6 +1088,8 @@ export type RemoteHostToMain =
   | { type: 'remote-host:demo-link'; requestId: number; link: string | null }
   // The port remote-host:forward listens on, null when the host's session or the port is not there.
   | { type: 'remote-host:forwarding'; requestId: number; port: number | null }
+  // The route the upload goes over then, null when the host is not connected.
+  | { type: 'remote-host:upload-routed'; requestId: number; route: UploadRoute | null }
   | { type: 'remote-host:ssh-managed'; requestId: number; result: SshManageResult }
   // A call an owner's device makes of the host beyond its sessions; answered by
   // remote-host:admin-result.
