@@ -2082,6 +2082,16 @@ Its agent host never reads Windows' PATH from the registry again, after an insta
 environment (`src/agent-host/start.ts`), so it keeps the PATH it started with and finds none of
 the owner's programs that PATH left out, such as their own `claude.exe` in `~\.local\bin`.
 
+The test suite keeps off the owner's data the same way: every test file runs in a process with a
+home folder of its own (`tools/test/home.ts`, a vitest setup file), made in a folder for the run
+(`tools/test/homes.ts`, a global setup that removes it at the end). It sets `HOME`, `USERPROFILE`
+and, on Windows, `HOMEDRIVE`, `HOMEPATH`, `APPDATA` and `LOCALAPPDATA` before the file's modules
+load, and drops the variables that move an agent's folder (`CLAUDE_CONFIG_DIR`, `CODEX_HOME`,
+`DSH_HOME`, `GEMINI_CLI_HOME` and the like) and `XDG_*`. Before it, a test of Antigravity's
+account switch read the owner's own `~\.gemini` summaries database on every run, and its timing
+followed what his agy was doing. `PATH` stays as the run got it, so a test that looks for a program
+still finds the owner's; such a test runs it with the test home.
+
 Checks a worktree passes but the release run does not: a worktree whose `node_modules` are
 junctions to the main checkout's resolves packages through `src/shared/node_modules` and the
 root's, which the release's phone jobs, installing `mobile/` alone, never have (`@lezer/markdown`
