@@ -59,7 +59,7 @@ import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
 import { sessionPullRequests } from './session-prs'
 import { INDENT_PAD, NESTED_STEP, ROW_PAD, TreeLine } from './session-row'
 import { PullRequestsBadge } from './pr-badge'
-import { prefetchOutputs } from './use-outputs'
+import { cancelOutputsPrefetch, prefetchOutputsSoon } from './use-outputs'
 import { useRenaming } from './use-renaming'
 
 /** Ring segments grow in this long after a task starts, as its row takes its session's place. */
@@ -601,7 +601,8 @@ function StepHover({
       <HoverCardTrigger
         delay={600}
         closeDelay={150}
-        onPointerEnter={() => void prefetchOutputs(summary)}
+        onPointerEnter={() => prefetchOutputsSoon(summary)}
+        onPointerLeave={() => cancelOutputsPrefetch(summary.id)}
         render={button}
       />
       <HoverCardContent
