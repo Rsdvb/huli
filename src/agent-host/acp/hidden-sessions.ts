@@ -3,7 +3,7 @@
 
 import type { HarnessId } from '@shared/agents'
 import type { AgentId } from '@shared/thread'
-import type { AgentInit, SessionOptions } from '../connection'
+import type { AgentInit, HiddenPurpose, SessionOptions } from '../connection'
 import { compareVersions } from '../versions'
 import { JUNIE_USAGE_VERSION } from '../vendor-usage/junie'
 
@@ -11,9 +11,12 @@ import { JUNIE_USAGE_VERSION } from '../vendor-usage/junie'
  * How a hidden session is removed so that none of the agent's history keeps it: `session/delete`,
  * once more after a while as claude-agent-acp needs (DELETE_AGAIN_MS), or `session/close`.
  * `close-unprompted` is a close that leaves no trace only for a session never prompted, so such a
- * session may only be opened and read, as the agent menu's options are.
+ * session may only be opened and read, as the agent menu's options are. Huli: `close-wipe` is a
+ * close after which Kite removes what the agent keeps of the session on disk (agent-copies.ts);
+ * only a side question prompts such a session, since each one starts a process of the agent's own
+ * and background tasks would start one for every reply.
  */
-export type Removal = 'delete' | 'delete-again' | 'close' | 'close-unprompted'
+export type Removal = 'delete' | 'delete-again' | 'close' | 'close-unprompted' | 'close-wipe'
 
 // Each agent's removal, as checked against its own history. An agent not listed opens no hidden
 // session, so Kettu leaves nothing in a history nobody checked.
@@ -29,13 +32,35 @@ const REMOVALS: Partial<Record<AgentId, Removal>> = {
   'fake-agent': 'delete-again',
 }
 
+// Huli: removals a later version takes instead, checked on that version and kept by later ones.
+// agy 1.5.21 has neither `session/delete` nor a close that forgets a prompted session, and its own
+// `agy conversations clean` leaves the session's `brain/` transcript and its summary store entry,
+// from which agy writes the summary back at its next start; Kite's removal of its files leaves
+// nothing (agent-copies.ts).
+const LATER_REMOVALS: Partial<Record<AgentId, { since: string; removal: Removal }>> = {
+  antigravity: { since: '1.5.21', removal: 'close-wipe' },
+}
+
+/** The removal Kettu knows for agents of this harness before one starts and names its version. */
+function knownRemoval(harness: HarnessId): Removal | null {
+  return LATER_REMOVALS[harness]?.removal ?? REMOVALS[harness] ?? null
+}
+
 /**
  * Whether agents of this harness may open hidden sessions to ask something, as far as Kettu knows
  * before one starts; a version that was not checked still opens none once it reports itself. One
  * whose hidden sessions are only opened and read takes the way of an agent without them.
  */
 export function removesHiddenSessions(harness: HarnessId): boolean {
-  return promptsHidden(REMOVALS[harness] ?? null)
+  return promptsHidden(knownRemoval(harness))
+}
+
+/**
+ * Huli: whether agents of this harness may ask side questions in hidden sessions, as far as Kettu
+ * knows before one starts: wherever they may ask anything there, and where only side questions may.
+ */
+export function asksSideInHidden(harness: HarnessId): boolean {
+  return promptsHidden(knownRemoval(harness), 'side')
 }
 
 // The removals checked on one version alone, as the agent names it in `initialize`.
@@ -59,20 +84,32 @@ export function hiddenRemoval(
   capabilities: Pick<AgentInit['capabilities'], 'closeSession' | 'deleteSession'>,
   version: string | null = null,
 ): Removal | null {
-  const removal = agentId ? REMOVALS[agentId] : undefined
-  if (!agentId || !removal) return null
+  const base = agentId ? REMOVALS[agentId] : undefined
+  if (!agentId || !base) return null
   const checked = REMOVAL_VERSIONS[agentId]
   if (checked !== undefined && version !== checked) return null
   const since = REMOVALS_SINCE[agentId]
   if (since !== undefined && (version === null || compareVersions(version, since) < 0)) return null
+  const later = LATER_REMOVALS[agentId]
+  const removal =
+    later && version !== null && compareVersions(version, later.since) >= 0 ? later.removal : base
   const { closeSession, deleteSession } = capabilities
-  const closes = removal === 'close' || removal === 'close-unprompted'
+  const closes = removal === 'close' || removal === 'close-unprompted' || removal === 'close-wipe'
   return (closes ? closeSession : deleteSession) ? removal : null
 }
 
-/** Whether a hidden session removed so may be prompted, rather than only opened and read. */
-export function promptsHidden(removal: Removal | null): boolean {
+/**
+ * Whether a hidden session removed so may be prompted, rather than only opened and read: for
+ * `purpose`, or without one for anything Kettu asks there.
+ */
+export function promptsHidden(removal: Removal | null, purpose?: HiddenPurpose): boolean {
+  if (removal === 'close-wipe') return purpose === 'side'
   return removal !== null && removal !== 'close-unprompted'
+}
+
+/** Huli: whether Kite removes the agent's own copy of a prompted hidden session after its removal. */
+export function wipesHidden(removal: Removal | null): boolean {
+  return removal === 'close-wipe'
 }
 
 // claude-agent-acp 0.94 deletes the transcript without waiting for Claude Code to exit, and

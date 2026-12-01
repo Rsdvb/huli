@@ -145,16 +145,19 @@ describe('harness capability matrix vs agent-host registries', () => {
       } else if (harness === 'junie') {
         expect(removesHiddenSessions('junie')).toBe(true)
         expect(entry.status).toBe('partial')
+      } else if (harness === 'antigravity') {
+        expect(entry.status).toBe('partial')
       } else {
         expect(entry.status).toBe('supported')
       }
     }
 
+    // Huli: agy's hidden sessions take its own side questions alone, which Kite wipes after.
     expect(removesHiddenSessions('antigravity')).toBe(false)
     expect(HARNESS_CAPABILITIES.antigravity.sideChat).toEqual({
-      status: 'unavailable',
+      status: 'partial',
       gapReason: 'upstream',
-      note: 'agyNoSilentDelete',
+      note: 'agySideCopyWiped',
     })
   })
 

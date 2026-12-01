@@ -159,6 +159,12 @@ export interface ConnectionHooks {
   /** The agent refused its signed-in account as one its vendor moved to another harness. */
   accountRefused?(): void
   log(level: 'info' | 'warn' | 'error', message: string): void
+  /**
+   * Huli: a prompted hidden session the agent keeps on disk past its removal, which Kite removes
+   * itself: `opened` once it is open, so that a removal a crash cut short is done at the next
+   * start, and `removed` once the agent let go of it.
+   */
+  keptHidden?(sessionId: string, state: 'opened' | 'removed'): void
 }
 
 export interface AuthMethodInfo {
@@ -888,6 +894,11 @@ export interface AgentConnection {
    * `hiddenSessions` is.
    */
   readonly unpromptedSessions: boolean
+  /**
+   * Huli: whether it can open hidden sessions to answer side questions in and remove them without
+   * a trace; as `hiddenSessions` where missing. agy's are removed so for side questions alone.
+   */
+  readonly sideSessions?: boolean
   /**
    * Whether the tools Kettu's server lists in `autoAllow` run without asking the user, as the
    * agent is told at start. False or missing where the agent asks for them as for any tool.

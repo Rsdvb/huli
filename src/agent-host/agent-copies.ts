@@ -14,6 +14,10 @@
 // whose `.db` is there, from its own folder and the app's (`~/.gemini/antigravity`). A `.db` another
 // agy process holds open cannot be removed on Windows: that conversation is left whole and tried
 // again later. `implicit/` holds editor activity under ids of its own, never a conversation's.
+// agy 1.5.21 also keeps the text of conversations in a search index in the summaries database
+// (`conversations_fts`), sub-agents' parents in `conversation_parents`, and an open conversation's
+// `presence/<id>.lock`. Huli: the same removal takes agy's hidden sessions of side questions, and a
+// ledger (hidden-leftovers.ts) has the next start look for each of them again.
 //
 // Codex 0.171's `thread/delete` removes the rollout, its state rows and its name index entries
 // itself, so Codex needs nothing here.
@@ -35,6 +39,7 @@ import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import type { Platform } from '@shared/platform'
 import { encodeSegment, logIn, readLinks, sessionsRoot } from './dsh/history'
 import { getEnv, type Env } from './find-command'
+import type { HiddenLeftovers } from './hidden-leftovers'
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 
@@ -399,13 +404,37 @@ function readSummaries(file: string, id: string): SummaryRead {
   }
 }
 
-function dropSummaries(file: string, ids: readonly string[]): number {
+/** The tables beside the summaries that agy keys by conversation, where its version has them. */
+const KEYED_TABLES = ['conversations_fts', 'conversation_parents']
+
+/**
+ * Drops the conversations' rows from agy's summaries database: their summaries, then the rows of
+ * the tables beside them. A table that fails, as a search index this SQLite cannot open would,
+ * keeps the others going and is the `error` given back.
+ */
+function dropSummaries(file: string, ids: readonly string[]): { rows: number; error: unknown } {
   const db = openSummaries(file)
   try {
-    const remove = db.prepare('DELETE FROM conversation_summaries WHERE lower(conversation_id) = ?')
-    let rows = 0
-    for (const id of ids) rows += Number(remove.run(id).changes)
-    return rows
+    const drop = (table: string): number => {
+      const remove = db.prepare(`DELETE FROM ${table} WHERE lower(conversation_id) = ?`)
+      let rows = 0
+      for (const id of ids) rows += Number(remove.run(id).changes)
+      return rows
+    }
+    let rows = drop('conversation_summaries')
+    let error: unknown = null
+    const present = db
+      .prepare(`SELECT name FROM sqlite_master WHERE name IN (${KEYED_TABLES.map(() => '?')})`)
+      .all(...KEYED_TABLES)
+      .map((row) => String(row.name))
+    for (const table of KEYED_TABLES.filter((name) => present.includes(name))) {
+      try {
+        rows += drop(table)
+      } catch (failure) {
+        error ??= failure
+      }
+    }
+    return { rows, error }
   } finally {
     db.close()
   }
@@ -422,6 +451,7 @@ async function agyFiles(folder: string, id: string): Promise<{ db: string[]; res
   const rest = [
     ...(await namesIn(path.join(folder, 'brain'), (name) => name === id)),
     ...(await namesIn(path.join(folder, 'annotations'), (name) => name === `${id}.pbtxt`)),
+    ...(await namesIn(path.join(folder, 'presence'), (name) => name === `${id}.lock`)),
   ]
   return { db, rest }
 }
@@ -524,8 +554,9 @@ export async function removeAgyCopies(
     if (!traced.has(folder)) continue
     if (summaries) {
       try {
-        const rows = dropSummaries(summaries, gone)
+        const { rows, error } = dropSummaries(summaries, gone)
         if (rows > 0) pass.removed.push(`${summaries} (${rows} ${rows === 1 ? 'row' : 'rows'})`)
+        if (error) pass.failed.push({ path: summaries, reason: reasonOf(error) })
       } catch (error) {
         pass.failed.push({ path: summaries, reason: reasonOf(error) })
       }
@@ -556,6 +587,10 @@ export interface AgentCopiesDeps {
   log(level: 'info' | 'warn', message: string): void
   /** agy's later passes, in ms after the first. */
   retryMs?: readonly number[]
+  /** An added agy agent's own folder, the home its process keeps its files under; null for none. */
+  ownHome?(agentId: AgentId): string | null
+  /** Huli: the prompted hidden sessions still to remove, across starts; none kept without it. */
+  leftovers?: HiddenLeftovers
 }
 
 interface Pending {
@@ -568,6 +603,8 @@ interface Pending {
 
 export class AgentCopies {
   private readonly pending = new Map<string, Pending>()
+  /** The agy passes under way, which a flush waits for. */
+  private readonly running = new Set<Promise<boolean>>()
   private disposed = false
 
   constructor(private readonly deps: AgentCopiesDeps) {}
@@ -624,10 +661,78 @@ export class AgentCopies {
   }
 
   /**
+   * Huli: a prompted hidden session is open in an agent that keeps it on disk past its close, agy's
+   * of a side question: the ledger keeps it until a pass at a later start finds nothing of it.
+   */
+  holdHidden(agentId: AgentId, agentSessionId: string): void {
+    if (harnessOf(agentId) !== 'antigravity' || !UUID.test(agentSessionId)) return
+    void this.deps.leftovers?.add(agentId, agentSessionId).catch((error: unknown) => {
+      this.deps.log('warn', `Could not keep hidden session ${agentSessionId}: ${reasonOf(error)}`)
+    })
+  }
+
+  /**
+   * Huli: the agent let go of a hidden session `holdHidden` kept: what it keeps of it goes, with
+   * its sub-agents', in passes as for a deleted session.
+   */
+  discardHidden(agentId: AgentId, agentSessionId: string): void {
+    if (harnessOf(agentId) !== 'antigravity') return
+    void this.agyPass(agentId, agentSessionId, false, [], 0).catch((error: unknown) => {
+      this.deps.log(
+        'warn',
+        `Could not remove ${agentId}'s copy of hidden session ${agentSessionId}: ${reasonOf(error)}`,
+      )
+    })
+  }
+
+  /**
+   * Huli: one pass, after a start, over each hidden session the ledger kept from earlier runs. One
+   * a crash or a quit left goes now. Another agy process that read a session's summary while it
+   * was open writes it back into agy's summary store with its own, which agy's next start puts
+   * back into its database: such a summary goes too, and the next start looks again. A session
+   * the pass finds nothing of leaves the ledger, as does one tried for days.
+   */
+  async recoverHidden(): Promise<void> {
+    const leftovers = this.deps.leftovers
+    if (!leftovers || this.disposed) return
+    for (const entry of await leftovers.leftBefore()) {
+      if (this.disposed) return
+      const { agentId, acpSessionId } = entry
+      if (harnessOf(agentId) !== 'antigravity' || !UUID.test(acpSessionId)) {
+        await leftovers.forget(agentId, acpSessionId)
+        continue
+      }
+      let found = true
+      try {
+        const pass = await removeAgyCopies(this.agyHomeOf(agentId), acpSessionId)
+        this.report(agentId, acpSessionId, pass)
+        found = pass.touched.length > 0
+      } catch (error) {
+        this.deps.log(
+          'warn',
+          `Could not remove ${agentId}'s copy of hidden session ${acpSessionId}: ${reasonOf(error)}`,
+        )
+      }
+      if (!found) {
+        await leftovers.forget(agentId, acpSessionId)
+      } else if (leftovers.expired(entry)) {
+        this.deps.log(
+          'warn',
+          `Stopped looking for ${agentId}'s copy of hidden session ${acpSessionId} after days`,
+        )
+        await leftovers.forget(agentId, acpSessionId)
+      }
+    }
+  }
+
+  /**
    * Runs the passes still waiting at once, as the last ones: once the agents have stopped, nothing
    * holds their conversations any more. Later calls do nothing.
    */
   async flush(): Promise<void> {
+    if (this.disposed) return
+    // A pass under way may still plan the next one.
+    await Promise.allSettled([...this.running])
     if (this.disposed) return
     const waiting = [...this.pending.values()]
     this.dispose()
@@ -644,6 +749,7 @@ export class AgentCopies {
         ).catch(() => {}),
       ),
     )
+    await this.deps.leftovers?.flush().catch(() => {})
   }
 
   dispose(): void {
@@ -652,16 +758,39 @@ export class AgentCopies {
     this.pending.clear()
   }
 
-  // The agy process of the session may still be exiting, holding its database or writing its
-  // summary back as it goes, so a pass that found something is followed by later ones. Resolves
-  // to whether this pass left none of it.
-  private async agyPass(
+  /** The home folder agy runs with for the agent: an added agent's own, else its environment's. */
+  private agyHomeOf(agentId: AgentId): string {
+    return (
+      this.deps.ownHome?.(agentId) ??
+      agyHome(this.deps.env(agentId), this.deps.platform, this.deps.homeDir ?? os.homedir())
+    )
+  }
+
+  private agyPass(
     agentId: AgentId,
     conversationId: string,
     unprompted: boolean,
     known: readonly string[],
     attempt: number,
     flushing = false,
+  ): Promise<boolean> {
+    const run = this.agyPassOnce(agentId, conversationId, unprompted, known, attempt, flushing)
+    this.running.add(run)
+    const settle = (): void => void this.running.delete(run)
+    run.then(settle, settle)
+    return run
+  }
+
+  // The agy process of the session may still be exiting, holding its database or writing its
+  // summary back as it goes, so a pass that found something is followed by later ones. Resolves
+  // to whether this pass left none of it.
+  private async agyPassOnce(
+    agentId: AgentId,
+    conversationId: string,
+    unprompted: boolean,
+    known: readonly string[],
+    attempt: number,
+    flushing: boolean,
   ): Promise<boolean> {
     if (this.disposed && !flushing) return false
     const key = `${agentId}\n${conversationId.toLowerCase()}`
@@ -670,12 +799,7 @@ export class AgentCopies {
       clearTimeout(waiting.timer)
       this.pending.delete(key)
     }
-    const home = agyHome(
-      this.deps.env(agentId),
-      this.deps.platform,
-      this.deps.homeDir ?? os.homedir(),
-    )
-    const pass = await removeAgyCopies(home, conversationId, {
+    const pass = await removeAgyCopies(this.agyHomeOf(agentId), conversationId, {
       unprompted,
       known: [...new Set([...known, ...(waiting?.known ?? [])])],
     })

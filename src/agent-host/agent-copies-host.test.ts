@@ -2,7 +2,7 @@
 // keeps its conversations in files under the home folder it runs with; and a session Kite opened
 // and let go unused leaves no empty conversation behind there.
 
-import { mkdir, readdir, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, readdir, writeFile } from 'node:fs/promises'
 import { DatabaseSync } from 'node:sqlite'
 import path from 'node:path'
 import { afterEach, expect, it } from 'vitest'
@@ -115,4 +115,70 @@ it('removes the empty conversation a prepared agy session leaves when it is disc
     .toBe(false)
   await expect.poll(() => exists(path.join(folder, 'brain', conversation!))).toBe(false)
   expect(await exists(path.join(folder, 'conversations', `${OTHER}.db`))).toBe(true)
+})
+
+it("Huli: answers an agy session's side question in a hidden session, then removes it from agy's files", async () => {
+  const home = await tempFolder('kite-agy-home-')
+  const folder = path.join(home, '.gemini', 'antigravity-cli')
+  const data = await tempFolder('kite-agy-data-')
+  const options = {
+    userDataPath: data,
+    fakeThroughRouter: { agentIds: ['antigravity' as const] },
+    agentEnv: {
+      HOME: home,
+      USERPROFILE: home,
+      FAKE_AGENT_UUID_IDS: '1',
+      // agy 1.5.21, which neither deletes nor forks over ACP and keeps each session on disk.
+      FAKE_AGENT_VERSION: '1.5.21',
+      FAKE_AGENT_WITHOUT: 'delete,fork',
+      FAKE_AGENT_AGY_FILES: folder,
+    },
+  }
+  const host = await startTestHost(options)
+  hosts.push(host)
+  const window = host.connect()
+  const { id } = await window.request('sessions.create', {
+    agentId: 'antigravity',
+    projectPath: host.project,
+  })
+  await window.open(id)
+  await window.untilStatus(id, 'ready')
+  await window.request('sessions.prompt', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'hello' }],
+  })
+  await window.untilEntry(id, (entry) => entry.kind === 'agent')
+  await window.untilStatus(id, 'ready')
+  const conversation = window.summary(id)?.acpSessionId
+
+  await window.request('sessions.sideAsk', { sessionId: id, question: 'Why?' })
+  await window.until(() => window.thread(id).session.sideChat?.entries[0]?.status === 'answered')
+  const side = window.thread(id).session.sideChat!.entries[0]!
+  expect(side.route).toBe('hidden')
+  expect(side.answer).not.toBe('')
+  // Of agy's files, the session's own conversation alone stays.
+  const names = (sub: string) => readdir(path.join(folder, sub)).catch(() => [] as string[])
+  await expect.poll(() => names('conversations')).toEqual([`${conversation}.db`])
+  await expect.poll(() => names('brain')).toEqual([conversation])
+  await expect.poll(() => names('annotations')).toEqual([`${conversation}.pbtxt`])
+  await host.stop()
+  hosts.splice(hosts.indexOf(host), 1)
+
+  // The ledger keeps it for the next start, which removes what came back of it, and keeps it once
+  // more for having found something.
+  const ledger = async () =>
+    (
+      JSON.parse(await readFile(path.join(data, 'state', 'hidden-leftovers.json'), 'utf8')) as {
+        sessions: { agentId: string; acpSessionId: string }[]
+      }
+    ).sessions
+  const [kept, ...more] = await ledger()
+  expect(more).toEqual([])
+  expect(kept?.agentId).toBe('antigravity')
+  expect(kept?.acpSessionId).not.toBe(conversation)
+  await put(path.join(folder, 'brain', kept!.acpSessionId, 'late.md'))
+  const next = await startTestHost(options)
+  hosts.push(next)
+  await expect.poll(() => names('brain')).toEqual([conversation])
+  expect((await ledger()).map((entry) => entry.acpSessionId)).toEqual([kept!.acpSessionId])
 })

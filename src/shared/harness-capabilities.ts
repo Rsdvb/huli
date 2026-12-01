@@ -40,7 +40,7 @@ export type CapabilityNoteKey =
   | 'acpNoRewind'
   | 'acpStdioAlwaysHttpDepends'
   | 'acpStdioOnlyNoHttp'
-  | 'agyNoSilentDelete'
+  | 'agySideCopyWiped'
   | 'clineModelRequestsOnly'
   | 'clineSdkOnly'
   | 'codexEstimatesOnly'
@@ -311,10 +311,11 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     mcp: SUPPORTED,
     contextBreakdown: SUPPORTED,
     usageHistory: SUPPORTED,
+    // Huli: agy 1.5.21 neither forks nor deletes; Kite removes the hidden session's files itself.
     sideChat: {
-      status: 'unavailable',
+      status: 'partial',
       gapReason: 'upstream',
-      note: 'agyNoSilentDelete',
+      note: 'agySideCopyWiped',
     },
   }),
   'fake-agent': acpProfile(SUPPORTED, {

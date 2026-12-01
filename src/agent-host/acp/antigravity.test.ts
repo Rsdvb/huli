@@ -44,6 +44,7 @@ function connect(
   tiers: (typeof TIER | null)[] = [],
   declared = true,
   stopReason: 'end_turn' | 'cancelled' = 'end_turn',
+  extraHooks: Partial<ConnectionHooks> = {},
 ) {
   const prompted: string[] = []
   const opened: { method: string; meta: unknown }[] = []
@@ -99,6 +100,7 @@ function connect(
     signInShown: (method) => signIns.push(method),
     ignored: () => {},
     log: () => {},
+    ...extraHooks,
   }
   const connection = AcpConnection.connect(inProcessTransport(app), {
     ...hooks,
@@ -970,6 +972,62 @@ describe("agy's ACP mode", () => {
     const shown = await connection.newSession('/repo')
     await connection.prompt(shown.sessionId, [{ type: 'text', text: 'hi' }])
     expect(prompted).toEqual([shown.sessionId])
+    connection.close()
+  })
+
+  it('Huli: asks side questions in hidden sessions from 1.5.21 on, which Kite wipes after', async () => {
+    const kept: string[] = []
+    const keptHidden = (sessionId: string, state: 'opened' | 'removed'): void => {
+      kept.push(`${state}:${sessionId}`)
+    }
+    const { connection, prompted, closed } = connect('1.5.21', undefined, [], true, 'end_turn', {
+      keptHidden,
+    })
+    await connection.initialize('1.0.0')
+    expect(connection.sideSessions).toBe(true)
+    // Lightweight tasks and reports still take another agent.
+    expect(connection.hiddenSessions).toBe(false)
+    expect(connection.unpromptedSessions).toBe(true)
+
+    const side = await connection.newSession('/kite', { hidden: 'side' })
+    expect(kept).toEqual([`opened:${side.sessionId}`])
+    await connection.collect(side.sessionId, 'Why?')
+    expect(prompted).toEqual([side.sessionId])
+    await connection.removeHidden(side.sessionId, () => {})
+    expect(closed).toEqual([side.sessionId])
+    expect(kept).toEqual([`opened:${side.sessionId}`, `removed:${side.sessionId}`])
+
+    // One opened to read the options is never prompted, and agy keeps nothing of it to wipe.
+    const options = await connection.newSession('/kite', { hidden: 'options' })
+    await expect(connection.collect(options.sessionId, 'hi')).rejects.toThrow(/never prompted/)
+    await connection.removeHidden(options.sessionId, () => {})
+    expect(closed).toEqual([side.sessionId, options.sessionId])
+    expect(kept).toHaveLength(2)
+    connection.close()
+  })
+
+  it('Huli: wipes what agy kept of a side question whose close failed', async () => {
+    const kept: string[] = []
+    const { connection } = connect('1.5.21', undefined, [], true, 'end_turn', {
+      keptHidden: (sessionId, state) => kept.push(`${state}:${sessionId}`),
+    })
+    await connection.initialize('1.0.0')
+    const side = await connection.newSession('/kite', { hidden: 'side' })
+    connection.close()
+    await connection.removeHidden(side.sessionId, () => {})
+    expect(kept).toEqual([`opened:${side.sessionId}`, `removed:${side.sessionId}`])
+  })
+
+  it('Huli: asks no side question in a hidden session before 1.5.21', async () => {
+    const kept: string[] = []
+    const { connection } = connect('1.5.20', undefined, [], true, 'end_turn', {
+      keptHidden: (sessionId, state) => kept.push(`${state}:${sessionId}`),
+    })
+    await connection.initialize('1.0.0')
+    expect(connection.sideSessions).toBe(false)
+    const side = await connection.newSession('/kite', { hidden: 'side' })
+    await expect(connection.collect(side.sessionId, 'Why?')).rejects.toThrow(/never prompted/)
+    expect(kept).toEqual([])
     connection.close()
   })
 })

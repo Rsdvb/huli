@@ -406,6 +406,7 @@ import { AgentHistory } from './agent-history'
 import { claudeDesktopFolders } from './claude-desktop'
 import { SessionFolders, sessionFoldersFile } from './session-folders'
 import { DeletedSessions, deletedSessionsFile } from './deleted-sessions'
+import { HiddenLeftovers, hiddenLeftoversFile } from './hidden-leftovers'
 import { BIN_DAY_MS, binKey, DEFAULT_RECYCLE_BIN } from '@shared/recycle-bin'
 import { RecycleBin } from './recycle-bin'
 import { binSources, groupBinned } from './recycle-bin-sources'
@@ -2029,6 +2030,8 @@ export class AgentHost {
       configFolder: (agentId) => this.agents.configFolder(agentId),
       env: (agentId) => this.env.agentEnv(agentId),
       homeDir: options.homeDir ?? os.homedir(),
+      ownHome: (agentId) => this.agents.homeOf(agentId),
+      leftovers: new HiddenLeftovers(hiddenLeftoversFile(options.userDataPath, log)),
       log,
     })
     this.agents = new AgentManager({
@@ -3291,6 +3294,8 @@ export class AgentHost {
     }
     const agentsDetected = host.agents.detectAll()
     void agentsDetected.then(() => {
+      // Huli: what agy kept of side questions a crash or a quit left, once agents' homes are known.
+      void host.copies.recoverHidden()
       if (demo) return
       host.agents.scheduleUpdateChecks()
       host.agents.scheduleRegistryReads()
