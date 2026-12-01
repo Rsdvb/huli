@@ -5,6 +5,7 @@
 
 import { fork, type ChildProcess } from 'node:child_process'
 import { rm } from 'node:fs/promises'
+import { withoutConsoleListNoise } from '@shared/log/console-list-noise'
 import { isInspectorMessage } from '@shared/log/debug-inspector'
 import { privateSocketPath, type SocketPath } from '@shared/socket-port'
 import type { Logger } from '../main/log'
@@ -350,7 +351,11 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
   }
 
   private forwardOutput(child: ChildProcess): void {
-    const forward = (stream: NodeJS.ReadableStream | null, write: (line: string) => void): void => {
+    const forward = (
+      stream: NodeJS.ReadableStream | null,
+      write: (line: string) => void,
+      ended?: () => void,
+    ): void => {
       if (!stream) return
       let partial = ''
       stream.setEncoding('utf8')
@@ -362,6 +367,7 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
       stream.on('end', () => {
         if (partial.length > 0) write(partial)
         partial = ''
+        ended?.()
       })
     }
     // A host writes its own log; its stdout only echoes that to a terminal. Its stderr holds what
@@ -369,7 +375,13 @@ export class ForkedHost<ToChild, FromChild extends { type: string }> {
     forward(child.stdout, (line) => {
       if (process.stdout.isTTY) process.stdout.write(`${line}\n`)
     })
-    forward(child.stderr, (line) => this.config.log.warn(line))
+    // Huli: without node-pty's harmless AttachConsole error on Windows (console-list-noise.ts).
+    const errors = withoutConsoleListNoise((line) => this.config.log.warn(line))
+    forward(
+      child.stderr,
+      (line) => errors.line(line),
+      () => errors.end(),
+    )
   }
 }
 

@@ -24,13 +24,16 @@ interface Options {
   node?: NodeProbe
   chosen?: string
   versions?: VersionChoice | null
+  /** Variables beside PATH and HOME, such as one that names the program. */
+  env?: Record<string, string>
+  platform?: 'linux' | 'win32'
 }
 
 function context(def: AgentDefinition, options: Options = {}): DetectContext {
   const programs = options.programs ?? {}
   return {
-    platform: 'linux',
-    env: { PATH: '/usr/local/bin:/usr/bin', HOME: '/home/me' },
+    platform: options.platform ?? 'linux',
+    env: { PATH: '/usr/local/bin:/usr/bin', HOME: '/home/me', ...options.env },
     nodeRuntime: { command: '/kettu/electron', env: {} },
     binaryOverride: options.chosen ?? null,
     node: options.node ?? NODE,
@@ -141,6 +144,41 @@ describe('the reason a harness cannot run', () => {
     const found = await detectAgent(CODEX, context(CODEX, { programs }))
     expect(found).toMatchObject({ state: 'not-installed', reason: { kind: 'cannot-run' } })
     expect(found).toHaveProperty('reason.why', expect.stringContaining('exited with code 1'))
+  })
+
+  it('is not installed when the variable that names its program names no file', async () => {
+    const programs = { '/usr/local/bin/codex': '0.170.0' }
+    const env = { CODEX_PATH: '/opt/codex/missing' }
+    const found = await detectAgent(CODEX, context(CODEX, { programs, env }))
+    expect(found).toMatchObject({
+      state: 'not-installed',
+      reason: { kind: 'not-installed' },
+      cli: { path: '/opt/codex/missing', variable: 'CODEX_PATH', problem: { kind: 'missing' } },
+    })
+    expect(found).toHaveProperty('detail', expect.stringContaining('CODEX_PATH'))
+    expect(found).toHaveProperty('detail', expect.stringContaining('/opt/codex/missing'))
+  })
+
+  it('runs the program a variable names whatever its version, but only one that is there', async () => {
+    const programs = { '/opt/codex/codex': '0.150.0' }
+    const env = { CODEX_PATH: '/opt/codex/codex' }
+    expect(await detectAgent(CODEX, context(CODEX, { programs, env }))).toMatchObject({
+      state: 'available',
+      cli: { path: '/opt/codex/codex', variable: 'CODEX_PATH', version: '0.150.0' },
+    })
+    // On Windows a path without its extension names the program a start finds beside it.
+    const found = await detectAgent(
+      CODEX,
+      context(CODEX, {
+        platform: 'win32',
+        programs: { 'C:\\Tools\\codex.exe': '0.170.0' },
+        env: { CODEX_PATH: 'C:\\Tools\\codex' },
+      }),
+    )
+    expect(found).toMatchObject({
+      state: 'available',
+      cli: { path: 'C:\\Tools\\codex', variable: 'CODEX_PATH' },
+    })
   })
 
   it('cannot run a chosen program that is not there', async () => {

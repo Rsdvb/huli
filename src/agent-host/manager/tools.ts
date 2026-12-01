@@ -153,7 +153,7 @@ export const MANAGER_TOOLS: Tool[] = [
     name: ANSWER_REQUEST,
     title: "Answer a worker's request",
     description:
-      "Allows once or denies a worker's permission request that Kite rates low risk, when the user let you answer those. Kite checks the risk again and refuses medium and high requests, which only the user answers. Allow only what the task needs.",
+      "Allows once or denies a worker's permission request that Kite rates low risk, when the user let you answer those. Kite checks the risk again and refuses medium and high requests, which only the user answers, and a request queued behind an older one of the same worker, which is answered first. Allow only what the task needs.",
     inputSchema: object(
       {
         id: ID,

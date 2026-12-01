@@ -16,7 +16,7 @@ import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
 import { relaySummary, type RemoteStatus } from '@shared/remote/status'
 import { toolTitle } from '@shared/tool-names'
-import type { PendingTool } from '@shared/pending-requests'
+import { queuedAfter, type PendingTool } from '@shared/pending-requests'
 import {
   elapsed,
   groupSessions,
@@ -735,6 +735,11 @@ function Review({ summary, request }: { summary: SessionSummary; request: TrayRe
       0,
     ),
   )
+  // Huli: the session's requests queued behind this one, answered once it is.
+  const queued = useTrayPanelStore((s) =>
+    queuedAfter(s.details[summary.id]?.requests ?? [], request),
+  )
+  const others = waiting - 1 - queued
   // Questions, MCP requests, the computer use setup and a step the agent asked for are answered in
   // the window: the panel has no room for their steps, text and fields, and a page request's Open
   // has to open the page.
@@ -863,7 +868,8 @@ function Review({ summary, request }: { summary: SessionSummary; request: TrayRe
       </div>
       {failure && <div className="px-3 pb-1.5 text-caption text-danger">{failure}</div>}
       <div className="px-3 pb-2.5 text-caption leading-[normal] text-tertiary">
-        {waiting > 1 && <>{t('moreWaiting', { count: waiting - 1 })} · </>}
+        {queued > 0 && <>{t('queuedAfter', { count: queued })} · </>}
+        {others > 0 && <>{t('moreWaiting', { count: others })} · </>}
         <button
           type="button"
           onClick={() => open({ kind: 'session', sessionId: summary.id })}

@@ -2,7 +2,7 @@ import { createECDH, createPublicKey, verify } from 'node:crypto'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { generateKeyPair } from '@shared/remote/noise'
 import { pushTag } from '@shared/remote/push'
 import {
@@ -232,14 +232,25 @@ describe("a subscription's secrets on the host", () => {
 describe("a browser's notifications", () => {
   const cleanups: (() => Promise<void> | void)[] = []
   afterEach(async () => {
+    vi.useRealTimers()
     for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
   })
+
+  /** How long the notifier holds an attention to merge it with the next. */
+  const MERGE_MS = 1
+  /** Room for what follows a push asynchronously on a busy machine. */
+  const POLL = { timeout: 10_000, interval: 10 }
 
   async function setup(answers: number[] = []) {
     const dir = await mkdtemp(path.join(tmpdir(), 'kettu-web-push-'))
     cleanups.push(() => rm(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 }))
     const logs: string[] = []
-    const log = (level: string, message: string) => logs.push(`${level}: ${message}`)
+    // A push the sender gives up on fails the request waiting for it at once, with why.
+    let missed: (why: string) => void = () => {}
+    const log = (level: string, message: string) => {
+      logs.push(`${level}: ${message}`)
+      if (level === 'warn') missed(message)
+    }
     const devices = await DeviceStore.load(dir, log)
     cleanups.push(() => devices.flush())
     const browserKey = await generateKeyPair()
@@ -269,7 +280,7 @@ describe("a browser's notifications", () => {
       tell: (_, message) => told.push(message),
       storeKey,
       log,
-      mergeMs: 1,
+      mergeMs: MERGE_MS,
       retry: { firstMs: 1, maxMs: 5, attempts: 3 },
       fetch: async (input, init) => {
         requests.push({
@@ -282,7 +293,12 @@ describe("a browser's notifications", () => {
       },
     })
     cleanups.push(() => notifications.stop())
-    const request = () => new Promise<void>((resolve) => (heard = resolve))
+    /** The next push the push service receives. */
+    const request = () =>
+      new Promise<void>((resolve, reject) => {
+        heard = resolve
+        missed = (why) => reject(new Error(`No push was sent: ${why}`))
+      })
     return {
       dir,
       devices,
@@ -297,6 +313,15 @@ describe("a browser's notifications", () => {
       logs,
       request,
     }
+  }
+
+  type Setup = Awaited<ReturnType<typeof setup>>
+
+  /** Subscribes the browser, which must take the subscription. */
+  async function subscribe(t: Setup, web: WebPushSubscription): Promise<void> {
+    expect(await t.notifications.update(t.browser.id, { web })).toMatchObject({
+      web: { endpoint: web.endpoint },
+    })
   }
 
   const attention = (sessionId: string) => ({
@@ -355,24 +380,35 @@ describe("a browser's notifications", () => {
   it('push nothing while the page is in view, which shows its own', async () => {
     const t = await setup()
     const { subscription: given } = await subscription()
-    await t.notifications.update(t.browser.id, { web: given })
+    await subscribe(t, given)
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
     t.state.foreground = true
     t.notifications.attention(attention('s1'))
-    await new Promise((resolve) => setTimeout(resolve, 30))
-    expect(t.requests).toEqual([])
+    // Past the merge window while the page is still in view.
+    await vi.advanceTimersByTimeAsync(MERGE_MS)
+    vi.useRealTimers()
+    t.state.foreground = false
+    const sent = t.request()
+    t.notifications.attention(attention('s2'))
+    await sent
+    // A device's pushes go one at a time, so one for s1 would have reached the service first.
+    expect(t.requests).toHaveLength(1)
+    expect(t.requests[0]!.headers.Topic).toBe(await pushTag(t.browserKey.publicKey, t.hostId, 's2'))
     t.notifications.stop()
   })
 
   it('withdraw by telling the page, never by a push, until one of the same is sent', async () => {
     const t = await setup()
     const { subscription: given } = await subscription()
-    await t.notifications.update(t.browser.id, { web: given })
+    await subscribe(t, given)
     const sent = t.request()
     t.notifications.attention(attention('s1'))
     await sent
     t.notifications.seen('s1')
     const tag = await pushTag(t.browserKey.publicKey, t.hostId, 's1')
-    await expect.poll(() => t.told).toEqual([{ type: 'notifications.withdrawn', tags: [tag] }])
+    await expect
+      .poll(() => t.told, POLL)
+      .toEqual([{ type: 'notifications.withdrawn', tags: [tag] }])
     expect(t.requests).toHaveLength(1)
     expect(t.notifications.state(t.browser.id).web?.withdrawn).toEqual([tag])
     const again = t.request()
@@ -385,11 +421,11 @@ describe("a browser's notifications", () => {
   it('end the subscription once the push service says it is gone', async () => {
     const t = await setup([410])
     const { subscription: given } = await subscription()
-    await t.notifications.update(t.browser.id, { web: given })
+    await subscribe(t, given)
     const sent = t.request()
     t.notifications.attention(attention('s1'))
     await sent
-    await expect.poll(() => t.devices.push(t.browser.id)?.web).toBeUndefined()
+    await expect.poll(() => t.devices.push(t.browser.id)?.web, POLL).toBeUndefined()
     expect(t.notifications.state(t.browser.id).web).toBeNull()
     t.notifications.stop()
   })
@@ -404,7 +440,7 @@ describe("a browser's notifications", () => {
       }),
     ).toBe('invalid')
     expect(t.devices.push(t.browser.id)).toBeNull()
-    await t.notifications.update(t.browser.id, { web: given })
+    await subscribe(t, given)
     await t.devices.remove(t.browser.id)
     expect(t.devices.push(t.browser.id)).toBeNull()
     t.notifications.stop()

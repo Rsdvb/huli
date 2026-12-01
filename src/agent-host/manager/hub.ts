@@ -77,6 +77,8 @@ export interface PendingInfo {
   requestId: string
   what: string
   level: RiskLevel | null
+  /** Huli: it waits behind an older request of the worker, which is answered first. */
+  queued?: true
 }
 
 export interface AgentInfo {
@@ -520,11 +522,15 @@ export class ManagerHub {
     this.port.touch(worker.managerId)
   }
 
-  /** A worker asks for permission; a low request wakes a manager that may answer it. */
+  /**
+   * A worker asks for permission, or its request is next in line now; a low request wakes a
+   * manager that may answer it, once no older request of the worker waits before it.
+   */
   requested(id: string, requestId: string, level: RiskLevel | null, what: string): void {
     const link = this.attached(id)
     this.port.touch(this.worker(id)?.managerId ?? id)
     if (!link || !managerMayAnswer(link.manager.approvals, level)) return
+    if (this.port.pending(id).some((item) => item.requestId === requestId && item.queued)) return
     const { worker } = link
     void this.locked(worker.managerId, async () => {
       await this.wake(worker.managerId, [
@@ -1309,6 +1315,7 @@ export class ManagerHub {
                   request_id: item.requestId,
                   what: item.what,
                   risk: item.level,
+                  ...(item.queued ? { queued: true } : {}),
                 })),
               }
             : {}),
@@ -1410,6 +1417,13 @@ export class ManagerHub {
       throw new ManagerError(
         'not_found',
         'That request no longer waits; it was answered or withdrawn.',
+      )
+    }
+    // Huli: a worker's requests are answered in the order they came, as the user answers them.
+    if (pending.queued) {
+      throw new ManagerError(
+        'not_allowed',
+        'An older request of this worker waits before this one, and requests are answered in the order they came. Answer the oldest first (list_workers marks the rest queued); if only the user can answer it, leave them to the user.',
       )
     }
     const level = this.port.assess(id, requestId)

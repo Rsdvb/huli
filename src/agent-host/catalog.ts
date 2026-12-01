@@ -866,6 +866,15 @@ function cliProblem(
         }),
         reason: { kind: 'too-old', minimum: problem.minimum, installed: version },
       }
+    case 'missing':
+      return {
+        detail: t('detect.cliVariableMissing', {
+          agent,
+          variable: installed.variable ?? cli.variable ?? '',
+          path: file,
+        }),
+        reason: { kind: 'not-installed' },
+      }
   }
 }
 
@@ -916,8 +925,9 @@ function checkUserCli(
 ): { found: FoundCli } | { missing: Detection } {
   const installed = checkCli(found.installed, minimum)
   const problem = cliProblem(def, cli, installed)
-  // A program the environment names is the user's choice, and runs whatever its version.
-  if (problem && !installed.variable) {
+  // A program the environment names is the user's choice, and runs whatever its version; one
+  // that is not there runs not at all.
+  if (problem && (!installed.variable || installed.problem?.kind === 'missing')) {
     return { missing: { state: 'not-installed', ...problem, cli: installed } }
   }
   return { found: { ...found, installed } }

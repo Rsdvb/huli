@@ -54,6 +54,7 @@
   "setupTarget": "你的电脑",
   "answerGroup": "回答",
   "moreWaiting_other": "还有 {{count}} 个在等",
+  "queuedAfter_other": "本会话后面还有 {{count}} 个",
   "openInKettu": "在 Kettu 中打开",
   "answerInKettu": "在 Kettu 中回答",
   "answeredElsewhere": "已在别处回答：{{title}}",

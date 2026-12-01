@@ -32,7 +32,9 @@ const shown = new Map<string, Notification>()
 /**
  * An OS notification for what needs the user, on this computer or on another host, shown only
  * when no window is focused. A request that can be allowed once offers that and Open; clicking
- * it, or Open, opens its session, as does Allow once when the answer cannot be sent. While one of
+ * it, or Open, opens its session, as does Allow once when the answer cannot be sent. Huli: one
+ * that waits behind an older request of its session shows that one instead, as requests are
+ * answered in the order they came, and Allow once allows that one. While one of
  * the app's windows is focused, a session's turn goes to that window instead, which shows it
  * unless the session is on screen.
  */
@@ -63,10 +65,15 @@ export function notifyAttention(
   const { command } = target
   // Agent ids repeat across hosts, so a pause on one never replaces another's.
   const key = host ? `${host.id}:${target.key}` : target.key
-  const answer = message.kind === 'permission' ? validAnswer(message.allowOnce) : null
+  const head = message.kind === 'permission' ? validHead(message.head) : null
+  const answer =
+    message.kind === 'permission' ? validAnswer(head ? head.allowOnce : message.allowOnce) : null
+  const body = head
+    ? t('notifications.queued', { text: head.body, count: head.waiting - 1 })
+    : message.body
   shown.get(key)?.close()
   const notification = new Notification({
-    ...attentionText({ ...message, title }),
+    ...attentionText({ ...message, title, body }),
     silent: !settings.notifications.sound,
     ...(answer
       ? {
@@ -111,6 +118,23 @@ function validAnswer(value: unknown): { requestId: string; optionId: string } | 
     requestId.length <= 200 &&
     optionId.length <= 200
     ? { requestId, optionId }
+    : null
+}
+
+/**
+ * The oldest request a notification shows in place of the one it is for, when the host sent one
+ * that reads as one: another host's arrive as they were sent.
+ */
+function validHead(value: unknown): { body: string; waiting: number; allowOnce?: unknown } | null {
+  if (typeof value !== 'object' || value === null) return null
+  const { body, waiting, allowOnce } = value as Record<string, unknown>
+  return typeof body === 'string' &&
+    body.length <= 2000 &&
+    typeof waiting === 'number' &&
+    Number.isSafeInteger(waiting) &&
+    waiting >= 2 &&
+    waiting <= 10_000
+    ? { body, waiting, allowOnce }
     : null
 }
 

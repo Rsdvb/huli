@@ -407,6 +407,17 @@ export interface AttentionRequest {
   actionKind?: 'execute' | 'edit' | 'review' | 'question'
 }
 
+/**
+ * Huli: a session's oldest request, when the one a permission attention is for waits behind it.
+ * Requests are answered in the order they came, so a desktop notification shows this one, offers
+ * to allow it once, and says how many wait in all (`waiting`, this one among them).
+ */
+export interface AttentionHead {
+  body: string
+  waiting: number
+  allowOnce?: { requestId: string; optionId: string }
+}
+
 /** Who had the session in front when it happened: any window or device, and which devices. */
 export interface AttentionFront {
   any: boolean
@@ -478,8 +489,10 @@ export type HostToMain =
       changedFiles?: number
       title: string
       body: string
-      // A request the notification may allow once itself, without opening the session.
+      // A request the notification may allow once itself, without opening the session; absent
+      // while it waits behind an older one, which `head` then names.
       allowOnce?: { requestId: string; optionId: string }
+      head?: AttentionHead
       request?: AttentionRequest
       front?: AttentionFront
     }

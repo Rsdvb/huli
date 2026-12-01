@@ -1465,17 +1465,21 @@ function ProgramGroup({ status }: { status: AgentStatus }) {
   const method = status.cli?.method ?? null
   const path = override ?? installed?.path ?? status.binaryPath ?? unused?.path ?? null
   const problem = installed?.problem
-  const note = installed?.variable
-    ? t('agents.setBy', { env: installed.variable })
-    : problem?.kind === 'unsupported'
-      ? t('agents.cli.unsupported', { command })
-      : problem?.kind === 'failed'
-        ? problem.reason
-        : kettuCopy && unused
-          ? unusedNote(t, status)
-          : !path && program?.onPath !== false
-            ? t('agents.cli.notFound', { command })
-            : null
+  // Huli: the variable that decides alone names no file.
+  const missing = problem?.kind === 'missing'
+  const note = missing
+    ? null
+    : installed?.variable
+      ? t('agents.setBy', { env: installed.variable })
+      : problem?.kind === 'unsupported'
+        ? t('agents.cli.unsupported', { command })
+        : problem?.kind === 'failed'
+          ? problem.reason
+          : kettuCopy && unused
+            ? unusedNote(t, status)
+            : !path && program?.onPath !== false
+              ? t('agents.cli.notFound', { command })
+              : null
   return (
     <section className="k-group" aria-label={t('agents.program')}>
       <GroupLabel group={{ id: 'program', label: t('agents.program') }} />
@@ -1485,15 +1489,17 @@ function ProgramGroup({ status }: { status: AgentStatus }) {
           description={
             override
               ? t('harnesses.programChosen')
-              : method
-                ? t('harnesses.installedWith', { method: methodName(t, method) })
-                : status.package?.isSdk
-                  ? t('harnesses.programSdk')
-                  : kettuCopy
-                    ? t(unused ? 'harnesses.programUnused' : 'harnesses.programKettuCopy')
-                    : status.release
-                      ? t('harnesses.programKettu')
-                      : t('harnesses.programOwn')
+              : missing
+                ? t('harnesses.programNamedMissing', { env: installed?.variable ?? '' })
+                : method
+                  ? t('harnesses.installedWith', { method: methodName(t, method) })
+                  : status.package?.isSdk
+                    ? t('harnesses.programSdk')
+                    : kettuCopy
+                      ? t(unused ? 'harnesses.programUnused' : 'harnesses.programKettuCopy')
+                      : status.release
+                        ? t('harnesses.programKettu')
+                        : t('harnesses.programOwn')
           }
           control={
             program && (

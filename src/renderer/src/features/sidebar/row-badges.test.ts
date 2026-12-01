@@ -138,8 +138,8 @@ describe('mobile and touch sidebar tool visibility styles', () => {
     expect(phoneCss).toContain('.kettu-nav-shortcut')
     expect(phoneCss).toContain("[data-slot='dropdown-menu-shortcut']")
     expect(phoneCss).toContain("[data-slot='context-menu-shortcut']")
-    expect(globalsCss).toContain(
-      '@custom-variant no-hover (@media (hover: none), (pointer: coarse), (max-width: 719px));',
+    expect(globalsCss).toMatch(
+      /@custom-variant no-hover \{\s*@media \(hover: none\), \(pointer: coarse\), \(max-width: 719px\) \{\s*@slot;/,
     )
   })
 })

@@ -670,6 +670,7 @@
       "doubao": "Install Doubao CLI with the Install button, or with `npm install -g --allow-scripts=@bytedance/doubao-cli @bytedance/doubao-cli`."
     },
     "cliMissing": "{{agent}} runs your own {{command}}, which was not found on PATH. Install it in Settings › Harnesses.",
+    "cliVariableMissing": "{{agent}} runs the program {{variable}} names, {{path}}, which was not found. Point {{variable}} at the program, or remove it to use the one on PATH.",
     "cliUnsupported": "{{agent}} found {{path}}, which cannot be run without a shell.",
     "cliFailed": "{{agent}} could not read the version of its program: {{reason}}",
     "cliOutdated": "{{agent}} needs {{command}} {{required}} or later; {{installed}} is installed. Update it in Settings › Harnesses.",

@@ -147,3 +147,24 @@ it('takes no answer for a request its stopped turn left behind', async () => {
   ).toEqual({ answered: [], skipped: ids })
   for (const entry of tools(window, id)) expect(entry.permissionResult).toBe('cancelled')
 })
+
+it('has a newer request notify the oldest in its place, which alone a notification allows', async () => {
+  const { host, window, id } = await readySession()
+  const [lint, edit, remove] = await askThree(window, id)
+  const asked = host.sent.flatMap((message) =>
+    message.type === 'host:attention' && message.kind === 'permission' && message.sessionId === id
+      ? [message]
+      : [],
+  )
+  const first = { requestId: requestId(lint), optionId: 'allow-once' }
+  expect(asked.map((message) => message.request?.id)).toEqual([lint, edit, remove].map(requestId))
+  expect(asked[0]).toMatchObject({ allowOnce: first })
+  expect(asked[0]).not.toHaveProperty('head')
+  for (const [at, message] of asked.slice(1).entries()) {
+    expect(message).not.toHaveProperty('allowOnce')
+    expect(message.head).toMatchObject({ waiting: at + 2, allowOnce: first })
+    expect(message.head?.body).toContain('pnpm lint --fix')
+  }
+  // Each request keeps its own answers for what shows it alone, such as a device's push.
+  expect(asked[1]?.request?.allow).toBeDefined()
+})

@@ -61,7 +61,7 @@ class FakePort implements ManagerPort {
   readonly answered: { id: string; requestId: string; allow: boolean }[] = []
   readonly pendings = new Map<
     string,
-    { requestId: string; what: string; level: 'low' | 'medium' | 'high' }[]
+    { requestId: string; what: string; level: 'low' | 'medium' | 'high'; queued?: true }[]
   >()
   hub!: ManagerHub
   private next = 0
@@ -614,6 +614,32 @@ describe("the manager answering its workers' requests", () => {
   it('takes the stricter risk at answer time', () => {
     port.pendings.set('s1', [{ requestId: 'r1', what: '运行 pnpm test', level: 'high' }])
     expect(() => hub.answer('m', 's1', 'r1', true)).toThrow(/rates this request high/)
+  })
+
+  it("answers a worker's requests in the order they came", async () => {
+    port.pendings.set('s1', [
+      { requestId: 'r1', what: '运行 pnpm test', level: 'low' },
+      { requestId: 'r2', what: '运行 pnpm lint', level: 'low', queued: true },
+    ])
+    hub.requested('s1', 'r2', 'low', '运行 pnpm lint')
+    await flush()
+    expect(port.wakes).toHaveLength(0)
+    expect(() => hub.answer('m', 's1', 'r2', true)).toThrow(/order they came/)
+    expect(port.answered).toEqual([])
+    const [listed] = hub.listWorkers('m').workers as { requests?: unknown }[]
+    expect(listed?.requests).toEqual([
+      { request_id: 'r1', what: '运行 pnpm test', risk: 'low' },
+      { request_id: 'r2', what: '运行 pnpm lint', risk: 'low', queued: true },
+    ])
+
+    expect(hub.answer('m', 's1', 'r1', true)).toBe('Allowed once.')
+    // The session moves its queue on and tells the hub of the request next in line.
+    port.pendings.set('s1', [{ requestId: 'r2', what: '运行 pnpm lint', level: 'low' }])
+    hub.requested('s1', 'r2', 'low', '运行 pnpm lint')
+    await flush()
+    expect(port.wakes).toHaveLength(1)
+    expect(port.wakes[0]!.digest[0]).toMatchObject({ status: 'asks', request: { id: 'r2' } })
+    expect(hub.answer('m', 's1', 'r2', true)).toBe('Allowed once.')
   })
 })
 

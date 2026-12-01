@@ -662,6 +662,7 @@
       "doubao": "请用「安装」按钮安装豆包 CLI，或运行 `npm install -g --allow-scripts=@bytedance/doubao-cli @bytedance/doubao-cli`。"
     },
     "cliMissing": "{{agent}} 运行你自己的 {{command}}，但在 PATH 中找不到它。请在「设置 › Harness」中安装。",
+    "cliVariableMissing": "{{agent}} 运行 {{variable}} 指定的程序 {{path}}，但找不到它。请把 {{variable}} 改成正确的路径，或删掉它以使用 PATH 中的程序。",
     "cliUnsupported": "{{agent}} 找到的 {{path}} 不经 Shell 无法运行。",
     "cliFailed": "{{agent}} 无法读取它的程序的版本：{{reason}}",
     "cliOutdated": "{{agent}} 需要 {{command}} {{required}} 或更高版本，当前安装的是 {{installed}}。请在「设置 › Harness」中更新。",

@@ -402,6 +402,7 @@ export class HostAdmin {
         title,
         body,
         ...(message.allowOnce ? { allowOnce: message.allowOnce } : {}),
+        ...(message.head ? { head: message.head } : {}),
       }
     }
     this.deps.send({ type: 'attention', attention }, null)
