@@ -2,8 +2,9 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState, type Keyboard
 import { AnimatePresence, motion, useReducedMotion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { embedsText, readTextThumb } from '@shared/attachments'
+import type { UploadProgress, UploadRoute } from '@shared/remote/upload-progress'
 import type { AgentId } from '@shared/thread'
-import { bytes } from '@renderer/lib/format'
+import { bytes, traffic } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { agentsOn, useAgentsStore } from '@renderer/stores/agents'
@@ -17,7 +18,8 @@ import { AttachmentTile, type TileView } from '../attachments/attachment-tile'
 import { openAttachmentPath } from '../attachments/open-attachment'
 import type { TextDialogTarget } from '../attachments/text-dialog'
 import { draftKey } from '../media/viewer-items'
-import { readImage, removeAttachment, replaceImage } from './attachments'
+import { readImage, removeAttachment, replaceImage, retryAttachment } from './attachments'
+import { RelayUploadDialog } from './relay-upload-dialog'
 
 // The editor and its drawing load only once a picture is marked up.
 const MarkupDialog = lazy(() => import('../markup/markup-dialog'))
@@ -229,6 +231,8 @@ export function AttachmentTray({
                   removeLabel={t('attachments.remove', { name: item.name })}
                   onMarkup={markable(item) ? () => setMarking(item) : undefined}
                   markupLabel={t('markup.open', { name: item.name })}
+                  onRetry={item.retry ? () => retryAttachment(item.key) : undefined}
+                  retryLabel={t('attachments.retry', { name: item.name })}
                 />
               </motion.div>
             ))}
@@ -238,6 +242,7 @@ export function AttachmentTray({
       <span className="sr-only" aria-live="polite">
         {announcement}
       </span>
+      <RelayUploadDialog draft={draft} />
       {marking && (
         <Suspense fallback={null}>
           <MarkupDialog
@@ -278,6 +283,8 @@ function draftView(
     .filter(Boolean)
     .join(' · ')
   const noImages = item.kind === 'image' && !takes.images
+  const upload = item.status === 'adding' ? item.upload : undefined
+  if (upload) return uploadView(item, upload, facts, t)
   const note =
     item.status === 'failed'
       ? (item.error ?? t('attachments.cannotRead'))
@@ -305,9 +312,53 @@ function draftView(
     status: item.status,
     detail:
       item.status === 'failed'
-        ? t(item.gone ? 'attachments.unavailable' : 'attachments.cannotRead')
+        ? t(
+            item.retry !== undefined
+              ? 'attachments.uploadFailed'
+              : item.gone
+                ? 'attachments.unavailable'
+                : 'attachments.cannotRead',
+          )
         : (lines ?? size),
     tooltip: `${facts}\n${note}`,
     warn: item.status === 'ready' && noImages,
+  }
+}
+
+const ROUTES = {
+  lan: 'attachments.routeLan',
+  tailscale: 'attachments.routeTailscale',
+  direct: 'attachments.routeDirect',
+  ssh: 'attachments.routeSsh',
+  relay: 'attachments.routeRelay',
+  'own-relay': 'attachments.routeOwnRelay',
+} as const satisfies Record<UploadRoute, string>
+
+/** A file streaming to another host: how far it got, its bar, and the route it takes. */
+function uploadView(item: DraftAttachment, upload: UploadProgress, facts: string, t: T): TileView {
+  const sent = traffic(upload.sent)
+  const size = traffic(upload.size)
+  const finding = upload.route === null && upload.sent === 0
+  const percent = upload.size > 0 ? Math.floor((upload.sent / upload.size) * 100) : 0
+  const note = [
+    finding
+      ? t('attachments.uploadFinding')
+      : t('attachments.uploadingNote', { percent, sent, size }),
+    upload.route ? t(ROUTES[upload.route]) : null,
+    upload.restarts > 0 ? t('attachments.uploadRestarted', { times: upload.restarts }) : null,
+  ]
+    .filter(Boolean)
+    .join('\n')
+  return {
+    name: item.name,
+    kind: item.kind,
+    thumb: item.thumb,
+    status: item.status,
+    detail: finding
+      ? t('attachments.uploadFinding')
+      : t('attachments.uploadProgress', { sent, size }),
+    tooltip: `${facts}\n${note}`,
+    warn: false,
+    progress: upload.size > 0 ? upload.sent / upload.size : 0,
   }
 }
