@@ -466,6 +466,7 @@ export default function Settings() {
           key,
           label: THEME_TEXT[key],
           checked: prefs.theme === key,
+          testID: `theme-${key}`,
           onPress: () => {
             haptic.select()
             setPrefs({ theme: key })

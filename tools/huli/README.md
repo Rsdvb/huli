@@ -3830,7 +3830,12 @@ disables every other workflow after each merge, new ones included.
   has another device paired besides the phone (`seed-devices.mjs`, seeded for it alone) and
   checks Settings › 设备 offers no 移除 for it. A flow whose header says
   `# Ends: both appearances` is shot at its end in dark and in light (`<flow>-dark.png`,
-  `<flow>-light.png`), as the system's own screens, such as Quick Look, follow the system's appearance rather than the app's theme. The screenshots,
+  `<flow>-light.png`), as the system's own screens, such as Quick Look, follow the system's appearance rather than the app's theme. Each flow's
+  first launch passes `-huliReset YES` (`mobile/src/dev/launchReset.ts`): the app's preferences
+  (theme, home list, lock) start at their defaults and its drafts are dropped, so no flow depends
+  on what an earlier one left, and theme choices are tapped by their ids (`theme-dark`), as
+  Settings' 主题 row shows the current theme's name too. A run of other `flows` on the same ref
+  runs beside one already going; the same `flows` again replace it. The screenshots,
   recordings and logs are the run's `huli-sim` artifact, kept for a day. With `platform` android
   it builds a release for an x86_64 emulator on Linux and measures it (`tools/huli/android/run.sh`),
   or runs the flows of `tools/huli/android/flows` that `flows` names (`huli-emu`).

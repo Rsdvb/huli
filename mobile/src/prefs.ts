@@ -6,6 +6,7 @@ import { useSyncExternalStore } from 'react'
 import { Appearance, AppState } from 'react-native'
 import * as SecureStore from 'expo-secure-store'
 import { isToolCallView, type ToolCallView } from '@shared/zen-view'
+import { RESET_AT_LAUNCH } from './dev/launchReset'
 
 export type ThemePref = 'system' | 'light' | 'dark'
 
@@ -130,10 +131,11 @@ function publish(next: Prefs): void {
 void SecureStore.getItemAsync(ITEM, OPTIONS)
   .catch(() => null)
   .then((text) => {
-    const read = parse(text)
+    const read = RESET_AT_LAUNCH ? DEFAULTS : parse(text)
     if (read.theme !== 'system') applyTheme(read.theme)
     loaded = true
     publish(read)
+    if (RESET_AT_LAUNCH && text !== null) saveNow()
     for (const resolve of waiting.splice(0)) resolve()
   })
 

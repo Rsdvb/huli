@@ -7,6 +7,7 @@ appId: io.github.rsdvb.huli
     stopApp: true
     arguments:
       huliNoAsk: 'YES'
+      huliReset: 'YES'
 - tapOn:
     text: '允许'
     optional: true
@@ -69,7 +70,8 @@ appId: io.github.rsdvb.huli
     timeout: 1500
     optional: true
 - takeScreenshot: t09-theme-sheet
-- tapOn: '深色'
+- tapOn:
+    id: 'theme-dark'
 - extendedWaitUntil:
     visible: 'PAUSE_NEVER'
     timeout: 1500
