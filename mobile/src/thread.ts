@@ -118,8 +118,11 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
   const failures = useRef(0)
   const openRef = useRef<() => Promise<void>>(async () => {})
   // A new session on the computer watches nothing yet, as after a move it could not resume: the
-  // thread is watched and read afresh there.
-  const hostSession = state.kind === 'connected' ? state.session : 0
+  // thread is watched and read afresh there. While the link is down the last one counts, so a
+  // session the computer resumes, which sends again the patches it missed, reads nothing again.
+  const lastSession = useRef<{ link: HostLink; session: number } | null>(null)
+  if (state.kind === 'connected') lastSession.current = { link, session: state.session }
+  const hostSession = lastSession.current?.link === link ? lastSession.current.session : 0
 
   // Until the computer sends the thread, the cache's copy from an earlier visit shows, read-only.
   // The copy in memory is already shown, and the file holds no more than it.

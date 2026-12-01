@@ -428,6 +428,7 @@ import {
 } from './marketplace/mcp-terminal'
 import type { RouterCaller } from './mcp-router/router'
 import { installedTerminalApps } from './marketplace/mcp-terminal-apps'
+import { knownItems } from './known-list'
 import {
   isTerminalTarget,
   MCP_TERMINAL_APPS,
@@ -6316,7 +6317,10 @@ export class AgentHost {
   private handlers(): Handlers {
     const { agents, sessions, projects, artifacts, routines, memory } = this
     return {
-      'agents.list': () => agents.list(),
+      'agents.list': async (params) => {
+        const list = await agents.list()
+        return params?.known === undefined ? list : knownItems(list, params.known)
+      },
       'agents.check': ({ agentId }) => agents.check(agentId),
       'agents.reloadEnvironment': async () => {
         const result = await agents.reloadEnvironment()
@@ -6678,8 +6682,10 @@ export class AgentHost {
       'paths.complete': ({ path }) =>
         completePath(path, this.options.platform, this.options.homeDir ?? os.homedir()),
       'paths.drives': () => listDrives(this.options.platform),
-      'sessions.list': ({ projectPath, since }) =>
-        since !== undefined ? sessions.listDelta(since, projectPath) : sessions.list(projectPath),
+      'sessions.list': ({ projectPath, since, epoch }) =>
+        since !== undefined
+          ? sessions.listDelta(since, projectPath, epoch)
+          : sessions.list(projectPath),
       'sessions.create': async (params, { portId, device }) => {
         if (params.manager && !this.featureOn('manager')) throw featureOff('manager')
         // A worktree is made with git, which is found as the agents find it.

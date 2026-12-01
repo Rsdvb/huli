@@ -31,8 +31,9 @@ on:
 permissions:
   contents: read
 
+# Runs of other flows on the same ref both run; a second run of the same flows replaces the first.
 concurrency:
-  group: huli-sim-${{ inputs.platform }}-${{ inputs.ref }}-${{ inputs.app_ref }}
+  group: huli-sim-${{ inputs.platform }}-${{ inputs.ref }}-${{ inputs.app_ref }}-${{ inputs.flows }}
   cancel-in-progress: true
 
 jobs:

@@ -341,14 +341,20 @@ function storeFor(link: HostLink): Store {
     if (event.type === 'task.changed') receive(store, event.task)
     else if (event.type === 'task.removed') drop(store, event.taskId)
   })
-  // A new connection may have missed events: the list is read again.
-  let connected = false
+  // A new connection may have missed events: the list is read again. One the host resumed, after
+  // a drop or on a move to another route, got every event it missed.
+  let readOn: number | null = null
+  const readOnce = (session: number): void => {
+    if (readOn === session) return
+    readOn = session
+    void readList(store).then(() => {
+      if (store.snapshot.error) readOn = null
+    })
+  }
   link.onState((state) => {
-    const now = state.kind === 'connected'
-    if (now && !connected) void readList(store)
-    connected = now
+    if (state.kind === 'connected') readOnce(state.session)
   })
-  if (link.state.kind === 'connected') void readList(store)
+  if (link.state.kind === 'connected') readOnce(link.state.session)
   return store
 }
 

@@ -9,6 +9,7 @@ appId: io.github.rsdvb.huli
     stopApp: true
     arguments:
       huliNoAsk: 'YES'
+      huliReset: 'YES'
 - tapOn:
     text: '允许'
     optional: true
@@ -124,7 +125,8 @@ appId: io.github.rsdvb.huli
 - scrollUntilVisible:
     element: '主题'
 - tapOn: '主题'
-- tapOn: '深色'
+- tapOn:
+    id: 'theme-dark'
 - waitForAnimationToEnd
 - scrollUntilVisible:
     element: 'Agent'
@@ -220,7 +222,8 @@ appId: io.github.rsdvb.huli
 - scrollUntilVisible:
     element: '主题'
 - tapOn: '主题'
-- tapOn: '浅色'
+- tapOn:
+    id: 'theme-light'
 - waitForAnimationToEnd
 - tapOn:
     text: '(返回|关闭)'

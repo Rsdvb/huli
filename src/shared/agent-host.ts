@@ -1775,7 +1775,13 @@ export interface DiagnosticsBundle {
 
 /** Every request the agent host accepts, keyed by method name. */
 export interface HostContract {
-  'agents.list': { params: void; result: AgentStatus[] }
+  // Huli: `known`, the hash of each agent's status a device holds, by id (AGENT_LIST_KNOWN_FEATURE):
+  // the answer is then KnownItems, with only the statuses that are not as the device holds them.
+  'agents.list': {
+    params: void | { known?: Record<string, string> }
+    result: AgentStatus[]
+    deviceResult: AgentStatus[] | KnownItems<AgentStatus>
+  }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
   // Detects again, then names the harnesses whose user program is found, in the order to add them.
@@ -2205,8 +2211,10 @@ export interface HostContract {
   // other systems list none. Older hosts lack it, as their info's `drives` says.
   'paths.drives': { params: void; result: string[] }
   // 省略 `since` 时保持兼容返回全量数组；传入 `since` 时返回增量同步结构（含当前修订号与删除墓碑）。
+  // Huli: `epoch`, the run of the host `since` counts in (`SESSION_LIST_EPOCH_FEATURE`): a since of
+  // another run reads the whole list, as revisions start again with each run.
   'sessions.list': {
-    params: { projectPath?: string; since?: number }
+    params: { projectPath?: string; since?: number; epoch?: string }
     result: SessionSummary[]
     deviceResult: SessionSummary[] | SessionListDelta
   }
@@ -4353,10 +4361,20 @@ export const HOST_METHODS = [
   'sessions.clearMoved',
 ] as const satisfies readonly HostMethod[]
 
+/** Huli: a list asked for with the hashes of the items a device holds (`itemHash`). */
+export interface KnownItems<T> {
+  /** Every item's id, in the list's order. */
+  order: string[]
+  /** The items whose hash the device did not name, or named another. */
+  changed: T[]
+}
+
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */
 export interface SessionListDelta {
   /** 主机当前列表修订号，单调递增；客户端保存后作为下次请求的 `since`。 */
   revision: number
+  /** Huli: the run of the host `revision` counts in, for the next request's `epoch`. */
+  epoch?: string
   /** 为 `true` 时表示已回退全量列表，客户端应以 `changed` 全量替换本地缓存。 */
   full: boolean
   /** `full` 为 `true` 时为全部符合条件的会话摘要；否则仅为修订号大于 `since` 的变更会话。 */

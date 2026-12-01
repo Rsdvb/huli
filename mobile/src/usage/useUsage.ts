@@ -72,7 +72,7 @@ function sameRead(a: UsageRead | null, b: UsageRead): boolean {
 
 /**
  * The figures for `choice`, read while connected. `focused` is whether the screen shows: the year
- * of data is read again on a change only then, else once it shows again.
+ * of data is read, and read again on a change or a new connection, only then, else once it shows.
  */
 export function useUsage(
   link: HostLink | null,
@@ -183,16 +183,20 @@ export function useUsage(
     }
   }, [link, wanted, readHours])
 
-  // Reads again whenever the choice or scope changes; the key stands for the choice.
-  useEffect(() => {
-    void key
-    if (link && connected) void load()
-  }, [key, link, connected, load])
-
   // A change while the screen is hidden waits for it to show; shown, a run of changes reads once.
   const stale = useRef(false)
   const shown = useRef(focused)
   shown.current = focused
+
+  // Reads again whenever the choice or scope changes; the key stands for the choice. The tabs all
+  // mount at start, so a connection made while the screen is hidden reads once it shows.
+  useEffect(() => {
+    void key
+    if (!link || !connected) return
+    if (shown.current) void load()
+    else stale.current = true
+  }, [key, link, connected, load])
+
   useEffect(() => {
     if (!link) return
     let timer: ReturnType<typeof setTimeout> | null = null

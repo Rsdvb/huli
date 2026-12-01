@@ -14,6 +14,7 @@ import { AppState } from 'react-native'
 import { Directory, File, Paths } from 'expo-file-system'
 import { parseDiffNotes, type DiffNote } from '@shared/diff-notes'
 import { isAttachment, type Attachment } from '@shared/thread'
+import { RESET_AT_LAUNCH } from './dev/launchReset'
 
 export const NEW_SESSION_DRAFT = 'new'
 
@@ -113,7 +114,8 @@ export function loadDrafts(computer: string): Promise<void> {
     const drafts = new Map<string, Draft>()
     try {
       const file = fileOf(computer)
-      if (file.exists) {
+      if (RESET_AT_LAUNCH && file.exists) file.delete()
+      else if (file.exists) {
         const value: unknown = JSON.parse(await file.text())
         if (isRecord(value) && value.v === VERSION && isRecord(value.drafts)) {
           for (const [key, raw] of Object.entries(value.drafts)) {

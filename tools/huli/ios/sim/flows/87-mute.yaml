@@ -9,6 +9,7 @@ appId: io.github.rsdvb.huli
     stopApp: true
     arguments:
       huliNoAsk: 'YES'
+      huliReset: 'YES'
 - tapOn:
     text: '允许'
     optional: true

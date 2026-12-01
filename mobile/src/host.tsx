@@ -30,6 +30,13 @@ import {
   type FeatureSettings,
 } from '@shared/features'
 import type { HostLink, LinkState } from '@shared/remote/link'
+import {
+  agentListParams,
+  applyKnownItems,
+  applySessionList,
+  sessionListParams,
+  type SessionListCursor,
+} from '@shared/remote/host-lists'
 import type { SessionFolder } from '@shared/session-folders'
 import type { KeyPair } from '@shared/remote/noise'
 import type { Paired } from '@shared/remote/pair'
@@ -80,6 +87,17 @@ export interface HostData {
   /** The last refresh of the lists failed or timed out; while `fromCache`, they are still old. */
   syncFailed: boolean
   /**
+   * Where `sessions` stands on the computer, for the next read to ask only what changed since; null
+   * reads the whole list. It never runs ahead of `sessions`, so it is cached beside them.
+   */
+  listCursor: SessionListCursor | null
+  /**
+   * The link's connection to the computer, numbered by the link, kept while the link is down: a
+   * connection the computer resumes keeps its number, as it sends again every event it missed.
+   * Null until the link first connects.
+   */
+  linkSession: number | null
+  /**
    * Huli: which optional features the computer's owner has on in Settings > Features, from the
    * welcome and each `features` message; all on until a computer says otherwise.
    */
@@ -99,12 +117,25 @@ export interface HostActions {
   rename(id: string, label: string | null): void
   /** The way the phone reaches a computer from now on; null takes every way. */
   setRoute(id: string, route: RoutePick | null): void
-  /** Reads the lists again; settles within REFRESH_LIMIT, connected or not. */
-  refresh(): Promise<void>
+  /**
+   * Reads the lists again; settles within REFRESH_LIMIT, connected or not. One read runs at a time:
+   * asked while one runs, it reads again after it, or with `join` takes the one under way.
+   */
+  refresh(options?: RefreshOptions): Promise<void>
   /** The computer took a new name for this phone; kept until its next welcome says so too. */
   renamedDevice(name: string): void
   /** The id the active computer's notifications carry, which says which computer sent one. */
   notePushId(pushId: string): void
+}
+
+export interface RefreshOptions {
+  /**
+   * Takes a read already under way rather than one after it: for a read that needs the lists in
+   * step with the computer, not with a change just made there.
+   */
+  join?: boolean
+  /** The session list alone, as the other lists keep up by their events while the link is up. */
+  sessionsOnly?: boolean
 }
 
 export interface HostContextValue extends HostActions {
@@ -152,6 +183,8 @@ const store = createStore<HostData>({
   unreachable: false,
   down: false,
   syncFailed: false,
+  listCursor: null,
+  linkSession: null,
   features: DEFAULT_FEATURES,
 })
 const subscribe = store.subscribe
@@ -203,6 +236,7 @@ const selectComputerId = (d: HostData) => activeOf(d)?.id ?? null
 const selectLoaded = (d: HostData) => d.loaded
 const selectDown = (d: HostData) => d.down
 const selectStale = (d: HostData) => d.fromCache || (d.down && d.state.kind !== 'connected')
+const selectLinkSession = (d: HostData) => d.linkSession
 
 /** Every session; changes when any does. */
 export function useSessions(): Map<string, SessionSummary> {
@@ -244,6 +278,14 @@ export function useHostState(): LinkState {
 
 export function useConnected(): boolean {
   return useHostSelector(selectConnected)
+}
+
+/**
+ * The link's connection, which changes only with a new one: what a connection may have missed is
+ * read again when this changes, not on every reconnect, as a resumed one missed nothing.
+ */
+export function useLinkSession(): number | null {
+  return useHostSelector(selectLinkSession)
 }
 
 export function useListsLoaded(): boolean {
@@ -493,6 +535,13 @@ export async function withinRefreshLimit<T>(read: (signal: AbortSignal) => Promi
 const selectReady = (d: HostData) => d.ready
 const selectStateKind = (d: HostData) => d.state.kind
 
+/** A read of the lists: for which start of a computer, whether of all four, and its end. */
+interface ListsRead {
+  mine: number
+  all: boolean
+  done: Promise<void>
+}
+
 export function HostProvider(props: { children: ReactNode }) {
   const ready = useHostSelector(selectReady)
   const stateKind = useHostSelector(selectStateKind)
@@ -534,6 +583,7 @@ export function HostProvider(props: { children: ReactNode }) {
       fromCache: false,
       syncedAt: null,
       syncFailed: false,
+      listCursor: null,
     })
   }, [])
 
@@ -547,6 +597,7 @@ export function HostProvider(props: { children: ReactNode }) {
       setHost({
         unreachable: false,
         state: { kind: 'connecting' },
+        linkSession: null,
         ready: { host, key, link: linkTo(host, key, adopt, saved) },
         phase: 'ready',
       })
@@ -560,6 +611,7 @@ export function HostProvider(props: { children: ReactNode }) {
           loaded: true,
           fromCache: true,
           syncedAt: cached.savedAt,
+          listCursor: cached.listCursor ?? null,
         })
       })
     },
@@ -577,27 +629,48 @@ export function HostProvider(props: { children: ReactNode }) {
     })()
   }, [start])
 
-  const refresh = useCallback(async () => {
+  /** The read of the lists under way, and the one asked for after it. */
+  const reading = useRef<ListsRead | null>(null)
+  const nextRead = useRef<ListsRead | null>(null)
+
+  const readOnce = useCallback(async (mine: number, all: boolean) => {
     const link = getHost().ready?.link
     if (!link) return
-    const mine = generation.current
     setHost({ syncFailed: false })
     try {
-      const [list, agentList, projectList, folderList] = await withinRefreshLimit((signal) =>
-        Promise.all([
-          link.request('sessions.list', {}, signal) as Promise<SessionSummary[]>,
-          link.request('agents.list', undefined, signal) as Promise<AgentStatus[]>,
-          link.request('projects.list', undefined, signal) as Promise<Project[]>,
-          readFolders(link, signal),
-        ]),
+      const [answer, agentList, projectList, folderList] = await withinRefreshLimit(
+        async (signal) => {
+          // What the computer can answer is known once it says so; a read asked while it is away
+          // waits for it anyway.
+          if (link.state.kind !== 'connected') await connectedWithin(link, REFRESH_LIMIT)
+          const features = link.state.kind === 'connected' ? link.state.welcome.features : []
+          const params = sessionListParams(features, getHost().listCursor)
+          const agentParams = all ? agentListParams(features, getHost().agents.values()) : undefined
+          const [sessionsAnswer, agentsAnswer, projects, folders] = await Promise.all([
+            link.request('sessions.list', params, signal),
+            all ? link.request('agents.list', agentParams, signal) : null,
+            all ? (link.request('projects.list', undefined, signal) as Promise<Project[]>) : null,
+            all ? readFolders(link, signal) : null,
+          ])
+          let agents =
+            agentsAnswer === null ? null : applyKnownItems(getHost().agents, agentsAnswer)
+          if (agentsAnswer !== null && agents === null) {
+            // It named an agent this phone no longer holds: all of them, then.
+            const whole = await link.request('agents.list', { known: {} }, signal)
+            agents = applyKnownItems(new Map<string, AgentStatus>(), whole)
+          }
+          return [sessionsAnswer, agents, projects, folders] as const
+        },
       )
       if (mine !== generation.current) return
+      const { list, cursor } = applySessionList(getHost().sessions.values(), answer)
       fresh.current = true
       setHost((d) => ({
         sessions: reconcile(d.sessions, list),
-        agents: reconcile(d.agents, agentList),
-        projects: same(d.projects, projectList) ? d.projects : projectList,
-        folders: same(d.folders, folderList) ? d.folders : folderList,
+        listCursor: cursor,
+        ...(agentList ? { agents: reconcile(d.agents, agentList) } : {}),
+        ...(projectList && !same(d.projects, projectList) ? { projects: projectList } : {}),
+        ...(folderList && !same(d.folders, folderList) ? { folders: folderList } : {}),
         loaded: true,
         fromCache: false,
         syncedAt: Date.now(),
@@ -610,6 +683,44 @@ export function HostProvider(props: { children: ReactNode }) {
       throw error
     }
   }, [])
+
+  const runRead = useCallback(
+    (mine: number, all: boolean): Promise<void> => {
+      const read: ListsRead = { mine, all, done: Promise.resolve() }
+      reading.current = read
+      read.done = readOnce(mine, all).finally(() => {
+        if (reading.current === read) reading.current = null
+      })
+      return read.done
+    },
+    [readOnce],
+  )
+
+  const refresh = useCallback(
+    (options: RefreshOptions = {}): Promise<void> => {
+      const mine = generation.current
+      // Lists the computer has not answered yet are read whole.
+      const all = !options.sessionsOnly || getHost().fromCache || !getHost().loaded
+      const now = reading.current?.mine === mine ? reading.current : null
+      if (!now) return runRead(mine, all)
+      if (options.join && (now.all || !all)) return now.done
+      const queued = nextRead.current?.mine === mine ? nextRead.current : null
+      if (queued && (queued.all || !all)) return queued.done
+      const after: ListsRead = {
+        mine,
+        all,
+        done: now.done
+          .catch(() => {})
+          .then(() => {
+            if (nextRead.current === after) nextRead.current = null
+            return runRead(mine, all)
+          }),
+      }
+      nextRead.current = after
+      return after.done
+    },
+    [runRead],
+  )
 
   /** Forgets a computer here: its push keys, its cache, its place in the list. */
   const drop = useCallback(
@@ -773,6 +884,7 @@ export function HostProvider(props: { children: ReactNode }) {
           agents: [...d.agents.values()],
           projects: d.projects,
           folders: d.folders,
+          listCursor: d.listCursor,
         })
       }, 1500)
     }
@@ -788,8 +900,15 @@ export function HostProvider(props: { children: ReactNode }) {
     const { link } = ready
     const id = ready.host.id
     let wasConnected = false
+    /**
+     * The link's connection the lists were read on. A connection the host resumed, after a drop or
+     * on a move to another route, got every event it missed: the lists are still current.
+     */
+    let readOn: number | null = null
     const offState = link.onState((next) => {
-      setHost({ state: next })
+      setHost(
+        next.kind === 'connected' ? { state: next, linkSession: next.session } : { state: next },
+      )
       if (next.kind === 'connected') {
         wasConnected = true
         const { welcome } = next
@@ -813,7 +932,15 @@ export function HostProvider(props: { children: ReactNode }) {
         if (__DEV__ && woke) {
           console.log(`[link] reconnected in ${Date.now() - woke.at} ms (${woke.reason})`)
         }
-        void refresh().catch(() => {})
+        const session = next.session
+        if (readOn !== session) {
+          void refresh({ join: true })
+            .then(() => {
+              if (link.state.kind === 'connected' && link.state.session === session)
+                readOn = session
+            })
+            .catch(() => {})
+        }
       } else if (wasConnected) {
         // The lists were current until now: that is when they were last in step.
         wasConnected = false

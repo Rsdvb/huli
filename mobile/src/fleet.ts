@@ -8,6 +8,11 @@ import { useCallback, useEffect } from 'react'
 import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
 import type { HostLink } from '@shared/remote/link'
 import type { KeyPair } from '@shared/remote/noise'
+import {
+  applySessionList,
+  sessionListParams,
+  type SessionListCursor,
+} from '@shared/remote/host-lists'
 import type { SessionFolder } from '@shared/session-folders'
 import { readLists, writeLists } from './cache'
 import { deviceKey, linkTo } from './connection'
@@ -50,6 +55,10 @@ function start(host: SavedHost): void {
   let stopped = false
   let fresh = false
   let agents: AgentStatus[] = []
+  /** Where the sessions stand on the computer, as host.tsx keeps it for the active one. */
+  let cursor: SessionListCursor | null = null
+  /** The connection the lists were or are being read on; one the host resumed missed nothing. */
+  let readOn: number | null = null
   let offTimer: ReturnType<typeof setTimeout> | null = null
   let saveTimer: ReturnType<typeof setTimeout> | null = null
   const offs: (() => void)[] = []
@@ -92,6 +101,7 @@ function start(host: SavedHost): void {
         agents,
         projects: now.projects,
         folders: now.folders,
+        listCursor: cursor,
       })
     }, 1500)
   }
@@ -100,6 +110,7 @@ function start(host: SavedHost): void {
     if (!cached || stopped) return
     agents = cached.agents
     if (fresh) return
+    cursor = cached.listCursor ?? null
     patch(id, {
       sessions: new Map(cached.sessions.map((s) => [s.id, s])),
       projects: cached.projects,
@@ -108,16 +119,23 @@ function start(host: SavedHost): void {
     })
   })
 
-  const refresh = async (link: HostLink) => {
-    const [list, projects, folders] = await Promise.all([
-      link.request('sessions.list', {}) as Promise<SessionSummary[]>,
+  const refresh = async (link: HostLink, session: number, features: readonly string[]) => {
+    readOn = session
+    const [answer, projects, folders] = await Promise.all([
+      link.request('sessions.list', sessionListParams(features, cursor)),
       link.request('projects.list', undefined) as Promise<Project[]>,
       readFolders(link),
-    ])
-    if (stopped) return
+    ]).catch((error: unknown) => {
+      if (readOn === session) readOn = null
+      throw error
+    })
+    const now = store.get().get(id)
+    if (stopped || !now) return
+    const read = applySessionList(now.sessions.values(), answer)
     fresh = true
+    cursor = read.cursor
     patch(id, {
-      sessions: new Map(list.map((s) => [s.id, s])),
+      sessions: new Map(read.list.map((s) => [s.id, s])),
       projects,
       folders,
       loaded: true,
@@ -142,7 +160,9 @@ function start(host: SavedHost): void {
           if (offTimer) clearTimeout(offTimer)
           offTimer = null
           patch(id, { state: 'connected' })
-          void refresh(link).catch(() => {})
+          if (readOn !== state.session) {
+            void refresh(link, state.session, state.welcome.features).catch(() => {})
+          }
         } else if (state.kind === 'stopped') {
           patch(id, { state: 'offline' })
         } else if (store.get().get(id)?.state === 'connected') {

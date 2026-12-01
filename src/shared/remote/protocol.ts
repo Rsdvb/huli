@@ -101,6 +101,21 @@ export const LOAD_FEATURE = 'load'
 export const SESSION_LIST_DELTA_FEATURE = 'session-list-delta'
 
 /**
+ * Huli: the welcome's feature of a host whose `sessions.list` takes `epoch` beside `since` and names
+ * it in a delta, so a `since` from an earlier run of the host reads the whole list. The phone sends
+ * `since` only to such a host: an older one's revisions start again at each run, and a `since` kept
+ * from before a restart could pass for a current one there and miss what changed.
+ */
+export const SESSION_LIST_EPOCH_FEATURE = 'session-list-epoch'
+
+/**
+ * Huli: the welcome's feature of a host whose `agents.list` takes `known`, the hash of the agents a
+ * device holds, and then answers a KnownList: the hash alone while they are the same. An older
+ * host's `agents.list` refuses any params.
+ */
+export const AGENT_LIST_KNOWN_FEATURE = 'agent-list-known'
+
+/**
  * The welcome's feature of a host whose `sessions.create` enforces `scope` and records `bot`
  * ownership metadata for cross-host Bot work dispatches.
  */

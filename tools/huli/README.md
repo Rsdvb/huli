@@ -2232,6 +2232,49 @@ more of silence.
   its slow peer, so that sender's pong cannot be read; it is kept while its peer answers, and any
   message counts as an answer, which a device that keeps speaking gives.
 
+### What the phone reads on connecting (连接时少读)
+
+The phone read the whole session list (340 KB for the owner) three times on each connect, the
+agents (90 KB with the catalog) as often, and the hidden tabs' lists on every reconnect, all
+through the relay.
+
+- **The session list by revision.** Kettu's `sessions.list` takes `since` (#2960) and answers what
+  changed after that revision, but its revisions start again with each run of the host, so a
+  `since` kept from before a restart could pass for a current one and miss what changed. Kite's
+  host names its run (`epoch`, the session manager's `runId`) in every delta and reads the whole
+  list for a `since` of another run; its welcome says so with `session-list-epoch`
+  (`SESSION_LIST_EPOCH_FEATURE`). The phone sends `since` and `epoch` only to such a host
+  (`shared/remote/host-lists.ts`) and keeps the cursor beside the cached list (`cache.ts`), so a
+  cold start reads only what changed.
+- **Agents by hash.** A host whose welcome names `agent-list-known` takes `known` on
+  `agents.list`, the hash of each status the phone holds by id (`itemHash`, the start of the
+  SHA-256 of its JSON), and answers every id in order with only the statuses not as held
+  (`agent-host/known-list.ts`). A phone that held one the answer names but no longer holds reads
+  them all.
+- **One read per connection.** `refresh()` in `host.tsx` runs one read at a time; the connect and
+  the Live Activity bridge join the one under way, which reads the session list alone. A
+  connection the host resumed, after a drop or on a move to another route, keeps its number
+  (`linkSession`) and got every event it missed, so the lists, the tasks, the push registration
+  and an open session's thread are not read again for it. Control Center and Face ID make the app
+  inactive, which is no return to the front.
+- **Hidden tabs wait.** The tabs all mount at start; Artifacts (both lists and the cards' previews)
+  and Usage (a year of figures) read once their tab shows, and again only after a change or a new
+  connection (`useWhenShown`).
+- **Compatibility.** An older phone names neither and gets arrays as before. A newer phone with an
+  older host (Kettu's deltas alone, or none) sends plain requests: an older `agents.list` refuses
+  any params, and Kettu's `since` alone is unsafe across restarts.
+- **The first page** of a very long turn stays at up to 500 entries (about 0.5 MB lean). A smaller
+  one would not save its bytes: the turn's steps fold into one run row whose counts need them all,
+  and the list asks for older pages as soon as it is short, so the same bytes would come in more
+  round trips with the counts changing as they arrive. Reading a run's counts from the host
+  instead would.
+
+Measured on the agent host with 384 sessions (a 340 KB list) and the fake agent's catalog
+(`KITE_MEASURE_LEAN=1` on `agent-host/session-list-epoch.test.ts`): a connect 1.29 MB before, 591
+bytes after with the cached cursor and agents (431 KB on a first connect ever, 1.4 KB after a
+session changed); back in front with the link up 430 KB before, 72 bytes after; a reconnect the
+host resumed 862 KB before, 72 bytes after.
+
 ### Kite's artwork
 
 `tools/huli/brand/` holds the masters, SVG on a 1024 grid: `kite-light.svg` (the icon, white kite
@@ -3830,7 +3873,12 @@ disables every other workflow after each merge, new ones included.
   has another device paired besides the phone (`seed-devices.mjs`, seeded for it alone) and
   checks Settings › 设备 offers no 移除 for it. A flow whose header says
   `# Ends: both appearances` is shot at its end in dark and in light (`<flow>-dark.png`,
-  `<flow>-light.png`), as the system's own screens, such as Quick Look, follow the system's appearance rather than the app's theme. The screenshots,
+  `<flow>-light.png`), as the system's own screens, such as Quick Look, follow the system's appearance rather than the app's theme. Each flow's
+  first launch passes `-huliReset YES` (`mobile/src/dev/launchReset.ts`): the app's preferences
+  (theme, home list, lock) start at their defaults and its drafts are dropped, so no flow depends
+  on what an earlier one left, and theme choices are tapped by their ids (`theme-dark`), as
+  Settings' 主题 row shows the current theme's name too. A run of other `flows` on the same ref
+  runs beside one already going; the same `flows` again replace it. The screenshots,
   recordings and logs are the run's `huli-sim` artifact, kept for a day. With `platform` android
   it builds a release for an x86_64 emulator on Linux and measures it (`tools/huli/android/run.sh`),
   or runs the flows of `tools/huli/android/flows` that `flows` names (`huli-emu`).

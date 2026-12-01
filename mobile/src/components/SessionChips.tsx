@@ -2,7 +2,7 @@
 // sub-session goes back to, the routine or task it runs for, the worktree it works in, and its
 // pull requests with their state.
 
-import { useEffect, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Linking, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { router } from 'expo-router'
 import type { SessionSummary } from '@shared/agent-host'
@@ -58,18 +58,23 @@ const names = new Map<string, string>()
 
 /**
  * A name read from the computer, for a chip that names what the session runs for. A read made
- * while the computer was away is made again once it connects, rather than leave the chip generic.
+ * while the computer was away is made again once it connects, rather than leave the chip generic;
+ * one that got the name is not made again on a reconnect while the chip shows.
  */
 function useName(read: (() => Promise<string | null>) | null, key: string | null): string | null {
   const connected = useConnected()
   const [name, setName] = useState<string | null>(key ? (names.get(key) ?? null) : null)
+  const named = useRef<string | null>(null)
   useEffect(() => {
     setName(key ? (names.get(key) ?? null) : null)
-    if (!read || !key || !connected) return
+    if (!read || !key || !connected || named.current === key) return
     let live = true
     read().then(
       (got) => {
-        if (got) names.set(key, got)
+        if (got) {
+          names.set(key, got)
+          named.current = key
+        }
         if (live) setName(got)
       },
       () => {},

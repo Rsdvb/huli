@@ -16,6 +16,8 @@ export interface SheetItem {
   checked?: boolean
   /** A heading shown above this item. */
   section?: string
+  /** For the simulator's flows, which tell a choice from the row that shows it. */
+  testID?: string
   onPress(): void
 }
 
@@ -59,6 +61,7 @@ export function Sheet(props: {
                   scale={false}
                   accessibilityRole="button"
                   accessibilityState={{ selected: item.checked }}
+                  testID={item.testID}
                   onPress={() => {
                     props.onClose()
                     // iOS will not present an alert or another modal while this one is leaving.

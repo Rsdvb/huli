@@ -28,6 +28,7 @@ import {
   useHostActions,
   useHostSelector,
   useHostState,
+  useLinkSession,
   useMaybeLink,
   withinRefreshLimit,
   type HostData,
@@ -39,7 +40,7 @@ import { Icon } from '../../ui/Icon'
 import { Press } from '../../ui/Press'
 import { Screen } from '../../ui/Screen'
 import { useCollapsingHeader } from '../../ui/ScrollHeader'
-import { useOnShown } from '../../ui/focus'
+import { useWhenShown } from '../../ui/focus'
 import { usePullRefresh } from '../../ui/PullRefresh'
 import { Skeleton } from '../../ui/Skeleton'
 import {
@@ -109,6 +110,8 @@ function ArtifactsTab() {
   const [sheet, setSheet] = useState<'sort' | 'filter' | null>(null)
   const [openId, setOpenId] = useState<string | null>(null)
   const connected = state.kind === 'connected'
+  // A connection the host resumed missed no change; a new one may have.
+  const session = useLinkSession()
   useScrollTopOnTabPress(
     (offset) => list.current?.scrollToOffset({ offset, animated: true }),
     header,
@@ -156,21 +159,19 @@ function ArtifactsTab() {
     })()
   }, [])
 
-  // Each change to the list (a new version is one too) reads it again, whichever tab shows, so
-  // the tab is current when it comes into view; coming into view reads it as well.
+  // The tabs all mount at start, so the list (and the cards' previews) is read only once the tab
+  // shows: each change to it (a new version is one too) reads it again while it shows, or once
+  // when it shows again, and so does a new connection, which may have missed changes.
+  const reloadShown = useWhenShown(() => reload(true))
   useEffect(() => {
     if (!link) return
     return link.onHostEvent((raw: unknown) => {
-      if ((raw as HostEvent).type === 'artifacts.changed') reload(true)
+      if ((raw as HostEvent).type === 'artifacts.changed') reloadShown()
     })
-  }, [link, reload])
-  useOnShown(() => {
-    if (connected) reload(false)
-  })
-  // Once connected, and again over a new link, whatever a read under way had.
+  }, [link, reloadShown])
   useEffect(() => {
-    if (connected) reload(true)
-  }, [connected, link, reload])
+    if (session !== null) reloadShown()
+  }, [session, link, reloadShown])
 
   const agentOf = useCallback(
     (a: ArtifactSummary) => sessionAgents.get(a.sessionId) ?? null,

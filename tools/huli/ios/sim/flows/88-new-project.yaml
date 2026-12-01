@@ -7,13 +7,16 @@
 # projects above 添加项目 (once a tap meant for it opened another project's page), so 添加项目 is
 # found by its whole accessibility label, brought to the middle once the list is still, and the
 # menu must be open before a row of it is tapped; a tap that opened a project instead goes back
-# and tries once more.
+# and tries once more. The dark theme is picked by its choice's id: Settings' 主题 row shows the
+# theme's name too, and when an earlier flow had left the app dark, a tap on 深色 hit that row and
+# left the theme sheet open.
 appId: io.github.rsdvb.huli
 ---
 - launchApp:
     stopApp: true
     arguments:
       huliNoAsk: 'YES'
+      huliReset: 'YES'
 - tapOn:
     text: '允许'
     optional: true
@@ -89,7 +92,8 @@ appId: io.github.rsdvb.huli
     element: '主题'
     direction: UP
 - tapOn: '主题'
-- tapOn: '深色'
+- tapOn:
+    id: 'theme-dark'
 - waitForAnimationToEnd
 - scrollUntilVisible:
     element: '项目'
