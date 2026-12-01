@@ -231,9 +231,12 @@ export function hostAt<M extends HostMethod>(
   options?: HostRequestOptions,
 ): Promise<HostResult<M>> {
   if (hostId === null) return window.kettu.agents.request(method, params)
-  return window.kettu.hosts
-    .request(hostId, method, toHost(method, params, 0), options)
-    .then((result) => fromHost(hostId, method, result) as HostResult<M>)
+  const sent = toHost(method, params, 0)
+  return (
+    options
+      ? window.kettu.hosts.request(hostId, method, sent, options)
+      : window.kettu.hosts.request(hostId, method, sent)
+  ).then((result) => fromHost(hostId, method, result) as HostResult<M>)
 }
 
 /** Each host hears which of its sessions the window shows, a host that showed some none now. */
