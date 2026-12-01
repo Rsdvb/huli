@@ -46,8 +46,13 @@
 /* A phone's width, where the web client lays each surface out for a phone (styles/phone.css). The
    desktop window is never this narrow. */
 @custom-variant phone (@media (max-width: 719px));
-/* Touch devices or phone widths where hover is absent or unreliable. */
-@custom-variant no-hover (@media (hover: none), (pointer: coarse), (max-width: 719px));
+/* Touch devices or phone widths where hover is absent or unreliable. The block form keeps the
+   media query list whole: the one-line form splits it at its commas into three selectors. */
+@custom-variant no-hover {
+  @media (hover: none), (pointer: coarse), (max-width: 719px) {
+    @slot;
+  }
+}
 
 /* Reduce motion follows the OS, and Settings › Appearance can force it on. */
 @custom-variant motion-reduce {
