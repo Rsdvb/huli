@@ -56,6 +56,38 @@ export function prefetchOutputs(
   return pending
 }
 
+/**
+ * Huli: how long the pointer rests on a row before its outputs are read, well within the card's
+ * 600 ms: a pointer passing over the list read every row it crossed, a host request each.
+ */
+const PREFETCH_REST_MS = 150
+let resting: { id: string; timer: ReturnType<typeof setTimeout> } | null = null
+
+/** Huli: reads a row's outputs once the pointer rests on it; one row at a time. */
+export function prefetchOutputsSoon(summary: Pick<SessionSummary, 'id' | 'updatedAt'>): void {
+  if (resting) clearTimeout(resting.timer)
+  const stored = kept.get(summary.id)
+  if (stored?.updatedAt === summary.updatedAt) {
+    resting = null
+    return
+  }
+  const { id, updatedAt } = summary
+  resting = {
+    id,
+    timer: setTimeout(() => {
+      resting = null
+      void prefetchOutputs({ id, updatedAt })
+    }, PREFETCH_REST_MS),
+  }
+}
+
+/** Huli: the pointer left the row before its outputs were read. */
+export function cancelOutputsPrefetch(id: string): void {
+  if (resting?.id !== id) return
+  clearTimeout(resting.timer)
+  resting = null
+}
+
 /** What the session made, from its host; null while it is read. */
 export function useOutputs(summary: SessionSummary): SessionOutputs | null {
   const { id, updatedAt } = summary

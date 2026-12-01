@@ -166,6 +166,9 @@ vi.mock('./agent', () => {
       stopRecordings() {
         return Promise.resolve()
       }
+      idle() {
+        return true
+      }
       probeIosRunner() {
         return Promise.resolve(fake.physicalProbeResult)
       }
@@ -239,10 +242,14 @@ describe('device host request validators', () => {
         input: { type: 'frameButton', name: 'volume-up', phase: 'down' },
       }).input,
     ).toEqual({ type: 'frameButton', name: 'volume-up', phase: 'down' })
+    expect(validators['devices.listen']({ on: true })).toEqual({ on: true })
   })
 
   it('refuses what is not a device, an input or in range', () => {
     const bad: [keyof typeof validators, unknown][] = [
+      ['devices.listen', {}],
+      ['devices.listen', { on: 'yes' }],
+      ['devices.listen', { on: true, sessionId: 's1' }],
       ['devices.watch', { deviceId: '/dev/disk0' }],
       ['devices.watch', { deviceId: 'ios-sim:a b' }],
       ['devices.watch', { deviceId: 'ios-sim:x', sessionId: 's1', extra: 1 }],
@@ -949,6 +956,46 @@ describe('emulators the host booted', () => {
     }
     expect(fake.boots).toEqual([AVD.target])
     expect(fake.shutdowns).toEqual([])
+  })
+})
+
+describe('the host while nothing uses it', () => {
+  const idle = (host: ReturnType<typeof startHost>) =>
+    host.told.filter((message) => message.type === 'device-host:idle').at(-1)
+  const unanswered = (pending: Promise<unknown>) =>
+    Promise.race([pending, new Promise((resolve) => setTimeout(() => resolve('unanswered'), 30))])
+
+  it('says it is idle once a listing is answered, then agrees to stop and serves no more', async () => {
+    const host = startHost()
+    const port = host.port()
+    await port.request('devices.list', {})
+    expect(idle(host)).toEqual({ type: 'device-host:idle', idle: true })
+
+    host.tell({ type: 'device-host:rest' })
+    expect(host.told.at(-1)).toEqual({ type: 'device-host:resting' })
+    // What crosses the stop goes unanswered, for the window and main to send to the next host.
+    expect(await unanswered(port.request('devices.list', {}))).toBe('unanswered')
+    expect(await unanswered(host.call({ kind: 'list', sessionId: 's1' }))).toBe('unanswered')
+  })
+
+  it('stays in use while a view listens for the list or a session holds a device', async () => {
+    const host = startHost()
+    const port = host.port()
+    await port.request('devices.listen', { on: true })
+    expect(idle(host)).toEqual({ type: 'device-host:idle', idle: false })
+    host.tell({ type: 'device-host:rest' })
+    expect(host.told.at(-1)).toEqual({ type: 'device-host:idle', idle: false })
+
+    await port.request('devices.listen', { on: false })
+    expect(idle(host)).toEqual({ type: 'device-host:idle', idle: true })
+
+    expect(
+      await host.call({ kind: 'open', sessionId: 's1', agentName: 'Agent', deviceId: EMULATOR.id }),
+    ).toHaveProperty('result')
+    expect(idle(host)).toEqual({ type: 'device-host:idle', idle: false })
+    host.tell({ type: 'device-host:rest' })
+    expect(host.told.at(-1)).toEqual({ type: 'device-host:idle', idle: false })
+    expect(await port.request('devices.list', {})).toBeInstanceOf(Array)
   })
 })
 

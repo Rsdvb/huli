@@ -66,6 +66,29 @@ export async function loadDevices(): Promise<void> {
   }
 }
 
+let listening = 0
+
+function sendListen(on: boolean): void {
+  // An older host, as a paired computer may run, has no such request and lists as before.
+  void window.kettu.devices.request('devices.listen', { on }).catch(() => undefined)
+}
+
+/**
+ * Huli: a view that shows the device list, as the Devices pane: while one does, the host lists
+ * again every few seconds and keeps running; without one it stops a while after its last use.
+ */
+export function listenDevices(): () => void {
+  listening++
+  if (listening === 1) sendListen(true)
+  let done = false
+  return () => {
+    if (done) return
+    done = true
+    listening--
+    if (listening === 0) sendListen(false)
+  }
+}
+
 /** The devices a session holds, in the order the host lists them. */
 export function devicesOf(devices: DeviceInfo[], sessionId: string | null): DeviceInfo[] {
   return sessionId ? devices.filter((device) => device.sessionId === sessionId) : []
@@ -185,6 +208,8 @@ export function initDevices(): void {
     if (event.type === 'device.opened' && isWeb) opened(event)
   })
   window.kettu.devices.onConnection((state) => {
+    // A host that started again after a crash has forgotten who listens.
+    if (state === 'connected' && listening > 0) sendListen(true)
     if (state === 'connected' && useDevicesStore.getState().loaded) void loadDevices()
   })
 }

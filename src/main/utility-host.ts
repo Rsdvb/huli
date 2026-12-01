@@ -76,6 +76,8 @@ export class UtilityHost<ToChild, FromChild extends { type: string }> {
   private shutDown = false
   /** Huli: stopped until `unpark`, as while the feature it serves is turned off. */
   private parked = false
+  /** Huli: something asked for the process while it was stopping to rest; it starts once gone. */
+  private wantedAfterStop = false
 
   constructor(private readonly config: UtilityHostConfig<ToChild, FromChild>) {
     this.log = createLogger(config.label)
@@ -95,7 +97,11 @@ export class UtilityHost<ToChild, FromChild extends { type: string }> {
 
   /** Starts the process if it is not running; a no-op once shut down or while it has failed. */
   start(): void {
-    if (this.shutDown || this.parked || this.child) return
+    if (this.shutDown || this.parked) return
+    if (this.child) {
+      if (this.status === 'stopping') this.wantedAfterStop = true
+      return
+    }
     if (this.status === 'waiting' || this.status === 'failed') return
     this.spawn()
   }
@@ -187,6 +193,17 @@ export class UtilityHost<ToChild, FromChild extends { type: string }> {
     if (!this.parked) return
     this.parked = false
     this.resetClients(false)
+  }
+
+  /**
+   * Huli: stops a ready process nothing uses. Its pages keep no port and connect again with
+   * their next request, and a request, a page or a call that comes meanwhile starts it again.
+   */
+  async rest(): Promise<void> {
+    if (this.shutDown || this.parked || this.status !== 'ready' || !this.child) return
+    this.log.info('Stopping while unused')
+    for (const webContents of this.clients) this.sendReset(webContents, false, false, true)
+    await this.halt(STOP_TIMEOUT_MS, this.config.shutdownMessage)
   }
 
   private async halt(timeoutMs: number, shutdownMessage: ToChild): Promise<void> {
@@ -313,8 +330,10 @@ export class UtilityHost<ToChild, FromChild extends { type: string }> {
       this.status = 'stopped'
       this.record('exit', `code ${code}`)
       this.log.info(`Stopped with code ${code}${clean ? '' : ' without reporting a clean stop'}`)
-      // Huli: unparked while it was stopping, with pages waiting for a port.
-      if (!this.shutDown && !this.parked && this.pendingConnects.size > 0) this.spawn()
+      // Huli: unparked or rested while it was stopping, with pages or calls waiting for it.
+      const wanted = this.wantedAfterStop
+      this.wantedAfterStop = false
+      if (!this.shutDown && !this.parked && (this.pendingConnects.size > 0 || wanted)) this.spawn()
       return
     }
     this.record('crash', `code ${code}`)
@@ -362,9 +381,18 @@ export class UtilityHost<ToChild, FromChild extends { type: string }> {
     for (const webContents of this.clients) this.sendReset(webContents, failed)
   }
 
-  private sendReset(webContents: WebContents, failed: boolean, revoked = false): void {
+  private sendReset(
+    webContents: WebContents,
+    failed: boolean,
+    revoked = false,
+    idle = false,
+  ): void {
     if (webContents.isDestroyed() || !this.config.channel) return
-    const event: HostResetEvent = revoked ? { failed, revoked: true } : { failed }
+    const event: HostResetEvent = revoked
+      ? { failed, revoked: true }
+      : idle
+        ? { failed, idle: true }
+        : { failed }
     webContents.send(`${this.config.channel}:reset`, event)
   }
 

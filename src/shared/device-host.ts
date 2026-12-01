@@ -154,6 +154,11 @@ export interface DeviceContract {
   'devices.environment': { params: Record<string, never>; result: DeviceEnvironment }
   'devices.list': { params: { sessionId?: string }; result: DeviceInfo[] }
   /**
+   * Huli: the port shows the device list, as the Devices pane does: the host lists again every
+   * few seconds while some port listens, so plugged-in phones show up, and stays running.
+   */
+  'devices.listen': { params: { on: boolean }; result: void }
+  /**
    * Boots the device if it is a simulator or emulator, and gives it to the session, which holds
    * at most `SESSION_DEVICE_LIMIT`.
    */
@@ -224,6 +229,7 @@ export type DeviceResult<M extends DeviceMethod> = DeviceContract[M]['result']
 export const DEVICE_METHODS = [
   'devices.environment',
   'devices.list',
+  'devices.listen',
   'devices.open',
   'devices.move',
   'devices.close',

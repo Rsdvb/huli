@@ -48,6 +48,9 @@ interface Queued extends Pending {
   params: unknown
 }
 
+/** A request on the port, kept whole so one a host stopping while idle never served goes again. */
+type InFlight = Queued
+
 export function portError(code: PortErrorCode, message: string, data?: unknown): PortRejection {
   return { name: 'PortRequestError', code, message, ...(data === undefined ? {} : { data }) }
 }
@@ -57,7 +60,7 @@ export class PortClient<Event> {
   private state: PortConnectionState | null = null
   private requested = false
   private nextId = 1
-  private readonly inFlight = new Map<number, Pending>()
+  private readonly inFlight = new Map<number, InFlight>()
   private queued: Queued[] = []
   private readonly eventListeners = new Set<(event: Event) => void>()
   private readonly connectionListeners = new Set<(state: PortConnectionState) => void>()
@@ -148,7 +151,7 @@ export class PortClient<Event> {
 
   private post(port: ClientPort, method: string, params: unknown, pending: Pending): void {
     const id = this.nextId++
-    this.inFlight.set(id, pending)
+    this.inFlight.set(id, { method, params, ...pending })
     try {
       port.postMessage({ type: 'request', id, method, params })
     } catch (error) {
@@ -176,8 +179,12 @@ export class PortClient<Event> {
     }
   }
 
-  private reset({ failed, revoked }: HostResetEvent): void {
+  private reset({ failed, revoked, idle }: HostResetEvent): void {
     if (!this.requested) return
+    if (idle && !failed && !revoked) {
+      this.rest()
+      return
+    }
     if (revoked) {
       const message = 'Window access was paused until it reloads'
       this.dropPort(message, 'window_revoked')
@@ -201,6 +208,25 @@ export class PortClient<Event> {
     }
     this.setState('reconnecting')
     this.options.transport.requestPort()
+  }
+
+  /**
+   * Huli: the host stopped while unused. The client goes back to connecting on its next request,
+   * as a lazy one starts; a request that crossed the stop was never served (a resting host takes
+   * none), so it goes again on the next port, and asks for one now.
+   */
+  private rest(): void {
+    const port = this.port
+    this.port = null
+    if (port) {
+      port.onmessage = null
+      port.close()
+    }
+    const unserved = [...this.inFlight.values()]
+    this.inFlight.clear()
+    this.queued = [...unserved, ...this.queued]
+    this.requested = false
+    if (this.queued.length > 0) this.connect()
   }
 
   /** Forgets the current port; the host will never answer what is still in flight on it. */

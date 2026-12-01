@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { SmartPhone01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { errorMessage, host } from '@renderer/lib/host'
-import { loadDevices } from '@renderer/stores/devices'
+import { listenDevices, loadDevices } from '@renderer/stores/devices'
 import { useViewStore } from '@renderer/stores/view'
 import { AllowedDeviceRow } from './devices-parts'
 import type { RowDef, SectionDef } from './model'
@@ -22,6 +22,7 @@ function useAllowedDevices(): {
   useEffect(() => {
     if (!shown) return
     let cancelled = false
+    const stop = listenDevices()
     void loadDevices()
     host('devices.allowed', {}).then(
       (result) => !cancelled && setIds(result.deviceIds),
@@ -29,6 +30,7 @@ function useAllowedDevices(): {
     )
     return () => {
       cancelled = true
+      stop()
     }
   }, [shown])
   const forget = (deviceId: string): void => {

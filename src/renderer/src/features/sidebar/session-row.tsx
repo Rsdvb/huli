@@ -72,7 +72,7 @@ import { BoardRowMark } from '@renderer/features/task-board/status'
 import { onBoard } from '@shared/session-board'
 import { useEntry } from '@renderer/lib/features'
 import { SubagentBadge } from './subagent-badge'
-import { prefetchOutputs } from './use-outputs'
+import { cancelOutputsPrefetch, prefetchOutputsSoon } from './use-outputs'
 import { useRenaming } from './use-renaming'
 import { moveRow } from './row-drag'
 import { WaitingMark } from './waiting-mark'
@@ -522,7 +522,8 @@ export const SessionRow = memo(function SessionRow({
                 <HoverCardTrigger
                   delay={600}
                   closeDelay={150}
-                  onPointerEnter={() => void prefetchOutputs(summary)}
+                  onPointerEnter={() => prefetchOutputsSoon(summary)}
+                  onPointerLeave={() => cancelOutputsPrefetch(summary.id)}
                   render={<ContextMenuTrigger render={button} />}
                 />
                 <HoverCardContent

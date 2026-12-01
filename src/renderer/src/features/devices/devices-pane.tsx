@@ -65,6 +65,7 @@ import {
   closeDevice,
   controlDevice,
   devicesOf,
+  listenDevices,
   loadDevices,
   openDevice,
   seenDevices,
@@ -121,7 +122,9 @@ export function DevicesPane({ panel }: { panel: string }) {
   )
 
   useEffect(() => {
+    const stop = listenDevices()
     void loadDevices()
+    return stop
   }, [])
 
   useEffect(() => {

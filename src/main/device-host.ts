@@ -14,6 +14,12 @@ import { UtilityHost, type UtilityHostEvent, type UtilityHostState } from './uti
 
 const log = createLogger('device-host')
 
+/**
+ * Huli: how long the host runs on with nothing using it, as after the side panel's + menu read
+ * the devices once; the next request starts it again.
+ */
+export const DEVICE_HOST_IDLE_MS = 2 * 60_000
+
 export interface DeviceHostDeps {
   /** Whether paired devices may use this computer's mobile devices. */
   allowDevices(): boolean
@@ -31,6 +37,12 @@ export class DeviceHost {
   private nextCall = 1
   /** Huli: mobile devices are on in Settings > Features. */
   private enabled = true
+  /** Huli: the host said nothing uses it; it is asked to rest once this fires. */
+  private idleTimer: NodeJS.Timeout | null = null
+  /** Huli: calls posted to the process and not answered yet. */
+  private readonly sent = new Map<number, DeviceCall>()
+  /** Huli: the process is stopping to rest; calls it never served go to the next one. */
+  private resting = false
 
   constructor(deps: DeviceHostDeps) {
     this.host = new UtilityHost<MainToDeviceHost, DeviceHostToMain>({
@@ -55,10 +67,19 @@ export class DeviceHost {
       onMessage: (message) => this.receive(message, deps),
       onReady: () => this.flushPending(),
       onExit: () => {
-        for (const resolve of this.calls.values()) {
-          resolve({ error: { code: 'unavailable', message: t('deviceHost.stopped') } })
+        this.clearIdle()
+        const rested = this.resting
+        this.resting = false
+        // Huli: calls waiting to be sent go to the next process after a rest.
+        const lost = rested ? [...this.sent.keys()] : [...this.calls.keys()]
+        for (const callId of lost) {
+          this.calls.get(callId)?.({
+            error: { code: 'unavailable', message: t('deviceHost.stopped') },
+          })
+          this.calls.delete(callId)
         }
-        this.calls.clear()
+        this.sent.clear()
+        if (!rested) this.pending.length = 0
       },
     })
   }
@@ -129,21 +150,24 @@ export class DeviceHost {
         error: { code: 'unavailable', message: 'Mobile devices are turned off in Settings' },
       })
     }
+    this.clearIdle()
     this.host.start()
     const callId = this.nextCall++
     return new Promise((resolve) => {
       const timer = setTimeout(() => {
         this.calls.delete(callId)
+        this.sent.delete(callId)
+        const at = this.pending.findIndex((entry) => entry.callId === callId)
+        if (at >= 0) this.pending.splice(at, 1)
         resolve({ error: { code: 'failed', message: t('deviceHost.silent') } })
       }, DEVICE_CALL_TIMEOUT_MS)
       this.calls.set(callId, (answer) => {
         clearTimeout(timer)
         resolve(answer)
       })
-      if (!this.host.post({ type: 'device-host:call', callId, call })) {
-        // The host is still starting; the post is retried once it reports ready.
-        this.pending.push({ callId, call })
-      }
+      if (this.host.post({ type: 'device-host:call', callId, call })) this.sent.set(callId, call)
+      // The host is still starting; the post is retried once it reports ready.
+      else this.pending.push({ callId, call })
     })
   }
 
@@ -151,8 +175,8 @@ export class DeviceHost {
 
   flushPending(): void {
     for (const { callId, call } of this.pending.splice(0)) {
-      if (!this.host.post({ type: 'device-host:call', callId, call }))
-        this.pending.push({ callId, call })
+      if (this.host.post({ type: 'device-host:call', callId, call })) this.sent.set(callId, call)
+      else this.pending.push({ callId, call })
     }
   }
 
@@ -160,7 +184,36 @@ export class DeviceHost {
     return this.host.stop()
   }
 
+  private clearIdle(): void {
+    if (this.idleTimer) clearTimeout(this.idleTimer)
+    this.idleTimer = null
+  }
+
   private receive(message: DeviceHostToMain, deps: DeviceHostDeps): void {
+    if (message.type === 'device-host:idle') {
+      this.clearIdle()
+      if (message.idle === true && this.calls.size === 0 && this.pending.length === 0) {
+        this.idleTimer = setTimeout(() => {
+          this.idleTimer = null
+          if (this.calls.size === 0 && this.pending.length === 0) {
+            this.host.post({ type: 'device-host:rest' })
+          }
+        }, DEVICE_HOST_IDLE_MS)
+      }
+      return
+    }
+    if (message.type === 'device-host:resting') {
+      this.clearIdle()
+      // Stopping or parked already, it is going away anyway.
+      if (this.host.state !== 'ready') return
+      // A call that crossed the rest was not served: it goes to the next process.
+      this.pending.unshift(...[...this.sent].map(([callId, call]) => ({ callId, call })))
+      this.sent.clear()
+      this.resting = true
+      void this.host.rest()
+      if (this.pending.length > 0) this.host.start()
+      return
+    }
     if (message.type === 'device-host:handed-back') {
       const { sessionId, durationMs } = message
       if (typeof sessionId === 'string' && Number.isSafeInteger(durationMs) && durationMs >= 0) {
@@ -173,6 +226,7 @@ export class DeviceHost {
       return
     }
     const resolve = this.calls.get(message.callId)
+    this.sent.delete(message.callId)
     if (!resolve) return
     this.calls.delete(message.callId)
     resolve(message.answer)

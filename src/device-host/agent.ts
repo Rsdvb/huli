@@ -513,6 +513,11 @@ export class AgentActions {
     }
   }
 
+  /** Huli: no recording runs, which would keep the host from resting. */
+  idle(): boolean {
+    return this.recordings.size === 0
+  }
+
   /**
    * Stops the recordings `match` picks, as record stop would, for a session that ended, a device
    * that was closed or moved, or the host that quits; each video stays in its session's folder.
