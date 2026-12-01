@@ -37,7 +37,7 @@ export const READ_BYTES = 256 * 1024
 export const MAX_RESTARTS = 3
 
 /** How often main hears how far a file got, at most. */
-const PROGRESS_MS = 200
+const PROGRESS_MS = 500
 
 /** The fewest bytes a host's limit on uploads names, which tells it from a count of seconds. */
 const LEAST_LIMIT = 1024 * 1024

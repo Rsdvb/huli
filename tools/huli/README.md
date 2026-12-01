@@ -2206,7 +2206,7 @@ streamed files up to 2 GB (`UPLOAD_FILE_BYTES`); the desktop now does too.
   never takes a ref or a list from the window, so a window names only files the user chose.
   Pictures and texts within 20 MB keep their own handling.
 - **Progress, cancel, retry.** The remote host tells main how far a file got (at most every
-  200 ms, with the route and the restarts) as `progress` under the request's id, and main tells
+  500 ms, with the route and the restarts) as `progress` under the request's id, and main tells
   the window that asked. Removing the tile sends `cancel`; the host deletes what came. One request's
   files stream at a time. A failure carries `data.upload` (`older_host`, `no_space`, `dropped`,
   `changed`, `unreadable`, `busy`, …), which the tile words, with Retry where it may help.

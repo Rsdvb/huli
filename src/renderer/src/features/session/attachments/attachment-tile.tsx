@@ -190,7 +190,7 @@ export function AttachmentTile({
         {uploading && (
           <span
             aria-hidden
-            className="pointer-events-none absolute inset-x-2.5 bottom-1 h-0.5 overflow-hidden rounded-full bg-border-soft"
+            className="pointer-events-none absolute inset-x-4 bottom-0.5 h-0.5 overflow-hidden rounded-full bg-border-soft"
           >
             <span
               className="block size-full origin-left rounded-full bg-primary transition-transform duration-(--duration-base) motion-reduce:transition-none"
