@@ -55,6 +55,7 @@ import {
   type JoinedVia,
 } from '@shared/remote/host-admin'
 import type { DirectAddress } from '@shared/remote/protocol'
+import { isUploadRoute, type UploadRoute } from '@shared/remote/upload-progress'
 import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
 import type { DirectSettings } from '@shared/settings'
@@ -789,6 +790,21 @@ export class RemoteHost {
       : null
   }
 
+  /**
+   * Before a large upload to a host: its session leaves the relay for a direct address that
+   * answers within a few seconds. The route the upload then takes; null when it is not connected.
+   */
+  async uploadRoute(hostId: string): Promise<UploadRoute | null> {
+    if (!this.hostList?.some((entry) => entry.id === hostId)) return null
+    const answer = await this.request((requestId) => ({
+      type: 'remote-host:upload-route',
+      requestId,
+      hostId,
+    }))
+    if (answer?.type !== 'remote-host:upload-routed') return null
+    return isUploadRoute(answer.route) ? answer.route : null
+  }
+
   /** Huli: the user stopped one forward. */
   stopForward(hostId: string, sessionId: string, forward: BrowserForward): void {
     this.host?.post({ type: 'remote-host:forward-stop', hostId, sessionId, forward })
@@ -1348,6 +1364,7 @@ export class RemoteHost {
       case 'remote-host:reset':
       case 'remote-host:stop-serving':
       case 'remote-host:forwarding':
+      case 'remote-host:upload-routed':
       case 'remote-host:ssh-managed':
       case 'remote-host:discovered':
         if (this.host === host) this.requests.get(message.requestId)?.(message)

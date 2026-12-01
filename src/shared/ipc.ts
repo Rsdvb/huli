@@ -29,7 +29,7 @@ import type { ComputerPermissionKind, ComputerUseStatus } from './computer-use'
 import type { EditorApp, EditorList } from './editors'
 import type { AttentionNotice } from './attention'
 import type { BusySession, BusyTerminal } from './host-control'
-import type { HostSessionChange } from './host-sessions'
+import type { HostRequestOptions, HostSessionChange } from './host-sessions'
 import type { Locale } from './locale'
 import type { MarketKeysPatch, MarketKeyState } from './marketplace'
 import type { CarriedMedia } from './media'
@@ -54,6 +54,7 @@ import type {
 import type { PairingState } from './remote/pairing'
 import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
+import type { UploadRoute } from './remote/upload-progress'
 import type { SessionExportRequest } from './session-export'
 import type { MovePreviewResult, MoveProgress } from './session-move'
 import type { OwnRelayCheck, OwnRelayInput } from './remote/own-relay'
@@ -579,6 +580,8 @@ export interface IpcInvokeContract {
   }
   'hosts:stop-forward': { args: [id: string, port: number, sessionId: string | null]; result: void }
   'hosts:forwards': { args: []; result: PortForward[] }
+  // Before a large upload: the host's session leaves the relay for a direct address if one answers.
+  'hosts:upload-route': { args: [id: string]; result: UploadRoute | null }
   // The session's agent names the page's pill while a turn uses it.
   'browser:show': { args: [sessionId: string, agent: ControlAgent | null]; result: void }
   'browser:hide': { args: [sessionId: string]; result: void }
@@ -1131,7 +1134,15 @@ export interface KettuApi {
       hostId: string,
       method: HostMethod | HostAdminMethod | TerminalMethod,
       params: unknown,
+      options?: HostRequestOptions,
     ): Promise<unknown>
+    /** Gives up the request whose options named `key`: a file it still streams stops. */
+    cancelRequest(key: string): void
+    /**
+     * Before a large upload to a host: its session leaves the relay for a direct address that
+     * answers within a few seconds. The route the upload then takes; null when not connected.
+     */
+    uploadRoute(id: string): Promise<UploadRoute | null>
     /** Each host's events, and whether its session opened, ended or must be read again. */
     onSession(listener: (hostId: string, change: HostSessionChange) => void): () => void
   }

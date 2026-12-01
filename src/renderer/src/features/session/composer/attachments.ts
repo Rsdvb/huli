@@ -2,8 +2,11 @@
 // files and folders, and the project's files and folders an `@` mention names, through the host,
 // removing them, keeping them with the draft across a restart, and the content refs a message
 // carries. In another host's session, what comes from this computer goes up as bytes, as the web
-// client sends it, since that host reads nothing on this disk. The web client streams a file up to
-// 2 GB a part at a time; bytes from this computer's main to another host go in memory, up to 20 MB.
+// client sends it, since that host reads nothing on this disk: a picture or a file within 20 MB in
+// memory, and a larger file on disk, up to 2 GB, streamed by the remote host a part at a time from
+// the grant main made for it, with its progress on the tile. Before such a file goes, the session
+// leaves the relay for a direct address if one answers, and a file over 200 MB that would still go
+// through a relay is asked about first.
 
 import {
   ATTACHMENT_BYTES,
@@ -16,6 +19,7 @@ import {
   type GrantedAttachment,
 } from '@shared/attachments'
 import { UploadSource } from '@shared/remote/upload-source'
+import { uploadFailure, viaRelay, type UploadProgress } from '@shared/remote/upload-progress'
 import type { Attachment, UserContent } from '@shared/thread'
 import { attachmentHost, errorMessage, host, hostAt, learnAttachmentHost } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
@@ -36,6 +40,7 @@ import {
 } from './drafts'
 import { prepareImage } from './image-work'
 import { contentMentions, restoreDraftMentions, setDraftMentions } from './plugin-mentions'
+import { confirmRelayUpload, RELAY_CONFIRM_BYTES } from './relay-upload'
 
 let nextKey = 1
 
@@ -381,6 +386,11 @@ export async function attachFiles(
       patchDraftAttachment(draft, item.key, { kind: 'folder', status: 'failed', error })
     } else if (grant && hostId === null) {
       void addGranted(draft, item, grant, file)
+    } else if (hostId !== null && grant?.kind === 'file' && (grant.size ?? 0) > ATTACHMENT_BYTES) {
+      // Past what goes in memory, whatever its type: streamed from disk, read by the agent there.
+      const type = file.type || 'application/octet-stream'
+      const streamed = { grantId: grant.grantId, size: grant.size!, mimeType: type }
+      void addStreamed(draft, item, streamed, hostId)
     } else if (file.type.startsWith('image/')) {
       // An image dragged out of a page has no file on disk; it is added as a pasted one is.
       patchDraftAttachment(draft, item.key, { kind: 'image' })
@@ -540,6 +550,140 @@ function isHeld(draft: string, key: string): boolean {
   return draftAttachments(draft).some((item) => item.key === key)
 }
 
+/** A file of this computer's disk for another host, by the grant main made for it. */
+interface StreamedFile {
+  grantId: string
+  size: number
+  mimeType: string
+}
+
+/** The request names of the tiles whose files are streaming, by tile key, to give them up. */
+const streaming = new Map<string, string>()
+/** How each failed streamed tile tries again, by tile key. */
+const retries = new Map<string, () => void>()
+let nextUpload = 1
+
+/**
+ * Streams a file over 20 MB to another host from disk, where the agent gets a link to it: the
+ * session first leaves the relay if a direct address answers, a file over RELAY_CONFIRM_BYTES that
+ * would still go through a relay waits for the user's yes, and the tile shows how far it got.
+ */
+async function addStreamed(
+  draft: string,
+  item: DraftAttachment,
+  file: StreamedFile,
+  hostId: string,
+): Promise<void> {
+  retries.delete(item.key)
+  const start: UploadProgress = { sent: 0, size: file.size, route: null, restarts: 0 }
+  patchDraftAttachment(draft, item.key, {
+    kind: 'file',
+    status: 'adding',
+    size: file.size,
+    error: null,
+    retry: false,
+    upload: start,
+  })
+  if (file.size > UPLOAD_FILE_BYTES) {
+    const limit = `${UPLOAD_FILE_BYTES / 1024 / 1024 / 1024} GB`
+    const error = i18n.t('composer:attachments.tooLargeUpload', { limit })
+    return patchDraftAttachment(draft, item.key, { status: 'failed', error, upload: undefined })
+  }
+  const route = await window.kettu.hosts.uploadRoute(hostId).catch(() => null)
+  if (!isHeld(draft, item.key)) return
+  patchDraftAttachment(draft, item.key, { upload: { ...start, route } })
+  if (viaRelay(route) && file.size > RELAY_CONFIRM_BYTES) {
+    const own = route === 'own-relay'
+    const send = await confirmRelayUpload({ draft, name: item.name, size: file.size, own })
+    if (!isHeld(draft, item.key)) return
+    if (!send) return removeAttachment(draft, item.key)
+  }
+  const key = `upload-${nextUpload++}`
+  streaming.set(item.key, key)
+  try {
+    const attachment = await hostAt(
+      hostId,
+      'attachments.add',
+      {
+        // Main puts the granted file's path in its place, which the remote host streams.
+        source: {
+          bytes: { $grant: file.grantId } as unknown as ArrayBuffer,
+          mimeType: file.mimeType,
+          name: item.name,
+        },
+        thumb: null,
+      },
+      {
+        key,
+        progress: (upload) => {
+          if (streaming.get(item.key) === key) patchDraftAttachment(draft, item.key, { upload })
+        },
+      },
+    )
+    // Removed while it was being added: the host's record goes too.
+    if (!isHeld(draft, item.key)) {
+      void host('attachments.remove', { id: attachment.id }).catch(() => {})
+      return
+    }
+    patchDraftAttachment(draft, item.key, {
+      status: 'ready',
+      attachment,
+      size: attachment.size,
+      upload: undefined,
+    })
+  } catch (error) {
+    const failure = uploadFailure(error)
+    if (!isHeld(draft, item.key) || failure?.upload === 'cancelled') return
+    console.warn(`Could not upload ${item.name}`, error)
+    const lasting = failure?.upload === 'older_host' || failure?.upload === 'too_large'
+    if (!lasting) retries.set(item.key, () => void addStreamed(draft, item, file, hostId))
+    patchDraftAttachment(draft, item.key, {
+      status: 'failed',
+      error: streamedError(error),
+      retry: !lasting,
+      upload: undefined,
+    })
+  } finally {
+    if (streaming.get(item.key) === key) streaming.delete(item.key)
+  }
+}
+
+/** Why a streamed file did not go, in the user's words. */
+function streamedError(error: unknown): string {
+  const failure = uploadFailure(error)
+  const megabytes = (max: number) => `${Math.round(max / 1024 / 1024)} MB`
+  switch (failure?.upload) {
+    case 'older_host':
+      // A host from before streamed files keeps its limit, worded as it always was.
+      return i18n.t('composer:attachments.tooLargeOtherHost', {
+        limit: megabytes(failure.max ?? ATTACHMENT_BYTES),
+      })
+    case 'too_large':
+      return i18n.t('composer:attachments.tooLargeUpload', {
+        limit: `${UPLOAD_FILE_BYTES / 1024 / 1024 / 1024} GB`,
+      })
+    case 'no_space':
+      return i18n.t('composer:attachments.uploadNoSpace')
+    case 'dropped':
+      return i18n.t('composer:attachments.uploadDropped')
+    case 'changed':
+      return i18n.t('composer:attachments.uploadChanged')
+    case 'unreadable':
+      return i18n.t('composer:attachments.uploadUnreadable')
+    case 'busy':
+      return i18n.t('composer:attachments.uploadBusy')
+    default:
+      return i18n.t('composer:attachments.uploadFailedReason', { reason: errorMessage(error) })
+  }
+}
+
+/** Tries a failed streamed tile again, from its first byte. */
+export function retryAttachment(key: string): void {
+  const retry = retries.get(key)
+  retries.delete(key)
+  retry?.()
+}
+
 export function removeAttachment(draft: string, key: string): void {
   const items = draftAttachments(draft)
   const item = items.find((i) => i.key === key)
@@ -552,6 +696,12 @@ export function removeAttachment(draft: string, key: string): void {
 }
 
 function removeRecord(item: DraftAttachment): void {
+  retries.delete(item.key)
+  const upload = streaming.get(item.key)
+  if (upload) {
+    streaming.delete(item.key)
+    window.kettu.hosts.cancelRequest(upload)
+  }
   const id = item.attachment?.id
   if (!id) return
   void host('attachments.remove', { id }).catch((error: unknown) =>

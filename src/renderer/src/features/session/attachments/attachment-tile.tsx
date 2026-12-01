@@ -1,5 +1,11 @@
 import type { ComponentProps, MouseEvent } from 'react'
-import { Alert02Icon, Cancel01Icon, File02Icon, PencilEdit02Icon } from '@hugeicons/core-free-icons'
+import {
+  Alert02Icon,
+  Cancel01Icon,
+  File02Icon,
+  PencilEdit02Icon,
+  RefreshIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Attachment } from '@shared/thread'
 import { Skeleton } from '@renderer/components/ui/skeleton'
@@ -22,6 +28,8 @@ export interface TileView {
   tooltip: string
   /** It goes another way than its kind suggests, as an image to an agent without image input. */
   warn: boolean
+  /** How far its upload got, 0 to 1, while a file streams to another host; `detail` says it. */
+  progress?: number | null
 }
 
 /**
@@ -37,6 +45,8 @@ export function AttachmentTile({
   removeLabel,
   onMarkup,
   markupLabel,
+  onRetry,
+  retryLabel,
   className,
   ...props
 }: {
@@ -48,6 +58,9 @@ export function AttachmentTile({
   /** Huli: opens the picture in the markup editor, for a composer's added image. */
   onMarkup?: () => void
   markupLabel?: string
+  /** Huli: uploads a file that failed to go to another host again. */
+  onRetry?: () => void
+  retryLabel?: string
 } & ComponentProps<'div'>) {
   const { t } = useTranslation('composer')
   const failed = view.status === 'failed'
@@ -61,6 +74,11 @@ export function AttachmentTile({
     event.stopPropagation()
     onMarkup?.()
   }
+  const retry = (event: MouseEvent) => {
+    event.stopPropagation()
+    onRetry?.()
+  }
+  const uploading = adding && view.progress != null
   return (
     <Tooltip>
       <TooltipTrigger
@@ -114,7 +132,9 @@ export function AttachmentTile({
             </span>
             <span className="flex min-w-0 flex-col">
               <MiddleCutName name={view.name} />
-              {adding ? (
+              {uploading ? (
+                <span className="truncate text-caption text-tertiary tabular">{view.detail}</span>
+              ) : adding ? (
                 <span className="truncate text-caption text-tertiary animate-in fade-in fill-mode-both delay-200 duration-(--duration-fast)">
                   {t('attachments.reading')}
                 </span>
@@ -131,6 +151,18 @@ export function AttachmentTile({
                 )
               )}
             </span>
+            {failed && onRetry && (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={retryLabel}
+                title={retryLabel}
+                onClick={retry}
+                className="grid size-5 shrink-0 place-items-center rounded-sm text-tertiary hover:text-primary"
+              >
+                <Glyph icon={RefreshIcon} className="size-3" />
+              </button>
+            )}
             {onRemove ? (
               <button
                 type="button"
@@ -155,6 +187,17 @@ export function AttachmentTile({
               : 'shadow-[inset_0_0_0_var(--hairline)_var(--border-subtle)] hover-tile:shadow-[inset_0_0_0_var(--hairline)_var(--border-strong)]',
           )}
         />
+        {uploading && (
+          <span
+            aria-hidden
+            className="pointer-events-none absolute inset-x-4 bottom-0.5 h-0.5 overflow-hidden rounded-full bg-border-soft"
+          >
+            <span
+              className="block size-full origin-left rounded-full bg-primary transition-transform duration-(--duration-base) motion-reduce:transition-none"
+              style={{ transform: `scaleX(${Math.min(1, Math.max(0, view.progress!))})` }}
+            />
+          </span>
+        )}
         {view.warn && (
           <span className="absolute bottom-0.5 left-0.5 grid size-4 place-items-center rounded-full bg-surface text-primary shadow-card">
             <Glyph icon={Alert02Icon} className="size-2.5" />

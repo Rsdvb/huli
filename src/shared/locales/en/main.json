@@ -218,7 +218,8 @@
   },
   "hostSessions": {
     "offline": "The host is not connected",
-    "ended": "The connection to the host ended"
+    "ended": "The connection to the host ended",
+    "fileGone": "This file is no longer available to send. Add it again."
   },
   "hostAdmin": {
     "starting": "Kettu is starting",

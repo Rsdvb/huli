@@ -5,6 +5,7 @@ import { HOST_METHODS, type HostEvent } from './agent-host'
 import type { FromPort, ToPort } from './port-rpc'
 import { isHostAdminMethod } from './remote/host-admin'
 import type { TerminalsRestarted } from './remote/protocol'
+import type { UploadProgress } from './remote/upload-progress'
 import { TERMINAL_METHODS, type TerminalEvent } from './terminal-host'
 
 const METHODS: ReadonlySet<string> = new Set([...HOST_METHODS, ...TERMINAL_METHODS])
@@ -30,10 +31,21 @@ export function isOtherHostMethod(method: unknown): method is string {
   return METHODS.has(method) || isHostAdminMethod(method)
 }
 
-/** What a window sends: a request for the host it names. */
+/**
+ * What a window sends: a request for the host it names, or giving up its request `id`, whose file
+ * stops streaming.
+ */
 export interface ToHosts {
   hostId: string
-  message: ToPort
+  message: ToPort | { type: 'cancel'; id: number }
+}
+
+/** How a window follows a request to another host. */
+export interface HostRequestOptions {
+  /** Hears how far a file the request streams from this computer's disk got. */
+  progress?: (progress: UploadProgress) => void
+  /** Names the request, for `cancelRequest`. */
+  key?: string
 }
 
 /**
@@ -41,7 +53,11 @@ export interface ToHosts {
  * and the terminals that ended when its terminal host did.
  */
 export type HostSessionMessage =
-  FromPort<HostEvent | TerminalEvent> | { type: 'resync' } | TerminalsRestarted
+  | FromPort<HostEvent | TerminalEvent>
+  | { type: 'resync' }
+  | TerminalsRestarted
+  /** How far a file of the window's request `id` got. */
+  | { type: 'progress'; id: number; progress: UploadProgress }
 
 /** What main sends a window. */
 export type FromHosts =

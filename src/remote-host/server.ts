@@ -238,6 +238,8 @@ export interface RemoteServerOptions {
   maxUnwritten?: number
   /** The free bytes on the upload folder's disk, as the system says unless a test does. */
   uploadFreeSpace?: (folder: string) => Promise<number | null>
+  /** The largest upload, MAX_UPLOAD_BYTES unless a test plays a host from before streamed files. */
+  uploadMaxBytes?: number
   /** A port to the agent host for a device's session, or null while the agent host is down. */
   openAgentPort(device: PortDevice): Promise<PortChannel | null>
   /** Whether devices may use the terminal from the start; they may not when absent. */
@@ -1453,6 +1455,7 @@ class DeviceSession {
       },
       ...(options.uploadIdleMs ? { idleMs: options.uploadIdleMs } : {}),
       ...(options.uploadFreeSpace ? { freeSpace: options.uploadFreeSpace } : {}),
+      ...(options.uploadMaxBytes ? { maxBytes: options.uploadMaxBytes } : {}),
       cancelled: (stream, { log, ...error }) => {
         options.log('warn', `Device ${device.id}'s upload failed: ${log ?? error.message}`)
         this.send({ type: 'stream.cancel', stream, error } satisfies StreamCancel)

@@ -1,5 +1,6 @@
 import { create } from 'zustand'
 import type { Attachment } from '@shared/thread'
+import type { UploadProgress } from '@shared/remote/upload-progress'
 
 /** An attachment while a composer holds it: being added, added, or failed. */
 export interface DraftAttachment {
@@ -20,6 +21,13 @@ export interface DraftAttachment {
   error: string | null
   /** Failed because the host no longer holds its record, as when a kept draft outlived it. */
   gone?: boolean
+  /**
+   * A file streaming from this computer's disk to another host: how far it got and over which
+   * route, while it goes. Absent for every other attachment.
+   */
+  upload?: UploadProgress
+  /** Its upload failed in a way that trying again may mend. */
+  retry?: boolean
 }
 
 interface AttachmentsStore {

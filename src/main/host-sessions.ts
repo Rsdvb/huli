@@ -3,7 +3,9 @@
 // to the window that asked; each host's events and resyncs go to every window. A host's browser
 // calls are main's to run, and its answers to them main's own requests, and what it says needs
 // the user main's to notify about. Main also asks hosts on the same ports, and answers a window's
-// media from them on its media scheme.
+// media from them on its media scheme. A window's attachment may name a file the user picked or
+// dropped by its grant, which main hands the remote host by path to stream from disk; the host's
+// progress goes back to that window, which alone may give the upload up.
 
 import { MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
 import type { DeviceFileContent, FileContent } from '@shared/files'
@@ -13,6 +15,7 @@ import type { PortError } from '@shared/port-rpc'
 import { DEVICE_ID } from '@shared/remote/device'
 import type { HostStatus } from '@shared/remote/hosts'
 import type { MediaReadParams } from '@shared/remote/streams'
+import { isUploadProgress, type UploadFailureData } from '@shared/remote/upload-progress'
 import { t } from './i18n'
 import { createLogger } from './log'
 
@@ -42,7 +45,11 @@ type Answer = { type: 'response'; result: unknown } | { type: 'error'; error: Po
 /** Who hears an answer: a window under the id it gave, or main itself. */
 interface Asker {
   window: Window | null
+  /** The id the window gave; null for main's own. */
+  id?: number | null
   answer(answer: Answer): void
+  /** Hears how far a file of the request got. */
+  progress?(progress: unknown): void
 }
 
 interface InFlight {
@@ -55,6 +62,7 @@ interface Held {
   asker: Asker
   method: string
   params: unknown
+  files: string[] | null
   timer: ReturnType<typeof setTimeout>
 }
 
@@ -98,6 +106,8 @@ export interface HostSessionsOptions {
    */
   artifactEvent?(hostId: string, event: { type: string }): void
   media?: HostMediaGrants
+  /** The path of a file the user picked or dropped, by the grant main made for it; else null. */
+  grantedFile?(grantId: string): string | null
 }
 
 /** Built when needed, so its words follow the interface language. */
@@ -105,6 +115,12 @@ const offline = (): PortError => ({
   code: 'host_offline',
   message: t('hostSessions.offline'),
   log: 'The host is not connected',
+})
+
+const cancelled = (): PortError => ({
+  code: 'invalid_params',
+  message: 'The upload was given up',
+  data: { upload: 'cancelled' } satisfies UploadFailureData,
 })
 
 export class HostSessions {
@@ -155,7 +171,7 @@ export class HostSessions {
     for (const window of this.windows) this.post(window, { kind: 'open', hostId })
     for (const held of this.held.get(hostId)?.splice(0) ?? []) {
       clearTimeout(held.timer)
-      this.send(held.asker, hostId, held.method, held.params)
+      this.send(held.asker, hostId, held.method, held.params, held.files)
     }
     this.held.delete(hostId)
     this.options.opened?.(hostId)
@@ -278,6 +294,7 @@ export class HostSessions {
     if (typeof data !== 'object' || data === null) return
     const { hostId, message } = data as { hostId?: unknown; message?: unknown }
     const { type, id, method, params } = (message ?? {}) as Record<string, unknown>
+    if (type === 'cancel' && typeof hostId === 'string') return this.cancel(window, hostId, id)
     if (type !== 'request' || typeof id !== 'number' || !Number.isSafeInteger(id)) {
       log.warn('Ignored a message for another host that is no request')
       return
@@ -300,15 +317,73 @@ export class HostSessions {
     if (media && method === 'files.read') {
       return this.ask(fileMedia(media, asker, hostId, params), hostId, method, params)
     }
+    if (method === 'attachments.add') {
+      const file = this.grantedUpload(params)
+      if (file === false) {
+        return asker.answer({
+          type: 'error',
+          error: { code: 'invalid_params', message: t('hostSessions.fileGone') },
+        })
+      }
+      if (file) return this.ask(asker, hostId, method, file.params, [file.path])
+    }
     this.ask(asker, hostId, method, params)
+  }
+
+  /**
+   * An attachment whose bytes the window names as `{ $grant }`: the file main granted for it, put
+   * in the request as the first file main lists. Null when it names none, false for a grant main
+   * does not hold for a file.
+   */
+  private grantedUpload(params: unknown): { params: unknown; path: string } | null | false {
+    const source = (params as { source?: unknown } | null)?.source
+    const bytes = (source as { bytes?: unknown } | null | undefined)?.bytes
+    if (typeof bytes !== 'object' || bytes === null) return null
+    const keys = Object.keys(bytes)
+    if (keys.length !== 1 || keys[0] !== '$grant') return null
+    const grantId = (bytes as { $grant: unknown }).$grant
+    const path = typeof grantId === 'string' ? (this.options.grantedFile?.(grantId) ?? null) : null
+    if (path === null) return false
+    return {
+      params: { ...(params as object), source: { ...(source as object), bytes: { $file: 0 } } },
+      path,
+    }
+  }
+
+  /** The window gives up its request `id`: the host stops sending its files, if it still sends. */
+  private cancel(window: Window, hostId: string, id: unknown): void {
+    if (typeof id !== 'number') return
+    const asking = (asker: Asker): boolean => asker.window === window && asker.id === id
+    const held = this.held.get(hostId) ?? []
+    const at = held.findIndex((each) => asking(each.asker))
+    if (at >= 0) {
+      const [waiting] = held.splice(at, 1)
+      clearTimeout(waiting!.timer)
+      return waiting!.asker.answer({ type: 'error', error: cancelled() })
+    }
+    for (const [mainId, request] of this.inFlight) {
+      if (request.hostId !== hostId || !asking(request.asker)) continue
+      try {
+        this.hosts.get(hostId)?.postMessage({ type: 'cancel', id: mainId })
+      } catch (error) {
+        log.warn(`A cancel for a host could not be sent: ${(error as Error).message}`)
+      }
+      return
+    }
   }
 
   private windowAsker(window: Window, hostId: string, id: number): Asker {
     return {
       window,
+      id,
       answer: (answer) => {
         if (!this.windows.has(window)) return
         const message = { ...answer, id } as HostSessionMessage
+        this.post(window, { kind: 'message', hostId, message })
+      },
+      progress: (progress) => {
+        if (!this.windows.has(window)) return
+        const message = { type: 'progress', id, progress } as HostSessionMessage
         this.post(window, { kind: 'message', hostId, message })
       },
     }
@@ -359,8 +434,14 @@ export class HostSessions {
   }
 
   /** Sends now, holds while the host connects, or fails at once. */
-  private ask(asker: Asker, hostId: string, method: string, params: unknown): void {
-    if (this.hosts.has(hostId)) return this.send(asker, hostId, method, params)
+  private ask(
+    asker: Asker,
+    hostId: string,
+    method: string,
+    params: unknown,
+    files: string[] | null = null,
+  ): void {
+    if (this.hosts.has(hostId)) return this.send(asker, hostId, method, params, files)
     const list = this.held.get(hostId) ?? []
     if (!this.connecting.has(hostId) || list.length >= MAX_HELD) {
       return asker.answer({ type: 'error', error: offline() })
@@ -372,7 +453,7 @@ export class HostSessions {
       waiting!.splice(at, 1)
       asker.answer({ type: 'error', error: offline() })
     }, this.options.holdMs ?? HOLD_MS)
-    const held: Held = { asker, method, params, timer }
+    const held: Held = { asker, method, params, files, timer }
     list.push(held)
     this.held.set(hostId, list)
   }
@@ -386,13 +467,19 @@ export class HostSessions {
     }
   }
 
-  private send(asker: Asker, hostId: string, method: string, params: unknown): void {
+  private send(
+    asker: Asker,
+    hostId: string,
+    method: string,
+    params: unknown,
+    files: string[] | null = null,
+  ): void {
     const port = this.hosts.get(hostId)
     if (!port) return asker.answer({ type: 'error', error: offline() })
     const mainId = this.nextId++
     this.inFlight.set(mainId, { hostId, method, asker })
     try {
-      port.postMessage({ type: 'request', id: mainId, method, params })
+      port.postMessage({ type: 'request', id: mainId, method, params, ...(files ? { files } : {}) })
     } catch (error) {
       this.inFlight.delete(mainId)
       asker.answer({
@@ -405,6 +492,13 @@ export class HostSessions {
   private fromHost(hostId: string, port: RelayPort, data: unknown): void {
     if (this.hosts.get(hostId) !== port || typeof data !== 'object' || data === null) return
     const message = data as Record<string, unknown>
+    if (message.type === 'progress') {
+      const request = typeof message.id === 'number' ? this.inFlight.get(message.id) : undefined
+      if (request?.hostId === hostId && isUploadProgress(message.progress)) {
+        request.asker.progress?.(message.progress)
+      }
+      return
+    }
     if (message.type === 'response' || message.type === 'error') {
       const own = typeof message.id === 'number' ? this.own.get(message.id) : undefined
       if (own?.hostId === hostId) {

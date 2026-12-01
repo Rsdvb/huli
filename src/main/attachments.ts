@@ -7,6 +7,45 @@ import { basename, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import type { AttachmentGrant, GrantedAttachment } from '@shared/attachments'
 
+/** How long a granted file may go to another host, as when its upload is tried again. */
+const FILE_GRANT_MS = 6 * 60 * 60 * 1000
+
+/** The most granted files kept for that, the oldest let go first. */
+const MAX_FILE_GRANTS = 256
+
+/**
+ * The files granted lately, which a window's attachment for another host names by grant id, so
+ * main streams that file and no other. A grant serves as long as it is kept, not once: an upload
+ * that failed goes again from the same file.
+ */
+export class GrantedFiles {
+  private readonly files = new Map<string, { path: string; at: number }>()
+
+  constructor(private readonly now: () => number = Date.now) {}
+
+  remember(grants: readonly AttachmentGrant[]): void {
+    const at = this.now()
+    for (const grant of grants) {
+      if (grant.kind === 'file') this.files.set(grant.grantId, { path: grant.path, at })
+    }
+    for (const id of this.files.keys()) {
+      if (this.files.size <= MAX_FILE_GRANTS) break
+      this.files.delete(id)
+    }
+  }
+
+  /** The file's path, or null when the grant is none main holds for a file. */
+  path(grantId: string): string | null {
+    const file = this.files.get(grantId)
+    if (!file) return null
+    if (this.now() - file.at <= FILE_GRANT_MS) return file.path
+    this.files.delete(grantId)
+    return null
+  }
+}
+
+export const grantedFiles = new GrantedFiles()
+
 /** Grants each path that is a file or a folder; in their order, null for any other. */
 export async function grantPaths(
   paths: readonly string[],

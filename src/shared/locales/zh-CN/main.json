@@ -211,7 +211,8 @@
   },
   "hostSessions": {
     "offline": "这台电脑没有连上",
-    "ended": "和这台电脑的连接已断开"
+    "ended": "和这台电脑的连接已断开",
+    "fileGone": "这个文件已经不能再发送了，请重新添加。"
   },
   "hostAdmin": {
     "starting": "Kettu 正在启动",
