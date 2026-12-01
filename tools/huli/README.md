@@ -1051,9 +1051,37 @@ followed. The log names the paths removed, never contents.
   left whole and tried again 6 s later (past the session router's kill), then 20 s later, and once
   more as the host stops after its agents; a pass after a removal also catches a summary agy wrote
   back as its process exited. Checked against agy's own `session/list` on a copy of `~/.gemini`.
+  agy 1.5.21 also keeps the conversation's text in a search index in `conversation_summaries.db`
+  (`conversations_fts`, chunks keyed by the id), sub-agents' parents in `conversation_parents`, and
+  an open conversation's `presence/<id>.lock`; their rows and the lock go too. An added agy agent's
+  files are under its own folder (`--gemini-dir <folder>/.gemini`), where they are looked for.
 - A prepared session (New session) or a hidden options session of agy that Kite lets go before its
   first prompt leaves an empty conversation; it goes the same way, unless agy's summary shows
   steps.
+- Side questions (侧聊) of an agy session, from agy 1.5.21 (`LATER_REMOVALS` in
+  `acp/hidden-sessions.ts`, removal `close-wipe`): agy has no `session/delete`, its close keeps a
+  prompted session listed, and its own `agy conversations clean <id>` (1.5.19) leaves the session's
+  `brain/<id>/` transcript (the whole question and answer) and its summary store entry, from which
+  agy writes its summary row back at the next start; Kite's removal above leaves nothing, as checked
+  on 1.5.21 with one prompted session in a scratch home and a fresh agy's `session/list`,
+  `session/load` and `agy conversations list`. So the question goes to a hidden session (purpose
+  `side`) in Kite's `agent-reports` folder, given a text copy of the conversation; after the answer
+  the session is closed (the router ends its agy process) and its files go in the passes above.
+  Only side questions prompt such a session (`promptsHidden(removal, 'side')`), never lightweight
+  tasks, reports or another agent's side questions, since each starts an agy process of its own.
+  The ACP connection tells the agent host through `keptHidden` (opened, removed);
+  `AgentCopies.holdHidden` keeps the id in `state/hidden-leftovers.json` (`hidden-leftovers.ts`, +
+  `.test.ts`), and `recoverHidden`, once the agents are detected after a start, runs one pass for
+  each id earlier runs kept (never one of this run): it removes what a crash or a quit left, and a
+  summary another agy process wrote back. That happens: an agy process that read the summaries
+  while the side session existed (one started then, or a `session/list`) writes its in-memory
+  summary store back with its own (checked on 1.5.21), and agy's next start puts that summary row
+  (title, workspace) back into its database, though it lists nothing whose `.db` is gone. An id
+  leaves the ledger once a pass finds nothing of it, or after 7 days. What stays: the
+  agy process's own diagnostic log (`log/acp-server-*.log`) names the session's id and generated
+  title, not the question or answer. Tests: `hidden-sessions.test.ts`, `side-chat.test.ts`,
+  `acp/antigravity.test.ts`, `agent-copies.test.ts`, `agent-copies-host.test.ts` (a fake agy that
+  keeps its sessions on disk: `FAKE_AGENT_AGY_FILES` in `tools/fake-agent`).
 - Hooks: `Sessions.delete` (and `deletedIds`, `listImportable`, `importSession` for the deleted
   ones) and `dropPrepared`/`removeLeftovers` in `src/agent-host/sessions.ts`,
   `readInHiddenSession` and `deletesCopy` in `agents.ts`, the service in `host.ts` (flushed at
