@@ -2192,6 +2192,37 @@ message again and was dropped again.
   message takes longer than 15 s to reach it; a newer one with an older host is kept by its pings.
 - **Answers too long for the channel** are logged with their request's method or event's type.
 
+### Big files to another computer (大附件发到另一台电脑)
+
+A file attached in a session on another computer went from main's memory, at most 20 MB, so a
+38 MB archive failed with "too large" and "can't be read". The phone and the web client already
+streamed files up to 2 GB (`UPLOAD_FILE_BYTES`); the desktop now does too.
+
+- **From disk, never whole.** A file over 20 MB of any type, dropped, pasted or picked with a path
+  on disk, goes by the grant main made for it: the window names `{ $grant }` as the bytes, main
+  (`host-sessions.ts`, `GrantedFiles` in `main/attachments.ts`, file grants kept six hours) puts
+  the path in a `files` list beside the request and `{ $file: 0 }` in its place, and the remote
+  host's `LinkRequests` reads 256 KB at a time and sends it as an upload (`upload-files.ts`). Main
+  never takes a ref or a list from the window, so a window names only files the user chose.
+  Pictures and texts within 20 MB keep their own handling.
+- **Progress, cancel, retry.** The remote host tells main how far a file got (at most every
+  200 ms, with the route and the restarts) as `progress` under the request's id, and main tells
+  the window that asked. Removing the tile sends `cancel`; the host deletes what came. One request's
+  files stream at a time. A failure carries `data.upload` (`older_host`, `no_space`, `dropped`,
+  `changed`, `unreadable`, `busy`, …), which the tile words, with Retry where it may help.
+- **Drops.** The host keeps no partial upload across a connection, so after a drop or a move the
+  file starts over from its first byte, at most three times (`MAX_RESTARTS`), and the tooltip says
+  it started over.
+- **Routes.** Before a streamed file goes, the window asks `hosts.uploadRoute`: a session on the
+  relay probes the host's direct addresses (4 s) and moves to the best that answered, however
+  slower, within 6 s in all; no answer leaves it on the relay, and none is probed again for a
+  minute. While a file streams, the link moves only off the relay or off a failing path. The
+  tooltip names the route (局域网、Tailscale、SSH、Kite 中转); a file over 200 MB that would still
+  go through a relay asks first.
+- **Compatibility.** A host from before 2 GB uploads refuses an upload over 20 MB at `stream.open`
+  with its limit, which comes back as `older_host` and today's "Over 20 MB" message. Nothing
+  changes on the wire, and the phone and web client are unchanged.
+
 ### Sleep and Power Nap (睡眠时断开、Power Nap 里不重连)
 
 A Mac that slept left its links open, so the host logged "Device … stopped answering" about 20 s
