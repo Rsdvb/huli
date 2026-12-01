@@ -3560,6 +3560,12 @@ one once upstream fixes the same thing:
   on its own, so writes in `node_modules`, `.git` or an ignored folder no longer refresh the pane.
 - `features/files/change-badge.tsx` (U for untracked), `features/routines/routines.css` (the
   state column's width).
+- `styles/globals.css` (`.block-frame-float`): a compact code block's copy bar blurs what is under
+  it only while it shows. Always on at opacity 0, that one backdrop filter made each frame of a
+  sidebar scroll redo the page's compositing (4 times the main thread's work over 300 rows).
+- `features/sidebar/use-outputs.ts` (`prefetchOutputsSoon`): a row reads its hover card's outputs
+  once the pointer rests on it for 150 ms, not on entering, which sent a host request for every
+  row a passing pointer crossed.
 - Tests made to pass on Windows: native paths, junctions, hosts and databases closed before their
   folders are removed, and more time for git and for writing many files (`vitest.config.mts` raises
   the defaults on Windows only).
