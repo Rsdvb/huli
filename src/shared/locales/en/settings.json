@@ -2218,7 +2218,7 @@
     "chat-bridge": "See sessions, answer requests and write to the agents from Feishu, DingTalk, WeCom, QQ or Telegram.",
     "manager": "One agent splits your task and dispatches it to workers on other agents, which change the files, while you talk only to it.",
     "features": "Turn off what you don't use: its entry points hide, and its code no longer loads or runs.",
-    "shortcuts": "Change the keys of Kite's shortcuts on this computer. Keys follow the keyboard's physical keys, whatever the input method."
+    "shortcuts": "Change the keys of the shortcuts on this computer. Keys go by their place on the keyboard, whatever the input method."
   },
   "recycleBin": {
     "group": "Recycle bin",
@@ -4312,12 +4312,12 @@
       "invalid": "These keys cannot be a shortcut.",
       "modifier": "Hold {{keys}} with the key.",
       "twoModifiers": "Hold two of Ctrl, Alt, Shift or ⌘ with the key, or use a function key.",
-      "reserved": "Kite or the system keeps these keys.",
+      "reserved": "Kite or the system reserves these keys.",
       "taken": "Already used by “{{name}}”."
     },
     "screenshot": {
       "name": "Screenshot to session",
-      "description": "Takes a region of the screen and attaches it to the focused session's message box, or a new session's. Works while Kite is in the background.",
+      "description": "Takes a region of the screen and attaches it to the message box of the session in focus, or of a new session. Works while Kite is in the background.",
       "keywords": "screenshot capture screen region global hotkey",
       "off": "Off",
       "set": "Set keys",
