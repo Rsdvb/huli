@@ -2028,6 +2028,9 @@
   opacity: 1;
   pointer-events: auto;
 }
+/* Huli: the blur only while the bar shows, and on until it has faded out. An invisible backdrop
+   filter in the thread made Chromium update the whole compositing of the page at every frame the
+   sidebar scrolled: 4 times the main thread's work over 300 rows. */
 .block-frame-float {
   position: absolute;
   top: 6px;
@@ -2037,16 +2040,19 @@
   align-items: center;
   border-radius: var(--radius-tile);
   background: color-mix(in srgb, var(--bg-code-block) 88%, transparent);
-  backdrop-filter: blur(6px);
   opacity: 0;
   pointer-events: none;
-  transition: opacity var(--duration-fast);
+  transition:
+    opacity var(--duration-fast),
+    backdrop-filter 0s var(--duration-fast);
 }
 .block-frame:hover > .block-frame-float,
 .block-frame:focus-within > .block-frame-float,
 .block-frame-float:has([data-copied]) {
   opacity: 1;
   pointer-events: auto;
+  backdrop-filter: blur(6px);
+  transition: opacity var(--duration-fast);
 }
 .block-frame-icon {
   width: 14px;
@@ -2379,6 +2385,9 @@ body > div[id^='dkettu-mermaid-'] {
   .markdown [data-table-tools] {
     opacity: 1;
     pointer-events: auto;
+  }
+  .block-frame-float {
+    backdrop-filter: blur(6px);
   }
   .command-bar-main {
     padding-right: 8px;
