@@ -106,9 +106,13 @@ export function isTailscaleHost(host: string): boolean {
   return lower.startsWith('fd7a:115c:a1e0:') || lower.endsWith('.ts.net')
 }
 
-/** The route of a connection through `address`, which is a tunnel's own when over SSH. */
+/**
+ * The route of a connection through `address`, which is a tunnel's own when over SSH. A host on
+ * this computer's own loopback is as near as one on its network.
+ */
 export function addressRoute(address: DirectAddress, ssh: boolean): UploadRoute {
   if (ssh) return 'ssh'
   if (isTailscaleHost(address.host)) return 'tailscale'
-  return isLocalHost(address.host) ? 'lan' : 'direct'
+  const loopback = /^127\./.test(address.host) || address.host === '::1'
+  return loopback || isLocalHost(address.host) ? 'lan' : 'direct'
 }
