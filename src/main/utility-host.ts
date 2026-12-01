@@ -7,6 +7,7 @@ import {
   type WebContents,
 } from 'electron'
 import type { HostResetEvent } from '@shared/ipc'
+import { withoutConsoleListNoise } from '@shared/log/console-list-noise'
 import { isInspectorMessage } from '@shared/log/debug-inspector'
 import { logEnvironment } from '@shared/log/process-log'
 import { hostInspectEnv, hostInspector } from './debug-mode'
@@ -368,7 +369,11 @@ export class UtilityHost<ToChild, FromChild extends { type: string }> {
   }
 
   private forwardOutput(child: UtilityProcess): void {
-    const forward = (stream: NodeJS.ReadableStream | null, write: (line: string) => void): void => {
+    const forward = (
+      stream: NodeJS.ReadableStream | null,
+      write: (line: string) => void,
+      ended?: () => void,
+    ): void => {
       if (!stream) return
       let partial = ''
       stream.setEncoding('utf8')
@@ -380,12 +385,19 @@ export class UtilityHost<ToChild, FromChild extends { type: string }> {
       stream.on('end', () => {
         if (partial.length > 0) write(partial)
         partial = ''
+        ended?.()
       })
     }
     // A host writes its own log; its stdout only echoes that in development. Its stderr holds what
     // it could not log, such as a crash before its log opened.
     forward(child.stdout, (line) => console.log(line))
-    forward(child.stderr, (line) => this.log.warn(line))
+    // Huli: without node-pty's harmless AttachConsole error on Windows (console-list-noise.ts).
+    const errors = withoutConsoleListNoise((line) => this.log.warn(line))
+    forward(
+      child.stderr,
+      (line) => errors.line(line),
+      () => errors.end(),
+    )
   }
 
   private record(event: UtilityHostEvent['event'], detail?: string): void {
