@@ -71,6 +71,7 @@ import { Handshake, type KeyPair, type TransportCiphers } from '@shared/remote/n
 import { pairingCode } from '@shared/remote/pairing'
 import { bytesOf, findPlaces, isBinary, type Place } from '@shared/remote/places'
 import {
+  AGENT_LIST_KNOWN_FEATURE,
   BACKGROUND_PACE_MS,
   BACKGROUND_RESUME_MS,
   BROWSER_FEATURE,
@@ -1834,6 +1835,7 @@ class DeviceSession {
         TOOL_OUTPUT_APPEND_FEATURE,
         SESSION_LIST_DELTA_FEATURE,
         SESSION_LIST_EPOCH_FEATURE,
+        AGENT_LIST_KNOWN_FEATURE,
         SESSION_SCOPE_FEATURE,
         RESPONSE_STREAM_FEATURE,
         REMOVE_SELF_ONLY_FEATURE,

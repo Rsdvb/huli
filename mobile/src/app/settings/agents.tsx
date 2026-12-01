@@ -347,7 +347,8 @@ async function waitListed(
 ): Promise<void> {
   const until = Date.now() + 10_000
   while (Date.now() < until) {
-    const list = await call(link, 'agents.list', undefined)
+    // Asked without `known`, every host answers the whole list.
+    const list = (await call(link, 'agents.list', undefined)) as AgentStatus[]
     if (list.some((s) => s.id === id && s.registered !== false)) return
     await new Promise((resolve) => setTimeout(resolve, 500))
   }

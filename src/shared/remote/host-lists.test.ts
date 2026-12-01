@@ -1,7 +1,17 @@
 import { describe, expect, it } from 'vitest'
-import type { SessionListDelta, SessionSummary } from '../agent-host'
-import { SESSION_LIST_DELTA_FEATURE, SESSION_LIST_EPOCH_FEATURE } from './protocol'
-import { applySessionList, sessionListParams } from './host-lists'
+import type { AgentStatus, SessionListDelta, SessionSummary } from '../agent-host'
+import {
+  AGENT_LIST_KNOWN_FEATURE,
+  SESSION_LIST_DELTA_FEATURE,
+  SESSION_LIST_EPOCH_FEATURE,
+} from './protocol'
+import {
+  agentListParams,
+  applyKnownItems,
+  applySessionList,
+  itemHash,
+  sessionListParams,
+} from './host-lists'
 
 const summary = (id: string, updatedAt: number, title = id) =>
   ({ id, title, updatedAt }) as unknown as SessionSummary
@@ -74,6 +84,61 @@ describe('applySessionList', () => {
   it('refuses an answer that is neither', () => {
     for (const bad of [null, 'x', { full: true }, delta({ changed: 'a' as never })]) {
       expect(() => applySessionList([a], bad)).toThrow()
+    }
+  })
+})
+
+describe('agentListParams', () => {
+  const statuses = [{ id: 'one', enabled: true }] as unknown as AgentStatus[]
+
+  it('names nothing to an older host, whose agents.list takes no params', () => {
+    expect(agentListParams([SESSION_LIST_EPOCH_FEATURE], statuses)).toBeUndefined()
+  })
+
+  it('names the hash of each status held', () => {
+    expect(agentListParams([AGENT_LIST_KNOWN_FEATURE], statuses)).toEqual({
+      known: { one: itemHash(statuses[0]) },
+    })
+    expect(agentListParams([AGENT_LIST_KNOWN_FEATURE], [])).toEqual({ known: {} })
+  })
+})
+
+describe('itemHash', () => {
+  it('follows the JSON, as the phone holds what the host sent', () => {
+    const status = { id: 'one', limits: { used: 0.25, at: 1_765_000_000_000 }, name: '代理' }
+    expect(itemHash(status)).toMatch(/^[0-9a-f]{24}$/)
+    expect(itemHash(JSON.parse(JSON.stringify(status)))).toBe(itemHash(status))
+    expect(itemHash({ ...status, name: '代理 2' })).not.toBe(itemHash(status))
+  })
+})
+
+describe('applyKnownItems', () => {
+  const one = { id: 'one', v: 1 }
+  const two = { id: 'two', v: 1 }
+  const held = new Map([
+    ['one', one],
+    ['two', two],
+  ])
+
+  it("takes an older host's array whole", () => {
+    expect(applyKnownItems(held, [two])).toEqual([two])
+  })
+
+  it('keeps what was held, in the order sent, with what changed', () => {
+    const newer = { id: 'two', v: 2 }
+    const three = { id: 'three', v: 1 }
+    const list = applyKnownItems(held, { order: ['three', 'two', 'one'], changed: [newer, three] })
+    expect(list).toEqual([three, newer, one])
+    expect(list![2]).toBe(one)
+  })
+
+  it('reads none for an id neither sent nor held', () => {
+    expect(applyKnownItems(held, { order: ['one', 'nine'], changed: [] })).toBeNull()
+  })
+
+  it('refuses an answer that is neither', () => {
+    for (const bad of [null, 'x', { order: [] }, { changed: [] }]) {
+      expect(() => applyKnownItems(held, bad)).toThrow()
     }
   })
 })

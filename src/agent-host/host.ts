@@ -428,6 +428,7 @@ import {
 } from './marketplace/mcp-terminal'
 import type { RouterCaller } from './mcp-router/router'
 import { installedTerminalApps } from './marketplace/mcp-terminal-apps'
+import { knownItems } from './known-list'
 import {
   isTerminalTarget,
   MCP_TERMINAL_APPS,
@@ -6316,7 +6317,10 @@ export class AgentHost {
   private handlers(): Handlers {
     const { agents, sessions, projects, artifacts, routines, memory } = this
     return {
-      'agents.list': () => agents.list(),
+      'agents.list': async (params) => {
+        const list = await agents.list()
+        return params?.known === undefined ? list : knownItems(list, params.known)
+      },
       'agents.check': ({ agentId }) => agents.check(agentId),
       'agents.reloadEnvironment': async () => {
         const result = await agents.reloadEnvironment()

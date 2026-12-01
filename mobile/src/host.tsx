@@ -31,6 +31,8 @@ import {
 } from '@shared/features'
 import type { HostLink, LinkState } from '@shared/remote/link'
 import {
+  agentListParams,
+  applyKnownItems,
   applySessionList,
   sessionListParams,
   type SessionListCursor,
@@ -626,12 +628,21 @@ export function HostProvider(props: { children: ReactNode }) {
           if (link.state.kind !== 'connected') await connectedWithin(link, REFRESH_LIMIT)
           const features = link.state.kind === 'connected' ? link.state.welcome.features : []
           const params = sessionListParams(features, getHost().listCursor)
-          return Promise.all([
+          const agentParams = all ? agentListParams(features, getHost().agents.values()) : undefined
+          const [sessionsAnswer, agentsAnswer, projects, folders] = await Promise.all([
             link.request('sessions.list', params, signal),
-            all ? (link.request('agents.list', undefined, signal) as Promise<AgentStatus[]>) : null,
+            all ? link.request('agents.list', agentParams, signal) : null,
             all ? (link.request('projects.list', undefined, signal) as Promise<Project[]>) : null,
             all ? readFolders(link, signal) : null,
           ])
+          let agents =
+            agentsAnswer === null ? null : applyKnownItems(getHost().agents, agentsAnswer)
+          if (agentsAnswer !== null && agents === null) {
+            // It named an agent this phone no longer holds: all of them, then.
+            const whole = await link.request('agents.list', { known: {} }, signal)
+            agents = applyKnownItems(new Map<string, AgentStatus>(), whole)
+          }
+          return [sessionsAnswer, agents, projects, folders] as const
         },
       )
       if (mine !== generation.current) return

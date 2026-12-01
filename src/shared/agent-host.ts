@@ -1775,7 +1775,13 @@ export interface DiagnosticsBundle {
 
 /** Every request the agent host accepts, keyed by method name. */
 export interface HostContract {
-  'agents.list': { params: void; result: AgentStatus[] }
+  // Huli: `known`, the hash of each agent's status a device holds, by id (AGENT_LIST_KNOWN_FEATURE):
+  // the answer is then KnownItems, with only the statuses that are not as the device holds them.
+  'agents.list': {
+    params: void | { known?: Record<string, string> }
+    result: AgentStatus[]
+    deviceResult: AgentStatus[] | KnownItems<AgentStatus>
+  }
   'agents.check': { params: { agentId?: AgentId }; result: AgentStatus[] }
   'agents.reloadEnvironment': { params: void; result: AgentStatus[] }
   // Detects again, then names the harnesses whose user program is found, in the order to add them.
@@ -4354,6 +4360,14 @@ export const HOST_METHODS = [
   'moves.commit',
   'sessions.clearMoved',
 ] as const satisfies readonly HostMethod[]
+
+/** Huli: a list asked for with the hashes of the items a device holds (`itemHash`). */
+export interface KnownItems<T> {
+  /** Every item's id, in the list's order. */
+  order: string[]
+  /** The items whose hash the device did not name, or named another. */
+  changed: T[]
+}
 
 /** `sessions.list({ since })` 返回的修订号增量同步结果。 */
 export interface SessionListDelta {

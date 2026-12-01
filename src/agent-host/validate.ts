@@ -1456,6 +1456,9 @@ function sessionId(o: Fields): string {
 /** Huli: the longest `known.epoch` a snapshot gives. */
 const EPOCH_CHARS = 128
 
+/** Huli: more agents than a host lists, for `agents.list`'s `known`. */
+const MAX_KNOWN_ITEMS = 1000
+
 /** Huli: `lean` and `known` of a session's read, as `sessions.open` and `sessions.snapshot` take. */
 function leanRead(o: Fields): { lean?: true; known?: KnownThread } {
   const lean = optionalFlag(o, 'lean')
@@ -2195,7 +2198,23 @@ export function createValidators(platform: Platform): Validators {
   }
 
   return {
-    'agents.list': none,
+    'agents.list': (params) => {
+      if (params === undefined || params === null) return undefined
+      const o = fields(params)
+      const extra = Object.keys(o).find((key) => key !== 'known')
+      if (extra !== undefined) throw invalidParams(`Unknown field "${extra}"`)
+      if (o.known === undefined) return undefined
+      if (!isRecord(o.known)) throw invalidParams('known must be an object')
+      const entries = Object.entries(o.known)
+      if (entries.length > MAX_KNOWN_ITEMS) throw invalidParams('known names too many items')
+      for (const [id, hash] of entries) {
+        if (id.length === 0 || id.length > ID_CHARS) throw invalidParams('known has a bad id')
+        if (typeof hash !== 'string' || hash.length > EPOCH_CHARS) {
+          throw invalidParams('known has a bad hash')
+        }
+      }
+      return { known: Object.fromEntries(entries) as Record<string, string> }
+    },
     'agents.check': (params) => {
       const o = params === undefined || params === null ? {} : fields(params)
       return o.agentId === undefined ? {} : { agentId: agentId(o) }

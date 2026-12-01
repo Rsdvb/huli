@@ -397,7 +397,7 @@ export class ChatController {
   }
 
   private async agentNames(): Promise<Map<AgentId, string>> {
-    const agents = await this.deps.host.request('agents.list', undefined)
+    const agents = (await this.deps.host.request('agents.list', undefined)) as AgentStatus[]
     return new Map(agents.map((agent) => [agent.id, agent.name]))
   }
 
@@ -493,7 +493,9 @@ export class ChatController {
   ): Promise<void> {
     const [projects, agents] = await Promise.all([
       this.deps.host.request('projects.list', undefined),
-      this.deps.host.request('agents.list', undefined).then((all) => this.usableAgents(all)),
+      this.deps.host
+        .request('agents.list', undefined)
+        .then((all) => this.usableAgents(all as AgentStatus[])),
     ])
     const recent = projects
       .filter((each: Project) => !each.missing)

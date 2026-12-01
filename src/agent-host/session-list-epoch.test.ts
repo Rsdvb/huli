@@ -4,7 +4,8 @@
 
 import { rm } from 'node:fs/promises'
 import { afterEach, expect, it, vi } from 'vitest'
-import type { SessionListDelta, SessionSummary } from '@shared/agent-host'
+import type { AgentStatus, SessionListDelta, SessionSummary } from '@shared/agent-host'
+import { itemHash } from '@shared/remote/host-lists'
 import { sessionsFile, type SessionRecord } from './storage'
 import { startTestHost, type TestHost, type TestPort } from './testing/harness'
 import { tempFolder } from './testing/temp'
@@ -176,7 +177,11 @@ it.runIf(process.env.KITE_MEASURE_LEAN === '1')(
         total += size
         parts.push(`${method} ${size}`)
       }
-      rows.push(`${what}: ${total} B (${reads.length} requests) [${parts.join(', ')}]`)
+      const asked = reads.reduce(
+        (sum, [method, params]) => sum + Buffer.byteLength(JSON.stringify({ method, params })),
+        0,
+      )
+      rows.push(`${what}: ${total} B in, ${asked} B out [${parts.join(', ')}]`)
       return total
     }
     const lists: [string, unknown][] = [
@@ -209,17 +214,28 @@ it.runIf(process.env.KITE_MEASURE_LEAN === '1')(
       ...hidden,
     ])
 
-    // After: one read, by cursor once the phone holds one, the hidden tabs once they show.
-    const first = (await phone.request('sessions.list', { since: 0 })) as SessionListDelta
+    // After: one read, by cursor once the phone holds one, the agents by the hashes of those it
+    // holds, the hidden tabs once they show.
+    const agents = (await phone.request('agents.list', undefined)) as AgentStatus[]
+    const known = Object.fromEntries(agents.map((status) => [status.id, itemHash(status)]))
+    const listsAfter: [string, unknown][] = [
+      ['agents.list', { known }],
+      ['projects.list', undefined],
+      ['folders.list', undefined],
+    ]
+    const first = (await phone.request('sessions.list', {
+      since: 0,
+    })) as unknown as SessionListDelta
     const cursor = { since: first.revision, epoch: first.epoch! }
     await measure('first connect ever, after', [
       ['sessions.list', { since: 0 }],
-      ...lists,
+      ['agents.list', { known: {} }],
+      ...lists.slice(1),
       ['tasks.list', undefined],
     ])
     await measure('connect with the cached cursor, after', [
       ['sessions.list', cursor],
-      ...lists,
+      ...listsAfter,
       ['tasks.list', undefined],
     ])
     await measure('back in front, link up, after', [['sessions.list', cursor]])
@@ -227,7 +243,7 @@ it.runIf(process.env.KITE_MEASURE_LEAN === '1')(
     await phone.request('sessions.rename', { sessionId: ids[3]!, title: 'Renamed once' })
     await measure('connect after one session changed, after', [
       ['sessions.list', cursor],
-      ...lists,
+      ...listsAfter,
       ['tasks.list', undefined],
     ])
     console.log(rows.join('\n'))
