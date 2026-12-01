@@ -10,7 +10,7 @@ import {
   useActiveHost,
   useHostActions,
   useHostSelector,
-  useHostState,
+  useLinkSession,
   useMaybeLink,
   type HostData,
 } from '../host'
@@ -23,10 +23,12 @@ const pickComputers = (d: HostData) => d.computers.hosts
 
 export function PushBridge() {
   const link = useMaybeLink()
-  const state = useHostState()
   const host = useActiveHost()
   const computers = useHostSelector(pickComputers)
   const { notePushId } = useHostActions()
+  // A connection the host resumed, after a drop or on a move to another route, is the same
+  // registration.
+  const session = useLinkSession()
 
   useEffect(() => {
     resetPushStatus()
@@ -39,7 +41,7 @@ export function PushBridge() {
   useEffect(() => () => publishLink(null), [])
 
   useEffect(() => {
-    if (!link || state.kind !== 'connected') return
+    if (!link || session === null) return
     const run = (): void =>
       void syncPush(link)
         .then((id) => {
@@ -48,8 +50,15 @@ export function PushBridge() {
         .catch(() => {})
     run()
     const offTarget = platform.onTargetChange(run)
+    // Notifications are switched in the system's Settings, which takes the app to the background;
+    // a glance at Control Center or Face ID only makes it inactive.
+    let away = false
     const offApp = AppState.addEventListener('change', (next) => {
-      if (next === 'active') run()
+      if (next === 'background') away = true
+      else if (next === 'active' && away) {
+        away = false
+        run()
+      }
     })
     return () => {
       offTarget()
@@ -57,7 +66,7 @@ export function PushBridge() {
     }
     // notePushId reads the active computer when it runs; a new one each render is no change.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [link, state])
+  }, [link, session])
 
   return null
 }

@@ -92,6 +92,12 @@ export interface HostData {
    */
   listCursor: SessionListCursor | null
   /**
+   * The link's connection to the computer, numbered by the link, kept while the link is down: a
+   * connection the computer resumes keeps its number, as it sends again every event it missed.
+   * Null until the link first connects.
+   */
+  linkSession: number | null
+  /**
    * Huli: which optional features the computer's owner has on in Settings > Features, from the
    * welcome and each `features` message; all on until a computer says otherwise.
    */
@@ -178,6 +184,7 @@ const store = createStore<HostData>({
   down: false,
   syncFailed: false,
   listCursor: null,
+  linkSession: null,
   features: DEFAULT_FEATURES,
 })
 const subscribe = store.subscribe
@@ -229,6 +236,7 @@ const selectComputerId = (d: HostData) => activeOf(d)?.id ?? null
 const selectLoaded = (d: HostData) => d.loaded
 const selectDown = (d: HostData) => d.down
 const selectStale = (d: HostData) => d.fromCache || (d.down && d.state.kind !== 'connected')
+const selectLinkSession = (d: HostData) => d.linkSession
 
 /** Every session; changes when any does. */
 export function useSessions(): Map<string, SessionSummary> {
@@ -270,6 +278,14 @@ export function useHostState(): LinkState {
 
 export function useConnected(): boolean {
   return useHostSelector(selectConnected)
+}
+
+/**
+ * The link's connection, which changes only with a new one: what a connection may have missed is
+ * read again when this changes, not on every reconnect, as a resumed one missed nothing.
+ */
+export function useLinkSession(): number | null {
+  return useHostSelector(selectLinkSession)
 }
 
 export function useListsLoaded(): boolean {
@@ -581,6 +597,7 @@ export function HostProvider(props: { children: ReactNode }) {
       setHost({
         unreachable: false,
         state: { kind: 'connecting' },
+        linkSession: null,
         ready: { host, key, link: linkTo(host, key, adopt, saved) },
         phase: 'ready',
       })
@@ -889,7 +906,9 @@ export function HostProvider(props: { children: ReactNode }) {
      */
     let readOn: number | null = null
     const offState = link.onState((next) => {
-      setHost({ state: next })
+      setHost(
+        next.kind === 'connected' ? { state: next, linkSession: next.session } : { state: next },
+      )
       if (next.kind === 'connected') {
         wasConnected = true
         const { welcome } = next
