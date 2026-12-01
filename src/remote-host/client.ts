@@ -116,6 +116,7 @@ import {
 } from '@shared/remote/protocol'
 import { AsideConnection } from '@shared/remote/standby'
 import { BYTES_FEATURE } from '@shared/remote/streams'
+import { addressRoute, type UploadRoute } from '@shared/remote/upload-progress'
 import type { LogFn } from '../agent-host/storage'
 import { compareVersions } from '../agent-host/versions'
 import { updaterUserAgent } from '../main/update-sources'
@@ -134,6 +135,7 @@ import { publicKeyBytes } from './devices'
 import { connectTransport } from './direct'
 import type { HostStore } from './hosts'
 import { LinkRequests, type RequestWire } from './link-requests'
+import type { UploadFile } from './upload-files'
 import {
   INSTALL_TIMEOUT_MS,
   lastLines,
@@ -167,6 +169,15 @@ const NETWORK_CHECK_MS = 5_000
 
 /** How long after a welcome on the relay the direct addresses are tried. */
 const COMPARE_AFTER_MS = 3_000
+
+/**
+ * How long a large upload waits, before it starts on the relay, for a direct address to answer
+ * and the session to move there: a probe's time and a little for the move's welcome.
+ */
+const UPLOAD_ROUTE_MS = 6_000
+
+/** How long after no direct address answered before an upload the next one tries them again. */
+const DIRECT_AGAIN_MS = 60_000
 
 /** The most other relay regions a comparison tries. */
 const MAX_REGION_CANDIDATES = 2
@@ -332,7 +343,11 @@ export interface HostClientOptions {
   networkCheckMs?: number | null
   /** Local ports owned by Kettu itself that browser forwards must never bind directly. */
   isForwardPortReserved?(port: number): boolean
+  /** Opens a file main named for an upload; the disk's own unless a test watches the reads. */
+  openUpload?: (file: string) => Promise<UploadFile>
 }
+
+export type { UploadFile }
 
 type SessionEnd = { welcomed: boolean; reason: ClosingReason | null }
 
@@ -592,6 +607,12 @@ class HostLink {
   private joining = false
   private readonly compares = new CompareTimer(() => void this.compare())
   private joinTimer: ReturnType<typeof setTimeout> | null = null
+  /** A large upload's look for a direct address under way, which the others asking share. */
+  private preferring: Promise<void> | null = null
+  /** When the last such look found no direct address answering. */
+  private directMissedAt = -Infinity
+  /** Who waits for a move or a promotion under way to be welcomed or to fail. */
+  private readonly settling = new Set<() => void>()
 
   constructor(
     private readonly client: HostClient,
@@ -615,6 +636,8 @@ class HostLink {
       toMain: (message) => this.toMain(message),
       nextStream: () => this.nextStream(),
       log: client.options.log,
+      ...(client.options.openUpload ? { openUpload: client.options.openUpload } : {}),
+      route: () => this.route(),
     })
   }
 
@@ -776,6 +799,104 @@ class HostLink {
     return { error: typeof code === 'string' ? code : 'internal' }
   }
 
+  /** The route the session goes over, as an upload's tile names it; null without a session. */
+  route(): UploadRoute | null {
+    const via = this.session?.via
+    if (!via) return null
+    if ('relay' in via) return this.client.ownRelayUrl(via.relay) ? 'own-relay' : 'relay'
+    return addressRoute(via.address, this.host?.ssh !== undefined)
+  }
+
+  /**
+   * Before a large upload: a session on the relay, which carries every byte, moves to a direct
+   * address that answers within a few seconds, however much slower it is. Resolves to the route
+   * the upload then takes, the relay's when no direct address answered in time.
+   */
+  async uploadRoute(): Promise<UploadRoute | null> {
+    const deadline = Date.now() + UPLOAD_ROUTE_MS
+    this.preferring ??= this.preferDirect(deadline).finally(() => {
+      this.preferring = null
+    })
+    await this.preferring
+    return this.route()
+  }
+
+  private async preferDirect(deadline: number): Promise<void> {
+    // A comparison or a move under way may take the session off the relay already.
+    if (this.comparing) await within(this.comparing, deadline)
+    await this.settled(deadline)
+    const session = this.session
+    const host = this.host
+    if (this.closed || !session?.open || this.taking || !host || host.ssh) return
+    if (!('relay' in session.via) || host.addresses.length === 0) return
+    if (!this.resumable || this.resumeToken === null || this.comparing) return
+    if (Date.now() - this.directMissedAt < DIRECT_AGAIN_MS) return
+    const comparing = this.compareDirect(session, host, deadline).finally(() => {
+      this.comparing = null
+    })
+    this.comparing = comparing
+    if (await comparing) await this.settled(deadline)
+  }
+
+  /** Tries the host's direct addresses and moves the session to the best that answered, if any. */
+  private async compareDirect(
+    session: HostSession,
+    host: KnownHost,
+    deadline: number,
+  ): Promise<boolean> {
+    const { options } = this.client
+    const hostKey = publicKeyBytes(host.publicKey)!
+    this.compares.started()
+    const probed = await probe(
+      this.addressCandidates(host, session.via),
+      (transport) => startDeviceChannel({ transport, hostKey, key: options.key, hello: null }),
+      Math.max(0, Math.min(PROBE_TIMEOUT_MS, deadline - Date.now())),
+    )
+    for (const { via, key, channel } of probed) {
+      if (channel && via) this.times.sample(pathKey(via), channel.handshakeMs)
+      else this.times.failed(key)
+    }
+    const opened = probed.flatMap(({ via, channel }) =>
+      via && channel && !('relay' in via)
+        ? [{ key: pathKey(via), relay: false, via, channel }]
+        : [],
+    )
+    const best = rankPaths(opened, this.times)[0] ?? null
+    for (const path of opened) if (path !== best) path.channel.close()
+    if (this.session !== session || !session.open || this.taking || !('relay' in session.via)) {
+      best?.channel.close()
+      return false
+    }
+    if (!best) {
+      this.directMissedAt = Date.now()
+      options.log('info', `No direct address of host ${this.id} answered before an upload`)
+      return false
+    }
+    options.log('info', `Leaving the relay to host ${this.id} for a large upload`)
+    this.move(best.channel, best.via)
+    return true
+  }
+
+  /** Settles once no move or promotion is under way, or at `deadline`. */
+  private async settled(deadline: number): Promise<void> {
+    while (this.taking && !this.closed && Date.now() < deadline) {
+      await new Promise<void>((resolve) => {
+        const done = (): void => {
+          clearTimeout(timer)
+          this.settling.delete(done)
+          resolve()
+        }
+        const timer = setTimeout(done, Math.max(0, deadline - Date.now()))
+        this.settling.add(done)
+      })
+    }
+  }
+
+  /** A move or a promotion was welcomed, failed, or was dropped: those waiting look again. */
+  private tookOver(): void {
+    for (const done of [...this.settling]) done()
+  }
+
   /** A port on this computer that reaches `forward` on the host; null without its session. */
   forward(
     sessionId: string,
@@ -869,6 +990,7 @@ class HostLink {
     this.requests.detach()
     session?.close()
     this.closeAsides()
+    this.tookOver()
   }
 
   private async connect(): Promise<void> {
@@ -1016,6 +1138,12 @@ class HostLink {
       move = best && shouldMove(current, best, this.times, failing) ? best : null
       target = opened.find((path) => path === move) ?? null
     }
+    // A move starts a file on its way over again, so one goes only off the relay, which carries
+    // every byte, or off a failing path.
+    if (move && !failing && this.requests.streamingFiles && !(current.relay && !move.relay)) {
+      move = null
+      target = null
+    }
     for (const path of opened) if (path !== target) path.channel.close()
     if (target) {
       this.move(target.channel, target.via)
@@ -1027,22 +1155,27 @@ class HostLink {
     return true
   }
 
+  /** The host's direct addresses but the one `current` goes through. */
+  private addressCandidates(host: KnownHost, current: Via): Candidate[] {
+    return host.addresses
+      .filter(
+        (address) => !('address' in current) || addressKey(address) !== addressKey(current.address),
+      )
+      .map((address) => ({
+        key: pathKey({ address }),
+        open: async (signal: AbortSignal) => ({
+          transport: await this.client.connect(address, signal),
+          via: { address },
+        }),
+      }))
+  }
+
   /**
    * The paths to try beside `current`: the other direct addresses, the relay without a standby,
    * and from the relay the regions that may be clearly faster.
    */
   private candidates(host: KnownHost, current: Via, failing = false): Candidate[] {
-    const list: Candidate[] = []
-    for (const address of host.addresses) {
-      if ('address' in current && addressKey(address) === addressKey(current.address)) continue
-      list.push({
-        key: pathKey({ address }),
-        open: async (signal) => ({
-          transport: await this.client.connect(address, signal),
-          via: { address },
-        }),
-      })
-    }
+    const list = this.addressCandidates(host, current)
     if ('relay' in current) {
       return [...list, ...this.regionCandidates(host, current.relay, failing)]
     }
@@ -1402,6 +1535,7 @@ class HostLink {
     const moved = this.taking === session
     if (moved) this.taking = null
     if (moved) {
+      this.tookOver()
       this.client.options.log(
         'info',
         `Host ${this.id}'s session is on ${'relay' in session.via ? 'the relay' : 'a direct address'}`,
@@ -1450,6 +1584,8 @@ class HostLink {
     if (type === 'request' && typeof id === 'number' && Number.isSafeInteger(id)) {
       return this.requests.request(data as Record<string, unknown>)
     }
+    // Main gives up a request whose files are streaming; the host never hears this word.
+    if (type === 'cancel') return this.requests.cancel(id)
     if (this.session?.open) this.session.send(data)
   }
 
@@ -1543,6 +1679,7 @@ class HostLink {
     // A move or a promotion that failed before its welcome leaves the session the host kept.
     const taking = this.taking === session
     if (taking) this.taking = null
+    if (taking) this.tookOver()
     const { hosts } = this.client.options
     if (welcomed) hosts.online(this.id)
     if (reason === null) this.times.failed(pathKey(session.via))
@@ -1660,6 +1797,18 @@ class HostLink {
       ...allowed,
     }
   }
+}
+
+/** Settles once `promise` does, or at `deadline` if that comes first. */
+function within(promise: Promise<unknown>, deadline: number): Promise<void> {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, Math.max(0, deadline - Date.now()))
+    const done = (): void => {
+      clearTimeout(timer)
+      resolve()
+    }
+    promise.then(done, done)
+  })
 }
 
 /** The addresses of this computer's interfaces, which change with the network it is on. */
@@ -3316,6 +3465,14 @@ export class HostClient {
   /** Renames this computer on a host it is connected to; false when it is not. */
   rename(id: string, name: string): boolean {
     return this.links.get(id)?.rename(name) ?? false
+  }
+
+  /**
+   * Before a large upload to a host: its session leaves the relay for a direct address that
+   * answers within a few seconds. The route the upload then takes; null when it is not connected.
+   */
+  uploadRoute(id: string): Promise<UploadRoute | null> {
+    return this.links.get(id)?.uploadRoute() ?? Promise.resolve(null)
   }
 
   /** A port on this computer that reaches a dev server on a host; null when none can. */
