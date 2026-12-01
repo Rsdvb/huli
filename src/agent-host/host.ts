@@ -2655,9 +2655,11 @@ export class AgentHost {
               ...(meta?.changedFiles ? { changedFiles: meta.changedFiles } : {}),
               title,
               body,
-              ...(request?.allow
-                ? { allowOnce: { requestId: request.id, optionId: request.allow.optionId } }
-                : {}),
+              ...(meta?.head
+                ? { head: meta.head }
+                : request?.allow
+                  ? { allowOnce: { requestId: request.id, optionId: request.allow.optionId } }
+                  : {}),
               ...(request ? { request } : {}),
               front: this.front(sessionId),
             },

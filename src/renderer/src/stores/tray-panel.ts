@@ -9,7 +9,7 @@ import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
 import { isPortError, type PortConnectionState } from '@shared/port-rpc'
 import type { RemoteStatus } from '@shared/remote/status'
-import { pendingRequests } from '@shared/pending-requests'
+import { inQueueOrder, pendingRequests } from '@shared/pending-requests'
 import { groupSessions, limitReaders, needsYou } from '@shared/session-groups'
 import type { TrayHostAgents, TrayPanelApi } from '@shared/tray'
 import {
@@ -94,7 +94,8 @@ async function readDetail(summary: SessionSummary): Promise<SessionDetail> {
     const { entries } = await trayApi().agents.request('sessions.requests', {
       sessionId: summary.id,
     })
-    const requests = pendingRequests(entries).filter(trayRequest)
+    // Huli: the oldest request of the queue first, which the panel reviews before the rest.
+    const requests = inQueueOrder(pendingRequests(entries).filter(trayRequest))
     return { ...read, requests, files: before?.files ?? null }
   }
   if (isActivelyRunning(summary)) return { ...read, requests: [], files: null }

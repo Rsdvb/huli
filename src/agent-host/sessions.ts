@@ -21,7 +21,7 @@ import type {
   GenUiUpdateResult,
 } from './genui/tools'
 import type { PublishVisibility } from '@shared/market-publish'
-import { bulkOption, requestQueue } from '@shared/permission-queue'
+import { bulkOption, requestQueue, type QueuedRequest } from '@shared/permission-queue'
 import type { PermissionRelay } from '@shared/plugin-channels'
 import { createHash, randomUUID } from 'node:crypto'
 import { mkdir, realpath, stat } from 'node:fs/promises'
@@ -103,6 +103,7 @@ import type {
 } from '@shared/computer-use'
 import { normalizeUpdateResumeSessions, type UpdateResumeSession } from '@shared/update-resume'
 import type {
+  AttentionHead,
   AttentionRequest,
   BackgroundWork,
   BusyCounts,
@@ -747,6 +748,7 @@ export interface SessionEvents {
   /**
    * `request`: what waits, for a permission, with the answers a notification may give itself.
    * `facts`: what that request asks for, which a plugin that may answer it is told.
+   * `meta.head`: the session's oldest request, when this one waits behind it (Huli).
    */
   attention(
     sessionId: string,
@@ -755,7 +757,7 @@ export interface SessionEvents {
     body: string,
     request?: AttentionRequest,
     facts?: RequestFacts,
-    meta?: { changedFiles?: number },
+    meta?: { changedFiles?: number; head?: AttentionHead },
   ): void
   badge(count: number): void
   /** What waits for the user now, by session, each change of it. */
@@ -19029,7 +19031,12 @@ export class SessionManager {
         // A step's request needs the user as its task does, which says so once.
         this.deps.task.current.waiting(live.id, true)
       } else {
-        if (live.record.worker && !request.questions && request.plan === undefined) {
+        // Huli: requests are answered in the order they came, so one behind an older one waits.
+        const queue = this.permissionQueue(live)
+        const first = queue[0]
+        const inLine = queue.some((entry) => entry.permission.requestId === requestId)
+        const behind = inLine && first && first.permission.requestId !== requestId ? first : null
+        if (live.record.worker && !request.questions && request.plan === undefined && !behind) {
           this.manager.requested(
             live.id,
             requestId,
@@ -19041,15 +19048,11 @@ export class SessionManager {
         const allow = request.options.find((option) => option.id === optionId)
         const deny = request.options.find((option) => option.kind === 'reject_once')
         const question = notificationQuestion(request.questions)
-        const asked =
-          request.questions && request.questions.length > 0 && request.questions[0]!.question
-            ? request.questions[0]!.question
-            : requestText(tool, workDir(live.record))
         this.attention(
           live.id,
           'permission',
           this.titleOf(live),
-          risk ? t('risk.withLevel', { text: asked, level: t(`risk.level.${risk.level}`) }) : asked,
+          this.requestBody(live, tool, request.questions, risk),
           {
             id: requestId,
             ...(allow ? { allow: { optionId: allow.id, name: allow.name } } : {}),
@@ -19060,8 +19063,59 @@ export class SessionManager {
               : {}),
           },
           requestFacts(tool),
+          behind ? { head: this.attentionHead(live, behind, queue.length) } : undefined,
         )
       }
+    })
+  }
+
+  /** Huli: the session's requests in the queue every client answers in turn, oldest first. */
+  private permissionQueue(live: Live): QueuedRequest[] {
+    return requestQueue(
+      [...live.permissions.values()].map(({ toolEntryId }) => live.thread.byId[toolEntryId]),
+    )
+  }
+
+  /** What a notification says a request asks: its first question or its tool's step, with risk. */
+  private requestBody(
+    live: Live,
+    tool: ToolEntry | undefined,
+    questions: readonly PendingQuestion[] | undefined,
+    risk: PermissionRisk | null | undefined,
+  ): string {
+    const asked = questions?.[0]?.question || requestText(tool, workDir(live.record))
+    return risk ? t('risk.withLevel', { text: asked, level: t(`risk.level.${risk.level}`) }) : asked
+  }
+
+  /**
+   * Huli: the oldest request of a session, which a newer one's desktop notification shows and
+   * allows in its place, with how many wait in the queue.
+   */
+  private attentionHead(live: Live, head: QueuedRequest, waiting: number): AttentionHead {
+    const { permission } = head
+    const optionId = allowOnceOption(head, permission.options)
+    return {
+      body: this.requestBody(live, head, permission.questions, permission.risk),
+      waiting,
+      ...(optionId ? { allowOnce: { requestId: permission.requestId, optionId } } : {}),
+    }
+  }
+
+  /**
+   * Huli: a worker's oldest request was settled, so the next in its queue is the one its manager
+   * may answer now. Told once the settling is done, as a turn's end clears them all at once.
+   */
+  private workerQueueMoved(live: Live): void {
+    queueMicrotask(() => {
+      if (this.live.get(live.id) !== live) return
+      const head = this.permissionQueue(live)[0]
+      if (!head || head.permission.questions || head.permission.plan) return
+      this.manager.requested(
+        live.id,
+        head.permission.requestId,
+        head.permission.risk?.level ?? null,
+        requestText(head, workDir(live.record)),
+      )
     })
   }
 
@@ -19073,6 +19127,8 @@ export class SessionManager {
   ): void {
     const pending = live.permissions.get(requestId)
     if (!pending) return
+    const wasFirst =
+      !!live.record.worker && this.permissionQueue(live)[0]?.permission.requestId === requestId
     live.permissions.delete(requestId)
     if (live.thread.byId[pending.toolEntryId]) {
       this.emit(live, [
@@ -19084,6 +19140,7 @@ export class SessionManager {
       ])
     }
     this.stopWaiting(live)
+    if (wasFirst && live.permissions.size > 0) this.workerQueueMoved(live)
     if (live.permissions.size === 0 && live.record.origin === 'routine') {
       this.deps.routine?.current?.waiting(live.id, false)
     }
@@ -19353,9 +19410,9 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (!live) throw notFound(t('session.waiting.permission.gone'))
     const asked = new Set(requestIds)
-    const queued = requestQueue(
-      [...live.permissions.values()].map(({ toolEntryId }) => live.thread.byId[toolEntryId]),
-    ).filter((entry) => asked.has(entry.permission.requestId))
+    const queued = this.permissionQueue(live).filter((entry) =>
+      asked.has(entry.permission.requestId),
+    )
     const answered: string[] = []
     for (const entry of queued) {
       const optionId = bulkOption(entry, decision)
@@ -21496,15 +21553,21 @@ export class SessionManager {
       pending: (id) => {
         const live = this.live.get(id)
         if (!live) return []
+        // Huli: what waits behind the oldest request in the queue is answered after it.
+        const queue = this.permissionQueue(live)
+        const first = queue[0]?.permission.requestId
+        const inLine = new Set(queue.map((entry) => entry.permission.requestId))
         return [...live.permissions.values()].flatMap((pending) => {
           if (pending.questions || pending.plan || pending.elicitation) return []
           const entry = live.thread.byId[pending.toolEntryId]
           const tool = entry?.kind === 'tool' ? entry : undefined
+          const queued = inLine.has(pending.requestId) && pending.requestId !== first
           return [
             {
               requestId: pending.requestId,
               what: requestText(tool, workDir(live.record)),
               level: tool?.permission?.risk?.level ?? null,
+              ...(queued ? { queued: true as const } : {}),
             },
           ]
         })

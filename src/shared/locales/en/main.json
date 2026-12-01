@@ -120,6 +120,8 @@
     "onHost": "{{host}} · {{title}}",
     "allowOnce": "Allow once",
     "open": "Open",
+    "queued_one": "{{text}} · {{count}} more request waits after it",
+    "queued_other": "{{text}} · {{count}} more requests wait after it",
     "discoveryTitle": "A device asks to be added",
     "discoveryBody": "{{name}}, signed in to your Kettu account, asks to be added as a device of this computer.",
     "joinedTitle": "{{name}} joined {{host}}",

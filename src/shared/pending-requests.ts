@@ -53,3 +53,31 @@ export function pendingRequest(entry: ThreadEntry): PendingRequest | null {
 export function pendingRequests(entries: readonly ThreadEntry[]): PendingRequest[] {
   return entries.flatMap((entry) => pendingRequest(entry) ?? [])
 }
+
+/**
+ * Huli: the requests with those in the session's permission queue (`PendingPermission.queue`) put
+ * oldest first, each in a slot one of them held, and every other request where it was: requests
+ * are answered in the order they came, so the first of the queue is the one shown.
+ */
+export function inQueueOrder<T extends PendingRequest>(requests: readonly T[]): T[] {
+  const queued = (request: T) => request.kind === 'tool' && request.permission.queue !== undefined
+  const order = requests
+    .filter(queued)
+    .sort((a, b) => queueOf(a) - queueOf(b))
+    .values()
+  return requests.map((request) => (queued(request) ? order.next().value! : request))
+}
+
+/** How many requests wait behind `request` in its session's queue, none when it is not in one. */
+export function queuedAfter(requests: readonly PendingRequest[], request: PendingRequest): number {
+  if (request.kind !== 'tool' || request.permission.queue === undefined) return 0
+  const at = request.permission.queue
+  return requests.filter(
+    (other) =>
+      other.kind === 'tool' && other.permission.queue !== undefined && other.permission.queue > at,
+  ).length
+}
+
+function queueOf(request: PendingRequest): number {
+  return request.kind === 'tool' ? (request.permission.queue ?? Infinity) : Infinity
+}
