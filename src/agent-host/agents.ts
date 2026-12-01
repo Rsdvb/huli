@@ -567,8 +567,11 @@ export interface AgentManagerDeps extends DriverOverrides {
   readProfileBalances?(agentId: AgentId, force: boolean): void
   /** Huli: the credential store a reset checks and clears; the system's by default. */
   secretStore?: SecretStore
-  /** Huli: removes what the agent keeps of a hidden session it never prompted. */
-  copies?: Pick<AgentCopies, 'discardUnprompted'>
+  /**
+   * Huli: removes what the agent keeps of a hidden session it never prompted, and of one it keeps
+   * on disk once prompted.
+   */
+  copies?: Pick<AgentCopies, 'discardUnprompted' | 'holdHidden' | 'discardHidden'>
   /** Huli: the container tier's engine and image, made on first use; without it there is none. */
   containers?(): Promise<ContainerSandbox>
   /** Huli: the variables of the API keys Kite holds for the agent, which a container may get. */
@@ -4881,6 +4884,10 @@ export class AgentManager {
       },
       ignored: (sessionId, what) => diagnostics.ignored(agentId, sessionId, what),
       log: (level, message) => diagnostics.log(level, `${slot.name}: ${message}`),
+      keptHidden: (sessionId, state) => {
+        if (state === 'opened') this.deps.copies?.holdHidden(agentId, sessionId)
+        else this.deps.copies?.discardHidden(agentId, sessionId)
+      },
       accountRefused: () => {
         if (slot.accountRefused) return
         slot.accountRefused = true
@@ -7043,6 +7050,12 @@ export class AgentManager {
    */
   private ownHome(slot: Slot): string | null {
     return slot.def.configFlag ? this.chosenFolder(slot) : null
+  }
+
+  /** Huli: `ownHome` of an agent by its id, where Kite removes what agy keeps of its sessions. */
+  homeOf(agentId: AgentId): string | null {
+    const slot = this.slots.get(agentId)
+    return slot ? this.ownHome(slot) : null
   }
 
   /** The launch's words with the flag that gives the process the agent's own folder, if any. */

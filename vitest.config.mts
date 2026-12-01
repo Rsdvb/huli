@@ -17,6 +17,9 @@ export default defineConfig({
   test: {
     environment: 'node',
     include: ['src/**/*.test.ts', 'cloud/test/**/*.test.ts', 'tools/**/*.test.ts'],
+    // Huli: a home folder of each test file's own, never the owner's.
+    globalSetup: ['tools/test/homes.ts'],
+    setupFiles: ['tools/test/home.ts'],
     // A poll waits for a connection or a file that comes later under a loaded full run; its 1 s
     // default failed there now and then though the thing came.
     expect: { poll: { timeout: 5_000 } },

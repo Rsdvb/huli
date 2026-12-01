@@ -4,10 +4,11 @@
 
 import { harnessOf } from '@shared/agents'
 import type { AgentId, SideChatEntry, SideChatRoute, SideChatSaw } from '@shared/thread'
-import { removesHiddenSessions } from './acp/hidden-sessions'
+import { asksSideInHidden, removesHiddenSessions } from './acp/hidden-sessions'
 import type { CarriedContext } from './carried-context'
 import {
   SideQuestionUnsupported,
+  type AgentConnection,
   type OpenedSession,
   type PromptBlock,
   type SideQuestion,
@@ -32,7 +33,7 @@ export function sideRoute(agentId: AgentId): SideChatRoute {
   const harness = harnessOf(agentId)
   if (harness === 'claude-code') return 'claude'
   if (harness === 'codex') return 'codex'
-  return removesHiddenSessions(harness) ? 'hidden' : 'none'
+  return asksSideInHidden(harness) ? 'hidden' : 'none'
 }
 
 /**
@@ -48,9 +49,19 @@ export function sideRouteWith(
   return route === 'hidden' && capabilities?.forkSession ? 'fork' : route
 }
 
-/** Whether an agent can answer side questions for another agent's session. */
+/**
+ * Whether an agent can answer side questions for another agent's session. Huli: one whose hidden
+ * sessions only its own side questions may prompt (agy's) answers for none, since side questions
+ * for others take the agents of lightweight tasks.
+ */
 export function answersForOthers(agentId: AgentId): boolean {
-  return sideRoute(agentId) !== 'none'
+  const route = sideRoute(agentId)
+  return route === 'hidden' ? removesHiddenSessions(harnessOf(agentId)) : route !== 'none'
+}
+
+/** Whether the connection may answer side questions in hidden sessions it removes without a trace. */
+function asksSide(connection: Pick<AgentConnection, 'hiddenSessions' | 'sideSessions'>): boolean {
+  return connection.sideSessions ?? connection.hiddenSessions
 }
 
 /** For a fork of the session: what the inherited history is and what is asked of the answer. */
@@ -229,14 +240,14 @@ export async function answerHidden(
       throw error
     }
   }
-  if (!connection.hiddenSessions) {
+  if (!asksSide(connection)) {
     throw new LocalizedError({ key: 'light.noRemoval' })
   }
   const remove = (sessionId: string): Promise<void> =>
     connection.removeHidden(sessionId, (message) =>
       request.log(`Could not remove the session of a side question: ${message}`),
     )
-  const opening = connection.newSession(request.dir, { hidden: 'titles' })
+  const opening = connection.newSession(request.dir, { hidden: 'side' })
   let sessionId: string | null = null
   const stop = (): void => {
     if (sessionId) void connection.cancel(sessionId).catch(() => {})
@@ -290,7 +301,7 @@ export async function answerFork(
   request: ForkAnswerRequest,
 ): Promise<string> {
   const { connection } = runtime
-  if (!connection.hiddenSessions) {
+  if (!asksSide(connection)) {
     throw new SideQuestionUnsupported(
       "the agent's hidden sessions cannot be removed without a trace",
     )

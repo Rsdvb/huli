@@ -99,6 +99,10 @@ export class FolderConnections<C extends AgentConnection> implements AgentConnec
     return this.held.unpromptedSessions
   }
 
+  get sideSessions(): boolean | undefined {
+    return this.held.sideSessions
+  }
+
   get allowsKettuTools(): boolean | undefined {
     return this.held.allowsKettuTools
   }

@@ -176,6 +176,7 @@ import {
   hiddenRemoval,
   promptsHidden,
   sessionMeta,
+  wipesHidden,
   type Removal,
 } from './hidden-sessions'
 import { formAnswer, pendingElicitation, sessionElicitation } from './elicitation'
@@ -556,6 +557,8 @@ export class AcpConnection implements AgentConnection {
   private removal: Removal | null = null
   /** Hidden sessions an agent keeps once prompted: open to read, never to prompt. */
   private readonly unprompted = new Set<string>()
+  /** Huli: prompted hidden sessions the agent keeps on disk past their close, which Kite removes. */
+  private readonly wiped = new Set<string>()
   /** agy 会话各权限模式下自动放行的 MCP 工具集合。 */
   private readonly autoAllowed = new Map<string, AgyAutoAllow>()
   /** The version the agent named in `initialize`. */
@@ -1740,11 +1743,13 @@ export class AcpConnection implements AgentConnection {
     this.directories(response.sessionId, options)
     this.readPlan(response._meta)
     this.allowWithoutAsking(response.sessionId, options)
-    if (options.hidden && !promptsHidden(this.removal)) this.unprompted.add(response.sessionId)
-    else {
+    if (options.hidden && !promptsHidden(this.removal, options.hidden)) {
+      this.unprompted.add(response.sessionId)
+    } else {
       this.openedAgy(response.sessionId, cwd, options)
       this.agyMetrics?.onNewSession(response.sessionId)
     }
+    this.keptHidden(response.sessionId, options)
     return {
       sessionId: response.sessionId,
       config: this.opened(
@@ -1916,10 +1921,19 @@ export class AcpConnection implements AgentConnection {
     )
     this.directories(response.sessionId, options)
     this.allowWithoutAsking(response.sessionId, options)
+    this.keptHidden(response.sessionId, options)
     return {
       sessionId: response.sessionId,
       config: this.config(response.configOptions, response.modes),
     }
+  }
+
+  /** Huli: notes a prompted hidden session the agent keeps on disk, so Kite removes it after. */
+  private keptHidden(sessionId: string, options: SessionOptions): void {
+    if (!options.hidden || !wipesHidden(this.removal)) return
+    if (!promptsHidden(this.removal, options.hidden)) return
+    this.wiped.add(sessionId)
+    this.hooks.keptHidden?.(sessionId, 'opened')
   }
 
   async closeSession(sessionId: string): Promise<void> {
@@ -2814,6 +2828,10 @@ export class AcpConnection implements AgentConnection {
     return promptsHidden(this.removal)
   }
 
+  get sideSessions(): boolean {
+    return promptsHidden(this.removal, 'side')
+  }
+
   get unpromptedSessions(): boolean {
     return this.removal !== null
   }
@@ -2831,8 +2849,10 @@ export class AcpConnection implements AgentConnection {
     const failed = (error: unknown): void => {
       if (!this.isClosed) log((error as Error).message)
     }
-    if (removal === 'close' || removal === 'close-unprompted') {
+    if (removal === 'close' || removal === 'close-unprompted' || removal === 'close-wipe') {
       await this.closeSession(sessionId).catch(failed)
+      // Closed or not, what the agent keeps of it goes; one that is still open is tried later.
+      if (this.wiped.delete(sessionId)) this.hooks.keptHidden?.(sessionId, 'removed')
       return
     }
     await this.deleteSession(sessionId).catch(failed)

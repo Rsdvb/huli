@@ -16,6 +16,7 @@ import {
   withoutEntries,
 } from './agent-copies'
 import { fixture, testHome, type TestHome } from './dsh/testing'
+import { HiddenLeftovers, hiddenLeftoversFile } from './hidden-leftovers'
 import { linkFolder } from './testing/links'
 import { tempFolder } from './testing/temp'
 
@@ -147,7 +148,11 @@ interface Row {
   depth?: number
 }
 
-function summariesDb(file: string, rows: Row[]): void {
+/**
+ * agy's summaries database; with `search`, as 1.5.21 keeps it, with the conversations' text in a
+ * search index and sub-agents' parents in a table of their own.
+ */
+function summariesDb(file: string, rows: Row[], { search = false } = {}): void {
   const db = new DatabaseSync(file)
   db.exec(`PRAGMA journal_mode = WAL;
     CREATE TABLE conversation_summaries (conversation_id text, title text NOT NULL DEFAULT "",
@@ -157,7 +162,42 @@ function summariesDb(file: string, rows: Row[]): void {
     'INSERT INTO conversation_summaries (conversation_id, step_count, parent_conversation_id, nesting_depth) VALUES (?, ?, ?, ?)',
   )
   for (const row of rows) insert.run(row.id, row.steps, row.parent ?? '', row.depth ?? 0)
+  if (search) {
+    db.exec(`CREATE VIRTUAL TABLE conversations_fts USING fts5(conversation_id UNINDEXED,
+        chunk_index UNINDEXED, title, user_body, agent_body,
+        tokenize = 'unicode61 remove_diacritics 2', prefix = '1 2 3');
+      CREATE TABLE conversation_parents (conversation_id TEXT PRIMARY KEY,
+        parent_id TEXT NOT NULL) WITHOUT ROWID`)
+    const chunk = db.prepare(
+      'INSERT INTO conversations_fts (conversation_id, chunk_index, title, user_body, agent_body) VALUES (?, ?, ?, ?, ?)',
+    )
+    const parent = db.prepare(
+      'INSERT INTO conversation_parents (conversation_id, parent_id) VALUES (?, ?)',
+    )
+    for (const row of rows) {
+      for (const index of [0, 1]) chunk.run(row.id, index, 'title', `asked in ${row.id}`, 'answer')
+      if (row.parent && row.depth) parent.run(row.id, row.parent)
+    }
+  }
   db.close()
+}
+
+/** The conversations agy's search index and its table of parents hold. */
+function searchIds(file: string): { search: string[]; parents: string[] } {
+  const db = new DatabaseSync(file, { readOnly: true })
+  try {
+    const ids = (sql: string): string[] =>
+      db
+        .prepare(sql)
+        .all()
+        .map((row) => String(row.conversation_id))
+    return {
+      search: ids('SELECT DISTINCT conversation_id FROM conversations_fts ORDER BY 1'),
+      parents: ids('SELECT conversation_id FROM conversation_parents ORDER BY 1'),
+    }
+  } finally {
+    db.close()
+  }
 }
 
 function rowIds(file: string): string[] {
@@ -244,6 +284,8 @@ describe("agy's copies", () => {
       await put(at('conversations', `${ID}.db-shm`)),
       await put(at('brain', ID, 'task.md')),
       await put(at('annotations', `${ID}.pbtxt`), 'title:"x"'),
+      // Left by an agy process that ended without letting go of it.
+      await put(at('presence', `${ID}.lock`), ''),
       await put(at('conversations', `${CHILD}.db`)),
       await put(at('brain', CHILD, 'notes.md')),
     ].map((file) => {
@@ -256,17 +298,22 @@ describe("agy's copies", () => {
       await put(at('conversations', `${ID}x.db`)),
       await put(at('brain', OTHER, 'task.md')),
       await put(at('annotations', `${OTHER}.pbtxt`)),
+      await put(at('presence', `${OTHER}.lock`), ''),
       // Editor activity under ids of its own, never a conversation's.
       await put(at('implicit', `${ID}.pb`)),
       await put(at('installation_id'), ID),
     ]
-    summariesDb(at('conversation_summaries.db'), [
-      { id: ID, steps },
-      { id: CHILD, steps: 9, parent: ID, depth: 1 },
-      // A conversation that names it as its parent at the top level stays: it is no sub-agent's.
-      { id: FORK, steps: 3, parent: ID, depth: 0 },
-      { id: OTHER, steps: 2 },
-    ])
+    summariesDb(
+      at('conversation_summaries.db'),
+      [
+        { id: ID, steps },
+        { id: CHILD, steps: 9, parent: ID, depth: 1 },
+        // A conversation that names it as its parent at the top level stays: it is no sub-agent's.
+        { id: FORK, steps: 3, parent: ID, depth: 0 },
+        { id: OTHER, steps: 2 },
+      ],
+      { search: true },
+    )
     await put(
       at('jetbox_summaries_proto.pb'),
       Buffer.concat(
@@ -308,6 +355,11 @@ describe("agy's copies", () => {
     for (const file of planned) expect(await exists(file)).toBe(false)
     for (const file of kept) expect(await exists(file)).toBe(true)
     expect(rowIds(path.join(cli, 'conversation_summaries.db'))).toEqual([FORK, OTHER].sort())
+    // agy 1.5.21's search index held what was asked, and its sub-agent's parent.
+    expect(searchIds(path.join(cli, 'conversation_summaries.db'))).toEqual({
+      search: [FORK, OTHER].sort(),
+      parents: [],
+    })
     expect(rowIds(path.join(app, 'conversation_summaries.db'))).toEqual([OTHER])
     expect(storeKeys(await readFile(path.join(cli, 'jetbox_summaries_proto.pb')))).toEqual([
       FORK,
@@ -348,6 +400,20 @@ describe("agy's copies", () => {
     expect(await readFile(path.join(cli, 'jetbox_summaries_proto.pb'))).toEqual(before)
     // Not even opened: SQLite would leave its journal beside a database it opened.
     expect(await exists(path.join(cli, 'conversation_summaries.db-wal'))).toBe(false)
+  })
+
+  it('drops the summary past a table beside it that cannot change, and says so', async () => {
+    const { home, cli } = await agyHome()
+    const file = path.join(cli, 'conversation_summaries.db')
+    const db = new DatabaseSync(file)
+    // As a search index this SQLite could not open would.
+    db.exec(`DROP TABLE conversation_parents;
+      CREATE VIEW conversation_parents AS SELECT conversation_id FROM conversation_summaries`)
+    db.close()
+    const pass = await removeAgyCopies(home, ID)
+    expect(rowIds(file)).toEqual([FORK, OTHER].sort())
+    expect(searchIds(file).search).toEqual([FORK, OTHER].sort())
+    expect(pass.failed.map((failure) => failure.path)).toEqual([file])
   })
 
   it('goes on past a part it cannot remove', async () => {
@@ -418,6 +484,153 @@ describe("agy's copies", () => {
       logs.some((line) => line.startsWith(`Removed antigravity's copy of session ${ID}`)),
     ).toBe(true)
     expect(logs.join('\n')).not.toContain('summary of')
+  })
+  describe("Huli: agy's hidden sessions of side questions", () => {
+    const DAY = 24 * 60 * 60 * 1000
+
+    async function ledger(data: string): Promise<string[]> {
+      const text = await readFile(path.join(data, 'state', 'hidden-leftovers.json'), 'utf8').catch(
+        () => '{"sessions":[]}',
+      )
+      return (JSON.parse(text) as { sessions: { acpSessionId: string }[] }).sessions.map(
+        (entry) => entry.acpSessionId,
+      )
+    }
+
+    function service(home: string, data: string, now = () => Date.now(), logs: string[] = []) {
+      const leftovers = new HiddenLeftovers(
+        hiddenLeftoversFile(data, () => {}),
+        now,
+      )
+      const copies = new AgentCopies({
+        platform: process.platform,
+        configFolder: () => null,
+        env: () => ({ HOME: home, USERPROFILE: home }),
+        log: (_level, message) => logs.push(message),
+        retryMs: [60_000, 60_000],
+        leftovers,
+      })
+      return { copies, leftovers }
+    }
+
+    const FRESH = '6d5c4b3a-2f1e-4d0c-9b8a-7f6e5d4c3b2a'
+
+    it('removes it all once agy let it go, and checks at the next start that it stayed gone', async () => {
+      const { home, cli, app, planned, kept } = await agyHome()
+      const data = await tempFolder('kite-leftovers-')
+      const { copies, leftovers } = service(home, data)
+      copies.holdHidden('antigravity', ID)
+      await leftovers.flush()
+      expect(await ledger(data)).toEqual([ID])
+
+      copies.discardHidden('antigravity', ID)
+      await expect.poll(() => exists(path.join(cli, 'conversations', `${ID}.db`))).toBe(false)
+      // agy's process may write its summary back as it exits; the pass after it takes that too.
+      const summaries = new DatabaseSync(path.join(cli, 'conversation_summaries.db'))
+      summaries.prepare('INSERT INTO conversation_summaries (conversation_id) VALUES (?)').run(ID)
+      summaries.close()
+      await put(path.join(cli, 'brain', ID, 'late.md'))
+      await copies.flush()
+      for (const file of planned) expect(await exists(file)).toBe(false)
+      for (const file of kept) expect(await exists(file)).toBe(true)
+      expect(rowIds(path.join(cli, 'conversation_summaries.db'))).toEqual([FORK, OTHER].sort())
+      expect(searchIds(path.join(cli, 'conversation_summaries.db')).search).toEqual(
+        [FORK, OTHER].sort(),
+      )
+      expect(rowIds(path.join(app, 'conversation_summaries.db'))).toEqual([OTHER])
+      expect(await ledger(data)).toEqual([ID])
+
+      // The next start finds nothing of it, and lets it go.
+      const next = service(home, data)
+      await next.copies.recoverHidden()
+      await next.copies.flush()
+      expect(await ledger(data)).toEqual([])
+      for (const file of kept) expect(await exists(file)).toBe(true)
+    })
+
+    it('removes a summary another agy process wrote back, and looks again at the start after', async () => {
+      const { home, cli } = await agyHome()
+      const data = await tempFolder('kite-leftovers-')
+      const first = service(home, data)
+      first.copies.holdHidden('antigravity', ID)
+      first.copies.discardHidden('antigravity', ID)
+      await first.copies.flush()
+      // agy 1.5.21 that read the summary while the session was open writes it back with its own.
+      const store = path.join(cli, 'jetbox_summaries_proto.pb')
+      await writeFile(
+        store,
+        Buffer.concat([await readFile(store), entry(1, ID, summary(`summary of ${ID}`))]),
+      )
+
+      const next = service(home, data)
+      await next.copies.recoverHidden()
+      await next.copies.flush()
+      expect(storeKeys(await readFile(store))).toEqual([FORK, OTHER])
+      expect(await ledger(data)).toEqual([ID])
+
+      const after = service(home, data)
+      await after.copies.recoverHidden()
+      await after.copies.flush()
+      expect(await ledger(data)).toEqual([])
+    })
+
+    it('removes at the next start what a crash left, and leaves the sessions of this run', async () => {
+      const { home, cli } = await agyHome()
+      const data = await tempFolder('kite-leftovers-')
+      await put(
+        path.join(data, 'state', 'hidden-leftovers.json'),
+        JSON.stringify({
+          version: 1,
+          sessions: [
+            { agentId: 'antigravity', acpSessionId: ID, at: Date.now() },
+            // Not agy's, or no id agy gives: dropped untouched.
+            { agentId: 'opencode', acpSessionId: OTHER, at: 1 },
+            { agentId: 'antigravity', acpSessionId: '../brain', at: 1 },
+          ],
+        }),
+      )
+      const { copies } = service(home, data)
+      // A side question asked before the recovery runs is this run's, whose agy may hold it open.
+      await put(path.join(cli, 'conversations', `${FRESH}.db`))
+      copies.holdHidden('antigravity', FRESH)
+      await copies.recoverHidden()
+      expect(await exists(path.join(cli, 'conversations', `${ID}.db`))).toBe(false)
+      expect(await exists(path.join(cli, 'brain', ID))).toBe(false)
+      expect(await exists(path.join(cli, 'conversations', `${FRESH}.db`))).toBe(true)
+      expect(await exists(path.join(cli, 'conversations', `${OTHER}.db`))).toBe(true)
+      await copies.flush()
+      expect(await ledger(data)).toEqual([ID, FRESH])
+    })
+
+    it('keeps one it could not remove whole for later starts, and stops after days', async () => {
+      const { home, cli } = await agyHome()
+      // A cache of agy's that names it but does not parse is left alone at every pass.
+      const metadata = path.join(cli, 'cache', 'conversation_metadata.json')
+      await writeFile(metadata, `{"conversations": {"${ID}": {`)
+      const data = await tempFolder('kite-leftovers-')
+      let now = Date.now()
+      const first = service(home, data, () => now)
+      first.copies.holdHidden('antigravity', ID)
+      first.copies.discardHidden('antigravity', ID)
+      await expect.poll(() => exists(path.join(cli, 'conversations', `${ID}.db`))).toBe(false)
+      await first.copies.flush()
+      expect(await ledger(data)).toEqual([ID])
+
+      now += DAY
+      const next = service(home, data, () => now)
+      await next.copies.recoverHidden()
+      await next.copies.flush()
+      expect(await ledger(data)).toEqual([ID])
+
+      now += 7 * DAY
+      const logs: string[] = []
+      const later = service(home, data, () => now, logs)
+      await later.copies.recoverHidden()
+      await later.copies.flush()
+      expect(await ledger(data)).toEqual([])
+      expect(logs.some((line) => line.startsWith('Stopped looking for'))).toBe(true)
+      expect(await readFile(metadata, 'utf8')).toContain(ID)
+    })
   })
 })
 

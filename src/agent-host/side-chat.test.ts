@@ -3,6 +3,8 @@ import type { SessionView, SideChatEntry, SideChatSaw, ThreadEntry } from '@shar
 import { carriedContext, sideContext } from './carried-context'
 import {
   answerFork,
+  answerHidden,
+  answersForOthers,
   copySaw,
   hiddenPrompt,
   ownSaw,
@@ -149,8 +151,13 @@ describe('side questions', () => {
     expect(sideRoute('pi')).toBe('hidden')
     expect(sideRoute('deepseek')).toBe('none')
     expect(sideRoute('auggie')).toBe('none')
-    // agy's hidden sessions may only be opened and read, never asked anything.
-    expect(sideRoute('antigravity')).toBe('none')
+    // Huli: agy's own side questions go to a hidden session Kite wipes after (1.5.21), but no
+    // other session's, which lightweight tasks' agents answer.
+    expect(sideRoute('antigravity')).toBe('hidden')
+    expect(answersForOthers('antigravity')).toBe(false)
+    expect(answersForOthers('opencode')).toBe(true)
+    expect(answersForOthers('claude-code')).toBe(true)
+    expect(answersForOthers('deepseek')).toBe(false)
   })
 
   it('go to an agent that can fork its session through the fork, never past its own way', () => {
@@ -341,5 +348,57 @@ describe('a side question answered in a fork', () => {
       ),
     ).rejects.toBeInstanceOf(SideQuestionUnsupported)
     expect(refuses.calls).toEqual([])
+  })
+})
+
+describe('a side question answered in a hidden session', () => {
+  const connect = (changes: Record<string, unknown> = {}) => {
+    const calls: string[] = []
+    const connection = {
+      hiddenSessions: true,
+      newSession: vi.fn(async (_dir: string, options: { hidden?: string }) => {
+        calls.push(`new:${options.hidden}`)
+        return { sessionId: 'hidden-1', config: [] }
+      }),
+      collect: vi.fn(async () => {
+        calls.push('collect')
+        return ['Because.']
+      }),
+      cancel: vi.fn(async () => {}),
+      removeHidden: vi.fn(async (sessionId: string) => {
+        calls.push(`remove:${sessionId}`)
+      }),
+      setConfigOption: vi.fn(async () => []),
+      ...changes,
+    }
+    return { calls, runtime: { connection: connection as unknown as AgentConnection } }
+  }
+  const request = {
+    dir: '/kite/agent-reports',
+    prompt: 'Why?',
+    model: null,
+    signal: new AbortController().signal,
+    text: () => {},
+    log: () => {},
+  }
+
+  it("asks in one opened for a side question, as agy's own sessions take it, and removes it", async () => {
+    // agy 1.5.21: no hidden session may be prompted for anything but a side question.
+    const agy = connect({ hiddenSessions: false, sideSessions: true })
+    expect(await answerHidden(agy.runtime, request)).toBe('Because.')
+    expect(agy.calls).toEqual(['new:side', 'collect', 'remove:hidden-1'])
+
+    const other = connect()
+    expect(await answerHidden(other.runtime, request)).toBe('Because.')
+    expect(other.calls).toEqual(['new:side', 'collect', 'remove:hidden-1'])
+  })
+
+  it('opens none where the agent cannot remove one without a trace', async () => {
+    const keeps = connect({ hiddenSessions: true, sideSessions: false })
+    await expect(answerHidden(keeps.runtime, request)).rejects.toThrow()
+    expect(keeps.calls).toEqual([])
+    const older = connect({ hiddenSessions: false })
+    await expect(answerHidden(older.runtime, request)).rejects.toThrow()
+    expect(older.calls).toEqual([])
   })
 })

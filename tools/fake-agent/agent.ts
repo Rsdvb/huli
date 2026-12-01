@@ -1,7 +1,7 @@
 // A scripted ACP agent for development and tests. It never calls a model.
 
 import { createHash, randomUUID } from 'node:crypto'
-import { existsSync, readFileSync, rmSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
@@ -246,6 +246,20 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
   const nextId = (prefix: string): string => `${prefix}-${Date.now().toString(36)}-${++counter}`
   // Huli: sessions named by a UUID, as agy and Claude Code name theirs.
   const sessionId = (): string => (env.FAKE_AGENT_UUID_IDS ? randomUUID() : nextId('fake'))
+  // Huli: FAKE_AGENT_AGY_FILES names a folder in which each session is kept as agy 1.5.21 keeps a
+  // conversation on disk past its close, for tests of what Kite removes of it.
+  const keepAsAgy = (id: string, prompt?: string): void => {
+    const folder = env.FAKE_AGENT_AGY_FILES
+    if (!folder) return
+    mkdirSync(join(folder, 'conversations'), { recursive: true })
+    writeFileSync(join(folder, 'conversations', `${id}.db`), '', { flag: 'a' })
+    if (prompt === undefined) return
+    const logs = join(folder, 'brain', id, '.system_generated', 'logs')
+    mkdirSync(logs, { recursive: true })
+    appendFileSync(join(logs, 'transcript.jsonl'), `${JSON.stringify({ prompt })}\n`)
+    mkdirSync(join(folder, 'annotations'), { recursive: true })
+    writeFileSync(join(folder, 'annotations', `${id}.pbtxt`), 'title:"A question"')
+  }
 
   const sleep = (ms: number, signal?: AbortSignal): Promise<void> =>
     new Promise((resolve) => {
@@ -827,6 +841,7 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
       while (gate && !existsSync(gate)) await new Promise((resolve) => setTimeout(resolve, 10))
       if (oneSession) endOthers()
       const session = newSession(sessionId(), ctx.params.cwd, ctx.params.mcpServers)
+      keepAsAgy(session.id)
       Object.assign(session, projectDefaults(ctx.params.cwd))
       if (takesSystemPrompt) session.systemPrompt = systemPromptAppend(ctx.params._meta)
       setTimeout(() => announceCommands(ctx.client, session.id), 0)
@@ -1118,6 +1133,7 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
       if (!session) throw RequestError.resourceNotFound(ctx.params.sessionId)
       if (session.turn) throw RequestError.invalidRequest(undefined, 'A turn is already running')
       const text = promptText(ctx.params.prompt)
+      keepAsAgy(session.id, text)
       // Huli: Kite's blocks ahead of a prompt, and manager mode's own prompts, route first.
       const ahead = withoutBlocks(text)
       const choice = chooseScenario(managerRoute(ahead.rest) ?? ahead.rest, env)
