@@ -686,6 +686,8 @@ export type MainToDeviceHost =
   | { type: 'device-host:call'; callId: number; call: DeviceCall }
   /** The turn of a session whose agent used devices ended; null: every turn, as the host stopped. */
   | { type: 'device-host:turn-ended'; sessionId: string | null }
+  /** Huli: main would stop the idle host; it answers `resting`, or `idle` false when in use again. */
+  | { type: 'device-host:rest' }
   | { type: 'device-host:shutdown' }
 
 export type DeviceHostToMain =
@@ -693,6 +695,13 @@ export type DeviceHostToMain =
   | { type: 'device-host:answer'; callId: number; answer: DeviceCallAnswer }
   /** The user handed a device back to the turn of `sessionId` after holding it for `durationMs`. */
   | { type: 'device-host:handed-back'; sessionId: string; durationMs: number }
+  /**
+   * Huli: nothing uses the host (no device held, streamed, booted or acted on, no port listening
+   * for the list, no paired device's port, no request in flight), or something does again.
+   */
+  | { type: 'device-host:idle'; idle: boolean }
+  /** Huli: the host agreed to stop and serves no more requests; main stops it. */
+  | { type: 'device-host:resting' }
   | { type: 'device-host:stopped' }
 
 export type RemoteHostStopReason = 'remote_off' | 'stopping'

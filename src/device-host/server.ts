@@ -21,6 +21,13 @@ export type Handlers = {
 export class PortServer {
   private readonly ports = new Map<string, Port>()
   private readonly devices = new Map<string, PortDevice>()
+  /** Huli: the windows' ports that show the device list (`devices.listen`). */
+  private readonly listening = new Set<string>()
+  /** Huli: ports of no window, as a paired device's, which want the list as long as they are open. */
+  private readonly others = new Set<string>()
+  private inFlight = 0
+  /** Huli: the host agreed to stop while unused: requests go unanswered, and clients send them again. */
+  private resting = false
   private allowDevices = false
   private nextPort = 1
 
@@ -29,16 +36,39 @@ export class PortServer {
     private readonly onOpen: () => void,
     private readonly onClose: (port: string) => void,
     private readonly warn: (message: string) => void,
+    /** Huli: a request was answered. */
+    private readonly onAnswered: () => void = () => undefined,
   ) {}
 
   get size(): number {
     return this.ports.size
   }
 
+  /** Huli: some port shows the device list; one of no window always counts, as it did. */
+  get wantsList(): boolean {
+    return this.listening.size > 0 || this.others.size > 0
+  }
+
+  /** Huli: no request is in flight and no port wants the list. */
+  get unused(): boolean {
+    return this.inFlight === 0 && !this.wantsList
+  }
+
+  listen(portId: string, on: boolean): void {
+    if (on && this.ports.has(portId)) this.listening.add(portId)
+    else this.listening.delete(portId)
+  }
+
+  /** Huli: stops serving requests, as the process is about to exit. */
+  rest(): void {
+    this.resting = true
+  }
+
   attach(port: Port, windowId: number, device: PortDevice | null = null): void {
     const id = `${windowId}:${this.nextPort++}`
     this.ports.set(id, port)
     if (device) this.devices.set(id, device)
+    if (device || windowId < 0) this.others.add(id)
     port.onMessage((data) => void this.receive(id, port, data))
     port.onClose(() => this.closed(id))
     this.onOpen()
@@ -68,9 +98,12 @@ export class PortServer {
     for (const port of this.ports.values()) port.close()
     this.ports.clear()
     this.devices.clear()
+    this.listening.clear()
+    this.others.clear()
   }
 
   private async receive(portId: string, port: Port, data: unknown): Promise<void> {
+    if (this.resting) return
     const request = data as ToPort
     if (
       typeof request !== 'object' ||
@@ -97,6 +130,7 @@ export class PortServer {
       })
       return
     }
+    this.inFlight++
     try {
       const params = validators[method](request.params)
       // Frames are acknowledged many times a second; the log keeps the rest.
@@ -108,12 +142,17 @@ export class PortServer {
       port.send({ type: 'response', id: request.id, result: result ?? null })
     } catch (error) {
       this.reply(port, request.id, toPortError(error))
+    } finally {
+      this.inFlight--
     }
+    this.onAnswered()
   }
 
   private closed(id: string): void {
     if (!this.ports.delete(id)) return
     this.devices.delete(id)
+    this.listening.delete(id)
+    this.others.delete(id)
     this.onClose(id)
   }
 

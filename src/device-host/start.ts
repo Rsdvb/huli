@@ -28,6 +28,11 @@ import { PortServer } from './server'
 const TAPPED_AT = /^Tapped @\S+ \((-?[\d.]+), (-?[\d.]+)\)/m
 /** How long quitting waits for running recordings to stop, within main's 6 s for the host. */
 const SHUTDOWN_RECORDING_WAIT_MS = 3000
+/**
+ * Huli: how soon to look again whether the host is idle when only something passing keeps it, as
+ * a stream that stops 30 s after its last watcher left.
+ */
+const IDLE_RECHECK_MS = 35_000
 
 /** Actions that require the XCTest runner on a physical iOS device and thus verify it on success. */
 const RUNNER_VERIFIED_ACTIONS = new Set<DeviceAction['type']>([
@@ -61,6 +66,37 @@ export function startDeviceHost(
   let manager: DeviceManager | null = null
   let actions: AgentActions | null = null
   const running = new Map<string, AbortController>()
+  /** Huli: agent calls under way, which keep the host from resting. */
+  let calls = 0
+  /** Huli: agreed to stop; calls go unanswered, and main sends them to the next process. */
+  let resting = false
+  let lastIdle: boolean | null = null
+  let recheck: ReturnType<typeof setTimeout> | null = null
+
+  /**
+   * Huli: lists while a client wants the list or a session holds a device, and tells main when
+   * nothing uses the host any more, or something does again. `answered`: a request or call just
+   * ended, which tells main again that the host is idle, so it waits from the last use.
+   */
+  function update(answered = false): void {
+    const devices = manager
+    if (!server || !devices || !actions) return
+    const holds = devices.holdsDevices()
+    devices.setPolling(server.wantsList || holds)
+    const lasting =
+      server.unused && calls === 0 && running.size === 0 && !holds && devices.leasesKnown()
+    const idle = lasting && devices.settled() && actions.idle()
+    if (lasting && !idle && !recheck) {
+      recheck = setTimeout(() => {
+        recheck = null
+        update()
+      }, IDLE_RECHECK_MS)
+      recheck.unref?.()
+    }
+    if (idle === lastIdle && !(idle && answered)) return
+    lastIdle = idle
+    send({ type: 'device-host:idle', idle })
+  }
 
   function init(message: Extract<MainToDeviceHost, { type: 'device-host:init' }>): void {
     if (isLocale(message.locale)) setLocale(message.locale)
@@ -78,7 +114,11 @@ export function startDeviceHost(
       dataDir: message.dataDir,
       env: loadEnv,
       resourcesPath: message.resourcesPath,
-      emit: (port, event) => (port ? server?.send(port, event) : server?.broadcast(event)),
+      emit: (port, event) => {
+        if (port) server?.send(port, event)
+        else server?.broadcast(event)
+        if (event.type === 'devices.changed' || event.type === 'device.stream') update()
+      },
       handedBack: (sessionId, durationMs) =>
         send({
           type: 'device-host:handed-back',
@@ -102,6 +142,9 @@ export function startDeviceHost(
       {
         'devices.environment': () => devices.environment(),
         'devices.list': () => devices.list(),
+        'devices.listen': (port, params) => {
+          server?.listen(port, params.on)
+        },
         'devices.open': (_, params) => devices.open(params.deviceId, params.sessionId),
         'devices.move': async (_, params) => {
           // The other session's agent may be acting on it right now.
@@ -146,18 +189,44 @@ export function startDeviceHost(
           frame: await devices.frame(params.deviceId, params.sessionId),
         }),
       },
-      () => devices.setPolling(true),
+      () => update(),
       (port) => {
         devices.portClosed(port)
-        if (server?.size === 0) devices.setPolling(false)
+        update()
       },
       warn,
+      () => update(true),
     )
     server.setAllowDevices(message.allowDevices)
     send({ type: 'device-host:ready' })
+    update()
+    void devices.whenRestored().then(() => update())
+  }
+
+  /** Huli: main would stop the host while unused: it agrees only when nothing uses it still. */
+  function rest(): void {
+    update()
+    if (lastIdle !== true || !server) {
+      send({ type: 'device-host:idle', idle: false })
+      return
+    }
+    resting = true
+    server.rest()
+    send({ type: 'device-host:resting' })
   }
 
   async function call(request: DeviceCall): Promise<DeviceCallAnswer> {
+    calls++
+    update()
+    try {
+      return await callOnce(request)
+    } finally {
+      calls--
+      update(true)
+    }
+  }
+
+  async function callOnce(request: DeviceCall): Promise<DeviceCallAnswer> {
     const devices = manager
     const agent = actions
     if (!devices || !agent) return failure('unavailable', t('devices.starting'))
@@ -308,19 +377,27 @@ export function startDeviceHost(
         void manager
           ?.endSessions(message.sessionIds)
           .catch((error: unknown) => warn(`Cannot let go of ended sessions' devices: ${error}`))
+          .finally(() => update())
         break
       }
       case 'device-host:turn-ended':
         if (typeof message.sessionId === 'string' || message.sessionId === null) {
           manager?.turnEnded(message.sessionId)
+          update()
         }
         break
+      case 'device-host:rest':
+        rest()
+        break
       case 'device-host:call':
+        if (resting) break
         void call(message.call).then((answer) =>
           send({ type: 'device-host:answer', callId: message.callId, answer }),
         )
         break
       case 'device-host:shutdown':
+        if (recheck) clearTimeout(recheck)
+        recheck = null
         // A recording left running would go on in agent-device's daemon after the app quit.
         void Promise.race([
           actions?.stopRecordings(() => true) ?? Promise.resolve(),

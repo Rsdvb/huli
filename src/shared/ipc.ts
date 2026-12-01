@@ -828,6 +828,11 @@ export interface HostResetEvent {
   failed: boolean
   /** Main revoked this window's IPC access until it reloads; the host itself may still be running. */
   revoked?: boolean
+  /**
+   * Huli: the host stopped because nothing used it; the page connects again with its next
+   * request, which starts it.
+   */
+  idle?: boolean
 }
 
 /** Messages main sends to the preload alone; they are never forwarded to the page. */

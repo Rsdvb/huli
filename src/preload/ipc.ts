@@ -76,6 +76,7 @@ export function hostTransport(
         listener({
           failed: event?.failed === true,
           ...(event?.revoked === true ? { revoked: true } : {}),
+          ...(event?.idle === true ? { idle: true } : {}),
         })
       })
     },

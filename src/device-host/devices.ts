@@ -147,9 +147,13 @@ export class DeviceManager {
   private readonly runnerProbes = new Map<DeviceId, AbortController>()
 
   private readonly restored: Promise<void>
+  /** Huli: the leases a run before this one saved are read. */
+  private leasesRead = false
 
   constructor(private readonly deps: DeviceManagerDeps) {
-    this.restored = this.restoreLeases()
+    this.restored = this.restoreLeases().finally(() => {
+      this.leasesRead = true
+    })
     this.controls = new SurfaceControls({
       changed: (id, state) => {
         if (state.kind === 'idle') this.turns.delete(id)
@@ -236,7 +240,36 @@ export class DeviceManager {
     return this.listing
   }
 
-  /** Keeps listing while some client is connected, so plugged-in phones show up. */
+  /** Huli: settles once the leases a run before this one saved are read. */
+  whenRestored(): Promise<void> {
+    return this.restored
+  }
+
+  /** Huli: a session holds a device, which keeps the host running and listing. */
+  holdsDevices(): boolean {
+    return this.leases.size > 0
+  }
+
+  /** Huli: the leases a run before this one saved are read, so `holdsDevices` can be trusted. */
+  leasesKnown(): boolean {
+    return this.leasesRead
+  }
+
+  /** Huli: no stream, boot, listing, runner probe or turn on a device is under way. */
+  settled(): boolean {
+    return (
+      this.live.size === 0 &&
+      this.ensuring.size === 0 &&
+      this.boots.size === 0 &&
+      this.booting.size === 0 &&
+      this.turns.size === 0 &&
+      this.runnerProbes.size === 0 &&
+      this.listing === null &&
+      [...this.watching.values()].every((ids) => ids.size === 0)
+    )
+  }
+
+  /** Keeps listing while some client wants the list, so plugged-in phones show up. */
   setPolling(on: boolean): void {
     if (on && !this.poll) {
       this.poll = setInterval(() => void this.list().catch(() => undefined), LIST_EVERY_MS)

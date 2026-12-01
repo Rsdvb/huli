@@ -2097,6 +2097,17 @@ sooner, and the window is interactive as soon as before (17 launches each).
 - The words of the settings rows (the `settings`, `usage`, `huliAccount` and `agentHistory`
   catalogs) are in `agent-host/settings-words.ts`, which only the host loads: main and the usage
   worker share host modules that write the host's own text and load `host.json` alone.
+- The device host (60 MB) stops two minutes after its last use (`DEVICE_HOST_IDLE_MS` in
+  `main/device-host.ts`), as after the side panel's + menu read the devices once. It is in use
+  while a session holds a device, a stream, boot, recording, runner probe or agent call runs, a
+  request is in flight, a paired device's port is open, or a window shows the device list: the
+  Devices pane and Settings › Devices send `devices.listen` (`listenDevices()` in
+  `stores/devices.ts`), and the host lists every 5 s only then or while a device is held, no
+  longer for good once a window connected. Idle, the host tells main (`device-host:idle`); main
+  asks it to rest, it agrees only if still unused and from then serves nothing, and main stops it
+  (`UtilityHost.rest()`). Windows get an `idle` reset: their `PortClient` connects again with the
+  next request, which starts the host, and sends again what crossed the stop; main does the same
+  with agent calls.
 
 To look into a process, run a copy with `KETTU_DEBUG=1`: `logs/debug-ports.json` lists each
 host's inspector, whose `process.memoryUsage()`, `v8.getHeapStatistics()` and heap snapshot show

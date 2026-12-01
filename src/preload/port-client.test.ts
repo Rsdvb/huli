@@ -3,7 +3,7 @@ import type { HostResetEvent } from '@shared/ipc'
 import type { PortConnectionState } from '@shared/port-rpc'
 import { PortClient, type ClientPort, type PortTransport } from './port-client'
 
-function makeHarness() {
+function makeHarness(lazy = false) {
   let portListener: ((port: ClientPort) => void) | null = null
   let resetListener: ((event: HostResetEvent) => void) | null = null
   const requestPort = vi.fn()
@@ -20,7 +20,7 @@ function makeHarness() {
     label: 'agent host',
     methods: ['sessions.list'],
     transport,
-    lazy: false,
+    lazy,
   })
   const states: PortConnectionState[] = []
   client.onConnection((state) => states.push(state))
@@ -78,5 +78,47 @@ describe('PortClient reset states', () => {
       name: 'PortRequestError',
       code: 'host_restarted',
     })
+  })
+
+  it('connects again on the next request after a host stopped while idle, and sends what it never served', async () => {
+    const harness = makeHarness(true)
+    harness.client.request('sessions.list', {}).catch(() => undefined)
+    expect(harness.requestPort).toHaveBeenCalledTimes(1)
+    const first = harness.attachPort()
+    const crossed = harness.client.request('sessions.list', { crossed: true })
+    expect(first.postMessage).toHaveBeenCalledTimes(2)
+
+    harness.emitReset({ failed: false, idle: true })
+
+    // The request that crossed the stop asks for a port at once and goes on the new one.
+    expect(first.close).toHaveBeenCalledTimes(1)
+    expect(harness.requestPort).toHaveBeenCalledTimes(2)
+    expect(harness.states).toEqual(['connected'])
+    const second = harness.attachPort()
+    expect(second.postMessage).toHaveBeenCalledWith({
+      type: 'request',
+      id: 2,
+      method: 'sessions.list',
+      params: { crossed: true },
+    })
+    second.onmessage?.({ data: { type: 'response', id: 2, result: 'served' } })
+    await expect(crossed).resolves.toBe('served')
+  })
+
+  it('stays without a port after an idle stop until the next request', async () => {
+    const harness = makeHarness(true)
+    const first = harness.client.request('sessions.list', {})
+    const port = harness.attachPort()
+    port.onmessage?.({ data: { type: 'response', id: 1, result: [] } })
+    await expect(first).resolves.toEqual([])
+
+    harness.emitReset({ failed: false, idle: true })
+    expect(harness.requestPort).toHaveBeenCalledTimes(1)
+
+    const next = harness.client.request('sessions.list', {})
+    expect(harness.requestPort).toHaveBeenCalledTimes(2)
+    const fresh = harness.attachPort()
+    fresh.onmessage?.({ data: { type: 'response', id: 1, result: ['again'] } })
+    await expect(next).resolves.toEqual(['again'])
   })
 })
