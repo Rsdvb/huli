@@ -2854,11 +2854,18 @@ export class SessionManager {
   /**
    * 按修订号增量拉取公开会话列表（包含归档会话与子 Agent，排除 routine / task / prepared）。
    * 当 `since <= 0`、`since > listRev`（主机重启或游标异常）或落后于删除墓碑窗口时自动回退全量。
+   * Huli: so does a `since` of another run (`epoch`), whose revisions this run's may have passed.
    */
-  listDelta(since: number, projectPath?: string): SessionListDelta {
-    if (since <= 0 || since > this.listRev || since < this.tombstoneFloorRev) {
+  listDelta(since: number, projectPath?: string, epoch?: string): SessionListDelta {
+    if (
+      since <= 0 ||
+      since > this.listRev ||
+      since < this.tombstoneFloorRev ||
+      (epoch !== undefined && epoch !== this.runId)
+    ) {
       return {
         revision: this.listRev,
+        epoch: this.runId,
         full: true,
         changed: this.list(projectPath),
         removed: [],
@@ -2888,6 +2895,7 @@ export class SessionManager {
     }
     return {
       revision: this.listRev,
+      epoch: this.runId,
       full: false,
       changed,
       removed,

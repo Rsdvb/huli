@@ -3056,6 +3056,10 @@ export function createValidators(platform: Platform): Validators {
         }
         result.since = o.since
       }
+      if (o.epoch !== undefined) {
+        if (result.since === undefined) throw invalidParams('epoch needs since')
+        result.epoch = string(o, 'epoch', EPOCH_CHARS)
+      }
       return result
     },
     'sessions.create': (params) => {

@@ -6678,8 +6678,10 @@ export class AgentHost {
       'paths.complete': ({ path }) =>
         completePath(path, this.options.platform, this.options.homeDir ?? os.homedir()),
       'paths.drives': () => listDrives(this.options.platform),
-      'sessions.list': ({ projectPath, since }) =>
-        since !== undefined ? sessions.listDelta(since, projectPath) : sessions.list(projectPath),
+      'sessions.list': ({ projectPath, since, epoch }) =>
+        since !== undefined
+          ? sessions.listDelta(since, projectPath, epoch)
+          : sessions.list(projectPath),
       'sessions.create': async (params, { portId, device }) => {
         if (params.manager && !this.featureOn('manager')) throw featureOff('manager')
         // A worktree is made with git, which is found as the agents find it.

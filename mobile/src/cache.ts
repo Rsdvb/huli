@@ -7,11 +7,13 @@
 //   <cache>/huli/<computer id>/threads.json          the cached threads' ids, latest opened first
 //   <cache>/huli/<computer id>/threads/<id>.json     one thread's newest entries
 //
-// It is read-only: nothing here is ever sent back, and the computer's own answers replace it as
+// It is read-only: nothing here is ever sent back but the session list's cursor, which only says
+// how much of the list the next read may leave out, and the computer's own answers replace it as
 // soon as they come. Unpairing a computer deletes its folder.
 
 import { Directory, File, Paths } from 'expo-file-system'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
+import type { SessionListCursor } from '@shared/remote/host-lists'
 import type { SessionFolder } from '@shared/session-folders'
 import type { SessionView, ThreadEntry, ThreadState } from '@shared/thread'
 
@@ -30,6 +32,8 @@ export interface CachedLists {
   projects: Project[]
   /** Missing in a cache written before folders. */
   folders?: SessionFolder[]
+  /** Where `sessions` stood on the computer; missing in a cache written before cursors. */
+  listCursor?: SessionListCursor | null
 }
 
 export interface CachedThread {
@@ -83,8 +87,16 @@ function serial(computer: string, task: () => Promise<void>): Promise<void> {
   return next
 }
 
-export function readLists(computer: string): Promise<CachedLists | null> {
-  return readJson<CachedLists>(new File(folderOf(computer), 'lists.json'))
+export async function readLists(computer: string): Promise<CachedLists | null> {
+  const lists = await readJson<CachedLists>(new File(folderOf(computer), 'lists.json'))
+  if (!lists) return null
+  const cursor = lists.listCursor
+  const valid =
+    typeof cursor === 'object' &&
+    cursor !== null &&
+    typeof cursor.epoch === 'string' &&
+    Number.isSafeInteger(cursor.revision)
+  return { ...lists, listCursor: valid ? cursor : null }
 }
 
 export function writeLists(computer: string, lists: CachedLists): Promise<void> {

@@ -67,9 +67,12 @@ export function LiveBridge() {
     const off = onLiveChange(() => setChanges((n) => n + 1))
     void refreshLive()
     const app = AppState.addEventListener('change', (next) => {
-      setForeground(next === 'active')
+      // Inactive is still in front: Control Center, the app switcher or Face ID over the app.
+      if (next === 'background') setForeground(false)
+      if (next !== 'active') return
+      setForeground(true)
       // Live Activities may have been allowed or turned off in Settings meanwhile.
-      if (next === 'active') void refreshLive()
+      void refreshLive()
     })
     return () => {
       subscription.remove()
@@ -78,12 +81,13 @@ export function LiveBridge() {
     }
   }, [])
 
-  // In front again, the list is read anew before anything is ended for nothing waiting in it.
+  // In front again, the list is read anew before anything is ended for nothing waiting in it: what
+  // changed since, which a read under way on connecting already has.
   useEffect(() => {
     freshAt.current = null
     if (!LIVE_SUPPORTED || !foreground || !connected) return
     let live = true
-    void refresh()
+    void refresh({ join: true, sessionsOnly: true })
       .then(() => {
         if (live) freshAt.current = Date.now()
       })

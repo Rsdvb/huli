@@ -134,6 +134,7 @@ describe('SessionManager.listDelta 修订号与墓碑增量同步', () => {
     // 无变更时增量为空
     expect(sessions.listDelta(initial.revision)).toEqual({
       revision: initial.revision,
+      epoch: expect.any(String),
       full: false,
       changed: [],
       removed: [],
