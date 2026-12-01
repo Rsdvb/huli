@@ -3472,6 +3472,7 @@
     "installedWith": "Your own · {{method}}",
     "programSdk": "Your own, which the SDK runs.",
     "programOwn": "Your own, which Kettu runs.",
+    "programNamedMissing": "Set by {{env}}, but no file is there.",
     "programKettu": "Installed by Kettu, in Kettu’s data folder.",
     "programChosen": "Picked by you, which Kettu runs.",
     "programUnused": "Your own, which Kettu does not run.",

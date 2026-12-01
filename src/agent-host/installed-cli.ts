@@ -133,6 +133,17 @@ function isWindowsProgram(file: string): boolean {
   return /\.(?:exe|com)$/i.test(file)
 }
 
+/**
+ * Whether a path a variable names is a file. On Windows one without an extension also names the
+ * `.com` or `.exe` beside it, which starting it without a shell finds.
+ */
+async function namesFile(file: string, ctx: { platform: Platform; files: CliFiles }) {
+  if (await ctx.files.isFile(file)) return true
+  if (ctx.platform !== 'win32' || path.win32.extname(file) !== '') return false
+  for (const ext of ['.com', '.exe']) if (await ctx.files.isFile(`${file}${ext}`)) return true
+  return false
+}
+
 async function readManifest(
   files: CliFiles,
   file: string,
@@ -407,6 +418,11 @@ export async function findInstalledCli(
 ): Promise<FoundCli | null> {
   const named = cli.variable ? getEnv(ctx.env, cli.variable, ctx.platform)?.trim() : undefined
   if (cli.variable && named) {
+    // Huli: a variable naming no file leaves the harness without its CLI, whatever is on PATH.
+    if (!(await namesFile(named, ctx))) {
+      const problem = { kind: 'missing' as const }
+      return { installed: { path: named, version: null, variable: cli.variable, problem }, env: {} }
+    }
     // A `.cmd` would need a shell to ask; the adapter still runs it as it likes.
     const answer = needsShell(named, ctx.platform) ? null : await ctx.probe(named, ctx.env)
     return { installed: answered({ path: named, variable: cli.variable }, answer), env: {} }

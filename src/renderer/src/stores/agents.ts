@@ -7,6 +7,7 @@ import type {
   AgentStatus,
   AgentTask,
   EnvironmentInfo,
+  InstalledCli,
 } from '@shared/agent-host'
 import {
   harnessOf,
@@ -557,9 +558,18 @@ export function isInstalled(status: AgentStatus): boolean {
   return !['not-installed', 'node-missing', 'node-outdated'].includes(status.state)
 }
 
+/**
+ * The user's own CLI as found, even one that cannot run yet; null when there is none, as when the
+ * variable that names it names no file (Huli).
+ */
+export function userCli(status: AgentStatus): InstalledCli | null {
+  const installed = status.cli?.installed ?? null
+  return installed?.problem?.kind === 'missing' ? null : installed
+}
+
 /** Its harness's program is on the machine, even one that cannot run yet, such as a too old one. */
 export function hasProgram(status: AgentStatus): boolean {
-  return isInstalled(status) || !!status.cli?.installed
+  return isInstalled(status) || !!userCli(status)
 }
 
 /**

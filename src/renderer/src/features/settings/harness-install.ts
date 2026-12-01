@@ -11,6 +11,7 @@ import {
   awaitsPackage,
   useAgentsStore,
   usableAgents,
+  userCli,
   whilePending,
   type AgentsStoreHook,
 } from '@renderer/stores/agents'
@@ -18,7 +19,7 @@ import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 
 /** The harness's program is missing, so it installs by one of its vendor's routes. */
 function programMissing(status: AgentStatus): boolean {
-  return status.state === 'not-installed' && !status.cli?.installed
+  return status.state === 'not-installed' && !userCli(status)
 }
 
 export type InstallKind = 'program' | 'package' | 'setup'

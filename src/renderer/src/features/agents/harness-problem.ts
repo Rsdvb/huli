@@ -3,7 +3,7 @@
 
 import type { AgentStatus, HarnessReason } from '@shared/agent-host'
 import { i18n } from '@renderer/lib/i18n'
-import { awaitsPackage, hasProgram } from '@renderer/stores/agents'
+import { awaitsPackage, hasProgram, userCli } from '@renderer/stores/agents'
 
 /** What fixes it: installing the harness, a tool it needs, updating or choosing its program. */
 export type ProblemFix = 'install' | 'node' | 'npm' | 'uv' | 'update' | 'choose'
@@ -174,7 +174,7 @@ function newer(a: string, b: string): boolean {
 export function programCopy(status: AgentStatus): string | null {
   const t = i18n.t.bind(i18n)
   if (status.binaryOverride) return t('agents:copy.chosen')
-  if (status.cli?.installed) {
+  if (status.cli && userCli(status)) {
     const method = status.cli.method
     return method
       ? t('agents:copy.ownWith', { method: t(`settings:harnesses.methods.${method}`) })

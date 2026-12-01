@@ -578,6 +578,8 @@ export type InstalledCliProblem =
   | { kind: 'unsupported' } // cannot run without a shell
   | { kind: 'failed'; reason: string } // its version could not be read
   | { kind: 'too-old'; minimum: string }
+  // Huli: the variable that decides alone names no file, so the CLI is not there at all.
+  | { kind: 'missing' }
 
 /** Huli: how an agent's own CLI runs in a terminal (`AgentStatus.terminal`). */
 export interface AgentTerminal {
