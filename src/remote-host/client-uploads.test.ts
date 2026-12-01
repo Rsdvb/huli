@@ -13,6 +13,7 @@ import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import { ATTACHMENT_BYTES } from '@shared/attachments'
 import { FakeRelays } from '@shared/remote/fake-relay'
+import type { HostAdminEvent } from '@shared/remote/host-admin'
 import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
 import type { DirectAddress } from '@shared/remote/protocol'
 import { importRelayKey, newRelaySeed, relayHostId } from '@shared/remote/relay'
@@ -29,7 +30,7 @@ import { HostStore } from './hosts'
 import { LinkRequests, type RequestWire } from './link-requests'
 import { PairingCodes } from './pairing'
 import { RemoteServer, type RemoteServerOptions } from './server'
-import { memoryPorts, memoryTransports } from './testing/memory'
+import { memoryPorts, memoryTransports, slowTransports } from './testing/memory'
 
 const LAN: DirectAddress = { host: '192.168.1.8', port: 47821 }
 const MB = 1024 * 1024
@@ -150,6 +151,8 @@ function counted(transport: Transport, carry: (bytes: number) => void): Transpor
 /** A host with an agent host, reached directly at LAN by this computer's client. */
 async function setup(
   options: Pick<RemoteServerOptions, 'uploadFreeSpace' | 'uploadMaxBytes'> = {},
+  /** How fast this computer's sends leave, in bytes a second; at once when absent. */
+  rate?: number,
 ) {
   agent = await startTestHost()
   const uploads = path.join(agent.dir, 'remote', 'uploads')
@@ -187,7 +190,9 @@ async function setup(
   const transports: Transport[] = []
   const t = await client(hostKey, laptopKey, [LAN], {
     connect: async () => {
-      const [deviceEnd, hostEnd] = memoryTransports()
+      let [deviceEnd, hostEnd] = memoryTransports()
+      // The slow way of a pair is its host end's sends, so this computer takes that end.
+      if (rate) ({ host: deviceEnd, device: hostEnd } = slowTransports(rate))
       server.accept(hostEnd)
       transports.push(deviceEnd)
       return counted(deviceEnd, files.carry)
@@ -196,7 +201,14 @@ async function setup(
   })
   await expect.poll(() => t.via(), { timeout: 15_000 }).toBe('direct')
   await expect.poll(() => t.port() !== null, { timeout: 15_000 }).toBe(true)
-  return { ...t, files, transports, uploads, attachments: path.join(agent.dir, 'attachments') }
+  return {
+    ...t,
+    server,
+    files,
+    transports,
+    uploads,
+    attachments: path.join(agent.dir, 'attachments'),
+  }
 }
 
 /** This computer's client of the host, with main's port to its session. */
@@ -392,6 +404,32 @@ describe('a file this computer streams to another host', () => {
     expect(await readdir(t.uploads)).toEqual([])
     expect(t.files.open()).toBe(0)
   })
+
+  it(
+    "leaves room for the host's events and other requests while it goes over a slow link",
+    { timeout: 60_000 },
+    async () => {
+      const t = await setup({}, 2 * MB)
+      const file = await bigFile(6 * MB)
+      t.add(1, file.path)
+      await expect.poll(() => t.progress(1).length, { timeout: 15_000 }).toBeGreaterThan(1)
+      const events = () => t.main.filter((message) => message.type === 'event').length
+      let sent = 0
+      const sending = setInterval(() => {
+        t.server.adminEvent({ type: 'test', n: ++sent } as unknown as HostAdminEvent, null)
+      }, 100)
+      cleanups.push(() => clearInterval(sending))
+      const askedAt = Date.now()
+      t.port()!.send({ type: 'request', id: 2, method: 'attachments.held', params: { ids: [] } })
+      await expect.poll(() => t.answer(2), { timeout: 5_000 }).toMatchObject({ type: 'response' })
+      // Behind no more than the bytes the link lets wait, while the file still goes.
+      expect(Date.now() - askedAt).toBeLessThan(1_000)
+      expect(t.answer(1)).toBeUndefined()
+      await expect.poll(() => events(), { timeout: 5_000 }).toBeGreaterThan(5)
+      expect(t.answer(1)).toBeUndefined()
+      await expect.poll(() => t.answer(1), { timeout: 30_000 }).toMatchObject({ type: 'response' })
+    },
+  )
 
   it('fails when the host has no room for it, saying so', { timeout: 60_000 }, async () => {
     const t = await setup({ uploadFreeSpace: async () => 1024 })
