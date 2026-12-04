@@ -163,18 +163,22 @@ describe('the sessions watched and shown', () => {
     expect(t.sent.filter((r) => r.method === 'sessions.watch')).toHaveLength(2)
   })
 
-  it('sends one shown list of every focused screen, and again on a new host session', async () => {
+  it('shows the screen focused last, and again on a new host session', async () => {
     const t = fakeLink()
     t.connect(1)
     const views = new SessionViews(t.link)
-    const parent = views.holdShown('parent')
-    const child = views.holdShown('child')
+    const parentScreen = {}
+    const childScreen = {}
+    const parent = views.holdShown(parentScreen, 'parent')
+    const child = views.holdShown(childScreen, 'child')
     await tick()
     const shown = () =>
       t.sent.filter((r) => r.method === 'sessions.show').map((r) => r.params as object)
-    expect(shown()).toEqual([{ sessionIds: ['child', 'parent'] }])
-    // Back from the child: the parent stays shown, never an empty list in between.
+    // One list for the moment both mounted: the child, in front.
+    expect(shown()).toEqual([{ sessionIds: ['child'] }])
+    // Back from the child: the parent is shown again, never an empty list in between.
     child()
+    views.focusShown(parentScreen)
     await tick()
     expect(shown().at(-1)).toEqual({ sessionIds: ['parent'] })
     expect(shown()).toHaveLength(2)

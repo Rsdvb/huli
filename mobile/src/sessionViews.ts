@@ -5,8 +5,10 @@
 // (the session in front counted as unseen, and pushes fired for it).
 //
 // Screens count in here: a session is watched while any screen holds it and unwatched when the
-// last lets go; the shown list is every session a focused screen holds while the app is in front,
-// sent whenever it changes and again on each new connection, whose host session forgot it.
+// last lets go. The shown list is the session of the screen focused last among those mounted
+// while the app is in front, so a screen pushed over it (a diff, a file) keeps it shown, and Back
+// from a sub-session shows the parent again with no empty list between; it goes whenever it
+// changes and again on each new connection, whose host session forgot it.
 
 import type { HostLink, LinkState } from '@shared/remote/link'
 
@@ -22,7 +24,8 @@ interface Watched {
 
 export class SessionViews {
   private readonly watched = new Map<string, Watched>()
-  private readonly shown = new Map<string, number>()
+  /** Each mounted screen's session, the one focused last at the end. */
+  private readonly shown = new Map<object, string>()
   /** The host session the link is on, null while it is not connected. */
   private session: number | null = null
   /** What was last sent as shown, on which host session. */
@@ -75,19 +78,28 @@ export class SessionViews {
     return asked
   }
 
-  /** Holds `sessionId` among the shown sessions until the returned function lets it go. */
-  holdShown(sessionId: string): () => void {
-    this.shown.set(sessionId, (this.shown.get(sessionId) ?? 0) + 1)
+  /**
+   * Puts `screen`, showing `sessionId`, in front of the others until the returned function takes
+   * it out; a screen mounted later, or focused again, comes in front of it.
+   */
+  holdShown(screen: object, sessionId: string): () => void {
+    this.shown.delete(screen)
+    this.shown.set(screen, sessionId)
     this.schedule()
-    let held = true
     return () => {
-      if (!held) return
-      held = false
-      const count = (this.shown.get(sessionId) ?? 1) - 1
-      if (count > 0) this.shown.set(sessionId, count)
-      else this.shown.delete(sessionId)
+      if (this.shown.get(screen) !== sessionId) return
+      this.shown.delete(screen)
       this.schedule()
     }
+  }
+
+  /** The screen was focused again, as on Back to it: its session is the one shown. */
+  focusShown(screen: object): void {
+    const sessionId = this.shown.get(screen)
+    if (sessionId === undefined) return
+    this.shown.delete(screen)
+    this.shown.set(screen, sessionId)
+    this.schedule()
   }
 
   /** The sessions held watched and shown now, for tests and diagnostics. */
@@ -96,7 +108,8 @@ export class SessionViews {
   }
 
   private shownIds(): string[] {
-    return [...this.shown.keys()].sort()
+    const last = [...this.shown.values()].at(-1)
+    return last === undefined ? [] : [last]
   }
 
   private state(state: LinkState): void {

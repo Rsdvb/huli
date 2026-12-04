@@ -2401,9 +2401,11 @@ What kept the phone's sessions from going stale or doubled, from the 12-05 audit
   Changes have a 30 s send deadline (`requestPolicy.ts`): one that could not go by then fails with
   `timeout`, never having gone; reads wait as before.
 - **One owner of watched and shown sessions** (`sessionViews.ts`). Screens count their watches per
-  link, and the last to close unwatches; the shown list is every focused screen's session (the
-  iPad pane's while its tab is in front) while the app is in front, sent on change and on each new
-  host session. The host's watch sets stay per port, uncounted: each port has one owner.
+  link, and the last to close unwatches; the shown list is the session of the session screen
+  focused last (the iPad pane counts as one), so a diff or file pushed over it keeps it shown and
+  Back from a sub-session shows the parent with no empty list between, while the app is in front;
+  it goes on change and on each new host session. The host's watch sets stay per port, uncounted:
+  each port has one owner.
   `openSession()` (`openSession.ts`) goes back to a screen already showing the session, uses the
   iPad pane while it listens, and switches computers for another computer's session; every place
   that opened a session screen uses it.

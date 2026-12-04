@@ -349,12 +349,16 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
     }
   }, [hostSession, inFront, open, link, sessionId])
 
-  // Shown only while this screen is the one in front (or the iPad pane is), and the app is.
+  // Shown while this is the session screen focused last (sessionViews.ts) and the app is in front.
   const focused = useIsFocused()
+  const [screen] = useState(() => ({}))
   useEffect(() => {
-    if (!focused || !inFront) return
-    return viewsOf(link).holdShown(sessionId)
-  }, [focused, inFront, link, sessionId])
+    if (!inFront) return
+    return viewsOf(link).holdShown(screen, sessionId)
+  }, [inFront, link, sessionId, screen])
+  useEffect(() => {
+    if (focused && inFront) viewsOf(link).focusShown(screen)
+  }, [focused, inFront, link, screen])
 
   // The computer dropped patches this phone fell behind on: the thread is read again.
   useEffect(
