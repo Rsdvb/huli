@@ -5,6 +5,7 @@
 // (cache.ts), so a computer that cannot be reached still shows what it had, marked offline.
 
 import { useCallback, useEffect } from 'react'
+import { AppState } from 'react-native'
 import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
 import type { HostLink } from '@shared/remote/link'
 import type { KeyPair } from '@shared/remote/noise'
@@ -15,7 +16,7 @@ import {
 } from '@shared/remote/host-lists'
 import type { SessionFolder } from '@shared/session-folders'
 import { readLists, writeLists } from './cache'
-import { deviceKey, linkTo } from './connection'
+import { deviceKey, followAppPace, linkTo } from './connection'
 import { getHost, readFolders, UNREACHABLE_AFTER } from './host'
 import { createStore, useSelector } from './select'
 import type { SavedHost } from './store'
@@ -197,7 +198,13 @@ function start(host: SavedHost): void {
             break
         }
       }),
+      followAppPace(link),
     )
+    // Back in front, it is tried at once, as the active computer's link is (reconnect.ts).
+    const front = AppState.addEventListener('change', (status) => {
+      if (status === 'active') link.reconnectNow()
+    })
+    offs.push(() => front.remove())
     link.start()
   })
 }

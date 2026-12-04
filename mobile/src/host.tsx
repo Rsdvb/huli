@@ -42,7 +42,7 @@ import type { KeyPair } from '@shared/remote/noise'
 import type { Paired } from '@shared/remote/pair'
 import { admin } from './admin'
 import { clearComputer, dropThread, readLists, writeLists } from './cache'
-import { currentAddress, deviceKey, linkTo } from './connection'
+import { currentAddress, deviceKey, followAppPace, linkTo } from './connection'
 import { dropDrafts } from './drafts'
 import { dropSeen } from './seen'
 import { liftMuted } from './push/muted'
@@ -999,8 +999,10 @@ export function HostProvider(props: { children: ReactNode }) {
     // Back in front, on a new network or with a notification, the computer is tried at once
     // rather than when the backoff says.
     const offWakeups = watchWakeups(wake)
+    const offPace = followAppPace(link)
     link.start()
     return () => {
+      offPace()
       offState()
       offEvents()
       offFeatures()
