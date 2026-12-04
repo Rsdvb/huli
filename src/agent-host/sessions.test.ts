@@ -51,6 +51,17 @@ import { agentSandboxSupport } from '@shared/sandbox'
 import type { WorktreeInspection } from './worktrees/api'
 import type { WorktreeManager } from './worktrees/manager'
 
+/**
+ * vi.waitFor with room for a loaded full run: a session's background work, such as a suggestion's
+ * fork after a turn, outlasted its 1 s default there.
+ */
+function waitFor<T>(
+  check: () => T | Promise<T>,
+  options: { timeout?: number; interval?: number } = {},
+): Promise<T> {
+  return vi.waitFor(check, { timeout: 10_000, ...options })
+}
+
 let dir: string
 const managers: SessionManager[] = []
 
@@ -195,7 +206,7 @@ describe('the session index', () => {
       projectPath: '/repo',
       acpSessionId: 'acp-1',
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await index())?.sessions.map((record) => record.id)).toEqual([summary.id]),
     )
   })
@@ -213,7 +224,7 @@ describe('the session index', () => {
 
     // Seed an opened PR through the stored record, then dismiss both a PR and an issue.
     let saved: SessionsFile | null = null
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       saved = await index()
       expect(saved?.sessions).toHaveLength(1)
     })
@@ -324,7 +335,7 @@ describe('importing a session from a terminal', () => {
       acpSessionId: 'cli-1',
     })
     expect(summary.cache).toEqual({ lastRequestAt: last.at, ttl: last.ttl })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await index())?.sessions[0]).toMatchObject({
         acpSessionId: 'cli-1',
         cache: { lastRequestAt: last.at, ttl: last.ttl },
@@ -358,7 +369,7 @@ describe('importing a session from a terminal', () => {
       acpSessionId: 'cli-1',
     })
     expect(sessions.list('/repo')).toHaveLength(1)
-    await vi.waitFor(async () => expect((await index())?.sessions).toHaveLength(1))
+    await waitFor(async () => expect((await index())?.sessions).toHaveLength(1))
   })
 
   it('stops looking at a cursor its agent gives twice', async () => {
@@ -430,7 +441,7 @@ describe('importing a session from a terminal', () => {
     })
     expect(copied).toEqual(['cli-1'])
     expect(asked).toEqual(['cli-1'])
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await index())?.sessions[0]).toMatchObject({ acpSessionId: 'copy-1' }),
     )
   })
@@ -779,10 +790,10 @@ describe('cross-folder Codex session import into a target project', () => {
     ])
 
     await sessions.prompt(imported.id, [{ type: 'text', text: 'Follow up' }])
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(fake.promptedCalls).toEqual([{ sessionId: 'codex-moved', text: 'Follow up' }]),
     )
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       const afterPrompt = await sessions.snapshot(imported.id)
       expect(afterPrompt.entries).toContainEqual(
         expect.objectContaining({
@@ -993,9 +1004,9 @@ describe("a session's mute and seen mark", () => {
     expect(sessions.summary('s1').muted).toBe(true)
     // The index's changes of 2 s share one write.
     const written = { timeout: 5_000, interval: 100 }
-    await vi.waitFor(async () => expect((await index())?.sessions[0]?.muted).toBe(true), written)
+    await waitFor(async () => expect((await index())?.sessions[0]?.muted).toBe(true), written)
     sessions.setMuted('s1', false)
-    await vi.waitFor(
+    await waitFor(
       async () => expect((await index())?.sessions[0]).not.toHaveProperty('muted'),
       written,
     )
@@ -1016,7 +1027,7 @@ describe("a session's mute and seen mark", () => {
     expect(ahead.entry).toBe('e9')
     expect(ahead.at).toBeGreaterThanOrEqual(before)
     expect(ahead.at).toBeLessThanOrEqual(Date.now())
-    await vi.waitFor(async () => expect((await index())?.sessions[0]?.seen).toEqual(ahead), {
+    await waitFor(async () => expect((await index())?.sessions[0]?.seen).toEqual(ahead), {
       timeout: 5_000,
       interval: 100,
     })
@@ -1191,7 +1202,7 @@ describe('Huli: a session’s API profile', () => {
       code: 'invalid_params',
     })
     expect(sessions.summary(id).profileId).toBe('p2')
-    await vi.waitFor(
+    await waitFor(
       async () =>
         expect((await index())?.sessions.find((record) => record.id === id)?.profileId).toBe('p2'),
       { timeout: 5_000 },
@@ -1236,7 +1247,7 @@ describe('Huli: a session’s sandbox', () => {
       sessions.setSandbox(id, { tier: 'container', network: 'none' }),
     ).rejects.toMatchObject({ code: 'invalid_params' })
     expect(sessions.summary(id).sandbox).toEqual({ tier: 'native', network: 'none' })
-    await vi.waitFor(
+    await waitFor(
       async () =>
         expect((await index())?.sessions.find((record) => record.id === id)?.sandbox).toEqual({
           tier: 'native',
@@ -1640,7 +1651,7 @@ describe('signing in', () => {
     expect(await notices()).toMatchObject([{ cause: 'sign_in' }])
     hooked.hooks.signedIn('cline')
 
-    await vi.waitFor(() => expect(starts).toBe(2))
+    await waitFor(() => expect(starts).toBe(2))
     expect(await notices()).toEqual([])
   })
 })
@@ -1679,7 +1690,7 @@ describe('starting a session without a prepared one', () => {
     const { sessions } = manager({}, { agents, settings: { startModes: { antigravity: 'auto' } } })
     await sessions.load()
     await sessions.create({ agentId: 'antigravity', projectPath: '/repo' })
-    await vi.waitFor(() => expect(setConfigOption).toHaveBeenCalledWith('acp-1', 'mode', 'auto'))
+    await waitFor(() => expect(setConfigOption).toHaveBeenCalledWith('acp-1', 'mode', 'auto'))
     await sessions.flush()
   })
 })
@@ -1806,7 +1817,7 @@ describe('preparing and adopting sub-sessions under a worktree parent', () => {
     expect(child.parentId).toBe('parent')
     expect(child.worktree).toMatchObject({ path: wtPath, branch: 'kettu/wt-0', state: 'ready' })
     expect(agent.newSession).toHaveBeenCalledTimes(1)
-    await vi.waitFor(() => expect(agent.prompt).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(agent.prompt).toHaveBeenCalledTimes(1))
 
     await sessions.flush()
     await prepared.flush()
@@ -2101,7 +2112,7 @@ describe('empty-replay guard and recovery of cached empty imported threads', () 
       projectPath: '/repo',
       acpSessionId: 'ide-1',
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await index())?.sessions[0]).toMatchObject({
         id: imported.id,
         acpSessionId: 'ide-1',
@@ -2116,7 +2127,7 @@ describe('empty-replay guard and recovery of cached empty imported threads', () 
 
     // Sending a prompt adds entries and lifts the empty-replay guard so the thread persists normally.
     await sessions.prompt(imported.id, [{ type: 'text', text: 'Hello' }])
-    await vi.waitFor(() => expect(writes.length).toBeGreaterThan(0))
+    await waitFor(() => expect(writes.length).toBeGreaterThan(0))
     await sessions.flush()
   })
 
@@ -2616,8 +2627,8 @@ describe('agent-given session titles', () => {
       options: {},
       report: false,
     })
-    await vi.waitFor(() => expect(agent.prompt).toHaveBeenCalledTimes(1))
-    await vi.waitFor(() => expect(sessions.summary(startedId).status).toBe('ready'))
+    await waitFor(() => expect(agent.prompt).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(sessions.summary(startedId).status).toBe('ready'))
 
     expect(agent.newSession.mock.calls[1]?.[1]?.titled).toBe(true)
     expect(sessions.title(startedId)).toBe('Keep this title')
@@ -2676,8 +2687,8 @@ describe('agent-given session titles', () => {
       options: {},
       report: false,
     })
-    await vi.waitFor(() => expect(written.prompt).toHaveBeenCalledTimes(1))
-    await vi.waitFor(() => expect(s1.summary(started1).status).toBe('ready'))
+    await waitFor(() => expect(written.prompt).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(s1.summary(started1).status).toBe('ready'))
     expect(written.collect).not.toHaveBeenCalled()
     expect(s1.summary(started1).title).toBe('Startup timing')
     await s1.flush()
@@ -2692,8 +2703,8 @@ describe('agent-given session titles', () => {
       options: {},
       report: false,
     })
-    await vi.waitFor(() => expect(listed.prompt).toHaveBeenCalledTimes(1))
-    await vi.waitFor(() => expect(s2.summary(started2).status).toBe('ready'))
+    await waitFor(() => expect(listed.prompt).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(s2.summary(started2).status).toBe('ready'))
     expect(listed.listSessions).not.toHaveBeenCalled()
     expect(s2.summary(started2).title).toBe('Explicit listed title')
     await s2.flush()
@@ -2717,7 +2728,7 @@ describe('agent-given session titles', () => {
       options: {},
       report: false,
     })
-    await vi.waitFor(() => expect(s1.summary(untitled1).title).toBe('Agent generated title'))
+    await waitFor(() => expect(s1.summary(untitled1).title).toBe('Agent generated title'))
     expect(sent.newSession.mock.calls[1]?.[1]?.titled).toBeUndefined()
     await s1.flush()
 
@@ -2730,7 +2741,7 @@ describe('agent-given session titles', () => {
       options: {},
       report: false,
     })
-    await vi.waitFor(() => expect(s2.summary(untitled2).title).toBe('Login retry audit'))
+    await waitFor(() => expect(s2.summary(untitled2).title).toBe('Login retry audit'))
     expect(written.collect).toHaveBeenCalledTimes(1)
     await s2.flush()
 
@@ -2748,7 +2759,7 @@ describe('agent-given session titles', () => {
       options: {},
       report: false,
     })
-    await vi.waitFor(() => expect(delayed.collect).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(delayed.collect).toHaveBeenCalledTimes(1))
     s3.renameByAgent(untitled3, 'Chosen mid-flight')
     releaseTitle('Late generated title')
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -2775,9 +2786,7 @@ describe('agent-given session titles', () => {
       ],
       language: 'zh-CN',
     })
-    await vi.waitFor(() =>
-      expect(zhSessions.summary(createdZh.id).title).toBe('排查 React 登录报错'),
-    )
+    await waitFor(() => expect(zhSessions.summary(createdZh.id).title).toBe('排查 React 登录报错'))
     expect(zhAgent.collect).toHaveBeenCalledTimes(1)
     expect(zhAgent.collect.mock.calls[0]?.[1]).toContain('Simplified Chinese (BCP 47 tag zh-CN)')
 
@@ -2790,7 +2799,7 @@ describe('agent-given session titles', () => {
       undefined,
       { language: 'en' },
     )
-    await vi.waitFor(() => expect(zhAgent.prompt).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(zhAgent.prompt).toHaveBeenCalledTimes(2))
     expect(zhAgent.collect).toHaveBeenCalledTimes(1)
     expect(zhSessions.summary(createdZh.id).title).toBe('排查 React 登录报错')
 
@@ -2820,7 +2829,7 @@ describe('agent-given session titles', () => {
       undefined,
       { language: 'en' },
     )
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(enSessions.summary(emptySession.id).title).toBe('Fix login API timeout'),
     )
     expect(enAgent.collect).toHaveBeenCalledTimes(1)
@@ -2839,7 +2848,7 @@ describe('agent-given session titles', () => {
       projectPath: '/repo',
       prompt: [{ type: 'text', text: 'npm run build fails with TS2345 in src/index.ts' }],
     })
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(fallbackSessions.summary(legacySession.id).title).toBe('修复构建脚本错误'),
     )
     expect(fallbackAgent.collect).toHaveBeenCalledTimes(1)
@@ -2894,7 +2903,7 @@ describe('agent-given session titles', () => {
       projectPath: '/repo',
       prompt: [{ type: 'text', text: 'Audit session title routing' }],
     })
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(sessions.summary(created.id).title).toBe('Light model session title'),
     )
     expect(claude.collect).toHaveBeenCalledTimes(1)
@@ -2919,7 +2928,7 @@ describe('agent-given session titles', () => {
       prompt: [{ type: 'text', text: 'Check error logs in src/server.ts\nSecond line details' }],
       language: 'zh-CN',
     })
-    await vi.waitFor(() => expect(failing.collect).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(failing.collect).toHaveBeenCalledTimes(1))
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(sessions.summary(created.id).title).toBe('Check error logs in src/server.ts')
 
@@ -2939,7 +2948,7 @@ describe('agent-given session titles', () => {
       options: {},
       report: false,
     })
-    await vi.waitFor(() => expect(first.sessions.summary(startedId).status).toBe('ready'))
+    await waitFor(() => expect(first.sessions.summary(startedId).status).toBe('ready'))
     await first.sessions.flush()
 
     const replayAgent = titleAgent({
@@ -3010,7 +3019,7 @@ describe('agent-given session titles', () => {
       prompt: [{ type: 'text', text: '你好呀，今天过得怎么样？' }],
       language: 'zh-CN',
     })
-    await vi.waitFor(() => expect(pi.collect).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(pi.collect).toHaveBeenCalledTimes(1))
     // Immediately displays upstream English title while localization is still in flight.
     expect(sessions.summary(created.id).title).toBe('Friendly Casual Greeting')
     // Lightweight prompt carries only the upstream title, not the user's raw message.
@@ -3020,7 +3029,7 @@ describe('agent-given session titles', () => {
     expect(lightPrompt).not.toContain('今天过得怎么样')
 
     releaseLocalization('友好日常问候')
-    await vi.waitFor(() => expect(sessions.summary(created.id).title).toBe('友好日常问候'))
+    await waitFor(() => expect(sessions.summary(created.id).title).toBe('友好日常问候'))
     expect(antigravity.collect).not.toHaveBeenCalled()
     expect(pi.collect).toHaveBeenCalledTimes(1)
 
@@ -3112,7 +3121,7 @@ describe('agent-given session titles', () => {
       prompt: [{ type: 'text', text: '帮忙排查端口隔离问题' }],
       language: 'zh-CN',
     })
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(listedSessions.summary(listedCreated.id).title).toBe('排查端口隔离问题'),
     )
     expect(listed.collect).toHaveBeenCalledTimes(1)
@@ -3143,7 +3152,7 @@ describe('agent-given session titles', () => {
         prompt: [{ type: 'text', text: '帮我看看这个问题' }],
         language: 'zh-CN',
       })
-      await vi.waitFor(() => expect(skipSessions.summary(created.id).title).toBe(upstream))
+      await waitFor(() => expect(skipSessions.summary(created.id).title).toBe(upstream))
       await new Promise((resolve) => setTimeout(resolve, 20))
       expect(skipAgent.collect, upstream).not.toHaveBeenCalled()
       await skipSessions.flush()
@@ -3177,7 +3186,7 @@ describe('agent-given session titles', () => {
         prompt: [{ type: 'text', text: '你好' }],
         language: 'zh-CN',
       })
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(offSessions.summary(created.id).title).toBe('Friendly Casual Greeting'),
       )
       await new Promise((resolve) => setTimeout(resolve, 20))
@@ -3211,7 +3220,7 @@ describe('agent-given session titles', () => {
       prompt: [{ type: 'text', text: '你好' }],
       language: 'zh-CN',
     })
-    await vi.waitFor(() => expect(midFlightAgent.collect).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(midFlightAgent.collect).toHaveBeenCalledTimes(1))
     midSessions.rename(midCreated.id, '手动标题')
     releaseMidFlight('友好日常问候')
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -3243,7 +3252,7 @@ describe('agent-given session titles', () => {
       prompt: [{ type: 'text', text: '你好' }],
       language: 'zh-CN',
     })
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(noHiddenSessions.summary(noHiddenCreated.id).title).toBe('Friendly Casual Greeting'),
     )
     await new Promise((resolve) => setTimeout(resolve, 20))
@@ -3274,7 +3283,7 @@ describe('agent-given session titles', () => {
       prompt: [{ type: 'text', text: '你好' }],
       language: 'zh-CN',
     })
-    await vi.waitFor(() => expect(failingAgent.collect).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(failingAgent.collect).toHaveBeenCalledTimes(1))
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(failingSessions.summary(failingCreated.id).title).toBe('Friendly Casual Greeting')
     await failingSessions.flush()
@@ -3304,7 +3313,7 @@ describe('agent-given session titles', () => {
       prompt: [{ type: 'text', text: '你好' }],
       language: 'zh-CN',
     })
-    await vi.waitFor(() => expect(unchangedEnglishAgent.collect).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(unchangedEnglishAgent.collect).toHaveBeenCalledTimes(1))
     await new Promise((resolve) => setTimeout(resolve, 20))
     expect(unchangedSessions.summary(unchangedCreated.id).title).toBe('Friendly Casual Greeting')
     await unchangedSessions.flush()
@@ -3333,7 +3342,7 @@ describe('agent-given session titles', () => {
       prompt: [{ type: 'text', text: 'Investigate React API timeout in login' }],
       language: 'zh-CN',
     })
-    await vi.waitFor(() => expect(autoSessions.summary(created.id).title).toBe('排查 React 超时'))
+    await waitFor(() => expect(autoSessions.summary(created.id).title).toBe('排查 React 超时'))
     const autoPrompt = autoAgent.collect.mock.calls[0]![1] as string
     expect(autoPrompt).toContain(JSON.stringify(constraint))
 
@@ -3377,7 +3386,7 @@ describe('agent-given session titles', () => {
       prompt: [{ type: 'text', text: '帮我复盘本周工作总结' }],
       language: 'zh-CN',
     })
-    await vi.waitFor(() => expect(locSessions.summary(locCreated.id).title).toBe('周报工作复盘'))
+    await waitFor(() => expect(locSessions.summary(locCreated.id).title).toBe('周报工作复盘'))
     const locPrompt = upstreamAgent.collect.mock.calls[0]![1] as string
     expect(locPrompt).toContain('Weekly Work Summary Review')
     expect(locPrompt).toContain(JSON.stringify(constraint))
@@ -3403,7 +3412,7 @@ describe('agent-given session titles', () => {
       prompt: [{ type: 'text', text: '帮我写一个脚本' }],
       language: 'zh-CN',
     })
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(defaultSessions.summary(defaultCreated.id).title).toBe('默认中文标题'),
     )
     const defaultPrompt = defaultAgent.collect.mock.calls[0]![1] as string
@@ -3492,11 +3501,11 @@ describe('agent-given session titles', () => {
       projectPath: '/repo',
       prompt: [{ type: 'text', text: 'Hey there' }],
     })
-    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    await waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
     await sessions.prompt(created.id, [
       { type: 'text', text: 'Actually help me fix SQLite WAL checkpoint lock contention.' },
     ])
-    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    await waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
     expect(sessions.summary(created.id).title).toBe('Casual Hello')
 
     const entriesBefore = (await sessions.snapshot(created.id)).entries.length
@@ -3617,7 +3626,7 @@ describe('agent-given session titles', () => {
     const inFlight = sessions.regenerateTitle(created.id, 'zh-CN')
     const duplicate = sessions.regenerateTitle(created.id, 'zh-CN')
     expect(duplicate).toBe(inFlight)
-    await vi.waitFor(() => expect(writer.collect).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(writer.collect).toHaveBeenCalledTimes(2))
 
     sessions.rename(created.id, '飞行中手动覆盖')
     releaseRegen('过期的 AI 标题')
@@ -3744,7 +3753,7 @@ describe('agent-given session titles', () => {
       projectPath: '/repo',
       prompt: [{ type: 'text', text: 'Optimize image decoding pipeline' }],
     })
-    await vi.waitFor(() => expect(fallbackSessions.summary(s4.id).status).toBe('ready'))
+    await waitFor(() => expect(fallbackSessions.summary(s4.id).status).toBe('ready'))
     const res = await fallbackSessions.regenerateTitle(s4.id, 'zh-CN')
     expect(res).toEqual({ title: '回退轻量模型生成标题' })
     expect(fallbackSessions.summary(s4.id).title).toBe('回退轻量模型生成标题')
@@ -3807,8 +3816,8 @@ describe('agent-given session titles', () => {
         options: {},
         report: false,
       })
-      await vi.waitFor(() => expect(sdk.last.inputs).toHaveLength(1))
-      await vi.waitFor(() => expect(sessions.summary(titledId).status).toBe('ready'))
+      await waitFor(() => expect(sdk.last.inputs).toHaveLength(1))
+      await waitFor(() => expect(sessions.summary(titledId).status).toBe('ready'))
       await new Promise((resolve) => setTimeout(resolve, 20))
       expect(sessions.summary(titledId).title).toBe('Given Claude title')
       const titledQuery = sdk.last
@@ -3820,9 +3829,7 @@ describe('agent-given session titles', () => {
         options: {},
         report: false,
       })
-      await vi.waitFor(() =>
-        expect(sessions.summary(untitledId).title).toBe('Debug port isolation'),
-      )
+      await waitFor(() => expect(sessions.summary(untitledId).title).toBe('Debug port isolation'))
       expect(sdk.last.calls.some((call) => call.method === 'generateSessionTitle')).toBe(true)
 
       sessions.rename(titledId, 'Renamed by user')
@@ -4008,7 +4015,7 @@ describe('agent-started turns and empty turn_end deduplication', () => {
     try {
       const created = await sessions.create({ agentId: 'claude-code', projectPath: '/repo' })
       await sessions.prompt(created.id, [{ type: 'text', text: 'Investigate in background' }])
-      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      await waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
 
       const turnEnds = async () =>
         (await sessions.open(created.id)).entries.filter((entry) => entry.kind === 'turn_end')
@@ -4027,9 +4034,9 @@ describe('agent-started turns and empty turn_end deduplication', () => {
           system(query.sessionId, { subtype: 'init' }),
           taskNotificationUser(query.sessionId),
         )
-        await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('running'))
+        await waitFor(() => expect(sessions.summary(created.id).status).toBe('running'))
         query.emit(result(query.sessionId))
-        await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+        await waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
       }
 
       expect(await turnEnds()).toHaveLength(1)
@@ -4044,11 +4051,11 @@ describe('agent-started turns and empty turn_end deduplication', () => {
         system(query.sessionId, { subtype: 'init' }),
         taskNotificationUser(query.sessionId),
       )
-      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('running'))
+      await waitFor(() => expect(sessions.summary(created.id).status).toBe('running'))
       await sessions.queue(created.id, [{ type: 'text', text: 'Queued question' }])
       query.emit(result(query.sessionId))
-      await vi.waitFor(() => expect(promptCount).toBe(2))
-      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      await waitFor(() => expect(promptCount).toBe(2))
+      await waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
       expect(await turnEnds()).toHaveLength(2)
 
       // When the background subagent finishes and Claude Code reports back with text, turn_end is written.
@@ -4061,9 +4068,9 @@ describe('agent-started turns and empty turn_end deduplication', () => {
         system(query.sessionId, { subtype: 'init' }),
         assistant(query.sessionId, 'msg_done', 'Background work finished.'),
       )
-      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('running'))
+      await waitFor(() => expect(sessions.summary(created.id).status).toBe('running'))
       query.finish()
-      await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+      await waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
 
       expect(await turnEnds()).toHaveLength(3)
       expect(sessions.summary(created.id).stillRunning).toBeNull()
@@ -4084,7 +4091,7 @@ describe('agent-started turns and empty turn_end deduplication', () => {
 
     // 1. User-initiated turn with zero agent output still records turn_end.
     await sessions.prompt(created.id, [{ type: 'text', text: 'Ping' }])
-    await vi.waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
+    await waitFor(() => expect(sessions.summary(created.id).status).toBe('ready'))
     expect(await turnEnds()).toHaveLength(1)
 
     const target = harness.targets.get('acp-1')!
@@ -4465,7 +4472,7 @@ describe('openNew start option guards', () => {
       options: { model: 'custom-provider/my-model' },
       prompt: [{ type: 'text', text: 'Do not fall back silently' }],
     })
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       const snap = await sessions.snapshot(held.id)
       expect(snap?.session.status).toBe('ready')
       expect(snap?.session.queuePaused).toBe(true)
@@ -4485,7 +4492,7 @@ describe('openNew start option guards', () => {
       options: { model: 'custom-provider/my-model', effort: 'high' },
       prompt: [{ type: 'text', text: 'Run on custom model' }],
     })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(prompt).toHaveBeenCalledTimes(1)
     })
     const sentSnap = await sessions.snapshot(sent.id)
@@ -4602,8 +4609,8 @@ describe('next-message suggestion clearing on send (#2903)', () => {
       prompt: [{ type: 'text', text: 'First turn' }],
     })
     sessions.watch(created.id, 'win-1')
-    await vi.waitFor(() => expect(promptCalls).toBe(1))
-    await vi.waitFor(async () =>
+    await waitFor(() => expect(promptCalls).toBe(1))
+    await waitFor(async () =>
       expect((await sessions.snapshot(created.id))?.session.status).toBe('ready'),
     )
 
@@ -4614,7 +4621,7 @@ describe('next-message suggestion clearing on send (#2903)', () => {
       patches: [{ op: 'session.update', changes: { suggestion: first } }],
       effects: [],
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.snapshot(created.id))?.session.suggestion).toEqual(first),
     )
     // Release the live session so the next send revives from stored history without memory-only suggestion.
@@ -4631,8 +4638,8 @@ describe('next-message suggestion clearing on send (#2903)', () => {
 
     // Sending on the revived session still explicitly emits `suggestion: null` on turn start.
     await sessions.queue(created.id, [{ type: 'text', text: 'Run tests' }])
-    await vi.waitFor(() => expect(promptCalls).toBe(2))
-    await vi.waitFor(() =>
+    await waitFor(() => expect(promptCalls).toBe(2))
+    await waitFor(() =>
       expect(
         batches.some(
           (batch) =>
@@ -4648,7 +4655,7 @@ describe('next-message suggestion clearing on send (#2903)', () => {
     )
 
     // After Turn 2 finishes, a new suggestion arrives and is exposed cleanly.
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.snapshot(created.id))?.session.status).toBe('ready'),
     )
     const next = { id: 'suggestion-2', text: 'Open a pull request' }
@@ -4656,7 +4663,7 @@ describe('next-message suggestion clearing on send (#2903)', () => {
       patches: [{ op: 'session.update', changes: { suggestion: next } }],
       effects: [],
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.snapshot(created.id))?.session.suggestion).toEqual(next),
     )
   })
@@ -4800,15 +4807,15 @@ describe('next-message suggestion clearing on send (#2903)', () => {
         projectPath: repo,
         prompt: [{ type: 'text', text: 'First question' }],
       })
-      await vi.waitFor(async () =>
+      await waitFor(async () =>
         expect((await sessions.snapshot(created.id))?.session.status).toBe('ready'),
       )
       expect(await sessions.lastReply(created.id)).toBe('Turn 1 final reply')
 
       // Turn 2 executes only a tool call: live and stored DB reads must not leak Turn 1's reply.
       await sessions.queue(created.id, [{ type: 'text', text: 'Second question' }])
-      await vi.waitFor(() => expect(turn).toBe(2))
-      await vi.waitFor(async () =>
+      await waitFor(() => expect(turn).toBe(2))
+      await waitFor(async () =>
         expect((await sessions.snapshot(created.id))?.session.status).toBe('ready'),
       )
       expect(await sessions.lastReply(created.id)).toBeNull()
@@ -4817,8 +4824,8 @@ describe('next-message suggestion clearing on send (#2903)', () => {
 
       // Turn 3 runs a tool and emits a final reply: both live and stored DB paths return it.
       await sessions.queue(created.id, [{ type: 'text', text: 'Third question' }])
-      await vi.waitFor(() => expect(turn).toBe(3))
-      await vi.waitFor(async () =>
+      await waitFor(() => expect(turn).toBe(3))
+      await waitFor(async () =>
         expect((await sessions.snapshot(created.id))?.session.status).toBe('ready'),
       )
       expect(await sessions.lastReply(created.id)).toBe('Turn 3 final reply')
@@ -4962,7 +4969,7 @@ describe('SessionManager.setConfigOption serialization', () => {
     const first = sessions.setConfigOption(prep.id, 'thought_level', 'high')
     const second = sessions.setConfigOption(prep.id, 'mode', 'dangerously-skip-permissions')
 
-    await vi.waitFor(() => expect(firstInFlight).toBe(true))
+    await waitFor(() => expect(firstInFlight).toBe(true))
     // The second mutation must stay queued until the first completes.
     expect(events).toEqual(['start:thought_level=high'])
 
@@ -5055,7 +5062,7 @@ describe('SessionManager.setConfigOption serialization', () => {
     const failed = sessions.setConfigOption(prep.id, 'thought_level', 'high')
     const next = sessions.setConfigOption(prep.id, 'mode', 'dangerously-skip-permissions')
 
-    await vi.waitFor(() => expect(releaseFailure).not.toBeNull())
+    await waitFor(() => expect(releaseFailure).not.toBeNull())
     releaseFailure!()
 
     await expect(failed).rejects.toThrow(/temporary failure/)
@@ -5256,7 +5263,7 @@ describe('SessionManager.setConfigOption serialization', () => {
       },
       'win-1',
     )
-    await vi.waitFor(() => expect(sent.some((item) => item.method === 'prompt')).toBe(true))
+    await waitFor(() => expect(sent.some((item) => item.method === 'prompt')).toBe(true))
     expect(created.id).toBe(prep.id)
     expect(sent.find((item) => item.method === 'prompt')?.params.sessionId).toBe('agy-4')
 
@@ -5503,7 +5510,7 @@ describe('SessionManager.setConfigOption serialization', () => {
         options: { model: 'gemini-4-hydrogen', thought_level: 'medium' },
         prompt: [{ type: 'text', text: 'first turn' }],
       })
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         const snap = await sessions.snapshot(created.id)
         expect(snap?.session.status).toBe('ready')
       })
@@ -5676,7 +5683,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
       report: false,
     })
 
-    await vi.waitFor(() => expect(fake.prompted).toContain('acp-2'))
+    await waitFor(() => expect(fake.prompted).toContain('acp-2'))
     expect(sessions.firstHeld(startedId)).toBe(false)
     expect((await sessions.toolMode(startedId))?.id).toBe('acceptEdits')
     const snap = await sessions.open(startedId)
@@ -5709,7 +5716,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
       report: false,
     })
 
-    await vi.waitFor(() => expect(fake.prompted).toContain('acp-2'))
+    await waitFor(() => expect(fake.prompted).toContain('acp-2'))
     expect(sessions.firstHeld(startedId)).toBe(false)
     expect((await sessions.toolMode(startedId))?.id).toBe('acceptEdits')
     const snap = await sessions.open(startedId)
@@ -5742,7 +5749,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
       report: false,
     })
 
-    await vi.waitFor(() => expect(fake.prompted).toContain('acp-2'))
+    await waitFor(() => expect(fake.prompted).toContain('acp-2'))
     expect(sessions.firstHeld(startedId)).toBe(false)
     expect((await sessions.toolMode(startedId))?.id).toBe('read-only')
   })
@@ -5946,7 +5953,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
         'bypassPermissions',
       )
       await sessions.flush()
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const stored = db.load(claudeChild)
         expect(stored?.session.config.find((o) => o.id === 'mode')?.value).toBe('bypassPermissions')
       })
@@ -5995,7 +6002,7 @@ describe('started-session permission ceiling and applyStartedMode ordering', () 
       // Resuming a closed Full access Antigravity child preserves fullAccess: true.
       await sessions.close(agyChild)
       await sessions.sendFromTool(agyChild, 'Follow up', undefined, false)
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(resumeCalls.find((c) => c.agentId === 'antigravity')?.fullAccess).toBe(true),
       )
 
@@ -6513,7 +6520,7 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
       const childBThread = childBSnap.session.acpSessionId
       const parentThread = (await sessions.open(parent.id)).session.acpSessionId
 
-      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+      await waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
       server.notify('turn/started', { threadId: childAThread, turn: codexTurn('turn-a') })
       server.notify('turn/started', { threadId: childBThread, turn: codexTurn('turn-b') })
 
@@ -6544,7 +6551,7 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
           },
         ],
       })
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         const snap = await sessions.open(childAId)
         expect(snap.session.status).toBe('awaiting_permission')
         const pendingEntries = snap.entries.filter(
@@ -6588,7 +6595,7 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
       server.notify('thread/started', {
         thread: { ...threadResponse('native-sub-1').thread, parentThreadId: parentThread },
       })
-      await vi.waitFor(() =>
+      await waitFor(() =>
         expect(
           sessions.list().some((s) => s.origin === 'subagent' && s.parentId === parent.id),
         ).toBe(true),
@@ -6612,7 +6619,7 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
         cwd: '/repo',
         commandActions: [{ type: 'unknown', command: 'echo b' }],
       })
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         expect((await sessions.open(nativeSub.id)).session.status).toBe('awaiting_permission')
         expect((await sessions.open(childBId)).session.status).toBe('awaiting_permission')
       })
@@ -7093,7 +7100,7 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
 
       const readSnap = await sessions.open(readSession.id)
       const readThread = readSnap.session.acpSessionId
-      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
+      await waitFor(() => expect(server.sent('turn/start')).toHaveLength(1))
       server.notify('turn/started', { threadId: readThread, turn: codexTurn('turn-read') })
 
       // Command execution exceeds 'read' scope -> must pause for user approval, never auto-approve.
@@ -7105,7 +7112,7 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
         cwd: '/repo',
         commandActions: [{ type: 'unknown', command: 'rm -rf /tmp/x' }],
       })
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         const snap = await sessions.open(readSession.id)
         expect(snap.session.status).toBe('awaiting_permission')
         expect(sessions.summary(readSession.id).permissionCount).toBe(1)
@@ -7140,7 +7147,7 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
 
       const cmdSnap = await sessions.open(cmdSession.id)
       const cmdThread = cmdSnap.session.acpSessionId
-      await vi.waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
+      await waitFor(() => expect(server.sent('turn/start')).toHaveLength(2))
       server.notify('turn/started', { threadId: cmdThread, turn: codexTurn('turn-cmd') })
 
       const inProjectCmd = server.request('item/commandExecution/requestApproval', {
@@ -7228,7 +7235,7 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
       expect.objectContaining({ botContext: preambleText }),
     )
     await ownSessions.queue(ownId, [{ type: 'text', text: '1' }])
-    await vi.waitFor(() => expect(ownPrompts).toHaveLength(1))
+    await waitFor(() => expect(ownPrompts).toHaveLength(1))
     expect(ownPrompts[0]).toEqual([{ type: 'text', text: '1' }])
     const ownSnap1 = await ownSessions.open(ownId)
     expect(ownSnap1.entries.filter((e) => e.kind === 'user').map((e) => e.content)).toEqual([
@@ -7239,7 +7246,7 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
     preambleText = '<kettu-bot-context>\nVersion 2\n</kettu-bot-context>'
     ownSessions.markBotContextDirty(ownId)
     await ownSessions.queue(ownId, [{ type: 'text', text: '2' }])
-    await vi.waitFor(() => expect(ownPrompts).toHaveLength(2))
+    await waitFor(() => expect(ownPrompts).toHaveLength(2))
     expect(ownPrompts[1]).toEqual([
       { type: 'text', text: `${preambleText}\n\n` },
       { type: 'text', text: '2' },
@@ -7326,7 +7333,7 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
       title: 'Dev Manager',
     })
     await plainSessions.queue(plainId, [{ type: 'text', text: 'hello' }])
-    await vi.waitFor(() => expect(plainPrompts).toHaveLength(1))
+    await waitFor(() => expect(plainPrompts).toHaveLength(1))
     expect(plainPrompts[0]).toEqual([
       { type: 'text', text: `${preambleText}\n\n` },
       { type: 'text', text: 'hello' },
@@ -7338,7 +7345,7 @@ describe('SessionManager remote Bot work scope and metadata (#3112)', () => {
 
     // Second turn does not resend the bot context prefix.
     await plainSessions.queue(plainId, [{ type: 'text', text: 'follow up' }])
-    await vi.waitFor(() => expect(plainPrompts).toHaveLength(2))
+    await waitFor(() => expect(plainPrompts).toHaveLength(2))
     expect(plainPrompts[1]).toEqual([{ type: 'text', text: 'follow up' }])
   })
 
@@ -7711,7 +7718,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     const modern = agyHarness({ version: '1.5.18' })
     await modern.sessions.load()
     await modern.sessions.create({ agentId: 'antigravity', projectPath: repo })
-    await vi.waitFor(() => expect(modern.mcpCalls.length).toBeGreaterThanOrEqual(2))
+    await waitFor(() => expect(modern.mcpCalls.length).toBeGreaterThanOrEqual(2))
     expect(modern.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'marker', plan: false })
     expect(modern.mcpCalls).toContainEqual({ kind: 'guide', suggests: 'marker', plan: false })
 
@@ -7719,7 +7726,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     const older = agyHarness({ version: '1.5.17' })
     await older.sessions.load()
     await older.sessions.create({ agentId: 'antigravity', projectPath: repo })
-    await vi.waitFor(() => expect(older.mcpCalls.length).toBeGreaterThanOrEqual(2))
+    await waitFor(() => expect(older.mcpCalls.length).toBeGreaterThanOrEqual(2))
     expect(older.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'marker', plan: true })
     expect(older.mcpCalls).toContainEqual({ kind: 'guide', suggests: 'marker', plan: true })
 
@@ -7727,14 +7734,14 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     const unknown = agyHarness({ version: null })
     await unknown.sessions.load()
     await unknown.sessions.create({ agentId: 'antigravity', projectPath: repo })
-    await vi.waitFor(() => expect(unknown.mcpCalls.length).toBeGreaterThanOrEqual(2))
+    await waitFor(() => expect(unknown.mcpCalls.length).toBeGreaterThanOrEqual(2))
     expect(unknown.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'marker', plan: true })
 
     // Non-Antigravity agent -> plan=true regardless of version
     const claude = agyHarness({ version: '2.0.0', agentId: 'claude-code' })
     await claude.sessions.load()
     await claude.sessions.create({ agentId: 'claude-code', projectPath: repo })
-    await vi.waitFor(() => expect(claude.mcpCalls.length).toBeGreaterThanOrEqual(1))
+    await waitFor(() => expect(claude.mcpCalls.length).toBeGreaterThanOrEqual(1))
     expect(claude.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'none', plan: true })
   })
 
@@ -7747,7 +7754,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     const toolRun = agyHarness({ version: '1.5.18' })
     await toolRun.sessions.load()
     const toolSession = await toolRun.sessions.create({ agentId: 'antigravity', projectPath: repo })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await toolRun.sessions.snapshot(toolSession.id)).session.status).toBe('ready'),
     )
     expect(toolRun.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'tool', plan: false })
@@ -7766,7 +7773,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     ).closeAll([savedTool!], true)
     toolRun.mcpCalls.length = 0
     await toolRun.sessions.queue(toolSession.id, [{ type: 'text', text: 'Continue' }])
-    await vi.waitFor(() => expect(toolRun.mcpCalls.length).toBeGreaterThanOrEqual(1))
+    await waitFor(() => expect(toolRun.mcpCalls.length).toBeGreaterThanOrEqual(1))
     expect(toolRun.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'tool', plan: false })
 
     // KETTU_AGY_SUGGEST=off pins 'off' and requests no suggestions.
@@ -7774,7 +7781,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     const offRun = agyHarness({ version: '1.5.18' })
     await offRun.sessions.load()
     const offSession = await offRun.sessions.create({ agentId: 'antigravity', projectPath: repo })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await offRun.sessions.snapshot(offSession.id)).session.status).toBe('ready'),
     )
     expect(offRun.mcpCalls).toContainEqual({ kind: 'servers', suggests: 'none', plan: false })
@@ -7804,7 +7811,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       projectPath: repo,
       prompt: [{ type: 'text', text: 'Turn 1 secret user prompt' }],
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       // Huli: a suggestion is Kite's `PromptSuggestion`, with an id of its own.
       expect((await run.sessions.snapshot(created.id)).session.suggestion?.text).toBe(
         secretSuggestion,
@@ -7814,18 +7821,18 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
 
     // Turn 2: miss
     await run.sessions.queue(created.id, [{ type: 'text', text: 'Turn 2' }])
-    await vi.waitFor(() => expect(run.sessions.markerSuggestionCounts.miss).toBe(1))
+    await waitFor(() => expect(run.sessions.markerSuggestionCounts.miss).toBe(1))
     expect((await run.sessions.snapshot(created.id)).session.suggestion).toBeNull()
 
     // Turn 3: malformed
     await run.sessions.queue(created.id, [{ type: 'text', text: 'Turn 3' }])
-    await vi.waitFor(() => expect(run.sessions.markerSuggestionCounts.malformed).toBe(1))
+    await waitFor(() => expect(run.sessions.markerSuggestionCounts.malformed).toBe(1))
     expect((await run.sessions.snapshot(created.id)).session.suggestion).toBeNull()
 
     // Turn 4: cancelled turn neither sets suggestion nor increments counters.
     await run.sessions.queue(created.id, [{ type: 'text', text: 'Turn 4' }])
-    await vi.waitFor(() => expect(run.promptCount()).toBe(4))
-    await vi.waitFor(async () =>
+    await waitFor(() => expect(run.promptCount()).toBe(4))
+    await waitFor(async () =>
       expect((await run.sessions.snapshot(created.id)).session.status).toBe('ready'),
     )
     expect((await run.sessions.snapshot(created.id)).session.suggestion).toBeNull()
@@ -7857,8 +7864,8 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       projectPath: repo,
       prompt: [{ type: 'text', text: 'Draft a plan' }],
     })
-    await vi.waitFor(() => expect(planRun.promptCount()).toBe(1))
-    await vi.waitFor(async () =>
+    await waitFor(() => expect(planRun.promptCount()).toBe(1))
+    await waitFor(async () =>
       expect((await planRun.sessions.snapshot(created.id)).session.status).toBe('ready'),
     )
     expect((await planRun.sessions.snapshot(created.id)).session.suggestion).toBeNull()
@@ -7994,7 +8001,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       projectPath: repo,
       prompt: [{ type: 'text', text: 'Check the tests' }],
     })
-    await vi.waitFor(() => expect(removedFork).toBe(true))
+    await waitFor(() => expect(removedFork).toBe(true))
     expect(collectedPrompt).toContain('You are in a side conversation, not the main thread.')
     expect((await sessions.snapshot(created.id)).session.suggestion ?? null).toBeNull()
   })
@@ -8092,7 +8099,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       projectPath: repo,
       prompt: [{ type: 'text', text: 'Run checks' }],
     })
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(
         diagnostics
           .logEntries()
@@ -8118,7 +8125,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     // 2. Suggestion fork auth_required error also degrades silently without marking agent auth_required.
     forkMode = 'auth'
     await sessions.prompt(created.id, [{ type: 'text', text: 'Second turn' }])
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(
         diagnostics
           .logEntries()
@@ -8138,7 +8145,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     forkMode = 'hang'
     const logCountBeforeHang = diagnostics.logEntries().length
     await sessions.prompt(created.id, [{ type: 'text', text: 'Third turn' }])
-    await vi.waitFor(() => expect(forkSignals).toHaveLength(3))
+    await waitFor(() => expect(forkSignals).toHaveLength(3))
     const hungSignal = forkSignals[2]
     expect(hungSignal?.aborted).toBe(false)
     forkMode = 'timeout'
@@ -8146,7 +8153,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     expect(hungSignal?.aborted).toBe(true)
     // Late resolution of the cancelled fork is cleaned up silently.
     releaseHungFork.resolve?.({ sessionId: 'late-suggest-fork', config: [] })
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(connection.removeHidden).toHaveBeenCalledWith(
         'late-suggest-fork',
         expect.any(Function),
@@ -8282,7 +8289,7 @@ describe('missing-session recovery boundaries', () => {
     )
     await sessions.load()
     await sessions.queue('moved-config', [{ type: 'text', text: 'Continue' }])
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.snapshot('moved-config')).session.status).toBe('failed'),
     )
     expect(newSession).not.toHaveBeenCalled()
@@ -8464,7 +8471,7 @@ describe('in-place failure notice upgrade', () => {
     })
     const sid = created.id
 
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       const snap = await sessions.open(sid)
       expect(snap.session.status).toBe('ready')
       const notices = snap.entries.filter((e) => e.kind === 'notice')
@@ -8479,7 +8486,7 @@ describe('in-place failure notice upgrade', () => {
 
     nextMessage = 'Your AI credits balance is too low to continue.'
     await sessions.prompt(sid, [{ type: 'text', text: 'second try' }])
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       const snap = await sessions.open(sid)
       expect(snap.session.status).toBe('ready')
       const notices = snap.entries.filter((e) => e.kind === 'notice')
@@ -8700,7 +8707,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
     await sessions.load()
 
     await sessions.retry('sess-paged-retry')
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(promptCalls).toHaveLength(1)
     })
     expect(promptCalls[0]).toEqual([{ type: 'text', text: 'Retry this long turn' }])
@@ -8830,7 +8837,7 @@ describe('sessions.retry error recovery and subagent guard', () => {
     await sessions.load()
 
     await sessions.retry('sess-wakeup-retry')
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(promptCalls).toHaveLength(1)
     })
     expect(promptCalls[0]).toEqual([
@@ -9027,14 +9034,14 @@ describe('compaction and context synchronization', () => {
       prompt: [{ type: 'text', text: 'step 1' }],
     })
     sessions.show([created.id], 'port-1')
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       const snap = await sessions.open(created.id)
       expect(snap.session.status).toBe('ready')
       expect(snap.session.context?.breakdown?.used).toBe(50_000)
     })
 
     await sessions.prompt(created.id, [{ type: 'text', text: 'step 2' }])
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       const snap = await sessions.open(created.id)
       expect(snap.session.status).toBe('ready')
       expect(snap.session.usage).toMatchObject({ used: 84_500, size: 512_000 })
@@ -9042,7 +9049,7 @@ describe('compaction and context synchronization', () => {
     })
 
     await sessions.prompt(created.id, [{ type: 'text', text: '/compact' }])
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       const snap = await sessions.open(created.id)
       expect(snap.session.status).toBe('ready')
       expect(snap.session.usage).toMatchObject({ used: 0, size: 512_000, pending: true })
@@ -9205,7 +9212,7 @@ describe('compaction and context synchronization', () => {
       prompt: [{ type: 'text', text: 'step 1' }],
     })
     sessions.show([created.id], 'port-1')
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       const snap = await sessions.open(created.id)
       expect(snap.session.status).toBe('ready')
       expect(snap.session.context?.breakdown?.used).toBe(50_000)
@@ -9215,7 +9222,7 @@ describe('compaction and context synchronization', () => {
     diskBreakdown = makeBreakdown(55_000)
     holdFirstContextRead = true
     const slowRead = sessions.context(created.id, true)
-    await vi.waitFor(() => expect(resolveSlowRead).not.toBeNull())
+    await waitFor(() => expect(resolveSlowRead).not.toBeNull())
     registeredTarget!.apply({
       patches: [
         {
@@ -9651,7 +9658,7 @@ describe('Codex missing speed option and child sub-session auto-start (#3399)', 
       projectPath: repo,
       prompt: [{ type: 'text', text: 'Start parent' }],
     })
-    await vi.waitFor(() => expect(fake.prompted).toContain('codex-1'))
+    await waitFor(() => expect(fake.prompted).toContain('codex-1'))
     expect((await sessions.open(parent.id)).session.queuePaused).toBe(false)
 
     // Parent spawns a child sub-session via startFromTool; it must auto-start immediately.
@@ -9660,7 +9667,7 @@ describe('Codex missing speed option and child sub-session auto-start (#3399)', 
       options: sessions.carriedOptions(parent.id, 'codex'),
       report: false,
     })
-    await vi.waitFor(() => expect(fake.prompted).toContain('codex-2'))
+    await waitFor(() => expect(fake.prompted).toContain('codex-2'))
     expect(sessions.firstHeld(childId)).toBe(false)
     const childSnap = await sessions.open(childId)
     expect(childSnap.session.queuePaused).toBe(false)
@@ -9780,7 +9787,7 @@ describe('Codex missing speed option and child sub-session auto-start (#3399)', 
       options: sessions.carriedOptions(parent.id, 'codex'),
       report: false,
     })
-    await vi.waitFor(() => expect(prompted).toContain('codex-2'))
+    await waitFor(() => expect(prompted).toContain('codex-2'))
     expect(sessions.firstHeld(childId)).toBe(false)
     expect((await sessions.open(childId)).session.queuePaused).toBe(false)
   })
@@ -10064,7 +10071,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       projectPath: repo,
       prompt: [{ type: 'text', text: 'hello' }],
     })
-    await vi.waitFor(async () => {
+    await waitFor(async () => {
       const snap = await sessions.snapshot(created.id)
       expect(snap?.session.status).toBe('ready')
     })
@@ -10093,7 +10100,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       failPrompt: (error: Error) => heldPrompts.shift()?.reject(error),
       takeHeldPrompt: () => heldPrompts.shift() ?? null,
       waitForHeldPrompt: (minCount = 1) =>
-        vi.waitFor(() => expect(heldPrompts.length).toBeGreaterThanOrEqual(minCount)),
+        waitFor(() => expect(heldPrompts.length).toBeGreaterThanOrEqual(minCount)),
       finishClose: () => resolveClose?.(),
       hasPendingClose: () => resolveClose !== null,
       cleanup: async () => {
@@ -10111,7 +10118,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
     try {
       fx.holdPrompt()
       await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'run command' }])
-      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+      await waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
 
       const permAnswer = fx.client().request(methods.client.session.requestPermission, {
         sessionId: fx.acpSessionId,
@@ -10129,7 +10136,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
           { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
         ],
       })
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe(
           'awaiting_permission',
         )
@@ -10147,7 +10154,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
 
       // Once the turn ends, agy restarts with the full-access flag.
       fx.finishPrompt('end_turn')
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         const snap = await fx.sessions.snapshot(fx.sessionId)
         expect(snap?.session.status).toBe('ready')
         expect(snap?.session.config.find((o) => o.id === 'mode')?.value).toBe(AGY_FULL)
@@ -10175,7 +10182,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
 
       fx.sessions.browserOriginSettled(7, 'session')
       fx.finishPrompt('end_turn')
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
       })
 
@@ -10196,7 +10203,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       // 1. Entering Full access during ask_question must reject with busy instead of deadlocking.
       fx.holdPrompt()
       await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'ask me' }])
-      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+      await waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
 
       const questionAnswer = fx.client().request(methods.client.elicitation.create, {
         sessionId: fx.acpSessionId,
@@ -10217,7 +10224,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
           },
         },
       })
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe(
           'awaiting_permission',
         )
@@ -10242,7 +10249,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       })
       expect(await questionAnswer).toEqual({ action: 'accept', content: { q1: 'main' } })
       fx.finishPrompt('end_turn')
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
       })
 
@@ -10269,7 +10276,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
           },
         },
       })
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe(
           'awaiting_permission',
         )
@@ -10288,7 +10295,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       })
       await questionAnswer2
       fx.finishPrompt('end_turn')
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
       })
 
@@ -10305,7 +10312,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       ).rejects.toMatchObject({ name: 'HostError', code: 'busy' })
       fx.sessions.browserOriginSettled(9, 'session')
       fx.finishPrompt('end_turn')
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
       })
     } finally {
@@ -10327,7 +10334,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       // 1. Persistent daemon background command (`stillRunning.commands > 0`).
       fx.holdPrompt()
       await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'start server' }])
-      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+      await waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
       await fx.client().notify(methods.client.session.update, {
         sessionId: fx.acpSessionId,
         update: {
@@ -10346,7 +10353,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
         },
       })
       fx.finishPrompt('end_turn')
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
         expect(summary?.status).toBe('ready')
         expect(summary?.stillRunning?.commands).toBe(1)
@@ -10368,7 +10375,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
           status: 'failed',
         },
       })
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
         expect(summary?.stillRunning).toBeNull()
       })
@@ -10398,7 +10405,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
         },
       })
       fx.finishPrompt('end_turn')
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
         expect(summary?.status).toBe('ready')
         expect(summary?.stillRunning?.scheduled).toBe(1)
@@ -10426,7 +10433,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
         },
       })
       fx.finishPrompt('end_turn')
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
         expect(summary?.status).toBe('ready')
         expect(summary?.stillRunning).toBeNull()
@@ -10462,7 +10469,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
         },
       })
       fx.finishPrompt('end_turn')
-      await vi.waitFor(
+      await waitFor(
         () => {
           const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
           expect(summary?.status).toBe('ready')
@@ -10476,7 +10483,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       ).rejects.toMatchObject({ name: 'HostError', code: 'busy' })
 
       subagents = [{ ...subagents[0]!, status: 'CASCADE_RUN_STATUS_IDLE' }]
-      await vi.waitFor(
+      await waitFor(
         () => {
           const summary = fx.sessions.list().find((s) => s.id === fx.sessionId)
           expect(summary?.stillRunning).toBeNull()
@@ -10498,7 +10505,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       fx.holdPrompt()
       fx.holdClose()
       await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'stuck turn' }])
-      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+      await waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
 
       // Queue a pending Full access switch while the turn is running.
       await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
@@ -10512,7 +10519,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       await fx.sessions.cancel(fx.sessionId)
 
       // Wait for the 60ms cancel fallback to trigger detachStale and end the turn.
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         const snap = await fx.sessions.snapshot(fx.sessionId)
         expect(snap?.session.status).toBe('ready')
         expect(fx.hasPendingClose()).toBe(true)
@@ -10548,7 +10555,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'stuck turn 2' }])
       await fx.waitForHeldPrompt()
       await fx.sessions.cancel(fx.sessionId)
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         const snap = await fx.sessions.snapshot(fx.sessionId)
         expect(snap?.session.status).toBe('ready')
         expect(fx.sent.filter((m) => m.method === 'close')).toHaveLength(2)
@@ -10571,7 +10578,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       fx.setIgnoreCancel(true)
       fx.holdPrompt()
       await fx.sessions.prompt(fx.sessionId, [{ type: 'text', text: 'slow stop' }])
-      await vi.waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
+      await waitFor(() => expect(fx.sent.map((m) => m.method)).toEqual(['prompt']))
 
       // Queue Full access before clicking Stop, then trigger an ask_question mid-turn.
       await fx.sessions.setConfigOption(fx.sessionId, 'mode', AGY_FULL)
@@ -10591,7 +10598,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
           },
         },
       })
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe(
           'awaiting_permission',
         )
@@ -10612,7 +10619,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
       ).rejects.toMatchObject({ name: 'HostError', code: 'busy' })
 
       fx.finishPrompt('cancelled')
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         expect((await fx.sessions.snapshot(fx.sessionId))?.session.status).toBe('ready')
       })
 
@@ -10936,7 +10943,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
         prompt: [{ type: 'text', text: 'Hello' }],
       })
       expect((await sessions.toolMode(agyWithPrompt.id))?.id).toBe('default')
-      await vi.waitFor(() => expect(prompted.length).toBeGreaterThan(0))
+      await waitFor(() => expect(prompted.length).toBeGreaterThan(0))
       const agySnap = await sessions.open(agyWithPrompt.id)
       expect(agySnap.session.queuePaused).toBe(false)
 
@@ -11191,7 +11198,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       task: { taskId: 't-1', stepId: 'design', roundId: 'r-1' },
     })
 
-    await vi.waitFor(() => expect(turnEnded).toHaveBeenCalledTimes(1))
+    await waitFor(() => expect(turnEnded).toHaveBeenCalledTimes(1))
     expect(sessions.usesStructuredReport(summary.id)).toBe(true)
     expect(sentPrompts).toEqual(['Structured fallback prompt with kettu-step-report'])
     expect(turnEnded).toHaveBeenCalledWith(
@@ -11223,7 +11230,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       options: {},
       report: false,
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.toolMode(fullChildId))?.id).toBe('bypassPermissions'),
     )
 
@@ -11236,9 +11243,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       options: {},
       report: false,
     })
-    await vi.waitFor(async () =>
-      expect((await sessions.toolMode(plannedChildId))?.id).toBe('default'),
-    )
+    await waitFor(async () => expect((await sessions.toolMode(plannedChildId))?.id).toBe('default'))
 
     await sessions.flush()
     await optionsStore.flush()
@@ -11261,7 +11266,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       title: 'Full step',
       task: { taskId: 'task-1', stepId: 's1', roundId: 'r1' },
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.toolMode(fullStep.id))?.id).toBe('bypassPermissions'),
     )
 
@@ -11271,7 +11276,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       options: {},
       report: false,
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.toolMode(childOfFull))?.id).toBe('agent-full-access'),
     )
 
@@ -11287,7 +11292,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       title: 'Edit step',
       task: { taskId: 'task-2', stepId: 's1', roundId: 'r1' },
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.toolMode(editStep.id))?.id).toBe('acceptEdits'),
     )
 
@@ -11298,7 +11303,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       options: {},
       report: false,
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.toolMode(childOfEdit))?.id).toBe('acceptEdits'),
     )
 
@@ -11323,7 +11328,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       permissionMode: 'full-access',
       allowSubsessions: true,
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.toolMode(fullRoutine.id))?.id).toBe('bypassPermissions'),
     )
     expect(sessions.sessionInfo(fullRoutine.id)?.routineAllowSubsessions).toBe(true)
@@ -11334,7 +11339,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       options: {},
       report: false,
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.toolMode(routineChild))?.id).toBe('agent-full-access'),
     )
 
@@ -11351,7 +11356,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       permissionMode: null,
       allowSubsessions: true,
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.toolMode(scopedRoutine.id))?.id).toBe('default'),
     )
 
@@ -11362,7 +11367,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       options: {},
       report: false,
     })
-    await vi.waitFor(async () => expect((await sessions.toolMode(scopedChild))?.id).toBe('default'))
+    await waitFor(async () => expect((await sessions.toolMode(scopedChild))?.id).toBe('default'))
 
     await sessions.flush()
     await optionsStore.flush()
@@ -11393,7 +11398,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
         sourceKind: 'main',
       },
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.toolMode(ownerWork.sessionId))?.id).toBe('bypassPermissions'),
     )
 
@@ -11403,7 +11408,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       options: {},
       report: false,
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.toolMode(ownerChild))?.id).toBe('agent-full-access'),
     )
 
@@ -11427,7 +11432,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
         sourceKind: 'channel',
       },
     })
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.toolMode(externalWork.sessionId))?.id).toBe('default'),
     )
 
@@ -11438,9 +11443,7 @@ describe('sub-session permission inheritance and per-agent mode memory (#3400)',
       options: {},
       report: false,
     })
-    await vi.waitFor(async () =>
-      expect((await sessions.toolMode(externalChild))?.id).toBe('default'),
-    )
+    await waitFor(async () => expect((await sessions.toolMode(externalChild))?.id).toBe('default'))
 
     await sessions.flush()
     await optionsStore.flush()
@@ -11623,7 +11626,7 @@ describe('stop_session cascade teardown (#3505)', () => {
       options: {},
       report: true,
     })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(fx.sessions.sessionInfo(childId)?.status).toBe('running')
       expect(fx.activePrompts.size).toBe(1)
     })
@@ -11733,7 +11736,7 @@ describe('stop_session cascade teardown (#3505)', () => {
       options: {},
       report: false,
     })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(fx.sessions.sessionInfo(childId)?.status).toBe('running')
       expect(fx.activePrompts.size).toBe(1)
     })
@@ -11763,7 +11766,7 @@ describe('stop_session cascade teardown (#3505)', () => {
       prompt: [{ type: 'text', text: 'Grandchild work' }],
       title: 'Grandchild worker',
     })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(fx.sessions.sessionInfo(grandchild.id)?.status).toBe('running')
       expect(fx.activePrompts.size).toBe(2)
     })
@@ -11823,7 +11826,7 @@ describe('stop_session cascade teardown (#3505)', () => {
       options: {},
       report: false,
     })
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(fx.sessions.sessionInfo(childId)?.status).toBe('running')
       expect(fx.activePrompts.size).toBe(1)
     })
@@ -11881,7 +11884,7 @@ describe('stop_session cascade teardown (#3505)', () => {
       report: false,
     })
 
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(fx.sessions.sessionInfo(childId)?.status).toBe('running')
       expect(fx.sessions.sessionInfo(unrelated.id)?.status).toBe('running')
       expect(fx.sessions.sessionInfo(siblingId)?.status).toBe('running')
@@ -11954,7 +11957,7 @@ describe('stop_session cascade teardown (#3505)', () => {
         worktree: false,
         bot: botRef,
       })
-      await vi.waitFor(() => expect(fx.activePrompts.size).toBe(1))
+      await waitFor(() => expect(fx.activePrompts.size).toBe(1))
       const workAcp = [...fx.activePrompts.keys()][0]!
 
       const childId = await fx.sessions.startFromTool(work.sessionId, {
@@ -11962,26 +11965,26 @@ describe('stop_session cascade teardown (#3505)', () => {
         options: {},
         report: true,
       })
-      await vi.waitFor(() => expect(fx.activePrompts.size).toBe(2))
+      await waitFor(() => expect(fx.activePrompts.size).toBe(2))
       const childAcp = [...fx.activePrompts.keys()].find((id) => id !== workAcp)!
 
       // The work session's own turn ends while the session it started still runs.
       fx.activePrompts.get(workAcp)!.resolve({ stopReason: 'end_turn', tokens: null })
       fx.activePrompts.delete(workAcp)
-      await vi.waitFor(() => expect(fx.sessions.summary(work.sessionId).status).toBe('ready'))
+      await waitFor(() => expect(fx.sessions.summary(work.sessionId).status).toBe('ready'))
       expect(fx.sessions.summary(work.sessionId).workPending).toBe(true)
 
       // The started session ends: its report wakes the work session, which is not done meanwhile.
       fx.activePrompts.get(childAcp)!.resolve({ stopReason: 'end_turn', tokens: null })
       fx.activePrompts.delete(childAcp)
-      await vi.waitFor(() => expect(fx.sessions.summary(childId).status).toBe('ready'))
-      await vi.waitFor(() => expect(fx.activePrompts.has(workAcp)).toBe(true))
+      await waitFor(() => expect(fx.sessions.summary(childId).status).toBe('ready'))
+      await waitFor(() => expect(fx.activePrompts.has(workAcp)).toBe(true))
       const woken = fx.sessions.summary(work.sessionId)
       expect(woken.status === 'running' || woken.workPending === true).toBe(true)
 
       fx.activePrompts.get(workAcp)!.resolve({ stopReason: 'end_turn', tokens: null })
       fx.activePrompts.delete(workAcp)
-      await vi.waitFor(() => expect(fx.sessions.summary(work.sessionId).status).toBe('ready'))
+      await waitFor(() => expect(fx.sessions.summary(work.sessionId).status).toBe('ready'))
       expect(fx.sessions.summary(work.sessionId).workPending).toBeUndefined()
     })
 
@@ -11997,7 +12000,7 @@ describe('stop_session cascade teardown (#3505)', () => {
         worktree: false,
         bot: botRef,
       })
-      await vi.waitFor(() => expect(fx.activePrompts.size).toBe(1))
+      await waitFor(() => expect(fx.activePrompts.size).toBe(1))
       const workAcp = [...fx.activePrompts.keys()][0]!
       const target = fx.targets.get(workAcp)!
       const subagent = (state: unknown) =>
@@ -12018,13 +12021,11 @@ describe('stop_session cascade teardown (#3505)', () => {
 
       fx.activePrompts.get(workAcp)!.resolve({ stopReason: 'end_turn', tokens: null })
       fx.activePrompts.delete(workAcp)
-      await vi.waitFor(() => expect(fx.sessions.summary(work.sessionId).status).toBe('ready'))
+      await waitFor(() => expect(fx.sessions.summary(work.sessionId).status).toBe('ready'))
       expect(fx.sessions.summary(work.sessionId).workPending).toBe(true)
 
       subagent({ kind: 'idle', stopReason: 'end_turn', error: null, tokens: null })
-      await vi.waitFor(() =>
-        expect(fx.sessions.summary(work.sessionId).workPending).toBeUndefined(),
-      )
+      await waitFor(() => expect(fx.sessions.summary(work.sessionId).workPending).toBeUndefined())
     })
 
     it('never marks a session outside a Bot', async () => {
@@ -12032,7 +12033,7 @@ describe('stop_session cascade teardown (#3505)', () => {
       const plain = await fx.sessions.create({ agentId: 'codex', projectPath: fx.repo })
       await fx.sessions.open(plain.id)
       await fx.sessions.startFromTool(plain.id, { prompt: 'Side task', options: {}, report: false })
-      await vi.waitFor(() => expect(fx.activePrompts.size).toBe(1))
+      await waitFor(() => expect(fx.activePrompts.size).toBe(1))
       expect(fx.sessions.summary(plain.id).workPending).toBeUndefined()
     })
   })
@@ -12410,7 +12411,7 @@ describe('workflow step permissions and session-scoped always-allow (#3312)', ()
     const { sessions: reloaded } = manager({}, { agents, threads })
     await reloaded.load()
     await reloaded.sendFromKettu(step.id, 'Continue step round 2')
-    await vi.waitFor(() => {
+    await waitFor(() => {
       expect(targets.get(stepSnap.session.acpSessionId!)).toBeDefined()
     })
     const revivedTarget = targets.get(stepSnap.session.acpSessionId!)!
@@ -12629,11 +12630,11 @@ describe('computerRefusal remote & external bot policy', () => {
       },
       'port-phone',
     )
-    await vi.waitFor(() => expect(releaseTurn).not.toBeNull())
+    await waitFor(() => expect(releaseTurn).not.toBeNull())
     expect(sessions.computerRefusal(remoteSess.id)).toBeNull()
     releaseTurn!()
     releaseTurn = null
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.open(remoteSess.id)).session.status).toBe('ready'),
     )
     // 回合结束后应拒绝（无活跃回合）
@@ -12645,11 +12646,11 @@ describe('computerRefusal remote & external bot policy', () => {
       projectPath: repo,
       prompt: [{ type: 'text', text: 'check app' }],
     })
-    await vi.waitFor(() => expect(releaseTurn).not.toBeNull())
+    await waitFor(() => expect(releaseTurn).not.toBeNull())
     expect(sessions.computerRefusal(toolSess.id)).toBeNull()
     releaseTurn!()
     releaseTurn = null
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.open(toolSess.id)).session.status).toBe('ready'),
     )
 
@@ -12668,10 +12669,10 @@ describe('computerRefusal remote & external bot policy', () => {
         sourceKind: 'channel',
       },
     })
-    await vi.waitFor(() => expect(releaseTurn).not.toBeNull())
+    await waitFor(() => expect(releaseTurn).not.toBeNull())
     expect(sessions.computerRefusal(extSess.id)).toContain('external untrusted channels')
     releaseTurn!()
-    await vi.waitFor(async () =>
+    await waitFor(async () =>
       expect((await sessions.open(extSess.id)).session.status).toBe('ready'),
     )
   })
@@ -12853,7 +12854,7 @@ describe('implicit adoption of in-flight prepared sessions (#3736)', () => {
 
     // Start preparing in the background (still blocked inside newSession).
     const preparePromise = sessions.prepare({ agentId: 'claude-code', projectPath: repo }, 'win-1')
-    await vi.waitFor(() => expect(releaseNewSession).not.toBeNull())
+    await waitFor(() => expect(releaseNewSession).not.toBeNull())
 
     // User clicks Send on the same port before prepare has answered (so preparedId is omitted),
     // with a changed model option picked while the prepared session was opening.
@@ -12876,7 +12877,7 @@ describe('implicit adoption of in-flight prepared sessions (#3736)', () => {
     expect(createdSummary.prepared).toBeUndefined()
     expect(preparedSummary.prepared).toBeUndefined()
     expect(setConfigCalls).toEqual([{ id: 'model', value: 'opus' }])
-    await vi.waitFor(() =>
+    await waitFor(() =>
       expect(promptCalls).toContainEqual({
         sessionId: 'acp-prep-1',
         text: 'First message',
@@ -13155,7 +13156,7 @@ describe('persisted output speed and lastRequest (#3850)', () => {
         prompt: [{ type: 'text', text: 'Turn 1' }],
       })
       createdId = created.id
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         const snap = await first.sessions.snapshot(createdId)
         expect(snap.session.status).toBe('ready')
         expect(snap.session.speed).toEqual(speedTurn1)
@@ -13174,13 +13175,13 @@ describe('persisted output speed and lastRequest (#3850)', () => {
 
       // Reviving and sending Turn 2 preserves prior metrics, skips in-flight writes, and persists updated metrics.
       await second.sessions.prompt(createdId, [{ type: 'text', text: 'Turn 2' }])
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         const snap = await second.sessions.snapshot(createdId)
         expect(snap.session.status).toBe('ready')
         expect(snap.session.speed).toEqual(speedTurn2)
         expect(snap.session.lastRequest).toEqual(lastRequestTurn2)
       })
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const stored = db.page(createdId, null)?.session
         expect(stored?.speed).toEqual(speedTurn2)
         expect(stored?.lastRequest).toEqual(lastRequestTurn2)
@@ -13188,7 +13189,7 @@ describe('persisted output speed and lastRequest (#3850)', () => {
 
       // Compaction clears persisted lastRequest while keeping speed.
       await second.sessions.prompt(createdId, [{ type: 'text', text: '/compact' }])
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const stored = db.page(createdId, null)?.session
         expect(stored?.lastRequest).toBeNull()
         expect(stored?.speed).toEqual(speedTurn2)
@@ -13200,13 +13201,13 @@ describe('persisted output speed and lastRequest (#3850)', () => {
         agentId: 'codex',
         content: [{ type: 'text', text: 'Continue with Codex' }],
       })
-      await vi.waitFor(async () => {
+      await waitFor(async () => {
         const snap = await second.sessions.snapshot(createdId)
         expect(snap.session.status).toBe('ready')
         expect(snap.session.speed).toBeUndefined()
         expect(snap.session.lastRequest).toBeUndefined()
       })
-      await vi.waitFor(() => {
+      await waitFor(() => {
         const stored = db.page(createdId, null)?.session
         expect(stored?.speed).toBeNull()
         expect(stored?.lastRequest).toBeNull()
@@ -13384,7 +13385,7 @@ describe('sessions.stopTask capability routing', () => {
     // 2. ask_agent 任务不调用 connection.stopTask，而是以 Kettu 系统消息发送取消指令。
     await sessions.stopTask(created.id, 'sched-1')
     expect(stopCalls).toHaveLength(1)
-    await vi.waitFor(() => expect(promptCalls).toHaveLength(1))
+    await waitFor(() => expect(promptCalls).toHaveLength(1))
     expect(promptCalls[0]).toMatchObject({
       acpId: 'acp-agy-1',
       blocks: [{ type: 'text', text: 'Cancel TaskId conv-1/task-99 via manage_task kill.' }],
