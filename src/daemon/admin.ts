@@ -183,6 +183,7 @@ export async function startDaemonAdmin({
         pinnedModels: true,
         drives: true,
         computerUse: false,
+        ownBrowser: false,
         diagnostics: Boolean(diagnostics),
         artifactRecords: [...ARTIFACT_RECORDS],
         recycleBin: true,

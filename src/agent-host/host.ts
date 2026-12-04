@@ -595,6 +595,11 @@ export interface HostOptions {
   secretStore?: SecretStore
   /** The desktop app's computer use; the daemon has none. */
   computer?: ComputerHostOptions | null
+  /**
+   * The desktop app's own browser, which runs every browser call of the host's sessions whoever
+   * sent the turn; the daemon has none and runs them on the desktop app that sent it.
+   */
+  ownBrowser?: boolean
   /** Huli: the `mihomo` program the desktop app ships for the agents' network; the daemon has none. */
   mihomoPath?: string | null
   /** How the agents' network finds the physical interface; the system's tools by default. */
@@ -5708,7 +5713,7 @@ export class AgentHost {
     caller = request.sessionId,
   ): Promise<BrowserCallAnswer> {
     const page = request.sessionId
-    const target = browserTarget(this.sessions.browserSender(page), this.hub)
+    const target = this.browserTargetOf(page)
     if (target.kind === 'gone') {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
     }
@@ -5742,6 +5747,15 @@ export class AgentHost {
       }
     }
     return answer
+  }
+
+  /** Where the session's browser calls go now: main on the desktop app, as `browserTarget` says. */
+  private browserTargetOf(sessionId: string): BrowserTarget {
+    return browserTarget(
+      this.sessions.browserSender(sessionId),
+      this.hub,
+      this.options.ownBrowser === true,
+    )
   }
 
   /** Sends a browser call to main, which drives the page of the host's own windows. */
@@ -5805,7 +5819,7 @@ export class AgentHost {
   }
 
   private browserTabSource(sessionId: string): string | null {
-    const target = browserTarget(this.sessions.browserSender(sessionId), this.hub)
+    const target = this.browserTargetOf(sessionId)
     if (target.kind === 'main') return MAIN_BROWSER_SOURCE
     if (target.kind === 'device') return target.portId
     return null
@@ -7530,7 +7544,7 @@ export class AgentHost {
       'browser.origin': ({ sessionId, requestId, origin }, ctx) => {
         browserApp(ctx)
         // Only the app the session's calls go to asks for its page.
-        const target = browserTarget(sessions.browserSender(sessionId), this.hub)
+        const target = this.browserTargetOf(sessionId)
         if (target.kind !== 'device' || target.portId !== ctx.portId) {
           throw new HostError('forbidden', 'This port does not drive the session’s browser')
         }
@@ -7556,6 +7570,8 @@ export class AgentHost {
       },
       'browser.reportTabs': ({ sessionId, tabs }, ctx) => {
         browserApp(ctx)
+        // An app's own pages of a session here are not where its agent works.
+        if (this.options.ownBrowser === true) return
         this.reportBrowserTabs(ctx.portId, sessionId, tabs)
       },
       // The first answer goes to the page, whose waiting call then settles the card.

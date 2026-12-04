@@ -486,6 +486,7 @@ export class AgentHost {
         settings: deps.settings(),
         computer: computerHostOptions(),
         mihomoPath: mihomoPath(),
+        ownBrowser: true,
         userAgent: updaterUserAgent(app.getVersion(), process.platform, process.arch),
         accountId: deps.accountId?.() ?? null,
       }),

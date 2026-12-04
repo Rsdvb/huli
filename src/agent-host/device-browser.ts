@@ -1,7 +1,8 @@
-// Where a session's browser calls run: on the page of the desktop app that sent its latest turn,
-// through that app's port, or in main, whose browser serves the host's own windows and, on a
-// desktop host, the devices that have none. A navigation to a dev server on this host names the
-// forward the app's page needs to reach it.
+// Where a session's browser calls run. A desktop host runs them all in main, on its own browser,
+// whoever sent the turn: the agent keeps its tabs, and never drives a viewer's browser with that
+// computer's sign-ins. A daemon has no browser of its own, so they run on the page of the desktop
+// app that sent the session's latest turn, through that app's port; a navigation to a dev server
+// on this host names the forward the app's page needs to reach it.
 
 import type { HostEvent } from '@shared/agent-host'
 import {
@@ -93,12 +94,17 @@ export interface BrowserPorts {
 export type BrowserTarget = { kind: 'main' } | { kind: 'device'; portId: string } | { kind: 'gone' }
 
 /**
- * Where the calls of a session whose latest turn `sender` sent go: a desktop app's own port, or
- * another of the same app's once that one closed; main for a window, a device without a browser
- * and a turn nobody sent, as a routine's.
+ * Where the calls of a session whose latest turn `sender` sent go. On a host with a browser of
+ * its own (`ownBrowser`, the desktop app), always main. On the daemon: a desktop app's own port,
+ * or another of the same app's once that one closed; main for a window, a device without a
+ * browser and a turn nobody sent, as a routine's.
  */
-export function browserTarget(sender: TurnSender | null, ports: BrowserPorts): BrowserTarget {
-  if (!sender?.device) return { kind: 'main' }
+export function browserTarget(
+  sender: TurnSender | null,
+  ports: BrowserPorts,
+  ownBrowser: boolean,
+): BrowserTarget {
+  if (ownBrowser || !sender?.device) return { kind: 'main' }
   if (!sender.device.browser) return { kind: 'main' }
   if (ports.deviceOf(sender.portId)?.browser) return { kind: 'device', portId: sender.portId }
   const portId = ports.browserPort(sender.device.id)

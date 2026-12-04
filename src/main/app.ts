@@ -1625,6 +1625,7 @@ async function start(): Promise<void> {
       pinnedModels: true,
       drives: true,
       computerUse: true,
+      ownBrowser: true,
       diagnostics: true,
       artifactRecords: [...ARTIFACT_RECORDS],
       recycleBin: true,

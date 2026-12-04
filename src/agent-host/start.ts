@@ -93,6 +93,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       ...(message.isPackaged ? {} : { harnessesDir: join(message.userDataPath, 'harnesses') }),
       computer: message.computer ?? null,
       mihomoPath: message.mihomoPath ?? null,
+      ownBrowser: message.ownBrowser === true,
       ...(message.userAgent ? { userAgent: message.userAgent } : {}),
       accountId: message.accountId ?? null,
       demo: typeof message.demo?.project === 'string' ? { project: message.demo.project } : null,

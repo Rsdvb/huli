@@ -153,6 +153,9 @@ export type MainToHost =
       }
       // Huli: the mihomo program the desktop app ships for the agents' network.
       mihomoPath?: string
+      // The desktop app's own browser, where every browser call of the host's sessions runs;
+      // absent under the daemon, which sends them to the desktop app that sent the turn.
+      ownBrowser?: boolean
       // What the host's requests to Kettu's download service say they are: the app or the daemon.
       userAgent?: string
       // The currently signed-in Kettu account id when Kettu's services are on; null when signed out.
