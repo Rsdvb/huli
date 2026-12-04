@@ -3,7 +3,9 @@ import { Key01Icon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { BrowserMark } from '@renderer/features/browser/sign-in-parts'
 import { shortBrowserName } from '@renderer/features/browser/sign-in-text'
+import { useBrowserHostOf } from '@renderer/features/browser/browser-place'
 import { host } from '@renderer/lib/host'
+import { useOtherHost } from '@renderer/stores/hosts'
 import { bringOfferedSignIn, loadSources, useSignInOffer } from '@renderer/stores/sign-ins'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { AccessCard } from './access-card'
@@ -25,8 +27,13 @@ export const ControlAskEntry = memo(function ControlAskEntry({
   const { t } = useTranslation(['control', 'browser'])
   const entry = useEntry(sessionId, entryId, 'control_ask')
   const animation = useEntryAnimation(sessionId, entryId)
-  // A sign-in the card waits for may come from one of the user's own browsers instead.
+  // Huli: a page on another computer's browser is done there, which the card names.
+  const elsewhere = useBrowserHostOf(entry?.surface === 'browser' ? sessionId : null)
+  const elsewhereName = useOtherHost(elsewhere)?.name ?? null
+  // A sign-in the card waits for may come from one of the user's own browsers instead, but not
+  // into another computer's browser.
   const signIn =
+    elsewhere === null &&
     entry?.outcome === null &&
     entry.surface === 'browser' &&
     entry.step === 'sign_in' &&
@@ -40,6 +47,10 @@ export const ControlAskEntry = memo(function ControlAskEntry({
   }, [offer])
   if (!entry) return null
   const step = entry.step
+  const where =
+    elsewhere !== null
+      ? t('card.where.browserOn', { host: elsewhereName ?? t('browser:elsewhere.unknownHost') })
+      : t('card.where.browser')
   const browser = offer ? shortBrowserName(offer.browserName) : ''
   return (
     <AccessCard
@@ -56,9 +67,9 @@ export const ControlAskEntry = memo(function ControlAskEntry({
           components={{ b: <b dir="auto" /> }}
         />
       )}
-      target={entry.target ?? t('card.where.browser')}
+      target={entry.target ?? where}
       glyph={Key01Icon}
-      reason={entry.reason}
+      reason={entry.target && elsewhere !== null ? joined(where, entry.reason) : entry.reason}
       // The card reads Done as its allow; Skip and the turn's end as the rest.
       answer={entry.outcome === null ? null : entry.outcome === 'done' ? 'session' : entry.outcome}
       device={entry.device}
@@ -91,3 +102,7 @@ export const ControlAskEntry = memo(function ControlAskEntry({
     />
   )
 })
+
+function joined(where: string, reason: string): string {
+  return reason ? `${where} · ${reason}` : where
+}

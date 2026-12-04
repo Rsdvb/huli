@@ -11,6 +11,14 @@
     "hint": "Pages {{agent}} opens show here too, with the sign-ins you make or bring into this browser.",
     "agent": "the agent"
   },
+  "elsewhere": {
+    "title": "The browser is on {{host}}",
+    "hint": "{{agent}} uses the browser on that computer, with its sign-ins and tabs. Its pages don’t show here, and this computer’s browser is never used for them.",
+    "tabs": "Open on {{host}}",
+    "blankTab": "Blank tab",
+    "reading": "Checking where {{host}} opens pages…",
+    "unknownHost": "the other computer"
+  },
   "signIns": {
     "title": "Bring sign-ins from another browser",
     "titleOne": "Use the sign-in from {{browser}}",

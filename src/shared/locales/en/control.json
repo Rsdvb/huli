@@ -145,7 +145,8 @@
       "other": "do a step"
     },
     "where": {
-      "browser": "In the browser beside the session"
+      "browser": "In the browser beside the session",
+      "browserOn": "In the browser on {{host}}"
     },
     "answer": {
       "done": {
