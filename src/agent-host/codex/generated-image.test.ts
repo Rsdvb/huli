@@ -2,6 +2,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
+import { FILE_LINKS } from '../testing/links'
 import { readCodexGeneratedImage } from './generated-image'
 
 const PNG_BYTES = Buffer.from([
@@ -107,82 +108,85 @@ describe('readCodexGeneratedImage', () => {
     ).toBeNull()
   })
 
-  it('refuses symlink escapes at file, subdir, thread directory, and generated_images directory levels', async () => {
-    const root = await tempDir()
-    const secretFile = path.join(root, 'secret.png')
-    await writeFile(secretFile, PNG_BYTES)
+  it.skipIf(!FILE_LINKS)(
+    'refuses symlink escapes at file, subdir, thread directory, and generated_images directory levels',
+    async () => {
+      const root = await tempDir()
+      const secretFile = path.join(root, 'secret.png')
+      await writeFile(secretFile, PNG_BYTES)
 
-    // 1. Symlink file inside thread dir pointing outside (and even pointing inside).
-    const home1 = path.join(root, 'home1')
-    const dir1 = path.join(home1, 'generated_images', 'thread-1')
-    await mkdir(dir1, { recursive: true })
-    const realInside = path.join(dir1, 'real.png')
-    await writeFile(realInside, PNG_BYTES)
-    const linkOutside = path.join(dir1, 'escape.png')
-    const linkInside = path.join(dir1, 'alias.png')
-    await symlink(secretFile, linkOutside)
-    await symlink(realInside, linkInside)
+      // 1. Symlink file inside thread dir pointing outside (and even pointing inside).
+      const home1 = path.join(root, 'home1')
+      const dir1 = path.join(home1, 'generated_images', 'thread-1')
+      await mkdir(dir1, { recursive: true })
+      const realInside = path.join(dir1, 'real.png')
+      await writeFile(realInside, PNG_BYTES)
+      const linkOutside = path.join(dir1, 'escape.png')
+      const linkInside = path.join(dir1, 'alias.png')
+      await symlink(secretFile, linkOutside)
+      await symlink(realInside, linkInside)
 
-    expect(
-      await readCodexGeneratedImage({
-        codexHome: home1,
-        threadId: 'thread-1',
-        savedPath: linkOutside,
-        platform: process.platform,
-      }),
-    ).toBeNull()
-    expect(
-      await readCodexGeneratedImage({
-        codexHome: home1,
-        threadId: 'thread-1',
-        savedPath: linkInside,
-        platform: process.platform,
-      }),
-    ).toBeNull()
+      expect(
+        await readCodexGeneratedImage({
+          codexHome: home1,
+          threadId: 'thread-1',
+          savedPath: linkOutside,
+          platform: process.platform,
+        }),
+      ).toBeNull()
+      expect(
+        await readCodexGeneratedImage({
+          codexHome: home1,
+          threadId: 'thread-1',
+          savedPath: linkInside,
+          platform: process.platform,
+        }),
+      ).toBeNull()
 
-    // 2. Symlinked subdirectory inside thread dir pointing outside.
-    const externalDir = path.join(root, 'external')
-    await mkdir(externalDir, { recursive: true })
-    await writeFile(path.join(externalDir, 'stolen.png'), PNG_BYTES)
-    await symlink(externalDir, path.join(dir1, 'sub'))
-    expect(
-      await readCodexGeneratedImage({
-        codexHome: home1,
-        threadId: 'thread-1',
-        savedPath: path.join(dir1, 'sub', 'stolen.png'),
-        platform: process.platform,
-      }),
-    ).toBeNull()
+      // 2. Symlinked subdirectory inside thread dir pointing outside.
+      const externalDir = path.join(root, 'external')
+      await mkdir(externalDir, { recursive: true })
+      await writeFile(path.join(externalDir, 'stolen.png'), PNG_BYTES)
+      await symlink(externalDir, path.join(dir1, 'sub'))
+      expect(
+        await readCodexGeneratedImage({
+          codexHome: home1,
+          threadId: 'thread-1',
+          savedPath: path.join(dir1, 'sub', 'stolen.png'),
+          platform: process.platform,
+        }),
+      ).toBeNull()
 
-    // 3. Symlinked thread directory itself pointing outside.
-    const home2 = path.join(root, 'home2')
-    await mkdir(path.join(home2, 'generated_images'), { recursive: true })
-    await symlink(externalDir, path.join(home2, 'generated_images', 'thread-1'))
-    expect(
-      await readCodexGeneratedImage({
-        codexHome: home2,
-        threadId: 'thread-1',
-        savedPath: path.join(home2, 'generated_images', 'thread-1', 'stolen.png'),
-        platform: process.platform,
-      }),
-    ).toBeNull()
+      // 3. Symlinked thread directory itself pointing outside.
+      const home2 = path.join(root, 'home2')
+      await mkdir(path.join(home2, 'generated_images'), { recursive: true })
+      await symlink(externalDir, path.join(home2, 'generated_images', 'thread-1'))
+      expect(
+        await readCodexGeneratedImage({
+          codexHome: home2,
+          threadId: 'thread-1',
+          savedPath: path.join(home2, 'generated_images', 'thread-1', 'stolen.png'),
+          platform: process.platform,
+        }),
+      ).toBeNull()
 
-    // 4. Symlinked generated_images directory pointing outside.
-    const home3 = path.join(root, 'home3')
-    const externalImages = path.join(root, 'external-images')
-    await mkdir(path.join(externalImages, 'thread-1'), { recursive: true })
-    await writeFile(path.join(externalImages, 'thread-1', 'stolen.png'), PNG_BYTES)
-    await mkdir(home3, { recursive: true })
-    await symlink(externalImages, path.join(home3, 'generated_images'))
-    expect(
-      await readCodexGeneratedImage({
-        codexHome: home3,
-        threadId: 'thread-1',
-        savedPath: path.join(home3, 'generated_images', 'thread-1', 'stolen.png'),
-        platform: process.platform,
-      }),
-    ).toBeNull()
-  })
+      // 4. Symlinked generated_images directory pointing outside.
+      const home3 = path.join(root, 'home3')
+      const externalImages = path.join(root, 'external-images')
+      await mkdir(path.join(externalImages, 'thread-1'), { recursive: true })
+      await writeFile(path.join(externalImages, 'thread-1', 'stolen.png'), PNG_BYTES)
+      await mkdir(home3, { recursive: true })
+      await symlink(externalImages, path.join(home3, 'generated_images'))
+      expect(
+        await readCodexGeneratedImage({
+          codexHome: home3,
+          threadId: 'thread-1',
+          savedPath: path.join(home3, 'generated_images', 'thread-1', 'stolen.png'),
+          platform: process.platform,
+        }),
+      ).toBeNull()
+    },
+  )
 
   it('refuses non-image payloads, SVGs, and oversized files', async () => {
     const root = await tempDir()

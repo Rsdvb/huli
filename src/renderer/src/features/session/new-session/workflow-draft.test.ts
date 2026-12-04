@@ -50,7 +50,9 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }))
 
-vi.mock('@hugeicons/core-free-icons', () => ({
+// Huli: the app shell's nav names more icons than the draft does.
+vi.mock('@hugeicons/core-free-icons', async (importOriginal) => ({
+  ...(await importOriginal<Record<string, unknown>>()),
   Alert02Icon: null,
   FlowIcon: null,
   GitBranchIcon: null,

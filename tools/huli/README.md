@@ -3342,7 +3342,7 @@ conflict, someone on a branch:
   `harnesses`.
 - `git grep` for Kettu's domain (`kettu` dot `sh`) must find no more lines than
   before: 185 after the 2026-11-23 merge and again after the 2026-11-24 and 2026-11-25 ones, 184
-  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29 and 2026-12-04 ones, its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
+  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones, its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
   Kettu's services points at Kite Cloud or stays off; a test that spells out its download service
   as a place of its own takes one of its own (`downloads.example`); Kettu's own Android download
   lines stay out of the READMEs.
@@ -3681,6 +3681,20 @@ And as the 2026-12-04 merge settled it:
   `KettuAI/Kettu` only; the issue templates keep Kite's, without Kettu's mobile repositories.
 - Thread database 17 (`AUTOFIX_WATCHES`), usage database 6. New dependencies, all Kettu's: Tiptap,
   Univer, `exceljs`, `mammoth`, `pptxtojson`, `rxjs`, `ssh2` and `@agentclientprotocol/sdk` 2.12.0.
+
+And as the 2026-12-05 merge (Kettu v0.1.49) settled it:
+
+- Agent options keep Kite's per-profile values beside Kettu's external config fingerprints, saved
+  together in `agent-options.json`.
+- Codex's image generation is Kettu's (its failures, large images kept as media); Kite's own
+  image-failure line went.
+- Kettu's fence fixes for the markdown preprocessors (`code-fence.ts`: a line opening with inline
+  code is not a fence, also in quotes) are ported into Kite's chunked `maths.ts` and
+  `inline-svg.ts`; Kettu's incremental scanners and their tests stay out, as `preprocess.ts` does.
+- Reports a session's archive drops: Kettu's `dropPendingReports`, with Kite's merged reports
+  keeping the turns of the sessions still running.
+- `sessions.deleteBotWork` is a new host method, so a review demo device is refused it. No database
+  migrations and no new dependencies.
 
 ## Tests
 
