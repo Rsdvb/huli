@@ -186,6 +186,9 @@ export function spawnAgent(spec: LaunchSpec, options: SpawnOptions): SpawnedAgen
 
   const kill = async (): Promise<void> => {
     if (hasExited || !child.pid) return
+    // EOF too: a process that taskkill missed, as when it outlasted the quit's limit, still ends
+    // on its own once its input closes instead of running on in its folder.
+    child.stdin.end()
     if (platform === 'win32') {
       if (!taskkilling) {
         options.onEvent?.('taskkill')
