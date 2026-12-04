@@ -586,3 +586,32 @@ describe('dynamic tool list changes', () => {
     })
   })
 })
+
+describe('stopping', () => {
+  it("waits for a stop under way, so the router's close ends after the process", async () => {
+    const { instance, opened, link } = setup({ handler: legacyServer() })
+    const { client } = link()
+    client.deliver(initialize())
+    await settle()
+    const server = opened[0]!
+    let release = (): void => {}
+    server.close = () =>
+      new Promise<void>((resolve) => {
+        release = () => {
+          server.closed = true
+          resolve()
+        }
+      })
+    // The last link's stop, then the router's own while that one still waits for the process.
+    const first = instance.stop('closed')
+    let removed = false
+    const second = instance.stop('removed').then(() => {
+      removed = true
+    })
+    await settle()
+    expect(removed).toBe(false)
+    release()
+    await Promise.all([first, second])
+    expect(server.closed).toBe(true)
+  })
+})

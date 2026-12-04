@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, expect, it } from 'vitest'
+import { afterEach, expect, it, vi } from 'vitest'
 import type { ThreadEntry } from '@shared/thread'
 import { inThreadWorker } from '../testing/thread-worker'
 import type { ThreadWrite } from './model'
@@ -12,6 +12,7 @@ const dirs: string[] = []
 const stores: ThreadStore[] = []
 
 afterEach(async () => {
+  vi.useRealTimers()
   for (const store of stores.splice(0)) await store.close()
   for (const dir of dirs.splice(0)) rmSync(dir, { recursive: true, force: true })
 })
@@ -266,9 +267,19 @@ it('closes reader and writer workers in parallel and rejects new requests during
 })
 
 it('terminates a fast reader while waiting on a hung writer and bounds double hangs to one timeout', async () => {
+  // The close timeouts run on a fake clock: a loaded run once let the writer's real 80 ms pass
+  // before the reader's close reply was delivered, and stretched one 180 ms window past 320 ms.
+  const realSetTimeout = globalThis.setTimeout
+  const within = <T>(promise: Promise<T>, ms: number): Promise<T | 'hung'> =>
+    Promise.race([promise, new Promise<'hung'>((resolve) => realSetTimeout(resolve, ms, 'hung'))])
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
   let readerReadyResolve = (): void => {}
   const readerReady = new Promise<void>((resolve) => {
     readerReadyResolve = resolve
+  })
+  let readerTerminatedResolve = (): void => {}
+  const readerTerminated = new Promise<void>((resolve) => {
+    readerTerminatedResolve = resolve
   })
   const terminated: ('reader' | 'writer')[] = []
   const logs: string[] = []
@@ -299,6 +310,7 @@ it('terminates a fast reader while waiting on a hung writer and bounds double ha
         terminate: async () => {
           terminated.push(kind)
           if (kind === 'reader' && !writerTimedOut) readerTerminatedBeforeWriterTimeout = true
+          if (kind === 'reader') readerTerminatedResolve()
           await inner.terminate()
         },
       }
@@ -309,7 +321,12 @@ it('terminates a fast reader while waiting on a hung writer and bounds double ha
   await readerReady
   await new Promise((resolve) => setImmediate(resolve))
 
-  await store.close()
+  const closing = store.close()
+  // The reader is stopped on its own reply while the writer's timeout has not yet run.
+  expect(await within(readerTerminated, 10_000)).not.toBe('hung')
+  expect(terminated).toEqual(['reader'])
+  await vi.advanceTimersByTimeAsync(80)
+  expect(await within(closing, 10_000)).not.toBe('hung')
   expect(readerTerminatedBeforeWriterTimeout).toBe(true)
   expect(terminated).toEqual(['reader', 'writer'])
   expect(logs).toContain('The thread writer did not close in time; stopping it')
@@ -355,12 +372,12 @@ it('terminates a fast reader while waiting on a hung writer and bounds double ha
   await reader2Ready
   await new Promise((resolve) => setImmediate(resolve))
 
-  const startedAt = Date.now()
-  await store2.close()
-  const elapsedMs = Date.now() - startedAt
+  const closing2 = store2.close()
+  // One window of 180 ms ends both waits; timeouts run one after another would leave it open.
+  await vi.advanceTimersByTimeAsync(180)
+  expect(await within(closing2, 10_000)).not.toBe('hung')
   expect(closeReceived).toEqual(['reader', 'writer'])
   expect(bothTerminated).toHaveLength(2)
   expect(bothLogs).toContain('The thread reader did not close in time; stopping it')
   expect(bothLogs).toContain('The thread writer did not close in time; stopping it')
-  expect(elapsedMs).toBeLessThan(320)
 })

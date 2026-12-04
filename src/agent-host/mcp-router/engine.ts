@@ -205,6 +205,8 @@ export class Instance {
   init: Record<string, unknown> | null = null
   private upstream: Upstream | null = null
   private starting: Promise<void> | null = null
+  /** The last stop's close of the process or connection, which a later stop waits for. */
+  private stopping: Promise<void> = Promise.resolve()
   private nextId = 1
   private nextToken = 1
   private readonly forwarded = new Map<Id, Forwarded>()
@@ -688,8 +690,11 @@ export class Instance {
     this.endAll(why === 'idle' ? 'The server stopped after being idle' : 'The server stopped')
     if (upstream) {
       if (why === 'idle') this.options.log('info', `${this.options.serverName} stopped while idle`)
-      await upstream.transport.close().catch(() => undefined)
+      this.stopping = upstream.transport.close().catch(() => undefined)
     }
+    // A stop that finds the server already stopping, as the router's close after the last link's,
+    // ends once that has: its caller may remove the process's folder next.
+    await this.stopping
     if (this.links.size === 0 || why === 'removed') this.options.ended(this)
   }
 }

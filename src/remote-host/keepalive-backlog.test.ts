@@ -114,10 +114,12 @@ describe("the host's keepalive behind its own large send", () => {
     // All of it ahead of the host's ping.
     host.agents[0]!.send(bigEvent(BIG))
     await expect.poll(() => device.messages.some(isBig), { timeout: 15_000 }).toBe(true)
+    // A ping went meanwhile, behind the send: the device reads it after the large message, which
+    // a loaded run had not done yet when it first saw that message.
+    await expect.poll(() => device.keepalive, { timeout: 15_000 }).toContain('ping')
+    // And its answer kept the connection.
     expect(host.dropped()).toBe(false)
     expect(host.server.online()).toHaveLength(1)
-    // A ping went meanwhile, and its answer kept the connection.
-    expect(device.keepalive).toContain('ping')
   })
 
   it('still gives up a device whose network went in the middle of the send', async () => {

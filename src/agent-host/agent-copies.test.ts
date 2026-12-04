@@ -518,13 +518,21 @@ describe("agy's copies", () => {
     it('removes it all once agy let it go, and checks at the next start that it stayed gone', async () => {
       const { home, cli, app, planned, kept } = await agyHome()
       const data = await tempFolder('kite-leftovers-')
-      const { copies, leftovers } = service(home, data)
+      const logs: string[] = []
+      const { copies, leftovers } = service(home, data, () => Date.now(), logs)
       copies.holdHidden('antigravity', ID)
       await leftovers.flush()
       expect(await ledger(data)).toEqual([ID])
 
       copies.discardHidden('antigravity', ID)
-      await expect.poll(() => exists(path.join(cli, 'conversations', `${ID}.db`))).toBe(false)
+      // The first pass reports once it has ended. Writing back while it still removed the brain
+      // folder raced its removal, which a loaded run lost.
+      await expect
+        .poll(() =>
+          logs.some((line) => line.startsWith(`Removed antigravity's copy of session ${ID}`)),
+        )
+        .toBe(true)
+      expect(await exists(path.join(cli, 'conversations', `${ID}.db`))).toBe(false)
       // agy's process may write its summary back as it exits; the pass after it takes that too.
       const summaries = new DatabaseSync(path.join(cli, 'conversation_summaries.db'))
       summaries.prepare('INSERT INTO conversation_summaries (conversation_id) VALUES (?)').run(ID)

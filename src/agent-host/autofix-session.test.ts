@@ -166,9 +166,12 @@ describe('Headless AutoFix session lifecycle & host boundaries', () => {
       prompt: '/long-turn',
     })
 
-    await vi.waitFor(() => {
-      expect((testHost.launcher as InProcessLauncher).launches).toBeGreaterThanOrEqual(1)
-    })
+    await vi.waitFor(
+      () => {
+        expect((testHost.launcher as InProcessLauncher).launches).toBeGreaterThanOrEqual(1)
+      },
+      { timeout: 20_000 },
+    )
     await testHost.stop()
     const outcome = await running
     expect(outcome.ok).toBe(false)
@@ -319,10 +322,15 @@ describe('Headless AutoFix session lifecycle & host boundaries', () => {
     const pr = makePr({ head: 'fix/42-bug', base: 'main' })
     await window.request('autofix.toggle', { projectPath: repo, pr, enabled: true })
 
-    await vi.waitFor(() => {
-      expect(spy).toHaveBeenCalledTimes(1)
-      expect((testHost.launcher as InProcessLauncher).launches).toBeGreaterThanOrEqual(1)
-    })
+    // Preparing the worktree and starting the agent outlasted vi.waitFor's 1 s default
+    // in a loaded run.
+    await vi.waitFor(
+      () => {
+        expect(spy).toHaveBeenCalledTimes(1)
+        expect((testHost.launcher as InProcessLauncher).launches).toBeGreaterThanOrEqual(1)
+      },
+      { timeout: 20_000 },
+    )
     expect(capturedSignal).toBeDefined()
     expect(capturedSignal?.aborted).toBe(false)
 
