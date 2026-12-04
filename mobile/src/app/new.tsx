@@ -67,6 +67,7 @@ import { useSessionTokens } from '../ui/session/palette'
 import { usePopover, type MenuPage, type ViewHandle } from '../ui/session/Popover'
 import { NativeMenu } from '../ui/session/NativeMenu'
 import { StatusLine } from '../ui/session/StatusLine'
+import { requestOnce } from '../sendOnce'
 
 export default function NewSession() {
   const { c, s } = useSessionTokens()
@@ -232,7 +233,7 @@ export default function NewSession() {
   const create = async (prompt: UserContent[]) => {
     if (!agentId) return
     const values = entry ? startValues(entry, picks) : {}
-    const summary = (await link.request('sessions.create', {
+    const summary = await requestOnce<SessionSummary>(link, 'sessions.create', {
       agentId,
       projectPath,
       ...(parent ? { parentId: parent.id } : {}),
@@ -240,7 +241,7 @@ export default function NewSession() {
       ...(profileId !== undefined ? { profileId } : {}),
       ...(prompt.length > 0 ? { prompt } : {}),
       ...manager,
-    })) as SessionSummary
+    })
     router.replace(`/session/${summary.id}`)
   }
 

@@ -181,6 +181,7 @@ import { BackgroundRow, WorkingRow } from '../../ui/session/Working'
 import { devMode } from '../../dev/devMode'
 import { FrameMeter } from '../../dev/FrameMeter'
 import { openUrl } from '../../system/openUrl'
+import { requestOnce } from '../../sendOnce'
 
 const pickLists = (d: HostData) => ({ loaded: d.loaded, fromCache: d.fromCache })
 
@@ -898,7 +899,7 @@ function Session() {
       setPendingSwitch(id, null)
       return
     }
-    await link.request('sessions.queue', { sessionId: id, content })
+    await requestOnce(link, 'sessions.queue', { sessionId: id, content })
   }
 
   // Out of the computer's reach a message waits on the phone, shown as the newest, and goes through
@@ -923,9 +924,10 @@ function Session() {
 
   // Into the running turn now: queued, then steered in, or the turn stopped and it sent next.
   const sendNow = async (content: UserContent[]) => {
-    const { itemId } = (await link.request('sessions.queue', { sessionId: id, content })) as {
-      itemId: string | null
-    }
+    const { itemId } = await requestOnce<{ itemId: string | null }>(link, 'sessions.queue', {
+      sessionId: id,
+      content,
+    })
     if (!itemId) return
     // Once queued, a failed send-now leaves the message in the queue, not lost.
     link

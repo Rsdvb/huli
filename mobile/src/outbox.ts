@@ -1,9 +1,12 @@
 // What was sent while the phone could not reach its computer, kept per computer until it goes: a
 // session's next messages, and new sessions with their first. Once the link is up they go one at a
 // time in the order they were written, a session's messages through the host's queue as the
-// composer's own do, a new session through `sessions.create` with its first message. A failure the
-// link may get over (the connection went, the computer was busy) leaves the rest waiting for the
-// next connection; a message the computer refuses stays where it was, failed, to retry or withdraw.
+// composer's own do, a new session through `sessions.create` with its first message. Each goes with
+// its id as the request's client id, so a computer that keeps them (CLIENT_IDS_FEATURE) runs one
+// sent again once. A failure the link may get over (the connection went, the computer was busy)
+// tries that message again later, with a growing wait, while the others go on; a message the
+// computer refuses, or one that may have gone to a computer that would run it twice, stays where it
+// was, failed, to retry or withdraw.
 //
 //   <documents>/huli/outbox/<computer id>/outbox.json   { v: 1, items: OutboxItem[] }
 //   <documents>/huli/outbox/<computer id>/files/<name>  a picked file, or a photo's prepared bytes
@@ -16,6 +19,8 @@ import type { SessionSummary } from '@shared/agent-host'
 import type { HostLink } from '@shared/remote/link'
 import { isAttachment, type Attachment, type UserContent } from '@shared/thread'
 import { isPhoto, uploadSource, type PickedSource } from './attachments'
+import { classifyFailure, pickNext, retryAfter, UNSURE_TEXT } from './outboxPolicy'
+import { keepsClientIds, newClientId } from './requestPolicy'
 import { createStore, sameItems, useSelector } from './select'
 
 /** An attachment of a waiting message: held by the computer, a prepared file, or a project's file. */
@@ -301,8 +306,6 @@ export function dropFile(computer: string, name: string): void {
   }
 }
 
-let nextId = 0
-
 /** Keeps a message to go once the computer is reachable, and sends it at once if it is. */
 export function queueMessage(
   computer: string,
@@ -310,7 +313,7 @@ export function queueMessage(
   message: OutboxMessage,
 ): OutboxItem {
   const item: OutboxItem = {
-    id: `o${Date.now().toString(36)}${(nextId++).toString(36)}`,
+    id: newClientId('o'),
     sessionId: 'sessionId' in target ? target.sessionId : null,
     ...('create' in target ? { create: target.create } : {}),
     text: message.text,
@@ -326,6 +329,7 @@ export function queueMessage(
 
 /** Tries a failed message again with the rest. */
 export function retryItem(computer: string, id: string): void {
+  waits.delete(id)
   setItems(computer, (items) =>
     items.map((item) => {
       if (item.id !== id) return item
@@ -442,10 +446,35 @@ let route: { link: HostLink; computer: string } | null = null
 const flushing = new Set<string>()
 const again = new Set<string>()
 
+/** Items that failed for now, with their failures so far and when they may go again. */
+const waits = new Map<string, { attempts: number; at: number }>()
+let retryTimer: ReturnType<typeof setTimeout> | null = null
+
 /** Says which computer is connected now, and sends what waits for it. */
 export function setOutboxLink(link: HostLink | null, computer: string | null): void {
   route = link && computer ? { link, computer } : null
+  // A new connection is the news a wait was for: everything goes again at once.
+  waits.clear()
   if (computer) kick(computer)
+}
+
+/** Kicks the outbox when the soonest waiting item may go again; no timer while none waits. */
+function armRetry(computer: string): void {
+  if (retryTimer) clearTimeout(retryTimer)
+  retryTimer = null
+  let soonest = Infinity
+  for (const item of itemsOf(computer)) {
+    const wait = waits.get(item.id)
+    if (wait && !item.failed) soonest = Math.min(soonest, wait.at)
+  }
+  if (soonest === Infinity) return
+  retryTimer = setTimeout(
+    () => {
+      retryTimer = null
+      kick(computer)
+    },
+    Math.max(0, soonest - Date.now()),
+  )
 }
 
 function kick(computer: string): void {
@@ -472,15 +501,16 @@ export function setCreatedFallback(fallback: ((session: SessionSummary) => void)
   createdFallback = fallback
 }
 
-// Codes a later connection may get past; anything else is the computer refusing the message.
-const TRANSIENT = new Set(['host_restarted', 'busy', 'unavailable', 'host_offline', 'timeout'])
-
 class Refused extends Error {}
 
-function isTransient(error: unknown): boolean {
-  if (error instanceof Refused) return false
-  const code = (error as { code?: unknown } | null)?.code
-  return typeof code !== 'string' || TRANSIENT.has(code)
+/** A failure of the request that delivers the message, which may have run on the computer. */
+class Delivery extends Error {
+  constructor(
+    readonly cause: unknown,
+    readonly keepsIds: boolean,
+  ) {
+    super('The message may not have gone')
+  }
 }
 
 function failText(error: unknown, item: OutboxItem): string {
@@ -505,23 +535,29 @@ async function flush(link: HostLink, computer: string): Promise<void> {
     const tried = new Set<string>()
     for (;;) {
       if (link.state.kind !== 'connected' || route?.link !== link) return
-      // A session's later messages wait behind one that failed, so they never arrive out of order.
-      const blocked = new Set<string>()
-      const item = itemsOf(computer).find((each) => {
-        if (each.failed || tried.has(each.id)) {
-          if (each.sessionId !== null) blocked.add(each.sessionId)
-          return false
-        }
-        return each.sessionId === null || !blocked.has(each.sessionId)
-      })
+      const waiting = new Map([...waits].map(([id, wait]) => [id, wait.at]))
+      const item = pickNext(itemsOf(computer), tried, waiting, Date.now())
       if (!item) return
       tried.add(item.id)
       setSending(item.id, true)
       try {
         await send(link, computer, item)
+        waits.delete(item.id)
       } catch (error) {
-        if (isTransient(error)) return
-        const failed = failText(error, item)
+        const delivery = error instanceof Delivery
+        const cause = delivery ? error.cause : error
+        const kind =
+          cause instanceof Refused
+            ? 'refused'
+            : // An attachment handed over twice is only a spare copy on the computer.
+              classifyFailure(cause, delivery ? error.keepsIds : true)
+        if (kind === 'retry') {
+          const attempts = (waits.get(item.id)?.attempts ?? 0) + 1
+          waits.set(item.id, { attempts, at: Date.now() + retryAfter(attempts) })
+          continue
+        }
+        waits.delete(item.id)
+        const failed = kind === 'unsure' ? UNSURE_TEXT : failText(cause, item)
         setItems(computer, (items) =>
           items.map((each) => (each.id === item.id ? { ...each, failed } : each)),
         )
@@ -531,7 +567,18 @@ async function flush(link: HostLink, computer: string): Promise<void> {
     }
   } finally {
     flushing.delete(computer)
+    armRetry(computer)
     if (again.delete(computer)) kick(computer)
+  }
+}
+
+/** Delivers the message's request, its failure wrapped with whether the computer keeps ids. */
+async function deliver<T>(link: HostLink, method: string, params: unknown): Promise<T> {
+  const keepsIds = keepsClientIds(link.state)
+  try {
+    return (await link.request(method, params)) as T
+  } catch (error) {
+    throw new Delivery(error, keepsIds)
   }
 }
 
@@ -561,19 +608,24 @@ async function send(link: HostLink, computer: string, item: OutboxItem): Promise
     content.push({ type: 'ref', ref: { kind: 'attachment', attachment } })
   }
   if (item.sessionId !== null) {
-    await link.request('sessions.queue', { sessionId: item.sessionId, content })
+    await deliver(link, 'sessions.queue', {
+      sessionId: item.sessionId,
+      content,
+      clientId: item.id,
+    })
     setItems(computer, (items) => items.filter((each) => each.id !== item.id))
     return
   }
   const plan = item.create!
-  const session = (await link.request('sessions.create', {
+  const session = await deliver<SessionSummary>(link, 'sessions.create', {
     agentId: plan.agentId,
     projectPath: plan.projectPath,
     ...(plan.parentId ? { parentId: plan.parentId } : {}),
     ...(plan.options ? { options: plan.options } : {}),
     ...(plan.profileId !== undefined ? { profileId: plan.profileId } : {}),
     ...(content.length > 0 ? { prompt: content } : {}),
-  })) as SessionSummary
+    clientId: item.id,
+  })
   setItems(computer, (items) => items.filter((each) => each.id !== item.id))
   let taken = false
   for (const listener of createdListeners) {

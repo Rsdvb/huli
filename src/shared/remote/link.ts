@@ -122,6 +122,18 @@ function linkError(code: PortErrorCode, message: string, data?: unknown): LinkEr
   return { name: 'PortRequestError', code, message, ...(data === undefined ? {} : { data }) }
 }
 
+/** What a request that never left carries in its error's `data`: the host cannot have read it. */
+const UNSENT = { unsent: true } as const
+
+/**
+ * Whether a request failed before its message went, so the host never read it and sending it again
+ * cannot run it twice. A failure without this, as `host_restarted` after it went, may have run.
+ */
+export function failedUnsent(error: unknown): boolean {
+  const data = (error as { data?: unknown } | null)?.data
+  return typeof data === 'object' && data !== null && (data as { unsent?: unknown }).unsent === true
+}
+
 /** The DOMException an aborted fetch rejects with, so callers tell it apart as they do there. */
 function aborted(): DOMException {
   return new DOMException('The request was aborted', 'AbortError')
@@ -186,6 +198,10 @@ interface Outgoing {
   streams: number[]
   /** How often a dropped connection cut its streamed files short. */
   cuts: number
+  /** Its uploads or its message are going now, so its send deadline no longer applies. */
+  posting: boolean
+  /** Fails it once it has not gone by its send deadline. */
+  deadline: ReturnType<typeof setTimeout> | null
 }
 
 interface Download {
@@ -338,6 +354,12 @@ export interface HostLinkOptions {
   retryDelay?: (failures: number) => number
   /** When a quiet host is pinged and given up, DEVICE_KEEPALIVE unless a test shortens it. */
   keepalive?: KeepaliveTimings
+  /**
+   * How long a request of `method` may wait to be sent, as while the host cannot be reached; null
+   * waits as long as it takes. Past it the request fails with `timeout`, never having gone, so a
+   * change made offline does not happen minutes later after the user moved on.
+   */
+  sendDeadline?: (method: string) => number | null
 }
 
 /** The host protocol over the channel, kept connected. */
@@ -600,6 +622,18 @@ export class HostLink {
         aborted: false,
         streams: [],
         cuts: 0,
+        posting: false,
+        deadline: null,
+      }
+      const deadlineMs = this.options.sendDeadline?.(method) ?? null
+      if (deadlineMs !== null) {
+        outgoing.deadline = setTimeout(() => {
+          outgoing.deadline = null
+          if (outgoing.id !== null || outgoing.posting || !this.outgoing.has(outgoing)) return
+          this.settle(outgoing).reject(
+            linkError('timeout', 'The host could not be reached in time', UNSENT),
+          )
+        }, deadlineMs)
       }
       this.outgoing.add(outgoing)
       if (this.session) void this.post(this.session, outgoing)
@@ -722,10 +756,14 @@ export class HostLink {
     this.setState({ kind: 'stopped', reason })
   }
 
-  /** Every request, sent or not, and every download fails with `error`. */
+  /**
+   * Every request and every download fails with `error`; a request that never went says so, as
+   * sending it again elsewhere cannot run it twice.
+   */
   private failAll(error: LinkError): void {
     this.lose(error)
-    for (const outgoing of [...this.outgoing]) this.settle(outgoing).reject(error)
+    const unsent = { ...error, data: UNSENT }
+    for (const outgoing of [...this.outgoing]) this.settle(outgoing).reject(unsent)
   }
 
   /** `askedResume`: the hello named the last session, which the host may have kept. */
@@ -1097,6 +1135,8 @@ export class HostLink {
 
   /** Forgets an answered or failed request, for its caller to hear. */
   private settle(outgoing: Outgoing): Pending {
+    if (outgoing.deadline) clearTimeout(outgoing.deadline)
+    outgoing.deadline = null
     this.outgoing.delete(outgoing)
     if (outgoing.id !== null) this.inFlight.delete(outgoing.id)
     return outgoing.pending
@@ -1104,6 +1144,7 @@ export class HostLink {
 
   private async post(session: Session, outgoing: Outgoing): Promise<void> {
     const streamed = { files: false }
+    outgoing.posting = true
     try {
       const params = await this.withUploads(session, outgoing, outgoing.params, 0, streamed)
       // The connection went while uploading: the request goes again on the next one.
@@ -1125,6 +1166,8 @@ export class HostLink {
           ? (error as LinkError)
           : linkError('internal', (error as Error).message),
       )
+    } finally {
+      outgoing.posting = false
     }
   }
 

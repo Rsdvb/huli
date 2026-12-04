@@ -8,6 +8,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
+  failedUnsent,
   HANDSHAKE_TIMEOUT_MS,
   hello,
   HostLink,
@@ -157,15 +158,56 @@ describe('a link stopped while it connects', () => {
 
 describe('stopping a link', () => {
   it('fails a request in flight and one never sent', async () => {
+    const away = await setup()
+    away.hold = true
+    away.link.start()
+    const unsent = away.link.request('sessions.list', undefined)
+    unsent.catch(() => {})
+    await expect.poll(() => away.release.length, { timeout: 5_000 }).toBeGreaterThan(0)
+    away.link.stop()
+
     const t = await setup()
-    const unsent = t.link.request('sessions.list', undefined)
     t.link.start()
     await expect.poll(() => t.link.state.kind, { timeout: 5_000 }).toBe('connected')
     const sent = t.link.request('sessions.list', undefined)
     await settle(50)
     t.link.stop()
-    expect(await within(unsent, 500)).toMatchObject({ code: 'host_restarted' })
-    expect(await within(sent, 500)).toMatchObject({ code: 'host_restarted' })
+    const never = await within(unsent, 500)
+    const maybe = await within(sent, 500)
+    expect(never).toMatchObject({ code: 'host_restarted' })
+    expect(maybe).toMatchObject({ code: 'host_restarted' })
+    // Only the one that never went is safe to send again without an id the host keeps.
+    expect(failedUnsent(never)).toBe(true)
+    expect(failedUnsent(maybe)).toBe(false)
+  })
+})
+
+describe('a send deadline', () => {
+  it('fails a request that could not go in time, as never sent, and spares the others', async () => {
+    vi.useFakeTimers()
+    const link = new HostLink({
+      dial: () => Promise.reject(new Error('offline')),
+      hostKey: new Uint8Array(32),
+      key: await generateKeyPair(),
+      hello: hello({ kind: 'ios', version: '1', platform: 'test' }),
+      retryDelay: () => 60 * 60_000,
+      sendDeadline: (method) => (method === 'sessions.archive' ? 30_000 : null),
+    })
+    cleanups.push(() => link.stop())
+    link.start()
+    const change = link.request('sessions.archive', { sessionId: 's' })
+    const read = link.request('sessions.list', undefined)
+    let error: unknown = null
+    change.catch((e: unknown) => (error = e))
+    read.catch(() => {})
+    await vi.advanceTimersByTimeAsync(29_000)
+    expect(error).toBeNull()
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(error).toMatchObject({ code: 'timeout' })
+    expect(failedUnsent(error)).toBe(true)
+    expect(await Promise.race([read.then(() => 'answered'), Promise.resolve('waiting')])).toBe(
+      'waiting',
+    )
   })
 })
 

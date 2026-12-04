@@ -32,6 +32,7 @@ import {
   type SavedHost,
 } from './store'
 import { DEVICE, DEVICE_NAME, SYSTEM_VERSION } from './system/device'
+import { sendDeadline } from './requestPolicy'
 
 /** This build's version, which the release run gives the phone and the desktop alike. */
 export const APP_VERSION =
@@ -385,6 +386,7 @@ export function linkTo(
     hello: hello(CLIENT),
     ...(adopt ? { adopt } : {}),
     visible: () => AppState.currentState === 'active',
+    sendDeadline,
   })
 }
 
