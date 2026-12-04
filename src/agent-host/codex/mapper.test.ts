@@ -22,6 +22,7 @@ function run(
     appeals?: boolean
     codexHome?: string
     cwd?: string
+    usage?: ThreadState['session']['usage']
   } = {},
 ) {
   let thread: ThreadState = threadFromSnapshot({
@@ -34,7 +35,7 @@ function run(
       title: options.title ?? null,
       config: [],
       commands: [],
-      usage: null,
+      usage: options.usage ?? null,
       error: null,
       turnStartedAt: null,
       turnStartUsed: null,
@@ -162,6 +163,131 @@ describe('output speed', () => {
       output: 610,
       ms: 6_000,
     })
+  })
+
+  it('ignores compaction tokenUsage reports without wiping pending usage or forging cache hits', () => {
+    const compactionReport = {
+      totalTokens: 1_000,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      outputTokens: 0,
+      reasoningOutputTokens: 0,
+    }
+    const zeroReport = {
+      totalTokens: 0,
+      inputTokens: 0,
+      cachedInputTokens: 0,
+      cacheWriteInputTokens: 0,
+      outputTokens: 0,
+      reasoningOutputTokens: 0,
+    }
+
+    // Before compaction ends: an earlier request's usage and cache must not be overwritten.
+    const real = {
+      totalTokens: 41_210,
+      inputTokens: 40_600,
+      cachedInputTokens: 36_000,
+      cacheWriteInputTokens: 2_000,
+      outputTokens: 610,
+      reasoningOutputTokens: 200,
+    }
+    const before = run([
+      [...completed({ type: 'userMessage', id: 'u', content: [] }), 1_000],
+      [
+        'thread/tokenUsage/updated',
+        { ...at, tokenUsage: { total: real, last: real, modelContextWindow: 272_000 } },
+        7_000,
+      ],
+      [
+        'thread/tokenUsage/updated',
+        {
+          ...at,
+          tokenUsage: {
+            total: compactionReport,
+            last: compactionReport,
+            modelContextWindow: 272_000,
+          },
+        },
+        9_000,
+      ],
+    ])
+    expect(before.thread.session.usage).toMatchObject({
+      used: 41_210,
+      size: 272_000,
+      cache: { lastRequestAt: 7_000, ttl: null },
+    })
+    expect(before.effects.filter((effect) => effect.kind === 'request')).toHaveLength(1)
+
+    // After compaction set pending: true, neither compaction totals nor zeros wipe pending,
+    // and only a real subsequent turn clears pending.
+    const after = run(
+      [
+        [
+          'thread/tokenUsage/updated',
+          {
+            ...at,
+            tokenUsage: { total: zeroReport, last: zeroReport, modelContextWindow: 272_000 },
+          },
+          10_000,
+        ],
+        [
+          'thread/tokenUsage/updated',
+          {
+            ...at,
+            tokenUsage: {
+              total: compactionReport,
+              last: compactionReport,
+              modelContextWindow: 272_000,
+            },
+          },
+          11_000,
+        ],
+      ],
+      { usage: { used: 0, size: 272_000, cost: null, tokens: null, pending: true } },
+    )
+    expect(after.thread.session.usage).toMatchObject({
+      used: 0,
+      size: 272_000,
+      pending: true,
+    })
+    expect(after.thread.session.usage?.cache).toBeUndefined()
+    expect(after.effects.filter((effect) => effect.kind === 'request')).toEqual([])
+
+    const resumed = run(
+      [
+        [...completed({ type: 'userMessage', id: 'u2', content: [] }), 12_000],
+        [
+          'thread/tokenUsage/updated',
+          {
+            ...at,
+            tokenUsage: {
+              total: {
+                ...compactionReport,
+                totalTokens: 1_250,
+                inputTokens: 1_200,
+                outputTokens: 50,
+              },
+              last: {
+                ...compactionReport,
+                totalTokens: 1_250,
+                inputTokens: 1_200,
+                outputTokens: 50,
+              },
+              modelContextWindow: 272_000,
+            },
+          },
+          13_000,
+        ],
+      ],
+      { usage: after.thread.session.usage },
+    )
+    expect(resumed.thread.session.usage).toMatchObject({
+      used: 1_250,
+      size: 272_000,
+      cache: { lastRequestAt: 13_000, ttl: null },
+    })
+    expect(resumed.thread.session.usage?.pending).toBeUndefined()
   })
 
   it('times nothing in a replay', () => {
@@ -1429,5 +1555,75 @@ describe('replayed user messages and titles with Kettu preambles', () => {
     )
     expect(cleaned.thread.session.title).toBe('Release checklist')
     expect(cleaned.effects).toEqual([{ kind: 'title', title: 'Release checklist' }])
+  })
+
+  it('unwraps subagent_notification envelopes on replay without leaking tags or losing inner closing tags', () => {
+    const wrappedReport = {
+      type: 'userMessage',
+      id: 'u-report',
+      content: [
+        {
+          type: 'text',
+          text: '<subagent_notification>\nKettu: the turn ended.\n</subagent_notification>',
+          text_elements: [],
+        },
+      ],
+    }
+    const wrappedWithInnerClose = {
+      type: 'userMessage',
+      id: 'u-inner',
+      content: [
+        {
+          type: 'text',
+          text: '<subagent_notification>\nInspect </subagent_notification> tag handling\n</subagent_notification>',
+          text_elements: [],
+        },
+      ],
+    }
+    const wrappedPreambleOnly = {
+      type: 'userMessage',
+      id: 'u-wrapped-preamble',
+      content: [
+        {
+          type: 'text',
+          text: `<subagent_notification>\n${guide}\n</subagent_notification>`,
+          text_elements: [],
+        },
+      ],
+    }
+
+    // Live notifications never emit duplicate user entries for wrapped notifications.
+    expect(run([completed(wrappedReport)]).entries).toEqual([])
+
+    const { entries } = run(
+      [completed(wrappedReport), completed(wrappedWithInnerClose), completed(wrappedPreambleOnly)],
+      { replaying: true },
+    )
+    expect(entries).toEqual([
+      {
+        kind: 'user',
+        id: 'm:u-report',
+        content: [{ type: 'text', text: 'Kettu: the turn ended.' }],
+      },
+      {
+        kind: 'user',
+        id: 'm:u-inner',
+        content: [{ type: 'text', text: 'Inspect </subagent_notification> tag handling' }],
+      },
+    ])
+
+    const renamed = run(
+      [
+        [
+          'thread/name/updated',
+          {
+            threadId: 't1',
+            threadName: '<subagent_notification>\nKettu: worker finished\n</subagent_notification>',
+          },
+        ],
+      ],
+      { replaying: true },
+    )
+    expect(renamed.thread.session.title).toBe('Kettu: worker finished')
   })
 })

@@ -6,6 +6,8 @@
 import path from 'node:path'
 import { MAX_PINNED_MODELS, MAX_RECENT_MODELS, type AgentOptions } from '@shared/agent-host'
 import { isStartMode } from '@shared/agents'
+import { carriedLevel } from '@shared/effort'
+import { modeOptionIdFor } from '@shared/permission-modes'
 import type { HostSettings } from '@shared/settings'
 import {
   configValueFor,
@@ -17,8 +19,10 @@ import {
   type ConfigChoice,
   type ConfigOption,
 } from '@shared/thread'
+import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
 import { HostError, notFound } from './errors'
 import { t } from './i18n'
+import { SYNTHETIC_MODE_ID } from './session-updates'
 import { JsonFile, type LogFn } from './storage'
 
 export interface AgentOptionsFile {
@@ -40,8 +44,18 @@ export interface ProfileOptions {
 
 const profileKey = (agentId: AgentId, profileId: string): string => `${agentId}/${profileId}`
 
-/** The categories whose values carry over to the next session; a mode never does. */
+/** The categories whose values carry over to the next session. */
 export const REMEMBERED_CATEGORIES: ReadonlySet<ConfigOption['category']> = new Set([
+  'mode',
+  'model',
+  'model_config',
+  'thought_level',
+])
+
+// Categories tracked for per-folder external default changes and provisional resumed-session caches.
+// Permission mode is excluded so launching with fullAccess does not look like an external folder change
+// and provisional caches keep signaling that the agent's own mode list has not been read yet.
+const FOLDER_DEFAULT_CATEGORIES: ReadonlySet<ConfigOption['category']> = new Set([
   'model',
   'model_config',
   'thought_level',
@@ -79,7 +93,9 @@ const START_ORDER: readonly ConfigOption['category'][] = [
 /** The ids of `wanted` in the order they should be set, by their option's category. */
 export function startOrder(config: readonly ConfigOption[], wanted: readonly string[]): string[] {
   const rank = (id: string) => {
-    const category = config.find((o) => o.id === id)?.category
+    const category =
+      config.find((o) => o.id === id)?.category ??
+      (id === 'model' || id === 'thought_level' ? id : undefined)
     const index = category ? START_ORDER.indexOf(category) : -1
     return index < 0 ? START_ORDER.length : index
   }
@@ -88,6 +104,96 @@ export function startOrder(config: readonly ConfigOption[], wanted: readonly str
 
 /** Whether `value` is one the option takes. */
 export const isValueOf = isConfigValue
+
+/**
+ * Resolves a requested model string against a select model option's choices:
+ * - exact `choice.value` match wins immediately;
+ * - otherwise falls back to a unique `choice.modelId` match (disambiguating `shownAs` aliases
+ *   such as Claude Code's `default` -> `opus`, while returning `null` when multiple distinct
+ *   routes/providers expose the same bare `modelId`).
+ */
+export function resolveModelChoiceValue(
+  option: Pick<ConfigOption, 'type' | 'choices'>,
+  wanted: string,
+): string | null {
+  if (option.type !== 'select' || !option.choices?.length) return null
+  if (option.choices.some((choice) => choice.value === wanted)) return wanted
+  const byModelId = option.choices.filter((choice) => choice.modelId === wanted)
+  if (byModelId.length === 1) return byModelId[0]!.value
+  if (byModelId.length > 1) {
+    const canonical = byModelId.filter((choice) => !choice.shownAs)
+    if (canonical.length === 1) return canonical[0]!.value
+  }
+  return null
+}
+
+export interface ResolvedStartOption {
+  option: ConfigOption
+  value: string | boolean
+  /** True when option id or value was resolved via cross-option/category/modelId fallback. */
+  mapped: boolean
+}
+
+/**
+ * Resolves a requested start option `(id, asked)` against the session's live `config`:
+ * - prefers exact option id;
+ * - falls back to Codex cross-speed mapping, then unique category match for logical category keys
+ *   `'model'` and `'thought_level'` (so harnesses using ids like `effort`, `reasoning_effort`, or
+ *   `thinking` apply Bot/start picks cleanly);
+ * - for `model` options, resolves legacy bare `modelId` values when uniquely matched;
+ * - for `thought_level` options, carries down to the nearest offered lower level when needed.
+ */
+export function resolveStartOption(
+  config: readonly ConfigOption[],
+  id: string,
+  asked: string | boolean,
+  { carryThoughtLevel = true }: { carryThoughtLevel?: boolean } = {},
+): ResolvedStartOption | null {
+  const direct = config.find((o) => o.id === id)
+  if (direct) {
+    if (direct.category === 'model' && typeof asked === 'string' && !isValueOf(direct, asked)) {
+      const resolvedModel = resolveModelChoiceValue(direct, asked)
+      if (resolvedModel !== null) {
+        return { option: direct, value: resolvedModel, mapped: true }
+      }
+    }
+    if (
+      carryThoughtLevel &&
+      direct.category === 'thought_level' &&
+      typeof asked === 'string' &&
+      !isValueOf(direct, asked)
+    ) {
+      return { option: direct, value: carriedLevel(direct, asked) ?? asked, mapped: false }
+    }
+    return { option: direct, value: asked, mapped: false }
+  }
+
+  const speedMapped = resolveCrossSpeedOption(config, id, asked)
+  if (speedMapped) {
+    return { option: speedMapped.option, value: speedMapped.value, mapped: true }
+  }
+
+  if (id === 'model' || id === 'thought_level') {
+    const matches = config.filter((o) => o.category === id)
+    if (matches.length === 1) {
+      const option = matches[0]!
+      let value = asked
+      if (option.category === 'model' && typeof asked === 'string' && !isValueOf(option, asked)) {
+        value = resolveModelChoiceValue(option, asked) ?? asked
+      } else if (
+        carryThoughtLevel &&
+        option.category === 'thought_level' &&
+        typeof asked === 'string' &&
+        !isValueOf(option, asked)
+      ) {
+        value = carriedLevel(option, asked) ?? asked
+      }
+      return { option, value, mapped: true }
+    }
+  }
+
+  return null
+}
 
 function levelsOf(config: readonly ConfigOption[]): [string, ConfigOption] | null {
   const model = config.find((o) => o.category === 'model' && o.type === 'select')
@@ -205,8 +311,8 @@ export class AgentOptionsStore {
   /**
    * The options of a session the agent loaded or resumed, at that session's values. With none
    * known, its model, model options and level stand in, marked provisional, until a new session
-   * reports the agent's defaults; a mode and the other options are left out, since they never
-   * carry over. They also add the model's levels.
+   * reports the agent's defaults; a mode and the other options are left out until a real new
+   * session reports the agent's own mode list. They also add the model's levels.
    */
   opened(agentId: AgentId, config: readonly ConfigOption[], profileId?: string): void {
     if (profileId !== undefined) {
@@ -228,7 +334,7 @@ export class AgentOptionsStore {
       })
       return
     }
-    const kept = config.filter((o) => REMEMBERED_CATEGORIES.has(o.category))
+    const kept = config.filter((o) => FOLDER_DEFAULT_CATEGORIES.has(o.category))
     if (kept.length === 0) return
     this.put({
       agentId,
@@ -272,9 +378,39 @@ export class AgentOptionsStore {
     const remembered = REMEMBERED_CATEGORIES.has(option.category)
       ? { ...current.remembered, [option.id]: value }
       : current.remembered
+    if (REMEMBERED_CATEGORIES.has(option.category)) {
+      const peer = peerSpeedOptionId(option.id)
+      if (peer !== null) delete remembered[peer]
+    }
     const next = { ...current, remembered, levels: withLevels(current.levels, config) }
     const model = option.category === 'model' ? modelInUse(config) : null
     this.put(model ? withRecent(next, model) : next)
+  }
+
+  /**
+   * Clears any remembered permission mode for `agentId`, e.g. when the user explicitly changes or
+   * resets Settings > Agents > Mode for new sessions. Returns true when a remembered mode was removed.
+   */
+  forgetMode(agentId: AgentId): boolean {
+    const current = this.byAgent.get(agentId)
+    if (!current) return false
+    const modeIds = new Set<string>([SYNTHETIC_MODE_ID])
+    const canonical = modeOptionIdFor(agentId)
+    if (canonical !== null) modeIds.add(canonical)
+    for (const option of current.config) {
+      if (option.category === 'mode') modeIds.add(option.id)
+    }
+    let changed = false
+    const remembered = { ...current.remembered }
+    for (const id of modeIds) {
+      if (id in remembered) {
+        delete remembered[id]
+        changed = true
+      }
+    }
+    if (!changed) return false
+    this.put({ ...current, remembered })
+    return true
   }
 
   /**
@@ -469,7 +605,7 @@ function withDefaults(
   // The folder seen last goes to the end, so the oldest are dropped first.
   delete next[folderKey]
   next[folderKey] = Object.fromEntries(
-    config.filter((o) => REMEMBERED_CATEGORIES.has(o.category)).map((o) => [o.id, o.value]),
+    config.filter((o) => FOLDER_DEFAULT_CATEGORIES.has(o.category)).map((o) => [o.id, o.value]),
   )
   const keys = Object.keys(next)
   for (const key of keys.slice(0, Math.max(0, keys.length - MAX_FOLDERS))) delete next[key]

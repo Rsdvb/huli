@@ -1,32 +1,57 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { readJson, writeJson } from '@renderer/lib/storage'
-import { liveTree, useSessionsStore } from '@renderer/stores/sessions'
+import { useBotsStore } from '@renderer/stores/bots'
+import { overviewTree, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { countByState, overviewRows, type OverviewRow, type OverviewState } from './model'
+
+function escalatedWorkSet(
+  requestsById: ReturnType<typeof useBotsStore.getState>['requestsById'],
+): ReadonlySet<string> {
+  const set = new Set<string>()
+  for (const req of Object.values(requestsById)) {
+    if (req.status === 'waiting_user' && req.archivedAt === null && req.sessionId) {
+      set.add(req.sessionId)
+    }
+  }
+  return set
+}
 
 /** The page's rows, from the tasks and sessions every connected host lists. */
 export function useOverviewRows(): OverviewRow[] {
   const tasks = useTasksStore((s) => s.summaries)
   const byId = useSessionsStore((s) => s.byId)
-  return useMemo(() => overviewRows(tasks, liveTree(byId)), [tasks, byId])
+  const requestsById = useBotsStore((s) => s.requestsById)
+  return useMemo(
+    () => overviewRows(tasks, overviewTree(byId), escalatedWorkSet(requestsById)),
+    [tasks, byId, requestsById],
+  )
 }
 
-/** The count for the last tasks and sessions it was taken of, which most store changes keep. */
-let counted: { tasks: unknown; byId: unknown; count: number } | null = null
+let counted: { tasks: object; byId: object; requestsById: object; count: number } | null = null
+
+function overviewCount(
+  tasks: Parameters<typeof overviewRows>[0],
+  byId: Parameters<typeof overviewTree>[0],
+  requestsById: ReturnType<typeof useBotsStore.getState>['requestsById'],
+): number {
+  if (counted?.tasks !== tasks || counted.byId !== byId || counted.requestsById !== requestsById) {
+    const counts = countByState(
+      overviewRows(tasks, overviewTree(byId), escalatedWorkSet(requestsById)),
+    )
+    counted = { tasks, byId, requestsById, count: counts.ready + counts.you }
+  }
+  return counted.count
+}
 
 /**
- * What is for the user: ready to take, or waiting for an answer. Selected as the number alone: the
- * sidebar's menu reads it, and a change to any session re-rendered the whole window's frame.
+ * What is for the user: ready to take, or waiting for an answer. The sidebar's frame shows it, so
+ * it is worked out in the selector and the frame renders only when the number changes.
  */
 export function useOverviewCount(): number {
   const tasks = useTasksStore((s) => s.summaries)
-  return useSessionsStore((s) => {
-    if (counted?.tasks !== tasks || counted.byId !== s.byId) {
-      const counts = countByState(overviewRows(tasks, liveTree(s.byId)))
-      counted = { tasks, byId: s.byId, count: counts.ready + counts.you }
-    }
-    return counted.count
-  })
+  const requestsById = useBotsStore((s) => s.requestsById)
+  return useSessionsStore((s) => overviewCount(tasks, s.byId, requestsById))
 }
 
 // Huli: `board`, the user's task board (features/task-board).

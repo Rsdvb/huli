@@ -2,6 +2,7 @@ import type { IconSvgElement } from '@hugeicons/react'
 import {
   BrowserIcon,
   BubbleChatQuestionIcon,
+  BulbIcon,
   ComputerIcon,
   ComputerPhoneSyncIcon,
   ComputerTerminal01Icon,
@@ -11,10 +12,13 @@ import {
   GitForkIcon,
   ShapesIcon,
   UserGroupIcon,
+  StackStarIcon,
+  Task01Icon,
 } from '@hugeicons/core-free-icons'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { isBotWorkSession } from '@shared/bots'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { languageText } from '@renderer/features/plugin-views/plugin-text'
 import { artifactKind } from '@renderer/features/artifacts/model'
@@ -22,7 +26,7 @@ import { threadArtifacts, type BoardArtifact } from '@renderer/features/board/bo
 import { REQUESTS_ICON } from '@renderer/features/requests/icon'
 import { readsModelRequests } from '@renderer/features/requests/support'
 import { useSessionView } from '@renderer/features/session/use-thread'
-import { learnArtifactHost, sessionHost } from '@renderer/lib/host'
+import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useEntry } from '@renderer/lib/features'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
@@ -36,15 +40,19 @@ import { openSideChat } from '@renderer/stores/side-chat'
 import { createTerminal } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
+  botOfPanel,
+  isBoardFloatingNow,
   panelSession,
   openArtifactTab,
   openPluginPane,
   pluginPaneId,
+  toggleBoard,
   toggleSidePane,
   toggleTerminal,
   useViewStore,
   type SingleTab,
 } from '@renderer/stores/view'
+import { usePhoneWindow } from './narrow'
 
 export type SurfaceRowId =
   | 'terminal'
@@ -53,11 +61,14 @@ export type SurfaceRowId =
   | 'files'
   | 'git'
   | 'board'
+  | 'artifacts'
   | 'sideChat'
   | 'requests'
   | 'computer'
   // Huli: a manager session's workers.
   | 'workers'
+  | 'botWork'
+  | 'botMemory'
 
 /** The icon of each kind, on its tab, in the list and on the bar. */
 export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
@@ -68,10 +79,13 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   git: GitBranchIcon,
   gitGraph: GitForkIcon,
   board: DashboardSquare02Icon,
+  artifacts: StackStarIcon,
   sideChat: BubbleChatQuestionIcon,
   requests: REQUESTS_ICON,
   computer: ComputerIcon,
   workers: UserGroupIcon,
+  botWork: Task01Icon,
+  botMemory: BulbIcon,
 }
 
 /**
@@ -79,12 +93,15 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
  * it has one of. The side chat has a shortcut of its own instead of a letter.
  */
 const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
+  { id: 'botWork', key: 'W', group: 1 },
+  { id: 'botMemory', key: 'M', group: 1 },
   { id: 'terminal', key: 'T', group: 0 },
   { id: 'browser', key: 'P', group: 0 },
   { id: 'devices', key: 'D', group: 0 },
   { id: 'files', key: 'F', group: 1 },
   { id: 'git', key: 'G', group: 1 },
   { id: 'board', key: 'B', group: 1 },
+  { id: 'artifacts', key: 'A', group: 1 },
   { id: 'sideChat', key: null, group: 1 },
   { id: 'requests', key: 'R', group: 1 },
   { id: 'computer', key: 'C', group: 1 },
@@ -141,6 +158,8 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
   )
   const computer = !isWeb && !!session?.computer && !!summary && hostOfSession(summary) === null
   const tabs = useViewStore((s) => s.sideTabs[panel])
+  const phone = usePhoneWindow()
+  const boardFloating = useViewStore((s) => isBoardFloatingNow(s, panel, phone))
   // A sub-agent's page shows its parent's work: it has no board and no side chat of its own.
   const subagent = summary?.origin === 'subagent'
   // Huli: a pane whose feature Settings > Features turned off is not offered; the workers only
@@ -148,6 +167,10 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
   const devicesOn = useEntry('pane.devices')
   const workers = useEntry('pane.workers') && !!summary?.manager
   const sideChatKeys = useShortcutKeys('sideChat')
+  // A Bot work session is read-only: users inspect its existing surfaces without creating new ones.
+  const botWork = isBotWorkSession(summary)
+  // A Bot's page lists its work and memory too: before its main chat, and in it.
+  const bot = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
 
   const reasons: Record<SurfaceRowId, OffReason | null> = {
     terminal: terminal ? null : 'terminal',
@@ -162,6 +185,7 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
     files: null,
     git: null,
     board: sessionId ? null : 'firstMessage',
+    artifacts: null,
     sideChat: sessionId ? null : 'firstMessage',
     requests: !sessionId
       ? 'firstMessage'
@@ -170,12 +194,22 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
         : 'noRequests',
     computer: computer ? null : isWeb ? 'webComputer' : 'computer',
     workers: null,
+    botWork: null,
+    botMemory: null,
   }
   return ROWS.filter(
     (row) =>
+      (bot || (row.id !== 'botWork' && row.id !== 'botMemory')) &&
       (!subagent || (row.id !== 'board' && row.id !== 'sideChat')) &&
+      (!botWork ||
+        (row.id !== 'terminal' &&
+          row.id !== 'browser' &&
+          row.id !== 'devices' &&
+          row.id !== 'sideChat')) &&
+      !(boardFloating && row.id === 'board') &&
       (row.id !== 'devices' || devicesOn) &&
-      (row.id !== 'workers' || workers),
+      // Huli: the workers share W with a Bot's work, so a Bot's session lists only its work.
+      (row.id !== 'workers' || (workers && !bot)),
   ).map((row) => ({
     ...row,
     icon: SURFACE_ICON[row.id],
@@ -210,6 +244,14 @@ export function useArtifactChoices(panel: string): ArtifactChoice[] {
       })
     }),
   )
+  const sessionSummaryHost = useSessionsStore((s) => {
+    const session = sessionId ? s.byId[sessionId] : undefined
+    return session ? hostOfSession(session) : null
+  })
+  const sessionHostId = sessionId ? (sessionHost(sessionId) ?? sessionSummaryHost) : null
+  if (sessionHostId !== null) {
+    for (const artifact of written) hintArtifactHost(artifact.artifactId, sessionHostId)
+  }
   const live = useArtifactsStore(
     useShallow((s) =>
       written.flatMap((artifact, index) => {
@@ -223,8 +265,6 @@ export function useArtifactChoices(panel: string): ArtifactChoice[] {
   return live.slice(0, LISTED_ARTIFACTS).map((line) => {
     const [index, title, kind] = line.split('\n')
     const artifact = written[Number(index)]!
-    // A session's artifacts are kept where it runs, which every request for one goes by.
-    if (sessionId) learnArtifactHost(artifact.artifactId, sessionHost(sessionId))
     return {
       id: artifact.artifactId,
       title: title || titles[Number(index)] || '',
@@ -277,17 +317,21 @@ export function startArtifact(panel: string, id: string): void {
 /** Opens the row: a new terminal or page, the devices tab's list, or the kind's one tab. */
 export function startSurface(panel: string, projectPath: string, id: SurfaceRowId): void {
   const sessionId = panelSession(panel)
+  const botWork = sessionId ? isBotWorkSession(useSessionsStore.getState().byId[sessionId]) : false
   if (id === 'terminal') {
+    if (botWork) return
     toggleTerminal(panel, true)
     void createTerminal(projectPath, panel)
   } else if (id === 'browser') {
-    if (!sessionId) return
+    if (!sessionId || botWork) return
     toggleSidePane(panel, 'browser', true)
     void window.kettu.browser
       .newTab(sessionId)
       .catch((error: unknown) => console.error('Could not open a tab', error))
   } else if (id === 'sideChat') {
-    if (sessionId) openSideChat(sessionId)
+    if (sessionId && !botWork) openSideChat(sessionId)
+  } else if (id === 'board') {
+    toggleBoard(panel, true)
   } else toggleSidePane(panel, id, true)
 }
 

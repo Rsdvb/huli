@@ -1,6 +1,6 @@
 // A small ACP router for an adapter that keeps one live session per process: it speaks ACP on its
-// stdio and runs one adapter process for the control requests and one per session, so an adapter
-// only ever holds the session its own process has.
+// stdio, runs one adapter process per session, and starts an on-demand control process for
+// control requests that retires after an idle period so no extra adapter process sits idle.
 //
 // Run as `<node> <router> <node> <adapter entry>`: the words after the router are the command line
 // of every child. With `--folder-per-session` first, each session's child starts in the folder the
@@ -12,7 +12,7 @@
 // parent's process, where the program runs its sub-agents. It imports Node's built-ins only, so its
 // bundle is one file.
 
-import { spawn, type ChildProcess } from 'node:child_process'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
 import { statSync } from 'node:fs'
 import path from 'node:path'
 import { createInterface } from 'node:readline'
@@ -64,6 +64,10 @@ class Child {
   gone = false
   /** Resolves once the child's stderr pipe has finished draining to `process.stderr`. */
   stderrDone: Promise<void> = Promise.resolve()
+  /** Child-initiated requests forwarded to the host that are still awaiting a response. */
+  pendingHostRequests = 0
+  /** Fallback SIGKILL timer armed while waiting for an ending child to exit. */
+  killTimer: ReturnType<typeof setTimeout> | null = null
   readonly outgoing = new Map<JsonRpcId, Deferred>()
   readonly proc: ChildProcess
 
@@ -72,9 +76,11 @@ class Child {
   }
 }
 
-/** The JSON-RPC code for a request that names a session the router has no child for. */
+/** JSON-RPC error codes the router reports. */
+const INVALID_REQUEST = -32600
 const INVALID_PARAMS = -32602
 const INTERNAL_ERROR = -32603
+const SESSION_NOT_FOUND = -32002
 
 /** How long a released session's child may take to exit before the router kills it. */
 const CLOSE_KILL_MS = 5_000
@@ -82,6 +88,8 @@ const CLOSE_KILL_MS = 5_000
 const REPLACE_KILL_MS = 2_000
 /** How long the router waits for its children once its own input ends. */
 const STOP_MS = 1_500
+/** How long the idle control child stays alive after its last control request finishes. */
+const CONTROL_IDLE_MS = 10_000
 /** How long the program's `--help` may take, and how much of it is read. */
 const HELP_MS = 10_000
 const HELP_CHARS = 256 * 1024
@@ -99,6 +107,8 @@ const FOLDER_PER_SESSION = '--folder-per-session'
 const SESSION_FLAG = '--session-flag='
 /** The router's flag naming a value flag (`--flag <value>`) a session's child may start with. */
 const SESSION_ARG = '--session-arg='
+/** Optional router flag setting the idle timeout (in ms) before retiring the control child. */
+const CONTROL_IDLE_FLAG = '--control-idle-ms='
 // Where `initialize`'s answer names the session flag the program lists, and where `session/new`,
 // `session/load` and `session/resume` ask for it, as `SESSION_FLAG_META` in the host's connection.
 const SESSION_FLAG_META = 'sh.kettu/session-flag'
@@ -207,10 +217,13 @@ function sessionIdOf(params: unknown): string | null {
   return typeof id === 'string' ? id : null
 }
 
-/** Adds `sessionCapabilities.close`, which the router provides over pi-acp's single sessions. */
+/** Adds `sessionCapabilities.close` on ACP v1; in v2 `session/close` is baseline under `capabilities.session`. */
 function withClose(result: unknown): unknown {
   if (typeof result !== 'object' || result === null) return result
   const response = result as Record<string, unknown>
+  if (typeof response.protocolVersion === 'number' && response.protocolVersion >= 2) {
+    return response
+  }
   const capabilities =
     typeof response.agentCapabilities === 'object' && response.agentCapabilities !== null
       ? (response.agentCapabilities as Record<string, unknown>)
@@ -284,6 +297,8 @@ export class SessionRouter {
   /** Value flags (`--flag <value>`) a session's child may start with, once help lists them. */
   private readonly sessionArgs: readonly string[]
   private readonly sessionArgSet: ReadonlySet<string>
+  /** Idle duration before retiring the control child when no control request is active. */
+  private readonly controlIdleMs: number
   private helpOutput: Promise<string | null> | null = null
   private readonly children = new Set<Child>()
   /** Each live session's child, by the session id it opened. */
@@ -291,9 +306,13 @@ export class SessionRouter {
   /** Sessions that run in another session's child, such as its sub-agents, by their id. */
   private readonly guests = new Map<string, Child>()
   /** The requests the router made to the host for its children, by the id it gave them. */
-  private readonly hostRequests = new Map<JsonRpcId, Deferred>()
+  private readonly hostRequests = new Map<JsonRpcId, { child: Child; deferred: Deferred }>()
   private control: Child | null = null
+  private controlStarting: Promise<Child> | null = null
+  private controlActive = 0
+  private controlIdleTimer: ReturnType<typeof setTimeout> | null = null
   private initializeParams: unknown = null
+  private protocolVersion = 1
   private nextId = 1
   private stopping = false
   private stopped = false
@@ -306,6 +325,7 @@ export class SessionRouter {
       sessionFlag?: string | null
       dirFlag?: string | null
       sessionArgs?: readonly string[]
+      controlIdleMs?: number
     } = {},
   ) {
     this.childCommand = command
@@ -315,10 +335,10 @@ export class SessionRouter {
     this.dirFlag = options.dirFlag ?? null
     this.sessionArgs = options.sessionArgs ?? []
     this.sessionArgSet = new Set(this.sessionArgs)
+    this.controlIdleMs = options.controlIdleMs ?? CONTROL_IDLE_MS
   }
 
   start(): void {
-    this.control = this.spawnChild()
     const input = createInterface({ input: process.stdin })
     input.on('line', (line) => this.receiveHost(line))
     input.on('close', () => this.stop())
@@ -327,9 +347,27 @@ export class SessionRouter {
   // The host's messages.
 
   private receiveHost(line: string): void {
-    const message = parse(line)
-    if (!message) return
+    const raw = parseJson(line)
+    if (raw === null) return
+    if (Array.isArray(raw)) {
+      this.sendHost({
+        jsonrpc: '2.0',
+        id: null as unknown as JsonRpcId,
+        error: { code: INVALID_REQUEST, message: 'JSON-RPC batch requests are not supported' },
+      })
+      return
+    }
+    if (typeof raw !== 'object') return
+    const message = raw as RpcMessage
     if (message.method !== undefined) {
+      if (message.id === null) {
+        this.sendHost({
+          jsonrpc: '2.0',
+          id: null as unknown as JsonRpcId,
+          error: { code: INVALID_REQUEST, message: 'Request id must not be null' },
+        })
+        return
+      }
       if (message.id !== undefined)
         void this.hostRequest(message.id, message.method, message.params)
       else this.hostNotification(message.method, message.params)
@@ -338,57 +376,158 @@ export class SessionRouter {
     }
   }
 
+  private unknownSessionError(sessionId: string): RpcError {
+    if (this.protocolVersion >= 2) {
+      return {
+        code: SESSION_NOT_FOUND,
+        message: `Unknown session ${sessionId}`,
+        data: { sessionId },
+      }
+    }
+    return { code: INVALID_PARAMS, message: `Unknown session ${sessionId}` }
+  }
+
   private async hostRequest(id: JsonRpcId, method: string, params: unknown): Promise<void> {
     try {
       if (method === 'initialize') {
-        this.initializeParams = params
-        this.control ??= this.spawnChild()
-        const [answer, help] = await Promise.all([
-          this.request(this.control, method, params),
-          this.readHelp(),
-        ])
-        if (answer.error) return this.sendError(id, answer.error)
-        const listedFlag =
-          help !== null && this.sessionFlag !== null && listsFlag(help, this.sessionFlag)
-            ? this.sessionFlag
-            : null
-        const listedArgs =
-          help !== null ? this.sessionArgs.filter((flag) => listsFlag(help, flag)) : []
-        const listedDirFlag =
-          help !== null && this.dirFlag !== null && listsFlag(help, this.dirFlag)
-            ? this.dirFlag
-            : null
-        return this.sendResult(
-          id,
-          withFlag(withClose(answer.result), listedFlag, listedArgs, listedDirFlag),
-        )
+        return await this.initializeControl(id, params)
       }
       if (method === 'session/new') return await this.newSession(id, params)
       if (method === 'session/load' || method === 'session/resume') {
         return await this.loadSession(id, method, params)
       }
-      if (method === 'session/close') return this.closeSession(id, params)
+      if (method === 'session/close') return await this.closeSession(id, params)
       if (method === 'session/delete') return await this.deleteSession(id, params)
       const sessionId = sessionIdOf(params)
       if (sessionId !== null) {
         const child = this.childOf(sessionId)
         if (!child) {
-          return this.sendError(id, {
-            code: INVALID_PARAMS,
-            message: `Unknown session ${sessionId}`,
-          })
+          return this.sendError(id, this.unknownSessionError(sessionId))
         }
         const answer = await this.request(child, method, params)
         return answer.error ? this.sendError(id, answer.error) : this.sendResult(id, answer.result)
       }
-      if (!this.control) {
-        return this.sendError(id, { code: INTERNAL_ERROR, message: 'The router did not start' })
-      }
-      const answer = await this.request(this.control, method, params)
+      const answer = await this.requestControl(method, params)
       return answer.error ? this.sendError(id, answer.error) : this.sendResult(id, answer.result)
     } catch (error) {
       this.sendError(id, failureOf(error))
     }
+  }
+
+  private async initializeControl(id: JsonRpcId, params: unknown): Promise<void> {
+    this.controlActive += 1
+    this.clearControlIdle()
+    try {
+      if (this.controlStarting) await this.controlStarting.catch(() => {})
+      if (!this.control || this.control.ending || this.control.gone) {
+        this.control = this.spawnChild()
+      }
+      const control = this.control
+      const [answer, help] = await Promise.all([
+        this.request(control, 'initialize', params),
+        this.readHelp(),
+      ])
+      if (answer.error) return this.sendError(id, answer.error)
+      this.initializeParams = params
+      const negotiated = (answer.result as { protocolVersion?: unknown } | null)?.protocolVersion
+      if (typeof negotiated === 'number') this.protocolVersion = negotiated
+      const listedFlag =
+        help !== null && this.sessionFlag !== null && listsFlag(help, this.sessionFlag)
+          ? this.sessionFlag
+          : null
+      const listedArgs =
+        help !== null ? this.sessionArgs.filter((flag) => listsFlag(help, flag)) : []
+      const listedDirFlag =
+        help !== null && this.dirFlag !== null && listsFlag(help, this.dirFlag)
+          ? this.dirFlag
+          : null
+      return this.sendResult(
+        id,
+        withFlag(withClose(answer.result), listedFlag, listedArgs, listedDirFlag),
+      )
+    } finally {
+      this.controlActive -= 1
+      this.scheduleControlIdle()
+    }
+  }
+
+  private async requestControl(method: string, params: unknown): Promise<RpcMessage> {
+    this.controlActive += 1
+    this.clearControlIdle()
+    try {
+      const control = await this.ensureControl()
+      return await this.request(control, method, params)
+    } finally {
+      this.controlActive -= 1
+      this.scheduleControlIdle()
+    }
+  }
+
+  /**
+   * Returns the live control child, or starts and initializes a fresh one on demand if the
+   * previous control child retired while idle. Concurrent callers share one startup.
+   */
+  private ensureControl(): Promise<Child> {
+    if (this.control && !this.control.ending && !this.control.gone) {
+      return Promise.resolve(this.control)
+    }
+    if (this.controlStarting) return this.controlStarting
+    if (this.initializeParams === null) {
+      return Promise.reject(new Error('The router is not initialized'))
+    }
+    const initParams = this.initializeParams
+    const starting = (async (): Promise<Child> => {
+      const child = this.spawnChild()
+      try {
+        const answer = await this.request(child, 'initialize', initParams)
+        if (answer.error) {
+          this.retireChild(child)
+          throw new Error(answer.error.message)
+        }
+        if (this.stopping || this.stopped || child.ending || child.gone) {
+          this.retireChild(child)
+          throw new Error('The router is stopping')
+        }
+        this.control = child
+        return child
+      } catch (error) {
+        if (!child.ending && !child.gone) this.retireChild(child)
+        throw error
+      }
+    })().finally(() => {
+      if (this.controlStarting === starting) this.controlStarting = null
+    })
+    this.controlStarting = starting
+    return starting
+  }
+
+  private clearControlIdle(): void {
+    if (!this.controlIdleTimer) return
+    clearTimeout(this.controlIdleTimer)
+    this.controlIdleTimer = null
+  }
+
+  private scheduleControlIdle(): void {
+    this.clearControlIdle()
+    if (this.stopping || this.stopped) return
+    const control = this.control
+    if (!control || control.ending || control.gone) return
+    if (this.controlActive > 0 || this.controlStarting !== null) return
+    if (control.outgoing.size > 0 || control.pendingHostRequests > 0) return
+    this.controlIdleTimer = setTimeout(() => {
+      this.controlIdleTimer = null
+      this.retireControl()
+    }, this.controlIdleMs)
+    this.controlIdleTimer.unref?.()
+  }
+
+  private retireControl(): void {
+    const control = this.control
+    if (!control || control.ending || control.gone) return
+    if (this.controlActive > 0 || this.controlStarting !== null) return
+    if (control.outgoing.size > 0 || control.pendingHostRequests > 0) return
+    this.control = null
+    this.retireChild(control)
   }
 
   private hostNotification(method: string, params: unknown): void {
@@ -399,14 +538,30 @@ export class SessionRouter {
       if (child) this.send(child, { jsonrpc: '2.0', method, params })
       return
     }
-    if (this.control) this.send(this.control, { jsonrpc: '2.0', method, params })
+    if (this.control && !this.control.ending && !this.control.gone) {
+      this.send(this.control, { jsonrpc: '2.0', method, params })
+      this.scheduleControlIdle()
+      return
+    }
+    if (this.controlStarting) {
+      void this.controlStarting
+        .then((control) => {
+          if (!control.ending && !control.gone) {
+            this.send(control, { jsonrpc: '2.0', method, params })
+            this.scheduleControlIdle()
+          }
+        })
+        .catch(() => {})
+    }
   }
 
   private hostResponse(message: RpcMessage): void {
-    const deferred = this.hostRequests.get(message.id!)
-    if (!deferred) return
+    const entry = this.hostRequests.get(message.id!)
+    if (!entry) return
     this.hostRequests.delete(message.id!)
-    deferred.resolve(message)
+    entry.child.pendingHostRequests = Math.max(0, entry.child.pendingHostRequests - 1)
+    entry.deferred.resolve(message)
+    if (entry.child === this.control) this.scheduleControlIdle()
   }
 
   // Sessions.
@@ -434,12 +589,12 @@ export class SessionRouter {
       child = await this.startSessionChild(params, extra)
       const answer = await this.request(child, 'session/new', sessionArgs.params)
       if (answer.error) {
-        this.endChild(child)
+        this.retireChild(child)
         return this.sendError(id, answer.error)
       }
       const sessionId = (answer.result as { sessionId?: unknown } | null)?.sessionId
       if (typeof sessionId !== 'string') {
-        this.endChild(child)
+        this.retireChild(child)
         return this.sendError(id, {
           code: INTERNAL_ERROR,
           message: 'session/new answered with no session id',
@@ -448,7 +603,7 @@ export class SessionRouter {
       this.sessions.set(sessionId, child)
       this.sendResult(id, answer.result)
     } catch (error) {
-      if (child) this.endChild(child)
+      if (child) this.retireChild(child)
       this.sendError(id, failureOf(error))
     }
   }
@@ -490,13 +645,13 @@ export class SessionRouter {
       child = await this.startSessionChild(params, extra)
       const answer = await this.request(child, method, sessionArgs.params)
       if (answer.error) {
-        this.endChild(child)
+        this.retireChild(child)
         return this.sendError(id, answer.error)
       }
       this.sessions.set(sessionId, child)
       this.sendResult(id, answer.result)
     } catch (error) {
-      if (child) this.endChild(child)
+      if (child) this.retireChild(child)
       this.sendError(id, failureOf(error))
     }
   }
@@ -529,7 +684,7 @@ export class SessionRouter {
     }
   }
 
-  private closeSession(id: JsonRpcId, params: unknown): void {
+  private async closeSession(id: JsonRpcId, params: unknown): Promise<void> {
     const sessionId = sessionIdOf(params)
     // A session in another's process is only forgotten: ending the process would end its host.
     if (sessionId !== null && this.guests.delete(sessionId)) return this.sendResult(id, {})
@@ -537,10 +692,18 @@ export class SessionRouter {
     if (sessionId !== null && child) {
       this.sessions.delete(sessionId)
       this.dropGuests(child)
-      // Its stdin closes, so pi-acp exits; a child that does not is killed after the limit.
-      this.endChild(child)
-      const timer = setTimeout(() => this.killChild(child), CLOSE_KILL_MS)
-      timer.unref?.()
+      if (this.protocolVersion >= 2 && !child.gone) {
+        // In v2, let the child emit final updates and idle `cancelled` state before shutting down.
+        await Promise.race([
+          this.request(child, 'session/close', params).catch(() => {}),
+          new Promise<void>((resolve) => {
+            const timer = setTimeout(resolve, CLOSE_KILL_MS)
+            timer.unref?.()
+          }),
+        ])
+      }
+      // Its stdin closes, so the child exits; a child that does not is killed after the limit.
+      this.retireChild(child)
     }
     this.sendResult(id, {})
   }
@@ -556,8 +719,7 @@ export class SessionRouter {
         // Wait for it to exit, so nothing writes the session again before the delete.
         await this.endChildAndWait(child, REPLACE_KILL_MS)
       }
-      if (!this.control) throw new Error('The router did not start')
-      const answer = await this.request(this.control, 'session/delete', params)
+      const answer = await this.requestControl('session/delete', params)
       return answer.error ? this.sendError(id, answer.error) : this.sendResult(id, answer.result)
     } catch (error) {
       this.sendError(id, failureOf(error))
@@ -707,7 +869,7 @@ export class SessionRouter {
     const child = this.spawnChild(cwd, extra)
     const answer = await this.request(child, 'initialize', this.initializeParams)
     if (answer.error) {
-      this.endChild(child)
+      this.retireChild(child)
       throw new Error(answer.error.message)
     }
     return child
@@ -793,14 +955,19 @@ export class SessionRouter {
     params: unknown,
   ): void {
     const id = this.nextId++
+    child.pendingHostRequests += 1
+    if (child === this.control) this.clearControlIdle()
     this.hostRequests.set(id, {
-      resolve: (answer) =>
-        this.send(child, {
-          jsonrpc: '2.0',
-          id: childId,
-          ...(answer.error ? { error: answer.error } : { result: answer.result }),
-        }),
-      reject: () => {},
+      child,
+      deferred: {
+        resolve: (answer) =>
+          this.send(child, {
+            jsonrpc: '2.0',
+            id: childId,
+            ...(answer.error ? { error: answer.error } : { result: answer.result }),
+          }),
+        reject: () => {},
+      },
     })
     this.sendHost({ jsonrpc: '2.0', id, method, params })
   }
@@ -846,6 +1013,18 @@ export class SessionRouter {
     child.proc.stdin?.end()
   }
 
+  /** Gracefully ends a child and arms a fallback SIGKILL timer in case it ignores EOF. */
+  private retireChild(child: Child): void {
+    this.endChild(child)
+    if (child.exited || child.killTimer) return
+    const timer = setTimeout(() => {
+      child.killTimer = null
+      this.killChild(child)
+    }, CLOSE_KILL_MS)
+    timer.unref?.()
+    child.killTimer = timer
+  }
+
   private async endChildAndWait(child: Child, ms: number): Promise<void> {
     this.endChild(child)
     if (await waitFor(() => child.exited, ms)) return
@@ -856,14 +1035,16 @@ export class SessionRouter {
   private killChild(child: Child): void {
     if (child.exited || !child.proc.pid) return
     if (process.platform === 'win32') {
-      const killer = spawn('taskkill', ['/PID', String(child.proc.pid), '/T', '/F'], {
+      const root = process.env.SystemRoot
+      const taskkill = root ? path.win32.join(root, 'System32', 'taskkill.exe') : 'taskkill'
+      const killer = spawn(taskkill, ['/PID', String(child.proc.pid), '/T', '/F'], {
         stdio: 'ignore',
         windowsHide: true,
       })
       killer.on('error', () => {})
       return
     }
-    child.proc.kill('SIGKILL')
+    killPosixTree(child.proc.pid)
   }
 
   /**
@@ -879,17 +1060,29 @@ export class SessionRouter {
     if (child.gone) return
     child.gone = true
     child.exited = true
+    if (child.killTimer) {
+      clearTimeout(child.killTimer)
+      child.killTimer = null
+    }
     this.children.delete(child)
     this.dropGuests(child)
+    for (const [id, entry] of this.hostRequests) {
+      if (entry.child === child) this.hostRequests.delete(id)
+    }
+    child.pendingHostRequests = 0
     for (const deferred of child.outgoing.values()) {
       deferred.reject(new Error('The agent process exited'))
     }
     child.outgoing.clear()
+    if (child === this.control) {
+      this.control = null
+      this.clearControlIdle()
+    }
     if (child.ending) {
       if (this.stopping && this.children.size === 0) this.finish(0)
       return
     }
-    if (child === this.control) this.control = null
+    this.clearControlIdle()
     for (const other of this.children) {
       other.ending = true
       this.killChild(other)
@@ -909,6 +1102,7 @@ export class SessionRouter {
   private stop(): void {
     if (this.stopping) return
     this.stopping = true
+    this.clearControlIdle()
     if (this.children.size === 0) {
       this.finish(0)
       return
@@ -928,24 +1122,75 @@ export class SessionRouter {
   }
 }
 
-function parse(line: string): RpcMessage | null {
+/** Kills `rootPid` and any live POSIX descendants without changing process groups. */
+function killPosixTree(rootPid: number): void {
+  const descendants: number[] = []
   try {
-    const parsed: unknown = JSON.parse(line)
-    return typeof parsed === 'object' && parsed !== null ? (parsed as RpcMessage) : null
+    const out = execFileSync('/bin/ps', ['-A', '-o', 'pid=,ppid='], {
+      encoding: 'utf8',
+      timeout: 1_500,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    })
+    const byParent = new Map<number, number[]>()
+    for (const line of out.split('\n')) {
+      const match = /^\s*(\d+)\s+(\d+)\s*$/.exec(line)
+      if (!match) continue
+      const pid = Number(match[1])
+      const ppid = Number(match[2])
+      if (!Number.isSafeInteger(pid) || !Number.isSafeInteger(ppid)) continue
+      const list = byParent.get(ppid)
+      if (list) list.push(pid)
+      else byParent.set(ppid, [pid])
+    }
+    const queue = [rootPid]
+    const seen = new Set<number>([rootPid, process.pid])
+    while (queue.length > 0) {
+      const parent = queue.shift()!
+      for (const childPid of byParent.get(parent) ?? []) {
+        if (seen.has(childPid)) continue
+        seen.add(childPid)
+        descendants.push(childPid)
+        queue.push(childPid)
+      }
+    }
+  } catch {
+    // Fall back to killing the direct child when `ps` is unavailable or times out.
+  }
+  for (const pid of [rootPid, ...descendants]) {
+    try {
+      process.kill(pid, 'SIGKILL')
+    } catch {
+      // Already exited or not permitted.
+    }
+  }
+}
+
+function parseJson(line: string): unknown {
+  try {
+    return JSON.parse(line) as unknown
   } catch {
     return null
   }
 }
 
+function parse(line: string): RpcMessage | null {
+  const parsed = parseJson(line)
+  return typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)
+    ? (parsed as RpcMessage)
+    : null
+}
+
 // The host starts this file as
 // `<node> <router> [--folder-per-session] [--session-flag=<flag>] [--session-arg=<flag>...]
-// [--dir-flag=<flag>] <command> <args>`; it is never imported.
+// [--dir-flag=<flag>] [--control-idle-ms=<ms>] <command> <args>`; it is never imported.
 const words = process.argv.slice(2)
 let folderPerSession = false
 let sessionFlag: string | null = null
 let dirFlag: string | null = null
 const sessionArgs: string[] = []
 let emptySessionArg = false
+let controlIdleMs: number | undefined
+let invalidControlIdle = false
 for (;;) {
   if (words[0] === FOLDER_PER_SESSION) folderPerSession = true
   else if (words[0]?.startsWith(SESSION_FLAG)) sessionFlag = words[0].slice(SESSION_FLAG.length)
@@ -954,12 +1199,25 @@ for (;;) {
     const arg = words[0].slice(SESSION_ARG.length)
     if (arg === '') emptySessionArg = true
     else sessionArgs.push(arg)
+  } else if (words[0]?.startsWith(CONTROL_IDLE_FLAG)) {
+    const raw = words[0].slice(CONTROL_IDLE_FLAG.length)
+    const parsed = /^\d+$/.test(raw) ? Number(raw) : Number.NaN
+    if (Number.isSafeInteger(parsed) && parsed <= 2_147_483_647) controlIdleMs = parsed
+    else invalidControlIdle = true
   } else break
   words.shift()
 }
 const command = words[0]
-if (!command || sessionFlag === '' || dirFlag === '' || emptySessionArg) {
-  process.stderr.write(`session-router: ${command ? 'an empty flag' : 'no agent command line'}\n`)
+if (!command || sessionFlag === '' || dirFlag === '' || emptySessionArg || invalidControlIdle) {
+  process.stderr.write(
+    `session-router: ${
+      !command
+        ? 'no agent command line'
+        : invalidControlIdle
+          ? 'an invalid control idle timeout'
+          : 'an empty flag'
+    }\n`,
+  )
   process.exit(1)
 }
 new SessionRouter(command, words.slice(1), {
@@ -967,4 +1225,5 @@ new SessionRouter(command, words.slice(1), {
   sessionFlag,
   dirFlag,
   sessionArgs,
+  ...(controlIdleMs !== undefined ? { controlIdleMs } : {}),
 }).start()

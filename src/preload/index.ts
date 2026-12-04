@@ -88,10 +88,12 @@ const onAttention = subscribe('app:attention')
 const onArtifactBlocked = subscribe('artifact:blocked')
 const onArtifactStopped = subscribe('artifact:stopped')
 const onArtifactFrameFailed = subscribe('artifact:frame-failed')
+const onArtifactNavigated = subscribe('artifact:navigated')
 const onArtifactSelected = subscribe('artifact:selected')
 const onArtifactPageError = subscribe('artifact:page-error')
 const onAccountChanged = subscribe('account:changed')
 const onSharingChanged = subscribe('sharing:changed')
+const onSshVaultChanged = subscribe('ssh-vault:changed')
 const onRemoteChanged = subscribe('remote:changed')
 const onIslandChanged = subscribe('island:changed')
 const onRemotePairing = subscribe('remote:pairing')
@@ -104,6 +106,8 @@ const onSavedStates = subscribe('browser:saved-states')
 const onHostForwards = subscribe('hosts:forwards')
 const onBrowserOpened = subscribe('browser:opened')
 const onBrowserAnnotated = subscribe('browser:annotated')
+const onBrowserFindResult = subscribe('browser:find-result')
+const onBrowserConsoleErrors = subscribe('browser:console-errors')
 const onDeviceOpened = subscribe('devices:opened')
 const onSiteIcon = subscribe('browser:site-icon')
 const onSignInsChanged = subscribe('sign-ins:changed')
@@ -162,7 +166,8 @@ const api: KettuApi = {
     openExternal: (id, version) => invoke('artifact:open-external', id, version),
     reveal: (id, version) => invoke('artifact:reveal', id, version),
     export: (id, version) => invoke('artifact:export', id, version),
-    exportAs: (id, version, format) => invoke('artifact:export-as', id, version, format),
+    exportAs: (id, version, format, sheet) =>
+      invoke('artifact:export-as', id, version, format, sheet ?? null),
     import: (project, kind) => invoke('artifact:import', project, kind),
     onSelected: onArtifactSelected,
     onPageError: onArtifactPageError,
@@ -171,6 +176,7 @@ const api: KettuApi = {
     onBlocked: onArtifactBlocked,
     onStopped: onArtifactStopped,
     onFrameFailed: onArtifactFrameFailed,
+    onNavigated: onArtifactNavigated,
   },
   genui: {
     openFrame: (html) => invoke('genui:open-frame', html),
@@ -181,6 +187,9 @@ const api: KettuApi = {
     pair: () => invoke('remote:pair'),
     closePairing: (codeId) => invoke('remote:pair-close', codeId),
     answerPairing: (codeId, add, name) => invoke('remote:pair-answer', codeId, add, name),
+    createShortCode: (link, expiresAt) => invoke('remote:short-code-create', link, expiresAt),
+    redeemShortCode: (code) => invoke('remote:short-code-redeem', code),
+    revokeShortCode: (code) => invoke('remote:short-code-revoke', code),
     pendingDiscovery: () => invoke('remote:discovery-pending'),
     answerDiscovery: (requestId, add, name) =>
       invoke('remote:discovery-answer', requestId, add, name),
@@ -213,7 +222,9 @@ const api: KettuApi = {
     matchPairing: (pairId, match, reverse) =>
       invoke('hosts:pair-match', pairId, match, reverse === true),
     rename: (id, name) => invoke('hosts:rename', id, name),
+    setDisplayName: (id, name) => invoke('hosts:set-display-name', id, name),
     setAddresses: (id, addresses) => invoke('hosts:set-addresses', id, addresses),
+    setRelayRoute: (id, route) => invoke('hosts:set-relay-route', id, route),
     remove: (id) => invoke('hosts:remove', id),
     retry: () => invoke('hosts:retry'),
     measureRelays: () => invoke('hosts:measure-relays'),
@@ -271,13 +282,31 @@ const api: KettuApi = {
     remove: (agentId, profileId) => invoke('profiles:remove', agentId, profileId),
     setDefault: (agentId, profileId) => invoke('profiles:set-default', agentId, profileId),
   },
+  sshVault: {
+    get: () => invoke('ssh-vault:get'),
+    setEnabled: (enabled) => invoke('ssh-vault:set-enabled', enabled),
+    upsertServer: (input) => invoke('ssh-vault:upsert-server', input),
+    bulkUpdateServers: (ids, patch) => invoke('ssh-vault:bulk-update-servers', ids, patch),
+    deleteServers: (ids) => invoke('ssh-vault:delete-servers', ids),
+    trustHostKeys: (entries) => invoke('ssh-vault:trust-host-keys', entries),
+    upsertCredential: (input) => invoke('ssh-vault:upsert-credential', input),
+    deleteCredential: (id) => invoke('ssh-vault:delete-credential', id),
+    discoverConfig: () => invoke('ssh-vault:discover-config'),
+    importServers: (candidates, options) => invoke('ssh-vault:import-servers', candidates, options),
+    queryAudit: (query) => invoke('ssh-vault:query-audit', query),
+    exportAudit: () => invoke('ssh-vault:export-audit'),
+    onChanged: onSshVaultChanged,
+  },
   settings: {
     get: () => invoke('settings:get'),
     update: (patch) => invoke('settings:update', patch),
     onChanged: onSettingsChanged,
-    addAgent: (harnessId, name, folder) => invoke('settings:add-agent', harnessId, name, folder),
+    addAgent: (harnessId, name, folder, options) =>
+      invoke('settings:add-agent', harnessId, name, folder, options ?? null),
     renameAgent: (agentId, name) => invoke('settings:rename-agent', agentId, name),
     setAgentColor: (agentId, color) => invoke('settings:set-agent-color', agentId, color),
+    setAgentSharedConfig: (agentId, sharedConfig) =>
+      invoke('settings:set-agent-shared-config', agentId, sharedConfig),
     removeAgent: (agentId, trash) => invoke('settings:remove-agent', agentId, trash),
   },
   themes: {
@@ -299,14 +328,17 @@ const api: KettuApi = {
   },
   dialogs: {
     openProject: () => invoke('dialog:open-project'),
+    chooseRepository: (defaultPath = null) => invoke('dialog:choose-repository', defaultPath),
     chooseAgentBinary: (harnessId) => invoke('dialog:choose-agent-binary', harnessId),
     chooseAgentFolder: () => invoke('dialog:choose-agent-folder'),
+    chooseTokenFile: () => invoke('dialog:choose-token-file'),
     chooseShell: () => invoke('dialog:choose-shell'),
     chooseHistoryFolder: () => invoke('dialog:choose-history-folder'),
     chooseProjectFolder: () => invoke('dialog:choose-project-folder'),
     chooseNewProjectParent: (defaultPath) =>
       invoke('dialog:choose-new-project-parent', defaultPath),
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
+    exportUsage: (name, format, content) => invoke('dialog:export-usage', name, format, content),
   },
   debug: {
     get: () => invoke('debug:get'),
@@ -349,6 +381,7 @@ const api: KettuApi = {
   },
   notifications: {
     test: () => invoke('notifications:test'),
+    previewSound: (sound) => invoke('notifications:preview-sound', sound),
   },
   island: {
     status: () => invoke('island:status'),
@@ -361,7 +394,7 @@ const api: KettuApi = {
     appIcon: (path) => invoke('computer:app-icon', path),
   },
   browser: {
-    show: (id, agent) => invoke('browser:show', id, agent),
+    show: (id, agent, readOnly = false) => invoke('browser:show', id, agent, Boolean(readOnly)),
     hide: (id) => invoke('browser:hide', id),
     close: (id) => invoke('browser:close', id),
     newTab: (id) => invoke('browser:new-tab', id),
@@ -378,6 +411,13 @@ const api: KettuApi = {
     openExternal: (id) => invoke('browser:open-external', id),
     setPageSize: (id, size) => invoke('browser:page-size', id, size),
     setAnnotate: (id, enabled) => invoke('browser:set-annotate', id, enabled),
+    find: (id, text, options) => invoke('browser:find', id, text, options),
+    stopFind: (id) => invoke('browser:stop-find', id),
+    focusPage: (id) => invoke('browser:focus-page', id),
+    setDevTools: (id, mode) => invoke('browser:set-devtools', id, mode),
+    setDevToolsBounds: (id, bounds) => invoke('browser:devtools-bounds', id, bounds),
+    consoleErrors: (id) => invoke('browser:console-errors', id),
+    clearConsoleErrors: (id) => invoke('browser:clear-console-errors', id),
     freeze: (id) => invoke('browser:freeze', id),
     thaw: (id) => invoke('browser:thaw', id),
     capture: (id) => invoke('browser:capture', id),
@@ -408,6 +448,8 @@ const api: KettuApi = {
     onState: onBrowserState,
     onOpened: onBrowserOpened,
     onAnnotated: onBrowserAnnotated,
+    onFindResult: onBrowserFindResult,
+    onConsoleErrors: onBrowserConsoleErrors,
   },
   signIns: {
     sources: () => invoke('sign-ins:sources'),
@@ -444,7 +486,7 @@ const api: KettuApi = {
     restartWhenIdle: () => invoke('update:restart-when-idle'),
     cancelRestartWhenIdle: () => invoke('update:cancel-restart-when-idle'),
     dismiss: () => invoke('update:dismiss'),
-    releaseNotes: (version) => invoke('update:release-notes', version),
+    releaseNotes: (version, options) => invoke('update:release-notes', version, options),
     onChanged: onUpdateChanged,
   },
   agents: {
@@ -455,6 +497,7 @@ const api: KettuApi = {
   } as AgentsApi,
   terminals: {
     request: (method, params) => terminals.request(method, params),
+    notify: (method, params) => terminals.notify(method, params),
     onEvent: (listener) => terminals.onEvent(listener),
     onConnection: (listener) => terminals.onConnection(listener),
     restart: () => invoke('terminal-host:restart'),

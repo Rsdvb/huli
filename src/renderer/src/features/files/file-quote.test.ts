@@ -4,8 +4,11 @@ import {
   clipPassageText,
   fileNoteMessage,
   fileQuote,
+  formatFileReviewsPrompt,
   formatPassageLines,
+  linesPassage,
   selectedPassage,
+  spanLines,
 } from './file-quote'
 
 const doc = Text.of(['one', '  two', 'three', '', 'five'])
@@ -36,6 +39,16 @@ describe('selectedPassage', () => {
   })
 })
 
+describe('linesPassage', () => {
+  it('extracts inclusive whole lines in ascending order and clamps bounds', () => {
+    expect(linesPassage(doc, 3, 2)).toEqual({ lines: [2, 3], text: '  two\nthree' })
+    expect(linesPassage(doc, 0, 99)).toEqual({
+      lines: [1, 5],
+      text: 'one\n  two\nthree\n\nfive',
+    })
+  })
+})
+
 describe('fileQuote', () => {
   it('names the file and its lines, then fences the code in its language', () => {
     expect(fileQuote('src/a.ts', { lines: [12, 13], text: 'const a = 1\n  b()' })).toBe(
@@ -58,12 +71,29 @@ describe('fileQuote', () => {
     )
   })
 
-  it('cuts a long passage at the end of a line', () => {
-    const text = Array.from({ length: 400 }, (_, i) => `line ${i}`).join('\n')
-    const quote = fileQuote('a.txt', { lines: [1, 400], text })
-    expect(quote.length).toBeLessThan(2100)
-    expect(quote.endsWith('\n…\n```')).toBe(true)
-    expect(quote).toContain('`a.txt#L1-400`')
+  it('summarizes a long passage with file lines, symbol list and head/tail excerpt', () => {
+    const text = [
+      'export function alpha() {',
+      ...Array.from({ length: 200 }, (_, i) => `  const item${i} = ${i}`),
+      '}',
+      'export class BetaService {}',
+    ].join('\n')
+    const quote = fileQuote('src/service.ts', { lines: [10, 212], text })
+    expect(quote).toContain('`src/service.ts#L10-212`')
+    expect(quote).toContain('Summary (')
+    expect(quote).toContain('symbols: alpha, BetaService')
+    expect(quote).toContain('lines omitted (read src/service.ts#L10-212)')
+    expect(quote.length).toBeLessThan(1500)
+  })
+
+  it('formats multi-file review batches in order', () => {
+    const prompt = formatFileReviewsPrompt([
+      { path: 'src/a.ts', startLine: 2, endLine: 2, text: 'const x = 1', comment: 'Rename x' },
+      { path: 'src/b.ts', startLine: 5, endLine: 6, text: 'a()\nb()', comment: 'Guard error' },
+    ])
+    expect(prompt).toBe(
+      '`src/a.ts#L2`\n```ts startLine=2\nconst x = 1\n```\n\nRename x\n\n`src/b.ts#L5-6`\n```ts startLine=5\na()\nb()\n```\n\nGuard error',
+    )
   })
 })
 
@@ -104,5 +134,32 @@ describe('formatPassageLines, clipPassageText, and fileNoteMessage', () => {
     expect(fileNoteMessage('Makefile', { lines: [4, 4], text: 'all:' }, '   ')).toBe(
       fileQuote('Makefile', { lines: [4, 4], text: 'all:' }),
     )
+  })
+})
+
+describe('spanLines', () => {
+  const text = '# Title\n\nFirst para\ngoes on.\n\n- one\n- two\n'
+  it('gives the lines a block covers', () => {
+    const from = text.indexOf('First')
+    expect(spanLines(text, from, text.indexOf('\n\n- one'))).toEqual([3, 4])
+    expect(spanLines(text, 0, 7)).toEqual([1, 1])
+  })
+  it('counts no line for a trailing line break', () => {
+    expect(spanLines(text, text.indexOf('- one'), text.length)).toEqual([6, 7])
+  })
+  it('keeps a span inside the text', () => {
+    expect(spanLines(text, -4, 999)).toEqual([1, 7])
+    expect(spanLines('', 0, 0)).toEqual([1, 1])
+  })
+})
+
+describe('fileQuote of rendered Markdown', () => {
+  it('quotes prose under its line range', () => {
+    expect(fileQuote('docs/a.md', { lines: [3, 4], text: 'First para', prose: true })).toBe(
+      '`docs/a.md#L3-4`\n> First para',
+    )
+    expect(
+      fileNoteMessage('docs/a.md', { lines: [6, 6], text: 'one', prose: true }, 'Reword'),
+    ).toBe('`docs/a.md#L6`\n> one\n\nReword')
   })
 })

@@ -1,4 +1,4 @@
-import { app, Menu, type MenuItemConstructorOptions } from 'electron'
+import { app, BrowserWindow, Menu, type MenuItemConstructorOptions } from 'electron'
 import {
   acceleratorOf,
   shortcutBindings,
@@ -10,12 +10,14 @@ import type { ZoomStep } from '@shared/settings'
 import { isDebugRun } from './debug-mode'
 import { sendCommand, sendEvent } from './events'
 import { t } from './i18n'
-import { currentWindow, isHiddenOnClose } from './window'
+import { currentWindow, isDevToolsWindow, isHiddenOnClose } from './window'
 
 export interface MenuDeps {
   checkForUpdates(): void
   /** Whether a session's page holds the keyboard focus, which the renderer cannot see. */
   browserFocused(): boolean
+  /** Toggles DevTools for a focused built-in browser view; returns true when handled. */
+  toggleBrowserDevTools?(): boolean
   zoom(step: ZoomStep): void
   reportProblem(): void
   /** Huli: the shortcuts as the user bound them, which the menu bar's items carry. */
@@ -71,16 +73,28 @@ export function installMenu(deps: MenuDeps): void {
     return
   }
   const name = app.name
+  const toggleDevToolsItem: MenuItemConstructorOptions = {
+    label: t('menu.toggleDevTools'),
+    accelerator: 'Alt+Cmd+I',
+    click: (_item, win) => {
+      if (deps.toggleBrowserDevTools?.()) return
+      if (win && isDevToolsWindow(win)) {
+        win.close()
+        return
+      }
+      if (win instanceof BrowserWindow) win.webContents.toggleDevTools()
+    },
+  }
   // An installed build opens developer tools only in a debug run, and reloads in none.
   const development: MenuItemConstructorOptions[] = !app.isPackaged
     ? [
         { type: 'separator' },
         { role: 'reload', label: t('menu.reload') },
         { role: 'forceReload', label: t('menu.forceReload') },
-        { role: 'toggleDevTools', label: t('menu.toggleDevTools') },
+        toggleDevToolsItem,
       ]
     : isDebugRun()
-      ? [{ type: 'separator' }, { role: 'toggleDevTools', label: t('menu.toggleDevTools') }]
+      ? [{ type: 'separator' }, toggleDevToolsItem]
       : []
   const template: MenuItemConstructorOptions[] = [
     {
@@ -131,10 +145,15 @@ export function installMenu(deps: MenuDeps): void {
         {
           label: t('menu.close'),
           accelerator: 'Cmd+W',
-          click: () =>
+          click: (_item, win) => {
+            if (win && isDevToolsWindow(win)) {
+              win.close()
+              return
+            }
             toCurrentWindow(
               deps.browserFocused() ? { kind: 'close', browser: true } : { kind: 'close' },
-            ),
+            )
+          },
         },
       ],
     },

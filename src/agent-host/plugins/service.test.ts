@@ -5,7 +5,7 @@ import path from 'node:path'
 import { gzipSync } from 'node:zlib'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import type { CommunityListing } from '@shared/market-community'
-import type { MarketListing } from '@shared/market-publish'
+import { MARKET_ICON_LIMITS, type MarketListing } from '@shared/market-publish'
 import type { MarketServer, MarketSkill } from '@shared/marketplace'
 import { PLUGIN_STATUS_CHARS, pluginItemId, pluginState } from '@shared/plugins'
 import { applyListEdit } from '@shared/settings'
@@ -15,7 +15,7 @@ import { checkFolder } from '../marketplace/publish-check'
 import { emptyWorkflowsFile, WorkflowLibrary } from '../workflow/library'
 import { claudePluginFiles } from './claude-plugin-fixture'
 import { convertFolder } from './convert'
-import { addedAccess, PluginsService, type PluginSettings } from './service'
+import { addedAccess, pluginId, PluginsService, type PluginSettings } from './service'
 import { emptyPluginsFile, parsePluginsFile, type PluginsFile } from './store'
 import { COMMIT, tarball } from '../testing/tarball'
 
@@ -265,6 +265,20 @@ describe('inspecting a plugin', () => {
     await h.plugins.uninstall(plugin.id)
     expect(h.settings.skills).toEqual([mine])
     expect(h.settings.servers).toEqual([])
+  })
+
+  it('normalizes local plugin ids by platform path rules', () => {
+    const winA = pluginId({ kind: 'local', path: 'C:\\Dev\\MyPlugin' }, 'win32')
+    const winB = pluginId({ kind: 'local', path: 'c:/dev/myplugin/' }, 'win32')
+    const winC = pluginId({ kind: 'local', path: '\\\\?\\C:\\Dev\\MyPlugin\\' }, 'win32')
+    expect(winA).toBe(winB)
+    expect(winA).toBe(winC)
+
+    const linuxA = pluginId({ kind: 'local', path: '/opt/plugins/demo' }, 'linux')
+    const linuxB = pluginId({ kind: 'local', path: '/opt/plugins/demo/' }, 'linux')
+    const linuxUpper = pluginId({ kind: 'local', path: '/opt/plugins/Demo' }, 'linux')
+    expect(linuxA).toBe(linuxB)
+    expect(linuxA).not.toBe(linuxUpper)
   })
 })
 
@@ -1086,6 +1100,83 @@ describe("a plugin's tools, settings and storage", () => {
     expect(off.updatedAt).toBeGreaterThan(reloaded.updatedAt)
     const on = await plugins.setEnabled(installed.id, true)
     expect(on.updatedAt).toBeGreaterThan(off.updatedAt)
+  })
+
+  it('keeps icons up to MARKET_ICON_LIMITS.bytes after base64 data URL expansion in plugins.json', () => {
+    const maxDataUrl = `data:image/png;base64,${Buffer.alloc(MARKET_ICON_LIMITS.bytes, 1).toString('base64')}`
+    const oversizedDataUrl = `data:image/png;base64,${Buffer.alloc(MARKET_ICON_LIMITS.bytes + 1024, 1).toString('base64')}`
+    const baseRecord = {
+      id: 'p123456789abc',
+      source: { kind: 'kettu', id: LISTING },
+      development: false,
+      enabled: true,
+      installedAt: 1,
+      updatedAt: 1,
+      revision: '1.0.0',
+      origin: '@kettu-labs/demo',
+      dir: 'v-0123456789ab',
+      contents: {
+        name: 'demo',
+        title: 'Demo',
+        description: '',
+        version: '1.0.0',
+        author: null,
+        homepage: null,
+        repository: null,
+        license: null,
+        titles: {},
+        descriptions: {},
+        kettu: null,
+        icon: maxDataUrl,
+        skills: [],
+        servers: [],
+        commands: [],
+        roles: [],
+        workflows: [],
+        themes: [],
+        templates: [],
+        script: null,
+        permissions: [],
+        events: [],
+        settings: [],
+        tools: [],
+        views: [],
+        actions: [],
+        mentions: [],
+        links: [],
+        channels: [],
+        botChannels: [],
+        warnings: [],
+      },
+      kept: { skills: [], servers: [], workflows: [] },
+      skipped: [],
+      wasOn: [],
+      previous: null,
+      held: null,
+      declined: null,
+      updateError: null,
+      values: {},
+      channelKinds: {},
+      status: null,
+      toolAgents: 'all',
+    }
+    const parsedMax = parsePluginsFile({ version: 1, plugins: { p123456789abc: baseRecord } })
+    expect(typeof parsedMax).not.toBe('string')
+    if (typeof parsedMax === 'string') throw new Error(parsedMax)
+    expect(parsedMax.plugins.p123456789abc?.contents.icon).toBe(maxDataUrl)
+
+    const parsedOver = parsePluginsFile({
+      version: 1,
+      plugins: {
+        p123456789abc: {
+          ...baseRecord,
+          contents: { ...baseRecord.contents, icon: oversizedDataUrl },
+        },
+      },
+    })
+    expect(typeof parsedOver).not.toBe('string')
+    if (typeof parsedOver === 'string') throw new Error(parsedOver)
+    expect(parsedOver.plugins.p123456789abc?.contents.icon).toBeNull()
   })
 })
 

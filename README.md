@@ -179,6 +179,7 @@ Missing an agent you use? [Request it in an issue](https://github.com/KettuAI/Ke
 | [**KettuAI/Kettu**](https://github.com/KettuAI/Kettu)         | Desktop workbench (macOS, Windows, Linux), headless daemon, and web client                     |
 | [**KettuAI/ios**](https://github.com/KettuAI/ios)             | Native SwiftUI app for iPhone and iPad (iOS 18+)                                               |
 | [**KettuAI/android**](https://github.com/KettuAI/android)     | Native Kotlin & Jetpack Compose app for Android (Android 8.0+)                                 |
+| [**KettuAI/harmonyos**](https://github.com/KettuAI/harmonyos) | Community-driven native ArkTS & ArkUI app for HarmonyOS NEXT (API 12+)                         |
 | [**KettuAI/relay**](https://github.com/KettuAI/relay)         | Lightweight Go self-hosted relay server (`kettu-relay`) for end-to-end encrypted remote access |
 | [**KettuAI/plugins**](https://github.com/KettuAI/plugins)     | Official sandboxed plugins published to the Kettu Marketplace (`@kettu-labs`)                  |
 | [**KettuAI/workflows**](https://github.com/KettuAI/workflows) | Official multi-agent workflow definitions for the Kettu Marketplace                            |

@@ -25,12 +25,16 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { cn } from '@renderer/lib/utils'
+import { DEFAULT_SETTINGS } from '@shared/settings'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { loadOlder, loadThrough, useThreadsStore } from '@renderer/stores/threads'
 import { Entry } from './entries/entry'
 import { ReplyFooter } from './entries/message-actions'
 import { RunGroup } from './entries/run-group'
 import { ToolGroup } from './entries/tool-group'
+import { TurnStepsGroup } from './entries/turn-steps-group'
+import { resetTurnStepsExpanded } from './entries/turn-steps-model'
 import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
 import { MessageOutline } from './outline/message-outline'
@@ -61,11 +65,13 @@ import { useToolCallView } from '@renderer/stores/thread-view'
 import {
   buildItems,
   estimateOf,
+  findItemForEntry,
   lastSent,
   replyKeys,
   signatureOf,
   withoutHidden,
   type Item,
+  type TurnStepChild,
 } from './thread-items'
 import {
   computeIdleWindow,
@@ -127,6 +133,22 @@ function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
   return true
 }
 
+function sameTurnStepChildren(a: readonly TurnStepChild[], b: readonly TurnStepChild[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    const ca = a[i]!
+    const cb = b[i]!
+    if (ca.type !== cb.type || ca.key !== cb.key) return false
+    if (ca.type === 'run' && cb.type === 'run') {
+      if (ca.signature !== cb.signature || !sameStringArray(ca.ids, cb.ids)) return false
+    } else if (ca.type === 'entry' && cb.type === 'entry') {
+      if (ca.id !== cb.id || ca.char !== cb.char) return false
+    }
+  }
+  return true
+}
+
 function sameItem(a: Item, b: Item): boolean {
   if (a === b) return true
   if (a.type !== b.type || a.key !== b.key) return false
@@ -140,6 +162,14 @@ function sameItem(a: Item, b: Item): boolean {
     case 'run': {
       const o = b as Extract<Item, { type: 'run' }>
       return a.signature === o.signature && sameStringArray(a.ids, o.ids)
+    }
+    case 'turn_steps': {
+      const o = b as Extract<Item, { type: 'turn_steps' }>
+      return (
+        a.endId === o.endId &&
+        sameStringArray(a.ids, o.ids) &&
+        sameTurnStepChildren(a.items, o.items)
+      )
     }
     case 'group': {
       const o = b as Extract<Item, { type: 'group' }>
@@ -276,6 +306,16 @@ const ThreadItem = memo(function ThreadItem({
           agentName={agentName}
           latest={isLatestRun}
         />
+      ) : item.type === 'turn_steps' ? (
+        <TurnStepsGroup
+          sessionId={sessionId}
+          itemKey={item.key}
+          entryIds={item.ids}
+          childrenItems={item.items}
+          endId={item.endId}
+          projectPath={projectPath}
+          agentName={agentName}
+        />
       ) : item.type === 'group' ? (
         <ToolGroup
           sessionId={sessionId}
@@ -299,7 +339,9 @@ const ThreadItem = memo(function ThreadItem({
 /** The entry an item starts with; a reply's footer and the turn's status start with none. */
 function firstEntryOf(item: Item | undefined): string | null {
   if (item?.type === 'entry') return item.id
-  if (item?.type === 'run' || item?.type === 'group') return item.ids[0] ?? null
+  if (item?.type === 'run' || item?.type === 'group' || item?.type === 'turn_steps') {
+    return item.ids[0] ?? null
+  }
   return null
 }
 
@@ -337,7 +379,8 @@ function itemOf(items: readonly Item[], position: ReadingPosition): number {
   return items.findIndex((item) =>
     item.type === 'entry'
       ? item.id === entry
-      : (item.type === 'run' || item.type === 'group') && item.ids.includes(entry),
+      : (item.type === 'run' || item.type === 'group' || item.type === 'turn_steps') &&
+        item.ids.includes(entry),
   )
 }
 
@@ -403,8 +446,8 @@ function hasPendingReveal(sessionId: string): boolean {
 
 /** What a jump in the outline needs of the thread. */
 export interface ThreadJumps {
-  /** Resolves once the item `key` is rendered. */
-  reveal(key: string): Promise<void>
+  /** Resolves with the rendered top-level item key once `key` (or the run/group holding it) is rendered. */
+  reveal(key: string): Promise<string | void>
   /**
    * Holds the rendering of older items and the loading of older pages while a jump's scroll
    * settles: either would prepend items and cut the scroll short.
@@ -533,7 +576,7 @@ function OlderLoading({ sessionId }: { sessionId: string }) {
   return (
     <div
       aria-hidden
-      className="pointer-events-none absolute inset-x-0 top-3 z-10 flex animate-in justify-center animation-duration-(--duration-base) animation-delay-(--duration-base) fade-in [animation-fill-mode:both]"
+      className="ks-older-loading pointer-events-none absolute inset-x-0 top-3 z-10 flex animate-in justify-center animation-duration-(--duration-base) animation-delay-(--duration-base) fade-in [animation-fill-mode:both]"
     >
       <Spinner className="size-4 text-muted-foreground" />
     </div>
@@ -609,13 +652,22 @@ export const Thread = memo(function Thread({
   commenting: boolean
 }) {
   const { t } = useTranslation('session')
+  const autoCollapseAfterTurn = useSettingsStore(
+    (s) => s.settings.thread.autoCollapseAfterTurn ?? DEFAULT_SETTINGS.thread.autoCollapseAfterTurn,
+  )
+  useEffect(() => {
+    if (!autoCollapseAfterTurn) resetTurnStepsExpanded()
+  }, [autoCollapseAfterTurn])
   const allOrder = useThreadsStore((s) => s.replicas[sessionId]?.state?.order)
   const allSignature = useThreadsStore((s) => signatureOf(s.replicas[sessionId]?.state))
   const { order, signature } = useMemo(
     () => withoutHidden(allOrder ?? [], allSignature),
     [allOrder, allSignature],
   )
-  const built = useMemo(() => buildItems(order, signature, working), [order, signature, working])
+  const built = useMemo(
+    () => buildItems(order, signature, working, autoCollapseAfterTurn),
+    [order, signature, working, autoCollapseAfterTurn],
+  )
   // Huli: the 简洁视图, a view of the built items; Find shows every step while it is open.
   const [findOpen, setFindOpen] = useState(false)
   const chosenView = useToolCallView(sessionId)
@@ -655,8 +707,8 @@ export const Thread = memo(function Thread({
     order,
     returnTo && returnAt >= 0 ? returnStart(items, returnTo, returnAt) : items.length,
   )
-  const revealing = useRef<{ key: string; resolve: () => void } | null>(null)
-  const [, setRevealTick] = useState(0)
+  const revealing = useRef<{ key: string; resolve: (itemKey?: string) => void } | null>(null)
+  const [revealTick, setRevealTick] = useState(0)
   // A jump far back (or returning mid-thread) renders a window's worth from its target; the items
   // past that window, from `start` up to `end`, hold their estimated height and render a window's
   // worth at a time in transitions, nearest the target first.
@@ -675,14 +727,28 @@ export const Thread = memo(function Thread({
     },
     [sessionId, items, shownFrom, showFrom],
   )
+  const [pinnedKey, setPinnedKey] = useState<string | null>(null)
   useEffect(() => {
+    void revealTick
     const waiting = revealing.current
     if (!waiting) return
-    const index = items.findIndex((item) => item.key === waiting.key)
+    const index = findItemForEntry(items, waiting.key)
     if (index < 0) {
       // Huli: one the 简洁视图 hides opens its turn, and is found once that renders.
       const turn = zenned.turnOf.get(waiting.key)
-      if (turn) openTurn(turn)
+      if (turn) {
+        openTurn(turn)
+        return
+      }
+      if (allOrder?.includes(waiting.key)) {
+        revealing.current = null
+        waiting.resolve(undefined)
+      }
+      return
+    }
+    const itemKey = items[index]!.key
+    if (pinnedKey !== itemKey) {
+      setPinnedKey(itemKey)
       return
     }
     if (shownFrom > index) {
@@ -690,8 +756,8 @@ export const Thread = memo(function Thread({
       return
     }
     revealing.current = null
-    waiting.resolve()
-  })
+    waiting.resolve(itemKey)
+  }, [items, pinnedKey, shownFrom, allOrder, revealFrom, revealTick, zenned, openTurn])
   const gapStart = gap ? items.findIndex((item) => item.key === gap.start) : -1
   const gapEnd = gap ? items.findIndex((item) => item.key === gap.end) : -1
   const gapOpen = gapStart >= 0 && gapStart < gapEnd
@@ -709,7 +775,6 @@ export const Thread = memo(function Thread({
     const next = windowEnd(items, gapStart, gapEnd, byId)
     startTransition(() => setGap(next < gapEnd ? { start: items[next]!.key, end: gap.end } : null))
   }, [sessionId, gap, gapOpen, gapStart, gapEnd, items, returnPositioned])
-  const [pinnedKey, setPinnedKey] = useState<string | null>(null)
   const jumps = useMemo<ThreadJumps>(
     () => ({
       reveal: (key) =>
@@ -1118,52 +1183,59 @@ export const Thread = memo(function Thread({
             !returnPositioned && 'opacity-0',
           )}
         >
-          <MessageScrollerContent
-            ref={content}
-            className="ks-thread__column relative mx-auto w-full gap-0 px-8 pt-8 pb-14"
-            onPointerOver={onContentPointerOver}
-            onPointerLeave={onContentPointerLeave}
-          >
-            {shownFrom === 0 && !hasOlder && <SubSessionStart sessionId={sessionId} />}
-            {shownFrom === 0 && hasOlder && <OlderFailed sessionId={sessionId} />}
-            {items.slice(shownFrom).map((item, shownIndex) => {
-              const index = shownFrom + shownIndex
-              const estimate = estimateOf(item, byId)
-              const spacingClass = index > 0 ? spacing(item, items[index - 1]!) : ''
-              const gapPlaceholder = gapOpen && index >= gapStart && index < gapEnd
-              const measured = canVirtualize ? windowState.heights.get(item.key) : undefined
-              const virtualizedHeight =
-                !gapPlaceholder &&
-                canVirtualize &&
-                measured !== undefined &&
-                index < tailCutoff &&
-                item.key !== pinnedKey &&
-                (index < windowState.start || index > windowState.end)
-                  ? measured
-                  : null
-              const isTail =
-                index === items.length - 1 || (statusLast && index === items.length - 2)
-              const isLatestRun = statusLast && index === items.length - 2
-              return (
-                <ThreadItem
-                  key={item.key}
-                  item={item}
-                  sessionId={sessionId}
-                  projectPath={projectPath}
-                  agentName={agentName}
-                  spacingClass={spacingClass}
-                  replyKey={replies[index] ?? null}
-                  estimate={estimate}
-                  gapPlaceholder={gapPlaceholder}
-                  virtualizedHeight={virtualizedHeight}
-                  isTail={isTail}
-                  isLatestRun={isLatestRun}
-                  openTurn={openTurn}
-                />
-              )
-            })}
-            <ReplyMarks sessionId={sessionId} viewport={viewport} content={content} jumps={jumps} />
-          </MessageScrollerContent>
+          <div className="ks-thread__slot min-h-full w-full">
+            <MessageScrollerContent
+              ref={content}
+              className="ks-thread__column relative mx-auto w-full gap-0 px-8 pt-8 pb-14"
+              onPointerOver={onContentPointerOver}
+              onPointerLeave={onContentPointerLeave}
+            >
+              {shownFrom === 0 && !hasOlder && <SubSessionStart sessionId={sessionId} />}
+              {shownFrom === 0 && hasOlder && <OlderFailed sessionId={sessionId} />}
+              {items.slice(shownFrom).map((item, shownIndex) => {
+                const index = shownFrom + shownIndex
+                const estimate = estimateOf(item, byId)
+                const spacingClass = index > 0 ? spacing(item, items[index - 1]!) : ''
+                const gapPlaceholder = gapOpen && index >= gapStart && index < gapEnd
+                const measured = canVirtualize ? windowState.heights.get(item.key) : undefined
+                const virtualizedHeight =
+                  !gapPlaceholder &&
+                  canVirtualize &&
+                  measured !== undefined &&
+                  index < tailCutoff &&
+                  item.key !== pinnedKey &&
+                  (index < windowState.start || index > windowState.end)
+                    ? measured
+                    : null
+                const isTail =
+                  index === items.length - 1 || (statusLast && index === items.length - 2)
+                const isLatestRun = statusLast && index === items.length - 2
+                return (
+                  <ThreadItem
+                    key={item.key}
+                    item={item}
+                    sessionId={sessionId}
+                    projectPath={projectPath}
+                    agentName={agentName}
+                    spacingClass={spacingClass}
+                    replyKey={replies[index] ?? null}
+                    estimate={estimate}
+                    gapPlaceholder={gapPlaceholder}
+                    virtualizedHeight={virtualizedHeight}
+                    isTail={isTail}
+                    isLatestRun={isLatestRun}
+                    openTurn={openTurn}
+                  />
+                )
+              })}
+              <ReplyMarks
+                sessionId={sessionId}
+                viewport={viewport}
+                content={content}
+                jumps={jumps}
+              />
+            </MessageScrollerContent>
+          </div>
         </MessageScrollerViewport>
         <ReplyToSelection
           key={`reply-${sessionId}`}
@@ -1175,7 +1247,13 @@ export const Thread = memo(function Thread({
         />
         <JumpToLatest sessionId={sessionId} working={working} onJump={resumeFollowBottom} />
         <OlderLoading sessionId={sessionId} />
-        <MessageOutline sessionId={sessionId} viewport={viewport} content={content} jumps={jumps} />
+        <MessageOutline
+          sessionId={sessionId}
+          working={working}
+          viewport={viewport}
+          content={content}
+          jumps={jumps}
+        />
         <RevealTarget sessionId={sessionId} viewport={viewport} content={content} jumps={jumps} />
         <FindInSession
           key={`find-${sessionId}`}

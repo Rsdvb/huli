@@ -1,4 +1,14 @@
-import { useCallback, useEffect, useId, useRef, useState } from 'react'
+import {
+  type CSSProperties,
+  type KeyboardEvent,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -47,7 +57,6 @@ import {
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
 import { Popover, PopoverContent, PopoverTrigger } from '@renderer/components/ui/popover'
-import { Spinner } from '@renderer/components/ui/spinner'
 import { toast } from '@renderer/components/ui/toast'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -69,6 +78,7 @@ import {
   type UsageTone,
 } from '@renderer/features/sidebar/plan-usage'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import {
   clockTime,
   countdown,
@@ -89,6 +99,7 @@ import {
   limitPercent,
   paceMark,
   shownPercent,
+  type LimitView,
 } from '@renderer/lib/plan-limit'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
@@ -101,10 +112,12 @@ import { itemKey } from '@renderer/features/marketplace/model'
 import { ItemTile } from '@renderer/features/marketplace/tiles'
 import { REQUESTS_ICON } from '@renderer/features/requests/icon'
 import { readsModelRequests } from '@renderer/features/requests/support'
+import { BackgroundDots, TurnDots } from '@renderer/features/session/turn-dots'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
   groupPlanLimits,
+  isPlanLimitStale,
   planWaveTier,
   type PlanLimitGroup,
   type PlanLimitItem,
@@ -119,15 +132,19 @@ const contextTone = (share: number): UsageTone =>
   usageTone({ usedPercent: share * 100, state: 'ok' })
 
 /**
- * Huli: the limit the control row names, as the phone's status line does: a reached one first,
- * then the fullest with a figure, at any level. By the figure, not the `warning` state, which only
- * Claude Code reports: the plans Kettu reads itself, such as Antigravity's, say `ok` until a
- * window runs out.
+ * Huli: the limit the control row names, as the phone's status line does: a reached one first (the
+ * one that resets last), then the fullest with a figure, at any level. By the figure, not the
+ * `warning` state, which only Claude Code reports: the plans Kettu reads itself, such as
+ * Antigravity's, say `ok` until a window runs out. A window past its reset is not named.
  */
-function trayLimit(limits: PlanLimit[]): PlanLimit | null {
-  const reached = limits.find((l) => l.state === 'reached')
+function trayLimit(limits: readonly PlanLimit[], now: number): PlanLimit | null {
+  const active = limits.filter((l) => l.resetsAt === null || l.resetsAt > now)
+  const resets = (l: PlanLimit): number => l.resetsAt ?? Infinity
+  const reached = active
+    .filter((l) => l.state === 'reached')
+    .sort((a, b) => resets(b) - resets(a))[0]
   if (reached) return reached
-  const known = limits.filter((l) => l.usedPercent !== null)
+  const known = active.filter((l) => l.usedPercent !== null)
   return known.sort((a, b) => (b.usedPercent ?? 0) - (a.usedPercent ?? 0))[0] ?? null
 }
 
@@ -194,7 +211,7 @@ export function CacheButton({
 }: {
   cache: CacheExpiry | null
   /** Latest main-thread request, used for real hit rate when there is no fixed countdown. */
-  lastRequest?: LastRequest
+  lastRequest?: LastRequest | null
   /** A turn runs, which keeps the cache in use, so the time is not a warning yet. */
   running: boolean
   /** The context the next message reads again once the cache has expired. */
@@ -292,9 +309,10 @@ function CachePart({
   used: number
 }) {
   const { t } = useTranslation('composer')
+  const tokenUnit = useTokenUnit()
   const left = useCacheLeft(cache.expiresAt, (ms) => ms, true) ?? 0
   const expired = phase === 'expired'
-  const read = tokens(used)
+  const read = tokens(used, tokenUnit)
   const hours = cache.ttl % HOUR === 0
   const count = hours ? cache.ttl / HOUR : Math.round(cache.ttl / MINUTE)
   const share = Math.min(1, Math.max(0, left / cache.ttl))
@@ -343,6 +361,7 @@ function CachePart({
 /** Real cache hit rate and token breakdown from the latest request when no fixed TTL exists. */
 function CacheHitPart({ hit }: { hit: CacheHit }) {
   const { t } = useTranslation('composer')
+  const tokenUnit = useTokenUnit()
   const percent = Math.round(hit.share * 100)
   return (
     <div className="kettu-cache">
@@ -354,23 +373,23 @@ function CacheHitPart({ hit }: { hit: CacheHit }) {
           i18nKey="usage.cache.hitLine"
           values={{
             percent,
-            cached: tokens(hit.cacheRead),
-            total: tokens(hit.totalInput),
+            cached: tokens(hit.cacheRead, tokenUnit),
+            total: tokens(hit.totalInput, tokenUnit),
           }}
           components={{ hit: <b /> }}
         />
       </span>
       <dl className="kettu-cache__rows tabular">
         <dt>{t('usage.context.cacheRead')}</dt>
-        <dd>{tokens(hit.cacheRead)}</dd>
+        <dd>{tokens(hit.cacheRead, tokenUnit)}</dd>
         {hit.cacheWrite !== null && hit.cacheWrite > 0 && (
           <>
             <dt>{t('usage.context.cacheWrite')}</dt>
-            <dd>{tokens(hit.cacheWrite)}</dd>
+            <dd>{tokens(hit.cacheWrite, tokenUnit)}</dd>
           </>
         )}
         <dt>{t('usage.cache.uncachedInput')}</dt>
-        <dd>{tokens(hit.uncachedInput)}</dd>
+        <dd>{tokens(hit.uncachedInput, tokenUnit)}</dd>
       </dl>
       <span className="kettu-cache__note">{t('usage.cache.dynamicNote')}</span>
       <span className="kettu-cache__foot tabular">
@@ -448,7 +467,9 @@ export function ContextButton({
   const [compactError, setCompactError] = useState<string | null>(null)
   // The review dialog lives outside the popover, which would otherwise stack over it.
   const [reviewing, setReviewing] = useState<SessionMcpServer | null>(null)
-  const limit = trayLimit(holding)
+  // The limit the tray names, read again as the shared clock ticks; it is one of `holding`, so the
+  // component renders again only when another is named.
+  const limit = useClock((now) => trayLimit(holding, now))
   // An account of another kind has no plan; an unknown one shows the limits the agent reports, and
   // so does one through other providers, such as OpenCode's, whose windows are theirs.
   const subscribed = account
@@ -459,17 +480,18 @@ export function ContextButton({
   const pushed = closed ? undefined : context
   const read = pushed ?? (closed ? closedReport(context, cached) : cached)
   const shown = shownUsage(usage, read?.breakdown ?? null)
+  const pending = Boolean(shown?.pending)
   // Older hosts answer on demand; current hosts push every direct snapshot with the session. A
   // closed session's agent is asked only from the popover, since a read starts it.
-  const key = usage && usage.size > 0 ? `${usage.used}/${usage.size}` : null
+  const key = !pending && usage && usage.size > 0 ? `${usage.used}/${usage.size}` : null
   const waiting = !!key && (!read || (!read.loading && read.key !== key))
   const readNow = direct && !closed && !context && key !== null && !read?.error && waiting
   useEffect(() => {
     if (readNow && key) loadContext(sessionId, key)
   }, [readNow, sessionId, key])
   if (!usage && !limit) return null
-  const share = shown && shown.size > 0 ? shown.used / shown.size : 0
-  const tone = contextTone(share)
+  const share = !pending && shown && shown.size > 0 ? shown.used / shown.size : 0
+  const tone = pending ? 'low' : contextTone(share)
   const percent = Math.round(share * 100)
   const onOpenChange = (next: boolean) => {
     setOpen(next)
@@ -479,6 +501,7 @@ export function ContextButton({
     refreshLimits(agentId, sessionHost(sessionId), true).catch((error: unknown) =>
       console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
     )
+    if (pending) return
     const own = closed ? read : context
     const stale =
       !own?.breakdown || own.error || Date.now() - own.breakdown.observedAt >= CONTEXT_REFRESH_MS
@@ -493,14 +516,17 @@ export function ContextButton({
           render={
             <button
               type="button"
+              data-pending={pending ? '' : undefined}
               aria-label={
                 usage
-                  ? t(read?.error ? 'usage.contextPercentStale' : 'usage.contextPercent', {
-                      percent,
-                    })
+                  ? pending
+                    ? t('usage.contextPending')
+                    : t(read?.error ? 'usage.contextPercentStale' : 'usage.contextPercent', {
+                        percent,
+                      })
                   : t('usage.title')
               }
-              title={read?.error ? t('usage.breakdown.refreshFailed') : undefined}
+              title={!pending && read?.error ? t('usage.breakdown.refreshFailed') : undefined}
               className="ui-as-tray-link kettu-tray-link--meter"
             />
           }
@@ -510,10 +536,10 @@ export function ContextButton({
             <>
               <MeterRing share={share} level={METER[tone]} />
               <span className="tabular kettu-tray-meter__percent">
-                {read?.error && '≈'}
+                {!pending && read?.error && '≈'}
                 <Trans
                   t={t}
-                  i18nKey="usage.contextShort"
+                  i18nKey={pending ? 'usage.contextPendingShort' : 'usage.contextShort'}
                   values={{ percent }}
                   components={{ word: <span className="kettu-tray-meter__word" /> }}
                 />
@@ -528,6 +554,7 @@ export function ContextButton({
           sideOffset={8}
           collisionPadding={menuCollisionPadding}
           collisionAvoidance={{ fallbackAxisSide: 'none' }}
+          positionerClassName="kettu-ctx__pos"
           className="kettu-pop max-h-[calc(var(--available-height)-8px)] w-80 overflow-y-auto overscroll-contain"
         >
           <div className="kettu-ctx">
@@ -745,21 +772,28 @@ function McpServersPart({
           <span className="kettu-ctx__title">{t('usage.mcp.title')}</span>
         )}
         <button type="button" className="kettu-ctx__mcp-manage" onClick={() => page(null)}>
-          {t('usage.mcp.manage')}
+          <span>{t('usage.mcp.manage')}</span>
+          <Glyph icon={ArrowRight01Icon} size={11} />
         </button>
       </div>
-      {hasServers && expanded && (
-        <ul id={listId} className="kettu-ctx__mcp-list">
-          {servers.map((server) => (
-            <McpServerRow
-              key={server.serverId}
-              server={server}
-              act={(action) => act(server, action)}
-              open={() => page(server)}
-              review={() => review(server)}
-            />
-          ))}
-        </ul>
+      {hasServers && (
+        <Collapsible open={expanded} className="kettu-ctx__mcp-panel">
+          <CollapsibleContent className="kettu-ctx__collapse">
+            <div className="kettu-ctx__collapse-inner">
+              <ul id={listId} className="kettu-ctx__mcp-list">
+                {servers.map((server) => (
+                  <McpServerRow
+                    key={server.serverId}
+                    server={server}
+                    act={(action) => act(server, action)}
+                    open={() => page(server)}
+                    review={() => review(server)}
+                  />
+                ))}
+              </ul>
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
       )}
       {changed.length > 0 && (
         <div className="kettu-ctx__mcp-notice" role="status">
@@ -773,7 +807,7 @@ function McpServersPart({
             title={idle ? undefined : t('usage.mcp.afterTurn')}
             onClick={use}
           >
-            {applying && <Spinner className="size-3" />}
+            {applying && <BackgroundDots className="size-3 text-current" />}
             {t('usage.mcp.useNow')}
           </button>
         </div>
@@ -815,6 +849,7 @@ function McpServerRow({
   review: () => void
 }) {
   const { t } = useTranslation('composer')
+  const tokenUnit = useTokenUnit()
   const { state } = server
   // A server of the folder has no server page, so its held changes are reviewed from here.
   const held = heldChanges(server)
@@ -835,15 +870,24 @@ function McpServerRow({
         : state.state === 'running'
           ? 'on'
           : 'idle'
+  const starting = !server.off && state.state === 'starting'
+  const heavyTokens = server.tokens !== null && server.tokens >= 20_000
   return (
     <li className="kettu-ctx__mcp-row" data-off={server.off ? '' : undefined}>
       <ItemTile
-        size="small"
-        subject={{ kind: 'mcp', id: server.serverId, brand: null, site: server.site }}
+        size="compact"
+        surface="neutral"
+        subject={{
+          kind: 'mcp',
+          id: server.serverId,
+          name: server.name,
+          brand: null,
+          site: server.site,
+        }}
       />
       <span className="kettu-ctx__mcp-name">
         <span className="kettu-ctx__mcp-title" title={server.title}>
-          {server.name}
+          <span className="kettu-ctx__mcp-title-text">{server.name}</span>
           {server.project && (
             <span className="kettu-ctx__mcp-project">{t('usage.mcp.project')}</span>
           )}
@@ -854,13 +898,22 @@ function McpServerRow({
           </span>
         ) : (
           <span className="kettu-ctx__mcp-facts" data-tone={tone} title={facts}>
-            {facts}
+            {starting ? (
+              <TurnDots phase="working" className="size-2.5" />
+            ) : (
+              <span className="kettu-ctx__mcp-state-dot" data-tone={tone} aria-hidden />
+            )}
+            <span className="kettu-ctx__mcp-facts-text">{facts}</span>
           </span>
         )}
       </span>
       {!server.off && server.tokens !== null && (
-        <span className="kettu-ctx__mcp-tokens">
-          {t('usage.mcp.perTurn', { tokens: tokens(server.tokens) })}
+        <span
+          className="kettu-ctx__mcp-tokens"
+          data-heavy={heavyTokens ? '' : undefined}
+          title={t('usage.mcp.perTurn', { tokens: exactCount(server.tokens) })}
+        >
+          {t('usage.mcp.perTurnShort', { tokens: tokens(server.tokens, tokenUnit) })}
         </span>
       )}
       {server.off ? (
@@ -868,7 +921,7 @@ function McpServerRow({
           {t('usage.mcp.turnOn')}
         </button>
       ) : held ? (
-        <button type="button" className="kettu-ctx__mcp-act" onClick={review}>
+        <button type="button" className="kettu-ctx__mcp-act" data-tone="warn" onClick={review}>
           {t('usage.mcp.review')}
         </button>
       ) : state.state === 'needs-sign-in' && !server.project ? (
@@ -1036,16 +1089,20 @@ function ContextPart({
   subagent?: boolean
 }) {
   const { t } = useTranslation('composer')
+  const tokenUnit = useTokenUnit()
   const uid = useId()
   const detailsId = `${uid}-details`
   const [expanded, setExpanded] = useState(false)
   const [hot, setHot] = useState<string | null>(null)
   const [opened, setOpened] = useState<string | null>(null)
-  const key = `${usage.used}/${usage.size}`
-  const view = breakdownView(report, key, { reports, idle, live })
+  const pending = Boolean(usage.pending)
+  const key = pending ? '' : `${usage.used}/${usage.size}`
+  const view = pending
+    ? ({ kind: 'none' } as const)
+    : breakdownView(report, key, { reports, idle, live })
   // Managed reports are refreshed by the host, independently of this popover's lifetime.
-  const waiting = !report || (!report.loading && report.key !== key)
-  const readNow = reports && !managed && (idle || live) && waiting
+  const waiting = !pending && (!report || (!report.loading && report.key !== key))
+  const readNow = !pending && reports && !managed && (idle || live) && waiting
   useEffect(() => {
     if (readNow) loadContext(sessionId, key)
   }, [readNow, sessionId, key])
@@ -1054,40 +1111,44 @@ function ContextPart({
   const busy = view.kind === 'rows' && view.dimmed
   const retry = () => loadContext(sessionId, key, true)
   const listOf = (name: string) => lists.find((l) => l.name.toLowerCase() === name.toLowerCase())
-  const summary = contextSummary(usage, rows)
-  const tone = contextTone(summary.share)
-  const segments = barSegments(rows, summary.used, summary.cap)
+  const summary = contextSummary(pending ? { used: 0, size: usage.size } : usage, rows)
+  const tone = pending ? 'low' : contextTone(summary.share)
+  const segments = pending ? [] : barSegments(rows, summary.used, summary.cap)
   const breakdownRows = rows ? rows.filter((row) => row.part.kind !== 'free') : null
   const hotRow = breakdownRows?.find((row) => row.name === hot) ?? null
   const unlisted = lists.filter(
     (l) => !rows?.some((r) => r.name.toLowerCase() === l.name.toLowerCase()),
   )
-  const showEstimates = showContextEstimates(estimates, view)
+  const showEstimates = !pending && showContextEstimates(estimates, view)
   const hasBreakdownRows = Boolean(breakdownRows && breakdownRows.length > 0)
   const showStaleNote =
-    view.kind === 'rows' && view.stale && Boolean(report?.error || (!live && !idle))
-  const showSubagentNote = Boolean(subagent && view.kind === 'none')
+    !pending && view.kind === 'rows' && view.stale && Boolean(report?.error || (!live && !idle))
+  const showSubagentNote = !pending && Boolean(subagent && view.kind === 'none')
   const hasDetails =
-    hasBreakdownRows ||
-    showEstimates ||
-    view.kind === 'loading' ||
-    view.kind === 'error' ||
-    view.kind === 'betweenTurns' ||
-    unlisted.length > 0 ||
-    showSubagentNote ||
-    showStaleNote
-  const freeText =
-    summary.level === 'full'
+    !pending &&
+    (hasBreakdownRows ||
+      showEstimates ||
+      view.kind === 'loading' ||
+      view.kind === 'error' ||
+      view.kind === 'betweenTurns' ||
+      unlisted.length > 0 ||
+      showSubagentNote ||
+      showStaleNote)
+  const freeText = pending
+    ? ''
+    : summary.level === 'full'
       ? summary.over > 0
-        ? t('usage.window.over', { n: tokens(summary.over) })
+        ? t('usage.window.over', { n: tokens(summary.over, tokenUnit) })
         : t('usage.window.full')
       : summary.level === 'warn'
-        ? t('usage.window.left', { n: tokens(summary.free) })
-        : t('usage.window.free', { n: tokens(summary.free) })
-  const statusTone = summary.level !== 'ok' ? summary.level : undefined
-  const statTitle = `${t('usage.context.tokens', {
-    tokens: `${exactCount(summary.used)} / ${exactCount(summary.cap)}`,
-  })} · ${freeText}`
+        ? t('usage.window.left', { n: tokens(summary.free, tokenUnit) })
+        : t('usage.window.free', { n: tokens(summary.free, tokenUnit) })
+  const statusTone = !pending && summary.level !== 'ok' ? summary.level : undefined
+  const statTitle = pending
+    ? t('usage.contextPending')
+    : `${t('usage.context.tokens', {
+        tokens: `${exactCount(summary.used)} / ${exactCount(summary.cap)}`,
+      })} · ${freeText}`
   const toggleDetails = () => {
     if (expanded) setHot(null)
     setExpanded((isOpen) => !isOpen)
@@ -1116,13 +1177,18 @@ function ContextPart({
           className="kettu-ctx__bar"
           role="meter"
           aria-valuemin={0}
-          aria-valuemax={summary.cap}
-          aria-valuenow={Math.min(summary.used, summary.cap)}
-          aria-label={t('usage.window.used', {
-            used: tokens(summary.used),
-            cap: tokens(summary.cap),
-            percent: summary.percent,
-          })}
+          aria-valuemax={pending ? undefined : summary.cap}
+          aria-valuenow={pending ? undefined : Math.min(summary.used, summary.cap)}
+          aria-valuetext={pending ? t('usage.contextPending') : undefined}
+          aria-label={
+            pending
+              ? t('usage.contextPending')
+              : t('usage.window.used', {
+                  used: tokens(summary.used, tokenUnit),
+                  cap: tokens(summary.cap, tokenUnit),
+                  percent: summary.percent,
+                })
+          }
           data-hot={hotRow ? '' : undefined}
           onPointerLeave={() => setHot(null)}
         >
@@ -1161,7 +1227,17 @@ function ContextPart({
                 ·
               </span>
               <span className="kettu-ctx__hover-value">
-                {tokens(hotRow.tokens)} ({formatPartShare(hotRow.tokens, summary.cap)})
+                {tokens(hotRow.tokens, tokenUnit)} ({formatPartShare(hotRow.tokens, summary.cap)})
+              </span>
+            </span>
+          ) : pending ? (
+            <span className="kettu-ctx__stat" title={statTitle}>
+              <strong className="kettu-ctx__percent">—</strong>
+              <span className="kettu-ctx__sep" aria-hidden>
+                ·
+              </span>
+              <span className="kettu-ctx__counts">
+                {t('usage.window.of', { n: tokens(summary.cap, tokenUnit) })}
               </span>
             </span>
           ) : (
@@ -1171,7 +1247,7 @@ function ContextPart({
                 ·
               </span>
               <span className="kettu-ctx__counts">
-                {tokens(summary.used)} / {tokens(summary.cap)}
+                {tokens(summary.used, tokenUnit)} / {tokens(summary.cap, tokenUnit)}
               </span>
             </span>
           )}
@@ -1190,160 +1266,180 @@ function ContextPart({
                 className={cn('kettu-ctx__details-chevron', expanded && 'rotate-180')}
               />
             </button>
-          ) : (
+          ) : pending ? null : (
             <span className="kettu-ctx__free" data-tone={statusTone} title={freeText}>
               {freeText}
             </span>
           )}
         </div>
+        {pending && <p className="kettu-ctx__note">{t('usage.breakdown.pending')}</p>}
       </div>
 
-      {hasDetails && expanded && (
-        <div id={detailsId} className="kettu-ctx__details" data-busy={busy || undefined}>
-          {hasBreakdownRows && (
-            <ul className="kettu-ctx__parts" onPointerLeave={() => setHot(null)}>
-              {breakdownRows!.map((row) => {
-                const list = listOf(row.name)
-                const canOpen = Boolean(list)
-                const isOpen = opened === row.name
-                const isHot = hot === row.name
-                const paths = MEMORY_FILES.test(row.name)
-                // A skill's source is the agent's own key, such as `syncedSkills`; a plugin's skill
-                // already names its plugin.
-                const bare = SKILLS.test(row.name)
-                const rowContent = (
-                  <>
-                    <span
-                      className="kettu-ctx__swatch"
-                      data-kind={row.part.kind}
-                      data-color={row.part.kind === 'source' ? row.part.color : undefined}
-                      aria-hidden
-                    />
-                    <span className="kettu-ctx__part-label" title={row.name}>
-                      <span className="truncate" dir="auto">
-                        {partName(t, row.name)}
-                      </span>
-                      {canOpen && (
-                        <Glyph
-                          icon={ArrowDown01Icon}
-                          size={11}
-                          className={cn('kettu-ctx__part-chevron', isOpen && 'rotate-180')}
-                        />
-                      )}
-                    </span>
-                    <span className="kettu-ctx__part-share tabular">
-                      {formatPartShare(row.tokens, summary.cap)}
-                    </span>
-                    <span
-                      className="kettu-ctx__part-value tabular"
-                      title={t('usage.context.tokens', { tokens: exactCount(row.tokens) })}
-                    >
-                      {tokens(row.tokens)}
-                    </span>
-                  </>
-                )
-                return (
-                  <li
-                    key={row.name}
-                    className="kettu-ctx__part"
-                    data-on={isHot ? '' : undefined}
-                    data-dim={hotRow && !isHot ? '' : undefined}
-                    onPointerEnter={(e) => {
-                      if (e.pointerType === 'mouse') setHot(row.name)
-                    }}
-                  >
-                    {canOpen ? (
-                      <button
-                        type="button"
-                        className="kettu-ctx__part-row"
-                        aria-expanded={isOpen}
-                        aria-controls={`${uid}-${row.name}`}
-                        onClick={() => setOpened(isOpen ? null : row.name)}
-                        onFocus={() => setHot(row.name)}
-                        onBlur={() => setHot(null)}
-                      >
-                        {rowContent}
-                      </button>
-                    ) : (
-                      <div className="kettu-ctx__part-row">{rowContent}</div>
-                    )}
-                    {list && isOpen && (
-                      <ul id={`${uid}-${row.name}`} className="kettu-ctx__part-items tabular">
-                        {list.items.length === 0 ? (
-                          <li className="kettu-ctx__part-empty">{t('usage.window.nothing')}</li>
-                        ) : (
-                          list.items.map((item, index) => {
-                            const itemLabel = paths
-                              ? middlePath(item.name)
-                              : item.detail && !bare
-                                ? `${item.name} · ${item.detail}`
-                                : item.name
-                            const parsed = parseTokens(item.tokens)
-                            return (
-                              <li key={index}>
-                                <span
-                                  className="truncate"
-                                  title={paths ? item.name : itemLabel}
-                                  dir="auto"
-                                >
-                                  {itemLabel}
-                                </span>
-                                <span
-                                  title={
-                                    parsed > 0
-                                      ? t('usage.context.tokens', { tokens: exactCount(parsed) })
-                                      : undefined
-                                  }
-                                >
-                                  {parsed > 0 ? tokens(parsed) : item.tokens}
-                                </span>
-                              </li>
-                            )
-                          })
+      <Collapsible open={hasDetails && expanded}>
+        <CollapsibleContent
+          id={detailsId}
+          className="kettu-ctx__collapse kettu-ctx__details"
+          data-busy={busy || undefined}
+        >
+          <div className="kettu-ctx__collapse-inner">
+            {hasBreakdownRows && (
+              <ul className="kettu-ctx__parts" onPointerLeave={() => setHot(null)}>
+                {breakdownRows!.map((row) => {
+                  const list = listOf(row.name)
+                  const canOpen = Boolean(list)
+                  const isOpen = opened === row.name
+                  const isHot = hot === row.name
+                  const paths = MEMORY_FILES.test(row.name)
+                  // A skill's source is the agent's own key, such as `syncedSkills`; a plugin's skill
+                  // already names its plugin.
+                  const bare = SKILLS.test(row.name)
+                  const rowContent = (
+                    <>
+                      <span
+                        className="kettu-ctx__swatch"
+                        data-kind={row.part.kind}
+                        data-color={row.part.kind === 'source' ? row.part.color : undefined}
+                        aria-hidden
+                      />
+                      <span className="kettu-ctx__part-label" title={row.name}>
+                        <span className="truncate" dir="auto">
+                          {partName(t, row.name)}
+                        </span>
+                        {canOpen && (
+                          <Glyph
+                            icon={ArrowDown01Icon}
+                            size={11}
+                            className={cn('kettu-ctx__part-chevron', isOpen && 'rotate-180')}
+                          />
                         )}
-                      </ul>
-                    )}
-                  </li>
-                )
-              })}
-            </ul>
-          )}
-          {/* A refresh in progress adds no line: the card opens upward, so a passing line jolts it. */}
-          {showStaleNote && (
-            <p className="kettu-ctx__note">
-              {t(report?.error ? 'usage.breakdown.refreshFailed' : 'usage.breakdown.stale')}
-            </p>
-          )}
-          {showSubagentNote && <p className="kettu-ctx__note">{t('usage.breakdown.subagent')}</p>}
-          {view.kind === 'loading' && <BreakdownRows label={t('usage.breakdown.loading')} />}
-          {view.kind === 'error' && (
-            <div className="kettu-ctx__pad">
-              <BreakdownError
-                message={t('usage.breakdown.error', { error: view.error })}
-                onRetry={retry}
+                      </span>
+                      <span className="kettu-ctx__part-share tabular">
+                        {formatPartShare(row.tokens, summary.cap)}
+                      </span>
+                      <span
+                        className="kettu-ctx__part-value tabular"
+                        title={t('usage.context.tokens', { tokens: exactCount(row.tokens) })}
+                      >
+                        {tokens(row.tokens, tokenUnit)}
+                      </span>
+                    </>
+                  )
+                  return (
+                    <li
+                      key={row.name}
+                      className="kettu-ctx__part"
+                      data-on={isHot ? '' : undefined}
+                      data-dim={hotRow && !isHot ? '' : undefined}
+                      onPointerEnter={(e) => {
+                        if (e.pointerType === 'mouse' && expanded) setHot(row.name)
+                      }}
+                    >
+                      {canOpen ? (
+                        <button
+                          type="button"
+                          className="kettu-ctx__part-row"
+                          aria-expanded={isOpen}
+                          aria-controls={`${uid}-${row.name}`}
+                          onClick={() => setOpened(isOpen ? null : row.name)}
+                          onFocus={() => setHot(row.name)}
+                          onBlur={() => setHot(null)}
+                        >
+                          {rowContent}
+                        </button>
+                      ) : (
+                        <div className="kettu-ctx__part-row">{rowContent}</div>
+                      )}
+                      {list && (
+                        <Collapsible open={isOpen}>
+                          <CollapsibleContent className="kettu-ctx__collapse">
+                            <div className="kettu-ctx__collapse-inner">
+                              <ul
+                                id={`${uid}-${row.name}`}
+                                className="kettu-ctx__part-items tabular"
+                              >
+                                {list.items.length === 0 ? (
+                                  <li className="kettu-ctx__part-empty">
+                                    {t('usage.window.nothing')}
+                                  </li>
+                                ) : (
+                                  list.items.map((item, index) => {
+                                    const itemLabel = paths
+                                      ? middlePath(item.name)
+                                      : item.detail && !bare
+                                        ? `${item.name} · ${item.detail}`
+                                        : item.name
+                                    const parsed = parseTokens(item.tokens)
+                                    return (
+                                      <li key={index}>
+                                        <span
+                                          className="truncate"
+                                          title={paths ? item.name : itemLabel}
+                                          dir="auto"
+                                        >
+                                          {itemLabel}
+                                        </span>
+                                        <span
+                                          title={
+                                            parsed > 0
+                                              ? t('usage.context.tokens', {
+                                                  tokens: exactCount(parsed),
+                                                })
+                                              : undefined
+                                          }
+                                        >
+                                          {parsed > 0 ? tokens(parsed, tokenUnit) : item.tokens}
+                                        </span>
+                                      </li>
+                                    )
+                                  })
+                                )}
+                              </ul>
+                            </div>
+                          </CollapsibleContent>
+                        </Collapsible>
+                      )}
+                    </li>
+                  )
+                })}
+              </ul>
+            )}
+            {/* A refresh in progress adds no line: the card opens upward, so a passing line jolts it. */}
+            {showStaleNote && (
+              <p className="kettu-ctx__note">
+                {t(report?.error ? 'usage.breakdown.refreshFailed' : 'usage.breakdown.stale')}
+              </p>
+            )}
+            {showSubagentNote && <p className="kettu-ctx__note">{t('usage.breakdown.subagent')}</p>}
+            {view.kind === 'loading' && <BreakdownRows label={t('usage.breakdown.loading')} />}
+            {view.kind === 'error' && (
+              <div className="kettu-ctx__pad">
+                <BreakdownError
+                  message={t('usage.breakdown.error', { error: view.error })}
+                  onRetry={retry}
+                />
+              </div>
+            )}
+            {view.kind === 'betweenTurns' && (
+              <p className="kettu-ctx__note">{t('usage.breakdown.betweenTurns')}</p>
+            )}
+            {unlisted.length > 0 && (
+              <div className="kettu-ctx__pad">
+                {unlisted.map((list) => (
+                  <ListPart key={list.name} list={list} />
+                ))}
+              </div>
+            )}
+            {showEstimates && (
+              <ContextEstimatePart
+                key={`${sessionId}/${agentId}`}
+                sessionId={sessionId}
+                closed={closed}
+                agentName={agentName}
               />
-            </div>
-          )}
-          {view.kind === 'betweenTurns' && (
-            <p className="kettu-ctx__note">{t('usage.breakdown.betweenTurns')}</p>
-          )}
-          {unlisted.length > 0 && (
-            <div className="kettu-ctx__pad">
-              {unlisted.map((list) => (
-                <ListPart key={list.name} list={list} />
-              ))}
-            </div>
-          )}
-          {showEstimates && (
-            <ContextEstimatePart
-              key={`${sessionId}/${agentId}`}
-              sessionId={sessionId}
-              closed={closed}
-              agentName={agentName}
-            />
-          )}
-        </div>
-      )}
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
     </div>
   )
 }
@@ -1357,6 +1453,7 @@ const hitPercent = (share: number | null): string =>
  */
 function UsageLines({ sessionId, usage }: { sessionId: string; usage: SessionUsage | null }) {
   const { t } = useTranslation('composer')
+  const tokenUnit = useTokenUnit()
   const view = useSessionView(sessionId)
   const last = view?.lastRequest
   const images = view?.images ?? null
@@ -1375,13 +1472,17 @@ function UsageLines({ sessionId, usage }: { sessionId: string; usage: SessionUsa
     <UsageBlock
       label={t('usage.context.session')}
       total={[
-        totals && t('usage.context.tokens', { tokens: tokens(totals.total) }),
+        totals && t('usage.context.tokens', { tokens: tokens(totals.total, tokenUnit) }),
         usage.cost && `\u2248 ${money(usage.cost.amount, usage.cost.currency)}`,
       ]
         .filter(Boolean)
         .join(' \u00b7 ')}
       figures={
-        totals && { input: tokens(sessionInput), output: tokens(totals.output), hit: sessionHit }
+        totals && {
+          input: tokens(sessionInput, tokenUnit),
+          output: tokens(totals.output, tokenUnit),
+          hit: sessionHit,
+        }
       }
     />
   )
@@ -1411,11 +1512,11 @@ function UsageLines({ sessionId, usage }: { sessionId: string; usage: SessionUsa
           total={
             last.output === null
               ? t('usage.lastRequest.running')
-              : t('usage.context.tokens', { tokens: tokens(lastInput + last.output) })
+              : t('usage.context.tokens', { tokens: tokens(lastInput + last.output, tokenUnit) })
           }
           figures={{
-            input: tokens(lastInput),
-            output: last.output === null ? '\u2026' : tokens(last.output),
+            input: tokens(lastInput, tokenUnit),
+            output: last.output === null ? '\u2026' : tokens(last.output, tokenUnit),
             hit: lastHit,
           }}
         />
@@ -1518,11 +1619,14 @@ function UsageBlock({
 }
 
 function Total({ label, value }: { label: string; value: number | null }) {
+  const tokenUnit = useTokenUnit()
   if (value === null) return null
   return (
     <>
       <dt className="opacity-70">{label}</dt>
-      <dd className="text-right">{tokens(value)}</dd>
+      <dd className="text-right" title={exactCount(value)}>
+        {tokens(value, tokenUnit)}
+      </dd>
     </>
   )
 }
@@ -1536,111 +1640,284 @@ function itemLabel(item: PlanLimitItem): string {
   return limitLabel(item.limit)
 }
 
+/** Taller than any plan limit card can be, px: a card with its meta row wrapped is about 66. */
+const WAVE_CARD_ROWS = 80
+/** Extra SVG bleed on the left so shifting past 100% never exposes a gap at the left edge. */
+const WAVE_PAD_LEFT = 16
+/** Extra SVG room on the right for the front crest and the trailing back wave. */
+const WAVE_PAD_RIGHT = 10
+/** Wave amplitude and back-wave lead in SVG units. */
+const WAVE_AMP = 2.8
+const WAVE_BACK_LEAD = 3.6
+/** Duration of the level transition, ms, shared by the wave and percentage readout. */
+const WAVE_TRANSITION_MS = 320
+/** Settle delay after the transition ends before pausing hidden edge waves. */
+const WAVE_SETTLE_MS = 360
+
+const PLAN_VIEWS: readonly LimitView[] = ['left', 'used']
+
+const useIsomorphicLayoutEffect = typeof document !== 'undefined' ? useLayoutEffect : useEffect
+
+/** Whether reduced motion is active via app setting, document attribute, or OS preference. */
+function isReducedMotion(): boolean {
+  const setting = useSettingsStore.getState().settings?.appearance?.reduceMotion
+  if (setting === 'always') return true
+  if (
+    typeof document !== 'undefined' &&
+    document.documentElement?.getAttribute?.('data-reduce-motion') === 'always'
+  ) {
+    return true
+  }
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  )
+}
+
+function easeOutQuint(t: number): number {
+  return 1 - (1 - t) ** 5
+}
+
+function formatLimitPercent(value: number | null): string {
+  return value === null ? '\u2014' : `${value}%`
+}
+
 /**
- * 单张一体化零接缝柔波液面 SVG：
- * 整片液面与前后双波在单张 SVG 内连续绘制，避免任何 DPI 或界面缩放下出现拼接竖缝。
+ * A wave layer repeats its edge every `length` px and slides by exactly that far per loop, so
+ * the flow never jumps. The layer is taller than the card by one length to stay covered.
+ */
+interface PlanWave {
+  length: number
+  seconds: number
+  rows: number
+}
+
+const planWave = (length: number, seconds: number): PlanWave => ({
+  length,
+  seconds,
+  rows: WAVE_CARD_ROWS + length,
+})
+
+/** The front edge flows up and the back one down, a little longer and slower. */
+const FRONT_WAVE = planWave(40, 5.4)
+const BACK_WAVE = planWave(58, 7.2)
+
+/** A cosine edge, one point per pixel row, as the points of an SVG path. */
+function waveEdge(x: number, amp: number, wave: PlanWave, phase: number): string {
+  const points: string[] = []
+  for (let y = 0; y <= wave.rows; y++) {
+    const edge = x + amp * Math.cos((2 * Math.PI * y) / wave.length + phase)
+    points.push(`${edge.toFixed(2)} ${y}`)
+  }
+  return points.join(' L ')
+}
+
+/** A fixed phase per card, spread by a multiplicative hash, so cards never move in step. */
+function wavePhase(seed: string): number {
+  let hash = 0
+  for (const char of seed) hash = Math.imul(hash ^ char.charCodeAt(0), 2654435761)
+  return ((hash >>> 0) / 2 ** 32) * 2 * Math.PI
+}
+
+function waveLayerStyle({ length, seconds, rows }: PlanWave, width: number): CSSProperties {
+  const svgWidth = WAVE_PAD_LEFT + width + WAVE_PAD_RIGHT
+  return {
+    left: `${(-WAVE_PAD_LEFT / width) * 100}%`,
+    width: `${(svgWidth / width) * 100}%`,
+    height: rows,
+    '--wave-length': `${length}px`,
+    '--wave-seconds': `${seconds}s`,
+  } as CSSProperties
+}
+
+/**
+ * Horizontal translateX percentage for the wave level layer so the front crest aligns with
+ * `percent`, slides past the left edge at 0%, and clears the right edge cleanly at >= 99%.
+ */
+function waveShiftPercent(percent: number, width: number): number {
+  if (percent <= 0) {
+    return -100 - ((WAVE_PAD_RIGHT + 2) / width) * 100
+  }
+  if (percent >= 99) {
+    return ((WAVE_AMP + 2) / width) * 100
+  }
+  // A very low non-zero value keeps at least 12px of water so a warning never vanishes.
+  const x = Math.max(12, Math.min(width - 4, (percent / 100) * width))
+  return (x / width) * 100 - 100
+}
+
+type WaveState = 'empty' | 'partial' | 'full'
+
+/**
+ * The water of a plan limit card. The outer level wrapper shifts horizontally via compositor
+ * transform/opacity across 0%, partial, and 100% states, while each inner wrapper span carries
+ * the looping vertical flow so the static SVG never triggers main-thread repainting.
  */
 function PlanWaveFill({ percent, wide }: { percent: number; wide: boolean }) {
   const uid = useId()
-  if (percent <= 0) return null
+  const clamped = Math.min(100, Math.max(0, percent))
+  const state: WaveState = clamped <= 0 ? 'empty' : clamped >= 99 ? 'full' : 'partial'
+  const [settledPercent, setSettledPercent] = useState(clamped)
+  const settled = (state === 'empty' || state === 'full') && settledPercent === clamped
+
+  useEffect(() => {
+    if (state === 'partial' || settledPercent === clamped) return
+    const delay = isReducedMotion() ? 0 : WAVE_SETTLE_MS
+    const timer = setTimeout(() => setSettledPercent(clamped), delay)
+    return () => clearTimeout(timer)
+  }, [clamped, settledPercent, state])
 
   const width = wide ? 280 : 150
-  const height = 60
+  const svgWidth = WAVE_PAD_LEFT + width + WAVE_PAD_RIGHT
+  const frontX = WAVE_PAD_LEFT + width
+  const backX = frontX + WAVE_BACK_LEAD
 
-  // 满槽（>=99%）：整块平顺液面 + 顶部极细玻璃微高光
-  if (percent >= 99) {
-    return (
-      <svg
-        className="kettu-limit__wave"
-        viewBox={`0 0 ${width} ${height}`}
-        preserveAspectRatio="none"
-        aria-hidden
-      >
-        <defs>
-          <linearGradient id={uid} x1="0%" y1="0%" x2="100%" y2="0%">
-            <stop
-              offset="0%"
-              style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--plan-wave-a)' }}
-            />
-            <stop
-              offset="100%"
-              style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--wave-fill-b)' }}
-            />
-          </linearGradient>
-        </defs>
-        <rect x="0" y="0" width={width} height={height} fill={`url(#${uid})`} />
-        <line x1="0" y1="0.75" x2={width} y2="0.75" className="kettu-limit__wave-hi" />
-      </svg>
-    )
-  }
+  const { frontEdge, backEdge } = useMemo(() => {
+    const phase = wavePhase(uid)
+    return {
+      frontEdge: waveEdge(frontX, WAVE_AMP, FRONT_WAVE, phase),
+      backEdge: waveEdge(backX, WAVE_AMP * 0.8, BACK_WAVE, phase * 1.7 + 1),
+    }
+  }, [backX, frontX, uid])
 
-  // 极低非零值保留至少 12px 视觉波幅，避免警示液面消失或压成直线
-  const rawX = (percent / 100) * width
-  const x = Math.max(12, Math.min(width - 4, rawX))
-  const amp = percent <= 10 ? 2.1 : 3.2
-  const backOffset = percent <= 10 ? 2.4 : 3.6
-
-  const frontPath = [
-    'M -2 -10',
-    `L ${(x + 0.2).toFixed(1)} -10`,
-    `C ${(x - amp).toFixed(1)} 6, ${(x + amp).toFixed(1)} 22, ${(x - amp * 0.4).toFixed(1)} 36`,
-    `C ${(x - amp * 1.1).toFixed(1)} 48, ${(x + amp * 0.9).toFixed(1)} 58, ${x.toFixed(1)} 70`,
-    'L -2 70 Z',
-  ].join(' ')
-
-  const frontEdge = [
-    `M ${(x + 0.2).toFixed(1)} -10`,
-    `C ${(x - amp).toFixed(1)} 6, ${(x + amp).toFixed(1)} 22, ${(x - amp * 0.4).toFixed(1)} 36`,
-    `C ${(x - amp * 1.1).toFixed(1)} 48, ${(x + amp * 0.9).toFixed(1)} 58, ${x.toFixed(1)} 70`,
-  ].join(' ')
-
-  const bx = Math.min(width - 1, x + backOffset)
-  const backPath = [
-    'M -2 -10',
-    `L ${(bx - 0.5).toFixed(1)} -10`,
-    `C ${(bx + amp).toFixed(1)} 8, ${(bx - amp * 0.9).toFixed(1)} 24, ${(bx + amp * 0.5).toFixed(1)} 40`,
-    `C ${(bx + amp).toFixed(1)} 52, ${(bx - amp * 0.6).toFixed(1)} 62, ${bx.toFixed(1)} 70`,
-    'L -2 70 Z',
-  ].join(' ')
-
+  const shift = waveShiftPercent(clamped, width)
   const frontGradId = `${uid}-f`
   const backGradId = `${uid}-b`
 
   return (
-    <svg
+    <span
       className="kettu-limit__wave"
-      viewBox={`0 0 ${width} ${height}`}
-      preserveAspectRatio="none"
+      data-state={state}
+      data-settled={settled ? '' : undefined}
       aria-hidden
     >
-      <defs>
-        <linearGradient id={frontGradId} x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop
-            offset="0%"
-            style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--plan-wave-a)' }}
-          />
-          <stop
-            offset="100%"
-            style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--wave-fill-b)' }}
-          />
-        </linearGradient>
-        <linearGradient id={backGradId} x1="0%" y1="0%" x2="100%" y2="0%">
-          <stop offset="0%" style={{ stopColor: 'var(--wave-alt)', stopOpacity: 0 }} />
-          <stop offset="72%" style={{ stopColor: 'var(--wave-alt)', stopOpacity: 0.03 }} />
-          <stop
-            offset="100%"
-            style={{ stopColor: 'var(--wave-alt)', stopOpacity: 'var(--plan-wave-back)' }}
-          />
-        </linearGradient>
-      </defs>
-      <g className="kettu-limit__wave-back">
-        <path d={backPath} fill={`url(#${backGradId})`} />
-      </g>
-      <g className="kettu-limit__wave-front">
-        <path d={frontPath} fill={`url(#${frontGradId})`} />
-        <path d={frontEdge} className="kettu-limit__wave-edge" />
-      </g>
-    </svg>
+      <span
+        className="kettu-limit__wave-level"
+        style={{ transform: `translate3d(${shift.toFixed(3)}%, 0, 0)` }}
+      >
+        <span className="kettu-limit__wave-back" style={waveLayerStyle(BACK_WAVE, width)}>
+          <svg viewBox={`0 0 ${svgWidth} ${BACK_WAVE.rows}`} preserveAspectRatio="none">
+            <defs>
+              <linearGradient
+                id={backGradId}
+                gradientUnits="userSpaceOnUse"
+                x1={frontX - 48}
+                y1="0"
+                x2={backX + WAVE_AMP}
+                y2="0"
+              >
+                <stop offset="0%" style={{ stopColor: 'var(--wave-alt)', stopOpacity: 0 }} />
+                <stop offset="72%" style={{ stopColor: 'var(--wave-alt)', stopOpacity: 0.03 }} />
+                <stop
+                  offset="100%"
+                  style={{ stopColor: 'var(--wave-alt)', stopOpacity: 'var(--plan-wave-back)' }}
+                />
+              </linearGradient>
+            </defs>
+            <path
+              d={`M -4 0 L ${backEdge} L -4 ${BACK_WAVE.rows} Z`}
+              fill={`url(#${backGradId})`}
+            />
+          </svg>
+        </span>
+        <span className="kettu-limit__wave-front" style={waveLayerStyle(FRONT_WAVE, width)}>
+          <svg viewBox={`0 0 ${svgWidth} ${FRONT_WAVE.rows}`} preserveAspectRatio="none">
+            <defs>
+              <linearGradient
+                id={frontGradId}
+                gradientUnits="userSpaceOnUse"
+                x1={WAVE_PAD_LEFT}
+                y1="0"
+                x2={frontX}
+                y2="0"
+              >
+                <stop
+                  offset="0%"
+                  style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--plan-wave-a)' }}
+                />
+                <stop
+                  offset="100%"
+                  style={{ stopColor: 'var(--wave-color)', stopOpacity: 'var(--wave-fill-b)' }}
+                />
+              </linearGradient>
+            </defs>
+            <path
+              d={`M -4 0 L ${frontEdge} L -4 ${FRONT_WAVE.rows} Z`}
+              fill={`url(#${frontGradId})`}
+            />
+            <path d={`M ${frontEdge}`} className="kettu-limit__wave-edge" />
+          </svg>
+        </span>
+      </span>
+      <span className="kettu-limit__wave-glint" />
+    </span>
+  )
+}
+
+/**
+ * Displays a plan limit percentage and eases the readout in step with the wave fill when
+ * toggling between Left and Used. Updates the text node directly during the short rAF ease to
+ * avoid per-frame React re-renders, and snaps immediately under reduced motion.
+ */
+function AnimatedPercent({ value }: { value: number | null }) {
+  const ref = useRef<HTMLSpanElement | null>(null)
+  const displayedRef = useRef<number | null>(value)
+
+  useIsomorphicLayoutEffect(() => {
+    const el = ref.current
+    const from = displayedRef.current
+    if (
+      !el ||
+      value === null ||
+      from === null ||
+      from === value ||
+      isReducedMotion() ||
+      typeof requestAnimationFrame !== 'function'
+    ) {
+      displayedRef.current = value
+      if (el) el.textContent = formatLimitPercent(value)
+      return
+    }
+
+    const delta = value - from
+    // Keep the prior readout before paint so the number eases instead of snapping on frame 1.
+    el.textContent = formatLimitPercent(from)
+    let frame = 0
+    let start: number | null = null
+    let inSchedule = false
+
+    const step = (now: number) => {
+      if (start === null) start = now
+      const progress = Math.min(1, (now - start) / WAVE_TRANSITION_MS)
+      const next = progress >= 1 ? value : Math.round(from + delta * easeOutQuint(progress))
+      if (next !== displayedRef.current) {
+        displayedRef.current = next
+        el.textContent = formatLimitPercent(next)
+      }
+      if (progress < 1) {
+        // Guard against synchronous rAF stubs that never advance timestamps.
+        if (inSchedule) {
+          displayedRef.current = value
+          el.textContent = formatLimitPercent(value)
+          return
+        }
+        inSchedule = true
+        frame = requestAnimationFrame(step)
+        inSchedule = false
+      }
+    }
+
+    inSchedule = true
+    frame = requestAnimationFrame(step)
+    inSchedule = false
+    return () => cancelAnimationFrame(frame)
+  }, [value])
+
+  return (
+    <span ref={ref} className="kettu-limit__value tabular">
+      {formatLimitPercent(value)}
+    </span>
   )
 }
 
@@ -1684,7 +1961,9 @@ function PlanLimitGroups({
         // 组内预先计算各条目的重置时间与附加额度，使同组胶囊保持统一高度；全组均无元信息时走紧凑布局
         const prepared = group.items.map((item) => {
           const { limit } = item
-          const reset = limit.resetsAt ? planResetShort(limit.resetsAt, now) : null
+          const stale = isPlanLimitStale(limit, now)
+          const reset =
+            !stale && limit.resetsAt !== null ? planResetShort(limit.resetsAt, now) : null
           const unit =
             limit.amount?.unit === 'credits'
               ? t('usage:limits.units.credits')
@@ -1699,7 +1978,7 @@ function PlanLimitGroups({
                 unit ?? limit.amount.unit,
               )
             : null
-          return { item, reset, amountText }
+          return { item, stale, reset, amountText }
         })
         const groupHasMeta = prepared.some(({ reset, amountText }) => Boolean(reset || amountText))
 
@@ -1740,13 +2019,15 @@ function PlanLimitGroups({
               </div>
             )}
             <div className="kettu-plan-group__grid" data-single={single ? '' : undefined}>
-              {prepared.map(({ item, reset, amountText }, index) => {
+              {prepared.map(({ item, stale, reset, amountText }, index) => {
                 const { limit } = item
-                const shown = shownPercent(Math.round(limit.usedPercent ?? 0), view)
+                const used =
+                  limit.usedPercent === null ? null : stale ? 0 : Math.round(limit.usedPercent)
+                const shown = used === null ? null : shownPercent(used, view)
                 // Huli: where an even pace would have the window by now, a tick on the bar.
-                const pace = paceMark(limit, view, now)
-                const fill = limit.usedPercent === null ? 0 : Math.min(100, Math.max(0, shown))
-                const tier = planWaveTier(limit)
+                const pace = stale ? null : paceMark(limit, view, now)
+                const fill = shown === null ? 0 : Math.min(100, Math.max(0, shown))
+                const tier = planWaveTier(limit, now)
                 const isFullWidth =
                   single || (index === prepared.length - 1 && prepared.length % 2 === 1)
                 return (
@@ -1778,14 +2059,12 @@ function PlanLimitGroups({
                       <span className="kettu-limit__label" title={limitLabel(limit)}>
                         {itemLabel(item)}
                       </span>
-                      <span className="kettu-limit__value tabular">
-                        {limit.usedPercent === null ? '—' : `${shown}%`}
-                      </span>
+                      <AnimatedPercent value={shown} />
                     </div>
                     {groupHasMeta && (
                       <div className="kettu-limit__meta">
                         <span className="kettu-limit__reset tabular">
-                          {reset && limit.resetsAt ? (
+                          {reset && limit.resetsAt !== null ? (
                             <Tooltip>
                               <TooltipTrigger render={<span className="kettu-limit__reset" />}>
                                 <Glyph icon={RefreshIcon} size={10} />
@@ -1817,7 +2096,69 @@ function PlanLimitGroups({
   )
 }
 
-/** 上下文弹窗底部的套餐限额区块：标题、可点击切换的已用/剩余口径、套餐芯片与分组双轨卡片 */
+/** Compact two-state segmented toggle between Left and Used beside a Plan limits heading. */
+function PlanViewToggle() {
+  const { t } = useTranslation('common')
+  const view = useLimitView()
+  const buttons = useRef<Array<HTMLButtonElement | null>>([])
+
+  const select = (next: LimitView) => {
+    if (next === view) return
+    void useSettingsStore.getState().update({ usage: { limits: next } })
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLButtonElement>, index: number) => {
+    let nextIndex: number | null = null
+    if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+      nextIndex = (index + 1) % PLAN_VIEWS.length
+    } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+      nextIndex = (index - 1 + PLAN_VIEWS.length) % PLAN_VIEWS.length
+    } else if (event.key === 'Home') {
+      nextIndex = 0
+    } else if (event.key === 'End') {
+      nextIndex = PLAN_VIEWS.length - 1
+    }
+    if (nextIndex === null) return
+    event.preventDefault()
+    select(PLAN_VIEWS[nextIndex]!)
+    buttons.current[nextIndex]?.focus()
+  }
+
+  return (
+    <span
+      role="radiogroup"
+      aria-label={t('planView.label')}
+      className="kettu-ctx__plan-view"
+      data-view={view}
+    >
+      <span className="kettu-ctx__plan-thumb" aria-hidden />
+      {PLAN_VIEWS.map((option, index) => {
+        const active = view === option
+        return (
+          <button
+            key={option}
+            ref={(el) => {
+              buttons.current[index] = el
+            }}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            data-active={active ? '' : undefined}
+            data-view={option}
+            tabIndex={active ? 0 : -1}
+            className="kettu-ctx__plan-opt"
+            onClick={() => select(option)}
+            onKeyDown={(event) => onKeyDown(event, index)}
+          >
+            {t(option === 'left' ? 'planView.left' : 'planView.used')}
+          </button>
+        )
+      })}
+    </span>
+  )
+}
+
+/** Plan limits section at the bottom of the context popover: title, Left/Used toggle, tier chip, and wave cards. */
 function PlanLimits({
   limits,
   holding,
@@ -1827,37 +2168,17 @@ function PlanLimits({
   holding: PlanLimit[]
   account: AgentAccount | null
 }) {
-  const { t } = useTranslation(['composer', 'common'])
-  const view = useLimitView()
+  const { t } = useTranslation('composer')
   if (limits.length === 0) return null
   // Huli: another provider's account names its providers, not a plan.
   const plan =
     account?.kind === 'account' && account.label ? joinPlanTier(account.label, account.tier) : null
-  const nextView = view === 'left' ? 'used' : 'left'
-  const nextLabel = t(nextView === 'left' ? 'common:planView.left' : 'common:planView.used')
   return (
     <div className="kettu-ctx__plan">
       <div className="kettu-ctx__plan-head">
         <span className="kettu-ctx__plan-title">
           <span>{t('usage.limits.title')}</span>
-          <Tooltip>
-            <TooltipTrigger
-              render={
-                <button
-                  type="button"
-                  className="kettu-ctx__plan-view"
-                  aria-label={t('usage.limits.toggleView', { view: nextLabel })}
-                  onClick={() =>
-                    void useSettingsStore.getState().update({ usage: { limits: nextView } })
-                  }
-                />
-              }
-            >
-              {'· '}
-              {t(view === 'left' ? 'common:planView.left' : 'common:planView.used')}
-            </TooltipTrigger>
-            <TooltipContent>{t('usage.limits.toggleView', { view: nextLabel })}</TooltipContent>
-          </Tooltip>
+          <PlanViewToggle />
         </span>
         {plan && <span className="kettu-ctx__tier">{plan}</span>}
       </div>
@@ -2025,11 +2346,13 @@ function EstimateList({
   items: ContextDefinitionEstimate[] | null
 }) {
   const { t } = useTranslation('composer')
+  const tokenUnit = useTokenUnit()
   const known = items?.map((item) => item.tokens).filter((count) => count !== null) ?? []
   const total = known.reduce((sum, count) => sum + count, 0)
   const estimate = (count: number | null): string => {
     if (count === null) return t('usage.estimates.unavailable')
-    return count === 0 ? tokens(count) : t('usage.estimates.count', { count: tokens(count) })
+    const formatted = tokens(count, tokenUnit)
+    return count === 0 ? formatted : t('usage.estimates.count', { count: formatted })
   }
   const unknown = !items || (items.length > 0 && known.length === 0)
   const partial = !unknown && known.length < items.length
@@ -2067,7 +2390,7 @@ function EstimateList({
   )
 }
 
-/** 侧边栏账号悬浮卡中的套餐与限额详情，复用统一的 L1 柔波液面槽布局 */
+/** Plan and limit breakdown for sidebar account hover cards, sharing the wave-fill card layout. */
 export function PlanPart({
   limits,
   account,
@@ -2075,24 +2398,20 @@ export function PlanPart({
 }: {
   limits: PlanLimit[]
   account: AgentAccount | null
-  /** 悬浮卡已将套餐芯片合并至顶行时传 false，避免重复展示“Plan limits · Left”副标题 */
+  /** Pass false when the hover card already shows the plan tier in its top row. */
   showHeader?: boolean
 }) {
-  const { t } = useTranslation(['composer', 'common'])
-  const view = useLimitView()
+  const { t } = useTranslation('composer')
   const plan = account?.label ? joinPlanTier(account.label, account.tier) : null
   if (!showHeader) {
     return <PlanLimitGroups limits={limits} />
   }
   return (
     <div className="flex flex-col gap-2 text-hint">
-      <div className="flex items-center justify-between gap-2">
-        <span className="text-small font-medium text-tertiary">
-          {t('usage.limits.title')}
-          <span className="font-normal opacity-80">
-            {' · '}
-            {t(view === 'left' ? 'common:planView.left' : 'common:planView.used')}
-          </span>
+      <div className="kettu-ctx__plan-head">
+        <span className="kettu-ctx__plan-title">
+          <span>{t('usage.limits.title')}</span>
+          <PlanViewToggle />
         </span>
         {plan && <span className="kettu-ctx__tier">{plan}</span>}
       </div>

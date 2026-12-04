@@ -14,15 +14,17 @@ import {
   openSession,
   openSettings,
   openTask,
+  panelOf,
   sessionsShown,
   shownPanel,
+  taskPanel,
   toggleSearch,
   toggleShortcuts,
   toggleSidebar,
   toggleTerminal,
   useViewStore,
 } from '@renderer/stores/view'
-import { paneOrder } from '@renderer/features/split/layout'
+import { focusedPane, paneOrder } from '@renderer/features/split/layout'
 import { ownUndo, undoLatest, undoOffered } from '@renderer/features/sidebar/undo'
 import { newSession, openProjectDialog } from './actions'
 import { closeCurrent } from './close'
@@ -68,9 +70,8 @@ export function useKeyboardShortcuts(): void {
       // Huli: Settings' key recorder takes the keys it is shown.
       if ((event.target as HTMLElement | null)?.closest?.('[data-key-recorder]')) return
       const view = useViewStore.getState()
-      const inTerminal = !!(document.activeElement as HTMLElement | null)?.closest(
-        '[data-terminal]',
-      )
+      const terminalHost = closestElement(document.activeElement, '[data-terminal]')
+      const inTerminal = terminalHost !== null
 
       // Huli: the shortcuts the user may rebind, by their keys in Settings.
       const bound = pressedShortcut(event)
@@ -78,12 +79,22 @@ export function useKeyboardShortcuts(): void {
         // A session's More menu opens its own session's terminal on this key.
         if (document.querySelector(menuOpensTerminal())) return
         event.preventDefault()
-        // The terminal of the side panel in view: its session's, or New session's in a project.
+        // When focus is inside a side panel (including a retained split panel), toggle that
+        // panel's terminal; otherwise toggle the focused split pane's own terminal.
+        const sidePanelKey =
+          closestElement(document.activeElement, '[data-side-panel]')?.getAttribute(
+            'data-side-panel',
+          ) || null
         const panel = sessionsShown(view.main)
-          ? shownPanel(view, useProjectsStore.getState().projects)
+          ? (sidePanelKey ??
+            panelOf(
+              focusedPane(view.layout).view,
+              view.projectPath,
+              useProjectsStore.getState().projects,
+            ))
           : null
         if (!panel || view.settings.open) return
-        if (bound === 'newTerminal') emitAppEvent({ kind: 'new-terminal' })
+        if (bound === 'newTerminal') emitAppEvent({ kind: 'new-terminal', panel })
         else toggleTerminal(panel)
         return
       }
@@ -94,14 +105,27 @@ export function useKeyboardShortcuts(): void {
         return run(event, step === 'back' ? back : forward)
       }
 
+      const inBrowser =
+        closestMatch(event.target, '[data-browser-panel]') ||
+        closestMatch(document.activeElement, '[data-browser-panel]')
+      if (
+        isDevToolsShortcut(event, platform) &&
+        !inTerminal &&
+        !view.settings.open &&
+        !layerOpen() &&
+        (inBrowser || usedPane()?.kind === 'browser')
+      ) {
+        return run(event, () => emitAppEvent({ kind: 'toggle-browser-devtools' }))
+      }
+
       if (bound && runBound(event, bound, inTerminal)) return
 
       if (!isMod(event) || event.altKey) return
       const zoom = pageHandlesZoomKeys(platform, client) ? zoomStep(event.key) : null
       if (zoom !== null) return run(event, () => zoomBy(zoom))
-      // A terminal on Windows and Linux keeps the rest: Ctrl+B, Ctrl+H and Ctrl+N mean something
-      // to the shell.
-      if (inTerminal && !isMac) return
+      // A terminal on Windows and Linux keeps the rest but Ctrl+Shift+F, its find: Ctrl+B, Ctrl+H
+      // and Ctrl+N mean something to the shell.
+      if (inTerminal && !isMac && !(event.key.toLowerCase() === 'f' && event.shiftKey)) return
 
       // Mod+1 to Mod+9 focus a pane of the split, unless Settings covers it, no pane is there, or a
       // menu is open, such as the account menu, where they pick a host.
@@ -124,6 +148,28 @@ export function useKeyboardShortcuts(): void {
       if (key === 't' && !event.shiftKey && usedPane()?.kind === 'browser' && !layerOpen()) {
         return run(event, () => emitAppEvent({ kind: 'new-browser-tab' }))
       }
+      // Find a file in the active Files workspace, even when focus is outside the pane or on a
+      // non-editable preview (empty state, rendered Markdown, images, etc.).
+      if (
+        key === 'p' &&
+        !event.shiftKey &&
+        !inTerminal &&
+        !closestMatch(document.activeElement, '[data-bottom-terminal]') &&
+        !closestMatch(event.target, '[data-terminal], [data-bottom-terminal]') &&
+        !view.settings.open &&
+        !view.searchOpen &&
+        !view.shortcutsOpen &&
+        !layerOpen()
+      ) {
+        const panel = activeFilesPanel(
+          view,
+          useProjectsStore.getState().projects,
+          useTasksStore.getState().summaries,
+        )
+        if (panel) {
+          return run(event, () => emitAppEvent({ kind: 'focus-files-search', panel }))
+        }
+      }
       if (pageHandlesMenuKeys(platform, client) && !event.shiftKey) {
         if (key === historyKey(platform)) return run(event, () => toggleHistory(layerOpen()))
         // A tab or the session; with none to close the key is the window's, or the browser's.
@@ -131,6 +177,45 @@ export function useKeyboardShortcuts(): void {
           if (closeCurrent()) event.preventDefault()
           return
         }
+      }
+      // Huli: the rest of the shortcuts the user may rebind ran in `runBound` above; these keep
+      // their keys. The Files pane's editor keeps its own.
+      const editing = inCodeEditor(event.target)
+      // Finding in the focused terminal (Cmd+F on macOS, Ctrl+Shift+F on Windows/Linux).
+      if (
+        key === 'f' &&
+        inTerminal &&
+        (isMac ? !event.shiftKey : event.shiftKey) &&
+        !view.settings.open &&
+        !layerOpen()
+      ) {
+        const terminalId = terminalHost.getAttribute('data-terminal') || undefined
+        return run(event, () => emitAppEvent({ kind: 'find-in-terminal', terminalId }))
+      }
+      // Finding in the built-in browser when the browser panel was used last or holds focus.
+      if (
+        key === 'f' &&
+        !event.shiftKey &&
+        !editing &&
+        !inTerminal &&
+        !view.settings.open &&
+        !layerOpen() &&
+        (inBrowser || usedPane()?.kind === 'browser')
+      ) {
+        return run(event, () => emitAppEvent({ kind: 'find-in-browser' }))
+      }
+      // The message outline's list with its filter, for the session in focus.
+      if (
+        key === 'j' &&
+        event.shiftKey &&
+        !editing &&
+        !inTerminal &&
+        view.main.kind === 'session' &&
+        !view.settings.open &&
+        !usedPane() &&
+        (!layerOpen() || shown('[data-outline-card]'))
+      ) {
+        return run(event, () => emitAppEvent({ kind: 'toggle-outline' }))
       }
     }
     // In the bubble phase, once the Files pane's editor has used the key or left it.
@@ -156,6 +241,13 @@ export function useKeyboardShortcuts(): void {
         emitAppEvent({ kind: 'focus-browser-address', sessionId: key.browserSession })
         return
       }
+      // Mod+F in a browser page opens that browser pane's in-page find bar.
+      const findInBrowser =
+        key.key.toLowerCase() === 'f' && isMod(event) && !key.shiftKey && !key.altKey
+      if (key.browserSession && findInBrowser) {
+        emitAppEvent({ kind: 'find-in-browser', sessionId: key.browserSession })
+        return
+      }
       onKeyDown(event)
     })
     return () => {
@@ -165,6 +257,19 @@ export function useKeyboardShortcuts(): void {
       offForwarded()
     }
   }, [])
+}
+
+/** Whether a keyboard event is the platform's browser DevTools shortcut (Alt+Cmd+I / Ctrl+Shift+I). */
+export function isDevToolsShortcut(
+  event: Pick<KeyboardEvent, 'key' | 'code' | 'metaKey' | 'ctrlKey' | 'altKey' | 'shiftKey'>,
+  platformName: string,
+): boolean {
+  const isKeyI = event.code === 'KeyI' || event.key.toLowerCase() === 'i'
+  if (!isKeyI) return false
+  if (platformName === 'darwin') {
+    return event.metaKey && event.altKey && !event.ctrlKey && !event.shiftKey
+  }
+  return event.ctrlKey && event.shiftKey && !event.altKey && !event.metaKey
 }
 
 const BRACKETS: Record<string, 'back' | 'forward'> = {
@@ -253,11 +358,13 @@ function runBound(event: KeyboardEvent, id: ShortcutId, inTerminal: boolean): bo
         go(() => emitAppEvent({ kind: 'add-attachments' }))
       )
     // Finding in the session on screen; the Files pane's editor, a terminal and the browser keep
-    // the key when they were used last, and Settings has its own search.
+    // the key when they were used last or the browser holds focus, and Settings has its own search.
     case 'findInSession':
       return (
         !editing &&
         !inTerminal &&
+        !closestMatch(event.target, '[data-browser-panel]') &&
+        !closestMatch(document.activeElement, '[data-browser-panel]') &&
         view.main.kind === 'session' &&
         !view.settings.open &&
         !usedPane() &&
@@ -335,8 +442,49 @@ function zoomBy(step: ZoomStep): void {
   )
 }
 
+function closestElement(target: EventTarget | null, selector: string): Element | null {
+  const el = target as { closest?: (s: string) => Element | null } | null
+  return typeof el?.closest === 'function' ? el.closest(selector) : null
+}
+
+function closestMatch(target: EventTarget | null, selector: string): boolean {
+  return closestElement(target, selector) !== null
+}
+
 function inCodeEditor(target: EventTarget | null): boolean {
-  return !!(target as HTMLElement | null)?.closest('[data-code-editor]')
+  return closestMatch(target, '[data-code-editor]')
+}
+
+/**
+ * The panel key of the Files workspace currently shown in the active side panel, or null when
+ * another page or side pane is shown.
+ */
+export function activeFilesPanel(
+  view: Pick<
+    ReturnType<typeof useViewStore.getState>,
+    'main' | 'layout' | 'projectPath' | 'sidePane'
+  > &
+    Partial<
+      Pick<
+        ReturnType<typeof useViewStore.getState>,
+        'terminalPlacement' | 'boardPlacement' | 'retainedSidePanel'
+      >
+    >,
+  projects: ReturnType<typeof useProjectsStore.getState>['projects'],
+  tasks: ReturnType<typeof useTasksStore.getState>['summaries'],
+): string | null {
+  let panel: string | null = null
+  if (view.main.kind === 'task') {
+    const task = tasks[view.main.taskId]
+    if (task && (task.worktreePath ?? task.projectPath)) {
+      panel = taskPanel(view.main.taskId)
+    }
+  } else if (sessionsShown(view.main)) {
+    panel = shownPanel(view, projects)
+  }
+  if (!panel) return null
+  const pane = view.sidePane[panel]
+  return pane === 'files' || pane === 'file' ? panel : null
 }
 
 /** A menu whose item opens its session's terminal on the terminal's keys. */

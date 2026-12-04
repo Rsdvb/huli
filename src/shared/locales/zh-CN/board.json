@@ -1,14 +1,64 @@
 {
   "title": "看板",
+  "width": {
+    "label": "调整悬浮看板宽度",
+    "hint": "拖动调整宽度，双击恢复默认宽度"
+  },
   "summary": {
     "idle": "没有运行中的任务",
     "running_other": "{{count}} 个运行中",
     "needs_other": "{{count}} 个等你处理"
   },
   "sections": {
+    "git": "Git",
     "now": "进行中",
     "earlier": "已结束",
+    "agents": "智能体",
+    "terminals": "终端",
+    "status": "状态",
     "artifacts": "产物"
+  },
+  "section": {
+    "reorder": "按住拖拽调整分区顺序",
+    "toggle": "折叠或展开{{section}}",
+    "drawerTitle_other": "还有 {{count}} 条未展开的{{section}}",
+    "drawerTitleFailed_other": "还有 {{count}} 条未展开的{{section}}（含失败项）",
+    "hasFailed": "包含失败项",
+    "moreEnded": "已结束",
+    "moreArchived": "已归档",
+    "moreArtifacts": "展开其余产物",
+    "rollupNeeds_other": "{{count}} 待答",
+    "rollupRunning_other": "{{count}} 运行中",
+    "rollupEnded_other": "{{count}} 条历史",
+    "rollupLive_other": "{{count}} 实时",
+    "rollupAttention_other": "{{count}} 告警",
+    "rollupBacklog_other": "{{count}} 待办",
+    "rollupSettled_other": "{{count}} 已结束",
+    "rollupArtifacts_other": "{{count}} 个产物"
+  },
+  "project": {
+    "local": "本机",
+    "mainWorkspace": "主工作区",
+    "worktree": "Worktree",
+    "noProject": "无项目",
+    "isolatedWorkspace": "Bot 独立工作区",
+    "contextTitle": "当前会话上下文窗口占比",
+    "contextPendingTitle": "上下文已压缩 · 等待下次回复",
+    "contextPendingDetail": "等待下次回复（{{cap}}）",
+    "changes_other": "{{count}} 改动",
+    "ahead": "↑{{count}}",
+    "behind": "↓{{count}}",
+    "fullPath": "完整路径",
+    "workspace": "工作区",
+    "gitStatus": "Git 状态",
+    "context": "上下文",
+    "clean": "工作区干净",
+    "gitChanges_other": "{{count}} 个未提交修改",
+    "contextDetail": "{{percent}}%（{{used}} / {{cap}}）",
+    "openGit": "打开 Git",
+    "openTerminal": "打开终端",
+    "copyPath": "复制路径",
+    "pathCopied": "已复制"
   },
   "earlier": {
     "subagents": "子智能体",
@@ -39,12 +89,66 @@
   },
   "empty": {
     "title": "这里还没有内容",
-    "text": "子智能体、后台命令和这个会话写下的产物会出现在这里。"
+    "text": "子智能体、后台命令、关联的 GitHub PR/Issue 和这个会话写下的产物会出现在这里。"
   },
   "status": {
     "failed": "失败",
     "stopped": "已停止",
-    "cancelled": "已取消"
+    "cancelled": "已取消",
+    "agent": {
+      "waiting": "待答",
+      "running": "运行"
+    },
+    "terminal": {
+      "running": "运行",
+      "watching": "监听",
+      "scheduled": "定时"
+    },
+    "pr": {
+      "draft": "草稿",
+      "checking": "检查",
+      "review": "审批",
+      "ready": "就绪",
+      "failed": "失败",
+      "rejected": "拒绝",
+      "conflict": "冲突",
+      "merged": "合并",
+      "closed": "关闭"
+    },
+    "issue": {
+      "open": "打开",
+      "todo": "待办",
+      "in_progress": "进行",
+      "in_review": "审阅",
+      "completed": "完成",
+      "not_planned": "搁置",
+      "duplicate": "重复"
+    },
+    "stack": {
+      "open": "栈",
+      "closed": "关闭"
+    },
+    "closedBy": "关联 #{{number}}",
+    "comments_other": "{{count}} 评论",
+    "dragHint": "点击在浏览器打开 · 拖拽至对话框光标后引用，或拖到垃圾桶解除关联",
+    "openExternal": "在浏览器打开 {{ref}}",
+    "autofix": {
+      "enable": "开启当前 PR 的 AutoFix 自动修复",
+      "toggleOff": "关闭 AutoFix 监听",
+      "retry": "AutoFix 已熔断，点击重试",
+      "phase": {
+        "fixing": "AutoFix 正在修复...",
+        "pushed": "AutoFix 已推送修复",
+        "halted": "AutoFix 已熔断停止"
+      }
+    }
+  },
+  "trash": {
+    "title": "松手解除关联",
+    "subtitle": "仅从当前看板/会话移除，不影响 GitHub 远端 PR/Issue",
+    "mobileTitle": "松手解除关联",
+    "mobileHint": "仅解除当前会话绑定，不关闭远端",
+    "composerHint": "拖入对话框以插入到光标后"
   },
   "step": {
     "starting": "正在开始",
@@ -53,15 +157,27 @@
   "actions": {
     "review": "查看",
     "stop": "停止",
+    "stopping": "停止中",
     "stopTitle": "停止 {{title}}",
+    "stopProcessTreeHint": "通过本机进程树直接停止该后台进程",
+    "requestCancel": "请求取消",
+    "requestCancelTitle": "请求取消 {{title}}",
+    "requestCancelHint": "向当前会话发送指令，请智能体取消该定时任务",
+    "requestingCancel": "通知中",
+    "cancelRequested": "已通知",
+    "cannotStop": "不可直停",
+    "cannotStopHint": "当前代理协议未开放此任务的直接停止接口",
+    "cannotStopAgentHint": "当前子智能体不支持从外部取消",
     "copy": "复制",
+    "copyCommand": "复制命令",
     "copied": "已复制",
     "openTitle": "打开 {{title}}",
     "close": "关闭",
     "toBackground": "转到后台",
     "clean": "清除已结束",
     "stopAll": "全部停止",
-    "refresh": "重新读取进程"
+    "refresh": "重新读取进程",
+    "openTerminal": "在终端面板打开"
   },
   "detail": {
     "command": "命令",
@@ -73,12 +189,16 @@
     "readFailed": "无法读取输出：{{error}}",
     "truncated": "仅显示最后 8 KiB。",
     "refreshed": "运行时会自动刷新。",
-    "exit": "退出码 {{code}}"
+    "exit": "退出码 {{code}}",
+    "stopViaProcessTree": "支持通过本机进程树直接终止该后台进程。",
+    "stopViaAskAgent": "定时任务由智能体托管，点击“请求取消”将向当前会话发送取消指令。",
+    "stopUnsupported": "当前代理协议未开放该任务的实时输出与直接停止接口。"
   },
   "artifact": {
     "version": "v{{version}}"
   },
   "held": {
+    "label": "前台",
     "command": "在前台运行，这一轮在等它",
     "subagent": "在前台运行，这一轮在等它",
     "notMoved": "它已经不在占着这一轮了。"
@@ -92,5 +212,30 @@
     "taken_other": "本会话端口段（{{range}}）里的 {{ports}} 被会话外的程序占用",
     "takenBy": ":{{port}}（{{process}}）",
     "separator": "、"
+  },
+  "git": {
+    "worktree": "在工作树",
+    "mainWorktree": "主工作区",
+    "clean": "工作区干净",
+    "dirty_other": "{{count}} 处改动",
+    "conflicts_other": "{{count}} 处冲突",
+    "ahead": "↑{{count}}",
+    "behind": "↓{{count}}",
+    "unpublished": "未发布",
+    "fetch": "检查远端更新",
+    "fetching": "刷新中",
+    "pull": "更新",
+    "pulling": "更新中",
+    "push": "推送",
+    "pushing": "推送中",
+    "publishBranch": "发布分支",
+    "publishRepo": "发布仓库",
+    "createPr": "创建 PR",
+    "openPr": "PR #{{number}}",
+    "diff": "Diff",
+    "diffCount_other": "Diff · {{count}}",
+    "viewLog": "查看日志",
+    "rollupClean": "已同步",
+    "rollupChanges_other": "{{count}} 改动"
   }
 }

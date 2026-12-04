@@ -13,6 +13,11 @@ import { SettingsStore } from './settings'
 
 const CALLER_ID = '0123456789abcdef0123456789abcdef'
 const OTHER_ID = 'fedcba9876543210fedcba9876543210'
+const ANDROID_ID = '11223344556677889900aabbccddeeff'
+const HARMONY_ID = 'ffeeddccbbaa00998877665544332211'
+const DESKTOP_ID = 'aa11bb22cc33dd44ee55ff6677889900'
+const DESKTOP_TWO_ID = 'bb22cc33dd44ee55ff6677889900aa11'
+const DAEMON_ID = 'cc33dd44ee55ff6677889900aa11bb22'
 
 let dir: string
 
@@ -26,7 +31,11 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-function createAdmin(settings: SettingsStore, remoteOverrides: Partial<AdminRemote> = {}) {
+function createAdmin(
+  settings: SettingsStore,
+  remoteOverrides: Partial<AdminRemote> = {},
+  options: { remotePair?: boolean } = {},
+) {
   const events: { event: HostAdminEvent; deviceId: string | null }[] = []
   const remote: AdminRemote = {
     pair: vi.fn(() => 1),
@@ -77,8 +86,63 @@ function createAdmin(settings: SettingsStore, remoteOverrides: Partial<AdminRemo
         lastConnectedAt: 1000,
         account: null,
       },
+      {
+        id: ANDROID_ID,
+        publicKey: 'pk-android',
+        name: 'Pixel',
+        kind: 'android',
+        platform: 'Android 16',
+        model: 'Pixel 10',
+        addedAt: 0,
+        lastConnectedAt: 1000,
+        account: null,
+      },
+      {
+        id: HARMONY_ID,
+        publicKey: 'pk-harmony',
+        name: 'Mate',
+        kind: 'harmonyos',
+        platform: 'HarmonyOS 6',
+        model: 'Mate 80',
+        addedAt: 0,
+        lastConnectedAt: 1000,
+        account: null,
+      },
+      {
+        id: DESKTOP_ID,
+        publicKey: 'pk-desktop',
+        name: 'Workstation',
+        kind: 'desktop',
+        platform: 'macOS 26.2',
+        model: 'Mac Studio',
+        addedAt: 0,
+        lastConnectedAt: 1000,
+        account: null,
+      },
+      {
+        id: DESKTOP_TWO_ID,
+        publicKey: 'pk-desktop-2',
+        name: 'Windows PC',
+        kind: 'desktop',
+        platform: 'Windows 11',
+        model: 'Desktop',
+        addedAt: 0,
+        lastConnectedAt: 1000,
+        account: null,
+      },
+      {
+        id: DAEMON_ID,
+        publicKey: 'pk-daemon',
+        name: 'Build Box',
+        kind: 'daemon',
+        platform: 'Linux',
+        model: '',
+        addedAt: 0,
+        lastConnectedAt: 1000,
+        account: null,
+      },
     ],
-    online: [CALLER_ID, OTHER_ID],
+    online: [CALLER_ID, OTHER_ID, DESKTOP_ID, DAEMON_ID],
     plainTextKey: false,
     direct: { state: 'listening', port: 41234, addresses: [] },
     relay: { state: 'off' },
@@ -97,6 +161,7 @@ function createAdmin(settings: SettingsStore, remoteOverrides: Partial<AdminRemo
     marketKeys: {} as never,
     thumbnail: null,
     png: null,
+    remotePair: options.remotePair,
     send: (event, deviceId) => {
       events.push({ event, deviceId })
     },
@@ -197,7 +262,7 @@ describe('HostAdmin remote trust boundary', () => {
     })
   })
 
-  it('does not broadcast discovery approval requests to paired devices', async () => {
+  it('delivers discovery requests to online native mobile and desktop clients while excluding web and daemon clients', async () => {
     const settings = await SettingsStore.load(dir)
     const pending: DiscoveryRequestEvent = {
       requestId: 7,
@@ -209,24 +274,201 @@ describe('HostAdmin remote trust boundary', () => {
         expiresAt: Date.now() + 60_000,
         transcript: { hash: 'hash', hostNonce: 'host-nonce', deviceNonce: 'device-nonce' },
         device: {
-          name: 'Laptop',
-          kind: 'desktop',
-          platform: 'macOS',
-          model: 'MacBook Pro',
+          name: 'Phone',
+          kind: 'ios',
+          platform: 'iOS 26',
+          model: 'iPhone 17 Pro',
           known: false,
         },
       },
     }
-    const { admin, events, status } = createAdmin(settings, {
+    const { admin, remote, events, status } = createAdmin(settings, {
       pendingDiscovery: () => pending,
     })
 
+    // Online native mobile and desktop clients receive discovery events; web and daemon clients do not.
     admin.discoveryChanged(pending)
-    expect(events).toHaveLength(0)
+    expect(events).toEqual([
+      { event: { type: 'remote.discovery', event: pending }, deviceId: OTHER_ID },
+      { event: { type: 'remote.discovery', event: pending }, deviceId: DESKTOP_ID },
+    ])
 
-    admin.remoteChanged(status)
+    // Web and daemon clients see null for pendingDiscovery and are forbidden from answering.
+    expect(await admin.answer(CALLER_ID, 'remote.pendingDiscovery', undefined)).toEqual({
+      result: null,
+    })
+    expect(await admin.answer(DAEMON_ID, 'remote.pendingDiscovery', undefined)).toEqual({
+      result: null,
+    })
+    expect(
+      await admin.answer(DAEMON_ID, 'remote.answerDiscovery', {
+        requestId: 7,
+        add: true,
+        name: 'Phone',
+      }),
+    ).toEqual({
+      error: { code: 'forbidden', message: enMain.hostAdmin.discoveryHostOnly },
+    })
+
+    // Paired native desktop and mobile clients can read pendingDiscovery and answer it.
+    expect(await admin.answer(DESKTOP_ID, 'remote.pendingDiscovery', undefined)).toEqual({
+      result: pending,
+    })
+    expect(
+      await admin.answer(DESKTOP_ID, 'remote.answerDiscovery', {
+        requestId: 7,
+        add: true,
+        name: 'My iPhone',
+      }),
+    ).toEqual({ result: null })
+    expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'My iPhone', 'Workstation')
+
+    expect(await admin.answer(OTHER_ID, 'remote.pendingDiscovery', undefined)).toEqual({
+      result: pending,
+    })
+    expect(
+      await admin.answer(OTHER_ID, 'remote.answerDiscovery', {
+        requestId: 7,
+        add: true,
+        name: 'Home MacBook',
+      }),
+    ).toEqual({ result: null })
+    expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Home MacBook', 'Phone')
+
+    // Rejecting requires no non-empty name and forwards the approver name.
+    expect(
+      await admin.answer(ANDROID_ID, 'remote.answerDiscovery', {
+        requestId: 7,
+        add: false,
+        name: '',
+      }),
+    ).toEqual({ result: null })
+    expect(remote.answerDiscovery).toHaveBeenCalledWith(7, false, '', 'Pixel')
+
+    // Returns 'gone' when the request was already answered elsewhere.
+    vi.mocked(remote.answerDiscovery).mockResolvedValueOnce(false)
+    expect(
+      await admin.answer(HARMONY_ID, 'remote.answerDiscovery', {
+        requestId: 7,
+        add: true,
+        name: 'Phone',
+      }),
+    ).toEqual({ result: 'gone' })
+    expect(remote.answerDiscovery).toHaveBeenCalledWith(7, true, 'Phone', 'Mate')
+
+    // Host-only lifecycle RPCs remain forbidden on non-daemon hosts even for native clients.
+    expect(await admin.answer(OTHER_ID, 'remote.pair', undefined)).toEqual({
+      error: { code: 'forbidden', message: enMain.hostAdmin.pairHostOnly },
+    })
+    expect(await admin.answer(DESKTOP_ID, 'remote.pair', undefined)).toEqual({
+      error: { code: 'forbidden', message: enMain.hostAdmin.pairHostOnly },
+    })
+    expect(await admin.answer(OTHER_ID, 'remote.reset', undefined)).toEqual({
+      error: { code: 'forbidden', message: enMain.hostAdmin.resetHostOnly },
+    })
+
+    // Newly online native mobile and desktop clients receive a pending discovery request immediately.
+    events.length = 0
+    admin.remoteChanged({
+      ...status,
+      online: [CALLER_ID, OTHER_ID, ANDROID_ID, HARMONY_ID, DESKTOP_ID, DESKTOP_TWO_ID, DAEMON_ID],
+    })
+    const discoveryDeliveries = events.filter((entry) => entry.event.type === 'remote.discovery')
+    expect(discoveryDeliveries.map((entry) => entry.deviceId)).toEqual([
+      OTHER_ID,
+      ANDROID_ID,
+      HARMONY_ID,
+      DESKTOP_ID,
+      DESKTOP_TWO_ID,
+    ])
+    expect(events.some((entry) => entry.event.type === 'remote.changed')).toBe(true)
+  })
+
+  it('allows only paired desktop clients to open, answer, and close pairing codes on headless daemons', async () => {
+    const settings = await SettingsStore.load(dir)
+    const listenerRef: {
+      current: ((pairing: import('@shared/remote/pairing').PairingState) => void) | null
+    } = { current: null }
+    const { admin, remote, events, status } = createAdmin(
+      settings,
+      {
+        pair: vi.fn((listener) => {
+          listenerRef.current = listener
+          // Simulate synchronous waiting event emitted before pair() returns codeId.
+          listener({ state: 'waiting', link: 'https://kite.test/pair#abc', expiresAt: 10_000 })
+          return 42
+        }),
+      },
+      { remotePair: true },
+    )
+
+    // Non-desktop clients (web, mobile, daemon) remain forbidden even on a daemon host.
+    for (const caller of [CALLER_ID, OTHER_ID, ANDROID_ID, HARMONY_ID, DAEMON_ID]) {
+      expect(await admin.answer(caller, 'remote.pair', undefined)).toEqual({
+        error: { code: 'forbidden', message: enMain.hostAdmin.pairHostOnly },
+      })
+    }
+
+    // Paired desktop client opens a pairing code and receives synchronous events scoped to itself.
+    expect(await admin.answer(DESKTOP_ID, 'remote.pair', undefined)).toEqual({ result: 42 })
+    expect(events).toEqual([
+      {
+        event: {
+          type: 'remote.pairing',
+          event: {
+            codeId: 42,
+            pairing: { state: 'waiting', link: 'https://kite.test/pair#abc', expiresAt: 10_000 },
+          },
+        },
+        deviceId: DESKTOP_ID,
+      },
+    ])
+
+    // Another desktop client cannot close or answer a code opened by DESKTOP_ID.
+    expect(await admin.answer(DESKTOP_TWO_ID, 'remote.closePairing', { codeId: 42 })).toEqual({
+      result: null,
+    })
+    expect(
+      await admin.answer(DESKTOP_TWO_ID, 'remote.answerPairing', {
+        codeId: 42,
+        add: true,
+        name: 'Hijack',
+      }),
+    ).toEqual({ result: null })
+    expect(remote.closePairing).not.toHaveBeenCalled()
+    expect(remote.answerPairing).not.toHaveBeenCalled()
+
+    // The owning desktop client answers the pairing code and receives subsequent state updates.
+    expect(
+      await admin.answer(DESKTOP_ID, 'remote.answerPairing', {
+        codeId: 42,
+        add: true,
+        name: 'Owner iPhone',
+      }),
+    ).toEqual({ result: null })
+    expect(remote.answerPairing).toHaveBeenCalledWith(42, true, 'Owner iPhone')
+
+    // Disconnecting the owning desktop client automatically closes an active pairing code.
+    events.length = 0
+    listenerRef.current?.({
+      state: 'confirm',
+      code: '654321',
+      device: {
+        name: 'Owner iPhone',
+        kind: 'ios',
+        platform: 'iOS 26',
+        model: 'iPhone',
+        known: false,
+      },
+    })
     expect(events).toHaveLength(1)
-    expect(events[0]?.event.type).toBe('remote.changed')
+    expect(events[0]?.deviceId).toBe(DESKTOP_ID)
+
+    admin.remoteChanged({
+      ...status,
+      online: [CALLER_ID, OTHER_ID, DAEMON_ID],
+    })
+    expect(remote.closePairing).toHaveBeenCalledWith(42)
   })
 
   it('exposes all remote settings via settings.get and settings.changed while allowing only name and relayRegions updates', async () => {
@@ -240,6 +482,7 @@ describe('HostAdmin remote trust boundary', () => {
         relay: true,
         relayRegions: ['gz-1'],
         discoverable: false,
+        preventSleep: 'ac',
       },
     })
     const { admin, events } = createAdmin(settings)
@@ -258,6 +501,7 @@ describe('HostAdmin remote trust boundary', () => {
       ownRelayEnabled: false,
       ownRelay: null,
       discoverable: false,
+      preventSleep: 'ac',
     })
     expect('relayPreference' in remotePart).toBe(false)
 
@@ -316,6 +560,7 @@ describe('HostAdmin remote trust boundary', () => {
       { remote: { ownRelayEnabled: true } },
       { remote: { ownRelay: { url: 'https://relay.example.com', pin: null } } },
       { remote: { discoverable: false } },
+      { remote: { preventSleep: 'always' } },
       // Mixed with writable remote.name or another writable section: must reject atomically.
       { remote: { name: 'Hijacked', terminal: true } },
       { remote: { name: 'Hijacked', direct: { port: 42000 } } },

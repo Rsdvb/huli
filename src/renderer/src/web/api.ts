@@ -6,9 +6,11 @@
 import {
   ATTENTION_SETTING,
   attentionNotice,
+  attentionSoundScenario,
   pushedAttention,
   type AttentionNotice,
 } from '@shared/attention'
+import { resolveNotificationSound } from '@shared/notification-sounds'
 import type { DeviceEvent } from '@shared/device-host'
 import type { HostEvent } from '@shared/agent-host'
 import type { HostToMain } from '@shared/host-control'
@@ -40,9 +42,15 @@ import { closeFrame, exportFiles, openFrame } from './frames'
 import { folderOf, homeStart } from './host-path'
 import { askHostPath, type HostPathPurpose } from './host-path-request'
 import type { HostLink, LinkError, LinkState } from '@shared/remote/link'
-import { relayUrl } from './hosted/config'
+import { HOSTED, accountUrl, relayUrl } from './hosted/config'
+import {
+  createShortPairingCode,
+  redeemShortPairingCode,
+  revokeShortPairingCode,
+} from '@shared/remote/short-pairing'
 import { downloadFile, mediaRequest, saveMedia, type SaveProgress } from './media'
 import { browserNotifications, notifyAttention, notifyTest } from './notifications'
+import { playWebNotificationSound } from '@renderer/lib/notification-sound'
 import { pushProblem, type WebPush } from './push'
 import type { WebSettings } from './settings'
 import { followTabFront, noteTabAttention } from './tab-attention'
@@ -305,21 +313,31 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     void syncWebDiagnostics(status)
   })
   adminEvent('attention', ({ attention }) => {
-    noteTabAttention(attention, { settings: () => settings.current(), inFront })
+    const currentSettings = settings.current()
+    const isPushed =
+      document.visibilityState === 'hidden' &&
+      context.push?.active === true &&
+      pushedAttention({ type: 'host:attention', ...attention } as AttentionMessage) !== null
+    noteTabAttention(attention, { settings: () => currentSettings, inFront })
     notifyAttention(attention, {
       notifications: browserNotifications(),
-      settings: () => settings.current(),
+      settings: () => currentSettings,
       inFront,
       open,
       // The host pushes a page out of view what it pushes any device.
-      pushed: (attention) =>
-        document.visibilityState === 'hidden' &&
-        context.push?.active === true &&
-        pushedAttention({ type: 'host:attention', ...attention } as AttentionMessage) !== null,
+      pushed: () => isPushed,
     })
+    if (!isPushed && currentSettings.notifications[ATTENTION_SETTING[attention.kind]]) {
+      const preset = resolveNotificationSound(
+        currentSettings.notifications,
+        attentionSoundScenario(attention),
+        { focused: inFront() },
+      )
+      if (preset) void playWebNotificationSound(preset)
+    }
     // In front, a session's turn shows in the page in place of the browser's notification.
     const notice = inFront() ? attentionNotice(attention) : null
-    if (notice && settings.current().notifications[ATTENTION_SETTING[notice.kind]]) {
+    if (notice && currentSettings.notifications[ATTENTION_SETTING[notice.kind]]) {
       for (const listener of notices) listener(notice)
     }
   })
@@ -387,12 +405,15 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         downloadFile(new Blob([read.html], { type: 'text/html' }), `${read.title || id}.html`)
         return true
       },
-      exportAs: (id, version, format) =>
-        exportAs(link, id, version, format, () => admin('artifacts.printPdf', { id, version })),
+      exportAs: (id, version, format, sheet) =>
+        exportAs(link, id, version, format, sheet, () =>
+          admin('artifacts.printPdf', { id, version }),
+        ),
       import: () => unsupported('import an artifact'),
       onBlocked: never,
       onStopped: never,
       onFrameFailed: never,
+      onNavigated: never,
       // A frame's picks come over the port the page hands it, never from the host.
       onSelected: never,
       // A frame's errors come over its port too.
@@ -444,12 +465,38 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       remove: (agentId, profileId) => admin('profiles.remove', { agentId, profileId }),
       setDefault: (agentId, profileId) => admin('profiles.setDefault', { agentId, profileId }),
     },
+    sshVault: {
+      get: () => admin('sshVault.get'),
+      setEnabled: (enabled) => admin('sshVault.setEnabled', { enabled }),
+      upsertServer: (input) => admin('sshVault.upsertServer', { input }),
+      bulkUpdateServers: (ids, patch) => admin('sshVault.bulkUpdateServers', { ids, patch }),
+      deleteServers: (ids) => admin('sshVault.deleteServers', { ids }),
+      trustHostKeys: (entries) => admin('sshVault.trustHostKeys', { entries }),
+      upsertCredential: (input) => admin('sshVault.upsertCredential', { input }),
+      deleteCredential: (id) => admin('sshVault.deleteCredential', { id }),
+      discoverConfig: () => admin('sshVault.discoverConfig'),
+      importServers: (candidates, options) =>
+        admin('sshVault.importServers', { candidates, options }),
+      queryAudit: (query) => admin('sshVault.queryAudit', { query }),
+      exportAudit: () => admin('sshVault.exportAudit'),
+      onChanged: (listener) => adminEvent('sshVault.changed', (event) => listener(event.snapshot)),
+    },
     remote: {
       status: () => admin('remote.status'),
       pair: () => admin('remote.pair'),
       closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
       answerPairing: (codeId, add, name) =>
         done(admin('remote.answerPairing', { codeId, add, name })),
+      createShortCode: (link, expiresAt) =>
+        HOSTED
+          ? createShortPairingCode({ base: accountUrl, link, expiresAt })
+          : Promise.resolve(null),
+      redeemShortCode: (code) =>
+        HOSTED
+          ? redeemShortPairingCode({ base: accountUrl, code })
+          : Promise.resolve({ ok: false, reason: 'unreachable' }),
+      revokeShortCode: (code) =>
+        HOSTED ? revokeShortPairingCode({ base: accountUrl, code }) : Promise.resolve(),
       pendingDiscovery: () => admin('remote.pendingDiscovery'),
       answerDiscovery: (requestId, add, name) =>
         admin('remote.answerDiscovery', { requestId, add, name }),
@@ -491,7 +538,9 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       pairDiscovered: () => unsupported('connect to other hosts'),
       matchPairing: () => unsupported('connect to other hosts'),
       rename: () => unsupported('connect to other hosts'),
+      setDisplayName: () => unsupported('connect to other hosts'),
       setAddresses: () => unsupported('connect to other hosts'),
+      setRelayRoute: () => unsupported('connect to other hosts'),
       remove: () => unsupported('connect to other hosts'),
       retry: () => unsupported('connect to other hosts'),
       measureRelays: () => unsupported('connect to other hosts'),
@@ -515,10 +564,17 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       get: () => settings.get(),
       update: (patch) => settings.update(patch),
       onChanged: (listener) => settings.onChanged(listener),
-      addAgent: (harnessId, name, folder) =>
-        admin('settings.addAgent', { harnessId, name, folder }),
+      addAgent: (harnessId, name, folder, options) =>
+        admin('settings.addAgent', {
+          harnessId,
+          name,
+          folder,
+          ...(options?.sharedConfig !== undefined ? { sharedConfig: options.sharedConfig } : {}),
+        }),
       renameAgent: (agentId, name) => done(admin('settings.renameAgent', { agentId, name })),
       setAgentColor: (agentId, color) => done(admin('settings.setAgentColor', { agentId, color })),
+      setAgentSharedConfig: (agentId, sharedConfig) =>
+        done(admin('settings.setAgentSharedConfig', { agentId, sharedConfig })),
       removeAgent: (agentId, trash) => done(admin('settings.removeAgent', { agentId, trash })),
     },
     themes: webThemes({
@@ -546,6 +602,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
           activeProjects(useProjectsStore.getState().projects)[0]?.path ?? null,
         )
       },
+      chooseRepository: (defaultPath = null) => askPath('project', defaultPath ?? null),
       chooseAgentFolder: () => askPath('agentFolder', null),
       chooseHistoryFolder: () => askPath('agentFolder', null),
       chooseProjectFolder: async () => {
@@ -554,6 +611,24 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
       // Huli: a browser picks among the folders the host offers instead; see new-project-dialog.
       chooseNewProjectParent: (defaultPath) => askPath('project', defaultPath),
+      chooseTokenFile: async () => {
+        const file = await new Promise<File | null>((resolve) => {
+          const input = document.createElement('input')
+          input.type = 'file'
+          let settled = false
+          const finish = (picked: File | null): void => {
+            if (settled) return
+            settled = true
+            resolve(picked)
+          }
+          input.onchange = () => finish(input.files?.[0] ?? null)
+          input.oncancel = () => finish(null)
+          input.click()
+        })
+        if (!file) return null
+        if (file.size > 1024 * 1024) throw new Error('Token file is too large (max 1 MiB)')
+        return { name: file.name, content: await file.text() }
+      },
       chooseAgentBinary: (harnessId) =>
         askPath(
           'agentProgram',
@@ -568,6 +643,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       exportConversation: async (title, markdown) => {
         const name = `${safeName(title, 'conversation')}.md`
         downloadFile(new Blob([markdown], { type: 'text/markdown;charset=utf-8' }), name)
+        return true
+      },
+      exportUsage: async (name, format, content) => {
+        const mime = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8'
+        downloadFile(new Blob([content], { type: mime }), `${safeName(name, 'usage')}.${format}`)
         return true
       },
     },
@@ -644,6 +724,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         if (shown) void context.push?.sync()
         return shown
       },
+      previewSound: (sound) => playWebNotificationSound(sound),
     },
     // A browser has no notch island: its switch shows only in the macOS app.
     island: {
@@ -663,7 +744,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       restartWhenIdle: () => unsupported('restart the computer once its sessions finish'),
       cancelRestartWhenIdle: () => done(admin('updates.cancel')),
       dismiss: () => done(admin('updates.dismiss')),
-      releaseNotes: (version) => admin('updates.releaseNotes', { version }),
+      releaseNotes: (version, options) =>
+        admin(
+          'updates.releaseNotes',
+          options?.revalidate ? { version, revalidate: true } : { version },
+        ),
       onChanged: (listener) => adminEvent('updates.changed', (event) => listener(event.status)),
     },
     // Computer use drives the apps of the host; paired devices can only read its status.
@@ -691,6 +776,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       openExternal: () => unsupported('show the browser'),
       setPageSize: () => unsupported('show the browser'),
       setAnnotate: async () => false,
+      find: async () => 0,
+      stopFind: async () => {},
+      focusPage: async () => {},
+      setDevTools: async () => 'closed',
+      setDevToolsBounds: async () => {},
+      consoleErrors: async () => [],
+      clearConsoleErrors: async () => {},
       freeze: async () => null,
       capture: async () => null,
       thaw: async () => {},
@@ -718,6 +810,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onState: never,
       onOpened: never,
       onAnnotated: never,
+      onFindResult: never,
+      onConsoleErrors: never,
     },
     // Kettu's browser runs in the desktop app, so there is nothing to bring sign-ins into.
     signIns: {

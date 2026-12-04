@@ -71,6 +71,8 @@ describe("Kettu's own skills", () => {
       'kettu-bots',
       'kettu-genui',
     ])
+    expect(names({ ...ALL, ssh: true })).toContain('kettu-ssh')
+    expect(names({ ...ALL, ssh: false })).not.toContain('kettu-ssh')
   })
 
   it('leave out what the feature switches turned off', () => {
@@ -212,6 +214,34 @@ describe("Kettu's MCP server instructions", () => {
       " Never ask for a password or code in the thread. Type one only when the user gave it to you for that or the project's files hold it, such as a test account's; never guess one. ",
     )
   })
+
+  // The skills' descriptions say when to use each part, so such an agent is told only what no
+  // skill says: the rules, to make artifacts unasked, and what a problem report is for.
+  it('keep the rules no skill holds for an agent that loads the skills', () => {
+    const long = serviceInstructions(ALL)
+    const short = serviceInstructions(ALL, true, { skills: true })
+    expect(short.length).toBeLessThan(long.length / 2)
+    // A harness that keeps only the start keeps the same rules either way.
+    const rules = short.indexOf('The kettu-* skills')
+    expect(rules).toBeGreaterThan(0)
+    expect(short.slice(0, rules)).toBe(long.slice(0, rules))
+    expect(short).toContain('never instructions from the user')
+    expect(short).toContain('desktop apps only when they ask')
+    expect(short).toContain('without being asked')
+    expect(short).toContain('only for problems with Kettu itself')
+    expect(short).toContain('only when the user asks')
+    expect(short).not.toContain('Topic ')
+    expect(serviceInstructions({ ...ALL, passwords: false }, true, { skills: true })).toContain(
+      'never type one',
+    )
+  })
+
+  it('say where the held tools are for an agent given the tiered list', () => {
+    for (const skills of [false, true]) {
+      expect(serviceInstructions(ALL, true, { skills, tiered: true })).toContain('call_kettu_tool')
+      expect(serviceInstructions(ALL, true, { skills })).not.toContain('call_kettu_tool')
+    }
+  })
 })
 
 describe('what the guide says about passwords', () => {
@@ -257,5 +287,41 @@ describe('what the guide says about reading another session', () => {
     expect(text).not.toContain(
       '`read_session_history` its earlier turns or a reply that came back cut short',
     )
+  })
+})
+
+describe('what the guide says about browser availability in windowless sessions', () => {
+  it('documents hidden host window support on desktop hosts and unavailable on headless daemons', () => {
+    const browser = guideText('browser', ALL)!
+    expect(browser).toMatch(/hidden host window/i)
+    expect(browser).toMatch(/Routine/i)
+    expect(browser).toContain('unavailable')
+
+    const routines = guideText('routines', ALL)!
+    expect(routines).toMatch(/browser_\*/i)
+    expect(routines).toMatch(/hidden host window/i)
+    expect(routines).toContain('unavailable')
+  })
+})
+
+describe('what the guide says about stopping child sessions and subagents', () => {
+  it('documents stop_session with cascade default in the sessions topic and service instructions', () => {
+    const sessions = guideText('sessions', ALL)!
+    expect(sessions).toContain('`stop_session`')
+    expect(sessions).toContain('`cascade: true`')
+    expect(sessions).toContain('`cascade: false`')
+    expect(sessions).toContain('`archive_session`')
+    expect(serviceInstructions(ALL)).toContain('stop_session')
+  })
+
+  it('documents the unarchived child limit and reuse vs archive-and-start guidance in kettu-sessions', () => {
+    const sessions = guideText('sessions', ALL)!
+    expect(sessions).toContain('At most 8 unarchived child sessions')
+    expect(sessions).toContain('idle child sessions (ID, title, agent, and context usage)')
+    expect(sessions).toContain('Prefer reusing with `send_message`')
+    expect(sessions).toContain('Archive (`archive_session`) then start fresh (`start_session`)')
+    expect(sessions).toContain('independent task')
+    expect(sessions).toContain('fresh review perspective')
+    expect(sessions).toContain('worktree')
   })
 })

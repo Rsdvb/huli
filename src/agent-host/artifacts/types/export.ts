@@ -1,7 +1,9 @@
 // Exports of typed artifacts made on the host: a document to Word and Markdown, a deck to
-// PowerPoint. A deck's PDF is printed by a client that renders its viewer.
+// PowerPoint, a workbook to Excel and one of its sheets to CSV. A deck's and a workbook's PDF is
+// printed by a client that renders its viewer.
 
 import { isImagePath } from '@shared/artifact-document'
+import { parseSheetResults, parseWorkbook, sheetCsv, withResults } from '@shared/artifact-sheet'
 import { parseDeck } from '@shared/artifact-slides'
 import {
   type ArtifactExportFormat,
@@ -33,6 +35,14 @@ export async function exportVersion(
   store: ArtifactStore,
   found: FoundVersion,
   format: ArtifactExportFormat,
+  /** For CSV, the sheet to write, from 0; the first when left out or past the last. */
+  sheet = 0,
+  /**
+   * For a workbook, its formula cells' results as a viewer worked them out, since the host has no
+   * formula engine and a version an agent wrote holds none; only the version's formula cells take
+   * them.
+   */
+  results?: unknown,
 ): Promise<ExportedFile[]> {
   const type = found.type
   if (!type) throw new ExportError(`${found.artifact.id} is not made from a type`)
@@ -63,6 +73,20 @@ export async function exportVersion(
       if ('problems' in parsed) throw new ExportError(parsed.problems.join(' '))
       const { slidesPptx } = await import('./pptx')
       return [{ path: name, bytes: await slidesPptx(title, parsed.deck, images) }]
+    }
+    case 'xlsx':
+    case 'csv': {
+      const parsed = parseWorkbook(text)
+      if ('problems' in parsed) throw new ExportError(parsed.problems.join(' '))
+      const worked = results === undefined ? null : parseSheetResults(results, parsed.book)
+      const book = worked ? withResults(parsed.book, worked) : parsed.book
+      if (format === 'csv') {
+        const shown = book.sheets[sheet] ?? book.sheets[0]!
+        // A BOM tells Excel the file is UTF-8.
+        return [{ path: name, bytes: Buffer.from(`\uFEFF${sheetCsv(book, shown)}`, 'utf8') }]
+      }
+      const { workbookXlsx } = await import('./xlsx')
+      return [{ path: name, bytes: await workbookXlsx(title, book) }]
     }
     default:
       throw new ExportError(`${format} is not made on the host`)

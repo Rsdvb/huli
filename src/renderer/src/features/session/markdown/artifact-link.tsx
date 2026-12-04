@@ -3,6 +3,7 @@ import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { resolvePlace, type ArtifactLocation } from '@shared/artifact-links'
 import type { ThumbnailPart } from '@shared/artifacts'
+import { useDark } from '@renderer/hooks/use-dark'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { usePartThumbnails } from '@renderer/features/artifacts/artifact-host'
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
@@ -11,13 +12,21 @@ import { landingPlace } from '@renderer/features/artifacts/change-walk'
 import { readPlaceOutline, usePlaceOutline } from '@renderer/features/artifacts/place-outline'
 import { usePartThumbnail, useThumbnail } from '@renderer/features/artifacts/thumbnails'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
-import { learnArtifactHost, sessionHost } from '@renderer/lib/host'
+import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
 import { landArtifact } from '@renderer/stores/artifact-walk'
 import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { MAIN_ARTIFACT_PANEL, openArtifact, openArtifactTab } from '@renderer/stores/view'
 
 /** The kind a place belongs to, for a link whose artifact is not listed. */
-const PLACE_KIND = { frame: 'canvas', section: 'document', slide: 'slides' } as const
+const PLACE_KIND = {
+  page: 'canvas',
+  frame: 'canvas',
+  section: 'document',
+  slide: 'slides',
+  file: 'web',
+  range: 'sheet',
+} as const
 
 /**
  * A link in a reply to an artifact or a place in it, drawn like a file reference: the kind's icon
@@ -35,7 +44,11 @@ export function ArtifactLink({
   const { t } = useTranslation('artifacts')
   const sessionId = useContext(SessionIdContext)
   const { artifactId, place } = location
-  if (sessionId) learnArtifactHost(artifactId, sessionHost(sessionId))
+  const sessionSummaryHost = useSessionsStore((s) => {
+    const session = sessionId ? s.byId[sessionId] : undefined
+    return session ? hostOfSession(session) : null
+  })
+  if (sessionId) hintArtifactHost(artifactId, sessionHost(sessionId) ?? sessionSummaryHost)
   useEffect(() => {
     artifactListShown(true)
     return () => artifactListShown(false)
@@ -73,23 +86,25 @@ export function ArtifactLink({
     if (sessionId) openArtifactTab(sessionId, artifactId, { preview: true })
     else openArtifact(artifactId)
     if (place?.kind !== 'slide' || place.slug === null || !summary) {
-      landArtifact(panel, artifactId, { place })
+      landArtifact(panel, artifactId, 'link', { place })
       return
     }
     // A slide is found by its title in the version shown, as the hover card names it.
     void readPlaceOutline(artifactId, summary.version, 'slides').then((read) =>
-      landArtifact(panel, artifactId, { place: landingPlace(place, read) }),
+      landArtifact(panel, artifactId, 'link', { place: landingPlace(place, read) }),
     )
   }
 
   const name =
-    resolved?.kind === 'frame'
+    resolved?.kind === 'frame' || resolved?.kind === 'page'
       ? resolved.name
       : resolved?.kind === 'section'
         ? resolved.heading
         : resolved?.kind === 'slide'
           ? (resolved.title ?? t('link.slide', { number: resolved.number }))
-          : null
+          : place?.kind === 'file'
+            ? place.path
+            : null
   const state = erased
     ? t('link.erased')
     : summary?.deletedAt != null
@@ -162,12 +177,15 @@ function PlacePreview({
   shown: boolean
 }) {
   const parts = usePartThumbnails(id)
+  const dark = useDark()
   const part: ThumbnailPart | null =
     place?.kind === 'frame'
       ? { frame: place.id }
       : place?.kind === 'slide'
         ? { slide: place.number }
-        : null
+        : place?.kind === 'section'
+          ? { section: place.slug, theme: dark ? 'dark' : 'light' }
+          : null
   const own = usePartThumbnail(
     id,
     version ?? 0,

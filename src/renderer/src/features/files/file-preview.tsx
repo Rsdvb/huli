@@ -4,7 +4,6 @@ import {
   useCallback,
   useEffect,
   useEffectEvent,
-  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -12,7 +11,9 @@ import {
   type RefObject,
 } from 'react'
 import {
+  Alert02Icon,
   BrowserIcon,
+  Cancel01Icon,
   CodeIcon,
   Comment01Icon,
   FileNotFoundIcon,
@@ -22,16 +23,21 @@ import {
   Link01Icon,
   MessageAdd01Icon,
   MoreHorizontalIcon,
+  RotateClockwiseIcon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
+import { officeFormatOf } from '@shared/artifact-office-file'
+import { isLargeHtmlPreview } from '@shared/files'
 import type { ChangeStatus } from '@shared/git'
 import { compareVersions } from '@shared/market-publish'
 import {
   DOCX_TYPE,
   MEDIA_DOCUMENT_NAME,
+  mediaGrantVersion,
   OFFICE_PREVIEW_LIMIT,
   XLS_TYPE,
+  PPTX_TYPE,
   XLSX_TYPE,
   type MediaGrant,
 } from '@shared/media'
@@ -58,7 +64,6 @@ import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { fileManagerName, formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { Markdown } from '@renderer/features/session/markdown'
 import { playerFailure } from '@renderer/features/session/media/failure'
 import { PlayElsewhere, UnsupportedReason } from '@renderer/features/session/media/local-media'
 import {
@@ -73,12 +78,14 @@ import { ZoomControls, type ZoomLevel } from '@renderer/features/session/media/z
 import type { Size } from '@renderer/features/session/media/zoom'
 import { toast } from '@renderer/components/ui/toast'
 import { agentName } from '@renderer/stores/agents'
+import { useSessionsStore } from '@renderer/stores/sessions'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
+  autoSaveFile,
   discardEdits,
   getBuffer,
   isSvgFile,
   keepEdits,
-  mediaVersion,
   readAgain,
   renewOpenFile,
   saveFile,
@@ -87,23 +94,36 @@ import {
   useFilesStore,
   type OpenFile,
 } from '@renderer/stores/files'
+import {
+  addFileReview,
+  useFileReviews,
+  useFileReviewsStore,
+  type FileReviewItem,
+} from '@renderer/stores/file-reviews'
+import { addPreviewChatContext, usePreviewFloatingChat } from '@renderer/stores/preview-chat'
 import { ChangeBadge } from './change-badge'
-import { PreviewFileContext } from './file-refs'
+import { OfficeOpenBar } from './office-open'
 import { PathCopy, PreviewEditToggle } from './file-header'
+import { FileCommentPop, type AnchorBox } from './file-comment-pop'
+import { clampRectToBounds, type AnchorRect } from './file-note-model'
 import { isHtmlFile, previewHtml, useHtmlPreview } from './html-preview'
-import { fileQuote, selectedPassage, type FilePassage } from './file-quote'
-import { FileSelectionNote } from './file-selection-note'
-import { mentionPaths, quoteInComposer } from './mention-lines'
+import { fileQuote, linesPassage, selectedPassage, type FilePassage } from './file-quote'
+import { mentionPaths, quoteInComposer, useComposerTarget } from './mention-lines'
+import { sendFileSelectionNote, useNoteSendAvailability } from './file-note-send'
 import { resolveFilePath } from './file-location'
 import { copyPaths, isLocalProject } from './operations'
 import { openInEditor } from './open-in-editor'
 import { nameOf } from './paths'
+import { PreviewSelectionToolbar } from './preview-selection-toolbar'
 import type { DocumentFailure } from './document-failure'
 
 const CodeEditor = lazy(() => import('./code-editor'))
 const PdfStage = lazy(() => import('./pdf-viewer'))
 const WordStage = lazy(() => import('./word-viewer'))
 const SheetStage = lazy(() => import('./sheet-viewer'))
+const PptxStage = lazy(() => import('./pptx-viewer'))
+const MarkdownReader = lazy(() => import('./markdown-reader'))
+const SelectionActions = lazy(() => import('./selection-actions'))
 
 /** The picture's controls and zoom, which its stage hands up to the header. */
 export interface Picture {
@@ -146,25 +166,222 @@ export function FilePreview({
   }, [])
   const fileRoot = file.root ?? projectPath
   const relPath = file.relativePath ?? file.path
-  const displayPath = file.root
-    ? `${nameOf(file.root.replace(/\\/g, '/').replace(/\/+$/, ''))}/${relPath}`
-    : relPath
+  const displayPath = displayPathOf(file)
   const markdown = isMarkdown(relPath) && file.content?.kind === 'text'
+  const office = officeFormatOf(relPath)
   const local = isLocalProject(fileRoot)
   const sessionId = panelSession(panel)
+  const composerTarget = useComposerTarget(panel)
+  const floatingChat = usePreviewFloatingChat()
   const page =
     useHtmlPreview(sessionId, projectPath) && !file.agent && !file.root && isHtmlFile(relPath)
   const root = useRef<HTMLDivElement>(null)
-  const openNoteRef = useRef<(() => void) | null>(null)
+  const bodyRef = useRef<HTMLDivElement>(null)
   const selected = useSelectedLines(root, projectPath, file, source)
-  const isRenderedMarkdown = rendered(file, source)
-  // With a passage selected, only that passage goes, not the whole file.
-  const mention = (): void => {
-    if (!sessionId) return
+  const allReviews = useFileReviews(panel)
+  const hoveredReviewId = useFileReviewsStore((s) => s.hovered)
+  const fileReviews = useMemo(
+    () =>
+      allReviews
+        .map((item, index) => ({ item, number: index + 1 }))
+        .filter(({ item }) => item.path === file.path),
+    [allReviews, file.path],
+  )
+  const [draftPop, setDraftPop] = useState<{
+    path: string
+    range: [number, number]
+    text: string
+    at: AnchorBox
+  } | null>(null)
+  const activeDraftPop = draftPop?.path === file.path ? draftPop : null
+  const isCodeSelectionTrackable =
+    floatingChat.active &&
+    !!floatingChat.sessionId &&
+    !file.agent &&
+    file.content?.kind === 'text' &&
+    !rendered(file, source) &&
+    !activeDraftPop
+  const [codeToolbar, setCodeToolbar] = useState<{
+    passage: FilePassage
+    rect: AnchorRect
+  } | null>(null)
+  const activeCodeToolbar = isCodeSelectionTrackable ? codeToolbar : null
+
+  // Track text selections in the code editor during fullscreen preview to float Ask Agent / Quote.
+  useEffect(() => {
+    if (!isCodeSelectionTrackable) return
+    const container = root.current
+    if (!container) return
+    let frame = 0
+    let dragging = false
+
+    const read = () => {
+      if (dragging || document.activeElement?.closest('.cm-panel')) {
+        setCodeToolbar(null)
+        return
+      }
+      const passage = passageIn(container, projectPath, file, source)
+      if (!passage) {
+        setCodeToolbar(null)
+        return
+      }
+      const rect = measureCodeSelectionRect(container)
+      setCodeToolbar(rect ? { passage, rect } : null)
+    }
+
+    const schedule = () => {
+      cancelAnimationFrame(frame)
+      frame = requestAnimationFrame(read)
+    }
+
+    const onPointerDown = (event: PointerEvent) => {
+      const target = event.target instanceof Node ? event.target : null
+      if (target instanceof HTMLElement && target.closest('[data-preview-selection-toolbar]')) {
+        return
+      }
+      if (target && bodyRef.current?.contains(target)) {
+        dragging = true
+        setCodeToolbar(null)
+      }
+    }
+
+    const onPointerUp = () => {
+      if (!dragging) return
+      dragging = false
+      schedule()
+    }
+
+    const onKeyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== 'Escape' || event.isComposing || event.keyCode === 229) return
+      setCodeToolbar((current) => {
+        if (!current) return null
+        event.preventDefault()
+        return null
+      })
+    }
+
+    const onSelectionChange = () => {
+      if (dragging) return
+      const passage = passageIn(container, projectPath, file, source)
+      if (!passage) setCodeToolbar(null)
+    }
+
+    document.addEventListener('pointerdown', onPointerDown, true)
+    document.addEventListener('pointerup', onPointerUp)
+    container.addEventListener('keyup', schedule)
+    container.addEventListener('scroll', schedule, true)
+    document.addEventListener('keydown', onKeyDown)
+    document.addEventListener('selectionchange', onSelectionChange)
+    return () => {
+      cancelAnimationFrame(frame)
+      document.removeEventListener('pointerdown', onPointerDown, true)
+      document.removeEventListener('pointerup', onPointerUp)
+      container.removeEventListener('keyup', schedule)
+      container.removeEventListener('scroll', schedule, true)
+      document.removeEventListener('keydown', onKeyDown)
+      document.removeEventListener('selectionchange', onSelectionChange)
+    }
+  }, [isCodeSelectionTrackable, projectPath, file, source])
+
+  const attachPassageToFloatingChat = (passage: FilePassage | null, expand: boolean): void => {
+    if (!floatingChat.active || !floatingChat.sessionId) return
+    const { limitReached } = addPreviewChatContext(
+      floatingChat.sessionId,
+      {
+        path: displayPath,
+        name: nameOf(displayPath),
+        kind: 'file',
+        lines: passage?.lines ?? null,
+        text: passage?.text ?? '',
+        prose: passage?.prose,
+      },
+      { panel: floatingChat.panel, expand, focus: true },
+    )
+    if (limitReached) toast(t('floatingChat.contextLimit'))
+    setCodeToolbar(null)
+  }
+  const largeHtmlKey = `${projectPath}\0${file.path}`
+  const [dismissedLargeHtml, setDismissedLargeHtml] = useState<ReadonlySet<string>>(() => new Set())
+  const showLargeHtmlBanner =
+    isLargeHtmlPreview(relPath, file.content) && !dismissedLargeHtml.has(largeHtmlKey)
+  const dismissLargeHtmlBanner = useCallback(() => {
+    setDismissedLargeHtml((current) => {
+      if (current.has(largeHtmlKey)) return current
+      const next = new Set(current)
+      next.add(largeHtmlKey)
+      return next
+    })
+  }, [largeHtmlKey])
+
+  // Auto-save when leaving the window or switching away from this file.
+  useEffect(() => {
+    const onWindowBlur = () => void autoSaveFile(projectPath, file.path)
+    window.addEventListener('blur', onWindowBlur)
+    return () => {
+      window.removeEventListener('blur', onWindowBlur)
+      void autoSaveFile(projectPath, file.path)
+    }
+  }, [projectPath, file.path])
+
+  // Clicking blank space or file content auto-dismisses the floating review box without swallowing
+  // the click; unfinished text stays cached per file & line range in `useFileReviewsStore`.
+  useEffect(() => {
+    if (!activeDraftPop) return
+    const dismiss = (event: PointerEvent) => {
+      const target = event.target as HTMLElement | null
+      if (!target) return
+      if (target.closest('[data-file-comment-pop]') || target.closest('.cm-lineNumbers')) return
+      setDraftPop(null)
+    }
+    window.addEventListener('pointerdown', dismiss, true)
+    return () => window.removeEventListener('pointerdown', dismiss, true)
+  }, [activeDraftPop])
+
+  const openGutterPop = useCallback(
+    (range: [number, number], at: AnchorBox) => {
+      const doc = getBuffer(projectPath, file.path)?.state.doc
+      if (!doc) return
+      const passage = linesPassage(doc, range[0], range[1])
+      if (!passage?.lines) return
+      setDraftPop({ path: file.path, range: passage.lines, text: passage.text, at })
+    },
+    [projectPath, file.path],
+  )
+  const openSelectionReview = (): void => {
     const passage = passageIn(root.current, projectPath, file, source)
+    if (!passage?.lines) return
+    const selRect = root.current
+      ?.querySelector<HTMLElement>('.cm-selectionBackground')
+      ?.getBoundingClientRect()
+    const bodyRect = root.current
+      ?.querySelector<HTMLElement>('.kp-doc__body')
+      ?.getBoundingClientRect()
+    const at: AnchorBox = selRect
+      ? { left: selRect.left, right: selRect.right, top: selRect.top, bottom: selRect.bottom }
+      : bodyRect
+        ? {
+            left: bodyRect.left + 48,
+            right: bodyRect.left + 260,
+            top: bodyRect.top + 24,
+            bottom: bodyRect.top + 48,
+          }
+        : { left: 200, right: 420, top: 160, bottom: 184 }
+    setDraftPop({ path: file.path, range: passage.lines, text: passage.text, at })
+  }
+  // With a passage selected, only that passage goes, not the whole file.
+  const canReference =
+    (!!composerTarget || (floatingChat.active && !!floatingChat.sessionId)) && !file.agent
+  const mention = (): void => {
+    if (!canReference) return
+    const passage = passageIn(root.current, projectPath, file, source)
+    if (floatingChat.active && floatingChat.sessionId) {
+      attachPassageToFloatingChat(passage, false)
+      return
+    }
+    if (!composerTarget) return
     const missed = passage
-      ? quoteInComposer(sessionId, fileQuote(displayPath, passage))
-      : mentionPaths(sessionId, fileRoot, [
+      ? quoteInComposer(composerTarget, fileQuote(displayPath, passage))
+      : mentionPaths(composerTarget, fileRoot, [
           { path: relPath, folder: false, ...(file.root ? { displayPath } : {}) },
         ])
     if (missed === 'no-composer') toast(t('tree.noComposer'))
@@ -182,27 +399,43 @@ export function FilePreview({
     <div
       ref={root}
       data-file-preview=""
-      className="flex min-h-0 flex-1 flex-col"
-      // Anywhere in the pane, so it still saves after a click on one of the bars' buttons.
+      className="flex min-h-0 min-w-0 flex-1 flex-col"
+      // Anywhere in the pane, so shortcuts still work after clicking toolbar buttons.
       onKeyDown={(event) => {
         if (handleZoomKeys(event, picture?.controls ?? null)) return
-        if (!isMod(event) || event.altKey || event.shiftKey || event.key.toLowerCase() !== 's')
-          return
-        event.preventDefault()
-        void saveFile(projectPath, file.path)
+        if (!isMod(event) || event.altKey || event.shiftKey) return
+        const key = event.key.toLowerCase()
+        if (key === 's') {
+          event.preventDefault()
+          void saveFile(projectPath, file.path)
+        } else if (key === 'l' && canReference) {
+          event.preventDefault()
+          mention()
+        }
       }}
     >
       <PaneContext
         tools={
           <>
-            {file.dirty && (
-              <PanelButton
-                label={t('preview.save')}
-                shortcut={formatShortcut('Mod+S')}
-                onClick={() => void saveFile(projectPath, file.path)}
-              >
-                <PaneIcon icon={FloppyDiskIcon} />
-              </PanelButton>
+            {file.saving && <span className="kp-doc__status">{t('preview.saving')}</span>}
+            {file.dirty && !file.saving && (
+              <>
+                <PanelButton
+                  label={t('preview.revert')}
+                  skipAutoSave
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={() => discardEdits(projectPath, file.path)}
+                >
+                  <PaneIcon icon={RotateClockwiseIcon} />
+                </PanelButton>
+                <PanelButton
+                  label={t('preview.save')}
+                  shortcut={formatShortcut('Mod+S')}
+                  onClick={() => void saveFile(projectPath, file.path)}
+                >
+                  <PaneIcon icon={FloppyDiskIcon} />
+                </PanelButton>
+              </>
             )}
             {picture?.pages && (
               <span className="px-1.5 text-xs text-tertiary tabular">
@@ -240,11 +473,11 @@ export function FilePreview({
               </PanelButton>
             )}
             {selected !== null && !file.agent && file.content?.kind === 'text' && (
-              <PanelButton label={t('preview.addNote')} onClick={() => openNoteRef.current?.()}>
+              <PanelButton label={t('preview.addNote')} onClick={openSelectionReview}>
                 <PaneIcon icon={Comment01Icon} />
               </PanelButton>
             )}
-            {sessionId && !file.agent && (
+            {canReference && (
               <PanelButton label={referenceLabel} onClick={mention}>
                 <PaneIcon icon={MessageAdd01Icon} />
               </PanelButton>
@@ -302,22 +535,65 @@ export function FilePreview({
         {change && <ChangeBadge status={change} />}
       </PaneContext>
       <Notes projectPath={projectPath} file={file} />
-      <div className="kp-doc__body">
-        <Body projectPath={projectPath} panel={panel} file={file} onPicture={onPicture} />
-        {!file.agent && file.content?.kind === 'text' && (
-          <FileSelectionNote
-            key={`${projectPath}\0${file.path}\0${isRenderedMarkdown ? 'md' : 'code'}`}
-            root={root}
-            projectPath={projectPath}
-            file={file}
-            isRenderedMarkdown={isRenderedMarkdown}
-            sessionId={sessionId}
-            openNoteRef={openNoteRef}
+      {office && !file.agent && !file.root && !file.missing && (
+        <OfficeOpenBar projectPath={projectPath} panel={panel} path={relPath} format={office} />
+      )}
+      {showLargeHtmlBanner && file.content?.kind === 'text' && (
+        <LargeHtmlBanner size={file.content.size} onDismiss={dismissLargeHtmlBanner} />
+      )}
+      <div ref={bodyRef} className="kp-doc__body">
+        <Body
+          projectPath={projectPath}
+          panel={panel}
+          file={file}
+          onPicture={onPicture}
+          reviews={fileReviews}
+          hoveredReviewId={hoveredReviewId}
+          draftRange={activeDraftPop?.range ?? null}
+          onGutterSelect={file.agent ? undefined : openGutterPop}
+          onEditorBlur={() => void autoSaveFile(projectPath, file.path)}
+        />
+        {activeCodeToolbar && (
+          <PreviewSelectionToolbar
+            rect={activeCodeToolbar.rect}
+            containerRef={bodyRef}
+            onAskAgent={() => attachPassageToFloatingChat(activeCodeToolbar.passage, true)}
+            onQuoteToChat={() => attachPassageToFloatingChat(activeCodeToolbar.passage, false)}
+          />
+        )}
+        {activeDraftPop && (
+          <FileCommentPop
+            key={`${activeDraftPop.path}:${activeDraftPop.range[0]}-${activeDraftPop.range[1]}`}
+            panel={panel}
+            path={activeDraftPop.path}
+            range={activeDraftPop.range}
+            text={activeDraftPop.text}
+            at={activeDraftPop.at}
+            onCancel={() => setDraftPop(null)}
+            onSubmit={(comment) => {
+              addFileReview(panel, {
+                projectPath,
+                path: activeDraftPop.path,
+                startLine: activeDraftPop.range[0],
+                endLine: activeDraftPop.range[1],
+                text: activeDraftPop.text,
+                comment,
+              })
+              setDraftPop(null)
+            }}
           />
         )}
       </div>
     </div>
   )
+}
+
+/** The file as the bar and a quote name it: under its folder's name when outside the project. */
+function displayPathOf(file: OpenFile): string {
+  const relPath = file.relativePath ?? file.path
+  return file.root
+    ? `${nameOf(file.root.replace(/\\/g, '/').replace(/\/+$/, ''))}/${relPath}`
+    : relPath
 }
 
 const isMarkdown = (path: string) => /\.(md|markdown|mdx)$/i.test(path)
@@ -343,8 +619,56 @@ function passageIn(
   const body = root?.querySelector('.kp-doc__body')
   if (!body || !selection || selection.isCollapsed || selection.rangeCount === 0) return null
   if (!body.contains(selection.getRangeAt(0).commonAncestorContainer)) return null
+  const read = readerPassages.get(readerKey(projectPath, file.path))
+  if (read) return read
   const text = selection.toString().trim()
   return text ? { lines: null, text } : null
+}
+
+/** Measures the viewport rect of the active CodeMirror selection clamped to its scroll viewport. */
+function measureCodeSelectionRect(root: HTMLElement | null): AnchorRect | null {
+  if (!root) return null
+  const scroller =
+    root.querySelector<HTMLElement>('.cm-scroller') ??
+    root.querySelector<HTMLElement>('.kp-doc__body')
+  if (!scroller) return null
+  const bounds = scroller.getBoundingClientRect()
+  if (bounds.width <= 0 || bounds.height <= 0) return null
+
+  const selection = window.getSelection()
+  if (selection && !selection.isCollapsed && selection.rangeCount > 0) {
+    const range = selection.getRangeAt(0)
+    if (root.contains(range.commonAncestorContainer)) {
+      const rect = range.getBoundingClientRect()
+      if (
+        (rect.width > 0 || rect.height > 0) &&
+        rect.bottom > bounds.top &&
+        rect.top < bounds.bottom
+      ) {
+        return clampRectToBounds(
+          { left: rect.left, top: rect.top, right: rect.right, bottom: rect.bottom },
+          bounds,
+        )
+      }
+    }
+  }
+
+  const layers = root.querySelectorAll<HTMLElement>('.cm-selectionBackground')
+  if (layers.length === 0) return null
+  let left = Infinity
+  let top = Infinity
+  let right = -Infinity
+  let bottom = -Infinity
+  for (const el of layers) {
+    const rect = el.getBoundingClientRect()
+    if (rect.width === 0 && rect.height === 0) continue
+    left = Math.min(left, rect.left)
+    top = Math.min(top, rect.top)
+    right = Math.max(right, rect.right)
+    bottom = Math.max(bottom, rect.bottom)
+  }
+  if (!Number.isFinite(top) || bottom <= bounds.top || top >= bounds.bottom) return null
+  return clampRectToBounds({ left, top, right, bottom }, bounds)
 }
 
 /**
@@ -418,6 +742,8 @@ function Notes({ projectPath, file }: { projectPath: string; file: OpenFile }) {
         <button
           type="button"
           className="kp-btn kp-btn--sm"
+          data-skip-autosave=""
+          onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             backToEditor(event.currentTarget)
             discardEdits(projectPath, file.path)
@@ -512,16 +838,47 @@ function Bar({ tone, children }: { tone: 'notice' | 'error' | 'muted'; children:
   )
 }
 
+/** Dismissible top warning banner for HTML files between 2 MB and 10 MB. */
+export function LargeHtmlBanner({ size, onDismiss }: { size: number; onDismiss: () => void }) {
+  const { t } = useTranslation('files')
+  return (
+    <div role="status" data-large-html-banner="" className="kp-doc__note" data-tone="warning">
+      <PaneIcon icon={Alert02Icon} size={14} />
+      <span className="min-w-0 flex-1">{t('preview.largeHtmlNotice', { size: bytes(size) })}</span>
+      <button
+        type="button"
+        data-large-html-dismiss=""
+        className="kp-doc__note-dismiss"
+        aria-label={t('preview.dismissNotice')}
+        title={t('preview.dismissNotice')}
+        onClick={onDismiss}
+      >
+        <PaneIcon icon={Cancel01Icon} size={12} />
+      </button>
+    </div>
+  )
+}
+
 function Body({
   projectPath,
   panel,
   file,
   onPicture,
+  reviews,
+  hoveredReviewId,
+  draftRange,
+  onGutterSelect,
+  onEditorBlur,
 }: {
   projectPath: string
   panel: string
   file: OpenFile
   onPicture: (path: string, picture: Picture | null) => void
+  reviews: readonly { item: FileReviewItem; number: number }[]
+  hoveredReviewId: string | null
+  draftRange: [number, number] | null
+  onGutterSelect?: (range: [number, number], at: AnchorBox) => void
+  onEditorBlur: () => void
 }) {
   const { t } = useTranslation('files')
   const source = useFilesStore((s) => s.markdownSource)
@@ -564,9 +921,10 @@ function Body({
   if (content.kind === 'media' && content.grant.kind === 'document') {
     return (
       <FileDocument
-        key={`${content.path}\0${mediaVersion(content.grant.url)}`}
+        key={`${content.path}\0${mediaGrantVersion(content.grant)}`}
         projectPath={projectPath}
         panel={panel}
+        file={file}
         path={file.path}
         grant={content.grant}
         onPicture={onPicture}
@@ -577,7 +935,7 @@ function Body({
     return (
       <FileMedia
         // A file changed on disk starts over; a fresh grant for the same file does not.
-        key={`${content.path}\0${mediaVersion(content.grant.url)}`}
+        key={`${content.path}\0${mediaGrantVersion(content.grant)}`}
         projectPath={projectPath}
         path={file.path}
         grant={content.grant}
@@ -587,19 +945,28 @@ function Body({
   }
   if (rendered(file, source)) {
     return (
-      <RenderedMarkdown
+      <FileReader
         key={`${projectPath}\0${panel}\0${file.path}`}
-        viewKey={`${projectPath}\0${panel}\0${file.path}`}
+        projectPath={projectPath}
+        panel={panel}
+        file={file}
         text={editedText(projectPath, file) ?? content.text}
-        // The agent's own folder is read without media, so its images stay text.
-        projectPath={file.agent ? null : fileRoot}
-        path={relPath}
       />
     )
   }
   return (
     <Suspense fallback={<Lines />}>
-      <CodeEditor projectPath={projectPath} panel={panel} file={file} content={content} />
+      <CodeEditor
+        projectPath={projectPath}
+        panel={panel}
+        file={file}
+        content={content}
+        reviews={reviews}
+        hoveredReviewId={hoveredReviewId}
+        draftRange={draftRange}
+        onGutterSelect={onGutterSelect}
+        onEditorBlur={onEditorBlur}
+      />
     </Suspense>
   )
 }
@@ -676,37 +1043,113 @@ function BinaryFile({
   )
 }
 
-const markdownScroll = new Map<string, number>()
+/** The passage last selected in each file's reading view, by project and file. */
+const readerPassages = new Map<string, FilePassage>()
+const readerKey = (projectPath: string, path: string) => `${projectPath}\0${path}`
 
-function RenderedMarkdown({
-  viewKey,
-  text,
+/**
+ * A Markdown file in the document reader. Selected words are commented on straight to the panel's
+ * session as a message quoting the file, its lines and the words, or asked about in its composer.
+ */
+function FileReader({
   projectPath,
-  path,
+  panel,
+  file,
+  text,
 }: {
-  viewKey: string
+  projectPath: string
+  panel: string
+  file: OpenFile
   text: string
-  /** The project the file is in, whose images it shows; null for a file outside one. */
-  projectPath: string | null
-  path: string
 }) {
-  const box = useRef<HTMLDivElement>(null)
-  const preview = useMemo(() => (projectPath ? { projectPath, path } : null), [projectPath, path])
-  useLayoutEffect(() => {
-    if (box.current) box.current.scrollTop = markdownScroll.get(viewKey) ?? 0
-  }, [viewKey])
-  return (
-    <div
-      ref={box}
-      className="absolute inset-0 overflow-y-auto overscroll-contain px-6 py-5"
-      data-selectable=""
-      onScroll={(event) => markdownScroll.set(viewKey, event.currentTarget.scrollTop)}
-    >
-      <PreviewFileContext value={preview}>
-        <Markdown markdown={text} className="mx-auto max-w-[50em]" />
-      </PreviewFileContext>
-    </div>
+  const fileRoot = file.root ?? projectPath
+  const relPath = file.relativePath ?? file.path
+  // The agent's own folder is read without media, so its images stay text.
+  const preview = useMemo(
+    () => (file.agent ? null : { projectPath: fileRoot, path: relPath }),
+    [file.agent, fileRoot, relPath],
   )
+  const send = usePassageSend(projectPath, panel, file)
+  return (
+    <Suspense fallback={<Lines />}>
+      <MarkdownReader
+        viewKey={`${projectPath}\0${panel}\0${file.path}`}
+        text={text}
+        preview={preview}
+        sessionId={send.sessionId}
+        {...send.actions}
+      />
+    </Suspense>
+  )
+}
+
+/**
+ * What words selected in a file's reading view do: commented on straight to the panel's session
+ * as a message quoting the file and the words, or asked about in its composer. The passage last
+ * selected is kept for the pane's own reference button and shortcut.
+ */
+function usePassageSend(projectPath: string, panel: string, file: OpenFile) {
+  const { t } = useTranslation(['files', 'composer'])
+  const path = displayPathOf(file)
+  const sessionId = panelSession(panel)
+  const composerTarget = useComposerTarget(panel)
+  const floatingChat = usePreviewFloatingChat()
+  const availability = useNoteSendAvailability(sessionId)
+  const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
+  const agent = useMemo(() => {
+    if (!summary || (!composerTarget && !floatingChat.active) || file.agent) return null
+    const hostId = hostOfPath(summary.projectPath)
+    return {
+      name: agentName(summary.agentId, hostId),
+      mark: <AgentMark agent={summary.agentId} size={14} hostId={hostId} />,
+    }
+  }, [summary, composerTarget, floatingChat.active, file.agent])
+  const key = readerKey(projectPath, file.path)
+  useEffect(() => () => void readerPassages.delete(key), [key])
+  return {
+    sessionId,
+    actions: {
+      path,
+      agent,
+      canComment: availability.canSend && !file.agent,
+      queued: availability.canSend && availability.mode === 'queue',
+      onSelect: (passage: FilePassage | null) =>
+        passage ? readerPassages.set(key, passage) : readerPassages.delete(key),
+      onComment: async (passage: FilePassage, note: string) => {
+        if (!sessionId) throw new Error(t('note.disabled.noSession'))
+        const result = await sendFileSelectionNote({
+          sessionId,
+          path,
+          passage,
+          note,
+          optimistic: availability.canSend && availability.mode === 'send',
+        })
+        if (result.outcome === 'queued') toast(t('note.queuedToast'))
+      },
+      onAsk: (passage: FilePassage) => {
+        if (floatingChat.active && floatingChat.sessionId) {
+          const { limitReached } = addPreviewChatContext(
+            floatingChat.sessionId,
+            {
+              path,
+              name: nameOf(path),
+              kind: 'file',
+              lines: passage.lines,
+              text: passage.text,
+              prose: passage.prose ?? true,
+            },
+            { panel: floatingChat.panel, expand: true, focus: true },
+          )
+          if (limitReached) toast(t('floatingChat.contextLimit'))
+          return
+        }
+        if (!composerTarget) return
+        const missed = quoteInComposer(composerTarget, fileQuote(path, passage))
+        if (missed === 'no-composer') toast(t('tree.noComposer'))
+        else if (missed === 'full') toast(t('composer:attachments.limit'))
+      },
+    },
+  }
 }
 
 export function Lines() {
@@ -728,17 +1171,20 @@ export function Lines() {
 function FileDocument({
   projectPath,
   panel,
+  file,
   path,
   grant,
   onPicture,
 }: {
   projectPath: string
   panel: string
+  file: OpenFile
   path: string
   grant: MediaGrant
   onPicture: (path: string, picture: Picture | null) => void
 }) {
   const { t } = useTranslation('files')
+  const send = usePassageSend(projectPath, panel, file)
   const [renewed, setRenewed] = useState(false)
   const [failure, setFailure] = useState<'encrypted' | 'damaged' | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -785,18 +1231,32 @@ function FileDocument({
   }
   return (
     <Suspense fallback={<Lines />}>
-      {kind === 'pdf' && <PdfStage {...stage} path={path} onPicture={onPicture} />}
-      {kind === 'word' && <WordStage {...stage} path={path} onPicture={onPicture} />}
+      {kind === 'pdf' && (
+        <SelectionActions {...send.actions}>
+          <PdfStage {...stage} path={path} onPicture={onPicture} />
+        </SelectionActions>
+      )}
+      {kind === 'word' && (
+        <SelectionActions {...send.actions}>
+          <WordStage {...stage} path={path} onPicture={onPicture} />
+        </SelectionActions>
+      )}
       {kind === 'sheet' && <SheetStage {...stage} />}
+      {kind === 'slides' && (
+        <SelectionActions {...send.actions}>
+          <PptxStage {...stage} />
+        </SelectionActions>
+      )}
     </Suspense>
   )
 }
 
-type DocumentKind = 'pdf' | 'word' | 'sheet'
+type DocumentKind = 'pdf' | 'word' | 'sheet' | 'slides'
 
 function documentKind(mimeType: MediaGrant['mimeType']): DocumentKind | null {
   if (mimeType === 'application/pdf') return 'pdf'
   if (mimeType === DOCX_TYPE) return 'word'
+  if (mimeType === PPTX_TYPE) return 'slides'
   return mimeType === XLSX_TYPE || mimeType === XLS_TYPE ? 'sheet' : null
 }
 
@@ -825,6 +1285,11 @@ function failureText(
     return protectedFile
       ? [t('preview.wordEncryptedTitle'), t('preview.wordEncryptedDescription')]
       : [t('preview.wordFailedTitle'), t('preview.wordFailedDescription')]
+  }
+  if (kind === 'slides') {
+    return protectedFile
+      ? [t('preview.slidesEncryptedTitle'), t('preview.slidesEncryptedDescription')]
+      : [t('preview.slidesFailedTitle'), t('preview.slidesFailedDescription')]
   }
   return protectedFile
     ? [t('preview.sheetEncryptedTitle'), t('preview.sheetEncryptedDescription')]

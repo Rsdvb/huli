@@ -11,15 +11,23 @@ import {
   type CSSProperties,
   type Ref,
 } from 'react'
-import { history, insertNewline, redo, standardKeymap, undo } from '@codemirror/commands'
+import { history, redo, standardKeymap, undo, undoDepth } from '@codemirror/commands'
 import { Annotation, Compartment, EditorState, Prec, type Extension } from '@codemirror/state'
 import { EditorView, keymap, placeholder as placeholderText } from '@codemirror/view'
 import { MAX_HEIGHT_SHARE, useComposerHeight } from '@renderer/stores/composer-height'
 import { cjkWordKeymap } from './cjk-words'
+import { ARTIFACT_DRAG_TYPE } from './artifact-attachments'
 import { chipHooks, chips, keepAsText, type ChipHooks } from './editor-chips'
 import { focusOnContextMenu } from './editor-context-menu'
+import {
+  clampSelectionOffset,
+  composerInitialStateConfig,
+  composerReplaceSpec,
+} from './editor-selection'
 import { markdownPreview } from './markdown-preview'
+import { insertComposerNewline, orderedListContinuationObserver } from './ordered-list'
 import { clampTriggerRect, type BoxRect } from './popover-position'
+import { undoQueuedRemoval } from '../queue-undo'
 
 export interface ComposerEditorHandle {
   /** Focuses the box with the editor's own selection, which a DOM focus would lose. */
@@ -266,19 +274,24 @@ export function ComposerEditor({
 
   useLayoutEffect(() => {
     const first = initial.current
+    const { doc, selection } = composerInitialStateConfig(first.initialText)
     const editor = new EditorView({
       parent: host.current!,
       state: EditorState.create({
-        doc: first.initialText,
-        selection: { anchor: first.initialText.length },
+        doc,
+        selection,
         extensions: [
           Prec.highest(
             EditorView.domEventHandlers({
               keydown: (event) => keyDown(event),
               paste: (event) => pasted(event),
               // Files dropped on the box are attachments, which the column's drop handler adds;
-              // CodeMirror would type their contents.
-              drop: (event) => !!event.dataTransfer?.types.includes('Files'),
+              // board references are inserted at the active caret by the composer's drop handler,
+              // and artifact rows become references through the box's.
+              drop: (event) =>
+                !!event.dataTransfer?.types.includes('Files') ||
+                !!event.dataTransfer?.types.includes('application/x-kettu-board-ref') ||
+                !!event.dataTransfer?.types.includes(ARTIFACT_DRAG_TYPE),
               focus: () => {
                 focused()
                 return false
@@ -297,17 +310,30 @@ export function ComposerEditor({
               },
             }),
           ),
+          orderedListContinuationObserver,
           history(),
           keymap.of([
-            // A text field's newline, with no indentation carried from the line above.
-            { key: 'Enter', run: insertNewline, shift: insertNewline },
+            // A text field's newline: continues or exits Markdown ordered lists, otherwise inserts
+            // a plain newline with no indentation carried from the line above.
+            { key: 'Enter', run: insertComposerNewline, shift: insertComposerNewline },
             // The composer sends or steers with these; where it does not, they type nothing.
             { key: 'Mod-Enter', run: () => true, shift: () => true },
-            { key: 'Mod-z', run: undo, preventDefault: true },
+            {
+              key: 'Mod-z',
+              run: (view) => {
+                if (undo(view)) return true
+                // After removing the last queued item, focus returns to an empty composer; allow
+                // Mod+Z to undo the queued removal when the editor itself has no undo history.
+                return undoDepth(view.state) === 0 && view.state.doc.length === 0
+                  ? undoQueuedRemoval()
+                  : false
+              },
+              preventDefault: true,
+            },
             { key: 'Mod-y', mac: 'Mod-Shift-z', run: redo, preventDefault: true },
             { linux: 'Ctrl-Shift-z', run: redo, preventDefault: true },
             ...cjkWordKeymap,
-            ...standardKeymap,
+            ...standardKeymap.filter((binding) => binding.key !== 'Enter'),
           ]),
           markdownPreview,
           EditorView.lineWrapping,
@@ -389,12 +415,11 @@ export function ComposerEditor({
           userEvent: 'input.paste',
         })
       },
-      setText: (text, caret = text.length) => {
+      setText: (text, caret) => {
         const editor = view.current
         if (!editor) return
         editor.dispatch({
-          changes: { from: 0, to: editor.state.doc.length, insert: text },
-          selection: { anchor: caret },
+          ...composerReplaceSpec(editor.state, text, caret),
           annotations: fromBox.of(true),
           scrollIntoView: true,
         })
@@ -404,8 +429,9 @@ export function ComposerEditor({
       },
       chipElement: (pos) => {
         const editor = view.current
-        if (!editor) return null
-        const { node, offset } = editor.domAtPos(pos, 1)
+        if (!editor || !Number.isFinite(pos) || pos < 0 || pos > editor.state.doc.length)
+          return null
+        const { node, offset } = editor.domAtPos(Math.trunc(pos), 1)
         const at = node.childNodes[offset] ?? node
         const element = at instanceof HTMLElement ? at : at.parentElement
         return element?.closest<HTMLElement>('.cm-chip') ?? null
@@ -413,7 +439,7 @@ export function ComposerEditor({
       rectOf: (pos) => {
         const editor = view.current
         if (!editor) return null
-        const clamped = Math.max(0, Math.min(pos, editor.state.doc.length))
+        const clamped = clampSelectionOffset(pos, editor.state.doc.length)
         const coords = editor.coordsAtPos(clamped, 1)
         if (!coords) return null
         return clampTriggerRect(coords, editor.scrollDOM.getBoundingClientRect())

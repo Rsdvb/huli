@@ -12,10 +12,36 @@ import { addComment } from '@renderer/stores/reply-comments'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openSideChat } from '@renderer/stores/side-chat'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { getCachedOutline } from './outline/outline-cache'
 import { passageOffsets } from './passage-range'
+import { normalizeQuoteText, turnNumberOfEntry } from './selection-quote'
 
 // Painted over the passage while the box has focus, which takes the page's own selection away.
 const HIGHLIGHT = 'reply-quote'
+const EDITABLE_SELECTOR = 'input, textarea, [contenteditable]:not([contenteditable="false"])'
+const SELECTABLE_SELECTOR = '[data-selectable], [data-agent-message], .select-text'
+
+function eventTargetElement(event: Event | undefined): Element | null {
+  const target = event?.target
+  if (!target || !(target instanceof Node)) return null
+  if (target.nodeType === Node.ELEMENT_NODE) return target as Element
+  return target.parentElement
+}
+
+function isEditableTarget(el: Element): boolean {
+  if (el instanceof HTMLElement && el.isContentEditable) return true
+  return Boolean(el.closest(EDITABLE_SELECTOR))
+}
+
+function isSelectableTarget(el: Element): boolean {
+  if (typeof window.getComputedStyle === 'function') {
+    const style = window.getComputedStyle(el)
+    const userSelect = style.userSelect || style.getPropertyValue?.('-webkit-user-select') || ''
+    if (userSelect === 'none') return false
+    if (userSelect === 'text' || userSelect === 'all' || userSelect === 'contain') return true
+  }
+  return Boolean(el.closest(SELECTABLE_SELECTOR))
+}
 
 /** A passage selected inside one agent message. */
 interface Passage {
@@ -53,9 +79,10 @@ function rectOf(passage: Passage): DOMRect {
 }
 
 /**
- * A Reply button beside text selected in an agent's message. It opens a box whose comment on the
- * passage joins the composer's comments, which go with the next message. Without `commenting`, as
- * in a session without a composer, only the side chat is offered.
+ * Selection action pills beside text selected in an agent's message: Quote inserts the passage as
+ * an inline atomic quote chip at the composer's caret, Reply opens an inline comment box whose
+ * note joins the composer's comments, and Side chat asks about the passage aside. Without
+ * `commenting`, as in a session without a composer, only Side chat is offered.
  */
 export function ReplyToSelection({
   sessionId,
@@ -98,6 +125,30 @@ export function ReplyToSelection({
     if (!keepAnswer) setAnswer('')
   }
 
+  const dismissOutsidePress = (event: Event | undefined) => {
+    const currentText = passageRef.current?.text ?? ''
+    if (currentText) dismissed.current = currentText
+
+    const selection = window.getSelection()
+    if (!selection || selection.isCollapsed || selection.rangeCount === 0) return
+    const selectionText = selection.toString().trim()
+    if (currentText && selectionText !== currentText) return
+
+    // Preserve clicks on editable controls (to keep focus/caret intact) and selectable text regions
+    // (so starting a new drag selection elsewhere is never interrupted).
+    const target = eventTargetElement(event)
+    if (target && (isEditableTarget(target) || isSelectableTarget(target))) return
+
+    // Global body `user-select: none` keeps the browser from clearing the existing selection when
+    // clicking non-selectable whitespace, so clear it here to avoid flickering back open on release.
+    selection.removeAllRanges()
+    const after = window.getSelection()
+    if (!after || after.isCollapsed || after.rangeCount === 0) {
+      dismissed.current = ''
+    }
+    setPassage(null)
+  }
+
   // A sub-agent's page has no side chat.
   const sideOn = useThreadsStore((s) => !!s.replicas[sessionId]?.state?.session.sideChat)
   const askAside = () => {
@@ -106,6 +157,31 @@ export function ReplyToSelection({
     window.getSelection()?.removeAllRanges()
     close()
     openSideChat(sessionId, text)
+  }
+
+  const quoteToComposer = () => {
+    if (!passage) return
+    const text = normalizeQuoteText(passage.text)
+    if (!text) return
+    const replica =
+      typeof useThreadsStore.getState === 'function'
+        ? useThreadsStore.getState().replicas[sessionId]
+        : undefined
+    const turnNumber = turnNumberOfEntry(replica, getCachedOutline(sessionId), passage.entryId)
+    window.getSelection()?.removeAllRanges()
+    close()
+    emitAppEvent({
+      kind: 'quote-into-composer',
+      sessionId,
+      paneId,
+      quote: {
+        text,
+        entryId: passage.entryId,
+        start: passage.start,
+        end: passage.end,
+        ...(turnNumber !== undefined ? { turnNumber } : {}),
+      },
+    })
   }
 
   const startWriting = () => {
@@ -242,6 +318,9 @@ export function ReplyToSelection({
           details.cancel()
           return
         }
+        if (!writing && details.reason === 'outside-press') {
+          dismissOutsidePress(details.event)
+        }
         close(writing && details.reason === 'escape-key')
       }}
     >
@@ -302,15 +381,25 @@ export function ReplyToSelection({
         ) : (
           <div className="ks-reply-pills">
             {commenting && (
-              <Button
-                variant="ghost"
-                className="ks-reply-pill"
-                // The click must not take focus, which would drop the selection it quotes.
-                onMouseDown={(event) => event.preventDefault()}
-                onClick={startWriting}
-              >
-                {t('reply.button')}
-              </Button>
+              <>
+                <Button
+                  variant="ghost"
+                  className="ks-reply-pill"
+                  // The click must not take focus, which would drop the selection it quotes.
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={quoteToComposer}
+                >
+                  {t('reply.quoteButton')}
+                </Button>
+                <Button
+                  variant="ghost"
+                  className="ks-reply-pill"
+                  onMouseDown={(event) => event.preventDefault()}
+                  onClick={startWriting}
+                >
+                  {t('reply.button')}
+                </Button>
+              </>
             )}
             {sideOn && (
               <Button

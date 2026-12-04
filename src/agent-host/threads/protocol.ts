@@ -7,6 +7,7 @@ import type { RuntimeCall } from '../artifacts/runtime/calls'
 import type { HostMessage } from '../i18n'
 import type { RoutineCall } from '../routines/calls'
 import type { TaskCall } from '../workflow/model'
+import type { AutoFixCall } from '../autofix/calls'
 import type { ImageMode, ThreadWrite } from './model'
 import type { StoredOrigin } from './origins'
 
@@ -79,6 +80,7 @@ export type ThreadRequest =
   | { id: number; op: 'runtime'; call: RuntimeCall }
   | { id: number; op: 'routine'; call: RoutineCall }
   | { id: number; op: 'task'; call: TaskCall }
+  | { id: number; op: 'autofix'; call: AutoFixCall }
   | { id: number; op: 'close' }
 
 export type ThreadReply =

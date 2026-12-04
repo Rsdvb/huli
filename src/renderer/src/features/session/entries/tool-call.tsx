@@ -3,6 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { isMemoryStep, type ThreadEntry } from '@shared/thread'
 import { ToolCallCard, type ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { cn } from '@renderer/lib/utils'
+import { useFindRevealNonce } from '@renderer/stores/find'
 import {
   thoughtTranslationOf,
   useThoughtTranslationsStore,
@@ -15,7 +16,12 @@ import { entryPictures } from './row-pictures'
 import { RowThumbs } from './row-thumbs'
 import { ThoughtBody, ToolBody, ToolSummary } from './tool-call-parts'
 import { toolHasBody, type StepFacts } from './tool-call-model'
-import { useOpenedOnce } from './use-opened'
+import {
+  expandPrefsKey,
+  shouldAutoExpandStep,
+  useAutoExpand,
+  useThreadExpandPrefs,
+} from './use-opened'
 
 /**
  * Stands in for a step's card while its group is folded. The group's line reads the icon, status
@@ -61,7 +67,15 @@ export function StepCard({
   const { t } = useTranslation('session')
   // A step that arrived while shown draws its part of a run's timeline in (session.css).
   const [fresh] = useState(() => isFresh(sessionId, entry.id))
-  const [opened, onOpenChange, opening] = useOpenedOnce(status)
+  const prefs = useThreadExpandPrefs()
+  const revealNonce = useFindRevealNonce(sessionId, entry.id)
+  const autoOpen = shouldAutoExpandStep(entry, status, prefs)
+  const { open, opened, onOpenChange, opening } = useAutoExpand(
+    autoOpen,
+    expandPrefsKey(prefs),
+    revealNonce,
+  )
+  const openOnError = prefs.autoExpandTools !== 'none' && prefs.autoExpandDepth !== 'groups'
   // Huli: a command that holds up its call, and the turn with it, can go to the background.
   const held = useThreadsStore((s) =>
     entry.kind === 'tool' && status === 'running'
@@ -71,6 +85,7 @@ export function StepCard({
       : false,
   )
   const facts = {
+    'data-entry-id': entry.id,
     status,
     startedAt,
     duration,
@@ -136,6 +151,8 @@ export function StepCard({
       <ToolCallCard
         {...facts}
         labels={cardLabels}
+        open={open}
+        openOnError={openOnError}
         name={label.verb ?? label.target ?? entry.title}
         summary={
           label.verb && label.target ? (
@@ -166,7 +183,15 @@ export function StepCard({
     return <MemoryStep sessionId={sessionId} entry={entry} card={facts} />
   }
   if (entry.kind === 'thought') {
-    return <ThoughtStepCard sessionId={sessionId} entry={entry} facts={facts} opened={opened} />
+    return (
+      <ThoughtStepCard
+        sessionId={sessionId}
+        entry={entry}
+        facts={facts}
+        open={open}
+        opened={opened}
+      />
+    )
   }
   return null
 }
@@ -175,11 +200,13 @@ function ThoughtStepCard({
   sessionId,
   entry,
   facts,
+  open,
   opened,
 }: {
   sessionId: string
   entry: Extract<ThreadEntry, { kind: 'thought' }>
   facts: Omit<Parameters<typeof ToolCallCard>[0], 'name' | 'summary' | 'children'>
+  open: boolean
   opened: boolean
 }) {
   const { t, i18n } = useTranslation('session')
@@ -197,6 +224,8 @@ function ThoughtStepCard({
     <ToolCallCard
       {...facts}
       className={cn(facts.className, 'ks-thought')}
+      open={open}
+      openOnError={false}
       name={t('summary.thought')}
       summary={thoughtTitle(summarySource) ?? undefined}
     >

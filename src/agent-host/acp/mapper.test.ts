@@ -745,6 +745,51 @@ describe('tool calls', () => {
     ])
   })
 
+  it('preserves non-fenced plain text command output with backslashes, ===, and URLs verbatim', () => {
+    const command = "echo 'C:\\Users\\demo\\.local\\bin\\tool.exe'; echo ===; echo '2.1.0'; exit 1"
+    const stdout = 'C:\\Users\\demo\\.local\\bin\\tool.exe\r\n===\r\n2.1.0\r\nhttps://example.com'
+    const { entries } = run([
+      {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'c-plain',
+        title: 'bash',
+        kind: 'execute',
+        status: 'in_progress',
+        rawInput: { command },
+        content: [{ type: 'content', content: { type: 'text', text: `$ ${command}` } }],
+      },
+      {
+        sessionUpdate: 'tool_call_update',
+        toolCallId: 'c-plain',
+        status: 'failed',
+        content: [
+          { type: 'content', content: { type: 'text', text: `$ ${command}` } },
+          { type: 'content', content: { type: 'text', text: stdout } },
+        ],
+      },
+    ])
+    expect(entries).toEqual<ThreadEntry[]>([
+      {
+        kind: 'tool',
+        id: 't:c-plain',
+        title: 'bash',
+        toolKind: 'execute',
+        status: 'failed',
+        rawInput: command,
+        content: [
+          { type: 'markdown', markdown: `$ ${command}` },
+          {
+            type: 'markdown',
+            markdown: 'C:\\Users\\demo\\.local\\bin\\tool.exe\n===\n2.1.0\nhttps://example.com',
+          },
+        ],
+        locations: [],
+        permission: null,
+        permissionResult: null,
+      },
+    ])
+  })
+
   it('updates a call announced twice instead of duplicating it', () => {
     const { entries } = run([
       { sessionUpdate: 'tool_call', toolCallId: 'c1', title: 'Read', kind: 'read' },
@@ -1149,6 +1194,17 @@ describe('notices and compactions', () => {
       { kind: 'compaction', id: 'c:j', status: 'in_progress', summary: 'Early' },
       { kind: 'compaction', id: 'c:f', status: 'failed', summary: 'Too long' },
     ])
+  })
+
+  it('does not treat initial or zero-token usage updates as model requests', () => {
+    const { thread, effects } = run([{ sessionUpdate: 'usage_update', used: 0, size: 200_000 }])
+    expect(thread.session.usage).toEqual({
+      used: 0,
+      size: 200_000,
+      cost: null,
+      tokens: null,
+    })
+    expect(effects).toEqual([])
   })
 })
 

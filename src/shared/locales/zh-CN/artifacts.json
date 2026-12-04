@@ -5,19 +5,22 @@
       "document": "文档",
       "slides": "幻灯片",
       "web": "页面",
-      "canvas": "画布"
+      "canvas": "画布",
+      "sheet": "表格"
     },
     "kindsPlural": {
       "document": "文档",
       "slides": "幻灯片",
       "web": "页面",
-      "canvas": "画布"
+      "canvas": "画布",
+      "sheet": "表格"
     },
     "askLine": {
       "document": "做一份文档 artifact：",
       "slides": "做一份幻灯片 artifact：",
       "web": "做一个网页 artifact：",
-      "canvas": "做一个多页的画布 artifact："
+      "canvas": "做一个多页的画布 artifact：",
+      "sheet": "做一份表格 artifact："
     },
     "filterMenu": "筛选：{{value}}",
     "agent": "智能体",
@@ -38,11 +41,11 @@
     "errorDescription": "{{error}} 你的产物仍安全地保存在这台电脑上。",
     "errorDescription_web": "{{error}} 你的产物仍安全地保存在 {{host}} 上。",
     "imported": "导入的",
-    "import": "导入 HTML 文件或文件夹",
-    "importEllipsis": "导入 HTML 文件或文件夹…",
+    "import": "导入文件或文件夹",
+    "importEllipsis": "导入文件或文件夹…",
     "importWhat": "导入",
     "importKind": {
-      "file": "HTML 文件",
+      "file": "HTML、Excel、CSV 或 PowerPoint 文件",
       "folder": "带 index.html 的文件夹"
     },
     "importInto": "导入到",
@@ -107,12 +110,29 @@
       "canvas": {
         "name": "画布",
         "line": "并排摆放的界面和流程"
+      },
+      "sheet": {
+        "name": "表格",
+        "line": "带公式的数字表格"
       }
     },
     "importLine": "或者导入你已有的页面",
     "clearAll": "全部清除",
     "removeFilter": "去掉 {{value}}",
-    "deletedNote": "删除的产物会在这里保留一段时间，卡片上写着还剩几天，到期后永久移除。"
+    "deletedNote": "删除的产物会在这里保留一段时间，卡片上写着还剩几天，到期后永久移除。",
+    "select": "多选",
+    "selectCount": "多选 ({{count}})",
+    "selectHint": "点击卡片选择产物，按 Esc 退出多选。",
+    "selectAllInView": "全选当前视图 ({{count}})",
+    "selectGroup": "选择“{{name}}”分组下的全部产物",
+    "groupSelected": "已选 {{selected}} / {{total}}",
+    "trashSummary_other": "{{count}} 项",
+    "trashSelect": "多选",
+    "trashSelectCount": "多选 ({{count}})",
+    "trashSelectHint": "点击已删除卡片进行选择，以批量恢复或永久删除。",
+    "trashSelectAll": "全选 ({{count}})",
+    "trashRestoreAll": "批量恢复",
+    "trashEmpty": "清空回收站"
   },
   "card": {
     "canvas_other": "画布 · {{count}} 页",
@@ -123,7 +143,7 @@
     "daysLeft_other": "剩 {{count}} 天",
     "daysToRestore_other": "还能恢复 {{count}} 天",
     "restored": "已恢复",
-    "writing": "正在写入…",
+    "writing": "正在写入",
     "deleted": "已删除",
     "erased": "已永久删除",
     "access": {
@@ -148,7 +168,9 @@
       "docx": "导出为 Word…",
       "md": "导出为 Markdown…",
       "pptx": "导出为 PowerPoint…",
-      "pdf": "导出为 PDF…"
+      "pdf": "导出为 PDF…",
+      "xlsx": "导出为 Excel…",
+      "csv": "导出为 CSV…"
     },
     "rename": "重命名…",
     "versionHistory": "版本历史",
@@ -163,7 +185,8 @@
     "exported": "已导出“{{title}}”",
     "exportFailed": "无法导出“{{title}}”：{{error}}",
     "deleted": "已将“{{title}}”移到最近删除",
-    "undo": "撤销"
+    "undo": "撤销",
+    "reference": "在消息里引用"
   },
   "dialog": {
     "renameTitle": "重命名产物",
@@ -178,7 +201,46 @@
     "deleteDescription": "它会移到最近删除，并在那里保留 30 天。",
     "unpublishToo": "同时取消发布",
     "unpublishTooDescription": "拿到链接的人将无法再打开它。",
-    "delete": "删除"
+    "unpublishMany_other": "同时取消发布这 {{count}} 个已发布的页面",
+    "unpublishManyDescription": "拿到链接的人将无法再打开它们。",
+    "delete": "删除",
+    "deleteBatchTitle_other": "将这 {{count}} 个产物移入最近删除？",
+    "deleteBatchDescription_other": "这些产物会移入最近删除并保留 30 天，其中 {{count}} 个已发布。",
+    "deleting": "正在移入…",
+    "eraseBatchTitle_other": "永久删除这 {{count}} 个产物？",
+    "eraseBatchDescription_other": "这 {{count}} 个产物及其全部历史版本将从这台电脑永久移除，此操作无法撤销。",
+    "eraseBatchDescription_web_other": "这 {{count}} 个产物及其全部历史版本将从 {{host}} 永久移除，此操作无法撤销。",
+    "eraseBatchConfirm": "永久删除 ({{count}})",
+    "emptyTrashTitle": "清空最近删除？",
+    "emptyTrashDescription_other": "最近删除中的全部 {{count}} 个产物将从这台电脑永久移除，此操作无法撤销。",
+    "emptyTrashDescription_web_other": "最近删除中的全部 {{count}} 个产物将从 {{host}} 永久移除，此操作无法撤销。",
+    "emptyTrashConfirm": "清空回收站 ({{count}})",
+    "erasing": "正在删除…"
+  },
+  "batch": {
+    "toolbar": "批量操作",
+    "selectedCount_other": "已选 {{count}} 项",
+    "selectAllInView": "全选当前视图 ({{count}})",
+    "selectAll": "全选 ({{count}})",
+    "invert": "反选",
+    "moveToTrash": "移入最近删除 ({{count}})",
+    "moving": "正在移入…",
+    "restore": "批量恢复 ({{count}})",
+    "restoring": "正在恢复…",
+    "erase": "永久删除 ({{count}})",
+    "cancel": "取消",
+    "hostOfflineNamed": "{{host}} 已离线。",
+    "hostOfflineLocal": "智能体后台进程已离线。",
+    "movedToTrash_other": "已将 {{count}} 个产物移入最近删除",
+    "movedToTrashPartial": "已将 {{done}} / {{total}} 个产物移入最近删除（跳过 {{skipped}} 个不可删除项）",
+    "deleteFailed": "没能将选中的产物移入最近删除",
+    "restored_other": "已恢复 {{count}} 个产物",
+    "restoredPartial": "已恢复 {{done}} / {{total}} 个产物（跳过 {{skipped}} 个）",
+    "restoreFailed": "没能恢复产物",
+    "erased_other": "已永久删除 {{count}} 个产物",
+    "emptiedTrash_other": "已清空回收站（永久删除 {{count}} 个产物）",
+    "erasedPartial": "已永久删除 {{done}} / {{total}} 个产物（跳过 {{skipped}} 个）",
+    "eraseFailed": "没能永久删除产物"
   },
   "viewer": {
     "back": "返回",
@@ -223,7 +285,6 @@
       "publish": "发布后打开"
     },
     "backToLatest": "回到最新",
-    "showPages": "显示所有页面",
     "chat": "对话",
     "modes": {
       "label": "模式",
@@ -257,11 +318,22 @@
       "tag": "{{agent}} · 正在写",
       "row": "正在写…"
     },
+    "follow": {
+      "writing": "{{agent}} 正在写",
+      "writingIn": "{{agent}} 正在写 <b>{{place}}</b>",
+      "writingOn": "{{agent}} 正在写 <b>{{place}}</b>",
+      "follow": "跟随",
+      "following": "正在跟随 <b>{{agent}}</b>",
+      "stop": "停止",
+      "filling": "{{agent}} 正在填写 <b>{{range}}</b>",
+      "slide": "第 {{number}} 张"
+    },
     "failed": {
       "canvas": "打不开这个画布",
       "web": "打不开这个网页",
       "document": "打不开这个文档",
-      "slides": "打不开这套幻灯片"
+      "slides": "打不开这套幻灯片",
+      "sheet": "打不开这个表格"
     },
     "openVersion": "打开 v{{version}}",
     "repair": "交给 {{agent}} 去修",
@@ -273,13 +345,67 @@
     "noFramesHintAny": "让智能体画出第一批画面。",
     "keptUntilSaved": "改动先留在这里，直到存上。",
     "leaveUnsaved": "这个产物有一处改动没存上，仍要离开吗？",
-    "showAll": "显示全部"
+    "showAll": "显示全部",
+    "pill": {
+      "view": "查看中",
+      "comment": "评论中",
+      "edit": "编辑中",
+      "open_other": "{{count}} 条未解决",
+      "notes": {
+        "canvas": {
+          "view": "浏览各页，打开一个画框来细看。",
+          "comment": "点画框上任意位置钉一条评论。",
+          "edit": "选中、移动和修改元素，每次停顿都会存成一个版本。"
+        },
+        "web": {
+          "view": "像访客一样使用页面：链接、按钮和表单都能用。",
+          "comment": "点页面上任意位置钉一条评论。",
+          "edit": "选中元素来改文字或样式，每次停顿都会存成一个版本。"
+        },
+        "slides": {
+          "view": "像观众一样点链接、看动画。",
+          "comment": "点幻灯片上任意位置钉一条评论。",
+          "edit": "选中、移动和缩放元素，直接改文字，每次停顿都会存成一个版本。"
+        },
+        "sheet": {
+          "view": "选中单元格查看内容和公式，不会改动。",
+          "comment": "点一个单元格或选中一片区域来钉评论。",
+          "edit": "直接在单元格和公式里输入，设格式、排序，每次停顿都会存成一个版本。"
+        },
+        "document": {
+          "edit": "直接在文档里打字，每次停顿都会存成一个可以撤销的版本。",
+          "view": "只读，不会改动内容。选中文字可以评论或问智能体。",
+          "comment": "两种模式下都能选中文字来评论。"
+        }
+      }
+    },
+    "switcher": {
+      "label": "切换产物",
+      "inProject": "这个项目里",
+      "ask": {
+        "document": "让智能体新建一份文档…",
+        "slides": "让智能体新建一份幻灯片…",
+        "web": "让智能体新建一个网页…",
+        "canvas": "让智能体新建一块画布…",
+        "sheet": "让智能体新建一张表格…"
+      }
+    },
+    "files": {
+      "label": "页面",
+      "count_other": "{{count}} 个文件"
+    }
   },
   "sheet": {
     "before": "v{{version}} · 改前",
     "changedIn": "v{{version}} {{changes}}",
     "changedSince": "自 v{{version}} 以来{{changes}}",
     "changedShort": "{{count}} 处改动",
+    "cellsShort_other": "{{count}} 个单元格",
+    "sinceVersion": "自 v{{version}} 以来",
+    "fromTo": "v{{from}} → v{{to}}",
+    "cellEmpty": "空",
+    "cellBy": "{{name}} · v{{version}}",
+    "cellIn": "v{{version}}",
     "ask": "问 {{agent}}",
     "width": {
       "label": "页面宽度",
@@ -303,7 +429,55 @@
     },
     "previousChange": "上一处改动",
     "nextChange": "下一处改动",
-    "changeAt": "{{number}} / {{count}}"
+    "changeAt": "{{number}} / {{count}}",
+    "changedAgain": "之后在 v{{version}} 又改过",
+    "seeThen": "查看 v{{version}} 当时的样子",
+    "tabs": "工作表",
+    "addSheet": "添加工作表",
+    "sum": "求和",
+    "average": "平均值",
+    "count": "计数",
+    "address": "单元格",
+    "formula": "公式",
+    "comment": "评论",
+    "filter": "筛选",
+    "format": {
+      "label": "数字格式",
+      "plain": "常规",
+      "number": "数字",
+      "currency": "货币",
+      "percent": "百分比"
+    },
+    "fill": {
+      "label": "填充",
+      "yellow": "黄色",
+      "green": "绿色",
+      "blue": "蓝色",
+      "red": "红色",
+      "gray": "灰色",
+      "none": "无填充"
+    },
+    "border": {
+      "label": "边框",
+      "border-all": "所有边框",
+      "border-outer": "外边框",
+      "border-bottom": "下边框",
+      "border-none": "无边框"
+    },
+    "bold": "加粗",
+    "italic": "斜体",
+    "merge": "合并单元格",
+    "sort": "排序",
+    "sortAsc": "升序排序",
+    "sortDesc": "降序排序",
+    "chart": {
+      "label": "图表",
+      "chart-column": "柱形图",
+      "chart-bar": "条形图",
+      "chart-line": "折线图",
+      "chart-area": "面积图",
+      "chart-pie": "饼图"
+    }
   },
   "canvas": {
     "role": "画布",
@@ -338,7 +512,8 @@
     "fold": "收起你的修改",
     "showRun_other": "展开这 {{count}} 处改动",
     "restoreNote": "恢复会把之前的版本再写成最新的一版，中间的都还在。",
-    "restored": "已把 v{{version}} 恢复为 v{{made}}"
+    "restored": "已把 v{{version}} 恢复为 v{{made}}",
+    "converted": "已转换成页面"
   },
   "share": {
     "open": "分享",
@@ -417,7 +592,6 @@
       "failed": "出了点问题，请重试。"
     },
     "button": "分享",
-    "buttonShared": "已分享",
     "autoFollows": "自动跟着最新版本更新。",
     "autoSkipped": "没有自动发布。",
     "autoNotice": {
@@ -497,6 +671,22 @@
     "deleting": "正在删除…",
     "deleteFailed": "没能删除这条评论。{{error}}",
     "resolveFailed": "没能更新评论状态。{{error}}",
+    "selectMode": "多选评论",
+    "exitSelectMode": "退出多选",
+    "selectAll": "全选",
+    "clearSelection": "清空",
+    "done": "完成",
+    "selectedCount_other": "已选 {{count}} 条",
+    "selectNone": "选择评论",
+    "selectRow": "选择评论 {{n}}",
+    "batchBar": "批量评论操作",
+    "sendSelected_other": "发送选中的 {{count}} 条评论",
+    "deleteBatchTitle_other": "删除这 {{count}} 条评论？",
+    "deleteBatchDescription_other": "删除后会永久从当前产物移除选中的 {{count}} 条评论，无法恢复；不会影响主会话里已发送的对话记录。",
+    "deleteBatchConfirm": "删除 {{count}} 条",
+    "deleteBatchPartial": "已删除 {{done}} / {{total}} 条评论。{{error}}",
+    "resolveBatchPartial": "已更新 {{done}} / {{total}} 条评论。{{error}}",
+    "resolving": "正在更新…",
     "agent": "智能体",
     "emptyTitle": "还没有评论",
     "emptyText": "打开评论，点一下页面就能钉一条。打开一个画框，可以钉在单个元素上。",
@@ -588,6 +778,7 @@
     "less": "减小{{name}}",
     "more": "增大{{name}}",
     "scriptedNamed": "这个{{name}}由页面的脚本生成，不能在这里改。",
+    "scriptedText": "这段文字由页面的脚本控制，不能直接在这里改。",
     "weightValue": "{{name}} · {{weight}}",
     "tags": {
       "heading": "标题",
@@ -723,11 +914,12 @@
     "frames_other": "改了 {{count}} 个画框",
     "files_other": "改了 {{count}} 个文件",
     "passages_other": "改了 {{count}} 段",
-    "slides_other": "改了 {{count}} 张"
+    "slides_other": "改了 {{count}} 张",
+    "cells_other": "改了 {{count}} 个单元格"
   },
   "pages": {
     "title": "页面",
-    "heading": "{{pages}} 个页面 · {{frames}}",
+    "heading": "{{pages}} · {{frames}}",
     "frames": "{{count}} 个画框",
     "search": "查找画框",
     "find": "查找画框…",
@@ -740,7 +932,15 @@
     "frames_one": "{{count}} 个画框",
     "noMatch": "没有与“{{query}}”匹配的画面",
     "noChanged": "这个版本没有改动画面",
-    "noComments": "没有画面有评论"
+    "noComments": "没有画面有评论",
+    "chipTotal_other": "{{count}} 个页面",
+    "chipTotal_one": "{{count}} 个页面",
+    "chipPlace": "{{at}}/{{count}}",
+    "chipLabel": "页面 {{page}}，{{where}}",
+    "converted": "已转换成页面。",
+    "convertedText": "{{pages}}、{{frames}}，里面的内容没有改动。",
+    "undoConvert": "撤销",
+    "closeNote": "关闭"
   },
   "frame": {
     "open": "打开",
@@ -749,7 +949,10 @@
     "count": "{{count}} 个画框",
     "back": "返回页面",
     "backShort": "返回",
-    "count_one": "{{count}} 个画框"
+    "count_one": "{{count}} 个画框",
+    "copyLink": "复制链接",
+    "linkCopied": "已复制 {{name}} 的链接",
+    "more": "{{name}} 的更多操作"
   },
   "reading": {
     "fit": {
@@ -793,6 +996,50 @@
       "refused": "这里不能直接改",
       "retry": "重试",
       "kept": "改的字留在这里，存上之前不会丢。"
+    },
+    "redo": "重做",
+    "ask": "提问",
+    "tools": "写作工具",
+    "reading": "阅读工具",
+    "blockStyle": "文字样式",
+    "lists": "列表",
+    "more": "更多",
+    "blocks": {
+      "paragraph": "正文",
+      "heading1": "标题 1",
+      "heading2": "标题 2",
+      "heading3": "标题 3",
+      "quote": "引用",
+      "codeBlock": "代码块",
+      "bulletList": "无序列表",
+      "orderedList": "有序列表",
+      "taskList": "待办列表",
+      "table": "表格",
+      "rule": "分隔线",
+      "callout": "提示框",
+      "math": "公式",
+      "diagram": "图表"
+    },
+    "marks": {
+      "bold": "粗体",
+      "italic": "斜体",
+      "strike": "删除线",
+      "code": "行内代码",
+      "link": "链接"
+    },
+    "byline": {
+      "you": "你",
+      "synced": "同步到 {{path}}"
+    },
+    "export": {
+      "button": "导出",
+      "title": "导出为",
+      "word": "Word 文档",
+      "pdf": "PDF",
+      "markdown": "Markdown",
+      "withPictures": ".md + 图片",
+      "copy": "复制为 Markdown",
+      "copied": "已复制为 Markdown"
     }
   },
   "deck": {
@@ -807,8 +1054,25 @@
     "next": "下一页",
     "previousNamed": "上一页：{{name}}",
     "nextNamed": "下一页：{{name}}",
-    "noChanged": "这一版没有改动的幻灯片",
-    "noComments": "还没有幻灯片有评论"
+    "edit": {
+      "add": "新建幻灯片",
+      "addShort": "新建幻灯片",
+      "copy": "复制",
+      "up": "上移",
+      "down": "下移",
+      "remove": "删除幻灯片",
+      "text": "文本框",
+      "picture": "图片",
+      "shape": "形状",
+      "table": "表格",
+      "shapes": {
+        "rect": "矩形",
+        "round-rect": "圆角矩形",
+        "ellipse": "椭圆",
+        "line": "直线"
+      },
+      "pictureTooLarge": "这张图片超过 5 MB，请换一张小一些的。"
+    }
   },
   "send": {
     "to": "发给",
@@ -853,5 +1117,105 @@
     "deleted": "这个产物已删除，还能恢复。",
     "erased": "这个产物已不存在。",
     "placeGone": "最新版本里已没有这一处，点开会打开整个产物。"
+  },
+  "export": {
+    "powerpoint": "PowerPoint",
+    "excel": "Excel 工作簿",
+    "csv": "CSV",
+    "files": "文件",
+    "fileCount_other": "{{count}} 个文件"
+  },
+  "sideList": {
+    "scopeLabel": "列出哪些产物",
+    "scope": {
+      "session": "本会话",
+      "project": "本项目",
+      "computer": "这台电脑",
+      "all": "全部电脑"
+    },
+    "search": "搜索产物",
+    "meta": "v{{version}} · {{time}}",
+    "writing": "正在写",
+    "openInMain": "在主区打开",
+    "more": "更多",
+    "date": {
+      "today": "今天",
+      "yesterday": "昨天",
+      "earlierThisWeek": "本周早些时候",
+      "earlierThisMonth": "本月早些时候"
+    },
+    "offline": "离线 · {{time}}前在线",
+    "offlineNever": "离线",
+    "waitsForHost": "{{host}} 不在线，等它上线后才能打开它的产物。",
+    "loading": "正在读取产物…",
+    "noMatch": "没有匹配“{{query}}”的产物",
+    "empty": {
+      "session": {
+        "title": "这个会话还没有产物",
+        "body": "智能体在这里做的东西会列在这里。"
+      },
+      "project": {
+        "title": "这个项目还没有产物",
+        "body": "智能体在这个项目里做的东西会列在这里。"
+      },
+      "computer": {
+        "title": "这台电脑上还没有产物",
+        "body": "智能体在这台电脑上做的东西会列在这里。"
+      },
+      "all": {
+        "title": "还没有产物",
+        "body": "智能体在你的电脑上做的东西会列在这里。"
+      }
+    },
+    "showProject": "显示本项目的 {{count}} 个",
+    "pick": {
+      "title": "选要附上的产物",
+      "cancel": "取消",
+      "attach": "附上 {{count}} 个",
+      "attachNone": "附上"
+    }
+  },
+  "saveToProject": {
+    "menu": "存到项目…",
+    "title": "存到项目",
+    "description": "以 Markdown 存进 {{project}}，图片放在旁边的 images 文件夹里。",
+    "path": "项目里的文件",
+    "pictures": "相对项目的路径，以 .md 结尾。",
+    "invalid": "请用项目里的路径，并以 .md 结尾。",
+    "taken": "{{path}} 已经存在。再点一次替换它。",
+    "sync": "保持同步",
+    "syncDescription": "这份文档之后的每个版本都写回这个文件。",
+    "save": "保存",
+    "replace": "替换",
+    "saved": "已存到 {{path}}",
+    "syncing": "已存到 {{path}}，保持同步",
+    "syncedTo": "同步到 {{path}}",
+    "syncedDescription": "新版本都写到这里",
+    "stop": "停止同步",
+    "stopped": "{{path}} 不再同步"
+  },
+  "saveBack": {
+    "menu": "存回 {{file}}",
+    "sync": "保持文件同步",
+    "title": "存回 {{file}}？",
+    "description": "用版本 {{version}} 替换项目里的 {{path}}。",
+    "changes": "文件会有哪些变化",
+    "lost": {
+      "docx": "文件按这份文档的标题、列表、表格、图片和脚注重新写出。原文件里的 Word 样式、字体、颜色、页面版式、页眉页脚、批注和修订都不保留。",
+      "pptx": "文件按这份幻灯片重新写出。原文件里的动画、切换、母版和版式不保留，导入时转成图片的内容仍是图片。",
+      "xlsx": "文件按这份表格的值、公式、样式、合并、列宽、冻结、筛选和图表重新写出。原文件里的图片、数据透视表、数据验证、条件格式、宏，以及 Kettu 读不了的图表都不保留。",
+      "csv": "只写第一个工作表，而且只写值：公式存成计算结果，样式不保留。"
+    },
+    "dontAsk": "这个文件不再询问",
+    "replace": "替换文件",
+    "changedTitle": "{{file}} 在 Kettu 之外被改过",
+    "changedDescription": "Kettu 打开它或上次存回之后，它又被改过。用版本 {{version}} 替换会丢掉那些修改。",
+    "replaceAnyway": "仍然替换",
+    "saved": "已存到 {{path}}",
+    "syncing": "已存到 {{path}}，保持同步",
+    "stopped": "{{path}} 不再同步",
+    "syncStopped": "{{file}} 在 Kettu 之外被改过，已停止同步",
+    "syncStoppedDescription": "重新存回之前，新版本不会写进这个文件。",
+    "stoppedChanged": "已停止：文件在 Kettu 之外被改过"
   }
 }

@@ -1,7 +1,9 @@
 import { useCallback, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { AgentId } from '@shared/thread'
-import { count, percent, traffic, usd } from '@renderer/lib/format'
+import type { TokenUnit } from '@shared/settings'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
+import { percent, tokens, traffic, usd } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import {
   addDays,
@@ -60,18 +62,24 @@ export function dayText(day: number): string {
   }).format(day)
 }
 
-/** A sum in the metric, compact: "41K", "$4.20", or for traffic "1.2 GB". */
-export function metricFormat(kind: MetricKind): (value: number) => string {
-  return kind === 'cost' ? usd : kind === 'traffic' ? traffic : count
+/**
+ * A sum in the metric, compact: "41K", "$4.20", or for traffic "1.2 GB"; counts in `unit`, else
+ * in the unit Settings > Usage sets.
+ */
+export function metricFormat(kind: MetricKind, unit?: TokenUnit): (value: number) => string {
+  if (kind === 'cost') return usd
+  if (kind === 'traffic') return traffic
+  return (value) => tokens(value, unit)
 }
 
 /** An amount in the metric, compact, and in words for screen readers. */
 export function useMetricText(kind: MetricKind) {
   const { t } = useTranslation('usage')
+  const tokenUnit = useTokenUnit()
   return useMemo(() => {
-    const short = metricFormat(kind)
+    const short = metricFormat(kind, tokenUnit)
     const unit = (value: number): string => {
-      const text = count(value)
+      const text = tokens(value, tokenUnit)
       if (kind === 'tokens') return t('units.tokens', { value: text })
       if (kind === 'cost') return usd(value)
       if (kind === 'traffic') return t('units.traffic', { value: traffic(value) })
@@ -81,7 +89,7 @@ export function useMetricText(kind: MetricKind) {
     }
     const sentence = (date: string, value: number): string =>
       kind === 'tokens'
-        ? t('trend.label', { date, tokens: count(value) })
+        ? t('trend.label', { date, tokens: tokens(value, tokenUnit) })
         : kind === 'cost'
           ? t('trend.labelCost', { date, cost: usd(value) })
           : t('trend.labelCount', { date, value: unit(value) })
@@ -94,13 +102,13 @@ export function useMetricText(kind: MetricKind) {
             : 'trend.agentCount',
         {
           agent: usageAgentName(agent),
-          tokens: count(value),
+          tokens: tokens(value, tokenUnit),
           cost: usd(value),
           value: unit(value),
         },
       )
     return { short, sentence, part }
-  }, [kind, t])
+  }, [kind, t, tokenUnit])
 }
 
 /** A share as a whole percentage: "21%". */

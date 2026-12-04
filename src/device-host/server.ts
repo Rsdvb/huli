@@ -64,6 +64,14 @@ export class PortServer {
     this.resting = true
   }
 
+  /**
+   * Whether a port of no window, as a paired device's, is open: its screen the host cannot tell is
+   * shown. Huli: every such port (`others`), the paired devices' among them.
+   */
+  get servesDevices(): boolean {
+    return this.others.size > 0
+  }
+
   attach(port: Port, windowId: number, device: PortDevice | null = null): void {
     const id = `${windowId}:${this.nextPort++}`
     this.ports.set(id, port)

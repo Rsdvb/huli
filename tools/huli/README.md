@@ -34,7 +34,6 @@ Code (kept small so upstream merges stay clean):
 
 | File                                                                                                                                                   | Change                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | ------------------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/agent-host/agents.ts`                                                                                                                             | Antigravity's limits are never read: Kettu stopped reading them (#3053), so nothing runs `agy -p /usage`, `/credits` or a hidden ACP session, and the one-press refresh Kite kept is gone with its reader                                                                                                                                                                                                                                                                                                   |
 | `src/shared/settings.ts`                                                                                                                               | defaults: cloud off, relay on (Huli Cloud's, used only with the cloud on and signed in), discoverable (the account's phones and browsers may ask to be added; the owner allows each)                                                                                                                                                                                                                                                                                                                        |
 | `src/remote-host/start.ts`, `src/shared/remote/relay.ts`                                                                                               | signed in to the relay, the host always sends its profile, so Huli Cloud registers it as the account's computer; `pairable: false` in it while it is not discoverable                                                                                                                                                                                                                                                                                                                                       |
 | `src/main/update-keys.json`, `src/main/update-sources.ts`, `src/shared/updates.ts`, `src/daemon/update.ts`                                             | updates come from Huli's own channel on Huli Cloud's host, signed with Huli's own release keys (kept off the repository); its path is a placeholder the build fills in (see Update channel), and a build without it has no updates; nothing else, GitHub included, is a source (`updater.ts`, `use-github-only.ts`)                                                                                                                                                                                         |
@@ -2784,25 +2783,29 @@ session's row from the sidebar onto the box, writes `@session:<short id>` as a c
 carries a `session` content ref, and the agent gets one line, in the host's language: 参考会话「X」:
 id …，用 read_session_history 读取. The host keeps each session's referenced sessions (`refs` on the
 record, the latest 50, from the user's own messages only), and `read_session_history` reads those
-wherever they are; an agent still cannot read a session the user never referenced. The phone's
+wherever they are. Since the 2026-12-04 merge Kettu's tools read any session on this computer
+(#3537), so the references only name the session to the agent. The phone's
 `@` list does the same, its box showing `@<title>`, and sent messages show the chip or a tile that
 opens the session.
 
 ### Reports of started sessions (回报直接插入当前回合)
 
-Upstream queues Kettu's report that a session an agent started ended its turn behind the caller's
-running turn, as an English user message. Kite (`deliverReport` in `src/agent-host/sessions.ts`)
-steers it into that turn where the agent steers, as a notice: `steer(..., { notice: true })`, which
+Kettu delivers a started session's report on its own inter-session channel, apart from the user's
+queue (#3232, so a paused queue never holds one). Kite (`deliverReport` in
+`src/agent-host/sessions.ts`) steers it from there into the running turn where the agent steers,
+as a notice: `steer(..., { notice: true })`, which
 Claude Code sends at priority `next`, folded in between the turn's steps as its own news of an ended
 background task is, while the user's own steering stays `now`, which stops the part that runs. A
 turn held on a blocking question or approval keeps it queued and takes it once answered
 (`stopWaiting`), or once a turn's prompt reached the agent; a report never skips a question
-(`skipQuestions` is the user's steering alone). A report the turn cannot take stays where it waits,
-and reports waiting together are one item, `from.reports` listing each turn (`queueReport`,
-`archiveStarted` takes one session's turn out of it). The stored queue keeps `from.ended` and
-`from.reports`. The thread shows a report as 「标题」的回合已结束 · 已告诉 Agent (desktop
-`ReportLine` in `entries/session-origin.tsx`, phone `ReportLine` in `entries/NoteEntries.tsx`), the
-queue as a 回报 row with 现在就告诉它 and 移除 only. The fake agent's `/delegate --count <1-3> --ask`
+(`skipQuestions` is the user's steering alone). Reports of this computer that go in together are
+one thread entry, `from.reports` listing each turn, while the agent reads Kettu's combined text;
+archiving a session takes its reports off the channel. A worker never reports, and a manager's turn
+never reports back to the worker its digest names. The thread shows a report as
+「标题」的回合已结束 · 已告诉 Agent (desktop `ReportLine` in `entries/session-origin.tsx`, phone
+`ReportLine` in `entries/NoteEntries.tsx`). Waiting reports are no longer rows of the composer's
+queue; a 回报 row with 现在就告诉它 and 移除 shows only for one an older version stored there. The
+fake agent's `/delegate --count <1-3> --ask`
 starts sessions and reads on; simulator flow `86-reports`.
 
 ### Long replies between sessions (长回复分段读取)
@@ -3339,7 +3342,7 @@ conflict, someone on a branch:
   `harnesses`.
 - `git grep` for Kettu's domain (`kettu` dot `sh`) must find no more lines than
   before: 185 after the 2026-11-23 merge and again after the 2026-11-24 and 2026-11-25 ones, 184
-  after the 2026-11-26 one and 185 after the 2026-11-28 and 2026-11-29 ones, its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
+  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29 and 2026-12-04 ones, its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
   Kettu's services points at Kite Cloud or stays off; a test that spells out its download service
   as a place of its own takes one of its own (`downloads.example`); Kettu's own Android download
   lines stay out of the READMEs.
@@ -3351,14 +3354,15 @@ conflict, someone on a branch:
   `agentPasswords`, …).
 - The thread database: Kite's schema 10 is `MEDIA`, so each of Kettu's migrations takes the next
   number up, and `SCHEMA_VERSION` with them (Kettu's 10–15 are Kite's 11–16: `ORIGINS`,
-  `SET_ASIDE`, `ARTIFACT_SEEN`, `TOKENS_APART`, `ARTIFACT_OWNER`, `ARTIFACT_COMMENT_SENT`), and so
-  does a test that builds a database at the version before one (`schemaAt(15)` for
-  `ARTIFACT_COMMENT_SENT`). Never renumber a
-  migration an installed Kite has run.
+  `SET_ASIDE`, `ARTIFACT_SEEN`, `TOKENS_APART`, `ARTIFACT_OWNER`, `ARTIFACT_COMMENT_SENT`; Kettu's
+  16 is Kite's 17, `AUTOFIX_WATCHES`), and so does a test that builds a database at the version
+  before one (`schemaAt(16)` for `AUTOFIX_WATCHES`). Never renumber a migration an installed Kite
+  has run.
 - The usage database: Kite's schema 4 is the image columns (`addImageColumns`), so a usage migration
   of Kettu's takes the next number up, and `SCHEMA_VERSION` with it (Kettu's 4, the cost column, is
-  Kite's 5, `UPGRADE_4`); `addImageColumns` and the cost upgrade each add only what is missing, so
-  a Kite 3 or 4 file and a Kettu 4 file all upgrade.
+  Kite's 5, `UPGRADE_4`, and its 5, Antigravity's placeholder models, Kite's 6); `addImageColumns`
+  and the cost upgrade each add only what is missing, so a Kite 3, 4 or 5 file and a Kettu 4 or 5
+  file all upgrade.
 - Code of Kettu's that lists the kinds of a union Kite extended drops Kite's: `coalescePatches`
   dropped Kite's `entry.remove` until it got its case. Read such switches in a merge's diff.
 
@@ -3624,6 +3628,60 @@ And as the 2026-11-29 merge settled it:
 - Thread database 16 (`ARTIFACT_COMMENT_SENT`), usage database 5. No new dependencies; an
   `@xterm/addon-webgl` patch came in.
 
+And as the 2026-12-04 merge settled it:
+
+- Session order: Kettu's sort modes (activity, created, name, custom) are the model, on the host
+  and in the sidebar; Kite's dragged order is the `custom` one, and a project or No project that
+  kept an order before sort modes reads as `custom` (`projectSessionSort`). `projects.orderSessions`
+  sets `custom` with the order, or `activity`. A project's rows list through `compareSidebarRows`,
+  which knows best-of-N rows, as `visibleOrder` does; the project menus have Kettu's Sort by, and
+  Kite's order items stay on session folders (`byGroupOrder`). Dragging is Kite's (to other
+  projects and computers, several rows at once, folders); Kettu's in-group drag
+  (`split/sidebar-reorder.ts`) is left out.
+- Reports of started sessions ride Kettu's inter-session channel (#3232), steered in as Kite's
+  notices and merged into one `ReportLine` (see Reports of started sessions). Kettu's
+  `read_session_history` reads any session on this computer (#3537), so Kite's referenced-sessions
+  limit went; `read_more` paging stays for this computer's sessions.
+- Remote restrictions (#3543): a paired device always gets terminals, and computer use is a host
+  section a paired device edits, but for `computerUse.elevated` and `allowForeground`, which only
+  the computer itself changes (`READ_ONLY_HOST_SETTING_KEYS`; a paired host's page shows the state).
+  A review demo device is still refused terminals, computer use, the browser, port forwards, SSH
+  servers and every new host method: `demo.ts` is an allow-list, and the daemon refuses its
+  `hosts.*` control calls to a demo.
+- Short pairing codes need Kettu's account service; Kite Cloud serves none, so
+  `SHORT_PAIRING` is false: nothing is created, redeemed or revoked, and the `remote:short-code-*`
+  IPC answers as unavailable. Delegated daemon sign-in (`delegateDaemon`, `revokeDaemon`) and the
+  client name sync stay unset, for the same reason.
+- Updates across computers (#3525): a daemon's self-update reads Kite's channel alone
+  (`releaseSources`), whatever the cloud switch or source says; a build without the channel's path
+  has no source and fails cleanly.
+- Bots' webhook entries need Kettu's connector service, so `WEBHOOK_CONNECTOR_URL` is null in
+  `host.ts`: the entries get no address and the connector's socket never opens. A channel needing
+  the connector says so on the Bot's settings page too (`bot-settings.tsx`).
+- Link previews (#3267) fetch pages from the host with Kite's user agent; commit avatars in the
+  branch graph come from Gravatar or GitHub (#3442). Neither reaches Kettu.
+- Antigravity's plan limits are read again, at Kettu's low frequency and behind its per-agent
+  switch (#3364); Kite's one-press refresh did not come back.
+- A sidebar row's hover card reads its outputs through Kettu's `use-hover-prefetch.ts` (220 ms
+  rest), and Kettu's code bar blurs only while it shows, so both of Kite's carried fixes went.
+- Power: one `IdleSleepBlocker` holds the assertion for sessions at work and routines (Settings ›
+  General's keep awake), Bot work and remote access's prevent sleep; Kite's `KeepAwake` went.
+- The composer tray (#3248 and on) is Kettu's; Kite's in-place sign-in sits above it, the upload
+  bar, handoff, traffic, profile and sandbox chips stay, and the elevated helper's Stop uses
+  `ks-tray-btn--danger`. Kite's queue error line went; the tray shows errors.
+- The board (#3261, #3264) is Kettu's redesign with Kite's workflow agents, background processes
+  and To background; Settings' loading states are Kettu's `LoadingDots` and `Skel` shapes.
+- ACP v2 (#3391): an agent's own prompt suggestions are left out, as Kite's suggestion engine has
+  no effect for them.
+- Kettu's MCP instructions: the problem reports' rule moved up, so a harness cutting past 4096
+  characters with Managed SSH or tiered tools on cuts a group's line, never a rule.
+- `app-icon.ts` uses Kite's app user model id; the hosted web client's favicon and touch icon are
+  Kite's (`tools/huli/brand/assets/desktop/src/renderer/src/assets`).
+- Kettu's daemon image (`docker.yml`) and issue labels (`issue-in-progress.yml`) run in
+  `KettuAI/Kettu` only; the issue templates keep Kite's, without Kettu's mobile repositories.
+- Thread database 17 (`AUTOFIX_WATCHES`), usage database 6. New dependencies, all Kettu's: Tiptap,
+  Univer, `exceljs`, `mammoth`, `pptxtojson`, `rxjs`, `ssh2` and `@agentclientprotocol/sdk` 2.12.0.
+
 ## Tests
 
 `pnpm test` passes on Linux, as CI runs it, and on Windows. It includes Huli Cloud's tests
@@ -3670,14 +3728,7 @@ one once upstream fixes the same thing:
 - `src/agent-host/files-watch.ts` (`isFolder`): on Windows a recursive watch's `change` of a folder
   the tree knows, which an entry inside it changing sends, refreshes nothing; the entry is judged
   on its own, so writes in `node_modules`, `.git` or an ignored folder no longer refresh the pane.
-- `features/files/change-badge.tsx` (U for untracked), `features/routines/routines.css` (the
-  state column's width).
-- `styles/globals.css` (`.block-frame-float`): a compact code block's copy bar blurs what is under
-  it only while it shows. Always on at opacity 0, that one backdrop filter made each frame of a
-  sidebar scroll redo the page's compositing (4 times the main thread's work over 300 rows).
-- `features/sidebar/use-outputs.ts` (`prefetchOutputsSoon`): a row reads its hover card's outputs
-  once the pointer rests on it for 150 ms, not on entering, which sent a host request for every
-  row a passing pointer crossed.
+- `features/files/change-badge.tsx` (U for untracked).
 - Tests made to pass on Windows: native paths, junctions, hosts and databases closed before their
   folders are removed, and more time for git and for writing many files (`vitest.config.mts` raises
   the defaults on Windows only).

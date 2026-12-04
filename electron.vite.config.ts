@@ -5,6 +5,7 @@ import tailwindcss from '@tailwindcss/vite'
 import { cn } from 'cn/vite'
 import { pageRuntime } from './tools/build/page-runtime'
 import { pdfjsData } from './tools/build/pdfjs-data'
+import { ssh2PureJs } from './tools/build/ssh2-pure-js'
 import { thirdPartyNotices } from './tools/build/third-party-notices'
 import { devBrand } from './tools/huli/dev-brand.mjs'
 
@@ -18,7 +19,7 @@ const brand = (): ReturnType<typeof devBrand> => devBrand(resolve('.'))
 export default defineConfig({
   main: {
     resolve: { alias: sharedAlias },
-    plugins: [notices(), runtime(), brand()],
+    plugins: [ssh2PureJs(), notices(), runtime(), brand()],
     build: {
       rolldownOptions: {
         // V8 keeps a file's text, which main, each host and each worker hold for as long as they

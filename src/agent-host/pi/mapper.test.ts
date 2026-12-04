@@ -3,6 +3,7 @@
 
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { cacheHitOf } from '@shared/prompt-cache'
 import {
   applyPatches,
   threadEntries,
@@ -25,6 +26,7 @@ import {
   activeBranch,
   forkEntry,
   mcpTool,
+  piLastRequest,
   rewindEntry,
   SessionMapper,
   TIMESTAMP_REF_PREFIX,
@@ -133,6 +135,21 @@ describe('a reply', () => {
       },
     ])
     expect(thread.session.usage).toMatchObject({ used: 3216, size: 1_000_000 })
+    expect(thread.session.lastRequest).toEqual({
+      at: 1_040,
+      input: 2956,
+      cacheRead: 256,
+      cacheWrite: 0,
+      output: 4,
+      ms: 3217,
+    })
+    expect(cacheHitOf(thread.session.lastRequest)).toMatchObject({
+      cacheRead: 256,
+      cacheWrite: 0,
+      uncachedInput: 2956,
+      totalInput: 3212,
+      share: 256 / 3212,
+    })
     expect(effects).toEqual([{ kind: 'request', cache: { read: 256, written: 0 } }])
   })
 
@@ -493,19 +510,187 @@ describe('the usage', () => {
       cost: { amount: 0.0123, currency: 'USD' },
       tokens: null,
     })
-    // Right after a compaction pi has no count yet, and the last one stays.
+    // Right after a compaction pi reports null tokens, so usage enters pending until the next reply.
     const after = mapper.stats(
       { contextUsage: { tokens: null, contextWindow: 512_000, percent: null } },
       ctx(),
     )
-    expect(applyPatches(thread, after!.patches).session.usage).toMatchObject({ used: 6291 })
+    const afterCompaction = applyPatches(thread, after!.patches).session.usage
+    expect(afterCompaction).toMatchObject({ used: 0, size: 512_000, pending: true })
+    expect(afterCompaction?.cache).toBeUndefined()
+
+    // compaction_end also marks existing usage pending and clears lastRequest immediately.
+    const compactionOut = run([
+      { type: 'compaction_start', reason: 'manual' },
+      { type: 'compaction_end', reason: 'manual', result: { summary: 'Earlier.' } },
+    ])
+    expect(compactionOut.thread.session.lastRequest).toBeNull()
+    const mapperWithUsage = new SessionMapper('/repo')
+    let t2 = applyPatches(
+      thread,
+      mapperWithUsage.stats(
+        { cost: 0.05, contextUsage: { tokens: 120_000, contextWindow: 200_000, percent: 60 } },
+        ctx(),
+      )!.patches,
+    )
+    const endPatches = mapperWithUsage.event(
+      { type: 'compaction_end', reason: 'manual', result: { summary: 'Compacted.' } },
+      { ...ctx(), thread: t2 },
+    )!.patches
+    t2 = applyPatches(t2, endPatches)
+    expect(t2.session.usage).toMatchObject({ used: 0, size: 200_000, pending: true })
+    expect(t2.session.lastRequest).toBeNull()
+
+    // Fallback stats() transition to pending (null tokens with prior positive usage) also clears lastRequest.
+    const mapperFallback = new SessionMapper('/repo')
+    const withLastReq = applyPatches(thread, [
+      ...mapperFallback.stats(
+        { contextUsage: { tokens: 120_000, contextWindow: 200_000, percent: 60 } },
+        ctx(),
+      )!.patches,
+      {
+        op: 'session.update',
+        changes: {
+          lastRequest: {
+            at: 1_000,
+            input: 1_000,
+            cacheRead: 9_000,
+            cacheWrite: null,
+            output: 100,
+            ms: 500,
+          },
+        },
+      },
+    ])
+    const fallbackOut = mapperFallback.stats(
+      { contextUsage: { tokens: null, contextWindow: 200_000, percent: null } },
+      { ...ctx(), thread: withLastReq },
+    )
+    const fallbackState = applyPatches(withLastReq, fallbackOut!.patches)
+    expect(fallbackState.session.usage).toMatchObject({ used: 0, size: 200_000, pending: true })
+    expect(fallbackState.session.lastRequest).toBeNull()
     expect(mapper.stats({}, ctx())).toBeNull()
+  })
+
+  it('records lastRequest cache hit metrics for live Pi replies and skips aborted or errored ones', () => {
+    const thinkingRun = run(thinking)
+    expect(thinkingRun.thread.session.lastRequest).toEqual({
+      at: 1_040,
+      input: 241,
+      cacheRead: 6016,
+      cacheWrite: 0,
+      output: 19,
+      ms: 3606,
+    })
+    expect(cacheHitOf(thinkingRun.thread.session.lastRequest)).toMatchObject({
+      cacheRead: 6016,
+      cacheWrite: 0,
+      uncachedInput: 241,
+      totalInput: 6257,
+      share: 6016 / 6257,
+    })
+
+    // Cache write counts in totalInput for hit-share calculation (Anthropic-style usage).
+    const writeRun = run([
+      { type: 'message_start', message: { role: 'assistant', timestamp: 2_000 } },
+      {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Done' }],
+          stopReason: 'stop',
+          usage: {
+            input: 200,
+            output: 100,
+            cacheRead: 8_000,
+            cacheWrite: 1_800,
+            totalTokens: 10_100,
+          },
+        },
+      },
+    ])
+    expect(writeRun.thread.session.lastRequest).toEqual({
+      at: 1_000,
+      input: 200,
+      cacheRead: 8_000,
+      cacheWrite: 1_800,
+      output: 100,
+      ms: 10,
+    })
+    expect(cacheHitOf(writeRun.thread.session.lastRequest)).toMatchObject({
+      cacheRead: 8_000,
+      cacheWrite: 1_800,
+      uncachedInput: 200,
+      totalInput: 10_000,
+      share: 0.8,
+    })
+
+    // Cold cache (cacheRead = 0) reports 0% hit; omitted cacheRead stays null (no fabricated 0%).
+    const omittedCache = piLastRequest(
+      {
+        role: 'assistant',
+        stopReason: 'stop',
+        usage: { input: 1_000, output: 50, totalTokens: 1_050 } as never,
+      },
+      5_000,
+      400,
+    )
+    expect(omittedCache).toEqual({
+      at: 5_000,
+      input: 1_000,
+      cacheRead: null,
+      cacheWrite: null,
+      output: 50,
+      ms: 400,
+    })
+    expect(cacheHitOf(omittedCache)).toBeNull()
+
+    // Aborted and errored replies never overwrite an existing lastRequest.
+    const abortRun = run(abort)
+    expect(abortRun.thread.session.lastRequest).toMatchObject({
+      input: 143,
+      cacheRead: 6016,
+      cacheWrite: 0,
+      output: 24,
+      ms: 2287,
+    })
+    expect(run(failed).thread.session.lastRequest).toBeUndefined()
+
+    // Cancelling turns do not overwrite lastRequest.
+    const mapper = new SessionMapper(CWD)
+    const cancellingOut = mapper.event(
+      {
+        type: 'message_end',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'partial' }],
+          stopReason: 'stop',
+          usage: {
+            input: 500,
+            output: 20,
+            cacheRead: 1_500,
+            cacheWrite: 0,
+            totalTokens: 2_020,
+          },
+        },
+      },
+      {
+        thread: fresh(),
+        replaying: false,
+        cancelling: true,
+        scope: newTurnScope(),
+        now: 2_000,
+        nextId: () => 'e:1',
+        sessionIdFor: () => null,
+      },
+    )
+    expect(applyPatches(fresh(), cancellingOut!.patches).session.lastRequest).toBeUndefined()
   })
 })
 
 describe('a replay of stored entries', () => {
   const branch = activeBranch(stored.entries as PiEntry[], stored.leafId)
-  const { entries, effects } = run(branch, { replaying: true })
+  const { entries, effects, thread } = run(branch, { replaying: true })
 
   it('shows the prompts, replies and calls of the active branch, in order', () => {
     expect(rows(entries)).toEqual([
@@ -535,6 +720,21 @@ describe('a replay of stored entries', () => {
       streaming: false,
     })
     expect(effects.some((effect) => effect.kind === 'request')).toBe(false)
+    expect(thread.session.lastRequest).toEqual({
+      at: 1795102924624,
+      input: 135,
+      cacheRead: 3456,
+      cacheWrite: 0,
+      output: 44,
+      ms: 2159,
+    })
+    expect(cacheHitOf(thread.session.lastRequest)).toMatchObject({
+      cacheRead: 3456,
+      cacheWrite: 0,
+      uncachedInput: 135,
+      totalInput: 3591,
+      share: 3456 / 3591,
+    })
   })
 
   it('keeps an edit as its patch and a result as its call', () => {
@@ -656,6 +856,53 @@ describe('a replay of stored entries', () => {
       { kind: 'tool', toolKind: 'execute', title: 'ls', status: 'completed' },
     ])
     expect(effects).toEqual([{ kind: 'title', title: 'Named' }])
+  })
+
+  it('marks replayed usage pending when stored history ends with a compaction entry', () => {
+    const mapper = new SessionMapper(CWD)
+    mapper.setContextWindow(200_000)
+    const entries: PiEntry[] = [
+      {
+        type: 'message',
+        id: 'a1',
+        parentId: null,
+        timestamp: '2026-11-30T10:00:00Z',
+        message: {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Before compact' }],
+          usage: {
+            input: 50_000,
+            output: 100,
+            cacheRead: 100_000,
+            cacheWrite: 0,
+            totalTokens: 150_100,
+          },
+        },
+      },
+      {
+        type: 'compaction',
+        id: 'c1',
+        parentId: 'a1',
+        summary: 'Compacted context',
+        firstKeptEntryId: 'a1',
+      },
+    ]
+    const out = run(entries, { replaying: true })
+    expect(out.entries.some((entry) => entry.kind === 'compaction')).toBe(true)
+    const manualThread = entries.reduce((acc, entry, idx) => {
+      const res = mapper.entry(entry, {
+        thread: acc,
+        replaying: true,
+        cancelling: false,
+        scope: newTurnScope(),
+        now: 1_000 + idx,
+        nextId: () => `e:${idx}`,
+        sessionIdFor: () => null,
+      })
+      return res ? applyPatches(acc, res.patches) : acc
+    }, fresh())
+    expect(manualThread.session.usage).toMatchObject({ used: 0, size: 200_000, pending: true })
+    expect(manualThread.session.lastRequest).toBeNull()
   })
 })
 

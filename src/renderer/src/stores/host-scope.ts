@@ -5,6 +5,7 @@
 
 import { createContext, useContext } from 'react'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
+import { useShallow } from 'zustand/react/shallow'
 import type { HostEvent } from '@shared/agent-host'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import type { GitTools } from '@shared/git'
@@ -33,7 +34,7 @@ import {
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
-import type { HarnessId } from '@shared/thread'
+import type { AgentId, HarnessId } from '@shared/thread'
 import type { UsageStatus } from '@shared/usage'
 import { copyPath } from '@renderer/lib/copy-path'
 import { host, hostAt, type HostRequest } from '@renderer/lib/host'
@@ -57,16 +58,20 @@ import { createMcpStore, useMcpStore, type McpStoreHook } from './mcp'
 import { useRemoteStore, type RemoteStore } from './remote'
 import { useSettingsStore, type SettingsStore } from './settings'
 import { createSharing, localSharing, type Sharing } from './sharing'
+import { receiveSshLeases, receiveSshVault } from './ssh-vault'
 import { useUsageStore } from './usage'
 import { useWebHostStore } from './web-host'
 
 /** What the host sections ask of their host beyond its agent host. */
 export interface ScopeApi {
-  settings: Pick<KettuApi['settings'], 'addAgent' | 'renameAgent' | 'setAgentColor' | 'removeAgent'>
+  settings: Pick<
+    KettuApi['settings'],
+    'addAgent' | 'renameAgent' | 'setAgentColor' | 'setAgentSharedConfig' | 'removeAgent'
+  >
   remote: KettuApi['remote']
   dialogs: Pick<
     KettuApi['dialogs'],
-    'chooseAgentFolder' | 'chooseAgentBinary' | 'chooseShell' | 'openProject'
+    'chooseAgentFolder' | 'chooseTokenFile' | 'chooseAgentBinary' | 'chooseShell' | 'openProject'
   >
   /** Shows a file of the host in this computer's file manager, or copies a path it cannot show. */
   showItem(path: string): Promise<void>
@@ -85,6 +90,8 @@ export interface ScopeApi {
   setAgentEnv: KettuApi['marketplace']['setAgentEnv']
   /** Huli: the host's API provider profiles; their keys are never read back. */
   profiles: KettuApi['profiles']
+  /** Host-local Managed SSH Servers vault, shared credentials, import and audit log. */
+  sshVault: KettuApi['sshVault']
 }
 
 /** A store the host sections only read. */
@@ -183,6 +190,9 @@ export const LOCAL_SCOPE: HostScope = {
       remove: (agentId, profileId) => window.kettu.profiles.remove(agentId, profileId),
       setDefault: (agentId, profileId) => window.kettu.profiles.setDefault(agentId, profileId),
     },
+    get sshVault() {
+      return window.kettu.sshVault
+    },
   },
   useSettingsStore,
   useAgentsStore,
@@ -216,15 +226,37 @@ interface OtherScope {
 
 const scopes = new Map<string, OtherScope>()
 
-/** The scope of another host this computer connects to, made the first time it is asked for. */
-export function hostScope(hostId: string): HostScope {
+/** The scope of another host if already initialized, without triggering remote loads during render. */
+export function cachedHostScopeOf(hostId: string): HostScope | null {
+  return scopes.get(hostId)?.scope ?? null
+}
+
+function ensureScope(hostId: string): OtherScope {
   let other = scopes.get(hostId)
   if (!other) {
     other = createScope(hostId)
     scopes.set(hostId, other)
     void load(other)
   }
-  return other.scope
+  return other
+}
+
+/** Subscribes to another host's `HostInfo`, initializing its remote scope if needed. */
+export function subscribeHostInfo(
+  hostId: string,
+  listener: (info: HostInfo | null) => void,
+): () => void {
+  const other = ensureScope(hostId)
+  const off = other.info.subscribe((state) => listener(state.info))
+  if (other.info.getState().info !== null) {
+    void Promise.resolve().then(() => listener(other.info.getState().info))
+  }
+  return off
+}
+
+/** The scope of another host this computer connects to, made the first time it is asked for. */
+export function hostScope(hostId: string): HostScope {
+  return ensureScope(hostId).scope
 }
 
 /**
@@ -234,6 +266,43 @@ export function hostScope(hostId: string): HostScope {
 export function useHostCloudOff(hostId: string | null): boolean {
   const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
   return scope.useSettingsStore((s) => !s.settings.cloud.enabled)
+}
+
+/**
+ * Reads a host's currently cached settings without creating a new remote scope on demand.
+ * Returns `loaded: false` when a remote host's scope has not been initialized yet.
+ */
+export function cachedHostSettingsStateOf(hostId: string | null): {
+  settings: SettingsFile
+  loaded: boolean
+} {
+  if (hostId === null) {
+    const state = LOCAL_SCOPE.useSettingsStore.getState()
+    return { settings: state.settings, loaded: state.loaded }
+  }
+  const other = scopes.get(hostId)
+  if (!other) return { settings: DEFAULT_SETTINGS, loaded: false }
+  const state = other.scope.useSettingsStore.getState()
+  return { settings: state.settings, loaded: state.loaded }
+}
+
+/** Reactive read of a target host's configured `defaultAgent` and whether it is disabled. */
+export function useHostDefaultAgent(hostId: string | null): {
+  defaultAgent: AgentId | null
+  loaded: boolean
+  disabled: boolean
+} {
+  const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
+  return scope.useSettingsStore(
+    useShallow((s) => {
+      const defaultAgent = s.settings.general.defaultAgent
+      return {
+        defaultAgent,
+        loaded: s.loaded,
+        disabled: defaultAgent !== null && s.settings.disabledAgents.includes(defaultAgent),
+      }
+    }),
+  )
 }
 
 /** One of another host's events, for its scope, if Settings has shown it. */
@@ -284,6 +353,9 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
     case 'plugins.changed':
       marketPluginsChanged(other.scope.useMarketplaceStore)
       break
+    case 'ssh.leases':
+      receiveSshLeases(hostId, event.leases)
+      break
   }
 }
 
@@ -300,6 +372,8 @@ function adminEvent(other: OtherScope, event: HostAdminEvent): void {
     other.scope.sharing.useSharingStore.setState({ status: event.status })
   } else if (event.type === 'diagnostics.changed') {
     other.diagnostics.setState({ status: event.status })
+  } else if (event.type === 'sshVault.changed') {
+    receiveSshVault(other.scope.hostId, event.snapshot)
   }
   for (const listener of other.adminListeners) listener(event)
 }
@@ -491,6 +565,9 @@ function createScope(hostId: string): OtherScope {
     closePairing: (codeId) => done(admin('remote.closePairing', { codeId })),
     answerPairing: (codeId, add, name) =>
       done(admin('remote.answerPairing', { codeId, add, name })),
+    createShortCode: (link, expiresAt) => window.kettu.remote.createShortCode(link, expiresAt),
+    redeemShortCode: (code) => window.kettu.remote.redeemShortCode(code),
+    revokeShortCode: (code) => window.kettu.remote.revokeShortCode(code),
     pendingDiscovery: () => admin('remote.pendingDiscovery'),
     answerDiscovery: (requestId, add, name) =>
       admin('remote.answerDiscovery', { requestId, add, name }),
@@ -541,16 +618,24 @@ function createScope(hostId: string): OtherScope {
     request,
     api: {
       settings: {
-        addAgent: (harnessId, name, folder) =>
-          admin('settings.addAgent', { harnessId, name, folder }),
+        addAgent: (harnessId, name, folder, options) =>
+          admin('settings.addAgent', {
+            harnessId,
+            name,
+            folder,
+            ...(options?.sharedConfig !== undefined ? { sharedConfig: options.sharedConfig } : {}),
+          }),
         renameAgent: (agentId, name) => done(admin('settings.renameAgent', { agentId, name })),
         setAgentColor: (agentId, color) =>
           done(admin('settings.setAgentColor', { agentId, color })),
+        setAgentSharedConfig: (agentId, sharedConfig) =>
+          done(admin('settings.setAgentSharedConfig', { agentId, sharedConfig })),
         removeAgent: (agentId, trash) => done(admin('settings.removeAgent', { agentId, trash })),
       },
       remote: remoteApi,
       dialogs: {
         chooseAgentFolder: () => askPath('agentFolder', null),
+        chooseTokenFile: () => window.kettu.dialogs.chooseTokenFile(),
         openProject: () => askPath('project', null),
         chooseAgentBinary: (harnessId: HarnessId) =>
           askPath(
@@ -591,6 +676,22 @@ function createScope(hostId: string): OtherScope {
         save: (draft) => admin('profiles.save', { draft }),
         remove: (agentId, profileId) => admin('profiles.remove', { agentId, profileId }),
         setDefault: (agentId, profileId) => admin('profiles.setDefault', { agentId, profileId }),
+      },
+      sshVault: {
+        get: () => admin('sshVault.get'),
+        setEnabled: (enabled) => admin('sshVault.setEnabled', { enabled }),
+        upsertServer: (input) => admin('sshVault.upsertServer', { input }),
+        bulkUpdateServers: (ids, patch) => admin('sshVault.bulkUpdateServers', { ids, patch }),
+        deleteServers: (ids) => admin('sshVault.deleteServers', { ids }),
+        trustHostKeys: (entries) => admin('sshVault.trustHostKeys', { entries }),
+        upsertCredential: (input) => admin('sshVault.upsertCredential', { input }),
+        deleteCredential: (id) => admin('sshVault.deleteCredential', { id }),
+        discoverConfig: () => admin('sshVault.discoverConfig'),
+        importServers: (candidates, options) =>
+          admin('sshVault.importServers', { candidates, options }),
+        queryAudit: (query) => admin('sshVault.queryAudit', { query }),
+        exportAudit: () => admin('sshVault.exportAudit'),
+        onChanged: (listener) => listen('sshVault.changed', (event) => listener(event.snapshot)),
       },
     },
     useSettingsStore: settings,

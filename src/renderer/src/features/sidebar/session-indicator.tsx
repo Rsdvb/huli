@@ -1,4 +1,9 @@
-import { Alert02Icon, Clock01Icon, HourglassIcon } from '@hugeicons/core-free-icons'
+import {
+  Alert02Icon,
+  AlertCircleIcon,
+  Clock01Icon,
+  HourglassIcon,
+} from '@hugeicons/core-free-icons'
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import type { KnownExpiry } from '@shared/prompt-cache'
@@ -11,9 +16,9 @@ import { WaitingCount } from './waiting-mark'
 
 /**
  * One status per row, by priority: waiting for you, a turn that may be stuck, paused at the plan
- * limit, error, running (the turn's nine dots), running on in the background, starting, prompt
- * cache expiring, unread (App Shell's blue dot). Its 16 px slot stays when there is none, so a
- * status appearing never moves the title.
+ * limit, error, running (the turn's nine dots), interrupted by restart, running on in the
+ * background, starting, prompt cache expiring, unread (App Shell's blue dot). Its 16 px slot stays
+ * when there is none, so a status appearing never moves the title.
  */
 export function SessionIndicator({
   status,
@@ -69,6 +74,13 @@ export function SessionIndicator({
         <TurnDots phase="working" />
       </span>
     )
+  } else if (status.interrupted) {
+    const text = label ?? t('indicator.interrupted')
+    mark = (
+      <span role="img" aria-label={text} title={text} className="grid text-warning">
+        <Glyph icon={AlertCircleIcon} size={14} />
+      </span>
+    )
   } else if (status.background) {
     const text =
       label ??
@@ -103,6 +115,7 @@ export function SessionIndicator({
 
   return (
     <span
+      data-empty={mark === null ? '' : undefined}
       className={cn(
         'ml-auto grid size-4 shrink-0 place-items-center transition-opacity duration-(--duration-fast)',
         className,
@@ -115,7 +128,7 @@ export function SessionIndicator({
 
 /**
  * What a row shows after its caret. On plain rows this fades out under the hover tools through a
- * mask; on badged rows its end slot expands on hover so badges slide clear of the tools
+ * static mask; on badged rows its end slot swaps on hover so badges clear the tools
  * (styles/affect.css).
  */
 export function RowBody({ children }: { children: ReactNode }) {
@@ -130,9 +143,12 @@ export function RowBody({ children }: { children: ReactNode }) {
  * The end of a row: its host and status. A project's row keeps the room of its tools here, so they
  * show in its place without moving what comes before.
  */
-export function RowEnd({ children }: { children: ReactNode }) {
+export function RowEnd({ children, empty = false }: { children: ReactNode; empty?: boolean }) {
   return (
-    <span className="kettu-row-end ml-auto flex shrink-0 items-center justify-end gap-2 transition-opacity duration-(--duration-fast)">
+    <span
+      data-empty={empty ? '' : undefined}
+      className="kettu-row-end ml-auto flex shrink-0 items-center justify-end gap-2 transition-opacity duration-(--duration-fast)"
+    >
       {children}
     </span>
   )

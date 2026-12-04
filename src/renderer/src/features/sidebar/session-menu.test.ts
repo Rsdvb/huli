@@ -5,17 +5,21 @@ import type { SessionSummary } from '@shared/agent-host'
 
 interface RecordedMenuItem {
   text: string
-  onClick?: () => void
+  disabled?: boolean
+  onClick?: (event?: { detail?: number; preventBaseUIHandler?: () => void }) => void
 }
 
 const recordedItems: RecordedMenuItem[] = []
 const recordedDialogActions: RecordedMenuItem[] = []
+const hostMock = vi.fn().mockResolvedValue(undefined)
 const toastMock = vi.fn()
 const writeTextMock = vi.fn<(text: string) => Promise<void>>()
 const deleteSessionMock = vi.fn()
+const regenerateSessionTitleMock = vi.fn()
 const dissolveRowsMock = vi.fn()
 const markReturningMock = vi.fn()
 let sessionsById: Record<string, SessionSummary> = {}
+let regeneratingTitles: Record<string, true> = {}
 
 function collectText(node: ReactNode): string {
   return Children.toArray(node)
@@ -51,9 +55,17 @@ vi.mock('@renderer/components/ui/dropdown-menu', () => ({
     createElement('div', { role: 'menuitemcheckbox' }, children),
   DropdownMenuGroup: ({ children }: { children?: ReactNode }) =>
     createElement('div', { role: 'group' }, children),
-  DropdownMenuItem: ({ children, onClick }: { children?: ReactNode; onClick?: () => void }) => {
-    recordedItems.push({ text: collectText(children), onClick })
-    return createElement('button', { type: 'button' }, children)
+  DropdownMenuItem: ({
+    children,
+    disabled,
+    onClick,
+  }: {
+    children?: ReactNode
+    disabled?: boolean
+    onClick?: () => void
+  }) => {
+    recordedItems.push({ text: collectText(children), disabled, onClick })
+    return createElement('button', { type: 'button', disabled }, children)
   },
   DropdownMenuLabel: ({ children }: { children?: ReactNode }) =>
     createElement('div', null, children),
@@ -127,9 +139,14 @@ vi.mock('@renderer/features/session/open-link', () => ({
   sessionLinkProps: () => ({}),
 }))
 
+vi.mock('@renderer/features/session/turn-dots', () => ({
+  TurnDots: ({ phase }: { phase: string }) =>
+    createElement('span', { 'data-turn-dots': '', 'data-phase': phase }),
+}))
+
 vi.mock('@renderer/features/shell/glyph', () => ({
   Glyph: () => null,
-  MenuGlyph: () => null,
+  MenuGlyph: ({ icon }: { icon: string }) => createElement('span', { 'data-menu-glyph': icon }),
 }))
 
 vi.mock('@renderer/features/split/layout', () => ({
@@ -168,6 +185,7 @@ vi.mock('@renderer/app/actions', () => ({
   markSessionUnread: vi.fn(),
   muteSession: vi.fn(),
   pinSession: vi.fn(),
+  regenerateSessionTitle: (...args: unknown[]) => regenerateSessionTitleMock(...args),
   renameSession: vi.fn(),
   treeIds: (sessionId: string) => {
     const out = [sessionId]
@@ -187,7 +205,7 @@ vi.mock('@renderer/app/actions', () => ({
 
 vi.mock('@renderer/lib/host', () => ({
   errorMessage: (error: unknown) => (error instanceof Error ? error.message : String(error)),
-  host: vi.fn(),
+  host: (...args: unknown[]) => hostMock(...args),
 }))
 
 vi.mock('@renderer/lib/i18n', () => ({
@@ -229,9 +247,13 @@ vi.mock('@renderer/stores/sessions', () => ({
   listedSubSessions: () => [],
   sessionTitle: (summary: SessionSummary) => summary.title ?? summary.id,
   useSessionsStore: Object.assign(
-    <T>(selector: (state: { byId: Record<string, SessionSummary> }) => T) =>
-      selector({ byId: sessionsById }),
-    { getState: () => ({ byId: sessionsById }) },
+    <T>(
+      selector: (state: {
+        byId: Record<string, SessionSummary>
+        regeneratingTitles: Record<string, true>
+      }) => T,
+    ) => selector({ byId: sessionsById, regeneratingTitles }),
+    { getState: () => ({ byId: sessionsById, regeneratingTitles }) },
   ),
 }))
 
@@ -369,6 +391,7 @@ beforeEach(() => {
   recordedItems.length = 0
   recordedDialogActions.length = 0
   sessionsById = {}
+  hostMock.mockReset().mockResolvedValue(undefined)
   toastMock.mockReset()
   writeTextMock.mockReset().mockResolvedValue(undefined)
   deleteSessionMock.mockReset().mockResolvedValue(undefined)
@@ -520,5 +543,91 @@ describe('DeleteSessionDialog delete flow', () => {
     expect(markReturningMock).toHaveBeenCalledWith(['parent-1', 'child-1'])
     expect(restoreMock).toHaveBeenCalledWith(['parent-1', 'child-1'])
     expect(toastMock).toHaveBeenCalledWith('Delete failed')
+  })
+})
+
+describe('SessionMenuItems destructive stop activation guard (#3398)', () => {
+  it('ignores rapid pointer activation immediately after opening while allowing keyboard accelerators', async () => {
+    const { SessionMenuItems } = await import('./session-menu')
+    const summary = fakeSession({ id: 'running-1', status: 'running' })
+
+    renderToStaticMarkup(
+      createElement(SessionMenuItems, {
+        summary,
+        place: 'row',
+        onRename: () => undefined,
+        onNewSubSession: () => undefined,
+        onDelete: () => undefined,
+      }),
+    )
+
+    const stopItem = recordedItems.find((item) => item.text.startsWith('row.stop'))
+    expect(stopItem).toBeDefined()
+
+    const preventBaseUIHandler = vi.fn()
+    stopItem!.onClick?.({ detail: 1, preventBaseUIHandler })
+    expect(hostMock).not.toHaveBeenCalled()
+    expect(preventBaseUIHandler).toHaveBeenCalledTimes(1)
+
+    stopItem!.onClick?.({ detail: 0 })
+    expect(hostMock).toHaveBeenCalledWith('sessions.cancel', { sessionId: 'running-1' })
+  })
+})
+
+describe('SessionMenuItems regenerateTitle action (#3827)', () => {
+  beforeEach(() => {
+    recordedItems.length = 0
+    regeneratingTitles = {}
+    regenerateSessionTitleMock.mockReset()
+    toastMock.mockReset()
+  })
+
+  it('renders SparklesIcon right below Rename, triggers regenerateSessionTitle, and toasts on error', async () => {
+    const { SessionMenuItems } = await import('./session-menu')
+    const summary = fakeSession({ id: 'sess-regen', title: 'Old title' })
+    regenerateSessionTitleMock.mockRejectedValueOnce(new Error('No light model configured'))
+
+    const html = renderToStaticMarkup(
+      createElement(SessionMenuItems, {
+        summary,
+        place: 'more',
+        onRename: () => undefined,
+        onNewSubSession: () => undefined,
+        onDelete: () => undefined,
+      }),
+    )
+
+    expect(html).toContain('data-menu-glyph="SparklesIcon"')
+    const renameIdx = recordedItems.findIndex((item) => item.text.startsWith('row.rename'))
+    const regenIdx = recordedItems.findIndex((item) => item.text === 'row.regenerateTitle')
+    expect(renameIdx).toBeGreaterThanOrEqual(0)
+    expect(regenIdx).toBe(renameIdx + 1)
+    expect(recordedItems[regenIdx]?.disabled).toBe(false)
+
+    recordedItems[regenIdx]!.onClick?.()
+    await flushPromises()
+    expect(regenerateSessionTitleMock).toHaveBeenCalledWith('sess-regen')
+    expect(toastMock).toHaveBeenCalledWith('No light model configured')
+  })
+
+  it('disables the item and renders 3x3 TurnDots while title regeneration is in flight', async () => {
+    const { SessionMenuItems } = await import('./session-menu')
+    const summary = fakeSession({ id: 'sess-regen-busy', title: 'Old title' })
+    regeneratingTitles = { 'sess-regen-busy': true }
+
+    const html = renderToStaticMarkup(
+      createElement(SessionMenuItems, {
+        summary,
+        place: 'row',
+        onRename: () => undefined,
+        onNewSubSession: () => undefined,
+        onDelete: () => undefined,
+      }),
+    )
+
+    expect(html).toContain('data-turn-dots=""')
+    expect(html).not.toContain('animate-spin')
+    const regenItem = recordedItems.find((item) => item.text === 'row.regeneratingTitle')
+    expect(regenItem?.disabled).toBe(true)
   })
 })

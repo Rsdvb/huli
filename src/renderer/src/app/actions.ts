@@ -32,6 +32,11 @@ import {
   splitBrowserAnnotationsPrompt,
 } from '@renderer/features/session/composer/browser-annotations'
 import {
+  draftQuotes,
+  serializeComposerQuotes,
+  setDraftQuotes,
+} from '@renderer/features/session/composer/draft-quotes'
+import {
   attachmentContent,
   contentAttachments,
   dropAttachments,
@@ -41,13 +46,22 @@ import {
 } from '@renderer/features/session/composer/attachments'
 import { loadMarkdown, preloadRenderers } from '@renderer/features/session/markdown/preload'
 import { toast } from '@renderer/components/ui/toast'
-import { errorCode, errorMessage, forgetSessionHost, host, hostAt } from '@renderer/lib/host'
+import {
+  errorCode,
+  errorMessage,
+  forgetSessionHost,
+  host,
+  hostAt,
+  sessionHost,
+} from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import { sessionStarted } from '@renderer/features/session/new-session/prepared'
 import { clearManagerDraft, managerStart } from '@renderer/features/manager/draft'
 import { roleStarted } from '@renderer/features/session/new-session/role-choice'
 import { clearPicks, type OptionValues } from '@renderer/stores/agent-options'
+import { useAgentsStore } from '@renderer/stores/agents'
 import {
   draftAttachments,
   setDraftAttachments,
@@ -67,7 +81,6 @@ import {
   sessionArchived,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { useSettingsStore } from '@renderer/stores/settings'
 import { allowsTerminal, useHostsStore } from '@renderer/stores/hosts'
 import {
   assignTerminals,
@@ -99,6 +112,8 @@ export interface PendingSession {
   /** The pane that showed New session and shows the session, wherever the focus goes. */
   paneId: string
   agentId: AgentId
+  /** The host the session is being created on (null for this computer). */
+  hostId?: string | null
   projectPath: string | null // null: No project, whose folder the host makes
   parentId: string | null
   /** The first message, from the New session screen, sent once the session exists. */
@@ -111,6 +126,8 @@ export interface PendingSession {
   sandbox?: SandboxChoice
   /** The role New session chose, by its reference. */
   role?: string
+  /** Wall-clock timestamp when creation started, for the elapsed timer. */
+  startedAt: number
   error: { message: string; code: string | null } | null
 }
 
@@ -144,32 +161,56 @@ export async function openProjectDialog(): Promise<void> {
  * The New session screen, with the default agent, in the given project or the selected one; with
  * No project when asked, or when the selected folder is a scratch session's.
  */
-export function newSession(projectPath: string | null = null, noProject = false): void {
-  openNewSession(...newSessionStart(projectPath, noProject))
+export function newSession(
+  projectPath: string | null = null,
+  noProject = false,
+  hostId?: string | null,
+): void {
+  openNewSession(...newSessionStart(projectPath, noProject, hostId))
 }
 
 /**
  * New session as `newSession` opens it, in place of what the main area showed, such as a session
  * that went; Settings stays as it is.
  */
-export function newSessionInPlace(projectPath: string | null = null, noProject = false): void {
-  placeNewSession(...newSessionStart(projectPath, noProject))
+export function newSessionInPlace(
+  projectPath: string | null = null,
+  noProject = false,
+  hostId?: string | null,
+): void {
+  placeNewSession(...newSessionStart(projectPath, noProject, hostId))
 }
 
 function newSessionStart(
   projectPath: string | null,
   noProject: boolean,
-): [string | null, AgentId | null, boolean] {
-  const { projectPath: selected, newSessionDraft } = useViewStore.getState()
+  hostId?: string | null,
+): [string | null, AgentId | null, boolean, string | null | undefined] {
+  const { projectPath: selected, newSessionDraft, main } = useViewStore.getState()
   const inScratch =
     !newSessionDraft &&
     projectPath === null &&
     selected !== null &&
     isScratchFolder(useSessionsStore.getState().byId, selected)
+  const resolvedHost =
+    hostId !== undefined
+      ? hostId
+      : inScratch && selected !== null
+        ? hostOfPath(selected)
+        : undefined
+  const draft = main.kind === 'new' ? { ...main, projectPath: selected } : newSessionDraft
+  const nextNoProject = noProject || inScratch || (projectPath === null && !!draft?.noProject)
+  const effectiveProject = projectPath ?? draft?.projectPath ?? selected
+  const targetHost = nextNoProject
+    ? (resolvedHost ?? draft?.hostId ?? null)
+    : effectiveProject !== null
+      ? hostOfPath(effectiveProject)
+      : (resolvedHost ?? draft?.hostId ?? null)
   return [
     projectPath,
-    useSettingsStore.getState().settings.general.defaultAgent,
+    readHostDefaultAgent(targetHost, useAgentsStore.getState()),
     noProject || inScratch,
+    resolvedHost,
   ]
 }
 
@@ -242,7 +283,7 @@ function removedWhileStarting(error: unknown): boolean {
   return errorCode(error) === 'not_found' && data?.reason === REMOVED_WHILE_STARTING
 }
 
-/** Starts a session in the project, or with a null `projectPath` in a scratch folder. */
+/** Starts a session in the project, or with a null `projectPath` in a scratch folder on `targetHostId`. */
 export async function createSession(
   agentId: AgentId,
   projectPath: string | null,
@@ -255,21 +296,27 @@ export async function createSession(
   profileId?: string | null,
   sandbox?: SandboxChoice,
   role: string | null = null,
+  targetHostId: string | null = null,
 ): Promise<void> {
   const profile = {
     ...(profileId === undefined ? {} : { profileId }),
     ...(sandbox ? { sandbox } : {}),
   }
+  const hostId =
+    projectPath !== null ? hostOfPath(projectPath) : parentId ? sessionHost(parentId) : targetHostId
+  const startedAt = Date.now()
   usePendingSession.setState({
     pending: {
       paneId,
       agentId,
+      hostId,
       projectPath,
       parentId,
       prompt,
       options,
       ...profile,
       ...(role ? { role } : {}),
+      startedAt,
       error: null,
     },
   })
@@ -295,20 +342,23 @@ export async function createSession(
   // Huli: a manager starts in a session of its own, held to reading, never in the prepared one.
   const manager = managerStart(agentId, parentId)
   try {
-    const summary = await host('sessions.create', {
+    const language = i18n.language || undefined
+    const createParams = {
       agentId,
       projectPath,
       ...(parentId ? { parentId } : {}),
       ...(options && Object.keys(options).length > 0 ? { options } : {}),
-      ...(prompt !== null ? { prompt } : {}),
+      ...(prompt !== null ? { prompt, ...(language ? { language } : {}) } : {}),
       ...(preparedId && !manager ? { preparedId } : {}),
       ...(worktree ? { worktree } : {}),
       ...profile,
       ...(role ? { role } : {}),
       ...(manager ? { manager } : {}),
-    })
+    }
+    const summary = await (projectPath === null && !parentId && hostId !== null
+      ? hostAt(hostId, 'sessions.create', createParams)
+      : host('sessions.create', createParams))
     if (manager) clearManagerDraft()
-    const hostId = projectPath === null ? null : hostOfPath(projectPath)
     // Drop the prepared session once a session starts: if adopted it is now that session, and if
     // a fresh session started instead (such as a new worktree or role), discard it without keeping
     // one-off choices like permission mode for the next New session.
@@ -328,7 +378,7 @@ export async function createSession(
       if (showCreatedSession(current.paneId, summary.id, summary.projectPath)) {
         if (projectPath !== null) void assignTerminals(projectPath, summary.id)
       } else {
-        openSession(summary.id, summary.projectPath)
+        openSession(summary.id, summary.projectPath, { created: summary.origin !== 'subagent' })
       }
     }
   } catch (error) {
@@ -362,11 +412,14 @@ export async function createSession(
       pending: {
         paneId,
         agentId,
+        hostId,
         projectPath,
         parentId,
         prompt,
         options,
         ...profile,
+        ...(role ? { role } : {}),
+        startedAt,
         error: { message: errorMessage(error), code: errorCode(error) },
       },
     })
@@ -436,6 +489,7 @@ export async function putBackRewound(sessionId: string): Promise<void> {
   writeDraft(sessionId, parsedBrowser ? parsedBrowser.text : afterArtifacts)
   setDraftArtifactAttachments(sessionId, parsedArtifacts ? parsedArtifacts.artifacts : [])
   setDraftBrowserAnnotations(sessionId, parsedBrowser ? parsedBrowser.annotations : [])
+  setDraftQuotes(sessionId, [])
   resetAttachments(sessionId, draft)
   flushDraft(sessionId)
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
@@ -473,7 +527,10 @@ function takeBackGiven(sessionId: string, content: readonly UserContent[]): void
   const ids = new Set(contentAttachments(content).map((a) => a.id))
   const items = draftAttachments(sessionId)
   const composed = formatAttachedArtifactsPrompt(
-    formatBrowserAnnotationsPrompt(readDraft(sessionId), draftBrowserAnnotations(sessionId)),
+    formatBrowserAnnotationsPrompt(
+      serializeComposerQuotes(readDraft(sessionId), draftQuotes(sessionId)),
+      draftBrowserAnnotations(sessionId),
+    ),
     draftArtifactAttachments(sessionId),
   )
   if (draftIsEmpty(sessionId) || composed.trim() !== promptText(content).trim()) return
@@ -481,6 +538,7 @@ function takeBackGiven(sessionId: string, content: readonly UserContent[]): void
   clearDraft(sessionId)
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
+  setDraftQuotes(sessionId, [])
   releaseResent(sessionId, content)
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
 }
@@ -575,6 +633,8 @@ export function startNewSession(
   profileId?: string | null,
   sandbox?: SandboxChoice,
   role: string | null = null,
+  hostId: string | null = null,
+  paneId?: string | null,
 ): Promise<void> {
   const { main } = useViewStore.getState()
   const parent =
@@ -589,7 +649,7 @@ export function startNewSession(
         prompt,
         options,
         preparedId,
-        undefined,
+        paneId ?? undefined,
         null,
         profileId,
         sandbox,
@@ -602,11 +662,12 @@ export function startNewSession(
         prompt,
         options,
         preparedId,
-        undefined,
+        paneId ?? undefined,
         worktree,
         profileId,
         sandbox,
         role,
+        hostId,
       )
 }
 
@@ -632,7 +693,7 @@ export async function forkSession(
     throw error
   }
   useSessionsStore.getState().upsert(summary)
-  openSession(summary.id, summary.projectPath)
+  openSession(summary.id, summary.projectPath, { created: summary.origin !== 'subagent' })
 }
 
 export function cancelPendingSession(): void {
@@ -654,6 +715,7 @@ export function retryPendingSession(): void {
       pending.profileId,
       pending.sandbox,
       pending.role ?? null,
+      pending.hostId ?? null,
     )
   }
 }
@@ -765,13 +827,31 @@ export async function unarchiveProject(path: string): Promise<void> {
   await useProjectsStore.getState().unarchive(path)
 }
 
-export async function markSessionUnread(sessionId: string, unread: boolean): Promise<void> {
-  await host('sessions.markUnread', { sessionId, unread })
-}
+export { markSessionUnread, markSessionsRead } from '@renderer/stores/sessions'
 
 /** A null or empty title goes back to the agent's. */
 export async function renameSession(sessionId: string, title: string | null): Promise<void> {
   await host('sessions.rename', { sessionId, title })
+}
+
+/**
+ * Regenerates a session's title with the host's configured lightweight model using its latest
+ * conversation context and the client's current UI language.
+ */
+export async function regenerateSessionTitle(sessionId: string): Promise<string | null> {
+  const store = useSessionsStore.getState()
+  if (store.regeneratingTitles[sessionId]) return null
+  store.setRegeneratingTitle(sessionId, true)
+  const language = i18n.language || undefined
+  try {
+    const result = await host('sessions.regenerateTitle', {
+      sessionId,
+      ...(language ? { language } : {}),
+    })
+    return result.title
+  } finally {
+    useSessionsStore.getState().setRegeneratingTitle(sessionId, false)
+  }
 }
 
 /**
@@ -797,6 +877,7 @@ export async function deleteSession(
     forgetDraft(id)
     setDraftArtifactAttachments(id, [])
     setDraftBrowserAnnotations(id, [])
+    setDraftQuotes(id, [])
     dropAttachments(id)
     closeSessionInSplit(id)
   }
@@ -809,6 +890,7 @@ export function sessionRemoved(sessionId: string): void {
   forgetDraft(sessionId)
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
+  setDraftQuotes(sessionId, [])
   dropAttachments(sessionId)
   closeSessionInSplit(sessionId)
 }
@@ -859,7 +941,7 @@ export async function removeEmptySessions(): Promise<void> {
 
 /** After the shown session goes: New session where it ran, with No project for a scratch one. */
 export function leaveSession(summary: SessionSummary | undefined): void {
-  if (summary?.scratch) newSessionInPlace(null, true)
+  if (summary?.scratch) newSessionInPlace(null, true, hostOfSession(summary))
   else newSessionInPlace(summary?.projectPath ?? null)
 }
 

@@ -1,0 +1,275 @@
+import { generateKeyPairSync } from 'node:crypto'
+import { mkdir, mkdtemp, readFile, rm, stat, writeFile } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { createLogger } from './log'
+import type { IdentityCipher } from './remote-identity'
+import { SshAuditLog, sshAuditFile } from './ssh-audit'
+import { SshSecretsStore, deriveSshKeyFingerprint, sshSecretsFile } from './ssh-secrets'
+import { SshVault, sshVaultFile } from './ssh-vault'
+
+function fakeCipher(): IdentityCipher {
+  return {
+    available: async () => true,
+    encrypt: async (plain) => Buffer.from(`ENC:${plain}`, 'utf8'),
+    decrypt: async (buf) => {
+      const text = buf.toString('utf8')
+      if (!text.startsWith('ENC:')) throw new Error('bad cipher')
+      return { result: text.slice(4), shouldReEncrypt: false }
+    },
+    plainText: () => false,
+  }
+}
+
+describe('SshVault, SshSecretsStore and SshAuditLog', () => {
+  let dir = ''
+
+  beforeEach(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'kettu-ssh-vault-'))
+  })
+
+  afterEach(async () => {
+    await rm(dir, { recursive: true, force: true })
+  })
+
+  it('encrypts secrets with 0600 permissions, derives key fingerprint, and keeps snapshots secret-free', async () => {
+    const { privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 2048,
+      privateKeyEncoding: { type: 'pkcs1', format: 'pem' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    })
+    const derived = deriveSshKeyFingerprint(privateKey)
+    expect(derived.fingerprint).toMatch(/^SHA256:/)
+
+    let pushed = 0
+    const secrets = await SshSecretsStore.load({
+      file: sshSecretsFile(dir),
+      cipher: fakeCipher(),
+      changed: () => {
+        pushed++
+      },
+      log: createLogger('ssh-secrets-test'),
+    })
+
+    const vault = await SshVault.load({
+      file: sshVaultFile(dir),
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-test'),
+    })
+
+    const cred = await vault.upsertCredential({
+      name: 'prod-ops-key',
+      authType: 'managed_key',
+      privateKey,
+    })
+    expect(cred.keyFingerprint).toBe(derived.fingerprint)
+    expect(pushed).toBe(1)
+
+    const rawSecretFile = await readFile(sshSecretsFile(dir), 'utf8')
+    expect(rawSecretFile).not.toContain('BEGIN RSA PRIVATE KEY')
+    // Unix modes mean nothing on Windows.
+    if (process.platform !== 'win32') {
+      expect((await stat(sshSecretsFile(dir))).mode & 0o777).toBe(0o600)
+    }
+
+    const bastion = await vault.upsertServer({
+      alias: 'bastion-prod',
+      host: '203.0.113.10',
+      username: 'jump',
+      tier: 'production',
+      groups: ['infra'],
+      credentialId: cred.id,
+    })
+    const web = await vault.upsertServer({
+      alias: 'prod-web-01',
+      host: '10.0.1.11',
+      username: 'deploy',
+      tier: 'production',
+      groups: ['prod-web'],
+      jumpServerId: bastion.id,
+      credentialId: cred.id,
+    })
+
+    // Snapshot is automatically enabled on first server and contains no private key material.
+    const snap = vault.snapshot()
+    expect(snap.enabled).toBe(true)
+    expect(snap.plainTextSecrets).toBe(false)
+    expect(snap.servers.map((s) => s.alias)).toEqual(['bastion-prod', 'prod-web-01'])
+    expect(JSON.stringify(snap)).not.toContain('BEGIN RSA PRIVATE KEY')
+
+    // Changing endpoint clears trusted hostKey.
+    await vault.trustHostKeys([
+      { serverId: web.id, algorithm: 'ssh-ed25519', fingerprint: 'SHA256:abc123' },
+    ])
+    expect(vault.snapshot().servers.find((s) => s.id === web.id)?.hostKey?.fingerprint).toBe(
+      'SHA256:abc123',
+    )
+    await vault.upsertServer({
+      id: web.id,
+      alias: 'prod-web-01',
+      host: '10.0.1.99',
+      username: 'deploy',
+      tier: 'production',
+      groups: ['prod-web'],
+      jumpServerId: bastion.id,
+      credentialId: cred.id,
+    })
+    expect(vault.snapshot().servers.find((s) => s.id === web.id)?.hostKey).toBeUndefined()
+
+    // Deleting bastion clears dangling jumpServerId on web.
+    await vault.deleteServers([bastion.id])
+    expect(vault.snapshot().servers.find((s) => s.id === web.id)?.jumpServerId).toBeUndefined()
+  })
+
+  it('persists Unicode SSH usernames across upsert, ssh-config discovery and batch import while rejecting unsafe ones', async () => {
+    const secrets = await SshSecretsStore.load({
+      file: sshSecretsFile(dir),
+      cipher: fakeCipher(),
+      changed: () => {},
+      log: createLogger('ssh-secrets-test'),
+    })
+    const vault = await SshVault.load({
+      file: sshVaultFile(dir),
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-test'),
+    })
+
+    const saved = await vault.upsertServer({
+      alias: 'win-dev',
+      host: '10.0.1.20',
+      username: '张三',
+      tier: 'standard',
+    })
+    expect(saved.username).toBe('张三')
+
+    const badAliases: Array<[string, RegExp]> = [
+      ['   ', /Server alias is required/],
+      ['生产服务器', /Invalid server alias "生产服务器": .*non-ASCII/],
+      ['prod web', /Invalid server alias "prod web": .*spaces are not allowed/],
+      ['prod@01', /Invalid server alias "prod@01": .*unsupported characters/],
+      ['-prod', /Invalid server alias "-prod": .*must start with an ASCII letter or digit/],
+      ['a'.repeat(65), /must be at most 64 characters/],
+    ]
+    for (const [badAlias, expectedMessage] of badAliases) {
+      await expect(
+        vault.upsertServer({
+          alias: badAlias,
+          host: '10.0.1.21',
+          username: 'deploy',
+          tier: 'standard',
+        }),
+      ).rejects.toThrow(expectedMessage)
+    }
+
+    for (const badUsername of [
+      '-oProxyCommand=id',
+      '张 三',
+      '张三\u0000',
+      'root;id',
+      'user@host',
+    ]) {
+      await expect(
+        vault.upsertServer({
+          alias: 'bad-host',
+          host: '10.0.1.21',
+          username: badUsername,
+          tier: 'standard',
+        }),
+      ).rejects.toThrow(/Invalid username/)
+    }
+
+    // Reload from disk to verify UTF-8 persistence.
+    const reloaded = await SshVault.load({
+      file: sshVaultFile(dir),
+      secrets,
+      changed: () => {},
+      log: createLogger('ssh-vault-test'),
+    })
+    expect(reloaded.snapshot().servers.find((s) => s.alias === 'win-dev')?.username).toBe('张三')
+
+    // Discovery from ~/.ssh/config retains Unicode usernames and drops unsafe ones.
+    const fakeHome = join(dir, 'home')
+    await mkdir(join(fakeHome, '.ssh'), { recursive: true })
+    await writeFile(join(fakeHome, '.ssh', 'config'), 'Host win-cfg\nHost bad-cfg\n', 'utf8')
+    const discovered = await reloaded.discoverFromSshConfig({
+      home: fakeHome,
+      platform: 'linux',
+      resolve: async (alias) => {
+        if (alias === 'win-cfg') {
+          return { stdout: 'user 测试用户\nhostname 10.0.1.25\nport 22\n' }
+        }
+        return { stdout: 'user -oProxyCommand=id\nhostname 10.0.1.26\nport 22\n' }
+      },
+    })
+    expect(discovered).toEqual({
+      state: 'ok',
+      candidates: [
+        {
+          alias: 'win-cfg',
+          host: '10.0.1.25',
+          port: 22,
+          username: '测试用户',
+          groups: [],
+          tier: 'standard',
+          alreadyAdded: false,
+        },
+      ],
+    })
+
+    const imported = await reloaded.importServers([
+      ...(discovered.state === 'ok' ? discovered.candidates : []),
+      {
+        alias: 'bad-import',
+        host: '10.0.1.27',
+        port: 22,
+        username: '张 三',
+        groups: [],
+        tier: 'standard',
+      },
+    ])
+    expect(imported.imported.map((s) => [s.alias, s.username])).toEqual([['win-cfg', '测试用户']])
+    expect(imported.skipped).toEqual(['bad-import'])
+  })
+
+  it('appends and queries local SSH audit records in reverse chronological order', async () => {
+    const audit = new SshAuditLog(sshAuditFile(dir), createLogger('ssh-audit-test'))
+    const now = Date.now()
+    await audit.append({
+      id: 'a1',
+      timestamp: now - 1000,
+      hostName: 'This Mac',
+      sessionId: 's1',
+      agentName: 'Claude Code',
+      action: 'grant',
+      servers: ['prod-web-01'],
+      tier: 'production',
+      summary: 'Read-only lease · 30 min',
+      approvedByDevice: 'iPhone',
+      ok: true,
+    })
+    await audit.append({
+      id: 'a2',
+      timestamp: now,
+      hostName: 'This Mac',
+      sessionId: 's1',
+      agentName: 'Claude Code',
+      action: 'exec',
+      servers: ['prod-web-01'],
+      tier: 'production',
+      command: 'nginx -t',
+      summary: 'exit 0',
+      exitCodes: { 'prod-web-01': 0 },
+      approvedByDevice: 'This Mac',
+      ok: true,
+    })
+
+    const all = await audit.query()
+    expect(all.map((r) => r.id)).toEqual(['a2', 'a1'])
+    const onlyExec = await audit.query({ action: 'exec', query: 'nginx' })
+    expect(onlyExec).toHaveLength(1)
+    expect(onlyExec[0]?.id).toBe('a2')
+  })
+})

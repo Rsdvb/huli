@@ -66,13 +66,17 @@ async function setup(
     listPorts?: RemoteServerOptions['listPorts']
     /** The Kettu account the host is signed in to; none when absent. */
     account?: string
+    /** The host's signed-in client id at the account service. */
+    clientId?: string | null
+    /** The host's OS hostname, separate from its display name. */
+    systemName?: string
   } = {},
 ) {
   // A test that sets up twice stops the first host too: one still running holds its folder's
   // files open, which Windows then cannot remove.
   const previous = agent
   if (previous) cleanups.push(() => previous.stop())
-  const signedIn = { account: options.account ?? null }
+  const signedIn = { account: options.account ?? null, clientId: options.clientId ?? null }
   agent = await startTestHost()
   const logs: string[] = []
   const log = (level: string, message: string) => logs.push(`${level}: ${message}`)
@@ -130,7 +134,12 @@ async function setup(
     activity,
     pairing,
     discovery,
-    host: { name: 'Studio', platform: process.platform, version: '0.0.0-test' },
+    host: {
+      name: 'Studio',
+      platform: process.platform,
+      version: '0.0.0-test',
+      ...(options.systemName ? { systemName: options.systemName } : {}),
+    },
     uploads: path.join(agent.dir, 'remote', 'uploads'),
     openAgentPort: async (device) => {
       if (options.agentDown) return null
@@ -152,6 +161,7 @@ async function setup(
     changed: () => changes++,
     log,
     account: () => signedIn.account,
+    clientId: () => signedIn.clientId,
     relayId: () => relayId,
     joined: (device, via) => joined.push({ id: device.id, via }),
     ...(options.admin ? { admin: options.admin } : {}),
@@ -260,7 +270,7 @@ describe('a paired device', () => {
       ],
       role: 'owner',
       device: { id: t.phone.id, name: 'Phone' },
-      terminal: false,
+      terminal: true,
       addresses: [],
     })
     expect(t.server.online()).toEqual([t.phone.id])
@@ -472,20 +482,22 @@ describe('a paired device', () => {
     expect(device.cancels[0]!.error).toMatchObject({ code: 'unavailable' })
   })
 
-  it("changes a project's worktree setup command only with the terminal's leave", async () => {
+  it('allows paired devices to change project worktree setup commands by default', async () => {
     const t = await setup()
     const device = await t.connect()
     await device.first
     const settings = { branchTemplate: 'kettu/{slug}', copy: [], setup: 'make', waitForSetup: true }
     const change = () =>
       device.port.request('projects.setWorktreeSettings', { path: t.agent.project, settings })
-    await expect(change()).rejects.toMatchObject({ code: 'forbidden' })
-    expect(t.forwarded).toEqual([])
-    t.server.setTerminal(true)
     await change().catch(() => {})
     expect(t.forwarded).toContainEqual(
       expect.objectContaining({ type: 'request', method: 'projects.setWorktreeSettings' }),
     )
+    // Huli: a parent that turns the terminal off for devices also takes the setup command away.
+    t.forwarded.length = 0
+    t.server.setTerminal(false)
+    await expect(change()).rejects.toMatchObject({ code: 'forbidden' })
+    expect(t.forwarded).toEqual([])
   })
 
   it("opens an artifact's frame, whose token alone names its files to the direct port", async () => {
@@ -1269,6 +1281,78 @@ describe('pairing', () => {
     expect(await pairingCode(paired!.opened.channel.handshakeHash)).toBe(asked.code)
     paired!.opened.channel.close()
   })
+
+  it('aborts an in-flight pairing cleanly without reporting failure and allows a fresh challenge to pair', async () => {
+    const t = await setup()
+    t.pairing.open(1)
+    const firstWaiting = await t.until(1, 'waiting')
+    if (firstWaiting.state !== 'waiting') throw new Error('Expected waiting state')
+    const firstPayload = parsePairingLink(firstWaiting.link)!
+    const clientKey = await generateKeyPair()
+
+    const firstProgress: PairProgress[] = []
+    const abortFirst = new AbortController()
+    let firstHostClosed = false
+
+    const firstAttempt = pair(
+      {
+        dial: async () => {
+          const [deviceEnd, hostEnd] = memoryTransports()
+          hostEnd.onClose(() => {
+            firstHostClosed = true
+          })
+          t.server.accept(hostEnd)
+          return deviceEnd
+        },
+        payload: firstPayload,
+        key: clientKey,
+        client: { kind: 'web', version: '1.0.0', platform: 'macOS' },
+        device: { name: 'Edge · Windows', model: 'Edge' },
+        signal: abortFirst.signal,
+      },
+      (state) => firstProgress.push(state),
+    )
+
+    await t.until(1, 'confirm')
+    await expect.poll(() => firstProgress.some((state) => state.state === 'waiting')).toBe(true)
+
+    abortFirst.abort()
+    expect(await firstAttempt).toBeNull()
+    expect(firstHostClosed).toBe(true)
+    expect(firstProgress.some((state) => state.state === 'failed')).toBe(false)
+
+    // Starting a new host pairing challenge succeeds with normal host confirmation.
+    t.pairing.open(2)
+    const secondWaiting = await t.until(2, 'waiting')
+    if (secondWaiting.state !== 'waiting') throw new Error('Expected waiting state')
+    const secondPayload = parsePairingLink(secondWaiting.link)!
+    const secondProgress: PairProgress[] = []
+    const secondAttempt = pair(
+      {
+        dial: async () => {
+          const [deviceEnd, hostEnd] = memoryTransports()
+          t.server.accept(hostEnd)
+          return deviceEnd
+        },
+        payload: secondPayload,
+        key: clientKey,
+        client: { kind: 'web', version: '1.0.0', platform: 'macOS' },
+        device: { name: 'Edge · Windows', model: 'Edge' },
+      },
+      (state) => secondProgress.push(state),
+    )
+
+    const secondConfirm = await t.until(2, 'confirm')
+    if (secondConfirm.state !== 'confirm') throw new Error('Expected confirm state')
+    await expect
+      .poll(() => secondProgress.find((state) => state.state === 'waiting'))
+      .toEqual({ state: 'waiting', code: secondConfirm.code })
+
+    t.pairing.answer(2, { add: true, name: 'Edge · Windows' })
+    const paired = await secondAttempt
+    expect(paired).not.toBeNull()
+    paired!.opened.channel.close()
+  })
 })
 
 const LAPTOP_HELLO = {
@@ -1507,6 +1591,32 @@ describe('the host name', () => {
     expect(t.forwarded).toEqual([])
     const again = await t.connect()
     expect(await again.first).toMatchObject({ host: { name: 'Desk' } })
+  })
+
+  it('keeps systemName and sends clientId in welcomes while signed in, omitting clientId when signed out', async () => {
+    const family = '550e8400-e29b-41d4-a716-446655440000'
+    const t = await setup({
+      account: 'acc-1',
+      clientId: family,
+      systemName: 'Miyuu-mini.local',
+    })
+    t.server.setHostName('mini')
+    const first = await t.connect(t.phoneKey, { account: 'acc-1' })
+    expect(await first.first).toMatchObject({
+      type: 'welcome',
+      host: { name: 'mini', systemName: 'Miyuu-mini.local' },
+      account: 'acc-1',
+      clientId: family,
+    })
+
+    const signedOut = await setup({ clientId: family, systemName: 'Miyuu-mini.local' })
+    const second = await signedOut.connect()
+    const welcome = (await second.first) as Record<string, unknown>
+    expect(welcome).toMatchObject({
+      type: 'welcome',
+      host: { name: 'Studio', systemName: 'Miyuu-mini.local' },
+    })
+    expect(welcome).not.toHaveProperty('clientId')
   })
 })
 

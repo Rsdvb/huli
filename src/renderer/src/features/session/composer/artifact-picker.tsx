@@ -9,7 +9,7 @@ import {
   type RefObject,
 } from 'react'
 import { Popover } from '@base-ui/react/popover'
-import { Cancel01Icon, DashboardSquare02Icon, Search01Icon } from '@hugeicons/core-free-icons'
+import { Cancel01Icon, Search01Icon, StackStarIcon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import type { ArtifactSummary } from '@shared/artifacts'
@@ -21,6 +21,7 @@ import { basename, mediumAgo } from '@renderer/lib/format'
 import { menuCollisionPadding } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
+import { useBackLayer } from '@renderer/stores/back-layers'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { openArtifact, openArtifactTab } from '@renderer/stores/view'
@@ -182,6 +183,7 @@ export function ArtifactPickerPopover({
   const listId = useId()
 
   useOverlayPresence(open, { dismissible: true })
+  useBackLayer(open, () => onOpenChange(false))
 
   // Keep artifact lists fresh while the picker is open (for both local and remote hosts).
   useEffect(() => {
@@ -305,7 +307,7 @@ export function ArtifactPickerPopover({
               <span className="flex min-w-0 items-center gap-1.5 text-small font-medium text-secondary">
                 <HugeiconsIcon
                   aria-hidden
-                  icon={DashboardSquare02Icon}
+                  icon={StackStarIcon}
                   strokeWidth={1.9}
                   className="size-3.5 shrink-0 text-tertiary"
                 />

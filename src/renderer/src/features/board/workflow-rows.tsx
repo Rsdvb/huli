@@ -1,11 +1,5 @@
 import { memo, useEffect, useId, useState } from 'react'
-import {
-  Cancel01Icon,
-  Copy01Icon,
-  Flowchart01Icon,
-  StopIcon,
-  Tick02Icon,
-} from '@hugeicons/core-free-icons'
+import { Cancel01Icon, Copy01Icon, StopIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { BackgroundTaskView, WorkflowAgentView } from '@shared/thread'
 import { Button } from '@renderer/components/ui/button'
@@ -14,76 +8,8 @@ import { Spinner } from '@renderer/components/ui/spinner'
 import { PaneIcon } from '@renderer/features/shell/panel-button'
 import { shortDuration, tokens } from '@renderer/lib/format'
 import { Clock, Fold } from './row-parts'
-import { useStopTask } from './use-stop-task'
 import { useWorkflowAgent } from './use-workflow-agent'
 import { agentEnded, phaseGroups, workflowLine } from './workflow-model'
-
-/**
- * A workflow at work: its name and clock, and under them the phases at work now as "Review 3/6".
- * A click opens its agents in place, by phase; Stop shows beside the clock on hover.
- */
-export function WorkflowLive({
-  sessionId,
-  task,
-  compact,
-}: {
-  sessionId: string
-  task: BackgroundTaskView
-  compact: boolean
-}) {
-  const { t } = useTranslation('board')
-  const id = useId()
-  const [open, setOpen] = useState(false)
-  // Its agents are made once opened, so a closed row costs nothing as they change.
-  const [made, setMade] = useState(false)
-  const { stop, stopping, error } = useStopTask(sessionId, task.id)
-  const line =
-    task.progress ?? (task.workflow ? workflowLine(t, task.workflow) : null) ?? t('step.starting')
-  const one = compact && !open
-  return (
-    <div className="kb-item" data-open={open || undefined}>
-      <div className="kb-live" data-kind="task" data-one={one || undefined}>
-        <button
-          type="button"
-          className="kb-hit"
-          aria-label={task.title}
-          aria-expanded={open}
-          aria-controls={id}
-          onClick={() => {
-            setMade(true)
-            setOpen(!open)
-          }}
-        />
-        <span className="kb-mark">
-          <PaneIcon icon={Flowchart01Icon} size={14} />
-        </span>
-        <span className="kb-live__name">{task.title}</span>
-        <span className="kb-live__end">
-          <button
-            type="button"
-            className="kb-stop kb-live__act"
-            aria-label={t('actions.stopTitle', { title: task.title })}
-            title={t('actions.stop')}
-            disabled={stopping}
-            onClick={stop}
-          >
-            <PaneIcon icon={StopIcon} size={13} />
-          </button>
-          <Clock since={task.startedAt} />
-        </span>
-        {!one && <span className="kb-live__what">{line}</span>}
-      </div>
-      {error && (
-        <p role="alert" className="kb-item__error">
-          {error}
-        </p>
-      )}
-      <Fold id={id} open={open}>
-        {made && <WorkflowAgents sessionId={sessionId} task={task} />}
-      </Fold>
-    </div>
-  )
-}
 
 const TASK_STATE = { completed: 'done', failed: 'failed', stopped: 'stopped' } as const
 
@@ -144,7 +70,13 @@ export function EndedWorkflow({
 }
 
 /** A workflow's agents by phase, each phase headed by its title and how many of its agents finished. */
-function WorkflowAgents({ sessionId, task }: { sessionId: string; task: BackgroundTaskView }) {
+export function WorkflowAgents({
+  sessionId,
+  task,
+}: {
+  sessionId: string
+  task: BackgroundTaskView
+}) {
   const { t } = useTranslation('board')
   const view = task.workflow
   if (!view || view.agents.length === 0) {

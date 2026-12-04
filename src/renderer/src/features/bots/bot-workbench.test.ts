@@ -18,65 +18,47 @@ function collectKeys(obj: Record<string, unknown>, prefix = ''): string[] {
 
 describe('BotWorkbench native shell & design system alignment', () => {
   const workbench = readFileSync(join(import.meta.dirname, 'bot-workbench.tsx'), 'utf8')
+  const pagesCss = readFileSync(join(import.meta.dirname, 'bot-pages.css'), 'utf8')
   const panel = readFileSync(join(import.meta.dirname, 'bot-work-panel.tsx'), 'utf8')
-  const projectsChip = readFileSync(join(import.meta.dirname, 'bot-projects-chip.tsx'), 'utf8')
   const composer = readFileSync(
     join(import.meta.dirname, '../session/composer/composer.tsx'),
     'utf8',
   )
   const sidebar = readFileSync(join(import.meta.dirname, '../sidebar/bot-group.tsx'), 'utf8')
   const mainArea = readFileSync(join(import.meta.dirname, '../shell/main-area.tsx'), 'utf8')
+  const sidePanel = readFileSync(join(import.meta.dirname, '../shell/side-panel-area.tsx'), 'utf8')
 
-  it('mounts BotWorkbench as two independent SHEET panels rather than inside a single PageSheet', () => {
-    expect(workbench).toContain('ResizablePanelGroup')
-    expect(workbench).toContain('kp-resizer app-region-no-drag w-(--sheet-gap)')
-    expect(workbench).toContain('SHEET')
+  it('lays the Bot page in the real side panel area, keyed by its main chat once it has one', () => {
+    expect(workbench).toContain('<SidePanelArea projectPath={projectPath} panel={panel}>')
+    expect(workbench).toContain('bot?.mainSessionId ?? botPanel(botId)')
+    expect(workbench).not.toContain('ResizablePanelGroup')
     expect(mainArea).toContain('<BotWorkbench key={main.botId} botId={main.botId} />')
-    expect(mainArea).not.toMatch(
-      /main\.kind === 'bot'[\s\S]{0,120}<PageSheet>\s*<Suspense[\s\S]{0,120}<BotWorkbench/,
-    )
   })
 
-  it('uses native TopBar, PanelButton icon tools, BotProjectsChip, and minimal tray on first-chat empty state', () => {
+  it('shows the main chat in the standard session view under the Bot top bar, so its board opens', () => {
     expect(workbench).toContain('<TopBar')
-    expect(workbench).toContain('<PanelButton')
-    expect(workbench).toContain('<ChatComposer')
-    expect(workbench).toContain('<SendButton')
-    expect(workbench).toContain('<BotProjectsChip bot={bot} />')
-    expect(workbench).toContain('readPanelOpenPreference()')
-    // 空态底托盘不再重复渲染本机名或旧受管项目按钮
-    expect(workbench).not.toContain('workbench.authorizedProjects')
+    expect(workbench).toContain('<SessionView')
+    expect(workbench).toContain('header={')
+    expect(workbench).not.toContain('hideHeader')
+    expect(workbench).toContain('<SidePanelButton')
+    expect(workbench).toContain('openBotManage(bot.id)')
   })
 
-  it('mounts BotProjectsChip in bot_main composer and hides SessionPlace / BranchTrayLink in the tray', () => {
-    expect(composer).toContain('<BotProjectsChip bot={mainBot} />')
-    expect(composer).toMatch(/\{!isBotMain && \(\s*<span className="kettu-tray__group">/)
+  it('puts the Bot folder and level on the bot_main tray, with no projects chip', () => {
+    expect(composer).not.toContain('BotProjectsChip')
+    expect(composer).toContain('const hideTrayPlace = floatingBoardVisible')
+    expect(composer).toContain('<BotLevelLink />')
+    expect(workbench).toContain('<BotLevelLink />')
+    expect(workbench).not.toContain('BotProjectsChip')
   })
 
-  it('implements reusable BotProjectsChip with native Popover, Switch, Checkbox, and live bots store update', () => {
-    expect(projectsChip).toContain('<Popover')
-    expect(projectsChip).toContain('<Switch')
-    expect(projectsChip).toContain('<Checkbox')
-    expect(projectsChip).toContain('useBotsStore.getState().update(bot.id, {')
-    expect(projectsChip).toContain('targetMode: nextMode')
-    expect(projectsChip).toContain('targets: nextTargets')
-  })
-
-  it('uses native kp-pane, kp-head, kp-stabs with 5 compact tabs (Work/Files/Role/Memory/Channels), PaneContext, PaneEmpty, and FilesTab', () => {
-    expect(panel).toContain(
-      "export type BotPanelTab = 'work' | 'files' | 'role' | 'memory' | 'channels'",
-    )
-    expect(panel).toContain('kp-pane')
-    expect(panel).toContain('kp-head')
-    expect(panel).toContain('kp-stabs')
+  it('renders Work and Memory as side panel tabs', () => {
+    expect(panel).toContain('export function BotWorkPane')
+    expect(panel).toContain('export function BotMemoryPane')
     expect(panel).toContain('<PaneContext')
     expect(panel).toContain('<PaneEmpty')
-    expect(panel).toContain('<Switch')
-    expect(panel).toContain('<FilesTab')
-    expect(panel).toContain("t('files.isolationNote')")
-    expect(panel).toContain("t('files.cleanAll')")
-    expect(panel).not.toContain('border-dashed')
-    expect(panel).not.toContain('tabs.channelsSettings')
+    expect(sidePanel).toContain("held === 'botWork'")
+    expect(sidePanel).toContain("held === 'botMemory'")
   })
 
   it('keeps sidebar Bot rows flat with native ui-as-side__item instead of elevated white cards', () => {
@@ -92,5 +74,39 @@ describe('BotWorkbench native shell & design system alignment', () => {
       readFileSync(join(import.meta.dirname, '../../../../shared/locales/zh-CN/bots.json'), 'utf8'),
     ) as Record<string, unknown>
     expect(collectKeys(zh)).toEqual(collectKeys(en))
+  })
+
+  it('subscribes the Memory tab to memory.changed (#3306)', () => {
+    expect(panel).toContain('useMemoryChanges(home)')
+    expect(panel).toContain('[bot.id, home, memoryChanges]')
+  })
+
+  it('wires PromptBox, attachment pipeline, file drop overlay, and standard add menu in the Bot initial empty composer (#3221)', () => {
+    expect(workbench).toContain('<PromptBox')
+    expect(workbench).toContain('usePromptBox(')
+    expect(workbench).toContain('useAddMenu(')
+    expect(workbench).toContain('useFileDrop(')
+    expect(workbench).toContain('<DropOverlay')
+    expect(workbench).toContain('botDraftId(')
+    expect(workbench).toContain('attachmentsBlock(')
+    expect(workbench).toContain('voice={false}')
+    expect(workbench).toContain('voiceInput:')
+    expect(workbench).toContain('discardRecording:')
+    expect(workbench).toContain('useRecording:')
+  })
+
+  it('constrains the empty Bot composer to 600px inside .ks-session, separates top-bar actions from .kp-bar-tools, and keeps empty work panels collapsed', () => {
+    expect(workbench).toContain('className="ks-session relative flex h-full min-h-0 flex-col"')
+    expect(workbench).toContain('className="kettu-composer kbw-composer"')
+    expect(workbench).not.toContain('max-w-(--thread-column)')
+    expect(workbench).toContain('className="kbw-bar-actions"')
+    expect(workbench).not.toContain('kp-bar-tools')
+    expect(workbench).toContain('if (hasWork && !isNarrowWindow() && !isPhoneWindow())')
+
+    expect(pagesCss).toContain('max-width: var(--bot-empty-composer-w, 600px);')
+    expect(pagesCss).toContain('.kbw-bar-actions')
+    expect(pagesCss).toContain('gap: 6px;')
+    expect(pagesCss).toContain('.kbw-bar-sep:last-child')
+    expect(pagesCss).toContain('.kettu-composer .kbw-model-btn')
   })
 })

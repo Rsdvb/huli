@@ -42,6 +42,7 @@ const TARGETS = {
   resolve_comment: [],
   read_artifact_data: ['collection'],
   write_artifact_data: ['collection'],
+  list_targets: [],
   list_agents: [],
   list_sessions: ['query'],
   get_session: [{ session: 'id' }],
@@ -51,6 +52,7 @@ const TARGETS = {
   start_session: ['title'],
   read_session_history: [{ session: 'id' }],
   send_message: [{ session: 'id' }],
+  stop_session: [{ session: 'id' }],
   set_plan: [],
   report_problem: ['title'],
   notify: ['title'],
@@ -165,6 +167,10 @@ const TARGETS = {
   check_mcp_server: ['server'],
   add_mcp_server: ['name', 'catalog'],
   switch_mcp_servers: [],
+  ssh_list_servers: ['group', 'query'],
+  ssh_request_access: [{ list: 'servers', separator: ', ' }],
+  ssh_read_file: ['path', 'server'],
+  ssh_exec: ['command'],
 } satisfies Record<KettuTool, readonly Target[]>
 
 const known = (tool: string): tool is KettuTool => Object.hasOwn(TARGETS, tool)
@@ -264,18 +270,27 @@ export function mcpLabel(
       .join(i18n.t('session:summary.nameSeparator'))
     return { verb: null, target: text, kind: 'title' }
   }
-  const tool = call!.tool
+  const outer = argsOf(entry, call!)
+  // A call through the gateway that runs a tool reads as that tool; one that only reads a tool's
+  // arguments stays the gateway's.
+  const through =
+    call!.tool === 'call_kettu_tool' &&
+    typeof outer.tool === 'string' &&
+    typeof outer.arguments === 'object' &&
+    outer.arguments !== null &&
+    !Array.isArray(outer.arguments)
+  const tool = through ? (outer.tool as string) : call!.tool
+  const args = through ? (outer.arguments as Args) : outer
   if (!known(tool)) {
     const plugin = pluginTool(tool, names)
     return plugin
       ? { verb: plugin[0], target: plugin[1], kind: 'tool' }
       : { verb: tool, target: null, kind: 'tool' }
   }
-  const args = argsOf(entry, call!)
   let target: string | null = null
   for (const spec of TARGETS[tool] as readonly Target[]) {
     target = targetOf(spec, args, projectPath, names)
     if (target) break
   }
-  return { verb: nameOf(call!, names), target, kind: 'tool' }
+  return { verb: nameOf({ ...call!, tool }, names), target, kind: 'tool' }
 }

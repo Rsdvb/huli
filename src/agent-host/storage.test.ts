@@ -15,15 +15,18 @@ import {
   parseAgentUpdatesFile,
   parseProjectsFile,
   parseRoutinesFile,
+  parseRunningSessionsFile,
   parseSessionsFile,
   projectsFile,
   routinesFile,
+  runningSessionsFile,
   sessionsFile,
   writeFileAtomic,
   type Migration,
   type SessionRecord,
 } from './storage'
 import { MAX_ORDERED_ROWS, ORDER_ID_CHARS } from '@shared/session-order'
+import { MAX_SESSION_ORDER } from '@shared/agent-host'
 import { parseAgentOptionsFile } from './agent-options'
 import { Projects } from './projects'
 
@@ -604,6 +607,41 @@ describe('the host files', () => {
     }
   })
 
+  it('keeps dismissed GitHub references and drops invalid or duplicate entries', () => {
+    const dismissedReferences = [
+      'https://github.com/KettuAI/Kettu/pull/3059',
+      'https://github.com/KettuAI/Kettu/issues/3028',
+      'https://github.com/KettuAI/Kettu/stacks/12',
+    ]
+    expect(parseSessionsFile({ sessions: [{ ...session, dismissedReferences }] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, dismissedReferences }],
+    })
+    expect(
+      parseSessionsFile({
+        sessions: [
+          {
+            ...session,
+            dismissedReferences: [
+              dismissedReferences[0],
+              'https://github.com/kettuai/kettu/issues/3059',
+              'https://example.com/KettuAI/Kettu/pull/1',
+              'file:///etc/passwd',
+              42,
+            ],
+          },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, dismissedReferences: [dismissedReferences[0]] }],
+    })
+    expect(parseSessionsFile({ sessions: [{ ...session, dismissedReferences: 'x' }] })).toEqual({
+      version: 1,
+      sessions: [session],
+    })
+  })
+
   it('keeps the sub-sessions a session archived alone left in the list', () => {
     const archived: SessionRecord = { ...session, archivedAt: 3, leftSubSessions: ['c1', 'c2'] }
     expect(parseSessionsFile({ sessions: [archived] })).toEqual({
@@ -660,6 +698,28 @@ describe('the host files', () => {
     ).toEqual({ version: 1, sessions: [session] })
     expect(
       parseSessionsFile({ sessions: [{ ...session, carry: { entryId: 'e1', fromTurn: 0 } }] }),
+    ).toEqual({ version: 1, sessions: [session] })
+  })
+
+  it("keeps a Bot's waiting message with its level and drops one without it", () => {
+    const item = { id: 'q1', content: [{ type: 'text' as const, text: 'Check CI' }], at: 1 }
+    const from = { sessionId: 'bot-main', title: 'Dev' }
+    const bot = { id: 'b1', name: 'Dev', level: 'write' as const }
+    const kept: SessionRecord = {
+      ...session,
+      pendingInterSession: [{ ...item, from: { ...from, bot } }],
+      botTurnRestore: { optionId: 'mode', value: 'bypassPermissions', applied: 'default' },
+    }
+    expect(parseSessionsFile({ sessions: [kept] })).toEqual({ version: 1, sessions: [kept] })
+    expect(
+      parseSessionsFile({
+        sessions: [
+          {
+            ...session,
+            pendingInterSession: [{ ...item, from: { ...from, bot: { id: 'b1', name: 'Dev' } } }],
+          },
+        ],
+      }),
     ).toEqual({ version: 1, sessions: [session] })
   })
 
@@ -1075,6 +1135,33 @@ describe('the host files', () => {
     }
   })
 
+  it('keeps persisted session config values and drops malformed entries', () => {
+    const saved = {
+      ...session,
+      config: { mode: 'auto', model: 'opus', effort: 'high', fast: true },
+    }
+    expect(parseSessionsFile({ sessions: [saved] })).toEqual({ version: 1, sessions: [saved] })
+    expect(
+      parseSessionsFile({
+        sessions: [
+          {
+            ...session,
+            config: { mode: 'auto', fast: false, '': 'empty', badNum: 3, badObj: { x: 1 } },
+          },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      sessions: [{ ...session, config: { mode: 'auto', fast: false } }],
+    })
+    for (const config of [null, 'auto', ['auto'], {}, { bad: 1 }]) {
+      expect(parseSessionsFile({ sessions: [{ ...session, config }] })).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+    }
+  })
+
   it("keeps a project's worktree settings key by key", () => {
     const project = { path: '/repo', name: 'repo', addedAt: 1, lastOpenedAt: 2 }
     const worktree = {
@@ -1231,6 +1318,26 @@ describe('the host files', () => {
   it('validates projects', async () => {
     const project = { path: '/repo', name: 'repo', addedAt: 1, lastOpenedAt: 2 }
     expect(parseProjectsFile({ projects: [project] })).toEqual({ version: 1, projects: [project] })
+    expect(
+      parseProjectsFile({
+        projects: [
+          {
+            ...project,
+            ignoreRepositories: ['vendor/pkg', '', 'vendor/pkg', 42],
+            rememberedRepositories: ['packages/nested/deep', '', 'packages/nested/deep', null],
+          },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      projects: [
+        {
+          ...project,
+          ignoreRepositories: ['vendor/pkg'],
+          rememberedRepositories: ['packages/nested/deep'],
+        },
+      ],
+    })
     expect(parseProjectsFile({ projects: [{ ...project, addedAt: -1 }] })).toBe(
       'project 0 is malformed',
     )
@@ -1347,6 +1454,7 @@ describe('the host files', () => {
         sandbox: null,
         folders: [],
         order: null,
+        sessionSort: 'activity',
         sessionOrder: null,
       },
     ])
@@ -1575,17 +1683,37 @@ describe('the host files', () => {
 
     const first = registry(3)
     await first.load()
-    expect(first.noProject()).toEqual({ pinnedAt: null, sessionOrder: null })
+    expect(first.noProject()).toEqual({
+      pinnedAt: null,
+      sessionSort: 'activity',
+      sessionOrder: null,
+      pinnedSessionSort: 'pin',
+      pinnedProjectOrder: null,
+    })
     const heard: unknown[] = []
     first.onChange((_, noProject) => heard.push(noProject))
     first.pinNoProject(true)
     first.pinNoProject(true)
-    expect(heard).toEqual([{ pinnedAt: 3, sessionOrder: null }])
+    expect(heard).toEqual([
+      {
+        pinnedAt: 3,
+        sessionSort: 'activity',
+        sessionOrder: null,
+        pinnedSessionSort: 'pin',
+        pinnedProjectOrder: null,
+      },
+    ])
     await first.flush()
 
     const next = registry(4)
     await next.load()
-    expect(next.noProject()).toEqual({ pinnedAt: 3, sessionOrder: null })
+    expect(next.noProject()).toEqual({
+      pinnedAt: 3,
+      sessionSort: 'activity',
+      sessionOrder: null,
+      pinnedSessionSort: 'pin',
+      pinnedProjectOrder: null,
+    })
     expect(next.list()[0]).toMatchObject({ path: '/repo', pinnedAt: null })
     next.pinNoProject(false)
     await next.flush()
@@ -1629,7 +1757,15 @@ describe('the host files', () => {
     const next = registry()
     await next.load()
     expect(next.list().find((p) => p.path === '/repo')?.sessionOrder).toEqual(['s2', 's1', 'g1'])
-    expect(next.noProject()).toEqual({ pinnedAt: null, sessionOrder: ['n1'] })
+    // Huli: Kite's manual order is Kettu's custom sort.
+    expect(next.list().find((p) => p.path === '/repo')?.sessionSort).toBe('custom')
+    expect(next.noProject()).toEqual({
+      pinnedAt: null,
+      sessionSort: 'custom',
+      sessionOrder: ['n1'],
+      pinnedSessionSort: 'pin',
+      pinnedProjectOrder: null,
+    })
     // A copy goes out, so a listener cannot change what the host keeps.
     next
       .list()
@@ -1644,7 +1780,8 @@ describe('the host files', () => {
     await next.flush()
     expect(await projectsFile(dir, log).load()).toEqual({ version: 1, projects: [project, other] })
 
-    // A stored order keeps only ids, each once, and no more than the most it may hold.
+    // A stored order keeps only ids, each once, and no more than the most it may hold. A file of
+    // Kite's older hosts held a manual order with no sort, which reads as the custom sort.
     const long = Array.from({ length: MAX_ORDERED_ROWS + 5 }, (_, i) => `s${i}`)
     expect(
       parseProjectsFile({
@@ -1659,14 +1796,194 @@ describe('the host files', () => {
       }),
     ).toEqual({
       version: 1,
-      projects: [{ ...project, sessionOrder: ['a', 'b'] }, other],
-      noProjectSessionOrder: long.slice(0, MAX_ORDERED_ROWS),
+      projects: [{ ...project, sessionSort: 'custom', sessionOrder: ['a', 'b'] }, other],
+      noProjectSessionSort: 'custom',
+      noProjectSessionOrder: long.slice(0, MAX_SESSION_ORDER),
     })
+    // An order kept under latest activity names that sort, and reads as no sort.
+    expect(
+      parseProjectsFile({
+        projects: [{ ...project, sessionSort: 'activity', sessionOrder: ['a'] }],
+      }),
+    ).toEqual({ version: 1, projects: [{ ...project, sessionOrder: ['a'] }] })
     // An older file without orders reads with every group by activity.
     expect(parseProjectsFile({ projects: [project], noProjectSessionOrder: {} })).toEqual({
       version: 1,
       projects: [project],
     })
+  })
+
+  it('persists per-project, No project, and Pinned session sort modes and custom order across reloads', async () => {
+    const project = { path: '/repo', name: 'repo', addedAt: 1, lastOpenedAt: 2 }
+    const file = projectsFile(dir, log)
+    file.save({ version: 1, projects: [project] })
+    await file.flush()
+    const makeRegistry = () =>
+      new Projects({
+        file: projectsFile(dir, log),
+        platform: 'linux',
+        now: () => 10,
+        isDirectory: async () => true,
+      })
+
+    const first = makeRegistry()
+    await first.load()
+    const record = first.matchPrimary('/repo')
+    first.setSessionSort(record, 'custom', ['s3', 's1', 's2', 's1'])
+    first.setNoProjectSessionSort('created', ['np2', 'np1'])
+    first.setPinnedSessionSort('custom', ['p2', 'p1'])
+    await first.flush()
+
+    const reloaded = makeRegistry()
+    await reloaded.load()
+    expect(reloaded.list()[0]).toMatchObject({
+      path: '/repo',
+      sessionSort: 'custom',
+      sessionOrder: ['s3', 's1', 's2'],
+    })
+    // Huli: the wire's `sessionOrder` is the custom sort's ids alone, as Kite's phones read it.
+    expect(reloaded.noProject()).toEqual({
+      pinnedAt: null,
+      sessionSort: 'created',
+      sessionOrder: null,
+      pinnedSessionSort: 'custom',
+      pinnedSessionOrder: ['p2', 'p1'],
+      pinnedProjectOrder: null,
+    })
+
+    // Switching back to default sort keeps the saved custom order so returning to custom restores it.
+    reloaded.setSessionSort(reloaded.matchPrimary('/repo'), 'activity')
+    reloaded.setPinnedSessionSort('pin')
+    await reloaded.flush()
+
+    const third = makeRegistry()
+    await third.load()
+    expect(third.list()[0]).toMatchObject({ sessionSort: 'activity', sessionOrder: null })
+    third.setSessionSort(third.matchPrimary('/repo'), 'custom')
+    expect(third.list()[0]).toMatchObject({
+      sessionSort: 'custom',
+      sessionOrder: ['s3', 's1', 's2'],
+    })
+    expect(third.noProject()).toMatchObject({
+      pinnedSessionSort: 'pin',
+      pinnedSessionOrder: ['p2', 'p1'],
+    })
+
+    // Invalid or malformed sort fields in projects.json are ignored safely.
+    expect(
+      parseProjectsFile({
+        projects: [
+          {
+            ...project,
+            sessionSort: 'pin',
+            sessionOrder: ['a', '', 123, 'a', 'b'],
+          },
+        ],
+        noProjectSessionSort: 'unknown',
+        pinnedSessionSort: 'bogus',
+        pinnedSessionOrder: ['x', '', 'x'],
+      }),
+    ).toEqual({
+      version: 1,
+      projects: [{ ...project, sessionOrder: ['a', 'b'] }],
+      pinnedSessionOrder: ['x'],
+    })
+  })
+
+  it('persists custom pinned project order, appends new pins at end, and prunes unpinned/archived/removed projects', async () => {
+    const at = (name: string) => ({ path: `/${name}`, name, addedAt: 1, lastOpenedAt: 2 })
+    const file = projectsFile(dir, log)
+    file.save({ version: 1, projects: [at('a'), at('b'), at('c'), at('d')] })
+    await file.flush()
+    let time = 10
+    const makeRegistry = (platform: 'linux' | 'win32' = 'linux') =>
+      new Projects({
+        file: projectsFile(dir, log),
+        platform,
+        now: () => time++,
+        isDirectory: async () => true,
+      })
+
+    const first = makeRegistry()
+    await first.load()
+    expect(first.noProject().pinnedProjectOrder).toBeNull()
+
+    // Pinning before any manual reorder leaves pinnedProjectOrder unset.
+    first.pin(first.matchPrimary('/a'), true)
+    first.pin(first.matchPrimary('/b'), true)
+    first.pin(first.matchPrimary('/c'), true)
+    expect(first.noProject().pinnedProjectOrder).toBeNull()
+
+    const heard: (string[] | null | undefined)[] = []
+    first.onChange((_, noProject) => heard.push(noProject.pinnedProjectOrder))
+    first.setPinnedProjectOrder(['/c', '/a', '/b', '/a'])
+    expect(heard).toEqual([['/c', '/a', '/b']])
+    // Repeating the same order is a no-op.
+    first.setPinnedProjectOrder(['/c', '/a', '/b'])
+    expect(heard).toHaveLength(1)
+
+    // Newly pinned project and No project append to the end once a custom order exists.
+    first.pin(first.matchPrimary('/d'), true)
+    first.pinNoProject(true)
+    expect(first.noProject().pinnedProjectOrder).toEqual(['/c', '/a', '/b', '/d', 'no-project'])
+
+    // Unpinning removes the entry; re-pinning appends it to the end.
+    first.pin(first.matchPrimary('/a'), false)
+    expect(first.noProject().pinnedProjectOrder).toEqual(['/c', '/b', '/d', 'no-project'])
+    first.pin(first.matchPrimary('/a'), true)
+    expect(first.noProject().pinnedProjectOrder).toEqual(['/c', '/b', '/d', 'no-project', '/a'])
+
+    // Archiving, removing, and unpinning No project also remove their order entries.
+    first.archive(first.matchPrimary('/c'))
+    first.remove(first.matchPrimary('/b'))
+    first.pinNoProject(false)
+    expect(first.noProject().pinnedProjectOrder).toEqual(['/d', '/a'])
+    await first.flush()
+
+    // Custom pinned project order survives restart.
+    const reloaded = makeRegistry()
+    await reloaded.load()
+    expect(reloaded.noProject().pinnedProjectOrder).toEqual(['/d', '/a'])
+
+    // Unpinning the last remaining ordered projects clears pinnedProjectOrder from storage.
+    reloaded.pin(reloaded.matchPrimary('/d'), false)
+    reloaded.pin(reloaded.matchPrimary('/a'), false)
+    expect(reloaded.noProject().pinnedProjectOrder).toBeNull()
+    await reloaded.flush()
+    expect((await projectsFile(dir, log).load()).pinnedProjectOrder).toBeUndefined()
+
+    // Invalid or duplicate pinnedProjectOrder entries in projects.json are ignored safely.
+    expect(
+      parseProjectsFile({
+        projects: [],
+        pinnedProjectOrder: ['/b', '', 42, '/a\0/bad', '/b', 'no-project', '/a'],
+      }),
+    ).toEqual({
+      version: 1,
+      projects: [],
+      pinnedProjectOrder: ['/b', 'no-project', '/a'],
+    })
+
+    // Windows matches local project paths case-insensitively while preserving remote host keys.
+    const remoteKey = 'kettu-host:0123456789abcdef0123456789abcdef:/srv/app'
+    const remoteNoProject = 'no-project:0123456789abcdef0123456789abcdef'
+    file.save({
+      version: 1,
+      projects: [
+        { path: 'C:\\Work\\Alpha', name: 'Alpha', addedAt: 1, lastOpenedAt: 2, pinnedAt: 10 },
+      ],
+      pinnedProjectOrder: [remoteKey, 'c:\\work\\alpha', remoteNoProject],
+    })
+    await file.flush()
+    const win = makeRegistry('win32')
+    await win.load()
+    expect(win.noProject().pinnedProjectOrder).toEqual([
+      remoteKey,
+      'C:\\Work\\Alpha',
+      remoteNoProject,
+    ])
+    win.pin(win.matchPrimary('C:\\Work\\Alpha'), false)
+    expect(win.noProject().pinnedProjectOrder).toEqual([remoteKey, remoteNoProject])
   })
 
   it('persists custom project display names, falls back on clear, and manages multiple source folders', async () => {
@@ -2080,5 +2397,138 @@ describe('the host files', () => {
     expect(typeof parsed === 'string' ? null : parsed.agents.kimi?.moved).not.toHaveProperty(
       'reason',
     )
+  })
+
+  it('keeps valid interrupted markers on session records and drops malformed ones', () => {
+    const updateMarked: SessionRecord = {
+      ...session,
+      interrupted: {
+        at: 1_764_200_000_000,
+        reason: 'update',
+        waitingForUser: true,
+        fromVersion: '0.1.38',
+      },
+    }
+    const restartMarked: SessionRecord = {
+      ...session,
+      id: 's2',
+      interrupted: { at: 1_764_200_000_100, reason: 'restart' },
+    }
+    const crashMarked: SessionRecord = {
+      ...session,
+      id: 's3',
+      interrupted: { at: 1_764_200_000_200, reason: 'crash', waitingBackground: true },
+    }
+    expect(parseSessionsFile({ sessions: [updateMarked, restartMarked, crashMarked] })).toEqual({
+      version: 1,
+      sessions: [updateMarked, restartMarked, crashMarked],
+    })
+
+    // Sanitize optional fields while keeping valid core metadata.
+    expect(
+      parseSessionsFile({
+        sessions: [
+          {
+            ...session,
+            interrupted: {
+              at: 100,
+              reason: 'restart',
+              waitingForUser: false,
+              waitingBackground: false,
+              fromVersion: '',
+            },
+          },
+          {
+            ...session,
+            id: 's-long',
+            interrupted: {
+              at: 100,
+              reason: 'update',
+              fromVersion: 'x'.repeat(257),
+            },
+          },
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      sessions: [
+        { ...session, interrupted: { at: 100, reason: 'restart' } },
+        { ...session, id: 's-long', interrupted: { at: 100, reason: 'update' } },
+      ],
+    })
+
+    // Drop malformed markers without rejecting the session record itself.
+    for (const bad of [
+      null,
+      'restart',
+      { at: -1, reason: 'restart' },
+      { at: 100, reason: 'unknown' },
+      { reason: 'crash' },
+    ]) {
+      expect(parseSessionsFile({ sessions: [{ ...session, interrupted: bad }] })).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+    }
+  })
+
+  it('round-trips running-sessions.json and sanitizes malformed or duplicate entries', async () => {
+    const store = runningSessionsFile(dir, log)
+    expect(store.file).toBe(path.join(dir, 'state', 'running-sessions.json'))
+    expect(await store.load()).toEqual({
+      version: 1,
+      updatedAt: 0,
+      gracefulShutdown: false,
+      sessions: [],
+    })
+
+    const doc = {
+      version: 1 as const,
+      updatedAt: 1_764_200_000_000,
+      gracefulShutdown: true,
+      sessions: [
+        { sessionId: 's1', startedAt: 1_764_199_900_000, waitingForUser: false },
+        { sessionId: 's2', startedAt: 1_764_199_950_000, waitingForUser: true },
+        {
+          sessionId: 's3',
+          startedAt: 1_764_199_970_000,
+          waitingForUser: false,
+          waitingBackground: true,
+        },
+      ],
+    }
+    store.save(doc)
+    await store.flush()
+    expect(await runningSessionsFile(dir, log).load()).toEqual(doc)
+
+    // Deduplicates repeated IDs (preferring waitingForUser=true, waitingBackground=true, and newer startedAt) and skips bad entries.
+    expect(
+      parseRunningSessionsFile({
+        updatedAt: 5_000,
+        gracefulShutdown: 'yes',
+        sessions: [
+          { sessionId: 's1', startedAt: 1_000, waitingForUser: false },
+          { sessionId: 's1', startedAt: 2_000, waitingForUser: true },
+          { sessionId: 's2', startedAt: -5, waitingForUser: false, waitingBackground: false },
+          { sessionId: 's3', startedAt: 1_500, waitingForUser: false, waitingBackground: true },
+          { sessionId: 's3', startedAt: 3_000, waitingForUser: false },
+          { sessionId: '', startedAt: 1_000, waitingForUser: false },
+          { sessionId: 'x'.repeat(257), startedAt: 1_000, waitingForUser: false },
+          { sessionId: 'bad-flag', startedAt: 1_000, waitingForUser: 'true' },
+          null,
+        ],
+      }),
+    ).toEqual({
+      version: 1,
+      updatedAt: 5_000,
+      gracefulShutdown: false,
+      sessions: [
+        { sessionId: 's1', startedAt: 2_000, waitingForUser: true },
+        { sessionId: 's2', startedAt: 5_000, waitingForUser: false },
+        { sessionId: 's3', startedAt: 3_000, waitingForUser: false, waitingBackground: true },
+      ],
+    })
+
+    expect(parseRunningSessionsFile({ sessions: null })).toBe('sessions is not a list')
   })
 })

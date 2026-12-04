@@ -25,6 +25,7 @@ import {
   relayList,
   relayRefusal,
   RELAY_URL,
+  relayTokenFamily,
   signInMessage,
   signInText,
   trustedRelay,
@@ -97,6 +98,17 @@ describe('the relay protocol', () => {
   it("reads the account's hosts as a relay lists them, and nothing of a list with one wrong", () => {
     expect(parseRelayHosts(vectors.hosts.valid)).toEqual(vectors.hosts.valid.hosts)
     for (const answer of vectors.hosts.invalid) expect(parseRelayHosts(answer)).toBeNull()
+  })
+
+  it('preserves valid optional clientId in GET /v1/hosts and ignores malformed ones', () => {
+    const base = vectors.hosts.valid.hosts[0]!
+    const family = '550e8400-e29b-41d4-a716-446655440000'
+    expect(parseRelayHosts({ hosts: [{ ...base, clientId: family }] })).toEqual([
+      { ...base, clientId: family },
+    ])
+    for (const bad of ['', 'has space', 'a'.repeat(65), 'bad/id', 42, null]) {
+      expect(parseRelayHosts({ hosts: [{ ...base, clientId: bad }] })).toEqual([base])
+    }
   })
 
   it("makes a host's profile from its key, a name cut to fit and its platform", () => {
@@ -228,5 +240,38 @@ describe('the relay in welcomes and stored hosts', () => {
     expect(parseWelcome({ ...welcome, relay: mixed })?.relay).toEqual(mixed)
     expect(parseKnownHost({ ...host, relay: mixed })).toEqual({ ...host, relay: mixed })
     expect(parseKnownHost({ ...host, relay: { id: 'x' } })).toBeNull()
+  })
+})
+
+describe('relayTokenFamily', () => {
+  const encodePayload = (value: unknown): string =>
+    encodeRelayBytes(new TextEncoder().encode(JSON.stringify(value)))
+
+  it('extracts the token family id from a well-formed relay token', () => {
+    const family = '550e8400-e29b-41d4-a716-446655440000'
+    const token = `kr1.${encodePayload({ k: 'k1', a: 'acc-1', f: family, i: 1, e: 2 })}.sig`
+    expect(relayTokenFamily(token)).toBe(family)
+  })
+
+  it('returns null for access tokens and malformed relay tokens', () => {
+    const badFamily = encodePayload({ f: 'has space' })
+    const noFamily = encodePayload({ a: 'acc-1' })
+    const huge = encodeRelayBytes(new Uint8Array(900))
+    for (const token of [
+      null,
+      undefined,
+      '',
+      'access-token',
+      'kr1.only-one-part',
+      'kr1.a.b.c',
+      'kr1..sig',
+      'kr1.payload.',
+      'kr1.!!!.sig',
+      `kr1.${badFamily}.sig`,
+      `kr1.${noFamily}.sig`,
+      `kr1.${huge}.sig`,
+    ]) {
+      expect(relayTokenFamily(token)).toBeNull()
+    }
   })
 })

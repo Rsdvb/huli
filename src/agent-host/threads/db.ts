@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, renameSync, statfsSync } from 'node:fs'
 import path from 'node:path'
 import { DatabaseSync, type SQLOutputValue, type StatementSync } from 'node:sqlite'
+import { AUTOFIX_PHASES, type AutoFixPhase, type AutoFixWatch } from '@shared/autofix'
 import { RUNTIME_VERSION } from '@shared/artifact-capabilities'
 import { ARTIFACT_ENTRY } from '@shared/artifact-files'
 import { CANVAS_FILE } from '@shared/canvas-doc'
@@ -46,10 +47,11 @@ import type {
 } from '../artifacts/model'
 import type { RuntimeCall } from '../artifacts/runtime/calls'
 import type { RoutineCall, RoutineCalls, RoutineRunStats } from '../routines/calls'
-import type { IndexedMessage } from '../search/messages'
+import { indexedMessage, type IndexedMessage } from '../search/messages'
 import { isDiskFullError } from '../disk-full'
 import { transaction } from '../sqlite'
 import { taskRecordOf, type TaskCall, type TaskCalls } from '../workflow/model'
+import type { AutoFixCall, AutoFixCalls } from '../autofix/calls'
 import {
   storedBlobs,
   EMPTY_SESSION,
@@ -87,9 +89,9 @@ import {
 } from './runtime-db'
 
 // Huli: Kite's databases took version 10 for MEDIA before Kettu numbered ORIGINS, SET_ASIDE,
-// ARTIFACT_SEEN, TOKENS_APART, ARTIFACT_OWNER and ARTIFACT_COMMENT_SENT 10 to 15, so here those
-// come one later; a merge renumbers each new one of Kettu's.
-export const SCHEMA_VERSION = 16
+// ARTIFACT_SEEN, TOKENS_APART, ARTIFACT_OWNER, ARTIFACT_COMMENT_SENT and AUTOFIX_WATCHES 10 to 16,
+// so here those come one later; a merge renumbers each new one of Kettu's.
+export const SCHEMA_VERSION = 17
 
 // `turn` is the position of the entry that opened the entry's turn, so a page that starts at a
 // turn is one range of the primary key.
@@ -412,6 +414,32 @@ const ARTIFACT_COMMENT_SENT = `
     );
 `
 
+// PR AutoFix's watches (Kettu's 16).
+const AUTOFIX_WATCHES = `
+CREATE TABLE autofix_watches (
+  pr_url TEXT PRIMARY KEY,
+  project_path TEXT NOT NULL,
+  owner TEXT NOT NULL,
+  repo TEXT NOT NULL,
+  number INTEGER NOT NULL,
+  head_branch TEXT NOT NULL,
+  base_branch TEXT NOT NULL,
+  phase TEXT NOT NULL,
+  last_head_sha TEXT,
+  last_review_id TEXT,
+  last_trigger_digest TEXT,
+  pushed_sha TEXT,
+  fail_count INTEGER NOT NULL DEFAULT 0,
+  attempt_count INTEGER NOT NULL DEFAULT 0,
+  halt_reason TEXT,
+  summary TEXT,
+  session_id TEXT,
+  worktree_isolated INTEGER NOT NULL DEFAULT 0,
+  updated_at INTEGER NOT NULL
+) STRICT;
+CREATE INDEX idx_autofix_project ON autofix_watches(project_path);
+CREATE INDEX idx_autofix_phase ON autofix_watches(phase);`
+
 /** What brings a database of the version before each key up to it; a new one runs them all. */
 const MIGRATIONS: Record<number, string> = {
   2: ARTIFACTS,
@@ -429,6 +457,7 @@ const MIGRATIONS: Record<number, string> = {
   14: TOKENS_APART,
   15: ARTIFACT_OWNER,
   16: ARTIFACT_COMMENT_SENT,
+  17: AUTOFIX_WATCHES,
 }
 
 /** The tables of a database at schema `version`, as a new one made then had them. */
@@ -632,7 +661,7 @@ function prepareAll(db: DatabaseSync) {
     // Legacy Bot prompts that start with `<kettu-bot-context>` are read uncut here so JS can strip
     // a preamble longer than `OUTLINE_TEXT` before slicing the actual user message.
     userMessages: sql(`
-      SELECT e.pos, e.entry_id, t.title,
+      SELECT e.pos, e.entry_id, t.title, json_extract(e.json, '$.at') AS at,
         CASE WHEN instr(e.json, '<kettu-bot-context>') > 0
           THEN (SELECT group_concat(json_extract(part.value, '$.text'), char(10))
             FROM json_each(e.json, '$.content') AS part
@@ -651,18 +680,11 @@ function prepareAll(db: DatabaseSync) {
         AND json_extract(e.json, '$.from') IS NULL
         AND json_extract(e.json, '$.approval') IS NULL
         AND json_extract(e.json, '$.kettu') IS NULL ORDER BY e.pos`),
-    // The text of the user messages and agent replies in a range of positions, as the search
-    // index reads them; an answer a card already shows, or a message Kettu wrote itself, is no
-    // message of the user's own.
+    // Searchable entries in a range of positions, parsed with the same extractor used for live writes.
     messagesIn: sql(`
-      SELECT pos, entry_id, kind,
-        CASE kind WHEN 'agent' THEN json_extract(json, '$.markdown')
-          ELSE (SELECT group_concat(json_extract(part.value, '$.text'), char(10))
-            FROM json_each(entries.json, '$.content') AS part
-            WHERE json_extract(part.value, '$.type') = 'text') END AS text
-      FROM entries
-      WHERE session_id = ? AND pos >= ? AND pos < ? AND kind IN ('user', 'agent')
-        AND json_extract(json, '$.approval') IS NULL AND json_extract(json, '$.kettu') IS NULL
+      SELECT pos, json FROM entries
+      WHERE session_id = ? AND pos >= ? AND pos < ?
+        AND kind IN ('user', 'agent', 'tool', 'thought', 'genui')
       ORDER BY pos`),
     threadState: sql('SELECT next_pos, updated_at FROM threads WHERE session_id = ?'),
     threadMarks: sql('SELECT session_id, updated_at FROM threads'),
@@ -936,6 +958,38 @@ function prepareAll(db: DatabaseSync) {
         updated_at = excluded.updated_at, json = excluded.json`),
     allTasks: sql('SELECT task_id, json FROM workflow_tasks ORDER BY updated_at'),
     deleteTask: sql('DELETE FROM workflow_tasks WHERE task_id = ?'),
+    putAutoFixWatch: sql(`
+      INSERT INTO autofix_watches (
+        pr_url, project_path, owner, repo, number, head_branch, base_branch,
+        phase, last_head_sha, last_review_id, last_trigger_digest, pushed_sha,
+        fail_count, attempt_count, halt_reason, summary, session_id,
+        worktree_isolated, updated_at
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT (pr_url) DO UPDATE SET
+        project_path = excluded.project_path,
+        owner = excluded.owner,
+        repo = excluded.repo,
+        number = excluded.number,
+        head_branch = excluded.head_branch,
+        base_branch = excluded.base_branch,
+        phase = excluded.phase,
+        last_head_sha = excluded.last_head_sha,
+        last_review_id = excluded.last_review_id,
+        last_trigger_digest = excluded.last_trigger_digest,
+        pushed_sha = excluded.pushed_sha,
+        fail_count = excluded.fail_count,
+        attempt_count = excluded.attempt_count,
+        halt_reason = excluded.halt_reason,
+        summary = excluded.summary,
+        session_id = excluded.session_id,
+        worktree_isolated = excluded.worktree_isolated,
+        updated_at = excluded.updated_at`),
+    getAutoFixWatch: sql('SELECT * FROM autofix_watches WHERE pr_url = ?'),
+    allAutoFixWatches: sql('SELECT * FROM autofix_watches ORDER BY updated_at DESC'),
+    activeAutoFixWatches: sql(
+      "SELECT * FROM autofix_watches WHERE phase != 'idle' ORDER BY updated_at DESC",
+    ),
+    deleteAutoFixWatch: sql('DELETE FROM autofix_watches WHERE pr_url = ?'),
   }
 }
 
@@ -1344,11 +1398,13 @@ export class ThreadDb {
         const text = rawText !== null ? stripLegacyBotContext(rawText).slice(0, OUTLINE_TEXT) : ''
         const rawTitle = optionalText(row.title)
         const title = rawTitle === null ? null : titleWithoutAhead(rawTitle).trim() || null
+        const at = typeof row.at === 'number' && Number.isFinite(row.at) ? row.at : undefined
         return {
           pos: Number(row.pos),
           entryId: String(row.entry_id),
           text: text || (optionalText(row.names) ?? ''),
           title,
+          ...(at !== undefined && { at }),
         }
       })
       const { session, ...rest } = head
@@ -1381,24 +1437,24 @@ export class ThreadDb {
   }
 
   /**
-   * The user messages and agent replies stored at positions from `from` up to `to`, for the
-   * search index. A reply is read as stored, still streaming or not.
+   * The searchable entries stored at positions from `from` up to `to`, for the search index.
+   * Replies and thoughts are read as stored, streaming or not.
    */
   messagesIn(sessionId: string, from: number, to: number): IndexedMessage[] {
     return this.guard((sql) => {
       const out: IndexedMessage[] = []
       for (const row of sql.messagesIn.all(sessionId, from, to)) {
-        const raw = optionalText(row.text)
-        const text = (
-          row.kind === 'user' && raw !== null ? stripLegacyBotContext(raw) : raw
-        )?.trim()
-        if (!text) continue
-        out.push({
-          pos: Number(row.pos),
-          entryId: String(row.entry_id),
-          role: row.kind === 'user' ? 'user' : 'agent',
-          text,
-        })
+        const raw = optionalText(row.json)
+        if (!raw) continue
+        let parsed: unknown
+        try {
+          parsed = JSON.parse(raw)
+        } catch {
+          continue
+        }
+        if (!isThreadEntry(parsed)) continue
+        const indexed = indexedMessage(Number(row.pos), parsed, { includeStreaming: true })
+        if (indexed) out.push(indexed)
       }
       return out
     }, [])
@@ -2927,6 +2983,105 @@ export class ThreadDb {
         return this.taskAll()
       case 'remove':
         return this.taskRemove(call.params)
+    }
+  }
+
+  // PR AutoFix watches.
+
+  private mapAutoFixRow(row: Record<string, SQLOutputValue>): AutoFixWatch {
+    const rawPhase = String(row.phase)
+    const phase: AutoFixPhase = (AUTOFIX_PHASES as readonly string[]).includes(rawPhase)
+      ? (rawPhase as AutoFixPhase)
+      : 'idle'
+    return {
+      prUrl: String(row.pr_url),
+      projectPath: String(row.project_path),
+      owner: String(row.owner),
+      repo: String(row.repo),
+      number: Number(row.number),
+      headBranch: String(row.head_branch),
+      baseBranch: String(row.base_branch),
+      phase,
+      lastHeadSha: row.last_head_sha == null ? null : String(row.last_head_sha),
+      lastReviewId: row.last_review_id == null ? null : String(row.last_review_id),
+      lastTriggerDigest: row.last_trigger_digest == null ? null : String(row.last_trigger_digest),
+      pushedSha: row.pushed_sha == null ? null : String(row.pushed_sha),
+      failCount: Number(row.fail_count ?? 0),
+      attemptCount: Number(row.attempt_count ?? 0),
+      haltReason: row.halt_reason == null ? null : String(row.halt_reason),
+      summary: row.summary == null ? null : String(row.summary),
+      sessionId: row.session_id == null ? null : String(row.session_id),
+      worktreeIsolated: Number(row.worktree_isolated ?? 0) !== 0,
+      updatedAt: Number(row.updated_at),
+    }
+  }
+
+  autofixPut({ watch }: AutoFixCalls['put']['params']): null {
+    this.must((sql) =>
+      sql.putAutoFixWatch.run(
+        watch.prUrl,
+        watch.projectPath,
+        watch.owner,
+        watch.repo,
+        watch.number,
+        watch.headBranch,
+        watch.baseBranch,
+        watch.phase,
+        watch.lastHeadSha,
+        watch.lastReviewId,
+        watch.lastTriggerDigest,
+        watch.pushedSha,
+        watch.failCount,
+        watch.attemptCount,
+        watch.haltReason,
+        watch.summary,
+        watch.sessionId,
+        watch.worktreeIsolated ? 1 : 0,
+        watch.updatedAt,
+      ),
+    )
+    return null
+  }
+
+  autofixGet({ prUrl }: AutoFixCalls['get']['params']): AutoFixCalls['get']['result'] {
+    return this.guard((sql) => {
+      const row = sql.getAutoFixWatch.get(prUrl) as Record<string, SQLOutputValue> | undefined
+      return row ? this.mapAutoFixRow(row) : null
+    }, null)
+  }
+
+  autofixAll(): AutoFixCalls['all']['result'] {
+    return this.guard((sql) => {
+      const rows = sql.allAutoFixWatches.all() as Record<string, SQLOutputValue>[]
+      return rows.map((row) => this.mapAutoFixRow(row))
+    }, [])
+  }
+
+  autofixActive(): AutoFixCalls['active']['result'] {
+    return this.guard((sql) => {
+      const rows = sql.activeAutoFixWatches.all() as Record<string, SQLOutputValue>[]
+      return rows.map((row) => this.mapAutoFixRow(row))
+    }, [])
+  }
+
+  autofixRemove({ prUrl }: AutoFixCalls['remove']['params']): null {
+    this.guard((sql) => sql.deleteAutoFixWatch.run(prUrl), undefined)
+    return null
+  }
+
+  /** One AutoFix watch call, for the worker's `autofix` op. */
+  autofix(call: AutoFixCall): unknown {
+    switch (call.name) {
+      case 'put':
+        return this.autofixPut(call.params)
+      case 'get':
+        return this.autofixGet(call.params)
+      case 'all':
+        return this.autofixAll()
+      case 'active':
+        return this.autofixActive()
+      case 'remove':
+        return this.autofixRemove(call.params)
     }
   }
 

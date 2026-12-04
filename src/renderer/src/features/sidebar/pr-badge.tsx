@@ -1,4 +1,5 @@
-import { useEffect, useMemo, useRef, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionPullRequest, SessionSummary } from '@shared/agent-host'
 import type { GitHubReference, PullRequestState } from '@shared/git'
@@ -7,11 +8,13 @@ import { ReferenceHoverCard } from '@renderer/features/git/gh-reference'
 import { PrIcon } from '@renderer/features/git/pr-icon'
 import { prStateText } from '@renderer/features/git/pr-text'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { shortAgo } from '@renderer/lib/format'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { openBoardSection } from '@renderer/stores/board'
 import { loadReference, pullRequestOf, useGitStore, watchReference } from '@renderer/stores/git'
-import { hostOfSession } from '@renderer/stores/sessions'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { sessionPullRequests } from './session-prs'
 
 // The most that the list shows; the rest are counted under it.
@@ -51,10 +54,13 @@ function useBadgeLabel(prs: SessionPullRequest[]): string {
 export function PrBadge({
   summary,
   onOpen,
+  onPopupOpenChange,
 }: {
   summary: SessionSummary
   /** The badge's card opened, taking the place of the row's own. */
   onOpen: () => void
+  /** Reports open/close transitions so the owning row can hold spacing without `:has()`. */
+  onPopupOpenChange?: (open: boolean) => void
 }) {
   return (
     <PullRequestsBadge
@@ -62,6 +68,7 @@ export function PrBadge({
       sessionId={summary.id}
       hostId={hostOfSession(summary)}
       onOpen={onOpen}
+      onPopupOpenChange={onPopupOpenChange}
     />
   )
 }
@@ -73,6 +80,7 @@ export function PullRequestsBadge({
   sessionIdOf,
   hostId,
   onOpen,
+  onPopupOpenChange,
 }: {
   prs: SessionPullRequest[]
   /** The owning session for all listed pull requests, when there is one. */
@@ -81,11 +89,16 @@ export function PullRequestsBadge({
   sessionIdOf?: (pr: SessionPullRequest) => string | null
   hostId: string | null
   onOpen: () => void
+  /** Reports open/close transitions so the owning row can hold spacing without `:has()`. */
+  onPopupOpenChange?: (open: boolean) => void
 }) {
   const resolveSession = (pr: SessionPullRequest): string | null =>
     sessionIdOf?.(pr) ?? sessionId ?? null
   const label = useBadgeLabel(prs)
   const self = useRef<HTMLSpanElement>(null)
+  const [listOpen, setListOpen] = useState(false)
+  const [listMounted, setListMounted] = useState(false)
+  if (listOpen && !listMounted) setListMounted(true)
   // The host keeps the ones that can still change current while the row is shown.
   const openUrls = prs
     .filter((pr) => pr.state === null || pr.state === 'open' || pr.state === 'draft')
@@ -124,7 +137,11 @@ export function PullRequestsBadge({
       {content}
     </span>
   )
-  const change = (open: boolean) => open && onOpen()
+  const change = (open: boolean) => {
+    setListOpen(open)
+    if (open) onOpen()
+    onPopupOpenChange?.(open)
+  }
   if (prs.length === 1) {
     const pr = prs[0]!
     return (
@@ -134,37 +151,61 @@ export function PullRequestsBadge({
         hostId={hostId}
         side="right"
         trigger={badge}
-        onOpenChange={change}
+        onOpenChange={(open) => {
+          if (open) onOpen()
+          onPopupOpenChange?.(open)
+        }}
       />
     )
   }
   return (
-    <HoverCard onOpenChange={change}>
+    <HoverCard
+      open={listOpen}
+      onOpenChange={change}
+      onOpenChangeComplete={(open) => {
+        if (!open) setListMounted(false)
+      }}
+    >
       <HoverCardTrigger delay={400} closeDelay={200} render={badge} />
-      <HoverCardContent
-        side="right"
-        align="start"
-        sideOffset={10}
-        anchor={row}
-        className="w-[340px] p-1.5"
-      >
-        <PrList prs={prs} sessionIdOf={resolveSession} hostId={hostId} />
-      </HoverCardContent>
+      {listMounted && (
+        <HoverCardContent
+          side="right"
+          align="start"
+          sideOffset={10}
+          anchor={row}
+          className="w-[340px] p-1.5"
+        >
+          <PrList
+            prs={prs}
+            ownerSessionId={sessionId}
+            sessionIdOf={resolveSession}
+            hostId={hostId}
+            onClose={() => setListOpen(false)}
+          />
+        </HoverCardContent>
+      )}
     </HoverCard>
   )
 }
 
 function PrList({
   prs,
+  ownerSessionId,
   sessionIdOf,
   hostId,
+  onClose,
 }: {
   prs: SessionPullRequest[]
+  ownerSessionId: string | null
   sessionIdOf: (pr: SessionPullRequest) => string | null
   hostId: string | null
+  onClose: () => void
 }) {
   const { t } = useTranslation('sidebar')
   const listed = prs.slice(0, LISTED)
+  const ownerSummary = useSessionsStore((s) =>
+    ownerSessionId ? s.byId[ownerSessionId] : undefined,
+  )
   return (
     <>
       <div className="px-2 pt-1.5 pb-1 text-small font-medium text-tertiary">
@@ -177,11 +218,26 @@ function PrList({
           </li>
         ))}
       </ul>
-      {prs.length > LISTED && (
-        <div className="px-2 pt-1 pb-1.5 text-small text-tertiary">
-          {t('prs.more', { count: prs.length - LISTED })}
-        </div>
-      )}
+      {prs.length > LISTED &&
+        (ownerSummary ? (
+          <button
+            type="button"
+            onClick={() => {
+              onClose()
+              openBoardSection(ownerSummary.id, ownerSummary.projectPath, 'status', {
+                expandDrawer: true,
+              })
+            }}
+            className="mt-0.5 flex h-7 w-full items-center gap-1 rounded-lg px-2 text-left text-small text-tertiary transition-colors duration-(--duration-fast) hover:bg-hover hover:text-primary focus-ring"
+          >
+            <span className="truncate">{t('prs.moreInBoard', { count: prs.length - LISTED })}</span>
+            <Glyph icon={ArrowRight01Icon} size={12} className="shrink-0" />
+          </button>
+        ) : (
+          <div className="px-2 pt-1 pb-1.5 text-small text-tertiary">
+            {t('prs.more', { count: prs.length - LISTED })}
+          </div>
+        ))}
     </>
   )
 }

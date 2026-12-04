@@ -3,13 +3,16 @@
 // 当 `.db` 缺失或尚未就绪时安全回退读取 `brain/<id>/.system_generated/logs/transcript.jsonl`。
 // 仅提取 token 数、模型、时间、会话 ID 与工作区路径，不读取对话正文。
 
-import { existsSync, type Dirent } from 'node:fs'
-import { readdir, stat } from 'node:fs/promises'
+import { existsSync, realpathSync, type Dirent } from 'node:fs'
+import { readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
 import {
+  buildAgyPlaceholderModelMap,
   decodeAgyGenMetadata,
   decodeAgyStepMetadata,
+  isAgyPlaceholderModel,
+  matchAgyStepGenMetadata,
   resolveAgyModelName,
   type AgyProtoGenMetadata,
 } from '../../acp/agy-proto'
@@ -34,6 +37,11 @@ import {
 } from '../model'
 
 const AGENT_ID = 'antigravity'
+/**
+ * JSON-encoded array of isolated Antigravity agent home folders passed by the agent host so
+ * usage scanning covers both `~/.gemini` and every added `antigravity~*` folder.
+ */
+export const AGY_EXTRA_HOMES_ENV = 'KETTU_ANTIGRAVITY_EXTRA_HOMES'
 const SESSION_DB_RE = /^([0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})\.db$/i
 const SESSION_UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i
 /** 单个 transcript.jsonl 回退文件的最大读取上限（24 MiB），避免异常大文件拖慢扫描。 */
@@ -69,10 +77,71 @@ function geminiBaseDir(env: ScanContext['env'], home: string, platform: Platform
   return pathModule(platform).join(home, '.gemini')
 }
 
-function productRoots(env: ScanContext['env'], home: string, platform: Platform): string[] {
+function extraGeminiBaseDirs(env: ScanContext['env'], platform: Platform): string[] {
+  const raw = env[AGY_EXTRA_HOMES_ENV]
+  if (!raw) return []
+  try {
+    const parsed = JSON.parse(raw) as unknown
+    if (!Array.isArray(parsed)) return []
+    const p = pathModule(platform)
+    const dirs: string[] = []
+    for (const item of parsed) {
+      if (typeof item !== 'string') continue
+      const trimmed = item.trim()
+      if (!trimmed) continue
+      dirs.push(p.join(trimmed, '.gemini'))
+    }
+    return dirs
+  } catch {
+    return []
+  }
+}
+
+function dedupeKey(dir: string, platform: Platform): string {
+  return platform === 'win32' ? dir.toLowerCase() : dir
+}
+
+function productRootsSync(env: ScanContext['env'], home: string, platform: Platform): string[] {
   const p = pathModule(platform)
-  const base = geminiBaseDir(env, home, platform)
-  return AGY_APP_DATA_DIRS.map((dir) => p.join(base, dir))
+  const bases = [geminiBaseDir(env, home, platform), ...extraGeminiBaseDirs(env, platform)]
+  const seen = new Set<string>()
+  const roots: string[] = []
+  for (const base of bases) {
+    let canonical: string
+    try {
+      canonical = realpathSync(base)
+    } catch {
+      canonical = p.resolve(base)
+    }
+    const key = dedupeKey(canonical, platform)
+    if (seen.has(key)) continue
+    seen.add(key)
+    for (const dir of AGY_APP_DATA_DIRS) {
+      roots.push(p.join(base, dir))
+    }
+  }
+  return roots
+}
+
+async function productRoots(
+  env: ScanContext['env'],
+  home: string,
+  platform: Platform,
+): Promise<string[]> {
+  const p = pathModule(platform)
+  const bases = [geminiBaseDir(env, home, platform), ...extraGeminiBaseDirs(env, platform)]
+  const seen = new Set<string>()
+  const roots: string[] = []
+  for (const base of bases) {
+    const canonical = await realpath(base).catch(() => p.resolve(base))
+    const key = dedupeKey(canonical, platform)
+    if (seen.has(key)) continue
+    seen.add(key)
+    for (const dir of AGY_APP_DATA_DIRS) {
+      roots.push(p.join(base, dir))
+    }
+  }
+  return roots
 }
 
 function isMissing(error: unknown): boolean {
@@ -200,20 +269,20 @@ async function readConversationDb(
       // 兼容缺少 gen_metadata 表的旧库。
     }
 
+    const placeholderMap = buildAgyPlaceholderModelMap(genMap.values())
+
     const stepRows = db
       .prepare(
         'SELECT idx, step_type, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC',
       )
       .all()
     const extracted: ExtractedStep[] = []
-    let fallbackGenCursor = 0
-    const genKeys = [...genMap.keys()].sort((a, b) => a - b)
 
     for (const row of stepRows) {
       const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
       if (!Number.isFinite(idx) || !row.metadata) continue
       const meta = decodeAgyStepMetadata(row.metadata, idx)
-      // 过滤从父会话分叉或旁路提问克隆过来的步骤，防止跨会话重复计费。
+      // Skip steps cloned from a parent or side conversation to avoid double counting.
       if (meta.originCascadeId && meta.originCascadeId !== normCid) continue
 
       const usage = meta.modelUsage
@@ -223,26 +292,14 @@ async function readConversationDb(
       const cacheRead = Math.max(0, usage.cacheReadTokens)
       if (input === 0 && output === 0 && cacheRead === 0) continue
 
-      let gen = meta.genMetadataIdx !== null ? genMap.get(meta.genMetadataIdx) : undefined
-      if (!gen && fallbackGenCursor < genKeys.length) {
-        const key = genKeys[fallbackGenCursor]!
-        const candidate = genMap.get(key)
-        if (
-          candidate?.usage &&
-          candidate.usage.inputTokens === input &&
-          candidate.usage.outputTokens === output &&
-          candidate.usage.cacheReadTokens === cacheRead
-        ) {
-          gen = candidate
-          fallbackGenCursor++
-        }
-      }
+      const gen = matchAgyStepGenMetadata(meta, (genIdx) => genMap.get(genIdx))
 
       const rawModel = resolveAgyModelName({
         responseModel: gen?.responseModel,
         model: usage.model ?? meta.generatorModel ?? gen?.model,
         extraModelEnum: gen?.extraMeta.model_enum,
         displayName: gen?.modelDisplayName,
+        placeholderMap,
       })
 
       const at = meta.finishedGeneratingAtMs ?? meta.completedAtMs ?? meta.createdAtMs ?? fallbackAt
@@ -262,28 +319,35 @@ async function readConversationDb(
   })
 }
 
+function isResolvedUsageModel(model: string | null): model is string {
+  return Boolean(model && !isAgyPlaceholderModel(model))
+}
+
 function toUsageRows(
   steps: readonly ExtractedStep[],
   normCid: string,
   project: string | null,
 ): UsageRow[] {
-  // 对省略模型名的 CHECKPOINT 压缩步，按同会话前一步（其次后一步）的模型推断归属。
+  // Infer missing or unresolved placeholder models (e.g. CHECKPOINT) from neighboring resolved steps.
   const models = steps.map((s) => s.model)
   for (let i = 0; i < models.length; i++) {
-    if (models[i]) continue
+    if (isResolvedUsageModel(models[i]!)) continue
+    let inferred: string | null = null
     for (let prev = i - 1; prev >= 0; prev--) {
-      if (models[prev]) {
-        models[i] = models[prev]!
+      if (isResolvedUsageModel(models[prev]!)) {
+        inferred = models[prev]!
         break
       }
     }
-    if (models[i]) continue
-    for (let next = i + 1; next < models.length; next++) {
-      if (models[next]) {
-        models[i] = models[next]!
-        break
+    if (!inferred) {
+      for (let next = i + 1; next < models.length; next++) {
+        if (isResolvedUsageModel(models[next]!)) {
+          inferred = models[next]!
+          break
+        }
       }
     }
+    if (inferred) models[i] = inferred
   }
 
   return steps.map((step, i): UsageRow => ({
@@ -344,12 +408,12 @@ async function readTranscriptFallback(
         typeof record.step_index === 'number' && Number.isFinite(record.step_index)
           ? Math.trunc(record.step_index)
           : lineIndex++
-      const rawModel =
-        typeof record.response_model === 'string' && record.response_model.trim()
-          ? record.response_model.trim()
-          : typeof record.model === 'string' && record.model.trim()
-            ? record.model.trim()
-            : null
+      const rawModel = resolveAgyModelName({
+        responseModel: typeof record.response_model === 'string' ? record.response_model : null,
+        model: typeof record.model === 'string' ? record.model : null,
+        displayName:
+          typeof record.model_display_name === 'string' ? record.model_display_name : null,
+      })
       const atRaw =
         typeof record.created_at === 'string' ? Date.parse(record.created_at) : Number.NaN
 
@@ -385,7 +449,7 @@ export const antigravityReader: LogReader = {
 
   locations(env, home) {
     const p = pathModule(process.platform)
-    const roots = productRoots(env, home, process.platform)
+    const roots = productRootsSync(env, home, process.platform)
     const existing = roots
       .map((root) => p.join(root, 'conversations'))
       .filter((dir) => existsSync(dir))
@@ -398,7 +462,7 @@ export const antigravityReader: LogReader = {
   },
 
   async scan(context) {
-    const roots = productRoots(context.env, context.home, context.platform)
+    const roots = await productRoots(context.env, context.home, context.platform)
     let foundAnyRoot = false
     const pending: PendingItem[] = []
     const readyDbSessions = new Set<string>()

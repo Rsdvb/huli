@@ -1,5 +1,5 @@
-// Integrated Bot avatar picker supporting 8 flagship origami portraits (short labels, zero truncation),
-// 1-2 char monograms with 8 two-tone palettes, and center-cropped local image uploads <= 64 KB.
+// Bot avatar picker: twelve origami animals or a 1-2 character monogram, either in one of eight
+// palettes, or a center-cropped local image of at most 64 KB.
 
 import { useEffect, useRef, useState, type ChangeEvent, type CSSProperties } from 'react'
 import { ImageUploadIcon } from '@hugeicons/core-free-icons'
@@ -8,6 +8,7 @@ import {
   BOT_AVATAR_MAX_BYTES,
   BOT_AVATAR_PALETTES,
   BOT_AVATAR_PRESETS,
+  botAvatarPreset,
   type BotAvatar as BotAvatarSpec,
   type BotAvatarMimeType,
   type BotAvatarPalette,
@@ -15,6 +16,7 @@ import {
 import { Button } from '@renderer/components/ui/button'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { BotAvatar, BotPresetGlyph } from './bot-avatar'
+import './bot-editor.css'
 
 type Tab = 'preset' | 'monogram' | 'upload'
 
@@ -101,9 +103,31 @@ export function AvatarPicker({
   }, [value.kind])
 
   const currentPalette: BotAvatarPalette = value.kind === 'image' ? 'fox' : value.palette
-  const currentPreset = value.kind === 'preset' ? value.preset : 'architect'
+  const currentPreset = (value.kind === 'preset' && botAvatarPreset(value.preset)) || 'fox'
   const currentText =
     value.kind === 'monogram' ? value.text : [...(name.trim() || 'B')].slice(0, 2).join('')
+
+  const paletteRow = (pick: (palette: BotAvatarPalette) => void) => (
+    <div className="kbe-palette-row" role="radiogroup" aria-label={t('avatar.paletteLabel')}>
+      {BOT_AVATAR_PALETTES.map((palette) => {
+        const active = currentPalette === palette
+        return (
+          <button
+            key={palette}
+            type="button"
+            role="radio"
+            aria-checked={active}
+            aria-label={t(`avatar.palettes.${palette}`)}
+            title={t(`avatar.palettes.${palette}`)}
+            data-active={active ? 'true' : undefined}
+            onClick={() => pick(palette)}
+            className="kbe-swatch"
+            style={SWATCH_COLOR[palette]}
+          />
+        )
+      })}
+    </div>
+  )
 
   const handleFile = async (event: ChangeEvent<HTMLInputElement>) => {
     const file = event.target.files?.[0]
@@ -170,7 +194,7 @@ export function AvatarPicker({
         {tab === 'preset' && (
           <div className="kbe-origami-grid">
             {BOT_AVATAR_PRESETS.map((preset) => {
-              const active = value.kind === 'preset' && value.preset === preset
+              const active = value.kind === 'preset' && currentPreset === preset
               return (
                 <button
                   key={preset}
@@ -181,7 +205,11 @@ export function AvatarPicker({
                   onClick={() => onChange({ kind: 'preset', preset, palette: currentPalette })}
                   className="kbe-origami-btn"
                 >
-                  <BotPresetGlyph preset={preset} className="kbe-origami-btn__img" />
+                  <BotPresetGlyph
+                    preset={preset}
+                    palette={currentPalette}
+                    className="kbe-origami-btn__img"
+                  />
                   <span className="kbe-origami-btn__name">
                     {t(`avatar.shortPresets.${preset}`)}
                   </span>
@@ -190,6 +218,8 @@ export function AvatarPicker({
             })}
           </div>
         )}
+        {tab === 'preset' &&
+          paletteRow((palette) => onChange({ kind: 'preset', preset: currentPreset, palette }))}
 
         {tab === 'monogram' && (
           <div className="kbe-monogram-bar">
@@ -216,31 +246,9 @@ export function AvatarPicker({
                 className="kbe-monogram-input"
               />
             </div>
-            <div
-              className="kbe-palette-row"
-              role="radiogroup"
-              aria-label={t('avatar.paletteLabel')}
-            >
-              {BOT_AVATAR_PALETTES.map((palette) => {
-                const active = currentPalette === palette
-                return (
-                  <button
-                    key={palette}
-                    type="button"
-                    role="radio"
-                    aria-checked={active}
-                    aria-label={t(`avatar.palettes.${palette}`)}
-                    title={t(`avatar.palettes.${palette}`)}
-                    data-active={active ? 'true' : undefined}
-                    onClick={() =>
-                      onChange({ kind: 'monogram', text: currentText || 'B', palette })
-                    }
-                    className="kbe-swatch"
-                    style={SWATCH_COLOR[palette]}
-                  />
-                )
-              })}
-            </div>
+            {paletteRow((palette) =>
+              onChange({ kind: 'monogram', text: currentText || 'B', palette }),
+            )}
           </div>
         )}
 

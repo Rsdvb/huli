@@ -212,6 +212,7 @@
     "read": "Read {{ago}}",
     "notReported_one": "{{name}} doesn’t report plan usage.",
     "notReported_other": "{{name}} don’t report plan usage.",
+    "limitsOff": "Plan limit reading is off for {{name}}.",
     "notYet": "No plan usage reported yet.",
     "accounts_one": "{{count}} account",
     "accounts_other": "{{count}} accounts",
@@ -325,7 +326,29 @@
     "tokens": "<b>{{tokens}}</b> tokens",
     "atPrices": "<b>{{cost}}</b> at API prices",
     "andMore_one": "and {{count}} more",
-    "andMore_other": "and {{count}} more"
+    "andMore_other": "and {{count}} more",
+    "expandAll": "Show all {{count}}",
+    "collapseTop": "Show top {{count}}",
+    "drillDown": "Drill down",
+    "drillClear": "Clear",
+    "filtered": "Filtered",
+    "drillAction": "Filter usage by {{name}}",
+    "drillClearAction": "Remove {{name}} filter"
+  },
+  "drill": {
+    "label": "Active filters",
+    "model": "Model",
+    "project": "Project",
+    "remove": "Remove {{kind}} filter: {{name}}",
+    "clearAll": "Clear filters"
+  },
+  "export": {
+    "button": "Export",
+    "csv": "Export CSV (details)",
+    "json": "Export JSON (full summary)",
+    "exporting": "Exporting {{name}}…",
+    "exported": "Exported {{name}}",
+    "failed": "Could not export {{name}}: {{error}}"
   },
   "noUsage": "No usage in this range.",
   "noCost": "No cost in this range.",
@@ -376,11 +399,11 @@
   },
   "settings": {
     "title": "Usage",
-    "description": "What the Usage page counts, and what the sidebar shows of it.",
+    "description": "What the Usage page counts, and how usage figures are displayed.",
     "groups": {
       "sources": "Count from",
       "logs": "Logs",
-      "display": "Sidebar",
+      "display": "Display",
       "danger": "Danger zone"
     },
     "fromComputer": {
@@ -409,6 +432,13 @@
       "cost": "Today’s estimated cost",
       "limit": "Tightest plan limit",
       "off": "Nothing"
+    },
+    "tokenUnit": {
+      "name": "Token unit",
+      "description": "How compact token and usage counts are abbreviated across Usage, the sidebar and sessions. Hovering always shows the exact count.",
+      "keywords": "token unit compact K M B thousand million billion wan yi format abbreviation",
+      "locale": "Follow language",
+      "kmb": "K / M / B"
     },
     "clear": {
       "name": "Clear Kettu’s record",

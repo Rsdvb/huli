@@ -75,6 +75,7 @@ import {
   type CompactWindows,
 } from './compact-window'
 import {
+  allowsBypassPermissions,
   availableModes,
   buildConfig,
   DEFAULT_EFFORT,
@@ -115,12 +116,19 @@ import {
   riskSubject,
 } from './permissions'
 import { findClaudeTranscript } from '../prompt-cache'
+import { readSettings } from '../settings-file'
 import { removeFlagSettings, writeFlagSettings, writeMcpConfig } from './flag-settings'
 import { folderHooks, heldEnv, heldHelpers } from './project-hooks'
 import { declaredServers } from './project-mcp'
 import { claudeMcpServers, reloadBusy, signInEnd } from './mcp-panel'
 import { shownError } from '../session-mcp/text'
-import { mapAccount, mapAuthStatus, mapContextUsage, mapUsageLimits } from './reports'
+import {
+  hasClaudeAuthToken,
+  mapAccount,
+  mapAuthStatus,
+  mapContextUsage,
+  mapUsageLimits,
+} from './reports'
 import { forkedUuids, rewindCut, RewindPointMissing, transcriptRecords } from './rewind'
 import { TerminalCommands } from './terminal-commands'
 import type { RiskSubject } from '../risk/classify'
@@ -724,6 +732,10 @@ export class ClaudeConnection implements AgentConnection {
     return this.hiddenSessions
   }
 
+  offersFullAccess(): boolean {
+    return allowsBypassPermissions(this.env)
+  }
+
   close(): void {
     if (this.done) return
     this.done = true
@@ -1136,7 +1148,7 @@ export class ClaudeConnection implements AgentConnection {
    */
   async defaultMode(cwd: string): Promise<PermissionMode> {
     const settings = await this.settings(cwd, USER_SOURCES)
-    return defaultModeFromSettings(settings.values)
+    return defaultModeFromSettings(settings.values, allowsBypassPermissions(this.env))
   }
 
   // Opening a query.
@@ -1214,7 +1226,7 @@ export class ClaudeConnection implements AgentConnection {
     const bare = hidden === 'sample'
     const sources = hidden === 'titles' || hidden === 'limits' || bare ? [] : USER_SOURCES
     const settings = await this.settings(cwd, sources)
-    const allowBypass = process.getuid?.() !== 0
+    const allowBypass = allowsBypassPermissions(this.env)
     const modes = availableModes(allowBypass)
     const mode = defaultModeFromSettings(settings.values, allowBypass)
     // Huli: a profile's variables outrank the settings files, as the flag layer below sets them.
@@ -1697,7 +1709,19 @@ export class ClaudeConnection implements AgentConnection {
     session.turn = null
     if (this.done) turn.reject(this.closedError())
     else if (turn.cancelled) turn.resolve(this.turnResult(turn, 'cancelled'))
-    else {
+    else if (turn.error) turn.reject(turn.error)
+    else if (turn.failure) {
+      const text = turn.notice || turn.failure
+      const signIn = turn.failure === 'authentication_failed' || SIGN_IN_TEXT.test(text)
+      const missing = !signIn && missingSession(text)
+      turn.reject(
+        new AgentRequestError(
+          signIn ? 'auth_required' : 'agent_error',
+          text,
+          missing ? RESOURCE_NOT_FOUND : undefined,
+        ),
+      )
+    } else {
       const message = failure ? errorText(failure) : t('claude.stoppedEarly')
       turn.reject(new AgentRequestError('agent_error', message))
     }
@@ -3092,7 +3116,8 @@ export class ClaudeConnection implements AgentConnection {
     }
     const query = open?.query ?? temporary?.query
     try {
-      if (query) await this.readAccount(query)
+      const account = query ? await this.readAccount(query) : null
+      if (account && account.kind !== 'account') return []
       if (!query?.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET) return []
       const answer = await query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET({
         skipBehaviors: true,
@@ -3111,7 +3136,7 @@ export class ClaudeConnection implements AgentConnection {
   }
 
   /** The account a query runs under; Claude Code's own status tells when it is signed out. */
-  private async readAccount(query: Query): Promise<void> {
+  private async readAccount(query: Query): Promise<AgentAccount | null> {
     let info: AccountInfo | undefined
     try {
       info = await query.accountInfo()
@@ -3120,14 +3145,19 @@ export class ClaudeConnection implements AgentConnection {
     }
     const account = mapAccount(info) ?? (await this.authStatus())
     if (account) this.report(account)
+    return account
   }
 
   private async authStatus(): Promise<AgentAccount | null> {
     if (!this.cli) return null
+    const env = this.env
+    const settings = await readSettings(path.join(this.configFolder(), 'settings.json')).catch(
+      () => ({}),
+    )
     const child = this.context.spawn({
       command: this.cli,
       args: ['auth', 'status', '--json'],
-      env: this.env,
+      env,
       signal: AbortSignal.timeout(AUTH_STATUS_MS),
     })
     let stdout = ''
@@ -3143,7 +3173,9 @@ export class ClaudeConnection implements AgentConnection {
       this.context.hooks.log('warn', `claude auth status failed: ${errorText(error)}`)
       return null
     }
-    return mapAuthStatus(stdout)
+    return mapAuthStatus(stdout, {
+      authToken: hasClaudeAuthToken(env, settings, process.platform),
+    })
   }
 
   async readContext(
@@ -3236,6 +3268,7 @@ function usageOutput(ctx: MapperContext, cost: number, window: number | undefine
               : (previous?.cost ?? null),
             tokens: previous?.tokens ?? null,
             ...(previous?.cache ? { cache: previous.cache } : {}),
+            ...(previous?.pending ? { pending: true } : {}),
           },
         },
       },

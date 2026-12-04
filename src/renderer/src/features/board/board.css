@@ -1,56 +1,829 @@
-/* The board: what a session has going, as a tab of its side panel. Colors and motion come from
-   the theme's tokens. */
+/* 看板样式：固定项目上下文卡片 + 可拖拽分区，支持单层折叠、底部原地次级展开栏与显性停止按钮。
+   所有颜色、圆角和动效均基于 tokens.css / globals.css 主题令牌，禁止出现原始颜色字面量。 */
 
+.kb-pane,
+.kb-floating-rail {
+  --kb-ease-fold-open: cubic-bezier(0.16, 1, 0.3, 1);
+  --kb-ease-fold-close: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.kb-pane {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* ============================================================================
+   Pinned Expandable Project Location & Context Card
+   ============================================================================ */
+.kb-project-card {
+  flex: none;
+  border-bottom: var(--hairline) solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-surface) 38%, var(--bg-app));
+}
+
+.kb-project-trigger {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  padding: 10px 14px;
+  text-align: left;
+  outline: none;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.kb-project-trigger:hover {
+  background: var(--bg-hover);
+}
+
+.kb-project-trigger:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-proj-row1 {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 7px;
+  width: 100%;
+  min-width: 0;
+}
+
+.kb-proj-row2 {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+}
+
+.kb-proj__mark {
+  order: 1;
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  background: var(--info-tint);
+  color: var(--info);
+}
+
+.kb-proj__name {
+  order: 2;
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  font-size: 13.5px;
+  font-weight: 600;
+  line-height: 18px;
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.kb-proj__name-track {
+  display: inline-block;
+  white-space: nowrap;
+  will-change: transform;
+}
+
+.kb-proj__name[data-overflow='true'] {
+  mask-image: linear-gradient(to right, black calc(100% - 22px), transparent);
+}
+
+.kb-project-trigger:hover .kb-proj__name[data-overflow='true'],
+.kb-project-trigger:focus-visible .kb-proj__name[data-overflow='true'] {
+  mask-image: linear-gradient(
+    to right,
+    transparent,
+    black 10px,
+    black calc(100% - 14px),
+    transparent
+  );
+}
+
+.kb-project-trigger:hover .kb-proj__name[data-overflow='true'] .kb-proj__name-track,
+.kb-project-trigger:focus-visible .kb-proj__name[data-overflow='true'] .kb-proj__name-track {
+  animation: kb-name-pan var(--kb-name-pan-dur, 4.5s) var(--ease-standard) infinite;
+}
+
+@keyframes kb-name-pan {
+  0%,
+  12% {
+    transform: translateX(0);
+  }
+  48%,
+  62% {
+    transform: translateX(calc(-1 * var(--kb-name-overflow, 0px)));
+  }
+  94%,
+  100% {
+    transform: translateX(0);
+  }
+}
+
+.kb-proj__tags {
+  order: 3;
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 5px 6px;
+  min-width: 0;
+}
+
+.kb-project-card[data-wrap-tags='true'] .kb-proj__name {
+  flex: 1 1 0%;
+}
+
+.kb-project-card[data-wrap-tags='true'] .kb-proj__tags {
+  order: 5;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+}
+
+.kb-project-card[data-wrap-tags='true'] .kb-proj__scope,
+.kb-project-card[data-wrap-tags='true'] .kb-proj__branch {
+  max-width: 100%;
+}
+
+.kb-proj__scope {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  overflow: hidden;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-hover);
+  font-size: 10.5px;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-proj__end {
+  order: 4;
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kb-proj__chev {
+  color: var(--text-tertiary);
+  transition:
+    transform 260ms var(--kb-ease-fold-open),
+    color var(--duration-fast) ease;
+}
+
+.kb-project-card[data-open='true'] .kb-proj__chev {
+  transform: rotate(180deg);
+  color: var(--text-primary);
+}
+
+.kb-ctx-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  font-size: 11px;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-ctx-pill[data-level='warn'] {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+
+.kb-ctx-pill[data-level='full'] {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.kb-ctx-pill[data-pending] {
+  color: var(--text-tertiary);
+}
+
+.kb-meter {
+  display: inline-flex;
+  flex-shrink: 0;
+  align-items: center;
+  width: 22px;
+  height: 8px;
+  padding: 1.5px;
+  border-radius: 999px;
+  background: var(--bg-selected);
+}
+
+.kb-meter__fill {
+  height: 100%;
+  border-radius: 999px;
+  background: var(--text-secondary);
+}
+
+.kb-ctx-pill[data-level='warn'] .kb-meter__fill {
+  background: var(--warning);
+}
+
+.kb-ctx-pill[data-level='full'] .kb-meter__fill {
+  background: var(--danger);
+}
+
+.kb-proj__branch {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 140px;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-hover);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.kb-proj__branch-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kb-proj__path {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-proj__stat {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
+.kb-proj__diff-add {
+  color: var(--code-success);
+}
+
+.kb-proj__diff-del {
+  color: var(--code-danger);
+}
+
+.kb-proj__diff-mod {
+  color: var(--attention);
+}
+
+.kb-project-detail {
+  padding: 8px 14px 11px;
+  border-top: var(--hairline) solid var(--border-subtle);
+  background: color-mix(in srgb, var(--bg-surface) 20%, var(--bg-app));
+}
+
+.kb-facts {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  gap: 4px 12px;
+  margin: 0 0 8px;
+  font-size: 11.5px;
+  line-height: 16px;
+}
+
+.kb-facts dt {
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.kb-facts dd {
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-secondary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-proj-mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-primary);
+}
+
+/* ============================================================================
+   Scroll Body & Four Flat Reorderable Sections (14px Left Spine Alignment)
+   ============================================================================ */
 .kb-body {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
 }
+
 .kb-scroll {
+  display: flex;
   flex: 1;
+  flex-direction: column;
   min-height: 0;
-  padding: 0 12px 24px;
+  padding: 4px 0 24px;
   overflow-y: auto;
   overscroll-behavior: contain;
   scrollbar-width: thin;
 }
 
-/* The first line: what is going on, in words. */
-.kb-head {
-  display: flex;
-  flex: none;
-  align-items: center;
-  min-width: 0;
-  height: 36px;
-  padding: 0 16px;
+.kb-rail-slot {
+  position: relative;
+  transition: opacity var(--duration-fast) ease;
 }
-.kb-head__sum {
+
+.kb-rail-slot[data-dragging] {
+  opacity: 0.45;
+}
+
+.kb-sec {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  padding: 9px 0 8px;
+}
+
+.kb-rail-slot:not(:first-child) .kb-sec::before {
+  position: absolute;
+  top: 0;
+  right: 14px;
+  left: 14px;
+  height: var(--hairline);
+  background: var(--border-subtle);
+  content: '';
+}
+
+.kb-sec[data-open='false'] {
+  padding-bottom: 9px;
+}
+
+.kb-sec-top {
+  position: relative;
+  display: flex;
+  align-items: center;
+  gap: 4px;
   min-width: 0;
-  overflow: hidden;
+  min-height: 26px;
+  padding-inline: 16px 10px;
+}
+
+/* Drag grip sits inside the 1..15px left gutter, leaving a clean gap before the section trigger. */
+.kb-sec-grip {
+  position: absolute;
+  top: 50%;
+  left: 1px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 14px;
+  height: 22px;
+  border-radius: 4px;
+  color: var(--text-tertiary);
+  opacity: 0;
+  cursor: grab;
+  transform: translateY(-50%);
+  transition:
+    opacity var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-sec-grip:active {
+  cursor: grabbing;
+}
+
+.kb-sec-top:hover .kb-sec-grip,
+.kb-sec-top:focus-within .kb-sec-grip {
+  opacity: 1;
+}
+
+.kb-sec-grip:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-sec-trigger {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  min-height: 26px;
+  padding-inline: 5px;
+  border-radius: 6px;
+  text-align: left;
+  outline: none;
+  transition: background-color var(--duration-fast) ease;
+}
+
+.kb-sec-trigger:hover {
+  background: var(--bg-hover);
+}
+
+.kb-sec-trigger:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-sec-title {
+  flex-shrink: 0;
   font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  letter-spacing: 0.01em;
+  color: var(--text-tertiary);
+  transition: color 200ms ease;
+}
+
+.kb-sec[data-open='true'] .kb-sec-title {
+  color: var(--text-secondary);
+}
+
+/* 标题栏唯一折展箭头：展开态保留柔和可见度，避免悬浮才出现的认知断层。 */
+.kb-sec-caret {
+  flex-shrink: 0;
+  color: var(--text-tertiary);
+  transform-origin: center;
+  transition:
+    transform 260ms var(--kb-ease-fold-open),
+    opacity 180ms ease;
+}
+
+.kb-sec[data-open='true'] .kb-sec-caret {
+  transform: rotate(90deg);
+  opacity: 0.58;
+}
+
+.kb-sec-top:hover .kb-sec-caret,
+.kb-sec-top:focus-within .kb-sec-caret {
+  opacity: 1;
+}
+
+/* 收起态摘要：使用透明度与轻位移平滑进退，淘汰 display: none 造成的生硬闪烁。 */
+.kb-rollup {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 6px;
+  min-width: 0;
+  margin-left: auto;
+  padding-left: 8px;
+  overflow: hidden;
+  font-size: 11.5px;
+  font-weight: 400;
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  opacity: 1;
+  transform: translateX(0);
+  transition:
+    opacity 210ms var(--kb-ease-fold-open) 65ms,
+    transform 240ms var(--kb-ease-fold-open) 65ms;
 }
-.kb-head__needs {
+
+.kb-rollup-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.kb-rollup--warn {
   font-weight: 500;
   color: var(--attention);
 }
 
-.kb-label {
-  margin: 18px 4px 8px;
-  font-size: 12px;
-  font-weight: 500;
-  line-height: 16px;
-  color: var(--text-tertiary);
-}
-.kb-scroll > section:first-child > .kb-label {
-  margin-top: 4px;
+.kb-sec[data-open='true'] .kb-rollup {
+  opacity: 0;
+  transform: translateX(6px);
+  pointer-events: none;
+  transition:
+    opacity 110ms ease-out,
+    transform 140ms ease-out;
 }
 
-/* A row's mark: the agent's logo, a command's terminal or an artifact's kind, on a small tile. */
+.kb-rollup-dot {
+  flex-shrink: 0;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+}
+
+.kb-rollup-dot--live {
+  background: var(--attention-dot);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--attention-dot) 20%, transparent);
+}
+
+.kb-rollup-dot--green {
+  background: var(--code-success);
+}
+
+.kb-rollup-dot--danger {
+  background: var(--danger);
+}
+
+/* 分区主体折叠：非对称呼吸曲线（展开 320ms 舒展 + 内容微延迟淡入上浮；收起先 120ms 淡出，再 240ms 合拢）。 */
+.kb-sec-fold {
+  display: grid;
+  grid-template-rows: 1fr;
+  visibility: visible;
+  transition:
+    grid-template-rows 320ms var(--kb-ease-fold-open),
+    visibility 0s linear 0s;
+}
+
+.kb-sec[data-open='false'] .kb-sec-fold {
+  grid-template-rows: 0fr;
+  visibility: hidden;
+  pointer-events: none;
+  transition:
+    grid-template-rows 240ms var(--kb-ease-fold-close) 35ms,
+    visibility 0s linear 275ms;
+}
+
+.kb-sec-fold > div {
+  min-height: 0;
+  overflow: hidden;
+}
+
+.kb-sec-body {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  padding: 3px 6px 0;
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    opacity 260ms var(--kb-ease-fold-open) 45ms,
+    transform 300ms var(--kb-ease-fold-open) 30ms;
+}
+
+.kb-sec[data-open='false'] .kb-sec-body {
+  opacity: 0;
+  transform: translateY(-5px);
+  transition:
+    opacity 120ms ease-out 0ms,
+    transform 150ms ease-out 0ms;
+}
+
+/* ============================================================================
+   Git Quick Control Section (Branch, Worktree, Update, Push, PR, Diff)
+   ============================================================================ */
+.kb-git-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 6px 8px 4px;
+}
+
+.kb-git-info {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kb-git-trigger {
+  display: flex;
+  flex: 1;
+  align-items: flex-start;
+  gap: 9px;
+  min-width: 0;
+  margin: -3px -4px;
+  padding: 3px 4px;
+  border-radius: 7px;
+  text-align: left;
+  cursor: pointer;
+  transition: background var(--duration-fast) var(--ease-standard);
+}
+
+.kb-git-trigger:hover,
+.kb-git-trigger[data-popup-open] {
+  background: var(--bg-hover);
+}
+
+.kb-git-trigger:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+}
+
+.kb-git-info .kb-mark {
+  margin-top: 1px;
+}
+
+.kb-git-meta {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.kb-git-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kb-git-branch {
+  min-width: 0;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 17px;
+  color: var(--text-primary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-git-tree {
+  flex: none;
+  padding: 1px 6px;
+  border-radius: 5px;
+  background: var(--bg-hover);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 15px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+
+.kb-git-tree[data-worktree='true'] {
+  background: var(--info-tint);
+  color: var(--info);
+}
+
+.kb-git-unpub {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  color: var(--text-tertiary);
+}
+
+.kb-git-sub {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  font-size: 11px;
+  line-height: 15px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-git-sub--warn {
+  color: var(--warning);
+}
+
+.kb-git-diffstat {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+}
+
+.kb-git-fetch {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 6px;
+  color: var(--text-tertiary);
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-git-fetch:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-git-fetch:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-git-fetch:disabled {
+  opacity: 0.45;
+}
+
+.kb-git-error {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  padding: 4px 8px;
+  border-radius: 6px;
+  background: var(--danger-tint);
+  font-size: 11px;
+  color: var(--danger);
+  text-align: left;
+  outline: none;
+}
+
+.kb-git-error__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-git-error__link {
+  flex: none;
+  font-weight: 500;
+  text-decoration: underline;
+}
+
+.kb-git-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.kb-git-btn {
+  display: inline-flex;
+  flex: 1 1 auto;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  min-width: 0;
+  height: 26px;
+  padding: 0 8px;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: 7px;
+  background: color-mix(in srgb, var(--bg-surface) 55%, var(--bg-app));
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-secondary);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-git-btn:hover:not(:disabled) {
+  border-color: var(--border-default);
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-git-btn[data-highlight='true']:not(:disabled) {
+  border-color: color-mix(in srgb, var(--info) 24%, var(--border-default));
+  background: var(--info-tint);
+  color: var(--text-primary);
+}
+
+.kb-git-btn[data-highlight='true']:hover:not(:disabled) {
+  background: var(--info-tint-hover);
+}
+
+.kb-git-btn:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-git-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+/* ============================================================================
+   Unified 3-Row StatusRow Grammar (Agents / Terminals / Status)
+   ============================================================================ */
 .kb-mark {
   position: relative;
   display: grid;
@@ -59,178 +832,606 @@
   width: 22px;
   height: 22px;
   border-radius: 7px;
-  background: var(--bg-hover);
+  background: color-mix(in srgb, var(--bg-hover) 50%, transparent);
   color: var(--text-tertiary);
 }
+
+/* Muted 50% tile wash so leading marks stay soft while keeping the foreground SVG crisp. */
+
+.kb-mark--info {
+  background: color-mix(in srgb, var(--kind-document-tint) 50%, transparent);
+  color: var(--kind-document);
+}
+
+.kb-mark--success {
+  background: color-mix(in srgb, var(--success-tint) 50%, transparent);
+  color: var(--success);
+}
+
+.kb-mark--warn {
+  background: color-mix(in srgb, var(--warning-tint) 50%, transparent);
+  color: var(--warning);
+}
+
+.kb-mark--danger {
+  background: color-mix(in srgb, var(--danger-tint) 50%, transparent);
+  color: var(--danger);
+}
+
+.kb-mark--reject {
+  background: color-mix(in srgb, var(--attention-dot) 6.5%, transparent);
+  color: var(--attention);
+}
+
+.kb-mark--verify {
+  background: color-mix(in srgb, var(--kind-web-tint) 50%, transparent);
+  color: var(--kind-web);
+}
+
+.kb-mark--draft {
+  background: color-mix(in srgb, var(--bg-selected) 50%, transparent);
+  color: var(--text-tertiary);
+}
+
+.kb-mark--merged {
+  background: color-mix(in srgb, var(--merged) 6.5%, transparent);
+  color: var(--merged);
+}
+
 .kb-mark__badge {
   position: absolute;
-  top: -3px;
-  right: -3px;
-  width: 8px;
-  height: 8px;
+  top: -2.5px;
+  right: -2.5px;
+  width: 7.5px;
+  height: 7.5px;
   border-radius: 50%;
   background: var(--attention-dot);
-  box-shadow: 0 0 0 2px var(--shell-card);
+  box-shadow: 0 0 0 2px var(--bg-app);
 }
+
+.kb-icon-spin {
+  animation: kb-spin 0.9s linear infinite;
+}
+
+@keyframes kb-spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .kb-clock {
   font-variant-numeric: tabular-nums;
 }
 
-/* Now: the one card on the board. Each live row is a line of the card, parted from the next by a
-   hairline that starts under the words. */
-.kb-now {
-  overflow: hidden;
-  border-radius: 12px;
-  background: var(--shell-card);
-  box-shadow:
-    0 0 0 0.5px var(--border-subtle),
-    var(--elevation-card);
-}
 .kb-item {
   position: relative;
+  border-radius: 8px;
 }
+
 .kb-item + .kb-item::before {
   position: absolute;
   top: 0;
-  right: 0;
-  left: 44px;
+  right: 8px;
+  left: 40px;
   height: var(--hairline);
   background: var(--border-subtle);
   content: '';
 }
+
 .kb-item[data-wait] {
-  background: color-mix(in srgb, var(--attention-dot) 7%, transparent);
+  background: color-mix(in srgb, var(--attention-dot) 6.5%, transparent);
 }
+
+.kb-item[data-wait]::after {
+  position: absolute;
+  top: 8px;
+  bottom: 8px;
+  left: 0;
+  width: 2.5px;
+  border-radius: 2px;
+  background: var(--attention-dot);
+  content: '';
+}
+
 .kb-item[data-wait] + .kb-item::before,
 .kb-item[data-wait]::before {
-  left: 0;
-  background: color-mix(in srgb, var(--attention-dot) 16%, var(--border-subtle));
+  display: none;
 }
-/* A button covers the row, so the whole row takes the click while the buttons of its own stay
-   above it; the row's words are not interactive. */
-.kb-live {
+
+.kb-status-item {
+  user-select: none;
+  -webkit-user-drag: none;
+}
+
+.kb-status-item[data-dragging] {
+  opacity: 0.42;
+}
+
+.kb-status-row {
   position: relative;
   display: grid;
   grid-template-columns: 22px minmax(0, 1fr) auto;
-  gap: 1px 10px;
-  align-items: center;
-  padding: 10px 12px;
+  gap: 2px 10px;
+  align-items: start;
+  padding: 8px;
+  border-radius: 8px;
   transition: background-color var(--duration-fast) ease;
 }
-.kb-live:hover {
+
+.kb-status-row:hover {
   background: var(--bg-hover);
 }
-.kb-live[data-one] {
-  padding-block: 7px;
-}
+
 .kb-hit {
   position: absolute;
   inset: 0;
+  border-radius: 8px;
   outline: none;
+  -webkit-user-drag: none;
 }
+
 .kb-hit:focus-visible {
   outline: 1.5px solid var(--focus-ring-color);
   outline-offset: -1.5px;
 }
-.kb-live > :not(.kb-hit) {
+
+/* 放行 .kb-st-trailing 的指针事件，确保常驻停止按钮不被选择器优先级误拦截。 */
+.kb-status-row > :not(.kb-hit):not(.kb-st-trailing) {
   pointer-events: none;
 }
-.kb-live .kb-live__act {
-  position: relative;
-  pointer-events: auto;
-}
-.kb-live .kb-mark {
+
+.kb-status-row .kb-mark {
   grid-row: 1 / span 2;
   align-self: start;
   margin-top: 1px;
 }
-.kb-live[data-one] .kb-mark {
-  grid-row: 1;
-  margin-top: 0;
-}
-.kb-live__name {
+
+/* Row 1 Left */
+.kb-st-head {
+  display: flex;
   grid-row: 1;
   grid-column: 2;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.kb-st-title {
   overflow: hidden;
-  font-size: 13px;
+  font-size: 12.5px;
   font-weight: 500;
   line-height: 18px;
   color: var(--text-primary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.kb-live__end {
-  display: flex;
-  grid-row: 1;
-  grid-column: 3;
-  align-items: center;
-  gap: 4px;
-  font-size: 12px;
+
+.kb-st-subinfo {
+  flex: none;
+  max-width: 108px;
+  overflow: hidden;
+  font-family: var(--font-mono);
+  font-size: 11px;
   line-height: 18px;
   color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-/* Review stands where the clock does; its own look is the button's. */
-.kb-live__review {
+
+/* Row 1 Right: metric + right-flush 2-char label */
+.kb-st-right {
+  display: inline-flex;
   grid-row: 1;
   grid-column: 3;
+  flex: none;
+  align-items: center;
+  justify-content: flex-end;
+  justify-self: end;
+  gap: 5px;
+  text-align: right;
 }
-.kb-live__what {
+
+.kb-st-metric {
+  display: inline-flex;
+  gap: 4px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 18px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-diff-add {
+  color: var(--code-success);
+}
+
+.kb-diff-del {
+  color: var(--code-danger);
+}
+
+.kb-st-label {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 18px;
+  padding: 0 7px;
+  border-radius: 5px;
+  font-size: 10.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.kb-st-label--success {
+  background: var(--success-tint);
+  color: var(--success);
+}
+
+.kb-st-label--draft {
+  background: var(--bg-selected);
+  color: var(--text-secondary);
+}
+
+.kb-st-label--warn {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+
+.kb-st-label--info {
+  background: var(--kind-document-tint);
+  color: var(--kind-document);
+}
+
+.kb-st-label--danger {
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.kb-st-label--reject {
+  background: color-mix(in srgb, var(--attention-dot) 13%, transparent);
+  color: var(--attention);
+}
+
+.kb-st-label--verify {
+  background: var(--kind-web-tint);
+  color: var(--kind-web);
+}
+
+.kb-st-label--merged {
+  background: color-mix(in srgb, var(--merged) 13%, transparent);
+  color: var(--merged);
+}
+
+/* Row 2 Left: rich inline subtitle */
+.kb-st-subtitle {
+  display: flex;
   grid-row: 2;
-  grid-column: 2 / -1;
+  grid-column: 2;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
   overflow: hidden;
-  font-size: 12px;
-  line-height: 16px;
+  font-size: 11.5px;
+  line-height: 20px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+/* When no trailing action sits in column 3, let subtitle span columns 2..3 cleanly. */
+.kb-status-row:not(:has(.kb-st-trailing)) .kb-st-subtitle {
+  grid-column: 2 / -1;
+}
+
+.kb-sub-seg {
+  flex: none;
+  white-space: nowrap;
+}
+
+.kb-sub-seg--flex {
+  flex: 0 1 auto;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-sub-mono {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-ligatures: none;
+  color: var(--text-tertiary);
+}
+
+.kb-sub-dot {
+  flex: none;
+  color: var(--text-disabled);
+}
+
+.kb-sub-code {
+  padding: 0 4px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--text-primary);
+}
+
+/* Three-segment branch pair: only head truncates, -> base is always preserved. */
+.kb-branch-pair {
+  display: inline-flex;
+  flex: 0 1 auto;
+  align-items: center;
+  gap: 3px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.kb-sub-code--head {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 142px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-sub-arrow {
+  flex: none;
+  font-size: 10.5px;
+  color: var(--text-disabled);
+}
+
+.kb-sub-code--base {
+  flex: none;
+  white-space: nowrap;
+}
+
+.kb-sub-tag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  height: 15px;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--bg-hover);
+  font-size: 10px;
+  color: var(--text-secondary);
+  white-space: nowrap;
+}
+
+.kb-sub-time {
+  flex: none;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+/* Row 2 Right: icon-only trailing slot */
+.kb-st-trailing {
+  position: relative;
+  z-index: 2;
+  display: inline-flex;
+  grid-row: 2;
+  grid-column: 3;
+  align-items: center;
+  justify-content: flex-end;
+  justify-self: end;
+  gap: 3px;
+  pointer-events: auto;
+}
+
+.kb-st-trailing--hover {
+  opacity: 0;
+  pointer-events: none;
+  transition: opacity var(--duration-fast) ease;
+}
+
+.kb-item:hover .kb-st-trailing--hover,
+.kb-item:focus-within .kb-st-trailing--hover {
+  opacity: 1;
+  pointer-events: auto;
+}
+
+.kb-trail-btn {
+  display: inline-grid;
+  place-items: center;
+  width: 19px;
+  height: 19px;
+  border: var(--hairline) solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-hover);
+  color: var(--text-tertiary);
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease;
+}
+
+.kb-trail-btn:hover {
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+
+.kb-trail-btn:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-trail-btn--danger:hover {
+  border-color: var(--danger-border);
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+/* 运行中子智能体与后台任务的常驻显性停止按钮（浅红危险态 / 中性请求取消态 / 显性禁用态）。 */
+.kb-stop-btn {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 20px;
+  padding: 0 6.5px;
+  border: var(--hairline) solid var(--danger-border);
+  border-radius: 5px;
+  background: var(--danger-tint);
+  font-size: 10.5px;
+  font-weight: 500;
+  line-height: 1;
+  color: var(--danger);
+  white-space: nowrap;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    border-color var(--duration-fast) ease,
+    color var(--duration-fast) ease,
+    opacity var(--duration-fast) ease;
+}
+
+.kb-stop-btn:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--danger) 42%, transparent);
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+
+.kb-stop-btn:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1px;
+}
+
+.kb-stop-btn:disabled {
+  opacity: 0.72;
+}
+
+.kb-stop-btn--ask {
+  border-color: var(--border-default);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+
+.kb-stop-btn--ask:hover:not(:disabled) {
+  border-color: var(--danger-border);
+  background: var(--danger-tint);
+  color: var(--danger);
+}
+
+.kb-stop-btn--unsupported {
+  border-color: var(--border-subtle);
+  background: transparent;
+  color: var(--text-disabled);
+  cursor: not-allowed;
+}
+
+/* 停止中状态复用原生 3x3 九点阵 TurnDots，按按钮当前文本色与紧凑尺寸渲染。 */
+.kb-stop-btn .kb-stop-dots,
+.kb-detail__acts .kb-stop-dots {
+  width: 9px;
+  height: 9px;
+  color: currentColor;
+}
+
+.kb-trail-btn--autofix {
+  position: relative;
+}
+
+.kb-trail-btn--autofix.is-watching {
+  color: var(--info);
+  background: var(--info-tint);
+}
+
+.kb-trail-btn--autofix.is-fixing {
+  color: var(--send);
+  background: color-mix(in srgb, var(--send) 14%, transparent);
+  animation: kb-af-pulse 1.4s var(--ease-standard) infinite;
+}
+
+.kb-trail-btn--autofix.is-pushed {
+  color: var(--success);
+  background: var(--success-tint);
+}
+
+.kb-trail-btn--autofix.is-halted {
+  color: var(--danger);
+  background: var(--danger-tint);
+}
+
+.kb-af-dot {
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 5px;
+  height: 5px;
+  border-radius: 999px;
+  background: var(--danger);
+}
+
+/* Row 3 Col 2 ONLY: optional plugin single-line summary */
+.kb-st-subother {
+  grid-row: 3;
+  grid-column: 2;
+  min-width: 0;
+  margin-top: 3px;
+  padding: 3px 7px;
+  overflow: hidden;
+  border-left: 2px solid var(--merged);
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--merged) 8%, transparent);
+  font-size: 11px;
   color: var(--text-secondary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.kb-live__what--mono {
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  font-variant-ligatures: none;
-  color: var(--text-tertiary);
+
+.kb-st-subother:has(.kb-st-af-note) {
+  margin-top: 2px;
+  padding: 0;
+  border-left: none;
+  background: transparent;
 }
-.kb-live__type {
-  color: var(--text-tertiary);
+
+.kb-st-af-note.is-fixing {
+  color: var(--send);
 }
-.kb-stop {
-  display: grid;
-  place-items: center;
-  width: 20px;
-  height: 20px;
-  border-radius: 6px;
-  color: var(--text-tertiary);
-  opacity: 0;
-  transition:
-    opacity var(--duration-fast) ease,
-    background-color var(--duration-fast) ease,
-    color var(--duration-fast) ease;
+
+.kb-st-af-note.is-pushed {
+  color: var(--success);
 }
-.kb-live:hover .kb-stop,
-.kb-live:focus-within .kb-stop {
-  opacity: 1;
-}
-.kb-stop:hover {
-  background: var(--bg-hover);
+
+.kb-st-af-note.is-halted {
   color: var(--danger);
 }
-.kb-stop:focus-visible {
-  outline: 1.5px solid var(--focus-ring-color);
+
+@keyframes kb-af-pulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
 }
+
+@media (prefers-reduced-motion: reduce) {
+  .kb-trail-btn--autofix.is-fixing {
+    animation: none;
+  }
+}
+
 .kb-item__error {
   margin: 0;
-  padding: 0 12px 8px 44px;
+  padding: 0 12px 8px 40px;
   font-size: 12px;
   line-height: 16px;
   color: var(--danger);
 }
 
-/* A task opened: what it printed straight on the surface under it, no ground of its own. */
+/* ============================================================================
+   Task Detail (Inline Folded Output)
+   ============================================================================ */
 .kb-detail {
   display: grid;
   min-width: 0;
-  padding: 0 12px 12px 44px;
+  padding: 2px 10px 10px 40px;
 }
+
 .kb-detail__label {
   margin: 2px 0 3px;
   font-size: 11px;
@@ -238,6 +1439,7 @@
   line-height: 14px;
   color: var(--text-tertiary);
 }
+
 .kb-detail pre {
   margin: 0;
   font-family: var(--font-mono);
@@ -246,17 +1448,20 @@
   line-height: 17px;
   color: var(--text-secondary);
 }
+
 .kb-detail__command {
   margin-bottom: 8px !important;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
 .kb-detail__output {
   max-height: 170px;
   overflow: auto;
   white-space: pre;
   scrollbar-width: thin;
 }
+
 .kb-detail__none,
 .kb-detail__note {
   margin: 0;
@@ -264,24 +1469,117 @@
   line-height: 16px;
   color: var(--text-tertiary);
 }
+
 .kb-detail__note {
   margin-top: 6px;
   font-size: 11.5px;
 }
+
 .kb-detail__error {
   margin: 4px 0 0;
   font-size: 12px;
   line-height: 16px;
   color: var(--danger);
 }
+
 .kb-detail__acts {
   display: flex;
+  flex-wrap: wrap;
   gap: 6px;
-  margin-top: 10px;
+  margin-top: 8px;
 }
 
-/* Earlier and Artifacts: flat rows on the board itself, their marks in the card's column. */
-.kb-sum,
+/* ============================================================================
+   底部原地次级展开栏（历史/已归档/溢出项）与紧凑产物行
+   ============================================================================ */
+.kb-more-block {
+  position: relative;
+  margin-top: 4px;
+  padding-top: 4px;
+}
+
+.kb-more-block::before {
+  position: absolute;
+  top: 0;
+  right: 8px;
+  left: 8px;
+  height: var(--hairline);
+  background: var(--border-subtle);
+  content: '';
+}
+
+.kb-sec-more {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  width: 100%;
+  height: 26px;
+  padding: 0 8px;
+  border-radius: 7px;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--text-tertiary);
+  text-align: left;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+
+.kb-sec-more:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+
+.kb-sec-more:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+
+.kb-sec-more__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-sec-more__count {
+  flex: none;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-sec-more__dot {
+  flex: none;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--danger);
+}
+
+.kb-sec-more__chev {
+  flex: none;
+  margin-left: auto;
+  color: var(--text-tertiary);
+  transition: transform 260ms var(--kb-ease-fold-open);
+}
+
+.kb-sec-more[aria-expanded='true'] .kb-sec-more__chev {
+  transform: rotate(180deg);
+}
+
+.kb-more-drawer {
+  padding-top: 2px;
+}
+
+.kb-ended {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  padding-bottom: 2px;
+}
+
 .kb-end,
 .kb-art {
   display: flex;
@@ -289,66 +1587,28 @@
   gap: 10px;
   width: 100%;
   min-width: 0;
-  padding: 0 12px;
-  border-radius: 9px;
+  padding: 0 8px;
+  border-radius: 8px;
   text-align: left;
   outline: none;
   transition: background-color var(--duration-fast) ease;
 }
-.kb-sum:hover,
+
 .kb-end:hover,
 .kb-art:hover {
   background: var(--bg-hover);
 }
-.kb-sum:focus-visible,
+
 .kb-end:focus-visible,
 .kb-art:focus-visible {
   outline: 1.5px solid var(--focus-ring-color);
   outline-offset: -1.5px;
 }
-.kb-sum {
-  height: 34px;
-  padding-right: 9px;
-}
-.kb-sum__mark {
-  display: grid;
-  flex: none;
-  place-items: center;
-  width: 22px;
-  color: var(--text-tertiary);
-}
-.kb-sum__name {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--text-primary);
-}
-.kb-sum__failed {
-  font-size: 12px;
-  color: var(--danger);
-}
-.kb-sum__n {
-  margin-left: auto;
-  font-size: 12px;
-  color: var(--text-tertiary);
-  font-variant-numeric: tabular-nums;
-}
-.kb-sum__chev {
-  flex: none;
-  color: var(--text-tertiary);
-  transition: transform 260ms var(--ease-out-quint);
-}
-.kb-group[data-open] .kb-sum__chev {
-  transform: rotate(90deg);
-}
-.kb-ended {
-  display: grid;
-  /* A long failure note shortens instead of widening the row past the board. */
-  grid-template-columns: minmax(0, 1fr);
-  padding-bottom: 4px;
-}
+
 .kb-end {
-  height: 30px;
+  height: 28px;
 }
+
 .kb-end__mark {
   display: grid;
   flex: none;
@@ -356,55 +1616,71 @@
   width: 22px;
   color: var(--success);
 }
+
 .kb-end[data-state='failed'] .kb-end__mark,
 .kb-end[data-state='failed'] .kb-end__took {
   color: var(--danger);
 }
+
 .kb-end[data-state='stopped'] .kb-end__mark {
   color: var(--text-tertiary);
 }
+
 .kb-end__name {
   flex: 1;
   min-width: 0;
   overflow: hidden;
-  font-size: 13px;
-  color: var(--text-secondary);
+  font-size: 12px;
+  color: var(--text-tertiary);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .kb-end__took {
   flex: none;
   max-width: 45%;
   overflow: hidden;
-  font-size: 12px;
+  font-size: 11px;
   color: var(--text-tertiary);
   font-variant-numeric: tabular-nums;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .kb-end-item .kb-detail {
   padding-top: 2px;
 }
+
 .kb-art {
   height: 36px;
 }
+
 /* An artifact's kind colors its mark here: utility classes lose to the unlayered .kb-mark. */
 .kb-mark[data-kind='document'] {
-  background: var(--kind-document-tint);
+  background: color-mix(in srgb, var(--kind-document-tint) 50%, transparent);
   color: var(--kind-document);
 }
+
 .kb-mark[data-kind='slides'] {
-  background: var(--kind-slides-tint);
+  background: color-mix(in srgb, var(--kind-slides-tint) 50%, transparent);
   color: var(--kind-slides);
 }
+
+.kb-mark[data-kind='sheet'] {
+  background: color-mix(in srgb, var(--kind-sheet-tint) 50%, transparent);
+  color: var(--kind-sheet);
+}
+
 .kb-mark[data-kind='web'] {
-  background: var(--kind-web-tint);
+  background: color-mix(in srgb, var(--kind-web-tint) 50%, transparent);
   color: var(--kind-web);
 }
+
 .kb-mark[data-kind='canvas'] {
-  background: var(--kind-canvas-tint);
+  background: color-mix(in srgb, var(--kind-canvas-tint) 50%, transparent);
   color: var(--kind-canvas);
 }
+
 .kb-art__name {
   flex: 1;
   min-width: 0;
@@ -414,6 +1690,7 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+
 .kb-art__meta {
   flex: none;
   font-size: 12px;
@@ -421,93 +1698,724 @@
   font-variant-numeric: tabular-nums;
 }
 
-/* A fold: its height first, the content rising out of a soft blur as the thread's folds do. */
+/* ============================================================================
+   Smooth Disclosure Fold（底部次级展开栏、任务详情与项目卡片详情同频非对称曲线）
+   ============================================================================ */
 .kb-fold {
   display: grid;
   grid-template-rows: 1fr;
+  visibility: visible;
   transition:
-    grid-template-rows 300ms var(--ease-standard),
-    visibility 0s;
+    grid-template-rows 300ms var(--kb-ease-fold-open),
+    visibility 0s linear 0s;
 }
+
 .kb-fold[data-open='false'] {
   grid-template-rows: 0fr;
   visibility: hidden;
+  pointer-events: none;
   transition:
-    grid-template-rows 300ms var(--ease-standard),
-    visibility 0s 300ms;
+    grid-template-rows 220ms var(--kb-ease-fold-close) 30ms,
+    visibility 0s linear 250ms;
 }
+
 .kb-fold > div {
   min-height: 0;
   overflow: hidden;
 }
+
 .kb-fold > div > div {
+  opacity: 1;
+  transform: translateY(0);
   transition:
-    opacity 320ms ease,
-    filter 320ms var(--ease-out-quint),
-    transform 320ms var(--ease-out-quint);
+    opacity 250ms var(--kb-ease-fold-open) 40ms,
+    transform 280ms var(--kb-ease-fold-open) 25ms;
 }
+
 .kb-fold[data-open='false'] > div > div {
   opacity: 0;
-  filter: blur(4px);
-  transform: translateY(4px);
+  transform: translateY(-4px);
+  transition:
+    opacity 110ms ease-out 0ms,
+    transform 140ms ease-out 0ms;
 }
 
 @media (prefers-reduced-motion: reduce) {
   .kb-fold,
   .kb-fold > div > div,
-  .kb-sum__chev {
+  .kb-sec-fold,
+  .kb-sec-body,
+  .kb-sec-caret,
+  .kb-rollup,
+  .kb-sec-more__chev,
+  .kb-proj__chev,
+  .kb-icon-spin,
+  .kb-proj__name-track,
+  .kb-floating-rail .kb-project-card,
+  .kb-floating-rail .kb-sec,
+  .kb-git-fetch,
+  .kb-git-btn,
+  .kb-rail-resizer::before,
+  .kb-floating-blur-fade,
+  .ks-session-stage[data-board-glide] .kb-floating-rail,
+  .ks-session-stage[data-board-glide]
+    :is(
+      .kb-floating-rail .kb-project-card,
+      .kb-floating-rail .kb-float-sections > .kb-rail-slot,
+      .ks-thread__slot > .ks-thread__column,
+      .ks-width-grips > .ks-thread__column,
+      .ks-column-scroller > :not(.animate-in),
+      .ks-sent-back > div,
+      .ks-older-loading > *,
+      .ks-composer-gutter > div > div,
+      [data-slot='message-scroller-button'],
+      .ks-jump,
+      .ks-find
+    ) {
+    animation: none !important;
     transition: none;
+    transform: none !important;
+    translate: none !important;
   }
 }
+
 :root[data-reduce-motion='always'] {
   & .kb-fold,
   & .kb-fold > div > div,
-  & .kb-sum__chev {
+  & .kb-sec-fold,
+  & .kb-sec-body,
+  & .kb-sec-caret,
+  & .kb-rollup,
+  & .kb-sec-more__chev,
+  & .kb-proj__chev,
+  & .kb-icon-spin,
+  & .kb-proj__name-track,
+  & .kb-floating-rail .kb-project-card,
+  & .kb-floating-rail .kb-sec,
+  & .kb-git-fetch,
+  & .kb-git-btn,
+  & .kb-rail-resizer::before,
+  & .kb-floating-blur-fade,
+  & .ks-session-stage[data-board-glide] .kb-floating-rail,
+  &
+    .ks-session-stage[data-board-glide]
+    :is(
+      .kb-floating-rail .kb-project-card,
+      .kb-floating-rail .kb-float-sections > .kb-rail-slot,
+      .ks-thread__slot > .ks-thread__column,
+      .ks-width-grips > .ks-thread__column,
+      .ks-column-scroller > :not(.animate-in),
+      .ks-sent-back > div,
+      .ks-older-loading > *,
+      .ks-composer-gutter > div > div,
+      [data-slot='message-scroller-button'],
+      .ks-jump,
+      .ks-find
+    ) {
+    animation: none !important;
     transition: none;
+    transform: none !important;
+    translate: none !important;
   }
 }
 
-/* Huli: a section's label with an action at its right, as Clean. */
-.kb-label--acts {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
-.kb-label--acts > h3 {
-  margin: 0;
-  font: inherit;
-}
-.kb-label__act {
-  margin-block: -4px;
-  color: var(--text-secondary);
-}
-.kb-head__refresh {
-  margin-left: auto;
-  flex: none;
-}
-.kb-head__refresh + .kb-head__close {
-  margin-left: 0;
+/* ============================================================================
+   Floating Multi-Card Rail (#3094): transparent outer track + outer-right thread scrollbar
+   ============================================================================ */
+.ks-session-stage {
+  container: ks-stage / inline-size;
 }
 
-/* Huli: what holds up a tool call, with To background where a running row has its clock. */
-.kb-live:has(.kb-live__move) .kb-live__what {
-  grid-column: 2;
+.ks-session-stage[data-floating-board='true'] {
+  --kb-rail-width: clamp(
+    260px,
+    var(--kb-rail-width-set, clamp(296px, 30cqi, 352px)),
+    min(560px, max(260px, calc(100cqi - var(--kb-scrollbar-gutter, 0px) - 320px)))
+  );
 }
-.kb-live__move {
-  grid-row: 2;
-  grid-column: 3;
+
+.ks-session-stage[data-floating-board='true'][data-board-overlay='true'] {
+  --kb-rail-width: clamp(
+    200px,
+    var(--kb-rail-width-set, clamp(296px, 30cqi, 352px)),
+    min(560px, max(200px, calc(100cqi - var(--kb-scrollbar-gutter, 0px) - 24px)))
+  );
 }
-.kb-live__what--held {
+
+.ks-session-stage[data-board-resizing='true'] {
+  cursor: col-resize;
+  user-select: none;
+}
+
+.ks-composer-gutter {
+  padding-right: var(--kb-gutter, 0px);
+}
+
+.ks-width-grips {
+  right: var(--kb-gutter, 0px);
+}
+
+.ks-session-stage :is([data-slot='message-scroller-button'], .ks-jump) {
+  inset-inline-start: calc((100% - var(--kb-scrollbar-gutter, 0px)) / 2);
+}
+
+.ks-session-stage[data-floating-board='true'] .ks-thread__slot,
+.ks-session-stage[data-floating-board='true'] .ks-column-scroller,
+.ks-session-stage[data-floating-board='true'] .ks-older-loading {
+  padding-right: var(--kb-rail-width, 0px);
+}
+
+.ks-session-stage[data-floating-board='true'] .ks-sent-back {
+  padding-right: calc(2rem + var(--kb-rail-width, 0px));
+}
+
+.ks-session-stage[data-floating-board='true'] .ks-drop-overlay {
+  right: var(--kb-rail-width, 0px);
+}
+
+.ks-session-stage[data-floating-board='true'] .ks-composer-gutter {
+  padding-right: calc(var(--kb-gutter, 0px) + var(--kb-rail-width, 0px));
+}
+
+.ks-session-stage[data-floating-board='true'] .ks-width-grips {
+  right: calc(var(--kb-gutter, 0px) + var(--kb-rail-width, 0px));
+}
+
+.ks-session-stage[data-floating-board='true'] .ks-find {
+  right: calc(24px + var(--kb-rail-width, 0px));
+}
+
+.ks-session-stage[data-floating-board='true'] :is([data-slot='message-scroller-button'], .ks-jump) {
+  inset-inline-start: calc(
+    (100% - var(--kb-scrollbar-gutter, 0px) - var(--kb-rail-width, 0px)) / 2
+  );
+}
+
+/* The main thread scroller spans full stage width so its single scrollbar sits at the far right
+   edge (to the right of the floating cards); the card track itself hides any duplicate scrollbar. */
+.kb-floating-rail {
+  position: absolute;
+  top: 0;
+  right: var(--kb-scrollbar-gutter, 0px);
+  z-index: 4;
+  display: flex;
+  flex-direction: column;
+  width: var(--kb-rail-width, clamp(296px, 30cqi, 352px));
+  max-height: 100%;
+  border: none;
+  background: transparent;
+  pointer-events: none;
+}
+
+.kb-floating-scroll {
+  position: relative;
+  flex: 1 1 auto;
+  min-height: 0;
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+  pointer-events: none;
+}
+
+.kb-floating-scroll::-webkit-scrollbar {
+  display: none;
+}
+
+/* Narrow stage overlay: float cards over the top half of the conversation history with a short
+   soft blur-and-fade lower edge and internal scrolling. */
+@property --kb-fade-len {
+  syntax: '<length>';
+  inherits: false;
+  initial-value: 0px;
+}
+
+.ks-session-stage[data-board-overlay='true'] .kb-floating-rail {
+  max-height: 50%;
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail[data-overflow-scroll='true']
+  .kb-floating-scroll,
+.ks-session-stage[data-board-overlay-transition] .kb-floating-scroll {
+  --kb-fade-len: 0px;
+  transform: translateZ(0);
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    black 0%,
+    black calc(100% - var(--kb-fade-len)),
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    black 0%,
+    black calc(100% - var(--kb-fade-len)),
+    transparent 100%
+  );
+  transition: --kb-fade-len 280ms var(--ease);
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail[data-overflow-scroll='true']
+  .kb-float-stack {
+  padding-bottom: 32px;
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail[data-has-more-below='true']
+  .kb-floating-scroll {
+  --kb-fade-len: 28px;
+}
+
+.kb-floating-blur-fade {
+  position: sticky;
+  bottom: 0;
+  left: 0;
+  right: 0;
+  z-index: 2;
+  display: none;
+  height: 28px;
+  margin-top: -28px;
+  pointer-events: none;
+  opacity: 0;
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, black 75%);
+  mask-image: linear-gradient(to bottom, transparent 0%, black 75%);
+  transition: opacity 260ms var(--ease);
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail[data-overflow-scroll='true']
+  .kb-floating-blur-fade,
+.ks-session-stage[data-board-overlay-transition] .kb-floating-blur-fade {
+  display: block;
+}
+
+.ks-session-stage[data-board-overlay='true']
+  .kb-floating-rail[data-has-more-below='true']
+  .kb-floating-blur-fade {
+  opacity: 1;
+}
+
+/* Short top resize grip along the left edge of the Project Card, matching the thread width grip. */
+.kb-rail-resizer {
+  position: absolute;
+  top: 12px;
+  left: 0;
+  z-index: 6;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  width: 14px;
+  height: 84px;
+  padding-right: 4px;
+  cursor: col-resize;
+  pointer-events: auto;
+  touch-action: none;
+  user-select: none;
+  outline: none;
+}
+
+.kb-rail-resizer::before {
+  content: '';
+  width: 3px;
+  height: 40px;
+  border-radius: 2px;
+  background: var(--thread-faint);
+  opacity: 0;
+  transform: scaleY(0.6);
+  transition:
+    opacity 200ms var(--ease-standard),
+    transform 240ms var(--ease-out-quint),
+    background-color var(--duration-fast) var(--ease-standard);
+}
+
+.kb-rail-resizer:hover::before {
+  opacity: 0.5;
+  transform: none;
+  transition-delay: 90ms;
+}
+
+.kb-rail-resizer:focus-visible::before {
+  opacity: 0.5;
+  transform: none;
+}
+
+.kb-rail-resizer[data-dragging='true']::before {
+  background: var(--thread-muted);
+  opacity: 0.9;
+  transform: scale(1.33, 1.08);
+  transition-delay: 0ms;
+}
+
+/* Compositor glide when opening or closing the floating board rail: the layout updates once and
+   cards stagger in sequentially (top-to-bottom from right on open, bottom-to-top to right on close)
+   purely via transform/translate/opacity. */
+.ks-session-stage[data-board-glide][data-board-glide-ready='true'] {
+  overflow: clip;
+}
+
+.ks-session-stage[data-board-glide-dir='close'] .kb-floating-rail,
+.ks-session-stage[data-board-glide-dir='close'] .kb-floating-rail .kb-project-card,
+.ks-session-stage[data-board-glide-dir='close'] .kb-floating-rail .kb-sec,
+.ks-session-stage[data-board-glide-dir='close'] .kb-rail-resizer {
+  pointer-events: none;
+}
+
+.ks-session-stage[data-board-glide][data-board-glide-ready='true'] .kb-floating-rail,
+.ks-session-stage[data-board-glide][data-board-glide-ready='true'] .kb-floating-scroll {
+  overflow-x: hidden;
+}
+
+.ks-session-stage[data-board-glide][data-board-glide-ready='true']
+  :is(.kb-floating-rail .kb-project-card, .kb-floating-rail .kb-float-sections > .kb-rail-slot) {
+  transition: none;
+  will-change: transform, opacity;
+}
+
+.ks-session-stage[data-board-glide-dir='open'][data-board-glide-ready='true']
+  :is(.kb-floating-rail .kb-project-card, .kb-floating-rail .kb-float-sections > .kb-rail-slot) {
+  animation:
+    kb-board-rail-open 300ms var(--ease) var(--kb-card-delay, 0ms) both,
+    kb-board-rail-fade-in 220ms var(--ease-standard) var(--kb-card-delay, 0ms) both;
+}
+
+.ks-session-stage[data-board-glide-dir='close'][data-board-glide-ready='true']
+  :is(.kb-floating-rail .kb-project-card, .kb-floating-rail .kb-float-sections > .kb-rail-slot) {
+  animation:
+    kb-board-rail-close 300ms cubic-bezier(0.32, 0, 0.24, 1) var(--kb-card-delay, 0ms) both,
+    kb-board-rail-fade-out 300ms cubic-bezier(0.32, 0, 0.24, 1) var(--kb-card-delay, 0ms) both;
+}
+
+.ks-session-stage[data-board-glide-dir='open'][data-board-glide-ready='true']
+  :is(
+    .ks-thread__slot > .ks-thread__column,
+    .ks-width-grips > .ks-thread__column,
+    .ks-column-scroller > :not(.animate-in),
+    .ks-sent-back > div,
+    .ks-composer-gutter > div > div
+  ) {
+  will-change: transform;
+  animation: kb-board-content-open 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-dir='close'][data-board-glide-ready='true']
+  :is(
+    .ks-thread__slot > .ks-thread__column,
+    .ks-width-grips > .ks-thread__column,
+    .ks-column-scroller > :not(.animate-in),
+    .ks-sent-back > div,
+    .ks-composer-gutter > div > div
+  ) {
+  will-change: transform;
+  animation: kb-board-content-close 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-dir='open'][data-board-glide-ready='true']
+  :is([data-slot='message-scroller-button'], .ks-jump, .ks-older-loading > *) {
+  will-change: transform;
+  animation: kb-board-scroller-open 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-dir='close'][data-board-glide-ready='true']
+  :is([data-slot='message-scroller-button'], .ks-jump, .ks-older-loading > *) {
+  will-change: transform;
+  animation: kb-board-scroller-close 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-dir='open'][data-board-glide-ready='true'] .ks-find {
+  will-change: translate;
+  animation:
+    ks-find-in var(--duration-fast) var(--ease-standard) both,
+    kb-board-find-open 420ms var(--ease) both;
+}
+
+.ks-session-stage[data-board-glide-dir='close'][data-board-glide-ready='true'] .ks-find {
+  will-change: translate;
+  animation:
+    ks-find-in var(--duration-fast) var(--ease-standard) both,
+    kb-board-find-close 420ms var(--ease) both;
+}
+
+@keyframes kb-board-rail-open {
+  from {
+    transform: translate3d(var(--kb-card-from-x, var(--kb-rail-from-x, 100%)), 0, 0) scale(0.985);
+  }
+  to {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes kb-board-rail-close {
+  from {
+    transform: translate3d(var(--kb-card-from-x, var(--kb-rail-from-x, 0px)), 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(var(--kb-rail-to-x, 100%), 0, 0) scale(0.985);
+  }
+}
+
+@keyframes kb-board-rail-fade-in {
+  0% {
+    opacity: var(--kb-card-from-opacity, var(--kb-rail-from-opacity, 0));
+  }
+  30% {
+    opacity: calc(var(--kb-card-from-opacity, var(--kb-rail-from-opacity, 0)) * 0.65 + 0.35);
+  }
+  100% {
+    opacity: 1;
+  }
+}
+
+@keyframes kb-board-rail-fade-out {
+  0% {
+    opacity: var(--kb-card-from-opacity, var(--kb-rail-from-opacity, 1));
+  }
+  28% {
+    opacity: calc(var(--kb-card-from-opacity, var(--kb-rail-from-opacity, 1)) * 0.88);
+  }
+  100% {
+    opacity: 0;
+  }
+}
+
+@keyframes kb-board-content-open {
+  from {
+    transform: translate3d(var(--kb-content-from-x, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kb-board-content-close {
+  from {
+    transform: translate3d(var(--kb-content-from-x, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kb-board-scroller-open {
+  from {
+    transform: translate3d(var(--kb-scroller-from-x, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kb-board-scroller-close {
+  from {
+    transform: translate3d(var(--kb-scroller-from-x, 0px), 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes kb-board-find-open {
+  from {
+    translate: var(--kb-find-from-x, 0px) 0;
+  }
+  to {
+    translate: 0 0;
+  }
+}
+
+@keyframes kb-board-find-close {
+  from {
+    translate: var(--kb-find-from-x, 0px) 0;
+  }
+  to {
+    translate: 0 0;
+  }
+}
+
+@container ks-stage (inline-size < 720px) {
+  .ks-session-stage[data-floating-board='true'] {
+    --kb-rail-width: clamp(
+      200px,
+      var(--kb-rail-width-set, clamp(296px, 30cqi, 352px)),
+      min(560px, max(200px, calc(100cqi - var(--kb-scrollbar-gutter, 0px) - 24px)))
+    );
+  }
+
+  .ks-session-stage[data-floating-board='true'] .ks-thread__slot,
+  .ks-session-stage[data-floating-board='true'] .ks-column-scroller,
+  .ks-session-stage[data-floating-board='true'] .ks-older-loading {
+    padding-right: 0;
+  }
+
+  .ks-session-stage[data-floating-board='true'] .ks-sent-back {
+    padding-right: 2rem;
+  }
+
+  .ks-session-stage[data-floating-board='true'] .ks-drop-overlay {
+    right: 0;
+  }
+
+  .ks-session-stage[data-floating-board='true'] .ks-composer-gutter {
+    padding-right: var(--kb-gutter, 0px);
+  }
+
+  .ks-session-stage[data-floating-board='true'] .ks-width-grips {
+    right: var(--kb-gutter, 0px);
+  }
+
+  .ks-session-stage[data-floating-board='true'] .ks-find {
+    right: 24px;
+  }
+
+  .ks-session-stage[data-floating-board='true']
+    :is([data-slot='message-scroller-button'], .ks-jump) {
+    inset-inline-start: calc((100% - var(--kb-scrollbar-gutter, 0px)) / 2);
+  }
+
+  .ks-session-stage[data-board-glide]
+    :is(
+      .ks-thread__slot > .ks-thread__column,
+      .ks-width-grips > .ks-thread__column,
+      .ks-column-scroller > :not(.animate-in),
+      .ks-sent-back > div,
+      .ks-older-loading > *,
+      .ks-composer-gutter > div > div,
+      [data-slot='message-scroller-button'],
+      .ks-jump,
+      .ks-find
+    ) {
+    animation: none !important;
+    transform: none !important;
+    translate: none !important;
+  }
+}
+
+.kb-float-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 12px 16px 20px 14px;
+  pointer-events: none;
+}
+
+.kb-float-sections {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  pointer-events: none;
+}
+
+.kb-floating-rail .kb-project-card,
+.kb-floating-rail .kb-sec {
+  overflow: hidden;
+  border: none;
+  border-radius: 12px;
+  background: var(--shell-card);
+  box-shadow: var(--shell-card-shadow);
+  pointer-events: auto;
+  transition:
+    box-shadow var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    padding 280ms var(--kb-ease-fold-open);
+}
+
+.ks-session-stage[data-board-overlay='true'] .kb-floating-rail .kb-project-card,
+.ks-session-stage[data-board-overlay='true'] .kb-floating-rail .kb-sec {
+  box-shadow: var(--thread-float-shadow);
+}
+
+.kb-floating-rail .kb-project-card:hover,
+.kb-floating-rail .kb-sec:hover {
+  box-shadow: var(--shell-card-shadow-hover);
+}
+
+.kb-floating-rail .kb-project-detail {
+  background: var(--bg-surface);
+}
+
+.kb-floating-rail .kb-sec {
+  padding: 8px 0;
+}
+
+.kb-floating-rail .kb-sec[data-open='false'] {
+  padding: 6px 0;
+  transition:
+    box-shadow var(--duration-fast) ease,
+    background-color var(--duration-fast) ease,
+    padding 240ms var(--kb-ease-fold-close) 30ms;
+}
+
+.kb-floating-rail .kb-rail-slot:not(:first-child) .kb-sec::before {
+  display: none;
+}
+
+.kb-floating-rail .kb-sec-grip {
+  left: 2px;
+  width: 13px;
+}
+
+.kb-floating-rail .kb-mark__badge {
+  box-shadow: 0 0 0 2px var(--shell-card);
+}
+
+.kb-floating-rail .kb-item + .kb-item::before {
+  display: none;
+}
+
+/* Huli: the stats line sits in a row's third line, without the plugin summary's box. */
+.kb-st-subother:has(.kb-live__stats) {
+  margin-top: 1px;
+  padding: 0;
+  overflow: visible;
+  border-left: none;
+  background: transparent;
+  white-space: normal;
+}
+
+/* Huli: To background, beside Stop on what holds up a tool call. */
+.kb-stop-btn.kb-move-btn {
+  border-color: var(--border-default);
+  background: var(--bg-hover);
+  color: var(--text-secondary);
+}
+.kb-stop-btn.kb-move-btn:hover:not(:disabled) {
+  border-color: var(--border-strong);
+  background: var(--bg-selected);
+  color: var(--text-primary);
+}
+
+/* Huli: Stop all or Clear ended in the Terminals section's head, before Refresh. */
+.kb-sec-act {
+  flex: none;
+  height: 22px;
+  padding: 0 6px;
+  border-radius: 6px;
+  font-size: 11px;
   color: var(--text-tertiary);
+  white-space: nowrap;
+  outline: none;
+  transition:
+    background-color var(--duration-fast) ease,
+    color var(--duration-fast) ease;
+}
+.kb-sec-act:hover:not(:disabled) {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.kb-sec-act:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: -1.5px;
+}
+.kb-sec-act:disabled {
+  opacity: 0.45;
 }
 
 /* Huli: a task's process, CPU, memory and ports, under what it printed. */
 .kb-live__stats {
   display: flex;
   flex-wrap: wrap;
-  grid-row: 3;
-  grid-column: 2 / -1;
   align-items: center;
   gap: 2px 6px;
   margin-top: 3px;

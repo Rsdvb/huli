@@ -22,9 +22,9 @@ import { restrictPermissions } from '../permissions'
 import { filterArtifactRequests, frameArtifact, mayNavigate } from './guards'
 import { artifactHost } from './origins'
 import { WINDOW_PROXY } from './policy'
-import { partPlan, type Size, type ViewerPart } from './part-thumbnails'
-import { printViewer } from './print'
-import { serveArtifacts, type ArtifactSource } from './protocol'
+import { CAPTURE_LOOK, partPlan, type Size, type ViewerPart } from './part-thumbnails'
+import { printViewer, viewerResults } from './print'
+import { isStored, REMOTE_CONTENT_WAIT_MS, serveArtifacts, type ArtifactSource } from './protocol'
 
 const log = createLogger('artifacts')
 
@@ -39,6 +39,12 @@ const PAGE_LOAD_WAIT_MS = 1_000
 const MAX_LOAD_WAIT_MS = 30_000
 /** The wait after a load, before the capture. */
 const SETTLE_MS = 400
+/**
+ * How long a viewer that draws after its load, a workbook's grid, may take to say it is drawn
+ * before the capture takes what it painted by then.
+ */
+const READY_WAIT_MS = 5_000
+const READY_POLL_MS = 100
 /** Enough for a card two across on a 2x display. */
 const OUTPUT_WIDTH = 720
 const JPEG_QUALITY = 82
@@ -123,6 +129,8 @@ export function thumbnailDocument(
   if (view) query.set('view', view)
   if (part.slide !== undefined) query.set('slide', String(part.slide))
   if (part.theme) query.set('theme', part.theme)
+  if (part.sheet !== undefined) query.set('sheet', String(part.sheet))
+  if (part.section !== undefined) query.set('section', part.section)
   const search = query.size > 0 ? `?${query.toString().replace(/&/g, '&amp;')}` : ''
   const page = `${root}${versionUrlPath(version)}${search}`
   // A page file's path is escaped segment by segment, so it cannot leave the attribute.
@@ -283,9 +291,9 @@ export class Thumbnails {
   }
 
   /**
-   * `artifact:part-thumbnail`: one frame of a canvas at its own size, one slide of a deck, or a
-   * document in one theme, kept on disk under what it is drawn from, so a frame or slide that a new
-   * version leaves alone keeps its image. Null when the version has no such part or it cannot render.
+   * `artifact:part-thumbnail`: one frame of a canvas at its own size, one slide of a deck, a
+   * document in one theme, or one file of a web page, kept on disk under what it is drawn from, so
+   * a part that a new version leaves alone keeps its image. Null when the version has no such part or it cannot render.
    */
   part(id: string, version: number, part: ThumbnailPart): Promise<string | null> {
     const key = `${id}\0${version}\0${JSON.stringify(part)}`
@@ -301,7 +309,19 @@ export class Thumbnails {
   private async makePart(id: string, version: number, part: ThumbnailPart): Promise<string | null> {
     const found = await this.deps.content(id, version)
     if (found.kind !== 'found' || !HASH.test(found.key)) return null
-    const plan = await partPlan(found, part, app.getVersion())
+    if (!found.files.every((file) => isStored(this.deps.source, id, file.file))) return null
+    const ready = this.deps.source.ready
+      ? (paths: readonly string[]) =>
+          withTimeout(
+            this.deps.source.ready!(id, found.version, paths),
+            REMOTE_CONTENT_WAIT_MS,
+            `Host did not send files of ${id} version ${found.version} within ${REMOTE_CONTENT_WAIT_MS} ms`,
+          )
+      : undefined
+    const plan = await partPlan(found, part, app.getVersion(), ready).catch((error: unknown) => {
+      log.warn(`Could not plan a part thumbnail of ${id} version ${version}: ${String(error)}`)
+      return null
+    })
     if (!plan) return null
     const file = path.join(this.deps.dir, `${plan.name}.jpg`)
     const cached = await readFile(file).catch(() => null)
@@ -318,7 +338,9 @@ export class Thumbnails {
             height: Math.min(plan.size.height, plan.size.width * FRAME_ASPECT),
           }
         : { width: THUMBNAIL_WIDTH, height: THUMBNAIL_HEIGHT }
-    const image = await this.capture(document, window, false, 1)
+    // A section is drawn once the viewer has brought it to the top.
+    const late = drawsLate(found) || (plan.kind === 'viewer' && plan.viewer.section !== undefined)
+    const image = await this.capture(document, window, false, 1, late)
       .then((captured) => {
         if (!captured) return null
         const wide = captured.getSize().width > OUTPUT_WIDTH
@@ -364,17 +386,21 @@ export class Thumbnails {
     // A type's viewer comes with the app, so an update draws its thumbnails again.
     const name = found.type
       ? createHash('sha256').update(`${found.key}\0${app.getVersion()}`).digest('hex')
-      : found.key
+      : createHash('sha256').update(`${found.key}\0look${CAPTURE_LOOK}`).digest('hex')
     const file = path.join(this.deps.dir, `${name}.${layout ? 'png' : 'jpg'}`)
     const cached = await readFile(file).catch(() => null)
     if (cached) return dataUrl(type, cached)
     const view = found.type ? 'thumbnail' : null
-    const image = await this.render(this.deps.serve(id), version, layout, view).catch(
-      (error: unknown) => {
-        log.warn(`Could not render a thumbnail of ${id} version ${version}: ${String(error)}`)
-        return null
-      },
-    )
+    const image = await this.render(
+      this.deps.serve(id),
+      version,
+      layout,
+      view,
+      drawsLate(found),
+    ).catch((error: unknown) => {
+      log.warn(`Could not render a thumbnail of ${id} version ${version}: ${String(error)}`)
+      return null
+    })
     if (!image) return null
     await this.keep(file, image).catch((error: unknown) => {
       log.warn(`Could not keep a thumbnail: ${String(error)}`)
@@ -387,24 +413,30 @@ export class Thumbnails {
     version: number,
     layout: ThumbnailPage[] | null,
     view: 'thumbnail' | null,
+    ready: boolean,
   ): Promise<Buffer | null> {
     const captured = await this.capture(
       thumbnailDocument(origin, version, layout, view),
       { width: THUMBNAIL_WIDTH, height: THUMBNAIL_HEIGHT },
       layout !== null,
       layout?.length ?? 1,
+      ready,
     )
     if (!captured) return null
     const scaled = captured.resize({ width: OUTPUT_WIDTH, quality: 'good' })
     return layout ? scaled.toPNG() : scaled.toJPEG(JPEG_QUALITY)
   }
 
-  /** Loads `document` in an offscreen window of `size` and captures what it painted. */
+  /**
+   * Loads `document` in an offscreen window of `size` and captures what it painted; with `ready`,
+   * once the viewer in it marked itself drawn, or after a limit.
+   */
   private async capture(
     document: string,
     size: Size,
     transparent: boolean,
     pages: number,
+    ready = false,
   ): Promise<NativeImage | null> {
     if (!this.session) return null
     const window = new BrowserWindow({
@@ -438,7 +470,11 @@ export class Thumbnails {
         delay(loadWait(pages)).then(() => 'waited' as const),
       ])
       if (loaded === 'failed' || window.isDestroyed()) return null
-      if (loaded === 'loaded') await delay(SETTLE_MS)
+      if (loaded === 'loaded' && ready) await viewerReady(contents)
+      if (loaded === 'loaded') {
+        await hideScrollbars(contents)
+        await delay(SETTLE_MS)
+      }
       if (window.isDestroyed()) return null
       const captured = await contents.capturePage()
       return captured.isEmpty() ? null : captured
@@ -452,11 +488,24 @@ export class Thumbnails {
    * thumbnails' session; one at a time, with the page images.
    */
   print(id: string, version: number): Promise<Buffer> {
+    return this.inPrintView(id, version, printViewer)
+  }
+
+  /** A workbook version's formula results, as its viewer works them out laid out for print. */
+  sheetResults(id: string, version: number): Promise<unknown> {
+    return this.inPrintView(id, version, viewerResults)
+  }
+
+  private inPrintView<T>(
+    id: string,
+    version: number,
+    read: (session: Session, page: string) => Promise<T>,
+  ): Promise<T> {
     const run = this.exports.then(async () => {
       if (!this.session) throw new Error(t('artifacts.printNotReady'))
       const found = await this.deps.content(id, version)
       if (found.kind !== 'found') throw new Error(t('artifacts.notFound'))
-      return printViewer(
+      return read(
         this.session,
         `${this.deps.serve(id).replace(/\/$/, '')}${versionUrlPath(version)}`,
       )
@@ -486,6 +535,46 @@ export class Thumbnails {
   }
 }
 
+/** Whether a version's viewer draws after its page loads, so its capture waits for it. */
+function drawsLate(found: { type?: { name: string } | null }): boolean {
+  return found.type?.name === 'sheet'
+}
+
+/** Waits until the viewer's frame marks its document ready, as it does for a print. */
+async function viewerReady(contents: Electron.WebContents): Promise<void> {
+  const until = Date.now() + READY_WAIT_MS
+  while (Date.now() < until && !contents.isDestroyed()) {
+    const frames = contents.mainFrame.framesInSubtree.filter(
+      (frame) => frame !== contents.mainFrame,
+    )
+    const marked = await Promise.all(
+      frames.map((frame) =>
+        frame
+          .executeJavaScript("document.documentElement.dataset.ready === 'true'")
+          .catch(() => false),
+      ),
+    )
+    if (marked.length > 0 && marked.every(Boolean)) return
+    await delay(READY_POLL_MS)
+  }
+}
+
+/**
+ * Hides every scrollbar in the captured frames, where the system's setting would draw them as a
+ * light strip along the picture's edge. A constructed sheet passes the page's own CSP.
+ */
+async function hideScrollbars(contents: WebContents): Promise<void> {
+  const script =
+    'void (() => { const sheet = new CSSStyleSheet(); ' +
+    "sheet.replaceSync('*, *::before, *::after { scrollbar-width: none !important }'); " +
+    'document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet] })()'
+  await Promise.all(
+    contents.mainFrame.framesInSubtree.map((frame) =>
+      frame.executeJavaScript(script).catch(() => undefined),
+    ),
+  )
+}
+
 /** The offscreen window opens nothing, moves nowhere and plays nothing. */
 function guardThumbnail(contents: WebContents): void {
   contents.setAudioMuted(true)
@@ -510,4 +599,12 @@ function dataUrl(type: 'png' | 'jpeg', image: Buffer): string {
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms))
+}
+
+function withTimeout<T>(pending: Promise<T>, ms: number, message: string): Promise<T> {
+  let timer: NodeJS.Timeout | undefined
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ms)
+  })
+  return Promise.race([pending, timeout]).finally(() => clearTimeout(timer))
 }

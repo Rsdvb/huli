@@ -2,13 +2,18 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import { isPending } from '@shared/artifact-comments'
 import { FILE_LINKS } from '../testing/links'
 import { startThreadService } from '../threads/service'
 import { ThreadStoreError, type ThreadStore } from '../threads/store'
+import type { ArtifactSession, ArtifactWritingPlace } from '@shared/artifacts'
 import { ArtifactStore } from './store'
-import { ArtifactTools, type Caller } from './tools'
+import { ArtifactWriters } from './writers'
+import type { PluginTemplate } from './plugin-templates'
+import { ArtifactTools, TOOLS, type Caller } from './tools'
 import { ArtifactTypes } from './types/registry'
+import { contentCapability } from './types/capability'
 import { writeContent } from './types/writes'
 
 let dir: string
@@ -158,6 +163,40 @@ describe("the host's records of an artifact", () => {
     await expect(store.changes(id, 1, 2, { project: '/elsewhere' })).rejects.toMatchObject({
       reason: 'not_found',
     })
+  })
+})
+
+describe('converting an old canvas when it opens', () => {
+  const legacy =
+    '<!DOCTYPE html><html><head><style>p{color:red}</style></head><body>' +
+    '<section data-page="Welcome" data-page-size="390x844"><p>hi</p></section>' +
+    '<section data-page="Plan"><p>plan</p></section></body></html>'
+
+  it('writes the canvas document as one new version, and only once', async () => {
+    const id = await create({ html: legacy })
+    expect(await store.canvases.convert(id)).toEqual({ version: 2, from: 1 })
+    const found = await store.get(id)
+    expect(found.version.note).toBe(CANVAS_SPLIT_NOTE)
+    const paths = found.files.map((f) => f.path).sort()
+    expect(paths).toEqual(['canvas.json', 'plan.html', 'welcome.html'])
+    const doc = JSON.parse(
+      (
+        await store.bytes(
+          found,
+          found.files.find((f) => f.path === 'canvas.json')!,
+        )
+      ).toString(),
+    )
+    expect(doc.pages.map((p: { name: string }) => p.name)).toEqual(['Welcome', 'Plan'])
+    // Opening it again finds a canvas document and writes nothing.
+    expect(await store.canvases.convert(id)).toEqual({ version: 2, from: null })
+    expect((await store.get(id)).artifact.head).toBe(2)
+  })
+
+  it('refuses a page that is no canvas', async () => {
+    const id = await create({ html: '<p>one page</p>' })
+    await expect(store.canvases.convert(id)).rejects.toMatchObject({ code: 'invalid_params' })
+    expect((await store.get(id)).artifact.head).toBe(1)
   })
 })
 
@@ -387,6 +426,104 @@ describe('the pieces an agent holds while its turn writes', () => {
     await expect(
       writeContent(store, types, { id, baseVersion: 2, text: deck('A2', 'B', 'C2') }),
     ).resolves.toEqual({ version: 3 })
+  })
+  it("adds only new pictures under images/ with the user's content", async () => {
+    const types = new ArtifactTypes()
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    const deck = (image?: string) =>
+      JSON.stringify({
+        slides: [
+          {
+            layout: 'blank',
+            ...(image && {
+              elements: [{ type: 'image', x: 10, y: 10, w: 100, h: 100, image }],
+            }),
+          },
+        ],
+      })
+    const { value } = await call('create_artifact_from_type', {
+      type: 'slides',
+      title: 'Deck',
+      files: [{ path: 'slides.json', content: deck() }],
+    })
+    const id = value.id as string
+    nextTurn()
+    const content = contentCapability({ store, types })
+    const ctx = {
+      artifactId: id,
+      project: null,
+      version: 1,
+      declared: ['content'],
+      client: 'desktop',
+      signal: new AbortController().signal,
+    }
+    const write = (version: number, text: string, files: unknown) =>
+      content.call(ctx, 'write', { baseVersion: version, text, files })
+
+    await expect(
+      write(1, deck('images/a.png'), [{ path: 'images/a.png', data: png.toString('base64') }]),
+    ).resolves.toEqual({ version: 2 })
+    const found = await store.get(id)
+    const file = found.files.find((f) => f.path === 'images/a.png')!
+    expect(Buffer.compare(await store.bytes(found, file), png)).toBe(0)
+
+    // A picture the version holds is never replaced, nor anything but a picture added.
+    await expect(
+      write(2, deck('images/a.png'), [{ path: 'images/a.png', data: png.toString('base64') }]),
+    ).rejects.toMatchObject({ code: 'invalid' })
+    await expect(
+      write(2, deck('images/a.png'), [{ path: 'notes.txt', data: png.toString('base64') }]),
+    ).rejects.toMatchObject({ code: 'invalid' })
+    await expect(
+      write(2, deck('images/b.png'), [
+        { path: 'images/b.png', data: Buffer.from('not a picture').toString('base64') },
+      ]),
+    ).rejects.toMatchObject({ code: 'invalid' })
+    await expect(
+      write(2, deck('images/b.png'), [{ path: 'images/b.png', data: 'not base64!' }]),
+    ).rejects.toMatchObject({ code: 'invalid' })
+    // A deck naming a picture that is not there is refused as before.
+    await expect(write(2, deck('images/c.png'), [])).rejects.toMatchObject({ code: 'invalid' })
+    expect((await store.get(id)).artifact.head).toBe(2)
+  })
+
+  it('makes a sheet from workbook.json or a CSV, and refuses a workbook that does not fit', async () => {
+    const made = await call('create_artifact_from_type', {
+      type: 'sheet',
+      title: 'Budget',
+      files: [
+        {
+          path: 'workbook.json',
+          content: JSON.stringify({ sheets: [{ name: 'Q4', cells: { A1: 1, A2: '=A1*2' } }] }),
+        },
+      ],
+    })
+    expect(made.error).toBeNull()
+    expect(made.value).toMatchObject({ type: 'sheet', places: [{ kind: 'sheet', name: 'Q4' }] })
+
+    const fromCsv = await call('create_artifact_from_type', {
+      type: 'sheet',
+      title: 'Roster',
+      files: [{ path: 'roster.csv', content: 'Name,Age\nAda,36\n' }],
+    })
+    expect(fromCsv.error).toBeNull()
+    const read = await store.get(fromCsv.value.id as string)
+    expect(read.files.map((f) => f.path)).toEqual(['workbook.json'])
+
+    const bad = await call('create_artifact_from_type', {
+      type: 'sheet',
+      title: 'Bad',
+      files: [
+        {
+          path: 'workbook.json',
+          content: JSON.stringify({ sheets: [{ name: 'Q4', cells: { b2: 1 } }] }),
+        },
+      ],
+    })
+    expect(bad.error?.message).toContain('b2')
   })
 })
 
@@ -752,5 +889,692 @@ describe('deleting a comment thread', () => {
 
     const comments = await tools.call(caller, 'read_comments', { id, resolved: null })
     expect(comments.isError).toBeUndefined()
+  })
+
+  it('includes file text, pagination offset, ids, versions and comment threads in content text', async () => {
+    const textOf = (result: Awaited<ReturnType<ArtifactTools['call']>>) =>
+      result.content.map((block) => (block.type === 'text' ? block.text : '')).join('\n')
+
+    const created = await tools.call(caller, 'create_artifact', {
+      title: 'Dashboard',
+      html: '<h1>Hello World</h1>',
+      files: [{ path: 'styles.css', content: 'h1 { color: red; }' }],
+      note: 'Initial draft',
+    })
+    const id = (created.structuredContent as { id: string }).id
+
+    const readPage = await tools.call(caller, 'read_artifact', { id, offset: 0, limit: 10 })
+    const readText = textOf(readPage)
+    expect(readText).toContain('Files: index.html')
+    expect(readText).toContain('styles.css')
+    expect(readText).toContain('read on from offset 10')
+    expect(readText).toContain('<h1>Hello ')
+    expect(readPage.structuredContent).toMatchObject({
+      id,
+      text: '<h1>Hello ',
+      next_offset: 10,
+    })
+
+    const listed = await tools.call(caller, 'list_artifacts', {})
+    expect(textOf(listed)).toContain(`- ${id} "Dashboard"`)
+    expect(listed.structuredContent).toMatchObject({
+      artifacts: [expect.objectContaining({ id, title: 'Dashboard' })],
+    })
+
+    const versions = await tools.call(caller, 'list_artifact_versions', { id })
+    expect(textOf(versions)).toContain('- v1 (')
+    expect(textOf(versions)).toContain('Initial draft')
+
+    const thread = await store.addThread(id, {
+      anchor: {
+        version: 1,
+        path: 'index.html',
+        page: null,
+        offset: 0,
+        tag: 'h1',
+        text: 'Hello World',
+        missing: false,
+      },
+      author: { person: 'owner', session: null },
+      body: 'Make the title shorter',
+    })
+    const comments = await tools.call(caller, 'read_comments', { id })
+    const commentsText = textOf(comments)
+    expect(commentsText).toContain(thread.id)
+    expect(commentsText).toContain('index.html')
+    expect(commentsText).toContain('<h1> @0')
+    expect(commentsText).toContain('Make the title shorter')
+    expect(comments.structuredContent).toMatchObject({
+      threads: [expect.objectContaining({ thread: thread.id })],
+    })
+  })
+})
+
+describe('where an agent is writing, as the viewers see it', () => {
+  let turn: object | null
+  let seen: ArtifactSession[][]
+  let told: (ArtifactWritingPlace | null)[]
+  let writers: ArtifactWriters
+
+  beforeEach(() => {
+    turn = {}
+    seen = []
+    told = []
+    // Windows: the outer store's database closes first; only the last one opened closes after.
+    closeThreads()
+    store = new ArtifactStore({
+      threads: threadsAt(dir),
+      contentDir: path.join(dir, 'content'),
+      log: () => {},
+      changed: () => {},
+      version: () => {},
+      activity: (_, activity) => seen.push(activity.sessions),
+      writing: (_, writing) => told.push(writing),
+    })
+    const sessionTurn = (sessionId: string) =>
+      turn ? { session: sessionId, current: () => turn !== null } : undefined
+    writers = new ArtifactWriters({ store, log: () => {}, turn: sessionTurn })
+    tools = new ArtifactTools({
+      store,
+      sessionTitle: () => 'Session',
+      runningTurn: () => turn,
+      writers,
+    })
+  })
+
+  const latest = () => seen.at(-1)?.[0]?.writing
+  const settled = () => new Promise((resolve) => setTimeout(resolve, 150))
+
+  it('shows a streamed edit in its section with its text so far, faded once it lands', async () => {
+    const md = '# Plan\n\nText.\n\n## Rollout\n\nShip behind the flag.\n'
+    const { value } = await call('create_artifact_from_type', {
+      type: 'document',
+      title: 'Plan',
+      files: [{ path: 'document.md', content: md }],
+    })
+    const id = value.id as string
+    store.stopUsing('s1')
+    await store.watch(id, 'port')
+    const args = `{"id":"${id}","base_version":1,"edits":[{"old_text":"behind the flag.","new_text":"behind the flag. Pinned ro`
+    writers.streamed('s1', 'tu1', 'update_artifact', args, 'delta')
+    await settled()
+    const place = {
+      kind: 'section',
+      slug: 'rollout',
+      paragraph: { number: 1, slug: 'ship-behind-the-flag' },
+    }
+    expect(latest()).toEqual({
+      call: 'tu1',
+      place,
+      path: 'document.md',
+      text: 'behind the flag. Pinned ro',
+      replacing: 'behind the flag.',
+      live: true,
+      name: 'Rollout',
+    })
+    // Every window hears where it is written, once per place, without watching it.
+    expect(told).toEqual([{ place, name: 'Rollout' }])
+    writers.streamed('s1', 'tu1', 'update_artifact', `${args}ws"}]}`, 'done')
+    const { error } = await call('update_artifact', {
+      id,
+      base_version: 1,
+      edits: [{ old_text: 'behind the flag.', new_text: 'behind the flag. Pinned rows' }],
+    })
+    expect(error).toBeNull()
+    await settled()
+    expect(latest()).toMatchObject({
+      call: 'tu1',
+      text: 'behind the flag. Pinned rows',
+      live: false,
+    })
+    store.stopUsing('s1')
+    expect(seen.at(-1)).toEqual([])
+    expect(told).toEqual([{ place, name: 'Rollout' }, null])
+  })
+
+  it("places a whole call when it reaches Kettu, and takes a failed one's place away", async () => {
+    const id = await create({ html: '<p>hi</p>' })
+    store.stopUsing('s1')
+    await store.watch(id, 'port')
+    const input = { id, base_version: 1, edits: [{ old_text: 'hi', new_text: 'hello' }] }
+    const settle = writers.called('s1', 'update_artifact', input)
+    await settled()
+    expect(latest()).toMatchObject({
+      place: { kind: 'file', path: 'index.html' },
+      text: null,
+      live: true,
+    })
+    settle(false)
+    await settled()
+    expect(latest()).toBeUndefined()
+    // A call that already landed gets no live place from a read that comes after it.
+    writers.called('s1', 'update_artifact', input)(true)
+    await settled()
+    expect(latest()).toBeUndefined()
+  })
+})
+
+describe('blank optional arguments on artifact tools', () => {
+  it('treats empty and whitespace-only template and reference arguments as omitted', async () => {
+    for (const blank of ['', '   ']) {
+      const readDoc = await call('read_artifact_type', {
+        type: 'document',
+        template: blank,
+        reference: blank,
+      })
+      expect(readDoc.error).toBeNull()
+      expect(readDoc.value.type).toBe('document')
+      expect(readDoc.value.template).toBeUndefined()
+
+      const readSlides = await call('read_artifact_type', {
+        type: 'slides',
+        template: blank,
+        reference: blank,
+      })
+      expect(readSlides.error).toBeNull()
+      expect(readSlides.value.type).toBe('slides')
+      expect(readSlides.value.template).toBeUndefined()
+
+      const createdDoc = await call('create_artifact_from_type', {
+        type: 'document',
+        template: blank,
+        title: `Doc ${blank.length}`,
+        files: [{ path: 'document.md', content: '# Doc\n' }],
+      })
+      expect(createdDoc.error).toBeNull()
+      expect(createdDoc.value.type).toBe('document')
+
+      const createdSlides = await call('create_artifact_from_type', {
+        type: 'slides',
+        template: blank,
+        title: `Deck ${blank.length}`,
+        files: [
+          {
+            path: 'slides.json',
+            content: JSON.stringify({ slides: [{ layout: 'title', title: 'Hello' }] }),
+          },
+        ],
+      })
+      expect(createdSlides.error).toBeNull()
+      expect(createdSlides.value.type).toBe('slides')
+    }
+  })
+
+  it('supports plugin templates when type is blank and still falls back when template is blank', async () => {
+    const starter = Buffer.from('# Weekly\n')
+    const weekly: PluginTemplate = {
+      id: 'acme:weekly',
+      pluginId: 'p000000000001',
+      plugin: 'Acme',
+      title: 'Weekly report',
+      summary: 'A weekly status report',
+      type: 'document',
+      guidance: 'Summarize this week.',
+      files: [{ path: 'document.md', size: starter.length }],
+      folder: null,
+    }
+    const withTemplates = new ArtifactTools({
+      store,
+      sessionTitle: () => 'Session',
+      runningTurn: () => null,
+      templates: {
+        list: async () => [weekly],
+        starters: async () => [{ path: 'document.md', data: starter }],
+      },
+    })
+    const invoke = async (name: string, input: unknown) => {
+      const result = await withTemplates.call(caller, name, input)
+      return {
+        error: result.isError
+          ? (result.structuredContent as { code: string; message: string })
+          : null,
+        value: result.structuredContent as Record<string, unknown>,
+      }
+    }
+
+    const baseDoc = await invoke('read_artifact_type', { type: 'document', template: '' })
+    expect(baseDoc.error).toBeNull()
+    expect(baseDoc.value.type).toBe('document')
+    expect(baseDoc.value.template).toBeUndefined()
+
+    const byTemplateOnly = await invoke('read_artifact_type', { type: '', template: 'acme:weekly' })
+    expect(byTemplateOnly.error).toBeNull()
+    expect(byTemplateOnly.value).toMatchObject({ type: 'document', template: 'acme:weekly' })
+
+    const byBlankType = await invoke('create_artifact_from_type', {
+      type: '   ',
+      template: 'acme:weekly',
+      title: 'Week 1',
+    })
+    expect(byBlankType.error).toBeNull()
+    expect(byBlankType.value.type).toBe('document')
+
+    const bothBlank = await invoke('read_artifact_type', { type: '', template: '' })
+    expect(bothBlank.error?.code).toBe('invalid')
+    expect(bothBlank.error?.message).toContain('type must be one of')
+
+    const mismatch = await invoke('read_artifact_type', { type: 'slides', template: 'acme:weekly' })
+    expect(mismatch.error?.code).toBe('invalid')
+    expect(mismatch.error?.message).toContain('makes a document')
+  })
+
+  it.each(['missing-tpl', 123, {}, true])(
+    'rejects invalid template value %j on read_artifact_type and create_artifact_from_type',
+    async (badTemplate) => {
+      const readRes = await call('read_artifact_type', {
+        type: 'document',
+        template: badTemplate,
+      })
+      expect(readRes.error?.code).toBe('invalid')
+      expect(readRes.error?.message).toContain('There is no template')
+
+      const createRes = await call('create_artifact_from_type', {
+        type: 'document',
+        template: badTemplate,
+        title: 'Bad Template',
+        files: [{ path: 'document.md', content: '# Hi\n' }],
+      })
+      expect(createRes.error?.code).toBe('invalid')
+      expect(createRes.error?.message).toContain('There is no template')
+    },
+  )
+
+  it.each(['missing-ref', 123])(
+    'still rejects invalid reference value %j on read_artifact_type',
+    async (badReference) => {
+      const res = await call('read_artifact_type', {
+        type: 'document',
+        reference: badReference,
+      })
+      expect(res.error?.code).toBe('invalid')
+      expect(res.error?.message).toContain('has no reference')
+    },
+  )
+
+  it('treats blank optional path arguments as omitted on read_artifact and update_artifact edits', async () => {
+    const id = await create({ html: '<p>Hello</p>' })
+    for (const blank of ['', '   ']) {
+      const readRes = await call('read_artifact', { id, path: blank })
+      expect(readRes.error).toBeNull()
+      expect(readRes.value.path).toBe('index.html')
+      expect(readRes.value.text).toBe('<p>Hello</p>')
+    }
+
+    const editEmpty = await call('update_artifact', {
+      id,
+      base_version: 1,
+      edits: [{ path: '', old_text: 'Hello', new_text: 'World' }],
+    })
+    expect(editEmpty.error).toBeNull()
+
+    const editSpaces = await call('update_artifact', {
+      id,
+      base_version: 2,
+      edits: [{ path: '   ', old_text: 'World', new_text: 'Again' }],
+    })
+    expect(editSpaces.error).toBeNull()
+
+    const badPath = await call('read_artifact', { id, path: 123 })
+    expect(badPath.error?.code).toBe('invalid')
+  })
+
+  it('ignores blank optional source/content and remove: false in files specs across create and update', async () => {
+    const created = await call('create_artifact', {
+      title: 'Strict schema create',
+      files: [
+        { path: 'index.html', content: '<p>Hello</p>', source: '' },
+        { path: 'notes.txt', content: 'Note', source: '   ' },
+        { path: 'from-source.js', source: 'app.js', content: '' },
+        { path: 'from-source-space.js', source: 'app.js', content: '   ' },
+        { path: 'empty.txt', content: '' },
+      ],
+    })
+    expect(created.error).toBeNull()
+    const id = created.value.id as string
+
+    expect((await call('read_artifact', { id, path: 'index.html' })).value.text).toBe(
+      '<p>Hello</p>',
+    )
+    expect((await call('read_artifact', { id, path: 'notes.txt' })).value.text).toBe('Note')
+    expect((await call('read_artifact', { id, path: 'from-source.js' })).value.text).toBe(
+      'console.log(1)',
+    )
+    expect((await call('read_artifact', { id, path: 'from-source-space.js' })).value.text).toBe(
+      'console.log(1)',
+    )
+    expect((await call('read_artifact', { id, path: 'empty.txt' })).value.text).toBe('')
+
+    const updated = await call('update_artifact', {
+      id,
+      base_version: 1,
+      files: [
+        { path: 'index.html', content: '<p>Updated</p>', source: '', remove: false },
+        { path: 'reloaded.js', source: 'app.js', content: '', remove: false },
+        { path: 'notes.txt', content: '', source: '', remove: false },
+        { path: 'from-source-space.js', remove: true, content: '', source: '' },
+      ],
+    })
+    expect(updated.error).toBeNull()
+
+    expect((await call('read_artifact', { id, path: 'index.html' })).value.text).toBe(
+      '<p>Updated</p>',
+    )
+    expect((await call('read_artifact', { id, path: 'reloaded.js' })).value.text).toBe(
+      'console.log(1)',
+    )
+    expect((await call('read_artifact', { id, path: 'notes.txt' })).value.text).toBe('')
+    expect((await call('read_artifact', { id, path: 'from-source-space.js' })).error?.code).toBe(
+      'not_found',
+    )
+
+    const cleared = await call('update_artifact', {
+      id,
+      base_version: 2,
+      files: [{ path: 'reloaded.js', content: '' }],
+    })
+    expect(cleared.error).toBeNull()
+    expect((await call('read_artifact', { id, path: 'reloaded.js' })).value.text).toBe('')
+
+    const typed = await call('create_artifact_from_type', {
+      type: 'document',
+      title: 'Strict schema doc',
+      files: [{ path: 'document.md', content: '# Title\n', source: '' }],
+    })
+    expect(typed.error).toBeNull()
+  })
+
+  it('still rejects conflicting or missing file spec fields', async () => {
+    const id = await create({ html: '<p>Hello</p>' })
+
+    const bothCreate = await call('create_artifact', {
+      title: 'Conflict',
+      files: [{ path: 'index.html', content: '<p>Hi</p>', source: 'app.js' }],
+    })
+    expect(bothCreate.error?.code).toBe('invalid')
+    expect(bothCreate.error?.message).toContain('give exactly one of content or source')
+
+    const contentAndRemove = await call('update_artifact', {
+      id,
+      base_version: 1,
+      files: [{ path: 'index.html', content: '<p>Hi</p>', remove: true }],
+    })
+    expect(contentAndRemove.error?.code).toBe('invalid')
+    expect(contentAndRemove.error?.message).toContain(
+      'give exactly one of content, source or remove',
+    )
+
+    const sourceAndRemove = await call('update_artifact', {
+      id,
+      base_version: 1,
+      files: [{ path: 'a.js', source: 'app.js', remove: true }],
+    })
+    expect(sourceAndRemove.error?.code).toBe('invalid')
+    expect(sourceAndRemove.error?.message).toContain(
+      'give exactly one of content, source or remove',
+    )
+
+    const blankSourceOnly = await call('create_artifact', {
+      title: 'Blank source only',
+      files: [{ path: 'index.html', source: '' }],
+    })
+    expect(blankSourceOnly.error?.code).toBe('invalid')
+    expect(blankSourceOnly.error?.message).toContain('give exactly one of content or source')
+
+    const falseRemoveOnly = await call('update_artifact', {
+      id,
+      base_version: 1,
+      files: [{ path: 'index.html', remove: false }],
+    })
+    expect(falseRemoveOnly.error?.code).toBe('invalid')
+    expect(falseRemoveOnly.error?.message).toContain(
+      'give exactly one of content, source or remove',
+    )
+
+    const invalidRemoveType = await call('update_artifact', {
+      id,
+      base_version: 1,
+      files: [{ path: 'index.html', remove: 'yes' }],
+    })
+    expect(invalidRemoveType.error?.code).toBe('invalid')
+    expect(invalidRemoveType.error?.message).toContain('remove must be true')
+
+    const invalidSourceType = await call('create_artifact', {
+      title: 'Bad source type',
+      files: [{ path: 'index.html', source: 123 }],
+    })
+    expect(invalidSourceType.error?.code).toBe('invalid')
+    expect(invalidSourceType.error?.message).toContain('source must be a path')
+  })
+
+  it('keeps optional file and update fields optional in MCP tool schemas without empty-default traps', () => {
+    type ObjSchema = {
+      properties?: Record<string, Record<string, unknown>>
+      required?: string[]
+    }
+    const toolSchema = (name: string) =>
+      TOOLS.find((tool) => tool.name === name)?.inputSchema as ObjSchema
+
+    for (const name of ['create_artifact_from_type', 'create_artifact', 'update_artifact']) {
+      const schema = toolSchema(name)
+      const files = schema.properties?.files as {
+        minItems?: number
+        description?: string
+        items?: ObjSchema
+      }
+      expect(files.minItems).toBeUndefined()
+      expect(files.items?.required).toEqual(['path'])
+      expect(files.items?.properties?.source?.minLength).toBeUndefined()
+      expect(files.items?.properties?.content?.minLength).toBeUndefined()
+    }
+
+    const typedFiles = toolSchema('create_artifact_from_type').properties?.files as {
+      description?: string
+    }
+    expect(typedFiles.description).toContain('document.md')
+    expect(typedFiles.description).not.toContain('index.html')
+
+    const readSchema = toolSchema('read_artifact')
+    expect(readSchema.properties?.path?.minLength).toBeUndefined()
+
+    const updateSchema = toolSchema('update_artifact')
+    expect(updateSchema.properties?.title?.minLength).toBeUndefined()
+    expect(updateSchema.properties?.edits?.minItems).toBeUndefined()
+    expect(updateSchema.properties?.canvas?.minItems).toBeUndefined()
+    const editItems = (updateSchema.properties?.edits as { items?: ObjSchema }).items
+    expect(editItems?.properties?.path?.minLength).toBeUndefined()
+  })
+
+  it('imports typed documents from source with blank content/template and handles empty optional arrays', async () => {
+    const png = Buffer.from(
+      'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==',
+      'base64',
+    )
+    writeFileSync(path.join(work, 'spec.md'), '# Spec\n\n![Flow](images/flow.png)\n')
+    writeFileSync(path.join(work, 'flow.png'), png)
+
+    const imported = await call('create_artifact_from_type', {
+      type: 'document',
+      template: '',
+      title: 'Workflow Spec',
+      note: '',
+      files: [
+        { path: 'document.md', content: '', source: 'spec.md' },
+        { path: 'images/flow.png', content: '', source: 'flow.png' },
+      ],
+    })
+    expect(imported.error).toBeNull()
+    const docId = imported.value.id as string
+    expect((await call('read_artifact', { id: docId })).value.text).toBe(
+      '# Spec\n\n![Flow](images/flow.png)\n',
+    )
+
+    // Strict-schema update on a typed document fills unused optional fields with empty defaults.
+    writeFileSync(path.join(work, 'spec-v2.md'), '# Spec v2\n\nUpdated body.\n')
+    const updatedViaFile = await call('update_artifact', {
+      id: docId,
+      base_version: 1,
+      title: '',
+      html: '',
+      note: '',
+      files: [{ path: 'document.md', content: '', source: 'spec-v2.md', remove: false }],
+      edits: [],
+      canvas: [],
+    })
+    expect(updatedViaFile.error).toBeNull()
+    expect((await call('read_artifact', { id: docId })).value.text).toBe(
+      '# Spec v2\n\nUpdated body.\n',
+    )
+
+    const updatedViaEdit = await call('update_artifact', {
+      id: docId,
+      base_version: 2,
+      title: '',
+      html: '',
+      note: '',
+      files: [],
+      edits: [{ path: '', old_text: 'Updated body.', new_text: 'Final body.' }],
+      canvas: [],
+    })
+    expect(updatedViaEdit.error).toBeNull()
+    expect((await call('read_artifact', { id: docId })).value.text).toBe(
+      '# Spec v2\n\nFinal body.\n',
+    )
+
+    const renamed = await call('update_artifact', {
+      id: docId,
+      title: 'Workflow Spec Final',
+      html: '',
+      files: [],
+      edits: [],
+      capabilities: [],
+      canvas: [],
+      note: '',
+    })
+    expect(renamed.error).toBeNull()
+    expect((await call('read_artifact', { id: docId })).value.title).toBe('Workflow Spec Final')
+
+    // Empty files array without a template is still rejected; with a template it uses starters.
+    const emptyFilesNoTemplate = await call('create_artifact_from_type', {
+      type: 'document',
+      template: '',
+      title: 'Missing files',
+      files: [],
+    })
+    expect(emptyFilesNoTemplate.error?.code).toBe('invalid')
+
+    const starter = Buffer.from('# Weekly\n')
+    const weekly: PluginTemplate = {
+      id: 'acme:weekly',
+      pluginId: 'p000000000001',
+      plugin: 'Acme',
+      title: 'Weekly report',
+      summary: 'A weekly status report',
+      type: 'document',
+      guidance: 'Summarize this week.',
+      files: [{ path: 'document.md', size: starter.length }],
+      folder: null,
+    }
+    const withTemplates = new ArtifactTools({
+      store,
+      sessionTitle: () => 'Session',
+      runningTurn: () => null,
+      templates: {
+        list: async () => [weekly],
+        starters: async () => [{ path: 'document.md', data: starter }],
+      },
+    })
+    const fromTemplateEmptyFiles = await withTemplates.call(caller, 'create_artifact_from_type', {
+      type: 'document',
+      template: 'acme:weekly',
+      title: 'Week 2',
+      files: [],
+      note: '',
+    })
+    expect(fromTemplateEmptyFiles.isError).toBeUndefined()
+
+    // Strict-schema empty defaults on create_artifact and explicit conflict rejections.
+    const htmlWithEmptyFiles = await call('create_artifact', {
+      title: 'HTML page',
+      html: '<p>Hello</p>',
+      files: [],
+      note: '',
+    })
+    expect(htmlWithEmptyFiles.error).toBeNull()
+
+    const filesWithBlankHtml = await call('create_artifact', {
+      title: 'Files page',
+      html: '',
+      files: [{ path: 'index.html', content: '<p>From files</p>', source: '' }],
+      note: '',
+    })
+    expect(filesWithBlankHtml.error).toBeNull()
+    expect(
+      (await call('read_artifact', { id: filesWithBlankHtml.value.id as string })).value.text,
+    ).toBe('<p>From files</p>')
+
+    const canvasWithBlankHtml = await call('create_artifact', {
+      title: 'Canvas page',
+      html: '',
+      files: [
+        {
+          path: 'canvas.json',
+          content: JSON.stringify({
+            format: 1,
+            canvases: [{ id: 'c1', name: 'Home' }],
+            pages: [
+              {
+                id: 'p1',
+                canvas: 'c1',
+                name: 'P1',
+                file: 'p1.html',
+                x: 0,
+                y: 0,
+                width: 390,
+                height: 844,
+                locked: false,
+              },
+            ],
+            notes: [],
+          }),
+          source: '',
+        },
+        { path: 'p1.html', content: '<p>One</p>', source: '' },
+      ],
+    })
+    expect(canvasWithBlankHtml.error).toBeNull()
+    const canvasFiles = (await store.get(canvasWithBlankHtml.value.id as string)).files.map(
+      (file) => file.path,
+    )
+    expect(canvasFiles).not.toContain('index.html')
+
+    // Genuine conflicts and empty-only calls are still rejected.
+    expect(
+      (await call('create_artifact', { title: 'Empty files only', files: [] })).error?.code,
+    ).toBe('invalid')
+    expect(
+      (
+        await call('create_artifact', {
+          title: 'HTML conflict',
+          html: '<p>A</p>',
+          files: [{ path: 'index.html', content: '<p>B</p>' }],
+        })
+      ).error?.code,
+    ).toBe('invalid')
+    expect((await call('update_artifact', { id: docId, title: '' })).error?.code).toBe('invalid')
+    expect(
+      (await call('update_artifact', { id: docId, base_version: 3, files: [] })).error?.code,
+    ).toBe('invalid')
+    expect(
+      (await call('update_artifact', { id: docId, base_version: 3, edits: [] })).error?.code,
+    ).toBe('invalid')
+    expect(
+      (
+        await call('update_artifact', {
+          id: docId,
+          title: 'Conflict rename',
+          files: [{ path: 'document.md', content: '# X' }],
+        })
+      ).error?.code,
+    ).toBe('invalid')
   })
 })

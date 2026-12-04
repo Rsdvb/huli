@@ -46,8 +46,7 @@ import {
   hasModelGroups,
   planCards,
   popoverCards,
-  ringCard,
-  ringCardRef,
+  resolvePlanRingCard,
   type PlanCard,
   type RingCardRef,
 } from './model'
@@ -129,37 +128,47 @@ function useAccountsWithLimits(): AccountAgent[] {
   }, [shown, readings, activeHost])
 }
 
-/** The agent of the focused session or New session's choice. */
-function useShownAgent(): { hostId: string | null; agentId: AgentId } | null {
+/** The agent of the focused session or New session's choice, and whether the view targets one. */
+function useShownAgent(): {
+  hasAgent: boolean
+  agent: { hostId: string | null; agentId: AgentId } | null
+} {
   const main = useViewStore((s) => s.main)
   const projectPath = useViewStore((s) => s.projectPath)
   const summary = useSessionsStore((s) =>
     main.kind === 'session' ? s.byId[main.sessionId] : undefined,
   )
   return useMemo(() => {
-    if (summary) {
-      return { hostId: hostOfSession(summary), agentId: summary.agentId }
+    if (main.kind === 'session') {
+      return {
+        hasAgent: true,
+        agent: summary ? { hostId: hostOfSession(summary), agentId: summary.agentId } : null,
+      }
     }
-    if (main.kind !== 'new' || !main.agentId) return null
-    const hostId = main.noProject
-      ? null
-      : projectPath
-        ? hostOfPath(projectPath)
-        : (main.hostId ?? null)
-    return { hostId, agentId: main.agentId }
+    if (main.kind === 'new') {
+      if (!main.agentId) return { hasAgent: true, agent: null }
+      const hostId = main.noProject
+        ? (main.hostId ?? null)
+        : projectPath
+          ? hostOfPath(projectPath)
+          : (main.hostId ?? null)
+      return { hasAgent: true, agent: { hostId, agentId: main.agentId } }
+    }
+    return { hasAgent: false, agent: null }
   }, [main, projectPath, summary])
 }
 
-/** Card key of the currently focused session or New session agent; null on pages without one. */
-function useShownAccountKey(): string | null {
-  const agent = useShownAgent()
-  return useAgentsStore((s) => {
+/** The card key of the shown agent's account, and whether the view targets an agent at all. */
+function useShownAccount(): { hasAgent: boolean; key: string | null } {
+  const { hasAgent, agent } = useShownAgent()
+  const key = useAgentsStore((s) => {
     if (!agent) return null
     const status = agentsOn(s, agent.hostId).byId[agent.agentId]
     if (!status) return null
     const account = accountKey(status)
     return account === null ? ownKey(agent.hostId, agent.agentId) : accountCardKey(account)
   })
+  return { hasAgent, key }
 }
 
 /** Rings that fit 20 px, by how many there are. */
@@ -179,14 +188,9 @@ function balanceText(
   return planBalance(balance.amount, balance.currency, units[balance.currency] ?? balance.currency)
 }
 
-function sameRingCardRef(a: RingCardRef | null, b: RingCardRef): boolean {
-  return (
-    a !== null &&
-    a.key === b.key &&
-    a.hostId === b.hostId &&
-    a.agentId === b.agentId &&
-    a.email === b.email
-  )
+function sameRingCardRef(a: RingCardRef | null, b: RingCardRef | null): boolean {
+  if (a === null || b === null) return a === b
+  return a.key === b.key && a.hostId === b.hostId && a.agentId === b.agentId && a.email === b.email
 }
 
 /** The current account's plan windows or balance, with a popover for all accounts. */
@@ -194,21 +198,18 @@ export function PlanRing() {
   const { t } = useTranslation(['sidebar', 'composer', 'usage'])
   const now = useNow()
   const cards = planCards(useAccountsWithLimits(), now)
-  const shownKey = useShownAccountKey()
+  const { hasAgent, key: shownKey } = useShownAccount()
   const windowHost = useWindowHost()
   const hostName = useHostName()
   const view = useLimitView()
   const [open, setOpen] = useState(false)
-  const [order, setOrder] = useState(readCardOrder)
-  const [kept, setKept] = useState<RingCardRef | null>(() => {
-    const initial = ringCard(cards, shownKey, null, order)
-    return initial ? ringCardRef(initial) : null
-  })
+  const [kept, setKept] = useState<RingCardRef | null>(
+    () => resolvePlanRingCard(cards, shownKey, null, hasAgent).kept,
+  )
   useOverlayPresence(open, { dismissible: true })
 
-  const card = ringCard(cards, shownKey, kept, order)
-  const nextKept = card ? ringCardRef(card) : null
-  if (nextKept && !sameRingCardRef(kept, nextKept)) setKept(nextKept)
+  const { card, kept: nextKept } = resolvePlanRingCard(cards, shownKey, kept, hasAgent)
+  if (!sameRingCardRef(kept, nextKept)) setKept(nextKept)
   const keptKey = card?.key ?? null
 
   const expiredKey = expiredWindowKey(card, now)
@@ -231,7 +232,9 @@ export function PlanRing() {
 
   const windows = card?.windows ?? []
   const balance = card && windows.length === 0 ? balanceTotal(card.balances) : null
-  if (!card || (windows.length === 0 && !balance)) return null
+  const shown = card !== null && (windows.length > 0 || balance !== null)
+  if (!shown && open) setOpen(false)
+  if (!shown) return null
 
   const accountLabel =
     windowHost.kind === 'all' && card.hostScoped
@@ -257,8 +260,7 @@ export function PlanRing() {
   } else {
     label = t('sidebar:account.ring', {
       account: accountLabel,
-      windows: [...windows]
-        .reverse()
+      windows: windows
         .map((w) =>
           t(view === 'left' ? 'sidebar:account.ringWindowLeft' : 'sidebar:account.ringWindow', {
             window: windowShort({ kind: w.window, count: null, scope: w.model }),
@@ -306,7 +308,7 @@ export function PlanRing() {
             <span className="tabular text-small text-secondary">{balanceText(balance, units)}</span>
           ) : (
             <PlanRings
-              rings={windows.map((w) => ({
+              rings={[...windows].reverse().map((w) => ({
                 id: w.id,
                 percent: shownPercent(w.percent, view),
                 level: alertOf(w),
@@ -326,14 +328,7 @@ export function PlanRing() {
         side="top"
         className="ui-as-user-pop kettu-plan-ring__pop"
       >
-        {open && (
-          <PlanPopover
-            currentKey={card.key}
-            order={order}
-            onOrderChange={setOrder}
-            close={() => setOpen(false)}
-          />
-        )}
+        {open && <PlanPopover currentKey={card.key} close={() => setOpen(false)} />}
       </Popover>
     </span>
   )
@@ -360,20 +355,11 @@ function loneCards(cards: readonly PlanCard[]): Set<string> {
 }
 
 /** Every account's plan cards on an inset panel, then Open Usage. */
-function PlanPopover({
-  currentKey,
-  order,
-  onOrderChange,
-  close,
-}: {
-  currentKey: string | null
-  order: readonly string[]
-  onOrderChange: (next: string[]) => void
-  close: () => void
-}) {
+function PlanPopover({ currentKey, close }: { currentKey: string | null; close: () => void }) {
   const { t } = useTranslation('sidebar')
   const cards = planCards(useAccountsWithLimits(), useNow())
   const current = cards.find((card) => card.key === currentKey) ?? null
+  const [order, setOrder] = useState(readCardOrder)
   const [draggedCards, setDraggedCards] = useState<PlanCard[] | null>(null)
   const shown = draggedCards ?? popoverCards(cards, current, order)
   const sortable = shown.length > 1
@@ -408,7 +394,7 @@ function PlanPopover({
     const next = [...new Set([...order, ...visible])].map((key) =>
       visibleKeys.has(key) ? (nextVisible.next().value ?? key) : key,
     )
-    onOrderChange(next)
+    setOrder(next)
     writeJson(PLAN_CARD_ORDER, next)
     setAnnouncement(t('account.cardMoved', { name: shown[from].name, position: to + 1 }))
   }

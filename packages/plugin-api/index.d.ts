@@ -553,22 +553,75 @@ export interface MentionContent {
   title?: string
 }
 
+/** Structural layout templates a link card may use; defaults to `summary` when left out. */
+export type LinkCardTemplate = 'summary' | 'grid' | 'media-row' | 'media-banner' | 'reference'
+
+/** One structured field on a link card, optionally tinted by semantic tone. */
+export interface LinkCardField {
+  label: string
+  value: string
+  mono?: boolean
+  tone?: 'neutral' | 'info' | 'success' | 'warning' | 'danger'
+}
+
+/**
+ * A thumbnail or banner image on a link card. `src` may be a base64 `data:` URL (PNG, JPEG or
+ * WebP, at most 512 KB) or an `https://` URL on a domain the plugin holds a `network:` permission
+ * for (or a configured `network.custom` origin), which Kettu fetches and checks on the host.
+ * Images that fail validation or timeout are omitted without failing the card.
+ */
+export interface LinkCardMedia {
+  src: string
+  /** At most 160 characters. */
+  alt?: string
+}
+
+/**
+ * A generic bottom attribution or identity bar (a person, site, workspace or service). When
+ * `image` is left out or fails validation, Kettu draws a circular monogram from `text`.
+ */
+export interface LinkCardFooter {
+  /** At most 80 characters. */
+  text: string
+  /** At most 80 characters. */
+  secondary?: string
+  /** Same `data:` or permitted `https://` image rules as `LinkCardMedia.src`. */
+  image?: string
+  /** At most 40 characters, drawn as a compact outline tag. */
+  tag?: string
+}
+
 /** What `link.card` answers: the card the link shows on hover, and its label in a line. */
 export interface LinkCard {
+  /**
+   * Structural layout template (`summary` when left out):
+   * - `summary`: text summary, tags, stats and optional footer;
+   * - `grid`: 2x2 structured metric grid for `fields`;
+   * - `media-row`: left text with a square right thumbnail (`media`);
+   * - `media-banner`: 16:9 top banner cover (`media`) over title and summary;
+   * - `reference`: compact issue/PR-style card with head state pill, dot tags and borderless footer + stats row.
+   */
+  template?: LinkCardTemplate
   /** At most 60 characters; the short form of a bare address in a line, such as an issue key. */
   label?: string
+  /** At most 40 characters, right-aligned in the card's head (such as a time or version). */
+  end?: string
   /** At most 200 characters. */
   title: string
   /** At most 300 characters. */
   subtitle?: string
   icon?: ViewIcon
-  /** Up to 3 are drawn; the first is the state in the card's head. */
-  badges?: ViewBadge[]
+  /** Up to 4 are drawn; the first is the state in the card's head and the rest draw as tags. */
+  badges?: LinkCardBadge[]
   /** Up to 4. */
-  fields?: { label: string; value: string; mono?: boolean }[]
+  fields?: LinkCardField[]
   /** Plain text of at most 400 characters. */
   body?: string
+  media?: LinkCardMedia
+  footer?: LinkCardFooter
 }
+
+type LinkCardBadge = ViewBadge
 
 export type StopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
 
@@ -593,6 +646,22 @@ export interface PullRequestInfo {
   state: 'open' | 'draft' | 'merged' | 'closed' | null
   /** An open one has a failing check. */
   failing: boolean
+  headSha?: string | null
+  failedRuns?: string[]
+}
+
+export interface AutoFixWatchInfo {
+  prUrl: string
+  owner: string
+  repo: string
+  number: number
+  phase: 'idle' | 'watching' | 'fixing' | 'pushed' | 'halted'
+  attemptCount: number
+  failCount: number
+  pushedSha: string | null
+  haltReason: string | null
+  summary: string | null
+  updatedAt: number
 }
 
 /** What a step of a workflow task tells; none of the task's text, notes or reports. */
@@ -689,6 +758,8 @@ export interface KettuEvents {
   'task.stepStarted': TaskStepInfo
   /** Needs `sessions.summary`: a step ended, with its outcome followed or sent back by the user. */
   'task.stepEnded': TaskStepInfo
+  /** Needs `sessions.summary`: an AutoFix watch changed phase or state. */
+  'autofix.changed': AutoFixWatchInfo
   /**
    * One of Kettu's notices that the user sent to a channel the manifest declares under `channels`,
    * which wakes the script for it. Kettu's own notice has gone before it is told, and a listener

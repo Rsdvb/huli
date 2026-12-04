@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionOutputs, SessionSummary } from '@shared/agent-host'
 import type { ArtifactSummary } from '@shared/artifacts'
@@ -15,9 +16,10 @@ import { referenceTitleOf, useReferenceData } from '@renderer/features/git/gh-re
 import { sessionLinkProps } from '@renderer/features/session/open-link'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { mediumAgo } from '@renderer/lib/format'
-import { learnArtifactHost } from '@renderer/lib/host'
+import { hintArtifactHost } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
+import { openBoardSection } from '@renderer/stores/board'
 import { loadReference } from '@renderer/stores/git'
 import { hostOfSession } from '@renderer/stores/sessions'
 import { openArtifact } from '@renderer/stores/view'
@@ -43,26 +45,35 @@ function referencesOf(summary: SessionSummary, outputs: SessionOutputs): GitHubR
   return refs
 }
 
+const EMPTY_LIVE_ARTIFACTS: Array<
+  SessionOutputs['artifacts'][number] & { summary: ArtifactSummary | null }
+> = []
+
 /** The artifacts the session wrote that are still there, latest first. */
 function useLiveArtifacts(summary: SessionSummary, outputs: SessionOutputs) {
+  const hasArtifacts = outputs.artifacts.length > 0
+  // Only opt into the global artifact list subscription when this session actually wrote artifacts.
   useEffect(() => {
+    if (!hasArtifacts) return
     artifactListShown(true)
     return () => artifactListShown(false)
-  }, [])
+  }, [hasArtifacts])
   const hostId = hostOfSession(summary)
   useEffect(() => {
-    for (const a of outputs.artifacts) learnArtifactHost(a.id, hostId)
-  }, [outputs, hostId])
+    if (!hasArtifacts) return
+    for (const a of outputs.artifacts) hintArtifactHost(a.id, hostId)
+  }, [hasArtifacts, outputs, hostId])
   const standing = useArtifactsStore((s) =>
-    outputs.artifacts.map((a) => artifactStanding(s, a.id)).join(),
+    hasArtifacts ? outputs.artifacts.map((a) => artifactStanding(s, a.id)).join() : '',
   )
-  const list = useArtifactsStore((s) => s.list)
+  const list = useArtifactsStore((s) => (hasArtifacts ? s.list : null))
   return useMemo(() => {
+    if (!hasArtifacts) return EMPTY_LIVE_ARTIFACTS
     const live = standing.split(',')
     return outputs.artifacts
       .filter((_, i) => live[i] === 'live')
       .map((a) => ({ ...a, summary: list?.find((item) => item.id === a.id) ?? null }))
-  }, [outputs, standing, list])
+  }, [hasArtifacts, outputs, standing, list])
 }
 
 /**
@@ -162,9 +173,20 @@ function Made({
             />
           ))}
           {refs.length > rows.length && (
-            <span className="flex h-[22px] items-center pl-[22px] text-small text-tertiary">
-              {t('card.moreReferences', { count: refs.length - rows.length })}
-            </span>
+            <button
+              type="button"
+              tabIndex={-1}
+              onClick={() => {
+                onOpen?.()
+                openBoardSection(summary.id, summary.projectPath, 'status', { expandDrawer: true })
+              }}
+              className="-mx-1.5 flex h-6 items-center gap-1 rounded-md px-1.5 pl-[22px] text-left text-small text-tertiary transition-colors duration-(--duration-fast) hover:bg-hover hover:text-primary focus-ring"
+            >
+              <span className="truncate">
+                {t('card.moreReferencesInBoard', { count: refs.length - rows.length })}
+              </span>
+              <Glyph icon={ArrowRight01Icon} size={12} className="shrink-0" />
+            </button>
           )}
         </div>
       )}

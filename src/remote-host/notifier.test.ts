@@ -446,6 +446,46 @@ describe('Notifier away catch-up window and stale alert guards', () => {
     notifier.stop()
   })
 
+  it('replays the request of a session that still waits once a later one was answered', () => {
+    vi.useFakeTimers()
+    const device = catchUpDevice({ choices: { ...DEFAULT_CHOICES, onlyAway: true } })
+    const jobs: PushJob[] = []
+    const notifier = new Notifier({
+      devices: () => [device],
+      showing: () => false,
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+    })
+
+    notifier.setPresent(true)
+    for (const requestId of ['req-1', 'req-2']) {
+      notifier.attention({
+        kind: 'permission',
+        sessionId: 's-1',
+        title: 'Two requests',
+        body: `Wants to run ${requestId}`,
+        requestId,
+        inFront: false,
+        devices: [],
+      })
+    }
+    notifier.setWaiting({ 's-1': ['req-1', 'req-2'] })
+    // The later request is answered at the desktop; the earlier one still waits.
+    notifier.setWaiting({ 's-1': ['req-1'] })
+    vi.advanceTimersByTime(20)
+    expect(jobs.filter((job) => job.type === 'alert')).toEqual([])
+
+    notifier.setPresent(false)
+    vi.advanceTimersByTime(20)
+    const alerts = jobs.filter((job) => job.type === 'alert')
+    expect(alerts).toHaveLength(1)
+    expect(alerts[0]).toMatchObject({
+      subject: 's-1',
+      event: { kind: 'permission', sessionId: 's-1', requestId: 'req-1' },
+    })
+    notifier.stop()
+  })
+
   it('drops stale turn-ended and routine-ended jobs in isJobValid after STALE_TURN_ALERT_MS', () => {
     vi.useFakeTimers()
     const start = 1_762_560_000_000

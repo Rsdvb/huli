@@ -1,9 +1,18 @@
 // Routines: prompts that Kettu sends, each run a session of its own. See the routines design.
 
 import type { SessionSummary } from './agent-host'
-import { isAgentId } from './agents'
+import { HARNESS_IDS, harnessOf, isAgentId } from './agents'
 import { isRunCause, type GithubEvent, type RunCause } from './github-flow'
-import type { AgentId, StopReason, TokenTotals } from './thread'
+import type { WorkflowPermissionMode } from './permission-modes'
+import type { AgentId, HarnessId, StopReason, TokenTotals } from './thread'
+
+/** Every harness Kettu supports can run routines. */
+export const ROUTINE_HARNESSES: readonly HarnessId[] = HARNESS_IDS
+
+/** Whether an agent's harness can execute routines. */
+export function canRunRoutines(agentId: AgentId): boolean {
+  return ROUTINE_HARNESSES.includes(harnessOf(agentId))
+}
 
 /**
  * A run's trigger. Chaining adds kinds of its own later; Huli: `event`, a GitHub event, and
@@ -49,6 +58,16 @@ export interface Routine {
   options: RoutineOption[] // model, model_config and thought_level values
   trigger: RoutineTrigger
   scope: PermissionScope
+  /**
+   * Optional cross-harness session permission preset applied when runs start (reusing the 4-tier
+   * workflow permission model). Null or omitted keeps the legacy scope-gated asking mode.
+   */
+  permissionMode?: WorkflowPermissionMode | null
+  /**
+   * Whether runs of this routine may call `start_session` to spawn sub-sessions (off by default).
+   * When enabled, spawned sub-sessions are capped to this routine's permission ceiling.
+   */
+  allowSubsessions?: boolean
   timeLimitMinutes: TimeLimitMinutes
   keptRunSessions: KeptRunSessions // the latest runs whose sessions it keeps
   onLimit: OnLimit // what a run does once its agent's plan is used up

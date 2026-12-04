@@ -2,6 +2,7 @@
 // connected, followed through its events and written there. The rest is this browser's own and
 // stays in its localStorage, as a window's would stay with that window.
 
+import { isNotificationSoundTiming, normalizeNotificationSounds } from '@shared/notification-sounds'
 import {
   HOST_SETTING_KEYS,
   READ_ONLY_HOST_SETTING_KEYS,
@@ -15,6 +16,7 @@ import {
   DEFAULT_SETTINGS,
   isCodeSize,
   isConversationWidth,
+  isTokenUnit,
   normalizeAppIcon,
   readSidebarOrder,
   readSidebarPages,
@@ -234,6 +236,29 @@ function merge(settings: SettingsFile, patch: SettingsPatch): SettingsFile {
       : DEFAULT_SETTINGS.appearance.conversationWidth,
     sidebarOrder: readSidebarOrder(next.appearance.sidebarOrder),
     sidebarHidden: readSidebarPages(next.appearance.sidebarHidden),
+  }
+  next.usage = {
+    ...next.usage,
+    tokenUnit: isTokenUnit(next.usage.tokenUnit)
+      ? next.usage.tokenUnit
+      : DEFAULT_SETTINGS.usage.tokenUnit,
+  }
+  const givenSounds =
+    typeof patch.notifications?.sounds === 'object' &&
+    patch.notifications.sounds !== null &&
+    !Array.isArray(patch.notifications.sounds)
+      ? patch.notifications.sounds
+      : undefined
+  next.notifications = {
+    ...next.notifications,
+    soundTiming: isNotificationSoundTiming(next.notifications.soundTiming)
+      ? next.notifications.soundTiming
+      : DEFAULT_SETTINGS.notifications.soundTiming,
+    sounds: normalizeNotificationSounds(
+      givenSounds
+        ? { ...settings.notifications.sounds, ...givenSounds }
+        : settings.notifications.sounds,
+    ),
   }
   return next
 }

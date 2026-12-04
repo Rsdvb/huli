@@ -180,9 +180,15 @@ describe('Huli: the review demo daemon', () => {
       kind: 'login',
       username: 'kite-demo',
       passwordFile: '-',
+      noQr: false,
     })
     expect(parseCommand(['login', '--username', 'kite-demo'])).toMatchObject({ kind: 'usage' })
     expect(parseCommand(['status', '--png', 'x'])).toMatchObject({ kind: 'usage' })
-    expect(parseCommand(['login'])).toEqual({ kind: 'login', username: null, passwordFile: null })
+    expect(parseCommand(['login'])).toEqual({
+      kind: 'login',
+      username: null,
+      passwordFile: null,
+      noQr: false,
+    })
   })
 })

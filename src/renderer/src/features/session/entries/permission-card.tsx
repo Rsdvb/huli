@@ -8,8 +8,10 @@ import {
   UnavailableIcon,
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
+import { KETTU_ALLOW_SESSION_OPTION_ID } from '@shared/permission-modes'
 import {
   previewsCommand,
+  type AgentId,
   type PermissionKind,
   type PermissionOption,
   type ToolContent,
@@ -31,6 +33,7 @@ import { cn } from '@renderer/lib/utils'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { codeSpans, labelText, respondToPermission, toolInputFields, toolLabel } from './helpers'
+import { isCommandEcho } from './shell'
 import { StepCard } from './tool-call'
 import { ToolInput } from './tool-call-parts'
 import { KIND_GLYPH, stepFacts, useToolCallLabels } from './tool-call-model'
@@ -167,6 +170,9 @@ export function PermissionEntry({
   agentName,
   media,
   className,
+  agentIdOverride,
+  hostIdOverride,
+  hideStepCard = false,
 }: {
   ref: Ref<HTMLDivElement>
   sessionId: string
@@ -175,10 +181,15 @@ export function PermissionEntry({
   agentName: string
   media: string[]
   className?: string
+  agentIdOverride?: AgentId | null
+  hostIdOverride?: string | null
+  hideStepCard?: boolean
 }) {
   const { t } = useTranslation(['session', 'routines'])
-  const agentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
-  const hostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
+  const sessionAgentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
+  const sessionHostId = useSessionsStore((s) => hostOfPath(s.byId[sessionId]?.projectPath ?? ''))
+  const agentId = agentIdOverride !== undefined ? agentIdOverride : sessionAgentId
+  const hostId = hostIdOverride !== undefined ? hostIdOverride : sessionHostId
   const routine = useSessionsStore((s) => s.byId[sessionId]?.routine ?? null)
   const level = useRoutinesStore((s) =>
     routine ? (s.byId[routine.routineId]?.scope.level ?? null) : null,
@@ -226,6 +237,7 @@ export function PermissionEntry({
   const allowWords = (s: PermissionScope): string => {
     const option = answers.allows[s]
     if (!option) return ''
+    if (option.id === KETTU_ALLOW_SESSION_OPTION_ID) return t('permission.card.allowSession')
     const alike = answers.scopes.filter((x) => answers.allows[x]?.kind === option.kind).length
     if (alike === 1 && option.kind === 'allow_once') return t('permission.card.allowOnce')
     if (alike === 1 && option.kind === 'allow_always') return t('permission.card.allowAlways')
@@ -236,6 +248,7 @@ export function PermissionEntry({
   const allowNote = (s: PermissionScope): string | undefined => {
     const option = answers.allows[s]
     if (!option) return undefined
+    if (option.id === KETTU_ALLOW_SESSION_OPTION_ID) return option.description
     const name = plainName(option.name)
     return name === allowWords(s) ? option.description : name
   }
@@ -294,7 +307,8 @@ export function PermissionEntry({
         note: t('permission.card.note.withdrawn', { agent: agentName }),
       }
     }
-    const key = ANSWER_KEY[result.kind]
+    const isSessionAllow = result.optionId === KETTU_ALLOW_SESSION_OPTION_ID
+    const key = isSessionAllow ? 'allowSession' : ANSWER_KEY[result.kind]
     const note = t(`permission.card.note.${key}`, { agent: agentName })
     const { relayed } = result
     if (relayed) {
@@ -325,7 +339,12 @@ export function PermissionEntry({
   if (permission) {
     if (command && previewsCommand(command)) {
       more.push(
-        <div key="command" data-selectable="" className="ks-permission__command">
+        <div
+          key="command"
+          data-selectable=""
+          data-search-body=""
+          className="ks-permission__command"
+        >
           <pre>
             <span aria-hidden className="select-none">
               ${' '}
@@ -339,7 +358,8 @@ export function PermissionEntry({
     // Huli: what the call would be given, so allowing a tool such as javascript_tool is not blind.
     const fields = toolInputFields(entry)
     if (fields) more.push(<ToolInput key="input" fields={fields} raw={entry.rawInput ?? ''} />)
-    entry.content.forEach((content, i) =>
+    entry.content.forEach((content, i) => {
+      if (command && isCommandEcho(content, command)) return
       more.push(
         <ContentBlock
           key={`content:${i}`}
@@ -349,8 +369,8 @@ export function PermissionEntry({
           content={content}
           projectPath={projectPath}
         />,
-      ),
-    )
+      )
+    })
     if (media.length > 0) {
       more.push(<ToolMedia key="media" sessionId={sessionId} entryId={entry.id} media={media} />)
     }
@@ -435,7 +455,7 @@ export function PermissionEntry({
           </p>
         )}
       </div>
-      {facts && (
+      {!hideStepCard && facts && (
         <StepCard
           {...facts}
           icon={<Icon icon={facts.glyph} size={14} />}

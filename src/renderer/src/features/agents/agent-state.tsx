@@ -4,6 +4,7 @@ import type { AgentStatus } from '@shared/agent-host'
 import { readiness } from './readiness'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { cn } from '@renderer/lib/utils'
 
 /**
@@ -20,7 +21,7 @@ export function AgentStateLine({ status, className }: { status: AgentStatus; cla
       if (status.readingSignIn) {
         return (
           <span className={base}>
-            <span aria-hidden className="ui-ss-spinner" />
+            <TurnDots phase="working" className="size-3" />
             {t('state.checkingSignIn')}
           </span>
         )
@@ -46,7 +47,7 @@ export function AgentStateLine({ status, className }: { status: AgentStatus; cla
     case 'starting':
       return (
         <span className={base}>
-          <span aria-hidden className="ui-ss-spinner" />
+          <TurnDots phase="working" className="size-3" />
           {t(`state.${r.kind}`)}
         </span>
       )

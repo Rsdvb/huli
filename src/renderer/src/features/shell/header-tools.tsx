@@ -31,11 +31,15 @@ import { useSideChatNews } from '@renderer/stores/side-chat'
 import {
   closeSplitPane,
   focusPane,
+  isBoardFloatingNow,
+  isFloatingBoardOpen,
   panelSession,
   shownPanel,
+  toggleBoard,
   toggleSidePane,
   useViewStore,
 } from '@renderer/stores/view'
+import { usePhoneWindow } from './narrow'
 import { reopenSidePanel } from './open-surfaces'
 import { requestSurfaceListFocus, SURFACE_ICON } from './surface-rows'
 import { PaneIcon } from './panel-button'
@@ -127,10 +131,12 @@ function useToolSlots(ref: RefObject<HTMLElement | null>, fixedSlots: number): n
     if (!bar) return
     const measure = () => {
       const style = getComputedStyle(bar)
+      const cornerSpace = bar.querySelector<HTMLElement>('[data-corner-space]')?.offsetWidth ?? 0
       const room =
         bar.clientWidth -
         parseFloat(style.paddingLeft) -
         parseFloat(style.paddingRight) -
+        cornerSpace -
         BAR_RESERVE
       const next = Math.max(0, Math.floor(room / TOOL_SLOT) - fixedSlots)
       // Before the frame paints, so the bar never shows with more buttons than fit.
@@ -158,10 +164,13 @@ function useBarTools({
   const { t } = useTranslation('shell')
   const { t: tb } = useTranslation('board')
   const context = usePane()
+  const phone = usePhoneWindow()
   const projects = useProjectsStore((s) => s.projects)
   const shownPane = useViewStore((s) =>
     shownPanel(s, projects) === panel ? s.sidePane[panel] : undefined,
   )
+  const boardFloating = useViewStore((s) => isBoardFloatingNow(s, panel, phone))
+  const floatingBoardOpen = useViewStore((s) => isFloatingBoardOpen(s, panel, phone))
   const activity = useBoardActivity(sessionId ?? '')
   const boardNews = useBoardNews(sessionId)
   const workersOn = useEntry('pane.workers')
@@ -169,6 +178,10 @@ function useBarTools({
   // 选中标签并打开面板；非焦点分屏点击时先聚焦该分屏。
   const select = (id: Tool['id']) => () => {
     if (context && !context.focused) focusPane(context.paneId)
+    if (id === 'board' && boardFloating) {
+      toggleBoard(panel)
+      return
+    }
     toggleSidePane(panel, id, true)
   }
   const tools: Tool[] = []
@@ -187,7 +200,7 @@ function useBarTools({
       id: 'board',
       label: [t('headerTools.board'), parts.running, parts.needs].filter(Boolean).join(' \u00b7 '),
       icon: SURFACE_ICON.board,
-      open: shownPane === 'board',
+      open: boardFloating ? floatingBoardOpen : shownPane === 'board',
       dot: boardNews,
       onSelect: select('board'),
     })
@@ -267,7 +280,7 @@ function BarButton({
  * 面板收起时位于顶栏最右的侧边面板开关：打开上次标签或空面板列表，
  * 并聚合面板内不可见的提醒（侧聊新回答、Agent 新开页/设备、窄窗格折起的看板提醒）。
  */
-function SidePanelButton({
+export function SidePanelButton({
   panel,
   projectPath,
   hiddenTools = [],

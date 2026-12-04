@@ -23,6 +23,11 @@
     "noBackgroundTask": "这个后台任务不在会话中",
     "noWorkflowAgent": "这个工作流里没有这个智能体",
     "backgroundTaskEnded": "这个后台任务已结束",
+    "backgroundTaskNotStoppable": "{{agent}} 暂不支持直接停止这个后台任务",
+    "noBackgroundTaskOutput": "{{agent}} 暂不支持读取这个后台任务的输出",
+    "backgroundTaskProcessMissing": "未在智能体进程树中找到该后台进程，可能已退出或运行在独立进程中",
+    "backgroundTaskProcessAmbiguous": "找到多个匹配该命令的后台进程，为避免误杀未自动终止",
+    "backgroundTaskStoppedByUser": "已由用户在看板中停止",
     "side": {
       "subagent": "子智能体没有侧聊",
       "archived": "先恢复这个会话，才能在旁边问",
@@ -87,8 +92,14 @@
       "unsupported": "{{agent}} 不支持放行被自动审查拒绝的操作。",
       "retry": "我已允许刚才被自动审查拒绝的那一步，请照原样重试。"
     },
+    "title": {
+      "noContent": "这个会话还没有可用来生成标题的对话内容",
+      "noAgent": "没有可用来生成会话标题的智能体，请在设置里配置轻量模型",
+      "failed": "{{agent}} 没能重新生成会话标题：{{reason}}"
+    },
     "subagent": {
       "noPrompt": "子智能体会话从父会话接收指令",
+      "noRetry": "子智能体会话不能单独重试，请在父会话中重试",
       "noFork": "子智能体会话不能复制",
       "noRevert": "子 Agent 会话不能撤销某一轮",
       "noCancel": "该智能体不允许取消这个子智能体",
@@ -96,6 +107,13 @@
       "closesWithParent": "子智能体会话随父会话一起关闭",
       "deletedWithParent": "子智能体会话随父会话一起删除",
       "failed": "子智能体运行失败"
+    },
+    "botWork": {
+      "readOnly": "这段工作会话归 Bot 所有，仅可查看。请告诉 Bot，或复制为你的会话来接手。",
+      "permissionInBot": "请在 Bot 的主对话里处理这个请求。",
+      "notBotWork": "这不是一段 Bot 工作会话",
+      "autoEscalated": "这段工作会话需要你决定后才能继续。",
+      "cannotSelfApprove": "这个请求需要用户本人审批，Bot 不能自行放行。请调用 escalate_work_request 把它转给用户处理。"
     },
     "notFound": "这个会话已经不存在了",
     "subSessionProject": "子会话要和它的父会话在同一个项目里",
@@ -145,6 +163,10 @@
         "noChange": "找不到这次设置更改",
         "noUndo": "这次更改不能撤销"
       },
+      "ssh": {
+        "gone": "这个 SSH 请求已不再等待回答",
+        "answered": "这个 SSH 请求已经回答过了"
+      },
       "genui": {
         "gone": "这张交互卡片已不在这个会话里",
         "answered": "这张交互卡片已经提交或关闭了"
@@ -162,6 +184,10 @@
       "bot": {
         "gone": "这张 Bot 确认卡片已不再等待回答",
         "answered": "这张 Bot 确认卡片已经回答过了"
+      },
+      "botTarget": {
+        "gone": "这张 Bot 目标授权卡片已不再等待回答",
+        "answered": "这张 Bot 目标授权卡片已经回答过了"
       },
       "step": {
         "gone": "这一步已不再等待回答",
@@ -228,6 +254,14 @@
       "titleNoModel": "{{agent}} 的模型服务商余额不足",
       "titleProvider": "{{provider}} 的额度或余额已用完"
     },
+    "contextOverflow": {
+      "title": "上下文窗口已满",
+      "description": "此会话已达到上下文上限，无法继续推进。请运行 /compact 压缩上下文、切换到更大上下文窗口的模型，或新建会话。",
+      "descriptionNoCompact": "此会话已达到上下文上限，且 {{agent}} 无法自动压缩。请切换到更大上下文窗口的模型，或新建会话。",
+      "descriptionCompactFailed": "此会话已达到上下文上限，自动压缩后仍无足够空间。请切换到更大上下文窗口的模型，或新建会话。",
+      "descriptionWithDetail": "{{guidance}}\n{{detail}}",
+      "compacting": "上下文窗口已达到上限，正在压缩上下文后继续…"
+    },
     "turnFailed": "本轮对话失败",
     "chatgptLimit": {
       "title": "ChatGPT 套餐的额度用完了",
@@ -245,6 +279,10 @@
     "reportsPaused": {
       "title": "子会话的回报已暂停",
       "description": "自你上一条消息以来，回报已唤醒这个会话 {{count}} 次。发一条消息即可恢复。"
+    },
+    "botReportsPaused": {
+      "title": "自动工作回报已暂停",
+      "description": "自你上一条消息以来，工作回报已连续自动唤醒这个 Bot {{count}} 次。发一条消息即可恢复自动回报。"
     },
     "diskFull": {
       "title": "磁盘已满，Kettu 无法保存这个会话",
@@ -357,6 +395,10 @@
     "marketPublish": "想把 {{name}} 发布到 Kettu 市场",
     "marketUnlist": "想把 {{name}} 从 Kettu 市场下架",
     "settingsChange_other": "想修改 {{count}} 项设置",
+    "sshAccess_other": "请求 SSH 访问 {{count}} 台服务器",
+    "sshExec_other": "请求在 {{count}} 台服务器执行 SSH 命令",
+    "sshExecProd_other": "生产环境 SSH 命令待审核（{{count}} 台）",
+    "sshCanary": "SSH 试跑已完成，等待确认全量执行",
     "genui": "等待确认「{{title}}」",
     "routineCreate": "想新建定时任务「{{name}}」",
     "routineUpdate": "想修改定时任务「{{name}}」",
@@ -369,6 +411,7 @@
     "botUpdate": "想修改 Bot「{{name}}」",
     "botDelete": "想删除 Bot「{{name}}」",
     "botRoleEdit": "想修改 Bot「{{name}}」的职责",
+    "botTargetAccess": "「{{bot}}」请求访问电脑「{{host}}」",
     "secretRequest": "需要你提供 {{title}}",
     "themeChange": "想更换纸鸢的主题颜色"
   },
@@ -474,6 +517,9 @@
     "closeSessionsFirst": "请先关闭使用 {{agent}} 的会话",
     "stillRunning": "{{agent}} 未能停止，仍在运行，请等它退出后再试",
     "noLogout": "{{agent}} 不支持退出登录",
+    "agyIsolationTooOld": "当前 Google Antigravity 版本（{{version}}）不支持多账号隔离登录（需要 agy {{minVersion}} 或更高版本）。请先升级 agy，避免串号写入系统钥匙串。",
+    "agyOnly": "{{agent}} 不是 Google Antigravity 智能体",
+    "agyIsolatedOnly": "令牌导入仅支持新增的独立隔离 Google Antigravity 账号（{{agent}} 使用系统钥匙串）",
     "resetting": "正在重置 {{agent}} 的环境，完成后再试",
     "resetBusy_other": "这个 Agent 有 {{count}} 个会话正在运行，先停下或等它们做完再重置",
     "keyInSettings": "{{method}} 要在设置 › 智能体里 {{agent}} 的页面上填写",
@@ -488,6 +534,9 @@
     "noResets": "{{agent}} 的这个登录没有可用的重置卡",
     "resetSignInExpired": "{{agent}} 的登录已过期，没有使用重置卡。请先运行一次让它续期，再重试。",
     "unreadableLimits": "Kettu 没能从 {{agent}} 的 {{command}} 回复里读出套餐限额",
+    "antigravitySignedOut": "{{agent}} 已登出。请重新登录后再读取套餐限额。",
+    "antigravityLimitsFailed": "{{agent}} 没能读出套餐限额：{{error}}",
+    "antigravityNoPlan": "{{agent}} 没有报出 Google 套餐，所以没有可读的套餐限额。如果你用的是 Google 账号，请重新登录。",
     "antigravityNoGooglePlan": "{{agent}} 是用 API Key 或 Google Cloud 项目登录的，用量要在 Google AI Studio 或 Google Cloud 控制台查看，这里读不到。",
     "antigravityOldVersion": "{{agent}} 的 agy 版本 {{version}} 太旧，读不了套餐限额，请更新到 {{needed}} 或更新的版本。",
     "limitsReadFailed": "{{agent}} 这次没能读到套餐限额，请稍后再试。",
@@ -547,6 +596,7 @@
       "downloadTimedOut": "{{name}} 没有在 {{seconds}} 秒内下载完成。",
       "downloadStalled": "{{name}} 下载卡住了：{{seconds}} 秒没有收到数据。请看看 设置 › 高级 › 代理，再重试。",
       "hashMismatch": "下载的文件与其 SHA-256 不符：应为 {{expected}}，实际为 {{actual}}。",
+      "sha512Mismatch": "下载的文件与其 SHA-512 不符：应为 {{expected}}，实际为 {{actual}}。",
       "extracting": "正在解压…",
       "methodMissing": "{{agent}} 在这个系统上没有 {{method}} 安装方式",
       "noArchive": "{{agent}} 没有可下载的压缩包"
@@ -576,7 +626,8 @@
       "exited": "{{name}} 已退出，退出码 {{code}}。{{detail}}",
       "exitedBare": "{{name}} 已退出，退出码 {{code}}",
       "fileNotFound": "找不到 {{file}}。",
-      "noVersion": "{{name}} --version 没有输出版本号。"
+      "noVersion": "{{name}} --version 没有输出版本号。",
+      "desktopApp": "{{file}} 是桌面应用，不是命令行程序。"
     },
     "unknownUsageReply": "厂商返回了无法识别的用量回复",
     "unknownAccountReply": "{{agent}} 返回了无法识别的账号回复",
@@ -605,6 +656,10 @@
     "noConfigFolder": "{{agent}} 没有配置文件夹",
     "noSettingsFile": "{{agent}} 没有设置文件",
     "noProgram": "{{name}} 已安装，但没有可运行的程序。",
+    "antigravity": {
+      "noAnswer": "agy /{{command}} 没有在 {{seconds}} 秒内给出回复",
+      "noJson": "agy /{{command}} 已退出，退出码 {{code}}，没有 JSON 回复"
+    },
     "protocolVersion": "{{agent}} 使用了不支持的协议版本（{{version}}）。",
     "theAgent": "智能体",
     "noSignInPage": "智能体没有给出登录页面",
@@ -625,8 +680,11 @@
     "nodeToInstall": "Kettu 用 npm 安装 {{agent}}，这需要 Node.js，但在 PATH 中找不到 node。",
     "nodeOutdated": "{{agent}} 需要 Node.js {{required}} 或更高版本，当前安装的是 {{installed}}。",
     "uvOutdated": "{{agent}} 需要 uv {{required}} 或更高版本，当前安装的是 {{installed}}。请用 `uv self update` 更新，或用安装它的工具更新。",
+    "uvxNotInstalled": "{{agent}} 尚未安装。请在「设置 › Harness」中安装。",
     "npmMissing": "Kettu 用 npm 安装 {{agent}}，但在 PATH 中找不到 npm。{{hint}}",
     "programUnusable": "为 {{agent}} 选择的程序（{{path}}）无法运行。",
+    "programDesktopApp": "为 {{agent}} 选择的程序（{{path}}）是桌面应用，不是命令行程序。",
+    "programDesktopAppCommand": "为 {{agent}} 选择的程序（{{path}}）是桌面应用，请改选 {{command}} 命令行程序。",
     "commandMissing": "在 PATH 中找不到 {{command}}。{{hint}}",
     "scriptMissing": "{{script}} 不存在。",
     "noRouter": "{{agent}} 要经 Kettu 的会话路由运行，但这个版本的 Kettu 缺少它。请重新安装 Kettu。",
@@ -671,6 +729,8 @@
     "notInstalledByKettu": "{{agent}} 不由 Kettu 安装。",
     "why": {
       "chosenUnusable": "{{path}} 不存在或不可执行",
+      "desktopApp": "{{path}} 是桌面应用，不是命令行程序",
+      "desktopAppCommand": "{{path}} 是桌面应用，请改选 {{command}} 命令行程序",
       "needsShell": "{{path}} 只能经 Shell 运行",
       "versionUnread": "{{command}} --version 出错：{{reason}}",
       "noRouter": "这个版本的 Kettu 缺少会话路由"
@@ -724,6 +784,7 @@
     },
     "unusableRemote": "远程名 {{remote}} 不能使用",
     "unusableBranch": "分支名 {{branch}} 不能使用",
+    "unusableTag": "标签名 {{tag}} 不能使用",
     "discardConflicted": "不会丢弃有冲突的文件：{{path}}",
     "notRepositoryName": "{{name}} 不是有效的仓库名",
     "noPullRequestUrl": "gh 没有输出新 PR 的链接",
@@ -763,7 +824,12 @@
     "fileInTheWay": "{{path}} 不是文件夹，不能把文件夹放进去",
     "tooManyCopies": "{{name}} 的副本太多了",
     "notExist": "{{path}} 不存在",
-    "previewRefused": "{{path}} 在文件夹外或是隐藏文件，不能预览",
+    "previewFileUri": "{{path}} 使用了不支持直接预览的 file:// 链接，请使用项目文件夹内的文件",
+    "previewOutsideProject": "{{path}} 在项目文件夹之外，无法预览",
+    "previewInsideGit": "{{path}} 在受保护的 .git 目录内，无法预览",
+    "previewSensitive": "{{path}} 位于受保护的敏感目录或敏感文件中，无法预览",
+    "previewHiddenFile": "{{path}} 是以“.”开头的隐藏文件，无法预览",
+    "previewInvalidPath": "{{path}} 不是项目文件夹内的有效路径",
     "previewNotHtml": "{{path}} 不是 HTML 文件"
   },
   "worktree": {
@@ -826,7 +892,10 @@
       "keepPlanning": "继续规划"
     },
     "allowEdit": "允许这次修改",
-    "acceptEdits": "允许本会话中的所有修改"
+    "acceptEdits": "允许本会话中的所有修改",
+    "allowSession": "本会话始终允许",
+    "allowSessionMode": "将本会话切换为{{mode}}模式",
+    "allowSessionDescription": "本会话中后续工具请求不再询问"
   },
   "content": {
     "audioTooLarge": "音频，{{size}}，太大，无法显示",
@@ -912,7 +981,10 @@
     },
     "fullAccess": {
       "enterFailed": "没能切换到完全访问",
-      "leaveFailed": "没能退出完全访问"
+      "leaveFailed": "没能退出完全访问",
+      "waitingPrompt": "请先处理当前的确认或提问卡片，再切换完全访问",
+      "backgroundRunning": "请先停止正在运行的后台任务、定时任务或子智能体，再切换完全访问",
+      "cancelling": "请等待当前回合停止后再切换完全访问"
     }
   },
   "claude": {
@@ -1163,6 +1235,7 @@
     "approval": {
       "allowOnce": "允许一次",
       "allowSession": "本会话内都允许",
+      "allowAlways": "始终允许",
       "allowTurn": "这一轮内都允许",
       "allowPrefix": "始终允许 `{{command}}`",
       "allowHost": "始终允许 {{host}}",
@@ -1178,6 +1251,7 @@
       "write": "写入 {{path}}",
       "permissionsTitle": "更多权限",
       "elicitationTitle": "{{server}} 请求继续",
+      "mcpToolTitle": "{{server}}：{{tool}}",
       "allowEdit": "允许这次修改",
       "deny": "禁止访问 {{path}}",
       "place": {
@@ -1738,6 +1812,11 @@
     "changedSince": "{{id}} 已是版本 {{head}}，自版本 {{base}} 起 {{changed}} 有改动",
     "canvasInvalid": "{{id}} 的 {{file}} 无效：{{reason}}",
     "pptxNoBytes": "导出 PowerPoint 没有得到任何内容",
+    "importedFrom": "从 {{file}} 导入",
+    "importedPictures_other": "{{count}} 个元素转成了图片",
+    "importedTables_other": "{{count}} 个图表转成了表格",
+    "importedDropped_other": "{{count}} 个元素没有导入",
+    "officeUnreadable": "读不了 {{path}}，文件可能已损坏或加了保护",
     "noQuestion": "这个问题已经不在了"
   },
   "workflow": {
@@ -1924,6 +2003,12 @@
     "noChannel": "这个插件没有渠道 {{channel}}。",
     "noSecret": "这个插件没有密钥 {{key}}。",
     "secretNotKept": "Kettu 没能保存这个密钥，请再试一次。",
+    "network": {
+      "timeoutDirect": "直连 {{host}} 超时（未检测到可用代理）。如需代理访问，请开启系统代理或在「设置 › 高级」中配置代理。",
+      "timeoutProxy": "通过代理 {{proxy}} 连接 {{host}} 超时，请检查代理是否运行正常或在「设置 › 高级」中调整代理配置。",
+      "proxyFailed": "代理 {{proxy}} 无法连接 {{host}}（{{detail}}），请检查代理运行状态或在「设置 › 高级」中调整代理配置。",
+      "unreachable": "无法连接 {{host}}（{{detail}}），请检查网络连接或在「设置 › 高级」中配置代理。"
+    },
     "updateChanged": "这个更新要的比上次显示的更多了，请重新看一下它多要了什么。",
     "fromPlugin": "它是插件 {{plugin}} 带来的，跟着插件一起移除。",
     "warn": {
@@ -2488,7 +2573,8 @@
     "noAnswer": "{{seconds}} 秒内没有回答",
     "noCommitMessage": "它的回复里没有提交信息",
     "noPullRequestDraft": "它的回复里没有 PR 标题",
-    "noTranslation": "它的回复里没有译文"
+    "noTranslation": "它的回复里没有译文",
+    "noTitle": "它的回复里没有标题"
   },
   "threadDb": {
     "notOpen": "对话数据库没有打开",
@@ -2538,6 +2624,8 @@
     "personNoReview": "由人完成的步骤不审核别的步骤",
     "personNoTools": "由人完成的步骤没有会话可以交付工具",
     "personNoRole": "由人完成的步骤没有智能体可以指定角色",
+    "personNoHost": "由人完成的步骤不能指定在另一台主机上执行",
+    "projectNeedsHost": "project 必须与同一步骤上的 host 搭配使用",
     "twoOutcomes": "交出结果的步骤至少要有两个结果",
     "outcomesMapping": "必须把步骤 id 映射到各自的结果",
     "outcomeNames": "必须把结果名映射到名称",
@@ -2694,6 +2782,7 @@
     "serverStatus": "服务器返回了 {{status}}",
     "hostStatus": "{{host}} 返回了 {{status}}",
     "refused": "服务拒绝了这次登录：{{reason}}",
+    "registrationForbidden": "{{host}} 拒绝了 OAuth 客户端注册（HTTP 403），该服务器可能仅允许白名单内的客户端连接。",
     "noAuthServer": "服务器没有给出 Kettu 能读懂的授权服务器",
     "noPkce": "授权服务器不支持 S256 的 PKCE",
     "timedOut": "登录没有在五分钟内完成",
@@ -2753,7 +2842,17 @@
     "primaryFolderRequired": "主源文件夹无法移除",
     "duplicateFolder": "{{path}} 已在该项目中",
     "folderInOtherProject": "{{path}} 已属于项目 {{name}}",
-    "nameTooLong": "项目名称最多 {{max}} 个字符"
+    "nameTooLong": "项目名称最多 {{max}} 个字符",
+    "repositoryOutsideProject": "请选择当前项目内的文件夹",
+    "repositoryNotGit": "{{path}} 不是 Git 仓库",
+    "tooManyRepositories": "单个项目最多记住 {{max}} 个深层子仓库"
+  },
+  "paths": {
+    "alreadyExists": "这里已经存在名为“{{name}}”的文件夹或文件",
+    "permissionDenied": "无法在 {{path}} 中创建文件夹：没有权限",
+    "parentNotFound": "上级文件夹不存在：{{path}}",
+    "parentNotFolder": "不是文件夹：{{path}}",
+    "invalidName": "无效的文件夹名称：{{name}}"
   },
   "process": {
     "toolTimedOut": "{{name}} 没有在 {{ms}} 毫秒内完成"
@@ -2843,5 +2942,13 @@
     "stopped": "写交接摘要的这一轮没有完成。",
     "noSummary": "智能体没有写出交接摘要。",
     "failed": "新会话没能启动：{{error}}"
+  },
+  "bot": {
+    "work": {
+      "startedTitle": "{{bot}} 开始了等待中的活",
+      "startedBody": "{{host}} 上线了，「{{title}}」已开始。",
+      "expiredTitle": "{{bot}} 的活过期了",
+      "expiredBody": "{{host}} 24 小时内没有上线，「{{title}}」已过期。"
+    }
   }
 }

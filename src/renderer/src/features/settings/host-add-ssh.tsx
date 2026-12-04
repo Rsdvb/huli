@@ -6,6 +6,7 @@ import {
   Alert02Icon,
   ArrowDown01Icon,
   ArrowLeft01Icon,
+  ArrowUpRight01Icon,
   FolderOpenIcon,
   RefreshIcon,
   Tick02Icon,
@@ -24,7 +25,8 @@ import {
 import { DialogClose } from '@renderer/components/ui/dialog'
 import { RadioGroup } from '@renderer/components/ui/radio-group'
 import { PANEL } from '@renderer/features/session/entries/helpers'
-import { FindField, IconAction, SetButton, Skel } from './controls'
+import { useAccountStore } from '@renderer/stores/account'
+import { FindField, IconAction, LinkButton, LoadingDots, SetButton, Skel } from './controls'
 import {
   Choice,
   DIALOG_MONO_FIELD,
@@ -178,7 +180,7 @@ export function MachineList({
           <li key={width} className="kettu-sd__machine">
             <span className="kettu-sd__machine-line">
               <span className="kettu-sd__machine-mark">
-                <Skel width={16} className="k-skel--check" />
+                <Skel shape="check" />
               </span>
               <span className="ui-sg-label k-lines">
                 <Skel width={width} />
@@ -241,7 +243,7 @@ function MachineRow({
   const state = addedId !== null ? 'added' : (run?.kind ?? 'idle')
   let mark: ReactNode
   if (state === 'added') mark = <Icon icon={Tick02Icon} size={14} />
-  else if (state === 'working') mark = <span className="ui-ss-spinner" />
+  else if (state === 'working') mark = <LoadingDots decorative className="size-3" />
   else if (state === 'failed') mark = <Icon icon={Alert02Icon} size={14} />
   else if (state === 'waiting') mark = <span className="kettu-sd__step-ring" />
   else {
@@ -546,7 +548,7 @@ function SshProgress({
           >
             <span aria-hidden className="kettu-sd__step-mark">
               {state === 'done' && <Icon icon={Tick02Icon} size={14} />}
-              {state === 'active' && <span className="ui-ss-spinner" />}
+              {state === 'active' && <LoadingDots decorative className="size-3" />}
               {state === 'failed' && <Icon icon={Alert02Icon} size={14} />}
               {state === 'pending' && <span className="kettu-sd__step-ring" />}
             </span>
@@ -593,6 +595,9 @@ function SshFailure({
   folded?: boolean
 }) {
   const { t } = useTranslation('settings')
+  const accountStatus = useAccountStore((s) => s.status)
+  const devicesUrl =
+    accountStatus?.state === 'signed-in' ? `${accountStatus.manageUrl}devices/` : null
   let text: ReactNode
   if (reason === 'unavailable') text = t('hosts.keyFailed')
   else if (reason === 'ssh_unsupported') {
@@ -620,6 +625,13 @@ function SshFailure({
       <p className="kettu-sd__error" data-selectable="">
         {text}
       </p>
+      {reason === 'device_limit' && devicesUrl && (
+        <div>
+          <LinkButton href={devicesUrl} icon={<Icon icon={ArrowUpRight01Icon} size={14} />}>
+            {t('account.devices.manage')}
+          </LinkButton>
+        </div>
+      )}
       {pre &&
         (folded ? (
           <Collapsible>

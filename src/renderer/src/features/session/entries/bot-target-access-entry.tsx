@@ -1,0 +1,313 @@
+// The card a Bot sends when it needs a project or computer it has no grant for: Deny, Just this
+// once, or Add to grants at the level asked or lower. A computer's projects are listed here for
+// the user only; the Bot sees none of them before the answer.
+
+import { memo, useEffect, useMemo, useRef, useState } from 'react'
+import {
+  ArrowDown01Icon,
+  Cancel01Icon,
+  CancelCircleIcon,
+  CheckmarkCircle02Icon,
+  ComputerIcon,
+  Folder01Icon,
+  Tick02Icon,
+  TickDouble02Icon,
+} from '@hugeicons/core-free-icons'
+import { Trans, useTranslation } from 'react-i18next'
+import { grantLevelRank } from '@shared/bot-grants'
+import {
+  BOT_GRANT_LEVELS,
+  normalizeBotProjectPath,
+  type BotGrantLevel,
+  type BotHostProjectMode,
+  type BotTargetAccessDecision,
+} from '@shared/bots'
+import type { BotTargetAccessEntry as Entry } from '@shared/thread'
+import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
+import { PermissionRequest } from '@renderer/components/affect/permission-request'
+import { Checkbox } from '@renderer/components/ui/checkbox'
+import { emitAppEvent } from '@renderer/app/events'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { host } from '@renderer/lib/host'
+import { cn } from '@renderer/lib/utils'
+import { useBotsStore } from '@renderer/stores/bots'
+import { useEntry, useEntryAnimation } from '../use-thread'
+import { revealWaiting } from './helpers'
+import { useAnswering } from './use-answering'
+
+export const BotTargetAccessEntry = memo(function BotTargetAccessEntry({
+  sessionId,
+  entryId,
+}: {
+  sessionId: string
+  entryId: string
+}) {
+  const entry = useEntry(sessionId, entryId, 'bot_target_access')
+  const animation = useEntryAnimation(sessionId, entryId)
+  if (!entry) return null
+  return entry.outcome === null ? (
+    <BotTargetAccessCard sessionId={sessionId} entry={entry} className={animation} />
+  ) : (
+    <BotTargetAccessLine entry={entry} className={animation} />
+  )
+})
+
+function BotTargetAccessCard({
+  sessionId,
+  entry,
+  className,
+}: {
+  sessionId: string
+  entry: Entry
+  className?: string
+}) {
+  const { t } = useTranslation(['bots', 'session'])
+  const { answering, error, away, send } = useAnswering(sessionId)
+  const bot = useBotsStore((s) => s.byId[entry.botId])
+  const card = useRef<HTMLDivElement>(null)
+  const [hint, setHint] = useState(false)
+
+  // The user may lower the level the Bot asked for, never raise it.
+  const askedLevel: BotGrantLevel = entry.level ?? 'read'
+  const levels = BOT_GRANT_LEVELS.filter(
+    (level) => grantLevelRank(level) <= grantLevelRank(askedLevel),
+  )
+  const [level, setLevel] = useState<BotGrantLevel>(askedLevel)
+  const requested = useMemo(() => {
+    if (!entry.requestedProjectPath) return null
+    const wantKey = normalizeBotProjectPath(entry.requestedProjectPath, entry.platform)
+    return (
+      entry.availableProjects.find(
+        (proj) => normalizeBotProjectPath(proj.path, entry.platform) === wantKey,
+      ) ?? null
+    )
+  }, [entry.requestedProjectPath, entry.availableProjects, entry.platform])
+  // Without a named project, the user picks the whole computer or some of its projects.
+  const [whole, setWhole] = useState(false)
+  const [selectedPaths, setSelectedPaths] = useState<string[]>([])
+
+  useEffect(() => {
+    revealWaiting(card.current)
+  }, [])
+
+  const existingKeys = useMemo(
+    () => new Set(entry.existingProjects.map((p) => normalizeBotProjectPath(p, entry.platform))),
+    [entry.existingProjects, entry.platform],
+  )
+  const selectedKeys = useMemo(
+    () => new Set(selectedPaths.map((p) => normalizeBotProjectPath(p, entry.platform))),
+    [selectedPaths, entry.platform],
+  )
+
+  const toggleProject = (projPath: string) => {
+    setHint(false)
+    const key = normalizeBotProjectPath(projPath, entry.platform)
+    setSelectedPaths((prev) =>
+      prev.some((p) => normalizeBotProjectPath(p, entry.platform) === key)
+        ? prev.filter((p) => normalizeBotProjectPath(p, entry.platform) !== key)
+        : [...prev, projPath],
+    )
+  }
+
+  const busy = answering !== null || away
+
+  const submit = async (decision: BotTargetAccessDecision) => {
+    if (busy) return
+    const projectMode: BotHostProjectMode =
+      !requested && whole ? 'all_projects' : 'selected_projects'
+    const projectPaths = requested ? [requested.path] : whole ? [] : selectedPaths
+    if (decision !== 'decline' && projectMode === 'selected_projects' && !projectPaths.length) {
+      setHint(true)
+      return
+    }
+    const focused = !!card.current?.contains(document.activeElement)
+    const sent = await send(decision, () =>
+      host('sessions.answerBotTargetAccess', {
+        sessionId,
+        entryId: entry.id,
+        decision,
+        ...(decision === 'decline' ? {} : { projectMode, projectPaths, level }),
+      }),
+    )
+    if (sent && focused) emitAppEvent({ kind: 'focus-composer' })
+  }
+
+  const place = requested ? `${entry.hostName} › ${requested.name}` : entry.hostName
+  const levelWord = t(`bots:grants.levels.${level}`)
+
+  return (
+    <div ref={card} data-entry-id={entry.id} className={cn('min-w-0', className)}>
+      <PermissionRequest
+        className="ks-permission ks-bot-access"
+        agent={{
+          name: entry.botName,
+          avatar: bot ? (
+            <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={20} />
+          ) : undefined,
+        }}
+        action={
+          requested ? t('bots:targetAccess.wantsProject') : t('bots:targetAccess.wantsComputer')
+        }
+        target={`${place} · ${levelWord}`}
+        toolIcon={<Icon icon={requested ? Folder01Icon : ComputerIcon} size={12} />}
+        risk="risky"
+        reason={entry.reason || undefined}
+        scopes={['once']}
+        decision={null}
+        onDecisionChange={(next) => {
+          if (next) void submit(next.allow ? 'allow_once' : 'decline')
+        }}
+        revocable={false}
+        disabled={busy}
+        trailingActions={
+          <button
+            type="button"
+            className="ui-prc__btn ks-permission__always"
+            disabled={busy}
+            onClick={() => void submit('allow_permanent')}
+          >
+            <Icon icon={TickDouble02Icon} size={14} />
+            {t('bots:targetAccess.allowPermanent')}
+          </button>
+        }
+        labels={{
+          title: (name, what) => (
+            <Trans
+              t={t}
+              i18nKey="session:permission.card.title"
+              values={{ agent: name, action: what }}
+              components={{ b: <b dir="auto" /> }}
+            />
+          ),
+          risk: () => t('bots:targetAccess.needsGrant'),
+          allow: () => (
+            <>
+              <Icon icon={Tick02Icon} size={14} />
+              {t('bots:targetAccess.allowOnce')}
+            </>
+          ),
+          deny: (
+            <>
+              <Icon icon={Cancel01Icon} size={14} />
+              {t('bots:targetAccess.decline')}
+            </>
+          ),
+        }}
+      >
+        {(levels.length > 1 || !requested) && (
+          <div className="ks-bot-access__body">
+            {!requested && (
+              <div className="ks-bot-access__picks">
+                <label className="ks-bot-access__pick">
+                  <Checkbox
+                    checked={whole}
+                    disabled={busy}
+                    onCheckedChange={(checked) => {
+                      setHint(false)
+                      setWhole(checked === true)
+                    }}
+                  />
+                  <Icon icon={ComputerIcon} size={14} />
+                  <span>{t('bots:grants.wholeComputer')}</span>
+                  <small>{t('bots:grants.wholeComputerHint')}</small>
+                </label>
+                {!whole &&
+                  entry.availableProjects.map((proj) => {
+                    const key = normalizeBotProjectPath(proj.path, entry.platform)
+                    const granted = existingKeys.has(key)
+                    return (
+                      <label key={proj.path} className="ks-bot-access__pick" title={proj.path}>
+                        <Checkbox
+                          checked={granted || selectedKeys.has(key)}
+                          disabled={busy || granted}
+                          onCheckedChange={() => toggleProject(proj.path)}
+                        />
+                        <Icon icon={Folder01Icon} size={14} />
+                        <span>{proj.name}</span>
+                        {granted && <small>{t('bots:grants.added')}</small>}
+                      </label>
+                    )
+                  })}
+              </div>
+            )}
+            {levels.length > 1 && (
+              <div className="ks-bot-access__level">
+                <span>{t('bots:targetAccess.levelOf')}</span>
+                <Dropdown
+                  align="start"
+                  items={levels.map((option) => ({
+                    label: t(`bots:grants.levels.${option}`),
+                    checked: option === level,
+                    onSelect: () => setLevel(option),
+                  }))}
+                  trigger={({ open, toggle }) => (
+                    <button
+                      type="button"
+                      className="ks-bot-access__levelbtn"
+                      aria-haspopup="menu"
+                      aria-expanded={open}
+                      aria-label={t('bots:targetAccess.levelOf')}
+                      disabled={busy}
+                      onClick={toggle}
+                    >
+                      {levelWord}
+                      <Icon icon={ArrowDown01Icon} size={12} />
+                    </button>
+                  )}
+                />
+              </div>
+            )}
+            {hint && <p className="ks-bot-access__hint">{t('bots:targetAccess.pickHint')}</p>}
+          </div>
+        )}
+      </PermissionRequest>
+      {error && (
+        <p role="alert" className="ks-card-error">
+          {error}
+        </p>
+      )}
+    </div>
+  )
+}
+
+function BotTargetAccessLine({ entry, className }: { entry: Entry; className?: string }) {
+  const { t } = useTranslation('bots')
+  const outcome = entry.outcome!
+  const allowed = outcome.decision === 'allow_once' || outcome.decision === 'allow_permanent'
+
+  const text =
+    outcome.decision === 'allow_permanent'
+      ? outcome.projectMode === 'all_projects'
+        ? t('targetAccess.donePermanentAll', { host: entry.hostName })
+        : t('targetAccess.donePermanentSelected', {
+            host: entry.hostName,
+            count: outcome.projectPaths.length,
+          })
+      : outcome.decision === 'allow_once'
+        ? outcome.projectMode === 'all_projects'
+          ? t('targetAccess.doneOnceAll', { host: entry.hostName })
+          : t('targetAccess.doneOnceSelected', {
+              host: entry.hostName,
+              count: outcome.projectPaths.length,
+            })
+        : outcome.decision === 'decline'
+          ? t('targetAccess.notDoneDeclined', { host: entry.hostName })
+          : outcome.decision === 'expired'
+            ? t('targetAccess.notDoneExpired', { host: entry.hostName })
+            : t('targetAccess.notDoneEnded', { host: entry.hostName })
+
+  return (
+    <div
+      data-entry-id={entry.id}
+      className={cn(
+        'flex items-center gap-2 rounded-lg border border-(--border-subtle) bg-(--bg-subtle)/50 px-3 py-1.5 text-small text-secondary',
+        className,
+      )}
+    >
+      <span className={allowed ? 'inline-flex text-(--success)' : 'inline-flex text-tertiary'}>
+        <Icon icon={allowed ? CheckmarkCircle02Icon : CancelCircleIcon} size={14} />
+      </span>
+      <span className="min-w-0 flex-1 truncate">{text}</span>
+    </div>
+  )
+}

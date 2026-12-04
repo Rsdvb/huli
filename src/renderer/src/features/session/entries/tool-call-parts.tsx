@@ -1,6 +1,6 @@
 import { memo, useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { hasToolDigest, toolContentItems, type ToolEntry } from '@shared/thread'
+import { hasToolDigest, type ToolEntry } from '@shared/thread'
 import { emitAppEvent } from '@renderer/app/events'
 import { ToolCallSection } from '@renderer/components/affect/tool-call-card'
 import { Button } from '@renderer/components/ui/button'
@@ -12,18 +12,21 @@ import {
 } from '@renderer/components/ui/context-menu'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage } from '@renderer/lib/host'
+import { useFindRevealNonce } from '@renderer/stores/find'
 import { loadFullEntry } from '@renderer/stores/threads'
 import { Clamp } from '../clamp'
 import { toolMedia } from '../media/named'
 import { useEntry } from '../use-thread'
 import { DenialAppeal } from './denial-appeal'
-import { commandOutput, toolInputFields, toolLabel, type InputField } from './helpers'
+import { toolInputFields, toolLabel, type InputField } from './helpers'
 import { fenceBody, numberedRead } from './read-code'
+import { extractCommandContent } from './shell'
 import { ShellBlock } from './shell-block'
 import { ThoughtSummaryView } from './thought-translation'
-import { useToolCallLabels } from './tool-call-model'
+import { toolCallStatus, useToolCallLabels } from './tool-call-model'
 import { ContentBlock, ToolMedia } from './tool-parts'
 import { useDiffStats } from './use-diff-stats'
+import { expandPrefsKey, shouldAutoExpandFull, useThreadExpandPrefs } from './use-opened'
 
 /**
  * A tool call's details, as sections of its step's card: its command and what it printed, its text
@@ -56,6 +59,10 @@ export const ToolBody = memo(function ToolBody({
   }, [needsFull, sessionId, entryId, attempt])
   const activeError = loadError?.attempt === attempt ? loadError.message : null
   const media = useMemo(() => (entry ? toolMedia(entry) : []), [entry])
+  const prefs = useThreadExpandPrefs()
+  const revealNonce = useFindRevealNonce(sessionId, entryId)
+  const full = entry ? shouldAutoExpandFull(toolCallStatus(entry.status), prefs) : false
+  const fullKey = expandPrefsKey(prefs)
   if (!entry) return null
   if (needsFull) {
     return activeError ? (
@@ -76,9 +83,9 @@ export const ToolBody = memo(function ToolBody({
   const label = toolLabel(entry, projectPath, entry.status === 'completed')
   const command = label.kind === 'command' ? label.target : null
   // A command's output shows under it, in the same block, as a terminal prints it.
-  const items = toolContentItems(entry)
-  const output = command ? commandOutput(items) : null
-  const content = output === null ? entry.content : entry.content.slice(1)
+  const extracted = command ? extractCommandContent(entry.content, command) : null
+  const output = extracted?.output ?? null
+  const content = extracted ? extracted.rest : entry.content.map((item, index) => ({ item, index }))
   const path = entry.locations[0]?.path
   const fields = toolInputFields(entry)
   return (
@@ -122,6 +129,9 @@ export const ToolBody = memo(function ToolBody({
               output={output}
               status={entry.status}
               {...(entry.exitCode !== undefined ? { exitCode: entry.exitCode } : {})}
+              full={full}
+              fullKey={fullKey}
+              forceOpenNonce={revealNonce}
             />
           </ContextMenuTrigger>
           <ContextMenuContent>
@@ -136,15 +146,18 @@ export const ToolBody = memo(function ToolBody({
           </ContextMenuContent>
         </ContextMenu>
       )}
-      {content.map((c, i) => {
+      {content.map(({ item: c, index }) => {
         const block = (shown: typeof c) => (
           <ContentBlock
-            key={i}
+            key={index}
             sessionId={sessionId}
             entryId={entryId}
-            index={output === null ? i : i + 1}
+            index={index}
             content={shown}
             projectPath={projectPath}
+            full={full}
+            fullKey={fullKey}
+            forceOpenNonce={revealNonce}
           />
         )
         if (c.type === 'markdown') {
@@ -152,7 +165,7 @@ export const ToolBody = memo(function ToolBody({
           const markdown = read ?? c.markdown
           return (
             <ToolCallSection
-              key={i}
+              key={index}
               label={t(
                 entry.toolKind === 'read' ? 'toolCall.section.content' : 'toolCall.section.result',
               )}
@@ -165,7 +178,7 @@ export const ToolBody = memo(function ToolBody({
         }
         if (c.type === 'diff') {
           return (
-            <ToolCallSection key={i} label={t('toolCall.section.changes')} labels={labels}>
+            <ToolCallSection key={index} label={t('toolCall.section.changes')} labels={labels}>
               {block(c)}
             </ToolCallSection>
           )
@@ -219,7 +232,9 @@ export function ToolSummary({
   const line = target.split('\n')[0]!
   return (
     <span title={target}>
-      <span className="ks-tool-target">{line}</span>
+      <span className="ks-tool-target" data-search-body="">
+        {line}
+      </span>
       {stats && (stats.insertions > 0 || stats.deletions > 0) && (
         <span className="ks-tool-stats tabular">
           {' '}
@@ -241,7 +256,10 @@ export const ThoughtBody = memo(function ThoughtBody({
   entryId: string
 }) {
   const entry = useEntry(sessionId, entryId, 'thought')
+  const prefs = useThreadExpandPrefs()
+  const revealNonce = useFindRevealNonce(sessionId, entryId)
   if (!entry) return null
+  const fullThought = prefs.thoughtExpand === 'expanded' || prefs.autoExpandDepth === 'full'
   return (
     <ThoughtSummaryView
       sessionId={sessionId}
@@ -249,6 +267,9 @@ export const ThoughtBody = memo(function ThoughtBody({
       markdown={entry.markdown}
       streaming={entry.streaming}
       maxHeight={180}
+      defaultOpen={fullThought}
+      resetKey={expandPrefsKey(prefs)}
+      forceOpenNonce={revealNonce}
     />
   )
 })

@@ -46,7 +46,7 @@ function Loading() {
     <div className="ui-sg-row" aria-busy="true">
       <span className="k-thing">
         <span className="k-mark">
-          <Skel width={24} className="k-skel--mark" />
+          <Skel shape="mark" />
         </span>
         <span className="ui-sg-label k-lines">
           <Skel width={132} />

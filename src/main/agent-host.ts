@@ -19,6 +19,7 @@ import {
 } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
 import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from '@shared/bots'
+import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from '@shared/host-dispatch'
 import {
   isOriginDecision,
   type BrowserCallAnswer,
@@ -32,6 +33,7 @@ import {
   type ExportedFile,
   isArtifactTypeName,
 } from '@shared/artifact-types'
+import type { SheetResults } from '@shared/artifact-sheet'
 import type {
   ArtifactBrief,
   ArtifactContentResult,
@@ -58,10 +60,15 @@ import { isControlOutcome, type ControlOutcome } from '@shared/control'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from '@shared/market-publish'
 import { isMediaType, MEDIA_TOKEN, type MediaGrantRecord } from '@shared/media'
 import { isPortError, PortRequestError } from '@shared/port-rpc'
+import {
+  isNotificationSoundScenario,
+  type NotificationSoundScenario,
+} from '@shared/notification-sounds'
 import { electronNodeRuntime } from '@shared/node-runtime'
 import type { PortDevice } from '@shared/remote/device'
 import { reportBuildResult, type ReportBuildResult } from '@shared/report'
 import type { HostSettings } from '@shared/settings'
+import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { isUpdateResumeSession, type UpdateResumeSession } from '@shared/update-resume'
 import agentHostPath from '../agent-host/entry?modulePath'
 // The host's own bundle is built without electron-vite's worker plugin, so main builds this one.
@@ -120,6 +127,12 @@ export interface AgentHostDeps {
   settings(): HostSettings
   /** The Marketplace's key store, values and OAuth sign-ins, which follows init at each start. */
   marketKeys(): MarketKeysPush
+  /** Managed SSH servers topology snapshot pushed to agent-host at start and on change. */
+  sshVault?(): SshVaultSnapshot
+  /** Managed SSH secrets pushed strictly into agent-host memory at start and on change. */
+  sshSecrets?(): SshSecretsPush
+  /** Appends an SSH audit record emitted by agent-host to the host-local audit log. */
+  onSshAudit?(record: SshAuditRecord): void
   /** The host asks to keep or clear a server's OAuth sign-in; main checks it against the settings. */
   onMarketOAuth?(serverId: unknown, state: unknown): void
   /** Huli: values a secret card saved or forgot for a project, unchecked. */
@@ -144,6 +157,8 @@ export interface AgentHostDeps {
   browserTabs?(): Record<string, SessionBrowserTab[]>
   /** Makes a Marketplace API call of the host's with the account's access token. */
   market?: (call: MarketCall) => Promise<MarketCallAnswer>
+  /** Resolves the OS system proxy PAC string for an http(s) URL via Electron's proxy stack. */
+  resolveSystemProxy?: (url: string) => Promise<string | null>
   /** An agent's settings tool reads or changes the settings. */
   settingsCall?: (call: unknown) => SettingsCallAnswer
   /** Huli: an agent's theme tool reads or sets the agent theme, unchecked. */
@@ -153,11 +168,14 @@ export interface AgentHostDeps {
   /** Makes the key store's backup key if it has none: null once it is there, else why not. */
   mcpBackupKey?(): Promise<string | null>
   pluginSecret?: (pluginId: unknown, key: unknown, value: unknown) => Promise<string | null>
+  /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
+  botWebhookSecret?: (entryId: unknown, value: unknown) => Promise<string | null>
   /** The host's first start found the programs of these harnesses; main adds their agents. */
   onFirstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
   onPluginThemes?(): void
   onAttention(message: Extract<HostToMain, { type: 'host:attention' }>): void
+  onSound?(scenario: NotificationSoundScenario): void
   /** What waits for the user by session, and a session seen, for the devices' notifications. */
   onWaiting?(sessions: Record<string, string[]>): void
   /** The sessions at work, for the devices' Live Activities. */
@@ -176,6 +194,7 @@ export interface AgentHostDeps {
   onMediaRevoke(sessionId: string | null): void
   /** Whether any routine run is starting or running, for keeping the computer awake. */
   onRoutinesWorking(working: boolean): void
+  onBotWorkWorking(working: boolean): void
   /** The host started and answers requests, at launch and after each restart. */
   onReady?(): void
   /** The host stopped or crashed; it may start again, and `onReady` says when. */
@@ -195,6 +214,8 @@ export interface AgentHostDeps {
   terminal?: (call: TerminalCall) => Promise<TerminalCallAnswer>
   /** Cross-computer Bot bridge: calls paired remote hosts via main's HostSessions. */
   botRemote?: (call: BotRemoteCall) => Promise<BotRemoteAnswer>
+  /** 通用跨机调度桥：经主进程 HostSessions 调用已配对远程主机。 */
+  hostBridge?: (call: HostBridgeCall) => Promise<HostBridgeAnswer>
   /** A window's or device's answer to the new origin a page of main's asked for. */
   onOriginDecided?(sessionId: string, requestId: number, decision: BrowserOriginDecision): void
   /** The last running turn that used a page of main's ended. */
@@ -457,6 +478,7 @@ export class AgentHost {
   private migratingNow = false
   /** Whether local agent-host Bots currently need remote host/session events forwarded. */
   private botRemoteEventsNeeded = false
+  private hostBridgeEventsNeeded = false
 
   constructor(private readonly deps: AgentHostDeps) {
     this.host = new UtilityHost<MainToHost, HostToMain>({
@@ -488,11 +510,17 @@ export class AgentHost {
         mihomoPath: mihomoPath(),
         userAgent: updaterUserAgent(app.getVersion(), process.platform, process.arch),
         accountId: deps.accountId?.() ?? null,
+        canResolveSystemProxy: deps.resolveSystemProxy !== undefined,
+        hasMainBrowser: true,
       }),
       startMessages: () => {
         const onBattery = deps.onBattery?.() ?? null
         return [
           { type: 'host:market-keys', ...deps.marketKeys() },
+          ...(deps.sshVault ? [{ type: 'host:ssh-vault' as const, vault: deps.sshVault() }] : []),
+          ...(deps.sshSecrets
+            ? [{ type: 'host:ssh-secrets' as const, secrets: deps.sshSecrets() }]
+            : []),
           { type: 'host:market-account', account: deps.marketAccount() },
           { type: 'host:account', accountId: deps.accountId?.() ?? null },
           { type: 'host:color-mode', mode: deps.colorMode() },
@@ -597,6 +625,16 @@ export class AgentHost {
   /** Huli: the chat bridges' configuration, whole; a host started later gets it too. */
   pushChatBridge(config: ChatBridgeConfig): void {
     this.host.post({ type: 'host:chat-bridge', config })
+  }
+
+  /** Pushes the updated Managed SSH topology snapshot to agent-host. */
+  pushSshVault(vault: SshVaultSnapshot): void {
+    this.host.post({ type: 'host:ssh-vault', vault })
+  }
+
+  /** Pushes updated Managed SSH secrets directly into agent-host memory. */
+  pushSshSecrets(secrets: SshSecretsPush): void {
+    this.host.post({ type: 'host:ssh-secrets', secrets })
   }
 
   /** The window's color mode, after the system's or the user's choice changed it. */
@@ -937,6 +975,8 @@ export class AgentHost {
     id: string,
     version: number,
     format: ArtifactExportFormat,
+    sheet?: number,
+    results?: unknown,
   ): Promise<ArtifactExportResult> {
     if (this.host.state !== 'ready') return Promise.resolve(failedExport())
     const requestId = this.nextExportId++
@@ -951,7 +991,15 @@ export class AgentHost {
         resolve(result)
       })
       if (
-        !this.host.post({ type: 'host:artifact-export-request', requestId, id, version, format })
+        !this.host.post({
+          type: 'host:artifact-export-request',
+          requestId,
+          id,
+          version,
+          format,
+          ...(sheet !== undefined && { sheet }),
+          ...(results !== undefined && { results: results as SheetResults }),
+        })
       ) {
         this.exportRequests.get(requestId)?.(failedExport())
         this.exportRequests.delete(requestId)
@@ -1017,6 +1065,33 @@ export class AgentHost {
           .then((answer) => this.host.post({ type: 'bot-remote-result', callId, answer }))
         break
       }
+      case 'host:bridge-events': {
+        if (typeof message.needed === 'boolean') {
+          this.hostBridgeEventsNeeded = message.needed
+        }
+        break
+      }
+      case 'host:bridge-call': {
+        const { callId, call } = message
+        if (!Number.isSafeInteger(callId) || typeof call !== 'object' || call === null) break
+        const run = this.deps.hostBridge
+        void (
+          run
+            ? run(call)
+            : Promise.resolve<HostBridgeAnswer>({
+                ok: false,
+                code: 'offline',
+                message: 'Remote host bridge is not available.',
+              })
+        )
+          .catch<HostBridgeAnswer>((error: unknown) => ({
+            ok: false,
+            code: 'failed',
+            message: error instanceof Error ? error.message : String(error),
+          }))
+          .then((answer) => this.host.post({ type: 'host-bridge-result', callId, answer }))
+        break
+      }
       case 'host:trash-call': {
         const { callId, paths } = message
         if (!Number.isSafeInteger(callId)) break
@@ -1040,6 +1115,20 @@ export class AgentHost {
         void revealLocalPath(targetPath, isDirectory).then((ok) =>
           this.host.post({ type: 'reveal-path-result', callId, ok }),
         )
+        break
+      }
+      case 'host:resolve-proxy': {
+        const { callId, url } = message
+        if (!Number.isSafeInteger(callId)) break
+        const parsed = typeof url === 'string' && url.length <= 2048 ? URL.parse(url) : null
+        const validUrl =
+          parsed && (parsed.protocol === 'http:' || parsed.protocol === 'https:')
+            ? parsed.href
+            : null
+        const run = this.deps.resolveSystemProxy
+        void (
+          run && validUrl ? run(validUrl).catch(() => null) : Promise.resolve<string | null>(null)
+        ).then((proxy) => this.host.post({ type: 'proxy-result', callId, proxy }))
         break
       }
       case 'host:mcp-install': {
@@ -1069,6 +1158,17 @@ export class AgentHost {
             ? run(message.pluginId, message.key, message.value)
             : Promise.resolve('This build keeps no secrets for plugins.')
         ).then((error) => this.host.post({ type: 'plugin-secret-result', callId, error }))
+        break
+      }
+      case 'host:bot-webhook-secret': {
+        const { callId } = message
+        if (!Number.isSafeInteger(callId)) break
+        const run = this.deps.botWebhookSecret
+        void (
+          run
+            ? run(message.entryId, message.value)
+            : Promise.resolve('This build keeps no secrets for webhook entries.')
+        ).then((error) => this.host.post({ type: 'bot-webhook-secret-result', callId, error }))
         break
       }
       case 'host:settings-call': {
@@ -1137,6 +1237,11 @@ export class AgentHost {
       case 'host:webhook-secret':
         this.deps.onWebhookSecret?.(message.routineId, message.secret)
         break
+      case 'host:ssh-audit':
+        if (typeof message.record === 'object' && message.record !== null) {
+          this.deps.onSshAudit?.(message.record)
+        }
+        break
       case 'host:first-start':
         this.deps.onFirstStart?.(message.harnesses)
         break
@@ -1172,6 +1277,9 @@ export class AgentHost {
       case 'host:chat-bridge-bind':
         this.deps.onChatBridgeBind?.(message.platform, message.code, message.account)
         break
+      case 'host:sound':
+        if (isNotificationSoundScenario(message.scenario)) this.deps.onSound?.(message.scenario)
+        break
       case 'host:badge':
         if (typeof message.count === 'number') this.deps.onBadge(message.count)
         break
@@ -1199,6 +1307,9 @@ export class AgentHost {
         break
       case 'host:migrating':
         if (typeof message.running === 'boolean') this.migratingNow = message.running
+        break
+      case 'host:bot-work-working':
+        if (typeof message.working === 'boolean') this.deps.onBotWorkWorking(message.working)
         break
       case 'host:busy': {
         const resolve = this.busyRequests.get(message.requestId)
@@ -1379,10 +1490,21 @@ export class AgentHost {
     return this.botRemoteEventsNeeded
   }
 
+  /** AgentHost 当前是否需要主进程转发通用跨机主机/会话事件。 */
+  get wantsHostBridgeEvents(): boolean {
+    return this.hostBridgeEventsNeeded
+  }
+
   /** Pushes remote host online/offline and session state updates into local agent-host. */
   pushBotRemoteEvent(event: BotRemoteEvent): void {
     if (!this.botRemoteEventsNeeded) return
     this.host.post({ type: 'host:bot-remote-event', event })
+  }
+
+  /** 向本地 AgentHost 推送通用跨机主机上下线和远端会话状态更新。 */
+  pushHostBridgeEvent(event: HostBridgeEvent): void {
+    if (!this.hostBridgeEventsNeeded) return
+    this.host.post({ type: 'host:bridge-event', event })
   }
 
   private exited(clean: boolean): void {
@@ -1392,6 +1514,7 @@ export class AgentHost {
     }
     this.mainCalls.clear()
     this.botRemoteEventsNeeded = false
+    this.hostBridgeEventsNeeded = false
     // The plugins it woke are gone with it; its next process asks again.
     this.deps.pluginHost?.(false)
     for (const resolve of this.busyRequests.values()) resolve([])
@@ -1415,6 +1538,7 @@ export class AgentHost {
     this.deps.onMediaRevoke(null)
     this.deps.onServicePort?.(null)
     this.deps.onRoutinesWorking(false)
+    this.deps.onBotWorkWorking(false)
     this.deps.onBadge(0)
     this.deps.onBusy({ running: 0, waiting: 0 })
     for (const resolve of this.frameRequests.values()) resolve(null)

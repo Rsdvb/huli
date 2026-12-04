@@ -623,4 +623,33 @@ describe('QueueReportRow', () => {
     expect(root.textContent).toContain('Fallback title')
     expect(root.textContent).toContain('Round 2')
   })
+
+  it('includes remote hostName in QueueReportRow and omits empty title links', () => {
+    useSessionsStore.setState({ byId: {} })
+    const remoteFrom: FromSession = {
+      sessionId: 'remote-1',
+      title: 'Deploy staging',
+      hostId: 'devbox',
+      hostName: 'Linux Box',
+      ended: { agent: 'Codex', stopReason: null, completedAt },
+    }
+    const queueRoot = mount(
+      createElement(QueueReportRow, { from: remoteFrom, ended: remoteFrom.ended! }),
+    )
+    expect(queueRoot.textContent).toContain('Codex failed')
+    expect(queueRoot.textContent).toContain('Linux Box · Deploy staging')
+
+    const headerOnly: FromSession = {
+      sessionId: '',
+      title: '',
+      ended: { agent: '', stopReason: 'end_turn' },
+    }
+    const emptyQueue = mount(
+      createElement(QueueReportRow, { from: headerOnly, ended: headerOnly.ended! }),
+    )
+    expect(emptyQueue.textContent).toContain('The session finished')
+    expect(findAll(emptyQueue, (node) => node.getAttribute('class') === 'ks-report__link')).toEqual(
+      [],
+    )
+  })
 })

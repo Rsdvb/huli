@@ -1,11 +1,10 @@
 import { useEffect, useRef, type RefObject } from 'react'
+import { revealFindEntry } from '@renderer/stores/find'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
 import { useThreadsStore } from '@renderer/stores/threads'
 import type { ThreadJumps } from '../thread'
+import { markFound } from './found'
 import { useJumpToMessage } from './use-jump'
-
-// How long the message Search went to stays marked.
-const FOUND_MS = 1800
 
 /**
  * Takes the thread to the message Search opened this session for, once the thread holds its
@@ -34,21 +33,13 @@ export function RevealTarget({
     if (!target || !loaded) return
     useRevealStore.setState({ target: null })
     if (Date.now() - target.at > REVEAL_TTL_MS) return
+    revealFindEntry(sessionId, target.entryId)
     void jump
       .current({ entryId: target.entryId, pos: target.pos }, { instant: true })
       .then((arrived) => {
-        const message = arrived
-          ? content.current?.querySelector<HTMLElement>(
-              `[data-message-id="${CSS.escape(target.entryId)}"]`,
-            )
-          : null
-        if (!message) return
-        message.dataset.found = ''
-        setTimeout(() => {
-          delete message.dataset.found
-        }, FOUND_MS)
+        if (arrived && content.current) markFound(content.current, target.entryId)
       })
-  }, [target, loaded, content])
+  }, [sessionId, target, loaded, content])
 
   return null
 }

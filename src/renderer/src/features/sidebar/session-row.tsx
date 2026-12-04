@@ -1,4 +1,13 @@
-import { memo, useEffect, useMemo, useRef, useState, type SyntheticEvent } from 'react'
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+  type SyntheticEvent,
+} from 'react'
 import {
   ArrowDown01Icon,
   ArrowRight01Icon,
@@ -9,8 +18,13 @@ import {
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
+import type { SessionSummary } from '@shared/agent-host'
+import { botSessionTitle } from '@shared/bots'
+import { subagentRunning } from '@shared/session-groups'
 import { pinSession } from '@renderer/app/actions'
+import { emitAppEvent } from '@renderer/app/events'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -24,9 +38,16 @@ import {
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { backTime } from '@renderer/lib/format'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { awayHosts, isAway, sidebarHosts, useOtherHost } from '@renderer/stores/hosts'
+import {
+  awayHosts,
+  isAway,
+  sidebarHosts,
+  useLocalHostLabel,
+  useOtherHost,
+} from '@renderer/stores/hosts'
 import { sessionDirectoryTag } from '@renderer/stores/project-repos'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -49,12 +70,14 @@ import {
   useSessionDragStore,
 } from '@renderer/features/split/session-drag-model'
 import { allPanes, paneWithSession } from '@renderer/features/split/layout'
-import { openSession, useViewStore } from '@renderer/stores/view'
+import { useBotsStore } from '@renderer/stores/bots'
+import { openBot, openSession, useViewStore } from '@renderer/stores/view'
+import { firstWaiting } from '@renderer/features/session/waiting-card'
 import { RenameHints } from './rename-hints'
 import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
 import { badgeInUse } from './row-badges'
-import { rowStatus } from './row-status'
+import { hasSessionIndicator, rowStatus } from './row-status'
 import { cacheGone, useGoneLabel, useSessionCache } from './session-cache'
 import { SessionCard } from './session-card'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
@@ -65,6 +88,7 @@ import {
   SessionTitleField,
 } from './session-menu'
 import { runSessionMenuAccelerator } from './session-menu-model'
+import { sessionPullRequests } from './session-prs'
 import { WorktreeRowMark } from '@renderer/features/session/worktree/worktree-tag'
 import { PrBadge } from './pr-badge'
 import { IssueBadge } from '@renderer/features/git/flow-chips'
@@ -72,7 +96,7 @@ import { BoardRowMark } from '@renderer/features/task-board/status'
 import { onBoard } from '@shared/session-board'
 import { useEntry } from '@renderer/lib/features'
 import { SubagentBadge } from './subagent-badge'
-import { cancelOutputsPrefetch, prefetchOutputsSoon } from './use-outputs'
+import { useHoverOutputsPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
 import { moveRow } from './row-drag'
 import { WaitingMark } from './waiting-mark'
@@ -85,6 +109,16 @@ import { QuickAllowTools, type QuickAllowRoom } from './quick-allow'
 export const ROW_PAD = 6
 export const INDENT_PAD = 30
 export const NESTED_STEP = 22
+
+// Window to swallow the synthesized click WebKit/mobile browsers emit after touch long-press opens
+// the row context menu.
+const TOUCH_LONG_PRESS_CLICK_SUPPRESS_MS = 800
+
+// Bitmask slots tracking which badge popups on a row are currently open so switching between badges
+// never drops `data-badge-open`.
+const BADGE_WORKTREE = 1
+const BADGE_PR = 2
+const BADGE_SUBAGENT = 4
 
 /**
  * Huli: whether an event happened on the row itself. The popups of its marks (the sub-agents', a
@@ -102,10 +136,16 @@ interface SessionRowProps {
   showHost?: boolean
   /** Secondary context line under the title (such as project and host in the Activity view). */
   context?: string
+  /** Optional sibling controls rendered below the row button inside the list item (never nested inside the button). */
+  footer?: ReactNode
+  /** Optional hook run after opening a session from this row or one of its nested sub-sessions. */
+  onOpen?: (summary: SessionSummary) => void
   /** In a project's folder, so the row lines up with the folder's name. */
   indent?: boolean
   /** A sub-session's place under its parent, which the tree line follows. */
   branch?: 'middle' | 'last'
+  /** A Bot's session shows as the Bot's, its avatar and "Dev · title", in a list across Bots. */
+  asBot?: boolean
 }
 
 /** Whether the list's Tab stop is this row or one of its sub-sessions'. */
@@ -120,8 +160,11 @@ const sameRow = (a: SessionRowProps, b: SessionRowProps): boolean =>
   a.node === b.node &&
   a.showHost === b.showHost &&
   a.context === b.context &&
+  a.footer === b.footer &&
+  a.onOpen === b.onOpen &&
   a.indent === b.indent &&
   a.branch === b.branch &&
+  a.asBot === b.asBot &&
   (a.tabStopId === b.tabStopId ||
     (!holdsStop(a.node, a.tabStopId) && !holdsStop(b.node, b.tabStopId)))
 
@@ -130,8 +173,11 @@ export const SessionRow = memo(function SessionRow({
   tabStopId,
   showHost = false,
   context,
+  footer,
+  onOpen,
   indent = false,
   branch,
+  asBot = false,
 }: SessionRowProps) {
   const { t } = useTranslation('sidebar')
   const { summary, children } = node
@@ -139,15 +185,18 @@ export const SessionRow = memo(function SessionRow({
   const otherHost = useOtherHost(hostId)
   // What an offline host's session last said is not known to hold, so it shows no state.
   const away = isAway(otherHost?.connection ?? null)
-  const hostName = hostId === null ? t('hosts.thisComputer') : (otherHost?.name ?? '')
-  // A sub-agent has no row, so its parent's stands for it while it shows. Whether this row is the
-  // one shown, not which is: that would render every row when another one opens.
+  const localHostName = useLocalHostLabel(t('hosts.thisComputer'))
+  const hostName = hostId === null ? localHostName : (otherHost?.name ?? '')
+  // A sub-agent has no row, so its parent's stands for it while it shows. Selecting a boolean
+  // directly avoids re-rendering every sidebar row whenever the active session changes.
   const current = useViewStore((s) => {
-    const shownId = s.main.kind === 'session' && !s.settings.open ? s.main.sessionId : null
-    return (
-      shownId !== null &&
-      (shownId === summary.id || node.subagents.some((agent) => agent.id === shownId))
-    )
+    if (s.settings.open) return false
+    if (summary.origin === 'bot_main' && summary.bot?.botId) {
+      return s.main.kind === 'bot' && s.main.botId === summary.bot.botId
+    }
+    if (s.main.kind !== 'session') return false
+    const shownId = s.main.sessionId
+    return shownId === summary.id || node.subagents.some((agent) => agent.id === shownId)
   })
   // The rows of the other panes in view take the current row's fill as well.
   const inSplit = useViewStore(
@@ -190,7 +239,11 @@ export const SessionRow = memo(function SessionRow({
   const [deleting, setDeleting] = useState<boolean | null>(null)
   const variants = useMemo(() => rowVariants(summary.id), [summary.id])
   const [moreOpen, setMoreOpen] = useState(false)
+  const [moreMounted, setMoreMounted] = useState(false)
+  if (moreOpen && !moreMounted) setMoreMounted(true)
   const [menuOpen, setMenuOpen] = useState(false)
+  const [menuMounted, setMenuMounted] = useState(false)
+  if (menuOpen && !menuMounted) setMenuMounted(true)
   const [cardOpen, setCardOpen] = useState(false)
   const [allowRoom, setAllowRoom] = useState<QuickAllowRoom | null>(null)
   const [allowOpen, setAllowOpen] = useState(false)
@@ -198,6 +251,34 @@ export const SessionRow = memo(function SessionRow({
   const boardMark = useEntry('sidebar.boardMark')
   const [cardMounted, setCardMounted] = useState(false)
   if (cardOpen && !cardMounted) setCardMounted(true)
+  const [badgeMask, setBadgeMask] = useState(0)
+  const setBadgeOpen = useCallback((bit: number, open: boolean) => {
+    setBadgeMask((prev) => (open ? prev | bit : prev & ~bit))
+  }, [])
+  const outputsPrefetch = useHoverOutputsPrefetch(summary)
+  const touchingRef = useRef(false)
+  const suppressClickUntilRef = useRef(0)
+
+  // Dismiss any open row menu portal when the narrow sidebar drawer closes or main navigation
+  // changes so stale menus never linger over the active session.
+  useEffect(() => {
+    if (!menuOpen && !moreOpen) return
+    return useViewStore.subscribe((state, previous) => {
+      if ((!state.sidebarDrawer && previous.sidebarDrawer) || state.main !== previous.main) {
+        setMenuOpen(false)
+        setMoreOpen(false)
+        setCardOpen(false)
+      }
+    })
+  }, [menuOpen, moreOpen])
+
+  const handleContextOpenChange = (open: boolean, details?: { event?: Event }) => {
+    if (open) outputsPrefetch.cancel()
+    if (open && (details?.event?.type?.startsWith('touch') || touchingRef.current)) {
+      suppressClickUntilRef.current = performance.now() + TOUCH_LONG_PRESS_CLICK_SUPPRESS_MS
+    }
+    setMenuOpen(open)
+  }
   const row = useRef<HTMLDivElement>(null)
   const rename = useRenaming(() => row.current?.querySelector<HTMLElement>('[data-sidebar-row]'))
   const drag = useSessionDragSource(summary.id, rename.renaming)
@@ -214,8 +295,12 @@ export const SessionRow = memo(function SessionRow({
   // Huli: 一键允许 (quick-allow.tsx) for what waits here or, on a parent, in its sub-sessions.
   // Only such a row mounts it, so an idle row reads and subscribes to nothing for it.
   const allowing = !away && node.permissionCount > 0
+  const owner = useBotsStore((s) => (asBot && summary.bot ? s.byId[summary.bot.botId] : undefined))
+  const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[summary.id]))
   // Huli: a manager's worker shows the task its manager gave it.
-  const title = summary.worker?.title || sessionTitle(summary)
+  const title = asBot
+    ? botSessionTitle(summary.bot, sessionTitle(summary), owner?.name)
+    : summary.worker?.title || sessionTitle(summary)
   const ownerProject = useProjectsStore((s) =>
     summary.scratch ? undefined : findProjectForSession(s.projects, summary),
   )
@@ -223,6 +308,34 @@ export const SessionRow = memo(function SessionRow({
     () => (context ? null : sessionDirectoryTag(summary, ownerProject)),
     [context, summary, ownerProject],
   )
+  const hasWorktreeBadge = Boolean(summary.worktree)
+  const hasPrBadge = useMemo(() => sessionPullRequests(summary).length > 0, [summary])
+  const hasSubagentBadge = useViewStore(
+    (s) =>
+      !away &&
+      node.subagents.length > 0 &&
+      (s.showFinishedSubagents || node.subagents.some(subagentRunning)),
+  )
+  // Huli: the issue, board and muted marks are badges as well.
+  const showIssue = Boolean(summary.issue) && issueBadge
+  const showBoard = Boolean(summary.board) && boardMark && onBoard(summary)
+  const hasBadges =
+    hasWorktreeBadge ||
+    hasPrBadge ||
+    hasSubagentBadge ||
+    showIssue ||
+    showBoard ||
+    Boolean(summary.muted)
+  const activeBadgeBits =
+    (hasWorktreeBadge ? BADGE_WORKTREE : 0) |
+    (hasPrBadge ? BADGE_PR : 0) |
+    (hasSubagentBadge ? BADGE_SUBAGENT : 0)
+  const badgeOpen = (badgeMask & activeBadgeBits) !== 0
+  const hasEndContent =
+    Boolean(summary.snooze) ||
+    Boolean(dirTag) ||
+    Boolean(showHost && hostName) ||
+    (!away && hasSessionIndicator(status, expiring))
 
   // Mod-click and Shift-click pick rows for a menu that acts on all of them; a plain click opens
   // the session and lets go of the picked ones.
@@ -263,7 +376,11 @@ export const SessionRow = memo(function SessionRow({
       <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
     </span>
   )
-  const mark = (
+  const mark = owner ? (
+    <span className="ui-as-chat-row__logo relative">
+      <BotAvatar avatar={owner.avatar} name={owner.name} botId={owner.id} size={14} />
+    </span>
+  ) : (
     <span className="ui-as-chat-row__logo relative">
       <AgentMark
         agent={summary.agentId}
@@ -280,11 +397,22 @@ export const SessionRow = memo(function SessionRow({
   const rowBody = (
     <RowBody>
       {mark}
-      <span className="ui-as-side__text" dir="auto">
-        {/* Huli: a manager's worker leads with its roster name; a manager says it is one. */}
-        {summary.worker && <span className="text-(--faint)">{summary.worker.name} · </span>}
-        {title}
-      </span>
+      {regeneratingTitle ? (
+        <span
+          data-regenerating-title=""
+          aria-live="polite"
+          className="flex min-w-0 flex-1 items-center gap-1.5 text-tertiary"
+        >
+          <TurnDots phase="working" className="size-3 shrink-0" />
+          <span className="min-w-0 truncate">{t('row.regeneratingTitle')}</span>
+        </span>
+      ) : (
+        <span className="ui-as-side__text" dir="auto">
+          {/* Huli: a manager's worker leads with its roster name; a manager says it is one. */}
+          {summary.worker && <span className="text-(--faint)">{summary.worker.name} · </span>}
+          {title}
+        </span>
+      )}
       {summary.manager && (
         <span
           aria-label={t('row.manager')}
@@ -295,14 +423,22 @@ export const SessionRow = memo(function SessionRow({
         </span>
       )}
       {summary.worktree && (
-        <WorktreeRowMark worktree={summary.worktree} onOpen={() => setCardOpen(false)} />
+        <WorktreeRowMark
+          worktree={summary.worktree}
+          onOpen={() => setCardOpen(false)}
+          onPopupOpenChange={(open) => setBadgeOpen(BADGE_WORKTREE, open)}
+        />
       )}
-      {summary.issue && issueBadge && (
-        <IssueBadge issue={summary.issue} onEnter={() => setCardOpen(false)} />
+      {hasPrBadge && (
+        <PrBadge
+          summary={summary}
+          onOpen={() => setCardOpen(false)}
+          onPopupOpenChange={(open) => setBadgeOpen(BADGE_PR, open)}
+        />
       )}
-      <PrBadge summary={summary} onOpen={() => setCardOpen(false)} />
-      {summary.board && boardMark && onBoard(summary) && (
-        <BoardRowMark status={summary.board.status} onEnter={() => setCardOpen(false)} />
+      {showIssue && <IssueBadge issue={summary.issue!} onEnter={() => setCardOpen(false)} />}
+      {showBoard && (
+        <BoardRowMark status={summary.board!.status} onEnter={() => setCardOpen(false)} />
       )}
       {/* Huli: 静音通知. */}
       {summary.muted && (
@@ -324,14 +460,15 @@ export const SessionRow = memo(function SessionRow({
         </span>
       )}
       {gone && <span className="sr-only">{gone}</span>}
-      {node.subagents.length > 0 && !away && (
+      {hasSubagentBadge && (
         <SubagentBadge
           parent={summary}
           subagents={node.subagents}
           onOpen={() => setCardOpen(false)}
+          onPopupOpenChange={(open) => setBadgeOpen(BADGE_SUBAGENT, open)}
         />
       )}
-      <RowEnd>
+      <RowEnd empty={!hasEndContent}>
         {/* Huli: when a snoozed session comes back (会话整理). */}
         {summary.snooze && (
           <span
@@ -383,9 +520,49 @@ export const SessionRow = memo(function SessionRow({
       aria-current={current ? 'page' : undefined}
       aria-expanded={hasChildren ? expanded : undefined}
       data-multi-selected={marked ? '' : undefined}
+      onTouchStart={() => {
+        touchingRef.current = true
+        suppressClickUntilRef.current = 0
+      }}
+      onTouchEnd={() => {
+        touchingRef.current = false
+      }}
+      onTouchCancel={() => {
+        touchingRef.current = false
+      }}
+      onPointerDown={(event) => {
+        outputsPrefetch.cancel()
+        if (event.pointerType === 'mouse') suppressClickUntilRef.current = 0
+      }}
       onClick={(event) => {
         if (!fromRow(event)) return
-        if (!pick(event)) openSession(summary.id, summary.projectPath)
+        outputsPrefetch.cancel()
+        if (
+          suppressClickUntilRef.current > 0 &&
+          performance.now() <= suppressClickUntilRef.current
+        ) {
+          suppressClickUntilRef.current = 0
+          event.preventDefault()
+          event.stopPropagation()
+          return
+        }
+        suppressClickUntilRef.current = 0
+        if (pick(event)) return
+        setMenuOpen(false)
+        setMoreOpen(false)
+        setCardOpen(false)
+        if (summary.origin === 'bot_main' && summary.bot?.botId) {
+          openBot(summary.bot.botId)
+          const waitingId = firstWaiting(summary.id)
+          if (waitingId) {
+            requestAnimationFrame(() =>
+              emitAppEvent({ kind: 'reveal-entry', sessionId: summary.id, entryId: waitingId }),
+            )
+          }
+        } else {
+          openSession(summary.id, summary.projectPath)
+        }
+        onOpen?.(summary)
       }}
       onDoubleClick={(event) => fromRow(event) && rename.start()}
       onKeyDown={(event) => {
@@ -452,7 +629,7 @@ export const SessionRow = memo(function SessionRow({
   )
 
   const menuItems =
-    menuOpen || moreOpen ? (
+    menuMounted || moreMounted ? (
       picked ? (
         <MultiSessionMenuItems ids={picked} onDelete={() => setDeleting(true)} />
       ) : (
@@ -481,6 +658,9 @@ export const SessionRow = memo(function SessionRow({
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || (allowing && allowOpen) || undefined}
         data-quick-allow={(allowing && allowRoom) || undefined}
+        data-has-tools={!rename.renaming ? '' : undefined}
+        data-has-badges={hasBadges ? '' : undefined}
+        data-badge-open={badgeOpen ? '' : undefined}
       >
         {branch && <TreeLine last={branch === 'last'} left={base + 7} />}
         {rename.renaming ? (
@@ -503,8 +683,12 @@ export const SessionRow = memo(function SessionRow({
         ) : (
           <>
             <ContextMenu
-              onOpenChange={setMenuOpen}
-              onOpenChangeComplete={rename.menu.onOpenChangeComplete}
+              open={menuOpen}
+              onOpenChange={handleContextOpenChange}
+              onOpenChangeComplete={(open) => {
+                if (!open) setMenuMounted(false)
+                rename.menu.onOpenChangeComplete(open)
+              }}
             >
               {/* A trigger's render must take its props, so the card's Root wraps the menu trigger. */}
               <HoverCard
@@ -516,39 +700,45 @@ export const SessionRow = memo(function SessionRow({
                     details.cancel()
                     return
                   }
+                  if (open) outputsPrefetch.cancel()
                   setCardOpen(open && !badgeInUse(row.current))
+                }}
+                onOpenChangeComplete={(open) => {
+                  if (!open) setCardMounted(false)
                 }}
               >
                 <HoverCardTrigger
                   delay={600}
                   closeDelay={150}
-                  onPointerEnter={() => prefetchOutputsSoon(summary)}
-                  onPointerLeave={() => cancelOutputsPrefetch(summary.id)}
+                  onPointerEnter={outputsPrefetch.onPointerEnter}
+                  onPointerLeave={outputsPrefetch.onPointerLeave}
                   render={<ContextMenuTrigger render={button} />}
                 />
-                <HoverCardContent
-                  side="right"
-                  align="start"
-                  sideOffset={10}
-                  alignOffset={-4}
-                  className="w-[340px] p-0"
-                >
-                  {cardMounted && (
+                {cardMounted && (
+                  <HoverCardContent
+                    side="right"
+                    align="start"
+                    sideOffset={10}
+                    alignOffset={-4}
+                    className="w-[340px] p-0"
+                  >
                     <SessionCard
                       summary={summary}
                       cache={cache}
                       status={status}
                       onOpen={() => setCardOpen(false)}
                     />
-                  )}
-                </HoverCardContent>
+                  </HoverCardContent>
+                )}
               </HoverCard>
-              <ContextMenuContent
-                finalFocus={rename.menu.finalFocus}
-                onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
-              >
-                {menuItems}
-              </ContextMenuContent>
+              {menuMounted && (
+                <ContextMenuContent
+                  finalFocus={rename.menu.finalFocus}
+                  onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
+                >
+                  {menuItems}
+                </ContextMenuContent>
+              )}
             </ContextMenu>
             {/* App Shell's row tools: the More menu and the pin, shown on hover. */}
             <span className="ui-as-chat-row__tools">
@@ -564,8 +754,14 @@ export const SessionRow = memo(function SessionRow({
               )}
               <DropdownMenu
                 open={moreOpen}
-                onOpenChange={setMoreOpen}
-                onOpenChangeComplete={rename.menu.onOpenChangeComplete}
+                onOpenChange={(open) => {
+                  if (open) outputsPrefetch.cancel()
+                  setMoreOpen(open)
+                }}
+                onOpenChangeComplete={(open) => {
+                  if (!open) setMoreMounted(false)
+                  rename.menu.onOpenChangeComplete(open)
+                }}
               >
                 <DropdownMenuTrigger
                   render={
@@ -580,13 +776,15 @@ export const SessionRow = memo(function SessionRow({
                 >
                   <Glyph icon={MoreHorizontalIcon} size={15} />
                 </DropdownMenuTrigger>
-                <DropdownMenuContent
-                  align="start"
-                  finalFocus={rename.menu.finalFocus}
-                  onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
-                >
-                  {menuItems}
-                </DropdownMenuContent>
+                {moreMounted && (
+                  <DropdownMenuContent
+                    align="start"
+                    finalFocus={rename.menu.finalFocus}
+                    onKeyDown={(event) => runSessionMenuAccelerator(event, isMac)}
+                  >
+                    {menuItems}
+                  </DropdownMenuContent>
+                )}
               </DropdownMenu>
               {/* Pinning is also in the More menu, so the wait takes the pin's place, and so
                   does a parent's 全部允许 for its sub-sessions. */}
@@ -610,6 +808,7 @@ export const SessionRow = memo(function SessionRow({
           </>
         )}
       </div>
+      {footer}
       {expanded && (
         <ul className="flex flex-col">
           <AnimatePresence initial={false}>
@@ -618,6 +817,7 @@ export const SessionRow = memo(function SessionRow({
                 key={child.summary.id}
                 node={child}
                 tabStopId={tabStopId}
+                onOpen={onOpen}
                 indent={indent}
                 branch={i === children.length - 1 ? 'last' : 'middle'}
               />

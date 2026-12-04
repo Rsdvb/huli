@@ -10,7 +10,9 @@ import {
 import { Popover } from '@base-ui/react/popover'
 import { useTranslation } from 'react-i18next'
 import { isSkillCommand, type SlashCommand } from '@shared/thread'
+import { emitAppEvent } from '@renderer/app/events'
 import { foldersOf } from '@renderer/features/session/composer/mentions'
+import { usePane } from '@renderer/features/split/pane-context'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import type { DraftAttachment } from '@renderer/stores/attachments'
@@ -35,10 +37,15 @@ import { newSessionPanel, openBot } from '@renderer/stores/view'
 import { openViewer } from '@renderer/stores/viewer'
 import { openAttachmentPath } from '../attachments/open-attachment'
 import { draftKey } from '../media/viewer-items'
+import {
+  FILE_HOVER_CLOSE_DELAY_MS,
+  FILE_HOVER_POPUP_SIZE,
+} from '@renderer/features/files/file-hover-model'
 import { ChipPreview } from './chip-preview'
 import { removeAttachment } from './attachments'
 import { ChipView } from './chip-view'
 import { isSurfaceMention, mentionResolver, type BotMentionRef, type Chip } from './chips'
+import { draftQuotes, useDraftQuotes } from './draft-quotes'
 import { useMentionSurfaces } from './mention-surfaces'
 import { useDraftMentions } from './plugin-mentions'
 import type { ComposerEditorHandle } from './editor'
@@ -58,17 +65,32 @@ const NO_KEYS: ReadonlySet<string> = new Set()
 const POPUP =
   'origin-(--transform-origin) rounded-xl bg-popover text-popover-foreground shadow-menu outline-none animation-duration-100 data-open:animate-in data-open:fade-in-0 data-open:zoom-in-95 data-closed:animate-out data-closed:fade-out-0 data-closed:zoom-out-95 motion-reduce:animate-none'
 
+interface ProjectMentionSets {
+  files: ReadonlySet<string>
+  folders: ReadonlySet<string>
+}
+
+const NO_FOLDERS: readonly string[] = []
+
 /** A project's files and folders as sets, made once per listing. */
 const projectSets = new WeakMap<
   readonly string[],
-  { files: ReadonlySet<string>; folders: ReadonlySet<string> }
+  WeakMap<readonly string[], { known: ReadonlySet<string>; sets: ProjectMentionSets }>
 >()
-export function projectOf(paths: readonly string[], known: ReadonlySet<string>) {
-  let sets = projectSets.get(paths)
-  if (!sets) {
-    sets = { files: known, folders: new Set(foldersOf(paths)) }
-    projectSets.set(paths, sets)
+export function projectOf(
+  paths: readonly string[],
+  known: ReadonlySet<string>,
+  folders: readonly string[] = NO_FOLDERS,
+): ProjectMentionSets {
+  let byFolders = projectSets.get(paths)
+  const hit = byFolders?.get(folders)
+  if (hit && hit.known === known) return hit.sets
+  const sets: ProjectMentionSets = { files: known, folders: new Set(foldersOf(paths, folders)) }
+  if (!byFolders) {
+    byFolders = new WeakMap()
+    projectSets.set(paths, byFolders)
   }
+  byFolders.set(folders, { known, sets })
   return sets
 }
 
@@ -107,6 +129,7 @@ export function usePromptChips({
   popoverOpen: boolean
 }) {
   const { t } = useTranslation('composer')
+  const paneId = usePane()?.paneId ?? null
   const files = useFilesStore((s) => (projectPath ? s.byProject[projectPath] : undefined))
   const projects = useProjectsStore((s) => s.projects)
   const ownerProject = useMemo(
@@ -147,10 +170,11 @@ export function usePromptChips({
   useEffect(() => {
     if (projectPath && mentions) ensureFiles(projectPath)
   }, [projectPath, mentions])
-  const project = files ? projectOf(files.paths, files.known) : null
+  const project = files ? projectOf(files.paths, files.known, files.folders) : null
   const panel = sessionId ?? (projectPath ? newSessionPanel(projectPath) : null)
   const surfaces = useMentionSurfaces(panel)
   const plugins = useDraftMentions(draft)
+  const quotes = useDraftQuotes(draft)
   const botsById = useBotsStore((s) => s.byId)
   const bots = useMemo<BotMentionRef[]>(
     () =>
@@ -167,6 +191,13 @@ export function usePromptChips({
     () => mentionResolver(attachments, project, surfaces, plugins, bots),
     [attachments, project, surfaces, plugins, bots],
   )
+  const resolveQuote = useMemo(
+    () => (id: string) =>
+      quotes.find((item) => item.id === id) ??
+      draftQuotes(draft).find((item) => item.id === id) ??
+      null,
+    [draft, quotes],
+  )
   const exclusiveNames = useMemo(
     () => commands.filter((c) => !isSkillCommand(c)).map((c) => c.name),
     [commands],
@@ -176,8 +207,10 @@ export function usePromptChips({
   // The preview belongs to the text it was opened on: an edit can take its chip away.
   const [hover, setHover] = useState<{ chip: Chip; element: HTMLElement } | null>(null)
   const hoverTimer = useRef<number | undefined>(undefined)
+  const closeTimer = useRef<number | undefined>(undefined)
   const onHover = (chip: Chip | null, element: HTMLElement | null) => {
     window.clearTimeout(hoverTimer.current)
+    window.clearTimeout(closeTimer.current)
     if (
       !chip ||
       !element ||
@@ -185,7 +218,7 @@ export function usePromptChips({
       chip.kind === 'plugin' ||
       isSurfaceMention(chip.kind)
     ) {
-      setHover(null)
+      closeTimer.current = window.setTimeout(() => setHover(null), FILE_HOVER_CLOSE_DELAY_MS)
       return
     }
     const at = source.text
@@ -196,7 +229,13 @@ export function usePromptChips({
       hover ? 0 : PREVIEW_DELAY,
     )
   }
-  useEffect(() => () => window.clearTimeout(hoverTimer.current), [])
+  useEffect(
+    () => () => {
+      window.clearTimeout(hoverTimer.current)
+      window.clearTimeout(closeTimer.current)
+    },
+    [],
+  )
 
   const [pasted, setPasted] = useState<{ from: number; to: number } | null>(null)
   // An edit closes the preview and ends "Pasted as a link".
@@ -225,6 +264,20 @@ export function usePromptChips({
   const open = (chip: Chip) => {
     setHover(null)
     if (chip.kind === 'command' || chip.kind === 'skill') return
+    if (chip.kind === 'quote') {
+      if (sessionId && chip.quote.entryId) {
+        emitAppEvent({
+          kind: 'reveal-passage',
+          sessionId,
+          paneId,
+          entryId: chip.quote.entryId,
+          start: chip.quote.start ?? 0,
+          end: chip.quote.end ?? 0,
+          passage: chip.quote.text,
+        })
+      }
+      return
+    }
     if (chip.kind === 'bot') {
       if (chip.bot) openBot(chip.bot.id)
       return
@@ -287,6 +340,7 @@ export function usePromptChips({
       commands: exclusiveNames,
       skills: skillNames,
       resolve,
+      resolveQuote,
       githubRepo,
       githubRepos,
       onHover: (chip, element) => handlers.current.onHover(chip, element),
@@ -298,7 +352,17 @@ export function usePromptChips({
       projectPath,
       hostId,
     }),
-    [exclusiveNames, skillNames, resolve, githubRepo, githubRepos, pasted, projectPath, hostId],
+    [
+      exclusiveNames,
+      skillNames,
+      resolve,
+      resolveQuote,
+      githubRepo,
+      githubRepos,
+      pasted,
+      projectPath,
+      hostId,
+    ],
   )
 
   const keyDown = (event: KeyboardEvent): boolean => {
@@ -348,6 +412,12 @@ export function usePromptChips({
   const pastedBoundary = resolveHoverCollisionBoundary(null, contextBoundary, anchor.current)
   const collisionPadding = hoverCollisionPadding()
 
+  const scrollableFileHover =
+    !!hover &&
+    (hover.chip.kind === 'file' || hover.chip.kind === 'folder' || hover.chip.kind === 'image')
+  const interactiveQuoteHover = !!hover && hover.chip.kind === 'quote'
+  const interactiveHover = scrollableFileHover || interactiveQuoteHover
+
   const overlays: ReactNode = (
     <>
       {links.dialog}
@@ -361,15 +431,36 @@ export function usePromptChips({
             collisionBoundary={hoverBoundary}
             collisionPadding={collisionPadding}
             collisionAvoidance={HOVER_COLLISION_AVOIDANCE}
-            className="pointer-events-none isolate z-(--layer-menu) outline-none"
+            className={cn(
+              'isolate z-(--layer-menu) outline-none',
+              !interactiveHover && 'pointer-events-none',
+            )}
           >
             <Popover.Popup
               data-overlay-layer=""
               initialFocus={false}
               finalFocus={false}
+              onPointerEnter={
+                interactiveHover ? () => window.clearTimeout(closeTimer.current) : undefined
+              }
+              onPointerLeave={
+                interactiveHover
+                  ? () => {
+                      window.clearTimeout(closeTimer.current)
+                      closeTimer.current = window.setTimeout(
+                        () => setHover(null),
+                        FILE_HOVER_CLOSE_DELAY_MS,
+                      )
+                    }
+                  : undefined
+              }
               className={cn(
                 POPUP,
-                'pointer-events-none max-w-[min(var(--available-width,100vw),calc(100vw-24px))] overflow-hidden',
+                scrollableFileHover
+                  ? cn('flex flex-col overflow-hidden p-0', FILE_HOVER_POPUP_SIZE)
+                  : interactiveQuoteHover
+                    ? 'max-w-[min(var(--available-width,100vw),calc(100vw-24px))] overflow-hidden'
+                    : 'pointer-events-none max-w-[min(var(--available-width,100vw),calc(100vw-24px))] overflow-hidden',
               )}
             >
               {hover && (
@@ -380,9 +471,11 @@ export function usePromptChips({
                   )}
                   commands={commands}
                   agentName={agentName}
+                  sessionId={sessionId}
                   projectPath={projectPath}
                   hostId={hostId}
                   inSession={!!sessionId && !isWeb}
+                  onOpen={() => open(hover.chip)}
                 />
               )}
             </Popover.Popup>

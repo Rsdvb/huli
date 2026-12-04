@@ -49,6 +49,9 @@ export function ShellBlock({
   output,
   status,
   exitCode,
+  full = false,
+  fullKey,
+  forceOpenNonce = 0,
 }: {
   sessionId: string
   projectPath: string
@@ -57,10 +60,25 @@ export function ShellBlock({
   status: ToolEntry['status']
   /** Huli: the exit code the agent reported apart from the output. */
   exitCode?: number
+  full?: boolean
+  fullKey?: string
+  forceOpenNonce?: number
 }) {
   const { t } = useTranslation('session')
   const labels = useToolCallLabels()
-  const [all, setAll] = useState(false)
+  const [all, setAll] = useState(full || forceOpenNonce > 0)
+  const [seenKey, setSeenKey] = useState(fullKey)
+  const [seenFull, setSeenFull] = useState(full)
+  const [seenForce, setSeenForce] = useState(forceOpenNonce)
+  if (fullKey !== seenKey || full !== seenFull) {
+    setSeenKey(fullKey)
+    setSeenFull(full)
+    setAll(full || forceOpenNonce > 0)
+  }
+  if (forceOpenNonce !== seenForce) {
+    setSeenForce(forceOpenNonce)
+    if (forceOpenNonce > 0) setAll(true)
+  }
   const agentId = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
   const harness = agentId && isAgentId(agentId) ? harnessOf(agentId) : null
   const exit = useMemo(() => {
@@ -83,8 +101,16 @@ export function ShellBlock({
     <div data-selectable="" className="ks-shell">
       {whole && (
         <ToolCallSection label={t('toolCall.section.command')} copy={command} labels={labels}>
-          <Clamp maxHeight={COMMAND_MAX_HEIGHT} more={t('tool.showAll')}>
-            <pre className="ks-shell-command">{command}</pre>
+          <Clamp
+            maxHeight={COMMAND_MAX_HEIGHT}
+            more={t('tool.showAll')}
+            defaultOpen={full}
+            resetKey={fullKey}
+            forceOpenNonce={forceOpenNonce}
+          >
+            <pre className="ks-shell-command" data-search-body="">
+              {command}
+            </pre>
           </Clamp>
         </ToolCallSection>
       )}
@@ -127,13 +153,13 @@ export function ShellBlock({
               {all && earlier > 0 && (
                 <div className="ks-fold-in">
                   <div>
-                    <pre>
+                    <pre data-search-body="">
                       <Printed text={earlierText} />
                     </pre>
                   </div>
                 </div>
               )}
-              <pre>
+              <pre data-search-body="">
                 <Printed text={shown} />
               </pre>
             </div>

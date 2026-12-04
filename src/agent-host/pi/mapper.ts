@@ -4,6 +4,7 @@
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
+import type { LastRequest } from '@shared/model-requests'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import type { Platform } from '@shared/platform'
 import {
@@ -50,6 +51,7 @@ import type {
   PiUiRequest,
   PiUsage,
 } from './protocol'
+import { nonNegInt, nonNegNum, parsePiTimes } from './usage'
 
 /** A running command's output reaches the thread at most this often. */
 const OUTPUT_EVERY_MS = 150
@@ -327,19 +329,45 @@ function resultContent(
 /** A reply's tokens in Kettu's totals, which count cached input apart from `input` as pi does. */
 export function tokenTotals(usage: PiUsage | undefined): TokenTotals | null {
   if (!usage) return null
+  const input = nonNegInt(usage.input) ?? 0
+  const output = nonNegInt(usage.output) ?? 0
+  const cacheRead = nonNegInt(usage.cacheRead)
+  const cacheWrite = nonNegInt(usage.cacheWrite)
+  const thought = nonNegInt(usage.reasoning)
   // pi takes some providers' own total and reports 0 when one leaves it out.
-  const total =
-    usage.totalTokens > 0
-      ? usage.totalTokens
-      : usage.input + usage.output + usage.cacheRead + usage.cacheWrite
+  const rawTotal = nonNegInt(usage.totalTokens) ?? 0
+  const total = rawTotal > 0 ? rawTotal : input + output + (cacheRead ?? 0) + (cacheWrite ?? 0)
   if (!(total > 0)) return null
   return {
     total,
-    input: usage.input,
-    output: usage.output,
-    thought: usage.reasoning ?? null,
-    cacheRead: usage.cacheRead,
-    cacheWrite: usage.cacheWrite,
+    input,
+    output,
+    thought,
+    cacheRead,
+    cacheWrite,
+  }
+}
+
+/**
+ * Builds the `LastRequest` cache and token summary for a completed Pi assistant message,
+ * or null when the message was aborted, errored, or reported no usable token counts.
+ */
+export function piLastRequest(
+  message: PiMessage,
+  at: number,
+  ms: number | null,
+): LastRequest | null {
+  if (message.stopReason === 'aborted' || message.stopReason === 'error') return null
+  const usage = message.usage
+  const tokens = tokenTotals(usage)
+  if (!tokens || !usage) return null
+  return {
+    at,
+    input: nonNegInt(usage.input),
+    cacheRead: nonNegInt(usage.cacheRead),
+    cacheWrite: nonNegInt(usage.cacheWrite),
+    output: tokens.output,
+    ms,
   }
 }
 
@@ -378,6 +406,7 @@ export class SessionMapper {
   private contextWindow: number | null = null
   private compaction: string | null = null
   private compactions = 0
+  private compactedPending = false
 
   constructor(private readonly cwd: string) {}
 
@@ -624,13 +653,26 @@ export class SessionMapper {
     const usage = message.usage
     const tokens = tokenTotals(usage)
     if (!tokens || !usage) return
-    this.used(ctx, out, tokens.total, usage)
+    this.used(ctx, out, tokens.total, tokens)
     if (ctx.cancelling || message.stopReason === 'aborted' || message.stopReason === 'error') return
     const sentAt = latestTime(reply.startedAt, ctx.thread.session.turnStartedAt)
-    const sample = timeRequest(usage.output, sentAt, reply.firstOutputAt, ctx.now)
+    const sample = timeRequest(tokens.output, sentAt, reply.firstOutputAt, ctx.now)
     const session = ctx.thread.session
     const speed = sample && addSpeedSample(session.speed, sample, session.turnStartedAt)
-    if (speed) out.patches.push({ op: 'session.update', changes: { speed } })
+    const duration = nonNegNum(message.durationMs)
+    const ms =
+      duration !== null
+        ? Math.round(duration)
+        : sentAt !== null && ctx.now >= sentAt
+          ? ctx.now - sentAt
+          : null
+    const lastRequest = piLastRequest(message, sentAt ?? ctx.now, ms)
+    if (speed || lastRequest) {
+      out.patches.push({
+        op: 'session.update',
+        changes: { ...(speed ? { speed } : {}), ...(lastRequest ? { lastRequest } : {}) },
+      })
+    }
   }
 
   /** A message's blocks as entries: its text and thoughts, and the calls it makes. */
@@ -681,7 +723,8 @@ export class SessionMapper {
     })
   }
 
-  private used(ctx: MapperContext, out: MapperOutput, used: number, usage: PiUsage): void {
+  private used(ctx: MapperContext, out: MapperOutput, used: number, tokens: TokenTotals): void {
+    this.compactedPending = false
     const previous = ctx.thread.session.usage
     const live = !ctx.replaying && !ctx.cancelling
     out.patches.push({
@@ -703,7 +746,7 @@ export class SessionMapper {
     if (live) {
       out.effects.push({
         kind: 'request',
-        cache: { read: usage.cacheRead, written: usage.cacheWrite },
+        cache: { read: tokens.cacheRead ?? 0, written: tokens.cacheWrite ?? 0 },
       })
     }
   }
@@ -716,7 +759,15 @@ export class SessionMapper {
     const context = stats.contextUsage
     if (!context || !(context.contextWindow > 0)) return null
     const previous = ctx.thread.session.usage
-    const used = typeof context.tokens === 'number' ? context.tokens : (previous?.used ?? 0)
+    if (typeof context.tokens === 'number') this.compactedPending = false
+    const pending =
+      typeof context.tokens !== 'number' &&
+      (this.compactedPending ||
+        previous?.pending === true ||
+        (previous !== null && previous.used > 0))
+    const used =
+      typeof context.tokens === 'number' ? context.tokens : pending ? 0 : (previous?.used ?? 0)
+    const cache = pending ? undefined : previous?.cache
     const cost =
       typeof stats.cost === 'number' && stats.cost > 0
         ? { amount: stats.cost, currency: 'USD' }
@@ -731,8 +782,10 @@ export class SessionMapper {
               size: context.contextWindow,
               cost,
               tokens: previous?.tokens ?? null,
-              ...(previous?.cache ? { cache: previous.cache } : {}),
+              ...(cache ? { cache } : {}),
+              ...(pending ? { pending: true } : {}),
             },
+            ...(pending ? { lastRequest: null } : {}),
           },
         },
       ],
@@ -923,9 +976,31 @@ export class SessionMapper {
     const existing = id ? ctx.thread.byId[id] : undefined
     if (existing?.kind === 'compaction') {
       out.patches.push({ op: 'entry.update', id: existing.id, changes: { status, summary } })
-      return
+    } else {
+      addEntry(ctx, out, { kind: 'compaction', id: `c:${ctx.nextId()}`, status, summary })
     }
-    addEntry(ctx, out, { kind: 'compaction', id: `c:${ctx.nextId()}`, status, summary })
+    if (status === 'completed') {
+      this.compactedPending = true
+      const previous = ctx.thread.session.usage
+      out.patches.push({
+        op: 'session.update',
+        changes: {
+          context: { key: '', breakdown: null, loading: false, error: null },
+          lastRequest: null,
+          ...(previous
+            ? {
+                usage: {
+                  used: 0,
+                  size: previous.size,
+                  cost: previous.cost,
+                  tokens: previous.tokens,
+                  pending: true,
+                },
+              }
+            : {}),
+        },
+      })
+    }
   }
 
   /** What an extension put into the conversation, when it means it to be seen. */
@@ -954,16 +1029,39 @@ export class SessionMapper {
     const out = output()
     switch (entry.type) {
       case 'message':
-        if (!entry.message || !this.stored(ctx, out, entry.message, entry.id)) return null
+        if (!entry.message || !this.stored(ctx, out, entry.message, entry.id, entry.timestamp)) {
+          return null
+        }
         break
-      case 'compaction':
+      case 'compaction': {
+        this.compactedPending = true
         addEntry(ctx, out, {
           kind: 'compaction',
           id: `c:${entry.id}-${++this.compactions}`,
           status: 'completed',
           summary: entry.summary ?? '',
         })
+        const previous = ctx.thread.session.usage
+        if (previous && (!previous.pending || previous.used > 0 || previous.cache)) {
+          out.patches.push({
+            op: 'session.update',
+            changes: {
+              context: { key: '', breakdown: null, loading: false, error: null },
+              lastRequest: null,
+              usage: {
+                used: 0,
+                size: previous.size,
+                cost: previous.cost,
+                tokens: previous.tokens,
+                pending: true,
+              },
+            },
+          })
+        } else if (ctx.thread.session.lastRequest) {
+          out.patches.push({ op: 'session.update', changes: { lastRequest: null } })
+        }
         break
+      }
       case 'custom_message':
         this.custom(ctx, out, entry.content, entry.display !== false)
         break
@@ -986,6 +1084,7 @@ export class SessionMapper {
     out: MapperOutput,
     message: PiMessage,
     entryId: string,
+    entryTimestamp?: string,
   ): boolean {
     switch (message.role) {
       case 'user':
@@ -994,7 +1093,23 @@ export class SessionMapper {
       case 'assistant': {
         this.blocks(ctx, out, String(message.timestamp ?? ctx.nextId()), message, true)
         const tokens = tokenTotals(message.usage)
-        if (tokens && message.usage) this.used(ctx, out, tokens.total, message.usage)
+        if (tokens && message.usage) {
+          this.used(ctx, out, tokens.total, tokens)
+          const times = parsePiTimes(entryTimestamp, message.timestamp, message.durationMs)
+          if (times.sentAt !== null) {
+            const duration = nonNegNum(message.durationMs)
+            const ms =
+              duration !== null
+                ? Math.round(duration)
+                : times.endedAt !== null && times.endedAt >= times.sentAt
+                  ? times.endedAt - times.sentAt
+                  : null
+            const lastRequest = piLastRequest(message, times.sentAt, ms)
+            if (lastRequest) {
+              out.patches.push({ op: 'session.update', changes: { lastRequest } })
+            }
+          }
+        }
         return true
       }
       case 'toolResult':

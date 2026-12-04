@@ -6,7 +6,9 @@
 // again the requests the host did not read.
 
 import { networkInterfaces } from 'node:os'
+import type { DaemonDelegationMode } from '@shared/account-api'
 import type { BrowserForward } from '@shared/browser'
+import type { DelegateDaemonAnswer } from '@shared/host-control'
 import type { PortChannel } from '@shared/port-channel'
 import { Acknowledger } from '@shared/remote/acks'
 import type { ChannelMessage } from '@shared/remote/channel'
@@ -26,6 +28,7 @@ import {
   type ReverseGrant,
   type ReverseHost,
 } from '@shared/remote/discovery'
+import type { AccountAttachResult } from '@shared/remote/host-admin'
 import {
   DEVICE_KEEPALIVE,
   Keepalive,
@@ -46,6 +49,8 @@ import {
 } from '@shared/remote/paths'
 import {
   foldedHost,
+  mergeHostAliases,
+  normalizeHostDisplayName,
   PAIR_HOST_TIMEOUT_MS,
   sameSshAddress,
   type ClientRelayNodes,
@@ -55,6 +60,7 @@ import {
   type RelayProblem,
   type HostPairingFailure,
   type HostPairingState,
+  type HostRelayRoute,
   type HostStatus,
   type KnownHost,
   type SshAddFailure,
@@ -92,6 +98,7 @@ import {
 } from '@shared/remote/relay-regions'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import {
+  ACCOUNT_ATTACH_FEATURE,
   BROWSER_FEATURE,
   IMAGE_REFS_FEATURE,
   MAX_PACE_MS,
@@ -103,6 +110,8 @@ import {
   STANDBY_FEATURE,
   TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
+  isAccountId,
+  isClientId,
   parseAddresses,
   parseClosing,
   parseHostRenamed,
@@ -113,6 +122,7 @@ import {
   type Hello,
   type Pace,
   type Welcome,
+  type WelcomeDaemonClientInfo,
 } from '@shared/remote/protocol'
 import { AsideConnection } from '@shared/remote/standby'
 import { BYTES_FEATURE } from '@shared/remote/streams'
@@ -182,6 +192,9 @@ const DIRECT_AGAIN_MS = 60_000
 /** The most other relay regions a comparison tries. */
 const MAX_REGION_CANDIDATES = 2
 
+/** The most fastest active official regions included in a pairing dial race. */
+const PAIRING_FAST_REGIONS = 3
+
 /** How long after a standby ended another is joined. */
 const REJOIN_MS = 10_000
 
@@ -198,6 +211,15 @@ const REVERSE_TIMEOUT_MS = 20_000
  * a window focused again and again, tries a host that stays away at most this often.
  */
 const NUDGE_GAP_MS = 5_000
+
+/** 为未登录的 daemon 挂载账号凭证时的加密 RPC 超时时间。 */
+const ACCOUNT_ATTACH_TIMEOUT_MS = 20_000
+
+/** 新增设备满额/拒绝后尽力在 daemon 侧清理本机临时配对记录的超时时间。 */
+const CLEANUP_REMOVE_TIMEOUT_MS = 5_000
+
+/** 存量未登录 daemon 后台静默补登失败后的指数退避间隔（毫秒）。 */
+const DAEMON_BACKFILL_RETRY_MS: readonly number[] = [30_000, 120_000, 600_000, 3_600_000]
 
 /** Host protocol messages kept for main's port while it is on its way; more are dropped. */
 const MAX_QUEUED = 1000
@@ -226,6 +248,11 @@ export interface ClientRegions {
   hostRegions(hostId: string, value: unknown): Promise<void>
   /** The host's regions in the order to try them; null where those of `GET /v1` are used. */
   ranked(hostId: string): RankedRegion[] | null
+  /**
+   * Active official regions from the verified signed list, sorted by measured device RTT
+   * (including bare-IP pinned nodes with verified pins). Empty when no relay token is held.
+   */
+  activeRegions?(): RankedRegion[]
   /** What to tell a host of this computer's fastest regions; null before they are timed. */
   preferMessage(): RelayPreferMessage | null
   /** A relay's try ended, for the day's report. */
@@ -278,15 +305,21 @@ export interface RelayClient {
   openSocket(url: string, pin?: string): WebSocket
   /** The relay regions; without them, the relays of `GET /v1` in their order. */
   regions?: ClientRegions
+  /** An official relay refused the active credential (4401); `token` is the credential refused. */
+  unauthorized?(token: string): void
   /**
-   * Reads JSON from a relay's URL, with the access token as a bearer token when given; rejects
-   * when the relay cannot be reached. Without it the account's hosts cannot be listed.
+   * Reads JSON from a relay's URL, with the relay/access token as a bearer token when given and
+   * optional certificate pin for verified IP-based regions; rejects when the relay cannot be
+   * reached. Without it the account's hosts cannot be listed.
    */
-  fetchJson?(url: string, token?: string): Promise<{ status: number; body: unknown }>
+  fetchJson?(url: string, token?: string, pin?: string): Promise<{ status: number; body: unknown }>
 }
 
+/** A relay endpoint that listed a host on `GET /v1/hosts`, preserving its verified pin if any. */
+type DiscoveredRelay = { url: string; pin?: string }
+
 /** A host of the account that may be paired with, and the relays that listed it. */
-type AccountHost = DiscoveredHost & { relays: string[] }
+type AccountHost = DiscoveredHost & { relays: DiscoveredRelay[] }
 
 type AccountHosts =
   { state: 'ok'; hosts: AccountHost[] } | Exclude<DiscoveredHosts, { state: 'ok' }>
@@ -295,8 +328,10 @@ export interface HostClientOptions {
   /** The desktop app's own key as a device, separate from its key as a host. */
   key: KeyPair
   hosts: HostStore
-  /** Who says hello: kind `desktop`, the app's version and the system. */
+  /** Who says hello: kind `desktop` or `daemon`, the app's version and the system. */
   client: Hello['client']
+  /** 是否在 hello 能力位里声明支持内置浏览器调用；缺省为 true，无头 daemon 设为 false。 */
+  browser?: boolean
   /** This computer's name, which pairing suggests. */
   name(): string
   /**
@@ -316,6 +351,15 @@ export interface HostClientOptions {
    * host's device here, false when it could not be.
    */
   reverse?: { own(): ReverseHost | null; grant(grant: ReverseGrant): Promise<boolean> }
+  /** 代签发、撤销与刷新 daemon 账号凭证的父进程桥接（仅桌面端客户端提供）。 */
+  daemonAccount?: {
+    delegate(
+      info: WelcomeDaemonClientInfo,
+      mode: DaemonDelegationMode,
+    ): Promise<DelegateDaemonAnswer>
+    revoke(refreshToken: string): void
+    check(): void
+  }
   log: LogFn
   connect?: Connect
   /** The relay; absent, hosts are reached directly alone. */
@@ -376,6 +420,10 @@ class HostSession {
   private keepalive: Keepalive | null = null
   private pingedAt: number | null = null
   private takenOver = false
+  /** 尚未交接给 HostLink 前发出的内部控制 RPC（固定 id=0，不推进服务端 lastRequest）。 */
+  private pendingPreCall: ((answer: { result: unknown } | { error: string }) => void) | null = null
+  /** 交接给 HostLink 前已在本会话内消费掉的 outbox 消息数，供交接后精确对齐 ack 序号。 */
+  private preConsumed = 0
 
   constructor(
     readonly channel: DeviceChannel,
@@ -418,6 +466,36 @@ class HostSession {
     this.handlers = handlers
     if (!handlers.message) return
     for (const message of this.waiting.splice(0)) handlers.message(message)
+  }
+
+  /** 读取并清零交接前消费掉的 outbox 消息计数，由 HostLink.adopt 同步给 ack 追踪器。 */
+  consumePreCount(): number {
+    const count = this.preConsumed
+    this.preConsumed = 0
+    return count
+  }
+
+  /**
+   * 在会话尚未交接给 HostLink 时发起单次管理 RPC（使用 id=0，不影响后续 LinkRequests 的正整数 id）。
+   * 仅串行调用，用于新加设备时的 `account.attach` 与满额回滚时的 `remote.removeDevice`。
+   */
+  callBeforeAdopt(
+    method: string,
+    params: unknown,
+    timeoutMs: number,
+  ): Promise<{ result: unknown } | { error: string }> {
+    if (!this.open || this.pendingPreCall) return Promise.resolve({ error: 'unavailable' })
+    return new Promise((resolve) => {
+      const finish = (answer: { result: unknown } | { error: string }): void => {
+        if (this.pendingPreCall !== finish) return
+        this.pendingPreCall = null
+        clearTimeout(timer)
+        resolve(answer)
+      }
+      const timer = setTimeout(() => finish({ error: 'timeout' }), timeoutMs)
+      this.pendingPreCall = finish
+      this.send({ type: 'request', id: 0, method, params })
+    })
   }
 
   send(value: unknown): void {
@@ -522,6 +600,25 @@ class HostSession {
 
   private pass(message: ChannelMessage): void {
     if (this.over || !this.welcome) return
+    // 拦截交接前内部 RPC（id=0）的响应并计入已消费 outbox 计数，其他消息保留给 HostLink。
+    if (this.pendingPreCall && message.kind === 'json') {
+      const value = message.value as {
+        type?: unknown
+        id?: unknown
+        result?: unknown
+        error?: unknown
+      } | null
+      if (value && value.id === 0 && (value.type === 'response' || value.type === 'error')) {
+        this.preConsumed++
+        const resolve = this.pendingPreCall
+        if (value.type === 'response') resolve({ result: value.result })
+        else {
+          const code = (value.error as { code?: unknown } | undefined)?.code
+          resolve({ error: typeof code === 'string' ? code : 'internal' })
+        }
+        return
+      }
+    }
     if (this.handlers.message) this.handlers.message(message)
     else if (this.waiting.length < MAX_QUEUED) this.waiting.push(message)
   }
@@ -532,6 +629,7 @@ class HostSession {
     if (this.timer) clearTimeout(this.timer)
     this.keepalive?.stop()
     this.waiting.length = 0
+    this.pendingPreCall?.({ error: 'closed' })
     this.handlers.ended({ welcomed: this.welcome !== null, reason: this.reason })
   }
 }
@@ -613,6 +711,11 @@ class HostLink {
   private directMissedAt = -Infinity
   /** Who waits for a move or a promotion under way to be welcomed or to fail. */
   private readonly settling = new Set<() => void>()
+  /** 存量未登录 daemon 后台静默补登的单飞锁与退避状态。 */
+  private daemonAttaching = false
+  private daemonAttachFailures = 0
+  private daemonAttachNextAt = 0
+  private daemonAttachTimer: ReturnType<typeof setTimeout> | null = null
 
   constructor(
     private readonly client: HostClient,
@@ -681,6 +784,8 @@ class HostLink {
    */
   accountChanged(): void {
     if (this.closed || this.host?.removed) return
+    // 账号切换后重置存量 daemon 补登退避状态，以便新登录账号立即执行静默补登。
+    this.resetDaemonAttachBackoff()
     if (this.folded()) {
       if (this.stoppedFor('other_account')) return
       this.cancel()
@@ -690,7 +795,13 @@ class HostLink {
       if (!this.anotherAccount()) this.schedule(TURNED_AWAY_MS)
       return
     }
-    if (!this.stoppedFor('other_account')) return
+    if (!this.stoppedFor('other_account')) {
+      const session = this.session
+      if (session?.open && session.welcome && this.client.needsDaemonAttach(session.welcome)) {
+        this.scheduleDaemonAttach(session, session.welcome)
+      }
+      return
+    }
     this.failures = 0
     this.set({ state: 'connecting' })
     void this.connect()
@@ -756,8 +867,14 @@ class HostLink {
     this.drop()
     this.lastRelay = 'relay' in session.via ? session.via.relay : null
     this.session = session
+    const preConsumed = session.consumePreCount()
     // Welcomed first, so what came after the welcome counts on the new session.
-    if (session.open) this.welcomed(session, session.welcome!, false)
+    if (session.open) {
+      this.welcomed(session, session.welcome!, false)
+      if (session.welcome!.protocol >= RESUME_VERSION) {
+        for (let i = 0; i < preConsumed; i++) this.acks.counted(0)
+      }
+    }
     session.handOver(this.handlersFor(session, false))
     if (!session.open) this.ended(session, { welcomed: true, reason: null })
   }
@@ -966,6 +1083,7 @@ class HostLink {
     this.compares.stop()
     if (this.joinTimer) clearTimeout(this.joinTimer)
     this.joinTimer = null
+    this.clearDaemonAttachTimer()
     this.drop()
     this.lose()
   }
@@ -1477,7 +1595,9 @@ class HostLink {
       },
       hostRenamed: (name) => {
         if (!mine()) return
-        this.client.options.hosts.update(this.id, { name })
+        const previous = this.host
+        const aliases = mergeHostAliases(name, previous?.aliases, [previous?.name])
+        this.client.options.hosts.update(this.id, { name, aliases })
         this.client.options.changed()
       },
       message: (message) => {
@@ -1501,18 +1621,22 @@ class HostLink {
     this.resumeToken = welcome.resume ?? null
     this.askedPort = false
     // A host added over SSH is reached through it alone, whatever addresses it has.
-    const ssh = this.host?.ssh !== undefined
+    const previous = this.host
+    const ssh = previous?.ssh !== undefined
+    const identity = welcomeIdentity(welcome, previous)
     hosts.update(this.id, {
       name: welcome.host.name,
       platform: welcome.host.platform,
       version: welcome.host.version,
       deviceName: welcome.device.name,
-      addresses: ssh ? [] : merged(session.via, welcome.addresses, this.host?.addresses ?? []),
+      addresses: ssh ? [] : merged(session.via, welcome.addresses, previous?.addresses ?? []),
       // A host that no longer uses the relay says none, and is reached directly alone.
-      relay: welcome.relay ?? ('relay' in session.via ? this.host?.relay : undefined),
+      relay: welcome.relay ?? ('relay' in session.via ? previous?.relay : undefined),
       lastOnlineAt: (now ?? Date.now)(),
       removed: false,
-      account: welcome.account ?? null,
+      account: identity.account,
+      clientId: identity.clientId,
+      aliases: identity.aliases,
       otherAccount: undefined,
     })
     // A host of another account than the one this computer is signed in to is folded.
@@ -1523,6 +1647,7 @@ class HostLink {
       return this.set({ state: 'stopped', reason: 'other_account' })
     }
     this.failures = 0
+    this.client.clearHealedRelays(this.id)
     this.set(this.online(session.via, welcome.terminal, welcome.features))
     // The host read main's requests up to the one it names; the rest go again.
     this.requests.attach(session.wire(), resumed ? welcome.resumed!.request : 0)
@@ -1545,6 +1670,101 @@ class HostLink {
     // A session on a path without a relay keeps one on standby; one on the relay tries the rest.
     if (!('relay' in session.via)) void this.joinStandby(session)
     else if (this.host?.addresses.length) this.compareSoon(COMPARE_AFTER_MS)
+    // 对存量未登录且非纯自建中继的 daemon 执行后台静默补登，不阻塞也不踢掉既有连接。
+    if (this.client.needsDaemonAttach(welcome)) {
+      if (!resumed) this.resetDaemonAttachBackoff()
+      this.scheduleDaemonAttach(session, welcome)
+    }
+  }
+
+  private clearDaemonAttachTimer(): void {
+    if (this.daemonAttachTimer) clearTimeout(this.daemonAttachTimer)
+    this.daemonAttachTimer = null
+  }
+
+  private resetDaemonAttachBackoff(): void {
+    this.clearDaemonAttachTimer()
+    this.daemonAttachFailures = 0
+    this.daemonAttachNextAt = 0
+  }
+
+  private scheduleDaemonAttach(session: HostSession, welcome: Welcome): void {
+    if (this.closed || this.daemonAttaching || this.session !== session || !session.open) return
+    if (this.daemonAttachNextAt === Infinity) return
+    const now = (this.client.options.now ?? Date.now)()
+    const wait = this.daemonAttachNextAt - now
+    if (wait <= 0) {
+      void this.backfillDaemon(session, welcome)
+      return
+    }
+    if (this.daemonAttachTimer) return
+    this.daemonAttachTimer = setTimeout(() => {
+      this.daemonAttachTimer = null
+      const current = this.session
+      if (current === session && current.open && current.welcome) {
+        if (this.client.needsDaemonAttach(current.welcome)) {
+          void this.backfillDaemon(current, current.welcome)
+        }
+      }
+    }, wait)
+  }
+
+  /** 对存量已配对的未登录 daemon 静默执行 existing 模式补登，失败按退避重试且不断连。 */
+  private async backfillDaemon(session: HostSession, welcome: Welcome): Promise<void> {
+    if (this.closed || this.daemonAttaching || this.session !== session || !session.open) return
+    this.daemonAttaching = true
+    try {
+      const outcome = await this.client.attachDaemonWith(
+        (method, params, timeoutMs) => this.call(method, params, timeoutMs),
+        welcome,
+        'existing',
+      )
+      if (this.closed || this.session !== session) return
+      if (outcome.kind === 'attached' || outcome.kind === 'already_signed_in') {
+        this.resetDaemonAttachBackoff()
+        const updatedWelcome: Welcome = {
+          ...welcome,
+          account: outcome.account,
+          ...(outcome.clientId ? { clientId: outcome.clientId } : {}),
+        }
+        session.welcome = updatedWelcome
+        this.client.options.hosts.update(this.id, {
+          account: outcome.account,
+          ...(outcome.clientId ? { clientId: outcome.clientId } : {}),
+          otherAccount: undefined,
+        })
+        this.client.options.changed()
+        return
+      }
+      if (outcome.kind === 'other_account') {
+        this.daemonAttachNextAt = Infinity
+        const currentAccount = this.client.account()
+        this.client.options.hosts.update(this.id, {
+          ...(outcome.accountId ? { account: outcome.accountId } : {}),
+          ...(currentAccount ? { otherAccount: currentAccount } : {}),
+        })
+        this.accountChanged()
+        return
+      }
+      if (
+        outcome.kind === 'device_limit' ||
+        outcome.kind === 'unsupported' ||
+        outcome.kind === 'signed_out'
+      ) {
+        // 存量达到硬顶或超出迁移窗口期时，本连接周期内停止重复请求，但保持既有连接不断开。
+        this.daemonAttachNextAt = Infinity
+        return
+      }
+      const delay =
+        DAEMON_BACKFILL_RETRY_MS[
+          Math.min(this.daemonAttachFailures, DAEMON_BACKFILL_RETRY_MS.length - 1)
+        ]!
+      this.daemonAttachFailures++
+      this.daemonAttachNextAt = (this.client.options.now ?? Date.now)() + delay
+      this.scheduleDaemonAttach(session, welcome)
+    } finally {
+      this.daemonAttaching = false
+    }
   }
 
   /** A welcome after a move: the connection it left becomes the standby once the host says so. */
@@ -1864,7 +2084,9 @@ class Pairing {
       return this.fail('other_host')
     }
     this.say({ state: 'connecting' })
-    const relay = this.client.relayRoute(payload.relay, null)
+    const relay = this.client.relayRoute(payload.relay, null, undefined, undefined, {
+      includeFastRegions: true,
+    })
     // For an already-paired host, try the known-device Noise IK handshake over the link's relay
     // and addresses first so the host welcomes immediately without needing owner re-approval.
     const known =
@@ -2018,7 +2240,58 @@ class Pairing {
     payload: PairingPayload,
     welcome: Welcome,
   ): Promise<void> {
-    const kept = await keepHost(this.client, session, welcome, publicKey, {
+    // 收到 welcome 后先接管会话事件，避免清理临时配对调用 remote.removeDevice 触发服务端断连时被旧 ended 回调误报 void。
+    session.handOver(IGNORED)
+    let effectiveWelcome = welcome
+    const key = publicKeyBytes(publicKey)
+    const id = key ? await deviceId(key) : null
+    const existing = id ? this.client.options.hosts.get(id) : null
+    const updating =
+      existing !== null && !existing.removed && !existing.ssh && existing.publicKey === publicKey
+    if (this.client.needsDaemonAttach(welcome)) {
+      const mode: DaemonDelegationMode = updating ? 'existing' : 'new'
+      const outcome = await this.client.attachDaemonOnSession(session, welcome, mode)
+      if (outcome.kind === 'attached' || outcome.kind === 'already_signed_in') {
+        effectiveWelcome = {
+          ...welcome,
+          account: outcome.account,
+          ...(outcome.clientId ? { clientId: outcome.clientId } : {}),
+        }
+        session.welcome = effectiveWelcome
+      } else if (outcome.kind === 'device_limit') {
+        if (!updating) {
+          await session
+            .callBeforeAdopt(
+              'remote.removeDevice',
+              { id: welcome.device.id },
+              CLEANUP_REMOVE_TIMEOUT_MS,
+            )
+            .catch(() => undefined)
+        }
+        return this.fail('device_limit', outcome.detail)
+      } else if (outcome.kind === 'other_account') {
+        if (!updating) {
+          await session
+            .callBeforeAdopt(
+              'remote.removeDevice',
+              { id: welcome.device.id },
+              CLEANUP_REMOVE_TIMEOUT_MS,
+            )
+            .catch(() => undefined)
+        }
+        return this.fail('other_account')
+      } else if (outcome.kind === 'failed' && mode === 'new') {
+        await session
+          .callBeforeAdopt(
+            'remote.removeDevice',
+            { id: welcome.device.id },
+            CLEANUP_REMOVE_TIMEOUT_MS,
+          )
+          .catch(() => undefined)
+        return this.fail('unreachable')
+      }
+    }
+    const kept = await keepHost(this.client, session, effectiveWelcome, publicKey, {
       addresses: payload.addresses,
       relay: payload.relay,
     })
@@ -2033,17 +2306,35 @@ class Pairing {
     })
   }
 
-  private fail(reason: HostPairingFailure): void {
+  private fail(reason: HostPairingFailure, detail?: string): void {
     if (this.done) return
     this.done = true
     this.session?.close()
     this.client.ended(this)
-    this.say({ state: 'failed', reason })
+    this.say({ state: 'failed', reason, ...(detail ? { detail } : {}) })
   }
 
   private say(state: HostPairingState): void {
     this.client.options.pairing(this.pairId, state)
   }
+}
+
+/** Account client id and prior-name aliases derived from a host's welcome and previous record. */
+function welcomeIdentity(
+  welcome: Welcome,
+  previous?: Pick<KnownHost, 'name' | 'account' | 'clientId' | 'aliases'> | null,
+): { account: string | null; clientId: string | undefined; aliases: string[] | undefined } {
+  const account = welcome.account ?? null
+  const sameAccount = account !== null && previous?.account === account
+  const clientId =
+    account === null
+      ? undefined
+      : (welcome.clientId ?? (sameAccount ? previous?.clientId : undefined))
+  const aliases = mergeHostAliases(welcome.host.name, previous?.aliases, [
+    welcome.host.systemName,
+    previous?.name,
+  ])
+  return { account, clientId, aliases }
 }
 
 /**
@@ -2070,6 +2361,7 @@ async function keepHost(
   const addresses = merged(session.via, welcome.addresses, paired.addresses)
   let host: KnownHost | null
   if (updating) {
+    const identity = welcomeIdentity(welcome, existing)
     host = client.options.hosts.update(existing.id, {
       name: welcome.host.name,
       platform: welcome.host.platform,
@@ -2079,11 +2371,14 @@ async function keepHost(
       relay,
       lastOnlineAt: (client.options.now ?? Date.now)(),
       removed: false,
-      account: welcome.account ?? null,
+      account: identity.account,
+      clientId: identity.clientId,
+      aliases: identity.aliases,
       otherAccount: undefined,
     })
     if (host) await client.options.hosts.flush()
   } else {
+    const identity = welcomeIdentity(welcome)
     host = await client.options.hosts.add({
       publicKey,
       name: welcome.host.name,
@@ -2092,7 +2387,9 @@ async function keepHost(
       addresses,
       deviceName: welcome.device.name,
       ...(relay ? { relay } : {}),
-      account: welcome.account ?? null,
+      account: identity.account,
+      ...(identity.clientId ? { clientId: identity.clientId } : {}),
+      ...(identity.aliases ? { aliases: identity.aliases } : {}),
     })
   }
   if (!host) {
@@ -2157,11 +2454,12 @@ class DiscoveryPairing {
     }
     const found = listed.hosts.find((host) => host.relayId === relayId)
     if (!found) return this.fail('host_offline')
-    const hostRelay: HostRelay = { id: relayId, urls: found.relays }
-    const relay = this.client.relayRoute(hostRelay, null)
-    if (typeof relay !== 'function') {
-      return this.fail(relay === 'signed_out' ? 'signed_out' : 'unreachable')
-    }
+    const relayClient = options.relay
+    const token = relayClient?.token() ?? null
+    if (!relayClient || !token) return this.fail('signed_out')
+    const endpoints = this.client.discoveryRelayEndpoints(found.relays, token)
+    if (endpoints.length === 0) return this.fail('unreachable')
+    const relay = this.client.relayVia(relayId, token, endpoints)
     const result = await dial({
       addresses: [],
       connect: this.client.connect,
@@ -2241,9 +2539,14 @@ class DiscoveryPairing {
   }
 
   private async added(session: HostSession, found: AccountHost, welcome: Welcome): Promise<void> {
+    const main = this.client.options.relay?.main
+    const domainUrls = found.relays
+      .filter((entry) => !entry.pin && (!main || trustedRelay(entry.url, main)))
+      .map((entry) => entry.url)
+    const fallbackUrls = domainUrls.length > 0 ? domainUrls : main ? [main] : []
     const kept = await keepHost(this.client, session, welcome, found.publicKey, {
       addresses: [],
-      relay: { id: found.relayId, urls: found.relays },
+      relay: { id: found.relayId, urls: fallbackUrls },
     })
     if (!kept) return this.fail('void')
     if (this.done) return
@@ -2317,11 +2620,17 @@ class SshAdding {
     const unsupported = unsupportedSystem(setup.report.system)
     if (unsupported) return this.fail('ssh_unsupported', unsupported)
     const installed = setup.report.version
-    if (installed === null || compareVersions(installed, wanted) < 0) {
+    const running = setup.report.host?.version ?? null
+    const older =
+      installed === null ||
+      compareVersions(installed, wanted) < 0 ||
+      (running !== null && compareVersions(running, wanted) < 0)
+    // A daemon running in the foreground cannot be restarted over SSH, so connect to it as it is.
+    if (older && !(setup.report.service === false && setup.report.host !== null)) {
       this.say(
         installed === null
           ? { state: 'ssh', step: 'installing', version: wanted }
-          : { state: 'ssh', step: 'updating', from: installed, to: wanted },
+          : { state: 'ssh', step: 'updating', from: running ?? installed, to: wanted },
       )
       let script: string
       try {
@@ -2434,15 +2743,77 @@ class SshAdding {
     welcome: Welcome,
   ): Promise<void> {
     session.handOver(IGNORED)
+    let effectiveWelcome = welcome
+    const key = publicKeyBytes(info.publicKey)
+    const hostId = key ? await deviceId(key) : null
+    const existingById = hostId ? this.client.options.hosts.get(hostId) : null
+    const previousSameSsh = this.client.options.hosts
+      .list()
+      .find((kept) => kept.ssh && sameSshAddress(kept.ssh, address))
+    const isExisting = Boolean(
+      (existingById && !existingById.removed) || (previousSameSsh && !previousSameSsh.removed),
+    )
+    if (this.client.needsDaemonAttach(welcome)) {
+      const mode: DaemonDelegationMode = isExisting ? 'existing' : 'new'
+      const outcome = await this.client.attachDaemonOnSession(session, welcome, mode)
+      if (outcome.kind === 'attached' || outcome.kind === 'already_signed_in') {
+        effectiveWelcome = {
+          ...welcome,
+          account: outcome.account,
+          ...(outcome.clientId ? { clientId: outcome.clientId } : {}),
+        }
+        session.welcome = effectiveWelcome
+      } else if (outcome.kind === 'device_limit') {
+        if (!isExisting) {
+          await session
+            .callBeforeAdopt(
+              'remote.removeDevice',
+              { id: welcome.device.id },
+              CLEANUP_REMOVE_TIMEOUT_MS,
+            )
+            .catch(() => undefined)
+        }
+        return this.fail('device_limit', outcome.detail)
+      } else if (outcome.kind === 'other_account') {
+        if (!isExisting) {
+          await session
+            .callBeforeAdopt(
+              'remote.removeDevice',
+              { id: welcome.device.id },
+              CLEANUP_REMOVE_TIMEOUT_MS,
+            )
+            .catch(() => undefined)
+        }
+        return this.fail('other_account')
+      } else if (outcome.kind === 'failed' && mode === 'new') {
+        await session
+          .callBeforeAdopt(
+            'remote.removeDevice',
+            { id: welcome.device.id },
+            CLEANUP_REMOVE_TIMEOUT_MS,
+          )
+          .catch(() => undefined)
+        return this.fail('ssh_failed')
+      }
+    }
     // The key the handshake was made to, as the daemon printed it over the login.
+    const identity = welcomeIdentity(effectiveWelcome)
+    const inheritedDisplayName =
+      previousSameSsh?.displayName && previousSameSsh.displayName !== effectiveWelcome.host.name
+        ? previousSameSsh.displayName
+        : undefined
     const host = await this.client.options.hosts.add({
       publicKey: info.publicKey,
-      name: welcome.host.name,
-      platform: welcome.host.platform,
-      version: welcome.host.version,
+      name: effectiveWelcome.host.name,
+      ...(inheritedDisplayName ? { displayName: inheritedDisplayName } : {}),
+      platform: effectiveWelcome.host.platform,
+      version: effectiveWelcome.host.version,
       addresses: [],
-      deviceName: welcome.device.name,
+      deviceName: effectiveWelcome.device.name,
       ssh: { ...address, port: info.port },
+      ...(identity.account !== null ? { account: identity.account } : {}),
+      ...(identity.clientId ? { clientId: identity.clientId } : {}),
+      ...(identity.aliases ? { aliases: identity.aliases } : {}),
     })
     if (!host) {
       this.client.options.log('warn', 'A host added over SSH could not be kept')
@@ -2528,7 +2899,14 @@ class SshManaging {
     if (unsupported) return failure('ssh_unsupported', unsupported)
     if (report.host && report.host.publicKey !== this.host.publicKey) return failure('other_host')
     const installed = report.version
-    if (installed === null || compareVersions(installed, wanted) < 0) {
+    const running = report.host?.version ?? null
+    const needsInstall =
+      installed === null ||
+      compareVersions(installed, wanted) < 0 ||
+      (running !== null && compareVersions(running, wanted) < 0)
+    if (needsInstall) {
+      // Aligned with DaemonUpdater: a foreground daemon without a service cannot be restarted over SSH.
+      if (report.service === false) return failure('update_foreground')
       let script: string
       try {
         script = await this.client.installScript(wanted, this.signal)
@@ -2634,6 +3012,8 @@ export class HostClient {
     string,
     { url: string; pin?: string; hostRtt: number | null }
   >()
+  /** Discovered official relays cached for auto-healed offline hosts until they welcome again. */
+  private readonly healedRelays = new Map<string, DiscoveredRelay[]>()
   private relayPreference: RelayPreference
   /** Desired patch pace (ms) requested from connected remote hosts; 0 for foreground streaming. */
   private paceMs = 0
@@ -2776,15 +3156,81 @@ export class HostClient {
     return listed?.url ?? null
   }
 
+  /** Clears cached discovery-healed relay endpoints once a host welcomes again. */
+  clearHealedRelays(hostId: string): void {
+    this.healedRelays.delete(hostId)
+  }
+
+  /** Sets the per-host relay route preference (`'auto'`, `'own'`, or `'official'`). */
+  setHostRelayRoute(id: string, route: HostRelayRoute): boolean {
+    const host = this.options.hosts.get(id)
+    if (!host) return false
+    const next = route === 'auto' ? undefined : route
+    if (next === host.relayRoute) return true
+    if (!this.options.hosts.update(id, { relayRoute: next })) return false
+    this.links.get(id)?.preferenceChanged()
+    this.options.changed()
+    return true
+  }
+
+  private hostRelayRoutePreference(hostId: string | undefined): HostRelayRoute {
+    if (!hostId) return 'auto'
+    return this.options.hosts.get(hostId)?.relayRoute ?? 'auto'
+  }
+
   /**
-   * Target relay URL when a manual relay preference matches an available route on `relay`, or null
-   * in automatic mode or when the chosen node does not apply to this host.
+   * Builds verified `RelayEndpoint` entries for official relays returned by account discovery,
+   * preserving fast regional IP nodes (with verified pins) ahead of main relay fallback.
+   */
+  discoveryRelayEndpoints(discovered: readonly DiscoveredRelay[], token: string): RelayEndpoint[] {
+    const client = this.options.relay
+    if (!client) return []
+    const activeByUrl = new Map(
+      (client.regions?.activeRegions?.() ?? []).map((region) => [region.url, region]),
+    )
+    const domainCandidates = [
+      ...discovered.filter((entry) => !entry.pin).map((entry) => entry.url),
+      client.main,
+    ].filter((url) => trustedRelay(url, client.main))
+    const allowedDomain = new Set(
+      client.regions ? client.regions.allowed(domainCandidates) : domainCandidates,
+    )
+    const endpoints: RelayEndpoint[] = []
+    const seen = new Set<string>()
+    for (const entry of discovered) {
+      if (seen.has(entry.url)) continue
+      if (entry.pin) {
+        const verified = activeByUrl.get(entry.url)
+        if (verified?.pin === entry.pin) {
+          seen.add(entry.url)
+          endpoints.push({ url: entry.url, pin: entry.pin, token })
+        }
+      } else if (allowedDomain.has(entry.url)) {
+        seen.add(entry.url)
+        endpoints.push({ url: entry.url, token })
+      }
+    }
+    if (!seen.has(client.main) && allowedDomain.has(client.main)) {
+      endpoints.push({ url: client.main, token })
+    }
+    return endpoints
+  }
+
+  /**
+   * Target relay URL when a per-host route preference or global manual relay preference matches
+   * an available route on `relay`, or null in automatic mode / when no matching route exists.
    */
   preferredRelayUrl(relay: HostRelay | undefined, hostId: string): string | null {
     const client = this.options.relay
+    if (!relay || !client) return null
+    const hostRoute = this.hostRelayRoutePreference(hostId)
     const pref = this.relayPreference
-    if (!relay || !client || pref.kind === 'automatic') return null
-    if (pref.kind === 'own') {
+    if (hostRoute === 'own') {
+      const own = this.ownRelayFor(relay, hostId, client.main)
+      return own?.url ?? null
+    }
+    if (hostRoute === 'auto' && pref.kind === 'automatic') return null
+    if (hostRoute === 'auto' && pref.kind === 'own') {
       const own = this.ownRelayFor(relay, hostId, client.main)
       return own?.url === pref.origin ? own.url : null
     }
@@ -2792,28 +3238,38 @@ export class HostClient {
     const hasOfficial = relay.urls.some((url) => this.trustedFor(url, client))
     if (!hasOfficial) return null
     const ranked = this.relayRegions(hostId) ?? []
-    const targetUrl = this.officialUrlForId(pref.id, ranked, client.main)
-    if (!targetUrl) return null
     const named = [...new Set([...relay.urls, client.main])].filter((url) =>
       this.trustedFor(url, client),
     )
     const allowed = client.regions ? client.regions.allowed(named) : named
-    if (ranked.some((region) => region.url === targetUrl) || allowed.includes(targetUrl)) {
-      return targetUrl
+    if (pref.kind === 'official') {
+      const targetUrl = this.officialUrlForId(pref.id, ranked, client.main)
+      if (
+        targetUrl &&
+        (ranked.some((region) => region.url === targetUrl) || allowed.includes(targetUrl))
+      ) {
+        return targetUrl
+      }
+      if (hostRoute === 'auto') return null
+    }
+    if (hostRoute === 'official') {
+      return ranked[0]?.url ?? allowed[0] ?? null
     }
     return null
   }
 
   /**
-   * How to reach a host through its relays (official and/or own): honors `relayPreference`, ranks
-   * official regions and own relay by total RTT in automatic mode, tries own relays strictly with
-   * `token: null`, and returns `signed_out` when only official relays exist while signed out.
+   * How to reach a host through its relays (official and/or own): honors per-host `relayRoute`
+   * and global `relayPreference`, ranks official regions and own relay by total RTT in automatic
+   * mode, tries own relays strictly with `token: null`, and returns `signed_out` when only
+   * official relays exist while signed out.
    */
   relayRoute(
     relay: HostRelay | undefined,
     last: string | null,
     hostId?: string,
     drained?: RegionDrained,
+    options?: { includeFastRegions?: boolean },
   ): RelayRoute | RelayProblem | null {
     const client = this.options.relay
     if (!relay || !client) return null
@@ -2837,8 +3293,30 @@ export class HostClient {
           rtt: region.rtt,
         })
       }
+      if (ranked.length === 0 && options?.includeFastRegions) {
+        // Race the client's fastest verified official regions (including bare-IP pinned nodes)
+        // during QR/link pairing so regions near the user join without stalling on main.
+        const fast = (client.regions?.activeRegions?.() ?? []).slice(0, PAIRING_FAST_REGIONS)
+        for (const region of fast) {
+          if (officialEndpoints.some((entry) => entry.endpoint.url === region.url)) continue
+          officialEndpoints.push({
+            endpoint: region.pin
+              ? { url: region.url, pin: region.pin, token }
+              : { url: region.url, token },
+            rtt: region.rtt,
+          })
+        }
+      } else if (ranked.length === 0 && hostId) {
+        const healed = this.healedRelays.get(hostId)
+        if (healed && healed.length > 0) {
+          for (const endpoint of this.discoveryRelayEndpoints(healed, token)) {
+            if (officialEndpoints.some((entry) => entry.endpoint.url === endpoint.url)) continue
+            officialEndpoints.push({ endpoint, rtt: null })
+          }
+        }
+      }
       for (const url of urls) {
-        if (ranked.some((region) => region.url === url)) continue
+        if (officialEndpoints.some((entry) => entry.endpoint.url === url)) continue
         officialEndpoints.push({ endpoint: { url, token }, rtt: null })
       }
     }
@@ -2850,13 +3328,15 @@ export class HostClient {
       return !token && hasOfficial ? 'signed_out' : null
     }
 
+    const hostRoute = this.hostRelayRoutePreference(hostId)
     const pref = this.relayPreference
     const officialList = officialEndpoints.map((entry) => entry.endpoint)
     let endpoints: RelayEndpoint[]
-    if (pref.kind === 'own' && ownEndpoint && ownEndpoint.url === pref.origin) {
+    if (hostRoute === 'own' && ownEndpoint) {
       endpoints = [ownEndpoint, ...officialList]
-    } else if (pref.kind === 'official') {
-      const targetUrl = this.officialUrlForId(pref.id, ranked, client.main)
+    } else if (hostRoute === 'official' || (hostRoute === 'auto' && pref.kind === 'official')) {
+      const targetUrl =
+        pref.kind === 'official' ? this.officialUrlForId(pref.id, ranked, client.main) : null
       const orderedOfficial = [...officialList]
       if (targetUrl) {
         const index = orderedOfficial.findIndex((entry) => entry.url === targetUrl)
@@ -2867,6 +3347,8 @@ export class HostClient {
         }
       }
       endpoints = ownEndpoint ? [...orderedOfficial, ownEndpoint] : orderedOfficial
+    } else if (pref.kind === 'own' && ownEndpoint && ownEndpoint.url === pref.origin) {
+      endpoints = [ownEndpoint, ...officialList]
     } else if (ownEndpoint && officialEndpoints.length > 0) {
       const ownTotalRtt = this.ownRelayTotalRtt(hostId, ownEndpoint.url)
       const hasAnyRtt =
@@ -2894,12 +3376,13 @@ export class HostClient {
     } else {
       endpoints = ownEndpoint ? [ownEndpoint] : officialList
     }
-    return this.relayVia(relay.id, null, endpoints, drained)
+    return this.relayVia(relay.id, token, endpoints, drained)
   }
 
   /**
    * A route through each of a host's ranked official regions plus its own relay (when configured),
-   * ordered by `relayPreference` and end-to-end RTT, for background path comparison.
+   * ordered by per-host `relayRoute`, global `relayPreference`, and end-to-end RTT, for background
+   * path comparison.
    */
   regionRoutes(
     relay: HostRelay | undefined,
@@ -2917,7 +3400,7 @@ export class HostClient {
         rtt: region.rtt,
         route: this.relayVia(
           relay.id,
-          null,
+          token,
           [region.pin ? { url: region.url, pin: region.pin, token } : { url: region.url, token }],
           drained,
         ),
@@ -2933,7 +3416,7 @@ export class HostClient {
         officialEntries.push({
           url,
           rtt: null,
-          route: this.relayVia(relay.id, null, [{ url, token }], drained),
+          route: this.relayVia(relay.id, token, [{ url, token }], drained),
         })
       }
     }
@@ -2952,12 +3435,14 @@ export class HostClient {
           }
         : null
 
+    const hostRoute = this.hostRelayRoutePreference(hostId)
     const pref = this.relayPreference
-    if (pref.kind === 'own' && ownEntry && ownEntry.url === pref.origin) {
+    if (hostRoute === 'own' && ownEntry) {
       return [ownEntry, ...officialEntries]
     }
-    if (pref.kind === 'official') {
-      const targetUrl = this.officialUrlForId(pref.id, ranked, client.main)
+    if (hostRoute === 'official' || (hostRoute === 'auto' && pref.kind === 'official')) {
+      const targetUrl =
+        pref.kind === 'official' ? this.officialUrlForId(pref.id, ranked, client.main) : null
       const orderedOfficial = [...officialEntries]
       if (targetUrl) {
         const index = orderedOfficial.findIndex((entry) => entry.url === targetUrl)
@@ -2968,6 +3453,9 @@ export class HostClient {
         }
       }
       return ownEntry ? [...orderedOfficial, ownEntry] : orderedOfficial
+    }
+    if (pref.kind === 'own' && ownEntry && ownEntry.url === pref.origin) {
+      return [ownEntry, ...officialEntries]
     }
     if (!ownEntry) return officialEntries
     const combined = [
@@ -3051,6 +3539,11 @@ export class HostClient {
     this.options.changed()
   }
 
+  /** Re-emits the host and relay-node snapshot after shared official relay RTTs update. */
+  relayNodesChanged(): void {
+    this.options.changed()
+  }
+
   /**
    * A host's relay regions in the order to try them, each with the whole path's round trip when
    * known; null before the host said which it is signed in to, or where the relays take the
@@ -3115,6 +3608,18 @@ export class HostClient {
         case 'aborted':
           throw new Error('Dialing is over')
         default:
+          if (
+            result.kind === 'refused' &&
+            result.reason === 'unauthorized' &&
+            token !== null &&
+            relays.some(
+              (endpoint) =>
+                (endpoint.token !== undefined ? endpoint.token : token) === token &&
+                !this.ownRelayUrl(endpoint.url),
+            )
+          ) {
+            client.unauthorized?.(token)
+          }
           throw new RelayMissed('unreachable')
       }
     }
@@ -3191,6 +3696,108 @@ export class HostClient {
     for (const link of this.links.values()) link.accountChanged()
   }
 
+  /** 判断当前 welcome 是否属于一台需要代签发挂载账号的未登录 daemon（豁免纯自建中继）。 */
+  needsDaemonAttach(welcome: Welcome): boolean {
+    return (
+      this.options.daemonAccount !== undefined &&
+      this.account() !== null &&
+      welcome.account === undefined &&
+      welcome.daemon !== undefined &&
+      !welcome.daemon.ownRelayOnly &&
+      welcome.features.includes(ACCOUNT_ATTACH_FEATURE)
+    )
+  }
+
+  /** 在配对/SSH 新加阶段（尚未交接给 HostLink）向未登录 daemon 代签发并挂载账号凭证。 */
+  attachDaemonOnSession(
+    session: HostSession,
+    welcome: Welcome,
+    mode: DaemonDelegationMode,
+  ): Promise<DaemonAttachOutcome> {
+    return this.attachDaemonWith(
+      (method, params, timeoutMs) => session.callBeforeAdopt(method, params, timeoutMs),
+      welcome,
+      mode,
+    )
+  }
+
+  /**
+   * 核心代签发与挂载编排：
+   * 1) 向父进程申请独立 kettu-daemon 凭证；
+   * 2) 经加密通道发送 `account.attach`；
+   * 3) 若挂载失败、超额、并发撞车或遇他账号，立即调用 revoke 回收已签发凭证，杜绝僵尸占用。
+   */
+  async attachDaemonWith(
+    call: (
+      method: string,
+      params: unknown,
+      timeoutMs: number,
+    ) => Promise<{ result: unknown } | { error: string }>,
+    welcome: Welcome,
+    mode: DaemonDelegationMode,
+  ): Promise<DaemonAttachOutcome> {
+    const bridge = this.options.daemonAccount
+    if (!bridge || !welcome.daemon) return { kind: 'unsupported' }
+    let delegated: DelegateDaemonAnswer
+    try {
+      delegated = await bridge.delegate(welcome.daemon.clientInfo, mode)
+    } catch {
+      return { kind: 'failed' }
+    }
+    if (!delegated.ok) {
+      if (delegated.reason === 'device_limit') {
+        const detail =
+          delegated.devices !== undefined && delegated.maxDevices !== undefined
+            ? `${delegated.devices}/${delegated.maxDevices}`
+            : undefined
+        return detail ? { kind: 'device_limit', detail } : { kind: 'device_limit' }
+      }
+      if (delegated.reason === 'signed_out') return { kind: 'signed_out' }
+      return { kind: 'failed' }
+    }
+    const answer = await call(
+      'account.attach',
+      {
+        account: delegated.account,
+        subscription: delegated.subscription,
+        refreshToken: delegated.refreshToken,
+      },
+      ACCOUNT_ATTACH_TIMEOUT_MS,
+    )
+    if ('error' in answer) {
+      bridge.revoke(delegated.refreshToken)
+      this.options.log('warn', `Could not attach account to daemon: ${answer.error}`)
+      return answer.error === 'unknown_method' ? { kind: 'unsupported' } : { kind: 'failed' }
+    }
+    const parsed = parseAccountAttachResult(answer.result)
+    if (!parsed) {
+      bridge.revoke(delegated.refreshToken)
+      this.options.log('warn', 'Daemon answered account.attach with an unreadable result')
+      return { kind: 'failed' }
+    }
+    if (parsed.status === 'attached') {
+      bridge.check()
+      return {
+        kind: 'attached',
+        account: delegated.account.id,
+        clientId: delegated.familyId,
+      }
+    }
+    // 只要不是本次新建写入，立即撤销本次多签发的 token，归还设备额度。
+    bridge.revoke(delegated.refreshToken)
+    if (parsed.status === 'already_signed_in') {
+      return {
+        kind: 'already_signed_in',
+        account: parsed.accountId ?? delegated.account.id,
+        ...(parsed.clientId ? { clientId: parsed.clientId } : {}),
+      }
+    }
+    if (parsed.status === 'other_account') {
+      return { kind: 'other_account', accountId: parsed.accountId }
+    }
+    return { kind: 'unsupported' }
+  }
+
   /** Current outbound patch pace (ms) requested from connected remote hosts. */
   pace(): number {
     return this.paceMs
@@ -3213,7 +3820,7 @@ export class HostClient {
       client: this.options.client,
       // Main runs the browser calls of the turns this computer sends; pages expand digested tools on demand.
       features: [
-        BROWSER_FEATURE,
+        ...(this.options.browser !== false ? [BROWSER_FEATURE] : []),
         IMAGE_REFS_FEATURE,
         TOOL_DIGESTS_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
@@ -3275,12 +3882,26 @@ export class HostClient {
     // The token and where it may go, read together: either may have changed meanwhile.
     const token = client.token()
     if (!token) return { state: 'signed_out' }
+    const targetsByUrl = new Map<string, DiscoveredRelay>()
+    // Verified active signed regions first (sorted by RTT ascending, including bare-IP pinned nodes).
+    for (const region of client.regions?.activeRegions?.() ?? []) {
+      if (!targetsByUrl.has(region.url)) {
+        targetsByUrl.set(region.url, {
+          url: region.url,
+          ...(region.pin ? { pin: region.pin } : {}),
+        })
+      }
+    }
     const listed = relayList(client.main, regions).map((region) => region.url)
-    const relays = client.regions ? client.regions.allowed(listed) : listed
+    const allowedDomain = client.regions ? client.regions.allowed(listed) : listed
+    for (const url of allowedDomain) {
+      if (!targetsByUrl.has(url)) targetsByUrl.set(url, { url })
+    }
+    const targets = [...targetsByUrl.values()]
     const answers = await Promise.all(
-      relays.map(async (url) => {
+      targets.map(async (target) => {
         try {
-          const { status, body } = await fetchJson(`${url}${hostsPath()}`, token)
+          const { status, body } = await fetchJson(`${target.url}${hostsPath()}`, token, target.pin)
           if (status === 401) return 'unauthorized' as const
           return status === 200 ? parseRelayHosts(body) : null
         } catch {
@@ -3289,35 +3910,124 @@ export class HostClient {
       }),
     )
     if (!answers.some(Array.isArray)) {
-      return answers.includes('unauthorized') ? { state: 'signed_out' } : { state: 'unavailable' }
+      if (answers.includes('unauthorized')) {
+        client.unauthorized?.(token)
+        return { state: 'signed_out' }
+      }
+      return { state: 'unavailable' }
     }
-    const paired = new Set(
-      this.options.hosts
-        .list()
-        .filter((host) => !host.removed)
-        .map((host) => host.publicKey),
-    )
+    const pairedByKey = new Map<string, KnownHost>()
+    for (const host of this.options.hosts.list()) {
+      if (!host.removed) pairedByKey.set(host.publicKey, host)
+    }
     const byId = new Map<string, AccountHost>()
+    const seenPaired = new Map<
+      string,
+      { host: KnownHost; relayId: string; relays: DiscoveredRelay[] }
+    >()
     answers.forEach((answer, i) => {
       if (!Array.isArray(answer)) return
-      for (const listed of answer) {
-        const kept = byId.get(listed.id)
-        if (kept) {
-          if (!kept.relays.includes(relays[i]!)) kept.relays.push(relays[i]!)
+      const target = targets[i]!
+      for (const entry of answer) {
+        const publicKey = Buffer.from(decodeRelayBytes(entry.key)!).toString('base64')
+        if (publicKey === ownKey) continue
+        const existing = pairedByKey.get(publicKey)
+        if (existing) {
+          const healed = seenPaired.get(existing.id)
+          if (healed) {
+            if (!healed.relays.some((item) => item.url === target.url)) healed.relays.push(target)
+          } else {
+            seenPaired.set(existing.id, { host: existing, relayId: entry.id, relays: [target] })
+          }
           continue
         }
-        const publicKey = Buffer.from(decodeRelayBytes(listed.key)!).toString('base64')
-        if (publicKey === ownKey || paired.has(publicKey)) continue
-        byId.set(listed.id, {
-          relayId: listed.id,
+        const kept = byId.get(entry.id)
+        if (kept) {
+          if (!kept.relays.some((item) => item.url === target.url)) kept.relays.push(target)
+          if (!kept.clientId && entry.clientId) kept.clientId = entry.clientId
+          continue
+        }
+        byId.set(entry.id, {
+          relayId: entry.id,
           publicKey,
-          name: listed.name,
-          platform: listed.platform as DiscoveredHost['platform'],
-          relays: [relays[i]!],
+          name: entry.name,
+          platform: entry.platform as DiscoveredHost['platform'],
+          ...(entry.clientId ? { clientId: entry.clientId } : {}),
+          relays: [target],
         })
       }
     })
+    this.healOfflineHosts(seenPaired.values(), client.main)
     return { state: 'ok', hosts: [...byId.values()] }
+  }
+
+  /**
+   * Auto-heals already-paired offline non-SSH hosts spotted on the same account's official relays:
+   * refreshes stored official relay id/urls (preserving any own relay), caches verified regional
+   * endpoints for fast reconnection, and wakes the link immediately.
+   */
+  private healOfflineHosts(
+    spotted: Iterable<{ host: KnownHost; relayId: string; relays: DiscoveredRelay[] }>,
+    main: string,
+  ): void {
+    let updatedAny = false
+    for (const { host: known, relayId, relays } of spotted) {
+      if (known.removed || known.ssh) continue
+      const link = this.links.get(known.id)
+      if (link?.connection.state === 'online') continue
+      if (
+        link?.connection.state === 'stopped' &&
+        (link.connection.reason === 'removed' ||
+          link.connection.reason === 'update_client' ||
+          link.connection.reason === 'other_account')
+      ) {
+        continue
+      }
+      const domainUrls: string[] = []
+      for (const entry of relays) {
+        if (!entry.pin && trustedRelay(entry.url, main) && !domainUrls.includes(entry.url)) {
+          domainUrls.push(entry.url)
+        }
+      }
+      if (!domainUrls.includes(main)) domainUrls.push(main)
+      const existingOwn = known.relay ? hostOwnRelay(known.relay, main) : null
+      const nextRelay: HostRelay = {
+        id: relayId,
+        urls: domainUrls,
+        ...(existingOwn ? { own: existingOwn } : {}),
+      }
+      const prev = known.relay
+      const relayChanged =
+        !prev ||
+        prev.id !== nextRelay.id ||
+        domainUrls.some((url) => !prev.urls.includes(url)) ||
+        prev.urls.some((url) => !trustedRelay(url, main)) ||
+        prev.pin !== undefined ||
+        prev.own?.url !== nextRelay.own?.url ||
+        prev.own?.pin !== nextRelay.own?.pin
+      const prevHealed = this.healedRelays.get(known.id)
+      const hasNewRegional = relays.some(
+        (entry) =>
+          entry.pin !== undefined &&
+          !prevHealed?.some((kept) => kept.url === entry.url && kept.pin === entry.pin),
+      )
+      if (relayChanged || hasNewRegional) {
+        this.healedRelays.set(known.id, relays)
+        if (relayChanged) {
+          this.options.hosts.update(known.id, { relay: nextRelay })
+          updatedAny = true
+        }
+        this.options.log(
+          'info',
+          `Auto-healed relay for offline host ${known.id} from account discovery`,
+        )
+        // Huli: a computer that sleeps tries no host until it wakes.
+        if (link && !this.sleeping) void link.reconnectNow()
+      } else if (link?.connection.state === 'offline' && !this.sleeping) {
+        link.retry()
+      }
+    }
+    if (updatedAny) this.options.changed()
   }
 
   /** The hosts of the account this computer may pair with. */
@@ -3326,11 +4036,12 @@ export class HostClient {
     if (listed.state !== 'ok') return listed
     return {
       state: 'ok',
-      hosts: listed.hosts.map(({ relayId, publicKey, name, platform }) => ({
+      hosts: listed.hosts.map(({ relayId, publicKey, name, platform, clientId }) => ({
         relayId,
         publicKey,
         name,
         platform,
+        ...(clientId ? { clientId } : {}),
       })),
     }
   }
@@ -3475,6 +4186,18 @@ export class HostClient {
     return this.links.get(id)?.uploadRoute() ?? Promise.resolve(null)
   }
 
+  /** Sets or clears a local display name for a known host; false when it is not known. */
+  setDisplayName(id: string, displayName: string | null): boolean {
+    const host = this.options.hosts.get(id)
+    if (!host) return false
+    const normalized = displayName === null ? null : normalizeHostDisplayName(displayName)
+    const next = normalized && normalized !== host.name ? normalized : undefined
+    if (next === host.displayName) return true
+    if (!this.options.hosts.update(id, { displayName: next })) return false
+    this.options.changed()
+    return true
+  }
+
   /** A port on this computer that reaches a dev server on a host; null when none can. */
   forward(
     id: string,
@@ -3505,6 +4228,7 @@ export class HostClient {
     this.links.get(id)?.close()
     this.links.delete(id)
     this.watchNetwork()
+    this.healedRelays.delete(id)
     const removed = await this.options.hosts.remove(id)
     if (removed) this.options.changed()
     return removed
@@ -3563,6 +4287,15 @@ export class HostClient {
     for (const link of this.links.values()) link.nudge()
   }
 
+  /**
+   * Retries hosts that are not currently connected, e.g. after a fresh relay token arrives;
+   * Huli: never while the computer sleeps.
+   */
+  retryOffline(): void {
+    if (this.stopped || this.sleeping) return
+    for (const link of this.links.values()) link.retry()
+  }
+
   async stop(): Promise<void> {
     this.stopped = true
     if (this.networkTimer) clearInterval(this.networkTimer)
@@ -3606,4 +4339,31 @@ export class HostClient {
       : { state: 'offline' }
     return { ...host, connection: this.links.get(host.id)?.connection ?? fallback }
   }
+}
+
+/** 单次为未登录 daemon 代签发并挂载账号凭证的最终结果。 */
+type DaemonAttachOutcome =
+  | { kind: 'attached'; account: string; clientId: string }
+  | { kind: 'already_signed_in'; account: string; clientId?: string }
+  | { kind: 'other_account'; accountId: string | null }
+  | { kind: 'device_limit'; detail?: string }
+  | { kind: 'signed_out' }
+  | { kind: 'unsupported' }
+  | { kind: 'failed' }
+
+/** 校验并解析 daemon 对 `account.attach` 的返回值。 */
+function parseAccountAttachResult(value: unknown): AccountAttachResult | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { status, accountId, clientId } = value as Record<string, unknown>
+  if (
+    status !== 'attached' &&
+    status !== 'already_signed_in' &&
+    status !== 'other_account' &&
+    status !== 'unsupported'
+  ) {
+    return null
+  }
+  if (accountId !== null && !isAccountId(accountId)) return null
+  if (clientId !== null && !isClientId(clientId)) return null
+  return { status, accountId, clientId }
 }

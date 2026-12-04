@@ -36,6 +36,7 @@ const AGENTS = [
   agent('claude-code', 'Claude Code'),
   agent('codex', 'Codex'),
   agent('pi', 'Pi'),
+  agent('antigravity', 'Antigravity'),
   agent('opencode', 'OpenCode'),
   agent('cline', 'Cline'),
   agent('codex~off', 'Codex (work)', { disabled: true }),
@@ -228,31 +229,43 @@ describe('the Routine tools that change something', () => {
 })
 
 describe('what a Routine may run', () => {
-  it('takes only Claude Code, Codex and Pi agents on this computer that are turned on', async () => {
-    for (const args of [
-      { agent: 'opencode' },
-      { agent: 'cline' },
-      { agent: 'claude-code~gone' },
-      { agent: 'codex~off' },
-    ]) {
+  it('accepts every enabled harness on this computer and rejects missing or disabled agents', async () => {
+    for (const args of [{ agent: 'claude-code~gone' }, { agent: 'codex~off' }]) {
       const h = harness()
       const result = await create(h.tools, args)
       expect(result.isError).toBe(true)
       expect(h.asked).toEqual([])
     }
-    const own = harness({ sessionAgent: 'opencode' })
-    const result = await create(own.tools)
+
+    for (const agentId of ['pi', 'antigravity', 'opencode', 'cline'] as const) {
+      const h = harness()
+      const pending = create(h.tools, { agent: agentId })
+      await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+      expect(h.asked[0]!.routine.agentId).toBe(agentId)
+      h.answer({ decision: 'decline' })
+      await pending
+    }
+
+    // Omitting `agent` inherits any enabled harness from the calling session.
+    for (const ownAgent of ['antigravity', 'opencode'] as const) {
+      const own = harness({ sessionAgent: ownAgent })
+      const pending = create(own.tools)
+      await vi.waitFor(() => expect(own.asked).toHaveLength(1))
+      expect(own.asked[0]!.routine.agentId).toBe(ownAgent)
+      own.answer({ decision: 'decline' })
+      await pending
+    }
+
+    // Omitting `agent` from a disabled calling agent refuses and lists all eligible agents.
+    const disabledOwn = harness({ sessionAgent: 'codex~off' })
+    const result = await create(disabledOwn.tools)
     expect(result.isError).toBe(true)
     expect(text(result)).toContain('codex (Codex)')
     expect(text(result)).toContain('pi (Pi)')
-    expect(own.asked).toEqual([])
-
-    const forPi = harness()
-    const pending = create(forPi.tools, { agent: 'pi' })
-    await vi.waitFor(() => expect(forPi.asked).toHaveLength(1))
-    expect(forPi.asked[0]!.routine.agentId).toBe('pi')
-    forPi.answer({ decision: 'decline' })
-    await pending
+    expect(text(result)).toContain('antigravity (Antigravity)')
+    expect(text(result)).toContain('opencode (OpenCode)')
+    expect(text(result)).toContain('cline (Cline)')
+    expect(disabledOwn.asked).toEqual([])
   })
 
   it('rejects Pi builds older than 1.0.0 that cannot run Kettu permission enforcement', async () => {
@@ -407,5 +420,64 @@ describe('strict-schema null optional arguments', () => {
     })
     h.answer({ decision: 'decline' })
     await pending
+  })
+})
+
+describe('Routine permissionMode and allowSubsessions (#2885)', () => {
+  it('propagates permissionMode and allowSubsessions on create, update, card fields, and list output', async () => {
+    const h = harness()
+    const pendingCreate = create(h.tools, {
+      permissionMode: 'full-access',
+      allowSubsessions: true,
+    })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(1))
+    expect(h.asked[0]!.routine).toMatchObject({
+      permissionMode: 'full-access',
+      allowSubsessions: true,
+    })
+    h.answer({ decision: 'confirm' })
+    await pendingCreate
+    expect(h.created[0]).toMatchObject({
+      permissionMode: 'full-access',
+      allowSubsessions: true,
+    })
+
+    const listed = await h.tools.call(CALLER, LIST_ROUTINES, {})
+    expect(text(listed)).toContain('mode full-access')
+    expect(text(listed)).toContain('sub-sessions allowed')
+
+    // Updating permissionMode back to null and disabling allowSubsessions produces a targeted diff.
+    const pendingUpdate = h.tools.call(CALLER, UPDATE_ROUTINE, {
+      routine: 'r-00000000000f',
+      permissionMode: null,
+      allowSubsessions: false,
+    })
+    await vi.waitFor(() => expect(h.asked).toHaveLength(2))
+    expect(h.asked[1]!.before).toMatchObject({
+      permissionMode: 'full-access',
+      allowSubsessions: true,
+    })
+    expect(h.asked[1]!.routine).toMatchObject({
+      permissionMode: null,
+      allowSubsessions: false,
+    })
+    h.answer({ decision: 'confirm' })
+    await pendingUpdate
+    expect(h.updated[0]).toEqual([
+      'r-00000000000f',
+      { permissionMode: null, allowSubsessions: false },
+    ])
+  })
+
+  it('rejects invalid permissionMode and non-boolean allowSubsessions', async () => {
+    const h = harness()
+    const badMode = await create(h.tools, { permissionMode: 'god-mode' })
+    expect(badMode.isError).toBe(true)
+    expect(text(badMode)).toContain('permissionMode')
+
+    const badSub = await create(h.tools, { allowSubsessions: 'yes' })
+    expect(badSub.isError).toBe(true)
+    expect(text(badSub)).toContain('allowSubsessions')
+    expect(h.asked).toEqual([])
   })
 })

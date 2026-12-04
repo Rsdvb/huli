@@ -16,7 +16,8 @@ function useDotLoops(
 ): void {
   useLayoutEffect(() => {
     const box = ref.current
-    if (!box || still) return
+    // A page without the Web Animations API, as a test's stand-in DOM, shows the first frame.
+    if (!box || still || typeof box.animate !== 'function') return
     const animations: Animation[] = []
     turnDotLoops(pattern, slower).forEach((loop, i) => {
       const dot = box.children[i]

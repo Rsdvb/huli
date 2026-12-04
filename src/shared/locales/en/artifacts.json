@@ -5,19 +5,22 @@
       "document": "Document",
       "slides": "Slides",
       "web": "Page",
-      "canvas": "Canvas"
+      "canvas": "Canvas",
+      "sheet": "Sheet"
     },
     "kindsPlural": {
       "document": "Documents",
       "slides": "Slide decks",
       "web": "Pages",
-      "canvas": "Canvases"
+      "canvas": "Canvases",
+      "sheet": "Sheets"
     },
     "askLine": {
       "document": "Make a document artifact: ",
       "slides": "Make a slide deck artifact: ",
       "web": "Make a web page artifact: ",
-      "canvas": "Make a canvas artifact with several pages: "
+      "canvas": "Make a canvas artifact with several pages: ",
+      "sheet": "Make a spreadsheet artifact: "
     },
     "filterMenu": "Filter: {{value}}",
     "agent": "Agent",
@@ -38,11 +41,11 @@
     "errorDescription": "{{error}} Your artifacts are safe on this computer.",
     "errorDescription_web": "{{error}} Your artifacts are safe on {{host}}.",
     "imported": "Imported",
-    "import": "Import an HTML file or folder",
-    "importEllipsis": "Import an HTML file or folder…",
+    "import": "Import a file or folder",
+    "importEllipsis": "Import a file or folder…",
     "importWhat": "Import",
     "importKind": {
-      "file": "An HTML file",
+      "file": "An HTML, Excel, CSV or PowerPoint file",
       "folder": "A folder with index.html"
     },
     "importInto": "Import into",
@@ -110,12 +113,30 @@
       "canvas": {
         "name": "Canvas",
         "line": "Screens and flows side by side"
+      },
+      "sheet": {
+        "name": "Spreadsheet",
+        "line": "A table of numbers, with formulas"
       }
     },
     "importLine": "Or bring in a page you already have",
     "clearAll": "Clear all",
     "removeFilter": "Remove {{value}}",
-    "deletedNote": "Deleted artifacts stay here for a while, each card says how many days are left, then go for good."
+    "deletedNote": "Deleted artifacts stay here for a while, each card says how many days are left, then go for good.",
+    "select": "Select",
+    "selectCount": "Select ({{count}})",
+    "selectHint": "Click cards to select, or press Esc to exit.",
+    "selectAllInView": "Select all in view ({{count}})",
+    "selectGroup": "Select all in {{name}}",
+    "groupSelected": "Selected {{selected}} / {{total}}",
+    "trashSummary_one": "{{count}} item",
+    "trashSummary_other": "{{count}} items",
+    "trashSelect": "Select",
+    "trashSelectCount": "Select ({{count}})",
+    "trashSelectHint": "Click deleted cards to select for restore or permanent deletion.",
+    "trashSelectAll": "Select all ({{count}})",
+    "trashRestoreAll": "Restore all",
+    "trashEmpty": "Empty trash"
   },
   "card": {
     "canvas_one": "Canvas · {{count}} page",
@@ -129,7 +150,7 @@
     "daysToRestore_one": "{{count}} day to restore",
     "daysToRestore_other": "{{count}} days to restore",
     "restored": "Restored",
-    "writing": "Writing…",
+    "writing": "Writing",
     "deleted": "Deleted",
     "erased": "Deleted permanently",
     "access": {
@@ -157,7 +178,9 @@
       "docx": "Export as Word…",
       "md": "Export as Markdown…",
       "pptx": "Export as PowerPoint…",
-      "pdf": "Export as PDF…"
+      "pdf": "Export as PDF…",
+      "xlsx": "Export as Excel…",
+      "csv": "Export as CSV…"
     },
     "rename": "Rename…",
     "versionHistory": "Version history",
@@ -172,7 +195,8 @@
     "exported": "Exported “{{title}}”",
     "exportFailed": "Could not export “{{title}}”: {{error}}",
     "deleted": "Moved “{{title}}” to Recently deleted",
-    "undo": "Undo"
+    "undo": "Undo",
+    "reference": "Reference in message"
   },
   "dialog": {
     "renameTitle": "Rename artifact",
@@ -189,7 +213,59 @@
     "deleteDescription": "It moves to Recently deleted, where it stays for 30 days.",
     "unpublishToo": "Unpublish it too",
     "unpublishTooDescription": "Its link stops working for everyone who has it.",
-    "delete": "Delete"
+    "unpublishMany_one": "Unpublish {{count}} published artifact too",
+    "unpublishMany_other": "Unpublish {{count}} published artifacts too",
+    "unpublishManyDescription": "Their links stop working for everyone who has them.",
+    "delete": "Delete",
+    "deleteBatchTitle_one": "Move {{count}} artifact to Recently deleted?",
+    "deleteBatchTitle_other": "Move {{count}} artifacts to Recently deleted?",
+    "deleteBatchDescription_one": "They move to Recently deleted for 30 days. {{count}} of them is currently published.",
+    "deleteBatchDescription_other": "They move to Recently deleted for 30 days. {{count}} of them are currently published.",
+    "deleting": "Moving…",
+    "eraseBatchTitle_one": "Delete {{count}} artifact permanently?",
+    "eraseBatchTitle_other": "Delete {{count}} artifacts permanently?",
+    "eraseBatchDescription_one": "{{count}} artifact and all of its history will be removed from this computer. This cannot be undone.",
+    "eraseBatchDescription_other": "{{count}} artifacts and all of their history will be removed from this computer. This cannot be undone.",
+    "eraseBatchDescription_web_one": "{{count}} artifact and all of its history will be removed from {{host}}. This cannot be undone.",
+    "eraseBatchDescription_web_other": "{{count}} artifacts and all of their history will be removed from {{host}}. This cannot be undone.",
+    "eraseBatchConfirm": "Delete permanently ({{count}})",
+    "emptyTrashTitle": "Empty Recently deleted?",
+    "emptyTrashDescription_one": "The {{count}} artifact in Recently deleted will be permanently removed from this computer. This cannot be undone.",
+    "emptyTrashDescription_other": "All {{count}} artifacts in Recently deleted will be permanently removed from this computer. This cannot be undone.",
+    "emptyTrashDescription_web_one": "The {{count}} artifact in Recently deleted will be permanently removed from {{host}}. This cannot be undone.",
+    "emptyTrashDescription_web_other": "All {{count}} artifacts in Recently deleted will be permanently removed from {{host}}. This cannot be undone.",
+    "emptyTrashConfirm": "Empty trash ({{count}})",
+    "erasing": "Deleting…"
+  },
+  "batch": {
+    "toolbar": "Batch artifact actions",
+    "selectedCount_one": "{{count}} selected",
+    "selectedCount_other": "{{count}} selected",
+    "selectAllInView": "Select all in view ({{count}})",
+    "selectAll": "Select all ({{count}})",
+    "invert": "Invert",
+    "moveToTrash": "Move to Recently deleted ({{count}})",
+    "moving": "Moving…",
+    "restore": "Restore ({{count}})",
+    "restoring": "Restoring…",
+    "erase": "Delete permanently ({{count}})",
+    "cancel": "Cancel",
+    "hostOfflineNamed": "{{host}} is offline.",
+    "hostOfflineLocal": "The agent host is offline.",
+    "movedToTrash_one": "Moved {{count}} artifact to Recently deleted",
+    "movedToTrash_other": "Moved {{count}} artifacts to Recently deleted",
+    "movedToTrashPartial": "Moved {{done}} of {{total}} artifacts to Recently deleted ({{skipped}} skipped)",
+    "deleteFailed": "Could not move selected artifacts to Recently deleted",
+    "restored_one": "Restored {{count}} artifact",
+    "restored_other": "Restored {{count}} artifacts",
+    "restoredPartial": "Restored {{done}} of {{total}} artifacts ({{skipped}} skipped)",
+    "restoreFailed": "Could not restore artifacts",
+    "erased_one": "Deleted {{count}} artifact permanently",
+    "erased_other": "Deleted {{count}} artifacts permanently",
+    "emptiedTrash_one": "Emptied Recently deleted ({{count}} artifact removed)",
+    "emptiedTrash_other": "Emptied Recently deleted ({{count}} artifacts removed)",
+    "erasedPartial": "Deleted {{done}} of {{total}} artifacts permanently ({{skipped}} skipped)",
+    "eraseFailed": "Could not delete artifacts permanently"
   },
   "viewer": {
     "back": "Back",
@@ -235,7 +311,6 @@
       "publish": "Publish to open"
     },
     "backToLatest": "Back to latest",
-    "showPages": "Show all pages",
     "chat": "Chat",
     "modes": {
       "label": "Mode",
@@ -270,11 +345,22 @@
       "tag": "{{agent}} · writing",
       "row": "Writing…"
     },
+    "follow": {
+      "writing": "{{agent}} is writing",
+      "writingIn": "{{agent}} is writing in <b>{{place}}</b>",
+      "writingOn": "{{agent}} is writing on <b>{{place}}</b>",
+      "follow": "Follow",
+      "following": "Following <b>{{agent}}</b>",
+      "stop": "Stop",
+      "filling": "{{agent}} is filling <b>{{range}}</b>",
+      "slide": "Slide {{number}}"
+    },
     "failed": {
       "canvas": "Couldn't open this canvas",
       "web": "Couldn't open this page",
       "document": "Couldn't open this document",
-      "slides": "Couldn't open this deck"
+      "slides": "Couldn't open this deck",
+      "sheet": "Couldn't open this sheet"
     },
     "openVersion": "Open v{{version}}",
     "repair": "Ask {{agent}} to repair it",
@@ -286,13 +372,70 @@
     "noFramesHintAny": "Ask an agent to add the first screens.",
     "keptUntilSaved": "Your change is kept here until it saves.",
     "leaveUnsaved": "A change to this artifact wasn't saved. Leave anyway?",
-    "showAll": "Show all"
+    "showAll": "Show all",
+    "pill": {
+      "view": "Viewing",
+      "comment": "Commenting",
+      "edit": "Editing",
+      "open_one": "{{count}} open",
+      "open_other": "{{count}} open",
+      "notes": {
+        "canvas": {
+          "view": "Look around the pages and open a frame to read it.",
+          "comment": "Click anywhere on a frame to pin a comment.",
+          "edit": "Select, move and change elements. Every pause saves a version."
+        },
+        "web": {
+          "view": "Use the page as a visitor would: links, buttons and forms work.",
+          "comment": "Click anywhere on the page to pin a comment.",
+          "edit": "Select an element to change its text or style. Every pause saves a version."
+        },
+        "slides": {
+          "view": "Click through links and builds as the audience would.",
+          "comment": "Click anywhere on a slide to pin a comment.",
+          "edit": "Select, move and resize elements, type into text. Every pause saves a version."
+        },
+        "sheet": {
+          "view": "Select cells to read them and their formulas; nothing changes.",
+          "comment": "Click a cell or select a range to pin a comment.",
+          "edit": "Type into cells and formulas, format and sort. Every pause saves a version."
+        },
+        "document": {
+          "edit": "Type straight into the document. Every pause saves a version you can undo.",
+          "view": "Read without changing anything. Select text to comment or ask the agent.",
+          "comment": "Select text in either mode to comment on it."
+        }
+      }
+    },
+    "switcher": {
+      "label": "Switch artifact",
+      "inProject": "In this project",
+      "ask": {
+        "document": "Ask an agent for a new document…",
+        "slides": "Ask an agent for a new deck…",
+        "web": "Ask an agent for a new web page…",
+        "canvas": "Ask an agent for a new canvas…",
+        "sheet": "Ask an agent for a new spreadsheet…"
+      }
+    },
+    "files": {
+      "label": "Pages",
+      "count_one": "{{count}} file",
+      "count_other": "{{count}} files"
+    }
   },
   "sheet": {
     "before": "v{{version}} · before",
     "changedIn": "{{changes}} in v{{version}}",
     "changedSince": "{{changes}} since v{{version}}",
     "changedShort": "{{count}} changed",
+    "cellsShort_one": "{{count}} cell",
+    "cellsShort_other": "{{count}} cells",
+    "sinceVersion": "since v{{version}}",
+    "fromTo": "v{{from}} → v{{to}}",
+    "cellEmpty": "Empty",
+    "cellBy": "{{name}} · v{{version}}",
+    "cellIn": "v{{version}}",
     "ask": "Ask {{agent}}",
     "width": {
       "label": "Page width",
@@ -319,7 +462,55 @@
     },
     "previousChange": "Previous change",
     "nextChange": "Next change",
-    "changeAt": "{{number}} / {{count}}"
+    "changeAt": "{{number}} / {{count}}",
+    "changedAgain": "Changed again in v{{version}}",
+    "seeThen": "See v{{version}} as it was",
+    "tabs": "Sheets",
+    "addSheet": "Add sheet",
+    "sum": "Sum",
+    "average": "Average",
+    "count": "Count",
+    "address": "Cell",
+    "formula": "Formula",
+    "comment": "Comment",
+    "filter": "Filter",
+    "format": {
+      "label": "Number format",
+      "plain": "Plain",
+      "number": "Number",
+      "currency": "Currency",
+      "percent": "Percent"
+    },
+    "fill": {
+      "label": "Fill",
+      "yellow": "Yellow",
+      "green": "Green",
+      "blue": "Blue",
+      "red": "Red",
+      "gray": "Gray",
+      "none": "No fill"
+    },
+    "border": {
+      "label": "Borders",
+      "border-all": "All borders",
+      "border-outer": "Outside borders",
+      "border-bottom": "Bottom border",
+      "border-none": "No borders"
+    },
+    "bold": "Bold",
+    "italic": "Italic",
+    "merge": "Merge cells",
+    "sort": "Sort",
+    "sortAsc": "Sort A to Z",
+    "sortDesc": "Sort Z to A",
+    "chart": {
+      "label": "Chart",
+      "chart-column": "Column chart",
+      "chart-bar": "Bar chart",
+      "chart-line": "Line chart",
+      "chart-area": "Area chart",
+      "chart-pie": "Pie chart"
+    }
   },
   "canvas": {
     "role": "Canvas",
@@ -356,7 +547,8 @@
     "showRun_one": "Show the {{count}} change",
     "showRun_other": "Show the {{count}} changes",
     "restoreNote": "Restore adds an earlier version again as the newest one; nothing is lost.",
-    "restored": "Restored v{{version}} as v{{made}}"
+    "restored": "Restored v{{version}} as v{{made}}",
+    "converted": "Converted to pages"
   },
   "share": {
     "open": "Share",
@@ -435,7 +627,6 @@
       "failed": "Something went wrong. Try again."
     },
     "button": "Share",
-    "buttonShared": "Shared",
     "autoFollows": "Follows the latest version automatically.",
     "autoSkipped": "Not published automatically.",
     "autoNotice": {
@@ -519,6 +710,26 @@
     "deleting": "Deleting…",
     "deleteFailed": "The comment could not be deleted. {{error}}",
     "resolveFailed": "The comment could not be updated. {{error}}",
+    "selectMode": "Select comments",
+    "exitSelectMode": "Done selecting",
+    "selectAll": "Select all",
+    "clearSelection": "Clear",
+    "done": "Done",
+    "selectedCount_one": "{{count}} selected",
+    "selectedCount_other": "{{count}} selected",
+    "selectNone": "Select comments",
+    "selectRow": "Select comment {{n}}",
+    "batchBar": "Batch comment actions",
+    "sendSelected_one": "Send {{count}} selected comment",
+    "sendSelected_other": "Send {{count}} selected comments",
+    "deleteBatchTitle_one": "Delete {{count}} comment?",
+    "deleteBatchTitle_other": "Delete {{count}} comments?",
+    "deleteBatchDescription_one": "This permanently removes {{count}} selected comment from the artifact and cannot be undone. Messages already sent in the main session conversation are not affected.",
+    "deleteBatchDescription_other": "This permanently removes {{count}} selected comments from the artifact and cannot be undone. Messages already sent in the main session conversation are not affected.",
+    "deleteBatchConfirm": "Delete {{count}}",
+    "deleteBatchPartial": "Deleted {{done}} of {{total}} comments. {{error}}",
+    "resolveBatchPartial": "Updated {{done}} of {{total}} comments. {{error}}",
+    "resolving": "Updating…",
     "agent": "Agent",
     "emptyTitle": "No comments yet",
     "emptyText": "Turn on Comment and click the page to pin one. Open a frame to pin one to a single element.",
@@ -613,6 +824,7 @@
     "less": "Less {{name}}",
     "more": "More {{name}}",
     "scriptedNamed": "This {{name}} is drawn by the page's script, so it can't be edited here.",
+    "scriptedText": "The page's script controls this text, so it can't be edited directly.",
     "weightValue": "{{name}} · {{weight}}",
     "tags": {
       "heading": "Heading",
@@ -752,11 +964,13 @@
     "passages_one": "{{count}} passage changed",
     "passages_other": "{{count}} passages changed",
     "slides_one": "{{count}} slide changed",
-    "slides_other": "{{count}} slides changed"
+    "slides_other": "{{count}} slides changed",
+    "cells_one": "{{count}} cell changed",
+    "cells_other": "{{count}} cells changed"
   },
   "pages": {
     "title": "Pages",
-    "heading": "Pages {{pages}} · {{frames}}",
+    "heading": "{{pages}} · {{frames}}",
     "frames_one": "{{count}} frame",
     "frames": "{{count}} frames",
     "search": "Find a frame",
@@ -769,7 +983,15 @@
     "version": "v{{version}}",
     "noMatch": "No frames match “{{query}}”",
     "noChanged": "No frame changed in this version",
-    "noComments": "No frame has comments"
+    "noComments": "No frame has comments",
+    "chipTotal_one": "{{count}} page",
+    "chipTotal_other": "{{count}} pages",
+    "chipPlace": "{{at}}/{{count}}",
+    "chipLabel": "Page {{page}}, {{where}}",
+    "converted": "Converted to pages.",
+    "convertedText": "{{pages}}, {{frames}}; nothing inside them changed.",
+    "undoConvert": "Undo",
+    "closeNote": "Close"
   },
   "frame": {
     "open": "Open",
@@ -778,7 +1000,10 @@
     "count_one": "{{count}} frame",
     "count": "{{count}} frames",
     "back": "Back to page",
-    "backShort": "Back"
+    "backShort": "Back",
+    "copyLink": "Copy link",
+    "linkCopied": "Link to {{name}} copied",
+    "more": "More for {{name}}"
   },
   "reading": {
     "fit": {
@@ -823,6 +1048,50 @@
       "refused": "This can’t be changed here",
       "retry": "Retry",
       "kept": "What you typed stays here until it saves."
+    },
+    "redo": "Redo",
+    "ask": "Ask",
+    "tools": "Writing tools",
+    "reading": "Reading tools",
+    "blockStyle": "Text style",
+    "lists": "Lists",
+    "more": "More",
+    "blocks": {
+      "paragraph": "Text",
+      "heading1": "Heading 1",
+      "heading2": "Heading 2",
+      "heading3": "Heading 3",
+      "quote": "Quote",
+      "codeBlock": "Code block",
+      "bulletList": "Bulleted list",
+      "orderedList": "Numbered list",
+      "taskList": "To-do list",
+      "table": "Table",
+      "rule": "Divider",
+      "callout": "Callout",
+      "math": "Formula",
+      "diagram": "Diagram"
+    },
+    "marks": {
+      "bold": "Bold",
+      "italic": "Italic",
+      "strike": "Strikethrough",
+      "code": "Inline code",
+      "link": "Link"
+    },
+    "byline": {
+      "you": "You",
+      "synced": "Synced to {{path}}"
+    },
+    "export": {
+      "button": "Export",
+      "title": "Export as",
+      "word": "Word document",
+      "pdf": "PDF",
+      "markdown": "Markdown",
+      "withPictures": ".md + images",
+      "copy": "Copy as Markdown",
+      "copied": "Copied as Markdown"
     }
   },
   "deck": {
@@ -837,8 +1106,25 @@
     "next": "Next slide",
     "previousNamed": "Previous: {{name}}",
     "nextNamed": "Next: {{name}}",
-    "noChanged": "No slide changed in this version",
-    "noComments": "No slide has comments"
+    "edit": {
+      "add": "New slide",
+      "addShort": "New slide",
+      "copy": "Duplicate",
+      "up": "Move up",
+      "down": "Move down",
+      "remove": "Delete slide",
+      "text": "Text box",
+      "picture": "Image",
+      "shape": "Shape",
+      "table": "Table",
+      "shapes": {
+        "rect": "Rectangle",
+        "round-rect": "Rounded rectangle",
+        "ellipse": "Ellipse",
+        "line": "Line"
+      },
+      "pictureTooLarge": "That image is over 5 MB; pick a smaller one."
+    }
   },
   "send": {
     "to": "To",
@@ -884,5 +1170,106 @@
     "deleted": "This artifact was deleted. It can still be restored.",
     "erased": "This artifact no longer exists.",
     "placeGone": "This place is no longer in the latest version; the link opens the artifact."
+  },
+  "export": {
+    "powerpoint": "PowerPoint",
+    "excel": "Excel workbook",
+    "csv": "CSV",
+    "files": "Files",
+    "fileCount_one": "{{count}} file",
+    "fileCount_other": "{{count}} files"
+  },
+  "sideList": {
+    "scopeLabel": "Which artifacts to list",
+    "scope": {
+      "session": "This session",
+      "project": "This project",
+      "computer": "This computer",
+      "all": "All computers"
+    },
+    "search": "Search artifacts",
+    "meta": "v{{version}} · {{time}}",
+    "writing": "Writing",
+    "openInMain": "Open in main area",
+    "more": "More",
+    "date": {
+      "today": "Today",
+      "yesterday": "Yesterday",
+      "earlierThisWeek": "Earlier this week",
+      "earlierThisMonth": "Earlier this month"
+    },
+    "offline": "Offline · seen {{time}} ago",
+    "offlineNever": "Offline",
+    "waitsForHost": "{{host}} is offline. Its artifacts open once it is back.",
+    "loading": "Loading artifacts…",
+    "noMatch": "No artifacts match “{{query}}”",
+    "empty": {
+      "session": {
+        "title": "No artifacts in this session yet",
+        "body": "What an agent makes here shows up in this list."
+      },
+      "project": {
+        "title": "No artifacts in this project yet",
+        "body": "What agents make in this project shows up in this list."
+      },
+      "computer": {
+        "title": "No artifacts on this computer yet",
+        "body": "What agents make on this computer shows up in this list."
+      },
+      "all": {
+        "title": "No artifacts yet",
+        "body": "What agents make on your computers shows up in this list."
+      }
+    },
+    "showProject": "Show this project’s {{count}}",
+    "pick": {
+      "title": "Pick artifacts to attach",
+      "cancel": "Cancel",
+      "attach": "Attach {{count}}",
+      "attachNone": "Attach"
+    }
+  },
+  "saveToProject": {
+    "menu": "Save to project…",
+    "title": "Save to project",
+    "description": "Saved as Markdown in {{project}}, with its pictures in an images folder beside it.",
+    "path": "File in the project",
+    "pictures": "A path relative to the project, ending in .md.",
+    "invalid": "Use a path inside the project that ends in .md.",
+    "taken": "{{path}} is already there. Save again to replace it.",
+    "sync": "Keep in sync",
+    "syncDescription": "Every later version of this document is written to the file.",
+    "save": "Save",
+    "replace": "Replace",
+    "saved": "Saved to {{path}}",
+    "syncing": "Saved to {{path}}, kept in sync",
+    "syncedTo": "Synced to {{path}}",
+    "syncedDescription": "New versions are written there",
+    "stop": "Stop syncing",
+    "stopped": "{{path}} is no longer synced"
+  },
+  "saveBack": {
+    "menu": "Save back to {{file}}",
+    "sync": "Keep the file in sync",
+    "title": "Save back to {{file}}?",
+    "description": "Version {{version}} replaces {{path}} in the project.",
+    "changes": "What changes in the file",
+    "lost": {
+      "docx": "The file is written from this document's headings, lists, tables, pictures and footnotes. Word styles, fonts, colors, page layout, headers, footers, comments and tracked changes it had are not kept.",
+      "pptx": "The file is written from these slides. Animations, transitions, masters and layouts it had are not kept, and what came in as a picture stays a picture.",
+      "xlsx": "The file is written from this sheet's values, formulas, styles, merges, column widths, frozen panes, filters and charts. Pictures, pivot tables, data validation, conditional formatting, macros and charts Kettu could not read are not kept.",
+      "csv": "Only the first sheet is written, as plain values: formulas are saved as their results and styles are dropped."
+    },
+    "dontAsk": "Don’t ask again for this file",
+    "replace": "Replace file",
+    "changedTitle": "{{file}} changed outside Kettu",
+    "changedDescription": "It was changed after Kettu opened it or last saved to it. Replacing it with version {{version}} loses those changes.",
+    "replaceAnyway": "Replace anyway",
+    "saved": "Saved to {{path}}",
+    "syncing": "Saved to {{path}}, kept in sync",
+    "stopped": "{{path}} is no longer kept in sync",
+    "syncStopped": "{{file}} changed outside Kettu, so it is no longer kept in sync",
+    "syncStoppedDescription": "New versions are not written there until you save back again.",
+    "stoppedChanged": "Stopped: the file changed outside Kettu"
   }
 }

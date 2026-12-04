@@ -8,6 +8,7 @@ import {
 } from '@shared/artifacts'
 import type { ArtifactEntry as Entry } from '@shared/thread'
 import { ArtifactCard, type CardForm } from '@renderer/features/artifacts/artifact-card'
+import { cardPart } from '@renderer/features/artifacts/change-walk'
 import { changesLabel } from '@renderer/features/artifacts/change-words'
 import { artifactKind } from '@renderer/features/artifacts/model'
 import { usePartThumbnails } from '@renderer/features/artifacts/artifact-host'
@@ -18,7 +19,8 @@ import {
 } from '@renderer/features/artifacts/thumbnails'
 import { useInView } from '@renderer/features/artifacts/use-in-view'
 import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
-import { host, learnArtifactHost, sessionHost } from '@renderer/lib/host'
+import { useDark } from '@renderer/hooks/use-dark'
+import { artifactRefOf, hintArtifactHost, host, sessionHost } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import {
   artifactListShown,
@@ -26,7 +28,7 @@ import {
   useArtifactsStore,
   type ArtifactStanding,
 } from '@renderer/stores/artifacts'
-import { landArtifact, useArtifactWalk } from '@renderer/stores/artifact-walk'
+import { landArtifact, useArtifactWalk, type OpenSource } from '@renderer/stores/artifact-walk'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { artifactShown, openArtifact, openArtifactTab, useViewStore } from '@renderer/stores/view'
@@ -56,8 +58,6 @@ export const ArtifactEntry = memo(function ArtifactEntry({
   entryId: string
 }) {
   const entry = useEntry(sessionId, entryId, 'artifact')
-  // A session's artifacts are kept where it runs, which every request for one goes by.
-  if (entry) learnArtifactHost(entry.artifactId, sessionHost(sessionId))
   const animation = useEntryAnimation(sessionId, entryId)
   const last = useThreadsStore((s) => {
     const state = s.replicas[sessionId]?.state
@@ -101,11 +101,12 @@ function useVersions(
   inView: boolean,
 ): VersionSummary[] | null {
   const [, setDone] = useState(0)
-  const versions = versionReads.get(id)?.versions ?? null
+  const ref = artifactRefOf(id)
+  const versions = versionReads.get(ref)?.versions ?? null
   const missing = version !== null && !versions?.some((v) => v.version === version)
   useEffect(() => {
     if (!inView || !missing) return
-    let read = versionReads.get(id)
+    let read = versionReads.get(ref)
     if (!read || read.head !== head) {
       const next = { head, versions: null as VersionSummary[] | null, done: Promise.resolve() }
       // A failed read leaves the card without its time, note and earlier version until the head
@@ -114,7 +115,7 @@ function useVersions(
         (versions) => void (next.versions = versions),
         () => undefined,
       )
-      rememberVersionRead(id, next)
+      rememberVersionRead(ref, next)
       read = next
     }
     let live = true
@@ -122,7 +123,7 @@ function useVersions(
     return () => {
       live = false
     }
-  }, [id, head, inView, missing])
+  }, [id, ref, head, inView, missing])
   return versions
 }
 
@@ -153,6 +154,14 @@ const DONE = {
   restore: 'artifactEntry.restored',
 } as const
 
+// Where a card's open lands: a creation on its start, an update on what it changed.
+const SOURCES: Record<Entry['action'], OpenSource> = {
+  create: 'created',
+  update: 'updated',
+  restore: 'updated',
+  delete: 'list',
+}
+
 const FORMS: Record<Entry['action'], Exclude<CardForm, 'tile'>> = {
   create: 'created',
   update: 'updated',
@@ -175,6 +184,13 @@ function EntryCard({
 }) {
   const { t } = useTranslation(['session', 'artifacts'])
   const card = useRef<HTMLDivElement>(null)
+  const agent = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
+  const agentHost = useSessionsStore((s) => {
+    const session = s.byId[sessionId]
+    return session ? hostOfSession(session) : null
+  })
+  // Hint the session's remote host only when the artifact has no known owner yet.
+  hintArtifactHost(entry.artifactId, sessionHost(sessionId) ?? agentHost)
   const standing = useStanding(entry.artifactId)
   const summary = useArtifactsStore(
     (s) =>
@@ -183,11 +199,6 @@ function EntryCard({
       null,
   )
   const pressed = useViewStore((s) => artifactShown(s, sessionId, entry.artifactId))
-  const agent = useSessionsStore((s) => s.byId[sessionId]?.agentId ?? null)
-  const agentHost = useSessionsStore((s) => {
-    const session = s.byId[sessionId]
-    return session ? hostOfSession(session) : null
-  })
   const inView = useInView(card)
   const accessible = standing === 'live' || standing === 'deleted'
   const versions = useVersions(
@@ -213,26 +224,30 @@ function EntryCard({
   const range = from !== null && entry.version !== null ? { from, to: entry.version } : null
   // The frame the open viewer's pill is at, which this card rings while it shows the artifact.
   const walkAt = useArtifactWalk((s) => (pressed ? (s.at[entry.artifactId] ?? null) : null))
+  const dark = useDark()
   if (standing === 'hidden') return null
+  const source = SOURCES[entry.action]
+  // Every click lands again, on an artifact already open too.
   const open = () => {
     if (!accessible) return
-    if (!pressed) landArtifact(sessionId, entry.artifactId, { range })
+    landArtifact(sessionId, entry.artifactId, source, { range })
     openArtifactTab(sessionId, entry.artifactId, PREVIEW)
   }
-  let what = ''
+  let what: string[] = []
   if (entry.action !== 'delete' && entry.version !== null) {
     what =
       entry.action === 'restore' && restoredFrom !== null && entry.writes === 1
-        ? t('artifactEntry.restoredVersion', { version: restoredFrom })
+        ? [
+            kind && t(`artifacts:page.kinds.${kind}`),
+            t('artifactEntry.restoredVersion', { version: restoredFrom }),
+          ].filter((w): w is string => !!w)
         : [
-            !update && kind && t(`artifacts:page.kinds.${kind}`),
+            kind && t(`artifacts:page.kinds.${kind}`),
             t(DONE[entry.action]),
             from === null
               ? t('artifactEntry.version', { version: entry.version })
               : t('artifactEntry.versions', { from, to: entry.version }),
-          ]
-            .filter(Boolean)
-            .join(' · ')
+          ].filter((w): w is string => !!w)
   }
 
   return (
@@ -251,6 +266,7 @@ function EntryCard({
         standing={standing}
         form={form}
         still={deletion ? null : entry.version}
+        part={update && changes ? cardPart(changes, dark ? 'dark' : 'light') : null}
         stacked={update}
         agent={agent}
         agentHost={agentHost}
@@ -270,7 +286,7 @@ function EntryCard({
               inView={inView}
               ringed={walkAt}
               onFrame={(frame) => {
-                landArtifact(sessionId, entry.artifactId, {
+                landArtifact(sessionId, entry.artifactId, source, {
                   range,
                   place: { kind: 'frame', id: frame.id },
                   open: true,
@@ -285,7 +301,7 @@ function EntryCard({
         onOpen={open}
         menu={{
           onOpen: () => {
-            if (!pressed) landArtifact(sessionId, entry.artifactId, { range })
+            landArtifact(sessionId, entry.artifactId, source, { range })
             openArtifactTab(sessionId, entry.artifactId)
           },
           onVersionHistory: () => openArtifact(entry.artifactId, { history: true }),
@@ -347,7 +363,7 @@ function ChangedLine({
     )
   }
   let label: string
-  let chips: { key: string; text: string; path?: string }[]
+  let chips: { key: string; text: string; path?: string; mono?: boolean }[]
   if (changes.kind === 'files') {
     label = t('artifactEntry.changes.files', { count: changes.paths.length })
     chips = changes.paths.map((path) => ({ key: path, text: path, path }))
@@ -357,6 +373,13 @@ function ChangedLine({
     chips = changes.headings.map((heading, i) => ({
       key: `${i}`,
       text: heading ?? t('artifactEntry.changes.start'),
+    }))
+  } else if (changes.kind === 'ranges') {
+    label = changesLabel(changes)
+    chips = changes.ranges.map((r) => ({
+      key: `${r.sheet}!${r.range}`,
+      text: `${r.sheet} · ${r.range}`,
+      mono: true,
     }))
   } else {
     label = t('artifactEntry.changes.slides', { count: changes.slides.length })
@@ -369,7 +392,11 @@ function ChangedLine({
     <>
       <span className="k-art__changed-label">{label}</span>
       {chips.slice(0, SHOWN).map((chip) => (
-        <span key={chip.key} className="k-art__chip" data-words={chip.path ? undefined : ''}>
+        <span
+          key={chip.key}
+          className="k-art__chip"
+          data-words={chip.path || chip.mono ? undefined : ''}
+        >
           {chip.path && <FileTypeIcon path={chip.path} className="size-3.5" />}
           <span>{chip.text}</span>
         </span>

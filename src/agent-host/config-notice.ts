@@ -3,7 +3,24 @@
 
 import { sameConfigValue, type ConfigOption } from '@shared/thread'
 import { isValueOf } from './agent-options'
+import { isStandardTier, SERVICE_TIER_ID } from './codex/config'
 import { t } from './i18n'
+
+/**
+ * Whether `value` is equivalent to the option's inactive/standard state when the option itself
+ * is absent from a session (e.g. an off switch or Standard service tier on a model without speed
+ * tiers). Missing such an option loses nothing.
+ */
+export function isInactiveWhenMissing(
+  option: Pick<ConfigOption, 'id' | 'type'>,
+  value: string | boolean,
+): boolean {
+  if (option.type === 'boolean' && (value === false || value === 'default')) return true
+  if (option.id === SERVICE_TIER_ID && typeof value === 'string' && isStandardTier(value)) {
+    return true
+  }
+  return false
+}
 
 /** A value a session could not keep: `actual` is null when it has no such option. */
 export type LostValue =
@@ -60,6 +77,7 @@ export function lostValues(
     const same = actual.find((o) => o.id === option.id && o.type === option.type)
     // A model listed now under another of its names is the same model.
     if (same && sameConfigValue(same, same.value, option.value, option.choices)) continue
+    if (!same && isInactiveWhenMissing(option, option.value)) continue
     lost.push({ rank: RANK[option.category], value: lostValue(option, same) })
   }
   return lost.sort((a, b) => a.rank - b.rank).map(({ value }) => value)

@@ -8,7 +8,7 @@ import type { NodeTask } from '@shared/agent-host'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
-import { Meter, SetButton, Spin } from '@renderer/features/settings/controls'
+import { LoadingDots, Meter, SetButton } from '@renderer/features/settings/controls'
 import { cn } from '@renderer/lib/utils'
 import type { HostScope } from '@renderer/stores/host-scope'
 import { nodePhaseText, useNodeInstall } from './node-runtime'
@@ -74,7 +74,11 @@ function NodeProgress({ task, look, onStop }: { task: NodeTask; look: Look; onSt
         </>
       ) : (
         <>
-          {look === 'settings' ? <Spin label={text} /> : <Spinner className="size-3.5 shrink-0" />}
+          {look === 'settings' ? (
+            <LoadingDots decorative />
+          ) : (
+            <Spinner className="size-3.5 shrink-0" />
+          )}
           <span className="truncate">{percent === null ? text : `${text} · ${percent}%`}</span>
         </>
       )}

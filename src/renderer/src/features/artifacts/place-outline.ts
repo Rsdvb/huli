@@ -1,4 +1,4 @@
-// What a version of an artifact holds that a link in a reply can name: a canvas's frames, a
+// What a version of an artifact holds that a link in a reply can name: a canvas's pages and frames, a
 // document's sections, a deck's slides. Read once a link is hovered, and kept, since a version
 // never changes.
 
@@ -6,7 +6,7 @@ import { useEffect, useSyncExternalStore } from 'react'
 import type { ArtifactOutline } from '@shared/artifact-links'
 import { CONTENT_ENTRIES } from '@shared/artifact-types'
 import { CANVAS_FILE, parseCanvasDoc } from '@shared/canvas-doc'
-import { host } from '@renderer/lib/host'
+import { artifactRefOf, host } from '@renderer/lib/host'
 
 /** About as many as a long thread links to; older ones are read again. */
 const KEPT = 100
@@ -40,7 +40,10 @@ async function outlineOf(
 ): Promise<ArtifactOutline> {
   if (kind === 'canvas') {
     const doc = parseCanvasDoc(await text(id, version, CANVAS_FILE))
-    return { frames: doc.pages.map((p) => ({ id: p.id, name: p.name })) }
+    return {
+      pages: doc.canvases.map((c) => ({ id: c.id, name: c.name })),
+      frames: doc.pages.map((p) => ({ id: p.id, name: p.name })),
+    }
   }
   if (kind === 'slides') {
     const [{ parseDeck }, { slideTitle }] = await Promise.all([
@@ -64,7 +67,7 @@ export async function readPlaceOutline(
   version: number,
   kind: 'canvas' | 'document' | 'slides',
 ): Promise<ArtifactOutline | null> {
-  const key = `${id}:${version}:${kind}`
+  const key = `${artifactRefOf(id)}:${version}:${kind}`
   const kept = read.get(key)
   if (kept !== undefined) return kept
   const outline = await outlineOf(id, version, kind).catch(() => null)
@@ -84,7 +87,7 @@ export function usePlaceOutline(
   kind: 'canvas' | 'document' | 'slides' | null,
   enabled: boolean,
 ): ArtifactOutline | null | undefined {
-  const key = version !== null && kind ? `${id}:${version}:${kind}` : null
+  const key = version !== null && kind ? `${artifactRefOf(id)}:${version}:${kind}` : null
   const outline = useSyncExternalStore(subscribe, () => (key ? read.get(key) : undefined))
   useEffect(() => {
     if (!enabled || !key || read.has(key) || asked.has(key)) return

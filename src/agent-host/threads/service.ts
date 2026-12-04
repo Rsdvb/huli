@@ -38,7 +38,9 @@ export function startThreadService(
   if (db) {
     try {
       if (!reader) {
-        indexer = new Indexer(db, SearchIndex.open(indexFile, log), indexFile, log, indexing)
+        const index = SearchIndex.open(indexFile, log)
+        SearchIndex.removeObsolete(path.dirname(file))
+        indexer = new Indexer(db, index, indexFile, log, indexing)
         indexer.start()
       }
       reads = new IndexReads(indexFile, db, log, indexer)
@@ -158,6 +160,8 @@ function run(
       return db.routine(request.call)
     case 'task':
       return db.task(request.call)
+    case 'autofix':
+      return db.autofix(request.call)
     case 'artifact':
       return artifact(db, request.call)
     case 'runtime':

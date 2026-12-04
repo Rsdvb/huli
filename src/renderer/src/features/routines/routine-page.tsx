@@ -5,13 +5,17 @@ import { useEffect, useRef, useState, type ReactNode, type RefObject } from 'rea
 import {
   Alert02Icon,
   ArrowLeft01Icon,
+  ArrowUpRight01Icon,
   Calendar03Icon,
+  Copy01Icon,
   MoreHorizontalIcon,
   PauseIcon,
   PlayIcon,
+  StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import {
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_ON_LIMIT,
@@ -56,7 +60,11 @@ import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { ProjectMenu } from '@renderer/features/session/new-session/project-menu'
 import { useCornered } from '@renderer/features/shell/corner'
 import { CornerControlsSpace } from '@renderer/features/shell/top-bar'
-import { canStart, startValues } from '@renderer/features/session/new-session/start-options'
+import {
+  readHostDefaultAgent,
+  resolveHostDefaultAgent,
+} from '@renderer/features/session/new-session/default-agent'
+import { startValues } from '@renderer/features/session/new-session/start-options'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { basename } from '@renderer/lib/format'
@@ -70,19 +78,20 @@ import {
   useAgentOptionsStore,
   type OptionValues,
 } from '@renderer/stores/agent-options'
-import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
+import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import { sortedBots, useBotsStore } from '@renderer/stores/bots'
+import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { loadRoutinePage, routinesRead, useRoutinesStore } from '@renderer/stores/routines'
 import { useSessionsStore } from '@renderer/stores/sessions'
-import { useSettingsStore } from '@renderer/stores/settings'
 import { openRoutine, openRoutines, useViewStore } from '@renderer/stores/view'
 import { useWindowHost, useWindowHostAway } from '@renderer/stores/window-host'
-import { openActiveRun } from './actions'
+import { duplicateRoutine, openActiveRun } from './actions'
 import { DeleteRoutineDialog } from './delete-routine-dialog'
 import { routineExample, type RoutineExampleId } from './examples'
 import { Head, Notice, Row, Select, SettingsStyles, Toggle } from './kit'
 import {
+  cloneSchedule,
   firstRunHint,
   minutesLabel,
   optionValues,
@@ -90,10 +99,12 @@ import {
   routineOptions,
   routineState,
   stateText,
+  type RoutineDuplicateDraft,
 } from './model'
 import { PermissionField } from './permission-field'
 import { routineMenu } from './menu-items'
 import { RunAnnouncements, RunHistory, RunsCard, RunsEmpty } from './run-history'
+import { RunningBadge } from './run-mark'
 import { ScheduleField } from './schedule-field'
 import { TriggerField } from './trigger-field'
 import { WebhookCard } from './webhook-card'
@@ -101,13 +112,16 @@ import { WebhookCard } from './webhook-card'
 export default function RoutinePage({
   routineId,
   example,
+  duplicate = null,
 }: {
   routineId: string | null
   /** New routine's example to start from, when it opened from one. */
   example: RoutineExampleId | null
+  /** Prefilled draft when duplicating an existing routine. */
+  duplicate?: RoutineDuplicateDraft | null
 }) {
   return routineId === null ? (
-    <NewRoutine example={example} />
+    <NewRoutine example={example} duplicate={duplicate} />
   ) : (
     <ExistingRoutine routineId={routineId} />
   )
@@ -171,6 +185,8 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
   const read = useRoutinesStore((s) => routinesRead(s, hostId).read)
   const [error, setError] = useState<string | null>(null)
   const [deleting, setDeleting] = useState(false)
+  const [stoppingRunId, setStoppingRunId] = useState<string | null>(null)
+  const [openingRun, setOpeningRun] = useState(false)
   const [name, setName] = useState(routine.name)
   const [prompt, setPrompt] = useState(routine.prompt)
   // A lower number of kept run sessions that would remove some, until it is confirmed.
@@ -228,6 +244,9 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
     else save({ keptRunSessions })
   }
 
+  const activeRun = routine.activeRun
+  const stopping = !!activeRun && stoppingRunId === activeRun.id
+
   const runNow = () => {
     setError(null)
     useRoutinesStore
@@ -237,8 +256,29 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
   }
 
   const openRun = () => {
+    if (!activeRun?.sessionId || openingRun) return
     setError(null)
-    openActiveRun(routine).catch((failure: unknown) => setError(errorMessage(failure)))
+    setOpeningRun(true)
+    openActiveRun(routine)
+      .catch((failure: unknown) => setError(errorMessage(failure)))
+      .finally(() => setOpeningRun(false))
+  }
+
+  const stopRun = () => {
+    if (!activeRun || stopping) return
+    setError(null)
+    setStoppingRunId(activeRun.id)
+    useRoutinesStore
+      .getState()
+      .cancelRun(routine.id, activeRun.id)
+      .catch((failure: unknown) => {
+        setStoppingRunId(null)
+        setError(errorMessage(failure))
+      })
+  }
+
+  const duplicate = () => {
+    duplicateRoutine(routine)
   }
 
   const state = routineState(routine)
@@ -316,19 +356,63 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             className="k-routine__state"
             data-tone={state.kind === 'waiting' ? 'amber' : undefined}
           >
-            {state.kind === 'waiting' && <span aria-hidden className="k-rs__dot" />}
-            {state.kind === 'running' && state.status === 'running' && <TurnDots phase="working" />}
-            <span>{stateText(routine, now)}</span>
+            {state.kind === 'running' ? (
+              <RunningBadge status={state.status} since={state.since} />
+            ) : (
+              <>
+                {state.kind === 'waiting' && <span aria-hidden className="k-rs__dot" />}
+                <span>{stateText(routine, now)}</span>
+              </>
+            )}
           </span>
           <span inert={away} className={cn('k-routine__acts', away && 'opacity-50')}>
+            {activeRun ? (
+              <>
+                {(activeRun.status !== 'queued' || activeRun.sessionId) && (
+                  <Button
+                    size="md"
+                    variant="secondary"
+                    iconRight={<Icon icon={ArrowUpRight01Icon} size={14} />}
+                    disabled={!activeRun.sessionId || openingRun}
+                    onClick={openRun}
+                  >
+                    {t('routine.viewRunningSession')}
+                  </Button>
+                )}
+                <Button
+                  size="md"
+                  variant="secondary"
+                  className="k-routine-stop"
+                  icon={
+                    stopping ? (
+                      <TurnDots phase="working" className="text-current" />
+                    ) : (
+                      <Icon icon={StopCircleIcon} size={14} />
+                    )
+                  }
+                  disabled={stopping}
+                  onClick={stopRun}
+                >
+                  {t(stopping ? 'routine.stoppingRun' : 'routine.stopRun')}
+                </Button>
+              </>
+            ) : (
+              <Button
+                size="md"
+                variant="secondary"
+                icon={<Icon icon={PlayIcon} size={14} />}
+                onClick={runNow}
+              >
+                {t('routine.runNow')}
+              </Button>
+            )}
             <Button
               size="md"
               variant="secondary"
-              icon={<Icon icon={PlayIcon} size={14} />}
-              disabled={!!routine.activeRun}
-              onClick={runNow}
+              icon={<Icon icon={Copy01Icon} size={14} />}
+              onClick={duplicate}
             >
-              {t('routine.runNow')}
+              {t('routine.duplicate')}
             </Button>
             <Toggle
               on={routine.enabled}
@@ -339,7 +423,10 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             />
             <Dropdown
               align="end"
-              items={routineMenu(routine, t, { onDelete: () => setDeleting(true) })}
+              items={routineMenu(routine, t, {
+                onDuplicate: duplicate,
+                onDelete: () => setDeleting(true),
+              })}
               trigger={({ open, toggle }) => (
                 <button
                   type="button"
@@ -413,6 +500,10 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             routine={routine}
             trigger={routine.trigger}
             onTrigger={(trigger) => save({ trigger })}
+            permissionMode={routine.permissionMode ?? null}
+            onPermissionMode={(permissionMode) => save({ permissionMode })}
+            allowSubsessions={routine.allowSubsessions === true}
+            onAllowSubsessions={(allowSubsessions) => save({ allowSubsessions })}
             botId={routine.botId ?? null}
             onBotId={(botId) => save({ botId })}
             schedule={routine.trigger.schedule}
@@ -469,22 +560,36 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
   )
 }
 
-function NewRoutine({ example }: { example: RoutineExampleId | null }) {
+function NewRoutine({
+  example,
+  duplicate,
+}: {
+  example: RoutineExampleId | null
+  duplicate: RoutineDuplicateDraft | null
+}) {
   const { t } = useTranslation('routines')
   const projects = useProjectsStore((s) => s.projects)
-  const defaultAgent = useSettingsStore((s) => s.settings.general.defaultAgent)
   const windowHost = useWindowHost()
   // The host the window is narrowed to, whose projects and agents the routine takes; with every
   // host shown, the chosen project's.
   const fixedHost = windowHost.kind === 'one' ? windowHost.hostId : undefined
   const away = useWindowHostAway() !== null
   const [seed] = useState(() => (example ? routineExample(example) : null))
-  const [name, setName] = useState(seed?.name ?? '')
-  const [prompt, setPrompt] = useState(seed?.prompt ?? '')
+  const [copy] = useState(() => duplicate)
+  const [name, setName] = useState(copy?.draft.name ?? seed?.name ?? '')
+  const [prompt, setPrompt] = useState(copy?.draft.prompt ?? seed?.prompt ?? '')
   const [creating, setCreating] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const nameField = useRef<HTMLInputElement>(null)
   const promptField = useRef<HTMLTextAreaElement>(null)
+  const userPickedAgentRef = useRef(copy !== null)
   const [projectPath, setProjectPath] = useState<string | null>(() => {
+    if (copy) {
+      const path = copy.draft.projectPath
+      if (path === null) return null
+      if (fixedHost !== undefined && hostOfPath(path) !== fixedHost) return null
+      return path
+    }
     const view = useViewStore.getState()
     const shown =
       view.main.kind === 'session'
@@ -497,28 +602,50 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
     if (shown && !shown.scratch && inProject(shown.projectPath)) return shown.projectPath
     return inProject(view.projectPath) ? view.projectPath : null
   })
-  const [projectChosen, setProjectChosen] = useState(projectPath !== null)
+  const [projectChosen, setProjectChosen] = useState(copy !== null || projectPath !== null)
+  const defaultHostId = fixedHost !== undefined ? fixedHost : (copy?.hostId ?? null)
   const hostOf = (path: string | null): string | null =>
-    fixedHost !== undefined ? fixedHost : path === null ? null : hostOfPath(path)
+    fixedHost !== undefined ? fixedHost : path === null ? defaultHostId : hostOfPath(path)
   const hostId = hostOf(projectPath)
-  const startAgent = (on: string | null): AgentId | null => {
-    const status = defaultAgent
-      ? agentsOn(useAgentsStore.getState(), on).byId[defaultAgent]
-      : undefined
-    return defaultAgent && status && canStart(status) ? defaultAgent : null
-  }
-  const [agentId, setAgentId] = useState<AgentId | null>(() => startAgent(hostId))
-  const [values, setValues] = useState<OptionValues>(() => initialValues(agentId, hostId))
-  const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(DEFAULT_TIME_LIMIT)
-  const [kept, setKept] = useState<KeptRunSessions>(DEFAULT_KEPT_RUN_SESSIONS)
-  const [onLimit, setOnLimit] = useState<OnLimit>(DEFAULT_ON_LIMIT)
-  const [scope, setScope] = useState<PermissionScope>(seed?.scope ?? DEFAULT_SCOPE)
-  const [botId, setBotId] = useState<string | null>(null)
-  const [schedule, setSchedule] = useState<Schedule>(seed?.schedule ?? DEFAULT_SCHEDULE)
+  const hostDefault = useHostDefaultAgent(hostId)
+  const resolvedDefaultAgent = useAgentsStore((s) =>
+    resolveHostDefaultAgent(hostId, s, hostDefault),
+  )
+  const [agentId, setAgentId] = useState<AgentId | null>(() =>
+    copy ? copy.draft.agentId : readHostDefaultAgent(hostId, useAgentsStore.getState()),
+  )
+  const [values, setValues] = useState<OptionValues>(() =>
+    copy ? optionValues(copy.draft.options) : initialValues(agentId, hostId),
+  )
+  useEffect(() => {
+    if (userPickedAgentRef.current || agentId !== null || resolvedDefaultAgent === null) return
+    setAgentId(resolvedDefaultAgent)
+    setValues(initialValues(resolvedDefaultAgent, hostId))
+  }, [agentId, hostId, resolvedDefaultAgent])
+  const [timeLimit, setTimeLimit] = useState<TimeLimitMinutes>(
+    copy?.draft.timeLimitMinutes ?? DEFAULT_TIME_LIMIT,
+  )
+  const [kept, setKept] = useState<KeptRunSessions>(
+    copy?.draft.keptRunSessions ?? DEFAULT_KEPT_RUN_SESSIONS,
+  )
+  const [scope, setScope] = useState<PermissionScope>(() =>
+    copy ? { ...copy.draft.scope } : (seed?.scope ?? DEFAULT_SCOPE),
+  )
+  const [permissionMode, setPermissionMode] = useState<WorkflowPermissionMode | null>(
+    copy?.draft.permissionMode ?? null,
+  )
+  const [allowSubsessions, setAllowSubsessions] = useState(copy?.draft.allowSubsessions === true)
+  const [botId, setBotId] = useState<string | null>(copy?.draft.botId ?? null)
+  const [schedule, setSchedule] = useState<Schedule>(() =>
+    copy ? cloneSchedule(copy.draft.trigger.schedule) : (seed?.schedule ?? DEFAULT_SCHEDULE),
+  )
+  const [onLimit, setOnLimit] = useState<OnLimit>(copy?.draft.onLimit ?? DEFAULT_ON_LIMIT)
   const [scheduleProblem, setScheduleProblem] = useState<ScheduleProblem | null>(null)
   // Huli: the GitHub event it runs on instead of its schedule, or its webhook, when chosen.
-  const [event, setEvent] = useState<GithubEvent | null>(null)
-  const [webhook, setWebhook] = useState(false)
+  const [event, setEvent] = useState<GithubEvent | null>(() =>
+    copy?.draft.trigger.kind === 'github' ? copy.draft.trigger.event : null,
+  )
+  const [webhook, setWebhook] = useState(copy?.draft.trigger.kind === 'webhook')
   const trigger: RoutineTrigger = event
     ? { kind: 'github', event, schedule }
     : webhook
@@ -528,11 +655,18 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
 
   useBackOnEscape()
   useEffect(() => {
+    if (copy) {
+      const input = nameField.current
+      if (!input) return
+      input.focus()
+      input.select()
+      return
+    }
     const field = promptField.current
     if (!field) return
     field.focus()
     field.setSelectionRange(field.value.length, field.value.length)
-  }, [])
+  }, [copy])
 
   const missing = away
     ? t('routine.createHostAway')
@@ -563,6 +697,8 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
           options: entry ? routineOptions(entry, values) : optionsFrom(values),
           trigger,
           scope,
+          ...(permissionMode !== null ? { permissionMode } : {}),
+          ...(allowSubsessions ? { allowSubsessions: true } : {}),
           ...(hostId === null && botId ? { botId } : {}),
           timeLimitMinutes: timeLimit,
           keptRunSessions: kept,
@@ -585,6 +721,7 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
           <span className="k-routine__title">
             <RoutineMark agent={agentId} hostId={hostId} />
             <input
+              ref={nameField}
               className="k-routine__name"
               value={name}
               maxLength={ROUTINE_NAME_CHARS}
@@ -644,7 +781,8 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
               const on = hostOf(path)
               // Another host's agents are its own: the choice starts again from its default.
               if (on !== hostId) {
-                const start = startAgent(on)
+                userPickedAgentRef.current = false
+                const start = readHostDefaultAgent(on, useAgentsStore.getState())
                 setAgentId(start)
                 setValues(initialValues(start, on))
               }
@@ -653,9 +791,13 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
             agentId={agentId}
             values={values}
             onChoose={(id, model) => {
+              userPickedAgentRef.current = true
               setAgentId(id)
               const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[id]
-              const next = { ...(picksOf(useAgentOptionsStore.getState(), hostId, id) ?? {}) }
+              const next =
+                id === agentId
+                  ? { ...values }
+                  : { ...(picksOf(useAgentOptionsStore.getState(), hostId, id) ?? {}) }
               const modelOption = entry?.config.find((option) => option.category === 'model')
               if (modelOption) {
                 if (model === null) delete next[modelOption.id]
@@ -680,6 +822,10 @@ function NewRoutine({ example }: { example: RoutineExampleId | null }) {
               setEvent(next.kind === 'github' ? next.event : null)
               setWebhook(next.kind === 'webhook')
             }}
+            permissionMode={permissionMode}
+            onPermissionMode={setPermissionMode}
+            allowSubsessions={allowSubsessions}
+            onAllowSubsessions={setAllowSubsessions}
             botId={hostId === null ? botId : null}
             onBotId={setBotId}
             schedule={schedule}
@@ -757,6 +903,10 @@ function RoutineFields({
   onScope,
   trigger,
   onTrigger,
+  permissionMode,
+  onPermissionMode,
+  allowSubsessions,
+  onAllowSubsessions,
   botId,
   onBotId,
   schedule,
@@ -794,6 +944,10 @@ function RoutineFields({
   /** Huli: on its schedule, on a GitHub event or on its webhook. */
   trigger: RoutineTrigger
   onTrigger: (trigger: RoutineTrigger) => void
+  permissionMode: WorkflowPermissionMode | null
+  onPermissionMode: (mode: WorkflowPermissionMode | null) => void
+  allowSubsessions: boolean
+  onAllowSubsessions: (allow: boolean) => void
   botId: string | null
   onBotId: (botId: string | null) => void
   schedule: Schedule
@@ -805,7 +959,8 @@ function RoutineFields({
   /** Huli: the saved routine, whose webhook card shows its address; absent while it is new. */
   routine?: RoutineView
 }) {
-  const { t } = useTranslation(['routines', 'bots'])
+  const { t } = useTranslation('routines')
+  const { t: tBots } = useTranslation('bots')
   const triggerOn = useEntry('routine.trigger')
   const projects = useProjectsStore((s) => s.projects)
   const botsById = useBotsStore((s) => s.byId)
@@ -874,14 +1029,14 @@ function RoutineFields({
         </Row>
         {localBots.length > 0 && (
           <Row
-            title={t('bots:channels.routineAssignTitle')}
-            note={t('bots:channels.routineAssignHint')}
+            title={tBots('channels.routineAssignTitle')}
+            note={tBots('channels.routineAssignHint')}
           >
             <Select
-              label={t('bots:channels.routineAssignTitle')}
+              label={tBots('channels.routineAssignTitle')}
               value={botId ?? ''}
               options={[
-                { value: '', label: t('bots:channels.routineAssignNone') },
+                { value: '', label: tBots('channels.routineAssignNone') },
                 ...localBots.map((bot) => ({
                   value: bot.id,
                   label: `${bot.name} (@${bot.handle})`,
@@ -919,7 +1074,16 @@ function RoutineFields({
         </>
       )}
       <Head title={t('routine.permissions')} note={t('routine.permissionsHint')} />
-      <PermissionField scope={scope} agentId={agentId} onChange={onScope} />
+      <PermissionField
+        scope={scope}
+        agentId={agentId}
+        onChange={onScope}
+        permissionMode={permissionMode}
+        onPermissionMode={onPermissionMode}
+        allowSubsessions={allowSubsessions}
+        onAllowSubsessions={onAllowSubsessions}
+        botBound={botId !== null}
+      />
       <Head title={t('routine.limits')} />
       <div className="ui-sg-card">
         <Row title={t('routine.timeLimit')} note={t('routine.timeLimitDescription')}>

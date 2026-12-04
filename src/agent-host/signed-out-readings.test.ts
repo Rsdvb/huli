@@ -105,10 +105,11 @@ it('reads the sign-in again after its key changes, never showing it unknown mean
 
   const before = window.events.length
   await window.request('agents.setApiKey', { agentId: 'claude-code', key: 'sk-test-key' })
-  // The fake agent takes no key, so it is still signed out once read again.
+  // The key in Claude Code's settings is its account now (`syncClaudeConfiguredAccount`), though
+  // the fake agent takes none.
   await window.until(() => {
     const status = statusOf(window, 'claude-code')
-    return status?.signIn === 'required' && status.readingSignIn !== true
+    return status?.signIn === 'signed-in' && status.readingSignIn !== true
   }, 15_000)
   const after = window.events
     .slice(before)

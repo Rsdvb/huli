@@ -110,6 +110,25 @@ describe('projectMenuGroups', () => {
       ['remove'],
     ])
   })
+
+  it('includes a dedicated sortBy group when the host supports session sorting', () => {
+    expect(projectMenuGroups({ ...BASE_CONTEXT, canSort: true })).toEqual([
+      ['newSession', 'edit', 'pin'],
+      ['sortBy'],
+      ['importSessions', 'openInTerminal', 'showInFileManager'],
+      ['worktreeSettings'],
+      ['showArchived'],
+      ['archive', 'remove'],
+    ])
+    expect(noProjectMenuGroups({ local: true, canPin: true, canSort: true, away: false })).toEqual([
+      ['newSession', 'pin'],
+      ['sortBy'],
+      ['showArchived'],
+    ])
+    expect(isProjectMenuItemDisabled('sortBy', { gone: true, away: false })).toBe(false)
+    expect(isProjectMenuItemDisabled('sortBy', { gone: false, away: true })).toBe(true)
+    expect(isNoProjectMenuItemDisabled('sortBy', { away: true })).toBe(true)
+  })
 })
 
 describe('isProjectMenuItemDisabled', () => {
@@ -160,23 +179,25 @@ describe('noProjectMenuGroups and disabled states', () => {
     ])
   })
 
-  it('shows pin and showArchived for remote No project when pinning is supported', () => {
+  it('shows newSession, pin, and showArchived for remote No project when pinning is supported', () => {
     expect(noProjectMenuGroups({ local: false, canPin: true, away: false })).toEqual([
-      ['pin'],
+      ['newSession', 'pin'],
       ['showArchived'],
     ])
   })
 
-  it('shows only showArchived with no empty groups for older remote hosts without No project pin', () => {
+  it('shows newSession and showArchived with no empty groups for older remote hosts without No project pin', () => {
     expect(noProjectMenuGroups({ local: false, canPin: false, away: false })).toEqual([
+      ['newSession'],
       ['showArchived'],
     ])
   })
 
-  it('disables pin and showArchived while the remote host is away', () => {
-    expect(isNoProjectMenuItemDisabled('newSession', { away: true })).toBe(false)
+  it('disables newSession, pin, and showArchived while the remote host is away', () => {
+    expect(isNoProjectMenuItemDisabled('newSession', { away: true })).toBe(true)
     expect(isNoProjectMenuItemDisabled('pin', { away: true })).toBe(true)
     expect(isNoProjectMenuItemDisabled('showArchived', { away: true })).toBe(true)
+    expect(isNoProjectMenuItemDisabled('newSession', { away: false })).toBe(false)
     expect(isNoProjectMenuItemDisabled('pin', { away: false })).toBe(false)
     expect(isNoProjectMenuItemDisabled('showArchived', { away: false })).toBe(false)
   })

@@ -49,6 +49,33 @@ describe("a document viewer's report", () => {
     })
   })
 
+  it('passes where the caret is, with only the marks and blocks it knows', () => {
+    const format = {
+      t: 'format',
+      block: 'heading2',
+      marks: ['bold', 'link'],
+      table: false,
+      undo: true,
+      redo: false,
+      caret: { at: 40, tag: 'h2', text: 'Rollout', box },
+    }
+    expect(parseDocReport(format)).toEqual(format)
+    expect(parseDocReport({ ...format, block: null, caret: null })).toEqual({
+      ...format,
+      block: null,
+      caret: null,
+    })
+    expect(parseDocReport({ ...format, marks: ['bold', 'bold'] })).toEqual({
+      ...format,
+      marks: ['bold'],
+    })
+    expect(parseDocReport({ ...format, marks: ['script'] })).toBeNull()
+    expect(parseDocReport({ ...format, block: 'iframe' })).toBeNull()
+    expect(parseDocReport({ ...format, undo: 'yes' })).toBeNull()
+    expect(parseDocReport({ ...format, caret: { ...format.caret, tag: '<h2>' } })).toBeNull()
+    expect(parseDocReport({ ...format, caret: { ...format.caret, box: null } })).toBeNull()
+  })
+
   it('makes what the page wrote one line of plain text, capped', () => {
     const select = parseDocReport({
       t: 'select',
@@ -60,6 +87,12 @@ describe("a document viewer's report", () => {
     })
     expect(select).toMatchObject({ text: 'a b' })
     expect(select?.t === 'select' && select.at !== null && select.quote.length).toBe(300)
+  })
+
+  it("keeps an agent's cursor only where it is a place", () => {
+    const at = { ...layout, agent: { y: 120, height: 22 } }
+    expect(parseDocReport(at)).toEqual(at)
+    expect(parseDocReport({ ...layout, agent: { y: 'top', height: 22 } })).toEqual(layout)
   })
 
   it('refuses a report of any other shape', () => {

@@ -189,8 +189,20 @@ export type ModelPickerProps = {
   moreNote?: ReactNode;
   /** Kettu: something before the glyph on the trigger, such as a warning dot */
   triggerLead?: ReactNode;
+  /** Kettu: omit the chosen model's glyph on the trigger while keeping glyphs inside the menu */
+  hideTriggerGlyph?: boolean;
   /** Kettu: the trigger's accessible name in place of "Model: …" */
   triggerLabel?: string;
+  /** Kettu: what the trigger shows in place of the chosen model's glyph, name and details */
+  trigger?: ReactNode;
+  /** Kettu: a column at the menu's left, such as the agents whose models it lists */
+  rail?: ReactNode;
+  /** Kettu: the card's heading in place of "Model" and the strength columns */
+  head?: ReactNode;
+  /** Kettu: the models are being read; the list holds placeholders and the last row says this */
+  busy?: string;
+  /** Kettu: what the last row says while no row or control is pointed at */
+  idleCaption?: string;
   labels?: Partial<PickerLabels>;
 };
 
@@ -269,7 +281,7 @@ function useRolling(target: Record<string, number>, duration: number) {
  * Text that changes without a jump: the old line stays for a moment and fades out underneath while the new one fades in.
  * Quick changes just retarget – nothing piles up.
  */
-function Swap({ id, children }: { id: string; children: ReactNode }) {
+export function Swap({ id, children }: { id: string; children: ReactNode }) {
   type Line = { id: string; node: ReactNode };
   const last = useRef<Line>({ id, node: children });
   const [shownId, setShownId] = useState(id);
@@ -443,11 +455,19 @@ function PickerSelectRow({
   onHint: (hint: string | null) => void;
 }) {
   const segRef = useRef<HTMLDivElement>(null);
-  const [thumb, setThumb] = useState<{ x: number; w: number } | null>(null);
+  const [thumb, setThumb] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   const choiceIds = select.choices.map((c) => c.id).join(" ");
   useLayoutEffect(() => {
-    const btn = segRef.current?.querySelector<HTMLElement>(`[data-choice="${CSS.escape(select.value)}"]`);
-    if (btn) setThumb({ x: btn.offsetLeft, w: btn.offsetWidth });
+    const seg = segRef.current;
+    if (!seg) return;
+    const measure = () => {
+      const btn = seg.querySelector<HTMLElement>(`[data-choice="${CSS.escape(select.value)}"]`);
+      setThumb(btn ? { x: btn.offsetLeft, y: btn.offsetTop, w: btn.offsetWidth, h: btn.offsetHeight } : null);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(seg);
+    return () => observer.disconnect();
   }, [select.value, isOpen, choiceIds]);
   const onKeyDown = (e: KeyboardEvent) => {
     if (select.disabled || select.choices.length === 0) return;
@@ -494,7 +514,16 @@ function PickerSelectRow({
         className="ui-mdpc__segmented"
         role="radiogroup"
         aria-labelledby={`${uid}-sel-${select.id}`}
-        style={thumb ? { ["--x" as string]: `${thumb.x}px`, ["--w" as string]: `${thumb.w}px` } : undefined}
+        style={
+          thumb
+            ? {
+                ["--x" as string]: `${thumb.x}px`,
+                ["--y" as string]: `${thumb.y}px`,
+                ["--w" as string]: `${thumb.w}px`,
+                ["--h" as string]: `${thumb.h}px`,
+              }
+            : undefined
+        }
         onKeyDown={onKeyDown}
       >
         <span className="ui-mdpc__thumb" aria-hidden="true" />
@@ -563,7 +592,13 @@ export function ModelPicker({
   selects,
   actions,
   triggerLead,
+  hideTriggerGlyph = false,
   triggerLabel,
+  trigger,
+  rail,
+  head,
+  busy,
+  idleCaption,
   labels: ownLabels,
   more = [],
   moreFilter,
@@ -602,7 +637,8 @@ export function ModelPicker({
 
   // Kettu: the chosen model may be one of More models; then no row of the list is checked
   const chosen = models.concat(more).find((m) => m.id === chosenId) ?? models[0];
-  const chosenIndex = models.findIndex((m) => m.id === chosen?.id);
+  // Kettu: a value no row holds, such as another agent's model, checks no row
+  const chosenIndex = models.findIndex((m) => m.id === chosenId);
   const startIndex = Math.max(0, chosenIndex);
 
   /** The row the arrows (or the pointer) are on, and whether someone is actually pointing at a row */
@@ -642,6 +678,18 @@ export function ModelPicker({
     }
     wasOpen.current = isOpen;
   }, [isOpen, startIndex]);
+
+  // Kettu: another list, as another agent's models, starts on its chosen row with More models shut
+  const modelIds = models.map((m) => m.id).join("\n");
+  const listedIds = useRef(modelIds);
+  useEffect(() => {
+    if (listedIds.current === modelIds) return;
+    listedIds.current = modelIds;
+    setActive(startIndex);
+    setPointing(false);
+    setFlyOpen(false);
+    setQuery("");
+  }, [modelIds, startIndex]);
 
   // Near the edge of the screen the menu slides in just enough to stay whole
   const popRef = useRef<HTMLDivElement>(null);
@@ -705,7 +753,7 @@ export function ModelPicker({
     measure();
     window.addEventListener("resize", measure);
     return () => window.removeEventListener("resize", measure);
-  }, [isOpen, align, side]);
+  }, [isOpen, align, side, levelIds]);
 
   // While open, a press outside closes it
   useEffect(() => {
@@ -856,10 +904,20 @@ export function ModelPicker({
   };
   // The fill sits under the chosen level – the levels are as wide as their words, so it is measured
   const segRef = useRef<HTMLDivElement>(null);
-  const [thumb, setThumb] = useState<{ x: number; w: number } | null>(null);
+  const [thumb, setThumb] = useState<{ x: number; y: number; w: number; h: number } | null>(null);
   useLayoutEffect(() => {
-    const btn = segRef.current?.querySelector<HTMLElement>(`[data-effort="${effortNow}"]`);
-    if (btn) setThumb({ x: btn.offsetLeft, w: btn.offsetWidth });
+    const seg = segRef.current;
+    if (!seg) return;
+    const measure = () => {
+      const btn = Array.from(seg.querySelectorAll<HTMLElement>("[data-effort]")).find(
+        (el) => el.dataset.effort === effortNow,
+      );
+      setThumb(btn ? { x: btn.offsetLeft, y: btn.offsetTop, w: btn.offsetWidth, h: btn.offsetHeight } : null);
+    };
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(seg);
+    return () => observer.disconnect();
   }, [effortNow, isOpen, isThinking, levelIds]);
   const onEffortKey = (e: KeyboardEvent) => {
     const i = levels.findIndex((x) => x.id === effortNow);
@@ -868,7 +926,9 @@ export function ModelPicker({
     e.preventDefault();
     const next = levels[(i + step + levels.length) % levels.length];
     chooseEffort(next.id);
-    rootRef.current?.querySelector<HTMLElement>(`[data-effort="${next.id}"]`)?.focus();
+    Array.from(segRef.current?.querySelectorAll<HTMLElement>("[data-effort]") ?? [])
+      .find((el) => el.dataset.effort === next.id)
+      ?.focus();
   };
   const onRootKey = (e: KeyboardEvent) => {
     if (e.key !== "Escape" || !isOpen) return;
@@ -903,7 +963,11 @@ export function ModelPicker({
     const text = choice?.hint ?? found.hint ?? choice?.label ?? found.label;
     return { key: `select-${found.id}-${choice?.id ?? found.value}`, text };
   })();
-  if (pointedAction?.hint) {
+  if (busy) {
+    caption = busy;
+    captionKey = "busy";
+    spoken = busy;
+  } else if (pointedAction?.hint) {
     caption = pointedAction.hint;
     captionKey = `action-${pointedAction.id}`;
     spoken = pointedAction.hint;
@@ -923,6 +987,10 @@ export function ModelPicker({
     caption = isSearching ? "Looks things up on the web when it helps" : "Answers from what it already knows";
     captionKey = `search-${isSearching}`;
     spoken = caption as string;
+  } else if (idleCaption && !pointing) {
+    caption = idleCaption;
+    captionKey = `idle-${idleCaption}`;
+    spoken = idleCaption;
   } else if (!hasStats) {
     caption = lit?.description ?? lit?.name ?? "";
     captionKey = `plain-${lit?.id}`;
@@ -986,57 +1054,61 @@ export function ModelPicker({
         onKeyDown={onTriggerKey}
       >
         {triggerLead}
-        {chosen && <Glyph model={chosen} />}
-        <span className="ui-mdpc__name" title={chosen?.name}>
-          <Swap id={chosen?.id ?? "none"}>{chosen?.name ?? labels.choose}</Swap>
-        </span>
-        {/* Kettu: a switch's icon unfolds like the bulb while it is on */}
-        {toggles
-          ?.filter((t) => t.flag)
-          .map((t) => (
-            <span key={t.id} className="ui-mdpc__flag" data-on={t.on ? "" : undefined} aria-hidden="true">
-              <span>{t.icon ?? <ThinkIcon />}</span>
+        {trigger ?? (
+          <>
+            {!hideTriggerGlyph && chosen && <Glyph model={chosen} />}
+            <span className="ui-mdpc__name" title={chosen?.name}>
+              <Swap id={chosen?.id ?? "none"}>{chosen?.name ?? labels.choose}</Swap>
             </span>
-          ))}
-        {/* Kettu: a concise badge for an active segmented choice, such as Fast or Ultrafast */}
-        {selects?.map((s) => {
-          const activeChoice = s.choices.find((c) => c.id === s.value && c.trigger);
-          return (
-            <span
-              key={s.id}
-              className="ui-mdpc__unfold"
-              data-on={activeChoice ? "" : undefined}
-              aria-hidden="true"
-            >
-              <span className="ui-mdpc__unfold-inner">
-                <span className="ui-mdpc__badge" data-tone={activeChoice?.tone ?? "accent"}>
-                  {activeChoice?.icon}
-                  <span>{activeChoice?.label ?? ""}</span>
+            {/* Kettu: a switch's icon unfolds like the bulb while it is on */}
+            {toggles
+              ?.filter((t) => t.flag)
+              .map((t) => (
+                <span key={t.id} className="ui-mdpc__flag" data-on={t.on ? "" : undefined} aria-hidden="true">
+                  <span>{t.icon ?? <ThinkIcon />}</span>
                 </span>
+              ))}
+            {/* Kettu: a concise badge for an active segmented choice, such as Fast or Ultrafast */}
+            {selects?.map((s) => {
+              const activeChoice = s.choices.find((c) => c.id === s.value && c.trigger);
+              return (
+                <span
+                  key={s.id}
+                  className="ui-mdpc__unfold"
+                  data-on={activeChoice ? "" : undefined}
+                  aria-hidden="true"
+                >
+                  <span className="ui-mdpc__unfold-inner">
+                    <span className="ui-mdpc__badge" data-tone={activeChoice?.tone ?? "accent"}>
+                      {activeChoice?.icon}
+                      <span>{activeChoice?.label ?? ""}</span>
+                    </span>
+                  </span>
+                </span>
+              );
+            })}
+            {/* Kettu: the agent's level in use, so it is never a guess */}
+            {ownEffort && levels.find((x) => x.id === effortNow && x.trigger !== false)?.label && (
+              <span className="ui-mdpc__detail">
+                <Swap id={effortNow}>{levels.find((x) => x.id === effortNow)?.label}</Swap>
+              </span>
+            )}
+            {/* Kettu: a switch the agent marks shows its name while on */}
+            {toggles
+              ?.filter((t) => t.indicator)
+              .map((t) => (
+                <span key={t.id} className="ui-mdpc__unfold" data-on={t.on ? "" : undefined} aria-hidden="true">
+                  <span className="ui-mdpc__detail">· {t.on && t.onLabel ? t.onLabel : t.label}</span>
+                </span>
+              ))}
+            {/* A small bulb unfolds next to the name while extended thinking is on */}
+            <span className="ui-mdpc__flag" data-on={isThinking ? "" : undefined} aria-hidden="true">
+              <span>
+                <ThinkIcon />
               </span>
             </span>
-          );
-        })}
-        {/* Kettu: the agent's level in use, so it is never a guess */}
-        {ownEffort && levels.find((x) => x.id === effortNow && x.trigger !== false)?.label && (
-          <span className="ui-mdpc__detail">
-            <Swap id={effortNow}>{levels.find((x) => x.id === effortNow)?.label}</Swap>
-          </span>
+          </>
         )}
-        {/* Kettu: a switch the agent marks shows its name while on */}
-        {toggles
-          ?.filter((t) => t.indicator)
-          .map((t) => (
-            <span key={t.id} className="ui-mdpc__unfold" data-on={t.on ? "" : undefined} aria-hidden="true">
-              <span className="ui-mdpc__detail">· {t.on && t.onLabel ? t.onLabel : t.label}</span>
-            </span>
-          ))}
-        {/* A small bulb unfolds next to the name while extended thinking is on */}
-        <span className="ui-mdpc__flag" data-on={isThinking ? "" : undefined} aria-hidden="true">
-          <span>
-            <ThinkIcon />
-          </span>
-        </span>
         <ChevronIcon />
       </button>
 
@@ -1054,7 +1126,9 @@ export function ModelPicker({
         role="dialog"
         aria-label={labels.settings}
         inert={!isOpen}
+        data-rail={rail ? "" : undefined}
       >
+        {rail}
         {glow && (
           <div className="ui-mdpc__glow" data-leaving={glow.leaving ? "" : undefined} aria-hidden="true">
             {toggles?.find((t) => t.id === glow.id)?.effect}
@@ -1062,9 +1136,9 @@ export function ModelPicker({
         )}
         <div className="ui-mdpc__card">
           <div className="ui-mdpc__head" aria-hidden="true">
-            <span>{labels.model}</span>
+            {head ?? <span>{labels.model}</span>}
             {/* Kettu: no model rated, no columns – and no "Varies" on every row */}
-            {anyRated && (
+            {!head && anyRated && (
               <span className="ui-mdpc__cols">
                 {STRENGTHS.map((s) => (
                   <span key={s.key}>{labels[s.key]}</span>
@@ -1073,9 +1147,23 @@ export function ModelPicker({
             )}
           </div>
 
-          {models.length === 0 && <div className="ui-mdpc__empty">{labels.noModels}</div>}
+          {models.length === 0 && !busy && <div className="ui-mdpc__empty">{labels.noModels}</div>}
+          {/* Kettu: placeholders in the rows' place while the models are read */}
+          {busy && (
+            <div className="ui-mdpc__list" aria-busy="true">
+              {[96, 128, 80].map((w) => (
+                <div key={w} className="ui-mdpc__option ui-mdpc__skel" aria-hidden="true">
+                  <span className="ui-mdpc__text">
+                    <span className="ui-mdpc__skel-line" style={{ width: w }} />
+                    <span className="ui-mdpc__skel-line ui-mdpc__skel-line--desc" style={{ width: w + 60 }} />
+                  </span>
+                </div>
+              ))}
+            </div>
+          )}
           <div
             ref={listRef}
+            hidden={!!busy}
             className="ui-mdpc__list"
             role="listbox"
             aria-label={labels.model}
@@ -1155,7 +1243,16 @@ export function ModelPicker({
                       className="ui-mdpc__segmented"
                       role="radiogroup"
                       aria-labelledby={`${uid}-effort`}
-                      style={thumb ? { ["--x" as string]: `${thumb.x}px`, ["--w" as string]: `${thumb.w}px` } : undefined}
+                      style={
+                        thumb
+                          ? {
+                              ["--x" as string]: `${thumb.x}px`,
+                              ["--y" as string]: `${thumb.y}px`,
+                              ["--w" as string]: `${thumb.w}px`,
+                              ["--h" as string]: `${thumb.h}px`,
+                            }
+                          : undefined
+                      }
                       onKeyDown={onEffortKey}
                     >
                       <span className="ui-mdpc__thumb" aria-hidden="true" />
@@ -1255,7 +1352,16 @@ export function ModelPicker({
                     className="ui-mdpc__segmented"
                     role="radiogroup"
                     aria-labelledby={`${uid}-effort`}
-                    style={thumb ? { ["--x" as string]: `${thumb.x}px`, ["--w" as string]: `${thumb.w}px` } : undefined}
+                    style={
+                      thumb
+                        ? {
+                            ["--x" as string]: `${thumb.x}px`,
+                            ["--y" as string]: `${thumb.y}px`,
+                            ["--w" as string]: `${thumb.w}px`,
+                            ["--h" as string]: `${thumb.h}px`,
+                          }
+                        : undefined
+                    }
                     onKeyDown={onEffortKey}
                   >
                     <span className="ui-mdpc__thumb" aria-hidden="true" />
@@ -1507,7 +1613,7 @@ const css = /* css */ `
 .ui-mdpc__effort-label { flex: 1; min-width: 0; color: var(--ui-mdpc-text); }
 /* Each level is as wide as its word; the fill is measured and glides from one to the next */
 .ui-mdpc__segmented { position: relative; display: flex; flex: none; gap: 4px; }
-.ui-mdpc__thumb { position: absolute; top: 0; bottom: 0; left: 0; width: var(--w, 0); border-radius: var(--aui-radius-sm, 5px); background: var(--ui-mdpc-fill); transform: translateX(var(--x, 0)); transition: transform 220ms var(--ui-mdpc-ease), width 220ms var(--ui-mdpc-ease); }
+.ui-mdpc__thumb { position: absolute; top: 0; left: 0; width: var(--w, 0); height: var(--h, 100%); border-radius: var(--aui-radius-sm, 5px); background: var(--ui-mdpc-fill); transform: translate(var(--x, 0), var(--y, 0)); transition: transform 220ms var(--ui-mdpc-ease), width 220ms var(--ui-mdpc-ease), height 220ms var(--ui-mdpc-ease); }
 .ui-mdpc__seg-btn { position: relative; height: 22px; padding: 0 7px; border-radius: var(--aui-radius-sm, 5px); box-shadow: inset 0 0 0 0.5px var(--ui-mdpc-line); font-size: 12px; font-weight: 500; line-height: 16px; color: var(--ui-mdpc-text); text-align: center !important; transition: color 160ms ease, background-color 160ms ease; }
 .ui-mdpc__seg-btn[aria-checked="true"] { color: var(--ui-mdpc-ink); }
 .ui-mdpc__seg-btn[aria-checked="false"]:hover { background: var(--ui-mdpc-wash); color: var(--ui-mdpc-ink); }
@@ -1592,7 +1698,7 @@ const css = /* css */ `
 .ui-mdpc__list[data-unrated] .ui-mdpc__varies { display: none; }
 /* The level on the trigger */
 .ui-mdpc__detail { flex: none; margin-left: -2px; color: var(--ui-mdpc-muted); font-weight: 400; }
-/* The agent's own levels: the label on top, the levels across the menu */
+/* The agent's own levels: the label on top, the levels wrapping across the menu */
 .ui-mdpc__effort--own { flex-wrap: wrap; gap: 6px 10px; padding: 6px 8px 8px; }
 .ui-mdpc__effort--own .ui-mdpc__effort-label { flex-basis: 100%; }
 .ui-mdpc__effort--own .ui-mdpc__select-head { display: flex; flex-basis: 100%; align-items: baseline; justify-content: space-between; gap: 10px; min-width: 0; }
@@ -1600,8 +1706,8 @@ const css = /* css */ `
 .ui-mdpc__select-hint { min-width: 0; overflow: hidden; font-size: 11.5px; line-height: 16px; color: var(--ui-mdpc-muted); white-space: nowrap; text-overflow: ellipsis; text-align: right; }
 .ui-mdpc__select-row[data-disabled] { opacity: 0.45; }
 .ui-mdpc__select-row[data-disabled] .ui-mdpc__seg-btn { cursor: default; }
-.ui-mdpc__effort--own .ui-mdpc__segmented { flex: 1; }
-.ui-mdpc__effort--own .ui-mdpc__seg-btn { flex: 1; padding: 0 4px; }
+.ui-mdpc__effort--own .ui-mdpc__segmented { flex: 1 1 100%; flex-wrap: wrap; min-width: 0; max-width: 100%; }
+.ui-mdpc__effort--own .ui-mdpc__seg-btn { flex: 1 0 auto; max-width: 100%; padding: 0 6px; overflow: hidden; text-overflow: ellipsis; }
 .ui-mdpc__toggle:disabled, .ui-mdpc__action[aria-disabled] { opacity: 0.45; cursor: default; }
 .ui-mdpc__toggle:disabled:hover, .ui-mdpc__action[aria-disabled]:hover { background: none; }
 .ui-mdpc__action .ui-mdpc__chevron, .ui-mdpc[data-open] .ui-mdpc__action .ui-mdpc__chevron { flex: none; transform: rotate(-90deg); }
@@ -1626,4 +1732,14 @@ const css = /* css */ `
 @keyframes ui-mdpc-fly-in-left { from { opacity: 0; transform: translateX(4px) scale(0.98); } }
 .ui-mdpc__search { width: 100%; height: 30px; margin: 0; padding: 0 8px; border: 0; border-radius: 6px; outline: 0; background: var(--ui-mdpc-wash); box-shadow: inset 0 0 0 0.5px var(--ui-mdpc-line-strong); font: inherit; font-size: 13px; color: var(--ui-mdpc-ink); }
 .ui-mdpc__search::placeholder { color: var(--ui-mdpc-faint); }
+/* A rail at the menu's left: the card and the last row share the column beside it */
+.ui-mdpc__pop[data-rail] { display: grid; grid-template-columns: auto minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) auto; }
+.ui-mdpc__pop[data-rail] > :first-child { grid-row: 1 / span 2; grid-column: 1; }
+.ui-mdpc__pop[data-rail] > .ui-mdpc__card { grid-row: 1; grid-column: 2; }
+.ui-mdpc__pop[data-rail] > .ui-mdpc__foot { grid-row: 2; grid-column: 2; }
+.ui-mdpc__pop[data-rail] .ui-mdpc__list { align-content: start; }
+/* Rows held while the models are read */
+.ui-mdpc__skel { min-height: 46px; pointer-events: none; }
+.ui-mdpc__skel-line { display: block; height: 12px; border-radius: 6px; background: var(--ui-mdpc-fill); }
+.ui-mdpc__skel-line--desc { height: 10px; margin-top: 6px; }
 `;

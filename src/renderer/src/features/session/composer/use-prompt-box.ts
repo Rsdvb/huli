@@ -15,7 +15,9 @@ import { putBackDraft } from '@renderer/app/actions'
 import { onAppEvent, type AppEvent } from '@renderer/app/events'
 import { usePane } from '@renderer/features/split/pane-context'
 import { errorMessage } from '@renderer/lib/host'
+import { startArtifactPick } from '@renderer/stores/artifact-pick'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { newSessionPanel, openSingleTab } from '@renderer/stores/view'
 import {
   selectDraft,
   setDraftAttachments,
@@ -56,8 +58,21 @@ import {
   pasteAsText,
   pickAttachments,
 } from './attachments'
-import { clearDraft, flushDraft, readDraft, writeDraft } from './drafts'
+import { clearDraft, flushDraft, readDraft, writeDraft, type DraftQuote } from './drafts'
+import {
+  CLIPBOARD_QUOTES_MIME,
+  addDraftQuote,
+  decodeClipboardQuotes,
+  draftQuotes,
+  hydrateDraftQuotes,
+  importDraftQuotes,
+  quoteToken,
+  restoreDraftQuotes,
+  setDraftQuotes,
+  type DraftQuoteInput,
+} from './draft-quotes'
 import type { ComposerEditorHandle } from './editor'
+import { mapCaretOffset, normalizeLineBreaks } from './editor-selection'
 import {
   draftMentions,
   hydrateDraftMentions,
@@ -73,6 +88,7 @@ export interface Taken {
   prompt: string
   held: DraftAttachment[]
   mentions: readonly PluginMentionRef[]
+  quotes: readonly DraftQuote[]
   artifacts: readonly AttachedArtifact[]
   browserAnnotations: readonly BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
@@ -86,11 +102,13 @@ export type PromptBoxState = ReturnType<typeof usePromptBox>
  */
 export class BoxText {
   private readonly listeners = new Set<() => void>()
-  constructor(
-    public text: string,
-    /** The caret, or null while a range is selected, for telling which `@` word it is in. */
-    public caret: number | null = null,
-  ) {}
+  public text: string
+  /** The caret, or null while a range is selected, for telling which `@` word it is in. */
+  public caret: number | null
+  constructor(text: string, caret: number | null = null) {
+    this.text = normalizeLineBreaks(text)
+    this.caret = caret === null ? null : mapCaretOffset(text, caret, this.text.length)
+  }
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener)
@@ -100,9 +118,11 @@ export class BoxText {
   }
 
   set(text: string, caret: number | null): void {
-    if (text === this.text && caret === this.caret) return
-    this.text = text
-    this.caret = caret
+    const normalized = normalizeLineBreaks(text)
+    const nextCaret = caret === null ? null : mapCaretOffset(text, caret, normalized.length)
+    if (normalized === this.text && nextCaret === this.caret) return
+    this.text = normalized
+    this.caret = nextCaret
     for (const listener of this.listeners) listener()
   }
 }
@@ -116,7 +136,8 @@ export function useBoxText<T>(
   select: (text: string, caret: number | null) => T,
 ): T {
   const { source } = box
-  return useSyncExternalStore(source.subscribe, () => select(source.text, source.caret))
+  const read = () => select(source.text, source.caret)
+  return useSyncExternalStore(source.subscribe, read, read)
 }
 
 /**
@@ -136,6 +157,15 @@ export function matchesFocusComposer(
   }
   if (event.sessionId != null) return event.sessionId === target.sessionId
   return target.focused
+}
+
+/**
+ * Appends `added` after `current` separated by a blank line, ignoring whitespace-only drafts so
+ * inserted blocks start cleanly at the top.
+ */
+export function appendComposerText(current: string, added: string): string {
+  const existing = current.replace(/\s+$/, '')
+  return existing ? `${existing}\n\n${added}` : added
 }
 
 /**
@@ -169,6 +199,7 @@ export function usePromptBox({
   const { t } = useTranslation('composer')
   const [source] = useState(() => {
     hydrateDraftMentions(draft)
+    hydrateDraftQuotes(draft)
     hydrateDraftArtifactAttachments(draft)
     hydrateDraftBrowserAnnotations(draft)
     hydrateDraftDelegateTarget(draft)
@@ -268,14 +299,52 @@ export function usePromptBox({
   /** Adds `added` after what the box holds, on lines of its own. */
   const addText = useCallback(
     (added: string) => {
-      const current = editor.current?.text() ?? ''
-      const next = current ? `${current.replace(/\s+$/, '')}\n\n${added}` : added
+      const current = editor.current?.text() ?? source.text
+      const next = appendComposerText(current, added)
       source.set(next, null)
       writeDraft(draft, next)
       editor.current?.setText(next)
       requestAnimationFrame(() => editor.current?.focus())
     },
     [draft, source],
+  )
+
+  /** Inserts `added` inline right after the current caret/selection with surrounding spacing. */
+  const insertAtCaret = useCallback(
+    (added: string) => {
+      const current = editor.current?.text() ?? source.text
+      const sel = editor.current?.selection() ?? { from: current.length, to: current.length }
+      const before = current.slice(0, sel.from)
+      const after = current.slice(sel.to)
+      const needLeadingSpace = before.length > 0 && !/\s$/.test(before)
+      const needTrailingSpace = after.length === 0 || !/^\s/.test(after)
+      const snippet = `${needLeadingSpace ? ' ' : ''}${added}${needTrailingSpace ? ' ' : ''}`
+      if (editor.current) {
+        editor.current.insert(snippet)
+        const next = editor.current.text()
+        const caret = editor.current.selection().to
+        source.set(next, caret)
+        writeDraft(draft, next)
+      } else {
+        const next = `${before}${snippet}${after}`
+        const caret = before.length + snippet.length
+        source.set(next, caret)
+        writeDraft(draft, next)
+      }
+      requestAnimationFrame(() => editor.current?.focus())
+    },
+    [draft, source],
+  )
+
+  /** Inserts an inline quote chip at the active caret and stores its full text in the draft. */
+  const insertQuote = useCallback(
+    (input: DraftQuoteInput) => {
+      const current = editor.current?.text() ?? source.text
+      const quote = addDraftQuote(draft, current, input)
+      if (!quote) return
+      insertAtCaret(quoteToken(quote.id))
+    },
+    [draft, insertAtCaret, source],
   )
 
   /** Puts a mention after what the box holds, in the same line, with a space after it. */
@@ -340,10 +409,26 @@ export function usePromptBox({
         }
         if (
           event.kind === 'insert-into-composer' &&
-          (event.sessionId ? event.sessionId === sessionId : focused.current)
+          (event.sessionId ? event.sessionId === sessionId : focused.current) &&
+          (event.paneId == null || event.paneId === paneId)
         ) {
           closeHistory()
           addText(event.text)
+        }
+        if (
+          event.kind === 'quote-into-composer' &&
+          event.sessionId === sessionId &&
+          (event.paneId == null || event.paneId === paneId)
+        ) {
+          closeHistory()
+          insertQuote(event.quote)
+        }
+        if (
+          event.kind === 'insert-at-caret' &&
+          (event.sessionId ? event.sessionId === sessionId : focused.current)
+        ) {
+          closeHistory()
+          insertAtCaret(event.text)
         }
         if (event.kind === 'command-into-composer' && event.sessionId === sessionId) {
           closeHistory()
@@ -354,7 +439,18 @@ export function usePromptBox({
           addMention(event.mention)
         }
       }),
-    [draft, sessionId, paneId, source, closeHistory, addText, addCommand, addMention],
+    [
+      draft,
+      sessionId,
+      paneId,
+      source,
+      closeHistory,
+      addText,
+      insertAtCaret,
+      insertQuote,
+      addCommand,
+      addMention,
+    ],
   )
 
   /** Typing changed the text: its state, its draft, and a slash list Esc closed. */
@@ -380,6 +476,7 @@ export function usePromptBox({
     const prompt = editor.current?.text() ?? source.text
     const held = attachments
     const mentions = draftMentions(draft)
+    const quotes = draftQuotes(draft)
     const attachedArtifacts = draftArtifactAttachments(draft)
     const annotations = draftBrowserAnnotations(draft)
     const delegate = draftDelegateTarget(draft)
@@ -389,6 +486,7 @@ export function usePromptBox({
     clearDraft(draft)
     setDraftAttachments(draft, [])
     setDraftMentions(draft, [])
+    setDraftQuotes(draft, [])
     setDraftArtifactAttachments(draft, [])
     setDraftBrowserAnnotations(draft, [])
     setDraftDelegateTarget(draft, null)
@@ -397,6 +495,7 @@ export function usePromptBox({
       prompt,
       held,
       mentions,
+      quotes,
       artifacts: attachedArtifacts,
       browserAnnotations: annotations,
       delegateTarget: delegate,
@@ -408,12 +507,14 @@ export function usePromptBox({
       prompt,
       held,
       mentions,
+      quotes,
       artifacts: attachedArtifacts,
       browserAnnotations: annotations,
       delegateTarget: delegate,
     }: Taken) =>
     (e: unknown) => {
       setError(errorMessage(e))
+      restoreDraftQuotes(draft, quotes)
       putBackDraft(draft, prompt, held)
       restoreDraftMentions(draft, mentions)
       restoreDraftArtifactAttachments(draft, attachedArtifacts)
@@ -432,6 +533,32 @@ export function usePromptBox({
       return true
     }
     const images = pastedImages(data)
+    if (images.length === 0) {
+      const clipboardQuotes = decodeClipboardQuotes(data.getData(CLIPBOARD_QUOTES_MIME))
+      if (clipboardQuotes) {
+        event.preventDefault()
+        onActivity?.()
+        const current = editor.current?.text() ?? source.text
+        const inserted = importDraftQuotes(
+          draft,
+          current,
+          clipboardQuotes.raw,
+          clipboardQuotes.quotes,
+        )
+        if (editor.current) {
+          editor.current.insert(inserted)
+          const next = editor.current.text()
+          const caret = editor.current.selection().to
+          source.set(next, caret)
+          writeDraft(draft, next)
+        } else {
+          const next = `${current}${inserted}`
+          source.set(next, next.length)
+          writeDraft(draft, next)
+        }
+        return true
+      }
+    }
     const long = images.length === 0 ? pastedText(data) : null
     if (images.length === 0 && long === null) return false
     event.preventDefault()
@@ -448,10 +575,17 @@ export function usePromptBox({
     requestAnimationFrame(() => editor.current?.focus())
   }
 
+  // Picked from the side panel's artifact list where the composer has a panel; else a popover.
   const openArtifactPicker = () => {
     if (disabled) return
     onActivity?.()
-    setArtifactPickerOpen(true)
+    const panel = sessionId ?? (projectPath ? newSessionPanel(projectPath) : null)
+    if (!panel) {
+      setArtifactPickerOpen(true)
+      return
+    }
+    startArtifactPick({ panel, draft, hostId })
+    openSingleTab(panel, 'artifacts')
   }
 
   const openDelegatePicker = () => {

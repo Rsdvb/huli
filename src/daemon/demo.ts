@@ -184,6 +184,14 @@ const DEMO_REFUSED_CONTROL: ReadonlySet<string> = new Set([
   'relay.set',
   'ssh.setup',
   'requests.answer',
+  // Kettu's other computers this daemon pairs with and reaches: a demo reaches none.
+  'hosts.list',
+  'hosts.discover',
+  'hosts.pair',
+  'hosts.pairDiscovered',
+  'hosts.addSsh',
+  'hosts.pairMatch',
+  'hosts.remove',
 ])
 
 export function demoRefusesControl(method: string): boolean {

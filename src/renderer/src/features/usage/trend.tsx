@@ -1,6 +1,7 @@
 import { useMemo, useState, type KeyboardEvent, type PointerEvent } from 'react'
 import { Trans, useTranslation } from 'react-i18next'
 import { sortAgentIds, type AgentId } from '@shared/thread'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { useClock } from '@renderer/lib/use-now'
 import { ChartTip, TipRow } from './chart'
 import {
@@ -91,9 +92,10 @@ export function TrendCard({
   className?: string
 }) {
   const { t } = useTranslation('usage')
+  const tokenUnit = useTokenUnit()
   const color = useAgentColor()
   const text = useMetricText(kind)
-  const format = metricFormat(kind)
+  const format = metricFormat(kind, tokenUnit)
   const labels = usePeriodText(unit, bars, zoned)
   const [plot, size] = useSize<HTMLDivElement>()
   const series = useMemo(

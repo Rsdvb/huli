@@ -10,6 +10,7 @@ import {
   MAX_SEALED,
   PROGRESS_FORMAT,
   PUSH_PATH,
+  decodeActivityKey,
   encodeSealed,
   pushRequestHeaders,
   pushTag,
@@ -416,7 +417,13 @@ export class PushSender {
   ): Promise<GatewayPush | null> {
     const { hostId, key } = this.options
     const details = push.choices.details
-    const tag = await pushTag(devicePublicKey, hostId, job.subject)
+    // Live Activity envelopes are sealed to the device's dedicated Live Activity key when it
+    // names one, else to its own key, as older phones (and Kite's so far) read them.
+    const recipientKey =
+      job.type === 'activity' || job.type === 'progress'
+        ? (decodeActivityKey(push.target?.activity?.key) ?? devicePublicKey)
+        : devicePublicKey
+    const tag = await pushTag(recipientKey, hostId, job.subject)
     const contentAt = job.type === 'alert' ? (job.occurredAt ?? at) : at
     const base = {
       v: 1 as const,
@@ -426,7 +433,7 @@ export class PushSender {
       tag,
     }
     const seal = async (content: PushContent): Promise<string | null> => {
-      const sealed = encodeSealed(await sealPush(content, devicePublicKey, key))
+      const sealed = encodeSealed(await sealPush(content, recipientKey, key))
       return sealed.length <= MAX_SEALED ? sealed : null
     }
     switch (job.type) {

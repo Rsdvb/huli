@@ -158,6 +158,11 @@ export interface ConnectionHooks {
   ignored(sessionId: string | null, what: string): void
   /** The agent refused its signed-in account as one its vendor moved to another harness. */
   accountRefused?(): void
+  /**
+   * Whether the agent's account currently has busy sessions that make spawning auxiliary CLI
+   * probes (e.g. `agy -p /skills`) unsafe.
+   */
+  isBusy?(): boolean
   log(level: 'info' | 'warn' | 'error', message: string): void
   /**
    * Huli: a prompted hidden session the agent keeps on disk past its removal, which Kite removes
@@ -295,6 +300,8 @@ export class AgentRequestError extends Error {
     message: string,
     readonly code: number | null = null,
     readonly data?: unknown,
+    /** Existing notice entry id already emitted for this failure, for in-place upgrade in failTurn. */
+    readonly noticeId: string | null = null,
   ) {
     super(message)
     this.name = 'AgentRequestError'
@@ -527,6 +534,17 @@ export interface PromptResult {
   markerSuggestion?: { text: string | null; status: MarkerSuggestStatus }
 }
 
+/** Per-send options for `prompt` and `steer`. */
+export interface PromptOptions {
+  /**
+   * True for inter-session messages and child completion reports so harnesses that treat ordinary
+   * user prompts as turn boundaries can keep them inside the active user turn.
+   */
+  interSession?: boolean
+  /** Huli: for `steer`, news the agent should read without stopping the work in progress. */
+  notice?: true
+}
+
 /** What Kettu opens a session no thread shows for. */
 export type HiddenPurpose = 'options' | 'limits' | 'context' | 'titles' | 'sample' | 'side'
 
@@ -633,6 +651,13 @@ export interface SessionOptions {
    * harnesses such as Pi that enforce tool permissions through Kettu's extension hook).
    */
   enforcePermissions?: boolean
+  /**
+   * Set when attaching after Kettu's own clean idle release (with no local turns, commands, or
+   * subagents running) so adapters can distinguish an expected idle recycle from a crash.
+   */
+  afterCleanIdleRelease?: boolean
+  /** Aborts starting or forking a session before it finishes opening, such as a hidden fork. */
+  signal?: AbortSignal
 }
 
 /** Huli: the MCP servers a session's agent has, as it reports them, and what it can do with them. */
@@ -806,6 +831,7 @@ export interface AgentConnection {
     sessionId: string,
     prompt: readonly PromptBlock[],
     sent?: (ref: string) => void,
+    options?: PromptOptions,
   ): Promise<PromptResult>
   /**
    * Prompts a session no thread shows, such as one made for a report, with `text`, and returns
@@ -821,11 +847,13 @@ export interface AgentConnection {
   steer(
     sessionId: string,
     prompt: readonly PromptBlock[],
-    options?: { notice?: true },
+    options?: PromptOptions,
   ): Promise<'injected' | 'promptRequired'>
   cancel(sessionId: string): Promise<void>
   /** Stops one of the session's background tasks. Absent where the agent reports none. */
   stopTask?(sessionId: string, taskId: string): Promise<void>
+  /** 为无独立 OS 进程的后台任务（如定时任务）构造请求智能体取消该任务的指令文本。 */
+  cancelTaskPrompt?(sessionId: string, taskId: string): string | null
   /** The end of a background task's output, at most 8 KiB. */
   taskOutput?(sessionId: string, taskId: string): Promise<{ output: string; truncated: boolean }>
   /** Huli: what one agent of a workflow task was asked and gave back, by its index in the run. */

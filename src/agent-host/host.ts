@@ -1,4 +1,5 @@
 import { randomUUID as mcpId } from 'node:crypto'
+import { githubReferenceOf } from '@shared/git'
 import type {
   McpCheck,
   McpConfigSource,
@@ -19,10 +20,15 @@ import {
 } from '@shared/terminal-agent'
 import type { ClosedTerminal } from '@shared/terminal-idle'
 import { DeviceAccessStore } from './devices/access'
+import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
+import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
+import { officeSummary } from './artifacts/office-summary'
+import { officeFormatOf, type OfficeSummary } from '@shared/artifact-office-file'
 import os from 'node:os'
 import path from 'node:path'
 import { LAUNCH_FILE, parseLaunchConfigs, type LaunchConfig } from '@shared/launch-configs'
 import { cp, mkdir, readFile, realpath, rename, rm, stat } from 'node:fs/promises'
+import WebSocket from 'ws'
 import type {
   AgentOptions,
   AgentStatus,
@@ -53,10 +59,23 @@ import { writeReport } from '@shared/log/report-bundle'
 import { parseReportRequest } from '@shared/report'
 import { harnessOf, takesStartMode, type HarnessId } from '@shared/agents'
 import type { RuntimeAnswer } from '@shared/artifact-capabilities'
-import { ARTIFACT_ENTRY, artifactFileType } from '@shared/artifact-files'
+import { ARTIFACT_ENTRY, artifactFileType, DISK_FILE_BYTES } from '@shared/artifact-files'
 import { type ArtifactImportResult, NO_SESSION } from '@shared/artifacts'
 import type { AttachmentGrant } from '@shared/attachments'
-import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from '@shared/bots'
+import {
+  lastTurnError,
+  type BotGrantLevel,
+  type BotRemoteAnswer,
+  type BotRemoteCall,
+  type BotRemoteEvent,
+} from '@shared/bots'
+import type {
+  HostBridgeAnswer,
+  HostBridgeCall,
+  HostBridgeEvent,
+  RemoteAgentCatalog,
+  RemoteHistoryTurn,
+} from '@shared/host-dispatch'
 import {
   siteOf,
   type BrowserCallAnswer,
@@ -81,16 +100,18 @@ import type {
   SettingsCallAnswer,
   SettingsSnapshot,
 } from '@shared/host-control'
-import type { ArtifactExportFormat } from '@shared/artifact-types'
+import { CONTENT_ENTRIES, CURRENT_FORMATS, type ArtifactExportFormat } from '@shared/artifact-types'
 import type { ComputerFrame } from '@shared/computer-use'
 import type { Platform } from '@shared/platform'
+import { limitsForModel } from '@shared/plan-limits'
+import { sessionModel } from '@shared/session-groups'
 import type { PortChannel } from '@shared/port-channel'
 import type { FromPort, PortErrorCode } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
 import type { MemorySource } from '@shared/memory'
 import { DEFAULT_AGENT_NETWORK } from '@shared/agent-network'
 import { featureOfMethod, featureOn, type FeatureId } from '@shared/features'
-import type { HostSettings } from '@shared/settings'
+import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
 import {
   runOf,
   serverFor,
@@ -122,15 +143,20 @@ import type {
 import { AgentFiles } from './agent-files'
 import { AgentCopies } from './agent-copies'
 import { agentOptionsFile, AgentOptionsStore, startModeIn } from './agent-options'
+import { formatHistoryTurn } from './carried-context'
+import { SessionDispatcher } from './session-dispatcher'
+import { toolAgentStatus } from './session-tools'
+import { offered, offeredServiceTierMeta, unrankedModesOf } from './started-options'
 import { clearFlagSettings, flagSettingsFolder } from './claude/flag-settings'
 import { listedModels } from './claude/user-settings'
 import { STOP_TIMINGS } from './agent-process'
 import { AgentTrees } from './agent-trees'
-import { readImport } from './artifacts/import'
+import { readDocumentFile, readImport, readSheetFile, readSlidesFile } from './artifacts/import'
 import { readLegacyKettuOwners } from './artifacts/legacy-owners'
 import { PluginTemplates } from './artifacts/plugin-templates'
 import { ArtifactConsents } from './artifacts/runtime/consent'
 import type { DeclaredArtifact } from './artifacts/runtime/calls'
+import { ArtifactWriters } from './artifacts/writers'
 import { ArtifactData } from './artifacts/runtime/data'
 import { dbCapability } from './artifacts/runtime/db-capability'
 import {
@@ -148,6 +174,9 @@ import {
 import { buildGenUiStandaloneArtifactHtml } from '@shared/genui'
 import { ArtifactService, SERVICE_NAME } from './artifacts/service'
 import { GENUI_WAIT_MS, GenUiTools } from './genui/tools'
+import { probeManagedSshServer } from './ssh/client-pool'
+import { SshTools } from './ssh/tools'
+import type { SshSecretsPush, SshVaultSnapshot } from '@shared/ssh-vault'
 import { ArtifactError, ArtifactStore, versionSummary } from './artifacts/store'
 import { registerContentCapability } from './artifacts/types/capability'
 import { ExportError, exportVersion } from './artifacts/types/export'
@@ -177,7 +206,7 @@ import { writeBranchSlug } from './session-titles'
 import { cleanSlug } from './worktrees/names'
 import { lightTarget } from './light-model'
 import { reportDraftPrompt, writeReportDraft } from './report-draft'
-import { resolveThoughtTranslationTarget, translateThoughtSummary } from './thought-translation'
+import { runThoughtTranslationWithFallback } from './thought-translation'
 import { Diagnostics } from './diagnostics'
 import type { ContainerSandbox } from './sandbox/container'
 import { isDiskFullError } from './disk-full'
@@ -222,7 +251,8 @@ import { PluginConverter } from './marketplace/plugin-conversions'
 import { MarketCallError, MarketTools } from './marketplace/publish-tools'
 import { ROUTINE_WAIT_MS, RoutineTools } from './routines/tools'
 import { MCP_WAIT_MS, McpStaleUndo, McpTools } from './marketplace/mcp-tools'
-import { BotManager } from './bots/manager'
+import { BotManager, legacyView } from './bots/manager'
+import { WebhookConnector, webhookHostId } from './bots/webhooks'
 import { BotTools } from './bots/tools'
 import {
   SETTINGS_WAIT_MS,
@@ -244,11 +274,16 @@ import {
 } from './marketplace/servers'
 import {
   McpDiscoveryService,
+  readConfiguredMcpNames,
   readOwnMcpServers,
   seenMcpFile,
   type PreparedMcpImport,
 } from './marketplace/mcp-discovery'
-import { harnessProjectMcpPaths, mcpConfigPaths } from './marketplace/mcp-config-paths'
+import {
+  codexProjectMcpPaths,
+  harnessProjectMcpPaths,
+  mcpConfigPaths,
+} from './marketplace/mcp-config-paths'
 import { parseMcpPaste } from './marketplace/mcp-paste'
 import { importedServer, type ConfiguredMcp, type McpConfigFile } from './marketplace/mcp-config'
 import { findCommand, isExecutableFile, type Env } from './find-command'
@@ -259,10 +294,11 @@ import { createGitRunner, type GitRunner } from './file-checkpoints/git'
 import { FileCheckpoints } from './file-checkpoints/store'
 import { GitRetains } from './git/retains'
 import type { SkillsListResponse } from './codex/protocol'
-import { completePath, listDrives } from './path-completion'
+import { completePath, createDirectory, listDrives } from './path-completion'
 import { folderName, pathKey, samePath } from './paths'
 import { isInRepository } from './project-repositories'
 import { PluginChannels } from './plugin-runtime/channels'
+import { CardImageProxy } from './plugin-runtime/card-images'
 import { PluginHostClient } from './plugin-runtime/client'
 import { PluginHooks, type RequestFacts } from './plugin-runtime/hooks'
 import { InstalledScripts } from './plugin-runtime/installed'
@@ -270,6 +306,8 @@ import { PluginRefs } from './plugin-runtime/refs'
 import { PluginViews } from './plugin-runtime/views'
 import { createPluginApi, type ColorMode, type PLUGIN_EVENTS } from './plugin-runtime/functions'
 import {
+  createBinaryHttpsTransport,
+  createCustomBinaryTransport,
   createCustomHttpTransport,
   createHttpsTransport,
   type HttpTransport,
@@ -277,6 +315,7 @@ import {
 import { PluginStorage } from './plugin-runtime/storage'
 import { PluginTools } from './plugin-runtime/tools'
 import { PluginWebSockets } from './plugin-runtime/ws'
+import { WebPreviewService } from './web-preview'
 import { PreparedRecords, preparedFile, settingsTargets } from './prepared'
 import { processControl, type ProcessControl } from './process-tree'
 import { ProjectCreate } from './project-create'
@@ -298,6 +337,7 @@ import { claudeOutside, type OutsideReader } from './outside-sessions'
 import type { SecretStore } from './agent-reset/secrets'
 import { claudeCacheTtl, type CacheTtlReader } from './prompt-cache'
 import { proxyFetch } from './proxy-fetch'
+import { createProxyAgent, resolveProxyForUrl, type SystemProxyResolver } from './proxy-resolve'
 import { claudeModelRequests } from './model-requests/claude'
 import { clineModelRequests } from './model-requests/cline'
 import { antigravityModelRequests } from './model-requests/antigravity'
@@ -320,8 +360,10 @@ import {
   WebhookListener,
   webhookPrompt,
 } from './routines/webhooks'
+import { AutoFixService } from './autofix/service'
 import { TaskEngine, type TaskSessionHooksRef, type WrittenDocument } from './workflow/engine'
 import {
+  DEFAULT_WORKFLOW_STEP_AGENT,
   keptTool,
   type SuggestedTool,
   type WorkflowSettings,
@@ -339,6 +381,13 @@ import { optionsOfPick, pickOfOptions, workflowAgents } from './workflow/host-ag
 import { WorkflowLibrary, workflowsFile } from './workflow/library'
 import { WorkflowSuggestions, suggestionsFile } from './workflow/suggestions'
 import { publishWorkflowPrompt } from './workflow/prompts'
+import {
+  finalStepDisplayName,
+  formatWorkflowCompletionReport,
+  selectFinalTaskRounds,
+  workflowCompletionFromSession,
+  type FinalStepOutcome,
+} from './workflow/completion-report'
 import { deliveryOf } from './workflow/views'
 import type { RoutineSessionHooksRef } from './routines/hooks'
 import type { RoutineClock } from './routines/scheduler'
@@ -381,6 +430,7 @@ import {
   returnedFile,
   routinesFile,
   githubFlowFile,
+  runningSessionsFile,
   sessionsFile,
   type AgentsFile,
   type AgentUpdatesFile,
@@ -397,9 +447,9 @@ import { watchMigration } from './migration-watch'
 import { UsageManager, type UsageTimings } from './usage/manager'
 import type { LogReader } from './usage/model'
 import { consumeUpdateResume } from './update-resume'
-import type { UpdateResumeFile } from '@shared/update-resume'
 import { LimitNotices, limitNoticeText, type LimitNotice } from './limit-notices'
 import { LOG_READERS } from './usage/readers'
+import { AGY_EXTRA_HOMES_ENV } from './usage/readers/antigravity'
 import { UsageStore, type UsageWorkerFactory } from './usage/store'
 import { createValidators } from './validate'
 import { AgentHistory } from './agent-history'
@@ -504,6 +554,17 @@ const MEMORY_ERRORS: Record<MemoryErrorCode, PortErrorCode> = {
 
 /** How long a server checked after a failed call goes before another failure checks it again. */
 const FAILURE_CHECK_MS = 60_000
+/** Timeout for remote bridge discovery/context calls (`list_targets`, `account_context`). */
+const HOST_BRIDGE_DISCOVERY_TIMEOUT_MS = 10_000
+/** Timeout for remote bridge RPC calls forwarded to another host. */
+const HOST_BRIDGE_CALL_TIMEOUT_MS = 45_000
+
+/**
+ * Huli: Bots' webhook entries reach a computer through Kettu's connector service, which Kite Cloud
+ * does not serve, so there is none: the entries get no address, and the connector's socket never
+ * opens, since it is never handed an account.
+ */
+const WEBHOOK_CONNECTOR_URL: string | null = null
 
 /** How a session's agent reached a library server it was handed. */
 interface McpHanded {
@@ -580,6 +641,8 @@ export interface HostOptions {
   threadWorker?: ThreadWorkerFactory
   /** Starts the worker that owns the usage database; without it no usage is kept. */
   usageWorker?: UsageWorkerFactory
+  /** 可选跨机调度桥覆盖（测试可直接直连另一台 TestHost，无需经过 Electron 主进程）。 */
+  hostBridge?: (call: HostBridgeCall) => Promise<HostBridgeAnswer>
   usageTimings?: Partial<UsageTimings>
   /** The agents' log readers, for the manager; the worker has its own. */
   usageReaders?: readonly LogReader[]
@@ -610,6 +673,14 @@ export interface HostOptions {
    * kept to the demo list and its project, and nothing started that reaches beyond them.
    */
   demo?: { project: string } | null
+  /** Whether the parent process answers `host:resolve-proxy` for OS system proxy lookups. */
+  canResolveSystemProxy?: boolean
+  /** Optional injected OS system proxy resolver (primarily for tests); defaults to `host:resolve-proxy`. */
+  resolveSystemProxy?: SystemProxyResolver
+  /** 当前宿主主进程是否自带内置浏览器（桌面端为 true，无头 daemon 为 false）。 */
+  hasMainBrowser?: boolean
+  /** Invoked as soon as the host instance is constructed, so IPC replies never deadlock startup. */
+  onCreated?: (host: AgentHost) => void
 }
 
 /** What the desktop app gives the host for computer use. */
@@ -744,6 +815,8 @@ export class AgentHost {
   private readonly webhooks: WebhookListener
   /** Huli: each webhook routine's secret, kept encrypted by main and sent here; host only. */
   private webhookSecrets = new Map<string, string>()
+  /** Automated PR CI / Review monitor and repair orchestrator. */
+  readonly autofix: AutoFixService
   /** The cards the workflow tools leave in sessions, their answers and Start. */
   readonly workflowSuggestions: WorkflowSuggestions
   /** The attachments of drafts and queued prompts, until sent or removed. */
@@ -760,6 +833,7 @@ export class AgentHost {
   readonly memory: MemoryService
   /** The artifacts' own data, which their pages and the agents read and write. */
   private readonly artifactData: ArtifactData
+  private readonly artifactWriters: ArtifactWriters
   /** Agents using the desktop apps of this computer; null on a host without the driver. */
   private readonly computer: ComputerUse | null
   /** Huli: the elevated helper's install in Program Files, on Windows. */
@@ -796,6 +870,12 @@ export class AgentHost {
   private readonly terminalCalls = new Map<number, (answer: TerminalCallAnswer) => void>()
   private readonly botRemoteCalls = new Map<number, (answer: BotRemoteAnswer) => void>()
   private nextBotRemoteCall = 1
+  private readonly hostBridgeCalls = new Map<number, (answer: HostBridgeAnswer) => void>()
+  private nextHostBridgeCall = 1
+  private dispatcherNeedsBridgeEvents = false
+  private botWorking = false
+  private tasksNeedBridgeEvents = false
+  private bridgeEventsNeeded = false
   private nextTerminalCall = 1
   // Sessions whose running turn used a terminal, told to the terminal host when the turn ends.
   private readonly terminalTurns = new Set<string>()
@@ -809,6 +889,9 @@ export class AgentHost {
   private readonly deviceTurns = new Set<string>()
   private nextDeviceCall = 1
   private readonly deviceAccess: DeviceAccessStore
+  /** Where each of the owner's devices last left each artifact. */
+  private readonly artifactPositions: ArtifactPositionStore
+  private readonly artifactProjectFiles: ArtifactProjectFiles
   /** Browser calls sent to the desktop apps that sent their turns. */
   private readonly deviceBrowser: DeviceBrowserCalls
   /** The running turns that use each session's page, whose end ends the page's agent state. */
@@ -832,7 +915,7 @@ export class AgentHost {
   private readonly mcpChecking = new Map<string, Promise<McpCheck>>()
   private readonly inFlightThoughtTranslations = new Map<
     string,
-    Promise<{ translation: string; agent: string }>
+    Promise<{ translation: string; agent: string; model: string | null }>
   >()
   /** When each server was last checked after a failed call. */
   private readonly failureChecks = new Map<string, number>()
@@ -856,6 +939,15 @@ export class AgentHost {
   /** Plugin secret changes awaiting main's answer: null once the store holds it, else why not. */
   private readonly pluginSecretCalls = new Map<number, (error: string | null) => void>()
   private nextPluginSecretCall = 1
+  /** The secrets of the Bots' webhook entries, by entry id, as main's key store holds them. */
+  private botWebhookSecrets: Record<string, string> = {}
+  private readonly botWebhookSecretCalls = new Map<number, (error: string | null) => void>()
+  private nextBotWebhookSecretCall = 1
+  /** The Kettu account signed in on this host, null for none; webhook entries need one. */
+  private accountId: string | null = null
+  /** Brings the calls to the Bots' webhook entries from Kettu's connector service. */
+  private readonly webhookConnector: WebhookConnector
+  private webhookHost: Promise<string> | null = null
   /** The Marketplace's catalog of MCP servers, from the registry. */
   private readonly marketCatalog: MarketCatalogService
   /** The sign-ins of the Marketplace's OAuth servers. */
@@ -899,9 +991,12 @@ export class AgentHost {
   /** Trash calls awaiting main's answer: null once done, else why not. */
   private readonly trashCalls = new Map<number, (error: string | null) => void>()
   private nextTrashCall = 1
-  /** 等待主进程在文件管理器中定位路径的结果回调。 */
+  /** Pending reveal-path requests awaiting main's answer. */
   private readonly revealCalls = new Map<number, (ok: boolean) => void>()
   private nextRevealCall = 1
+  /** Pending OS system proxy lookups awaiting main's or the daemon's answer. */
+  private readonly proxyCalls = new Map<number, (proxy: string | null) => void>()
+  private nextProxyCall = 1
   /** Settings calls awaiting main's or the daemon's answer. */
   private readonly settingsCalls = new Map<number, (answer: SettingsCallAnswer) => void>()
   private nextSettingsCall = 1
@@ -921,8 +1016,19 @@ export class AgentHost {
   /** Long-lived cross-computer Bot coordinator and MCP tool group. */
   readonly bots: BotManager
   private readonly botTools: BotTools
+  /** 统一跨会话与跨主机调度内核。 */
+  readonly dispatcher: SessionDispatcher
   /** In-session Generative Interactive UI (`render_ui`) tool group. */
   private readonly genuiTools: GenUiTools
+  /** Managed SSH Servers tool group, pool, and lease manager. */
+  private readonly sshTools: SshTools
+  private sshVault: SshVaultSnapshot = {
+    enabled: false,
+    servers: [],
+    credentials: [],
+    plainTextSecrets: false,
+  }
+  private sshSecrets: SshSecretsPush = { byId: {}, plainText: false }
   /** What was put off or refused, to publish later. */
   private readonly publishDrafts: PublishDrafts
   /** The Marketplace tools of Kettu's MCP service. */
@@ -943,6 +1049,10 @@ export class AgentHost {
   private readonly pluginTransport: HttpTransport
   /** The transport behind `network.custom` origins explicitly entered in a plugin's URL settings. */
   private readonly pluginCustomTransport: HttpTransport
+  /** Safe image validator/proxy shared by plugin link cards and default web link previews. */
+  private readonly cardImages: CardImageProxy
+  /** Automatic Open Graph / meta preview service for ordinary public web links. */
+  private readonly webPreviews: WebPreviewService
   /** Host-managed WebSockets opened by plugins via `network.ws.*`. */
   private readonly pluginWebSockets: PluginWebSockets
   /** The plugin host, which runs the scripts of the installed plugins that are on. */
@@ -970,6 +1080,7 @@ export class AgentHost {
         send: (pluginId, sessionId, text) =>
           this.sessions.sendFromPlugin(pluginId, sessionId, text),
         now: () => Date.now(),
+        platform: () => this.options.platform,
       },
       own: {
         setting: (pluginId, key) => this.plugins.settingValue(pluginId, key),
@@ -1037,6 +1148,9 @@ export class AgentHost {
   private readonly pluginRefs = new PluginRefs({
     client: this.readyPluginHost,
     source: (pluginId) => this.plugins.refSources().find((s) => s.pluginId === pluginId) ?? null,
+    permissions: (pluginId) => this.plugins.permissionsOf(pluginId),
+    customOrigins: (pluginId) => this.plugins.customOrigins(pluginId),
+    images: { resolve: (raw, auth) => this.cardImages.resolve(raw, auth) },
     locale: () => this.settings.locale,
     log: (level, message) => writeLog(level, 'plugins', message),
   })
@@ -1103,14 +1217,48 @@ export class AgentHost {
     this.env.setConfigFolders(configFolders(catalog, options.settings))
     this.execRunner = createExec(() => this.env.agentEnv() as NodeJS.ProcessEnv)
     this.checkpointGit = createGitRunner(() => this.env.agentEnv() as NodeJS.ProcessEnv, platform)
-    const net = proxyFetch(() => this.env.agentEnv(), platform)
+    const resolveSystemProxy: SystemProxyResolver | undefined =
+      options.resolveSystemProxy || options.canResolveSystemProxy
+        ? (url) => this.resolveSystemProxy(url)
+        : undefined
+    const net = proxyFetch(() => this.env.agentEnv(), platform, {
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
+    })
     this.pluginTransport = createHttpsTransport({
       env: () => this.env.agentEnv(),
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
     })
     this.pluginCustomTransport = createCustomHttpTransport({
       env: () => this.env.agentEnv(),
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
+    })
+    const pluginBinaryTransport = createBinaryHttpsTransport({
+      env: () => this.env.agentEnv(),
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
+      platform,
+    })
+    const pluginCustomBinaryTransport = createCustomBinaryTransport({
+      env: () => this.env.agentEnv(),
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
+      platform,
+    })
+    const publicWebTransport = createBinaryHttpsTransport({
+      env: () => this.env.agentEnv(),
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
+      platform,
+      allowHttp: true,
+    })
+    this.cardImages = new CardImageProxy({
+      transport: pluginBinaryTransport,
+      customTransport: pluginCustomBinaryTransport,
+      publicTransport: publicWebTransport,
+    })
+    this.webPreviews = new WebPreviewService({
+      transport: publicWebTransport,
+      images: this.cardImages,
+      log: (level, message) => writeLog(level, 'host', message),
     })
     this.pluginWebSockets = new PluginWebSockets({
       deliver: (pluginId, event, payload) => {
@@ -1125,6 +1273,7 @@ export class AgentHost {
       },
       customOrigins: (pluginId) => this.plugins.customOrigins(pluginId),
       env: () => this.env.agentEnv(),
+      ...(resolveSystemProxy ? { resolveSystemProxy } : {}),
       platform,
       log: (level, message) => writeLog(level, 'plugins', message),
     })
@@ -1166,11 +1315,13 @@ export class AgentHost {
         this.filesCall(folder, (root) => this.files.read(root, relative, true)),
     })
     this.deviceAccess = new DeviceAccessStore(options.userDataPath, log)
+    this.artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
     this.publishDrafts = new PublishDrafts(options.userDataPath, log)
     this.pluginConverter = new PluginConverter({
       call: (call) => this.marketCall(call),
       appVersion: options.appVersion,
       folder: path.join(options.userDataPath, 'plugin-conversions'),
+      platform: options.platform,
     })
     const marketIcons = new MarketIcons({
       dir: path.join(options.userDataPath, 'marketplace-icons'),
@@ -1286,6 +1437,29 @@ export class AgentHost {
       update: (sessionId, entryId, request) =>
         this.sessions.genuiUpdated(sessionId, entryId, request, GENUI_WAIT_MS),
     })
+    this.sshTools = new SshTools({
+      hostName: () => this.localHostName() || 'This computer',
+      vault: () => this.sshVault,
+      secrets: () => this.sshSecrets,
+      sessionMode: (sessionId) => this.sessions.sshSessionMode(sessionId),
+      askAccess: (sessionId, draft) => this.sessions.sshAccessAsked(sessionId, draft),
+      settleAccess: (sessionId, entryId, outcome, device) =>
+        this.sessions.sshAccessSettled(sessionId, entryId, outcome, device),
+      markLeaseRevokedOnEntry: (sessionId, leaseId, closed) =>
+        this.sessions.sshLeaseRevoked(sessionId, leaseId, closed),
+      askExec: (sessionId, draft) => this.sessions.sshExecAsked(sessionId, draft),
+      recordExecDirect: (sessionId, draft) => this.sessions.sshExecDirect(sessionId, draft),
+      updateExec: (sessionId, entryId, changes) =>
+        this.sessions.sshExecUpdated(sessionId, entryId, changes),
+      askRollout: (sessionId, entryId) => this.sessions.sshRolloutAsked(sessionId, entryId),
+      recordAlert: (sessionId, draft) => this.sessions.sshAlertRecorded(sessionId, draft),
+      audit: (record) => this.options.send({ type: 'host:ssh-audit', record }),
+      onLeasesChanged: (leases) => this.hub.broadcast({ type: 'ssh.leases', leases }),
+      botGrants: (sessionId) => {
+        const ref = this.sessions.botRefOf(sessionId)
+        return ref ? this.bots.sshGrantsFor(ref) : null
+      },
+    })
     this.routineTools = new RoutineTools({
       list: () => this.routines.list(),
       create: (draft) => this.routines.create(draft),
@@ -1357,8 +1531,10 @@ export class AgentHost {
         return found
           ? {
               ...found,
+              ...legacyView(found),
               roleMarkdown: this.bots.roleOf(found.id),
               status: 'idle',
+              unread: found.unread === true,
               activeCount: 0,
               needsYouCount: 0,
               pendingHostCount: 0,
@@ -1371,14 +1547,26 @@ export class AgentHost {
       create: (draft) => this.bots.create(draft),
       update: (botId, changes) => this.bots.update(botId, changes),
       delete: (botId, keepSessions) => this.bots.delete(botId, keepSessions),
-      listTargets: (botId) => this.bots.listTargets(botId),
-      dispatch: (params) => this.bots.dispatch(params),
+      inspectTargetAccess: (params) => this.bots.inspectTargetAccess(params),
+      applyTargetAccessGrant: (params) => this.bots.applyTargetAccessGrant(params),
+      accessWaitMs: (sessionId) => this.bots.accessWaitMs(this.sessions.botRefOf(sessionId)),
       workOf: (botId) => this.bots.workOf(botId),
-      sendToWorkSession: (requestId, text) => this.bots.sendToWorkSession(requestId, text),
-      archiveRequest: (requestId) => this.bots.archiveRequest(requestId),
+      readWorkReply: (botId, requestId) => this.bots.readRequestReply(botId, requestId),
+      answerWorkRequest: (params) => this.bots.answerWorkRequestFromBot(params),
+      escalateWorkRequest: (params) => this.bots.escalateWorkRequestFromBot(params),
       handoff: (params) => this.bots.handoff(params),
       countSessions: (botId) => this.bots.countSessions(botId),
       allowAgentHandoff: () => this.settings.bots?.allowAgentHandoff !== false,
+      canCreateBot: (sessionId) =>
+        this.sessions.isUserMessageTurn(sessionId) && !this.bots.isHandoffMainTurn(sessionId),
+      createProposer: (sessionId, grants) =>
+        this.bots.enrichCreateProposal({
+          sessionId,
+          grants,
+          sessionTitle: this.sessions.sessionTitle(sessionId),
+          requestSnippet: this.sessions.currentTurnPromptSnippet(sessionId),
+          sshServerName: (serverId) => this.sshVault.servers.find((s) => s.id === serverId)?.alias,
+        }),
       botIdOfSession: (sessionId) =>
         this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
       sessionAgent: (sessionId) => this.sessions.sessionAgent(sessionId),
@@ -1386,6 +1574,18 @@ export class AgentHost {
       ask: (sessionId, ask, waitMs) => this.sessions.botAsked(sessionId, ask, waitMs),
       settle: (sessionId, entryId, outcome) =>
         this.sessions.botSettled(sessionId, entryId, outcome),
+      askTargetAccess: (sessionId, ask, waitMs) =>
+        this.sessions.botTargetAccessAsked(sessionId, ask, waitMs),
+      settleTargetAccess: (sessionId, entryId, outcome) =>
+        this.sessions.botTargetAccessSettled(sessionId, entryId, outcome),
+      tell: (sessionId, text) => {
+        this.sessions.sendCardAnswer(sessionId, text).catch((error: unknown) => {
+          log(
+            'warn',
+            `Could not tell session ${sessionId} about its Bot grant card: ${(error as Error).message}`,
+          )
+        })
+      },
     })
     this.scratch = new ScratchFolders(path.join(options.userDataPath, 'scratch'), platform)
     this.remembered = agentsFile(options.userDataPath, log)
@@ -1653,6 +1853,7 @@ export class AgentHost {
       },
       version: (portIds, id, version) =>
         this.hub.send(portIds, { type: 'artifacts.version', id, version }),
+      versioned: (id, version) => void this.artifactProjectFiles.versioned(id, version),
       // Each port hears of the other clients showing the artifact, named as it knows them.
       activity: (portIds, activity) => {
         const showing = [...portIds]
@@ -1676,10 +1877,40 @@ export class AgentHost {
       },
       comments: (portIds, id) => this.hub.send(portIds, { type: 'artifacts.comments', id }),
       seen: (id, version) => this.hub.broadcast({ type: 'artifacts.seen', id, version }),
+      writing: (id, writing) => this.hub.broadcast({ type: 'artifacts.writing', id, writing }),
       canvas: (portIds, event) => this.hub.send(portIds, { type: 'artifacts.canvas', ...event }),
       unwatched: (id) => this.consents.unwatched(id),
     })
     this.artifactData = new ArtifactData({ store: this.artifacts })
+    this.artifactProjectFiles = new ArtifactProjectFiles({
+      userDataPath: options.userDataPath,
+      log,
+      read: (id, version) => this.artifacts.read(id, version === undefined ? {} : { version }),
+      markdown: (found) => exportVersion(this.artifacts, found, 'md'),
+      office: async (found, format) =>
+        (await exportVersion(this.artifacts, found, format))[0]!.bytes,
+      write: (project, relative, bytes, replace) =>
+        this.filesCall(project, (root) => this.files.save(root, relative, bytes, replace)),
+      stamp: (project, relative) =>
+        this.filesCall(project, (root) => this.files.fileStamp(root, relative)),
+      scratch: (project) => this.scratch.contains(project),
+      changed: () => {
+        this.hub.broadcast({ type: 'artifacts.changed' })
+        this.options.send({ type: 'host:artifacts-changed' })
+      },
+      syncStopped: (id, file) =>
+        this.hub.broadcast({ type: 'artifacts.syncStopped', id, path: file }),
+    })
+    this.artifactWriters = new ArtifactWriters({
+      store: this.artifacts,
+      log,
+      turn: (sessionId) => {
+        const turn = this.sessions.runningTurn(sessionId)
+        return turn === null
+          ? undefined
+          : { session: sessionId, current: () => this.sessions.runningTurn(sessionId) === turn }
+      },
+    })
     registerContentCapability({ store: this.artifacts, types: this.artifactTypes })
     const computer = options.computer ?? null
     // Huli: the helper starts only when a session's call needs it.
@@ -1697,7 +1928,7 @@ export class AgentHost {
     this.computer = computer
       ? new ComputerUse({
           platform,
-          driver: new ComputerDriver({ path: computer.driverPath, log }),
+          driver: new ComputerDriver({ path: computer.driverPath, log, platform }),
           helper,
           // Huli: only the copy the owner installed into Program Files runs as administrator.
           elevate:
@@ -1732,7 +1963,7 @@ export class AgentHost {
           settled: (requestId, answer) => this.sessions.computerAppSettled(requestId, answer),
           allowAlways: (app) => options.send({ type: 'host:computer-app-allow', app }),
           using: (sessionId, view) => this.sessions.computerUsing(sessionId, view),
-          permissions: () => probePermissions({ path: computer.driverPath, log }),
+          permissions: () => probePermissions({ path: computer.driverPath, log, platform }),
           setupAsked: (sessionId, requestId, steps) =>
             this.sessions.computerSetupAsked(sessionId, requestId, steps),
           setupDone: (requestId, done) => this.sessions.computerSetupDone(requestId, done),
@@ -1786,6 +2017,7 @@ export class AgentHost {
       file: kettuPluginsFile(options.userDataPath, log),
       log,
       appVersion: options.appVersion,
+      platform,
       settings: async () => {
         const { marketplace } = (await this.settingsCall({ kind: 'read' })).file
         return { skills: marketplace.skills, servers: marketplace.mcp }
@@ -1844,6 +2076,27 @@ export class AgentHost {
       }),
       log,
     })
+    this.dispatcher = new SessionDispatcher({
+      userDataPath: options.userDataPath,
+      platform,
+      hostId: () => os.hostname(),
+      hostName: () => this.localHostName(),
+      projects: () => this.projects.list(),
+      agents: () => this.agents.statuses(),
+      localWorkingSessions: () => this.sessions.countWorkingSessions(),
+      agentOptions: (agentId) => this.agentOptions.get(agentId),
+      roles: () => this.roles.list(),
+      bridge: (call) => this.hostBridgeCall(call),
+      onEventsNeeded: (needed) => {
+        this.dispatcherNeedsBridgeEvents = needed
+        this.syncBridgeEventsNeeded()
+      },
+      sessionTitle: (sessionId) => this.sessions.title(sessionId) ?? 'Session',
+      recordDelegation: (params) => this.sessions.recordRemoteDelegation(params),
+      deliverRemoteReport: (params) => this.sessions.deliverCrossHostReport(params),
+      createLocalSession: (params) => this.sessions.create(params),
+      log,
+    })
     this.artifactService = new ArtifactService({
       workflow: {
         library: this.workflowLibrary,
@@ -1860,10 +2113,20 @@ export class AgentHost {
       },
       data: this.artifactData,
       store: this.artifacts,
+      writers: this.artifactWriters,
       types: this.artifactTypes,
       templates: new PluginTemplates({ resources: () => this.plugins.resources('templates'), log }),
       sessionTitle: (sessionId) => this.sessions.title(sessionId),
       runningTurn: (sessionId) => this.sessions.runningTurn(sessionId),
+      documentCreated: async (id) => {
+        if (!this.settings.documentProjectFiles) return null
+        try {
+          return await this.artifactProjectFiles.saveNew(id)
+        } catch (error) {
+          log('warn', `Could not save ${id} into its project: ${(error as Error).message}`)
+          return null
+        }
+      },
       sessionOf: (process, id) => this.sessions.sessionOf(process, id),
       subagentCall: (process, id) => this.sessions.isSubagentCall(process, id),
       plan: { set: (sessionId, items) => this.sessions.planSet(sessionId, items) },
@@ -1936,6 +2199,7 @@ export class AgentHost {
       mcp: this.mcpTools,
       bots: this.botTools,
       genui: this.genuiTools,
+      ssh: this.sshTools,
       plugins: this.pluginTools,
       skills: {
         of: (sessionId) => {
@@ -1957,6 +2221,7 @@ export class AgentHost {
       sessions: {
         info: (sessionId) => this.sessions.sessionInfo(sessionId),
         list: (projectPath) => this.sessions.toolSessions(projectPath),
+        listAll: () => this.sessions.allToolSessions(),
         lastReply: (sessionId) => this.sessions.lastReply(sessionId),
         rename: (sessionId, title) => this.sessions.renameByAgent(sessionId, title),
         setBoard: (sessionId, status) => this.sessions.setBoardStatus(sessionId, status),
@@ -1972,7 +2237,9 @@ export class AgentHost {
         held: (sessionId) => this.sessions.firstHeld(sessionId),
         send: (sessionId, text, from, now) =>
           this.sessions.sendFromTool(sessionId, text, from, now),
+        stop: (sessionId, cascade) => this.sessions.stopFromTool(sessionId, cascade),
         started: (callerId) => this.sessions.startedBy(callerId),
+        usages: (sessionIds) => this.sessions.usages(sessionIds),
         limits: () => this.settings.startedSessions,
         name: (sessionId) => this.sessions.toolName(sessionId),
         agentName: (sessionId) => this.sessions.agentName(sessionId),
@@ -1991,6 +2258,102 @@ export class AgentHost {
         referenced: (callerId, sessionId) => this.sessions.referencedBy(callerId, sessionId),
         defaultMode: (agentId, callerId) =>
           this.agents.defaultMode(agentId, this.sessions.workFolder(callerId)),
+        dispatcher: this.dispatcher,
+        botIdOfSession: (sessionId) =>
+          this.bots.botIdOfMainSession(sessionId) ?? this.sessions.botIdOfSession(sessionId),
+        botFolderWork: (sessionId) => this.bots.isFolderWorkSession(sessionId),
+        botUserSessionLevel: (callerId, target) => {
+          const botId =
+            this.bots.botIdOfMainSession(callerId) ?? this.sessions.botIdOfSession(callerId)
+          if (!botId) return null
+          return this.bots.userSessionLevel(
+            botId,
+            callerId,
+            this.sessions.botRefOf(callerId),
+            target,
+          )
+        },
+        requestBotGrant: async (callerId, target, level, reason) => {
+          const answer = await this.botTools.requestForDispatch(
+            { sessionId: callerId, project: '' },
+            { hostId: target.hostId, projectPath: target.projectPath, level, reason },
+          )
+          if (answer.kind === 'granted') return null
+          return answer.waiting
+            ? `${answer.message} Call the tool again with the same arguments to keep waiting.`
+            : answer.message
+        },
+        botSender: (botId) => this.bots.senderOf(botId),
+        sendFromBot: (sessionId, text, from) => this.sessions.sendFromBot(sessionId, text, from),
+        botTargets: (botId, sessionId) => this.bots.listTargets(botId, sessionId),
+        botDispatch: async (params) => {
+          // An ungranted target asks the user with a grant card before anything starts.
+          let once: BotGrantLevel | undefined
+          const checked = await this.bots.checkDispatchTarget({
+            botId: params.botId,
+            sessionId: params.sourceSessionId,
+            targetHostId: params.hostId,
+            projectPath: params.projectPath,
+          })
+          if (
+            !checked.verdict.ok &&
+            (checked.verdict.code === 'host_unauthorized' ||
+              checked.verdict.code === 'project_unauthorized')
+          ) {
+            const answer = await this.botTools.requestForDispatch(
+              { sessionId: params.sourceSessionId, project: '' },
+              {
+                hostId: params.hostId,
+                projectPath: params.projectPath,
+                level: params.fromFolderWork
+                  ? this.bots.folderDispatchLevel(params.sourceSessionId)
+                  : this.bots.mainDispatchLevel(params.botId),
+                reason: `Start "${params.title}"`,
+              },
+            )
+            if (answer.kind === 'not_granted') {
+              return {
+                requestId: '',
+                sessionId: null,
+                status: 'failed' as const,
+                targetHostName: checked.verdict.host?.name ?? '',
+                projectName: params.projectPath,
+                branch: null,
+                error: answer.waiting
+                  ? `${answer.message} Call start_session again with the same arguments to keep waiting.`
+                  : answer.message,
+              }
+            }
+            if (answer.once) once = answer.level
+          }
+          const req = await this.bots.dispatch({
+            botId: params.botId,
+            targetHostId: params.hostId,
+            projectPath: params.projectPath,
+            title: params.title,
+            prompt: params.prompt,
+            ...(params.agentId ? { agentId: params.agentId } : {}),
+            ...(params.model !== undefined ? { model: params.model } : {}),
+            ...(params.effort !== undefined ? { effort: params.effort } : {}),
+            ...(params.mode !== undefined ? { mode: params.mode } : {}),
+            ...(params.serviceTier !== undefined ? { serviceTier: params.serviceTier } : {}),
+            ...(once ? { once } : {}),
+            worktree: params.worktree === true,
+            ...(params.retryOf ? { retryOf: params.retryOf } : {}),
+            ...(params.fromFolderWork
+              ? { parentSessionId: params.sourceSessionId }
+              : { source: { kind: 'main', sessionId: params.sourceSessionId, hostId: null } }),
+          })
+          return {
+            requestId: req.id,
+            sessionId: req.sessionId,
+            status: req.status,
+            targetHostName: req.targetHostName,
+            projectName: req.projectName,
+            branch: req.branch,
+            error: req.error,
+          }
+        },
       },
       manager: () => this.sessions.manager,
       log,
@@ -2014,7 +2377,13 @@ export class AgentHost {
       home: options.homeDir ?? os.homedir(),
       env: async (agentId) => {
         await this.env.ready()
-        return this.env.agentEnv(agentId)
+        const resolved = this.env.agentEnv(agentId)
+        if (agentId !== 'antigravity') return resolved
+        const extraHomes = this.settings.addedAgents
+          .filter((agent) => harnessOf(agent.id) === 'antigravity')
+          .map((agent) => agent.configDir)
+        if (extraHomes.length === 0) return resolved
+        return { ...resolved, [AGY_EXTRA_HOMES_ENV]: JSON.stringify(extraHomes) }
       },
       isScratch: (folder) => this.scratch.contains(folder),
       worktreeProject: (folder) => this.sessions.worktreeProject(folder),
@@ -2166,7 +2535,10 @@ export class AgentHost {
       scratch: this.scratch,
       worktrees: this.worktrees,
       artifactAccount: () => this.artifacts.account(),
+      artifactWrite: (sessionId, write) =>
+        this.artifactWriters.streamed(sessionId, write.call, write.tool, write.json, write.phase),
       file: sessionsFile(options.userDataPath, log),
+      runningSessions: runningSessionsFile(options.userDataPath, log),
       returned: returnedFile(options.userDataPath, log),
       fileCheckpoints: new FileCheckpoints({
         root: path.join(options.userDataPath, 'checkpoints'),
@@ -2265,7 +2637,10 @@ export class AgentHost {
             notice: await folderNotice(harness, cwd, platform),
           }
         }
-        const ownFiles = harnessProjectMcpPaths(harness, cwd, platform)
+        const ownFiles =
+          harness === 'codex'
+            ? codexProjectMcpPaths(await projectRoots(cwd, platform), platform)
+            : harnessProjectMcpPaths(harness, cwd, platform)
         const [servers, found, own, untrusted] = await Promise.all([
           folderServers(cwd, platform),
           folderSettings(harness, cwd, platform),
@@ -2314,17 +2689,26 @@ export class AgentHost {
       attachments: this.attachments,
       mcp: {
         servers: (sessionId, record, connection, suggests, plan = true) => {
-          const gateway = this.agents.toolGateway(record.agentId)
+          const listing = this.agents.toolListing(record.agentId)
+          const skills = this.marketSkills.loadsSkills(record.agentId)
           return this.agents.mcpServersByName(record.agentId)
             ? this.artifactService.folderServers(
                 connection,
                 record.projectPath,
                 sessionId,
-                gateway,
+                listing,
                 suggests,
                 plan,
+                skills,
               )
-            : this.artifactService.servers(sessionId, record.projectPath, gateway, suggests, plan)
+            : this.artifactService.servers(
+                sessionId,
+                record.projectPath,
+                listing,
+                suggests,
+                plan,
+                skills,
+              )
         },
         library: async (sessionId, record, connection, transports, taken, project = []) => {
           const handed = new Map<string, McpHanded>()
@@ -2340,21 +2724,35 @@ export class AgentHost {
           if (library.length === 0) return []
           const realFolder = folder ? await realpath(folder).catch(() => null) : null
           const projects = [...new Set([folder, realFolder].filter((p): p is string => Boolean(p)))]
-          const own = await readOwnMcpServers(
-            mcpConfigPaths(
-              platform,
-              home,
-              this.agents.mcpDiscoveryAgents().filter(({ id }) => id === record.agentId),
-              projects,
-              (name, agent) => this.env.get(name, agent),
-              true,
-            ),
+          const harness = harnessOf(record.agentId)
+          const discoveryAgents = this.agents
+            .mcpDiscoveryAgents()
+            .filter(({ id }) => id === record.agentId)
+            .map((agent) => (record.configDir ? { ...agent, folder: record.configDir } : agent))
+          const ownFiles = mcpConfigPaths(
+            platform,
+            home,
+            discoveryAgents,
+            projects,
+            (name, agent) => this.env.get(name, agent),
+            true,
           )
-          const projectOwn = folder
-            ? await readOwnMcpServers(
-                harnessProjectMcpPaths(harnessOf(record.agentId), folder, platform),
-              )
+          const projectOwnFiles = folder
+            ? harness === 'codex'
+              ? codexProjectMcpPaths(await projectRoots(folder, platform), platform)
+              : harnessProjectMcpPaths(harness, folder, platform)
             : []
+          const systemFiles: McpConfigFile[] =
+            harness === 'codex' && platform !== 'win32'
+              ? [{ path: '/etc/codex/config.toml', layout: 'codex' }]
+              : []
+          const [own, projectOwn, reservedNames] = await Promise.all([
+            readOwnMcpServers(ownFiles),
+            projectOwnFiles.length > 0 ? readOwnMcpServers(projectOwnFiles) : Promise.resolve([]),
+            transports.mcpMergesSameName
+              ? readConfiguredMcpNames([...ownFiles, ...projectOwnFiles, ...systemFiles])
+              : Promise.resolve([]),
+          ])
           return libraryServers(library, this.routedKeys(), record.agentId, transports, {
             platform,
             taken,
@@ -2362,6 +2760,7 @@ export class AgentHost {
             handed: (server, name, how) => handed.set(server.id, { name, how }),
             own,
             ...(projectOwn.length > 0 ? { projectOwn } : {}),
+            ...(reservedNames.length > 0 ? { reservedNames } : {}),
             conflict: (server, name) =>
               this.diagnostics.log(
                 'warn',
@@ -2422,7 +2821,7 @@ export class AgentHost {
         guide: (agentId, suggests, plan = true) =>
           this.artifactService.guidePrompt(
             this.marketSkills.loadsSkills(agentId),
-            this.agents.toolGateway(agentId),
+            this.agents.toolListing(agentId),
             suggests,
             plan,
           ),
@@ -2436,7 +2835,9 @@ export class AgentHost {
           this.themeTools.turnEnded(sessionId)
           this.routineTools.turnEnded(sessionId)
           this.mcpTools.turnEnded(sessionId)
+          this.botTools.turnEnded(sessionId)
           this.genuiTools.turnEnded(sessionId)
+          this.sshTools.abortSession(sessionId)
           if (this.deviceTurns.delete(sessionId)) {
             this.options.send({ type: 'host:device-turn-ended', sessionId })
           }
@@ -2560,10 +2961,33 @@ export class AgentHost {
           (name) => this.env.get(name, agentId),
           options.homeDir ?? os.homedir(),
           platform,
+          this.agents.runningConfig(agentId)?.chosen ?? null,
         ),
       routine: routineHooks,
       botMainScope: (botId, agentId) => this.bots?.mainSessionScope(botId, agentId) ?? null,
+      botReadRoots: (botId, sessionId) => this.bots?.readRoots(botId, sessionId) ?? [],
       botMainContext: (botId) => this.bots?.mainContextPreamble(botId) ?? Promise.resolve(null),
+      botMainHasActiveWork: (sessionId) =>
+        this.bots?.hasActiveWorkForMainSession(sessionId) ?? false,
+      botWorkPermissionRequested: (snapshot) => {
+        void this.bots?.onWorkPermissionRequested(snapshot).catch((error: unknown) => {
+          log(
+            'warn',
+            `Failed to handle Bot work permission ${snapshot.requestId}: ${String(error)}`,
+          )
+        })
+      },
+      botWorkPermissionSettled: (workSessionId, requestId, result) => {
+        void this.bots
+          ?.onWorkPermissionSettled(workSessionId, requestId, result)
+          .catch((error: unknown) => {
+            log('warn', `Failed to settle Bot work permission ${requestId}: ${String(error)}`)
+          })
+      },
+      botWorkRequestAnswered: (mainSessionId, requestId, answer, device) =>
+        this.bots.answerEscalatedWorkRequest(mainSessionId, requestId, answer, device),
+      showingPorts: (sessionId) => this.bots?.showingPortsForMainSession(sessionId) ?? [],
+      onUserPrompt: (sessionId) => this.bots?.onMainUserMessage(sessionId),
       task: taskHooks,
       cards: {
         waiting: (sessionId) => this.workflowSuggestions.waitingCount(sessionId),
@@ -2608,9 +3032,15 @@ export class AgentHost {
             sessionId: summary.id,
             status: summary.status,
             permissionCount: summary.permissionCount,
+            error: lastTurnError(summary.lastTurn),
             branch: summary.branch,
             archivedAt: summary.archivedAt,
+            origin: summary.origin,
+            workPending: summary.workPending === true,
+            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            interrupted: summary.interrupted ?? null,
           })
+          this.syncBotWorking()
         },
         removed: (sessionId, portIds, rev) => {
           const event: HostEvent =
@@ -2622,11 +3052,17 @@ export class AgentHost {
             return
           }
           this.browserTabs.removeSessions([sessionId])
+          this.bots.clearTemporaryGrantsForSession(sessionId)
+          void this.bots.onMainSessionRemoved(sessionId)
           this.hub.broadcast(event)
           this.sendFolders()
         },
         ended: (sessionIds) => {
           this.browserTabs.removeSessions(sessionIds)
+          for (const sid of sessionIds) {
+            this.bots.clearTemporaryGrantsForSession(sid)
+            this.sshTools.cleanupSession(sid)
+          }
           this.htmlPreviews.end(sessionIds)
           options.send({ type: 'host:sessions-ended', sessionIds })
         },
@@ -2657,6 +3093,7 @@ export class AgentHost {
               kind,
               ...(agentId ? { agentId } : {}),
               ...(meta?.changedFiles ? { changedFiles: meta.changedFiles } : {}),
+              ...(meta?.soundScenario ? { soundScenario: meta.soundScenario } : {}),
               title,
               body,
               ...(meta?.head
@@ -2673,8 +3110,12 @@ export class AgentHost {
         badge: (count) => options.send({ type: 'host:badge', count }),
         waiting: (sessions) => options.send({ type: 'host:waiting', sessions }),
         progress: (sessions) => options.send({ type: 'host:progress', sessions }),
-        seen: (sessionId) => options.send({ type: 'host:seen', sessionId }),
+        seen: (sessionId) => {
+          options.send({ type: 'host:seen', sessionId })
+          void this.bots.onSessionSeen(sessionId)
+        },
         busy: (counts) => options.send({ type: 'host:busy-changed', ...counts }),
+        subagentEnded: () => options.send({ type: 'host:sound', scenario: 'subtask' }),
         completed: () => void this.star.turnCompleted(),
         mcpChanged: (sessionId, login, portIds) =>
           this.hub.send(portIds, {
@@ -2793,7 +3234,10 @@ export class AgentHost {
       file: routinesFile(options.userDataPath, log),
       threads: this.threads,
       sessions: {
-        createRun: (params) => this.sessions.createRun(params),
+        createRun: async (params) => {
+          if (params.worktree || params.bot) await this.env.ready()
+          return this.sessions.createRun(params)
+        },
         continueRun: (sessionId, agentId, mode, text) =>
           this.sessions.continueRun(sessionId, agentId, mode, text),
         cancel: (sessionId) => this.sessions.cancel(sessionId),
@@ -2863,29 +3307,83 @@ export class AgentHost {
     this.bots = new BotManager({
       userDataPath: options.userDataPath,
       platform,
-      hostName: () => os.hostname(),
+      homeDir: options.homeDir ?? os.homedir(),
+      hostName: () => this.localHostName(),
       locale: () => this.settings.locale,
       settings: () => this.settings,
       projects: () => this.projects.list(),
       agents: () => this.agents.statuses(),
+      agentOptions: (agentId) => this.agentOptions.get(agentId),
       sessions: {
         createMainSession: (params) => this.sessions.createBotMainSession(params),
-        createWorkSession: (params) => this.sessions.createBotWorkSession(params),
-        sendMessage: async (sessionId, content) => {
-          await this.sessions.queue(sessionId, content)
+        createWorkSession: async (params) => {
+          if (params.worktree || params.level !== 'read') await this.env.ready()
+          return this.sessions.createBotWorkSession(params)
+        },
+        sendMessage: async (sessionId, content, options) => {
+          await this.sessions.queue(sessionId, content, undefined, undefined, undefined, options)
         },
         markBotContextDirty: (sessionId) => this.sessions.markBotContextDirty(sessionId),
+        starterRank: (sessionId) => this.sessions.starterRank(sessionId),
+        botRefOf: (sessionId) => this.sessions.botRefOf(sessionId),
+        syncBotModelOptions: (sessionId, changes) =>
+          this.sessions.syncBotModelOptions(sessionId, changes),
+        addNotice: (sessionId, notice) => this.sessions.addBotNotice(sessionId, notice),
+        refreshRelease: (sessionId) => this.sessions.refreshSessionRelease(sessionId),
         readLatestReply: (sessionId) => this.sessions.lastReply(sessionId),
         archiveSession: (sessionId) => this.sessions.archive(sessionId, true),
         deleteSession: (sessionId) => this.sessions.delete(sessionId),
         cancelSession: (sessionId) => this.sessions.cancel(sessionId),
+        stopSession: async (sessionId) => {
+          await this.sessions.stopFromTool(sessionId)
+        },
+        deliverReport: (sessionId, text, from) =>
+          this.sessions.deliverBotReport(sessionId, text, from),
         detachBotSessions: (botId) => this.sessions.detachBotSessions(botId),
         deleteBotSessions: (botId) => this.sessions.deleteBotSessions(botId),
         detachSession: (sessionId) => this.sessions.detachSession(sessionId),
+        copyBotWorkSession: (sessionId) => this.sessions.copyBotWorkSession(sessionId),
+        addBotWorkRequestEntry: (mainSessionId, entry) =>
+          this.sessions.addBotWorkRequestEntry(mainSessionId, entry),
+        settleBotWorkRequestEntry: (mainSessionId, requestId, result) =>
+          this.sessions.settleBotWorkRequestEntry(mainSessionId, requestId, result),
+        respondWorkPermission: (workSessionId, requestId, answer, device) =>
+          this.sessions.respondFromBot(workSessionId, requestId, answer, device),
+        pendingWorkPermissions: (workSessionId) =>
+          this.sessions.pendingWorkPermissions(workSessionId),
         countBotWorkSessions: (botId) => this.sessions.countBotWorkSessions(botId),
         countBotMainSessions: (botId) => this.sessions.countBotMainSessions(botId),
         isBotMainNonEmpty: (sessionId) => this.sessions.isBotMainNonEmpty(sessionId),
+        hasActiveMainSession: (sessionId, botId) => {
+          if (!this.sessions.has(sessionId)) return false
+          const summary = this.sessions.summary(sessionId)
+          return (
+            summary.origin === 'bot_main' &&
+            summary.archivedAt === null &&
+            summary.bot?.botId === botId
+          )
+        },
         isSessionRunning: (sessionId) => this.sessions.isSessionWorking(sessionId),
+        isSessionWaiting: (sessionId) => this.sessions.isSessionWaiting(sessionId),
+        workState: (sessionId) => {
+          if (!this.sessions.has(sessionId)) return null
+          const summary = this.sessions.summary(sessionId)
+          return {
+            status: summary.status,
+            permissionCount: summary.permissionCount,
+            error: lastTurnError(summary.lastTurn),
+            lastTurnEndedAt: summary.lastTurn?.endedAt ?? null,
+            workPending: summary.workPending === true,
+            ...(summary.archivedAt !== null ? { archivedAt: summary.archivedAt } : {}),
+            ...(summary.interrupted ? { interrupted: summary.interrupted } : {}),
+          }
+        },
+        isSessionInFront: (sessionId) => this.sessions.showing(sessionId).length > 0,
+        shownChanged: (sessionId) => this.sessions.syncShown(sessionId),
+        markRead: (sessionId) => {
+          if (this.sessions.has(sessionId)) this.sessions.markUnread(sessionId, false)
+        },
+        countWorkingSessions: () => this.sessions.countWorkingSessions(),
         upsertDispatchEntry: (sessionId, entry) =>
           this.sessions.upsertBotDispatchEntry(sessionId, entry),
         addHandoffEntry: (sessionId, params) => this.sessions.addBotHandoffEntry(sessionId, params),
@@ -2895,11 +3393,11 @@ export class AgentHost {
       channelPlugins: {
         installedChannels: () => this.plugins.botChannels(),
         deliver: async (pluginId, trigger, event, payload) => {
-          await this.pluginHost.activate(pluginId, trigger)
+          await this.readyPluginHost.activate(pluginId, trigger)
           await this.pluginHost.deliverEvent(pluginId, event, payload)
         },
         hook: async (pluginId, trigger, event, payload) => {
-          await this.pluginHost.activate(pluginId, trigger)
+          await this.readyPluginHost.activate(pluginId, trigger)
           return this.pluginHost.hook(pluginId, event, payload, 'call')
         },
       },
@@ -2910,7 +3408,80 @@ export class AgentHost {
       memoryIndex: (botId) => this.memory.botIndex(botId),
       revealPath: (targetPath, isDirectory) => this.revealPath(targetPath, isDirectory),
       emit: (event) => this.broadcast(event),
+      memoryDir: (botId) => this.memory.botFolder(botId),
+      notify: ({ mainSessionId, title, body }) =>
+        this.attend({
+          type: 'host:attention',
+          sessionId: mainSessionId,
+          kind: 'turn-ended',
+          soundScenario: 'bot',
+          title,
+          body,
+          front: this.front(mainSessionId),
+        }),
+      webhooks: {
+        secret: (entryId) =>
+          Object.hasOwn(this.botWebhookSecrets, entryId) ? this.botWebhookSecrets[entryId]! : null,
+        setSecret: (entryId, secret) => this.askBotWebhookSecret(entryId, secret),
+        baseUrl: () =>
+          WEBHOOK_CONNECTOR_URL !== null && this.accountId !== null
+            ? `${WEBHOOK_CONNECTOR_URL}/hooks/`
+            : null,
+        changed: () => this.webhookConnector.sync(),
+        fetch: net,
+      },
       log,
+    })
+    this.webhookConnector = new WebhookConnector({
+      url: () => WEBHOOK_CONNECTOR_URL ?? '',
+      hostId: () => {
+        this.webhookHost ??= webhookHostId(path.join(options.userDataPath, 'bot-webhooks.json'))
+        const pending = this.webhookHost
+        pending.catch(() => {
+          if (this.webhookHost === pending) this.webhookHost = null
+        })
+        return pending
+      },
+      token: async () => {
+        const res = await this.botRemoteCall({ kind: 'account_context' })
+        const token =
+          res.ok && res.data && typeof res.data === 'object'
+            ? (res.data as { accessToken?: unknown }).accessToken
+            : null
+        return typeof token === 'string' && token.length > 0 ? token : null
+      },
+      entryIds: () => this.bots.webhookIds(),
+      onCall: (call) => this.bots.handleWebhookCall(call),
+      open: async (url, headers) => {
+        const target = new URL(url)
+        const proxy = await resolveProxyForUrl(
+          new URL(url.replace(/^ws/i, 'http')),
+          this.env.agentEnv(),
+          platform,
+          resolveSystemProxy,
+        )
+        const agent = proxy.url ? createProxyAgent(proxy.url, target.protocol === 'wss:') : null
+        const socket = new WebSocket(url, {
+          headers,
+          handshakeTimeout: 15_000,
+          maxPayload: 512 * 1024,
+          ...(agent ? { agent } : {}),
+        })
+        socket.once('close', () => agent?.destroy())
+        return socket
+      },
+      log: (level, message) => writeLog(level, 'bots', message),
+    })
+    this.accountId = options.accountId ?? null
+    this.webhookConnector.setAccount(WEBHOOK_CONNECTOR_URL === null ? null : this.accountId)
+    this.memory.onChange((scope) => {
+      if (scope?.layer !== 'bot') return
+      void this.bots.onBotMemoryChanged(scope.botId).catch((error: unknown) => {
+        log(
+          'warn',
+          `Failed to refresh Bot memory count for ${scope.botId}: ${(error as Error).message}`,
+        )
+      })
     })
     routineHooks.current = this.routines.hooks
     this.webhooks = new WebhookListener({
@@ -2948,8 +3519,9 @@ export class AgentHost {
         withdrawPending: (sessionId) => this.sessions.withdrawPending(sessionId),
         delete: (sessionId, group) => this.sessions.delete(sessionId, group),
         has: (sessionId) => this.sessions.has(sessionId),
+        usesStructuredReport: (sessionId) => this.sessions.usesStructuredReport(sessionId),
       },
-      titleTask: (sessionId, text) => this.sessions.titleTask(sessionId, text),
+      titleTask: (sessionId, text, language) => this.sessions.titleTask(sessionId, text, language),
       worktrees: {
         create: (projectPath, request, first) =>
           first
@@ -2970,6 +3542,18 @@ export class AgentHost {
           (await this.artifacts.threads(artifactId))
             .filter((thread) => thread.resolvedAt === null)
             .map((thread) => thread.comments.map((comment) => comment.body).join(' / ')),
+        createFromRemote: async ({ projectPath, sessionId, title, content, note }) => {
+          const { id, version } = await this.artifacts.create({
+            project: projectPath,
+            sessionId,
+            title,
+            files: [{ path: CONTENT_ENTRIES.document, data: Buffer.from(content, 'utf8') }],
+            pages: 1,
+            note: note ?? null,
+            type: { name: 'document', format: CURRENT_FORMATS.document },
+          })
+          return { artifactId: id, version, title }
+        },
       },
       resolveProject: (value) => this.projects.resolveDirectory(value),
       agents: () =>
@@ -2985,6 +3569,9 @@ export class AgentHost {
       },
       optionsOf: (pick) => optionsOfPick(this.agentOptions.get(pick.agentId), pick),
       pickOf: (agentId, values) => pickOfOptions(this.agentOptions.get(agentId), agentId, values),
+      sourceAgent: (sessionId) => this.sessions.sessionAgent(sessionId),
+      sourceOptions: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
+      sourcePermission: (sessionId) => this.sessions.workflowPermission(sessionId),
       events: {
         changed: (task) => this.broadcast({ type: 'task.changed', task }),
         removed: (taskId) => {
@@ -3011,10 +3598,21 @@ export class AgentHost {
         ended: (view, written) => void this.taskEnded(view, written),
       },
       workingLimit: () => this.settings.workflow.maxWorkingSteps,
+      defaultStepAgent: () =>
+        this.settings.workflow.defaultStepAgent ?? DEFAULT_WORKFLOW_STEP_AGENT,
       pullRequests: (sessionIds) =>
         sessionIds.flatMap((id) =>
           this.sessions.has(id) ? (this.sessions.summary(id).prs ?? []).map((pr) => pr.url) : [],
         ),
+      remote: {
+        selfHostId: () => os.hostname(),
+        selfHostName: () => this.localHostName(),
+        call: (call) => this.hostBridgeCall(call),
+        onEventsNeeded: (needed) => {
+          this.tasksNeedBridgeEvents = needed
+          this.syncBridgeEventsNeeded()
+        },
+      },
       log,
     })
     taskHooks.current = this.tasks
@@ -3077,6 +3675,56 @@ export class AgentHost {
       file: githubFlowFile(options.userDataPath, log),
       log: (level, message) => log(level, message),
     })
+    this.autofix = new AutoFixService({
+      threads,
+      git: () => this.git,
+      exec: this.execRunner.exec,
+      worktrees: this.worktrees,
+      platform: this.options.platform,
+      hasActiveSiblingWrites: (projectPath) => this.sessions.hasActiveWritesInProject(projectPath),
+      maxFailures: () => this.settings.git.autoFixMaxFailures,
+      runFixTurn: async ({ workPath, prompt, title, signal }) => {
+        const defaultId = this.settings.defaultAgent
+        const statuses = this.agents.statuses()
+        const isReady = (s: (typeof statuses)[number]) =>
+          s.disabled !== true && s.uninstalled !== true && s.registered !== false
+        const chosen =
+          statuses.find((s) => s.id === defaultId && isReady(s)) ?? statuses.find(isReady)
+        if (!chosen) {
+          return {
+            ok: false,
+            sessionId: null,
+            error: 'No enabled coding agent available for AutoFix',
+          }
+        }
+        return this.sessions.runAutoFixTurn({
+          agentId: chosen.id,
+          projectPath: workPath,
+          title,
+          prompt,
+          signal,
+        })
+      },
+      events: {
+        changed: (watch) => {
+          this.broadcast({ type: 'autofix.changed', watch })
+          this.pluginHooks.emit('autofix.changed', null, {
+            prUrl: watch.prUrl,
+            owner: watch.owner,
+            repo: watch.repo,
+            number: watch.number,
+            phase: watch.phase,
+            attemptCount: watch.attemptCount,
+            failCount: watch.failCount,
+            pushedSha: watch.pushedSha,
+            haltReason: watch.haltReason,
+            summary: watch.summary,
+            updatedAt: watch.updatedAt,
+          })
+        },
+      },
+      log,
+    })
     const taskGit = createTaskGit(this.execRunner.exec)
     this.workflowSuggestions = new WorkflowSuggestions({
       file: suggestionsFile(options.userDataPath, log),
@@ -3101,6 +3749,7 @@ export class AgentHost {
       sessions: {
         agentOf: (sessionId) => this.sessions.sessionAgent(sessionId),
         projectOf: (sessionId) => this.sessions.sessionProject(sessionId),
+        optionsOf: (sessionId, agentId) => this.sessions.workflowOptions(sessionId, agentId),
         tell: (sessionId, text) => this.sessions.sendCardAnswer(sessionId, text),
       },
       isRepo: (projectPath) => taskGit.isRepo(projectPath),
@@ -3199,6 +3848,7 @@ export class AgentHost {
       },
     })
     started = host
+    options.onCreated?.(host)
     const [, , , remembered, updates, listing, manifest, pendingUpdateResume] = await Promise.all([
       host.scratch.ready(),
       host.projects.load(),
@@ -3237,11 +3887,30 @@ export class AgentHost {
     ])
     // Huli: once both the projects and the sessions are in.
     host.sessions.adoptOutsideScratch()
+    // Mark sessions interrupted by the preceding update, restart, or crash before `host:ready`
+    // so every client sees them immediately without auto-rerunning any turn.
+    const interruptedIds = await host.sessions
+      .reconcileInterruptedOnStartup(pendingUpdateResume)
+      .catch((error: unknown) => {
+        writeLog('warn', 'host', `Could not reconcile interrupted sessions: ${String(error)}`)
+        return [] as string[]
+      })
+    if (interruptedIds.length > 0) {
+      writeLog(
+        'info',
+        'host',
+        `Flagged ${interruptedIds.length} interrupted session(s) for explicit recovery`,
+      )
+    }
     // After sessions and plugins have loaded, so persisted handoff recovery can write back to
     // source threads and Bot channel plugins are already registered.
     await host.bots.load()
-    // After the sessions, whose step sessions it messages when it resumes.
-    await host.tasks.load()
+    // After sessions have loaded, so persisted cross-host dispatch tracking can reconcile and report back.
+    await host.dispatcher.load()
+    // After the sessions, whose step sessions it messages when it resumes. Defer remote IPC until
+    // after `host:ready` so slow or unreachable paired hosts can never block host startup.
+    await host.tasks.load({ deferRemote: true })
+    await host.autofix.load()
     // After the tasks, whose drafts keep their texts.
     await host.workflowSuggestions.sweep()
     host.agents.restore(remembered)
@@ -3263,7 +3932,7 @@ export class AgentHost {
       void host.pluginThemes.sync()
     }
     host.sendFolders()
-    const worktreesChecked = host.sessions.checkWorktrees()
+    void host.sessions.checkWorktrees()
     host.usage.start()
     const legacyOwners = await readLegacyKettuOwners(options.userDataPath)
     if (legacyOwners.length > 0) {
@@ -3284,6 +3953,9 @@ export class AgentHost {
     options.send({ type: 'host:ready' })
     void host.trees.stopLeftovers()
     if (!demo) {
+      // Re-sync Bot channel plugins now that pluginScripts.sync() has registered every script.
+      void host.bots.syncChannels()
+      host.tasks.startRemote()
       // Rewrites the bridge's path in agents' files when the app moved, and catches up on changes.
       void host.mcpTerminal.sync()
       // Huli: harness installs an uninstall or update moved aside that a quit left undeleted.
@@ -3292,8 +3964,7 @@ export class AgentHost {
       host.agents.startSignInEndReads()
       void host.agents.removeAntigravityUsageServer()
     }
-    const agentsDetected = host.agents.detectAll()
-    void agentsDetected.then(() => {
+    void host.agents.detectAll().then(() => {
       // Huli: what agy kept of side questions a crash or a quit left, once agents' homes are known.
       void host.copies.recoverHidden()
       if (demo) return
@@ -3301,9 +3972,6 @@ export class AgentHost {
       host.agents.scheduleRegistryReads()
       host.firstStart()
     })
-    if (pendingUpdateResume) {
-      host.scheduleUpdateResume(pendingUpdateResume, worktreesChecked, agentsDetected)
-    }
     return host
   }
 
@@ -3356,9 +4024,10 @@ export class AgentHost {
       git.onChanged((status) =>
         this.sendToRetainers(status.projectPath, { type: 'git.changed', status }),
       ),
-      git.onPullRequest((projectPath, pr) =>
-        this.sendToRetainers(projectPath, { type: 'git.pr', projectPath, pr }),
-      ),
+      git.onPullRequest((projectPath, pr) => {
+        this.sendToRetainers(projectPath, { type: 'git.pr', projectPath, pr })
+        if (pr) this.autofix.enqueueEvaluate(pr)
+      }),
       git.onTools((tools) => {
         this.broadcast({ type: 'git.tools', tools })
         this.star.recheck()
@@ -3366,7 +4035,13 @@ export class AgentHost {
       git.onBranchPullRequests((projectPath) => this.sessions.pullRequestsChanged(projectPath)),
       git.onReferenceChanged((url, found) => {
         this.hub.send(git.referenceWatchers(url), { type: 'git.reference', url, found })
-        if (found.kind === 'pull') this.sessions.pullRequestLoaded(found.pullRequest.url)
+        if (found.kind === 'pull') {
+          this.sessions.pullRequestLoaded(found.pullRequest.url)
+          this.autofix.enqueueEvaluate(found.pullRequest)
+        }
+      }),
+      git.onAutoFixPullRequest((pr) => {
+        this.autofix.enqueueEvaluate(pr)
       }),
       git.onSessionEvents((sessionId, events) => this.sessions.gitEvents(sessionId, events)),
     ]
@@ -3394,11 +4069,16 @@ export class AgentHost {
     this.hub.broadcast(event)
   }
 
-  /** The workflow settings: suggestions, and which Claude Code and Codex agents Auto may pick. */
+  /** The workflow settings: suggestions, and which installed agents Auto may pick. */
   private workflowSettings(): WorkflowSettings {
     const agents = this.agents
       .statuses()
-      .filter((status) => STEP_HARNESSES.has(status.harnessId) && status.registered !== false)
+      .filter(
+        (status) =>
+          status.harnessId !== 'fake-agent' &&
+          STEP_HARNESSES.has(status.harnessId) &&
+          status.registered !== false,
+      )
       .filter((status) => status.disabled !== true && status.uninstalled !== true)
       .map((status) => {
         const apiKey = status.account?.kind === 'api_key' || status.apiKey?.set === true
@@ -3492,11 +4172,26 @@ export class AgentHost {
     let sessionId: string | undefined
     if (notice.level === 'reached') {
       const failed = this.lastFailed.get(notice.agentId)
-      if (failed && now - failed.at < LIMIT_FAILED_WITHIN_MS) {
-        sessionId = failed.sessionId
-        this.stoppedBy.set(notice.key, sessionId)
-        if (this.sessions.has(sessionId)) {
-          this.sessions.turnLimited(sessionId, this.agents.status(notice.agentId), notice.limit)
+      if (
+        failed &&
+        now - failed.at < LIMIT_FAILED_WITHIN_MS &&
+        this.sessions.has(failed.sessionId)
+      ) {
+        const status = this.agents.status(notice.agentId)
+        const model = sessionModel(
+          this.agentOptions.get(notice.agentId) ?? undefined,
+          this.sessions.summary(failed.sessionId).model,
+        )
+        const candidates = status.limits.some((limit) => limit.window === notice.limit.window)
+          ? status.limits
+          : [...status.limits, notice.limit]
+        const applies = limitsForModel(candidates, model).some(
+          (limit) => limit.window === notice.limit.window,
+        )
+        if (applies) {
+          sessionId = failed.sessionId
+          this.stoppedBy.set(notice.key, sessionId)
+          this.sessions.turnLimited(sessionId, status, notice.limit)
         }
       }
     } else if (notice.level === 'reset') {
@@ -3531,6 +4226,49 @@ export class AgentHost {
       await this.sessions.taskDelivered(from.sessionId, deliveryOf(view, writtenBy, Date.now()))
     } catch (error) {
       this.diagnostics.log('warn', `Could not deliver task ${view.id}: ${(error as Error).message}`)
+    }
+    if (view.status !== 'done' && view.status !== 'dropped') return
+    try {
+      const finalRounds = selectFinalTaskRounds(view)
+      const finalSteps: FinalStepOutcome[] = await Promise.all(
+        finalRounds.map(async (round) => {
+          let latestReply: string | null = null
+          if (round.sessionId) {
+            if (round.hostId) {
+              try {
+                const inspected = await this.dispatcher.inspectRemoteSession(
+                  round.hostId,
+                  round.sessionId,
+                )
+                latestReply = inspected.lastReply
+              } catch (error) {
+                this.diagnostics.log(
+                  'warn',
+                  `Could not inspect remote workflow step ${round.hostId}:${round.sessionId}: ${(error as Error).message}`,
+                )
+              }
+            } else if (this.sessions.has(round.sessionId)) {
+              await this.sessions.waitForTurnIdle(round.sessionId, 15_000).catch(() => {})
+              latestReply = await this.sessions.lastReply(round.sessionId).catch(() => null)
+            }
+          }
+          const agentName = round.by ? this.agents.name(round.by.agentId) || round.by.agentId : null
+          return {
+            round,
+            stepName: finalStepDisplayName(view, round),
+            agentName,
+            latestReply,
+          }
+        }),
+      )
+      const reportText = formatWorkflowCompletionReport(view, finalSteps)
+      const reportFrom = workflowCompletionFromSession(view, finalSteps, Date.now())
+      await this.sessions.deliverWorkflowReport(from.sessionId, reportText, reportFrom)
+    } catch (error) {
+      this.diagnostics.log(
+        'warn',
+        `Could not report workflow completion for task ${view.id}: ${(error as Error).message}`,
+      )
     }
   }
 
@@ -3612,6 +4350,7 @@ export class AgentHost {
     )) {
       this.emitBrowserTabs(sessionId, tabs)
     }
+    this.bots.portClosed(portId)
     this.sessions.portClosed(portId)
     this.artifacts.portClosed(portId)
     this.gitRetains.dropPort(portId)
@@ -3619,10 +4358,19 @@ export class AgentHost {
     this.fileWatches.dropPort(portId)
   }
 
+  /** Effective display name of this computer: custom `remote.name` when set, else OS hostname. */
+  private localHostName(): string {
+    return this.settings.hostName?.trim() || os.hostname()
+  }
+
   /** `host:settings`: binary overrides, the proxy and background fetch, applied live. */
   async updateSettings(next: HostSettings): Promise<void> {
     const previous = this.settings
+    const previousHostName = this.localHostName()
     this.settings = next
+    if (this.localHostName() !== previousHostName) {
+      this.bots.hostNameChanged()
+    }
     if (setLocale(next.locale)) {
       this.broadcast({ type: 'environment.changed', info: this.env.info() })
       this.pluginEvent('app.locale', { locale: next.locale })
@@ -3630,6 +4378,7 @@ export class AgentHost {
     if (JSON.stringify(previous.proxy) !== JSON.stringify(next.proxy)) {
       this.env.setProxy(next.proxy)
       this.git?.setEnvironment(this.env.agentEnv() as NodeJS.ProcessEnv)
+      void this.bots.reconnectChannels()
     }
     if (previous.git.backgroundFetch !== next.git.backgroundFetch) {
       this.git?.setBackgroundFetch(next.git.backgroundFetch)
@@ -3639,6 +4388,12 @@ export class AgentHost {
       this.computer?.settingsChanged()
     }
     this.env.setConfigFolders(configFolders(this.catalog, next))
+    if (
+      JSON.stringify(previous.addedAgents.filter((a) => harnessOf(a.id) === 'antigravity')) !==
+      JSON.stringify(next.addedAgents.filter((a) => harnessOf(a.id) === 'antigravity'))
+    ) {
+      void this.usage.refreshEnvs(['antigravity'])
+    }
     this.startModesChanged(previous, next)
     if (JSON.stringify(previous.idleSessions) !== JSON.stringify(next.idleSessions)) {
       this.idleRelease.notify()
@@ -3653,6 +4408,12 @@ export class AgentHost {
     if (previous.webhooks?.port !== next.webhooks?.port) this.syncWebhooks()
     if (previous.workflow.maxWorkingSteps !== next.workflow.maxWorkingSteps) {
       this.tasks.limitChanged()
+    }
+    if (
+      JSON.stringify(previous.workflow.defaultStepAgent) !==
+      JSON.stringify(next.workflow.defaultStepAgent)
+    ) {
+      this.tasks.recheck()
     }
     if (previous.continueAfterLimit !== next.continueAfterLimit) {
       this.sessions.continueSettingChanged(next.continueAfterLimit)
@@ -3798,6 +4559,12 @@ export class AgentHost {
   /** `host:account`: updates the active Kettu account scoping artifact ownership and isolation. */
   setAccount(accountId: string | null): void {
     this.artifacts.setAccount(accountId)
+    if (accountId === this.accountId) return
+    this.accountId = accountId
+    this.webhookConnector.setAccount(WEBHOOK_CONNECTOR_URL === null ? null : accountId)
+    void this.bots.refreshViews().catch((error: unknown) => {
+      writeLog('warn', 'bots', `Could not refresh Bots after the account changed: ${String(error)}`)
+    })
   }
 
   /** `host:artifact-claim-owner`: binds Kettu account ownership onto an unowned local artifact. */
@@ -3997,12 +4764,41 @@ export class AgentHost {
     })
   }
 
-  /** `reveal-path-result`: 主进程或 daemon 对文件管理器定位请求的应答。 */
+  /** `reveal-path-result`: main's answer to a local file-manager reveal request. */
   revealPathResult(callId: number, ok: boolean): void {
     const resolve = this.revealCalls.get(callId)
     if (!resolve) return
     this.revealCalls.delete(callId)
     resolve(ok)
+  }
+
+  /** Asks main or the daemon to resolve the OS system proxy for an http(s) URL. */
+  private async resolveSystemProxy(url: string): Promise<string | null> {
+    if (this.options.resolveSystemProxy) {
+      return this.options.resolveSystemProxy(url).catch(() => null)
+    }
+    if (!this.options.canResolveSystemProxy) return null
+    const callId = this.nextProxyCall++
+    return new Promise<string | null>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.proxyCalls.delete(callId)) return
+        resolve(null)
+      }, 1_500)
+      timer.unref?.()
+      this.proxyCalls.set(callId, (proxy) => {
+        clearTimeout(timer)
+        resolve(proxy)
+      })
+      this.options.send({ type: 'host:resolve-proxy', callId, url })
+    })
+  }
+
+  /** `proxy-result`: main's or the daemon's answer to an OS system proxy lookup. */
+  proxyResult(callId: number, proxy: string | null): void {
+    const resolve = this.proxyCalls.get(callId)
+    if (!resolve) return
+    this.proxyCalls.delete(callId)
+    resolve(proxy)
   }
 
   /** Reads or changes the settings through main or the daemon, which keep the file. */
@@ -4486,6 +5282,20 @@ export class AgentHost {
     resolve(answer)
   }
 
+  /** Updates the host-local Managed SSH vault snapshot; turning off immediately disconnects all sessions. */
+  setSshVault(vault: SshVaultSnapshot): void {
+    const wasEnabled = this.sshVault.enabled
+    this.sshVault = vault
+    if (wasEnabled && !vault.enabled) {
+      this.sshTools.disconnectAll()
+    }
+  }
+
+  /** Replaces Managed SSH secret material in memory (never written by agent-host or sent to clients). */
+  setSshSecrets(secrets: SshSecretsPush): void {
+    this.sshSecrets = secrets
+  }
+
   /**
    * `host:market-keys`: every value of the Marketplace servers' inputs, replacing those before.
    * They stay in memory and go only into what agents are handed; a malformed message is dropped.
@@ -4496,8 +5306,20 @@ export class AgentHost {
     agentEnv?: unknown,
     pluginSecrets?: unknown,
     sealKey?: unknown,
+    webhookSecrets?: unknown,
   ): void {
     if (sealKey !== undefined) this.backupKey = backupKey(sealKey)
+    // Left out when there are none.
+    this.botWebhookSecrets =
+      typeof webhookSecrets === 'object' &&
+      webhookSecrets !== null &&
+      !Array.isArray(webhookSecrets)
+        ? Object.fromEntries(
+            Object.entries(webhookSecrets).filter(
+              (entry): entry is [string, string] => typeof entry[1] === 'string',
+            ),
+          )
+        : {}
     const keys = parseMarketKeys(values)
     const signIns = oauth === undefined ? undefined : parseSignIns(oauth)
     if (!keys || signIns === null) {
@@ -4999,8 +5821,11 @@ export class AgentHost {
     for (const agentId of agentIds as Set<AgentId>) {
       if (startModeIn(previous, agentId) === startModeIn(next, agentId)) continue
       this.sessions.startModeChanged(agentId)
+      const forgot = this.agentOptions.forgetMode(agentId)
       const entry = this.agentOptions.get(agentId)
-      if (entry) this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
+      if (entry && !forgot) {
+        this.hub.broadcast({ type: 'agent.options', options: this.withStartMode(entry) })
+      }
     }
   }
 
@@ -5105,6 +5930,24 @@ export class AgentHost {
     if (error !== null) throw new HostError('unavailable', `${t('plugins.secretNotKept')} ${error}`)
   }
 
+  /** Keeps a webhook entry's secret in main's or the daemon's key store, or clears it. */
+  private async askBotWebhookSecret(entryId: string, value: string | null): Promise<void> {
+    const callId = this.nextBotWebhookSecretCall++
+    const error = await new Promise<string | null>((resolve) => {
+      this.botWebhookSecretCalls.set(callId, resolve)
+      this.options.send({ type: 'host:bot-webhook-secret', callId, entryId, value })
+    })
+    if (error !== null) throw new HostError('unavailable', error)
+  }
+
+  /** `bot-webhook-secret-result`: main's or the daemon's answer to a secret's change. */
+  botWebhookSecretResult(callId: number, error: string | null): void {
+    const resolve = this.botWebhookSecretCalls.get(callId)
+    if (!resolve) return
+    this.botWebhookSecretCalls.delete(callId)
+    resolve(error)
+  }
+
   /** `plugin-secret-result`: main's or the daemon's answer to a secret's change. */
   pluginSecretResult(callId: number, error: string | null): void {
     const resolve = this.pluginSecretCalls.get(callId)
@@ -5134,6 +5977,9 @@ export class AgentHost {
   power(state: 'suspend' | 'resume'): void {
     this.routines.power(state)
     this.githubFlow.power(state)
+    void this.bots.power(state).catch((error: unknown) => {
+      writeLog('warn', 'bots', `Could not settle Bot work after ${state}: ${String(error)}`)
+    })
   }
 
   /** Huli: whether a window of the app shows, which the GitHub flow reads more slowly without. */
@@ -5148,6 +5994,14 @@ export class AgentHost {
     if (triggers === this.flowTriggers) return
     this.flowTriggers = triggers
     void this.githubFlow?.refresh()
+  }
+
+  /** Tells main whether Bot work runs here, which keeps the computer from idle sleep. */
+  private syncBotWorking(): void {
+    const working = this.sessions.hasWorkingBotWork()
+    if (working === this.botWorking) return
+    this.botWorking = working
+    this.options.send({ type: 'host:bot-work-working', working })
   }
 
   busy(requestId: number): void {
@@ -5177,32 +6031,9 @@ export class AgentHost {
     })
   }
 
-  /** Resolves once any post-update session recovery for this launch has finished. */
+  /** Resolves once startup interrupted-session reconciliation has settled. */
   updateResumeReady(): Promise<void> {
     return this.updateResumePromise
-  }
-
-  private scheduleUpdateResume(
-    pending: UpdateResumeFile,
-    worktreesChecked: Promise<void>,
-    agentsDetected: Promise<void>,
-  ): void {
-    writeLog(
-      'info',
-      'host',
-      `Resuming ${pending.sessions.length} session(s) interrupted by update from ${pending.fromVersion}`,
-    )
-    this.updateResumePromise = Promise.all([
-      worktreesChecked.catch(() => {}),
-      agentsDetected.catch(() => {}),
-    ])
-      .then(() => {
-        if (this.stopping) return
-        return this.sessions.resumeAfterUpdate(pending.sessions)
-      })
-      .catch((error: unknown) => {
-        writeLog('warn', 'host', `Post-update session recovery failed: ${String(error)}`)
-      })
   }
 
   /** The floating label's buttons and the stop shortcut, from main. */
@@ -5518,12 +6349,13 @@ export class AgentHost {
   }
 
   /**
-   * Translates a displayed thinking summary for a session using its lightweight task model
-   * without modifying the stored thread entry. Concurrent identical requests share one run.
+   * Translates a displayed thinking summary for a session using the dedicated thinking translation
+   * model (or falling back to the lightweight task model) without modifying the stored thread
+   * entry. Concurrent identical requests share one run.
    */
   private translateThought(
     params: HostParams<'sessions.translateThought'>,
-  ): Promise<{ translation: string; agent: string }> {
+  ): Promise<{ translation: string; agent: string; model: string | null }> {
     if (!this.sessions.has(params.sessionId)) {
       return Promise.reject(notFound(t('session.notFound')))
     }
@@ -5543,32 +6375,43 @@ export class AgentHost {
 
   private async runThoughtTranslation(
     params: HostParams<'sessions.translateThought'>,
-  ): Promise<{ translation: string; agent: string }> {
+  ): Promise<{ translation: string; agent: string; model: string | null }> {
     const session = this.sessions.summary(params.sessionId)
-    const target = resolveThoughtTranslationTarget({
-      lightModel: this.settings.lightModel,
-      sessionAgentId: session.agentId,
-      sessionAgentAvailable:
-        this.agents.has(session.agentId) && !this.agents.isDisabled(session.agentId),
-      sessionModel: session.model,
-      preferredAgentId: this.preferredAgent(session.scratch ? null : session.projectPath),
-      fallbackLightAgentId: this.sessions.lightAgents()[0]?.agentId ?? null,
-    })
-    if (target === null) throw new HostError('agent_error', t('thought.translateNoAgent'))
-    const agent = this.agents.name(target.agentId)
+    const lightAgents = this.sessions.lightAgents()
+    const override =
+      this.settings.thinkingTranslationModel ?? DEFAULT_SETTINGS.general.thinkingTranslationModel
+    const overrideAvailable =
+      override.mode === 'pinned' &&
+      lightAgents.some((candidate) => candidate.agentId === override.agentId)
+    const dir = path.join(this.options.userDataPath, 'agent-reports')
+    let activeAgentId: AgentId | null = null
     try {
-      const runtime = await this.agents.ensureReady(target.agentId)
-      const dir = path.join(this.options.userDataPath, 'agent-reports')
-      await mkdir(dir, { recursive: true })
-      const translation = await translateThoughtSummary(runtime, {
+      const result = await runThoughtTranslationWithFallback({
+        lightModel: this.settings.lightModel,
+        thinkingTranslationModel: override,
+        thinkingTranslationAgentAvailable: overrideAvailable,
+        sessionAgentId: session.agentId,
+        sessionAgentAvailable:
+          this.agents.has(session.agentId) && !this.agents.isDisabled(session.agentId),
+        sessionModel: session.model,
+        preferredAgentId: this.preferredAgent(session.scratch ? null : session.projectPath),
+        fallbackLightAgentId: lightAgents[0]?.agentId ?? null,
         dir,
         text: params.text,
         language: params.language,
-        model: target.model,
+        ensureReady: async (agentId) => {
+          activeAgentId = agentId
+          await mkdir(dir, { recursive: true })
+          return this.agents.ensureReady(agentId)
+        },
+        agentName: (agentId) => this.agents.name(agentId),
         log: (line) => this.diagnostics.log('warn', line),
       })
-      return { translation, agent }
+      if (result === null) throw new HostError('agent_error', t('thought.translateNoAgent'))
+      return { translation: result.translation, agent: result.agent, model: result.model }
     } catch (error) {
+      if (error instanceof HostError) throw error
+      const agent = activeAgentId ? this.agents.name(activeAgentId) : ''
       const reason = error instanceof Error ? error.message : String(error)
       this.diagnostics.log(
         'warn',
@@ -5611,11 +6454,13 @@ export class AgentHost {
     id: string,
     version: number,
     format: ArtifactExportFormat,
+    sheet?: number,
+    results?: unknown,
   ): Promise<void> {
     let result: ArtifactExportResult
     try {
       const found = await this.artifacts.get(id, { version })
-      const files = await exportVersion(this.artifacts, found, format)
+      const files = await exportVersion(this.artifacts, found, format, sheet, results)
       result = { kind: 'exported', title: found.artifact.title, files }
     } catch (error) {
       if (error instanceof ArtifactError && error.reason === 'not_found') {
@@ -5653,7 +6498,10 @@ export class AgentHost {
           title: read.title,
           files: read.files,
           pages: read.pages,
-          note: null,
+          note: read.note ?? null,
+          ...(read.type && {
+            type: { name: read.type, format: this.artifactTypes.current(read.type) },
+          }),
         })
         result = { id }
       }
@@ -5662,6 +6510,66 @@ export class AgentHost {
       result = { failed: 'unavailable' }
     }
     this.options.send({ type: 'host:artifact-import', requestId, result })
+  }
+
+  /**
+   * Makes a typed artifact of an Office file of a project, in that project, linked to the file so
+   * it can be saved back. The file is read here, on the host that has it, with its path checked.
+   */
+  private async openOfficeFile(
+    projectPath: string,
+    file: string,
+    sync: boolean,
+  ): Promise<{ id: string }> {
+    const { root, bytes, stamp } = await this.filesCall(projectPath, async (root) => ({
+      root,
+      // Taken before the read, so a write that lands during it still counts as a change.
+      stamp: await this.files.fileStamp(root, file),
+      bytes: await this.files.fileBytes(root, file, DISK_FILE_BYTES),
+    }))
+    const read =
+      (await readDocumentFile(file, bytes)) ??
+      (await readSlidesFile(file, bytes)) ??
+      (await readSheetFile(file, bytes))
+    if (!read) throw invalidParams(`${file} is no Word, PowerPoint, Excel or CSV file`)
+    if ('failed' in read) {
+      throw invalidParams(
+        read.failed === 'too_large' || read.failed === 'too_many'
+          ? t('artifacts.fileTooLarge')
+          : t('artifacts.officeUnreadable', { path: file }),
+      )
+    }
+    const { id } = await this.artifacts.create({
+      project: root,
+      sessionId: NO_SESSION,
+      title: read.title,
+      files: read.files,
+      pages: read.pages,
+      note: read.note ?? t('artifacts.importedFrom', { file: path.posix.basename(file) }),
+      ...(read.type && {
+        type: { name: read.type, format: this.artifactTypes.current(read.type) },
+      }),
+    })
+    await this.artifactProjectFiles.link(
+      id,
+      file,
+      sync,
+      stamp,
+      officeFormatOf(file) === 'csv' ? csvShapeOf(bytes) : undefined,
+    )
+    return { id }
+  }
+
+  /** What an Office file of a project holds, read on the host that has it, its path checked. */
+  private async officeFileSummary(projectPath: string, file: string): Promise<OfficeSummary> {
+    const bytes = await this.filesCall(projectPath, (root) =>
+      this.files.fileBytes(root, file, DISK_FILE_BYTES),
+    )
+    try {
+      return await officeSummary(file, bytes)
+    } catch {
+      throw invalidParams(t('artifacts.officeUnreadable', { path: file }))
+    }
   }
 
   /** Promotes an inline GenUI card into a standalone versioned project Artifact (idempotent). */
@@ -5708,7 +6616,11 @@ export class AgentHost {
     caller = request.sessionId,
   ): Promise<BrowserCallAnswer> {
     const page = request.sessionId
-    const target = browserTarget(this.sessions.browserSender(page), this.hub)
+    const target = browserTarget(
+      this.sessions.browserSender(page),
+      this.hub,
+      this.options.hasMainBrowser === true,
+    )
     if (target.kind === 'gone') {
       return { error: { code: 'unavailable', message: BROWSER_GONE } }
     }
@@ -5805,7 +6717,11 @@ export class AgentHost {
   }
 
   private browserTabSource(sessionId: string): string | null {
-    const target = browserTarget(this.sessions.browserSender(sessionId), this.hub)
+    const target = browserTarget(
+      this.sessions.browserSender(sessionId),
+      this.hub,
+      this.options.hasMainBrowser === true,
+    )
     if (target.kind === 'main') return MAIN_BROWSER_SOURCE
     if (target.kind === 'device') return target.portId
     return null
@@ -5965,11 +6881,27 @@ export class AgentHost {
     resolve(answer)
   }
 
-  /** Forwards a cross-computer Bot bridge call to main. */
+  /** Forwards a cross-computer Bot bridge call to main with a bounded timeout. */
   botRemoteCall(call: BotRemoteCall): Promise<BotRemoteAnswer> {
     const callId = this.nextBotRemoteCall++
+    const timeoutMs =
+      call.kind === 'list_targets' || call.kind === 'account_context'
+        ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS
+        : HOST_BRIDGE_CALL_TIMEOUT_MS
     return new Promise<BotRemoteAnswer>((resolve) => {
-      this.botRemoteCalls.set(callId, resolve)
+      const timer = setTimeout(() => {
+        if (!this.botRemoteCalls.delete(callId)) return
+        resolve({
+          ok: false,
+          code: 'offline',
+          message: `Remote Bot bridge timed out after ${timeoutMs} ms (${call.kind}).`,
+        })
+      }, timeoutMs)
+      timer.unref?.()
+      this.botRemoteCalls.set(callId, (answer) => {
+        clearTimeout(timer)
+        resolve(answer)
+      })
       this.options.send({ type: 'host:bot-remote-call', callId, call })
     })
   }
@@ -5985,6 +6917,54 @@ export class AgentHost {
   /** `host:bot-remote-event`: delivers remote host online/offline and session state updates. */
   botRemoteEvent(event: BotRemoteEvent): void {
     void this.bots.onRemoteEvent(event)
+  }
+
+  /** Forwards a cross-host bridge call to main with a bounded timeout. */
+  hostBridgeCall(call: HostBridgeCall): Promise<HostBridgeAnswer> {
+    if (this.options.hostBridge) {
+      return this.options.hostBridge(call)
+    }
+    const callId = this.nextHostBridgeCall++
+    const timeoutMs =
+      call.kind === 'list_targets' ? HOST_BRIDGE_DISCOVERY_TIMEOUT_MS : HOST_BRIDGE_CALL_TIMEOUT_MS
+    return new Promise<HostBridgeAnswer>((resolve) => {
+      const timer = setTimeout(() => {
+        if (!this.hostBridgeCalls.delete(callId)) return
+        resolve({
+          ok: false,
+          code: 'offline',
+          message: `Remote host bridge timed out after ${timeoutMs} ms (${call.kind}).`,
+        })
+      }, timeoutMs)
+      timer.unref?.()
+      this.hostBridgeCalls.set(callId, (answer) => {
+        clearTimeout(timer)
+        resolve(answer)
+      })
+      this.options.send({ type: 'host:bridge-call', callId, call })
+    })
+  }
+
+  /** `host-bridge-result`: 接收主进程返回的通用跨机调用结果。 */
+  hostBridgeResult(callId: number, answer: HostBridgeAnswer): void {
+    const resolve = this.hostBridgeCalls.get(callId)
+    if (!resolve) return
+    this.hostBridgeCalls.delete(callId)
+    resolve(answer)
+  }
+
+  /** 合并 SessionDispatcher 与 TaskEngine 的跨机事件监听需求，避免彼此关闭事件流。 */
+  private syncBridgeEventsNeeded(): void {
+    const needed = this.dispatcherNeedsBridgeEvents || this.tasksNeedBridgeEvents
+    if (needed === this.bridgeEventsNeeded) return
+    this.bridgeEventsNeeded = needed
+    this.options.send({ type: 'host:bridge-events', needed })
+  }
+
+  /** `host:bridge-event`: 接收主进程转发的跨机主机上下线与远端会话事件。 */
+  hostBridgeEvent(event: HostBridgeEvent): void {
+    void this.dispatcher.onHostBridgeEvent(event)
+    this.tasks.onRemoteEvent(event)
   }
 
   /** `host:terminal-handed-back`: the user handed a terminal back; the thread says for how long. */
@@ -6046,6 +7026,14 @@ export class AgentHost {
       })
     }
     this.botRemoteCalls.clear()
+    for (const resolve of this.hostBridgeCalls.values()) {
+      resolve({
+        ok: false,
+        code: 'offline',
+        message: 'Kettu stopped before the remote host answered.',
+      })
+    }
+    this.hostBridgeCalls.clear()
     for (const resolve of this.marketCalls.values()) {
       resolve({
         error: { code: 'network', status: null, message: 'Kettu stopped before it answered.' },
@@ -6058,9 +7046,14 @@ export class AgentHost {
     this.trashCalls.clear()
     for (const resolve of this.revealCalls.values()) resolve(false)
     this.revealCalls.clear()
+    for (const resolve of this.proxyCalls.values()) resolve(null)
+    this.proxyCalls.clear()
     for (const resolve of this.pluginSecretCalls.values())
       resolve('Kettu stopped before it answered.')
     this.pluginSecretCalls.clear()
+    for (const resolve of this.botWebhookSecretCalls.values())
+      resolve('Kettu stopped before it answered.')
+    this.botWebhookSecretCalls.clear()
   }
 
   /** Stops every agent with the documented sequence, flushes the state files, then reports. */
@@ -6068,9 +7061,13 @@ export class AgentHost {
     this.stopping ??= (async () => {
       this.webhooks.close()
       this.chatBridge?.stop()
+      this.tasks.close()
+      this.autofix.beginShutdown()
       await this.routines.shutdown()
       this.githubFlow.stop()
+      this.webhookConnector.dispose()
       await this.bots.dispose()
+      await this.dispatcher.flush()
       this.pluginWebSockets.dispose()
       this.sessions.shutdown()
       this.idleRelease.stop()
@@ -6096,6 +7093,7 @@ export class AgentHost {
           )
         }),
       ])
+      await this.autofix.dispose()
       await Promise.all([
         this.artifactService.stop(),
         this.htmlPreviews.stop(),
@@ -6126,6 +7124,8 @@ export class AgentHost {
         this.copies.flush(),
         this.workflowLibrary.flush(),
         this.workflowSuggestions.flush(),
+        this.artifactPositions.flush(),
+        this.artifactProjectFiles.flush(),
         this.threads?.close(),
         this.usage.close(),
       ])
@@ -6231,7 +7231,12 @@ export class AgentHost {
     ) {
       return
     }
-    await this.projects.matchOpen(canonical)
+    try {
+      await this.projects.matchOpen(canonical)
+    } catch (error) {
+      if (await this.bots.isWorkspaceDir(canonical)) return
+      throw error
+    }
   }
 
   /** A registered project, a scratch folder or a session's worktree, canonical; git runs nowhere else. */
@@ -6356,6 +7361,13 @@ export class AgentHost {
             this.hub.send([ctx.portId], { type: 'agents.signInImage', agentId, image }),
         }),
       'agents.cancelSignIn': ({ agentId }) => agents.cancelSignIn(agentId),
+      'agents.startAgyLogin': ({ agentId }) => agents.startAntigravityLogin(agentId),
+      'agents.finishAgyLogin': ({ agentId, code }) => agents.finishAntigravityLogin(agentId, code),
+      'agents.cancelAgyLogin': ({ agentId }) => agents.cancelAntigravityLogin(agentId),
+      'agents.probeAgyFolder': ({ folder }) => agents.probeAntigravityFolder(folder),
+      'agents.probeAgyKeychain': () => agents.probeAntigravityKeychain(),
+      'agents.importAgyToken': ({ agentId, source }) =>
+        agents.importAntigravityToken(agentId, source),
       'agents.logout': ({ agentId }) => agents.logout(agentId),
       'agents.providerAction': (input) => agents.providerAction(input),
       'agents.retry': ({ agentId }) => agents.retry(agentId),
@@ -6621,10 +7633,20 @@ export class AgentHost {
           ...(ignoreRepositories !== undefined ? { ignoreRepositories } : {}),
         }),
       'projects.rescan': ({ path }) => projects.rescan(projects.matchPrimary(path)),
+      'projects.deepScan': ({ path, scanId }) =>
+        projects.deepScan(projects.matchPrimary(path), {
+          ...(scanId !== undefined ? { scanId } : {}),
+          onProgress: (progress) => this.broadcast({ type: 'projects.deepScanProgress', progress }),
+        }),
+      'projects.cancelDeepScan': ({ path, scanId }) =>
+        projects.cancelDeepScan(projects.matchPrimary(path), scanId),
+      'projects.addRepository': ({ path, repositoryPath }) =>
+        projects.addRepository(projects.matchPrimary(path), repositoryPath),
       // Huli: into the recycle bin with its sessions; its folder on disk was never touched.
       'projects.remove': async ({ path }) => {
         const record = projects.matchPrimary(path)
         await sessions.removeProject(record.path, binKey('project', record.path), record.folders)
+        await this.autofix.removeProject(record.path, record.folders)
         projects.remove(record)
         this.options.send({ type: 'host:media-revoke', sessionId: null })
         this.recycleBin.added()
@@ -6647,6 +7669,21 @@ export class AgentHost {
         ),
       'projects.orderSessions': ({ path, ids }) =>
         projects.orderSessions(path === null ? null : projects.match(path), ids),
+      'projects.setPinnedOrder': ({ order }) => projects.setPinnedProjectOrder(order),
+      'projects.setSessionSort': ({ path, pinned, sort, order }) => {
+        if (pinned) {
+          projects.setPinnedSessionSort(sort, order)
+          return
+        }
+        if (sort === 'pin') {
+          throw invalidParams('pin sort is only valid for the pinned group')
+        }
+        if (path === null || path === undefined) {
+          projects.setNoProjectSessionSort(sort, order)
+          return
+        }
+        projects.setSessionSort(projects.matchPrimary(path), sort, order)
+      },
       'projects.noProject': () => projects.noProject(),
       'projects.setSandbox': ({ path, sandbox }) =>
         projects.setSandbox(projects.match(path), sandbox),
@@ -6689,6 +7726,8 @@ export class AgentHost {
       'paths.complete': ({ path }) =>
         completePath(path, this.options.platform, this.options.homeDir ?? os.homedir()),
       'paths.drives': () => listDrives(this.options.platform),
+      'paths.mkdir': ({ parent, name }) =>
+        createDirectory(parent, name, this.options.platform, this.options.homeDir ?? os.homedir()),
       'sessions.list': ({ projectPath, since, epoch }) =>
         since !== undefined
           ? sessions.listDelta(since, projectPath, epoch)
@@ -6696,9 +7735,15 @@ export class AgentHost {
       'sessions.create': async (params, { portId, device }) => {
         if (params.manager && !this.featureOn('manager')) throw featureOff('manager')
         // A worktree is made with git, which is found as the agents find it.
-        if (params.worktree) await this.env.ready()
+        if (params.worktree || params.bot) await this.env.ready()
         if (params.prompt) this.shareSurfaces(null, params.prompt)
-        return sessions.create(device ? { ...params, device: fromDevice(device) } : params, portId)
+        // Work a Bot sends from another computer records that computer as its home.
+        const bot = params.bot && device ? { ...params.bot, homeHostId: device.id } : params.bot
+        const withHome = bot ? { ...params, bot } : params
+        return sessions.create(
+          device ? { ...withHome, device: fromDevice(device) } : withHome,
+          portId,
+        )
       },
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
@@ -6750,9 +7795,10 @@ export class AgentHost {
       },
       'sessions.unwatch': ({ sessionId }, { portId }) => sessions.unwatch(sessionId, portId),
       'sessions.show': ({ sessionIds }, { portId }) => sessions.show(sessionIds, portId),
-      'sessions.prompt': ({ sessionId, content }, { portId, device }) => {
+      'sessions.prompt': ({ sessionId, content, language }, { portId, device }) => {
+        sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
-        return sessions.prompt(sessionId, content, portId, fromDevice(device))
+        return sessions.prompt(sessionId, content, portId, fromDevice(device), language)
       },
       'sessions.attachEarly': ({ sessionId }) => sessions.attachEarly(sessionId),
       'sessions.cancel': ({ sessionId }) => sessions.cancel(sessionId),
@@ -6762,29 +7808,69 @@ export class AgentHost {
       'sessions.idleRelease': () => this.idleRelease.readState(),
       'host.load.watch': (_, { portId }) => this.load.watch(portId),
       'host.load.unwatch': (_, { portId }) => this.load.unwatch(portId),
-      'sessions.stopTask': ({ sessionId, taskId }) => sessions.stopTask(sessionId, taskId),
+      'sessions.stopTask': ({ sessionId, taskId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.stopTask(sessionId, taskId)
+      },
       'sessions.taskOutput': ({ sessionId, taskId }) => sessions.taskOutput(sessionId, taskId),
       'sessions.workflowAgent': ({ sessionId, taskId, index }) =>
         sessions.workflowAgent(sessionId, taskId, index),
       'sessions.processes': ({ sessionId }) => sessions.processes(sessionId),
       'sessions.mcp': ({ sessionId }) => sessions.mcp(sessionId),
-      'sessions.mcpAct': ({ sessionId, action, server }) =>
-        sessions.mcpAct(sessionId, action, server),
-      'sessions.mcpLogin': ({ sessionId, server }) => sessions.mcpLogin(sessionId, server),
-      'sessions.dismissNotice': ({ sessionId, entryId }) =>
-        sessions.dismissNotice(sessionId, entryId),
-      'sessions.reloadPlugins': ({ sessionId }) => sessions.reloadPlugins(sessionId),
-      'sessions.toBackground': ({ sessionId, toolCallId }) =>
-        sessions.toBackground(sessionId, toolCallId),
-      'sessions.cleanTasks': ({ sessionId }) => sessions.cleanTasks(sessionId),
-      'sessions.retry': ({ sessionId }, { portId }) => sessions.retry(sessionId, portId),
-      'sessions.cancelContinue': ({ sessionId }) => sessions.cancelContinue(sessionId),
-      'sessions.rewind': ({ sessionId, entryId, draft }) =>
-        sessions.rewind(sessionId, entryId, draft),
-      'sessions.putBack': ({ sessionId }) => sessions.putBack(sessionId),
-      'sessions.previewUndoTurn': ({ sessionId, toolIds }) =>
-        sessions.previewUndoTurn(sessionId, toolIds),
+      'sessions.mcpAct': ({ sessionId, action, server }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.mcpAct(sessionId, action, server)
+      },
+      'sessions.mcpLogin': ({ sessionId, server }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.mcpLogin(sessionId, server)
+      },
+      'sessions.dismissNotice': ({ sessionId, entryId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.dismissNotice(sessionId, entryId)
+      },
+      'sessions.reloadPlugins': ({ sessionId }) => {
+        if (sessionId !== undefined) sessions.assertUserWritable(sessionId)
+        return sessions.reloadPlugins(sessionId)
+      },
+      'sessions.toBackground': ({ sessionId, toolCallId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.toBackground(sessionId, toolCallId)
+      },
+      'sessions.cleanTasks': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.cleanTasks(sessionId)
+      },
+      'sessions.retry': ({ sessionId }, { portId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.retry(sessionId, portId)
+      },
+      'sessions.cancelContinue': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.cancelContinue(sessionId)
+      },
+      'sessions.resumeInterrupted': ({ sessionId }, { portId, device }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.resumeInterrupted(sessionId, portId, fromDevice(device))
+      },
+      'sessions.dismissInterrupted': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.dismissInterrupted(sessionId)
+      },
+      'sessions.rewind': ({ sessionId, entryId, draft }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.rewind(sessionId, entryId, draft)
+      },
+      'sessions.putBack': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.putBack(sessionId)
+      },
+      'sessions.previewUndoTurn': ({ sessionId, toolIds }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.previewUndoTurn(sessionId, toolIds)
+      },
       'sessions.undoTurn': async ({ sessionId, toolIds, expectedDigests }) => {
+        sessions.assertUserWritable(sessionId)
         const { result, workDir } = await sessions.undoTurn(sessionId, toolIds, expectedDigests)
         if (result.status === 'applied') {
           this.fileWatches.notify(workDir)
@@ -6796,34 +7882,70 @@ export class AgentHost {
         }
         return result
       },
-      'sessions.sideAsk': ({ sessionId, question, quote, agentId }) =>
-        sessions.sideAsk(sessionId, question, quote ?? null, agentId ?? null),
-      'sessions.sideStop': ({ sessionId }) => sessions.sideStop(sessionId),
+      'sessions.sideAsk': ({ sessionId, question, quote, agentId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sideAsk(sessionId, question, quote ?? null, agentId ?? null)
+      },
+      'sessions.sideStop': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sideStop(sessionId)
+      },
       'sessions.review': ({ sessionId }) => sessions.review(sessionId),
-      'sessions.reviewStart': ({ sessionId }) => sessions.reviewStart(sessionId),
+      'sessions.reviewStart': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.reviewStart(sessionId)
+      },
       'sessions.reviewStop': ({ sessionId }) => sessions.reviewStop(sessionId),
-      'sessions.reviewAct': ({ sessionId, reviewId, findingIds, action }, { portId, device }) =>
-        sessions.reviewAct(sessionId, reviewId, findingIds, action, portId, fromDevice(device)),
+      'sessions.reviewAct': ({ sessionId, reviewId, findingIds, action }, { portId, device }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.reviewAct(
+          sessionId,
+          reviewId,
+          findingIds,
+          action,
+          portId,
+          fromDevice(device),
+        )
+      },
       'sessions.suggestTitle': ({ sessionId }) => sessions.suggestTitle(sessionId),
-      'sessions.sideClear': ({ sessionId, undo }) => sessions.sideClear(sessionId, undo === true),
+      'sessions.sideClear': ({ sessionId, undo }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sideClear(sessionId, undo === true)
+      },
       'sessions.sideAgents': ({ sessionId }) => ({ agents: sessions.sideAgents(sessionId) }),
-      'sessions.fork': ({ sessionId, entryId, worktree }) =>
-        sessions.fork(sessionId, entryId, worktree),
-      'sessions.handoff': ({ sessionId }) => sessions.handoff(sessionId),
-      'sessions.revert': ({ sessionId, entryId }) => sessions.revert(sessionId, entryId),
+      'sessions.fork': ({ sessionId, entryId, worktree }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.fork(sessionId, entryId, worktree)
+      },
+      'sessions.handoff': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.handoff(sessionId)
+      },
+      'sessions.revert': ({ sessionId, entryId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.revert(sessionId, entryId)
+      },
       'sessions.rewindPreview': ({ sessionId, entryId }) =>
         sessions.rewindPreview(sessionId, entryId),
-      'sessions.restoreFiles': ({ sessionId, entryId, token }) =>
-        sessions.restoreFiles(sessionId, entryId, token),
-      'sessions.undoRewindFiles': ({ sessionId, backup }) =>
-        sessions.undoRewindFiles(sessionId, backup),
+      'sessions.restoreFiles': ({ sessionId, entryId, token }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.restoreFiles(sessionId, entryId, token)
+      },
+      'sessions.undoRewindFiles': ({ sessionId, backup }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.undoRewindFiles(sessionId, backup)
+      },
       'sessions.branches': ({ sessionId }) => sessions.branches(sessionId),
-      'sessions.switchBranch': ({ sessionId, branchId }) =>
-        sessions.switchBranch(sessionId, branchId),
+      'sessions.switchBranch': ({ sessionId, branchId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.switchBranch(sessionId, branchId)
+      },
       'worktrees.inspect': ({ sessionId }) =>
         this.gitCall(() => sessions.inspectWorktree(sessionId)),
-      'worktrees.remove': ({ sessionId, branch, expected }) =>
-        this.gitCall(() => sessions.removeWorktree(sessionId, branch, expected)),
+      'worktrees.remove': ({ sessionId, branch, expected }) => {
+        sessions.assertUserWritable(sessionId)
+        return this.gitCall(() => sessions.removeWorktree(sessionId, branch, expected))
+      },
       'groups.start': async (params) => {
         // Its worktrees are made with git, which is found as the agents find it.
         await this.env.ready()
@@ -6835,16 +7957,25 @@ export class AgentHost {
         this.gitCall(() => this.groups.fileDiff(sessionId, path, oldPath)),
       'groups.keep': ({ sessionId }) => this.gitCall(() => this.groups.keep(sessionId)),
       'groups.discard': ({ sessionIds }) => this.gitCall(() => this.groups.discard(sessionIds)),
-      'worktrees.retrySetup': ({ sessionId }) => sessions.retryWorktreeSetup(sessionId),
-      'worktrees.skipSetup': ({ sessionId }) => sessions.skipWorktreeSetup(sessionId),
+      'worktrees.retrySetup': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.retryWorktreeSetup(sessionId)
+      },
+      'worktrees.skipSetup': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.skipWorktreeSetup(sessionId)
+      },
       'worktrees.setupLog': ({ sessionId, from }) => sessions.worktreeSetupLog(sessionId, from),
-      'worktrees.addRepository': ({ sessionId, repositoryPath, base }) =>
-        this.gitCall(async () => {
+      'worktrees.addRepository': ({ sessionId, repositoryPath, base }) => {
+        sessions.assertUserWritable(sessionId)
+        return this.gitCall(async () => {
           const worktree = await sessions.addWorktreeRepository(sessionId, repositoryPath, base)
           this.sendFolders()
           return worktree
-        }),
+        })
+      },
       'sessions.switchAgent': (params, { portId, device }) => {
+        sessions.assertUserWritable(params.sessionId)
         this.shareSurfaces(params.sessionId, params.content)
         return sessions.switchAgent(params, portId, fromDevice(device))
       },
@@ -6853,73 +7984,245 @@ export class AgentHost {
           this.agents.defaultMode(agentId, sessions.workFolder(callerId)),
         ),
       'sessions.delegate': async (params, { device }) => {
+        sessions.assertUserWritable(params.sessionId)
         const summary = await sessions.delegate(params, this.agents.statuses(), fromDevice(device))
         this.shareSurfaces(summary.id, params.content)
         return summary
       },
       'sessions.recordRemoteDelegation': (params) => sessions.recordRemoteDelegation(params),
+      'sessions.toolCatalog': async ({ agentId }): Promise<RemoteAgentCatalog> => {
+        const listed = this.agents
+          .statuses()
+          .filter((status) => agentId === undefined || status.id === agentId)
+          .flatMap((status) => {
+            const state = toolAgentStatus(status)
+            return state ? [{ status, state }] : []
+          })
+        if (
+          agentId !== undefined &&
+          listed[0]?.state === 'ready' &&
+          !this.agentOptions.get(agentId)
+        ) {
+          await this.agents.readFirstOptions(agentId).catch(() => {})
+        }
+        const agents = listed.map(({ status, state }) => {
+          const cached = this.agentOptions.get(status.id)
+          const offer = offered(cached)
+          const unranked = unrankedModesOf(cached)
+          const tierMeta = offeredServiceTierMeta(cached)
+          return {
+            id: status.id,
+            name: status.name,
+            harnessId: status.harnessId,
+            harnessName: status.harnessName,
+            status: state,
+            offersFullAccess: this.agents.offersFullAccess(status.id),
+            ...(startModeIn(this.settings, status.id) !== undefined
+              ? { startMode: startModeIn(this.settings, status.id) }
+              : {}),
+            ...(unranked ? { modes: unranked.modes } : {}),
+            models: offer.models,
+            efforts: offer.efforts,
+            ...(tierMeta
+              ? {
+                  serviceTiers: tierMeta.tiers,
+                  serviceTierOptionId: tierMeta.optionId,
+                  serviceTierOptionType: tierMeta.type,
+                }
+              : {}),
+          }
+        })
+        const roles = (await this.roles.list()).map((role) => ({
+          id: role.ref,
+          name: role.title,
+          description: role.description,
+          ...role.suggests,
+        }))
+        return { agents, roles }
+      },
+      'sessions.toolInspect': ({ sessionId }) => sessions.toolInspectSession(sessionId),
+      'sessions.toolHistory': async ({ sessionId }): Promise<{ turns: RemoteHistoryTurn[] }> => {
+        const rawTurns = await sessions.historyTurns(sessionId)
+        const turns: RemoteHistoryTurn[] = rawTurns.map((turn) => {
+          const agentName = this.agents.name(turn.agentId)
+          return {
+            number: turn.number,
+            agentId: turn.agentId,
+            agentName,
+            text: formatHistoryTurn(turn, agentName, 24 * 1024),
+          }
+        })
+        return { turns }
+      },
+      'sessions.toolSend': ({ sessionId, text, from, now }) =>
+        sessions.sendFromTool(sessionId, text, from, now === true),
+      'sessions.botSend': ({ sessionId, text, from }) =>
+        sessions.sendFromBot(sessionId, text, from),
+      'sessions.toolStop': ({ sessionId, cascade }) =>
+        sessions.stopFromTool(sessionId, cascade !== false),
+      'sessions.toolArchive': ({ sessionId, subSessions }) =>
+        sessions.archive(sessionId, subSessions ?? true),
+      'sessions.toolRename': ({ sessionId, title }) => sessions.rename(sessionId, title),
+      'sessions.toolRespondPermission': async (
+        { sessionId, requestId, optionId, note, answers, values },
+        { device },
+      ) => ({
+        permissionResult: await sessions.respondFromBot(
+          sessionId,
+          requestId,
+          answers
+            ? { answers }
+            : values
+              ? { values }
+              : { optionId: optionId!, ...(note === undefined ? {} : { note }) },
+          fromDevice(device),
+        ),
+      }),
+      'sessions.copyBotWork': async ({ sessionId }) => ({
+        session: await sessions.copyBotWorkSession(sessionId),
+      }),
+      'sessions.dispatchRemote': (params) => this.dispatcher.dispatchRemoteManual(params),
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
-      'sessions.queue': ({ sessionId, content, comments }, { portId, device }) => {
+      'sessions.queue': ({ sessionId, content, comments, language }, { portId, device }) => {
+        sessions.assertUserWritable(sessionId)
         this.shareSurfaces(sessionId, content)
-        return sessions.queue(sessionId, content, portId, fromDevice(device), comments)
+        return sessions.queue(
+          sessionId,
+          content,
+          portId,
+          fromDevice(device),
+          comments,
+          language === undefined ? undefined : { language },
+        )
       },
-      'sessions.runCommand': (params, { portId, device }) =>
-        this.runReplyCommand(params, portId, device),
+      'sessions.runCommand': (params, { portId, device }) => {
+        sessions.assertUserWritable(params.sessionId)
+        return this.runReplyCommand(params, portId, device)
+      },
+      'sessions.unqueue': ({ sessionId, itemId, holdForUndo }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.unqueue(sessionId, itemId, holdForUndo === true)
+      },
+      'sessions.restoreUnqueued': ({ sessionId, itemId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.restoreUnqueued(sessionId, itemId)
+      },
+      'sessions.discardUnqueued': ({ sessionId, itemId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.discardUnqueued(sessionId, itemId)
+      },
+      'sessions.steer': ({ sessionId, itemId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.steer(sessionId, itemId)
+      },
+      'sessions.sendNow': ({ sessionId, itemId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.sendNow(sessionId, itemId)
+      },
+      'sessions.resumeQueue': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.resumeQueue(sessionId)
+      },
       'sessions.launchConfigs': ({ sessionId }) => this.launchConfigs(sessionId),
-      'sessions.unqueue': ({ sessionId, itemId }) => sessions.unqueue(sessionId, itemId),
-      'sessions.steer': ({ sessionId, itemId }) => sessions.steer(sessionId, itemId),
-      'sessions.sendNow': ({ sessionId, itemId }) => sessions.sendNow(sessionId, itemId),
-      'sessions.resumeQueue': ({ sessionId }) => sessions.resumeQueue(sessionId),
-      'sessions.limitPause': ({ sessionId, action }) =>
-        sessions.limitPauseAction(sessionId, action),
-      'sessions.setAutoResume': ({ sessionId, on }) => sessions.setAutoResume(sessionId, on),
+      'sessions.limitPause': ({ sessionId, action }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.limitPauseAction(sessionId, action)
+      },
+      'sessions.setAutoResume': ({ sessionId, on }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.setAutoResume(sessionId, on)
+      },
       'sessions.setBoardStatus': ({ sessionId, status }) =>
         sessions.setBoardStatus(sessionId, status),
-      'manager.set': ({ sessionId, on, choices }) => sessions.setManager(sessionId, on, choices),
+      'manager.set': ({ sessionId, on, choices }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.setManager(sessionId, on, choices)
+      },
       'manager.stopAll': ({ sessionId }) => sessions.stopAllWorkers(sessionId),
       'manager.pause': ({ sessionId, paused }) => sessions.pauseManager(sessionId, paused),
       'manager.detach': ({ sessionId, detached }) => sessions.detachWorker(sessionId, detached),
       'manager.moreTurns': ({ sessionId }) => sessions.moreManagerTurns(sessionId),
-      'sessions.setPrFlow': ({ sessionId, url, autoMerge, watch }) =>
-        this.gitCall(() =>
+      'sessions.setPrFlow': ({ sessionId, url, autoMerge, watch }) => {
+        sessions.assertUserWritable(sessionId)
+        return this.gitCall(() =>
           sessions.setPrFlow(sessionId, url, {
             ...(autoMerge === undefined ? {} : { autoMerge }),
             ...(watch === undefined ? {} : { watch }),
           }),
-        ),
-      'sessions.stall': ({ sessionId, action }) => sessions.stallAction(sessionId, action),
-      'sessions.allowDenied': ({ sessionId, entryId, confirmed }) =>
-        sessions.allowDenied(sessionId, entryId, confirmed === true),
+        )
+      },
+      'sessions.stall': ({ sessionId, action }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.stallAction(sessionId, action)
+      },
+      'sessions.allowDenied': ({ sessionId, entryId, confirmed }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.allowDenied(sessionId, entryId, confirmed === true)
+      },
       'sessions.blob': ({ sessionId, hash }) => sessions.blob(sessionId, hash),
-      'sessions.setConfigOption': ({ sessionId, optionId, value }) =>
-        sessions.setConfigOption(sessionId, optionId, value),
+      'sessions.setConfigOption': ({ sessionId, optionId, value }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.setConfigOption(sessionId, optionId, value)
+      },
       'sessions.refreshModels': ({ sessionId }) => sessions.refreshModels(sessionId),
-      'sessions.applyMcp': ({ sessionId }) => sessions.applyLibrary(sessionId),
+      'sessions.applyMcp': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.applyLibrary(sessionId)
+      },
       'sessions.mcpServers': ({ sessionId }) => this.sessionMcpServers(sessionId),
-      'sessions.mcpServer': ({ sessionId, serverId, action }) =>
-        this.sessionMcpServer(sessionId, serverId, action),
-      'sessions.rename': ({ sessionId, title }) => sessions.rename(sessionId, title),
-      'sessions.close': ({ sessionId }) => sessions.close(sessionId),
+      'sessions.mcpServer': ({ sessionId, serverId, action }) => {
+        sessions.assertUserWritable(sessionId)
+        return this.sessionMcpServer(sessionId, serverId, action)
+      },
+      'sessions.rename': ({ sessionId, title }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.rename(sessionId, title)
+      },
+      'sessions.regenerateTitle': ({ sessionId, language }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.regenerateTitle(sessionId, language)
+      },
+      'sessions.close': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.close(sessionId)
+      },
       'sessions.terminalCommand': async ({ sessionId, run }) => {
         const target = sessions.terminalTarget(sessionId)
         const lines = await agents.resumeCommand(target.agentId, target, false)
         if (!run) return lines
+        sessions.assertUserWritable(sessionId)
         await sessions.resumingInTerminal(sessionId)
         return agents.resumeCommand(target.agentId, target, true)
       },
-      'sessions.pin': ({ sessionId, pinned }) => sessions.pin(sessionId, pinned),
+      'sessions.pin': ({ sessionId, pinned }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.pin(sessionId, pinned)
+      },
       'sessions.snooze': ({ sessionId, until }) => sessions.snooze(sessionId, until),
       'sessions.settle': ({ sessionId, settled }) => sessions.settle(sessionId, settled),
       'sessions.setNeverSettle': ({ sessionId, never }) =>
         sessions.setNeverSettle(sessionId, never),
       'sessions.setMuted': ({ sessionId, muted }) => sessions.setMuted(sessionId, muted),
       'sessions.setSeen': ({ sessionId, at, entry }) => sessions.setSeen(sessionId, { at, entry }),
-      'sessions.archive': ({ sessionId, subSessions }) =>
-        sessions.archive(sessionId, subSessions ?? true),
-      'sessions.unarchive': ({ sessionId }) => sessions.unarchive(sessionId),
-      'sessions.markUnread': ({ sessionId, unread }) => sessions.markUnread(sessionId, unread),
+      'sessions.archive': ({ sessionId, subSessions }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.archive(sessionId, subSessions ?? true)
+      },
+      'sessions.unarchive': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.unarchive(sessionId)
+      },
+      'sessions.markUnread': ({ sessionId, unread }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.markUnread(sessionId, unread)
+      },
+      'sessions.dismissReference': ({ sessionId, url }) => {
+        sessions.assertUserWritable(sessionId)
+        return sessions.dismissReference(sessionId, url)
+      },
       'sessions.delete': async ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
         await sessions.delete(sessionId)
         this.options.send({ type: 'host:media-revoke', sessionId })
       },
@@ -6944,6 +8247,7 @@ export class AgentHost {
       'routines.webhookSecret': ({ routineId }) => this.newWebhookSecret(routineId),
       'bots.list': () => this.bots.list(),
       'bots.get': ({ botId }) => this.bots.get(botId),
+      'bots.show': ({ botId }, { portId }) => this.bots.show(botId, portId),
       'bots.create': (draft) => this.bots.create(draft),
       'bots.update': ({ botId, changes }) => this.bots.update(botId, changes),
       'bots.delete': ({ botId, keepSessions }) => this.bots.delete(botId, keepSessions ?? true),
@@ -6963,23 +8267,37 @@ export class AgentHost {
         }),
       'bots.retryPending': ({ requestId }) => this.bots.retryPending(requestId),
       'bots.cancelRequest': ({ requestId }) => this.bots.cancelRequest(requestId),
+      'bots.moveRequest': ({ requestId, hostId }) => this.bots.moveRequest(requestId, hostId),
+      'bots.moveHome': ({ botId, hostId }) => this.bots.moveHome(botId, hostId),
+      'bots.moveIn': (bundle, { device }) => {
+        // Only another computer moving its Bot here sends this, never a window of this one.
+        if (!device) throw new HostError('restricted', 'A Bot moves in only from another computer.')
+        return this.bots.moveIn(bundle, device.id)
+      },
       'bots.archiveDone': ({ botId }) => this.bots.archiveDone(botId),
-      'bots.answerChange': ({ sessionId, entryId, decision, keepSessions }, { device }) =>
+      'bots.answerChange': (
+        { sessionId, entryId, decision, keepSessions, createdBotId },
+        { device },
+      ) =>
         this.sessions.answerBotChange(
           sessionId,
           entryId,
           decision,
           keepSessions,
           fromDevice(device),
+          createdBotId,
         ),
+      'bots.dismissIdle': ({ botIds }) => this.bots.dismissIdle(botIds),
       'bots.uploadAvatar': ({ botId, mimeType, dataBase64, crop }) =>
         this.bots.uploadAvatar(botId, mimeType, dataBase64, crop),
       'bots.readAvatar': ({ botId }) => this.bots.readAvatar(botId),
       'bots.listTargets': async (params) => ({
         targets: await this.bots.listTargets(params?.botId),
       }),
+      'bots.checkFolder': ({ hostId, path }) => this.bots.checkFolder({ hostId, path }),
       'bots.handoff': (params) => this.bots.handoff(params),
       'bots.detachSession': ({ sessionId }) => this.bots.detachSession(sessionId),
+      'bots.copyAsMySession': ({ sessionId }) => this.bots.copyAsMySession(sessionId),
       'bots.channelsList': () => this.bots.listChannels(),
       'bots.channelConfigure': ({ channelKey, config }) =>
         this.bots.configureChannel(channelKey, config),
@@ -6987,6 +8305,12 @@ export class AgentHost {
         this.bots.bindChannel(botId, channelKey, binding),
       'bots.channelTest': ({ channelKey }) => this.bots.testChannel(channelKey),
       'bots.channelPairStart': ({ channelKey }) => this.bots.startChannelPairing(channelKey),
+      'bots.webhookCreate': ({ botId, webhook }) => this.bots.createWebhook(botId, webhook),
+      'bots.webhookUpdate': ({ botId, webhookId, changes }) =>
+        this.bots.updateWebhook(botId, webhookId, changes),
+      'bots.webhookRotate': ({ botId, webhookId }) =>
+        this.bots.rotateWebhookSecret(botId, webhookId),
+      'bots.webhookRemove': ({ botId, webhookId }) => this.bots.removeWebhook(botId, webhookId),
       'bots.workspaceList': ({ botId, path }) => this.bots.listWorkspace(botId, path),
       'bots.workspaceRead': ({ botId, path }) => this.bots.readWorkspaceFile(botId, path),
       'bots.workspaceClean': ({ botId, path }) => this.bots.cleanWorkspace(botId, path),
@@ -7050,12 +8374,14 @@ export class AgentHost {
       'plugins.mentionSearch': ({ pluginId, source, query }) =>
         this.pluginRefs.search(pluginId, source, query),
       'plugins.linkCard': ({ pluginId, link, url }) => this.pluginRefs.card(pluginId, link, url),
+      'links.preview': ({ url }) => this.webPreviews.preview(url),
       'plugins.resources': async ({ kind }) => ({ items: await this.plugins.resources(kind) }),
       'commands.list': async () => ({ commands: await this.commands.list() }),
       'roles.list': async () => ({ roles: await this.roles.list() }),
       'workflows.list': () => this.workflowLibrary.list(),
       'workflows.read': ({ workflowId }) => this.workflowLibrary.read(workflowId),
       'workflows.add': (source) => this.workflowLibrary.add(source),
+      'workflows.save': (params) => this.workflowLibrary.saveUserWorkflow(params),
       'workflows.update': ({ workflowId }) => this.workflowLibrary.update(workflowId),
       'workflows.approve': ({ workflowId, hash }) => this.workflowLibrary.approve(workflowId, hash),
       'workflows.remove': ({ workflowId }) => this.workflowLibrary.remove(workflowId),
@@ -7063,13 +8389,18 @@ export class AgentHost {
       'workflows.suggestionFile': async ({ id }) => ({
         text: await this.workflowSuggestions.file(id),
       }),
-      'workflows.answerSuggestion': async ({ id, answer, agentId, options }, { device }) => {
+      'workflows.answerSuggestion': async (
+        { id, answer, agentId, options, permissionMode, language },
+        { device },
+      ) => {
         const from = fromDevice(device)
         switch (answer) {
           case 'start': {
             const first = {
               ...(agentId ? { agentId } : {}),
               ...(options ? { options } : {}),
+              ...(permissionMode ? { permissionMode } : {}),
+              ...(language ? { language } : {}),
             }
             const { view, done } = await this.workflowSuggestions.start(id, first, from)
             void done.catch((error: unknown) =>
@@ -7107,7 +8438,11 @@ export class AgentHost {
       'tasks.list': () => this.tasks.list(),
       'tasks.get': ({ taskId }) => this.tasks.get(taskId),
       'tasks.sessions': ({ taskId }) => {
-        const ids = new Set(this.tasks.get(taskId).rounds.flatMap((round) => round.sessionId ?? []))
+        const ids = new Set(
+          this.tasks
+            .get(taskId)
+            .rounds.flatMap((round) => (!round.hostId && round.sessionId ? [round.sessionId] : [])),
+        )
         return [...ids].flatMap((id) => (sessions.has(id) ? [sessions.summary(id)] : []))
       },
       'tasks.start': ({ from, ...params }) => this.tasks.start(params, from),
@@ -7130,8 +8465,11 @@ export class AgentHost {
       'permissions.respond': (
         { sessionId, requestId, optionId, note, answers, values },
         { device },
-      ) =>
-        sessions.respond(
+      ) => {
+        if (sessions.isBotWork(sessionId)) {
+          throw new HostError('restricted', t('session.botWork.permissionInBot'))
+        }
+        return sessions.respond(
           sessionId,
           requestId,
           answers
@@ -7140,9 +8478,15 @@ export class AgentHost {
               ? { values }
               : { optionId: optionId!, ...(note === undefined ? {} : { note }) },
           fromDevice(device),
-        ),
-      'permissions.respondAll': ({ sessionId, requestIds, decision }, { device }) =>
-        sessions.respondAll(sessionId, requestIds, decision, fromDevice(device)),
+        )
+      },
+      // Huli: allow or deny every request a session waits on, oldest first (全部允许).
+      'permissions.respondAll': ({ sessionId, requestIds, decision }, { device }) => {
+        if (sessions.isBotWork(sessionId)) {
+          throw new HostError('restricted', t('session.botWork.permissionInBot'))
+        }
+        return sessions.respondAll(sessionId, requestIds, decision, fromDevice(device))
+      },
       'git.status': async ({ projectPath, watcher }, { portId }) => {
         const git = this.requireGit()
         const canonical = await this.gitProject(projectPath)
@@ -7203,8 +8547,10 @@ export class AgentHost {
       },
       'git.fetch': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.fetch(p)),
       'git.pull': ({ projectPath }) => this.gitProjectCall(projectPath, (g, p) => g.pull(p)),
-      'git.push': ({ projectPath, remote, branch }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.push(p, { remote, branch })),
+      'git.push': ({ projectPath, remote, branch, tags }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.push(p, { remote, branch, tags })),
+      'git.pushTags': ({ projectPath, remote, branch }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.pushTags(p, remote, branch)),
       'git.publish': ({ projectPath, name, visibility }) =>
         this.gitProjectCall(projectPath, (g, p) => g.publish(p, name, visibility)),
       'git.createPullRequest': ({ projectPath, title, body, base, draft }) =>
@@ -7229,14 +8575,14 @@ export class AgentHost {
         this.gitProjectCall(projectPath, (g, p) => g.graph(p, { limit, skip })),
       'git.switchBranch': ({ projectPath, branch, create }) =>
         this.gitProjectCall(projectPath, (g, p) => g.switchBranch(p, branch, create)),
-      'git.publishBranch': ({ projectPath, remote }) =>
-        this.gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote)),
+      'git.publishBranch': ({ projectPath, remote, tags }) =>
+        this.gitProjectCall(projectPath, (g, p) => g.publishBranch(p, remote, tags)),
       'git.commitChanges': ({ projectPath, message, paths }) =>
         this.gitProjectCall(projectPath, (g, p) => g.commitChanges(p, message, paths)),
       'git.discardChanges': ({ projectPath, paths }) =>
         this.gitProjectCall(projectPath, (g, p) => g.discardChanges(p, paths)),
-      'git.pullRequest': ({ url }) => this.gitCall((g) => g.pullRequest(url)),
-      'git.issue': ({ url }) => this.gitCall((g) => g.issue(url)),
+      'git.pullRequest': ({ url, fresh }) => this.gitCall((g) => g.pullRequest(url, fresh)),
+      'git.issue': ({ url, fresh }) => this.gitCall((g) => g.issue(url, fresh)),
       'github.issues': ({ projectPath, filter }) =>
         this.gitCall(() => this.githubFlow.issues(projects.match(projectPath).path, filter)),
       'github.startIssue': async (params, { portId, device }) => {
@@ -7259,14 +8605,79 @@ export class AgentHost {
       'git.searchReferences': ({ owner, repo, query }) =>
         this.gitCall((g) => g.searchReferences(owner, repo, query)),
       // Its first sweep probes gh, so it waits for the environment as every other git call does.
-      'git.watchReferences': ({ urls }, { portId }) =>
+      'git.watchReferences': ({ urls, boardUrls }, { portId }) =>
         this.gitCall(async (g) => {
-          if (this.hub.has(portId)) g.watchReferences(portId, urls)
+          if (this.hub.has(portId)) g.watchReferences(portId, urls, boardUrls)
         }),
       'git.avatarUrl': ({ login }) => this.gitCall((g) => g.avatarUrl(login)),
       'git.currentPullRequest': ({ projectPath }) =>
         this.gitProjectCall(projectPath, (g, p) => g.currentPullRequest(p)),
       'git.tools': () => this.gitCall((g) => g.tools()),
+      'autofix.toggle': async ({ projectPath, pr, enabled }) => {
+        await this.env.ready()
+        const existing = this.autofix.get(pr.url)
+        const wantEnable = enabled ?? !this.autofix.hasActiveWatch(pr.url)
+        const canonical = wantEnable
+          ? await this.gitProject(projectPath)
+          : await this.gitProject(projectPath).catch((error: unknown) => {
+              if (
+                existing &&
+                samePath(path.resolve(projectPath), existing.projectPath, this.options.platform)
+              ) {
+                return existing.projectPath
+              }
+              throw error
+            })
+        if (wantEnable) {
+          if (pr.crossRepository === true) {
+            throw new HostError(
+              'invalid_params',
+              `Cross-repository (fork) pull request #${pr.number} is not supported by AutoFix`,
+            )
+          }
+          const status = await this.gitCall((g) => g.status(canonical))
+          const github = status.remote?.github
+          if (
+            !github ||
+            github.owner.toLowerCase() !== pr.owner.toLowerCase() ||
+            github.repo.toLowerCase() !== pr.repo.toLowerCase()
+          ) {
+            throw new HostError(
+              'invalid_params',
+              `Pull request #${pr.number} (${pr.owner}/${pr.repo}) does not match this repository's origin remote`,
+            )
+          }
+        }
+        return this.autofix.toggle({ projectPath: canonical, pr, enabled: wantEnable })
+      },
+      'autofix.retry': async ({ prUrl }) => {
+        await this.env.ready()
+        const existing = this.autofix.get(prUrl)
+        if (existing) {
+          await this.assertOpenFolder(existing.projectPath)
+          const parsed = githubReferenceOf(prUrl)
+          if (parsed?.kind === 'pull') {
+            const status = await this.gitCall((g) => g.status(existing.projectPath))
+            const github = status.remote?.github
+            if (
+              !github ||
+              github.owner.toLowerCase() !== parsed.owner.toLowerCase() ||
+              github.repo.toLowerCase() !== parsed.repo.toLowerCase()
+            ) {
+              throw new HostError(
+                'invalid_params',
+                `Pull request #${parsed.number} (${parsed.owner}/${parsed.repo}) does not match this repository's origin remote`,
+              )
+            }
+          }
+        }
+        return this.autofix.retry({ prUrl })
+      },
+      'autofix.snapshot': async (params) => {
+        if (!params?.projectPath) return this.autofix.snapshot()
+        const canonical = await this.gitProject(params.projectPath)
+        return this.autofix.snapshot(canonical)
+      },
       'star.state': async () => {
         await this.env.ready()
         return this.star.state()
@@ -7375,8 +8786,15 @@ export class AgentHost {
         await this.assertOpenFolder(root)
         return this.media.authorize(root, path, sessionId ?? null)
       },
-      'usage.summary': ({ dayStarts, from, to, scope, clock }) =>
-        this.usage.summary(dayStarts, from, to, scope, clock),
+      'usage.summary': ({ dayStarts, from, to, scope, clock, model, project }) =>
+        this.usage.summary(
+          dayStarts,
+          from,
+          to,
+          scope,
+          clock,
+          model === undefined && project === undefined ? undefined : { model, project },
+        ),
       'usage.total': ({ from, to }) => this.usage.total(from, to),
       'usage.status': () => this.usage.status(),
       'usage.sync': () => this.usage.sync(),
@@ -7394,9 +8812,16 @@ export class AgentHost {
       },
       'artifacts.list': async ({ deleted }) => {
         const keep = this.binKeepMs()
-        return (await artifacts.list({ deleted: deleted ?? false })).map((artifact) => ({
+        const [list, synced, office] = await Promise.all([
+          artifacts.list({ deleted: deleted ?? false }),
+          this.artifactProjectFiles.all(),
+          this.artifactProjectFiles.allOffice(),
+        ])
+        return list.map((artifact) => ({
           ...artifact,
           scratch: this.scratch.contains(artifact.project),
+          projectFile: synced.get(artifact.id) ?? null,
+          officeFile: office.get(artifact.id) ?? null,
           // Huli: when Recently deleted lets it go, as the recycle bin's settings say.
           ...(artifact.deletedAt === null
             ? {}
@@ -7450,6 +8875,29 @@ export class AgentHost {
         changes: await artifacts.changes(id, from, to),
       }),
       'artifacts.rename': ({ id, title }) => artifacts.rename(id, title),
+      'artifacts.saveToProject': async ({ id, version, path: file, sync, replace }) => ({
+        path: await this.artifactProjectFiles.save({ id, version, file, sync, replace }),
+      }),
+      'artifacts.stopSync': async ({ id }) => {
+        await artifacts.reaches(id)
+        await this.artifactProjectFiles.stop(id)
+      },
+      'artifacts.openOfficeFile': ({ projectPath, path: file, sync }) =>
+        this.openOfficeFile(projectPath, file, sync),
+      'artifacts.officeSummary': ({ projectPath, path: file }) =>
+        this.officeFileSummary(projectPath, file),
+      'artifacts.saveBack': async ({ id, version, sync, ask, replace }) => {
+        await artifacts.reaches(id)
+        return {
+          path: await this.artifactProjectFiles.saveBack({
+            id,
+            version,
+            ...(sync !== undefined && { sync }),
+            ...(ask !== undefined && { ask }),
+            ...(replace !== undefined && { replace }),
+          }),
+        }
+      },
       'artifacts.delete': async ({ id, permanently }) => {
         if (permanently) await artifacts.erase(id)
         else await artifacts.delete(id)
@@ -7464,10 +8912,10 @@ export class AgentHost {
           this.diagnostics.log(level, message),
         ).catch(() => {})
       },
-      'artifacts.export': async ({ id, version, format }) => {
+      'artifacts.export': async ({ id, version, format, sheet, results }) => {
         const found = await artifacts.read(id, { version })
         try {
-          const files = await exportVersion(artifacts, found, format)
+          const files = await exportVersion(artifacts, found, format, sheet, results)
           return {
             title: found.artifact.title,
             files: files.map((file) => ({ path: file.path, bytes: toArrayBuffer(file.bytes) })),
@@ -7495,11 +8943,24 @@ export class AgentHost {
         artifacts.editElement({ id, baseVersion, path, offset, change: { style, text } }),
       'artifacts.view': ({ id, page }, { portId }) => artifacts.view(id, portId, page),
       'artifacts.seen': async ({ id, version }) => ({ seen: await artifacts.see(id, version) }),
+      'artifacts.position': async ({ id }, { portId }) => {
+        await artifacts.reaches(id)
+        return this.artifactPositions.get(this.hub.deviceOf(portId)?.id ?? LOCAL_DEVICE, id)
+      },
+      'artifacts.keepPosition': async ({ id, position }, { portId }) => {
+        await artifacts.reaches(id)
+        await this.artifactPositions.keep(
+          this.hub.deviceOf(portId)?.id ?? LOCAL_DEVICE,
+          id,
+          position,
+        )
+      },
       'artifacts.setParams': ({ id, baseVersion, path, values }) =>
         artifacts.setParams({ id, baseVersion, path, values }),
       'artifacts.canvas': ({ id }) => artifacts.canvases.state(id),
       'artifacts.canvasOps': ({ id, ops, client, clientSeq }) =>
         artifacts.canvases.apply(id, ops, client, clientSeq),
+      'artifacts.canvasConvert': ({ id }) => artifacts.canvases.convert(id),
       'artifacts.runtime': ({ artifactId, message, stream }, { portId, device }) => {
         // A window's frames reach the runtime through main; only a device's remote host relays.
         if (!device) {
@@ -7530,7 +8991,11 @@ export class AgentHost {
       'browser.origin': ({ sessionId, requestId, origin }, ctx) => {
         browserApp(ctx)
         // Only the app the session's calls go to asks for its page.
-        const target = browserTarget(sessions.browserSender(sessionId), this.hub)
+        const target = browserTarget(
+          sessions.browserSender(sessionId),
+          this.hub,
+          this.options.hasMainBrowser === true,
+        )
         if (target.kind !== 'device' || target.portId !== ctx.portId) {
           throw new HostError('forbidden', 'This port does not drive the session’s browser')
         }
@@ -7560,6 +9025,7 @@ export class AgentHost {
       },
       // The first answer goes to the page, whose waiting call then settles the card.
       'control.answerAsk': ({ sessionId, entryId, outcome }, { device }) => {
+        sessions.assertUserWritable(sessionId)
         sessions.answerControlAsk(sessionId, entryId, outcome, fromDevice(device))
         const target = this.browserTurns.targetOf(sessionId)
         if (!target || target.kind === 'main') {
@@ -7594,8 +9060,57 @@ export class AgentHost {
         sessions.answerReport(sessionId, entryId, outcome, fromDevice(device)),
       'sessions.answerMemory': ({ sessionId, entryId, decision }, { device }) =>
         memoryCall(() => sessions.answerMemory(sessionId, entryId, decision, fromDevice(device))),
-      'sessions.undoMemory': ({ sessionId, entryId }) =>
-        memoryCall(() => sessions.undoMemory(sessionId, entryId)),
+      'sessions.answerBotTargetAccess': (
+        { sessionId, entryId, decision, projectMode, projectPaths, level },
+        { device },
+      ) =>
+        sessions.answerBotTargetAccess(
+          sessionId,
+          entryId,
+          decision,
+          projectMode,
+          projectPaths,
+          fromDevice(device),
+          level,
+        ),
+      'sessions.undoMemory': ({ sessionId, entryId }) => {
+        sessions.assertUserWritable(sessionId)
+        return memoryCall(() => sessions.undoMemory(sessionId, entryId))
+      },
+      'sessions.answerSshAccess': ({ sessionId, entryId, decision, durationMinutes }, { device }) =>
+        sessions.answerSshAccess(sessionId, entryId, decision, durationMinutes, fromDevice(device)),
+      'sessions.answerSshExec': (
+        { sessionId, entryId, decision, canary, canaryAlias },
+        { device },
+      ) =>
+        sessions.answerSshExec(
+          sessionId,
+          entryId,
+          decision,
+          canary,
+          canaryAlias,
+          fromDevice(device),
+        ),
+      'sessions.answerSshRollout': ({ sessionId, entryId, decision }, { device }) =>
+        sessions.answerSshRollout(sessionId, entryId, decision, fromDevice(device)),
+      'ssh.listLeases': (params) => this.sshTools.leases.listActive(params?.sessionId),
+      'ssh.revokeLease': ({ leaseId, all }) => {
+        if (all) return { revoked: this.sshTools.leases.revokeAll().length }
+        if (!leaseId) return { revoked: 0 }
+        return { revoked: this.sshTools.leases.revoke(leaseId) ? 1 : 0 }
+      },
+      'ssh.probeServers': async ({ serverIds }) => {
+        const snap = this.sshVault
+        const targets = serverIds
+          .map((id) => snap.servers.find((s) => s.id === id))
+          .filter((s): s is NonNullable<typeof s> => Boolean(s))
+        const results = await Promise.all(
+          targets.map((server) =>
+            probeManagedSshServer(server, snap.servers, snap.credentials, this.sshSecrets),
+          ),
+        )
+        return results
+      },
       'memory.overview': () => memoryCall(() => memory.overview()),
       'memory.list': ({ scope }) => memoryCall(() => memory.list(scope)),
       'memory.save': ({ scope, id, draft }) =>
@@ -7616,6 +9131,7 @@ export class AgentHost {
       'memory.importScan': () => memoryCall(() => memory.importScan()),
       'memory.import': ({ sources, global }) => memoryCall(() => memory.import(sources, global)),
       'computer.stop': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
         this.computer?.stop(sessionId)
       },
       'computer.stopElevated': ({ sessionId }) => {
@@ -7643,9 +9159,11 @@ export class AgentHost {
         return this.elevatedInstall.uninstall()
       },
       'computer.takeOver': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
         this.computer?.takeOver(sessionId)
       },
       'computer.handBack': ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
         this.computer?.handBack(sessionId)
       },
       'computer.show': async ({ sessionId }, { device }) => {
@@ -7732,9 +9250,12 @@ export class AgentHost {
       'surfaces.answerAccess': ({ sessionId, entryId, decision }, { device }) => {
         sessions.answerSurfaceAccess(sessionId, entryId, decision, fromDevice(device))
       },
-      'terminals.revokeAccess': ({ sessionId, terminalId }) =>
-        this.revokeTerminal(sessionId, terminalId),
+      'terminals.revokeAccess': ({ sessionId, terminalId }) => {
+        sessions.assertUserWritable(sessionId)
+        return this.revokeTerminal(sessionId, terminalId)
+      },
       'devices.revokeAccess': ({ sessionId, deviceId }) => {
+        sessions.assertUserWritable(sessionId)
         this.artifactService.revokeDevice(sessionId, deviceId)
         sessions.deviceAccessRevoked(sessionId, deviceId)
       },

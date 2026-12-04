@@ -2,10 +2,11 @@ import type { AccountStatus } from '@shared/account'
 import type { AgentAccount, PlanLimit, ProviderBalance } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
-import { limitHolds } from '@shared/plan-limits'
+import { platformName } from '@shared/platform'
+import { limitHolds, windowParts } from '@shared/plan-limits'
 import { planName } from '@shared/session-groups'
 import type { UpdateItem } from '@renderer/features/updates/card-model'
-import { limitLevel, type LimitLevel } from '@renderer/lib/plan-limit'
+import { limitLevel, orderPlanWindows, type LimitLevel } from '@renderer/lib/plan-limit'
 import type { AccountAgent, CardResets } from '@renderer/lib/plan-readings'
 import { THIS_COMPUTER } from '@renderer/stores/view'
 
@@ -35,7 +36,7 @@ export function identityOf(status: AccountStatus | null): Identity {
   }
 }
 
-/** The windows a card draws as rings, from the innermost. */
+/** The windows a card draws as rings, ordered from shortest to longest. */
 const RING_WINDOWS = ['five_hour', 'seven_day', 'monthly'] as const
 export type RingWindow = (typeof RING_WINDOWS)[number]
 
@@ -78,7 +79,7 @@ export interface PlanCard {
   name: string
   /** The plan without its brand, such as "Ultra"; null when it is unknown. */
   tier: string | null
-  /** Innermost first. */
+  /** Display order, outermost ring first. */
   windows: CardWindow[]
   /** Every window and the plan, for the card's details. */
   limits: PlanLimit[]
@@ -102,19 +103,29 @@ function cardWindows(limits: readonly PlanLimit[], now: number): CardWindow[] {
     const id = scoped ? limit.window : window
     if (rings.some((ring) => ring.id === id)) continue
     const stale = !limitHolds(limit, now)
+    const model = scoped
+      ? (windowParts(limit).scope ??
+        /^(?:Weekly|5-hour) · (.+)$/.exec(limit.label)?.[1] ??
+        limit.label)
+      : null
     rings.push({
       id,
       window,
-      model: scoped ? (/^(?:Weekly|5-hour) · (.+)$/.exec(limit.label)?.[1] ?? limit.label) : null,
+      model,
       percent: stale ? 0 : Math.round(limit.usedPercent),
       level: stale ? 'ok' : limitLevel(limit),
       ...(limit.amount ? { amount: limit.amount } : {}),
       limit,
     })
   }
-  // A window for one model sits inside the ring of the same length it narrows.
-  const rank = (ring: CardWindow) => RING_WINDOWS.indexOf(ring.window) * 2 + (ring.model ? 0 : 1)
-  return rings.sort((a, b) => rank(a) - rank(b))
+  return orderPlanWindows(
+    rings.map((ring) => ({
+      item: ring,
+      scope: ring.model,
+      length: RING_WINDOWS.indexOf(ring.window),
+      perModel: ring.model !== null,
+    })),
+  )
 }
 
 const MAX_PLAN = /^(.*\b)max(?:\s+(\d+x))?$/i
@@ -325,42 +336,51 @@ export function ringCardRef(card: PlanCard): RingCardRef {
 }
 
 /**
- * Picks the card for the compact sidebar PlanRing:
- * 1. The focused session/agent's own card when it reports limits or a balance.
- * 2. Otherwise the last displayed card (matching by key, or by same host and agent when account
- *    metadata such as email/plan/tier fills in and shifts the card key).
- * 3. Otherwise the first card in the popover order so the ring stays visible whenever any shown
- *    account has limits.
+ * Picks the card for the compact sidebar PlanRing, never one of another agent's:
+ * - A session or New session (`hasAgent`, or a `currentKey`) shows its own agent's card, or
+ *   nothing when that agent reports no plan windows or balance.
+ * - Any other page keeps the card last shown, matched by key or, when account metadata such as
+ *   email, plan or tier fills in and shifts the key, by host and agent.
  */
 export function ringCard(
   cards: readonly PlanCard[],
   currentKey: string | null,
   kept: RingCardRef | null = null,
-  order: readonly string[] = [],
+  hasAgent = currentKey !== null,
 ): PlanCard | null {
   const displayable = cards.filter(hasRingDisplay)
   if (displayable.length === 0) return null
 
-  if (currentKey !== null) {
-    const matched = currentCard(displayable, currentKey)
-    if (matched) return matched
+  if (currentKey !== null) return currentCard(displayable, currentKey)
+  if (hasAgent || kept === null) return null
+
+  const keptByKey = currentCard(displayable, kept.key)
+  if (keptByKey) return keptByKey
+
+  let enriched: PlanCard | null = null
+  for (const card of displayable) {
+    if (card.agentId !== kept.agentId || !card.hostIds.includes(kept.hostId)) continue
+    const email = normalizedEmail(card.account)
+    if (kept.email !== null && email !== null && email !== kept.email) continue
+    if (!enriched || cardRank(card) > cardRank(enriched)) enriched = card
   }
+  return enriched
+}
 
-  if (kept !== null) {
-    const keptByKey = currentCard(displayable, kept.key)
-    if (keptByKey) return keptByKey
-
-    let enriched: PlanCard | null = null
-    for (const card of displayable) {
-      if (card.agentId !== kept.agentId || !card.hostIds.includes(kept.hostId)) continue
-      const email = normalizedEmail(card.account)
-      if (kept.email !== null && email !== null && email !== kept.email) continue
-      if (!enriched || cardRank(card) > cardRank(enriched)) enriched = card
-    }
-    if (enriched) return enriched
-  }
-
-  return popoverCards(displayable, null, order)[0] ?? null
+/**
+ * The ring's card and the one to keep for pages without an agent. A session or New session keeps
+ * what it shows, so an agent without limits leaves nothing for those pages to show; any other page
+ * keeps its card through a read that briefly lacks it.
+ */
+export function resolvePlanRingCard(
+  cards: readonly PlanCard[],
+  currentKey: string | null,
+  kept: RingCardRef | null = null,
+  hasAgent = currentKey !== null,
+): { card: PlanCard | null; kept: RingCardRef | null } {
+  const card = ringCard(cards, currentKey, kept, hasAgent)
+  if (card) return { card, kept: ringCardRef(card) }
+  return { card: null, kept: hasAgent || currentKey !== null ? null : kept }
 }
 
 /**
@@ -394,9 +414,9 @@ export function chosenHost(filter: string | null, hostIds: readonly string[]): s
   return hostIds.includes(filter) ? filter : null
 }
 
-/** "macOS 26.1" from the system as a bug report names it, "macOS 26.1 (arm64)". */
+/** "macOS 26.1" or "Windows 11" from the system as a bug report names it. */
 export function systemName(system: string): string {
-  return system.replace(/\s*\([^)]*\)\s*$/, '')
+  return platformName(system).replace(/\s*\([^)]*\)\s*$/, '')
 }
 
 /**

@@ -11,6 +11,7 @@ export type SessionMenuItem =
   | 'unread'
   | 'mute'
   | 'rename'
+  | 'regenerateTitle'
   | 'snooze'
   | 'settle'
   | 'neverSettle'
@@ -76,6 +77,22 @@ export const SPLIT_ACCELERATORS = { right: 'Mod+\\', below: 'Shift+Mod+\\' } as 
 
 /** The Delete item's second key, which deletes at once when there is nothing to lose. */
 export const QUICK_DELETE = 'Mod+Backspace'
+
+/** Brief pointer guard after a session menu opens so stray taps cannot immediately activate Stop. */
+export const MENU_STOP_GUARD_MS = 250
+
+/**
+ * Whether a Stop click in a session menu looks like an accidental pointer tap right as the menu
+ * opened. Keyboard activation and menu accelerators (`detail === 0`) are never delayed.
+ */
+export function isAccidentalMenuStop(
+  openedAt: number | null,
+  now: number,
+  detail: number | undefined,
+): boolean {
+  if (!detail || detail <= 0) return false
+  return openedAt === null || now - openedAt < MENU_STOP_GUARD_MS
+}
 
 export function isRunning(summary: Pick<SessionSummary, 'status'>): boolean {
   return summary.status === 'running' || summary.status === 'awaiting_permission'
@@ -151,16 +168,48 @@ export function sessionMenuGroups(
   }: SessionMenuContext,
 ): SessionMenuItem[][] {
   const running = isRunning(summary)
-  // Its parent archives and deletes a subagent, so its menu opens it, stops it or finds it.
+  // Its parent archives and deletes a subagent, so its menu opens it, finds it, or stops it.
+  // Keep destructive Stop out of the leading slot so touch long-press / More taps cannot hit it.
   if (summary.origin === 'subagent') {
     return [
-      running ? ['open', 'stop'] : ['open'],
+      ['open'],
       summary.parentId ? ['showInParent'] : [],
       terminal && hasTerminals ? ['closeTerminals'] : [],
       place === 'more' && leave ? ['leave'] : [],
+      running ? ['stop'] : [],
     ].filter((group) => group.length > 0) as SessionMenuItem[][]
   }
-  const topLevel = summary.parentId === null
+  // A Bot work session is owned by its Bot and read-only to the user: only inspection items and Stop.
+  if (summary.origin === 'bot_work') {
+    const groups: SessionMenuItem[][] =
+      place === 'more'
+        ? [
+            ['openInEditor', 'showInFolder'],
+            ['copySessionId', 'export'],
+            [...(leave ? (['leave'] as const) : []), ...(running ? (['stop'] as const) : [])],
+          ]
+        : [
+            [
+              ...(shown ? [] : (['openInSplit'] as const)),
+              ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0
+                ? (['pullRequest'] as const)
+                : []),
+              'copySessionId',
+              'showInFolder',
+              'export',
+            ],
+            running ? ['stop'] : [],
+          ]
+    // Huli: Kite's export submenu stands for Kettu's single Markdown item.
+    const missing = new Set<SessionMenuItem>([
+      ...(local ? [] : (['openInEditor', 'showInFolder'] as const)),
+      ...(exportable ? [] : (['export'] as const)),
+    ])
+    return groups
+      .map((group) => group.filter((item) => !missing.has(item)))
+      .filter((group) => group.length > 0)
+  }
+  const topLevel = summary.parentId === null && summary.origin !== 'task'
   const { status } = summary
   // Huli: 接力到新会话, between turns, for a session its agent can still go on in.
   const forks: SessionMenuItem[] =
@@ -176,6 +225,7 @@ export function sessionMenuGroups(
     ...(place === 'row' ? (['closeTerminals'] as const) : []),
     ...(place === 'more' && leave ? (['leave'] as const) : []),
     ...(removeWorktree ? (['removeWorktree'] as const) : []),
+    ...(running ? (['stop'] as const) : []),
     ...(topLevel ? (['archive'] as const) : []),
     'delete',
   ]
@@ -206,18 +256,15 @@ export function sessionMenuGroups(
     entryShown('sessionMenu.snooze')
       ? ['snooze', 'settle', 'neverSettle']
       : []
-  const state: SessionMenuItem[] = running
-    ? ['stop']
-    : status === 'failed' || status === 'auth_required'
-      ? ['retry']
-      : []
+  const recovery: SessionMenuItem[] =
+    !running && (status === 'failed' || status === 'auth_required') ? ['retry'] : []
   // Huli: 静音通知, where its host keeps a session's mute.
   const mute: SessionMenuItem[] = summary.muted === undefined ? [] : ['mute']
   const groups: SessionMenuItem[][] =
     place === 'more'
       ? [
-          state,
-          ['rename', ...(topLevel ? (['pin'] as const) : []), ...mute, ...forks],
+          recovery,
+          ['rename', 'regenerateTitle', ...(topLevel ? (['pin'] as const) : []), ...mute, ...forks],
           // Huli: how much of the agent's work the thread shows (简洁视图), the agent's own
           // options of the menu (such as Claude Code's output style), and its MCP servers.
           [
@@ -240,8 +287,10 @@ export function sessionMenuGroups(
           ending,
         ]
       : [
-          state,
-          topLevel ? ['pin', 'unread', ...mute, 'rename'] : ['unread', ...mute, 'rename'],
+          recovery,
+          topLevel
+            ? ['pin', 'unread', ...mute, 'rename', 'regenerateTitle']
+            : ['unread', ...mute, 'rename', 'regenerateTitle'],
           tidy,
           own,
           flow,
@@ -267,7 +316,7 @@ export function sessionMenuGroups(
     ...(terminal && hasTerminals ? [] : (['closeTerminals'] as const)),
     ...(resume ? [] : (['copyResume'] as const)),
     ...(resume && terminalResume ? [] : (['resumeInTerminal'] as const)),
-    ...(rename ? [] : (['rename'] as const)),
+    ...(rename ? [] : (['rename', 'regenerateTitle'] as const)),
     ...(exportable ? [] : (['export'] as const)),
     ...(movable ? [] : (['move'] as const)),
     ...(mini ? [] : (['mini'] as const)),
@@ -299,7 +348,7 @@ export function multiSessionMenuGroups(
 ): MultiSessionMenuItem[][] {
   const every = (test: (s: (typeof summaries)[number], index: number) => boolean) =>
     summaries.length > 0 && summaries.every(test)
-  const own = every((s) => s.origin !== 'subagent')
+  const own = every((s) => s.origin !== 'subagent' && s.origin !== 'bot_work')
   const topLevel = own && every((s) => s.parentId === null)
   const running = every(isRunning)
   const reading: MultiSessionMenuItem[] = every((s) => s.attention === 'unread')
@@ -320,10 +369,10 @@ export function multiSessionMenuGroups(
       ? ['snooze', 'settle']
       : []
   const groups: MultiSessionMenuItem[][] = [
-    running ? ['stop'] : [],
     own ? [...reading, ...pinning] : [],
     tidy,
     [
+      ...(running ? (['stop'] as const) : []),
       ...(topLevel ? (['archive'] as const) : []),
       ...(own && every((s) => !isRunning(s)) ? (['delete'] as const) : []),
     ],

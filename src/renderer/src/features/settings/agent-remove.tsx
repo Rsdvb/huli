@@ -16,7 +16,6 @@ import type {
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Checkbox } from '@renderer/components/ui/checkbox'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
-import { Spinner } from '@renderer/components/ui/spinner'
 import { bytes } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import {
@@ -27,7 +26,7 @@ import {
 import { useHostScope } from '@renderer/stores/host-scope'
 import { openAgentSettings } from '@renderer/stores/view'
 import { shortPath, type Places } from './host-places'
-import { SetButton, Skel } from './controls'
+import { LoadingDots, SetButton, Skel } from './controls'
 import { Notice } from './rows'
 import {
   SettingsDialogBody,
@@ -512,7 +511,7 @@ function StepList({
 
 function StepMark({ state }: { state: StepState | undefined }) {
   if (!state) return <span className="inline-flex size-3.5" aria-hidden />
-  if (state.state === 'running') return <Spinner className="size-3.5 text-secondary" />
+  if (state.state === 'running') return <LoadingDots className="size-3.5" />
   return (
     <span
       className={state.state === 'done' ? 'inline-flex text-success' : 'inline-flex text-danger'}

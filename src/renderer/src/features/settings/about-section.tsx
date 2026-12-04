@@ -22,8 +22,9 @@ import {
 } from '@renderer/stores/updates'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { AboutStarButton } from '@renderer/features/github-star/star-prompts'
+import { AboutCrossHostBanner } from '@renderer/features/updates/fleet-update-card'
 import { refreshWebCache } from '@renderer/web/cache-refresh'
-import { ControlError, LinkButton, SetButton, SettingSelect, Skel, Spin } from './controls'
+import { ControlError, LinkButton, LoadingDots, SetButton, SettingSelect, Skel } from './controls'
 import { FlashMark, PageHeader, RowText } from './rows'
 import { useApply } from './use-apply'
 import { useCloudOffHere } from './use-cloud-off-here'
@@ -76,7 +77,7 @@ export function AboutHero({ info }: { info: AppInfo | null }) {
                 : t('about.version.line', { version: info.version, system: info.system })}
             </small>
           ) : (
-            <Skel width={176} className="k-about__skel" />
+            <Skel width={176} className="mt-1" />
           )}
         </span>
         <span data-setting-row="github" className="k-row">
@@ -126,7 +127,7 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
     return (
       <div className="k-line">
         <RowText name={t('about.updates.name')} />
-        <Spin />
+        <LoadingDots className="size-3.5" />
       </div>
     )
   }
@@ -302,14 +303,17 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
   }
   // What the updater is doing is the row's name, as it is the news; the group says it is updates.
   return (
-    <div className="k-line">
-      <span className="ui-sg-label">
-        <b className="k-row-title">{title}</b>
-        {detail && <small>{detail}</small>}
-      </span>
-      <ControlError error={error} />
-      {action && <span className="ui-sg-control">{action}</span>}
-    </div>
+    <>
+      <div className="k-line">
+        <span className="ui-sg-label">
+          <b className="k-row-title">{title}</b>
+          {detail && <small>{detail}</small>}
+        </span>
+        <ControlError error={error} />
+        {action && <span className="ui-sg-control">{action}</span>}
+      </div>
+      {!isWeb && <AboutCrossHostBanner />}
+    </>
   )
 }
 

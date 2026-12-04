@@ -33,7 +33,7 @@ import {
   Meter,
   SetButton,
   SettingSwitch,
-  Spin,
+  LoadingDots,
 } from './controls'
 import { BlockLine } from './rows'
 
@@ -84,7 +84,7 @@ export function WebReaderRow({ text }: { text: ReactNode }) {
   const failed = task?.state === 'failed' ? task.error : null
   const installed = status?.installed ?? null
   const line = !status ? (
-    <Spin />
+    <LoadingDots />
   ) : running && task.kind === 'install' && task.phase === 'downloading' ? (
     <Meter
       value={(task.progress ?? 0) * 100}
@@ -112,7 +112,7 @@ export function WebReaderRow({ text }: { text: ReactNode }) {
     task.kind === 'install' ? (
       <SetButton onClick={stopWebReaderDownload}>{t('browser.webReader.stop')}</SetButton>
     ) : (
-      <Spin />
+      <LoadingDots />
     )
   ) : installed ? (
     <DangerButton

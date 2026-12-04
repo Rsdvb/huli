@@ -318,10 +318,14 @@ export interface TestHostOptions {
   threadWorker?: HostOptions['threadWorker']
   /** Runs the plugin host in the test's own process, for the host to load plugins' scripts in. */
   pluginHost?: boolean
+  /** Optional mock OS system proxy resolver for proxy-fallback integration tests. */
+  resolveSystemProxy?: HostOptions['resolveSystemProxy']
   /** The limits on the sessions agents start, the defaults unless given. */
   startedSessions?: HostSettings['startedSessions']
   /** Huli: runs as the review demo computer, its project the test's. */
   demo?: boolean
+  /** 可选跨主机桥接回调，用于双主机端到端集成测试。 */
+  hostBridge?: HostOptions['hostBridge']
 }
 
 export interface TestHost {
@@ -363,6 +367,9 @@ export function testSettings(agentIds: readonly AgentId[]): HostSettings {
     continueAfterLimit: false,
     agentPasswords: false,
     lightModel: { mode: 'small' },
+    localizeUpstreamTitles: true,
+    sessionTitleConstraints: '',
+    thinkingTranslationModel: { mode: 'follow' },
     initialSetupDone: true,
     defaultAgent: null,
     computerUse: DEFAULT_SETTINGS.computerUse,
@@ -412,6 +419,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
       startedSessions: options.startedSessions ?? DEFAULT_SETTINGS.startedSessions,
     },
     baseEnv: { ...process.env, ...options.agentEnv },
+    ...(options.resolveSystemProxy ? { resolveSystemProxy: options.resolveSystemProxy } : {}),
     send: (message) => {
       sent.push(structuredClone(message))
       if (message.type === 'host:plugin-host') plugins?.want(message.run)
@@ -434,6 +442,15 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
             result: { file: DEFAULT_SETTINGS, desktop: false, facts: {} },
           }),
         )
+      }
+      // Single-host tests have no paired remote computers unless a test injects a bridge.
+      if (message.type === 'host:bot-remote-call' && message.call.kind === 'list_targets') {
+        const { callId } = message
+        queueMicrotask(() => started?.botRemoteResult(callId, { ok: true, data: [] }))
+      }
+      if (message.type === 'host:bridge-call' && message.call.kind === 'list_targets') {
+        const { callId } = message
+        queueMicrotask(() => started?.hostBridgeResult(callId, { ok: true, data: [] }))
       }
     },
     git: options.git ?? null,
@@ -508,6 +525,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
     usageWorker: (file) => inUsageWorker(file, options.usageReaders),
     ...(options.usageReaders ? { usageReaders: options.usageReaders } : {}),
     ...(options.cacheTtl ? { cacheTtl: options.cacheTtl } : {}),
+    ...(options.hostBridge ? { hostBridge: options.hostBridge } : {}),
     homeDir: dir,
     ...(options.demo ? { demo: { project: await realpath(project) } } : {}),
   })

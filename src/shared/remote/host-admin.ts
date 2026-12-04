@@ -18,6 +18,7 @@ import type { MarketKeysPatch, MarketKeyState } from '../marketplace'
 import type { ProfileDraft } from '../provider-profiles'
 import {
   DEFAULT_SETTINGS,
+  isRemotePreventSleep,
   type AgentColor,
   type RelayChoice,
   type SettingsFile,
@@ -32,6 +33,18 @@ import type {
   SharingTarget,
 } from '../sharing'
 import type { ReportFileInfo, ReportRequest, ReportSubmitResult } from '../report'
+import type {
+  ManagedSshServer,
+  SshAuditQuery,
+  SshAuditRecord,
+  SshBatchImportOptions,
+  SshBulkUpdatePatch,
+  SshCredentialMeta,
+  SshCredentialUpsertInput,
+  SshImportCandidate,
+  SshServerUpsertInput,
+  SshVaultSnapshot,
+} from '../ssh-vault'
 import type { AgentId, HarnessId } from '../thread'
 import type {
   CatalogInstallResult,
@@ -54,14 +67,19 @@ import type { RemoteStatus } from './status'
  */
 export const HOST_SETTING_KEYS = {
   general: [
+    'defaultAgent',
     'sessionTitles',
     'claudeRuns',
     'promptSuggestions',
     'otherAgentSuggestions',
     'continueAfterLimit',
     'agentPasswords',
+    'documentProjectFiles',
     'lightModel',
     'lowerAgentPriority',
+    'localizeUpstreamTitles',
+    'sessionTitleConstraints',
+    'thinkingTranslationModel',
   ],
   agents: 'all',
   addedAgents: 'all',
@@ -78,6 +96,7 @@ export const HOST_SETTING_KEYS = {
   startedSessions: 'all',
   updates: 'all',
   diagnostics: 'all',
+  computerUse: 'all',
   usage: ['fromComputer'],
   remote: ['name', 'relayRegions'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
@@ -88,8 +107,18 @@ export const HOST_SETTING_KEYS = {
  */
 export const READ_ONLY_HOST_SETTING_KEYS = {
   cloud: ['enabled'],
-  computerUse: 'all',
-  remote: ['enabled', 'terminal', 'direct', 'relay', 'ownRelayEnabled', 'ownRelay', 'discoverable'],
+  remote: [
+    'enabled',
+    'terminal',
+    'direct',
+    'relay',
+    'ownRelayEnabled',
+    'ownRelay',
+    'discoverable',
+    'preventSleep',
+  ],
+  // Huli: the elevated helper and taking the foreground are the owner's choices on the computer.
+  computerUse: ['elevated', 'allowForeground'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
 /** The host's part of the settings file. */
@@ -104,7 +133,18 @@ export interface HostSettingsPart {
     | 'agentPasswords'
     | 'lightModel'
     | 'lowerAgentPriority'
-  >
+  > & {
+    /** Absent from older hosts, which save no document into its project by themselves. */
+    documentProjectFiles?: SettingsFile['general']['documentProjectFiles']
+    /** Default agent for new sessions on this host; absent from older hosts, which ask each time. */
+    defaultAgent?: SettingsFile['general']['defaultAgent']
+    /** Whether to localize upstream English titles for non-English UI; absent from older hosts. */
+    localizeUpstreamTitles?: SettingsFile['general']['localizeUpstreamTitles']
+    /** Optional custom naming constraints appended to session title prompts; absent from older hosts. */
+    sessionTitleConstraints?: SettingsFile['general']['sessionTitleConstraints']
+    /** Dedicated model override for thinking translations; absent from older hosts, which follow lightModel. */
+    thinkingTranslationModel?: SettingsFile['general']['thinkingTranslationModel']
+  }
   agents: SettingsFile['agents']
   addedAgents: SettingsFile['addedAgents']
   disabledAgents: SettingsFile['disabledAgents']
@@ -116,7 +156,10 @@ export interface HostSettingsPart {
   startModes: SettingsFile['startModes']
   idleSessions: SettingsFile['idleSessions']
   supervisor: SettingsFile['supervisor']
-  workflow: SettingsFile['workflow']
+  workflow: Pick<SettingsFile['workflow'], 'maxWorkingSteps'> & {
+    /** Default agent strategy for unpinned workflow steps; absent from older hosts, which use auto. */
+    defaultStepAgent?: SettingsFile['workflow']['defaultStepAgent']
+  }
   startedSessions: SettingsFile['startedSessions']
   updates: SettingsFile['updates']
   /** Detailed records window of the host; absent from older hosts, which default to off. */
@@ -129,13 +172,21 @@ export interface HostSettingsPart {
    */
   remote: Omit<
     SettingsFile['remote'],
-    'relay' | 'relayRegions' | 'relayPreference' | 'ownRelay' | 'ownRelayEnabled'
+    | 'relay'
+    | 'relayRegions'
+    | 'relayPreference'
+    | 'autoUpdateSshDaemons'
+    | 'ownRelay'
+    | 'ownRelayEnabled'
+    | 'preventSleep'
   > & {
     relay: boolean
     relayRegions?: SettingsFile['remote']['relayRegions']
     ownRelayEnabled?: boolean
     relayChoice?: RelayChoice
     ownRelay?: SettingsFile['remote']['ownRelay']
+    /** Idle sleep policy on the host; absent from older hosts, which default to off. */
+    preventSleep?: SettingsFile['remote']['preventSleep']
   }
   /**
    * Whether Kettu's cloud services are on for the host; absent from older hosts, which are treated
@@ -143,8 +194,7 @@ export interface HostSettingsPart {
    */
   cloud?: Pick<SettingsFile['cloud'], 'enabled'>
   /**
-   * Computer use settings of the host; absent from older hosts and from hosts without computer
-   * use (such as the daemon), which default to off. Read-only for paired devices.
+   * 主机的 Computer use 设置；在旧版主机或不支持桌面控制的无头 daemon 上缺省为关闭。
    */
   computerUse?: SettingsFile['computerUse']
 }
@@ -194,10 +244,17 @@ export function hostSettingsPart(file: SettingsFile): HostSettingsPart {
 function remoteOf(
   part: HostSettingsPart['remote'] | undefined,
   localPreference: string,
+  localAutoUpdateSshDaemons: boolean,
 ): SettingsFile['remote'] {
-  if (!part)
-    return { ...structuredClone(DEFAULT_SETTINGS.remote), relayPreference: localPreference }
-  const { relayChoice, relay, relayRegions, ownRelay, ownRelayEnabled, ...rest } = part
+  if (!part) {
+    return {
+      ...structuredClone(DEFAULT_SETTINGS.remote),
+      relayPreference: localPreference,
+      autoUpdateSshDaemons: localAutoUpdateSshDaemons,
+    }
+  }
+  const { relayChoice, relay, relayRegions, ownRelay, ownRelayEnabled, preventSleep, ...rest } =
+    part
   const hasDual = ownRelayEnabled !== undefined
   const official = hasDual
     ? Boolean(relay)
@@ -223,8 +280,12 @@ function remoteOf(
     relay: official,
     relayRegions: selectedRegions && selectedRegions.length > 0 ? selectedRegions : null,
     relayPreference: localPreference,
+    autoUpdateSshDaemons: localAutoUpdateSshDaemons,
     ownRelayEnabled: ownOn,
     ownRelay: ownRelay ?? null,
+    preventSleep: isRemotePreventSleep(preventSleep)
+      ? preventSleep
+      : DEFAULT_SETTINGS.remote.preventSleep,
   }
 }
 
@@ -288,6 +349,7 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       next.remote = remoteOf(
         value as HostSettingsPart['remote'] | undefined,
         file.remote.relayPreference,
+        file.remote.autoUpdateSshDaemons,
       )
       continue
     }
@@ -295,18 +357,65 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       next.diagnostics = diagnosticsOf(value as HostSettingsPart['diagnostics'] | undefined)
       continue
     }
+    if (section === 'computerUse') {
+      next.computerUse = computerUseOf(value as HostSettingsPart['computerUse'] | undefined)
+      continue
+    }
     if (keys === 'all') {
-      // A host older than a section has none, and works as its default.
+      // A host older than a section or newer field works with defaults for missing keys.
       const fallback = DEFAULT_SETTINGS[section as keyof SettingsFile]
-      next[section] = structuredClone(value === undefined ? fallback : value)
+      if (
+        (section === 'git' || section === 'workflow') &&
+        typeof value === 'object' &&
+        value !== null &&
+        !Array.isArray(value)
+      ) {
+        next[section] = {
+          ...(structuredClone(fallback) as unknown as Record<string, unknown>),
+          ...structuredClone(value as Record<string, unknown>),
+        }
+      } else {
+        next[section] = structuredClone(value === undefined ? fallback : value)
+      }
       continue
     }
     // A key the host's part leaves out is unset there, as an unpicked shell is.
     const own = pick(next[section] as object, keys, false)
+    if (section === 'general') {
+      const hostGeneral = (value as Partial<HostSettingsPart['general']> | undefined) ?? {}
+      next.general = {
+        ...own,
+        ...hostGeneral,
+        defaultAgent:
+          hostGeneral.defaultAgent !== undefined
+            ? hostGeneral.defaultAgent
+            : DEFAULT_SETTINGS.general.defaultAgent,
+        lightModel: hostGeneral.lightModel
+          ? structuredClone(hostGeneral.lightModel)
+          : structuredClone(DEFAULT_SETTINGS.general.lightModel),
+        localizeUpstreamTitles:
+          hostGeneral.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles,
+        sessionTitleConstraints:
+          hostGeneral.sessionTitleConstraints ?? DEFAULT_SETTINGS.general.sessionTitleConstraints,
+        thinkingTranslationModel: hostGeneral.thinkingTranslationModel
+          ? structuredClone(hostGeneral.thinkingTranslationModel)
+          : structuredClone(DEFAULT_SETTINGS.general.thinkingTranslationModel),
+      }
+      continue
+    }
+    if (section === 'usage') {
+      const hostUsage = (value as HostSettingsPart['usage'] | undefined) ?? {
+        fromComputer: DEFAULT_SETTINGS.usage.fromComputer,
+      }
+      next.usage = {
+        ...own,
+        fromComputer: hostUsage.fromComputer,
+      }
+      continue
+    }
     next[section] = { ...own, ...(value as object) }
   }
   next.cloud = cloudOf(part.cloud)
-  next.computerUse = computerUseOf(part.computerUse)
   return next as unknown as SettingsFile
 }
 
@@ -417,6 +526,11 @@ export interface HostInfo extends AppInfo {
    * it, so it always serves it.
    */
   remoteSwitch: boolean
+  /**
+   * Opening pairing codes remotely from a paired native desktop app, which headless daemons allow
+   * so users can pair phones without running `kettu pair` over SSH; absent from older hosts.
+   */
+  remotePair?: boolean
   /** Resetting remote access to a new identity, which both hosts have; false from older daemons. */
   remoteReset: boolean
   /** Capturing artifact previews, which the desktop app does and the daemon cannot. */
@@ -439,6 +553,8 @@ export interface HostInfo extends AppInfo {
   pinnedModels?: boolean
   /** Listing a Windows host's drives, with `paths.drives`; absent from hosts before it. */
   drives?: boolean
+  /** Creating a folder on the host with `paths.mkdir`; absent from hosts before it. */
+  mkdir?: boolean
   /**
    * Reading the host's computer use state (`computer.status` and read-only `computerUse` in
    * `settings.get`), which the desktop app has and the daemon does not; absent from hosts before
@@ -461,6 +577,8 @@ export interface HostInfo extends AppInfo {
    * delete for good.
    */
   recycleBin?: boolean
+  /** Supports host-local Managed SSH Servers vault and audit APIs; absent from older hosts. */
+  sshVault?: boolean
 }
 
 /**
@@ -471,7 +589,9 @@ export interface HostInfo extends AppInfo {
  * threads anchor on a document's blocks in its Markdown, and the page script passes on what the
  * document viewer reports of its layout. `repin`: `artifacts.repin`. `deleteComment`:
  * `artifacts.deleteComment`. `deleteCommentMessage`: `artifacts.deleteCommentMessage` and
- * per-message `n` / `sentAt` fields on `ArtifactComment`.
+ * per-message `n` / `sentAt` fields on `ArtifactComment`. `projectFiles`:
+ * `artifacts.saveToProject`, `artifacts.stopSync` and `projectFile` in summaries. `officeFiles`:
+ * `artifacts.openOfficeFile`, `artifacts.saveBack` and `officeFile` in summaries.
  */
 export const ARTIFACT_RECORDS = [
   'seen',
@@ -483,6 +603,8 @@ export const ARTIFACT_RECORDS = [
   'repin',
   'deleteComment',
   'deleteCommentMessage',
+  'projectFiles',
+  'officeFiles',
 ] as const
 export type ArtifactRecord = (typeof ARTIFACT_RECORDS)[number]
 
@@ -507,18 +629,41 @@ export type HostAttention = AttentionMessage extends infer M
     : never
   : never
 
+/** 经加密通道向未登录的 daemon 挂载账号凭证的请求参数。 */
+export interface AccountAttachParams {
+  account: {
+    id: string
+    email: string
+    name: string | null
+    avatarUrl: string | null
+  }
+  subscription: string
+  refreshToken: string
+}
+
+/** daemon 执行 `account.attach` 后的状态回报。 */
+export interface AccountAttachResult {
+  status: 'attached' | 'already_signed_in' | 'other_account' | 'unsupported'
+  accountId: string | null
+  clientId: string | null
+}
+
 /** The calls an owner's device makes of the host's parent, by method. */
 export interface HostAdminContract {
   'settings.get': { params: undefined; result: HostSettingsPart }
   /** Refused unless every key it sets is the host's. */
   'settings.update': { params: { patch: SettingsPatch }; result: HostSettingsPart }
-  /** Adds an agent to Claude Code or Codex, in a folder on the host or a new one. */
+  /** Adds an agent to a multi-agent harness, in a folder on the host or a new one. */
   'settings.addAgent': {
-    params: { harnessId: HarnessId; name: string; folder: string | null }
+    params: { harnessId: HarnessId; name: string; folder: string | null; sharedConfig?: boolean }
     result: AgentId
   }
   'settings.renameAgent': { params: { agentId: AgentId; name: string }; result: null }
   'settings.setAgentColor': { params: { agentId: AgentId; color: AgentColor }; result: null }
+  'settings.setAgentSharedConfig': {
+    params: { agentId: AgentId; sharedConfig: boolean }
+    result: null
+  }
   'settings.removeAgent': { params: { agentId: AgentId; trash: boolean }; result: null }
   /** A program on the host for the harness; the host checks it is a file it may run. */
   'settings.setAgentBinary': {
@@ -558,9 +703,15 @@ export interface HostAdminContract {
   'remote.closePairing': { params: { codeId: number }; result: null }
   /** Host-only: forbidden for paired devices over host-admin RPC. */
   'remote.answerPairing': { params: { codeId: number; add: boolean; name: string }; result: null }
-  /** The request of a device of the account that waits now, if any. */
+  /**
+   * The request of a device of the account that waits now, if any; returned only to paired native
+   * mobile clients permitted to approve discovery requests, and null to other device kinds.
+   */
   'remote.pendingDiscovery': { params: undefined; result: DiscoveryRequestEvent | null }
-  /** Host-only: forbidden for paired devices over host-admin RPC. */
+  /**
+   * Answers a pending same-account discovery request from a paired native mobile client
+   * (`ios`, `android`, or `harmonyos`); web and desktop clients receive `forbidden`.
+   */
   'remote.answerDiscovery': {
     params: { requestId: number; add: boolean; name: string }
     result: 'gone' | null
@@ -613,7 +764,10 @@ export interface HostAdminContract {
     result: UpdateStatus
   }
   'updates.dismiss': { params: undefined; result: null }
-  'updates.releaseNotes': { params: { version: string }; result: ReleaseNotes }
+  'updates.releaseNotes': {
+    params: { version: string; revalidate?: boolean }
+    result: ReleaseNotes
+  }
   /** Read-only computer use status of the host (driver and system permissions). */
   'computer.status': { params: undefined; result: ComputerUseStatus }
   /** Current diagnostics state (recording, debug mode status and supported diagnostics actions). */
@@ -670,6 +824,36 @@ export interface HostAdminContract {
   'host.report': { params: { request: ReportRequest }; result: DeviceReport }
   /** Submits a bundle `host.report` gave, as the device reviewed it, with the host's sign-in. */
   'host.submitReport': { params: { ref: string }; result: ReportSubmitResult }
+  /** Attaches pre-issued account credentials to an unsigned-in daemon; desktop returns unsupported. */
+  'account.attach': { params: AccountAttachParams; result: AccountAttachResult }
+  /** Host-local Managed SSH Servers vault, credentials, import and audit log operations. */
+  'sshVault.get': { params: undefined; result: SshVaultSnapshot }
+  'sshVault.setEnabled': { params: { enabled: boolean }; result: SshVaultSnapshot }
+  'sshVault.upsertServer': { params: { input: SshServerUpsertInput }; result: ManagedSshServer }
+  'sshVault.bulkUpdateServers': {
+    params: { ids: string[]; patch: SshBulkUpdatePatch }
+    result: SshVaultSnapshot
+  }
+  'sshVault.deleteServers': { params: { ids: string[] }; result: SshVaultSnapshot }
+  'sshVault.trustHostKeys': {
+    params: { entries: { serverId: string; algorithm: string; fingerprint: string }[] }
+    result: SshVaultSnapshot
+  }
+  'sshVault.upsertCredential': {
+    params: { input: SshCredentialUpsertInput }
+    result: SshCredentialMeta
+  }
+  'sshVault.deleteCredential': { params: { id: string }; result: SshVaultSnapshot }
+  'sshVault.discoverConfig': {
+    params: undefined
+    result: { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
+  }
+  'sshVault.importServers': {
+    params: { candidates: SshImportCandidate[]; options?: SshBatchImportOptions }
+    result: { imported: ManagedSshServer[]; skipped: string[] }
+  }
+  'sshVault.queryAudit': { params: { query?: SshAuditQuery }; result: SshAuditRecord[] }
+  'sshVault.exportAudit': { params: undefined; result: string }
 }
 
 export type HostAdminMethod = keyof HostAdminContract
@@ -682,6 +866,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'settings.addAgent': true,
   'settings.renameAgent': true,
   'settings.setAgentColor': true,
+  'settings.setAgentSharedConfig': true,
   'settings.removeAgent': true,
   'settings.setAgentBinary': true,
   'settings.setShellPath': true,
@@ -748,6 +933,19 @@ const METHODS: Record<HostAdminMethod, true> = {
   'artifacts.printPdf': true,
   'host.report': true,
   'host.submitReport': true,
+  'account.attach': true,
+  'sshVault.get': true,
+  'sshVault.setEnabled': true,
+  'sshVault.upsertServer': true,
+  'sshVault.bulkUpdateServers': true,
+  'sshVault.deleteServers': true,
+  'sshVault.trustHostKeys': true,
+  'sshVault.upsertCredential': true,
+  'sshVault.deleteCredential': true,
+  'sshVault.discoverConfig': true,
+  'sshVault.importServers': true,
+  'sshVault.queryAudit': true,
+  'sshVault.exportAudit': true,
 }
 
 export function isHostAdminMethod(method: string): method is HostAdminMethod {
@@ -768,6 +966,7 @@ export type HostAdminEvent =
   | { type: 'updates.changed'; status: UpdateStatus }
   | { type: 'diagnostics.changed'; status: DiagnosticsStatus }
   | { type: 'themes.changed'; themes: HostThemes }
+  | { type: 'sshVault.changed'; snapshot: SshVaultSnapshot }
   | { type: 'attention'; attention: HostAttention }
 
 /** How a device joined the host: a pairing code, the account, SSH, or a host it added in turn. */
@@ -789,6 +988,7 @@ const EVENTS: Record<HostAdminEvent['type'], true> = {
   'updates.changed': true,
   'diagnostics.changed': true,
   'themes.changed': true,
+  'sshVault.changed': true,
   attention: true,
 }
 

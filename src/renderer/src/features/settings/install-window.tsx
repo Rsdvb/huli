@@ -259,7 +259,9 @@ function introText(t: SettingsT, status: AgentStatus, offer: InstallOffer | null
   const name = status.harnessName
   const first = offer?.routes[0]
   const pkg = status.package
-  const uvx = offer ? !!first?.firstStart : !pkg && status.program?.onPath === false
+  const uvx = offer
+    ? first?.details.what.kind === 'uvx' || !!first?.firstStart
+    : !pkg && status.program?.onPath === false
   const copy = offer ? first?.id === 'copy' : !!pkg && !pkg.isSdk
   if (uvx) return t('harnesses.install.bodyUvx', { name })
   if (copy) {
@@ -319,16 +321,21 @@ function sourceText(t: SettingsT, source: InstallSource): string {
 }
 
 function needName(t: SettingsT, need: InstallNeed): string {
-  if (need.kind !== 'node') return need.kind
-  return need.minimum
-    ? t('harnesses.install.needsNode', { version: need.minimum })
-    : t('harnesses.install.needsNodeAny')
+  if (need.kind === 'node') {
+    return need.minimum
+      ? t('harnesses.install.needsNode', { version: need.minimum })
+      : t('harnesses.install.needsNodeAny')
+  }
+  if (need.kind === 'uv' && need.minimum) {
+    return t('harnesses.install.needsUv', { version: need.minimum })
+  }
+  return need.kind
 }
 
 /** One need, with a check when it is there, else what was found instead. */
 function Need({ need }: { need: InstallNeed }) {
   const { t } = useTranslation('settings')
-  const found = need.kind === 'node' && need.found
+  const found = (need.kind === 'node' || need.kind === 'uv') && need.found
   return (
     <span className="kettu-sd__need" data-ok={need.ok || undefined}>
       <Icon icon={need.ok ? Tick02Icon : Cancel01Icon} size={14} />
@@ -402,8 +409,8 @@ function FactsLoading() {
     <div className="kettu-sd__facts" aria-busy>
       {[140, 90, 180, 220].map((width) => (
         <div key={width} className="kettu-sd__fact">
-          <Skel width={56} />
-          <Skel width={width} />
+          <Skel width={56} className="self-center" />
+          <Skel width={width} className="self-center" />
         </div>
       ))}
     </div>

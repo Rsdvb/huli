@@ -1,6 +1,10 @@
 // agy 1.5.9's ACP mode as Kettu reads it: what it takes without declaring, its plan, its titles,
 // its tool calls and its hidden sessions, which may be opened and closed but never prompted.
 
+import { mkdir, mkdtemp, rm } from 'node:fs/promises'
+import os from 'node:os'
+import path from 'node:path'
+import { DatabaseSync } from 'node:sqlite'
 import {
   agent,
   methods,
@@ -10,6 +14,7 @@ import {
   type ToolCallUpdate,
 } from '@agentclientprotocol/sdk/unstable'
 import { describe, expect, it, vi } from 'vitest'
+import { agyConversationDbFile, DEFAULT_AGY_APP_DATA_DIR } from './agy-store'
 import {
   applyPatches,
   threadEntries,
@@ -18,14 +23,17 @@ import {
   type ThreadState,
 } from '@shared/thread'
 import {
+  AgentRequestError,
   optionAnswer,
   type ConnectionHooks,
   type PermissionAnswer,
   type PermissionRequest,
   type SessionTarget,
 } from '../connection'
+import { isOutOfCredit } from '../out-of-credit'
 import { newTurnScope, type MapperEffect } from '../session-updates'
-import { AcpConnection, inProcessTransport } from './connection'
+import { AcpConnection, inProcessTransport, type AcpOptions } from './connection'
+import { AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT } from './agy-not-found-retry'
 import { AgyContextEstimator } from './agy-context'
 import type { AgyStore } from './agy-subagents'
 import { mapConfig } from './mapper'
@@ -44,7 +52,8 @@ function connect(
   tiers: (typeof TIER | null)[] = [],
   declared = true,
   stopReason: 'end_turn' | 'cancelled' = 'end_turn',
-  extraHooks: Partial<ConnectionHooks> = {},
+  // Kite's hooks (such as `keptHidden`) and Kettu's options alike.
+  extra: Partial<ConnectionHooks & AcpOptions> = {},
 ) {
   const prompted: string[] = []
   const opened: { method: string; meta: unknown }[] = []
@@ -100,12 +109,12 @@ function connect(
     signInShown: (method) => signIns.push(method),
     ignored: () => {},
     log: () => {},
-    ...extraHooks,
   }
   const connection = AcpConnection.connect(inProcessTransport(app), {
     ...hooks,
     agentId: 'antigravity',
     name: 'Google Antigravity',
+    ...extra,
   })
   return { connection, prompted, closed, accounts, signIns, configs, opened }
 }
@@ -205,12 +214,14 @@ describe("agy's /compact", () => {
     entries.filter((entry) => entry.kind === 'compaction')
 
   it('adds the divider every agent gets when the turn that sent it ends', async () => {
-    const { entries, usage } = await compactTurn('1.5.9', compacted.prompt[0]!.text)
+    const { entries, usage, target } = await compactTurn('1.5.9', compacted.prompt[0]!.text)
     expect(dividers(entries())).toEqual([
       { kind: 'compaction', id: expect.stringMatching(/^c:/), status: 'completed', summary: '' },
     ])
-    // The ring follows agy's usage_update, as for any turn.
-    expect(usage()).toMatchObject({ used: 31_366, size: 1_048_576 })
+    // Post-compaction state must transition to pending instead of showing pre-compaction tokens.
+    expect(usage()).toMatchObject({ used: 0, size: 1_048_576, pending: true })
+    expect(target.context().thread.session.lastRequest).toBeNull()
+    expect(target.context().thread.session.context?.breakdown ?? null).toBeNull()
   })
 
   it('does so with summarization instructions, which agy takes after the command', async () => {
@@ -1047,7 +1058,13 @@ function flaggedAgy(
   let turn: Promise<void> = Promise.resolve()
   let during: ((client: AgentContext, sessionId: string) => Promise<void>) | null = null
   let resuming: ((client: AgentContext, sessionId: string) => Promise<void>) | null = null
-  let settingConfig: ((configId: string, value: string) => Promise<void> | void) | null = null
+  let resumeConfig: (() => ReturnType<typeof options> | undefined) | null = null
+  let settingConfig:
+    | ((
+        configId: string,
+        value: string,
+      ) => Promise<ReturnType<typeof options> | void> | ReturnType<typeof options> | void)
+    | null = null
   let stopReason: 'end_turn' | 'cancelled' = 'end_turn'
   const baseValues = {
     model: defaults.model ?? 'gemini',
@@ -1105,14 +1122,15 @@ function flaggedAgy(
       }
       Object.assign(values, baseValues)
       await resuming?.(ctx.client, ctx.params.sessionId)
-      return { configOptions: options() }
+      const override = resumeConfig ? resumeConfig() : options()
+      return override === undefined ? {} : { configOptions: override }
     })
     .onRequest(methods.agent.session.setConfigOption, async (ctx) => {
       const { configId, value } = ctx.params as { configId: keyof typeof values; value: string }
       sent.push({ method: `set ${configId}=${value}`, params: ctx.params as never })
-      await settingConfig?.(configId, value)
+      const override = await settingConfig?.(configId, value)
       values[configId] = value
-      return { configOptions: options() }
+      return { configOptions: override ?? options() }
     })
     .onRequest(methods.agent.session.prompt, async (ctx) => {
       sent.push({ method: 'prompt', params: ctx.params as never })
@@ -1139,7 +1157,17 @@ function flaggedAgy(
   const onResume = (run: (client: AgentContext, sessionId: string) => Promise<void>) => {
     resuming = run
   }
-  const onSetConfig = (run: ((configId: string, value: string) => Promise<void> | void) | null) => {
+  const onResumeConfig = (run: (() => ReturnType<typeof options> | undefined) | null) => {
+    resumeConfig = run
+  }
+  const onSetConfig = (
+    run:
+      | ((
+          configId: string,
+          value: string,
+        ) => Promise<ReturnType<typeof options> | void> | ReturnType<typeof options> | void)
+      | null,
+  ) => {
     settingConfig = run
   }
   const setStopReason = (reason: 'end_turn' | 'cancelled') => {
@@ -1151,6 +1179,7 @@ function flaggedAgy(
     hold,
     send,
     onResume,
+    onResumeConfig,
     onSetConfig,
     setStopReason,
     methods: () => sent.map((item) => item.method),
@@ -1594,6 +1623,98 @@ describe("agy's full access", () => {
     expect(valueOf(finalConfig, 'mode')).toBe(FULL)
     connection.close()
   })
+
+  it('re-applies and restores model and thought_level when session/resume omits them (#3387)', async () => {
+    const agy = flaggedAgy('1.5.20', '--dangerously-skip-permissions')
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo', { mcpServers: MCP })
+    await connection.setConfigOption(sessionId, 'model', 'claude')
+    await connection.setConfigOption(sessionId, 'thought_level', 'medium')
+    sent.length = 0
+
+    // Reproduce upstream agy 1.5.20 session/resume returning only the mode option.
+    agy.onResumeConfig(() => [agyModes('default')])
+
+    const full = await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(agy.methods()).toEqual(['resume', 'set model=claude', 'set thought_level=medium'])
+    expect([valueOf(full, 'model'), valueOf(full, 'thought_level'), valueOf(full, 'mode')]).toEqual(
+      ['claude', 'medium', FULL],
+    )
+    connection.close()
+  })
+
+  it('preserves previously known config options when session/resume omits them and setConfigOption refuses (#3387)', async () => {
+    const agy = flaggedAgy('1.5.20', '--dangerously-skip-permissions')
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo', { mcpServers: MCP })
+    await connection.setConfigOption(sessionId, 'model', 'claude')
+    await connection.setConfigOption(sessionId, 'thought_level', 'medium')
+    sent.length = 0
+
+    agy.onResumeConfig(() => [agyModes('default')])
+    agy.onSetConfig((configId) => {
+      if (configId === 'model' || configId === 'thought_level') {
+        throw new RequestError(-32602, `invalid_params: ${configId}`)
+      }
+      return [agyModes('default')]
+    })
+
+    const full = await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(agy.methods()).toEqual(['resume', 'set model=claude', 'set thought_level=medium'])
+    expect([valueOf(full, 'model'), valueOf(full, 'thought_level'), valueOf(full, 'mode')]).toEqual(
+      ['claude', 'medium', FULL],
+    )
+    expect(full.find((option) => option.id === 'model')?.choices?.map((c) => c.value)).toEqual([
+      'gemini',
+      'claude',
+    ])
+    connection.close()
+  })
+
+  it('preserves previously known config options when session/resume returns empty configOptions (#3387)', async () => {
+    const agy = flaggedAgy('1.5.20', '--dangerously-skip-permissions')
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo', { mcpServers: MCP })
+    await connection.setConfigOption(sessionId, 'model', 'claude')
+    await connection.setConfigOption(sessionId, 'thought_level', 'low')
+    sent.length = 0
+
+    agy.onResumeConfig(() => [])
+    agy.onSetConfig(() => [])
+
+    const full = await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(agy.methods()).toEqual([
+      'resume',
+      'set model=claude',
+      'set thought_level=low',
+      'set mode=default',
+    ])
+    expect([valueOf(full, 'model'), valueOf(full, 'thought_level'), valueOf(full, 'mode')]).toEqual(
+      ['claude', 'low', FULL],
+    )
+    connection.close()
+  })
+
+  it('preserves previously known config options on direct resumeSession when upstream omits them (#3387)', async () => {
+    const agy = flaggedAgy('1.5.20', '--dangerously-skip-permissions')
+    const { connection } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    await connection.setConfigOption(sessionId, 'model', 'claude')
+    await connection.setConfigOption(sessionId, 'thought_level', 'medium')
+
+    agy.onResumeConfig(() => [agyModes('default')])
+    const { config } = await connection.resumeSession(sessionId, '/repo', { fullAccess: true })
+    expect([
+      valueOf(config, 'model'),
+      valueOf(config, 'thought_level'),
+      valueOf(config, 'mode'),
+    ]).toEqual(['claude', 'medium', FULL])
+    connection.close()
+  })
 })
 
 describe("agy's system prompt", () => {
@@ -1849,6 +1970,8 @@ describe("agy's commands that outlive their turn", () => {
         endedAt: null,
         summary: null,
         entryId: 't:call-1',
+        stopCapability: 'process_tree',
+        outputReadable: false,
       },
     ])
     expect(thread.last('backgroundRunning')).toMatchObject({ running: true, listed: false })
@@ -1985,6 +2108,123 @@ describe("agy's commands that outlive their turn", () => {
     await vi.waitFor(() =>
       expect(valueOf(target.context().thread.session.config, 'mode')).toBe(FULL),
     )
+    connection.close()
+  })
+
+  it('clears a pending full-access switch when a cancelled turn still leaves a daemon running', async () => {
+    const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+    const { connection } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    let config = await connection.setConfigOption(sessionId, 'mode', 'auto')
+    target.apply({ patches: [{ op: 'session.update', changes: { config } }], effects: [] })
+    connection.register(sessionId, target)
+    agy.setStopReason('cancelled')
+    let client!: AgentContext
+    agy.send(async (agent, id) => {
+      client = agent
+      await agent.notify(methods.client.session.update, update(id, daemon('in_progress')))
+    })
+
+    const release = agy.hold()
+    const turn = connection.prompt(sessionId, text('serve it'))
+    await vi.waitFor(() => expect(client).toBeDefined())
+
+    config = await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(config.find((option) => option.id === 'mode')?.pending).toEqual({
+      value: FULL,
+      wait: 'turn',
+    })
+
+    release()
+    await turn
+    const mode = target.context().thread.session.config.find((option) => option.id === 'mode')!
+    expect(mode.value).toBe('auto')
+    expect(mode.pending).toBeUndefined()
+    expect(agy.methods()).not.toContain('resume')
+    connection.close()
+  })
+
+  it('clears prompting and pending switch on unregister so a reopened session is unaffected by a late old prompt exit', async () => {
+    const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    const initial = await connection.setConfigOption(sessionId, 'mode', 'default')
+    target.apply({ patches: [{ op: 'session.update', changes: { config: initial } }], effects: [] })
+    connection.register(sessionId, target)
+    sent.length = 0
+
+    // Start a prompt that hangs past unregister/detach, simulating a child process killed 5s later.
+    const releaseOldPrompt = agy.hold()
+    const oldTurn = connection.prompt(sessionId, text('hung turn'))
+    await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+
+    const queued = await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(queued.find((option) => option.id === 'mode')?.pending).toEqual({
+      value: FULL,
+      wait: 'turn',
+    })
+
+    // Detach the session while the old prompt is still in flight.
+    connection.unregister(sessionId, target)
+    sent.length = 0
+
+    // Reopen and switch to Full access immediately; stale prompting state must not block or pend.
+    connection.reopen(sessionId)
+    await connection.resumeSession(sessionId, '/repo')
+    connection.register(sessionId, target)
+    sent.length = 0
+
+    const switched = await connection.setConfigOption(sessionId, 'mode', FULL)
+    expect(valueOf(switched, 'mode')).toBe(FULL)
+    expect(switched.find((option) => option.id === 'mode')?.pending).toBeUndefined()
+    expect(agy.methods()).toEqual(['resume'])
+    sent.length = 0
+
+    // Start a new turn on the reopened session; when the old prompt finally exits, it must not
+    // clear the new turn's prompting token.
+    const releaseNewPrompt = agy.hold()
+    const newTurn = connection.prompt(sessionId, text('fresh turn'))
+    await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+
+    releaseOldPrompt()
+    await oldTurn
+
+    const leaving = await connection.setConfigOption(sessionId, 'mode', 'default')
+    expect(leaving.find((option) => option.id === 'mode')?.pending).toEqual({
+      value: 'default',
+      wait: 'turn',
+    })
+
+    releaseNewPrompt()
+    await newTurn
+    expect(valueOf(target.context().thread.session.config, 'mode')).toBe('default')
+    connection.close()
+  })
+
+  it('does not restart an unregistered session when its in-flight prompt finishes later', async () => {
+    const agy = flaggedAgy('1.5.9', '--dangerously-skip-permissions')
+    const { connection, sent } = agy
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const { target } = threadTarget()
+    connection.register(sessionId, target)
+    sent.length = 0
+
+    const release = agy.hold()
+    const turn = connection.prompt(sessionId, text('stopping'))
+    await vi.waitFor(() => expect(agy.methods()).toEqual(['prompt']))
+    await connection.setConfigOption(sessionId, 'mode', FULL)
+
+    connection.unregister(sessionId, target)
+    sent.length = 0
+
+    release()
+    await turn
+    expect(agy.methods()).toEqual([])
     connection.close()
   })
 })
@@ -3309,7 +3549,7 @@ describe('hidden reply-tail next-message marker stripping (#3185)', () => {
       title: 'Read file',
     })
     // Held newline from the first segment was flushed before the tool call.
-    expect(agentMarkdowns(base)).toEqual(['Checking file.\n'])
+    await vi.waitFor(() => expect(agentMarkdowns(base)).toEqual(['Checking file.\n']))
 
     await agy.notify({
       sessionUpdate: 'agent_message_chunk',
@@ -3464,5 +3704,999 @@ describe('hidden reply-tail next-message marker stripping (#3185)', () => {
     agy.end()
     await turn
     agy.connection.close()
+  })
+})
+
+describe('agy inline runtime warning interception', () => {
+  function warningAgy(onLoad?: (sessionId: string, client: AgentContext) => Promise<void>) {
+    let activeClient: AgentContext | null = null
+    let running: {
+      resolve: (reason: 'end_turn' | 'cancelled') => void
+      reject: (error: Error) => void
+    } | null = null
+    const prompts: string[] = []
+    const app = agent({ name: 'agy-warning' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.18' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 's-1' }))
+      .onRequest(methods.agent.session.load, async (ctx) => {
+        activeClient = ctx.client
+        await onLoad?.(ctx.params.sessionId, ctx.client)
+        return {}
+      })
+      .onRequest(methods.agent.session.resume, async (ctx) => {
+        activeClient = ctx.client
+        return {}
+      })
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        const [block] = ctx.params.prompt
+        prompts.push(block?.type === 'text' ? block.text : '')
+        activeClient = ctx.client
+        const stopReason = await new Promise<'end_turn' | 'cancelled'>((resolve, reject) => {
+          running = { resolve, reject }
+        })
+        return { stopReason }
+      })
+      .onNotification(methods.agent.session.cancel, () => {
+        running?.resolve('cancelled')
+        running = null
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      agyTailReader: null,
+    })
+
+    const notify = async (update: Record<string, unknown>, sessionId = 's-1') => {
+      await activeClient!.notify(methods.client.session.update, {
+        sessionId,
+        update: update as never,
+      })
+    }
+    const end = (reason: 'end_turn' | 'cancelled' = 'end_turn') => {
+      running?.resolve(reason)
+      running = null
+    }
+    return { connection, prompts, notify, end }
+  }
+
+  it('converts trailing inline network warning into an error notice immediately and rejects the turn for failTurn upgrade', async () => {
+    const agy = warningAgy()
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const turn = agy.connection.prompt(sessionId, text('deploy site'))
+    await vi.waitFor(() => expect(agy.prompts).toEqual(['deploy site']))
+
+    await agy.notify({
+      sessionUpdate: 'agent_message_chunk',
+      content: {
+        type: 'text',
+        text: '\n⚠ There was a network issue connecting to the server, please try again.\n',
+      },
+    })
+
+    // Visible immediately as a red error notice before the turn settles, never as plain agent text.
+    const notices = base
+      .entries()
+      .filter((entry): entry is Extract<ThreadEntry, { kind: 'notice' }> => entry.kind === 'notice')
+    expect(notices).toEqual([
+      expect.objectContaining({
+        kind: 'notice',
+        severity: 'error',
+        title: 'There was a network issue connecting to the server, please try again.',
+      }),
+    ])
+    expect(base.entries().filter((entry) => entry.kind === 'agent')).toEqual([])
+
+    agy.end('end_turn')
+    await expect(turn).rejects.toMatchObject({
+      name: 'AgentRequestError',
+      kind: 'agent_error',
+      message: 'There was a network issue connecting to the server, please try again.',
+      noticeId: notices[0]!.id,
+    })
+    agy.connection.close()
+  })
+
+  it('keeps an inline error notice in place without failing the turn when agy resumes work afterward', async () => {
+    const agy = warningAgy()
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const turn = agy.connection.prompt(sessionId, text('keep going'))
+    await vi.waitFor(() => expect(agy.prompts).toEqual(['keep going']))
+
+    await agy.notify({
+      sessionUpdate: 'agent_message_chunk',
+      content: {
+        type: 'text',
+        text: '\n⚠ There was a network issue connecting to the server, please try again.\n',
+      },
+    })
+    await agy.notify({
+      sessionUpdate: 'agent_thought_chunk',
+      content: { type: 'text', text: 'Retrying after transient drop.' },
+    })
+    await agy.notify({
+      sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'All done.' },
+    })
+
+    agy.end('end_turn')
+    const result = await turn
+    expect(result.stopReason).toBe('end_turn')
+    expect(base.entries().filter((entry) => entry.kind === 'notice')).toHaveLength(1)
+    expect(
+      base
+        .entries()
+        .filter((entry): entry is Extract<ThreadEntry, { kind: 'agent' }> => entry.kind === 'agent')
+        .map((entry) => entry.markdown),
+    ).toEqual(['All done.'])
+    agy.connection.close()
+  })
+
+  it('converts replayed inline warnings to error notices and recognizes low AI credits as out-of-credit', async () => {
+    const agy = warningAgy(async (sessionId, client) => {
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: {
+            type: 'text',
+            text: '\n⚠ Your AI credits balance is too low to continue.\n',
+          },
+        },
+      })
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: '\n⚠️ Regular markdown warning.\n' },
+        },
+      })
+    })
+    await agy.connection.initialize('1.0.0')
+    const replay = threadTarget()
+    const replayTarget: SessionTarget = {
+      ...replay.target,
+      context: () => ({ ...replay.target.context(), replaying: true }),
+    }
+    agy.connection.register('s-replay', replayTarget)
+    await agy.connection.loadSession('s-replay', '/repo')
+
+    expect(replay.entries().filter((entry) => entry.kind === 'notice')).toEqual([
+      expect.objectContaining({
+        kind: 'notice',
+        severity: 'error',
+        title: 'Your AI credits balance is too low to continue.',
+      }),
+    ])
+    expect(
+      replay
+        .entries()
+        .filter((entry): entry is Extract<ThreadEntry, { kind: 'agent' }> => entry.kind === 'agent')
+        .map((entry) => entry.markdown),
+    ).toEqual(['\n⚠️ Regular markdown warning.\n'])
+    expect(
+      isOutOfCredit({
+        code: 'agent_error',
+        message: 'Your AI credits balance is too low to continue.',
+      }),
+    ).toBe(true)
+    expect(new AgentRequestError('agent_error', 'boom', null, undefined, 'e:1').noticeId).toBe(
+      'e:1',
+    )
+    agy.connection.close()
+  })
+
+  it('suppresses spurious server restart notice only after a clean idle release resume, not on unexpected restarts', async () => {
+    const RESTART_TEXT =
+      '[Notice] All your subagents and background tasks have been stopped due to server restart. ' +
+      'If you want a subagent to continue working, it needs to be revived by sending it a new message.'
+
+    const agy = warningAgy()
+    await agy.connection.initialize('1.0.0')
+
+    // 1. Clean idle release resume suppresses spurious server restart notices during resume and first prompt.
+    const clean = threadTarget()
+    await agy.connection.resumeSession('s-clean', '/repo', { afterCleanIdleRelease: true })
+    agy.connection.register('s-clean', clean.target)
+
+    const turn1 = agy.connection.prompt('s-clean', text('check remote status'))
+    await vi.waitFor(() => expect(agy.prompts).toEqual(['check remote status']))
+
+    await agy.notify(
+      {
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: RESTART_TEXT,
+      },
+      's-clean',
+    )
+    await agy.notify(
+      {
+        sessionUpdate: 'session_message',
+        messageId: 'sys-restart-1',
+        content: [{ type: 'text', text: RESTART_TEXT }],
+      },
+      's-clean',
+    )
+    await agy.notify(
+      {
+        sessionUpdate: 'session_message_chunk',
+        messageId: 'sys-restart-2',
+        content: { type: 'text', text: RESTART_TEXT },
+      },
+      's-clean',
+    )
+    await agy.notify(
+      {
+        sessionUpdate: 'session_message_chunk',
+        messageId: 'sys-restart-2',
+        content: { type: 'text', text: ' Follow-up chunk.' },
+      },
+      's-clean',
+    )
+    await agy.notify(
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: `\n⚠ ${RESTART_TEXT}\n` },
+      },
+      's-clean',
+    )
+    await agy.notify(
+      {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'Remote sessions are still running.' },
+      },
+      's-clean',
+    )
+    // Unrelated real notices are still kept.
+    await agy.notify(
+      {
+        sessionUpdate: 'notice',
+        severity: 'info',
+        title: 'Workspace indexed',
+      },
+      's-clean',
+    )
+
+    agy.end('end_turn')
+    const res1 = await turn1
+    expect(res1.stopReason).toBe('end_turn')
+    expect(clean.entries().filter((e) => e.kind === 'session_message')).toEqual([])
+    expect(clean.entries().filter((e) => e.kind === 'notice')).toEqual([
+      expect.objectContaining({ kind: 'notice', title: 'Workspace indexed' }),
+    ])
+    expect(
+      clean
+        .entries()
+        .filter((e): e is Extract<ThreadEntry, { kind: 'agent' }> => e.kind === 'agent')
+        .map((e) => e.markdown),
+    ).toEqual(['Remote sessions are still running.'])
+
+    // Once the first prompt after clean resume settles, the suppression window ends.
+    const turn2 = agy.connection.prompt('s-clean', text('next turn'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(2))
+    await agy.notify(
+      {
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: RESTART_TEXT,
+      },
+      's-clean',
+    )
+    agy.end('end_turn')
+    await turn2
+    expect(clean.entries().filter((e) => e.kind === 'notice')).toHaveLength(2)
+
+    // 2. Ordinary resume (unexpected crash/restart, no afterCleanIdleRelease) keeps the notice intact.
+    const crash = threadTarget()
+    await agy.connection.resumeSession('s-crash', '/repo')
+    agy.connection.register('s-crash', crash.target)
+    const crashTurn = agy.connection.prompt('s-crash', text('resume after crash'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(3))
+    await agy.notify(
+      {
+        sessionUpdate: 'notice',
+        severity: 'warning',
+        title: RESTART_TEXT,
+      },
+      's-crash',
+    )
+    await agy.notify(
+      {
+        sessionUpdate: 'session_message',
+        messageId: 'sys-crash-1',
+        content: [{ type: 'text', text: RESTART_TEXT }],
+      },
+      's-crash',
+    )
+    agy.end('end_turn')
+    await crashTurn
+
+    expect(crash.entries().filter((e) => e.kind === 'notice')).toEqual([
+      expect.objectContaining({ kind: 'notice', title: RESTART_TEXT }),
+    ])
+    expect(crash.entries().filter((e) => e.kind === 'session_message')).toHaveLength(1)
+
+    agy.connection.close()
+  })
+
+  it('keeps real 512K window size across ACP 1M usage_updates and resets on model switch (#3310)', async () => {
+    const tempHome = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-win-'))
+    const convId = '33333333-3333-3333-3333-333333333333'
+    const dbFile = agyConversationDbFile(convId, tempHome, DEFAULT_AGY_APP_DATA_DIR)!
+    await mkdir(path.dirname(dbFile), { recursive: true })
+
+    const encodeWinGen = (input: number, maxContextTokens: number) => {
+      const pbV = (v: number): Buffer => {
+        let rem = v >>> 0
+        const out: number[] = []
+        while (rem >= 0x80) {
+          out.push((rem & 0x7f) | 0x80)
+          rem >>>= 7
+        }
+        out.push(rem)
+        return Buffer.from(out)
+      }
+      const vf = (f: number, v: number) => Buffer.concat([pbV((f << 3) | 0), pbV(v)])
+      const bf = (f: number, p: Buffer) => Buffer.concat([pbV((f << 3) | 2), pbV(p.length), p])
+      const mu = vf(2, input)
+      const g = Buffer.concat([bf(1, Buffer.from('Chat Messages')), vf(2, 7), vf(4, input)])
+      const tb = Buffer.concat([bf(1, g), vf(2, input)])
+      const wm = Buffer.concat([vf(1, input), bf(3, tb), vf(4, maxContextTokens)])
+      return bf(1, Buffer.concat([vf(3, 1), bf(4, mu), bf(9, bf(10, wm))]))
+    }
+
+    const db = new DatabaseSync(dbFile)
+    try {
+      db.exec(`
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER NOT NULL, status TEXT, metadata BLOB);
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+      `)
+      db.prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)').run(
+        0,
+        encodeWinGen(50_000, 512_000),
+      )
+    } finally {
+      db.close()
+    }
+
+    try {
+      let currentModel = 'gemini-512k'
+      let step = 0
+      const app = agent({ name: 'agy-win' })
+        .onRequest(methods.agent.initialize, () => ({
+          protocolVersion: 1,
+          agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+          agentInfo: { name: 'Antigravity ACP Server', version: '1.5.18' },
+          authMethods: [],
+        }))
+        .onRequest(methods.agent.session.new, () => ({
+          sessionId: convId,
+          configOptions: [
+            {
+              id: 'model',
+              name: 'Model',
+              type: 'select' as const,
+              category: 'model',
+              currentValue: currentModel,
+              options: [
+                { value: 'gemini-512k', name: 'Gemini 512K' },
+                { value: 'claude-200k', name: 'Claude 200K' },
+              ],
+            },
+          ],
+        }))
+        .onRequest(methods.agent.session.setConfigOption, (ctx) => {
+          currentModel = String(ctx.params.value)
+          return {
+            configOptions: [
+              {
+                id: 'model',
+                name: 'Model',
+                type: 'select' as const,
+                category: 'model',
+                currentValue: currentModel,
+                options: [
+                  { value: 'gemini-512k', name: 'Gemini 512K' },
+                  { value: 'claude-200k', name: 'Claude 200K' },
+                ],
+              },
+            ],
+          }
+        })
+        .onRequest(methods.agent.session.prompt, async (ctx) => {
+          step += 1
+          await ctx.client.notify(
+            methods.client.session.update,
+            update(ctx.params.sessionId, {
+              sessionUpdate: 'usage_update',
+              used: step === 1 ? 50_000 : step === 2 ? 75_000 : 20_000,
+              size: currentModel === 'gemini-512k' ? 1_048_576 : 200_000,
+            }),
+          )
+          return { stopReason: 'end_turn' as const }
+        })
+
+      const connection = AcpConnection.connect(inProcessTransport(app), {
+        traffic: () => {},
+        account: () => {},
+        ignored: () => {},
+        log: () => {},
+        agentId: 'antigravity',
+        name: 'Google Antigravity',
+        home: tempHome,
+      })
+      await connection.initialize('1.0.0')
+      const { sessionId } = await connection.newSession('/repo')
+      const thread = threadTarget()
+      connection.register(sessionId, thread.target)
+
+      await connection.prompt(sessionId, text('turn 1'))
+      const firstRead = await connection.readContext!(sessionId, '/repo', {})
+      expect(firstRead?.size).toBe(512_000)
+
+      // Next usage_update from ACP still sends theoretical 1,048,576; connection must stabilize at 512,000.
+      // Meanwhile Turn 2 also writes idx = 1 to SQLite without triggering readContext yet.
+      const db2 = new DatabaseSync(dbFile)
+      try {
+        db2
+          .prepare('INSERT INTO gen_metadata (idx, data) VALUES (?, ?)')
+          .run(1, encodeWinGen(75_000, 512_000))
+      } finally {
+        db2.close()
+      }
+      await connection.prompt(sessionId, text('turn 2'))
+      expect(thread.usage()).toMatchObject({ used: 75_000, size: 512_000 })
+
+      // Switching model resets the remembered effective window and re-reads SQLite maxGenIdx so idx = 1 is excluded.
+      await connection.setConfigOption(sessionId, 'model', 'claude-200k')
+      expect(await connection.readContext!(sessionId, '/repo', {})).toBeNull()
+      await connection.prompt(sessionId, text('turn 3'))
+      expect(thread.usage()).toMatchObject({ used: 20_000, size: 200_000 })
+
+      connection.close()
+    } finally {
+      await rm(tempHome, { recursive: true, force: true })
+    }
+  })
+})
+
+describe('agy transient 404 auto-retry', () => {
+  const NOT_FOUND_MESSAGE = 'NOT_FOUND (code 404): Requested entity was not found.'
+  const NOT_FOUND_WARNING = `\n⚠ ${NOT_FOUND_MESSAGE}\n`
+
+  function createRetryAgy(
+    onPrompt: (
+      attempt: number,
+      promptText: string,
+      client: AgentContext,
+      sessionId: string,
+    ) => Promise<{
+      stopReason: 'end_turn' | 'cancelled'
+      usage?: { inputTokens: number; outputTokens: number; totalTokens: number }
+    }>,
+    options: { delaysMs?: readonly number[]; maxRetriesPerTurn?: number } = {},
+  ) {
+    const prompts: string[] = []
+    let attempt = 0
+    const app = agent({ name: 'agy-retry' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' },
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 's-404' }))
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        attempt += 1
+        const body = ctx.params.prompt.map((b) => (b.type === 'text' ? b.text : '')).join('')
+        prompts.push(body)
+        return await onPrompt(attempt, body, ctx.client, ctx.params.sessionId)
+      })
+      .onNotification(methods.agent.session.cancel, () => {})
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      agyTailReader: null,
+      agyNotFoundRetryDelaysMs: options.delaysMs ?? [0, 0],
+      ...(options.maxRetriesPerTurn !== undefined
+        ? { agyNotFoundMaxRetriesPerTurn: options.maxRetriesPerTurn }
+        : {}),
+    })
+
+    return { connection, prompts }
+  }
+
+  it('silently retries a transient inline 404 warning with a continuation prompt and accumulates usage', async () => {
+    const agy = createRetryAgy(async (attempt, _promptText, client, sessionId) => {
+      if (attempt === 1) {
+        await client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_thought_chunk',
+            content: { type: 'text', text: 'Checking logs.' },
+          },
+        })
+        await client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: NOT_FOUND_WARNING },
+          },
+        })
+        return {
+          stopReason: 'end_turn',
+          usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120 },
+        }
+      }
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Recovered cleanly.' },
+        },
+      })
+      return {
+        stopReason: 'end_turn',
+        usage: { inputTokens: 200, outputTokens: 50, totalTokens: 250 },
+      }
+    })
+
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const result = await agy.connection.prompt(sessionId, text('diagnose error'))
+    expect(result.stopReason).toBe('end_turn')
+    expect(result.tokens).toMatchObject({ input: 300, output: 70 })
+    expect(agy.prompts).toEqual(['diagnose error', AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT])
+    expect(base.entries().filter((entry) => entry.kind === 'notice')).toEqual([])
+    expect(
+      base
+        .entries()
+        .filter((entry): entry is Extract<ThreadEntry, { kind: 'agent' }> => entry.kind === 'agent')
+        .map((entry) => entry.markdown),
+    ).toEqual(['Recovered cleanly.'])
+    agy.connection.close()
+  })
+
+  it('surfaces the error notice once consecutive transient 404 retries are exhausted', async () => {
+    const agy = createRetryAgy(async (_attempt, _promptText, client, sessionId) => {
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: NOT_FOUND_WARNING },
+        },
+      })
+      return { stopReason: 'end_turn' }
+    })
+
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    await expect(agy.connection.prompt(sessionId, text('run task'))).rejects.toMatchObject({
+      name: 'AgentRequestError',
+      kind: 'agent_error',
+      message: NOT_FOUND_MESSAGE,
+    })
+    // Initial attempt + 2 consecutive retries = 3 total prompts.
+    expect(agy.prompts).toEqual([
+      'run task',
+      AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT,
+      AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT,
+    ])
+    const notices = base
+      .entries()
+      .filter((entry): entry is Extract<ThreadEntry, { kind: 'notice' }> => entry.kind === 'notice')
+    expect(notices).toEqual([
+      expect.objectContaining({
+        kind: 'notice',
+        severity: 'error',
+        title: NOT_FOUND_MESSAGE,
+      }),
+    ])
+    agy.connection.close()
+  })
+
+  it('resets the consecutive retry streak after real progress while enforcing the per-turn cap', async () => {
+    const agy = createRetryAgy(
+      async (attempt, _promptText, client, sessionId) => {
+        if (attempt <= 3) {
+          await client.notify(methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'tool_call',
+              toolCallId: `call-${attempt}`,
+              title: `Step ${attempt}`,
+              status: 'completed',
+            },
+          })
+          await client.notify(methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: NOT_FOUND_WARNING },
+            },
+          })
+          return { stopReason: 'end_turn' }
+        }
+        await client.notify(methods.client.session.update, {
+          sessionId,
+          update: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Done after multiple hiccups.' },
+          },
+        })
+        return { stopReason: 'end_turn' }
+      },
+      { delaysMs: [0], maxRetriesPerTurn: 3 },
+    )
+
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const result = await agy.connection.prompt(sessionId, text('long workflow'))
+    expect(result.stopReason).toBe('end_turn')
+    expect(agy.prompts).toHaveLength(4)
+    expect(base.entries().filter((entry) => entry.kind === 'notice')).toEqual([])
+    agy.connection.close()
+  })
+
+  it('aborts retry backoff cleanly as cancelled when the user cancels during backoff', async () => {
+    const agy = createRetryAgy(
+      async (attempt, _promptText, client, sessionId) => {
+        if (attempt === 1) {
+          await client.notify(methods.client.session.update, {
+            sessionId,
+            update: {
+              sessionUpdate: 'agent_message_chunk',
+              content: { type: 'text', text: NOT_FOUND_WARNING },
+            },
+          })
+        }
+        return { stopReason: 'end_turn' }
+      },
+      { delaysMs: [5_000] },
+    )
+
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const turn = agy.connection.prompt(sessionId, text('stop me'))
+    await vi.waitFor(() => expect(agy.prompts).toHaveLength(1))
+    // Give the first prompt a microtask to enter the retry backoff wait, then cancel.
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    await agy.connection.cancel(sessionId)
+
+    const result = await turn
+    expect(result.stopReason).toBe('cancelled')
+    expect(agy.prompts).toEqual(['stop me'])
+    agy.connection.close()
+  })
+
+  it('retries direct RPC transient 404 rejections but never retries non-404 errors', async () => {
+    const agy = createRetryAgy(async (attempt, _promptText, client, sessionId) => {
+      if (attempt === 1) throw new RequestError(-32603, NOT_FOUND_MESSAGE)
+      await client.notify(methods.client.session.update, {
+        sessionId,
+        update: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'Recovered from RPC 404.' },
+        },
+      })
+      return { stopReason: 'end_turn' }
+    })
+
+    await agy.connection.initialize('1.0.0')
+    const { sessionId } = await agy.connection.newSession('/repo')
+    const base = threadTarget()
+    agy.connection.register(sessionId, base.target)
+
+    const result = await agy.connection.prompt(sessionId, text('rpc 404'))
+    expect(result.stopReason).toBe('end_turn')
+    expect(agy.prompts).toEqual(['rpc 404', AGY_TRANSIENT_NOT_FOUND_CONTINUE_PROMPT])
+    agy.connection.close()
+
+    const non404 = createRetryAgy(async () => {
+      throw new RequestError(-32603, 'RESOURCE_EXHAUSTED (code 429): quota reached')
+    })
+    await non404.connection.initialize('1.0.0')
+    const s2 = await non404.connection.newSession('/repo')
+    non404.connection.register(s2.sessionId, threadTarget().target)
+    await expect(non404.connection.prompt(s2.sessionId, text('quota'))).rejects.toMatchObject({
+      message: expect.stringContaining('RESOURCE_EXHAUSTED'),
+    })
+    expect(non404.prompts).toEqual(['quota'])
+    non404.connection.close()
+  })
+})
+
+describe("agy's steered /compact and error notices", () => {
+  it('emits a compaction divider and sets pending usage when /compact is steered into an open prompt', async () => {
+    const waitingChanges: boolean[] = []
+    interface OpenPrompt {
+      text: string
+      client: AgentContext
+      sessionId: string
+      resolve: (reason: 'end_turn' | 'cancelled') => void
+    }
+    const prompts: OpenPrompt[] = []
+    let active: OpenPrompt | null = null
+    const app = agent({ name: 'agy-steered-compact' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.18' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 's-compact-1' }))
+      .onRequest(methods.agent.session.close, () => ({}))
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        const promptText = ctx.params.prompt
+          .map((block) => (block.type === 'text' ? block.text : ''))
+          .join('\n')
+        active?.resolve('end_turn')
+        const stopReason = await new Promise<'end_turn' | 'cancelled'>((resolve) => {
+          const entry: OpenPrompt = {
+            text: promptText,
+            client: ctx.client,
+            sessionId: ctx.params.sessionId,
+            resolve,
+          }
+          active = entry
+          prompts.push(entry)
+        })
+        return { stopReason }
+      })
+
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      traffic: () => {},
+      account: () => {},
+      signInShown: () => {},
+      ignored: () => {},
+      log: () => {},
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      agyTailReader: null,
+      agyWaitSettleMs: 30,
+    })
+
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const base = threadTarget()
+    const target: SessionTarget = {
+      ...base.target,
+      apply: (output) => {
+        base.target.apply(output)
+        for (const effect of output.effects) {
+          if (effect.kind === 'waitingBackground') waitingChanges.push(effect.waiting)
+        }
+      },
+    }
+    connection.register(sessionId, target)
+
+    // Case 1: steered /compact settles back into waitingBackground -> divider emitted once,
+    // and resolving the chain later does not emit a duplicate divider.
+    const turn1 = connection.prompt(sessionId, text('run background work'))
+    await vi.waitFor(() => expect(prompts).toHaveLength(1))
+    await prompts[0]!.client.notify(
+      methods.client.session.update,
+      update(sessionId, {
+        sessionUpdate: 'usage_update',
+        used: 1_050_000,
+        size: 1_048_576,
+      }),
+    )
+    expect(await connection.steer(sessionId, text('/compact'))).toBe('injected')
+    await vi.waitFor(() => expect(prompts).toHaveLength(2))
+    expect(prompts[1]!.text).toBe('/compact')
+    await prompts[1]!.client.notify(
+      methods.client.session.update,
+      update(sessionId, {
+        sessionUpdate: 'usage_update',
+        used: 31_366,
+        size: 1_048_576,
+      }),
+    )
+    await vi.waitFor(() => expect(waitingChanges).toEqual([true]))
+    expect(base.entries().filter((entry) => entry.kind === 'compaction')).toHaveLength(1)
+    expect(base.usage()).toMatchObject({ used: 0, size: 1_048_576, pending: true })
+
+    active!.resolve('end_turn')
+    await turn1
+    expect(base.entries().filter((entry) => entry.kind === 'compaction')).toHaveLength(1)
+
+    // Case 2: steered /compact ends the prompt chain directly -> divider emitted on end_turn.
+    const turn2 = connection.prompt(sessionId, text('second turn'))
+    await vi.waitFor(() => expect(prompts).toHaveLength(3))
+    expect(await connection.steer(sessionId, text('/compact'))).toBe('injected')
+    await vi.waitFor(() => expect(prompts).toHaveLength(4))
+    await prompts[3]!.client.notify(
+      methods.client.session.update,
+      update(sessionId, {
+        sessionUpdate: 'usage_update',
+        used: 18_000,
+        size: 1_048_576,
+      }),
+    )
+    active!.resolve('end_turn')
+    await turn2
+    expect(base.entries().filter((entry) => entry.kind === 'compaction')).toHaveLength(2)
+    expect(base.usage()).toMatchObject({ used: 0, size: 1_048_576, pending: true })
+    connection.close()
+  })
+
+  it('rejects an agy prompt ending on an error notice and clears it if real progress follows', async () => {
+    let call = 0
+    const { connection } = connect('1.5.18', async (client, sessionId) => {
+      call++
+      await client.notify(
+        methods.client.session.update,
+        update(sessionId, {
+          sessionUpdate: 'notice',
+          severity: 'error',
+          title: 'Context window exceeded',
+          description: 'The input token count exceeds the maximum number of tokens allowed.',
+        }),
+      )
+      if (call === 2) {
+        await client.notify(
+          methods.client.session.update,
+          update(sessionId, {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'Recovered and finished.' },
+          }),
+        )
+      }
+    })
+
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const base = threadTarget()
+    connection.register(sessionId, base.target)
+
+    const failure = await connection
+      .prompt(sessionId, text('too large'))
+      .catch((err: unknown) => err)
+    expect(failure).toBeInstanceOf(AgentRequestError)
+    const notice = base.entries().find((entry) => entry.kind === 'notice')
+    expect(notice).toMatchObject({ kind: 'notice', severity: 'error' })
+    expect((failure as AgentRequestError).noticeId).toBe(notice?.id)
+    expect((failure as AgentRequestError).message).toContain('Context window exceeded')
+
+    // When real agent output follows an error notice, the turn completes normally.
+    const recovered = await connection.prompt(sessionId, text('retry'))
+    expect(recovered.stopReason).toBe('end_turn')
+    connection.close()
+  })
+
+  it('stops a carried agy background command via host process tree and refreshes board tasks', async () => {
+    const now = Date.now()
+    const signals: { target: number; signal: NodeJS.Signals | 0 }[] = []
+    const alive = new Set([900, 901])
+    const rows = [
+      { pid: 900, ppid: 1, pgid: 900, startedAt: now - 30_000, command: 'agy acp' },
+      {
+        pid: 901,
+        ppid: 900,
+        pgid: 900,
+        startedAt: now,
+        command: '/bin/zsh -c pnpm dev --port 5173',
+      },
+    ]
+
+    const { connection } = connect(
+      '1.5.18',
+      async (client, sessionId) => {
+        await client.notify(
+          methods.client.session.update,
+          update(sessionId, {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'bg-dev-1',
+            name: 'run_command',
+            title: 'Run run_command',
+            status: 'in_progress',
+            rawInput: {
+              CommandLine: 'pnpm dev --port 5173',
+              toolSummary: 'Dev server',
+              IsDaemon: true,
+            },
+          } as unknown as SessionUpdate),
+        )
+      },
+      [],
+      true,
+      'end_turn',
+      {
+        platform: 'darwin',
+        process: { pid: 900, startedAt: now - 30_000 },
+        processControl: {
+          platform: 'darwin',
+          list: async () => rows,
+          listWithCommand: async () => rows,
+          kill: (target, signal) => {
+            signals.push({ target, signal })
+            if (signal === 0) {
+              if (!alive.has(target)) {
+                throw Object.assign(new Error('ESRCH'), { code: 'ESRCH' })
+              }
+              return
+            }
+            alive.delete(target)
+          },
+          taskkill: async () => {},
+          delay: async () => {},
+        },
+      },
+    )
+
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+    const base = threadTarget()
+    const effects: MapperEffect[] = []
+    connection.register(sessionId, {
+      ...base.target,
+      apply: (output) => {
+        effects.push(...output.effects)
+        base.target.apply(output)
+      },
+    })
+
+    await connection.prompt(sessionId, text('start dev server'))
+    const beforeTasks = [...effects]
+      .reverse()
+      .find((effect): effect is Extract<MapperEffect, { kind: 'tasks' }> => effect.kind === 'tasks')
+    expect(beforeTasks?.tasks).toMatchObject([
+      {
+        id: 'bg-dev-1',
+        status: 'running',
+        stopCapability: 'process_tree',
+        outputReadable: false,
+      },
+    ])
+
+    await connection.stopTask!(sessionId, 'bg-dev-1')
+    expect(signals).toContainEqual({ target: 901, signal: 'SIGTERM' })
+    expect(signals.some((entry) => entry.target === -900 || entry.target === 900)).toBe(false)
+
+    const afterTasks = [...effects]
+      .reverse()
+      .find((effect): effect is Extract<MapperEffect, { kind: 'tasks' }> => effect.kind === 'tasks')
+    expect(afterTasks?.tasks).toMatchObject([
+      {
+        id: 'bg-dev-1',
+        status: 'stopped',
+      },
+    ])
+    connection.close()
   })
 })

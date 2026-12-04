@@ -1,7 +1,14 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentOptions } from '@shared/agent-host'
 import { configValueFor, type ConfigOption } from '@shared/thread'
-import { AgentOptionsStore, parseAgentOptionsFile, type AgentOptionsFile } from './agent-options'
+import {
+  AgentOptionsStore,
+  parseAgentOptionsFile,
+  resolveModelChoiceValue,
+  resolveStartOption,
+  startOrder,
+  type AgentOptionsFile,
+} from './agent-options'
 import type { JsonFile } from './storage'
 
 function modelOption(value: string): ConfigOption {
@@ -163,6 +170,132 @@ describe('the models an agent keeps for its model menu', () => {
     options.used('claude-code', [modelOption('haiku')])
     options.started('claude-code', [modelOption('default')], '/repo')
     expect(options.get('claude-code')).toMatchObject({ pinned: ['sonnet'], recent: ['haiku'] })
+  })
+
+  it('clears the peer Codex speed key when remembering service-tier or fast-mode', () => {
+    const { options } = store()
+    const speedSelect: ConfigOption = {
+      id: 'service-tier',
+      name: 'Speed',
+      category: 'model_config',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Standard' },
+        { value: 'priority', name: 'Fast' },
+        { value: 'ultrafast', name: 'Ultrafast' },
+      ],
+    }
+    const fastToggle: ConfigOption = {
+      id: 'fast-mode',
+      name: 'Fast mode',
+      category: 'model_config',
+      type: 'boolean',
+      value: false,
+    }
+    options.started('codex', [modelOption('default'), speedSelect], '/repo')
+    options.chose('codex', speedSelect, 'priority', [
+      modelOption('default'),
+      { ...speedSelect, value: 'priority' },
+    ])
+    expect(options.rememberedOf('codex')).toEqual({ 'service-tier': 'priority' })
+
+    options.chose('codex', fastToggle, true, [
+      modelOption('default'),
+      { ...fastToggle, value: true },
+    ])
+    expect(options.rememberedOf('codex')).toEqual({ 'fast-mode': true })
+
+    options.chose('codex', speedSelect, 'ultrafast', [
+      modelOption('default'),
+      { ...speedSelect, value: 'ultrafast' },
+    ])
+    expect(options.rememberedOf('codex')).toEqual({ 'service-tier': 'ultrafast' })
+  })
+
+  it('remembers last-used permission mode per agent without treating fullAccess launches as external folder changes', async () => {
+    const { options, saved } = store()
+    const claudeMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'acceptEdits', name: 'Accept edits' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    }
+    const agyMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Default' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'dangerously-skip-permissions', name: 'Full access' },
+      ],
+    }
+    options.started('claude-code', [modelOption('default'), claudeMode], '/repo')
+    options.started('antigravity', [modelOption('default'), agyMode], '/repo')
+
+    options.chose('claude-code', claudeMode, 'bypassPermissions', [
+      modelOption('default'),
+      { ...claudeMode, value: 'bypassPermissions' },
+    ])
+    options.chose('antigravity', agyMode, 'dangerously-skip-permissions', [
+      modelOption('default'),
+      { ...agyMode, value: 'dangerously-skip-permissions' },
+    ])
+    expect(options.rememberedOf('claude-code')).toEqual({ mode: 'bypassPermissions' })
+    expect(options.rememberedOf('antigravity')).toEqual({ mode: 'dangerously-skip-permissions' })
+
+    // Reopening Antigravity with fullAccess: true reports mode = dangerously-skip-permissions on
+    // session/new; started() must not drop the remembered mode or report an external change.
+    const replaced = options.started(
+      'antigravity',
+      [modelOption('default'), { ...agyMode, value: 'dangerously-skip-permissions' }],
+      '/repo',
+    )
+    expect(replaced).toEqual([])
+    expect(options.rememberedOf('antigravity')).toEqual({ mode: 'dangerously-skip-permissions' })
+
+    // Persists across reload and can be cleared independently via forgetMode().
+    const file = {
+      load: async () => saved.at(-1)!,
+      save: () => {},
+      flush: async () => {},
+    } as unknown as JsonFile<AgentOptionsFile>
+    const reloaded = new AgentOptionsStore({ file, changed: () => {} })
+    await reloaded.load()
+    expect(reloaded.rememberedOf('claude-code')).toEqual({ mode: 'bypassPermissions' })
+    expect(reloaded.rememberedOf('antigravity')).toEqual({ mode: 'dangerously-skip-permissions' })
+
+    expect(reloaded.forgetMode('claude-code')).toBe(true)
+    expect(reloaded.rememberedOf('claude-code')).toEqual({})
+    expect(reloaded.forgetMode('claude-code')).toBe(false)
+    expect(reloaded.rememberedOf('antigravity')).toEqual({ mode: 'dangerously-skip-permissions' })
+  })
+
+  it('keeps provisional resumed caches free of mode options while preserving remembered choices', () => {
+    const { options } = store()
+    const codexMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'agent-full-access',
+      choices: [
+        { value: 'agent', name: 'Agent' },
+        { value: 'agent-full-access', name: 'Full access' },
+      ],
+    }
+    options.opened('codex', [modelOption('opus'), codexMode])
+    expect(options.get('codex')?.provisional).toBe(true)
+    expect(options.get('codex')?.config.some((o) => o.category === 'mode')).toBe(false)
   })
 })
 
@@ -344,5 +477,119 @@ describe('parseAgentOptionsFile', () => {
     if (typeof parsed === 'string') throw new Error(parsed)
     expect(parsed.agents.codex).not.toHaveProperty('pinned')
     expect(parsed.agents.codex).not.toHaveProperty('recent')
+  })
+})
+
+describe('resolveModelChoiceValue and resolveStartOption', () => {
+  const dshModelOption: ConfigOption = {
+    id: 'model',
+    name: 'Model',
+    category: 'model',
+    type: 'select',
+    value: 'deepseek-flash',
+    choices: [
+      { value: 'deepseek-flash', name: 'DeepSeek V4.1 Flash', modelId: 'deepseek-flash' },
+      {
+        value: 'magpie/Responses/deepseek-v4.1-flash-1017',
+        name: 'DeepSeek V4.1 Flash (Magpie)',
+        modelId: 'Responses/deepseek-v4.1-flash-1017',
+      },
+      {
+        value: 'magpie/deepseek-r1',
+        name: 'DeepSeek R1 (Magpie)',
+        modelId: 'deepseek-r1',
+      },
+      {
+        value: 'openrouter/deepseek-r1',
+        name: 'DeepSeek R1 (OpenRouter)',
+        modelId: 'deepseek-r1',
+      },
+    ],
+  }
+
+  const dshEffortOption: ConfigOption = {
+    id: 'effort',
+    name: 'Effort',
+    category: 'thought_level',
+    type: 'select',
+    value: 'high',
+    choices: [
+      { value: 'off', name: 'Off' },
+      { value: 'low', name: 'Low' },
+      { value: 'high', name: 'High' },
+      { value: 'max', name: 'Max' },
+    ],
+  }
+
+  const clineThinkingOption: ConfigOption = {
+    id: 'thinking',
+    name: 'Thinking',
+    category: 'thought_level',
+    type: 'select',
+    value: 'off',
+    choices: [
+      { value: 'off', name: 'Off' },
+      { value: 'on', name: 'On' },
+    ],
+  }
+
+  it('matches exact choice.value directly including third-party provider prefixes', () => {
+    expect(
+      resolveModelChoiceValue(dshModelOption, 'magpie/Responses/deepseek-v4.1-flash-1017'),
+    ).toBe('magpie/Responses/deepseek-v4.1-flash-1017')
+  })
+
+  it('maps a legacy bare modelId to its real choice.value when uniquely matched', () => {
+    expect(resolveModelChoiceValue(dshModelOption, 'Responses/deepseek-v4.1-flash-1017')).toBe(
+      'magpie/Responses/deepseek-v4.1-flash-1017',
+    )
+  })
+
+  it('refuses to guess when multiple routes share the same bare modelId', () => {
+    expect(resolveModelChoiceValue(dshModelOption, 'deepseek-r1')).toBeNull()
+  })
+
+  it('disambiguates shownAs aliases such as Claude Code default -> opus when matching modelId', () => {
+    const claudeModel: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'default',
+      choices: [
+        {
+          value: 'default',
+          name: 'Default (recommended)',
+          modelId: 'claude-opus-4-6',
+          shownAs: 'opus',
+        },
+        { value: 'opus', name: 'Opus', modelId: 'claude-opus-4-6' },
+      ],
+    }
+    expect(resolveModelChoiceValue(claudeModel, 'claude-opus-4-6')).toBe('opus')
+  })
+
+  it('resolves thought_level to harness-specific option ids such as effort and thinking', () => {
+    const dshResolved = resolveStartOption(
+      [dshModelOption, dshEffortOption],
+      'thought_level',
+      'low',
+    )
+    expect(dshResolved).toEqual({ option: dshEffortOption, value: 'low', mapped: true })
+
+    const clineResolved = resolveStartOption(
+      [dshModelOption, clineThinkingOption],
+      'thought_level',
+      'on',
+    )
+    expect(clineResolved).toEqual({ option: clineThinkingOption, value: 'on', mapped: true })
+  })
+
+  it('orders logical model before thought_level even when harness option ids differ', () => {
+    const customModel: ConfigOption = { ...dshModelOption, id: 'custom_model' }
+    expect(startOrder([customModel, dshEffortOption], ['thought_level', 'model'])).toEqual([
+      'model',
+      'thought_level',
+    ])
   })
 })

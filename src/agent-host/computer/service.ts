@@ -30,6 +30,7 @@ import type { ComputerUseView } from '@shared/thread'
 import { t } from '../i18n'
 import type { LogFn } from '../storage'
 import type { ComputerHelperLike, OcrReport, ProcessLevel } from './helper'
+import { isMcpTimeoutError, type DriverCallOptions } from './driver'
 import {
   appIdentity,
   blockedApp,
@@ -58,6 +59,10 @@ export const PAUSE_POLL_MS = 500
  * an action may bring its app forward.
  */
 export const PAUSE_SETTLE_MS = 1_500
+/** Timeout for best-effort overlay window frame polls; matches main's frame wait with margin. */
+export const FRAME_CALL_MS = 2_500
+/** Timeout for background pause-on-use frontmost app checks. */
+export const PAUSE_CHECK_MS = 5_000
 
 /** A tree this small holds only the window's frame, so its screenshot's text is read too. */
 const DEGRADED_TREE = 5
@@ -66,7 +71,11 @@ const OCR_LINES_SHOWN = 150
 
 /** What runs the driver's tools: `ComputerDriver`, or a stand-in in tests. */
 export interface DriverLike {
-  call(tool: string, args: Record<string, unknown>): Promise<CallToolResult>
+  call(
+    tool: string,
+    args: Record<string, unknown>,
+    options?: DriverCallOptions,
+  ): Promise<CallToolResult>
   stop(): Promise<void>
 }
 
@@ -293,6 +302,8 @@ export class ComputerUse {
   private readonly windows = new Map<string, WindowRead>()
   private actSeq = 0
   private apps: { at: number; list: Promise<DriverApp[]> } | null = null
+  /** Single-flight guard for overlay frame polls so stalled calls never pile up on the driver. */
+  private framing: { key: string; promise: Promise<ComputerFrame | null> } | null = null
   /** Setups waiting for the user, by session. */
   private readonly setups = new Map<string, Setup>()
   /** Sessions whose turn the user did not set computer use up for, and how, not asked again. */
@@ -342,7 +353,8 @@ export class ComputerUse {
       if (error instanceof ComputerToolError) return failure(error.code, error.message)
       const message = (error as Error)?.message ?? String(error)
       this.deps.log('warn', `Computer use ${name} failed: ${message}`)
-      if (/timed? ?out/i.test(message)) {
+      if (isMcpTimeoutError(error) || /timed? ?out/i.test(message)) {
+        this.apps = null
         return failure('timeout', 'The app did not answer in time. Read the window and try again.')
       }
       return failure('failed', `Computer use failed: ${message}`)
@@ -371,7 +383,7 @@ export class ComputerUse {
     this.stopped.add(sessionId)
     this.settleSession(sessionId)
     this.release(sessionId)
-    void this.deps.driver?.stop()
+    void this.deps.driver?.stop().catch(() => {})
     this.deps.stopped(sessionId)
   }
 
@@ -407,7 +419,7 @@ export class ComputerUse {
   /** The settings changed; turned off, every hold, question and the driver end. */
   settingsChanged(): void {
     // A setup waiting on the switch goes on at once rather than at its next check.
-    if (this.setups.size > 0) void this.check()
+    if (this.setups.size > 0) void this.check().catch(() => {})
     this.syncWatch()
     const settings = this.deps.settings()
     if (this.elevatedMode() === 'off') {
@@ -416,7 +428,7 @@ export class ComputerUse {
     if (settings.enabled) return
     for (const requestId of [...this.waiting.keys()]) this.settle(requestId, 'timeout')
     if (this.hold) this.release(this.hold.sessionId)
-    void this.deps.driver?.stop()
+    void this.deps.driver?.stop().catch(() => {})
   }
 
   /** Take over: the session's calls to its app wait until the user hands it back. */
@@ -456,19 +468,36 @@ export class ComputerUse {
     const driver = this.deps.driver
     if (!hold?.window || !driver) return null
     const { pid, id } = hold.window
-    const result = await driver.call('list_windows', { pid })
-    const found = windowsOf(result).find((entry) => entry.window_id === id)
-    const bounds = found ? boundsOf(found.bounds) : null
-    if (!found || !bounds) return null
-    const title = typeof found.title === 'string' ? found.title : null
-    if (title !== null && title !== hold.window.title && this.hold === hold) {
-      hold.window = { ...hold.window, title }
-      this.emit(hold)
+    const key = windowKey(pid, id)
+    if (this.framing) {
+      return this.framing.key === key ? this.framing.promise : null
     }
-    return {
-      bounds,
-      visible: found.is_on_screen !== false && found.on_current_space !== false,
-      title,
+    const request = (async (): Promise<ComputerFrame | null> => {
+      const result = await driver.call(
+        'list_windows',
+        { pid },
+        { timeoutMs: FRAME_CALL_MS, resetOnTimeout: false },
+      )
+      const found = windowsOf(result).find((entry) => entry.window_id === id)
+      const bounds = found ? boundsOf(found.bounds) : null
+      if (!found || !bounds) return null
+      const title = typeof found.title === 'string' ? found.title : null
+      if (title !== null && title !== hold.window?.title && this.hold === hold && hold.window) {
+        hold.window = { ...hold.window, title }
+        this.emit(hold)
+      }
+      return {
+        bounds,
+        visible: found.is_on_screen !== false && found.on_current_space !== false,
+        title,
+      }
+    })()
+    const entry = { key, promise: request }
+    this.framing = entry
+    try {
+      return await request
+    } finally {
+      if (this.framing === entry) this.framing = null
     }
   }
 
@@ -656,7 +685,9 @@ export class ComputerUse {
     if (this.poll || this.setups.size === 0) return
     this.poll = setTimeout(() => {
       this.poll = null
-      void this.check().finally(() => this.schedule())
+      void this.check()
+        .catch(() => {})
+        .finally(() => this.schedule())
     }, COMPUTER_SETUP_POLL_MS)
     this.poll.unref?.()
   }
@@ -811,9 +842,11 @@ export class ComputerUse {
   private nextCheck(watch: PauseWatch): void {
     watch.timer = setTimeout(() => {
       watch.timer = null
-      void this.checkFront(watch).finally(() => {
-        if (this.watch === watch) this.nextCheck(watch)
-      })
+      void this.checkFront(watch)
+        .catch(() => {})
+        .finally(() => {
+          if (this.watch === watch) this.nextCheck(watch)
+        })
     }, PAUSE_POLL_MS)
     watch.timer.unref?.()
   }
@@ -824,7 +857,10 @@ export class ComputerUse {
     if (!hold?.window || !driver) return
     let front: boolean
     try {
-      front = frontApp(await driver.call('list_apps', {})) === hold.window.pid
+      front =
+        frontApp(
+          await driver.call('list_apps', {}, { timeoutMs: PAUSE_CHECK_MS, resetOnTimeout: false }),
+        ) === hold.window.pid
     } catch {
       return
     }

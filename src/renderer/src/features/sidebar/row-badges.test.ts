@@ -38,64 +38,87 @@ describe('badgeInUse', () => {
 
 describe('sidebar badged row spacing styles', () => {
   const css = readFileSync(AFFECT_CSS_PATH, 'utf8')
-  const start = css.indexOf('@property --kettu-row-cover')
+  const globalsCss = readFileSync(GLOBALS_CSS_PATH, 'utf8')
+  const start = css.indexOf("/* A session's or task's row keeps no room")
   const end = css.indexOf("/* A deleted row's dust")
   const section = css.slice(start, end)
 
-  // Huli: the rules find a row's badges as siblings before its end slot and its tools by class,
-  // which a style recalculation matches without a `:has()` on every row of the sidebar.
-  const BADGES = String.raw`:is\(\.kettu-subagent-badge, \[data-worktree-mark\], \[data-pr-badge\]\)`
-  const rule = (selector: string, body: string) => new RegExp(`${selector}\\s*\\{${body}`, 's')
-
   it('keeps the permanent 42px end reservation on folder rows only, not idle badged session rows', () => {
+    expect(start).toBeGreaterThan(-1)
+    expect(end).toBeGreaterThan(start)
     expect(section).toMatch(
-      /\.ui-as-chat-folder-row:has\(> \.ui-as-chat-row__tools > \.ui-as-chat-row__tool\) \.kettu-row-end\s*\{\s*min-width: 42px;/,
+      /\.ui-as-chat-folder-row\[data-has-tools\] \.kettu-row-end\s*\{\s*min-width: 42px;/,
     )
     expect(section).not.toMatch(
-      /\.ui-as-chat-folder-row:has\(> \.ui-as-chat-row__tools > \.ui-as-chat-row__tool\) \.kettu-row-end,\s*:is\(\.kettu-subagent-badge/,
+      /\.ui-as-chat-folder-row\[data-has-tools\] \.kettu-row-end,\s*\.ui-as-chat-row\[data-has-badges\]/,
     )
+  })
+
+  it('isolates row layout/style containment and avoids layout-reflow transitions, per-frame mask animations, and heavy :has() selectors', () => {
+    expect(section).toMatch(
+      /\.ui-as-chat-row,\s*\.ui-as-chat-folder-row\s*\{\s*contain:\s*layout style;\s*\}/,
+    )
+    // No custom-property gradient animation or per-frame mask interpolation.
+    expect(css).not.toContain('@property --kettu-row-cover')
+    expect(section).not.toContain('--kettu-row-cover')
+    expect(section).not.toContain('color-mix(')
+    // No layout-triggering hover transitions on badge rows.
+    expect(section).not.toMatch(/transition:[^;]*\b(?:width|min-width|margin-left)\b/s)
+    // Heavy subtree :has() selectors are replaced by explicit React data-* attributes.
+    expect(section).not.toContain(':has([data-subagent-badge]')
+    expect(section).not.toContain(':has(> .ui-as-chat-row__tools > *)')
+    expect(section).not.toContain(':not(:has(> :not(:empty)))')
+    // Huli: Kite's quick-allow buttons color themselves while their own popup is open; no row rule
+    // keys off a popup.
+    const rowRules = section.replace(
+      /[^{}]*kettu-(?:quick-allow|needs-you-allow)[^{}]*\{[^}]*\}/g,
+      '',
+    )
+    expect(rowRules).not.toContain('[data-popup-open]')
   })
 
   it('collapses empty idle end slots and reserves 16px for active indicators on badged rows', () => {
+    expect(section).toContain('.ui-as-chat-row[data-has-badges]')
+    expect(section).toMatch(/\.kettu-row-end\s*\{[^}]*min-width:\s*16px;[^}]*margin-left:\s*0;/s)
     expect(section).toMatch(
-      rule(`${BADGES} ~ \\.kettu-row-end`, String.raw`\s*min-width:\s*16px;\s*margin-left:\s*0;`),
-    )
-    expect(section).toMatch(
-      rule(
-        `${BADGES}\\s+~ \\.kettu-row-end:not\\(:has\\(> :not\\(:empty\\)\\)\\)`,
-        String.raw`[^}]*width:\s*0;[^}]*min-width:\s*0;[^}]*margin-left:\s*-8px;[^}]*overflow:\s*hidden;`,
-      ),
+      /\.kettu-row-end\[data-empty\]\s*\{[^}]*width:\s*0;[^}]*min-width:\s*0;[^}]*margin-left:\s*-8px;[^}]*overflow:\s*hidden;/s,
     )
   })
 
-  it('expands the end slot to 42px on hover, focus-visible, open menu, or open badge popup', () => {
-    const open = String.raw`\.ui-as-chat-row:is\(:hover, :has\(:focus-visible\), \[data-menu\]\)\s+`
+  it('swaps the end slot to 42px on hover, focus-visible, open menu, or open badge popup without layout animation', () => {
     expect(section).toMatch(
-      rule(
-        `${open}${BADGES}\\s+~ \\.kettu-row-end,\\s*${BADGES}\\[data-popup-open\\]\\s+~ \\.kettu-row-end`,
-        String.raw`\s*min-width:\s*42px;\s*\}`,
-      ),
+      /&\[data-has-tools\]:is\(:hover,\s*:has\(:focus-visible\),\s*\[data-menu\],\s*\[data-badge-open\]\)/,
+    )
+    expect(section).toMatch(/\.kettu-row-end\s*\{\s*min-width:\s*42px;\s*\}/)
+    expect(section).toMatch(
+      /\.kettu-row-end\[data-empty\]\s*\{\s*width:\s*42px;\s*margin-left:\s*0;\s*\}/,
     )
     expect(section).toMatch(
-      rule(
-        `${open}${BADGES}\\s+~ \\.kettu-row-end:not\\(:has\\(> :not\\(:empty\\)\\)\\),\\s*${BADGES}\\[data-popup-open\\]\\s+~ \\.kettu-row-end:not\\(:has\\(> :not\\(:empty\\)\\)\\)`,
-        String.raw`\s*width:\s*42px;\s*margin-left:\s*0;\s*\}`,
-      ),
+      /\.ui-as-chat-row\[data-has-tools\]:not\(\[data-has-badges\]\):is\(\s*:hover,\s*:has\(:focus-visible\),\s*\[data-menu\]\s*\)\s*\.kettu-row-body\s*\{\s*mask-image:\s*linear-gradient\(\s*to right,\s*black calc\(100% - 66px\),\s*transparent calc\(100% - 50px\)\s*\);/s,
     )
   })
 
-  it('disables badged row slide transitions for prefers-reduced-motion and data-reduce-motion', () => {
+  it('disables all sidebar row, expand/collapse, and panel sliding transitions for prefers-reduced-motion and data-reduce-motion', () => {
+    // Plain and badged row transitions.
     expect(section).toMatch(
-      rule(
-        `@media \\(prefers-reduced-motion: reduce\\)\\s*\\{\\s*${BADGES} ~ \\.kettu-row-end`,
-        String.raw`\s*transition:\s*none !important;`,
-      ),
+      /@media \(prefers-reduced-motion: reduce\)\s*\{[^}]*\.ui-as-chat-row \.kettu-row-end,[^}]*\.ui-as-chat-row \.kettu-row-body,[^}]*\.ui-as-chat-row > \.ui-as-chat-row__tools,[^}]*transition:\s*none !important;/s,
     )
     expect(section).toMatch(
-      rule(
-        `:root\\[data-reduce-motion='always'\\]\\s+${BADGES}\\s+~ \\.kettu-row-end`,
-        String.raw`\s*transition:\s*none !important;`,
-      ),
+      /:root\[data-reduce-motion='always'\]\s*:is\([^)]*\.ui-as-chat-row \.kettu-row-end,[^)]*\.ui-as-chat-row \.kettu-row-body,[^)]*\.ui-as-chat-row > \.ui-as-chat-row__tools,[^)]*\)\s*\{\s*transition:\s*none !important;\s*\}/s,
+    )
+    // Sidebar shell expand/collapse and peek transitions.
+    expect(css).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)\s*\{[^}]*\.kettu-frame\.ui-as-app,[^}]*\.kettu-frame\.ui-as-app > \.ui-as-side,[^}]*transition:\s*none !important;/s,
+    )
+    expect(css).toMatch(
+      /:root\[data-reduce-motion='always'\] \.kettu-frame\.ui-as-app,[^}]*transition:\s*none !important;/s,
+    )
+    // Resizable panel group sliding flex-grow transition in globals.css.
+    expect(globalsCss).toMatch(
+      /@media \(prefers-reduced-motion: reduce\)\s*\{[\s\S]*?\[data-slot='resizable-panel-group'\]\[data-sliding\] > \[data-panel\]\s*\{\s*transition:\s*none !important;\s*\}/,
+    )
+    expect(globalsCss).toMatch(
+      /:root\[data-reduce-motion='always'\]\s*\{[\s\S]*?& \[data-slot='resizable-panel-group'\]\[data-sliding\] > \[data-panel\]\s*\{\s*transition:\s*none !important;\s*\}/,
     )
   })
 
@@ -104,7 +127,7 @@ describe('sidebar badged row spacing styles', () => {
     expect(section).toContain('@media (hover: hover) and (pointer: fine) and (min-width: 720px)')
     expect(section).not.toMatch(/@media \(hover: hover\)\s*\{/)
     expect(section).toMatch(
-      /:is\(\.ui-as-chat-row,\s*\.ui-as-chat-folder-row\)\s+\.kettu-row-end:not\(:has\(> :not\(:empty\)\)\)\s*\{\s*display:\s*none;\s*\}/,
+      /:is\(\.ui-as-chat-row,\s*\.ui-as-chat-folder-row\)\s+\.kettu-row-end\[data-empty\]\s*\{\s*display:\s*none;\s*\}/,
     )
     expect(css).toMatch(
       /@media \(hover: none\),\s*\(pointer: coarse\),\s*\(max-width: 719px\)\s*\{\s*\.kettu-side-label__arrow\s*\{\s*opacity:\s*1;\s*\}\s*\}/,

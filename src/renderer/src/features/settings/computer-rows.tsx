@@ -26,15 +26,21 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Kbd, KbdGroup } from '@renderer/components/ui/kbd'
-import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage, host } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { platform } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { ControlError, Pill, SetButton, SettingSelect, SettingSwitch, Skel } from './controls'
-import { BlockLine, EmptyCard, ItemLine, Thing } from './rows'
+import {
+  ControlError,
+  LoadingDots,
+  Pill,
+  SetButton,
+  SettingSelect,
+  SettingSwitch,
+} from './controls'
+import { BlockLine, EmptyCard, ItemLine, PendingCard, Thing } from './rows'
 
 /**
  * Huli: whether agents may drive programs run as administrator: off (the default) or always.
@@ -130,7 +136,7 @@ export function ElevatedChoice({ text }: { text: ReactNode }) {
           {note && <span className="min-w-0 flex-1">{note}</span>}
           {busy ? (
             <span className="flex items-center gap-1.5 text-xs text-muted-foreground">
-              <Spinner className="size-3.5" />
+              <LoadingDots decorative className="size-3.5" />
               {t('computer.elevated.waiting')}
             </span>
           ) : (
@@ -198,16 +204,22 @@ export function ElevatedConfirm({
   )
 }
 
-/** The switch, on this computer's own settings when edited locally. */
+/** 当前所选主机（本机或已配对远程桌面主机）的 Computer use 布尔开关 */
 export function ComputerSwitch({
   label,
   setting = 'enabled',
+  readOnly = false,
 }: {
   label: string
   setting?: 'enabled' | 'pauseOnUse' | 'allowForeground'
+  /** Huli: a choice only the computer itself makes, shown as its state on a paired host's page. */
+  readOnly?: boolean
 }) {
-  const checked = useSettingsStore((s) => s.settings.computerUse[setting])
+  const { useSettingsStore: useScopedSettings } = useHostScope()
+  // An older host sends no allowForeground, which reads as its default, on.
+  const checked = useScopedSettings((s) => s.settings.computerUse[setting] ?? true)
   const [error, setError] = useState<string | null>(null)
+  if (readOnly) return <ComputerBooleanPill value={checked} />
   return (
     <>
       <ControlError error={error} />
@@ -216,7 +228,7 @@ export function ComputerSwitch({
         checked={checked}
         onChange={(on) => {
           setError(null)
-          useSettingsStore
+          useScopedSettings
             .getState()
             .update({ computerUse: { [setting]: on } })
             .catch((e: unknown) => setError(errorMessage(e)))
@@ -296,15 +308,7 @@ export function AllowedAppRow({ app, onRemove }: { app: ComputerApp; onRemove?: 
 
 /** Loading placeholder while waiting for host capabilities. */
 export function ComputerPending() {
-  return (
-    <div className="ui-sg-card k-pending">
-      <div className="ui-sg-row">
-        <Thing mark={<Skel width={24} className="k-skel--mark" />} name={<Skel width={160} />}>
-          <Skel width={220} />
-        </Thing>
-      </div>
-    </div>
-  )
+  return <PendingCard />
 }
 
 /** Shown on paired devices when a host lacks computer use (daemon) or is an older version. */
@@ -393,7 +397,7 @@ export function StopShortcut({
   }
   const save = (next: string) => {
     setError(null)
-    useSettingsStore
+    useScopedSettings
       .getState()
       .update({ computerUse: { stopShortcut: next === fallback ? '' : next } })
       .catch((e: unknown) => setError(errorMessage(e)))
@@ -425,7 +429,7 @@ export function StopShortcut({
           error ??
           (hint
             ? t(
-                platform === 'darwin'
+                targetPlatform === 'darwin'
                   ? 'computer.stopShortcut.invalidMac'
                   : 'computer.stopShortcut.invalid',
               )
@@ -462,7 +466,7 @@ export function StopShortcut({
             </span>
           ) : (
             <KbdGroup>
-              {acceleratorKeys(shortcut, platform).map((key, index) => (
+              {acceleratorKeys(shortcut, targetPlatform).map((key, index) => (
                 <Kbd key={index}>{key}</Kbd>
               ))}
             </KbdGroup>

@@ -2,9 +2,9 @@
 // its `network:<domain>` permissions name, over https on the default port, with no redirect
 // followed and no address on this computer or a private network, so what the plugin was granted
 // is all it can reach. Direct connections filter resolved addresses through `publicLookup`;
-// proxied connections honor Settings › Advanced or environment proxy variables (and `NO_PROXY`)
-// via Node.js's proxy agent while still rejecting loopback, private IP, and local/internal hosts
-// before tunneling.
+// proxied connections honor Settings › Advanced, environment proxy variables (`HTTP_PROXY`,
+// `HTTPS_PROXY`, `ALL_PROXY`, `NO_PROXY`), or the OS system proxy (HTTP, HTTPS, or SOCKS5) while
+// still rejecting loopback, private IP, and local/internal hosts before tunneling.
 
 import dns from 'node:dns'
 import http from 'node:http'
@@ -14,7 +14,15 @@ import type { Platform } from '@shared/platform'
 import { customUrlOrigin } from '@shared/plugin-bot-channels'
 import { domainCovers } from '@shared/plugins'
 import type { Env } from '../find-command'
-import { proxyEnvFor } from '../proxy-fetch'
+import { t } from '../i18n'
+import {
+  createProxyAgent,
+  redactCredentialsInText,
+  redactProxyUrl,
+  resolveProxyForUrl,
+  type ResolvedProxy,
+  type SystemProxyResolver,
+} from '../proxy-resolve'
 import { grantedDomains, type PluginApiCall } from './call'
 
 export const FETCH_URL_CHARS = 2048
@@ -54,6 +62,16 @@ const PRIVATE_HOST_SUFFIXES = [
   'ip6.arpa',
 ] as const
 
+const DIRECT_UNREACHABLE_CODES = new Set([
+  'ENOTFOUND',
+  'EAI_AGAIN',
+  'ECONNREFUSED',
+  'ECONNRESET',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+  'EPIPE',
+])
+
 export interface HttpRequest {
   url: URL
   method: string
@@ -72,14 +90,37 @@ export interface HttpResponse {
 
 export type HttpTransport = (request: HttpRequest) => Promise<HttpResponse>
 
+export interface BinaryHttpRequest {
+  url: URL
+  headers: Record<string, string>
+  maxBytes: number
+  /** When true, resolves with the first `maxBytes` prefix instead of rejecting larger responses. */
+  truncate?: boolean
+  signal: AbortSignal
+}
+
+export interface BinaryHttpResponse {
+  status: number
+  /** Lowercase names; a header sent more than once is joined with ", ". */
+  headers: Record<string, string>
+  body: Buffer
+  truncated?: boolean
+}
+
+export type BinaryHttpTransport = (request: BinaryHttpRequest) => Promise<BinaryHttpResponse>
+
 export interface HttpsTransportOptions {
   /** Reads the agents' environment (Settings › Advanced proxy or shell env) at each request. */
   env?: () => Env
+  /** Resolves the OS system proxy when no env or custom proxy applies. */
+  resolveSystemProxy?: SystemProxyResolver
   platform?: Platform
   /** Overrides direct DNS resolution; `publicLookup()` by default. */
   lookup?: LookupFunction
   /** Extra CA certificates for TLS verification (used in tests with a local HTTPS server). */
   ca?: string | Buffer | Array<string | Buffer>
+  /** Also allow plain `http:` requests (still enforcing public DNS/IP checks). */
+  allowHttp?: boolean
 }
 
 // 198.18/15 is left out: proxy tools in fake-IP mode answer every name from it and route what
@@ -162,41 +203,124 @@ export function publicLookup(resolve: Resolve = dns.lookup): LookupFunction {
   }
 }
 
+/** Whether an abort/transport error came from a timeout rather than an explicit cancellation. */
+export function isTimeoutError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const name = (error as { name?: unknown }).name
+  if (name === 'TimeoutError') return true
+  const code = (error as NodeJS.ErrnoException).code
+  if (
+    code === 'ETIMEDOUT' ||
+    code === 'UND_ERR_CONNECT_TIMEOUT' ||
+    code === 'ERR_HTTP_SOCKET_TIMEOUT'
+  ) {
+    return true
+  }
+  const message = (error as { message?: unknown }).message
+  return (
+    typeof message === 'string' &&
+    /operation was aborted due to timeout|opening handshake has timed out|timed out/i.test(message)
+  )
+}
+
+function compactErrorDetail(error: unknown): string {
+  const code =
+    error && typeof error === 'object' ? (error as NodeJS.ErrnoException).code : undefined
+  const rawMessage = error instanceof Error ? error.message : String(error)
+  const sanitized = redactCredentialsInText(rawMessage).replace(/\s+/g, ' ').trim()
+  const base = sanitized || code || 'network error'
+  return base.length > 72 ? `${base.slice(0, 69)}...` : base
+}
+
 /**
- * Sends the request over https, through the agents' proxy when one applies (from Settings ›
- * Advanced or the environment) and directly to a public address otherwise, reading at most
- * `FETCH_RESPONSE_BYTES`.
+ * Turns low-level timeout and proxy/connection failures into concise, actionable, credential-free
+ * errors while preserving security rejections and explicit non-timeout aborts verbatim.
+ */
+export function formatPluginNetworkError(
+  error: unknown,
+  url: URL,
+  resolvedProxy: ResolvedProxy,
+): Error {
+  const host = url.hostname || url.host
+  if (isTimeoutError(error)) {
+    const message = resolvedProxy.url
+      ? t('plugins.network.timeoutProxy', { host, proxy: redactProxyUrl(resolvedProxy.url) })
+      : t('plugins.network.timeoutDirect', { host })
+    return new Error(message, { cause: error })
+  }
+
+  const code =
+    error && typeof error === 'object' ? (error as NodeJS.ErrnoException).code : undefined
+  if (resolvedProxy.url) {
+    const message = t('plugins.network.proxyFailed', {
+      host,
+      proxy: redactProxyUrl(resolvedProxy.url),
+      detail: compactErrorDetail(error),
+    })
+    return new Error(message, { cause: error })
+  }
+
+  if (code && DIRECT_UNREACHABLE_CODES.has(code)) {
+    const message = t('plugins.network.unreachable', {
+      host,
+      detail: compactErrorDetail(error),
+    })
+    return new Error(message, { cause: error })
+  }
+
+  return error instanceof Error ? error : new Error(String(error))
+}
+
+function abortReasonToError(reason: unknown, url: URL, resolvedProxy: ResolvedProxy): unknown {
+  if (isTimeoutError(reason)) return formatPluginNetworkError(reason, url, resolvedProxy)
+  return reason
+}
+
+async function resolveTransportProxy(
+  url: URL,
+  options: HttpsTransportOptions,
+  platform: Platform,
+): Promise<ResolvedProxy> {
+  const env = options.env ? options.env() : {}
+  if (!options.env && !options.resolveSystemProxy) {
+    return { url: null, source: 'direct' }
+  }
+  return resolveProxyForUrl(url, env, platform, options.resolveSystemProxy)
+}
+
+/**
+ * Sends the request over https, through the agents' proxy or OS system proxy when one applies
+ * and directly to a public address otherwise, reading at most `FETCH_RESPONSE_BYTES`.
  */
 export function createHttpsTransport(options: HttpsTransportOptions = {}): HttpTransport {
   const platform = options.platform ?? (process.platform as Platform)
   const lookup = options.lookup ?? publicLookup()
-  return (request) => {
+  return async (request) => {
     // Node.js skips `lookup` when connecting directly to an IP literal, so reject non-public IP
     // literals up front regardless of proxy settings.
     const hostAddress = normalizeHost(request.url.hostname).split('%', 1)[0]!
     if (isIP(hostAddress) !== 0 && !isPublicAddress(hostAddress)) {
-      return Promise.reject(
-        new Error(`${request.url.hostname} is on this computer or a private network`),
-      )
+      throw new Error(`${request.url.hostname} is on this computer or a private network`)
     }
-    const proxyEnv = options.env ? proxyEnvFor(request.url, options.env(), platform) : null
     // Huli: a reserved local name is refused for direct connections too, since a system proxy that
     // answers every name with a fake address of its own (a fake-ip TUN) passes `publicLookup`.
     if (!isPublicHost(request.url.hostname)) {
-      return Promise.reject(
-        new Error(`${request.url.hostname} is on this computer or a private network`),
-      )
+      throw new Error(`${request.url.hostname} is on this computer or a private network`)
     }
     if (request.signal.aborted) {
-      return Promise.reject(request.signal.reason)
+      throw abortReasonToError(request.signal.reason, request.url, { url: null, source: 'direct' })
+    }
+    const resolvedProxy = await resolveTransportProxy(request.url, options, platform)
+    if (request.signal.aborted) {
+      throw abortReasonToError(request.signal.reason, request.url, resolvedProxy)
     }
     return new Promise((resolve, reject) => {
       let settled = false
-      // Node.js's https.Agent({ proxyEnv }) honors NO_PROXY per request: proxied targets tunnel
-      // through the proxy (which resolves the target name, while connecting to the proxy itself
-      // without our `lookup`), and bypassed targets fall back to a direct TLS connection using
-      // `lookup` (so `publicLookup` still blocks loopback and private-network resolutions).
-      const agent = proxyEnv ? new https.Agent({ proxyEnv, keepAlive: false }) : false
+      const agent = resolvedProxy.url
+        ? createProxyAgent(resolvedProxy.url, true, {
+            ...(options.ca !== undefined ? { ca: options.ca } : {}),
+          })
+        : false
       const finish = (callback: () => void): void => {
         if (settled) return
         settled = true
@@ -207,14 +331,14 @@ export function createHttpsTransport(options: HttpsTransportOptions = {}): HttpT
       const onAbort = (): void => {
         const reason = request.signal.reason
         outgoing.destroy(reason instanceof Error ? reason : undefined)
-        finish(() => reject(reason))
+        finish(() => reject(abortReasonToError(reason, request.url, resolvedProxy)))
       }
       const outgoing = https.request(
         request.url,
         {
           method: request.method,
           headers: request.headers,
-          lookup,
+          ...(agent ? {} : { lookup }),
           agent,
           signal: request.signal,
           ...(options.ca !== undefined ? { ca: options.ca } : {}),
@@ -241,7 +365,9 @@ export function createHttpsTransport(options: HttpsTransportOptions = {}): HttpT
             if (size > FETCH_RESPONSE_BYTES) return tooLarge()
             chunks.push(chunk)
           })
-          response.on('error', (error) => finish(() => reject(error)))
+          response.on('error', (error) =>
+            finish(() => reject(formatPluginNetworkError(error, request.url, resolvedProxy))),
+          )
           response.on('end', () => {
             const headers: Record<string, string> = {}
             for (const [name, value] of Object.entries(response.headers)) {
@@ -260,7 +386,14 @@ export function createHttpsTransport(options: HttpsTransportOptions = {}): HttpT
         },
       )
       request.signal.addEventListener('abort', onAbort, { once: true })
-      outgoing.on('error', (error) => finish(() => reject(error)))
+      outgoing.on('error', (error) =>
+        finish(() => {
+          if (request.signal.aborted) {
+            return reject(abortReasonToError(request.signal.reason, request.url, resolvedProxy))
+          }
+          reject(formatPluginNetworkError(error, request.url, resolvedProxy))
+        }),
+      )
       outgoing.end(request.body ?? undefined)
     })
   }
@@ -275,18 +408,21 @@ export const httpsTransport: HttpTransport = createHttpsTransport()
  */
 export function createCustomHttpTransport(options: HttpsTransportOptions = {}): HttpTransport {
   const platform = options.platform ?? (process.platform as Platform)
-  return (request) => {
+  return async (request) => {
     if (request.signal.aborted) {
-      return Promise.reject(request.signal.reason)
+      throw abortReasonToError(request.signal.reason, request.url, { url: null, source: 'direct' })
     }
     const isHttps = request.url.protocol === 'https:'
-    const proxyEnv = options.env ? proxyEnvFor(request.url, options.env(), platform) : null
+    const resolvedProxy = await resolveTransportProxy(request.url, options, platform)
+    if (request.signal.aborted) {
+      throw abortReasonToError(request.signal.reason, request.url, resolvedProxy)
+    }
     return new Promise((resolve, reject) => {
       let settled = false
-      const agent = proxyEnv
-        ? isHttps
-          ? new https.Agent({ proxyEnv, keepAlive: false })
-          : new http.Agent({ proxyEnv, keepAlive: false })
+      const agent = resolvedProxy.url
+        ? createProxyAgent(resolvedProxy.url, isHttps, {
+            ...(options.ca !== undefined ? { ca: options.ca } : {}),
+          })
         : false
       const finish = (callback: () => void): void => {
         if (settled) return
@@ -298,7 +434,7 @@ export function createCustomHttpTransport(options: HttpsTransportOptions = {}): 
       const onAbort = (): void => {
         const reason = request.signal.reason
         outgoing.destroy(reason instanceof Error ? reason : undefined)
-        finish(() => reject(reason))
+        finish(() => reject(abortReasonToError(reason, request.url, resolvedProxy)))
       }
       const handleResponse = (response: http.IncomingMessage): void => {
         const chunks: Buffer[] = []
@@ -322,7 +458,9 @@ export function createCustomHttpTransport(options: HttpsTransportOptions = {}): 
           if (size > FETCH_RESPONSE_BYTES) return tooLarge()
           chunks.push(chunk)
         })
-        response.on('error', (error) => finish(() => reject(error)))
+        response.on('error', (error) =>
+          finish(() => reject(formatPluginNetworkError(error, request.url, resolvedProxy))),
+        )
         response.on('end', () => {
           const headers: Record<string, string> = {}
           for (const [name, value] of Object.entries(response.headers)) {
@@ -362,13 +500,296 @@ export function createCustomHttpTransport(options: HttpsTransportOptions = {}): 
             handleResponse,
           )
       request.signal.addEventListener('abort', onAbort, { once: true })
-      outgoing.on('error', (error) => finish(() => reject(error)))
+      outgoing.on('error', (error) =>
+        finish(() => {
+          if (request.signal.aborted) {
+            return reject(abortReasonToError(request.signal.reason, request.url, resolvedProxy))
+          }
+          reject(formatPluginNetworkError(error, request.url, resolvedProxy))
+        }),
+      )
       outgoing.end(request.body ?? undefined)
     })
   }
 }
 
 export const customHttpTransport: HttpTransport = createCustomHttpTransport()
+
+/**
+ * Sends a GET request over https (or http when `allowHttp` is true) to a public address, honoring
+ * proxy settings and reading at most `request.maxBytes` raw bytes.
+ */
+export function createBinaryHttpsTransport(
+  options: HttpsTransportOptions = {},
+): BinaryHttpTransport {
+  const platform = options.platform ?? (process.platform as Platform)
+  const lookup = options.lookup ?? publicLookup()
+  const allowHttp = options.allowHttp === true
+  return async (request) => {
+    const isHttps = request.url.protocol === 'https:'
+    if (!isHttps && !(allowHttp && request.url.protocol === 'http:')) {
+      throw new Error(`Protocol ${request.url.protocol} is not allowed`)
+    }
+    const hostAddress = normalizeHost(request.url.hostname).split('%', 1)[0]!
+    if (isIP(hostAddress) !== 0 && !isPublicAddress(hostAddress)) {
+      throw new Error(`${request.url.hostname} is on this computer or a private network`)
+    }
+    if (request.signal.aborted) {
+      throw abortReasonToError(request.signal.reason, request.url, { url: null, source: 'direct' })
+    }
+    // Huli: a reserved local name is refused for direct connections too, as `createHttpsTransport`
+    // refuses it.
+    if (!isPublicHost(request.url.hostname)) {
+      throw new Error(`${request.url.hostname} is on this computer or a private network`)
+    }
+    const resolvedProxy = await resolveTransportProxy(request.url, options, platform)
+    if (request.signal.aborted) {
+      throw abortReasonToError(request.signal.reason, request.url, resolvedProxy)
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false
+      const agent = resolvedProxy.url
+        ? createProxyAgent(resolvedProxy.url, isHttps, {
+            ...(options.ca !== undefined ? { ca: options.ca } : {}),
+          })
+        : false
+      const finish = (callback: () => void): void => {
+        if (settled) return
+        settled = true
+        request.signal.removeEventListener('abort', onAbort)
+        if (agent) agent.destroy()
+        callback()
+      }
+      const onAbort = (): void => {
+        const reason = request.signal.reason
+        outgoing.destroy(reason instanceof Error ? reason : undefined)
+        finish(() => reject(abortReasonToError(reason, request.url, resolvedProxy)))
+      }
+      const handleResponse = (response: http.IncomingMessage): void => {
+        const chunks: Buffer[] = []
+        let size = 0
+        const headersMap = (): Record<string, string> => {
+          const headers: Record<string, string> = {}
+          for (const [name, value] of Object.entries(response.headers)) {
+            if (value !== undefined) {
+              headers[name] = Array.isArray(value) ? value.join(', ') : value
+            }
+          }
+          return headers
+        }
+        const tooLarge = (): void => {
+          response.destroy()
+          finish(() =>
+            reject(
+              new Error(`The response is larger than ${Math.ceil(request.maxBytes / 1024)} KB`),
+            ),
+          )
+        }
+        const finishPrefix = (): void => {
+          response.destroy()
+          finish(() =>
+            resolve({
+              status: response.statusCode ?? 0,
+              headers: headersMap(),
+              body: Buffer.concat(chunks).subarray(0, request.maxBytes),
+              truncated: true,
+            }),
+          )
+        }
+        if (!request.truncate && Number(response.headers['content-length']) > request.maxBytes) {
+          return tooLarge()
+        }
+        response.on('data', (chunk: Buffer) => {
+          size += chunk.length
+          if (size > request.maxBytes) {
+            if (request.truncate) {
+              chunks.push(chunk)
+              return finishPrefix()
+            }
+            return tooLarge()
+          }
+          chunks.push(chunk)
+        })
+        response.on('error', (error) =>
+          finish(() => reject(formatPluginNetworkError(error, request.url, resolvedProxy))),
+        )
+        response.on('end', () => {
+          finish(() =>
+            resolve({
+              status: response.statusCode ?? 0,
+              headers: headersMap(),
+              body: Buffer.concat(chunks),
+            }),
+          )
+        })
+      }
+      const outgoing = isHttps
+        ? https.request(
+            request.url,
+            {
+              method: 'GET',
+              headers: request.headers,
+              ...(agent ? {} : { lookup }),
+              agent,
+              signal: request.signal,
+              ...(options.ca !== undefined ? { ca: options.ca } : {}),
+            },
+            handleResponse,
+          )
+        : http.request(
+            request.url,
+            {
+              method: 'GET',
+              headers: request.headers,
+              ...(agent ? {} : { lookup }),
+              agent,
+              signal: request.signal,
+            },
+            handleResponse,
+          )
+      request.signal.addEventListener('abort', onAbort, { once: true })
+      outgoing.on('error', (error) =>
+        finish(() => {
+          if (request.signal.aborted) {
+            return reject(abortReasonToError(request.signal.reason, request.url, resolvedProxy))
+          }
+          reject(formatPluginNetworkError(error, request.url, resolvedProxy))
+        }),
+      )
+      outgoing.end()
+    })
+  }
+}
+
+/** Binary GET transport for user-configured `network.custom` origins. */
+export function createCustomBinaryTransport(
+  options: HttpsTransportOptions = {},
+): BinaryHttpTransport {
+  const platform = options.platform ?? (process.platform as Platform)
+  return async (request) => {
+    if (request.signal.aborted) {
+      throw abortReasonToError(request.signal.reason, request.url, { url: null, source: 'direct' })
+    }
+    const isHttps = request.url.protocol === 'https:'
+    if (!isHttps && request.url.protocol !== 'http:') {
+      throw new Error(`Protocol ${request.url.protocol} is not allowed`)
+    }
+    const resolvedProxy = await resolveTransportProxy(request.url, options, platform)
+    if (request.signal.aborted) {
+      throw abortReasonToError(request.signal.reason, request.url, resolvedProxy)
+    }
+    return new Promise((resolve, reject) => {
+      let settled = false
+      const agent = resolvedProxy.url
+        ? createProxyAgent(resolvedProxy.url, isHttps, {
+            ...(options.ca !== undefined ? { ca: options.ca } : {}),
+          })
+        : false
+      const finish = (callback: () => void): void => {
+        if (settled) return
+        settled = true
+        request.signal.removeEventListener('abort', onAbort)
+        if (agent) agent.destroy()
+        callback()
+      }
+      const onAbort = (): void => {
+        const reason = request.signal.reason
+        outgoing.destroy(reason instanceof Error ? reason : undefined)
+        finish(() => reject(abortReasonToError(reason, request.url, resolvedProxy)))
+      }
+      const handleResponse = (response: http.IncomingMessage): void => {
+        const chunks: Buffer[] = []
+        let size = 0
+        const headersMap = (): Record<string, string> => {
+          const headers: Record<string, string> = {}
+          for (const [name, value] of Object.entries(response.headers)) {
+            if (value !== undefined) {
+              headers[name] = Array.isArray(value) ? value.join(', ') : value
+            }
+          }
+          return headers
+        }
+        const tooLarge = (): void => {
+          response.destroy()
+          finish(() =>
+            reject(
+              new Error(`The response is larger than ${Math.ceil(request.maxBytes / 1024)} KB`),
+            ),
+          )
+        }
+        const finishPrefix = (): void => {
+          response.destroy()
+          finish(() =>
+            resolve({
+              status: response.statusCode ?? 0,
+              headers: headersMap(),
+              body: Buffer.concat(chunks).subarray(0, request.maxBytes),
+              truncated: true,
+            }),
+          )
+        }
+        if (!request.truncate && Number(response.headers['content-length']) > request.maxBytes) {
+          return tooLarge()
+        }
+        response.on('data', (chunk: Buffer) => {
+          size += chunk.length
+          if (size > request.maxBytes) {
+            if (request.truncate) {
+              chunks.push(chunk)
+              return finishPrefix()
+            }
+            return tooLarge()
+          }
+          chunks.push(chunk)
+        })
+        response.on('error', (error) =>
+          finish(() => reject(formatPluginNetworkError(error, request.url, resolvedProxy))),
+        )
+        response.on('end', () => {
+          finish(() =>
+            resolve({
+              status: response.statusCode ?? 0,
+              headers: headersMap(),
+              body: Buffer.concat(chunks),
+            }),
+          )
+        })
+      }
+      const outgoing = isHttps
+        ? https.request(
+            request.url,
+            {
+              method: 'GET',
+              headers: request.headers,
+              agent,
+              signal: request.signal,
+              ...(options.ca !== undefined ? { ca: options.ca } : {}),
+            },
+            handleResponse,
+          )
+        : http.request(
+            request.url,
+            {
+              method: 'GET',
+              headers: request.headers,
+              agent,
+              signal: request.signal,
+            },
+            handleResponse,
+          )
+      request.signal.addEventListener('abort', onAbort, { once: true })
+      outgoing.on('error', (error) =>
+        finish(() => {
+          if (request.signal.aborted) {
+            return reject(abortReasonToError(request.signal.reason, request.url, resolvedProxy))
+          }
+          reject(formatPluginNetworkError(error, request.url, resolvedProxy))
+        }),
+      )
+      outgoing.end()
+    })
+  }
+}
 
 /** Checks whether a URL is authorized by the plugin's `network:<domain>` or `network.custom` grants. */
 export function checkPluginNetworkTarget(

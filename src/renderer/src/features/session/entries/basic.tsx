@@ -18,7 +18,7 @@ import { Trans, useTranslation } from 'react-i18next'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
 import { parseReplyRunNotice } from '@shared/terminal-agent'
-import { textStep } from '@shared/thread'
+import { parseAgyInlineWarning, sessionReportFrom, textStep } from '@shared/thread'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
 import { toast } from '@renderer/components/ui/toast'
@@ -36,8 +36,10 @@ import { RefusalEnd } from './refusal-end'
 import { useEntry as useFeatureEntry } from '@renderer/lib/features'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
+import { useFindRevealNonce } from '@renderer/stores/find'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { ConfirmedLink } from '../link-confirm'
 import { Markdown } from '../markdown'
@@ -60,7 +62,7 @@ import { UserActions } from './message-actions'
 import { ReplyRunChip } from './reply-run-chip'
 import { GenUiActionRow } from '../genui/genui-action-row'
 import { SentCommandNote } from './sent-command'
-import { FromSessionCard, KettuCard, ReportLine } from './session-origin'
+import { FromBotCard, FromSessionCard, KettuCard, ReportLine } from './session-origin'
 import { DigestCard } from '@renderer/features/manager/digest-card'
 import { turnEndTagText } from './turn-end'
 import { TurnEndTag } from './turn-end-tag'
@@ -83,6 +85,7 @@ export const UserEntry = memo(function UserEntry({
   const end = useEntry(sessionId, endId ?? '', 'turn_end')
   const animation = useEntryAnimation(sessionId, entryId)
   const routine = useSessionsStore((s) => s.byId[sessionId]?.routine ?? null)
+  const summary = useSessionsStore((s) => s.byId[sessionId])
   // The prompt of a routine's run is the thread's very first entry, once its first page is here.
   const first = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
@@ -98,15 +101,26 @@ export const UserEntry = memo(function UserEntry({
   const runNotice = only?.type === 'text' ? parseReplyRunNotice(only.text) : null
   const genuiNotice = !runNotice && only?.type === 'text' ? parseGenUiActionNotice(only.text) : null
   // Kettu's report of a turn another session ended is an event, not a message.
-  if (entry.from?.ended) {
-    return <ReportLine from={entry.from} end={end} className={animation} />
+  const report = sessionReportFrom(entry)
+  if (report) {
+    return <ReportLine from={report} end={end} className={animation} />
   }
   // Huli: so is manager mode's report on its workers.
   if (entry.from?.digest) {
     return <DigestCard from={entry.from} content={entry.content} className={animation} />
   }
+  // Persisted Bot work prompts created before `from` was stamped still belong to the Bot, not the user.
+  const fallbackBot =
+    !entry.from && !entry.kettu && summary?.origin === 'bot_work' && summary.bot
+      ? {
+          id: summary.bot.botId,
+          name: summary.bot.botName ?? summary.bot.botHandle ?? summary.bot.botId,
+          level: 'commands' as const,
+        }
+      : null
+  const agentSide = Boolean(entry.from || entry.kettu || fallbackBot)
   return (
-    <div className={cn('ks-user', (entry.from || entry.kettu) && 'ks-user--agent', animation)}>
+    <div className={cn('ks-user', agentSide && 'ks-user--agent', animation)}>
       {attachments.length > 0 && (
         <div className="flex w-full justify-end pb-1">
           <SentAttachments sessionId={sessionId} entryId={entryId} attachments={attachments} />
@@ -119,6 +133,10 @@ export const UserEntry = memo(function UserEntry({
           <FromSessionCard from={entry.from}>
             <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
           </FromSessionCard>
+        ) : fallbackBot ? (
+          <FromBotCard bot={fallbackBot}>
+            <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
+          </FromBotCard>
         ) : entry.kettu ? (
           <KettuCard>
             <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
@@ -134,7 +152,7 @@ export const UserEntry = memo(function UserEntry({
             )}
           </div>
         ))}
-      {command && !entry.from && !entry.kettu && <SentCommandNote command={command} />}
+      {command && !agentSide && <SentCommandNote command={command} />}
       {entry.attached?.map((attached) => (
         <AttachedNote key={attached.pluginId} attached={attached} />
       ))}
@@ -211,6 +229,19 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   const [wrote, setWrote] = useState(writing)
   if (writing && !wrote) setWrote(true)
   if (!entry) return null
+  // Legacy threads recorded before host-side interception kept agy's inline warnings as agent text.
+  const inlineWarning =
+    entry.attachments.length === 0 ? parseAgyInlineWarning(entry.markdown) : null
+  if (inlineWarning) {
+    return (
+      <Alert variant="error" className={cn('ks-notice', animation)} data-entry-id={entryId}>
+        <HugeiconsIcon icon={AlertCircleIcon} strokeWidth={1.9} aria-hidden />
+        <AlertTitle data-selectable="" data-search-body="">
+          {inlineWarning}
+        </AlertTitle>
+      </Alert>
+    )
+  }
   const writingLabel = t('thread.phase.writing', { count: 1 })
   return (
     <div
@@ -224,6 +255,7 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
         answer=""
         streaming={streaming}
         glideHeight={false}
+        // Written, the hidden dots stop instead of looping on (Huli: and while its host is away).
         mark={wrote && <TurnDots phase="writing" still={!streaming} />}
         // Keep the localized writing text while the label fades out so AIAnswer never flashes its
         // English "Answer" fallback, and leave settled replies loaded from history unlabeled.
@@ -270,6 +302,8 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
 export const ThoughtEntry = memo(function ThoughtEntry({ sessionId, entryId }: EntryProps) {
   const entry = useEntry(sessionId, entryId, 'thought')
   const animation = useEntryAnimation(sessionId, entryId)
+  const thoughtExpand = useSettingsStore((s) => s.settings.thread.thoughtExpand)
+  const revealNonce = useFindRevealNonce(sessionId, entryId)
   if (!entry) return null
   return (
     <ThoughtSummaryView
@@ -279,6 +313,9 @@ export const ThoughtEntry = memo(function ThoughtEntry({ sessionId, entryId }: E
       step={textStep(entry)}
       streaming={entry.streaming}
       maxHeight={90}
+      defaultOpen={thoughtExpand === 'expanded'}
+      resetKey={thoughtExpand}
+      forceOpenNonce={revealNonce}
       className={animation}
     />
   )

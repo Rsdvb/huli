@@ -1,20 +1,26 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { SessionSummary } from '@shared/agent-host'
+import type { Project, SessionSummary } from '@shared/agent-host'
 import type { BotRequest } from '@shared/bots'
 import { countBotHistoricalSessions } from './bots'
 import {
   archivedBotMainSessions,
   archivedSessions,
+  groupSessionTree,
   hasNoProjectSessions,
   localHarnessCounts,
   needsYouSummaries,
   needsYouTree,
   pinnedSummaries,
   pinnedTree,
+  projectGroupSummaries,
+  projectSessionTree,
   projectSummaries,
+  reorderRowIds,
   sessionTree,
   sidebarTabStop,
+  sortedSidebarRows,
   useSessionsStore,
+  visibleOrder,
 } from './sessions'
 
 // Huli: the store reads Settings > Features, whose store needs a window; every feature is on here.
@@ -420,5 +426,211 @@ describe('sessions store indexing and deduplication', () => {
     useSessionsStore.getState().remove('s2')
     settleAfterEvent(false)
     expect(useSessionsStore.getState().byId).toEqual({})
+  })
+})
+
+describe('groupSessionTree', () => {
+  // Huli: a project's `folders` are its further folders alone, each with its name and state.
+  const project = (path: string, folders?: string[]): Project => ({
+    path,
+    name: path,
+    missing: false,
+    lastOpenedAt: 0,
+    ...(folders ? { folders: folders.map((at) => ({ path: at, name: at, missing: false })) } : {}),
+  })
+  const sessions = [
+    makeSummary('root', { updatedAt: 5 }),
+    makeSummary('child-b', { parentId: 'root', createdAt: 3 }),
+    makeSummary('child-a', { parentId: 'root', createdAt: 2 }),
+    makeSummary('agent', { parentId: 'root', origin: 'subagent', permissionCount: 2 }),
+    makeSummary('agent-child', { parentId: 'agent', createdAt: 4, status: 'running' }),
+    makeSummary('tie-1', { updatedAt: 3 }),
+    makeSummary('tie-2', { updatedAt: 3 }),
+    makeSummary('pinned', { pinnedAt: 1 }),
+    makeSummary('archived', { archivedAt: 1 }),
+    makeSummary('orphan', { parentId: 'elsewhere', updatedAt: 2 }),
+    makeSummary('elsewhere', { projectPath: '/proj/b' }),
+    makeSummary('extra', { projectPath: '/proj/a-extra', updatedAt: 9 }),
+    makeSummary('owned', { projectPath: '/proj/gone', projectOwner: '/proj/a', updatedAt: 7 }),
+    makeSummary('scratch-1', { projectPath: '/tmp/s1', scratch: true, updatedAt: 4 }),
+    makeSummary('scratch-2', { projectPath: '/tmp/s2', scratch: true, parentId: 'scratch-1' }),
+  ]
+  const byId = Object.fromEntries(sessions.map((s) => [s.id, s]))
+  const asRecord = (list: SessionSummary[]) => Object.fromEntries(list.map((s) => [s.id, s]))
+
+  it('gives the tree of a record of just the group sessions', () => {
+    const withoutOwned = asRecord(sessions.filter((s) => s.id !== 'owned'))
+    const multi = project('/proj/a', ['/proj/a-extra'])
+    const cases: [Record<string, SessionSummary>, Project | null, Project[]][] = [
+      [withoutOwned, project('/proj/a'), [project('/proj/a'), project('/proj/b')]],
+      [byId, project('/proj/a'), [project('/proj/a'), project('/proj/b')]],
+      [byId, multi, [multi]],
+      [byId, null, []],
+    ]
+    for (const [record, group, all] of cases) {
+      const list = projectGroupSummaries(record, group, null, all)
+      const expected = group
+        ? projectSessionTree(asRecord(list), group, all)
+        : sessionTree(asRecord(list), null, null)
+      expect(expected.length).toBeGreaterThan(0)
+      expect(groupSessionTree(list, group, null, all)).toEqual(expected)
+    }
+  })
+
+  it('keeps the sessions of another project group out', () => {
+    const list = projectGroupSummaries(byId, project('/proj/b'), null, [])
+    const tree = groupSessionTree(list, project('/proj/b'), null, [])
+    expect(tree.map((node) => node.summary.id)).toEqual(['elsewhere'])
+  })
+})
+
+describe('session sorting and reordering', () => {
+  const sA = makeSummary('s-a', { title: 'Beta', createdAt: 100, updatedAt: 500 })
+  const sB = makeSummary('s-b', { title: 'Alpha', createdAt: 300, updatedAt: 200 })
+  const sC = makeSummary('s-c', { title: 'Gamma', createdAt: 200, updatedAt: 400 })
+  const sNew = makeSummary('s-new', { title: 'Delta', createdAt: 900, updatedAt: 900 })
+  const byId = Object.fromEntries([sA, sB, sC].map((s) => [s.id, s]))
+  const nodes = sessionTree(byId, '/proj/a')
+
+  it('sorts rows by activity, created date, and natural name', () => {
+    expect(sortedSidebarRows(nodes, [], 'activity').map((r) => r.id)).toEqual(['s-a', 's-c', 's-b'])
+    expect(sortedSidebarRows(nodes, [], 'created').map((r) => r.id)).toEqual(['s-b', 's-c', 's-a'])
+    expect(sortedSidebarRows(nodes, [], 'name', undefined, 'top', 'en').map((r) => r.id)).toEqual([
+      's-b',
+      's-a',
+      's-c',
+    ])
+  })
+
+  it('keeps custom order stable on activity updates and places new sessions at the top for projects', () => {
+    const customOrder = ['s-c', 's-b', 's-a']
+    const updatedById = {
+      ...byId,
+      's-a': { ...sA, updatedAt: 9999 },
+      's-new': sNew,
+    }
+    const updatedNodes = sessionTree(updatedById, '/proj/a')
+    expect(
+      sortedSidebarRows(updatedNodes, [], 'custom', customOrder, 'top').map((r) => r.id),
+    ).toEqual(['s-new', 's-c', 's-b', 's-a'])
+  })
+
+  it('appends newly pinned rows at the bottom when the Pinned group uses custom sort', () => {
+    const p1 = makeSummary('p1', { pinnedAt: 10, updatedAt: 50 })
+    const p2 = makeSummary('p2', { pinnedAt: 20, updatedAt: 90 })
+    const p3 = makeSummary('p3', { pinnedAt: 30, updatedAt: 10 })
+    const pinNodes = pinnedTree({ p1, p2, p3 })
+    expect(
+      sortedSidebarRows(pinNodes, [], 'custom', ['p2', 'p1'], 'bottom').map((r) => r.id),
+    ).toEqual(['p2', 'p1', 'p3'])
+  })
+
+  it('computes reordered IDs and rejects invalid or no-op moves', () => {
+    expect(reorderRowIds(['a', 'b', 'c'], 'c', 'a', 'before')).toEqual(['c', 'a', 'b'])
+    expect(reorderRowIds(['a', 'b', 'c'], 'a', 'b', 'after')).toEqual(['b', 'a', 'c'])
+    expect(reorderRowIds(['a', 'b', 'c'], 'a', 'b', 'before')).toBeNull()
+    expect(reorderRowIds(['a', 'b', 'c'], 'b', 'a', 'after')).toBeNull()
+    expect(reorderRowIds(['a', 'b', 'c'], 'a', 'a', 'before')).toBeNull()
+    expect(reorderRowIds(['a', 'b', 'c'], 'missing', 'a', 'before')).toBeNull()
+  })
+
+  it('reflects project, No project, and Pinned sort modes in visibleOrder', () => {
+    const p1 = makeSummary('p1', { pinnedAt: 10, updatedAt: 100 })
+    const p2 = makeSummary('p2', { pinnedAt: 20, updatedAt: 300 })
+    const np1 = makeSummary('np1', {
+      scratch: true,
+      projectPath: '/tmp/1',
+      createdAt: 10,
+      updatedAt: 500,
+    })
+    const np2 = makeSummary('np2', {
+      scratch: true,
+      projectPath: '/tmp/2',
+      createdAt: 99,
+      updatedAt: 100,
+    })
+    const allById = { ...byId, p1, p2, np1, np2 }
+    const proj: Project = {
+      path: '/proj/a',
+      name: 'a',
+      missing: false,
+      lastOpenedAt: 0,
+      sessionSort: 'custom',
+      sessionOrder: ['s-c', 's-a', 's-b'],
+    }
+    const order = visibleOrder(
+      { main: { kind: 'launch' }, collapsedProjects: {}, expandedParents: {} },
+      allById,
+      [proj],
+      {},
+      {
+        '': {
+          pinnedAt: null,
+          sessionSort: 'created',
+          pinnedSessionSort: 'custom',
+          pinnedSessionOrder: ['p2', 'p1'],
+        },
+      },
+    )
+    expect(order).toEqual(['p2', 'p1', 'np2', 'np1', 's-c', 's-a', 's-b'])
+  })
+
+  it('orders pinned projects and their sessions according to pinnedProjectOrder', () => {
+    const sA = makeSummary('sa', { projectPath: '/proj/a', updatedAt: 100 })
+    const sB = makeSummary('sb', { projectPath: '/proj/b', updatedAt: 200 })
+    const sC = makeSummary('sc', { projectPath: '/proj/c', updatedAt: 300 })
+    const projA: Project = {
+      path: '/proj/a',
+      name: 'a',
+      missing: false,
+      lastOpenedAt: 0,
+      pinnedAt: 10,
+    }
+    const projB: Project = {
+      path: '/proj/b',
+      name: 'b',
+      missing: false,
+      lastOpenedAt: 0,
+      pinnedAt: 20,
+    }
+    const projC: Project = {
+      path: '/proj/c',
+      name: 'c',
+      missing: false,
+      lastOpenedAt: 0,
+      pinnedAt: 30,
+    }
+    const order = visibleOrder(
+      { main: { kind: 'launch' }, collapsedProjects: {}, expandedParents: {} },
+      { sa: sA, sb: sB, sc: sC },
+      [projA, projB, projC],
+      {},
+      {
+        '': {
+          pinnedAt: null,
+          pinnedProjectOrder: ['/proj/b', '/proj/a'],
+        },
+      },
+    )
+    expect(order).toEqual(['sb', 'sa', 'sc'])
+  })
+
+  it('tracks regeneratingTitles per session and clears entries on remove (#3827)', () => {
+    useSessionsStore.setState({ byId: { s1: makeSummary('s1') }, regeneratingTitles: {} })
+    const store = useSessionsStore.getState()
+    store.setRegeneratingTitle('s1', true)
+    expect(useSessionsStore.getState().regeneratingTitles).toEqual({ s1: true })
+
+    // No-op when setting the same state keeps reference stability.
+    const refBefore = useSessionsStore.getState().regeneratingTitles
+    store.setRegeneratingTitle('s1', true)
+    expect(useSessionsStore.getState().regeneratingTitles).toBe(refBefore)
+
+    store.remove('s1')
+    expect(useSessionsStore.getState().regeneratingTitles).toEqual({})
+
+    store.setRegeneratingTitle('s2', true)
+    store.setRegeneratingTitle('s2', false)
+    expect(useSessionsStore.getState().regeneratingTitles).toEqual({})
   })
 })

@@ -194,6 +194,7 @@
     "title": "用量",
     "contextPercent": "上下文已使用 {{percent}}%",
     "contextPercentStale": "上次读取的上下文用量为 {{percent}}%，正在重试",
+    "contextPending": "上下文 · 等待下次回复",
     "shortWindow": {
       "five_hour": "5 小时",
       "seven_day": "每周",
@@ -241,6 +242,7 @@
     },
     "breakdown": {
       "loading": "正在读取上下文明细",
+      "pending": "正在等待下一次模型响应，完成后更新压缩后的上下文占比",
       "error": "无法获取上下文明细：{{error}}",
       "betweenTurns": "上下文明细仅在两轮对话之间显示",
       "stale": "本轮开始前读取",
@@ -338,6 +340,7 @@
       "explain": "输出的 tokens（含思考）除以它们到达这台电脑所用的时间。回复一次性到达时（经过某些代理，或智能体本身如此），时间从请求发出算起、含等待，速度前标「约」。"
     },
     "contextShort": "<word>上下文</word> {{percent}}%",
+    "contextPendingShort": "<word>上下文</word> —",
     "window": {
       "free": "剩余 {{n}}",
       "left": "仅剩 {{n}}",
@@ -372,6 +375,7 @@
       "tools_one": "{{count}} 个工具",
       "tools_other": "{{count}} 个工具",
       "perTurn": "每轮约 {{tokens}} token",
+      "perTurnShort": "~{{tokens}}/轮",
       "offHere": "这个会话里关了",
       "turnOn": "打开",
       "signIn": "登录",
@@ -493,6 +497,8 @@
     "loading": "正在列出项目文件…",
     "chooseProject": "选择一个项目后才能提及其中的文件",
     "files": "文件",
+    "filesDisambiguated": "文件 · 已为同名文件标亮差异目录",
+    "usedDisambiguated": "本会话用过 · 已为同名文件标亮差异目录",
     "browserTabs": "浏览器标签页",
     "folder": "文件夹",
     "keysMove": "↑↓ 移动",
@@ -539,7 +545,11 @@
     "folderSent": "智能体收到的是目录结构，而不是每个文件",
     "lines": "第 {{lines}} 行",
     "clickToOpen": "点击打开",
-    "backspaceRemoves": "{{key}} 移除"
+    "backspaceRemoves": "{{key}} 移除",
+    "quotedText": "引用原文",
+    "quotedTurn": "引用原文 · 第 {{turn}} 轮回复",
+    "clickToJump": "点击跳转原段",
+    "removeQuote": "移除引用"
   },
   "resize": {
     "label": "调整输入框高度"
@@ -571,7 +581,9 @@
     "attachedLabel": "已添加的产物",
     "remove": "移除 {{title}}",
     "open": "打开 {{title}}",
-    "sentLabel": "引用的产物"
+    "sentLabel": "引用的产物",
+    "dropToReference": "松手即可引用",
+    "otherHost": "只能引用这条消息要发去的那台电脑上的产物"
   },
   "browserAnnotations": {
     "label": "引用的页面元素",
@@ -637,8 +649,13 @@
     "includeContextHint": "发送前可审阅并自由编辑具体内容；未勾选时不会发送会话历史。",
     "contextLabel": "将发送的上下文（可编辑）",
     "contextPlaceholder": "补充远程智能体需要的背景信息…",
-    "permissionNotice": "目标电脑 {{host}} 会创建一个正常可见的新会话，并使用 {{host}} 自己的授权设置。当前会话的权限不会自动带过去。",
-    "fullAccessNotCarried": "当前会话处于完全访问模式，该权限不会带到目标电脑。",
+    "permissionLabel": "权限模式",
+    "permissionDefault": "目标电脑默认",
+    "permissionDefaultHint": "使用 {{host}} 上的默认权限设置",
+    "permissionFullAccess": "完全访问",
+    "permissionFullAccessHint": "自动放行所有操作，无需审批",
+    "worktreeLabel": "在独立 Git Worktree 中启动",
+    "worktreeHint": "在新分支中隔离修改，不影响主工作区。",
     "startFailed": "未能在目标电脑上启动派发会话",
     "cancel": "取消",
     "confirm": "确认并派发",

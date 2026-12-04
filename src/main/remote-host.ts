@@ -3,10 +3,13 @@
 // agent host, takes each other host's session on a port of its own, and relays a pairing's
 // progress to whoever opened Add device or Add host.
 
+import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { MessageChannelMain, type MessagePortMain } from 'electron'
+import type { DaemonDelegationMode } from '@shared/account-api'
 import type {
   AdminAnswer,
+  DelegateDaemonAnswer,
   HostToMain,
   MainToRemoteHost,
   RemoteHostStatus,
@@ -42,6 +45,7 @@ import {
   parseSshManageResult,
   type ClientRelayNodes,
   type HostPairingState,
+  type HostRelayRoute,
   type HostStatus,
   type SshAddress,
   type SshManageAction,
@@ -54,7 +58,7 @@ import {
   type JoinedDevice,
   type JoinedVia,
 } from '@shared/remote/host-admin'
-import type { DirectAddress } from '@shared/remote/protocol'
+import type { DirectAddress, WelcomeDaemonClientInfo } from '@shared/remote/protocol'
 import { isUploadRoute, type UploadRoute } from '@shared/remote/upload-progress'
 import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
 import { parseRelayRegionStatuses, parseRelayStatuses } from '@shared/remote/relay-host'
@@ -121,6 +125,8 @@ export interface RemoteHostDeps {
   deviceJoined?(device: JoinedDevice, via: JoinedVia): void
   /** A pairing is about to start: resolves once the relay's token was handed on, or none can be. */
   relayTokenReady?(): Promise<void>
+  /** An official relay refused the active credential (4401); parent refreshes if still current. */
+  relayUnauthorized?(token: string): void
   /** The key this computer connects to other hosts with, made on first use; rejects like it. */
   deviceKey(): Promise<RemoteIdentity>
   /** The system as this computer's hello names it, such as "macOS 26.1". */
@@ -148,6 +154,15 @@ export interface RemoteHostDeps {
   openDevicePort?(device: PortDevice): MessagePortMain | null
   /** Answers an owner's call beyond its sessions, which a device made through the remote host. */
   admin?(deviceId: unknown, method: unknown, params: unknown): Promise<AdminAnswer>
+  /** 以当前登录账号为未登录的 daemon 代签发独立凭证。 */
+  delegateDaemon?(
+    clientInfo: WelcomeDaemonClientInfo,
+    mode: DaemonDelegationMode,
+  ): Promise<DelegateDaemonAnswer>
+  /** 撤销已代签发但未成功挂载的 daemon 凭证。 */
+  revokeDaemon?(refreshToken: string): Promise<void>
+  /** 触发账号状态与设备额度刷新。 */
+  accountCheck?(): void
   /** The state or the report changed, for Settings and the tray. */
   changed?(): void
   /** The known hosts, their connections or the device key changed, for Settings › Hosts. */
@@ -758,10 +773,22 @@ export class RemoteHost {
     return this.host?.post({ type: 'remote-host:rename-on-host', id, name }) ?? false
   }
 
+  /** Sets or clears a local display name for a known host; false when it is not known. */
+  setHostDisplayName(id: string, name: string | null): boolean {
+    if (!this.hostList?.some((entry) => entry.id === id)) return false
+    return this.host?.post({ type: 'remote-host:host-display-name', id, name }) ?? false
+  }
+
   /** Sets the addresses a host is tried at; false when it is not known. */
   setHostAddresses(id: string, addresses: DirectAddress[]): boolean {
     if (!this.hostList?.some((entry) => entry.id === id)) return false
     return this.host?.post({ type: 'remote-host:host-addresses', id, addresses }) ?? false
+  }
+
+  /** Sets the per-host relay route preference ('auto', 'own', or 'official'); false when unknown. */
+  setHostRelayRoute(id: string, route: HostRelayRoute): boolean {
+    if (!this.hostList?.some((entry) => entry.id === id)) return false
+    return this.host?.post({ type: 'remote-host:host-relay-route', id, route }) ?? false
   }
 
   /**
@@ -1041,6 +1068,7 @@ export class RemoteHost {
       platform: process.platform,
       locale: currentLocale(),
       hostName: this.deps.hostName(),
+      systemName: hostname(),
       ...(identity ? { privateKey: identity.privateKey } : {}),
       plainTextKey: identity?.plainText ?? false,
       direct: this.initDirect(),
@@ -1219,6 +1247,38 @@ export class RemoteHost {
     if (this.host === host) host.post({ type: 'remote-host:admin-result', requestId, ...answer })
   }
 
+  /** 响应 remote-host 的代签发 daemon 凭证请求。 */
+  private async answerDelegateDaemon(
+    host: UtilityHost<MainToRemoteHost, RemoteHostToMain>,
+    message: Extract<RemoteHostToMain, { type: 'remote-host:delegate-daemon' }>,
+  ): Promise<void> {
+    const { requestId, clientInfo, mode } = message
+    if (!Number.isSafeInteger(requestId)) return
+    const validMode = mode === 'new' || mode === 'existing'
+    const validInfo =
+      typeof clientInfo === 'object' &&
+      clientInfo !== null &&
+      clientInfo.kind === 'daemon' &&
+      typeof clientInfo.name === 'string' &&
+      clientInfo.name.length > 0 &&
+      typeof clientInfo.os === 'string' &&
+      clientInfo.os.length > 0 &&
+      typeof clientInfo.arch === 'string' &&
+      clientInfo.arch.length > 0 &&
+      (clientInfo.version === null || typeof clientInfo.version === 'string') &&
+      (clientInfo.user === undefined || typeof clientInfo.user === 'string')
+    const answer: DelegateDaemonAnswer =
+      validMode && validInfo && this.deps.delegateDaemon
+        ? await this.deps.delegateDaemon(clientInfo, mode).catch((): DelegateDaemonAnswer => ({
+            ok: false,
+            reason: 'failed',
+          }))
+        : { ok: false, reason: 'failed' }
+    if (this.host === host) {
+      host.post({ type: 'remote-host:daemon-delegated', requestId, ...answer })
+    }
+  }
+
   /** Main's end of a host's session port: kept open for the sessions on other hosts. */
   private openHostPort(
     host: UtilityHost<MainToRemoteHost, RemoteHostToMain>,
@@ -1371,6 +1431,33 @@ export class RemoteHost {
         break
       case 'remote-host:admin-call':
         if (this.host === host) void this.answerAdmin(host, message)
+        break
+      case 'remote-host:delegate-daemon':
+        if (this.host === host) void this.answerDelegateDaemon(host, message)
+        break
+      case 'remote-host:revoke-daemon':
+        if (
+          this.host === host &&
+          typeof message.refreshToken === 'string' &&
+          message.refreshToken.length > 0
+        ) {
+          void this.deps.revokeDaemon?.(message.refreshToken).catch((error: unknown) => {
+            log.warn(`Could not revoke delegated daemon token: ${(error as Error).message}`)
+          })
+        }
+        break
+      case 'remote-host:account-check':
+        if (this.host === host) this.deps.accountCheck?.()
+        break
+      case 'remote-host:relay-unauthorized':
+        if (
+          this.host === host &&
+          typeof message.token === 'string' &&
+          message.token.length > 0 &&
+          message.token.length <= 8192
+        ) {
+          this.deps.relayUnauthorized?.(message.token)
+        }
         break
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)

@@ -107,9 +107,17 @@ export interface PushTarget {
    * a session's turn, which the device started itself or the host started by push, with the
    * session it shows now; the host keeps it up to date while the device is not in front.
    * `version` declares the highest Live Activity payload version the device supports (omitted or
-   * 1 = waiting-only; 2 = Kettu's multi-state v2, which Kite's phone never declares).
+   * 1 = waiting-only; 2 = Kettu's multi-state v2, which Kite's phone never declares). `key` is an
+   * optional dedicated X25519 public key (32 bytes, base64url) that Live Activity envelopes are
+   * sealed to, so widget extensions decrypt without the iOS Keychain; absent, the device's own key.
    */
-  activity?: { start?: string; update?: string; progress?: ProgressTarget; version?: number }
+  activity?: {
+    start?: string
+    update?: string
+    progress?: ProgressTarget
+    version?: number
+    key?: string
+  }
 }
 
 /** The activity that follows a session's turn, and the session it shows now. */
@@ -191,8 +199,9 @@ export interface NotificationsUpdate {
 export interface NotificationsState {
   choices: NotificationChoices
   /**
-   * Whether a target is set, and which Live Activity tokens and version. `progress`, absent from
-   * older hosts, says the host keeps a turn's activity up to date, and whether it has its token.
+   * Whether a target is set, and which Live Activity tokens, version and dedicated key. `progress`,
+   * absent from older hosts, says the host keeps a turn's activity up to date, and whether it has
+   * its token.
    */
   target: {
     apns: boolean
@@ -200,6 +209,7 @@ export interface NotificationsState {
     activityUpdate: boolean
     progress?: boolean
     activityVersion?: number
+    activityKey?: boolean
   }
   /**
    * From a host with the `web-push` feature, the endpoint of the browser's subscription it keeps
@@ -240,6 +250,14 @@ export function supportsRichLiveActivity(push: DevicePush): boolean {
   return push.choices.liveActivityProgress !== false
 }
 
+/** Decodes a canonical base64url 32-byte X25519 Live Activity public key, or null if invalid. */
+export function decodeActivityKey(value: unknown): Uint8Array | null {
+  if (typeof value !== 'string') return null
+  const bytes = decodeRelayBytes(value)
+  if (!bytes || bytes.length !== KEY_BYTES || encodeRelayBytes(bytes) !== value) return null
+  return bytes
+}
+
 /** A target as a device sends it, or null when it is not one. */
 export function parsePushTarget(value: unknown): PushTarget | null {
   if (typeof value !== 'object' || value === null) return null
@@ -251,10 +269,11 @@ export function parsePushTarget(value: unknown): PushTarget | null {
   const target: PushTarget = { apns: { token, environment } }
   if (activity === undefined) return target
   if (typeof activity !== 'object' || activity === null) return null
-  const { start, update, progress, version } = activity as Record<string, unknown>
+  const { start, update, progress, version, key } = activity as Record<string, unknown>
   if (start !== undefined && !isApnsToken(start)) return null
   if (update !== undefined && !isApnsToken(update)) return null
   if (version !== undefined && !isActivityVersion(version)) return null
+  if (key !== undefined && decodeActivityKey(key) === null) return null
   let follows: ProgressTarget | undefined
   if (progress !== undefined) {
     if (typeof progress !== 'object' || progress === null) return null
@@ -266,7 +285,8 @@ export function parsePushTarget(value: unknown): PushTarget | null {
     start === undefined &&
     update === undefined &&
     follows === undefined &&
-    version === undefined
+    version === undefined &&
+    key === undefined
   ) {
     return target
   }
@@ -275,6 +295,7 @@ export function parsePushTarget(value: unknown): PushTarget | null {
     ...(update === undefined ? {} : { update }),
     ...(follows === undefined ? {} : { progress: follows }),
     ...(version === undefined ? {} : { version }),
+    ...(key === undefined ? {} : { key: key as string }),
   }
   return target
 }

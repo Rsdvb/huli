@@ -15,8 +15,15 @@ import {
   type NewDevice,
 } from '@shared/remote/device'
 import type { Platform } from '@shared/platform'
-import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
-import type { PairingState } from '@shared/remote/pairing'
+import type { DiscoveredHosts, DiscoveryRequestEvent } from '@shared/remote/discovery'
+import {
+  parseSshAddress,
+  type HostPairingState,
+  type HostStatus as RemoteHostStatus,
+  type SshAddress,
+} from '@shared/remote/hosts'
+import { parsePairingLink, type PairingState } from '@shared/remote/pairing'
+import { isRelayHostId } from '@shared/remote/relay'
 import {
   parseReportRequest,
   ReportRequestError,
@@ -77,6 +84,8 @@ export interface DaemonStatus {
   debug?: { inspectors: DebugStatus['inspectors']; file: string | null } | null
   /** The Kettu relay, as Settings shows it; absent from older daemons. */
   relay?: RelayReport
+  /** 已配对出向远端主机统计（总数与在线数）；旧版 daemon 缺省。 */
+  remoteHosts?: { total: number; online: number }
 }
 
 /** Direct connections: what the settings ask for and what the remote host makes of them. */
@@ -110,6 +119,14 @@ export interface ControlCalls {
    * add and only its device's confirmation is left.
    */
   'requests.get': {
+    params: undefined
+    result: { event: DiscoveryRequestEvent; added: boolean } | null
+  }
+  /**
+   * Subscribes this connection to live account discovery requests, returning any pending request
+   * now so the CLI never misses one that arrived before subscribing.
+   */
+  'requests.subscribe': {
     params: undefined
     result: { event: DiscoveryRequestEvent; added: boolean } | null
   }
@@ -164,6 +181,23 @@ export interface ControlCalls {
   'demo.link': { params: undefined; result: DemoLink }
   /** Huli: a new demo code in place of the old one; `forget` also removes every paired device. */
   'demo.rotate': { params: { forget: boolean }; result: DemoLink & { forgotten: number } }
+  /** 列出本 daemon 已配对的所有出向远端主机及其连接状态。 */
+  'hosts.list': { params: undefined; result: RemoteHostStatus[] }
+  /** 查询同 Kettu 账号下可配对的在线主机列表。 */
+  'hosts.discover': { params: undefined; result: DiscoveredHosts }
+  /** 通过配对链接添加远端主机；进度通过 `host-pairing` 事件流式推送。 */
+  'hosts.pair': { params: { link: string }; result: { pairId: number } }
+  /** 通过同账号发现的 relayId 配对远端主机；进度通过 `host-pairing` 事件流式推送。 */
+  'hosts.pairDiscovered': { params: { relayId: string }; result: { pairId: number } }
+  /** 通过 SSH 添加远端主机；进度通过 `host-pairing` 事件流式推送。 */
+  'hosts.addSsh': { params: { address: SshAddress }; result: { pairId: number } }
+  /** 确认或否认发现配对的 6 位核对码，reverse 为 true 时同步请求双向互加。 */
+  'hosts.pairMatch': {
+    params: { pairId: number; match: boolean; reverse?: boolean }
+    result: null
+  }
+  /** 移除指定已配对的出向远端主机并断开连接。 */
+  'hosts.remove': { params: { id: string }; result: null }
 }
 
 /** Huli: the demo code's link, null while the demo does not serve or reach its relay. */
@@ -187,10 +221,15 @@ export interface SshSetup {
   version: string
   /** The port it takes channels from SSH on, on 127.0.0.1 alone. */
   port: number
+  /** Whether the daemon runs under its installed service, not in the foreground. */
+  service?: boolean
 }
 
 /** What the daemon tells a connection unasked. */
-export type ControlEvent = { type: 'pairing'; codeId: number; pairing: PairingState }
+export type ControlEvent =
+  | { type: 'pairing'; codeId: number; pairing: PairingState }
+  | { type: 'host-pairing'; pairId: number; pairing: HostPairingState }
+  | { type: 'discovery'; event: DiscoveryRequestEvent }
 
 /** One client's connection, as a handler sees it. */
 export interface ControlConnection {
@@ -291,6 +330,7 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     return { id }
   },
   'requests.get': none,
+  'requests.subscribe': none,
   'requests.answer': (raw) => {
     const { requestId, add, name } = record(raw)
     if (!Number.isSafeInteger(requestId)) {
@@ -390,6 +430,49 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
       throw new ControlError('invalid_params', 'forget must be a boolean')
     }
     return { forget }
+  },
+  'hosts.list': none,
+  'hosts.discover': none,
+  'hosts.pair': (raw) => {
+    const { link } = record(raw)
+    if (typeof link !== 'string' || link.length > 4096 || !parsePairingLink(link.trim())) {
+      throw new ControlError('invalid_params', 'That is not a valid Kettu pairing link')
+    }
+    return { link: link.trim() }
+  },
+  'hosts.pairDiscovered': (raw) => {
+    const { relayId } = record(raw)
+    if (!isRelayHostId(relayId)) {
+      throw new ControlError('invalid_params', 'That is not a valid relay host id')
+    }
+    return { relayId }
+  },
+  'hosts.addSsh': (raw) => {
+    const address = parseSshAddress(record(raw).address)
+    if (!address) {
+      throw new ControlError('invalid_params', 'That is not a valid SSH address')
+    }
+    return { address }
+  },
+  'hosts.pairMatch': (raw) => {
+    const { pairId, match, reverse } = record(raw)
+    if (!Number.isSafeInteger(pairId)) {
+      throw new ControlError('invalid_params', 'pairId must be an integer')
+    }
+    if (typeof match !== 'boolean') {
+      throw new ControlError('invalid_params', 'match must be a boolean')
+    }
+    if (reverse !== undefined && typeof reverse !== 'boolean') {
+      throw new ControlError('invalid_params', 'reverse must be a boolean')
+    }
+    return { pairId: pairId as number, match, ...(reverse ? { reverse: true } : {}) }
+  },
+  'hosts.remove': (raw) => {
+    const { id } = record(raw)
+    if (typeof id !== 'string' || !DEVICE_ID.test(id)) {
+      throw new ControlError('invalid_params', "A host's id is 32 hexadecimal digits")
+    }
+    return { id }
   },
 }
 

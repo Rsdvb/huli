@@ -2,6 +2,7 @@
 
 import { homedir } from 'node:os'
 import { posix, win32 } from 'node:path'
+import type { AutoFixContext } from '@shared/autofix'
 import {
   GITHUB_ISSUE_URL,
   GITHUB_LOGIN,
@@ -40,8 +41,10 @@ import { readBranchGraph } from './graph'
 import { canChangeRepository, computeGitEvents, listNewCommits } from './events'
 import { CommandError, createExec, failureText, FETCH_TIMEOUT_MS, type Exec } from './exec'
 import {
+  fetchFailedRunLog,
+  fetchPullRequestReviewContext,
   listBranchPullRequests,
-  probeTools,
+  probeToolsDetailed,
   searchRepositoryReferences,
   viewAvatarUrl,
   viewCurrentPullRequest,
@@ -61,6 +64,7 @@ import {
   push,
   switchBranch,
 } from './operations'
+import { readUnpushedTags } from './push-tags'
 import { createReferenceWatcher, REFERENCE_REFRESH_MS } from './references'
 import { checkStarred, starRepository } from './star'
 import { createRepositorySummaries } from './repositories'
@@ -75,15 +79,19 @@ export interface GitServiceOptions {
   now?: () => number
 }
 
-const PULL_REQUEST_MIN_INTERVAL_MS = 60_000
-const PULL_REQUEST_CACHE_MS = 60_000
+const PULL_REQUEST_MIN_INTERVAL_MS = 30_000
+const PULL_REQUEST_CACHE_MS = 5 * 60_000
 const PULL_REQUEST_CACHE_SIZE = 200
-const REFERENCE_SEARCH_CACHE_MS = 60_000
+const REFERENCE_SEARCH_CACHE_MS = 5 * 60_000
 const REFERENCE_SEARCH_FAILURE_CACHE_MS = 10_000
 const REFERENCE_SEARCH_CACHE_SIZE = 100
+export const TOOLS_TRANSIENT_CACHE_MS = 5_000
 const AVATAR_URL_CACHE_SIZE = 200
 const UNREADABLE_RETRY_MS = 10 * 60_000
 const BACKGROUND_FETCH_INTERVAL_MS = 5 * 60_000
+const AUTOFIX_POLL_MIN_MS = 10_000
+const AUTOFIX_POLL_MAX_MS = 20_000
+const AUTOFIX_MAX_FAILED_LOG_RUNS = 5
 // A tool call that never ended, such as one of a crashed agent, stops blocking attribution.
 const STALE_CALL_MS = 30 * 60_000
 // Tool calls that end in a burst share a refresh at most this often: each refresh runs git three
@@ -237,7 +245,13 @@ export function createGitService(
     cached(url) {
       if (GITHUB_PULL_REQUEST_URL.test(url)) {
         const entry = pullRequestCache.get(url)
-        return entry && { at: entry.at, live: isLivePullRequest(entry.value) }
+        return (
+          entry && {
+            at: entry.at,
+            live: isLivePullRequest(entry.value),
+            pending: entry.value.checks.state === 'pending',
+          }
+        )
       }
       if (GITHUB_STACK_URL.test(url)) {
         const entry = stackCache.get(url)
@@ -256,27 +270,147 @@ export function createGitService(
           found.kind === 'pull'
             ? isLivePullRequest(found.pullRequest)
             : found.issue.state === 'open',
+        pending: found.kind === 'pull' ? found.pullRequest.checks.state === 'pending' : false,
       }
     },
-    read: (url) =>
+    read: (url, fresh = false) =>
       GITHUB_PULL_REQUEST_URL.test(url)
-        ? api.pullRequest(url)
+        ? api.pullRequest(url, fresh)
         : GITHUB_STACK_URL.test(url)
-          ? api.stack(url)
-          : api.issue(url),
+          ? api.stack(url, fresh)
+          : api.issue(url, fresh),
   })
   let disposed = false
   let backgroundFetch: ReturnType<typeof setInterval> | null = null
   let backgroundFetching = false
-  let toolsPromise: Promise<GitTools> | null = null
+  let toolsGeneration = 0
+  let toolsInFlight: Promise<GitTools> | null = null
   let currentTools: GitTools | null = null
+  let toolsTransient = false
+  let toolsProbedAt = 0
 
   const changed = createEmitter<[GitStatus]>(reportListenerError)
   const pullRequestChanged = createEmitter<[string, PullRequest | null]>(reportListenerError)
   const branchPullRequestsChanged = createEmitter<[string]>(reportListenerError)
   const referenceChanged = createEmitter<[string, ReferenceLookup]>(reportListenerError)
+  const autoFixPullRequestChanged = createEmitter<[PullRequest, string]>(reportListenerError)
   const sessionEvents = createEmitter<[string, GitEventDraft[]]>(reportListenerError)
   const toolsChanged = createEmitter<[GitTools]>(reportListenerError)
+
+  interface AutoFixWatchEntry {
+    projectPath: string
+    timer: ReturnType<typeof setTimeout> | null
+    inflight: boolean
+    failures: number
+    resetRequested: boolean
+  }
+  const autoFixWatches = new Map<string, AutoFixWatchEntry>()
+
+  function autoFixDelayMs(pr: PullRequest | null, failures = 0): number {
+    if (failures > 0) {
+      return Math.min(AUTOFIX_POLL_MIN_MS * 2 ** (failures - 1), AUTOFIX_POLL_MAX_MS * 6)
+    }
+    if (!pr || pr.checks.state === 'pending') return AUTOFIX_POLL_MIN_MS
+    return AUTOFIX_POLL_MAX_MS
+  }
+
+  function clearAutoFixTimer(entry: AutoFixWatchEntry): void {
+    if (entry.timer !== null) {
+      clearTimeout(entry.timer)
+      entry.timer = null
+    }
+  }
+
+  function syncWatchedPullRequestStates(nextPr: PullRequest): void {
+    for (const state of uniqueStates()) {
+      const github = state.status?.remote?.github ?? null
+      const sameRepo =
+        github !== null &&
+        github.owner.toLowerCase() === nextPr.owner.toLowerCase() &&
+        github.repo.toLowerCase() === nextPr.repo.toLowerCase()
+      const exactMatch = state.pullRequest?.value?.url === nextPr.url
+      const currentLive =
+        state.pullRequest?.value != null && isLivePullRequest(state.pullRequest.value)
+      const matchesCurrentPr =
+        exactMatch ||
+        (sameRepo &&
+          nextPr.crossRepository !== true &&
+          isLivePullRequest(nextPr) &&
+          !currentLive &&
+          state.status?.head.branch === nextPr.head)
+      if (matchesCurrentPr) {
+        applyCurrentPullRequest(
+          state,
+          state.pullRequest?.branch ?? state.status?.head.branch ?? nextPr.head,
+          nextPr,
+        )
+      }
+
+      const branchEntry = state.branchPullRequests.get(nextPr.head)
+      if (branchEntry && branchEntry.url === nextPr.url) {
+        const failing = nextPr.state === 'open' && nextPr.checks.state === 'failing'
+        if (branchEntry.state !== nextPr.state || branchEntry.failing !== failing) {
+          const nextMap = new Map(state.branchPullRequests)
+          nextMap.set(nextPr.head, { ...branchEntry, state: nextPr.state, failing })
+          setBranchPullRequests(state, nextMap)
+        }
+      }
+    }
+  }
+
+  function scheduleAutoFixWatch(url: string, delayMs: number): void {
+    if (disposed) return
+    const entry = autoFixWatches.get(url)
+    if (!entry) return
+    clearAutoFixTimer(entry)
+    entry.timer = setTimeout(() => {
+      entry.timer = null
+      void track(pollAutoFixWatch(url))
+    }, delayMs)
+    entry.timer.unref()
+  }
+
+  async function pollAutoFixWatch(url: string): Promise<void> {
+    if (disposed) return
+    const entry = autoFixWatches.get(url)
+    if (!entry || entry.inflight) return
+    entry.inflight = true
+    let nextPr: PullRequest | null = null
+    try {
+      const outcome = await viewPullRequestByUrl(exec, url, homedir())
+      if (disposed || !autoFixWatches.has(url)) return
+      if (outcome.ok) {
+        entry.failures = 0
+        nextPr = outcome.value
+        const previous = pullRequestCache.get(url)?.value
+        pullRequestCache.set(url, { at: now(), value: nextPr })
+        trimCache(pullRequestCache)
+        if (!previous || !sameJson(previous, nextPr)) {
+          referenceChanged.emit(url, { kind: 'pull', pullRequest: nextPr })
+          syncWatchedPullRequestStates(nextPr)
+        }
+        autoFixPullRequestChanged.emit(nextPr, entry.projectPath)
+        if (nextPr.state !== 'open') {
+          clearAutoFixTimer(entry)
+          autoFixWatches.delete(url)
+          return
+        }
+      } else {
+        entry.failures += 1
+      }
+    } catch {
+      entry.failures += 1
+    } finally {
+      entry.inflight = false
+    }
+    if (!disposed && autoFixWatches.has(url)) {
+      const delay = entry.resetRequested
+        ? AUTOFIX_POLL_MIN_MS
+        : autoFixDelayMs(nextPr, entry.failures)
+      entry.resetRequested = false
+      scheduleAutoFixWatch(url, delay)
+    }
+  }
 
   // Fire-and-forget work must never leave a rejection unhandled in the host.
   function background(promise: Promise<unknown>): void {
@@ -457,27 +591,57 @@ export function createGitService(
 
   // Tools
 
-  function getTools(): Promise<GitTools> {
-    if (toolsPromise) return toolsPromise
-    const probe = probeTools(exec, homedir()).then((tools) => {
-      // A probe outdated by a new environment while it ran keeps out of the newer one's way.
-      if (toolsPromise === probe) currentTools = tools
-      return tools
-    })
-    toolsPromise = probe
+  function hasFreshToolsCache(fresh: boolean): boolean {
+    if (currentTools === null) return false
+    if (!toolsTransient) return true
+    if (fresh) return false
+    return now() - toolsProbedAt < TOOLS_TRANSIENT_CACHE_MS
+  }
+
+  function runToolsProbe(emitOnInitial: boolean): Promise<GitTools> {
+    const generation = toolsGeneration
+    const previous = currentTools
+    const probe = track(probeToolsDetailed(exec, homedir(), previous))
+      .then(({ tools, transient }) => {
+        // A probe outdated by a newer reload or environment change keeps out of its way.
+        if (generation === toolsGeneration && !disposed) {
+          const hadTools = currentTools !== null
+          const differs = !hadTools || !sameJson(currentTools, tools)
+          currentTools = tools
+          toolsTransient = transient
+          toolsProbedAt = now()
+          if ((emitOnInitial || hadTools) && differs) {
+            toolsChanged.emit(tools)
+          }
+        }
+        return tools
+      })
+      .finally(() => {
+        if (toolsInFlight === probe) toolsInFlight = null
+      })
+    toolsInFlight = probe
     return probe
   }
 
-  function setTools(tools: GitTools): void {
+  function getTools(fresh = false): Promise<GitTools> {
+    if (toolsInFlight) return toolsInFlight
+    if (hasFreshToolsCache(fresh)) return Promise.resolve(currentTools!)
+    return runToolsProbe(false)
+  }
+
+  function setTools(tools: GitTools, transient = false): void {
+    toolsGeneration += 1
+    toolsInFlight = null
     const differs = currentTools === null || !sameJson(currentTools, tools)
     currentTools = tools
-    toolsPromise = Promise.resolve(tools)
+    toolsTransient = transient
+    toolsProbedAt = now()
     if (differs) toolsChanged.emit(tools)
   }
 
   function markGitMissing(): void {
     if (currentTools && currentTools.git.found) {
-      setTools({ ...currentTools, git: { found: false, version: null } })
+      setTools({ ...currentTools, git: { found: false, version: null } }, toolsTransient)
     }
   }
 
@@ -756,8 +920,8 @@ export function createGitService(
     }
   }
 
-  async function loadPullRequest(url: string): Promise<PullRequest> {
-    const tools = await getTools()
+  async function loadPullRequest(url: string, fresh = false): Promise<PullRequest> {
+    const tools = await getTools(fresh)
     if (tools.gh.state === 'not-installed') throw new Error(t('git.ghMissing'))
     if (tools.gh.state === 'signed-out') {
       throw new Error(t('git.ghSignedOut'))
@@ -769,19 +933,20 @@ export function createGitService(
     trimCache(pullRequestCache)
     if (!previous || !sameJson(previous, outcome.value)) {
       referenceChanged.emit(url, { kind: 'pull', pullRequest: outcome.value })
+      syncWatchedPullRequestStates(outcome.value)
     }
     return outcome.value
   }
 
-  async function loadIssue(url: string): Promise<IssueLookup> {
-    const tools = await getTools()
+  async function loadIssue(url: string, fresh = false): Promise<IssueLookup> {
+    const tools = await getTools(fresh)
     if (tools.gh.state === 'not-installed') throw new Error(t('git.ghMissing'))
     if (tools.gh.state === 'signed-out') throw new Error(t('git.ghSignedOut'))
     const outcome = await viewIssueByUrl(exec, url, homedir())
     if (!outcome.ok) throw new Error(outcome.message)
     const value: IssueLookup =
       'pullRequestUrl' in outcome.value
-        ? { kind: 'pull', pullRequest: await api.pullRequest(outcome.value.pullRequestUrl) }
+        ? { kind: 'pull', pullRequest: await api.pullRequest(outcome.value.pullRequestUrl, fresh) }
         : { kind: 'issue', issue: outcome.value }
     const previous = issueCache.get(url)?.value
     issueCache.set(url, { at: now(), value })
@@ -790,8 +955,8 @@ export function createGitService(
     return value
   }
 
-  async function loadStack(url: string): Promise<PullRequestStackLookup> {
-    const tools = await getTools()
+  async function loadStack(url: string, fresh = false): Promise<PullRequestStackLookup> {
+    const tools = await getTools(fresh)
     let value: PullRequestStackLookup
     if (tools.gh.state === 'not-installed') {
       value = { kind: 'unavailable', reason: 'gh-missing' }
@@ -799,6 +964,9 @@ export function createGitService(
       value = { kind: 'unavailable', reason: 'gh-signed-out' }
     } else {
       value = await viewPullRequestStackByUrl(exec, url, homedir())
+      if (toolsTransient && value.kind === 'unavailable' && value.reason === 'gh-signed-out') {
+        toolsProbedAt = 0
+      }
     }
     const previous = stackCache.get(url)?.value
     stackCache.set(url, { at: now(), value })
@@ -821,6 +989,9 @@ export function createGitService(
       value = { kind: 'unavailable', reason: 'gh-signed-out' }
     } else {
       value = await searchRepositoryReferences(exec, owner, repo, query, homedir())
+      if (toolsTransient && value.kind === 'unavailable' && value.reason === 'gh-signed-out') {
+        toolsProbedAt = 0
+      }
     }
     referenceSearchCache.delete(key)
     referenceSearchCache.set(key, { at: now(), value })
@@ -1207,17 +1378,100 @@ export function createGitService(
       if (state.retainers.size === 0) stopLive(state)
     },
 
-    watchReferences(subscriberId, urls) {
+    watchReferences(subscriberId, urls, boardUrls = []) {
       if (disposed) return
-      references.watch(
-        subscriberId,
-        urls.filter(
+      const filterUrls = (list: readonly string[]) =>
+        list.filter(
           (url) =>
             GITHUB_PULL_REQUEST_URL.test(url) ||
             GITHUB_ISSUE_URL.test(url) ||
             GITHUB_STACK_URL.test(url),
+        )
+      references.watch(subscriberId, filterUrls(urls), filterUrls(boardUrls))
+    },
+
+    async fetchAutoFixContext(projectPath, pr): Promise<AutoFixContext> {
+      const cwd = projectFor(projectPath).projectPath
+      const failingRuns = pr.checks.runs
+        .filter((run) => run.outcome === 'failed')
+        .slice(0, AUTOFIX_MAX_FAILED_LOG_RUNS)
+
+      const [reviewContext, ...failedCheckLogs] = await Promise.all([
+        fetchPullRequestReviewContext(exec, cwd, pr.owner, pr.repo, pr.number),
+        ...failingRuns.map((run) =>
+          fetchFailedRunLog(exec, cwd, pr.owner, pr.repo, run.name, run.url),
         ),
-      )
+      ])
+
+      return {
+        prUrl: pr.url,
+        ...(reviewContext?.isCrossRepository || pr.crossRepository
+          ? { isCrossRepository: true }
+          : {}),
+        reviewContextLoaded: reviewContext !== null,
+        headOid: reviewContext?.headOid ?? pr.headOid ?? null,
+        latestReviews: reviewContext?.latestReviews ?? [],
+        reviewThreads: reviewContext?.reviewThreads ?? [],
+        issueComments: reviewContext?.issueComments ?? [],
+        failedCheckLogs,
+        collectedAt: now(),
+      }
+    },
+
+    watchAutoFixPullRequest(url, projectPath, watchOptions) {
+      if (disposed || !GITHUB_PULL_REQUEST_URL.test(url)) return
+      const existing = autoFixWatches.get(url)
+      if (existing) {
+        existing.projectPath = projectPath
+        existing.failures = 0
+        if (watchOptions?.resetDelay) {
+          existing.resetRequested = true
+          if (!existing.inflight) {
+            existing.resetRequested = false
+            clearAutoFixTimer(existing)
+            scheduleAutoFixWatch(url, AUTOFIX_POLL_MIN_MS)
+          }
+          return
+        }
+        if (existing.timer === null && !existing.inflight) {
+          scheduleAutoFixWatch(url, AUTOFIX_POLL_MIN_MS)
+        }
+        return
+      }
+      autoFixWatches.set(url, {
+        projectPath,
+        timer: null,
+        inflight: false,
+        failures: 0,
+        resetRequested: false,
+      })
+      scheduleAutoFixWatch(url, AUTOFIX_POLL_MIN_MS)
+    },
+
+    unwatchAutoFixPullRequest(url) {
+      const entry = autoFixWatches.get(url)
+      if (!entry) return
+      clearAutoFixTimer(entry)
+      autoFixWatches.delete(url)
+    },
+
+    setAutoFixWatches(watches) {
+      const nextUrls = new Set<string>()
+      for (const item of watches) {
+        if (!GITHUB_PULL_REQUEST_URL.test(item.url)) continue
+        nextUrls.add(item.url)
+        api.watchAutoFixPullRequest(item.url, item.projectPath)
+      }
+      for (const url of [...autoFixWatches.keys()]) {
+        if (!nextUrls.has(url)) api.unwatchAutoFixPullRequest(url)
+      }
+    },
+
+    onAutoFixPullRequest: autoFixPullRequestChanged.on,
+
+    cachedPullRequest(url) {
+      if (disposed || !GITHUB_PULL_REQUEST_URL.test(url)) return null
+      return pullRequestCache.get(url)?.value ?? null
     },
 
     referenceWatchers: references.watchers,
@@ -1270,7 +1524,34 @@ export function createGitService(
             t(upstream.ahead > 0 ? 'git.diverged' : 'git.pullFirst', { upstream: upstream.name }),
           )
         }
-        return push(exec, status.projectPath, branch, to)
+        return push(exec, status.projectPath, branch, { ...to, tags: expected.tags })
+      })
+    },
+
+    async pushTags(projectPath, remote, remoteBranch) {
+      const state = projectFor(projectPath)
+      const status = await knownStatus(state)
+      if (
+        !status.repo ||
+        status.head.detached ||
+        status.head.branch === null ||
+        status.head.oid === null
+      ) {
+        return []
+      }
+      const remotes = await readRemotes(exec, status.projectPath)
+      if (!remotes.some((known) => known.name === remote)) {
+        return []
+      }
+      return readUnpushedTags(exec, status.projectPath, {
+        branch: status.head.branch,
+        remote,
+        remoteBranch: remoteBranch ?? status.head.branch,
+        onRemoteError: (message) =>
+          log(
+            'warn',
+            `${status.projectPath}: ls-remote tags check failed for ${remote}: ${message}`,
+          ),
       })
     },
 
@@ -1290,7 +1571,7 @@ export function createGitService(
       })
     },
 
-    publishBranch(projectPath, remote) {
+    publishBranch(projectPath, remote, tags) {
       return exclusive(projectFor(projectPath), projectPath, async (status) => {
         const branch = checkBranch(status)
         if (status.upstream) {
@@ -1300,7 +1581,12 @@ export function createGitService(
         if (!remotes.some((known) => known.name === remote)) {
           throw new Error(t('git.remoteNotFound', { remote }))
         }
-        return push(exec, status.projectPath, branch, { remote, branch, setUpstream: true })
+        return push(exec, status.projectPath, branch, {
+          remote,
+          branch,
+          setUpstream: true,
+          tags,
+        })
       })
     },
 
@@ -1420,27 +1706,27 @@ export function createGitService(
       return readBranchGraph(exec, status.repo.root, options)
     },
 
-    async pullRequest(url) {
+    async pullRequest(url, fresh = false) {
       if (disposed) throw new Error('The git service is disposed')
       if (!GITHUB_PULL_REQUEST_URL.test(url)) throw new Error('Not a GitHub pull request URL')
       const cached = pullRequestCache.get(url)
-      if (cached && now() - cached.at < PULL_REQUEST_CACHE_MS) return cached.value
+      if (!fresh && cached && now() - cached.at < PULL_REQUEST_CACHE_MS) return cached.value
       let load = pullRequestLoads.get(url)
       if (!load) {
-        load = track(loadPullRequest(url)).finally(() => pullRequestLoads.delete(url))
+        load = track(loadPullRequest(url, fresh)).finally(() => pullRequestLoads.delete(url))
         pullRequestLoads.set(url, load)
       }
       return load
     },
 
-    async issue(url) {
+    async issue(url, fresh = false) {
       if (disposed) throw new Error('The git service is disposed')
       if (!GITHUB_ISSUE_URL.test(url)) throw new Error('Not a GitHub issue URL')
       const cached = issueCache.get(url)
-      if (cached && now() - cached.at < PULL_REQUEST_CACHE_MS) return cached.value
+      if (!fresh && cached && now() - cached.at < PULL_REQUEST_CACHE_MS) return cached.value
       let load = issueLoads.get(url)
       if (!load) {
-        load = track(loadIssue(url)).finally(() => issueLoads.delete(url))
+        load = track(loadIssue(url, fresh)).finally(() => issueLoads.delete(url))
         issueLoads.set(url, load)
       }
       return load
@@ -1463,7 +1749,7 @@ export function createGitService(
       }
       let load = stackLoads.get(url)
       if (!load) {
-        load = track(loadStack(url)).finally(() => stackLoads.delete(url))
+        load = track(loadStack(url, fresh)).finally(() => stackLoads.delete(url))
         stackLoads.set(url, load)
       }
       return load
@@ -1538,16 +1824,17 @@ export function createGitService(
       return track(summaries(targets))
     },
 
-    tools: getTools,
+    tools: () => getTools(),
 
     starred: () => track(checkStarred(exec, homedir())),
 
     star: () => track(starRepository(exec, homedir())),
 
     async reloadTools() {
-      const tools = await track(probeTools(exec, homedir()))
-      if (!disposed) {
-        setTools(tools)
+      toolsGeneration += 1
+      const generation = toolsGeneration
+      const tools = await runToolsProbe(true)
+      if (!disposed && generation === toolsGeneration) {
         for (const [url, entry] of stackCache) {
           if (
             entry.value.kind === 'unavailable' &&
@@ -1576,10 +1863,8 @@ export function createGitService(
       env = next
       // Tools probed in the previous environment, as before the login shell's was read, may have
       // missed git or gh; later calls wait for the new probe, which clients get as on Reload.
-      if (changed && toolsPromise !== null && !disposed) {
-        const reload = api.reloadTools()
-        toolsPromise = reload
-        background(reload)
+      if (changed && (toolsInFlight !== null || currentTools !== null) && !disposed) {
+        background(api.reloadTools())
       }
     },
 
@@ -1674,6 +1959,8 @@ export function createGitService(
     async dispose() {
       disposed = true
       references.stop()
+      for (const entry of autoFixWatches.values()) clearAutoFixTimer(entry)
+      autoFixWatches.clear()
       if (backgroundFetch !== null) clearInterval(backgroundFetch)
       backgroundFetch = null
       for (const state of uniqueStates()) {

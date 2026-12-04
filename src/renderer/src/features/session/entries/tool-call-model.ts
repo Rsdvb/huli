@@ -21,6 +21,7 @@ import { useTranslation } from 'react-i18next'
 import {
   hasToolDigest,
   isMemoryStep,
+  toolContentItems,
   type ThreadEntry,
   type ToolEntry,
   type ToolKind,
@@ -31,6 +32,7 @@ import { toolMedia } from '../media/named'
 import { toolTime } from '../tool-times'
 import { toolInputFields, toolLabel } from './helpers'
 import { entryPictures, type RowPicture } from './row-pictures'
+import { extractCommandContent } from './shell'
 
 export const KIND_GLYPH: Record<ToolKind, IconSvgElement> = {
   read: File01Icon,
@@ -120,16 +122,25 @@ export function toolHasBody(entry: ToolEntry, projectPath: string): boolean {
   if (hasToolDigest(entry)) return true
   const label = toolLabel(entry, projectPath)
   const command = label.kind === 'command' ? label.target : null
-  return (
-    entry.content.length > 0 ||
-    toolMedia(entry).length > 0 ||
-    (!!command && (command.length > 60 || command.includes('\n'))) ||
-    (!command && !!entry.description) ||
+  // Huli: a denial's reason, a review's rationale or appeal and the call's input fields show in
+  // the body too.
+  const extra =
     !!entry.denied?.reason ||
     !!entry.review?.rationale ||
     !!entry.review?.appeal ||
     toolInputFields(entry) !== null
-  )
+  if (command) {
+    const { output, rest } = extractCommandContent(toolContentItems(entry), command)
+    return (
+      output !== null ||
+      rest.length > 0 ||
+      toolMedia(entry).length > 0 ||
+      command.length > 60 ||
+      command.includes('\n') ||
+      extra
+    )
+  }
+  return entry.content.length > 0 || toolMedia(entry).length > 0 || !!entry.description || extra
 }
 
 /** The pictures of a run's steps, in thread order. */

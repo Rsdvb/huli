@@ -927,8 +927,10 @@
   overflow-wrap: anywhere;
 }
 
-/* The run's line: its stacked tiles stay, its words a step lighter than a reply. */
+/* The run's line: its icon tiles sit side by side without overlapping, its words a step lighter
+   than a reply. */
 .ks-thread .ui-tcc-group {
+  grid-template-columns: minmax(0, 1fr);
   /* The rail runs under the run's chevron, and a step's tile starts under the run's first tile. */
   --ks-rail-x: 8px;
   --ks-gutter: 26px;
@@ -940,6 +942,13 @@
 .ks-thread .ui-tcc-group__head:hover {
   color: var(--ui-tcc-ink);
 }
+.ks-thread .ui-tcc-group__stack {
+  align-items: center;
+  gap: 4px;
+}
+.ks-thread .ui-tcc-group__stack .ui-tcc__icon + .ui-tcc__icon {
+  margin-left: 0;
+}
 .ks-thread .ui-tcc-group__label {
   max-width: 36em;
 }
@@ -949,6 +958,8 @@
   padding-left: 8px;
 }
 .ks-thread .ui-tcc-group__list {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 0;
   padding: 2px 0 0;
 }
@@ -1137,14 +1148,22 @@
 }
 
 /* Its details are the card's sections under a hairline, starting at the row's tile, on the card
-   itself with no gray ground: a section's label and white buttons, then its content. */
+   itself with no gray ground: a section's label and white buttons, then its content. Constrain the
+   single-column grids to the card width so wide code, tables and output scroll locally instead of
+   stretching the column past the body clip. */
+.ks-thread .ui-tcc__clip {
+  min-width: 0;
+}
 .ks-thread .ui-tcc__sections {
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: 12px;
   margin: 0 0 6px var(--ks-card-x);
   padding: 10px 14px 14px 10px;
   border-top: 0.5px solid var(--ui-tcc-line);
 }
 .ks-thread .ui-tcc__section {
+  grid-template-columns: minmax(0, 1fr);
   gap: 4px;
 }
 .ks-thread .ui-tcc__section-head {
@@ -1161,7 +1180,11 @@
 }
 .ks-shell {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: 12px;
+  min-width: 0;
+}
+.ks-shell-output {
   min-width: 0;
 }
 .ks-shell pre {
@@ -1244,9 +1267,12 @@
 /* Earlier lines unfold above the tail when they are asked for. */
 .ks-fold-in {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   grid-template-rows: 1fr;
+  min-width: 0;
   animation: ks-fold-open 320ms var(--ease-out-quint) both;
   & > * {
+    min-width: 0;
     min-height: 0;
     overflow: hidden;
   }
@@ -1399,6 +1425,7 @@
    one after another. Closing fades the details first, then folds them. The opening classes are set
    only when someone opens it. */
 .ks-thread :is(.ui-tcc, .ui-tcc-group) > .ui-tcc__body {
+  grid-template-columns: minmax(0, 1fr);
   transition:
     grid-template-rows 260ms var(--ease-out-quint) 40ms,
     opacity 120ms ease;
@@ -1669,6 +1696,136 @@
     transform: translateX(-75%);
   }
 }
+/* Auto-collapsed intermediate process bar for a finished turn, sitting above the final reply. */
+.ks-turn-collapse-wrap {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
+}
+.ks-turn-collapse {
+  display: inline-flex;
+  align-items: center;
+  justify-self: start;
+  gap: 7px;
+  max-width: calc(100% + 6px);
+  min-width: 0;
+  margin-left: -6px;
+  padding: 5px 10px 5px 6px;
+  border: 1px solid transparent;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.35;
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.ks-turn-collapse:hover {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-turn-collapse:focus-visible {
+  outline: 1.5px solid var(--focus-ring-color);
+  outline-offset: 1px;
+}
+.ks-turn-collapse__chevron {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-tertiary);
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+.ks-turn-collapse-wrap[data-open] > .ks-turn-collapse .ks-turn-collapse__chevron {
+  transform: rotate(90deg);
+}
+.ks-turn-collapse:hover .ks-turn-collapse__chevron {
+  color: var(--text-primary);
+}
+.ks-turn-collapse__icons {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  margin-right: 1px;
+}
+.ks-turn-collapse__dot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  border: 1px solid var(--border-subtle);
+  color: var(--text-tertiary);
+  margin-left: -4px;
+}
+.ks-turn-collapse__dot:first-child {
+  margin-left: 0;
+}
+.ks-turn-collapse__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-turn-collapse__failed {
+  flex: none;
+  color: var(--danger);
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ks-turn-collapse__time {
+  flex: none;
+  color: var(--text-tertiary);
+  font-variant-numeric: tabular-nums;
+  font-size: 12px;
+  white-space: nowrap;
+}
+.ks-turn-collapse__badge {
+  flex: none;
+  font-size: 11px;
+  line-height: 1.4;
+  color: var(--text-tertiary);
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--bg-subtle);
+  white-space: nowrap;
+}
+.ks-turn-collapse__body {
+  display: grid;
+  grid-template-rows: 0fr;
+  transition: grid-template-rows 260ms var(--ease-out-quint);
+}
+.ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body {
+  grid-template-rows: 1fr;
+  transition: grid-template-rows 320ms var(--ease-out-quint);
+}
+.ks-turn-collapse__clip {
+  overflow: hidden;
+  min-height: 0;
+  margin-left: -8px;
+  padding-left: 8px;
+}
+.ks-turn-collapse__content {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+  margin: 4px 0 2px 6px;
+  padding: 2px 0 2px 14px;
+  border-left: 1px solid var(--border-subtle);
+}
+.ks-turn-collapse__content--steps {
+  gap: 0;
+}
+.ks-turn-collapse__content .ui-tcc {
+  --ks-card-x: 0px;
+}
+
 @media (prefers-reduced-motion: reduce) {
   .ks-thread .ui-tcc-group__list > .ui-tcc:has(+ .ks-step-new)::before,
   .ks-thread .ui-tcc-group__list > .ui-tcc > .ui-tcc__top,
@@ -1683,6 +1840,10 @@
   .ks-compaction-words > span {
     transition: none;
   }
+  .ks-turn-collapse,
+  .ks-turn-collapse__chevron,
+  .ks-turn-collapse__body,
+  .ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body,
   .ks-thread .ui-tcc::after,
   .ks-thread .ui-tcc > .ui-tcc__top,
   .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,
@@ -1709,6 +1870,10 @@
   & .ks-compaction-words > span {
     transition: none;
   }
+  & .ks-turn-collapse,
+  & .ks-turn-collapse__chevron,
+  & .ks-turn-collapse__body,
+  & .ks-turn-collapse-wrap[data-open] > .ks-turn-collapse__body,
   & .ks-thread .ui-tcc::after,
   & .ks-thread .ui-tcc > .ui-tcc__top,
   & .ks-thread .ui-tcc > .ui-tcc__body .ui-tcc__sections,
@@ -1830,6 +1995,7 @@
   background: var(--danger-tint);
 }
 .ks-permission .ui-prc__more-body {
+  grid-template-columns: minmax(0, 1fr);
   padding: 10px 14px 0;
 }
 .ks-permission__command {
@@ -1938,6 +2104,10 @@
   max-width: none;
   text-align: right;
 }
+.ks-routine-rows .ks-routine-rows__value ins[data-danger='true'] {
+  color: var(--danger);
+  font-weight: 600;
+}
 /* A command line, an address or a reference on an MCP server's card, which may run long. */
 .ks-routine-rows .ks-mcp-rows__mono {
   font-family: var(--font-mono);
@@ -1996,6 +2166,123 @@
 }
 .ui-prc.ui-prc.ks-routine-card--danger .ui-prc__btn--primary:hover {
   background: var(--shell-danger-hover);
+}
+
+/* Bot handoff and on-request Bot creation rows, wider-grant pill, and idle-Bot review rows. */
+.kbh-wider {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  padding: 0 6px;
+  border-radius: 9px;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--attention);
+  background: color-mix(in oklab, var(--attention) 12%, transparent);
+}
+.kbh-grants {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.kbh-gr {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.kbh-idle {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 4px -6px 0;
+}
+.kbh-idle__row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 6px;
+  border-radius: 9px;
+}
+.kbh-idle__row:hover {
+  background: var(--bg-hover);
+}
+.kbh-idle__name {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--text-primary);
+}
+.kbh-idle__sub {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-tertiary);
+}
+.kbh-note {
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--text-tertiary);
+  margin-top: 10px;
+}
+
+/* A Bot's missing grant: what to grant when it named no project, and the level to add at. */
+.ks-bot-access__body {
+  display: grid;
+  gap: 8px;
+  padding-left: 38px;
+}
+.ks-bot-access__picks {
+  display: grid;
+  max-height: 176px;
+  overflow-y: auto;
+}
+.ks-bot-access__pick {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 28px;
+  font-size: 12.5px;
+  color: var(--text-primary);
+}
+.ks-bot-access__pick > svg {
+  flex: none;
+  color: var(--text-secondary);
+}
+.ks-bot-access__pick > span {
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.ks-bot-access__pick > small {
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.ks-bot-access__level {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 12px;
+  color: var(--text-tertiary);
+}
+.ks-bot-access__levelbtn {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 6px 0 8px;
+  border-radius: 7px;
+  font-size: 12px;
+  color: var(--text-secondary);
+}
+.ks-bot-access__levelbtn:hover,
+.ks-bot-access__levelbtn[aria-expanded='true'] {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-bot-access__hint {
+  font-size: 12px;
+  color: var(--warning);
 }
 
 /* What came of a settings change, as the turn's end reads: one muted line, Undo at its end. */
@@ -2284,6 +2571,109 @@
   padding: 6px 14px 14px;
   font-size: 13px;
   color: var(--thread-muted);
+}
+
+/* Final review step on multi-question cards: each question over its full answer, clickable to edit. */
+.ks-question-review {
+  display: grid;
+  gap: 2px;
+  margin-top: 8px;
+}
+.ks-question-review__row {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: start;
+  column-gap: 10px;
+  width: 100%;
+  margin: 0;
+  padding: 8px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: none;
+  box-shadow: none;
+  font: inherit;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+  transition: background-color 120ms ease-out;
+}
+.ks-question-review__row[data-answered] {
+  background: var(--control-on-tint);
+}
+.ks-question-review__row:not(:disabled):hover {
+  background: var(--thread-hover);
+}
+.ks-question-review__row[data-answered]:not(:disabled):hover {
+  background: color-mix(in srgb, var(--control-on-tint) 85%, var(--thread-hover));
+}
+.ks-question-review__row:disabled {
+  cursor: default;
+  opacity: 0.65;
+}
+.ks-question-review__row:focus-visible {
+  outline: 2px solid var(--ui-xcc-focus);
+  outline-offset: 1px;
+}
+.ks-question-review__badge {
+  display: grid;
+  place-items: center;
+  min-width: 20px;
+  height: 20px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: color-mix(in srgb, var(--ui-xcc-c1) 14%, transparent);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  color: color-mix(in srgb, var(--ui-xcc-c1) 80%, var(--ui-xcc-strong));
+}
+.ks-question-review__row[data-answered] .ks-question-review__badge {
+  background: var(--ui-xcc-c1);
+  color: var(--ui-xcc-card);
+}
+.ks-question-review__content {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.ks-question-review__question {
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--ui-xcc-muted);
+  overflow-wrap: anywhere;
+}
+.ks-question-review__answer {
+  font-size: 13px;
+  line-height: 20px;
+  font-weight: 500;
+  color: var(--ui-xcc-ink);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.ks-question-review__answer--quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 400;
+  color: var(--ui-xcc-muted);
+}
+.ks-question-review__edit {
+  flex: none;
+  align-self: center;
+  font-size: 12px;
+  line-height: 16px;
+  font-weight: 500;
+  color: var(--ui-xcc-muted);
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+.ks-question-review__row:is(:hover, :focus-visible) .ks-question-review__edit {
+  opacity: 1;
+}
+@media (hover: none) {
+  .ks-question-review__edit {
+    opacity: 0.7;
+  }
 }
 
 /* An ask once answered, settled onto a quiet sunken surface without heavy shadows: what it came
@@ -2983,25 +3373,222 @@
 .ks-plan-ring [data-status='in_progress'] {
   stroke: var(--thread-fox);
 }
-/* The card's inline-size containment would size the popover to nothing; drop it so the popover
-   hugs its steps. The time column exists only while some step shows a time, at a fixed width so a
-   ticking clock never resizes the popover. */
-.ks-plan-pop .ui-stc {
-  width: auto;
-  max-width: none;
-  container-type: normal;
+.ks-plan-pop {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 1px solid var(--border-default);
 }
-.ks-plan-pop .ui-stc__plan:not(:has(.ui-stc__step-time:not(:empty))) .ui-stc__step-time {
-  display: none;
+.ks-plan-pop__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px 8px;
+  border-bottom: 1px solid var(--border-subtle);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 16px;
+  color: var(--text-primary);
 }
-.ks-plan-pop .ui-stc__step-time {
-  min-width: 6ch;
-  text-align: end;
+.ks-plan-pop__meta {
+  font-weight: 400;
+  color: var(--text-tertiary);
+  white-space: nowrap;
 }
-.ks-plan-pop .ui-stc__card {
-  border-radius: 0;
-  background: none;
-  box-shadow: none;
+.ks-plan-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: min(420px, 65vh);
+  padding: 6px;
+  margin: 0;
+  list-style: none;
+  overflow-y: auto;
+}
+.ks-plan-item {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.ks-plan-step {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  min-width: 0;
+  padding: 7px 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  font: inherit;
+  font-size: 13px;
+  line-height: 18px;
+  color: var(--text-primary);
+  text-align: left;
+  transition: background-color var(--duration-fast) var(--ease-standard);
+}
+.ks-plan-step[data-clickable] {
+  cursor: pointer;
+}
+.ks-plan-step[data-clickable]:hover,
+.ks-plan-step[data-clickable]:focus-visible {
+  background: var(--bg-hover);
+}
+.ks-plan-step[data-clickable]:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-plan-step[data-status='pending'] {
+  color: var(--text-tertiary);
+}
+.ks-plan-step__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  height: 16px;
+  color: var(--text-tertiary);
+}
+.ks-plan-step__icon[data-status='completed'] {
+  color: var(--success);
+}
+.ks-plan-step__icon[data-status='pending'] {
+  opacity: 0.6;
+}
+.ks-plan-step__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-plan-step[data-status='in_progress'] .ks-plan-step__title {
+  font-weight: 500;
+}
+.ks-plan-step__time {
+  flex: none;
+  font-size: 11.5px;
+  color: var(--text-tertiary);
+}
+.ks-plan-subchip {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  max-width: 164px;
+  height: 22px;
+  padding: 0 7px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 5px;
+  background: var(--bg-subtle);
+  font-size: 11.5px;
+  line-height: 1;
+  color: var(--text-secondary);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    border-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.ks-plan-subchip__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-plan-subchip__chevron {
+  display: inline-flex;
+  flex: none;
+  transition: transform var(--duration-fast) var(--ease-standard);
+}
+.ks-plan-subchip[data-expanded] .ks-plan-subchip__chevron {
+  transform: rotate(180deg);
+}
+.ks-plan-step[data-clickable]:hover .ks-plan-subchip,
+.ks-plan-step[data-clickable]:focus-visible .ks-plan-subchip {
+  border-color: transparent;
+  background: var(--control-on-tint);
+  color: var(--control-on);
+}
+.ks-plan-sublist {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  margin: 0 8px 4px 16px;
+  padding-left: 12px;
+  border-left: 1px solid var(--border-default);
+}
+.ks-plan-subrow {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  width: 100%;
+  min-width: 0;
+  padding: 5px 8px;
+  border: 0;
+  border-radius: 5px;
+  background: transparent;
+  font: inherit;
+  font-size: 12px;
+  line-height: 16px;
+  color: var(--text-secondary);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard);
+}
+.ks-plan-subrow:hover,
+.ks-plan-subrow:focus-visible {
+  background: var(--bg-hover);
+  color: var(--text-primary);
+}
+.ks-plan-subrow:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1.5px;
+}
+.ks-plan-subrow__icon {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 15px;
+  height: 15px;
+}
+.ks-plan-subrow__title {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-plan-subrow__agent {
+  color: var(--text-tertiary);
+}
+.ks-plan-subrow__state {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  margin-left: auto;
+  font-size: 11px;
+  color: var(--text-tertiary);
+  white-space: nowrap;
+}
+.ks-plan-subrow__state[data-tone='waiting'] {
+  color: var(--attention);
+}
+.ks-plan-subrow__state[data-tone='failed'] {
+  color: var(--danger);
+}
+@media (prefers-reduced-motion: reduce) {
+  .ks-plan-step,
+  .ks-plan-subchip,
+  .ks-plan-subchip__chevron,
+  .ks-plan-subrow {
+    transition: none;
+  }
 }
 /* App Shell's buttons inherit their color, which outranks a color utility. */
 .ks-crumb {
@@ -3026,14 +3613,39 @@
 .ks-family-chip {
   flex: 0 1 auto;
 }
+.ks-family-chip--waiting .ks-chip__text {
+  color: var(--attention);
+}
+.ks-family-chip--error .ks-chip__text {
+  color: var(--danger);
+}
+.ks-family-chip--quiet .ks-chip__text {
+  color: var(--shell-muted);
+}
+.ks-family-chip--quiet:hover .ks-chip__text,
+.ks-family-chip--quiet[data-popup-open] .ks-chip__text {
+  color: var(--shell-ink);
+}
+.ks-family-chip__total {
+  padding: 0 4px;
+  border-radius: 999px;
+  background: var(--bg-hover);
+  font-size: 11px;
+  line-height: 16px;
+  color: var(--shell-muted);
+}
 .ks-family {
   display: flex;
   flex-direction: column;
+  width: 100%;
+  min-width: 0;
 }
 .ks-family__head {
   display: flex;
+  flex: none;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
   padding: 12px 12px 10px;
   border-bottom: 0.5px solid var(--border-subtle);
 }
@@ -3130,15 +3742,30 @@
   display: flex;
   flex-direction: column;
   gap: 2px;
-  max-height: 300px;
+  max-height: 320px;
+  overflow-x: hidden;
   overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
   padding: 6px;
+}
+/* Windows renders a non-overlay 10px scrollbar inside the stable gutter; trim right padding so
+   rows stay aligned with the header rollup while guaranteeing 0px shift on expand/collapse. */
+:root[data-platform='win32'] .ks-family__list {
+  padding-right: 2px;
+}
+.ks-family__group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
 }
 .ks-family__row {
   display: flex;
   align-items: center;
   gap: 8px;
   width: 100%;
+  min-width: 0;
   padding: 7px 8px 7px 10px;
   border: 0;
   border-radius: 8px;
@@ -3146,6 +3773,12 @@
   color: var(--shell-ink);
   text-align: left;
   transition: background-color 120ms ease;
+}
+.ks-family__row--finished {
+  padding: 6px 8px 6px 10px;
+}
+.ks-family__row--finished .ks-family__row-title {
+  font-weight: 450;
 }
 .ks-family__row:hover {
   background: var(--bg-hover);
@@ -3250,6 +3883,168 @@
   height: 6px;
   border-radius: 999px;
   background: var(--border-strong);
+}
+.ks-family__done-mark {
+  display: grid;
+  color: var(--shell-muted);
+}
+.ks-family__finished {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  margin-top: 4px;
+  padding-top: 5px;
+  border-top: 0.5px solid var(--border-subtle);
+}
+.ks-family__finished-toggle {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: 100%;
+  min-width: 0;
+  padding: 6px 8px 6px 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+  line-height: 16px;
+  color: var(--shell-muted);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.ks-family__finished-toggle:hover {
+  background: var(--bg-hover);
+  color: var(--shell-ink);
+}
+.ks-family__finished-toggle:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.ks-family__finished-chevron {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 16px;
+  color: var(--shell-muted);
+  transition: transform 140ms ease;
+}
+.ks-family__finished-toggle[data-expanded] .ks-family__finished-chevron {
+  transform: rotate(90deg);
+}
+.ks-family__finished-label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.ks-family__finished-count {
+  flex: none;
+  margin-left: auto;
+  padding: 0 6px;
+  border-radius: 999px;
+  background: var(--bg-subtle);
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 17px;
+  color: var(--shell-muted);
+}
+.ks-family__finished-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  padding-top: 2px;
+}
+.ks-family__finished-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  height: 28px;
+  margin: 2px 4px 4px;
+  padding: 0 6px 0 9px;
+  border: 0.5px solid var(--border-subtle);
+  border-radius: 7px;
+  background: var(--bg-subtle);
+  color: var(--shell-muted);
+  transition: border-color 120ms ease;
+}
+.ks-family__finished-search:focus-within {
+  border-color: var(--focus);
+}
+.ks-family__finished-input {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  border: 0;
+  background: transparent;
+  font-size: 12px;
+  color: var(--shell-ink);
+  outline: none;
+}
+.ks-family__finished-input::placeholder {
+  color: var(--shell-muted);
+}
+.ks-family__finished-clear {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--shell-muted);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.ks-family__finished-clear:hover {
+  background: var(--bg-hover);
+  color: var(--shell-ink);
+}
+.ks-family__finished-clear:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
+}
+.ks-family__finished-empty {
+  padding: 12px 10px;
+  font-size: 11.5px;
+  line-height: 16px;
+  text-align: center;
+  color: var(--shell-muted);
+}
+.ks-family__show-more {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 28px;
+  margin-top: 2px;
+  padding: 0 10px;
+  border: 0;
+  border-radius: 8px;
+  background: transparent;
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--shell-muted);
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.ks-family__show-more:hover {
+  background: var(--bg-hover);
+  color: var(--shell-ink);
+}
+.ks-family__show-more:focus-visible {
+  outline: 1.5px solid var(--focus);
+  outline-offset: -1px;
 }
 
 /* Native session branch navigator (Pi). */
@@ -3492,11 +4287,11 @@
   opacity: 0;
   transform: scale(0.8);
 }
+/* The waiting beat stops while pointed at and holds still out of view at the thread's end, as the
+   phase loops do in jump-to-latest.tsx. */
 .ks-jump:is(:hover, :focus-visible) circle[data-cell] {
   animation: none !important;
 }
-/* Out of view at the thread's end, the button's dots hold still instead of animating unseen; the
-   inline animation sets its own play state, so this one must outrank it. */
 .ks-jump[data-active='false'] circle[data-cell] {
   animation-play-state: paused !important;
 }
@@ -3655,8 +4450,48 @@
   font-size: 11px;
   font-variant-numeric: tabular-nums;
 }
+/* What a row ends with when it has no matches: when it was sent, or the running or loading dots. */
+.ks-outline__time,
+.ks-outline__count {
+  flex-shrink: 0;
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  color: var(--thread-faint);
+}
+.ks-outline__item[data-highlighted] .ks-outline__time,
+.ks-outline__item[data-reading] .ks-outline__time {
+  color: var(--thread-muted);
+}
+.ks-outline__state {
+  display: grid;
+  flex-shrink: 0;
+  place-items: center;
+  width: 16px;
+}
+/* The card's filter: the words it matched, and a line of the text for a match only there. */
+.ks-outline__item mark {
+  border-radius: 3px;
+  background: var(--match);
+  color: inherit;
+}
+.ks-outline__item--two > :last-child {
+  line-height: 18px;
+}
+.ks-outline__lines {
+  display: flex;
+  min-width: 0;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+}
+.ks-outline__snippet {
+  font-size: 11.5px;
+  font-weight: 400;
+  color: var(--thread-faint);
+}
 
-/* Reply to a selected passage, or ask about it in the side chat: one ink capsule above it. */
+/* Quote, reply to, or ask in side chat about a selected passage: one ink capsule above it. */
 .ks-reply-pills {
   display: flex;
   align-items: center;

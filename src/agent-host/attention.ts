@@ -84,6 +84,15 @@ export function allowOnceOption(
   return options.find((option) => option.kind === 'allow_once')?.id ?? null
 }
 
+/** Extracts an integer exit code from a failure message when present (e.g. "exit code 1"). */
+export function extractExitCode(message: string | undefined): number | undefined {
+  if (!message) return undefined
+  const match = /\b(?:exited with(?: code)?|exit code|status)\s+(-?\d{1,4})\b/i.exec(message)
+  if (!match) return undefined
+  const code = Number.parseInt(match[1]!, 10)
+  return Number.isSafeInteger(code) ? code : undefined
+}
+
 /**
  * The finished turn's entries, newest first: back to its message, or to the end of the turn before
  * for a turn the agent started with no message. Its own end comes first.

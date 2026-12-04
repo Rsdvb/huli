@@ -3,17 +3,24 @@
 import { mkdir, open, readFile, rename, rm } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  isPinnedSessionSortMode,
+  isSessionSortMode,
+  MAX_PINNED_PROJECT_ORDER,
   MAX_PROJECT_FOLDERS,
+  MAX_SESSION_ORDER,
   type AgentAccount,
   type AgentUpdate,
   type LastTurn,
+  type PinnedSessionSortMode,
   type PlanLimit,
   type ProviderBalance,
+  type SessionSortMode,
   type VersionMoveReason,
 } from '@shared/agent-host'
 import {
   GITHUB_ISSUE_URL,
   GITHUB_PULL_REQUEST_URL,
+  githubReferenceOf,
   type ProjectWorktreeSettings,
   type WorktreeRepositoryRecord,
 } from '@shared/git'
@@ -37,6 +44,12 @@ import { storedOrder } from '@shared/session-order'
 import type { SettledBy } from '@shared/session-tidy'
 import { sandboxChoiceOf, type SandboxChoice } from '@shared/sandbox'
 import { limitPauseOf, type LimitPause } from '@shared/supervisor'
+import type { RemoteStarterRef } from '@shared/host-dispatch'
+import {
+  isTaskPermissionPolicy,
+  isWorkflowPermissionMode,
+  type TaskPermissionPolicy,
+} from '@shared/permission-modes'
 import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import type { SessionTaskRef } from '@shared/workflow'
 import type { PortBlock } from '@shared/worktree-ports'
@@ -48,6 +61,8 @@ import {
   type AgentId,
   type PromptCache,
   type QueuedPrompt,
+  type SessionInterrupted,
+  type SessionInterruptedReason,
   type UserContent,
 } from '@shared/thread'
 import {
@@ -145,6 +160,21 @@ export function notifyStorageWrite(file: string, ok: boolean, error?: unknown): 
   }
 }
 
+/** Renames `from` to `to`, retrying briefly when Windows scanners or indexers hold a handle. */
+export async function renameWithRetry(from: string, to: string): Promise<void> {
+  // On Windows a scanner or indexer can hold the target open for a moment.
+  for (let attempt = 0; ; attempt++) {
+    try {
+      await rename(from, to)
+      return
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException).code ?? ''
+      if (attempt >= 4 || !RETRYABLE.has(code)) throw error
+      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
+    }
+  }
+}
+
 /** Writes to `<file>.tmp`, flushes it to disk and renames it over the file. */
 export async function writeFileAtomic(file: string, contents: string): Promise<void> {
   const tmp = `${file}.tmp`
@@ -157,26 +187,12 @@ export async function writeFileAtomic(file: string, contents: string): Promise<v
     } finally {
       await handle.close()
     }
+    await renameWithRetry(tmp, file)
+    notifyStorageWrite(file, true)
   } catch (error) {
     await rm(tmp, { force: true }).catch(() => {})
     notifyStorageWrite(file, false, error)
     throw error
-  }
-  // On Windows a scanner or indexer can hold the target open for a moment.
-  for (let attempt = 0; ; attempt++) {
-    try {
-      await rename(tmp, file)
-      notifyStorageWrite(file, true)
-      return
-    } catch (error) {
-      const code = (error as NodeJS.ErrnoException).code ?? ''
-      if (attempt >= 4 || !RETRYABLE.has(code)) {
-        await rm(tmp, { force: true }).catch(() => {})
-        notifyStorageWrite(file, false, error)
-        throw error
-      }
-      await new Promise((resolve) => setTimeout(resolve, 50 * (attempt + 1)))
-    }
   }
 }
 
@@ -384,11 +400,21 @@ export interface ProjectRecord {
   icon?: ProjectIcon
   /** Found repositories to leave out, relative to `path` with `/` separators. */
   ignoreRepositories?: string[]
+  /**
+   * Deep-discovered or manually selected Git repositories persisted for this project:
+   * `/`-separated relative paths inside `path`, or canonical absolute paths inside `folders`.
+   */
+  rememberedRepositories?: string[]
   addedAt: number
   lastOpenedAt: number
   pinnedAt?: number
   archivedAt?: number // when the user archived it; hidden from the sidebar while set
   order?: number // its place once the user moved a project on this host; earlier ones come first
+  sessionSort?: SessionSortMode // absent for latest activity
+  // The user's order of its sidebar rows by id, kept for the `custom` sort (Huli: Kite's own
+  // manual order, shared/session-order.ts, is this sort). Stored with `sessionSort: 'activity'`
+  // when kept under activity, since a file of Kite's older hosts held it with no sort for custom.
+  sessionOrder?: string[]
   worktree?: Partial<ProjectWorktreeSettings> // only what differs from the defaults
   autoApprove?: AutoApprove // Huli: absent keeps the settings' default
   manager?: ProjectManagerSettings // Huli: its own manager-mode roster and choices
@@ -396,9 +422,6 @@ export interface ProjectRecord {
   // Huli: further folders its sessions work in, absolute and resolved, each once, never `path`;
   // a session may also start in one of them. Absent for none.
   folders?: string[]
-  // Huli: the user's order of its sidebar rows by id (shared/session-order.ts); absent while they
-  // go by latest activity.
-  sessionOrder?: string[]
   // Huli: removed into the recycle bin then, with its settings; off every list until restored.
   deletedAt?: number
 }
@@ -424,13 +447,18 @@ export interface ProjectsFile {
   version: 1
   projects: ProjectRecord[]
   noProjectPinnedAt?: number // when the user pinned the No project group
-  noProjectSessionOrder?: string[] // Huli: the user's order of its rows, as a project's
+  noProjectSessionSort?: SessionSortMode
+  noProjectSessionOrder?: string[] // as a project's `sessionOrder`
+  pinnedSessionSort?: PinnedSessionSortMode
+  pinnedSessionOrder?: string[]
+  pinnedProjectOrder?: string[]
   // Huli: the folder the user last cloned or made a new project in, absolute and resolved.
   newProjectParent?: string
 }
 
 /** How many opened pull requests a session keeps; the oldest go first. */
 export const MAX_SESSION_PULL_REQUESTS = 20
+export const MAX_DISMISSED_REFERENCES = 200
 
 /** A role a session started as; `name` is the role's own name, `title` what the user sees. */
 export interface SessionRole {
@@ -457,19 +485,36 @@ export interface SessionRecord {
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
   routine?: RoutineRef // a routine's run, when origin is 'routine'
   task?: SessionTaskRef // a workflow step's session, when origin is 'task'
+  /** Persisted session-scoped auto-allow for Kettu-gated Pi workflow step sessions across revivals. */
+  sessionAlwaysAllow?: true
+  /** The user's mode a Bot's turn lowered, put back once that turn ends. */
+  botTurnRestore?: BotTurnRestore
+  /**
+   * Persisted task/routine/owner-bot permission policy ceiling so sub-sessions started from this
+   * session inherit the right ceiling even after an idle release or host restart.
+   */
+  permissionPolicy?: TaskPermissionPolicy
+  /** Whether a routine session is allowed to spawn sub-sessions via `start_session`. */
+  routineAllowSubsessions?: boolean
   bot?: BotSessionRef // Owning Bot metadata for bot_main and bot_work sessions
   description: string | null
   branch: string | null
   queue?: QueuedPrompt[] // prompts that were waiting when it was saved
+  /** Inter-session reports and tool messages waiting outside the user-visible composer queue. */
+  pendingInterSession?: QueuedPrompt[]
   ultracode?: boolean // legacy override, read only when migrating an old thread
   customTitle?: string // the user's own title, which wins over the agent's
   cache?: PromptCache // the main thread's prompt cache as its last turn left it, for the sidebar
   model?: string // the model option as its last turn left it, which an estimate of the cache needs
+  /** Last known config option values (mode, model, effort, etc.), kept across wakes without a stored thread. */
+  config?: Record<string, string | boolean>
   pinnedAt?: number // when the user pinned it, which orders the Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
   leftSubSessions?: string[]
   startedBy?: string // the session whose agent started it through start_session, or `plugin:<id>`
+  /** 跨主机派生来源标识；存在时表示该会话是远端主机派生的叶子节点，禁止再跨机套娃。 */
+  remoteStartedBy?: RemoteStarterRef
   configDir?: string // the configuration folder picked for its agent when it was created
   profileId?: string // Huli: the agent's API provider profile it runs with; absent for its own sign-in
   sandbox?: SandboxChoice // Huli: the sandbox it runs in; absent for none, as before sandboxes
@@ -477,6 +522,7 @@ export interface SessionRecord {
   // and no other, until the user picks one again.
   sandboxUnknown?: true
   pullRequests?: string[] // the pull requests it opened, oldest first, by their github.com URL
+  dismissedReferences?: string[] // GitHub PR/issue/stack URLs the user detached from this session
   /** The agents that had the session before its current one took over, oldest first. */
   earlier?: EarlierAgent[]
   /** A takeover whose first turn has not gone to its agent yet. */
@@ -593,6 +639,8 @@ export interface SessionRecord {
   imported?: true
   /** True once the session has recorded at least one conversation message or dispatch card. */
   hasMessages?: true
+  /** Set when an actively running turn was interrupted by a host restart, update, or crash. */
+  interrupted?: SessionInterrupted
 }
 
 /** An edit from a message, until the next send cuts the agent's own session or Put back undoes it. */
@@ -841,6 +889,16 @@ function routineOf(value: unknown): Routine | null {
     }
     options.push({ id: option.id, value: option.value })
   }
+  if (
+    value.permissionMode !== undefined &&
+    value.permissionMode !== null &&
+    !isWorkflowPermissionMode(value.permissionMode)
+  ) {
+    return null
+  }
+  if (value.allowSubsessions !== undefined && typeof value.allowSubsessions !== 'boolean') {
+    return null
+  }
   return {
     id,
     name,
@@ -856,6 +914,8 @@ function routineOf(value: unknown): Routine | null {
           ? { kind: 'webhook', schedule: value.trigger.schedule }
           : { kind: 'schedule', schedule: value.trigger.schedule },
     scope: value.scope,
+    ...(value.permissionMode !== undefined ? { permissionMode: value.permissionMode } : {}),
+    ...(value.allowSubsessions !== undefined ? { allowSubsessions: value.allowSubsessions } : {}),
     timeLimitMinutes: value.timeLimitMinutes,
     keptRunSessions,
     onLimit,
@@ -883,6 +943,29 @@ export function parseRoutinesFile(data: Record<string, unknown>): RoutinesFile |
 export interface ReturnedFile {
   version: 1
   messages: { sessionId: string | null; content: UserContent[]; at: number }[]
+}
+
+/** One recoverable session actively executing or waiting on background work when snapshotted. */
+export interface RunningSessionSnapshot {
+  sessionId: string
+  /** Epoch ms when the turn started, or when it was last recorded active. */
+  startedAt: number
+  /** True when the turn was awaiting user approval or input. */
+  waitingForUser: boolean
+  /** True when the session was waiting on background tasks, timers, or subagents. */
+  waitingBackground?: boolean
+}
+
+/**
+ * Persisted live snapshot of actively running user sessions so a subsequent launch can identify
+ * turns interrupted by a graceful quit/restart, update relaunch, or unexpected crash.
+ */
+export interface RunningSessionsFile {
+  version: 1
+  updatedAt: number
+  /** True only when written during `SessionManager.shutdown()`, distinguishing restart from crash. */
+  gracefulShutdown: boolean
+  sessions: RunningSessionSnapshot[]
 }
 
 /** Agent processes, and what they left behind, not yet seen gone; the next host stops them. */
@@ -1017,12 +1100,22 @@ export function parseProjectsFile(
     ) {
       return `project ${index} is malformed`
     }
+    const rememberedRepositories = Array.isArray(item.rememberedRepositories)
+      ? [
+          ...new Set(
+            item.rememberedRepositories.filter(
+              (entry): entry is string => isString(entry) && entry !== '',
+            ),
+          ),
+        ]
+      : []
     const icon = parseProjectIcon(item.icon)
     projects.push({
       path: item.path,
       name: item.name,
       ...(item.customName === true ? { customName: true as const } : {}),
       ...(icon ? { icon } : {}),
+      ...(rememberedRepositories.length > 0 ? { rememberedRepositories } : {}),
       addedAt: item.addedAt,
       lastOpenedAt: item.lastOpenedAt,
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
@@ -1030,21 +1123,33 @@ export function parseProjectsFile(
       ...(Number.isSafeInteger(item.order) && (item.order as number) >= 0
         ? { order: item.order as number }
         : {}),
+      ...sessionSortOf('sessionSort', 'sessionOrder', item.sessionSort, item.sessionOrder),
       ...projectWorktreeOf(item.worktree),
       ...(isAutoApprove(item.autoApprove) ? { autoApprove: item.autoApprove } : {}),
       ...projectManagerOf(item.manager),
       ...sandboxField(item.sandbox),
       ...projectFoldersOf(item.folders, item.path, platform),
       ...ignoredRepositoriesOf(item.ignoreRepositories),
-      ...sessionOrderOf('sessionOrder', item.sessionOrder),
       ...(isTime(item.deletedAt) ? { deletedAt: item.deletedAt } : {}),
     })
   }
+  const pinnedSessionOrder = parseSessionOrder(data.pinnedSessionOrder)
+  const pinnedProjectOrder = parsePinnedProjectOrder(data.pinnedProjectOrder)
   return {
     version: 1,
     projects,
     ...(isTime(data.noProjectPinnedAt) ? { noProjectPinnedAt: data.noProjectPinnedAt } : {}),
-    ...sessionOrderOf('noProjectSessionOrder', data.noProjectSessionOrder),
+    ...sessionSortOf(
+      'noProjectSessionSort',
+      'noProjectSessionOrder',
+      data.noProjectSessionSort,
+      data.noProjectSessionOrder,
+    ),
+    ...(isPinnedSessionSortMode(data.pinnedSessionSort) && data.pinnedSessionSort !== 'pin'
+      ? { pinnedSessionSort: data.pinnedSessionSort }
+      : {}),
+    ...(pinnedSessionOrder.length > 0 ? { pinnedSessionOrder } : {}),
+    ...(pinnedProjectOrder.length > 0 ? { pinnedProjectOrder } : {}),
     ...(isString(data.newProjectParent) &&
     data.newProjectParent.length <= MAX_FOLDER_PATH &&
     !data.newProjectParent.includes('\0') &&
@@ -1054,10 +1159,27 @@ export function parseProjectsFile(
   }
 }
 
-/** Huli: a stored order of a group's rows, as `storedOrder` reads it; none for no list. */
-function sessionOrderOf<K extends string>(key: K, value: unknown): { [P in K]?: string[] } {
-  const order = storedOrder(value)
-  return (order ? { [key]: order } : {}) as { [P in K]?: string[] }
+/**
+ * A group's stored sort and the order it keeps. Huli: a file of Kite's older hosts held its manual
+ * order (`storedOrder`) with no sort, which is the `custom` sort; an order kept under latest
+ * activity is stored with `'activity'`, which reads as no sort.
+ */
+function sessionSortOf<S extends string, O extends string>(
+  sortKey: S,
+  orderKey: O,
+  sort: unknown,
+  order: unknown,
+): { [P in S]?: SessionSortMode } & { [P in O]?: string[] } {
+  const ids = storedOrder(order)?.slice(0, MAX_SESSION_ORDER)
+  const mode: SessionSortMode | undefined = isSessionSortMode(sort)
+    ? sort
+    : sort === undefined && ids
+      ? 'custom'
+      : undefined
+  return {
+    ...(mode && mode !== 'activity' ? { [sortKey]: mode } : {}),
+    ...(ids && ids.length > 0 ? { [orderKey]: ids } : {}),
+  } as { [P in S]?: SessionSortMode } & { [P in O]?: string[] }
 }
 
 /** The longest further folder path stored; a longer one is dropped. */
@@ -1106,33 +1228,94 @@ function ignoredRepositoriesOf(value: unknown): { ignoreRepositories?: string[] 
   return ignored.length > 0 ? { ignoreRepositories: ignored } : {}
 }
 
+function parsePinnedProjectOrder(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const entry of value) {
+    if (
+      !isString(entry) ||
+      entry === '' ||
+      entry.length > MAX_WORKTREE_REPO_PATH_CHARS ||
+      entry.includes('\0') ||
+      seen.has(entry)
+    ) {
+      continue
+    }
+    seen.add(entry)
+    out.push(entry)
+    if (out.length >= MAX_PINNED_PROJECT_ORDER) break
+  }
+  return out
+}
+
+function parseSessionOrder(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const entry of value) {
+    if (!isString(entry) || entry === '' || seen.has(entry)) continue
+    seen.add(entry)
+    out.push(entry)
+    if (out.length >= MAX_SESSION_ORDER) break
+  }
+  return out
+}
+
 // A queue that does not parse is dropped rather than failing the whole index.
+function queuedItemsOf(value: unknown): QueuedPrompt[] {
+  if (!Array.isArray(value)) return []
+  return value
+    .filter(
+      (item): item is QueuedPrompt =>
+        isRecord(item) &&
+        isString(item.id) &&
+        isTime(item.at) &&
+        Array.isArray(item.content) &&
+        item.content.every(
+          (c) =>
+            isRecord(c) &&
+            ((c.type === 'text' && isString(c.text)) || (c.type === 'ref' && isRecord(c.ref))),
+        ),
+    )
+    .flatMap(withFrom)
+}
+
 function queueOf(value: unknown): { queue?: QueuedPrompt[] } {
-  if (!Array.isArray(value)) return {}
-  const queue = value.filter(
-    (item): item is QueuedPrompt =>
-      isRecord(item) &&
-      isString(item.id) &&
-      isTime(item.at) &&
-      Array.isArray(item.content) &&
-      item.content.every(
-        (c) =>
-          isRecord(c) &&
-          ((c.type === 'text' && isString(c.text)) || (c.type === 'ref' && isRecord(c.ref))),
-      ),
-  )
-  return queue.length > 0 ? { queue: queue.map(withFrom) } : {}
+  const queue = queuedItemsOf(value)
+  return queue.length > 0 ? { queue } : {}
+}
+
+function pendingInterSessionOf(value: unknown): { pendingInterSession?: QueuedPrompt[] } {
+  const pendingInterSession = queuedItemsOf(value)
+  return pendingInterSession.length > 0 ? { pendingInterSession } : {}
 }
 
 /**
  * A queued prompt another session's agent sent keeps whose it is, for its label, and one built
  * from comments keeps their summary, for its row.
  */
-function withFrom(item: QueuedPrompt): QueuedPrompt {
+function withFrom(item: QueuedPrompt): QueuedPrompt[] {
   const { from, comments, ...kept } = item as QueuedPrompt & { from?: unknown; comments?: unknown }
   const rest = isQueuedComments(comments) ? { ...kept, comments } : kept
   const parsedFrom = parseFromSession(from)
-  return parsedFrom ? { ...rest, from: parsedFrom } : rest
+  // A Bot's message that lost its level would run without it; it is dropped instead.
+  if (!parsedFrom && isRecord(from) && from.bot !== undefined) return []
+  return [parsedFrom ? { ...rest, from: parsedFrom } : rest]
+}
+
+/** The mode option a Bot's turn set (`applied`) and the user's value it replaced. */
+export interface BotTurnRestore {
+  optionId: string
+  value: string
+  applied: string
+}
+
+function botTurnRestoreOf(value: unknown): { botTurnRestore?: BotTurnRestore } {
+  if (!isRecord(value)) return {}
+  const { optionId, value: restored, applied } = value
+  if (!isString(optionId) || !isString(restored) || !isString(applied)) return {}
+  return { botTurnRestore: { optionId, value: restored, applied } }
 }
 
 function roleOf(value: unknown): { role?: SessionRole } {
@@ -1173,6 +1356,20 @@ function lastTurnOf(value: unknown): { lastTurn?: LastTurn } {
     lastTurn: {
       reason: value.reason as LastTurn['reason'],
       endedAt: value.endedAt,
+      ...(typeof value.workedMs === 'number' &&
+      Number.isFinite(value.workedMs) &&
+      value.workedMs >= 0
+        ? { workedMs: value.workedMs }
+        : {}),
+      ...(typeof value.changedFiles === 'number' &&
+      Number.isInteger(value.changedFiles) &&
+      value.changedFiles > 0
+        ? { changedFiles: value.changedFiles }
+        : {}),
+      ...(isString(value.summary) ? { summary: value.summary } : {}),
+      ...(typeof value.exitCode === 'number' && Number.isInteger(value.exitCode)
+        ? { exitCode: value.exitCode }
+        : {}),
       ...(isString(value.error) ? { error: value.error } : {}),
       ...(isNullable(isTime)(value.continuesAt) ? { continuesAt: value.continuesAt } : {}),
       ...(isRecord(limit) &&
@@ -1270,6 +1467,17 @@ function earlierOf(value: unknown): { earlier?: EarlierAgent[] } {
       : [],
   )
   return earlier.length > 0 ? { earlier } : {}
+}
+
+function configValuesOf(value: unknown): { config?: Record<string, string | boolean> } {
+  if (!isRecord(value)) return {}
+  const config = Object.fromEntries(
+    Object.entries(value).filter(
+      (entry): entry is [string, string | boolean] =>
+        entry[0] !== '' && (typeof entry[1] === 'string' || typeof entry[1] === 'boolean'),
+    ),
+  )
+  return Object.keys(config).length > 0 ? { config } : {}
 }
 
 function outsideOf(value: unknown): { outside?: OutsideValues } {
@@ -1621,6 +1829,18 @@ function sessionFoldersOf(value: unknown): { folders?: string[] } {
   return folders.length > 1 ? { folders } : {}
 }
 
+function parseRemoteStarter(value: unknown): RemoteStarterRef | null {
+  if (!isRecord(value)) return null
+  if (!isString(value.hostId) || value.hostId === '') return null
+  if (!isString(value.sessionId) || value.sessionId === '') return null
+  const hostName = isString(value.hostName) && value.hostName !== '' ? value.hostName : undefined
+  return {
+    hostId: value.hostId,
+    sessionId: value.sessionId,
+    ...(hostName !== undefined ? { hostName } : {}),
+  }
+}
+
 export function parseSessionsFile(data: Record<string, unknown>): SessionsFile | string {
   if (!Array.isArray(data.sessions)) return 'sessions is not a list'
   const sessions: SessionRecord[] = []
@@ -1670,14 +1890,24 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       origin: item.origin,
       ...routineRefOf(item.routine),
       ...taskRefOf(item.task),
+      ...(item.sessionAlwaysAllow === true ? { sessionAlwaysAllow: true as const } : {}),
+      ...botTurnRestoreOf(item.botTurnRestore),
+      ...(isTaskPermissionPolicy(item.permissionPolicy)
+        ? { permissionPolicy: item.permissionPolicy }
+        : {}),
+      ...(typeof item.routineAllowSubsessions === 'boolean'
+        ? { routineAllowSubsessions: item.routineAllowSubsessions }
+        : {}),
       ...botRefOf(item.bot),
       description: item.description,
       branch: item.branch,
       ...queueOf(item.queue),
+      ...pendingInterSessionOf(item.pendingInterSession),
       ...(typeof item.ultracode === 'boolean' ? { ultracode: item.ultracode } : {}),
       ...(isString(item.customTitle) ? { customTitle: item.customTitle } : {}),
       ...cacheOf(item.cache),
       ...(isString(item.model) ? { model: item.model } : {}),
+      ...configValuesOf(item.config),
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
@@ -1688,10 +1918,14 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isString(item.handedOffFrom) && item.handedOffFrom !== ''
         ? { handedOffFrom: item.handedOffFrom }
         : {}),
+      ...(parseRemoteStarter(item.remoteStartedBy)
+        ? { remoteStartedBy: parseRemoteStarter(item.remoteStartedBy)! }
+        : {}),
       ...(isString(item.configDir) && item.configDir !== '' ? { configDir: item.configDir } : {}),
       ...(isProfileId(item.profileId) ? { profileId: item.profileId } : {}),
       ...sessionSandbox(item.sandbox, item.sandboxUnknown),
       ...pullRequestsOf(item.pullRequests),
+      ...dismissedReferencesOf(item.dismissedReferences),
       ...earlierOf(item.earlier),
       ...carryOf(item.carry),
       ...worktreeOf(item.worktree),
@@ -1742,6 +1976,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
         : {}),
       ...(item.imported === true ? { imported: true as const } : {}),
       ...(item.hasMessages === true ? { hasMessages: true as const } : {}),
+      ...interruptedOf(item.interrupted),
     })
   }
   return {
@@ -2189,10 +2424,116 @@ function pullRequestsOf(value: unknown): { pullRequests?: string[] } {
   return urls.length > 0 ? { pullRequests: urls } : {}
 }
 
+/** GitHub references detached from a session; invalid URLs and repeats are dropped. */
+function dismissedReferencesOf(value: unknown): { dismissedReferences?: string[] } {
+  if (!Array.isArray(value)) return {}
+  const seen = new Set<string>()
+  const urls: string[] = []
+  for (const raw of value) {
+    if (!isString(raw)) continue
+    const ref = githubReferenceOf(raw)
+    if (!ref) continue
+    const key =
+      `${ref.kind === 'stack' ? 'stack:' : ''}${ref.owner}/${ref.repo}#${ref.number}`.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    urls.push(ref.url)
+  }
+  const kept = urls.slice(-MAX_DISMISSED_REFERENCES)
+  return kept.length > 0 ? { dismissedReferences: kept } : {}
+}
+
 function leftSubSessionsOf(value: unknown): { leftSubSessions?: string[] } {
   if (!Array.isArray(value)) return {}
   const ids = [...new Set(value.filter((id): id is string => isString(id) && id !== ''))]
   return ids.length > 0 ? { leftSubSessions: ids } : {}
+}
+
+const INTERRUPTED_REASONS: ReadonlySet<unknown> = new Set<SessionInterruptedReason>([
+  'update',
+  'restart',
+  'crash',
+])
+
+function interruptedOf(value: unknown): { interrupted?: SessionInterrupted } {
+  if (!isRecord(value)) return {}
+  if (!isTime(value.at) || !INTERRUPTED_REASONS.has(value.reason)) return {}
+  const waitingForUser = value.waitingForUser === true ? true : undefined
+  const waitingBackground = value.waitingBackground === true ? true : undefined
+  const fromVersion =
+    isString(value.fromVersion) && value.fromVersion !== '' && value.fromVersion.length <= 256
+      ? value.fromVersion
+      : undefined
+  return {
+    interrupted: {
+      at: value.at,
+      reason: value.reason as SessionInterruptedReason,
+      ...(waitingForUser ? { waitingForUser } : {}),
+      ...(waitingBackground ? { waitingBackground } : {}),
+      ...(fromVersion ? { fromVersion } : {}),
+    },
+  }
+}
+
+const RUNNING_SESSIONS_VERSION = 1
+const RUNNING_SESSIONS_MIGRATIONS: Record<number, Migration> = {}
+const RUNNING_SESSIONS_MAX = 200
+
+export function parseRunningSessionsFile(
+  data: Record<string, unknown>,
+): RunningSessionsFile | string {
+  if (!Array.isArray(data.sessions)) return 'sessions is not a list'
+  const updatedAt = isTime(data.updatedAt) ? data.updatedAt : 0
+  const gracefulShutdown = data.gracefulShutdown === true
+  const byId = new Map<string, RunningSessionSnapshot>()
+  for (const item of data.sessions) {
+    if (
+      !isRecord(item) ||
+      !isString(item.sessionId) ||
+      item.sessionId === '' ||
+      item.sessionId.length > 256 ||
+      typeof item.waitingForUser !== 'boolean'
+    ) {
+      continue
+    }
+    const startedAt = isTime(item.startedAt) ? item.startedAt : updatedAt
+    const waitingBackground = item.waitingBackground === true ? true : undefined
+    const existing = byId.get(item.sessionId)
+    if (existing) {
+      if (item.waitingForUser) existing.waitingForUser = true
+      if (waitingBackground) existing.waitingBackground = true
+      if (startedAt > existing.startedAt) existing.startedAt = startedAt
+    } else if (byId.size < RUNNING_SESSIONS_MAX) {
+      byId.set(item.sessionId, {
+        sessionId: item.sessionId,
+        startedAt,
+        waitingForUser: item.waitingForUser,
+        ...(waitingBackground ? { waitingBackground: true } : {}),
+      })
+    }
+  }
+  return {
+    version: 1,
+    updatedAt,
+    gracefulShutdown,
+    sessions: [...byId.values()],
+  }
+}
+
+export function runningSessionsFile(
+  userDataPath: string,
+  log: LogFn,
+): JsonFile<RunningSessionsFile> {
+  return new JsonFile<RunningSessionsFile>({
+    file: path.join(userDataPath, 'state', 'running-sessions.json'),
+    version: RUNNING_SESSIONS_VERSION,
+    migrations: RUNNING_SESSIONS_MIGRATIONS,
+    parse: parseRunningSessionsFile,
+    empty: () => ({ version: 1, updatedAt: 0, gracefulShutdown: false, sessions: [] }),
+    log,
+    // Written immediately on active turn transitions so a hard crash retains the latest snapshot.
+    debounceMs: 0,
+  })
 }
 
 export function sessionsFile(userDataPath: string, log: LogFn): JsonFile<SessionsFile> {
