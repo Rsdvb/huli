@@ -32,6 +32,18 @@ import { AskCard, CardButton, E, useSender } from './kit'
 import { MarketPublishEntry, publishWaits } from './MarketPublishEntry'
 import { SecretRequestEntry, secretWaits } from './SecretRequestEntry'
 import { ThemeChangeEntry, themeWaits } from './ThemeChangeEntry'
+import {
+  mcpChangeWaits,
+  McpChangeEntry,
+  RoutineChangeEntry,
+  routineWaits,
+  SettingsChangeEntry,
+  settingsWaits,
+  SurfaceAccessEntry,
+  surfaceWaits,
+} from './ChangeEntries'
+import { ComputerOnlyEntry, computerOnlyWaits } from './ComputerOnlyEntry'
+import { GenUiEntry, genuiWaits } from './GenUiEntry'
 import { openSession } from '../../openSession'
 
 /** Whether an entry waits for the user's answer, which its card above the composer asks. */
@@ -58,6 +70,26 @@ export function waitsForUser(entry: ThreadEntry, now = Date.now()): boolean {
       return secretWaits(entry, now)
     case 'theme_change':
       return themeWaits(entry, now)
+    case 'routine_change':
+      return routineWaits(entry, now)
+    case 'settings_change':
+      return settingsWaits(entry, now)
+    case 'mcp_change':
+      return mcpChangeWaits(entry, now)
+    case 'surface_access':
+      return surfaceWaits(entry, now)
+    case 'genui':
+      return genuiWaits(entry)
+    // The phone cannot answer these; their card says to answer on the computer.
+    case 'bot_change':
+    case 'bot_dispatch':
+    case 'bot_handoff':
+    case 'bot_target_access':
+    case 'bot_work_request':
+    case 'remote_delegation':
+    case 'ssh_access':
+    case 'ssh_exec':
+      return computerOnlyWaits(entry, now)
     default:
       return false
   }
@@ -94,8 +126,19 @@ export function WaitingCard(props: { entry: ThreadEntry; sessionId: string; link
       return <SecretRequestEntry entry={entry} sessionId={sessionId} place={place} />
     case 'theme_change':
       return <ThemeChangeEntry entry={entry} sessionId={sessionId} place={place} />
+    case 'routine_change':
+      return <RoutineChangeEntry entry={entry} sessionId={sessionId} place={place} />
+    case 'settings_change':
+      return <SettingsChangeEntry entry={entry} sessionId={sessionId} place={place} />
+    case 'mcp_change':
+      return <McpChangeEntry entry={entry} sessionId={sessionId} place={place} />
+    case 'surface_access':
+      return <SurfaceAccessEntry entry={entry} sessionId={sessionId} place={place} />
+    case 'genui':
+      return <GenUiEntry entry={entry} sessionId={sessionId} place={place} />
     default:
-      return null
+      // A request the phone cannot answer still shows, saying where to answer it.
+      return <ComputerOnlyEntry entry={entry} place={place} />
   }
 }
 
