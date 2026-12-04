@@ -9,6 +9,7 @@ import {
   parseAntigravityUsage,
   replyError,
 } from './antigravity'
+import agyUsage1524 from './fixtures/agy-usage-1.5.24.json'
 
 describe('Google Antigravity plan', () => {
   it('reads the plan named in an answer', () => {
@@ -253,6 +254,52 @@ describe('Google Antigravity plan', () => {
         state: 'reached',
         observedAt: now,
         models: ['Claude Opus 5.5', 'Claude Sonnet 5.5'],
+      },
+    ])
+  })
+
+  it('reads the reply of agy 1.5.24 usage --json, its untouched bucket without a reset', () => {
+    const now = Date.UTC(2026, 11, 4, 18, 0, 0)
+    const parsed = parseAntigravityUsage(agyUsage1524, now)
+    const gemini = ['Gemini 4 Neon', 'Gemini 4 Carbon', 'Orchestrator (Neon)']
+    const claude = ['Claude Opus 5.5', 'Claude Sonnet 5.5']
+    expect(parsed?.balances).toEqual([])
+    expect(
+      parsed?.limits.map(({ window, label, usedPercent, resetsAt, models }) => ({
+        window,
+        label,
+        usedPercent: Math.round(usedPercent ?? -1),
+        resetsAt,
+        models,
+      })),
+    ).toEqual([
+      {
+        window: 'seven_day_gemini_models',
+        label: 'Weekly · Gemini Models',
+        usedPercent: 40,
+        resetsAt: Date.parse('2026-12-08T06:00:00Z'),
+        models: gemini,
+      },
+      {
+        window: 'five_hour_gemini_models',
+        label: '5-hour · Gemini Models',
+        usedPercent: 10,
+        resetsAt: Date.parse('2026-12-04T20:00:00Z'),
+        models: gemini,
+      },
+      {
+        window: 'seven_day_claude_and_gpt_models',
+        label: 'Weekly · Claude and GPT models',
+        usedPercent: 20,
+        resetsAt: Date.parse('2026-12-06T12:00:00Z'),
+        models: claude,
+      },
+      {
+        window: 'five_hour_claude_and_gpt_models',
+        label: '5-hour · Claude and GPT models',
+        usedPercent: 0,
+        resetsAt: null,
+        models: claude,
       },
     ])
   })
