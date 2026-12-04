@@ -5,7 +5,7 @@ import type { RequestOptions } from 'node:http'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { PassThrough } from 'node:stream'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { CancellationToken } from 'electron-updater'
 import { GenericDifferentialDownloader } from 'electron-updater/out/differentialDownloader/GenericDifferentialDownloader'
 import { ElectronHttpExecutor } from 'electron-updater/out/electronHttpExecutor'
@@ -108,7 +108,8 @@ describe('guardUpdaterHttpExecutor', () => {
   })
 
   afterEach(async () => {
-    await rm(workDir, { recursive: true, force: true })
+    // A cancelled differential download may still be closing its file, which Windows holds.
+    await rm(workDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   })
 
   function makeUpdater(executor: TestElectronHttpExecutor): GuardableUpdater {
@@ -281,8 +282,9 @@ describe('guardUpdaterHttpExecutor', () => {
       { cancellationToken: token },
     )
 
-    // Wait until response has started streaming and stalled.
-    await new Promise((done) => setTimeout(done, 10))
+    // Wait until response has started streaming and stalled; a fixed 10 ms was too short for a
+    // loaded run, the differential ones open their files before the request.
+    await vi.waitFor(() => expect(activeResponse).not.toBeNull(), { timeout: 10_000 })
     expect(executor.requests).toHaveLength(1)
     const request = executor.requests[0]!
 
@@ -333,7 +335,7 @@ describe('guardUpdaterHttpExecutor', () => {
     const attempt = new CancellationToken()
     const download = updater.downloadUpdate!(attempt)
 
-    await new Promise((done) => setTimeout(done, 10))
+    await vi.waitFor(() => expect(activeResponse).not.toBeNull(), { timeout: 10_000 })
     expect(executor.requests).toHaveLength(1)
     const request = executor.requests[0]!
 
@@ -516,7 +518,7 @@ describe('guardUpdaterHttpExecutor', () => {
     const token = new CancellationToken()
     const download = updater.downloadUpdate!(token)
 
-    await new Promise((done) => setTimeout(done, 10))
+    await vi.waitFor(() => expect(activeResponse).not.toBeNull(), { timeout: 10_000 })
     expect(activeResponse).not.toBeNull()
 
     // Even after request closed, a mid-stream network switch error must reject instead of hanging.
@@ -559,7 +561,7 @@ describe('guardUpdaterHttpExecutor', () => {
     const token = new CancellationToken()
     const download = updater.downloadUpdate!(token)
 
-    await new Promise((done) => setTimeout(done, 10))
+    await vi.waitFor(() => expect(activeResponse).not.toBeNull(), { timeout: 10_000 })
     token.cancel()
 
     await expect(download).rejects.toThrow(/cancel/i)
@@ -584,7 +586,7 @@ describe('guardUpdaterHttpExecutor', () => {
       { cancellationToken: token },
     )
 
-    await new Promise((done) => setTimeout(done, 10))
+    await vi.waitFor(() => expect(activeResponse).not.toBeNull(), { timeout: 10_000 })
     activeResponse!.emit('aborted')
 
     await expect(download).rejects.toThrow(/abort/i)
