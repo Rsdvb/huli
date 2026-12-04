@@ -36,6 +36,7 @@ import { SectionHeader } from '../../ui/SectionHeader'
 import { SkeletonRows } from '../../ui/Skeleton'
 import { radius, space, type as typeScale, useTokens } from '../../ui/tokens'
 import { agentLabel } from '../../agentName'
+import { openSession } from '../../openSession'
 
 function stateLine(r: RoutineView): string {
   if (r.activeRun) return `${RUN_TEXT[r.activeRun.status]}`
@@ -259,7 +260,7 @@ export default function RoutinePage() {
             scale={false}
             accessibilityRole="button"
             accessibilityHint="打开这次运行的会话"
-            onPress={() => router.push(`/session/${sessionId}`)}
+            onPress={() => openSession(sessionId)}
           >
             {line}
           </Press>

@@ -112,6 +112,7 @@ import {
   type as typeScale,
   useTokens,
 } from '../../ui/tokens'
+import { openSession } from '../../openSession'
 
 // The session screen beside the list is for a wide window only; a phone never loads it here, so
 // the conversation, the composer and their menus stay off the start's path.
@@ -197,7 +198,7 @@ export default function Home() {
   )
 }
 
-const openScreen = (id: string) => router.push(`/session/${id}`)
+const openScreen = (id: string) => openSession(id)
 
 const offlineNotice = () =>
   showNotice({ text: '电脑没有连上，连上后才能置顶或归档。', tone: 'warning' })

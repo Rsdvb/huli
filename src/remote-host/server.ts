@@ -90,6 +90,7 @@ import {
   RESUME_VERSION,
   SESSION_LIST_DELTA_FEATURE,
   SESSION_LIST_EPOCH_FEATURE,
+  CLIENT_IDS_FEATURE,
   SESSION_SCOPE_FEATURE,
   STANDBY_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
@@ -1860,6 +1861,7 @@ class DeviceSession {
         SESSION_SCOPE_FEATURE,
         RESPONSE_STREAM_FEATURE,
         REMOVE_SELF_ONLY_FEATURE,
+        CLIENT_IDS_FEATURE,
         ...(this.version >= PUSH_VERSION && this.server.options.notifications?.()
           ? [PUSH_FEATURE, WEB_PUSH_FEATURE]
           : []),

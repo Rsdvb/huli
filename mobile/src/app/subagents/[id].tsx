@@ -5,7 +5,7 @@
 
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { Alert, SectionList, StyleSheet, Text, TextInput, View } from 'react-native'
-import { Stack, router, useLocalSearchParams } from 'expo-router'
+import { Stack, useLocalSearchParams } from 'expo-router'
 import type { SessionOutputs, SessionSummary } from '@shared/agent-host'
 import { call } from '../../git'
 import { useAgents, useLink, useSessions } from '../../host'
@@ -19,6 +19,7 @@ import { G, Icon } from '../../ui/session/icons'
 import { useSessionTokens } from '../../ui/session/palette'
 import { PressScale, RoundButton } from '../../ui/session/Press'
 import { StateView } from '../../ui/session/StateView'
+import { openSession } from '../../openSession'
 
 const running = (s: SessionSummary) =>
   s.status === 'running' || s.status === 'starting' || s.status === 'awaiting_permission'
@@ -96,7 +97,7 @@ export default function SubagentsScreen() {
     })
       .then((made) => {
         haptic.success()
-        router.push(`/session/${made.id}`)
+        openSession(made.id)
       })
       .catch((error: unknown) => Alert.alert('没能新建子会话', errorText(error)))
       .finally(() => setCreating(false))
@@ -208,7 +209,7 @@ function ChildRow(props: {
   return (
     <PressScale
       scale={0.98}
-      onPress={() => router.push(`/session/${child.id}`)}
+      onPress={() => openSession(child.id)}
       accessibilityRole="button"
       accessibilityLabel={`${sessionTitle(child)}，${state.text}`}
       style={styles.row}

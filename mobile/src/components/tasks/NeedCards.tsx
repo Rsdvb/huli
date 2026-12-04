@@ -5,7 +5,6 @@
 
 import { useState, type ReactNode } from 'react'
 import { Alert, StyleSheet, Text, View } from 'react-native'
-import { router } from 'expo-router'
 import type { AgentId } from '@shared/agents'
 import type { RoundView, TaskNeed, TaskView } from '@shared/workflow'
 import { useComments } from '../../artifact-view/comments'
@@ -19,6 +18,7 @@ import { space, type as typeScale, useTokens } from '../../ui/tokens'
 import { Markdown } from '../Markdown'
 import { Sheet, type SheetItem } from '../Sheet'
 import { Actions, ActionButton, DocumentChip, NeedCard, NoteField, useRequest } from './parts'
+import { openSession } from '../../openSession'
 
 function needKey(need: TaskNeed): string {
   switch (need.kind) {
@@ -210,11 +210,7 @@ function AskingCard(props: { view: TaskView; need: Extract<TaskNeed, { kind: 'as
       body="它的会话在等一个授权或回答。"
     >
       <Actions>
-        <ActionButton
-          label="打开会话"
-          tone="primary"
-          onPress={() => router.push(`/session/${need.sessionId}`)}
-        />
+        <ActionButton label="打开会话" tone="primary" onPress={() => openSession(need.sessionId)} />
       </Actions>
     </NeedCard>
   )
@@ -277,7 +273,7 @@ function StuckCard(props: { view: TaskView; need: Extract<TaskNeed, { kind: 'stu
         stepId={need.stepId}
         extra={
           sessionId ? (
-            <ActionButton label="打开会话" onPress={() => router.push(`/session/${sessionId}`)} />
+            <ActionButton label="打开会话" onPress={() => openSession(sessionId)} />
           ) : null
         }
       />

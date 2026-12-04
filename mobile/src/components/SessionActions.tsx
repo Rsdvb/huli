@@ -12,7 +12,6 @@ import { binnedOne } from '../recycleBin'
 import { shareSessionMarkdown } from '../sessionExport'
 import { useState, type ReactNode } from 'react'
 import { Alert } from 'react-native'
-import { router } from 'expo-router'
 import type { SessionSummary } from '@shared/agent-host'
 import { BOARD_STATUSES, type BoardStatus } from '@shared/session-board'
 import { runPhase } from '@shared/run-groups'
@@ -41,6 +40,7 @@ import { BOARD_ICON, BOARD_LABEL, boardStatusOf } from '../board'
 import { planReturns, snoozePresets } from '@shared/session-tidy'
 import { PRESET_LABEL, laterTimes, restoreTidy } from '../tidy'
 import { momentText } from '../ui/session/format'
+import { openSession } from '../openSession'
 
 export type ActionsPlace = 'list' | 'archive' | 'session'
 
@@ -673,7 +673,7 @@ export function forkSession(link: HostLink | null, summary: SessionSummary): voi
         void link.request('sessions.fork', { sessionId: summary.id }).then(
           (made) => {
             haptic.success()
-            router.push(`/session/${(made as SessionSummary).id}`)
+            openSession((made as SessionSummary).id)
           },
           (error: unknown) => Alert.alert('没能分叉', errorText(error)),
         ),

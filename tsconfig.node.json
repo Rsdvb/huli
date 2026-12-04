@@ -35,7 +35,8 @@
     "src/device-host/**/*",
     "src/plugin-host/**/*",
     "src/remote-host/**/*",
-    "src/daemon/**/*"
+    "src/daemon/**/*",
+    "mobile/test/**/*"
   ],
   // The page runtime runs in an artifact's page, and the web project checks it with the DOM's types.
   // The shared package's own globals are for its own check alone; Node's types replace them here.

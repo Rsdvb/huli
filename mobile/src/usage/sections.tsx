@@ -4,7 +4,6 @@
 
 import { useMemo, useState } from 'react'
 import { ActivityIndicator, StyleSheet, Text, View } from 'react-native'
-import { router } from 'expo-router'
 import type { UsageScope, UsageStatus, UsageSummary } from '@shared/usage'
 import { Sheet, type SheetItem } from '../components/Sheet'
 import { ago, momentText } from '../sessions'
@@ -67,6 +66,7 @@ import {
   UNIT_NAMES,
   weekdayName,
 } from './text'
+import { openSession } from '../openSession'
 
 type AgentFn = (agentId: string) => string
 
@@ -655,7 +655,7 @@ export function TopSessions(props: {
                 onPress={() => {
                   if (sessionId === null) return
                   haptic.tap()
-                  router.push(`/session/${sessionId}`)
+                  openSession(sessionId)
                 }}
                 accessibilityRole={sessionId === null ? undefined : 'button'}
                 accessibilityLabel={`第 ${i + 1} 名，${title}，${meta}，${metricWords(kind, value)}`}

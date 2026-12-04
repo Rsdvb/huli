@@ -4,7 +4,6 @@
 // a turn this one asked such a session for ended.
 
 import { Pressable, StyleSheet, Text, View } from 'react-native'
-import { router } from 'expo-router'
 import {
   reportedTurns,
   type FromSession,
@@ -28,6 +27,7 @@ import { durationText } from '../../ui/session/work'
 import { useAgentName } from './AccessEntries'
 import { E, QuietLine } from './kit'
 import { agentLabel } from '../../agentName'
+import { openSession } from '../../openSession'
 
 type Of<K extends ThreadEntry['kind']> = Extract<ThreadEntry, { kind: K }>
 
@@ -122,7 +122,7 @@ export function SessionMessageEntry(props: { entry: Of<'session_message'> }) {
   return (
     <Pressable
       disabled={!sender}
-      onPress={() => sender && router.push(`/session/${sender.id}`)}
+      onPress={() => sender && openSession(sender.id)}
       style={({ pressed }) => [
         styles.quote,
         { backgroundColor: c.fill, opacity: pressed ? 0.7 : 1 },
@@ -161,7 +161,7 @@ export function SubSessionStart(props: { sessionId: string }) {
         从{' '}
         <Text
           style={{ color: c.text, fontWeight: '600' }}
-          onPress={() => router.push(`/session/${parent.id}`)}
+          onPress={() => openSession(parent.id)}
           accessibilityRole="link"
         >
           {sessionTitle(parent)}
@@ -271,7 +271,7 @@ export function ChildEntry(props: { entry: Of<'subagent'> | Of<'session_started'
     const dot = <Text style={{ color: c.textTertiary }}>{'  ·  '}</Text>
     return (
       <Pressable
-        onPress={() => child && router.push(`/session/${entry.sessionId}`)}
+        onPress={() => child && openSession(entry.sessionId)}
         disabled={!child}
         accessibilityRole="button"
         accessibilityLabel={[title, state, ...facts].filter(Boolean).join('，')}
@@ -327,7 +327,7 @@ export function ChildEntry(props: { entry: Of<'subagent'> | Of<'session_started'
   }
   return (
     <Pressable
-      onPress={() => router.push(`/session/${entry.sessionId}`)}
+      onPress={() => openSession(entry.sessionId)}
       accessibilityRole="button"
       style={({ pressed }) => [
         styles.child,
@@ -402,7 +402,7 @@ function ReportedTurnLine(props: { turn: ReportedTurn; told?: boolean }) {
       tone={reportTone(turn.stopReason)}
       text={turnText(title, turn.stopReason)}
       {...(props.told ? { detail: '已告诉 Agent' } : {})}
-      {...(session ? { onPress: () => router.push(`/session/${session.id}`) } : {})}
+      {...(session ? { onPress: () => openSession(session.id) } : {})}
     />
   )
 }

@@ -181,6 +181,8 @@ import { BackgroundRow, WorkingRow } from '../../ui/session/Working'
 import { devMode } from '../../dev/devMode'
 import { FrameMeter } from '../../dev/FrameMeter'
 import { openUrl } from '../../system/openUrl'
+import { requestOnce } from '../../sendOnce'
+import { openSession as openSessionScreen } from '../../openSession'
 
 const pickLists = (d: HostData) => ({ loaded: d.loaded, fromCache: d.fromCache })
 
@@ -640,8 +642,7 @@ function Session() {
                   haptic.success()
                   hideNotice()
                   const madeId = (made as SessionSummary).id
-                  if (pane) pane.open(madeId)
-                  else router.push(`/session/${madeId}`)
+                  openSessionScreen(madeId, { pane })
                 })
                 .catch((error: unknown) => {
                   hideNotice()
@@ -777,8 +778,7 @@ function Session() {
 
   // New session opens under this one, in its project, as the desktop's 新建子会话 does.
   const newChild = () => router.push({ pathname: '/new', params: { parent: id } })
-  const openSession = (sessionId: string) =>
-    pane ? pane.open(sessionId) : router.push(`/session/${sessionId}`)
+  const openSession = (sessionId: string) => openSessionScreen(sessionId, { pane })
 
   const commandNames = useMemo(
     () => (session?.commands ?? []).map((command) => command.name),
@@ -898,7 +898,7 @@ function Session() {
       setPendingSwitch(id, null)
       return
     }
-    await link.request('sessions.queue', { sessionId: id, content })
+    await requestOnce(link, 'sessions.queue', { sessionId: id, content })
   }
 
   // Out of the computer's reach a message waits on the phone, shown as the newest, and goes through
@@ -923,9 +923,10 @@ function Session() {
 
   // Into the running turn now: queued, then steered in, or the turn stopped and it sent next.
   const sendNow = async (content: UserContent[]) => {
-    const { itemId } = (await link.request('sessions.queue', { sessionId: id, content })) as {
-      itemId: string | null
-    }
+    const { itemId } = await requestOnce<{ itemId: string | null }>(link, 'sessions.queue', {
+      sessionId: id,
+      content,
+    })
     if (!itemId) return
     // Once queued, a failed send-now leaves the message in the queue, not lost.
     link

@@ -42,6 +42,14 @@ import { MarketPublishEntry } from './entries/MarketPublishEntry'
 import { SecretRequestEntry } from './entries/SecretRequestEntry'
 import { ThemeChangeEntry } from './entries/ThemeChangeEntry'
 import {
+  McpChangeEntry,
+  RoutineChangeEntry,
+  SettingsChangeEntry,
+  SurfaceAccessEntry,
+} from './entries/ChangeEntries'
+import { ComputerOnlyEntry } from './entries/ComputerOnlyEntry'
+import { GenUiEntry } from './entries/GenUiEntry'
+import {
   ChildEntry,
   ControlNoteEntry,
   RecallEntry,
@@ -340,6 +348,29 @@ export const EntryView = memo(function EntryView(props: {
       return <SecretRequestEntry entry={entry} {...request} />
     case 'theme_change':
       return <ThemeChangeEntry entry={entry} {...request} />
+    case 'routine_change':
+      return <RoutineChangeEntry entry={entry} {...request} />
+    case 'settings_change':
+      return <SettingsChangeEntry entry={entry} {...request} />
+    case 'mcp_change':
+      return <McpChangeEntry entry={entry} {...request} />
+    case 'surface_access':
+      return <SurfaceAccessEntry entry={entry} {...request} />
+    case 'genui':
+      return <GenUiEntry entry={entry} {...request} />
+    // Answered on the computer for now; their card says so and names it.
+    case 'bot_change':
+    case 'bot_dispatch':
+    case 'bot_handoff':
+    case 'bot_target_access':
+    case 'bot_work_request':
+    case 'task_delivery':
+    case 'remote_delegation':
+    case 'plugin_denial':
+    case 'ssh_access':
+    case 'ssh_exec':
+    case 'ssh_alert':
+      return <ComputerOnlyEntry entry={entry} place="thread" />
     case 'git':
       // In the desktop's words: 已提交, 已推送, 已切换到, 已创建 PR.
       if (entry.event === 'commit') {
@@ -383,8 +414,11 @@ export const EntryView = memo(function EntryView(props: {
           onPress={entry.action === 'delete' ? undefined : () => openArtifact(entry.artifactId)}
         />
       )
-    default:
-      return null
+    default: {
+      // A kind added to ThreadEntry fails here until the phone draws it or sends it above.
+      const unhandled: never = entry
+      return <ComputerOnlyEntry entry={unhandled as ThreadEntry} place="thread" />
+    }
   }
 })
 

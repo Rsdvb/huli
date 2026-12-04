@@ -19,7 +19,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { Alert } from 'react-native'
+import { Alert, AppState } from 'react-native'
 import { router } from 'expo-router'
 import type { AgentStatus, HostEvent, Project, SessionSummary } from '@shared/agent-host'
 import {
@@ -42,14 +42,17 @@ import type { KeyPair } from '@shared/remote/noise'
 import type { Paired } from '@shared/remote/pair'
 import { admin } from './admin'
 import { clearComputer, dropThread, readLists, writeLists } from './cache'
-import { currentAddress, deviceKey, linkTo } from './connection'
+import { currentAddress, deviceKey, followAppPace, linkTo } from './connection'
 import { dropDrafts } from './drafts'
 import { dropSeen } from './seen'
 import { liftMuted } from './push/muted'
 import { dropOutbox } from './outbox'
 import { watchWakeups, type WakeReason } from './reconnect'
 import { createStore, sameFields, sameItems, useSelector } from './select'
-import { stopPush } from './push/sync'
+import { pushTokenOf, stopPush, syncPush } from './push/sync'
+import { addPendingRemoval, cancelPendingRemoval, finishPendingRemovals } from './pendingRemovals'
+import { markPaired, markRemoved } from './removedComputers'
+import { fleetLink } from './fleet'
 import { showLimitAlert } from './usage/limitAlert'
 import {
   computerName,
@@ -124,8 +127,11 @@ export interface HostActions {
   refresh(options?: RefreshOptions): Promise<void>
   /** The computer took a new name for this phone; kept until its next welcome says so too. */
   renamedDevice(name: string): void
-  /** The id the active computer's notifications carry, which says which computer sent one. */
-  notePushId(pushId: string): void
+  /**
+   * The id the active computer's notifications carry, which says which computer sent one, and the
+   * push token it now has; a token the other paired computers lack goes to them too.
+   */
+  notePushId(pushId: string, token?: string | null): void
 }
 
 export interface RefreshOptions {
@@ -618,15 +624,46 @@ export function HostProvider(props: { children: ReactNode }) {
     [clearLists],
   )
 
+  // The Keychain cannot be read before the first unlock after a reboot, as when a push wakes the
+  // app: the start then waits for the app to come to the front, and tries again each time.
   useEffect(() => {
-    void (async () => {
-      const [saved, key] = await Promise.all([loadComputers(), deviceKey()])
-      keyRef.current = key
-      setHost({ computers: saved })
-      const active = saved.hosts.find((h) => h.id === saved.active)
-      if (active) start(active, key)
-      else setHost({ phase: 'pair' })
-    })()
+    let done = false
+    let trying = false
+    const boot = async () => {
+      if (done || trying) return
+      trying = true
+      try {
+        const [saved, key] = await Promise.all([loadComputers(), deviceKey()])
+        done = true
+        keyRef.current = key
+        setHost({ computers: saved })
+        const active = saved.hosts.find((h) => h.id === saved.active)
+        if (active) start(active, key)
+        else setHost({ phase: 'pair' })
+        void finishPendingRemovals(
+          key,
+          saved.hosts.map((h) => h.id),
+          (host, k) => linkTo(host, k, undefined, () => host, true),
+        ).catch(() => {})
+      } catch (error) {
+        console.warn('Could not read the paired computers yet', error)
+      } finally {
+        trying = false
+      }
+    }
+    void boot()
+    const app = AppState.addEventListener('change', (next) => {
+      if (next !== 'active') return
+      if (!done) return void boot()
+      const key = keyRef.current
+      if (!key) return
+      void finishPendingRemovals(
+        key,
+        getHost().computers.hosts.map((h) => h.id),
+        (host, k) => linkTo(host, k, undefined, () => host, true),
+      ).catch(() => {})
+    })
+    return () => app.remove()
   }, [start])
 
   /** The read of the lists under way, and the one asked for after it. */
@@ -726,6 +763,8 @@ export function HostProvider(props: { children: ReactNode }) {
   const drop = useCallback(
     async (id: string, next: string | null) => {
       const gone = getHost().computers.hosts.find((h) => h.id === id)
+      // Screens still closing write nothing of it again (drafts, threads, seen marks).
+      markRemoved(id)
       await stopPush(null, gone?.pushId ?? null)
       void clearComputer(id)
       dropDrafts(id)
@@ -776,21 +815,24 @@ export function HostProvider(props: { children: ReactNode }) {
       if (!host || !key) return
       unpairing.current.add(id)
       const active = getHost().computers.active === id ? (getHost().ready?.link ?? null) : null
-      const link = active ?? linkTo(host, key)
+      const link = active ?? linkTo(host, key, undefined, () => host, true)
+      let told = false
       try {
         if (!active) link.start()
         if (await connectedWithin(link, active ? 0 : 5000)) {
           const welcome = link.state.kind === 'connected' ? link.state.welcome : null
           await stopPush(link, null)
           if (welcome) {
-            await Promise.race([
-              admin(link, 'remote.removeDevice', { id: welcome.device.id }),
-              timeout(4000),
-            ]).catch(() => {})
+            told = await Promise.race([
+              admin(link, 'remote.removeDevice', { id: welcome.device.id }).then(() => true),
+              timeout(4000).then(() => false),
+            ]).catch(() => false)
           }
         }
       } finally {
         if (!active) link.stop()
+        // Out of reach now: it hears of it the next time the phone reaches it.
+        if (!told) await addPendingRemoval(host).catch(() => {})
         await drop(id, null)
         unpairing.current.delete(id)
       }
@@ -999,8 +1041,10 @@ export function HostProvider(props: { children: ReactNode }) {
     // Back in front, on a new network or with a notification, the computer is tried at once
     // rather than when the backoff says.
     const offWakeups = watchWakeups(wake)
+    const offPace = followAppPace(link)
     link.start()
     return () => {
+      offPace()
       offState()
       offEvents()
       offFeatures()
@@ -1012,6 +1056,8 @@ export function HostProvider(props: { children: ReactNode }) {
   const paired = useCallback(
     async (host: SavedHost, key: KeyPair, adopt: Paired) => {
       keyRef.current = key
+      markPaired(host.id)
+      void cancelPendingRemoval(host.id).catch(() => {})
       const before = getHost().computers.hosts.find((h) => h.id === host.id)
       const saved: SavedHost = {
         ...host,
@@ -1026,6 +1072,51 @@ export function HostProvider(props: { children: ReactNode }) {
       start(saved, key, adopt)
     },
     [update, start],
+  )
+
+  /**
+   * The paired computers other than the active one that were last given another push token, as
+   * after iOS changed it: each is reached in turn and given the new one, or tried again the next
+   * time the token is noted.
+   */
+  const spreading = useRef<Promise<void> | null>(null)
+  const spreadPushToken = useCallback(
+    (token: string): Promise<void> => {
+      spreading.current ??= (async () => {
+        const key = keyRef.current
+        if (!key) return
+        const stale = () =>
+          getHost().computers.hosts.filter(
+            (h) => h.id !== getHost().computers.active && h.pushToken !== token,
+          )
+        for (const host of stale()) {
+          if (!getHost().computers.hosts.some((h) => h.id === host.id)) continue
+          const shared = fleetLink(host.id)
+          const link = shared ?? linkTo(host, key, undefined, () => host, true)
+          try {
+            if (!shared) link.start()
+            if (!(await connectedWithin(link, 6000))) continue
+            const pushId = await syncPush(link, { background: true })
+            const now = pushTokenOf(link)
+            if (now) {
+              update((hosts) =>
+                hosts.map((h) =>
+                  h.id === host.id ? { ...h, pushToken: now, ...(pushId ? { pushId } : {}) } : h,
+                ),
+              )
+            }
+          } catch {
+            // The next token noted tries it again.
+          } finally {
+            if (!shared) link.stop()
+          }
+        }
+      })().finally(() => {
+        spreading.current = null
+      })
+      return spreading.current
+    },
+    [update],
   )
 
   const actions = useMemo<HostActions>(
@@ -1046,19 +1137,25 @@ export function HostProvider(props: { children: ReactNode }) {
         const active = getHost().computers.active
         if (active) patchHost(active, { deviceName: name })
       },
-      notePushId: (pushId) => {
+      notePushId: (pushId, token) => {
         const id = getHost().computers.active
         if (!id) return
         const known = getHost().computers.hosts.find((h) => h.id === id)
-        if (known?.pushId === pushId) return
-        update((hosts) =>
-          hosts.map((h) =>
-            h.id === id ? { ...h, pushId } : h.pushId === pushId ? { ...h, pushId: undefined } : h,
-          ),
-        )
+        if (known?.pushId !== pushId || (token && known.pushToken !== token)) {
+          update((hosts) =>
+            hosts.map((h) =>
+              h.id === id
+                ? { ...h, pushId, ...(token ? { pushToken: token } : {}) }
+                : h.pushId === pushId
+                  ? { ...h, pushId: undefined }
+                  : h,
+            ),
+          )
+        }
+        if (token) void spreadPushToken(token)
       },
     }),
-    [retry, paired, forget, unpair, switchTo, patchHost, refresh, update],
+    [retry, paired, forget, unpair, switchTo, patchHost, refresh, update, spreadPushToken],
   )
   return <ActionsContext.Provider value={actions}>{props.children}</ActionsContext.Provider>
 }

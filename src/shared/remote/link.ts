@@ -68,6 +68,12 @@ class Cut extends Error {}
 /** How long a known host has from the handshake to its welcome. */
 const WELCOME_TIMEOUT_MS = 15_000
 
+/**
+ * How long one route of a race has from its dial to a finished handshake. Past it the route counts
+ * as failed, so a proxy that half-opens a connection never keeps the link connecting.
+ */
+export const HANDSHAKE_TIMEOUT_MS = 10_000
+
 /** How long a connection kept aside has to answer its promotion with a welcome. */
 const PROMOTE_TIMEOUT_MS = 5_000
 
@@ -114,6 +120,18 @@ export interface LinkError extends PortError {
 
 function linkError(code: PortErrorCode, message: string, data?: unknown): LinkError {
   return { name: 'PortRequestError', code, message, ...(data === undefined ? {} : { data }) }
+}
+
+/** What a request that never left carries in its error's `data`: the host cannot have read it. */
+const UNSENT = { unsent: true } as const
+
+/**
+ * Whether a request failed before its message went, so the host never read it and sending it again
+ * cannot run it twice. A failure without this, as `host_restarted` after it went, may have run.
+ */
+export function failedUnsent(error: unknown): boolean {
+  const data = (error as { data?: unknown } | null)?.data
+  return typeof data === 'object' && data !== null && (data as { unsent?: unknown }).unsent === true
 }
 
 /** The DOMException an aborted fetch rejects with, so callers tell it apart as they do there. */
@@ -180,6 +198,10 @@ interface Outgoing {
   streams: number[]
   /** How often a dropped connection cut its streamed files short. */
   cuts: number
+  /** Its uploads or its message are going now, so its send deadline no longer applies. */
+  posting: boolean
+  /** Fails it once it has not gone by its send deadline. */
+  deadline: ReturnType<typeof setTimeout> | null
 }
 
 interface Download {
@@ -332,6 +354,12 @@ export interface HostLinkOptions {
   retryDelay?: (failures: number) => number
   /** When a quiet host is pinged and given up, DEVICE_KEEPALIVE unless a test shortens it. */
   keepalive?: KeepaliveTimings
+  /**
+   * How long a request of `method` may wait to be sent, as while the host cannot be reached; null
+   * waits as long as it takes. Past it the request fails with `timeout`, never having gone, so a
+   * change made offline does not happen minutes later after the user moved on.
+   */
+  sendDeadline?: (method: string) => number | null
 }
 
 /** The host protocol over the channel, kept connected. */
@@ -339,7 +367,10 @@ export class HostLink {
   private session: Session | null = null
   private current: LinkState = { kind: 'connecting' }
   private connecting = false
+  /** No try runs: the owner stopped the link, or the host said why it ended (`current`). */
   private stopped = false
+  /** The owner stopped the link: final, unlike a stop the host gave, which a wake tries again. */
+  private disposed = false
   private failures = 0
   /** A try under way when `reconnectNow` was asked: the next failure tries again at once. */
   private hurry = false
@@ -421,6 +452,7 @@ export class HostLink {
    * pings the host, so a connection that went is noticed soon, and compares the routes again.
    */
   wake(): void {
+    if (this.restartable()) return this.restart()
     if (this.stopped || this.connecting || this.taking) return
     const session = this.session
     if (session) {
@@ -437,7 +469,7 @@ export class HostLink {
    * the front: a try already under way that fails is followed at once by another.
    */
   reconnectNow(): void {
-    if (this.stopped) return
+    if (this.stopped && !this.restartable()) return
     this.failures = 0
     if (!this.session && (this.connecting || this.taking)) this.hurry = true
     this.wake()
@@ -461,12 +493,20 @@ export class HostLink {
     })()
   }
 
+  /**
+   * Stops the link for good. What waits on it fails now, as when the host ends it: nothing in
+   * flight would ever be answered, and a caller awaiting it would wait forever.
+   */
   stop(): void {
     this.stopped = true
+    this.disposed = true
     if (this.timer) clearTimeout(this.timer)
+    this.timer = null
     this.compares.stop()
     this.acks.pause()
     if (this.keptTimer) clearTimeout(this.keptTimer)
+    this.keptTimer = null
+    this.session?.keepalive?.stop()
     this.session?.channel.close()
     if (this.session) {
       this.session = null
@@ -474,6 +514,31 @@ export class HostLink {
     }
     this.aside?.close()
     this.aside = null
+    this.resumeToken = null
+    this.failAll(linkError('host_restarted', 'This browser no longer connects to the host'))
+  }
+
+  /**
+   * Whether the host stopped the link for a reason that may pass (an update on either side, another
+   * account), so a wake tries again; `removed` is final, as is the owner's stop.
+   */
+  private restartable(): boolean {
+    return (
+      !this.disposed &&
+      this.current.kind === 'stopped' &&
+      this.current.reason !== 'removed' &&
+      !this.connecting &&
+      !this.taking &&
+      !this.session
+    )
+  }
+
+  private restart(): void {
+    this.stopped = false
+    this.failures = 0
+    this.hurry = false
+    this.setState({ kind: 'connecting' })
+    void this.connect()
   }
 
   /** How often the host may send patches, in milliseconds; 0 as they come. */
@@ -544,7 +609,7 @@ export class HostLink {
   request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
     if (this.stopped) {
       return Promise.reject(
-        linkError('host_restarted', 'This browser no longer connects to the host'),
+        linkError('host_restarted', 'This browser no longer connects to the host', UNSENT),
       )
     }
     if (signal?.aborted) return Promise.reject(aborted())
@@ -557,6 +622,18 @@ export class HostLink {
         aborted: false,
         streams: [],
         cuts: 0,
+        posting: false,
+        deadline: null,
+      }
+      const deadlineMs = this.options.sendDeadline?.(method) ?? null
+      if (deadlineMs !== null) {
+        outgoing.deadline = setTimeout(() => {
+          outgoing.deadline = null
+          if (outgoing.id !== null || outgoing.posting || !this.outgoing.has(outgoing)) return
+          this.settle(outgoing).reject(
+            linkError('timeout', 'The host could not be reached in time', UNSENT),
+          )
+        }, deadlineMs)
       }
       this.outgoing.add(outgoing)
       if (this.session) void this.post(this.session, outgoing)
@@ -622,6 +699,12 @@ export class HostLink {
         }
         ;({ opened, route } = await this.race(fallback))
       }
+      // Stopped while the handshake ran: the connection has no owner, so it goes now.
+      if (this.stopped) {
+        opened.channel.close()
+        this.connecting = false
+        return
+      }
       // Said on the winner alone, so a losing route never spends the token.
       void opened.channel
         .send(resume ? { ...this.options.hello, resume } : this.options.hello)
@@ -636,6 +719,7 @@ export class HostLink {
     this.times.sample(route.key, opened.channel.handshakeMs)
     const answer = await awaitWelcome(opened, WELCOME_TIMEOUT_MS)
     this.connecting = false
+    if (this.stopped) return opened.channel.close()
     if ('welcome' in answer) {
       return this.welcomed(opened, answer.welcome, answer.later, resume !== null, route)
     }
@@ -663,12 +747,23 @@ export class HostLink {
 
   private end(reason: LinkStop): void {
     this.stopped = true
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
     if (this.keptTimer) clearTimeout(this.keptTimer)
+    this.keptTimer = null
     this.resumeToken = null
-    const ended = linkError('host_restarted', 'This browser no longer connects to the host')
-    this.lose(ended)
-    for (const outgoing of [...this.outgoing]) this.settle(outgoing).reject(ended)
+    this.failAll(linkError('host_restarted', 'This browser no longer connects to the host'))
     this.setState({ kind: 'stopped', reason })
+  }
+
+  /**
+   * Every request and every download fails with `error`; a request that never went says so, as
+   * sending it again elsewhere cannot run it twice.
+   */
+  private failAll(error: LinkError): void {
+    this.lose(error)
+    const unsent = { ...error, data: UNSENT }
+    for (const outgoing of [...this.outgoing]) this.settle(outgoing).reject(unsent)
   }
 
   /** `askedResume`: the hello named the last session, which the host may have kept. */
@@ -679,6 +774,8 @@ export class HostLink {
     askedResume: boolean,
     route: LinkRoute,
   ): void {
+    // Stopped since this connection opened: it never becomes the session.
+    if (this.stopped) return void opened.channel.close()
     const session: Session = {
       ...opened,
       route,
@@ -912,9 +1009,24 @@ export class HostLink {
       for (const route of routes) {
         void (async () => {
           let transport: Transport | null = null
+          let late = false
+          let lost = false
+          const fail = (error: unknown): void => {
+            if (lost) return
+            lost = true
+            if (++failed === routes.length && !done) {
+              done = true
+              reject(error)
+            }
+          }
+          const deadline = setTimeout(() => {
+            late = true
+            transport?.close()
+            fail(new Error('The handshake took too long'))
+          }, HANDSHAKE_TIMEOUT_MS)
           try {
             transport = await route.dial()
-            if (done) return transport.close()
+            if (done || late) return transport.close()
             const { opened } = await startDeviceChannel({
               transport,
               hostKey: this.options.hostKey,
@@ -922,15 +1034,14 @@ export class HostLink {
               hello: null,
             })
             const channel = await opened
-            if (done) return channel.close()
+            if (done || late) return channel.close()
             done = true
             resolve({ opened: { channel, transport }, route })
           } catch (error) {
             transport?.close()
-            if (++failed === routes.length && !done) {
-              done = true
-              reject(error)
-            }
+            fail(error)
+          } finally {
+            clearTimeout(deadline)
           }
         })()
       }
@@ -1024,6 +1135,8 @@ export class HostLink {
 
   /** Forgets an answered or failed request, for its caller to hear. */
   private settle(outgoing: Outgoing): Pending {
+    if (outgoing.deadline) clearTimeout(outgoing.deadline)
+    outgoing.deadline = null
     this.outgoing.delete(outgoing)
     if (outgoing.id !== null) this.inFlight.delete(outgoing.id)
     return outgoing.pending
@@ -1031,6 +1144,7 @@ export class HostLink {
 
   private async post(session: Session, outgoing: Outgoing): Promise<void> {
     const streamed = { files: false }
+    outgoing.posting = true
     try {
       const params = await this.withUploads(session, outgoing, outgoing.params, 0, streamed)
       // The connection went while uploading: the request goes again on the next one.
@@ -1052,6 +1166,8 @@ export class HostLink {
           ? (error as LinkError)
           : linkError('internal', (error as Error).message),
       )
+    } finally {
+      outgoing.posting = false
     }
   }
 

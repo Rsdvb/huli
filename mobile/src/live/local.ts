@@ -127,6 +127,27 @@ function gapBetween(shown: LocalState | undefined, next: LocalState, foreground:
   return shown.phase !== next.phase ? PHASE_GAP_MS : DETAIL_GAP_MS
 }
 
+/**
+ * Another computer is shown, or none: the app's own activity, which follows the last one's session,
+ * ends, and what it remembered of that computer's sessions goes.
+ */
+export function resetLocal(): void {
+  tracked = null
+  latest = null
+  last = null
+  if (held) clearTimeout(held)
+  held = null
+  firstSeen.clear()
+  details.clear()
+  const live = HuliLive
+  if (!live) return
+  for (const activity of liveSnapshot().activities) {
+    if (activity.local && (activity.state === 'active' || activity.state === 'stale')) {
+      void live.end(activity.id, '', 0).catch(() => {})
+    }
+  }
+}
+
 /** Brings the app's own activity in step with the input; calls in a burst coalesce. */
 export function syncLocal(input: LocalInput): void {
   latest = input

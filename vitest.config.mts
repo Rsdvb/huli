@@ -16,7 +16,13 @@ export default defineConfig({
   },
   test: {
     environment: 'node',
-    include: ['src/**/*.test.ts', 'cloud/test/**/*.test.ts', 'tools/**/*.test.ts'],
+    // Huli: mobile/test checks the phone's React-free modules and its contract with the host.
+    include: [
+      'src/**/*.test.ts',
+      'cloud/test/**/*.test.ts',
+      'tools/**/*.test.ts',
+      'mobile/test/**/*.test.ts',
+    ],
     // Huli: a home folder of each test file's own, never the owner's.
     globalSetup: ['tools/test/homes.ts'],
     setupFiles: ['tools/test/home.ts'],

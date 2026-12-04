@@ -2478,6 +2478,9 @@ export interface HostContract {
       // Optional BCP 47 UI language tag of the client sending the first message, used for
       // auto-generated session titles; older clients omit it and fall back to the host locale.
       language?: string
+      // Huli: a device's id for the new session, so one asked again is made once and the same
+      // summary answered (`CLIENT_IDS_FEATURE`).
+      clientId?: string
       // Optional permission ceiling enforced on the session (e.g. remote Bot work sessions).
       scope?: PermissionScope
       // Optional owner-only permission preset for Bot work sessions (ignored for non-main sources).
@@ -3317,6 +3320,8 @@ export interface HostContract {
       content: UserContent[]
       comments?: QueuedComments
       language?: string
+      // Huli: a device's id for the message, so one sent again runs once (`CLIENT_IDS_FEATURE`).
+      clientId?: string
     }
     result: { itemId: string | null } // null when it was sent at once
   }

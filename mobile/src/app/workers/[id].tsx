@@ -4,7 +4,7 @@
 
 import { Fragment, memo, useEffect, useMemo, useState } from 'react'
 import { Alert, ScrollView, StyleSheet, Text, View } from 'react-native'
-import { Stack, router, useLocalSearchParams } from 'expo-router'
+import { Stack, useLocalSearchParams } from 'expo-router'
 import type { SessionSummary } from '@shared/agent-host'
 import { requestQueue, waitsBehind } from '@shared/permission-queue'
 import type { SecretRequestEntry as SecretEntry, ThreadEntry, ToolEntry } from '@shared/thread'
@@ -22,6 +22,7 @@ import { G } from '../../ui/session/icons'
 import { useSessionTokens } from '../../ui/session/palette'
 import { PressScale } from '../../ui/session/Press'
 import { StateView } from '../../ui/session/StateView'
+import { openSession } from '../../openSession'
 
 const ROLE: Record<string, string> = {
   implement: '写代码',
@@ -175,7 +176,7 @@ const WorkerRow = memo(function WorkerRow({ worker }: { worker: SessionSummary }
   return (
     <PressScale
       scale={0.98}
-      onPress={() => router.push(`/session/${worker.id}`)}
+      onPress={() => openSession(worker.id)}
       accessibilityRole="button"
       accessibilityLabel={`${info.name}，${state.text}`}
       style={[styles.row, info.reviewOf ? { marginLeft: 22 } : null]}
@@ -248,7 +249,7 @@ function WorkerRequests({ worker }: { worker: SessionSummary }) {
     const permission = entry.permission
     const option = permission?.options.find((o) => o.kind === kind)
     if (!permission || !option) {
-      router.push(`/session/${id}`)
+      openSession(id)
       return
     }
     haptic.tap()

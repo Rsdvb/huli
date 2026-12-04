@@ -45,6 +45,8 @@ import { GlassHeader } from '../ui/session/GlassHeader'
 import { AgentMark, FileMark, G, Icon, TOOL_ICONS } from '../ui/session/icons'
 import { useSessionTokens } from '../ui/session/palette'
 import { PressScale } from '../ui/session/Press'
+import { MaybeSent, requestOnce } from '../sendOnce'
+import { openSession } from '../openSession'
 
 const NEW = '__new'
 const MAX_ROWS = 30
@@ -153,16 +155,18 @@ async function send(
     progress('正在发送…')
     const content: UserContent[] = messageContent(text, ready)
     if ('sessionId' in target) {
-      await link.request('sessions.queue', { sessionId: target.sessionId, content })
+      await requestOnce(link, 'sessions.queue', { sessionId: target.sessionId, content })
       return target.sessionId
     }
-    const summary = (await link.request('sessions.create', {
+    const summary = await requestOnce<SessionSummary>(link, 'sessions.create', {
       agentId: target.agentId,
       projectPath: target.projectPath,
       ...(content.length > 0 ? { prompt: content } : {}),
-    })) as SessionSummary
+    })
     return summary.id
   } catch (error) {
+    // A message that may have gone keeps its attachments.
+    if (error instanceof MaybeSent) throw error
     for (const item of ready) {
       void link.request('attachments.remove', { id: item.attachment!.id }).catch(() => {})
     }
@@ -265,8 +269,8 @@ export default function Share() {
       discardShared(bundle.id)
       haptic.success()
       // A session's message waits at its end; a new session waits as a card on New session.
-      if ('sessionId' in chosen) {
-        router.replace({ pathname: '/session/[id]', params: { id: chosen.sessionId } })
+      if ('sessionId' in chosen && chosen.sessionId) {
+        openSession(chosen.sessionId, { replace: true })
       } else {
         router.replace('/new')
       }
@@ -299,7 +303,7 @@ export default function Share() {
       )
       discardShared(bundle.id)
       haptic.success()
-      router.replace({ pathname: '/session/[id]', params: { id: sessionId } })
+      openSession(sessionId, { replace: true })
     } catch (error) {
       Alert.alert('没有发出去', errorText(error))
     } finally {

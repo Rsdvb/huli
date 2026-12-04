@@ -29,6 +29,7 @@ import { sameFields, useHostActions, useHostSelector, type HostData } from './ho
 import { useLockState } from './lock'
 import { setTasksTabView } from './tasks'
 import type { SavedHost } from './store'
+import { openSession, useOpenSessionRoot } from './openSession'
 
 export type TabName = 'index' | 'artifacts' | 'routines' | 'usage'
 
@@ -169,7 +170,7 @@ function subscribe(listener: () => void): () => void {
 function navigate(target: LinkTarget, computer: string | null): void {
   switch (target.kind) {
     case 'session':
-      router.push({ pathname: '/session/[id]', params: { id: target.id } })
+      openSession(target.id)
       return
     case 'task':
       router.push({ pathname: '/task/[id]', params: { id: target.id } })
@@ -233,6 +234,7 @@ const pick = (d: HostData) => ({
 })
 
 export function LinkBridge() {
+  useOpenSessionRoot()
   const { switchTo } = useHostActions()
   const { phase, activeId, computers } = useHostSelector(pick, sameFields)
   const lock = useLockState()

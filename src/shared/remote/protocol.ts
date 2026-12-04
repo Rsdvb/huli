@@ -136,6 +136,14 @@ export const RESPONSE_STREAM_FEATURE = 'response-stream'
 export const REMOVE_SELF_ONLY_FEATURE = 'remove-self-only'
 
 /**
+ * Huli: the welcome's feature of a host whose `sessions.queue` and `sessions.create` take a device's
+ * `clientId` and run a request sent again under the same id only once while the agent host runs
+ * (`agent-host/client-ids.ts`), answering the first's result. A phone then sends again a message
+ * whose answer a dropped connection lost. An older host drops the unknown field and runs each.
+ */
+export const CLIENT_IDS_FEATURE = 'client-ids'
+
+/**
  * daemon 账号挂载能力：仅 daemon 主机在 welcome 中声明，表示支持通过加密通道接收
  * `account.attach` RPC 为未登录的 daemon 写入代签发凭证并自动接入账号与官方中继。
  */

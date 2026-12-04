@@ -227,6 +227,30 @@ export async function liveActivityTokens(
 }
 
 /**
+ * The tokens for a computer other than the one shown, as a push target change reaches every paired
+ * computer: the same as `liveActivityTokens` gives, without taking it as the paired one.
+ */
+export async function activityTokensFor(
+  host: { id: string; key: string },
+  following: boolean,
+): Promise<ActivityTokens | undefined> {
+  const key = decodeRelayBytes(host.key)
+  if (!key) return undefined
+  return tokensFor({ id: host.id, key }, following)
+}
+
+/**
+ * Another computer is shown, or none: until it is synced, no computer counts as the paired one,
+ * so the last one's activities are neither ended as its nor taken as the next one's.
+ */
+export function resetComputerLive(): void {
+  current = null
+  given = null
+  givenProgress = false
+  follows = false
+}
+
+/**
  * Ends the computer's activities nothing will update: those sealed to a key this phone no longer
  * has, the paired computer's older ones (it reaches only the newest, as after it restarted), all of
  * them once Live Activities are off, and the paired computer's last one when nothing waits, which

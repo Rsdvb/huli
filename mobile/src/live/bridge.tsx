@@ -26,10 +26,11 @@ import {
   liveSnapshot,
   onLiveChange,
   refreshLive,
+  resetComputerLive,
   tidyComputerActivities,
   tokensGiven,
 } from './activities'
-import { syncLocal } from './local'
+import { resetLocal, syncLocal } from './local'
 import { writeWidget } from './widget'
 
 const wait = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
@@ -60,6 +61,19 @@ export function LiveBridge() {
   const connected = useConnected()
   const enabled = LIVE_SUPPORTED && liveActivities && liveSnapshot().enabled
   const hostName = host?.name ?? null
+
+  // Switching computers or unpairing: nothing of the last computer's activities carries over.
+  const hostId = host?.id ?? null
+  const shownHost = useRef(hostId)
+  useEffect(() => {
+    const was = shownHost.current
+    if (was === hostId) return
+    shownHost.current = hostId
+    // The first computer read at start keeps the activity left from before the app last ran.
+    if (!LIVE_SUPPORTED || was === null) return
+    resetComputerLive()
+    resetLocal()
+  }, [hostId])
 
   useEffect(() => {
     if (!HuliLive) return

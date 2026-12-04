@@ -3,7 +3,6 @@
 
 import { useEffect, useState } from 'react'
 import { ActivityIndicator, Alert, Pressable, StyleSheet, Text, View } from 'react-native'
-import { router } from 'expo-router'
 import type { ArtifactSummary, VersionSummary } from '@shared/artifacts'
 import { artifactKind, KIND_TEXT, openArtifact } from '../artifacts'
 import { useConnected, useMaybeLink, useProjects, useSessions } from '../host'
@@ -15,6 +14,7 @@ import { ListGroup, ListRow } from '../ui/ListRow'
 import { Pill } from '../ui/Pill'
 import { space, type as typeScale, useTokens } from '../ui/tokens'
 import { ArtifactPreview } from './ArtifactCard'
+import { openSession } from '../openSession'
 
 /** Asks, then moves the artifact to Recently deleted. */
 export function confirmDelete(
@@ -140,7 +140,7 @@ export function ArtifactSheet(props: { artifact: ArtifactSummary | null; onClose
             leading={<Icon name="message" size={18} color={c.text} />}
             onPress={() => {
               props.onClose()
-              router.push(`/session/${session.id}`)
+              openSession(session.id)
             }}
           />
         ) : null}

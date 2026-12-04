@@ -67,6 +67,8 @@ import { useSessionTokens } from '../ui/session/palette'
 import { usePopover, type MenuPage, type ViewHandle } from '../ui/session/Popover'
 import { NativeMenu } from '../ui/session/NativeMenu'
 import { StatusLine } from '../ui/session/StatusLine'
+import { requestOnce } from '../sendOnce'
+import { openSession } from '../openSession'
 
 export default function NewSession() {
   const { c, s } = useSessionTokens()
@@ -232,7 +234,7 @@ export default function NewSession() {
   const create = async (prompt: UserContent[]) => {
     if (!agentId) return
     const values = entry ? startValues(entry, picks) : {}
-    const summary = (await link.request('sessions.create', {
+    const summary = await requestOnce<SessionSummary>(link, 'sessions.create', {
       agentId,
       projectPath,
       ...(parent ? { parentId: parent.id } : {}),
@@ -240,8 +242,8 @@ export default function NewSession() {
       ...(profileId !== undefined ? { profileId } : {}),
       ...(prompt.length > 0 ? { prompt } : {}),
       ...manager,
-    })) as SessionSummary
-    router.replace(`/session/${summary.id}`)
+    })
+    openSession(summary.id, { replace: true })
   }
 
   // Out of the computer's reach the session waits on the phone, as a card over the box, and is
@@ -275,7 +277,7 @@ export default function NewSession() {
     () =>
       onCreated(({ session }) => {
         if ((session.parentId ?? undefined) !== parentId) return false
-        router.replace(`/session/${session.id}`)
+        openSession(session.id, { replace: true })
         return true
       }),
     [parentId],

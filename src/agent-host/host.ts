@@ -480,6 +480,7 @@ import {
 import type { RouterCaller } from './mcp-router/router'
 import { installedTerminalApps } from './marketplace/mcp-terminal-apps'
 import { knownItems } from './known-list'
+import { ClientIds } from './client-ids'
 import {
   isTerminalTarget,
   MCP_TERMINAL_APPS,
@@ -538,6 +539,14 @@ function digestsFor<T extends { entries: ThreadEntry[] }>(
 /** What a message or answer from a paired device's port keeps of it; none from a window. */
 function fromDevice(device: PortDevice | null): FromDevice | undefined {
   return device ? { id: device.id, name: device.name } : undefined
+}
+
+/**
+ * Whose ids a request's `clientId` is among: a device's own across its connections, which change
+ * port as it reconnects; a window's, its port's.
+ */
+function clientScope(method: string, portId: string, device: PortDevice | null): string {
+  return `${method}:${device ? `device:${device.id}` : `port:${portId}`}`
 }
 
 /** The user's own writes to Kettu's memory, from Settings, name no agent or session. */
@@ -757,6 +766,8 @@ export class AgentHost {
   /** What each ACP session sent and received since the host started, for the Requests pane. */
   private readonly acpMessages = new AcpMessages()
   private readonly limitNotices = new LimitNotices()
+  /** Huli: devices' requests sent again under the same id, which run once. */
+  private readonly clientIds = new ClientIds()
   /** Each agent's session whose turn failed last, which a used-up window's notice may stand for. */
   private readonly lastFailed = new Map<AgentId, { sessionId: string; at: number }>()
   /** The session a used-up window stopped, by the window's key, which its reset opens. */
@@ -7776,19 +7787,20 @@ export class AgentHost {
         since !== undefined
           ? sessions.listDelta(since, projectPath, epoch)
           : sessions.list(projectPath),
-      'sessions.create': async (params, { portId, device }) => {
-        if (params.manager && !this.featureOn('manager')) throw featureOff('manager')
-        // A worktree is made with git, which is found as the agents find it.
-        if (params.worktree || params.bot) await this.env.ready()
-        if (params.prompt) this.shareSurfaces(null, params.prompt)
-        // Work a Bot sends from another computer records that computer as its home.
-        const bot = params.bot && device ? { ...params.bot, homeHostId: device.id } : params.bot
-        const withHome = bot ? { ...params, bot } : params
-        return sessions.create(
-          device ? { ...withHome, device: fromDevice(device) } : withHome,
-          portId,
-        )
-      },
+      'sessions.create': ({ clientId, ...params }, { portId, device }) =>
+        this.clientIds.once(clientScope('sessions.create', portId, device), clientId, async () => {
+          if (params.manager && !this.featureOn('manager')) throw featureOff('manager')
+          // A worktree is made with git, which is found as the agents find it.
+          if (params.worktree || params.bot) await this.env.ready()
+          if (params.prompt) this.shareSurfaces(null, params.prompt)
+          // Work a Bot sends from another computer records that computer as its home.
+          const bot = params.bot && device ? { ...params.bot, homeHostId: device.id } : params.bot
+          const withHome = bot ? { ...params, bot } : params
+          return sessions.create(
+            device ? { ...withHome, device: fromDevice(device) } : withHome,
+            portId,
+          )
+        }),
       'sessions.prepare': (params, { portId }) => sessions.prepare(params, portId),
       'sessions.discard': ({ sessionId }) => sessions.discard(sessionId),
       'sessions.setProfile': ({ sessionId, profileId }) =>
@@ -8155,18 +8167,22 @@ export class AgentHost {
       'sessions.dispatchRemote': (params) => this.dispatcher.dispatchRemoteManual(params),
       'sessions.context': ({ sessionId }) => sessions.context(sessionId),
       'sessions.contextEstimates': ({ sessionId }) => sessions.contextEstimates(sessionId),
-      'sessions.queue': ({ sessionId, content, comments, language }, { portId, device }) => {
-        sessions.assertUserWritable(sessionId)
-        this.shareSurfaces(sessionId, content)
-        return sessions.queue(
-          sessionId,
-          content,
-          portId,
-          fromDevice(device),
-          comments,
-          language === undefined ? undefined : { language },
-        )
-      },
+      'sessions.queue': (
+        { sessionId, content, comments, language, clientId },
+        { portId, device },
+      ) =>
+        this.clientIds.once(clientScope('sessions.queue', portId, device), clientId, () => {
+          sessions.assertUserWritable(sessionId)
+          this.shareSurfaces(sessionId, content)
+          return sessions.queue(
+            sessionId,
+            content,
+            portId,
+            fromDevice(device),
+            comments,
+            language === undefined ? undefined : { language },
+          )
+        }),
       'sessions.runCommand': (params, { portId, device }) => {
         sessions.assertUserWritable(params.sessionId)
         return this.runReplyCommand(params, portId, device)

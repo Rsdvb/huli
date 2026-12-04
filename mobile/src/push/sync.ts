@@ -13,7 +13,7 @@ import {
   type NotificationsState,
 } from '@shared/remote/push'
 import { decodeRelayBytes, relayHostId } from '@shared/remote/relay'
-import { liveActivityTokens, liveTurnsWanted } from '../live/activities'
+import { activityTokensFor, liveActivityTokens, liveTurnsWanted } from '../live/activities'
 import { getPrefs } from '../prefs'
 import { loadDeviceKey } from '../store'
 import { platform } from './platform'
@@ -76,7 +76,7 @@ const queued = new WeakMap<HostLink, Promise<string | null>>()
  * Asked while a sync runs, as when a switch flips during one, it runs once more after it with the
  * choices as they are then, so the latest always reaches the computer; callers meanwhile share it.
  */
-export function syncPush(link: HostLink): Promise<string | null> {
+export function syncPush(link: HostLink, options: SyncOptions = {}): Promise<string | null> {
   const next = queued.get(link)
   if (next) return next
   const current = running.get(link)
@@ -85,14 +85,31 @@ export function syncPush(link: HostLink): Promise<string | null> {
       .catch(() => null)
       .then(() => {
         queued.delete(link)
-        return syncPush(link)
+        return syncPush(link, options)
       })
     queued.set(link, after)
     return after
   }
-  const run = syncOnce(link).finally(() => running.delete(link))
+  const run = syncOnce(link, options).finally(() => running.delete(link))
   running.set(link, run)
   return run
+}
+
+export interface SyncOptions {
+  /**
+   * A paired computer other than the one shown, as a new push target reaches them all: it asks the
+   * user nothing, says nothing of the status, and takes no part in the shown computer's Live
+   * Activity state.
+   */
+  background?: boolean
+}
+
+/** The APNs token the last sync of each link found, to tell which computers have the latest. */
+const tokens = new WeakMap<HostLink, string>()
+
+/** The push token the last sync of `link` gave or found the computer had; null when none. */
+export function pushTokenOf(link: HostLink): string | null {
+  return tokens.get(link) ?? null
 }
 
 /**
@@ -105,7 +122,11 @@ export async function pushChoicesChanged(link: HostLink | null): Promise<void> {
   if (link?.state.kind === 'connected') await syncPush(link)
 }
 
-async function syncOnce(link: HostLink): Promise<string | null> {
+async function syncOnce(link: HostLink, options: SyncOptions): Promise<string | null> {
+  const background = options.background === true
+  const status = (next: PushStatus): void => {
+    if (!background) setStatus(next)
+  }
   const state = link.state
   if (state.kind !== 'connected') return null
   const { welcome } = state
@@ -114,7 +135,7 @@ async function syncOnce(link: HostLink): Promise<string | null> {
     welcome.protocol < PUSH_VERSION ||
     !welcome.features.includes(PUSH_FEATURE)
   ) {
-    setStatus('unsupported')
+    status('unsupported')
     return null
   }
   const current = (await link.request(NOTIFICATIONS_GET, undefined)) as NotificationsState
@@ -129,20 +150,23 @@ async function syncOnce(link: HostLink): Promise<string | null> {
     await platform.share({ device, host: current.host, quiet }).catch(() => {})
   }
 
-  if ((await platform.permission(true)) !== 'granted') {
+  if ((await platform.permission(!background)) !== 'granted') {
     if (current.target.apns) await link.request(NOTIFICATIONS_SET, { target: null })
     sent.delete(link)
-    setStatus('off')
+    status('off')
     return current.host.id
   }
   const target = await platform.target()
   if (!target) {
-    setStatus('unsupported')
+    status('unsupported')
     return current.host.id
   }
   // A computer that says whether it has a turn's activity follows turns; an older one does not.
   const follows = typeof current.target.progress === 'boolean'
-  const activity = await liveActivityTokens(current.host, follows).catch(() => undefined)
+  const activity = await (background ? activityTokensFor : liveActivityTokens)(
+    current.host,
+    follows,
+  ).catch(() => undefined)
   if (activity) target.activity = activity
   const text = JSON.stringify(target)
   // The computer drops a Live Activity token Apple no longer takes, or one whose activity it ended.
@@ -163,7 +187,8 @@ async function syncOnce(link: HostLink): Promise<string | null> {
     await link.request(NOTIFICATIONS_SET, { target, ...(changed ? { choices } : {}) })
     sent.set(link, text)
   }
-  setStatus(current.signedIn ? 'on' : 'signed-out')
+  tokens.set(link, target.apns.token)
+  status(current.signedIn ? 'on' : 'signed-out')
   return current.host.id
 }
 

@@ -16,7 +16,7 @@ import {
   type AccountPairProgress,
 } from '@shared/remote/pair-account'
 import { decodePairing, parsePairingLink, type PairingPayload } from '@shared/remote/pairing'
-import type { DirectAddress } from '@shared/remote/protocol'
+import { BACKGROUND_PACE_MS, type DirectAddress } from '@shared/remote/protocol'
 import { RELAY_URL, type HostRelay } from '@shared/remote/relay'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
@@ -32,6 +32,7 @@ import {
   type SavedHost,
 } from './store'
 import { DEVICE, DEVICE_NAME, SYSTEM_VERSION } from './system/device'
+import { sendDeadline } from './requestPolicy'
 
 /** This build's version, which the release run gives the phone and the desktop alike. */
 export const APP_VERSION =
@@ -385,5 +386,20 @@ export function linkTo(
     hello: hello(CLIENT),
     ...(adopt ? { adopt } : {}),
     visible: () => AppState.currentState === 'active',
+    sendDeadline,
   })
+}
+
+/**
+ * Tells the computer whether the app is in front, as the web client does with its page's
+ * visibility: in the background the computer sends patches a batch a second, counts the phone as
+ * away (so its notices and Live Activity pushes go out) and keeps its session longer for a resume.
+ * Inactive (Control Center, Face ID, the app switcher) still counts as in front.
+ */
+export function followAppPace(link: HostLink): () => void {
+  const pace = (status: string | null | undefined) =>
+    link.setPace(status === 'background' ? BACKGROUND_PACE_MS : 0)
+  pace(AppState.currentState)
+  const subscription = AppState.addEventListener('change', pace)
+  return () => subscription.remove()
 }

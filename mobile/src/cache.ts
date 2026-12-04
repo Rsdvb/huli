@@ -16,6 +16,7 @@ import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import type { SessionListCursor } from '@shared/remote/host-lists'
 import type { SessionFolder } from '@shared/session-folders'
 import type { SessionView, ThreadEntry, ThreadState } from '@shared/thread'
+import { isRemoved } from './removedComputers'
 
 const VERSION = 1
 /** Threads kept per computer, the least recently opened dropped first. */
@@ -100,6 +101,7 @@ export async function readLists(computer: string): Promise<CachedLists | null> {
 }
 
 export function writeLists(computer: string, lists: CachedLists): Promise<void> {
+  if (isRemoved(computer)) return Promise.resolve()
   return serial(computer, () => writeJson(new File(folderOf(computer), 'lists.json'), lists))
 }
 
@@ -157,6 +159,7 @@ function newest(thread: ThreadState, count: number, maxSize = Infinity): ThreadE
 
 /** Keeps the thread's newest entries, and forgets the threads opened longest ago. */
 export function writeThread(computer: string, thread: ThreadState): Promise<void> {
+  if (isRemoved(computer)) return Promise.resolve()
   const sessionId = thread.session.id
   const savedAt = Date.now()
   // A predicted prompt is for the moment it came; the computer sends it again if it holds.
@@ -187,6 +190,7 @@ export function dropThread(computer: string, sessionId: string): Promise<void> {
 
 /** Deletes everything kept for a computer, as when it is unpaired. */
 export function clearComputer(computer: string): Promise<void> {
+  for (const key of [...recent.keys()]) if (key.startsWith(`${computer}/`)) recent.delete(key)
   return serial(computer, async () => {
     const dir = folderOf(computer)
     if (dir.exists) dir.delete()

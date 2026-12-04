@@ -15,6 +15,7 @@ import {
   type SeenReporter,
 } from '@shared/recap'
 import type { HostLink } from '@shared/remote/link'
+import { isRemoved } from './removedComputers'
 
 const VERSION = 1
 
@@ -64,6 +65,7 @@ export function seenMark(computer: string, sessionId: string): Promise<SeenMark 
 }
 
 export function markSeen(computer: string, sessionId: string, mark: SeenMark): void {
+  if (isRemoved(computer)) return
   void bookOf(computer).set(sessionId, mark)
 }
 

@@ -285,6 +285,9 @@ import { branchFromTemplate, checkWorktreeBranch } from './worktrees/names'
 import { SHEET_LIMITS, type SheetResults } from '@shared/artifact-sheet'
 
 const ID_CHARS = 256
+
+/** Huli: a device's id for a request it may send again (`CLIENT_IDS_FEATURE`). */
+const CLIENT_ID_CHARS = 128
 const ACP_ID_CHARS = 1_024
 const TURN_UNDO_TOOL_LIMIT = 500
 const TURN_UNDO_DIGEST_LIMIT = 1_000
@@ -3742,7 +3745,9 @@ export function createValidators(platform: Platform): Validators {
         }
       }
       const registerProject = optionalFlag(o, 'registerProject')
+      const clientId = optionalString(o, 'clientId', CLIENT_ID_CHARS)
       return {
+        ...(clientId !== undefined ? { clientId } : {}),
         ...(profileId !== undefined ? { profileId } : {}),
         ...optionalSandbox(o),
         agentId: agentId(o),
@@ -4372,9 +4377,11 @@ export function createValidators(platform: Platform): Validators {
         )
       }
       const language = optionalLanguageTag(o)
+      const clientId = optionalString(o, 'clientId', CLIENT_ID_CHARS)
       return {
         sessionId: sessionId(o),
         content: promptContent(o.content),
+        ...(clientId !== undefined ? { clientId } : {}),
         ...(o.comments === undefined
           ? {}
           : { comments: { count: o.comments.count, text: o.comments.text } }),
