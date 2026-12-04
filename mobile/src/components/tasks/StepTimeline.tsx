@@ -6,7 +6,6 @@
 
 import { useMemo } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
-import { router } from 'expo-router'
 import {
   isBackArrow,
   type RoundView,
@@ -25,6 +24,7 @@ import { radius, space, type as typeScale, useTokens, type Palette } from '../..
 import { Markdown } from '../Markdown'
 import { DocumentChip, Tag } from './parts'
 import { YouAvatar } from './TaskRow'
+import { openSession } from '../../openSession'
 
 const DOT = 14
 
@@ -310,7 +310,7 @@ function RoundBlock(props: { view: TaskView; round: RoundView; several: boolean 
     <View style={[styles.round, { backgroundColor: c.surface, borderColor: c.border }]}>
       {sessionId ? (
         <Press
-          onPress={() => router.push(`/session/${sessionId}`)}
+          onPress={() => openSession(sessionId)}
           scale={false}
           accessibilityRole="button"
           accessibilityLabel={`打开${stepTitle(view.workflow, round.stepId)}第 ${round.n} 轮的会话`}

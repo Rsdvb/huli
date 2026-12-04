@@ -3,7 +3,6 @@
 
 import { StyleSheet, Text, View } from 'react-native'
 import { Image } from 'expo-image'
-import { router } from 'expo-router'
 import type { ArtifactSummary } from '@shared/artifacts'
 import {
   artifactKind,
@@ -22,6 +21,7 @@ import { Press } from '../ui/Press'
 import { cacheFor } from '../ui/memory'
 import { Skeleton } from '../ui/Skeleton'
 import { radius, space, type as typeScale, useTokens } from '../ui/tokens'
+import { openSession } from '../openSession'
 
 /** The captured page's shape: the desktop renders previews at 1280 by 800. */
 export const PREVIEW_RATIO = 1280 / 800
@@ -146,7 +146,7 @@ export function artifactMenu(
             key: 'session',
             label: '打开会话',
             icon: 'bubble.left.and.bubble.right' as const,
-            onPress: () => router.push(`/session/${a.sessionId}`),
+            onPress: () => openSession(a.sessionId),
           },
         ]
       : []),

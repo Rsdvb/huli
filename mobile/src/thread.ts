@@ -12,6 +12,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { AppState } from 'react-native'
+import { useIsFocused } from 'expo-router'
 import type { HostEvent } from '@shared/agent-host'
 import type { HostLink, LinkState } from '@shared/remote/link'
 import {
@@ -31,6 +32,7 @@ import { readThread, recentThread, writeThread } from './cache'
 import { useComputerId } from './host'
 import { hostErrorText } from './hostErrors'
 import { createStore, useSelector, type Store } from './select'
+import { viewsOf } from './sessionViews'
 
 export interface ThreadView {
   /** The thread, null until there is one; read it with `useThreadSelector`. */
@@ -222,7 +224,7 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
       const known: KnownThread | undefined = held
         ? { epoch: epoch.current!, seq: seq.current }
         : undefined
-      await link.request('sessions.watch', { sessionId })
+      await viewsOf(link).ensureWatched(sessionId)
       const snapshot = (await link.request('sessions.open', {
         sessionId,
         lean: true,
@@ -245,7 +247,6 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
         setError(null)
         setReads((count) => count + 1)
         failures.current = 0
-        void link.request('sessions.show', { sessionIds: [sessionId] }).catch(() => {})
         reloadRequests()
         return
       }
@@ -267,7 +268,6 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
       setError(null)
       setReads((count) => count + 1)
       failures.current = 0
-      void link.request('sessions.show', { sessionIds: [sessionId] }).catch(() => {})
       reloadRequests()
     } catch (failure) {
       if (mine !== generation.current) return
@@ -317,22 +317,30 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
   }, [link, sessionId, open, applyQueued])
 
   // In the background the session is let go, so a turn streaming meanwhile costs the phone no
-  // work and the computer counts it as not shown; back in front, it is read afresh.
+  // work and the computer counts it as not shown; back in front, it is read afresh. The watch is
+  // counted with any other screen on the session (sessionViews.ts), so only the last unwatches.
   const inFront = useInFront()
   useEffect(() => {
     if (!hostSession || !inFront) return
     failures.current = 0
     // A counter, not a node: the cleanup moves on whatever value it holds by then.
     const generations = generation
+    const letGo = viewsOf(link).holdWatch(sessionId)
     void open()
     return () => {
       generations.current++
       if (retryTimer.current) clearTimeout(retryTimer.current)
       retryTimer.current = null
-      void link.request('sessions.unwatch', { sessionId }).catch(() => {})
-      void link.request('sessions.show', { sessionIds: [] }).catch(() => {})
+      letGo()
     }
   }, [hostSession, inFront, open, link, sessionId])
+
+  // Shown only while this screen is the one in front (or the iPad pane is), and the app is.
+  const focused = useIsFocused()
+  useEffect(() => {
+    if (!focused || !inFront) return
+    return viewsOf(link).holdShown(sessionId)
+  }, [focused, inFront, link, sessionId])
 
   // The computer dropped patches this phone fell behind on: the thread is read again.
   useEffect(

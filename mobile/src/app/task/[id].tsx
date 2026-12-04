@@ -51,6 +51,7 @@ import { SectionHeader } from '../../ui/SectionHeader'
 import { Clamp } from '../../ui/session/Clamp'
 import { Skeleton, SkeletonRows } from '../../ui/Skeleton'
 import { radius, space, type as typeScale, useTokens } from '../../ui/tokens'
+import { openSession } from '../../openSession'
 
 export default function TaskPage() {
   const { retry } = useHostActions()
@@ -299,7 +300,7 @@ function Asked(props: { view: TaskView }) {
       </Clamp>
       {from ? (
         <Press
-          onPress={() => router.push(`/session/${from.id}`)}
+          onPress={() => openSession(from.id)}
           scale={false}
           accessibilityRole="link"
           style={styles.from}

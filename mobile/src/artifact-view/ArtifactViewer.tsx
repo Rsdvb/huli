@@ -16,7 +16,7 @@ import {
   useWindowDimensions,
 } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { router, Stack } from 'expo-router'
+import { Stack } from 'expo-router'
 import { MessageSquare } from 'lucide-react-native'
 import type { HostEvent } from '@shared/agent-host'
 import type { CommentAnchor } from '@shared/artifact-comments'
@@ -49,6 +49,7 @@ import { buildPage } from './page'
 import { FORMAT_TEXT, shareExport, shareFiles, shareFormats } from './share'
 import type { FrameLayout } from './shell'
 import { SlidesView } from './SlidesView'
+import { openSession } from '../openSession'
 
 const COMMENT: IconSpec = { sf: 'text.bubble', lucide: MessageSquare }
 const TOAST_MS = 2600
@@ -435,7 +436,7 @@ export function ArtifactViewer(props: { id: string; version: number | null; page
             key: 'session',
             label: '打开会话',
             detail: sessionTitle(session),
-            onPress: () => router.push({ pathname: '/session/[id]', params: { id: session.id } }),
+            onPress: () => openSession(session.id),
           },
         ]
       : []),

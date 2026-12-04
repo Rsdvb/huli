@@ -182,6 +182,7 @@ import { devMode } from '../../dev/devMode'
 import { FrameMeter } from '../../dev/FrameMeter'
 import { openUrl } from '../../system/openUrl'
 import { requestOnce } from '../../sendOnce'
+import { openSession as openSessionScreen } from '../../openSession'
 
 const pickLists = (d: HostData) => ({ loaded: d.loaded, fromCache: d.fromCache })
 
@@ -641,8 +642,7 @@ function Session() {
                   haptic.success()
                   hideNotice()
                   const madeId = (made as SessionSummary).id
-                  if (pane) pane.open(madeId)
-                  else router.push(`/session/${madeId}`)
+                  openSessionScreen(madeId, { pane })
                 })
                 .catch((error: unknown) => {
                   hideNotice()
@@ -778,8 +778,7 @@ function Session() {
 
   // New session opens under this one, in its project, as the desktop's 新建子会话 does.
   const newChild = () => router.push({ pathname: '/new', params: { parent: id } })
-  const openSession = (sessionId: string) =>
-    pane ? pane.open(sessionId) : router.push(`/session/${sessionId}`)
+  const openSession = (sessionId: string) => openSessionScreen(sessionId, { pane })
 
   const commandNames = useMemo(
     () => (session?.commands ?? []).map((command) => command.name),

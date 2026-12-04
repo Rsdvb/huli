@@ -25,6 +25,7 @@ import { EmptyState } from '../../ui/EmptyState'
 import { ListGroup, ListRow } from '../../ui/ListRow'
 import { radius, space, type as typeScale, useTokens } from '../../ui/tokens'
 import { ago } from '../../sessions'
+import { openSession } from '../../openSession'
 
 export default function MemoryEntryPage() {
   const { c } = useTokens()
@@ -158,9 +159,7 @@ export default function MemoryEntryPage() {
                 icon="message"
                 plainIcon
                 chevron
-                onPress={() =>
-                  router.push({ pathname: '/session/[id]', params: { id: session.id } })
-                }
+                onPress={() => openSession(session.id)}
               />
             ) : null}
           </ListGroup>

@@ -2,11 +2,11 @@
 // session made from it is ready while its screen is no longer open.
 
 import { useEffect } from 'react'
-import { router } from 'expo-router'
 import { useComputerId, useConnected, useMaybeLink } from '../host'
 import { setCreatedFallback, setOutboxLink } from '../outbox'
 import { sessionTitle } from '../sessions'
 import { showNotice } from '../ui/NoticeBar'
+import { openSession } from '../openSession'
 
 export function OutboxBridge() {
   const link = useMaybeLink()
@@ -22,7 +22,7 @@ export function OutboxBridge() {
       showNotice({
         text: `新会话「${sessionTitle(session)}」已在电脑上开始`,
         tone: 'success',
-        action: { label: '打开', onPress: () => router.push(`/session/${session.id}`) },
+        action: { label: '打开', onPress: () => openSession(session.id) },
       }),
     )
     return () => {

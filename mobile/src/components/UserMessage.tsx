@@ -24,6 +24,7 @@ import { RefTiles } from './CarriedRefs'
 import { Markdown, type MarkdownChips } from './Markdown'
 import { PictureStrip, pictureOf, type Picture } from './Pictures'
 import { openUrl } from '../system/openUrl'
+import { openSession } from '../openSession'
 
 /** Taller than this, a message is cut short behind 展开. */
 const COLLAPSED_HEIGHT = 300
@@ -98,7 +99,7 @@ export const UserMessage = memo(function UserMessage(props: {
           return
         }
         if (chip.kind === 'session') {
-          if (chip.sessionId) router.push(`/session/${chip.sessionId}`)
+          if (chip.sessionId) openSession(chip.sessionId)
           return
         }
         const attachment = chip.attachmentId

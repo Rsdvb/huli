@@ -13,7 +13,7 @@ import {
   TextInput,
   View,
 } from 'react-native'
-import { Stack, router, useLocalSearchParams } from 'expo-router'
+import { Stack, useLocalSearchParams } from 'expo-router'
 import type { BranchInfo, BranchList } from '@shared/git'
 import { call, errorText, runGit, sessionFolder, useChanges } from '../../git'
 import { branchLabel, failureNote, isBranchName, recentBranches, sameFolder } from '../../gitRules'
@@ -26,6 +26,7 @@ import { GI } from '../../ui/session/gitIcons'
 import { G, Icon } from '../../ui/session/icons'
 import { MONO, useSessionTokens } from '../../ui/session/palette'
 import { StateView } from '../../ui/session/StateView'
+import { openSession } from '../../openSession'
 
 type Row =
   | { kind: 'label'; key: string; text: string }
@@ -120,7 +121,7 @@ export default function BranchesScreen() {
       )
       .sort((a, b) => b.updatedAt - a.updatedAt)[0]
     if (session) {
-      router.replace(`/session/${session.id}`)
+      openSession(session.id, { replace: true })
       return
     }
     showNotice({ text: `${branch.name} 已在 ${where} 中检出`, tone: 'info' })

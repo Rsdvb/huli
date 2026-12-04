@@ -19,6 +19,7 @@ import { MONO, useSessionTokens } from '../ui/session/palette'
 import { PressScale } from '../ui/session/Press'
 import { PictureStrip, pictureOf, type Picture } from './Pictures'
 import { openUrl } from '../system/openUrl'
+import { openSession } from '../openSession'
 
 type Tiled = Exclude<ContentRef, { kind: 'image' }>
 
@@ -234,7 +235,7 @@ export function RefTiles(props: { refs: Tiled[]; align: 'start' | 'end' }) {
                 icon={G.subagent}
                 name={ref.name}
                 detail="会话"
-                onPress={() => router.push(`/session/${ref.sessionId}`)}
+                onPress={() => openSession(ref.sessionId)}
               />
             )
           // An item a plugin of the computer's added to the message.

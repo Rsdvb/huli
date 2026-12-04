@@ -17,6 +17,7 @@ import { sessionTitle } from '../sessions'
 import { NativeMenu } from '../ui/session/NativeMenu'
 import type { MenuEntry, MenuSource } from '../ui/session/Popover'
 import { listedSubagents, subagentRunning } from '../ui/session/subagents'
+import { openSession } from '../openSession'
 
 // More rows than this scroll in a menu, which is not made for that: the screen lists them.
 const MENU_MOST = 8
@@ -55,7 +56,7 @@ export function SubagentMenu(props: { parentId: string; children: ReactElement }
       label: sessionTitle(child),
       ...(subtitle ? { subtitle } : {}),
       ...(meta ? { detail: meta } : {}),
-      onPress: () => router.push(`/session/${child.id}`),
+      onPress: () => openSession(child.id),
     }
   }
 

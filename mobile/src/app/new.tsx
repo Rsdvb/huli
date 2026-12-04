@@ -68,6 +68,7 @@ import { usePopover, type MenuPage, type ViewHandle } from '../ui/session/Popove
 import { NativeMenu } from '../ui/session/NativeMenu'
 import { StatusLine } from '../ui/session/StatusLine'
 import { requestOnce } from '../sendOnce'
+import { openSession } from '../openSession'
 
 export default function NewSession() {
   const { c, s } = useSessionTokens()
@@ -242,7 +243,7 @@ export default function NewSession() {
       ...(prompt.length > 0 ? { prompt } : {}),
       ...manager,
     })
-    router.replace(`/session/${summary.id}`)
+    openSession(summary.id, { replace: true })
   }
 
   // Out of the computer's reach the session waits on the phone, as a card over the box, and is
@@ -276,7 +277,7 @@ export default function NewSession() {
     () =>
       onCreated(({ session }) => {
         if ((session.parentId ?? undefined) !== parentId) return false
-        router.replace(`/session/${session.id}`)
+        openSession(session.id, { replace: true })
         return true
       }),
     [parentId],

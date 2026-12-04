@@ -46,6 +46,7 @@ import { AgentMark, FileMark, G, Icon, TOOL_ICONS } from '../ui/session/icons'
 import { useSessionTokens } from '../ui/session/palette'
 import { PressScale } from '../ui/session/Press'
 import { MaybeSent, requestOnce } from '../sendOnce'
+import { openSession } from '../openSession'
 
 const NEW = '__new'
 const MAX_ROWS = 30
@@ -268,8 +269,8 @@ export default function Share() {
       discardShared(bundle.id)
       haptic.success()
       // A session's message waits at its end; a new session waits as a card on New session.
-      if ('sessionId' in chosen) {
-        router.replace({ pathname: '/session/[id]', params: { id: chosen.sessionId } })
+      if ('sessionId' in chosen && chosen.sessionId) {
+        openSession(chosen.sessionId, { replace: true })
       } else {
         router.replace('/new')
       }
@@ -302,7 +303,7 @@ export default function Share() {
       )
       discardShared(bundle.id)
       haptic.success()
-      router.replace({ pathname: '/session/[id]', params: { id: sessionId } })
+      openSession(sessionId, { replace: true })
     } catch (error) {
       Alert.alert('没有发出去', errorText(error))
     } finally {

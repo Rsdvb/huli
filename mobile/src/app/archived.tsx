@@ -3,7 +3,6 @@
 import { useMemo } from 'react'
 import { Animated, StyleSheet, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { router } from 'expo-router'
 import type { SessionSummary } from '@shared/agent-host'
 import { useSessionActions } from '../components/SessionActions'
 import { SessionRow } from '../components/SessionRow'
@@ -18,6 +17,7 @@ import { NavBar } from '../ui/NavBar'
 import { Screen } from '../ui/Screen'
 import { useCollapsingHeader } from '../ui/ScrollHeader'
 import { space, useTokens } from '../ui/tokens'
+import { openSession } from '../openSession'
 
 export default function Archived() {
   const { c } = useTokens()
@@ -81,7 +81,7 @@ export default function Archived() {
                 agentName={host.agents.get(item.agentId)?.name}
                 projectName={projectNames.get(item.projectPath)}
                 time={item.archivedAt ?? item.updatedAt}
-                onPress={() => router.push(`/session/${item.id}`)}
+                onPress={() => openSession(item.id)}
                 {...(longPress ? { onLongPress: longPress } : {})}
                 end={{
                   label: '恢复',

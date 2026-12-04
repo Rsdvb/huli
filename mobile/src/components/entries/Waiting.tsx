@@ -5,7 +5,6 @@
 
 import { useCallback } from 'react'
 import { StyleSheet, Text, View } from 'react-native'
-import { router } from 'expo-router'
 import type { SessionSummary } from '@shared/agent-host'
 import type { HostLink } from '@shared/remote/link'
 import type { SessionView, ThreadEntry } from '@shared/thread'
@@ -33,6 +32,7 @@ import { AskCard, CardButton, E, useSender } from './kit'
 import { MarketPublishEntry, publishWaits } from './MarketPublishEntry'
 import { SecretRequestEntry, secretWaits } from './SecretRequestEntry'
 import { ThemeChangeEntry, themeWaits } from './ThemeChangeEntry'
+import { openSession } from '../../openSession'
 
 /** Whether an entry waits for the user's answer, which its card above the composer asks. */
 export function waitsForUser(entry: ThreadEntry, now = Date.now()): boolean {
@@ -181,11 +181,7 @@ export function WaitingChildren(props: { sessionId: string }) {
               {child.permissionCount > 1 ? ` ${child.permissionCount} 项` : ''}
             </Text>
           </View>
-          <CardButton
-            label="去处理"
-            tone="primary"
-            onPress={() => router.push(`/session/${child.id}`)}
-          />
+          <CardButton label="去处理" tone="primary" onPress={() => openSession(child.id)} />
         </View>
       ))}
     </View>
