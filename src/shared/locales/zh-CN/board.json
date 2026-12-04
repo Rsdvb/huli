@@ -14,7 +14,7 @@
     "now": "进行中",
     "earlier": "已结束",
     "agents": "智能体",
-    "terminals": "终端",
+    "terminals": "后台任务",
     "status": "状态",
     "artifacts": "产物"
   },

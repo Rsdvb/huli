@@ -381,8 +381,6 @@ export function useGeneralSection(): SectionDef {
             } satisfies RowDef,
           ]
         : []),
-      // Huli: the import from the agents is a window's alone; a paired device may not list.
-      ...(isWeb ? [] : [agentHistory]),
       {
         id: 'prompt-cache-drop-notice',
         setting: 'general.prompt-cache-drop-notice',
@@ -421,6 +419,8 @@ export function useGeneralSection(): SectionDef {
         group: thread,
         render: () => <WebLinkPreviews label={t('general.webLinkPreviews.name')} />,
       },
+      // Huli: the import from the agents is a window's alone; a paired device may not list.
+      ...(isWeb ? [] : [agentHistory]),
       {
         id: 'open-at-login',
         setting: 'general.open-at-login',
