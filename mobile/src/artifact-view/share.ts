@@ -22,6 +22,8 @@ export const FORMAT_TEXT: Record<ArtifactExportFormat, string> = {
   docx: 'Word 文档（.docx）',
   md: 'Markdown（.md）',
   pptx: 'PowerPoint（.pptx）',
+  xlsx: 'Excel 表格（.xlsx）',
+  csv: 'CSV（.csv）',
   pdf: 'PDF',
 }
 
