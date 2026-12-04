@@ -33,6 +33,7 @@ import { useComputerId } from './host'
 import { hostErrorText } from './hostErrors'
 import { createStore, useSelector, type Store } from './select'
 import { viewsOf } from './sessionViews'
+import { keepOlderPages } from './threadMerge'
 
 export interface ThreadView {
   /** The thread, null until there is one; read it with `useThreadSelector`. */
@@ -98,7 +99,13 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
   const [cacheRead, setCacheRead] = useState(first !== null || !computer)
   const cachedRef = useRef(first !== null)
   const [error, setError] = useState<string | null>(null)
-  const [older, setOlder] = useState<number | null>(null)
+  const [older, setOlderState] = useState<number | null>(null)
+  // The cursor as it is now, for answers that come after it may have moved.
+  const olderRef = useRef<number | null>(null)
+  const setOlder = useCallback((next: number | null) => {
+    olderRef.current = next
+    setOlderState(next)
+  }, [])
   const [loadingOlder, setLoadingOlder] = useState(false)
   const [olderError, setOlderError] = useState<string | null>(null)
   const [requests, setRequests] = useState<ThreadEntry[]>([])
@@ -216,7 +223,10 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
     const mine = ++generation.current
     if (retryTimer.current) clearTimeout(retryTimer.current)
     retryTimer.current = null
-    dropQueued()
+    // Batches taken in already count in `seq`, which the read names as held: they are applied
+    // now, or a thread the computer answers as unchanged would miss them.
+    if (applyTimer.current) clearTimeout(applyTimer.current)
+    applyQueued()
     pending.current = []
     try {
       // Only the computer's own copy is named, never the cache's.
@@ -250,7 +260,11 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
         reloadRequests()
         return
       }
-      let next = threadFromSnapshot(snapshot)
+      // Pages read before this one stay when the snapshot reaches back to them.
+      const merged = live.current
+        ? keepOlderPages(current, threadFromSnapshot(snapshot), olderRef.current, snapshot.older)
+        : { thread: threadFromSnapshot(snapshot), older: snapshot.older }
+      let next = merged.thread
       seq.current = snapshot.seq
       for (const batch of pending.current ?? []) {
         if (batch.seq <= seq.current) continue
@@ -263,7 +277,7 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
       setCached(false)
       // The entries the screen shows already keep their objects, so only what changed redraws.
       setThread((current) => shareEntries(current, next))
-      setOlder(snapshot.older)
+      setOlder(merged.older)
       setPlan(snapshot.plan ?? null)
       setError(null)
       setReads((count) => count + 1)
@@ -281,7 +295,7 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
         void openRef.current()
       }, wait)
     }
-  }, [link, sessionId, reloadRequests, setThread, store])
+  }, [link, sessionId, reloadRequests, setThread, store, applyQueued, setOlder])
   openRef.current = open
 
   useEffect(() => {
@@ -353,18 +367,24 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
 
   const loadOlder = useCallback(() => {
     if (older === null || loadingOlder || !store.get()) return
+    const before = older
     setLoadingOlder(true)
-    void (
-      link.request('sessions.page', { sessionId, before: older, lean: true }) as Promise<OlderPage>
-    )
+    void (link.request('sessions.page', { sessionId, before, lean: true }) as Promise<OlderPage>)
       .then((page) => {
+        // A read again since may have replaced the thread and its cursor: this page then
+        // belongs to a thread no longer shown.
+        if (olderRef.current !== before) return
         setThread((current) => (current ? prependEntries(current, page.entries) : current))
         setOlder(page.older)
         setOlderError(null)
       })
-      .catch((failure: unknown) => setOlderError(hostErrorText(failure, '没能读取更早的内容。')))
+      .catch((failure: unknown) => {
+        if (olderRef.current === before) {
+          setOlderError(hostErrorText(failure, '没能读取更早的内容。'))
+        }
+      })
       .finally(() => setLoadingOlder(false))
-  }, [link, sessionId, older, loadingOlder, store, setThread])
+  }, [link, sessionId, older, loadingOlder, store, setThread, setOlder])
 
   const retry = useCallback(() => {
     failures.current = 0
