@@ -1,0 +1,56 @@
+# Opening a session that is already on the stack goes back to its screen rather than pushing a
+# second one (openSession). A link opens search over the session, as a notification or a link
+# opens a screen over whatever shows; its row of the same session then returns to the screen below,
+# so one Back reaches the list. Before, a second screen of the session was pushed: Back then showed
+# the first, whose watch the second's close had dropped, so it froze, and the two drafts clashed.
+# Ends: the session list
+appId: io.github.rsdvb.huli
+---
+- launchApp:
+    stopApp: true
+    arguments:
+      huliNoAsk: 'YES'
+      huliReset: 'YES'
+- tapOn:
+    text: '允许'
+    optional: true
+- tapOn: '会话'
+- tapOn: '新会话'
+- waitForAnimationToEnd
+- tapOn:
+    text: '(想让|给) .*'
+- inputText: '/basic-turn'
+- tapOn:
+    text: '选一个项目，或者直接说你要什么。'
+    optional: true
+- tapOn: '发送'
+- extendedWaitUntil:
+    visible:
+      text: '给 .* 发消息 回复.*'
+    timeout: 120000
+- takeScreenshot: s01-session
+# A link opens search over the session, its words filled in.
+- openLink: huli://search?q=basic-turn
+- extendedWaitUntil:
+    visible:
+      text: '.*Fake agent: basic-turn.*'
+    timeout: 15000
+- takeScreenshot: s02-search
+- tapOn:
+    text: '.*Fake agent: basic-turn.*'
+    index: 0
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible:
+      text: '给 .* 发消息 回复.*'
+    timeout: 15000
+- takeScreenshot: s03-same-session
+# One Back leaves the session for the list: no second screen of it stood under this one.
+- tapOn: '返回'
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: '新会话'
+    timeout: 10000
+- assertNotVisible:
+    text: '给 .* 发消息 回复.*'
+- takeScreenshot: s04-list
