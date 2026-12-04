@@ -40,7 +40,12 @@ appId: io.github.rsdvb.huli
     element: '删除…'
     direction: DOWN
 - tapOn: '删除…'
-- waitForAnimationToEnd
+# The dialog's 删除 stays disabled until the computer says what the session has at stake.
+- extendedWaitUntil:
+    visible:
+      text: '删除'
+      enabled: true
+    timeout: 20000
 - takeScreenshot: b01-delete-dialog
 - tapOn: '删除'
 - extendedWaitUntil:
@@ -62,7 +67,11 @@ appId: io.github.rsdvb.huli
     element: '删除…'
     direction: DOWN
 - tapOn: '删除…'
-- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible:
+      text: '删除'
+      enabled: true
+    timeout: 20000
 - tapOn: '删除'
 - extendedWaitUntil:
     visible: '.*已移到回收站'
@@ -99,7 +108,11 @@ appId: io.github.rsdvb.huli
     element: '删除…'
     direction: DOWN
 - tapOn: '删除…'
-- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible:
+      text: '删除'
+      enabled: true
+    timeout: 20000
 - tapOn: '删除'
 - extendedWaitUntil:
     visible: '.*已移到回收站'

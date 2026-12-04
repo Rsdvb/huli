@@ -1,7 +1,8 @@
 # Huli: Kite's reports that a session an agent started ended its turn. The fake agent starts two
-# sessions, then waits on an approval, so their reports wait in the queue as one 回报 row; allowed,
-# the turn goes on and takes them, and they show as a notice line, never as the user's message.
-# Ends: both appearances
+# sessions, then waits on an approval, so both their reports wait on the computer, in Kettu's
+# inter-session channel, which no queue row shows; allowed, the turn goes on and takes them in one
+# steer, and they show as one notice line naming both, never as the user's message.
+# Ends: the two sessions done under the approval, then the merged report line
 appId: io.github.rsdvb.huli
 ---
 - launchApp:
@@ -30,14 +31,21 @@ appId: io.github.rsdvb.huli
 - extendedWaitUntil:
     visible: '允许一次'
     timeout: 120000
+# Both started sessions end their turns while the approval waits, so both reports are held.
 - extendedWaitUntil:
     visible:
-      text: '.*2 个会话的回合结束了.*'
+      text: '.*审阅第二问的模型.*已完成.*'
     timeout: 60000
-- takeScreenshot: rp01-queued
+- extendedWaitUntil:
+    visible:
+      text: '.*补画烟气通道示意图.*已完成.*'
+    timeout: 60000
+- takeScreenshot: rp01-waiting
 - tapOn: '允许一次'
 - extendedWaitUntil:
     visible:
-      text: '.*已告诉 Agent.*'
+      text: '.*2 个会话的回合结束了.*'
     timeout: 30000
+- assertVisible:
+    text: '.*已告诉 Agent.*'
 - takeScreenshot: rp02-notice

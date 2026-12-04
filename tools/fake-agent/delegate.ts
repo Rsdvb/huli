@@ -18,8 +18,8 @@ const OPTIONS: PermissionOption[] = [
 /**
  * `/delegate [--count <n>] [--ask]` starts one session, or up to three, each running `/basic-turn`
  * under a title of its own, then reads on until it is stopped or a minute passes. With `--ask` it
- * first waits on an approval, so the reports of those sessions wait in Kite's queue until it is
- * answered and then go into the turn.
+ * first waits on an approval, so the reports of those sessions wait on the inter-session channel
+ * until it is answered and then go into the turn together.
  */
 export const delegate: Scenario = async (turn) => {
   const call = await kiteTools(turn)

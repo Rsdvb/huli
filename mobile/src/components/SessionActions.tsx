@@ -29,7 +29,7 @@ import {
   workLabel,
 } from '../sessionMenu'
 import { haptic } from '../ui/haptics'
-import { joinGroups, type MenuNode } from '../ui/menu'
+import { afterMenu, joinGroups, type MenuNode } from '../ui/menu'
 import { openMenuSheet } from '../ui/MenuSheet'
 import { showNotice } from '../ui/NoticeBar'
 import { copyText } from '../ui/session/feedback'
@@ -328,18 +328,20 @@ export function useSessionActions(
     ]
   }
 
-  const remove = (s: SessionSummary) => {
-    if (isRunning(s)) {
-      Alert.alert('它正在运行', '先停止这个会话，才能删除。')
-      return
-    }
-    setDeleting(s)
-  }
+  const remove = (s: SessionSummary) =>
+    afterMenu(() => {
+      if (isRunning(s)) {
+        Alert.alert('它正在运行', '先停止这个会话，才能删除。')
+        return
+      }
+      setDeleting(s)
+    })
 
-  const rename = (s: SessionSummary) => {
-    setTarget(s)
-    setRenaming(true)
-  }
+  const rename = (s: SessionSummary) =>
+    afterMenu(() => {
+      setTarget(s)
+      setRenaming(true)
+    })
 
   const resumeOf = (s: SessionSummary) => resumeCommand(s, sessionFolder(s))
 

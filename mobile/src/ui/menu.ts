@@ -2,6 +2,7 @@
 // and the sheet that stands in for them on Android (MenuSheet): items, each with an SF Symbol, a
 // check or a submenu, in groups a divider starts.
 
+import { Platform } from 'react-native'
 import type { SFSymbol } from 'expo-symbols'
 
 export interface MenuItem {
@@ -74,4 +75,14 @@ export function joinGroups(groups: readonly (readonly MenuNode[])[]): MenuNode[]
     out.push(...group)
   }
   return out
+}
+
+/**
+ * Runs a menu item's action that opens a modal once the menu has gone. iOS presents no view
+ * controller while the system menu is still leaving, and React Native never tries again, so the
+ * modal stayed unseen while its state said it was up.
+ */
+export function afterMenu(action: () => void): void {
+  if (Platform.OS === 'ios') setTimeout(action, 400)
+  else action()
 }
