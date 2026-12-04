@@ -242,9 +242,10 @@ describe('a stop the host gave', () => {
     await expect
       .poll(() => t.link.state, { timeout: 5_000 })
       .toEqual({ kind: 'stopped', reason: 'other_account' })
-    await expect(t.link.request('sessions.list', undefined)).rejects.toMatchObject({
-      code: 'host_restarted',
-    })
+    // Refused before it went, which the outbox may send again elsewhere.
+    const refused = await t.link.request('sessions.list', undefined).catch((e: unknown) => e)
+    expect(refused).toMatchObject({ code: 'host_restarted' })
+    expect(failedUnsent(refused)).toBe(true)
     t.account.now = 'account-a'
     t.link.reconnectNow()
     await expect.poll(() => t.link.state.kind, { timeout: 5_000 }).toBe('connected')

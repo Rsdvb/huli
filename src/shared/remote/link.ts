@@ -609,7 +609,7 @@ export class HostLink {
   request(method: string, params: unknown, signal?: AbortSignal): Promise<unknown> {
     if (this.stopped) {
       return Promise.reject(
-        linkError('host_restarted', 'This browser no longer connects to the host'),
+        linkError('host_restarted', 'This browser no longer connects to the host', UNSENT),
       )
     }
     if (signal?.aborted) return Promise.reject(aborted())
