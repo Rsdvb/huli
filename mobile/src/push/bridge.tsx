@@ -17,7 +17,7 @@ import {
 import { publishLink } from './live-link'
 import { platform } from './platform'
 import './responses'
-import { resetPushStatus, syncPush } from './sync'
+import { pushTokenOf, resetPushStatus, syncPush } from './sync'
 
 const pickComputers = (d: HostData) => d.computers.hosts
 
@@ -45,7 +45,7 @@ export function PushBridge() {
     const run = (): void =>
       void syncPush(link)
         .then((id) => {
-          if (id) notePushId(id)
+          if (id) notePushId(id, pushTokenOf(link))
         })
         .catch(() => {})
     run()

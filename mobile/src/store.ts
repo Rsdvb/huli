@@ -32,6 +32,8 @@ export interface SavedHost {
   lastAddress?: DirectAddress
   /** The id its notifications carry (its relay host id), once it said. */
   pushId?: string
+  /** The APNs token it was last given, so a new token reaches it while another computer shows. */
+  pushToken?: string
   /** Its id on Huli Cloud's relay and the relays it signs in to, once a code or a welcome said. */
   relay?: HostRelay
   /** The way the user picked to reach it: its addresses alone or the relay alone; else both. */

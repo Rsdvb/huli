@@ -21,6 +21,7 @@ import { isAttachment, type Attachment, type UserContent } from '@shared/thread'
 import { isPhoto, uploadSource, type PickedSource } from './attachments'
 import { classifyFailure, pickNext, retryAfter, UNSURE_TEXT } from './outboxPolicy'
 import { keepsClientIds, newClientId } from './requestPolicy'
+import { isRemoved } from './removedComputers'
 import { createStore, sameItems, useSelector } from './select'
 
 /** An attachment of a waiting message: held by the computer, a prepared file, or a project's file. */
@@ -193,6 +194,7 @@ function setSending(id: string, on: boolean): void {
 
 /** Writes one after another, each the outbox as it is by then. */
 function save(computer: string): void {
+  if (isRemoved(computer)) return
   const next = (writes.get(computer) ?? Promise.resolve()).then(async () => {
     // Never over the file before it has been read, or the messages in it would be lost.
     await loadOutbox(computer)

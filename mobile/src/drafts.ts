@@ -15,6 +15,7 @@ import { Directory, File, Paths } from 'expo-file-system'
 import { parseDiffNotes, type DiffNote } from '@shared/diff-notes'
 import { isAttachment, type Attachment } from '@shared/thread'
 import { RESET_AT_LAUNCH } from './dev/launchReset'
+import { isRemoved } from './removedComputers'
 
 export const NEW_SESSION_DRAFT = 'new'
 
@@ -166,6 +167,7 @@ function empty(draft: Draft): boolean {
 
 /** Writes the draft's message; a draft without `notes` keeps the notes the stored one has. */
 export function writeDraft(computer: string, key: string, draft: Draft): void {
+  if (isRemoved(computer)) return
   let drafts = memory.get(computer)
   if (!drafts) memory.set(computer, (drafts = new Map()))
   if (draft.notes === undefined) {
@@ -220,6 +222,7 @@ function schedule(computer: string): void {
 }
 
 async function save(computer: string): Promise<void> {
+  if (isRemoved(computer)) return
   // Never over the file before it has been read, or the drafts in it would be lost.
   await loadDrafts(computer)
   const drafts = memory.get(computer)
