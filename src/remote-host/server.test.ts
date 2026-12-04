@@ -267,6 +267,7 @@ describe('a paired device', () => {
         'session-scope',
         'response-stream',
         'remove-self-only',
+        'client-ids',
       ],
       role: 'owner',
       device: { id: t.phone.id, name: 'Phone' },
@@ -637,6 +638,7 @@ describe("a device's notifications", () => {
         'session-scope',
         'response-stream',
         'remove-self-only',
+        'client-ids',
         'push',
         'web-push',
         'standby',
@@ -680,6 +682,7 @@ describe("a device's notifications", () => {
         'session-scope',
         'response-stream',
         'remove-self-only',
+        'client-ids',
         'standby',
       ],
     })
@@ -700,6 +703,7 @@ describe("a device's notifications", () => {
         'session-scope',
         'response-stream',
         'remove-self-only',
+        'client-ids',
         'standby',
       ],
     })
