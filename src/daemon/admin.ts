@@ -202,6 +202,7 @@ export async function startDaemonAdmin({
         drives: true,
         mkdir: true,
         computerUse: false,
+        ownBrowser: false,
         diagnostics: Boolean(diagnostics),
         artifactRecords: [...ARTIFACT_RECORDS],
         recycleBin: true,

@@ -1,7 +1,8 @@
-// Where a session's browser calls run: on the page of the desktop app that sent its latest turn,
-// through that app's port, or in main, whose browser serves the host's own windows and, on a
-// desktop host, the devices that have none. A navigation to a dev server on this host names the
-// forward the app's page needs to reach it.
+// Where a session's browser calls run. A desktop host runs them all in main, on its own browser,
+// whoever sent the turn: the agent keeps its tabs, and never drives a viewer's browser with that
+// computer's sign-ins. A daemon has no browser of its own, so they run on the page of the desktop
+// app that sent the session's latest turn, through that app's port; a navigation to a dev server
+// on this host names the forward the app's page needs to reach it.
 
 import type { HostEvent } from '@shared/agent-host'
 import {
@@ -93,22 +94,21 @@ export interface BrowserPorts {
 export type BrowserTarget = { kind: 'main' } | { kind: 'device'; portId: string } | { kind: 'gone' }
 
 /**
- * 计算当前会话浏览器工具调用的路由目标：
- * - 优先使用发起回合的远端桌面端内置浏览器（或其同设备的新连接端口）；
- * - 若该远端桌面端已断线，但本机自身具备内置浏览器（桌面主机），自动回退到本机 `main` 执行；
- * - 只有无界面的 daemon（`hasMainBrowser === false`）且远端桌面端断线时才返回 `gone`。
+ * Where the calls of a session whose latest turn `sender` sent go. On a host with a browser of
+ * its own (`hasMainBrowser`, the desktop app), always main, whoever sent the turn. On the daemon:
+ * a desktop app's own port, or another of the same app's once that one closed, else gone; main
+ * for a window, a device without a browser and a turn nobody sent, as a routine's.
  */
 export function browserTarget(
   sender: TurnSender | null,
   ports: BrowserPorts,
-  hasMainBrowser = false,
+  hasMainBrowser: boolean,
 ): BrowserTarget {
-  if (!sender?.device) return { kind: 'main' }
+  if (hasMainBrowser || !sender?.device) return { kind: 'main' }
   if (!sender.device.browser) return { kind: 'main' }
   if (ports.deviceOf(sender.portId)?.browser) return { kind: 'device', portId: sender.portId }
   const portId = ports.browserPort(sender.device.id)
-  if (portId) return { kind: 'device', portId }
-  return hasMainBrowser ? { kind: 'main' } : { kind: 'gone' }
+  return portId ? { kind: 'device', portId } : { kind: 'gone' }
 }
 
 export interface DeviceBrowserDeps {

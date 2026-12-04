@@ -168,7 +168,8 @@ export type MainToHost =
       demo?: { project: string }
       // Whether the parent process answers `host:resolve-proxy` for OS system proxy lookups.
       canResolveSystemProxy?: boolean
-      // 当前宿主主进程是否自带内置浏览器（桌面应用为 true，无头 daemon 为 false），用于远端桌面端断线后回退本机浏览器
+      // The desktop app's own browser, where every browser call of the host's sessions runs,
+      // whoever sent the turn; false under the daemon, which sends them to the app that sent it.
       hasMainBrowser?: boolean
     }
   | { type: 'host:connect'; windowId: number } // the port travels in the transfer list

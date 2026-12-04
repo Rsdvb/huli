@@ -127,7 +127,8 @@
       "other": "做一步"
     },
     "where": {
-      "browser": "在会话旁边的浏览器里"
+      "browser": "在会话旁边的浏览器里",
+      "browserOn": "在 {{host}} 的浏览器里"
     },
     "answer": {
       "done": {

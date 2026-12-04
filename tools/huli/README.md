@@ -1491,6 +1491,26 @@ host is forwarded to this computer and opens in the session's browser.
   Its switch forwards on their own the dev servers a session's terminals print on that host,
   watching the terminals only while some host has it on (`stores/forwards.ts`).
 
+### Whose browser a remote session uses (远程会话用哪台电脑的浏览器)
+
+Upstream runs a session's browser calls on the desktop app that sent its latest turn. Watching a
+session of one computer from another then made its agent drive the viewer's browser, with the
+viewer's sign-ins, and lose the tabs it had opened on its own computer. In Kite a desktop host's
+agent always uses that host's own browser, whoever sent the turn and from where; only the daemon,
+which has no browser, still uses the sending app's.
+
+- Host: main's `host:init` says `hasMainBrowser` (upstream's flag, which upstream uses only to
+  fall back to main once the sending app has gone), and `browserTarget`
+  (`src/agent-host/device-browser.ts`, tests) then answers main for every call, upstream's hidden
+  host window serving it while no window is open; paired apps' `browser.reportTabs` for its
+  sessions are ignored. The agent's guide (Kettu's browser, Availability) says so. `HostInfo.ownBrowser` tells viewers (true from the desktop app, false from the daemon,
+  absent from older hosts, whose calls still come to the viewer).
+- Viewer: `features/browser/browser-place.ts` reads it. The browser pane of such a session shows
+  "浏览器在 {host} 上" and the tabs open there (`browser-elsewhere.tsx`), never a local page, while
+  the host has not said yet too; a link in its thread opens in the default browser rather than the
+  session's; the sign-in and new-site cards name the host, and offer no sign-ins from this
+  computer's browsers.
+
 ### Moving a session to another computer (搬到另一台电脑)
 
 As Codex moves a chat with its Git state to a remote host, a session's menu offers 搬到另一台电脑…:

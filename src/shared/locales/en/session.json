@@ -444,7 +444,8 @@
       "deny": "Denied",
       "timeout": "Not answered in time"
     },
-    "where": "In this session’s browser · with your sign-ins"
+    "where": "In this session’s browser · with your sign-ins",
+    "whereOn": "In the browser on {{host}} · with that computer’s sign-ins"
   },
   "deviceAccess": {
     "decision": {

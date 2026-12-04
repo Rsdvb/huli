@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import type { HostEvent } from '@shared/agent-host'
-import { answerOf, browserTarget, DeviceBrowserCalls } from './device-browser'
+import { answerOf, browserTarget, DeviceBrowserCalls, type BrowserPorts } from './device-browser'
 
 describe('answerOf', () => {
   it('keeps the codes that tell the agent how a wait on the user ended', () => {
@@ -93,46 +93,27 @@ describe('DeviceBrowserCalls forwards', () => {
   })
 })
 
-describe('browserTarget fallback', () => {
-  const desktopDevice = { id: 'dev-mac-a', name: 'Mac A', browser: true as const }
-  const phoneDevice = { id: 'dev-iphone', name: 'iPhone' }
-
-  it('routes to the connected desktop client port when available', () => {
-    const ports = {
-      deviceOf: (portId: string) => (portId === 'port-a' ? desktopDevice : null),
-      browserPort: () => null,
-    }
-    expect(browserTarget({ portId: 'port-a', device: desktopDevice }, ports, true)).toEqual({
-      kind: 'device',
-      portId: 'port-a',
-    })
+describe('browserTarget', () => {
+  const viewer = { id: 'b'.repeat(32), name: 'DESKTOP-N120658', browser: true as const }
+  const sender = { portId: 'port-b', device: viewer }
+  const ports = (open: boolean): BrowserPorts => ({
+    deviceOf: (portId) => (open && portId === 'port-b' ? viewer : null),
+    browserPort: () => null,
   })
 
-  it('falls back to main on a desktop host when the remote desktop client disconnects', () => {
-    const disconnectedPorts = {
-      deviceOf: () => null,
-      browserPort: () => null,
-    }
+  it("keeps a desktop host's calls on its own browser whoever sent the turn", () => {
+    // The owner watched a session of DESKTOP-7M5UN44 from DESKTOP-N120658: its agent must not
+    // drive the viewer's browser, with the viewer's sign-ins, nor lose the tabs it opened.
+    expect(browserTarget(sender, ports(true), true)).toEqual({ kind: 'main' })
+    expect(browserTarget(sender, ports(false), true)).toEqual({ kind: 'main' })
+    expect(browserTarget(null, ports(true), true)).toEqual({ kind: 'main' })
+  })
+
+  it("sends a daemon's calls to the desktop app that sent the turn, which has the browser", () => {
+    expect(browserTarget(sender, ports(true), false)).toEqual({ kind: 'device', portId: 'port-b' })
+    expect(browserTarget(sender, ports(false), false)).toEqual({ kind: 'gone' })
     expect(
-      browserTarget({ portId: 'port-a', device: desktopDevice }, disconnectedPorts, true),
+      browserTarget({ portId: 'phone', device: { id: 'p', name: 'Phone' } }, ports(true), false),
     ).toEqual({ kind: 'main' })
-  })
-
-  it('returns gone on a headless daemon when the remote desktop client disconnects', () => {
-    const disconnectedPorts = {
-      deviceOf: () => null,
-      browserPort: () => null,
-    }
-    expect(
-      browserTarget({ portId: 'port-a', device: desktopDevice }, disconnectedPorts, false),
-    ).toEqual({ kind: 'gone' })
-  })
-
-  it('routes mobile devices and turns without a sender directly to main', () => {
-    const emptyPorts = { deviceOf: () => null, browserPort: () => null }
-    expect(browserTarget({ portId: 'port-phone', device: phoneDevice }, emptyPorts, false)).toEqual(
-      { kind: 'main' },
-    )
-    expect(browserTarget(null, emptyPorts, false)).toEqual({ kind: 'main' })
   })
 })

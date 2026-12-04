@@ -4,7 +4,9 @@ import { createContext, useContext, type MouseEvent } from 'react'
 import { create } from 'zustand'
 import type { LinkDestination } from '@shared/settings'
 import { toast } from '@renderer/components/ui/toast'
+import { hostOwnBrowser } from '@renderer/features/browser/browser-place'
 import { errorMessage } from '@renderer/lib/host'
+import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { isMod, isWeb } from '@renderer/lib/platform'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -84,7 +86,10 @@ function isHttpUrl(url: string): boolean {
 
 function hasSessionTarget(sessionId: string | null): boolean {
   if (isWeb || !sessionId) return false
-  if (useSessionsStore.getState().byId[sessionId]) return true
+  const summary = useSessionsStore.getState().byId[sessionId]
+  // Huli: a session whose agent uses another computer's browser has none in this window.
+  if (summary && hostOwnBrowser(hostOfPath(summary.projectPath)) !== false) return false
+  if (summary) return true
   const { main } = useViewStore.getState()
   return main.kind === 'session' && main.sessionId === sessionId
 }

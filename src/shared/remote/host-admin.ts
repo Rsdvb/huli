@@ -562,6 +562,12 @@ export interface HostInfo extends AppInfo {
    */
   computerUse?: boolean
   /**
+   * Huli: the host's sessions use the host's own browser whoever watches them, which the desktop
+   * app has; absent or false where a session's browser calls run on the desktop app that sent
+   * the turn, as on the daemon and on hosts before it.
+   */
+  ownBrowser?: boolean
+  /**
    * Reaching the host's diagnostics (`diagnostics.verboseUntil` in settings, `diagnostics.status`,
    * `diagnostics.clearVerbose`, `diagnostics.startRecording`, `diagnostics.stopRecording`,
    * `diagnostics.restartNormally` and `diagnostics.changed` events); absent from hosts before it.

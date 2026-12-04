@@ -70,7 +70,9 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { panelSession } from '@renderer/stores/view'
 import { AddressField } from './address-field'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
+import { ElsewhereBrowserPane } from './browser-elsewhere'
 import { BrowserFindBar } from './browser-find-bar'
+import { useBrowserHostOf } from './browser-place'
 import { attachBrowserGlideController } from './browser-glide'
 import { OriginBar } from './origin-bar'
 import { covers, observeOverlayGeometry } from './overlay-cover'
@@ -89,10 +91,23 @@ const PAGE_PANEL = 'browser-page'
 const DEVTOOLS_PANEL = 'browser-devtools'
 
 /**
- * What a page's tab shows in the side panel: the context bar with its navigation and address,
- * and the selected tab's page, drawn by main over the page area.
+ * What a page's tab shows in the side panel: this computer's page of the session, or for a
+ * session whose agent uses another computer's browser, where that browser is.
  */
 export function BrowserPane({ panel, maximized }: { panel: string; maximized: boolean }) {
+  const sessionId = panelSession(panel)
+  const elsewhere = useBrowserHostOf(sessionId)
+  if (sessionId && elsewhere !== null) {
+    return <ElsewhereBrowserPane sessionId={sessionId} hostId={elsewhere} />
+  }
+  return <LocalBrowserPane panel={panel} maximized={maximized} />
+}
+
+/**
+ * This computer's page of the session: the context bar with its navigation and address, and the
+ * selected tab's page, drawn by main over the page area.
+ */
+function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: boolean }) {
   const { t } = useTranslation(['browser', 'common'])
   const sessionId = panelSession(panel)
   // Huli: Settings > Features may turn picking elements off, Annotate's button with it.

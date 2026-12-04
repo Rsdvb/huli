@@ -1828,6 +1828,7 @@ async function start(): Promise<void> {
       drives: true,
       mkdir: true,
       computerUse: true,
+      ownBrowser: true,
       diagnostics: true,
       artifactRecords: [...ARTIFACT_RECORDS],
       recycleBin: true,

@@ -327,7 +327,7 @@ Use it without being asked when it fits: after you change a page or a component,
 
 ## Availability
 
-Kettu's built-in browser runs inside the Kettu desktop app. When a desktop window is open the user watches beside the conversation; when the desktop host is running in the background with no visible window (including mobile, web, cross-host, Bot, and Routine turns) or when a remote desktop client disconnects, the desktop host uses a hidden host window automatically. Only headless daemon sessions without a connected Kettu desktop client have no built-in browser and return \`unavailable\`.
+Kettu's built-in browser runs inside the Kettu desktop app. On a desktop host it is always that computer's own browser, with its sign-ins and tabs, even when the user writes from another computer: a user watching from elsewhere does not see its pages, so when you ask them to act on a page, say it is on this computer. When a desktop window is open the user watches beside the conversation; when the desktop host is running in the background with no visible window (including mobile, web, cross-host, Bot, and Routine turns), it uses a hidden host window automatically. A headless daemon session uses the browser of the Kettu desktop app that sent the turn; without one connected it has no built-in browser and returns \`unavailable\`.
 
 ## Opening pages
 
