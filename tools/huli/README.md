@@ -2374,6 +2374,65 @@ bytes after with the cached cursor and agents (431 KB on a first connect ever, 1
 session changed); back in front with the link up 430 KB before, 72 bytes after; a reconnect the
 host resumed 862 KB before, 72 bytes after.
 
+### The phone's link, sends and screens (手机连接、发送和会话画面)
+
+What kept the phone's sessions from going stale or doubled, from the 12-05 audit of `mobile/`.
+
+- **The link's life** (`shared/remote/link.ts`, which the web client shares). A link stopped while
+  it connects closes the connection after each step and never takes the welcome; `stop()` fails
+  every request and download in flight, as the host's own stop does, so nothing awaits it
+  forever; each raced route has 10 s to finish its handshake (`HANDSHAKE_TIMEOUT_MS`); a stop the
+  host gave for an update or another account is tried again on a wake (`reconnectNow` or `wake`:
+  Retry, the app in front), while `removed` and the owner's `stop()` are final.
+- **Away.** Every phone link, the fleet's too, follows AppState with `setPace` as the web client
+  follows visibility (`followAppPace` in `mobile/src/connection.ts`), so the computer counts the
+  phone in the background as away: notices and Live Activity pushes go out, and it keeps the
+  session 5 minutes for a resume. Fleet links also try again when the app comes to the front.
+- **Sent once.** `sessions.queue` and `sessions.create` take a `clientId`; the agent host runs a
+  device's request sent again under the same id once (`agent-host/client-ids.ts`: 30 minutes,
+  2,000 ids, per device, a failure forgotten) and answers the first's result. The welcome names
+  `client-ids` (`CLIENT_IDS_FEATURE`). The outbox sends each item's id; a failure that may pass
+  (`retry` in `outboxPolicy.ts`) waits for that item alone, 2 s doubling to 2 minutes, with one
+  timer while something waits, and a new connection sends everything at once. The link marks a
+  request that failed before it went (`failedUnsent`); one that went and lost its answer is sent
+  again only to a computer that keeps ids, and to an older one is marked as maybe delivered
+  (连接中断，这条可能已经送达…) for the user to retry or withdraw. The session, New session and
+  share screens send with an id too (`sendOnce.ts`) and ask again once after a lost answer.
+  Changes have a 30 s send deadline (`requestPolicy.ts`): one that could not go by then fails with
+  `timeout`, never having gone; reads wait as before.
+- **One owner of watched and shown sessions** (`sessionViews.ts`). Screens count their watches per
+  link, and the last to close unwatches; the shown list is every focused screen's session (the
+  iPad pane's while its tab is in front) while the app is in front, sent on change and on each new
+  host session. The host's watch sets stay per port, uncounted: each port has one owner.
+  `openSession()` (`openSession.ts`) goes back to a screen already showing the session, uses the
+  iPad pane while it listens, and switches computers for another computer's session; every place
+  that opened a session screen uses it.
+- **Re-reads keep older pages** (`threadMerge.ts`): a snapshot that overlaps the pages the user
+  loaded keeps them and their cursor; batches taken in are applied before a read names its `seq`;
+  an older page whose cursor moved meanwhile is dropped.
+- **Start and unpair.** The start's Keychain read is tried again each time the app comes to the
+  front (it fails before the first unlock after a reboot). Unpairing a computer out of reach keeps
+  a pending removal in the Keychain (`pendingRemovals.ts`), finished with
+  `notifications.set {target:null}` and `remote.removeDevice` on a later start or return to the
+  front, for a month. Writers skip computers removed this run (`removedComputers.ts`). Each
+  computer keeps the APNs token it was last given (`SavedHost.pushToken`); a new one reaches the
+  others in the background (`syncPush(link, { background: true })`), without touching the shown
+  computer's Live Activity state, which resets when the shown computer changes or goes.
+- **Every entry kind drawn.** `EntryView`'s switch is exhaustive (`never`), so a kind added
+  upstream fails the phone's type check. Routine, settings, MCP and terminal or tab access
+  requests are answered from the phone; a blocking GenUI card is filled in and submitted when its
+  form is one the phone can draw (text, numbers, switches, choices; dates as text), and can be
+  skipped; the kinds left to the computer (Bot, SSH, delegation cards) say 这一步需要在电脑上处理
+  and name it and the computer.
+- **Checks.** `link-lifecycle.test.ts` and `client-ids.test.ts` (both written failing first);
+  `mobile/test/` runs the phone's React-free rules and a contract test: every method the phone
+  calls is served to devices and not refused, and every `ThreadEntry` kind has a case in
+  `EntryView`. `huli-checks.yml` runs them for a change to `mobile/` alone. The simulator's
+  `91-same-session-link` flow opens a session already on the stack from a link.
+- **Compatibility.** An older host drops `clientId` (its validators keep only known fields) and
+  names no `client-ids`: the phone then never sends again what may have gone. An older phone sends
+  no id and is served as before; `pace` and the shown list are messages every host takes.
+
 ### Kite's artwork
 
 `tools/huli/brand/` holds the masters, SVG on a 1024 grid: `kite-light.svg` (the icon, white kite
@@ -3725,6 +3784,10 @@ same constants as the code, so they pass on Huli and on upstream alike and survi
 `PAIRING_URL` and `HOSTED_WEB_URL` (pairing), `PUSH_URL` (push), `RELAY_URL` (relay-regions) and
 `KETTU_HOME_FOLDER` (worktrees). When a sync brings a test that spells out a kettu.sh address or
 `.kettu`, make it read the constant rather than teach the rebrand to rewrite tests.
+
+The phone's React-free modules and its contract with the host are tested in `mobile/test`, which
+the root vitest includes and `tsconfig.node.json` type-checks; `mobile/`'s own `tsc` leaves it out,
+as `mobile/` installs no vitest.
 
 On Windows, links to folders in tests are junctions (`src/agent-host/testing/links.ts`), which
 need no right; tests that need a link to a file are skipped unless Windows lets the user make one
