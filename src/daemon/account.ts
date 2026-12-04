@@ -3,6 +3,8 @@
 // The refresh token is kept like the host's private key: in a file only the user can read.
 
 import { setTimeout as sleep } from 'node:timers/promises'
+import type { AccountAttachParams, AccountAttachResult } from '@shared/remote/host-admin'
+import type { Account } from '../main/account'
 import type { IdentityCipher } from '../main/remote-identity'
 import {
   AccountNetworkError,
@@ -23,6 +25,7 @@ import {
   type StoredAccount,
 } from '../main/account/store'
 import { signInWithPassword } from './password-sign-in'
+import { terminalQr } from './qr'
 
 export interface AccountCommandDeps {
   api: AccountApi
@@ -36,6 +39,10 @@ export interface AccountCommandDeps {
   error: (message: string) => void
   /** Stops a login that waits, as Ctrl-C does. */
   signal: AbortSignal
+  /** Whether stdout is an interactive terminal where a QR code should be rendered. */
+  live?: boolean
+  /** Omit the terminal QR code even when `live` is true (`kettu login --no-qr`). */
+  noQr?: boolean
   wait?: (ms: number, signal: AbortSignal) => Promise<unknown>
   now?: () => number
 }
@@ -74,8 +81,12 @@ export async function login(deps: AccountCommandDeps): Promise<number> {
     return 1
   }
   const complete = code.verificationUriComplete
+  const showQr = Boolean(complete && deps.live && !deps.noQr)
   write(
-    `To sign in, open ${code.verificationUri} in a browser on any device and enter the code\n\n` +
+    (showQr ? `${terminalQr(complete!)}\n\n` : '') +
+      (showQr
+        ? `Scan the QR code with your phone, or open ${code.verificationUri} in a browser and enter the code\n\n`
+        : `To sign in, open ${code.verificationUri} in a browser on any device and enter the code\n\n`) +
       `    ${code.userCode}\n\n` +
       (complete ? `or open ${complete}, which fills it in.\n` : '') +
       'Waiting for the sign-in to be confirmed. Press Ctrl-C to stop.\n',
@@ -142,7 +153,10 @@ export async function login(deps: AccountCommandDeps): Promise<number> {
       deps.error(`Could not finish signing in: ${message(error)}`)
       return 1
     }
-    write(`Signed in as ${me.account.email}.\n`)
+    write(
+      `Signed in as ${me.account.email}.\n` +
+        'Next: run `kettu pair` to connect your phone or another computer.\n',
+    )
     return 0
   }
 }
@@ -212,5 +226,48 @@ export async function passwordLogin(
     await deps.api.revoke(DAEMON_CLIENT, tokens.refreshToken).catch(() => undefined)
     deps.error(`Could not finish signing in: ${message(error)}`)
     return 1
+  }
+}
+
+/**
+ * 构造单飞串行的 daemon 账号挂载处理器：
+ * 并发调用或与 `kettu login` 竞态时严格串行检查磁盘与内存，避免覆盖已有登录态或重复入账。
+ */
+export function createDaemonAccountAttacher(deps: {
+  file: string
+  cipher: IdentityCipher
+  account: Pick<Account, 'signedIn' | 'reload'> | null
+  log: { info(message: string): void; warn(message: string): void }
+}): (params: AccountAttachParams) => Promise<AccountAttachResult> {
+  let queue: Promise<unknown> = Promise.resolve()
+  return (params) => {
+    const run = queue.then(async (): Promise<AccountAttachResult> => {
+      if (!deps.account) {
+        return { status: 'unsupported', accountId: null, clientId: null }
+      }
+      const existing = await readAccount(deps.file, (text) => deps.log.warn(text)).catch(() => null)
+      const current = deps.account.signedIn()
+      const activeId = existing?.profile.id ?? current?.id ?? null
+      if (activeId !== null) {
+        if (existing && !current) await deps.account.reload()
+        if (activeId === params.account.id) {
+          return { status: 'already_signed_in', accountId: activeId, clientId: null }
+        }
+        return { status: 'other_account', accountId: activeId, clientId: null }
+      }
+      await writeAccount(deps.file, {
+        profile: params.account,
+        subscription: params.subscription,
+        ...(await sealToken(params.refreshToken, deps.cipher)),
+      })
+      await deps.account.reload()
+      deps.log.info(`Attached Kettu account ${params.account.id} via paired device`)
+      return { status: 'attached', accountId: params.account.id, clientId: null }
+    })
+    queue = run.then(
+      () => undefined,
+      () => undefined,
+    )
+    return run
   }
 }

@@ -38,13 +38,14 @@ import {
 } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { isBotWorkSession } from '@shared/bots'
 import type { SurfaceControl } from '@shared/control'
 import type { TerminalActivity } from '@shared/terminal-host'
 import type { AgentId } from '@shared/thread'
 import { SESSION_DEVICE_LIMIT, type DeviceInfo } from '@shared/device-host'
 import { useEntry } from '@renderer/lib/features'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
-import { NEW_SESSION_DRAFT } from '@renderer/features/session/composer/drafts'
+import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { surfaceMention } from '@renderer/features/session/composer/chips'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { host } from '@renderer/lib/host'
@@ -74,8 +75,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { KIND_ICON } from '@renderer/features/artifacts/kinds'
 import { artifactKind } from '@renderer/features/artifacts/model'
 import { mayLeave } from '@renderer/features/artifacts/unsaved'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
-import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { PluginTile } from '@renderer/features/plugin-views/plugin-tile'
 import { languageText, surfaceTitle } from '@renderer/features/plugin-views/plugin-text'
 import { useGonePluginPanes } from '@renderer/features/plugin-views/use-gone-panes'
@@ -97,7 +96,7 @@ import {
 import { toast } from '@renderer/components/ui/toast'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
-import { hasBand, isMac, isWeb } from '@renderer/lib/platform'
+import { isMac, isWeb } from '@renderer/lib/platform'
 import { runningFor } from '@renderer/lib/format'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
@@ -114,7 +113,14 @@ import {
   selectDevice,
   useDevicesStore,
 } from '@renderer/stores/devices'
-import { asksBeforeClose, closeFileDoc, notePanel, useFilesStore } from '@renderer/stores/files'
+import {
+  asksBeforeClose,
+  autoSaveFile,
+  closeFileDoc,
+  closeFileTab,
+  notePanel,
+  useFilesStore,
+} from '@renderer/stores/files'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { usePluginSurfaces } from '@renderer/stores/plugin-surfaces'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -150,16 +156,20 @@ import {
   isDocKind,
   keepDoc,
   leaveEmptySidePanel,
+  newSessionPanelPath,
   noteSelectedTab,
   panelSession,
+  isBoardFloatingNow,
   removeSideTab,
   selectDoc,
+  shownFileTab,
   toggleSidePane,
   toggleTerminal,
   useViewStore,
   type DocTab,
 } from '@renderer/stores/view'
-import { usePhoneWindow } from './narrow'
+import { useCornered } from './corner'
+import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { moveTerminalPlacement } from './open-surfaces'
 import { SurfaceList, SurfaceMenuItems } from './surface-list'
 import {
@@ -289,34 +299,28 @@ const TONE_OF = {
 const NOT_A_DOC = { note: '', preview: false, doc: null } as const
 const NO_DOCS: DocTab[] = []
 
-/** The panel's file, diff and artifact tabs. */
-function useDocItems(panel: string, projectPath: string, hostId: string | null): SurfaceItem[] {
-  const { t, i18n } = useTranslation(['shell', 'files'])
+/** The panel's diff, artifact and plugin tabs; file tabs live inside the Files workspace. */
+function useDocItems(panel: string, hostId: string | null): SurfaceItem[] {
+  const { t, i18n } = useTranslation(['shell'])
   const surfaces = usePluginSurfaces(hostId)
   const docs = useViewStore((s) => s.sideDocs[panel] ?? NO_DOCS)
   const shown = useViewStore((s) => (isDocKind(s.sidePane[panel]) ? s.sideDoc[panel] : undefined))
-  const files = useFilesStore((s) => s.open[projectPath])
   const artifacts = useArtifactsStore((s) => s.list)
   const sessionId = panelSession(panel)
   const sessionAgent = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null))
 
   return useMemo(() => {
     const agent = sessionAgent ? agentName(sessionAgent, hostId) : ''
+    // File tabs live inside the unified Files workspace rather than on the top surface strip.
+    const surfaceDocs = docs.filter((tab) => tab.kind !== 'file')
     // Two tabs of one kind and one name tell themselves apart by their folder.
-    const fileOf = (tab: DocTab) =>
-      tab.kind === 'diff'
-        ? tab.path
-        : tab.kind === 'file'
-          ? (tab.filePath ??
-            (tab.id.includes('\0') ? tab.id.slice(tab.id.indexOf('\0') + 1) : tab.id))
-          : tab.id
     const names = new Map<string, number>()
-    for (const tab of docs) {
-      if (tab.kind === 'artifact' || tab.kind === 'plugin') continue
-      const name = `${tab.kind}:${nameOf(fileOf(tab))}`
+    for (const tab of surfaceDocs) {
+      if (tab.kind !== 'diff') continue
+      const name = `diff:${nameOf(tab.path)}`
       names.set(name, (names.get(name) ?? 0) + 1)
     }
-    return docs.map((tab): SurfaceItem => {
+    return surfaceDocs.map((tab): SurfaceItem => {
       const key = docKey(tab)
       const item = {
         key,
@@ -366,46 +370,30 @@ function useDocItems(panel: string, projectPath: string, hostId: string | null):
           dot: null,
         }
       }
-      const path = fileOf(tab)
+      const path = tab.path
       const name = nameOf(path)
-      const note = names.get(`${tab.kind}:${name}`)! > 1 ? nameOf(folderOf(path)) : ''
-      if (tab.kind === 'diff') {
-        return {
-          ...item,
-          name,
-          note,
-          detail: [
-            tab.oldPath ? `${tab.oldPath} \u2192 ${path}` : path,
-            tab.ref ? tab.ref.slice(0, 7) : t('shell:surfaces.uncommitted'),
-          ].join(' \u00b7 '),
-          icon: <PaneIcon icon={GitCompareIcon} size={14} />,
-          dot: null,
-        }
-      }
-      // A file of the agent's own folder carries the agent's mark, and says whose it is.
-      const owner = tab.agent ? agentName(tab.agent.agentId, hostId) : null
-      const dirty = !!files?.some((file) => file.path === tab.id && file.dirty)
-      const rootName = tab.root ? nameOf(tab.root.replace(/\\/g, '/').replace(/\/+$/, '')) : ''
-      const fileNote = note || (rootName && names.get(`${tab.kind}:${name}`)! > 1 ? rootName : '')
-      const fullTitle = rootName ? `${rootName}/${path}` : path
+      const note = names.get(`diff:${name}`)! > 1 ? nameOf(folderOf(path)) : ''
       return {
         ...item,
         name,
-        note: fileNote,
-        detail: owner ? `${fullTitle}\n${t('files:tabs.agentFile', { agent: owner })}` : fullTitle,
-        icon: tab.agent ? (
-          <AgentMark agent={tab.agent.agentId} hostId={hostId} size={14} dot={null} />
-        ) : (
-          <FileTypeIcon path={path} className="size-3.5 shrink-0" />
-        ),
-        dot: dirty ? { tone: 'neutral', label: t('files:preview.unsaved') } : null,
+        note,
+        detail: [
+          tab.oldPath ? `${tab.oldPath} \u2192 ${path}` : path,
+          tab.ref ? tab.ref.slice(0, 7) : t('shell:surfaces.uncommitted'),
+        ].join(' \u00b7 '),
+        icon: <PaneIcon icon={GitCompareIcon} size={14} />,
+        dot: null,
       }
     })
-  }, [t, i18n.language, docs, shown, files, artifacts, surfaces.plugins, sessionAgent, hostId])
+  }, [t, i18n.language, docs, shown, artifacts, surfaces.plugins, sessionAgent, hostId])
 }
 
 /** The tabs of the kinds a session has one of, in the order they opened. */
-function useSingleItems(panel: string, hostId: string | null): SurfaceItem[] {
+function useSingleItems(
+  panel: string,
+  hostId: string | null,
+  includeBoard: boolean,
+): SurfaceItem[] {
   const { t } = useTranslation(['shell', 'board', 'browser'])
   const { t: tb } = useTranslation('browser')
   const sessionId = panelSession(panel)
@@ -419,43 +407,57 @@ function useSingleItems(panel: string, hostId: string | null): SurfaceItem[] {
 
   return useMemo(() => {
     const agent = sessionAgent ? agentName(sessionAgent, hostId) : ''
-    return (tabs ?? []).map((kind): SurfaceItem => {
-      const selected = shown === kind
-      const name = t(`shell:surfaces.list.${kind}`)
-      const dot: SurfaceItem['dot'] =
-        kind === 'board' && boardNews === 'news' && activity.needs === 0
-          ? { tone: 'fox', label: t('shell:surfaces.news') }
-          : kind === 'sideChat' && chatNews
-            ? { tone: 'fox', label: t('shell:headerTools.sideChatNews') }
-            : null
-      const control: SurfaceItem['control'] =
-        kind === 'computer' && computer ? (computer === 'you' ? 'you' : 'agent') : null
-      const needs = kind === 'board' && !selected ? activity.needs : 0
-      return {
-        key: surfaceKey(kind),
-        kind,
-        id: '',
-        name,
-        ...NOT_A_DOC,
-        detail: [
-          control ? tb(CONTROL_NOTE[control], { agent }) : dot?.label,
-          needs > 0 ? t('board:summary.needs', { count: needs }) : null,
-        ]
-          .filter(Boolean)
-          .join(' \u00b7 '),
-        selected,
-        control,
-        icon: <PaneIcon icon={SURFACE_ICON[kind]} size={14} />,
-        dot,
-        code: null,
-        needs,
-        dim: false,
-        terminal: null,
-        agent,
-        shared: false,
-      }
-    })
-  }, [t, tb, tabs, shown, activity.needs, boardNews, chatNews, computer, sessionAgent, hostId])
+    return (tabs ?? [])
+      .filter((kind) => includeBoard || kind !== 'board')
+      .map((kind): SurfaceItem => {
+        const selected = shown === kind
+        const name = t(`shell:surfaces.list.${kind}`)
+        const dot: SurfaceItem['dot'] =
+          kind === 'board' && boardNews === 'news' && activity.needs === 0
+            ? { tone: 'fox', label: t('shell:surfaces.news') }
+            : kind === 'sideChat' && chatNews
+              ? { tone: 'fox', label: t('shell:headerTools.sideChatNews') }
+              : null
+        const control: SurfaceItem['control'] =
+          kind === 'computer' && computer ? (computer === 'you' ? 'you' : 'agent') : null
+        const needs = kind === 'board' && !selected ? activity.needs : 0
+        return {
+          key: surfaceKey(kind),
+          kind,
+          id: '',
+          name,
+          ...NOT_A_DOC,
+          detail: [
+            control ? tb(CONTROL_NOTE[control], { agent }) : dot?.label,
+            needs > 0 ? t('board:summary.needs', { count: needs }) : null,
+          ]
+            .filter(Boolean)
+            .join(' \u00b7 '),
+          selected,
+          control,
+          icon: <PaneIcon icon={SURFACE_ICON[kind]} size={14} />,
+          dot,
+          code: null,
+          needs,
+          dim: false,
+          terminal: null,
+          agent,
+          shared: false,
+        }
+      })
+  }, [
+    t,
+    tb,
+    tabs,
+    includeBoard,
+    shown,
+    activity.needs,
+    boardNews,
+    chatNews,
+    computer,
+    sessionAgent,
+    hostId,
+  ])
 }
 
 /** The panel's tabs in the row's order, with what each shows and who uses it. */
@@ -464,6 +466,7 @@ function useSurfaceItems(
   projectPath: string,
   kinds: SurfaceKinds,
   includeTerminals: boolean,
+  includeBoard: boolean,
 ): SurfaceItem[] {
   const { t } = useTranslation(['terminal', 'browser', 'devices', 'shell'])
   const { t: td } = useTranslation('devices')
@@ -491,8 +494,8 @@ function useSurfaceItems(
   // Read on each thread change from the end only, where a card that waits sits.
   const askingTabs = useThreadsStore(() => askedTabs(sessionId))
   const order = useViewStore((s) => s.sideOrder[panel])
-  const singles = useSingleItems(panel, hostId)
-  const docs = useDocItems(panel, projectPath, hostId)
+  const singles = useSingleItems(panel, hostId, includeBoard)
+  const docs = useDocItems(panel, hostId)
 
   const items = useMemo(() => {
     const agent = (id: AgentId | null | undefined) => (id ? agentName(id, hostId) : '')
@@ -705,6 +708,8 @@ interface RowMeasure {
   othersCount: number
   headGap: number
   rowGap: number
+  /** The row's own padding on both sides, which no tab can take. */
+  rowPadding: number
 }
 
 /**
@@ -748,16 +753,27 @@ function useRowFit(signature: string): {
       // Not laid out yet: measured again on the first resize that has a width.
       if (tabs.length > 0 && widths.every((width) => width === 0)) return null
       const others = othersOf()
+      const rowStyle = getComputedStyle(row)
       return {
         widths,
         selected: tabs.findIndex((tab) => tab.dataset.selected !== undefined),
         othersWidth: others.reduce((sum, child) => sum + child.offsetWidth, 0),
         othersCount: others.length,
         headGap: parseFloat(getComputedStyle(head).columnGap) || 0,
-        rowGap: parseFloat(getComputedStyle(row).columnGap) || 0,
+        rowGap: parseFloat(rowStyle.columnGap) || 0,
+        rowPadding:
+          (parseFloat(rowStyle.paddingLeft) || 0) + (parseFloat(rowStyle.paddingRight) || 0),
       }
     }
-    const apply = ({ widths, selected, othersWidth, othersCount, headGap, rowGap }: RowMeasure) => {
+    const apply = ({
+      widths,
+      selected,
+      othersWidth,
+      othersCount,
+      headGap,
+      rowGap,
+      rowPadding,
+    }: RowMeasure) => {
       const space = head.clientWidth - othersWidth - headGap * othersCount
       // While only icons fit, the row scrolls, so the selected tab keeps its whole name unless
       // that takes most of the row.
@@ -768,7 +784,10 @@ function useRowFit(signature: string): {
       if (keep !== null && keep !== lastKeep) row.style.setProperty('--stab-keep', `${keep}px`)
       lastKeep = keep
       const room =
-        space - rowGap * Math.max(0, widths.length - 1) - (selected >= 0 ? widths[selected]! : 0)
+        space -
+        rowGap * Math.max(0, widths.length - 1) -
+        rowPadding -
+        (selected >= 0 ? widths[selected]! : 0)
       // Long names give way first: the others share what is left, each up to its own width.
       const rest = widths.filter((_, index) => index !== selected).sort((a, b) => a - b)
       let left = room
@@ -842,11 +861,17 @@ export function SurfaceTabs({
 }) {
   const { t } = useTranslation(['shell', 'terminal', 'browser', 'devices', 'common'])
   const sessionId = panelSession(panel)
+  const readOnly = useSessionsStore((s) =>
+    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
+  )
+  const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
+  const corneredArea = useCornered()
   const terminalPlacement = useViewStore((s) => s.terminalPlacement)
   const terminalInBottom = terminalPlacement === 'bottom' && !phone
+  const boardFloating = useViewStore((s) => isBoardFloatingNow(s, panel, phone))
   const kinds = useSurfaceKinds(panel, projectPath)
-  const items = useSurfaceItems(panel, projectPath, kinds, !terminalInBottom)
+  const items = useSurfaceItems(panel, projectPath, kinds, !terminalInBottom, !boardFloating)
   useGonePluginPanes(panel, hostOfPath(projectPath))
   const browserTabs = useBrowserStore((s) => (sessionId ? s.bySession[sessionId]?.tabs.length : 0))
   // Tabs whose close waits for the user's answer, the first one asked about.
@@ -894,9 +919,9 @@ export function SurfaceTabs({
   const pages = items.filter((item) => item.kind === 'browser').length
   const devices = items.filter((item) => item.kind === 'devices').length
   const before = useRef({ pages, devices })
-  // On macOS, maximized with the sidebar collapsed, the head is the window's top left corner; on a
-  // phone the panel always covers the area and the corner always holds the sidebar's toggle.
-  const cornered = (useViewStore((s) => s.sidebarCollapsed) || phone) && maximized && !hasBand
+  // On macOS, maximized with the sidebar collapsed or in a narrow drawer shell, the head sits in
+  // the window's top left corner and leaves room for the traffic lights and corner controls.
+  const cornered = corneredArea && maximized
 
   // A tab newly selected, from the list, a shortcut or an agent's new terminal, scrolls into view:
   // after the row's measure, and again once the row settles on icons or names. The first one shows
@@ -983,12 +1008,13 @@ export function SurfaceTabs({
   // comments not sent yet.
   const requestClose = useCallback(
     (item: SurfaceItem) => {
+      if (readOnly && isSurfaceKind(item.kind)) return
       if (endsRun(item)) setClosing((waiting) => [...waiting, item])
       else if (item.kind === 'file' && asksBeforeClose(panel, projectPath, item.id)) {
         return
       } else if (item.kind !== 'artifact' || mayLeave(item.id)) close(item)
     },
-    [close, panel, projectPath],
+    [close, panel, projectPath, readOnly],
   )
 
   // Close others and Close to the right: `keep` takes the panel when the selected tab goes, or the
@@ -996,9 +1022,11 @@ export function SurfaceTabs({
   const closeMany = useCallback(
     (targets: SurfaceItem[], keep: SurfaceItem | null) => {
       // Files with unsaved edits stay; each is closed on its own, which asks about it.
-      const going = targets.filter((item) =>
-        item.kind === 'artifact' ? mayLeave(item.id) : !(item.kind === 'file' && item.dot),
-      )
+      const going = targets.filter((item) => {
+        if (readOnly && isSurfaceKind(item.kind)) return false
+        return item.kind === 'artifact' ? mayLeave(item.id) : !(item.kind === 'file' && item.dot)
+      })
+      if (going.length === 0) return
       if (going.some((item) => item.selected)) {
         if (keep) selectSurface(panel, keep)
         else toggleSidePane(panel, 'surfaces', true)
@@ -1010,7 +1038,7 @@ export function SurfaceTabs({
       }
       setClosing((waiting) => [...waiting, ...going.filter(endsRun)])
     },
-    [panel, browserTabs, drop],
+    [panel, browserTabs, drop, readOnly],
   )
 
   // Terminals whose shell exited or whose host lost them, which the count's list closes at once.
@@ -1024,11 +1052,32 @@ export function SurfaceTabs({
     closeMany(exited, keep)
   }, [items, exited, closeMany])
 
-  // Mod+W closes the selected tab; in a split the focused side's terminal goes.
+  // Mod+W closes the selected tab; in Files it closes the active file tab first, and in a split
+  // terminal the focused side's terminal goes.
   useEffect(
     () =>
       onAppEvent((event) => {
         if (event.kind !== 'close-side-tab') return
+        const view = useViewStore.getState()
+        if (view.sidePane[panel] === 'files' || view.sidePane[panel] === 'file') {
+          const activeFile = shownFileTab(view, panel)
+          if (activeFile) {
+            const open = useFilesStore
+              .getState()
+              .open[projectPath]?.find((f) => f.path === activeFile.id)
+            if (open?.dirty && !open.changedOnDisk && !open.agent) {
+              void autoSaveFile(projectPath, activeFile.id).then((saved) => {
+                if (saved) closeFileTab(panel, projectPath, activeFile.id)
+                else if (!asksBeforeClose(panel, projectPath, activeFile.id)) {
+                  closeFileTab(panel, projectPath, activeFile.id)
+                }
+              })
+            } else if (!asksBeforeClose(panel, projectPath, activeFile.id)) {
+              closeFileTab(panel, projectPath, activeFile.id)
+            }
+            return
+          }
+        }
         const terminals = useTerminalsStore.getState()
         const right = terminals.split[panel] ?? null
         const focused = terminals.focusedSide[panel] === 'right' && right ? right : null
@@ -1037,13 +1086,14 @@ export function SurfaceTabs({
             item.selected &&
             (item.kind !== 'terminal' || (focused ? item.id === focused : item.id !== right)),
         )
-        if (target) requestClose(target)
-        else leaveEmptySidePanel(panel)
+        if (target && !(readOnly && isSurfaceKind(target.kind))) requestClose(target)
+        else if (!target) leaveEmptySidePanel(panel)
       }),
-    [items, requestClose, panel],
+    [items, readOnly, requestClose, panel, projectPath],
   )
 
   const newTerminal = () => {
+    if (readOnly) return
     toggleTerminal(panel, true)
     if (terminalInBottom) {
       void createTerminal(projectPath, panel)
@@ -1057,6 +1107,7 @@ export function SurfaceTabs({
   }
 
   const newTerminalInFolder = (option: TerminalFolderOption) => {
+    if (readOnly) return
     if (terminalInBottom) {
       void openTerminalForFolder(option, projectPath, panel)
       return
@@ -1091,7 +1142,7 @@ export function SurfaceTabs({
 
   const asked = closing[0] ?? null
   return (
-    <div className={cn('kp-head app-region-drag', cornered && 'kp-head--cornered')}>
+    <div className={cn('kp-head kp-head--tabs app-region-drag', cornered && 'kp-head--cornered')}>
       {cornered && <CornerControlsSpace className="mr-1" />}
       <div className="kp-head__main">
         <div className="kp-stabs-box">
@@ -1114,11 +1165,14 @@ export function SurfaceTabs({
                   projectPath={projectPath}
                   item={item}
                   index={index}
+                  readOnly={readOnly}
                   tip={tip}
                   onSelect={() => selectSurface(panel, item)}
                   onClose={() => requestClose(item)}
                   onCloseOthers={
-                    items.length > 1
+                    items.some(
+                      (other) => other.key !== item.key && !(readOnly && isSurfaceKind(other.kind)),
+                    )
                       ? () =>
                           closeMany(
                             items.filter((other) => other.key !== item.key),
@@ -1127,10 +1181,14 @@ export function SurfaceTabs({
                       : null
                   }
                   onCloseRight={
-                    index < items.length - 1 ? () => closeMany(items.slice(index + 1), item) : null
+                    items.slice(index + 1).some((other) => !(readOnly && isSurfaceKind(other.kind)))
+                      ? () => closeMany(items.slice(index + 1), item)
+                      : null
                   }
                   onCloseAllTerminals={
-                    item.kind === 'terminal' ? () => void requestCloseAllTerminals(panel) : null
+                    !readOnly && item.kind === 'terminal'
+                      ? () => void requestCloseAllTerminals(panel)
+                      : null
                   }
                   onMoveTerminalToBottom={
                     item.kind === 'terminal' && !phone
@@ -1228,7 +1286,7 @@ export function SurfaceTabs({
             <PaneIcon icon={LayoutBottomIcon} size={16} />
           </PanelButton>
         )}
-        {!phone && (
+        {!phone && !narrow && (
           <PanelButton
             label={maximized ? t('common:pane.restore') : t('common:pane.maximize')}
             onClick={() => useViewStore.setState({ sidePaneMaximized: !maximized })}
@@ -1250,6 +1308,7 @@ export function SurfaceTabs({
         onClose={(path) => {
           const item = items.find((other) => other.kind === 'file' && other.id === path)
           if (item) close(item)
+          else closeFileTab(panel, projectPath, path)
         }}
       />
       <EndTerminal
@@ -1268,8 +1327,9 @@ export function SurfaceTabs({
 }
 
 /**
- * One tab: its kind's icon, which turns into the close button on hover or focus, the name, a
- * mark after it, and who uses it drawn on the whole tab. A terminal's is renamed in place.
+ * One tab: its kind's icon on the left, the name, a status mark or exit code, a hover-revealed
+ * close button on the right, and who uses it drawn on the whole tab. A terminal's is renamed in
+ * place.
  */
 function SurfaceTab({
   panel,
@@ -1277,6 +1337,7 @@ function SurfaceTab({
   item,
   index,
   tip,
+  readOnly,
   onSelect,
   onClose,
   onCloseOthers,
@@ -1290,6 +1351,7 @@ function SurfaceTab({
   index: number
   /** The row's tooltip, which the tab's button opens with the tab's key. */
   tip: TooltipPrimitive.Handle<string>
+  readOnly: boolean
   onSelect: () => void
   onClose: () => void
   /** Null where the row has no other tab, or none after this one. */
@@ -1333,11 +1395,19 @@ function SurfaceTab({
     item.kind === 'devices'
       ? t('devices:actions.disconnect', { name: item.name })
       : t('browser:actions.closeTab', { name: item.name })
-  const mention = isSurfaceKind(item.kind) ? MENTION_OF[item.kind] : null
+  const surfaceLocked = readOnly && isSurfaceKind(item.kind)
+  const mention = !readOnly && isSurfaceKind(item.kind) ? MENTION_OF[item.kind] : null
+  const hasTopMenuActions =
+    (terminal && (!readOnly || !!onMoveTerminalToBottom)) ||
+    !!mention ||
+    (!readOnly && item.shared) ||
+    item.preview
+  const hasCloseMenuActions =
+    !surfaceLocked || !!onCloseOthers || !!onCloseRight || !!onCloseAllTerminals
 
   return (
     <ContextMenu
-      disabled={editing}
+      disabled={editing || (!hasTopMenuActions && !hasCloseMenuActions)}
       // The input waits for the menu to close: an open context menu holds the focus.
       onOpenChangeComplete={(open) => {
         if (open || !renameAfterMenu.current) return
@@ -1367,7 +1437,9 @@ function SurfaceTab({
           role="tab"
           aria-selected={item.selected}
           onClick={onSelect}
-          onDoubleClick={() => (terminal ? setEditing(true) : keepDoc(panel, item.key))}
+          onDoubleClick={() =>
+            terminal ? !readOnly && setEditing(true) : keepDoc(panel, item.key)
+          }
           onAuxClick={(event) => event.button === 1 && onClose()}
           className="kp-stab__btn"
           style={editing ? { visibility: 'hidden' } : undefined}
@@ -1403,7 +1475,7 @@ function SurfaceTab({
             label={t('terminal:tab.nameLabel')}
             onFinish={finishRename}
           />
-        ) : (
+        ) : !surfaceLocked ? (
           <button
             type="button"
             aria-label={closeLabel}
@@ -1412,33 +1484,43 @@ function SurfaceTab({
               event.stopPropagation()
               onClose()
             }}
+            onAuxClick={(event) => {
+              if (event.button === 1) {
+                event.stopPropagation()
+                onClose()
+              }
+            }}
             className="kp-stab__x"
           >
             <PaneIcon icon={Cancel01Icon} size={12} />
           </button>
-        )}
+        ) : null}
       </ContextMenuTrigger>
       <ContextMenuContent>
         {terminal && (
           <>
-            <ContextMenuItem
-              onClick={() => {
-                renameAfterMenu.current = true
-              }}
-            >
-              <PaneIcon icon={PencilEdit02Icon} size={16} />
-              {t('terminal:tab.rename')}
-            </ContextMenuItem>
-            <ContextMenuItem
-              onClick={() => {
-                // Splitting sets a new terminal beside this one; unsplitting starts nothing.
-                if (!split) onSelect()
-                void toggleSplit(projectPath, panel)
-              }}
-            >
-              <PaneIcon icon={Layout2ColumnIcon} size={16} />
-              {split ? t('terminal:panel.unsplit') : t('terminal:panel.split')}
-            </ContextMenuItem>
+            {!readOnly && (
+              <>
+                <ContextMenuItem
+                  onClick={() => {
+                    renameAfterMenu.current = true
+                  }}
+                >
+                  <PaneIcon icon={PencilEdit02Icon} size={16} />
+                  {t('terminal:tab.rename')}
+                </ContextMenuItem>
+                <ContextMenuItem
+                  onClick={() => {
+                    // Splitting sets a new terminal beside this one; unsplitting starts nothing.
+                    if (!split) onSelect()
+                    void toggleSplit(projectPath, panel)
+                  }}
+                >
+                  <PaneIcon icon={Layout2ColumnIcon} size={16} />
+                  {split ? t('terminal:panel.unsplit') : t('terminal:panel.split')}
+                </ContextMenuItem>
+              </>
+            )}
             {onMoveTerminalToBottom && (
               <ContextMenuItem onClick={onMoveTerminalToBottom}>
                 <PaneIcon icon={LayoutBottomIcon} size={16} />
@@ -1452,7 +1534,9 @@ function SurfaceTab({
             onClick={() =>
               emitAppEvent({
                 kind: 'mention-into-composer',
-                draft: panelSession(panel) ?? NEW_SESSION_DRAFT,
+                draft:
+                  panelSession(panel) ??
+                  newSessionDraftId({ projectPath: newSessionPanelPath(panel) }),
                 mention: surfaceMention(mention, item.id),
               })
             }
@@ -1461,7 +1545,7 @@ function SurfaceTab({
             {t('shell:surfaces.reference')}
           </ContextMenuItem>
         )}
-        {item.shared && (
+        {!readOnly && item.shared && (
           <ContextMenuItem
             onClick={() => {
               const sessionId = terminal?.sessionId ?? panelSession(panel)
@@ -1483,19 +1567,25 @@ function SurfaceTab({
             {t('shell:surfaces.keep')}
           </ContextMenuItem>
         )}
-        {(terminal || mention || item.shared || item.preview) && <ContextMenuSeparator />}
-        <ContextMenuItem onClick={onClose}>
-          <PaneIcon icon={Cancel01Icon} size={16} />
-          {item.kind === 'devices' ? closeLabel : t('common:actions.close')}
-        </ContextMenuItem>
-        <ContextMenuItem disabled={!onCloseOthers} onClick={() => onCloseOthers?.()}>
-          <PaneIcon icon={CancelCircleIcon} size={16} />
-          {t('shell:surfaces.closeOthers')}
-        </ContextMenuItem>
-        <ContextMenuItem disabled={!onCloseRight} onClick={() => onCloseRight?.()}>
-          <PaneIcon icon={ArrowRight01Icon} size={16} />
-          {t('shell:surfaces.closeRight')}
-        </ContextMenuItem>
+        {hasTopMenuActions && hasCloseMenuActions && <ContextMenuSeparator />}
+        {!surfaceLocked && (
+          <ContextMenuItem onClick={onClose}>
+            <PaneIcon icon={Cancel01Icon} size={16} />
+            {item.kind === 'devices' ? closeLabel : t('common:actions.close')}
+          </ContextMenuItem>
+        )}
+        {(onCloseOthers || !surfaceLocked) && (
+          <ContextMenuItem disabled={!onCloseOthers} onClick={() => onCloseOthers?.()}>
+            <PaneIcon icon={CancelCircleIcon} size={16} />
+            {t('shell:surfaces.closeOthers')}
+          </ContextMenuItem>
+        )}
+        {(onCloseRight || !surfaceLocked) && (
+          <ContextMenuItem disabled={!onCloseRight} onClick={() => onCloseRight?.()}>
+            <PaneIcon icon={ArrowRight01Icon} size={16} />
+            {t('shell:surfaces.closeRight')}
+          </ContextMenuItem>
+        )}
         {onCloseAllTerminals && (
           <ContextMenuItem onClick={onCloseAllTerminals}>
             <PaneIcon icon={CancelCircleIcon} size={16} />

@@ -1,17 +1,20 @@
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent } from 'react'
-import { Cancel01Icon } from '@hugeicons/core-free-icons'
+import { Cancel01Icon, CloudIcon, QrCodeIcon, Shield01Icon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import { addressKey, addressText, parseAddress } from '@shared/remote/address'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import {
+  hostDisplayName,
   MAX_HOST_ADDRESSES,
   type HostPairingState,
+  type HostRelayRoute,
   type HostStatus,
   type SshAddress,
   type SshRoute,
 } from '@shared/remote/hosts'
-import { parsePairingLink } from '@shared/remote/pairing'
+import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pairing'
 import type { DirectAddress } from '@shared/remote/protocol'
+import { Icon } from '@renderer/components/affect/app-shell'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -25,11 +28,27 @@ import {
 import { useEntry } from '@renderer/lib/features'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { monthDay } from '@renderer/lib/format'
+import { isWeb } from '@renderer/lib/platform'
+import {
+  cachedHostScopeOf,
+  HostScopeContext,
+  hostScope,
+  subscribeHostInfo,
+} from '@renderer/stores/host-scope'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
 import { PortsPanel } from '@renderer/features/ports/ports-panel'
 import { Fact } from './agent-parts'
-import { CONFIRM, ControlError, DangerButton, IconAction, SetButton, SetInput } from './controls'
+import {
+  CONFIRM,
+  ControlError,
+  DangerButton,
+  IconAction,
+  Pill,
+  Segmented,
+  SetButton,
+  SetInput,
+} from './controls'
 import { AddHostBody, AddHostDialog, type AddHostStep } from './host-add'
 import {
   ChangeSshAddress,
@@ -39,11 +58,33 @@ import {
   RemoveSshHost,
 } from './host-ssh-manage'
 import { openHostSettings } from './host-sections'
-import { changeHost, configuredRelay, platformName, routeName, routeText } from './host-text'
+import {
+  changeHost,
+  configuredRelay,
+  hostHasDualRelay,
+  hostVersionText,
+  isOlderHostVersion,
+  mainRelayOrigin,
+  nextHostDisplayName,
+  platformName,
+  routeName,
+  routeText,
+} from './host-text'
 import { HostLoadGroup } from './host-load'
-import { HostState } from './hosts-section'
+import { HostRoutePill, HostState, InlineHostName } from './hosts-section'
+import { PairDialog } from './remote-pairing'
 import { DeviceTile, HostIcon } from './remote-parts'
-import { GroupLabel, GroupNote, ItemPageHeader, Notice, RowFrame, RowGroup, RowText } from './rows'
+import {
+  BlockLine,
+  GroupLabel,
+  GroupNote,
+  ItemPageHeader,
+  Notice,
+  RowFrame,
+  RowGroup,
+  RowShell,
+  RowText,
+} from './rows'
 import {
   DIALOG_MONO_FIELD,
   SettingsDialogBody,
@@ -97,9 +138,19 @@ export function HostPage({ id }: { id: string }) {
 function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () => void }) {
   const { t } = useTranslation('settings')
   const portsOn = useEntry('settings.hostPorts')
-  const { name } = host
+  const name = hostDisplayName(host)
+  const original = host.displayName && host.displayName !== host.name ? host.name : null
   const version = useHostsStore((s) => s.status?.self.version ?? null)
+  const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
   const sshHost = host.ssh ? (host as HostStatus & { ssh: SshRoute }) : null
+  const dualRelay = hostHasDualRelay(host, mainRelayUrl)
+  const remoteVersion = host.version.trim()
+  const pairedOlder = isOlderHostVersion(remoteVersion, version)
+  const saveDisplayName = async (draft: string): Promise<string | null> => {
+    const next = nextHostDisplayName(host.displayName, host.name, draft)
+    if (!next.changed) return null
+    return changeHost(t, host, () => window.kettu.hosts.setDisplayName(host.id, next.value))
+  }
   return (
     <>
       <ItemPageHeader
@@ -107,12 +158,22 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
         onBack={back}
         item={host.id}
         icon={<DeviceTile large icon={<HostIcon platform={host.platform} />} />}
-        title={name}
+        title={
+          <InlineHostName
+            value={name}
+            placeholder={host.name}
+            label={t('hosts.rename.host', { name })}
+            onSave={saveDisplayName}
+          />
+        }
         subtitle={[
+          original,
           platformName(host.platform),
-          t('hosts.version', { version: host.version }),
+          hostVersionText(t, host.version),
           t('hosts.page.added', { date: monthDay(host.addedAt) }),
-        ].join(' · ')}
+        ]
+          .filter((part): part is string => !!part)
+          .join(' \u00b7 ')}
       >
         <HostState host={host} />
       </ItemPageHeader>
@@ -154,16 +215,30 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
               </>
             ) : (
               <>
-                <Fact name={t('hosts.page.route')}>
-                  {host.connection.state === 'online'
-                    ? routeText(t, host)
-                    : t('hosts.page.notConnected')}
-                </Fact>
+                <RowFrame
+                  text={
+                    <RowText
+                      name={t('hosts.page.route')}
+                      description={
+                        host.connection.state === 'online'
+                          ? routeText(t, host, mainRelayUrl)
+                          : t('hosts.page.notConnected')
+                      }
+                    />
+                  }
+                >
+                  {host.connection.state === 'online' ? (
+                    <HostRoutePill host={host} showDual={false} />
+                  ) : (
+                    <Pill>{t('hosts.page.notConnected')}</Pill>
+                  )}
+                </RowFrame>
+                {dualRelay && <HostRelayPreferenceRow host={host} />}
                 <RowFrame
                   text={
                     <RowText
                       name={t('hosts.page.relay')}
-                      description={<ConfiguredRelayText host={host} />}
+                      description={<ConfiguredRelayPills host={host} />}
                     />
                   }
                 >
@@ -187,6 +262,13 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                 >
                   <EditAddresses host={host} />
                 </RowFrame>
+                {remoteVersion && (
+                  <Fact name={t('hosts.page.kettu.name')}>
+                    {pairedOlder
+                      ? t('hosts.page.kettu.older', { version: remoteVersion })
+                      : remoteVersion}
+                  </Fact>
+                )}
               </>
             )}
           </RowGroup>
@@ -194,7 +276,9 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
           <GroupNote>
             {host.ssh
               ? t('hosts.page.sshNote', { name, target: host.ssh.target })
-              : t('hosts.page.addressesNote', { name })}
+              : dualRelay
+                ? `${t('hosts.page.dualRelayNote')} ${t('hosts.page.addressesNote', { name })}`
+                : t('hosts.page.addressesNote', { name })}
           </GroupNote>
         </section>
         {host.connection.state === 'online' && portsOn && (
@@ -225,6 +309,9 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
             </RowFrame>
           </RowGroup>
         </section>
+        {!isWeb && host.connection.state === 'online' && (
+          <PairRemoteDaemonSection key={host.id} host={host} />
+        )}
         <section aria-label={t('hostPicker.label')} className="k-group">
           <RowGroup>
             <RowFrame
@@ -267,15 +354,64 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   )
 }
 
+/** Direct QR/link pairing action for headless daemons that advertise `remotePair`. */
+function PairRemoteDaemonSection({ host }: { host: HostStatus }) {
+  const { t } = useTranslation('settings')
+  const [canPair, setCanPair] = useState(
+    () => cachedHostScopeOf(host.id)?.useInfoStore.getState().info?.remotePair === true,
+  )
+  const [open, setOpen] = useState(false)
+  useEffect(() => {
+    let live = true
+    const off = subscribeHostInfo(host.id, (info) => {
+      if (live) setCanPair(info?.remotePair === true)
+    })
+    return () => {
+      live = false
+      off()
+    }
+  }, [host.id])
+  if (!canPair) return null
+  const name = hostDisplayName(host)
+  return (
+    <section aria-label={t('hosts.page.pairDevice.name')} className="k-group">
+      <RowGroup>
+        <RowFrame
+          text={
+            <RowText
+              name={t('hosts.page.pairDevice.name')}
+              description={t('hosts.page.pairDevice.description', { name })}
+            />
+          }
+        >
+          <SetButton
+            variant="primary"
+            icon={<Icon icon={QrCodeIcon} size={14} />}
+            onClick={() => setOpen(true)}
+          >
+            {t('hosts.connectPhone.button')}
+          </SetButton>
+        </RowFrame>
+      </RowGroup>
+      {open && (
+        <HostScopeContext.Provider value={hostScope(host.id)}>
+          <PairDialog open={open} onOpenChange={setOpen} />
+        </HostScopeContext.Provider>
+      )}
+    </section>
+  )
+}
+
 /** Why a host is not connected for good, or until one side's Kettu is updated. */
 function StoppedNotice({ host, onAddAgain }: { host: HostStatus; onAddAgain: () => void }) {
   const { t } = useTranslation('settings')
   if (host.connection.state !== 'stopped') return null
   const { reason } = host.connection
+  const name = hostDisplayName(host)
   return (
     <Notice
       variant="warning"
-      title={t(`hosts.page.${reason}.title`, { name: host.name })}
+      title={t(`hosts.page.${reason}.title`, { name })}
       action={
         reason === 'removed' && (
           <SetButton onClick={onAddAgain}>{t('hosts.page.removed.action')}</SetButton>
@@ -284,7 +420,7 @@ function StoppedNotice({ host, onAddAgain }: { host: HostStatus; onAddAgain: () 
     >
       {reason === 'removed' && host.ssh
         ? t('hosts.page.removed.sshBody')
-        : t(`hosts.page.${reason}.body`, { name: host.name })}
+        : t(`hosts.page.${reason}.body`, { name })}
     </Notice>
   )
 }
@@ -292,6 +428,7 @@ function StoppedNotice({ host, onAddAgain }: { host: HostStatus; onAddAgain: () 
 /** This computer's name on the host, which changes while the host is online. */
 function DeviceNameField({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
+  const name = hostDisplayName(host)
   const [draft, setDraft] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
   const online = host.connection.state === 'online'
@@ -315,7 +452,7 @@ function DeviceNameField({ host }: { host: HostStatus }) {
     <>
       <ControlError error={error} />
       <SetInput
-        aria-label={t('hosts.add.nameLabel', { name: host.name })}
+        aria-label={t('hosts.add.nameLabel', { name })}
         value={draft ?? host.deviceName}
         disabled={!online}
         maxLength={256}
@@ -334,29 +471,97 @@ function DeviceNameField({ host }: { host: HostStatus }) {
   )
 }
 
-/** The relay configured for a non-SSH host, shown whether the host is online or offline. */
-function ConfiguredRelayText({ host }: { host: HostStatus }) {
+/**
+ * Per-host 3-way relay route preference shown only for hosts configured with both official
+ * and self-hosted relays: Auto / Prefer own / Official only.
+ */
+function HostRelayPreferenceRow({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
-  const configured = configuredRelay(host)
-  if (configured.kind === 'none') return t('hosts.via.noRelay')
-  if (configured.kind === 'kettu') return t('hosts.via.relay')
-  if (configured.kind === 'both') {
-    return (
-      <>
-        {t('hosts.via.bothRelays')} ·{' '}
-        <span data-selectable="" className="k-mono">
-          {configured.host}
-        </span>
-      </>
-    )
+  const name = hostDisplayName(host)
+  const persisted: HostRelayRoute = host.relayRoute ?? 'auto'
+  const [optimistic, setOptimistic] = useState<HostRelayRoute | null>(null)
+  const [error, setError] = useState<string | null>(null)
+  const [seenHost, setSeenHost] = useState(persisted)
+  if (seenHost !== persisted) {
+    setSeenHost(persisted)
+    setOptimistic(null)
   }
+  const value = optimistic ?? persisted
+
+  const choose = async (next: HostRelayRoute): Promise<void> => {
+    setError(null)
+    setOptimistic(next)
+    const failed = await changeHost(t, host, () => window.kettu.hosts.setRelayRoute(host.id, next))
+    if (failed) {
+      setOptimistic(null)
+      setError(failed)
+    }
+  }
+
+  const explain =
+    value === 'own'
+      ? t('hosts.page.relayPreference.noteOwn', { name })
+      : value === 'official'
+        ? t('hosts.page.relayPreference.noteOfficial')
+        : t('hosts.page.relayPreference.noteAuto')
+
   return (
-    <>
-      {t('hosts.via.ownRelay')} ·{' '}
-      <span data-selectable="" className="k-mono">
-        {configured.host}
-      </span>
-    </>
+    <RowShell id="relay-route">
+      <div className="k-block">
+        <BlockLine
+          text={
+            <RowText
+              name={t('hosts.page.relayPreference.name')}
+              description={t('hosts.page.relayPreference.description')}
+            />
+          }
+        >
+          <ControlError error={error} />
+          <Segmented<HostRelayRoute>
+            size="md"
+            label={t('hosts.page.relayPreference.name')}
+            value={value}
+            options={[
+              { value: 'auto', label: t('hosts.page.relayPreference.auto') },
+              { value: 'own', label: t('hosts.page.relayPreference.own') },
+              { value: 'official', label: t('hosts.page.relayPreference.official') },
+            ]}
+            onChange={(next) => void choose(next)}
+          />
+        </BlockLine>
+        <div className="k-inset k-inset--callout k-inset--info">
+          <Icon icon={Shield01Icon} size={15} />
+          <span>{explain}</span>
+        </div>
+      </div>
+    </RowShell>
+  )
+}
+
+/** Available relay channel pills for a non-SSH host; never leaks raw official relay domains/IPs. */
+function ConfiguredRelayPills({ host }: { host: HostStatus }) {
+  const { t } = useTranslation('settings')
+  const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
+  const configured = configuredRelay(host, mainRelayUrl)
+  const pinned = Boolean(host.relay?.own?.pin)
+  if (configured.kind === 'none') return t('hosts.via.noRelay')
+  return (
+    <span className="k-relay-channels">
+      {(configured.kind === 'kettu' || configured.kind === 'both') && (
+        <Pill tone="success">
+          <Icon icon={CloudIcon} size={12} />
+          {t('hosts.page.channelOfficial')}
+        </Pill>
+      )}
+      {(configured.kind === 'own' || configured.kind === 'both') && (
+        <Pill tone="primary">
+          <Icon icon={Shield01Icon} size={12} />
+          {t(pinned ? 'hosts.page.channelOwnPinned' : 'hosts.page.channelOwn', {
+            host: configured.host,
+          })}
+        </Pill>
+      )}
+    </span>
   )
 }
 
@@ -433,35 +638,63 @@ function UpdateHostRelayFlow({
     })
     return () => {
       off()
+      // A counter, not a node: the cleanup is meant to bump its latest value.
+      // eslint-disable-next-line react-hooks/exhaustive-deps
       attempt.current++
       closeCurrent()
     }
     // One subscription for each opening.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
   const start = (text: string): void => {
     const trimmed = text.trim()
-    if (!parsePairingLink(trimmed)) {
+    const directLink = parsePairingLink(trimmed) ? trimmed : null
+    const shortCode = directLink ? null : normalizeShortPairingCode(trimmed)
+    if (!directLink && !shortCode) {
       setStep({ kind: 'paste', invalid: true })
       return
     }
     closeCurrent()
     const run = ++attempt.current
-    setLink(trimmed)
+    setLink(shortCode ?? trimmed)
     setStep({ kind: 'connecting' })
-    window.kettu.hosts.pair(trimmed, host.id).then(
-      (started) => {
-        if (run !== attempt.current) {
-          if (started.kind === 'pairing') void window.kettu.hosts.closePairing(started.pairId)
-          return
+    const startPair = (resolvedLink: string): void => {
+      window.kettu.hosts.pair(resolvedLink, host.id).then(
+        (started) => {
+          if (run !== attempt.current) {
+            if (started.kind === 'pairing') void window.kettu.hosts.closePairing(started.pairId)
+            return
+          }
+          if (started.kind === 'invalid') return setStep({ kind: 'paste', invalid: true })
+          if (started.kind !== 'pairing') return setStep({ kind: 'failed', reason: started.kind })
+          pairRef.current = started.pairId
+          const waiting = early.current.get(started.pairId) ?? []
+          early.current.delete(started.pairId)
+          for (const state of waiting) take(state)
+        },
+        () => {
+          if (run === attempt.current) setStep({ kind: 'failed', reason: 'unreachable' })
+        },
+      )
+    }
+    if (directLink) {
+      startPair(directLink)
+      return
+    }
+    window.kettu.remote.redeemShortCode(shortCode!).then(
+      (redeemed) => {
+        if (run !== attempt.current) return
+        if (!redeemed.ok) {
+          if (redeemed.reason === 'invalid') return setStep({ kind: 'paste', invalid: true })
+          if (redeemed.reason === 'not_found') {
+            return setStep({ kind: 'failed', reason: 'code_not_found' })
+          }
+          if (redeemed.reason === 'rate_limited') {
+            return setStep({ kind: 'failed', reason: 'code_rate_limited' })
+          }
+          return setStep({ kind: 'failed', reason: 'unreachable' })
         }
-        if (started.kind === 'invalid') return setStep({ kind: 'paste', invalid: true })
-        if (started.kind !== 'pairing') return setStep({ kind: 'failed', reason: started.kind })
-        pairRef.current = started.pairId
-        const waiting = early.current.get(started.pairId) ?? []
-        early.current.delete(started.pairId)
-        for (const state of waiting) take(state)
+        startPair(redeemed.link)
       },
       () => {
         if (run === attempt.current) setStep({ kind: 'failed', reason: 'unreachable' })
@@ -476,23 +709,25 @@ function UpdateHostRelayFlow({
     requestAnimationFrame(() => input.current?.focus())
   }
 
+  const name = hostDisplayName(host)
+
   return (
     <AddHostBody
       step={step}
       draft={draft}
       link={link}
       inputRef={input}
-      title={t('hosts.page.updateRelay.title', { name: host.name })}
+      title={t('hosts.page.updateRelay.title', { name })}
       hint={
         <Trans
           t={t}
           i18nKey="hosts.page.updateRelay.hint"
-          values={{ name: host.name }}
+          values={{ name }}
           components={{ code: <code className="k-code" /> }}
         />
       }
       submitLabel={t('hosts.page.updateRelay.submit')}
-      targetName={host.name}
+      targetName={name}
       onDraft={(text) => {
         setDraft(text)
         if (step.kind === 'paste' && step.invalid) setStep({ kind: 'paste', invalid: false })
@@ -552,7 +787,7 @@ function EditAddresses({ host }: { host: HostStatus }) {
         }}
       >
         <SettingsDialogContent>
-          <SettingsDialogHeader title={t('hosts.page.editTitle', { name: host.name })}>
+          <SettingsDialogHeader title={t('hosts.page.editTitle', { name: hostDisplayName(host) })}>
             {t('hosts.page.editBody')}
           </SettingsDialogHeader>
           <SettingsDialogBody>
@@ -660,9 +895,11 @@ function RemoveHost({ host }: { host: HostStatus }) {
       <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogContent className={CONFIRM}>
           <AlertDialogHeader>
-            <AlertDialogTitle>{t('hosts.page.remove.title', { name: host.name })}</AlertDialogTitle>
+            <AlertDialogTitle>
+              {t('hosts.page.remove.title', { name: hostDisplayName(host) })}
+            </AlertDialogTitle>
             <AlertDialogDescription>
-              {t('hosts.page.remove.body', { name: host.name })}
+              {t('hosts.page.remove.body', { name: hostDisplayName(host) })}
             </AlertDialogDescription>
           </AlertDialogHeader>
           {error && <p className="text-xs text-danger">{error}</p>}

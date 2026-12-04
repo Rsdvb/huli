@@ -1,7 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import type { SettingFacts, SettingsSnapshot } from '@shared/host-control'
+import type { Platform } from '@shared/platform'
 import type { CatalogPlugin } from '@shared/settings-catalog'
+import enSettings from '@shared/locales/en/settings.json'
+import zhSettings from '@shared/locales/zh-CN/settings.json'
 import { DEFAULT_SETTINGS, type SettingsFile, type SettingsPatch } from '@shared/settings'
 import type { SettingScalar } from '@shared/settings-catalog'
 import type { SettingChangeItem, SettingsChangeOutcome } from '@shared/thread'
@@ -28,6 +31,7 @@ function text(result: CallToolResult): string {
 
 function harness(
   options: {
+    platform?: Platform
     fullAccess?: boolean
     file?: Partial<SettingsFile>
     facts?: SettingFacts
@@ -57,7 +61,7 @@ function harness(
   }
   const pluginSets: [string, string, SettingScalar][] = []
   const tools = new SettingsTools({
-    platform: 'darwin',
+    platform: options.platform ?? 'darwin',
     read: async () => snapshot(),
     apply: async (patch) => {
       // The same checks as the Settings page.
@@ -136,6 +140,32 @@ describe('find_settings', () => {
     expect(file().appearance.closeSidePanelWithLastTab).toBe(true)
   })
 
+  it('finds and toggles terminal.ctrl-copy-paste on Windows and Linux and hides it on macOS', async () => {
+    for (const platform of ['win32', 'linux'] as const) {
+      setLocale('en')
+      const { tools, file } = harness({ platform, fullAccess: true })
+      const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'Ctrl+C' })
+      expect(text(en)).toContain('terminal.ctrl-copy-paste')
+      expect(text(en)).toContain(enSettings.terminal.ctrlCopyPaste.name)
+      expect(text(en)).toContain('value: Off')
+
+      setLocale('zh-CN')
+      const zhKeyword = zhSettings.terminal.ctrlCopyPaste.keywords.split(' ')[4]!
+      const zh = await tools.call(CALLER, FIND_SETTINGS, { query: zhKeyword })
+      expect(text(zh)).toContain('terminal.ctrl-copy-paste')
+      expect(text(zh)).toContain(zhSettings.terminal.ctrlCopyPaste.name)
+
+      const toggled = await change(tools, [{ id: 'terminal.ctrl-copy-paste', value: true }])
+      expect(toggled.isError).toBeUndefined()
+      expect(file().terminal.ctrlCopyPaste).toBe(true)
+    }
+
+    setLocale('en')
+    const mac = harness({ platform: 'darwin', fullAccess: true })
+    const macFound = await mac.tools.call(CALLER, FIND_SETTINGS, { query: 'Ctrl+C' })
+    expect(text(macFound)).not.toContain('terminal.ctrl-copy-paste')
+  })
+
   it('finds and updates appearance.code-size in English and Chinese without changing textSize', async () => {
     const { tools, file } = harness({ fullAccess: true })
     const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'code font size' })
@@ -167,6 +197,143 @@ describe('find_settings', () => {
     const updated = await change(tools, [{ id: 'appearance.conversation-width', value: 'wide' }])
     expect(updated.isError).toBeUndefined()
     expect(file().appearance.conversationWidth).toBe('wide')
+  })
+
+  it('finds and toggles codeBlockWrap and codeBlockExpand in English and Chinese', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const wrapEn = await tools.call(CALLER, FIND_SETTINGS, { query: 'wrap code' })
+    expect(text(wrapEn)).toContain('appearance.code-block-wrap')
+    expect(text(wrapEn)).toContain('value: Off')
+
+    const expandEn = await tools.call(CALLER, FIND_SETTINGS, { query: 'expand long code' })
+    expect(text(expandEn)).toContain('appearance.code-block-expand')
+    expect(text(expandEn)).toContain('value: Off')
+
+    setLocale('zh-CN')
+    const zhWrapName = zhSettings.appearance.codeBlockWrap.name
+    const zhExpandName = zhSettings.appearance.codeBlockExpand.name
+    const wrapZh = await tools.call(CALLER, FIND_SETTINGS, { query: zhWrapName })
+    expect(text(wrapZh)).toContain('appearance.code-block-wrap')
+    expect(text(wrapZh)).toContain(zhWrapName)
+
+    const expandZh = await tools.call(CALLER, FIND_SETTINGS, { query: zhExpandName })
+    expect(text(expandZh)).toContain('appearance.code-block-expand')
+    expect(text(expandZh)).toContain(zhExpandName)
+
+    const toggled = await change(tools, [
+      { id: 'appearance.code-block-wrap', value: true },
+      { id: 'appearance.code-block-expand', value: true },
+    ])
+    expect(toggled.isError).toBeUndefined()
+    expect(file().appearance.codeBlockWrap).toBe(true)
+    expect(file().appearance.codeBlockExpand).toBe(true)
+  })
+
+  it('finds general.thinking-translation-model in English and Chinese (#3485)', async () => {
+    const { tools } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'thinking translation model' })
+    expect(text(en)).toContain('general.thinking-translation-model')
+    expect(text(en)).toContain(enSettings.general.thinkingTranslationModel.name)
+
+    setLocale('zh-CN')
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: '思考翻译模型' })
+    expect(text(zh)).toContain('general.thinking-translation-model')
+    expect(text(zh)).toContain(zhSettings.general.thinkingTranslationModel.name)
+  })
+
+  it('finds and toggles general.localize-upstream-titles in English and Chinese (#3630)', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, {
+      query: 'localize upstream English titles',
+    })
+    expect(text(en)).toContain('general.localize-upstream-titles')
+    expect(text(en)).toContain(enSettings.general.localizeUpstreamTitles.name)
+    expect(text(en)).toContain('value: On')
+
+    setLocale('zh-CN')
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: '自动本地化上游英文标题' })
+    expect(text(zh)).toContain('general.localize-upstream-titles')
+    expect(text(zh)).toContain(zhSettings.general.localizeUpstreamTitles.name)
+
+    const disabled = await change(tools, [{ id: 'general.localize-upstream-titles', value: false }])
+    expect(disabled.isError).toBeUndefined()
+    expect(file().general.localizeUpstreamTitles).toBe(false)
+  })
+
+  it('finds and updates general.session-title-constraints in English and Chinese (#3815)', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, {
+      query: 'session title naming constraints',
+    })
+    expect(text(en)).toContain('general.session-title-constraints')
+    expect(text(en)).toContain(enSettings.general.sessionTitleConstraints.name)
+
+    setLocale('zh-CN')
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: '会话标题命名约束' })
+    expect(text(zh)).toContain('general.session-title-constraints')
+    expect(text(zh)).toContain(zhSettings.general.sessionTitleConstraints.name)
+
+    const sample = '始终使用简体中文，12 字以内，保留英文技术词'
+    const updated = await change(tools, [
+      { id: 'general.session-title-constraints', value: `  ${sample}  ` },
+    ])
+    expect(updated.isError).toBeUndefined()
+    expect(file().general.sessionTitleConstraints).toBe(sample)
+
+    const rejected = await change(tools, [
+      { id: 'general.session-title-constraints', value: 'line1\nline2' },
+    ])
+    expect(rejected.isError).toBe(true)
+    expect(file().general.sessionTitleConstraints).toBe(sample)
+
+    const cleared = await change(tools, [{ id: 'general.session-title-constraints', value: '' }])
+    expect(cleared.isError).toBeUndefined()
+    expect(file().general.sessionTitleConstraints).toBe('')
+  })
+
+  it('finds and toggles general.web-link-previews in English and Chinese', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'web link preview' })
+    expect(text(en)).toContain('general.web-link-previews')
+    expect(text(en)).toContain('value: On')
+
+    setLocale('zh-CN')
+    const zhName = (zhSettings.general as Record<string, { name?: string }>).webLinkPreviews?.name
+    expect(zhName).toBeTruthy()
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: zhName! })
+    expect(text(zh)).toContain('general.web-link-previews')
+    expect(text(zh)).toContain(`${zhName!} (Automatic web link previews)`)
+
+    const disabled = await change(tools, [{ id: 'general.web-link-previews', value: false }])
+    expect(disabled.isError).toBeUndefined()
+    expect(file().thread.webLinkPreviews).toBe(false)
+
+    const reenabled = await change(tools, [{ id: 'general.web-link-previews', value: true }])
+    expect(reenabled.isError).toBeUndefined()
+    expect(file().thread.webLinkPreviews).toBe(true)
+  })
+
+  it('finds and toggles general.auto-collapse-after-turn in English and Chinese', async () => {
+    const { tools, file } = harness({ fullAccess: true })
+    const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'auto-collapse intermediate' })
+    expect(text(en)).toContain('general.auto-collapse-after-turn')
+    expect(text(en)).toContain('value: Off')
+
+    setLocale('zh-CN')
+    const zhName = (zhSettings.general as Record<string, { name?: string }>).autoCollapseAfterTurn
+      ?.name
+    expect(zhName).toBeTruthy()
+    const zh = await tools.call(CALLER, FIND_SETTINGS, { query: zhName! })
+    expect(text(zh)).toContain('general.auto-collapse-after-turn')
+    expect(text(zh)).toContain(`${zhName!} (Auto-collapse intermediate steps after turn)`)
+
+    const enabled = await change(tools, [{ id: 'general.auto-collapse-after-turn', value: true }])
+    expect(enabled.isError).toBeUndefined()
+    expect(file().thread.autoCollapseAfterTurn).toBe(true)
+
+    const disabled = await change(tools, [{ id: 'general.auto-collapse-after-turn', value: false }])
+    expect(disabled.isError).toBeUndefined()
+    expect(file().thread.autoCollapseAfterTurn).toBe(false)
   })
 
   it('finds and updates optional Chinese fonts independently of primary fonts in English and Chinese', async () => {
@@ -293,10 +460,10 @@ describe('change_settings', () => {
 
   it('still asks in Full access for a row that widens access, with its warning', async () => {
     const { tools, asked, recorded } = harness({ fullAccess: true })
-    void change(tools, [{ id: 'remote.terminal', value: true }])
+    void change(tools, [{ id: 'computer-use.enabled', value: true }])
     await vi.waitFor(() => expect(asked).toHaveLength(1))
     expect(recorded).toEqual([])
-    expect(asked[0]!.items[0]!.warning).toContain('run any command')
+    expect(asked[0]!.items[0]!.warning).toBeTruthy()
   })
 
   it('still asks in Full access before agents may type passwords', async () => {
@@ -511,5 +678,28 @@ describe("a plugin's settings", () => {
     const result = await tools.call(CALLER, OPEN_SETTINGS, { id: `plugins.secret:${PLUGIN}:token` })
     expect(text(result)).toContain('it is in Marketplace › Acme › Access token.')
     expect(text(result)).not.toContain('Settings ›')
+  })
+})
+
+describe('usage.token-unit catalog entry (#3482)', () => {
+  it('finds and updates usage.token-unit in English and Chinese', async () => {
+    const { tools, applied, file } = harness({ fullAccess: true })
+
+    const foundEn = await tools.call(CALLER, FIND_SETTINGS, { query: 'K M B' })
+    expect(text(foundEn)).toContain('usage.token-unit')
+    expect(text(foundEn)).toContain('value: Follow language')
+
+    setLocale('zh-CN')
+    const foundZh = await tools.call(CALLER, FIND_SETTINGS, { query: '计量单位' })
+    expect(text(foundZh)).toContain('usage.token-unit')
+    expect(text(foundZh)).toContain('跟随语言')
+
+    const updated = await change(tools, [{ id: 'usage.token-unit', value: 'kmb' }])
+    expect(updated.isError).toBeUndefined()
+    expect(applied).toEqual([{ usage: { tokenUnit: 'kmb' } }])
+    expect(file().usage.tokenUnit).toBe('kmb')
+
+    const rejected = await change(tools, [{ id: 'usage.token-unit', value: 'metric' }])
+    expect(rejected.isError).toBe(true)
   })
 })

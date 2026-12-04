@@ -62,6 +62,7 @@ import { HostError } from '../errors'
 import { ArtifactError, type ArtifactStore, type FoundVersion, type SessionTurn } from './store'
 import type { PluginTemplate, PluginTemplates } from './plugin-templates'
 import { ArtifactTypes, ContentError } from './types/registry'
+import { readSheetFile, readSlidesFile } from './import'
 import { changedPlaces, placeFields, placesOf, placesText } from './places'
 
 export const NOTE_CHARS = 200
@@ -121,6 +122,13 @@ export interface ArtifactToolsDeps {
   types?: ArtifactTypes
   /** The templates of the plugins that are on; without it no template is listed. */
   templates?: Pick<PluginTemplates, 'list' | 'starters'>
+  /**
+   * A session made a document: the path in its project it was also saved at and is kept in sync
+   * with, or null when the host saves no new document into its project.
+   */
+  documentCreated?(id: string): Promise<string | null>
+  /** Shows a write's place to the artifact's viewers while it runs; `settle` says how it ended. */
+  writers?: { called(sessionId: string, tool: string, input: unknown): (ok: boolean) => void }
 }
 
 // Schemas.
@@ -139,6 +147,11 @@ const TITLE: Schema = {
   maxLength: ARTIFACT_TITLE_CHARS,
   description: 'Shown on its card and in its viewer.',
 }
+const OPTIONAL_TITLE: Schema = {
+  type: 'string',
+  maxLength: ARTIFACT_TITLE_CHARS,
+  description: 'New title when renaming alone.',
+}
 const HTML: Schema = {
   type: 'string',
   description: `The whole of ${ARTIFACT_ENTRY}, at most 5 MiB of UTF-8.`,
@@ -149,19 +162,27 @@ const PATH: Schema = {
   maxLength: ARTIFACT_PATH_CHARS,
   description: `A file's path in the artifact, relative, such as ${ARTIFACT_ENTRY} or assets/logo.png.`,
 }
+const OPTIONAL_PATH: Schema = {
+  type: 'string',
+  maxLength: ARTIFACT_PATH_CHARS,
+}
 
 function fileItems(update: boolean): Schema {
   return object(
     {
       path: PATH,
-      content: { type: 'string', description: 'The text of the file, at most 5 MiB of UTF-8.' },
+      content: {
+        type: 'string',
+        description: update
+          ? 'UTF-8 text, at most 5 MiB; omit with source or remove.'
+          : 'UTF-8 text, at most 5 MiB; omit with source.',
+      },
       source: {
         type: 'string',
-        minLength: 1,
         maxLength: SOURCE_CHARS,
-        description:
-          'A file in your working directory, relative to it or absolute, at most 20 MiB, which ' +
-          'Kettu reads itself; use it for images, fonts and large files.',
+        description: update
+          ? 'Working-directory file path, at most 20 MiB (images, fonts, large files); omit with content or remove.'
+          : 'Working-directory file path, at most 20 MiB (images, fonts, large files); omit with content.',
       },
       ...(update ? { remove: { type: 'boolean', description: 'true removes the file.' } } : {}),
     },
@@ -169,15 +190,18 @@ function fileItems(update: boolean): Schema {
   )
 }
 
-function filesSchema(update: boolean): Schema {
+function filesSchema(mode: 'create' | 'update' | 'typed'): Schema {
+  const update = mode === 'update'
   return {
     type: 'array',
-    minItems: 1,
     maxItems: VERSION_FILES,
     items: fileItems(update),
-    description: update
-      ? 'Files to add, replace or remove, each with exactly one of content, source or remove.'
-      : `The files, ${ARTIFACT_ENTRY} among them unless html gives it, each with content or source.`,
+    description:
+      mode === 'update'
+        ? 'Files to add, replace or remove, each with one of content, source or remove.'
+        : mode === 'typed'
+          ? 'Content files for the type (document.md, slides.json, workbook.json) and images, each with content or source.'
+          : `The files, ${ARTIFACT_ENTRY} among them unless html gives it, each with content or source.`,
   }
 }
 
@@ -302,7 +326,7 @@ export const TOOLS: Tool[] = [
       {
         title: TITLE,
         html: HTML,
-        files: filesSchema(false),
+        files: filesSchema('create'),
         capabilities: CAPABILITIES,
         note: NOTE,
       },
@@ -334,7 +358,7 @@ export const TOOLS: Tool[] = [
         id: ID,
         version: { ...VERSION, description: 'The version to read; the latest by default.' },
         path: {
-          ...PATH,
+          ...OPTIONAL_PATH,
           description: `The file whose text to return; ${ARTIFACT_ENTRY} by default.`,
         },
         offset: {
@@ -407,15 +431,14 @@ export const TOOLS: Tool[] = [
             'The version your change starts from; needed with html, files, edits, capabilities or canvas.',
         },
         html: HTML,
-        files: filesSchema(true),
+        files: filesSchema('update'),
         edits: {
           type: 'array',
-          minItems: 1,
           maxItems: EDITS,
           items: object(
             {
               path: {
-                ...PATH,
+                ...OPTIONAL_PATH,
                 description: `The file to edit; ${ARTIFACT_ENTRY}, or a typed artifact's content file, by default.`,
               },
               old_text: { type: 'string', minLength: 1 },
@@ -428,14 +451,13 @@ export const TOOLS: Tool[] = [
         capabilities: CAPABILITIES,
         canvas: {
           type: 'array',
-          minItems: 1,
           maxItems: CANVAS_LIMITS.ops,
           items: { type: 'object' },
           description:
             `Operations on a canvas's ${CANVAS_FILE}, applied in order after files: add, set, ` +
             'remove or order (read_kettu_guide topic canvas).',
         },
-        title: TITLE,
+        title: OPTIONAL_TITLE,
         note: NOTE,
       },
       ['id'],
@@ -543,7 +565,7 @@ export const TOOLS: Tool[] = [
     name: 'list_artifact_types',
     title: 'List artifact types',
     description:
-      'Lists the types an artifact can be made from, such as a document or a slide deck, which ' +
+      'Lists the types an artifact can be made from, such as a document, a slide deck or a sheet, which ' +
       "Kettu shows with a viewer of its own and exports, and the templates of the user's plugins, " +
       'each of a type and marked with its plugin; read_artifact_type explains one.',
     inputSchema: object({}),
@@ -612,7 +634,7 @@ export const TOOLS: Tool[] = [
       "type's format; a refusal says what to fix. read_artifact_type explains the files. With " +
       "template it begins from a plugin's starter files, and files is only what you change.",
     inputSchema: object(
-      { type: TYPE, template: TEMPLATE, title: TITLE, files: filesSchema(false), note: NOTE },
+      { type: TYPE, template: TEMPLATE, title: TITLE, files: filesSchema('typed'), note: NOTE },
       ['type', 'title'],
     ),
     outputSchema: output({
@@ -804,6 +826,16 @@ function optionalNumber(o: Args, key: string, min: number, max?: number): number
   return o[key] === undefined || o[key] === null ? undefined : wholeNumber(o, key, min, max)
 }
 
+/** True when an optional string argument was omitted, null, or blank whitespace. */
+function isBlankOptional(value: unknown): boolean {
+  return value === undefined || value === null || (typeof value === 'string' && value.trim() === '')
+}
+
+/** True when an optional array argument was supplied as an empty array. */
+function isEmptyArray(value: unknown): boolean {
+  return Array.isArray(value) && value.length === 0
+}
+
 function title(o: Args): string {
   const value = o.title
   if (typeof value !== 'string' || value.length === 0 || longer(value, ARTIFACT_TITLE_CHARS)) {
@@ -865,9 +897,9 @@ function checkedPath(value: unknown, label: string): string {
 }
 
 /** The files a call names, with `html` as the entry page's text. */
-function fileSpecs(o: Args, update: boolean): FileSpec[] {
+function fileSpecs(o: Args, update: boolean, allowEmptyFiles = false): FileSpec[] {
   const specs: FileSpec[] = []
-  if (o.files !== undefined && o.files !== null) {
+  if (o.files !== undefined && o.files !== null && !(allowEmptyFiles && isEmptyArray(o.files))) {
     const value = o.files
     if (!Array.isArray(value) || value.length === 0 || value.length > VERSION_FILES) {
       throw invalid(`files must be a list of 1 to ${VERSION_FILES} files.`)
@@ -880,16 +912,33 @@ function fileSpecs(o: Args, update: boolean): FileSpec[] {
       const label = `files[${i}] (${path})`
       if (named.has(path)) throw invalid(`${label}: the path is named twice.`)
       named.add(path)
-      const given = keys.slice(1).filter((key) => entry[key] !== undefined && entry[key] !== null)
+      // Strict-schema tool callers often fill omitted optional file fields with empty strings or
+      // remove: false; ignore blank source, false remove, and blank content when paired with a
+      // valid source or remove: true, while keeping explicit empty-file writes ({ content: "" }).
+      const hasSource = !isBlankOptional(entry.source)
+      const hasRemove =
+        update && entry.remove !== undefined && entry.remove !== null && entry.remove !== false
+      const hasValidOther =
+        (typeof entry.source === 'string' && entry.source.trim() !== '') ||
+        (update && entry.remove === true)
+      const hasContent =
+        entry.content !== undefined &&
+        entry.content !== null &&
+        !(hasValidOther && typeof entry.content === 'string' && entry.content.trim() === '')
+      const given: ('content' | 'source' | 'remove')[] = []
+      if (hasContent) given.push('content')
+      if (hasSource) given.push('source')
+      if (hasRemove) given.push('remove')
       if (given.length !== 1) {
         throw invalid(
           `${label}: give exactly one of ${update ? 'content, source or remove' : 'content or source'}.`,
         )
       }
-      if (entry.remove !== undefined && entry.remove !== null) {
+      const kind = given[0]
+      if (kind === 'remove') {
         if (entry.remove !== true) throw invalid(`${label}: remove must be true.`)
         specs.push({ path, remove: true })
-      } else if (entry.content !== undefined && entry.content !== null) {
+      } else if (kind === 'content') {
         if (typeof entry.content !== 'string') throw invalid(`${label}: content must be text.`)
         const bytes = Buffer.byteLength(entry.content, 'utf8')
         if (bytes > INLINE_FILE_BYTES) throw tooLarge(label, bytes, INLINE_FILE_BYTES)
@@ -903,7 +952,11 @@ function fileSpecs(o: Args, update: boolean): FileSpec[] {
       }
     })
   }
-  if (o.html !== undefined && o.html !== null) {
+  const hasHtml =
+    o.html !== undefined &&
+    o.html !== null &&
+    !(specs.length > 0 && typeof o.html === 'string' && o.html.trim() === '')
+  if (hasHtml) {
     if (specs.some((spec) => spec.path === ARTIFACT_ENTRY)) {
       throw invalid(`Give ${ARTIFACT_ENTRY} in html or in files, not in both.`)
     }
@@ -925,10 +978,9 @@ function edits(o: Args): Edit[] {
   }
   return value.map((item: unknown, i) => {
     const edit = args(item, ['path', 'old_text', 'new_text'])
-    const path =
-      edit.path === undefined || edit.path === null
-        ? ARTIFACT_ENTRY
-        : checkedPath(edit.path, `Edit ${i + 1}`)
+    const path = isBlankOptional(edit.path)
+      ? ARTIFACT_ENTRY
+      : checkedPath(edit.path, `Edit ${i + 1}`)
     if (typeof edit.old_text !== 'string' || edit.old_text.length === 0) {
       throw invalid(`Edit ${i + 1}: old_text must be text that is not empty.`)
     }
@@ -1055,6 +1107,32 @@ function count(n: number, one: string, many: string): string {
 
 // Results.
 
+const MAX_LIST_TEXT_CHARS = 64 * 1024
+const MAX_VERSIONS_IN_TEXT = 100
+
+function boundedLines(
+  header: string,
+  items: readonly string[],
+  moreLabel: (remaining: number) => string,
+  maxItems = items.length,
+): string {
+  if (items.length === 0) return header
+  const lines: string[] = []
+  let used = header.length
+  const cap = Math.min(items.length, maxItems)
+  for (let i = 0; i < cap; i++) {
+    const line = items[i]!
+    if (lines.length > 0 && used + line.length + 1 > MAX_LIST_TEXT_CHARS) {
+      lines.push(moreLabel(items.length - i))
+      return `${header}\n${lines.join('\n')}`
+    }
+    lines.push(line)
+    used += line.length + 1
+  }
+  if (cap < items.length) lines.push(moreLabel(items.length - cap))
+  return `${header}\n${lines.join('\n')}`
+}
+
 function result(text: string, value: Record<string, unknown>): CallToolResult {
   return { content: [{ type: 'text', text }], structuredContent: value }
 }
@@ -1103,9 +1181,13 @@ export class ArtifactTools {
 
   /** Serves a call; a refusal becomes a tool error, anything else a failure of the request. */
   async call(caller: Caller, name: string, input: unknown): Promise<CallToolResult> {
+    const settle = this.deps.writers?.called(caller.sessionId, name, input)
     try {
-      return await this.run(caller, name, input)
+      const result = await this.run(caller, name, input)
+      settle?.(result.isError !== true)
+      return result
     } catch (error) {
+      settle?.(false)
       if (error instanceof ToolError) return failure(error)
       if (error instanceof ArtifactError) return failure(await this.refusal(caller, error, input))
       // A canvas the live document refused, such as an operation that would break it.
@@ -1367,6 +1449,8 @@ export class ArtifactTools {
         throw invalid(`${path} is not UTF-8 text; HTML files must be.`)
       }
     }
+    if (type?.name === 'sheet') await sheetFromFile(sizes, changed)
+    if (type?.name === 'slides') await slidesFromFile(sizes, changed)
     if (type) await this.checkType(type, base, sizes, changed)
     const entry = changed.get(ARTIFACT_ENTRY)
     return {
@@ -1469,12 +1553,14 @@ export class ArtifactTools {
   private async create(caller: Caller, o: Args): Promise<CallToolResult> {
     const declared = declaration(o)
     const input = { title: title(o), note: note(o), ...(declared ? { declaration: declared } : {}) }
-    if ((o.html === undefined || o.html === null) && (o.files === undefined || o.files === null)) {
+    const hasFiles = o.files !== undefined && o.files !== null && !isEmptyArray(o.files)
+    const hasHtml = o.html !== undefined && o.html !== null
+    if (!hasHtml && !hasFiles) {
       throw invalid(
         `Give html, or files with ${ARTIFACT_ENTRY} or a canvas's ${CANVAS_FILE} among them.`,
       )
     }
-    const specs = fileSpecs(o, false)
+    const specs = fileSpecs(o, false, hasHtml)
     return this.limited(caller, async () => {
       const draft = await this.draft(caller, null, specs, [])
       const editor = this.turn(caller)
@@ -1501,8 +1587,7 @@ export class ArtifactTools {
   private async read(caller: Caller, o: Args): Promise<CallToolResult> {
     const artifactId = id(o)
     const version = optionalNumber(o, 'version', 1)
-    const asked =
-      o.path === undefined || o.path === null ? null : checkedPath(o.path, 'read_artifact')
+    const asked = isBlankOptional(o.path) ? null : checkedPath(o.path, 'read_artifact')
     const offset = optionalNumber(o, 'offset', 0) ?? 0
     const limit = optionalNumber(o, 'limit', 1, MAX_READ_CHARS) ?? READ_CHARS
     const reader = this.turn(caller)
@@ -1541,9 +1626,11 @@ export class ArtifactTools {
     const about =
       decoded === null
         ? `${path} is binary (${type}, ${stored.size} bytes) and is not shown`
-        : nextOffset === null
-          ? `${path} follows${offset > 0 ? ` from character ${offset}` : ''}`
-          : `${path} follows from character ${offset} to ${end} of ${decoded.length}; read on from next_offset`
+        : decoded.length === 0
+          ? `${path} is empty`
+          : nextOffset === null
+            ? `${path} follows${offset > 0 ? ` from character ${offset}` : ''}`
+            : `${path} follows from character ${offset} to ${end} of ${decoded.length}; read on from offset ${nextOffset}`
     const canvas = entry === CANVAS_FILE
     const kind = found.type
       ? `a ${found.type.name} in format ${found.type.format}`
@@ -1553,42 +1640,76 @@ export class ArtifactTools {
     const looking =
       viewed.length > 0 ? ` The user is looking at the canvas page ${viewed.join(', ')} now.` : ''
     const places = await placesOf(this.deps.store, found)
-    return result(
+    const files = found.files.map((file) => ({
+      path: file.path,
+      size: file.size,
+      type: artifactFileType(file.path),
+    }))
+    const listedFiles = files
+      .slice(0, LISTED_PATHS)
+      .map((file) => `${file.path} (${file.size} B, ${file.type})`)
+      .join(', ')
+    const extraFiles = files.length > LISTED_PATHS ? ` and ${files.length - LISTED_PATHS} more` : ''
+    const metaLines = [
+      `Files: ${listedFiles}${extraFiles}`,
+      ...(declared.capabilities.length > 0
+        ? [`Capabilities: ${declared.capabilities.join(', ')}`]
+        : []),
+    ]
+    const summary =
       `${artifactId}, "${artifact.title}", version ${n} of ${artifact.head}, ` +
-        `${kind}${filesText(found.files.length)}. ${about}.${looking}` +
-        placesText(artifactId, places, 'Its places'),
-      {
-        id: artifactId,
-        title: artifact.title,
-        version: n,
-        head: artifact.head,
-        pages: found.version.pages,
-        updated_at: iso(artifact.updatedAt),
-        files: found.files.map((file) => ({
-          path: file.path,
-          size: file.size,
-          type: artifactFileType(file.path),
-        })),
-        capabilities: declared.capabilities,
-        path,
-        text,
-        offset,
-        next_offset: nextOffset,
-        type: found.type?.name ?? null,
-        format: found.type?.format ?? null,
-        ...placeFields(artifactId, places),
-      },
-    )
+      `${kind}${filesText(found.files.length)}. ${about}.${looking}` +
+      placesText(artifactId, places, 'Its places')
+    const header = `${summary}\n${metaLines.join('\n')}`
+    const contentText = text !== null && text.length > 0 ? `${header}\n\n${text}` : header
+    return result(contentText, {
+      id: artifactId,
+      title: artifact.title,
+      version: n,
+      head: artifact.head,
+      pages: found.version.pages,
+      updated_at: iso(artifact.updatedAt),
+      files,
+      capabilities: declared.capabilities,
+      path,
+      text,
+      offset,
+      next_offset: nextOffset,
+      type: found.type?.name ?? null,
+      format: found.type?.format ?? null,
+      ...placeFields(artifactId, places),
+    })
   }
 
   private async update(caller: Caller, o: Args): Promise<CallToolResult> {
     const artifactId = id(o)
-    const changes = ['html', 'files', 'edits', 'capabilities', 'canvas'].filter(
-      (key) => o[key] !== undefined && o[key] !== null,
-    )
+    const hasFiles = o.files !== undefined && o.files !== null && !isEmptyArray(o.files)
+    const hasEdits = o.edits !== undefined && o.edits !== null && !isEmptyArray(o.edits)
+    const hasCanvas = o.canvas !== undefined && o.canvas !== null && !isEmptyArray(o.canvas)
+    const hasCapabilities = o.capabilities !== undefined && o.capabilities !== null
+    const hasOtherChange = hasFiles || hasEdits || hasCanvas || hasCapabilities
+    const hasHtml =
+      o.html !== undefined &&
+      o.html !== null &&
+      !(hasOtherChange && typeof o.html === 'string' && o.html.trim() === '')
+    const changes = [
+      ...(hasHtml ? ['html'] : []),
+      ...(hasFiles ? ['files'] : []),
+      ...(hasEdits ? ['edits'] : []),
+      ...(hasCapabilities ? ['capabilities'] : []),
+      ...(hasCanvas ? ['canvas'] : []),
+    ]
+    const hasTitle = !isBlankOptional(o.title)
     const { store } = this.deps
-    if (o.title !== undefined && o.title !== null) {
-      if (changes.length > 0) {
+    if (hasTitle || (o.title !== undefined && o.title !== null && changes.length === 0)) {
+      const renameBlockers = [
+        ...(!isBlankOptional(o.html) ? ['html'] : []),
+        ...(hasFiles ? ['files'] : []),
+        ...(hasEdits ? ['edits'] : []),
+        ...(hasCapabilities && !isEmptyArray(o.capabilities) ? ['capabilities'] : []),
+        ...(hasCanvas ? ['canvas'] : []),
+      ]
+      if (renameBlockers.length > 0) {
         throw invalid(
           'Give a title alone to rename; html, files, edits, capabilities and canvas make a new ' +
             'version, which a rename does not.',
@@ -1625,9 +1746,9 @@ export class ArtifactTools {
     const declared = declaration(o)
     const baseVersion = wholeNumber(o, 'base_version', 1)
     const versionNote = note(o)
-    const specs = fileSpecs(o, true)
-    const list = o.edits === undefined || o.edits === null ? [] : edits(o)
-    const ops = o.canvas === undefined || o.canvas === null ? null : canvasOps(o, caller.sessionId)
+    const specs = hasFiles || hasHtml ? fileSpecs(o, true, true) : []
+    const list = hasEdits ? edits(o) : []
+    const ops = hasCanvas ? canvasOps(o, caller.sessionId) : null
     if (
       ops &&
       (specs.some((spec) => spec.path === CANVAS_FILE) || list.some((e) => e.path === CANVAS_FILE))
@@ -1657,7 +1778,7 @@ export class ArtifactTools {
           versionNote,
           specs,
           list,
-          html: o.html !== undefined && o.html !== null,
+          html: hasHtml,
           canvas,
           ops,
         }),
@@ -1754,7 +1875,7 @@ export class ArtifactTools {
       updated_at: iso(a.updatedAt),
       session: this.sessionName(a.sessionId),
     }))
-    const text =
+    const header =
       matching.length === 0
         ? query === ''
           ? 'No artifacts in this project yet.'
@@ -1762,7 +1883,14 @@ export class ArtifactTools {
         : artifacts.length < matching.length
           ? `${count(matching.length, 'artifact', 'artifacts')}; the newest ${artifacts.length} are listed.`
           : `${count(matching.length, 'artifact', 'artifacts')}, newest first.`
-    return result(text, { artifacts })
+    const lines = artifacts.map(
+      (a) =>
+        `- ${a.id} "${a.title}" (version: ${a.version}, pages: ${a.pages}, updated: ${a.updated_at}, session: ${a.session})`,
+    )
+    return result(
+      boundedLines(header, lines, (remaining) => `... and ${remaining} more artifacts`),
+      { artifacts },
+    )
   }
 
   private async delete(caller: Caller, o: Args): Promise<CallToolResult> {
@@ -1792,8 +1920,18 @@ export class ArtifactTools {
       note: record.note,
       size: record.size,
     }))
+    const header = `${artifactId} has ${count(versions.length, 'version', 'versions')}, newest first.`
+    const lines = versions.map(
+      (v) =>
+        `- v${v.version} (${v.created_at}, author: ${v.author}, size: ${v.size} B)${v.note ? `: ${v.note}` : ''}`,
+    )
     return result(
-      `${artifactId} has ${count(versions.length, 'version', 'versions')}, newest first.`,
+      boundedLines(
+        header,
+        lines,
+        (remaining) => `... and ${remaining} more versions`,
+        MAX_VERSIONS_IN_TEXT,
+      ),
       { versions },
     )
   }
@@ -1864,9 +2002,22 @@ export class ArtifactTools {
       })),
     }))
     const open = all.filter((t) => t.resolvedAt === null).length
-    return result(
+    const header =
       `${artifactId} version ${found.version.version} has ${count(open, 'open thread', 'open threads')}` +
-        `${all.length > open ? ` and ${all.length - open} resolved` : ''}.`,
+      `${all.length > open ? ` and ${all.length - open} resolved` : ''}.`
+    const blocks = threads.map((t) => {
+      const anchor = t.element
+        ? `, <${t.element.tag ?? 'element'}>` +
+          `${t.element.offset !== null ? ` @${t.element.offset}` : ''}` +
+          `${t.element.gone ? ' (gone)' : ''}` +
+          `${t.element.text ? ` "${t.element.text.slice(0, 80)}"` : ''}`
+        : ''
+      const head = `- ${t.thread} (${t.resolved ? 'resolved' : 'open'}, ${t.path}${t.page ? `, ${t.page}` : ''}${anchor})`
+      const notes = t.comments.map((c) => `  [${c.author} at ${c.at}] ${c.text}`)
+      return [head, ...notes].join('\n')
+    })
+    return result(
+      boundedLines(header, blocks, (remaining) => `... and ${remaining} more threads`),
       { version: found.version.version, threads },
     )
   }
@@ -1934,16 +2085,18 @@ export class ArtifactTools {
 
   /** The template `o.template` names, or null when it names none; it must be of the type given. */
   private async templateOf(o: Args): Promise<PluginTemplate | null> {
-    if (o.template === undefined || o.template === null) return null
-    const id = typeof o.template === 'string' ? o.template : ''
-    const found = (await this.deps.templates?.list())?.find((template) => template.id === id)
+    if (isBlankOptional(o.template)) return null
+    const found =
+      typeof o.template === 'string'
+        ? (await this.deps.templates?.list())?.find((template) => template.id === o.template)
+        : undefined
     if (!found || !this.types.get(found.type)) {
       throw invalid(
         `There is no template ${JSON.stringify(o.template).slice(0, 100)}; ` +
           'list_artifact_types lists them.',
       )
     }
-    if (o.type !== undefined && o.type !== null && o.type !== found.type) {
+    if (!isBlankOptional(o.type) && o.type !== found.type) {
       throw invalid(`The template ${found.id} makes a ${found.type}; give that as type.`)
     }
     return found
@@ -1995,7 +2148,7 @@ export class ArtifactTools {
       title: page.title,
     }))
     let text = type.guidance
-    if (o.reference !== undefined && o.reference !== null) {
+    if (!isBlankOptional(o.reference)) {
       const reference = typeof o.reference === 'string' ? o.reference : ''
       if (!Object.hasOwn(type.references, reference)) {
         throw invalid(
@@ -2028,10 +2181,10 @@ export class ArtifactTools {
     const template = await this.templateOf(o)
     const name = template ? template.type : this.typeOf(o)
     const input = { title: title(o), note: note(o) }
-    if ((o.files === undefined || o.files === null) && !template) {
+    if ((o.files === undefined || o.files === null || isEmptyArray(o.files)) && !template) {
       throw invalid(`Give files, ${CONTENT_ENTRIES[name]} among them.`)
     }
-    const given = fileSpecs(o, false)
+    const given = fileSpecs(o, false, template !== null)
     let specs: FileSpec[] = given
     if (template) {
       let starters: { path: string; data: Buffer }[]
@@ -2064,13 +2217,91 @@ export class ArtifactTools {
         this.deps.store,
         await this.deps.store.get(id, { project: caller.project }),
       )
+      const projectFile =
+        name === 'document' ? ((await this.deps.documentCreated?.(id)) ?? null) : null
       return result(
         `Created ${id} version ${version} from the ${name} type` +
           `${template ? ` and the template ${template.id} of the plugin ${template.plugin}` : ''}` +
           `${filesText(draft.files)}. Kettu shows it with its viewer; change it with ` +
-          `update_artifact.${placesText(id, places, 'Its places')}`,
-        { id, version, type: name, format: type.format, ...placeFields(id, places) },
+          `update_artifact.${placesText(id, places, 'Its places')}` +
+          (projectFile
+            ? ` Kettu also saved it in the project as ${projectFile}, with its pictures under ` +
+              `images/ beside it, and writes every new version of the artifact there; change ` +
+              `the artifact, not that file.`
+            : ''),
+        {
+          id,
+          version,
+          type: name,
+          format: type.format,
+          ...placeFields(id, places),
+          ...(projectFile ? { project_file: projectFile } : {}),
+        },
       )
     })
+  }
+}
+
+/**
+ * A sheet given as one .csv or .xlsx file instead of its workbook.json: the file converted in its
+ * place, as the type takes its content.
+ */
+async function sheetFromFile(
+  sizes: Map<string, number>,
+  changed: Map<string, Buffer | null>,
+): Promise<void> {
+  const entry = CONTENT_ENTRIES.sheet
+  const given = [...changed].filter(([path, bytes]) => bytes && /\.(?:csv|xlsx)$/i.test(path)) as [
+    string,
+    Buffer,
+  ][]
+  if (given.length === 0 || changed.get(entry)) return
+  if (given.length > 1) {
+    throw invalid(`Give one .csv or .xlsx file for a sheet, not ${given.length}.`)
+  }
+  const [path, bytes] = given[0]!
+  const read = await readSheetFile(path, bytes)
+  if (!read || 'failed' in read) {
+    throw invalid(
+      `${path} could not be read as ${path.toLowerCase().endsWith('.csv') ? 'UTF-8 CSV' : 'an Excel workbook'}.`,
+    )
+  }
+  const data = Buffer.from(read.files[0]!.data)
+  changed.delete(path)
+  sizes.delete(path)
+  changed.set(entry, data)
+  sizes.set(entry, data.length)
+}
+
+/**
+ * A deck given as one .pptx file instead of its slides.json: the file converted in its place, its
+ * pictures added under images/, as the type takes its content.
+ */
+async function slidesFromFile(
+  sizes: Map<string, number>,
+  changed: Map<string, Buffer | null>,
+): Promise<void> {
+  const entry = CONTENT_ENTRIES.slides
+  const given = [...changed].filter(([path, bytes]) => bytes && /\.pptx$/i.test(path)) as [
+    string,
+    Buffer,
+  ][]
+  if (given.length === 0 || changed.get(entry)) return
+  if (given.length > 1) throw invalid(`Give one .pptx file for a deck, not ${given.length}.`)
+  const [path, bytes] = given[0]!
+  const read = await readSlidesFile(path, bytes)
+  if (!read || 'failed' in read) {
+    throw invalid(
+      read && 'failed' in read && read.failed === 'too_large'
+        ? `${path} holds more pictures than a version can.`
+        : `${path} could not be read as a PowerPoint file.`,
+    )
+  }
+  changed.delete(path)
+  sizes.delete(path)
+  for (const file of read.files) {
+    const data = Buffer.from(file.data)
+    changed.set(file.path, data)
+    sizes.set(file.path, data.length)
   }
 }

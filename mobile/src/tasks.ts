@@ -114,6 +114,10 @@ export function blockedText(reason: BlockedReason, agentName: (id: string) => st
       return '没有步骤交棒给它，需要你固定一个 Agent。'
     case 'picking':
       return '它在等前一步选人。'
+    case 'host_offline':
+      return `${reason.host} 现在离线，连上后才能开始。`
+    case 'host_unknown':
+      return `找不到电脑 ${reason.host}，它可能还没配对。`
   }
 }
 

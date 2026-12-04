@@ -374,6 +374,7 @@ export class DeviceNotifications {
         ...(target?.activity?.version === undefined
           ? {}
           : { activityVersion: target.activity.version }),
+        activityKey: Boolean(target?.activity?.key),
       },
       web: push?.web
         ? { endpoint: push.web.endpoint, withdrawn: withdrawn ? [...withdrawn.values()] : [] }
@@ -494,12 +495,14 @@ export class DeviceNotifications {
   }
 
   /**
-   * A job for a browser: an alert goes as Web Push. A withdrawal cannot, since every push shows
-   * something, so its tag is kept for the page to close and sent to it if it is connected.
+   * A job for a browser: an alert goes as Web Push. Discovery approval requests are excluded from
+   * Web Push because only the host computer and paired native mobile apps can approve them. A
+   * withdrawal cannot be silent in browsers, so its tag is kept for the page to close when open.
    */
   private sendWeb(job: PushJob): void {
     // Huli: a turn's Live Activity, as the device's own, is never a browser's either.
     if (job.type === 'activity' || job.type === 'progress') return
+    if (job.subject === DEVICE_REQUEST_SUBJECT) return
     if (!this.options.devices.push(job.deviceId)?.web) return
     const kept = this.withdrawn.get(job.deviceId)
     if (job.type === 'alert') {
@@ -603,8 +606,11 @@ function withoutEmptyActivity(target: NonNullable<DevicePush['target']>): Device
   const update = target.activity?.update
   const progress = target.activity?.progress
   const version = target.activity?.version
+  const key = target.activity?.key
   const { apns } = target
-  if (!start && !update && !progress && version === undefined) return { apns }
+  if (!start && !update && !progress && version === undefined && key === undefined) {
+    return { apns }
+  }
   return {
     apns,
     activity: {
@@ -612,6 +618,7 @@ function withoutEmptyActivity(target: NonNullable<DevicePush['target']>): Device
       ...(update ? { update } : {}),
       ...(progress ? { progress } : {}),
       ...(version === undefined ? {} : { version }),
+      ...(key === undefined ? {} : { key }),
     },
   }
 }

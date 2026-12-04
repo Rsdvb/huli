@@ -1,6 +1,7 @@
 import { rm } from 'node:fs/promises'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { reportedTurns, type ThreadEntry } from '@shared/thread'
+import { isSubagentNotification } from './codex/subagent-notification'
 import { turnRoundOf } from './sessions'
 import { FakeAppServer, FakeRpcError, turn } from './testing/fake-app-server'
 import { startTestHost, type TestHost, type TestPort } from './testing/harness'
@@ -57,17 +58,21 @@ async function busyCaller(): Promise<{ host: TestHost; window: TestPort; callerI
   return { host, window, callerId }
 }
 
-it('drops a queued report once the caller archives the session it reports on', async () => {
+it('drops a pending report on the inter-session channel once the caller archives the session it reports on', async () => {
   const { host, window, callerId } = await busyCaller()
   const startedId = await host.host.sessions.startFromTool(callerId, {
     prompt: 'Check the login page.',
     options: {},
     report: true,
   })
-  await window.until(() => window.thread(callerId).session.queue.some((item) => item.from?.ended))
+  await window.until(() =>
+    host.host.sessions.pendingInterSessionOf(callerId).some((item) => item.from?.ended),
+  )
+  // Inter-session completion reports must never pollute the user-visible composer queue.
+  expect(window.thread(callerId).session.queue).toEqual([])
 
   await host.host.sessions.archiveStarted(startedId, 'Fake Agent')
-  await window.until(() => window.thread(callerId).session.queue.length === 0)
+  await window.until(() => host.host.sessions.pendingInterSessionOf(callerId).length === 0)
 
   await allow(window, callerId)
   await window.untilEntry(callerId, (entry) => entry.kind === 'turn_end')
@@ -87,7 +92,10 @@ it('still reports a turn whose session archives itself when it ends', async () =
   await window.untilStatus(startedId, 'awaiting_permission')
   host.host.sessions.archiveWhenIdle(startedId, 'Fake Agent')
   await allow(window, startedId)
-  await window.until(() => window.thread(callerId).session.queue.some((item) => item.from?.ended))
+  await window.until(() =>
+    host.host.sessions.pendingInterSessionOf(callerId).some((item) => item.from?.ended),
+  )
+  expect(window.thread(callerId).session.queue).toEqual([])
 
   await allow(window, callerId)
   await window.untilEntry(callerId, isReport)
@@ -189,31 +197,27 @@ it('steers a report into the running turn at once, as a report and not the userâ
   expect(window.summary(id)?.status).toBe('running')
 })
 
-it('queues a report for an agent that cannot steer, and joins the reports that wait', async () => {
+it('keeps the reports for an agent that cannot steer off the queue, and joins them as they go', async () => {
   const { host, window, id } = await workingCaller({ FAKE_AGENT_WITHOUT: 'steering' })
+  const pending = () => host.host.sessions.pendingInterSessionOf(id)
   const first = await startChild(host, id, 'Check the tests')
-  await window.until(() => queueOf(window, id).length === 1)
+  await window.until(() => pending().length === 1)
   const second = await startChild(host, id, 'Check the docs')
-  await window.until(() => reportedTurns(queueOf(window, id)[0]?.from).length === 2)
+  const third = await startChild(host, id, 'Check the build')
+  await window.until(() => pending().length === 3)
 
-  const queue = queueOf(window, id)
-  expect(queue).toHaveLength(1)
-  expect(reportedTurns(queue[0]!.from).map((t) => [t.sessionId, t.stopReason])).toEqual([
+  expect(queueOf(window, id)).toEqual([])
+  expect(pending().map((item) => [item.from?.sessionId, item.from?.ended?.stopReason])).toEqual([
     [first, 'end_turn'],
     [second, 'end_turn'],
-  ])
-  const text = queue[0]!.content[0]!.type === 'text' ? queue[0]!.content[0]!.text : ''
-  expect(text.split('\n')).toEqual([
-    `Kettu: the turn (round 1) you asked the Fake agent session ${first} for has ended. Read its reply with get_session.`,
-    `Kettu: the turn (round 1) you asked the Fake agent session ${second} for has ended. Read its reply with get_session.`,
+    [third, 'end_turn'],
   ])
   expect(window.entries(id).some(isReport)).toBe(false)
 
-  // Archiving one of the sessions takes its turn out of the report, which goes on with the other.
+  // Archiving one of the sessions takes its report out; the others wait on.
   await host.host.sessions.archiveStarted(first, 'Fake agent')
-  await window.until(() => reportedTurns(queueOf(window, id)[0]?.from).length === 1)
-  const [left] = queueOf(window, id)
-  expect(left!.from).toEqual({
+  await window.until(() => pending().length === 2)
+  expect(pending()[0]!.from).toEqual({
     sessionId: second,
     title: 'Check the docs',
     ended: {
@@ -225,12 +229,22 @@ it('queues a report for an agent that cannot steer, and joins the reports that w
       pos: 0,
     },
   })
-  expect(left!.content).toEqual([
-    {
-      type: 'text',
-      text: `Kettu: the turn (round 1) you asked the Fake agent session ${second} for has ended. Read its reply with get_session.`,
-    },
-  ])
+
+  // Once the turn ends, the reports that waited together go as one, which tells of each turn.
+  await window.request('sessions.cancel', { sessionId: id })
+  await window.untilStatus(id, 'ready')
+  await window.request('sessions.prompt', {
+    sessionId: id,
+    content: [{ type: 'text', text: 'Go on' }],
+  })
+  await window.untilEntry(id, isReport)
+  const reports = window.entries(id).filter(isReport)
+  expect(reports).toHaveLength(1)
+  expect(reportedTurns(reports[0]!.from).map((turn) => turn.sessionId)).toEqual([second, third])
+  const text = reports[0]!.content[0]!.type === 'text' ? reports[0]!.content[0]!.text : ''
+  expect(text).toContain(`session ${second} for has ended`)
+  expect(text).toContain(`session ${third} for has ended`)
+  expect(pending()).toEqual([])
 })
 
 it('keeps a report where it waits when the turn was ending', async () => {
@@ -245,11 +259,12 @@ it('keeps a report where it waits when the turn was ending', async () => {
   const childId = await startChild(host, id)
 
   await server.until(() => server.sent('turn/steer').length === 1)
-  await window.until(() => queueOf(window, id).length === 2)
-  const queue = queueOf(window, id)
-  // Behind the user's own message, which goes first, as before the steering was tried.
-  expect(queue[0]!.from).toBeUndefined()
-  expect(queue[1]!.from).toMatchObject({ sessionId: childId, ended: { stopReason: 'end_turn' } })
+  const pending = host.host.sessions.pendingInterSessionOf(id)
+  // Apart from the user's own message, which keeps its place in the queue.
+  expect(pending).toHaveLength(1)
+  expect(pending[0]!.from).toMatchObject({ sessionId: childId, ended: { stopReason: 'end_turn' } })
+  expect(queueOf(window, id)).toHaveLength(1)
+  expect(queueOf(window, id)[0]!.from).toBeUndefined()
   expect(steeredTexts(server)[0]).toContain(`session ${childId} for has ended`)
 })
 
@@ -276,9 +291,11 @@ it('skips no question for a report: it waits, and goes into the turn once answer
   let answered: unknown = null
   void asked.answer.then((answer) => (answered = answer))
   const childId = await startChild(host, id)
+  const pending = () => host.host.sessions.pendingInterSessionOf(id)
 
-  await window.until(() => queueOf(window, id).length === 1)
-  expect(queueOf(window, id)[0]!.from).toMatchObject({ sessionId: childId })
+  await window.until(() => pending().length === 1)
+  expect(pending()[0]!.from).toMatchObject({ sessionId: childId })
+  expect(queueOf(window, id)).toEqual([])
   expect(server.sent('turn/steer')).toHaveLength(0)
   expect(answered).toBeNull()
   const ask = window.entries(id).find((entry) => entry.kind === 'tool' && entry.permission)
@@ -293,7 +310,7 @@ it('skips no question for a report: it waits, and goes into the turn once answer
   await server.until(() => server.sent('turn/steer').length === 1)
   expect(steeredTexts(server)[0]).toContain(`session ${childId} for has ended`)
   expect(await asked.answer).not.toEqual({ answers: {} })
-  await window.until(() => queueOf(window, id).length === 0)
+  await window.until(() => pending().length === 0)
   await window.untilEntry(id, isReport)
   expect(window.entries(id).find(isReport)).toMatchObject({ steered: true })
 })
@@ -325,6 +342,49 @@ it('pauses reports at the limit the settings set, and says so once', async () =>
   expect(notices).toHaveLength(1)
   expect(window.entries(callerId).filter(isReport)).toHaveLength(1)
   expect(window.thread(callerId).session.queue).toEqual([])
+})
+
+it('reports whether deliverBotReport queued or dropped a report at the limit or after archiving', async () => {
+  const host = await startTestHost({ startedSessions: { working: 3, daily: 10, reports: 1 } })
+  hosts.push(host)
+  const window = host.connect()
+  const { id: sessionId } = await window.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: host.project,
+  })
+  await window.open(sessionId)
+  await window.untilStatus(sessionId, 'ready')
+
+  const from = {
+    sessionId: 'child-1',
+    title: 'Project work',
+    ended: { agent: 'Ops Bot', stopReason: 'end_turn' as const, completedAt: Date.now() },
+  }
+  await expect(host.host.sessions.deliverBotReport(sessionId, 'First report', from)).resolves.toBe(
+    true,
+  )
+  await window.untilEntry(sessionId, isReport)
+  await window.untilStatus(sessionId, 'ready')
+
+  // Second report crosses the reports=1 limit (posts notice and drops); third stays dropped.
+  await expect(host.host.sessions.deliverBotReport(sessionId, 'Second report', from)).resolves.toBe(
+    false,
+  )
+  await expect(host.host.sessions.deliverBotReport(sessionId, 'Third report', from)).resolves.toBe(
+    false,
+  )
+
+  // Archiving a fresh session also causes deliverBotReport to drop and return false.
+  const { id: archivedId } = await window.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: host.project,
+  })
+  await window.open(archivedId)
+  await window.untilStatus(archivedId, 'ready')
+  await host.host.sessions.archive(archivedId, true)
+  await expect(
+    host.host.sessions.deliverBotReport(archivedId, 'After archive', from),
+  ).resolves.toBe(false)
 })
 
 describe('turnRoundOf', () => {
@@ -430,31 +490,37 @@ it('increments round metadata across follow-up turns with accurate timestamps an
   }
 })
 
-it('preserves exact round metadata from composer queue to thread history', async () => {
+it('preserves exact round metadata from independent inter-session channel to thread history', async () => {
   const { host, window, callerId } = await busyCaller()
   const childId = await host.host.sessions.startFromTool(callerId, {
     prompt: 'Queued round task.',
     options: {},
     report: true,
   })
-  await window.until(() => window.thread(callerId).session.queue.some((item) => item.from?.ended))
+  await window.until(() =>
+    host.host.sessions.pendingInterSessionOf(callerId).some((item) => item.from?.ended),
+  )
+  expect(window.thread(callerId).session.queue).toEqual([])
 
-  const queued = window.thread(callerId).session.queue.find((item) => item.from?.ended)
-  expect(queued?.from?.ended).toBeDefined()
-  expect(queued?.from?.ended?.round).toBe(1)
-  expect(typeof queued?.from?.ended?.completedAt).toBe('number')
-  expect(queued?.from?.ended?.entryId).toBeTruthy()
-  expect(typeof queued?.from?.ended?.pos).toBe('number')
+  const pending = host.host.sessions
+    .pendingInterSessionOf(callerId)
+    .find((item) => item.from?.ended)
+  expect(pending?.from?.ended).toBeDefined()
+  expect(pending?.from?.ended?.round).toBe(1)
+  expect(typeof pending?.from?.ended?.completedAt).toBe('number')
+  expect(pending?.from?.ended?.entryId).toBeTruthy()
+  expect(typeof pending?.from?.ended?.pos).toBe('number')
 
-  const queuedEnded = { ...queued!.from!.ended! }
+  const pendingEnded = { ...pending!.from!.ended! }
   await allow(window, callerId)
   await window.untilEntry(callerId, isReport)
 
   const delivered = window
     .entries(callerId)
     .find((entry): entry is Extract<ThreadEntry, { kind: 'user' }> => isReport(entry))
-  expect(delivered?.from?.ended).toEqual(queuedEnded)
+  expect(delivered?.from?.ended).toEqual(pendingEnded)
   expect(delivered?.from?.sessionId).toBe(childId)
+  expect(host.host.sessions.pendingInterSessionOf(callerId)).toEqual([])
 })
 
 it('keeps incrementing child session round numbers accurately after host restart', async () => {
@@ -511,4 +577,316 @@ it('keeps incrementing child session round numbers accurately after host restart
   expect(reports[1]!.from!.ended!.completedAt!).toBeGreaterThanOrEqual(
     reports[0]!.from!.ended!.completedAt!,
   )
+})
+
+it('coalesces multiple concurrent child completion reports into a single turn instead of N serial turns', async () => {
+  const { host, window, callerId } = await busyCaller()
+  const childIds = await Promise.all([
+    host.host.sessions.startFromTool(callerId, { prompt: 'Task A.', options: {}, report: true }),
+    host.host.sessions.startFromTool(callerId, { prompt: 'Task B.', options: {}, report: true }),
+    host.host.sessions.startFromTool(callerId, { prompt: 'Task C.', options: {}, report: true }),
+    host.host.sessions.startFromTool(callerId, { prompt: 'Task D.', options: {}, report: true }),
+  ])
+
+  await window.until(() => host.host.sessions.pendingInterSessionOf(callerId).length === 4)
+  // None of the 4 child reports appear in the user composer queue.
+  expect(window.thread(callerId).session.queue).toEqual([])
+
+  await allow(window, callerId)
+  // Huli: reports that go together are one entry, which tells of each turn.
+  const reported = () =>
+    window
+      .entries(callerId)
+      .filter(isReport)
+      .flatMap((entry) => reportedTurns(entry.from))
+  await window.until(() => reported().length === 4)
+  await window.untilStatus(callerId, 'ready')
+
+  const turns = reported()
+  expect(turns).toHaveLength(4)
+  expect(new Set(turns.map((turn) => turn.sessionId))).toEqual(new Set(childIds))
+  for (const turn of turns) {
+    expect(turn.round).toBe(1)
+    expect(turn.entryId).toBeTruthy()
+  }
+
+  // All 4 coalesced reports ran inside either the active turn (via live steering, 1 turn_end)
+  // or a single follow-up turn (2 turn_ends), never 4 separate serial turns (5 turn_ends).
+  const turnEnds = window.entries(callerId).filter((entry) => entry.kind === 'turn_end')
+  expect(turnEnds.length).toBeLessThanOrEqual(2)
+  expect(host.host.sessions.pendingInterSessionOf(callerId)).toEqual([])
+})
+
+it('keeps child reports isolated from user composer queue and unaffected by queuePaused', async () => {
+  const { host, window, callerId } = await busyCaller()
+  // User manually queues their own follow-up message while the caller is held on permission.
+  await window.request('sessions.queue', {
+    sessionId: callerId,
+    content: [{ type: 'text', text: 'My own queued user message' }],
+  })
+  await window.until(() => window.thread(callerId).session.queue.length === 1)
+
+  // User cancels the current turn so the user queue becomes paused (`queuePaused: true`).
+  await window.request('sessions.cancel', { sessionId: callerId })
+  await window.until(
+    () =>
+      window.thread(callerId).session.status === 'ready' &&
+      window.thread(callerId).session.queuePaused,
+  )
+  expect(window.thread(callerId).session.queue).toHaveLength(1)
+
+  // A child session finishes now: its report must bypass the paused user queue without overwriting it.
+  const childId = await host.host.sessions.startFromTool(callerId, {
+    prompt: 'Independent background child.',
+    options: {},
+    report: true,
+  })
+  await window.until(() =>
+    window
+      .entries(callerId)
+      .some(
+        (entry) => entry.kind === 'user' && isReport(entry) && entry.from?.sessionId === childId,
+      ),
+  )
+  await window.untilStatus(callerId, 'ready')
+
+  // The user's own queued message remains untouched and paused in the composer queue.
+  expect(window.thread(callerId).session.queue).toHaveLength(1)
+  expect(window.thread(callerId).session.queue[0]?.from).toBeUndefined()
+  expect(window.thread(callerId).session.queuePaused).toBe(true)
+})
+
+it('persists pending inter-session reports across host restarts', async () => {
+  const dir = await tempFolder('kettu-pending-inter-session-')
+  tempDirs.push(dir)
+
+  const first = await startTestHost({ userDataPath: dir })
+  hosts.push(first)
+  const w1 = first.connect()
+  const { id: callerId } = await w1.request('sessions.create', {
+    agentId: 'fake-agent',
+    projectPath: first.project,
+  })
+  await w1.open(callerId)
+  await w1.untilStatus(callerId, 'ready')
+  await w1.request('sessions.prompt', {
+    sessionId: callerId,
+    content: [{ type: 'text', text: '/permission' }],
+  })
+  await w1.untilStatus(callerId, 'awaiting_permission')
+
+  const childId = await first.host.sessions.startFromTool(callerId, {
+    prompt: 'Pending across restart.',
+    options: {},
+    report: true,
+  })
+  await w1.until(() =>
+    first.host.sessions
+      .pendingInterSessionOf(callerId)
+      .some((item) => item.from?.sessionId === childId),
+  )
+  expect(w1.thread(callerId).session.queue).toEqual([])
+
+  hosts.pop()
+  await first.stop()
+
+  const second = await startTestHost({ userDataPath: dir })
+  hosts.push(second)
+  const pending = second.host.sessions.pendingInterSessionOf(callerId)
+  expect(pending).toHaveLength(1)
+  expect(pending[0]?.from?.sessionId).toBe(childId)
+  expect(pending[0]?.from?.ended?.round).toBe(1)
+})
+
+it('wraps Codex inter-session reports and sendFromTool turns/steers in subagent_notification without leaking tags to UI entries', async () => {
+  const server = new FakeAppServer()
+  const started: { threadId: string; turnId: string; text: string }[] = []
+  const steered: { threadId: string; expectedTurnId: string; text: string }[] = []
+  server.on('turn/start', (params, self) => {
+    const turnId = self.nextTurnId()
+    const text = (params.input as { text?: string }[])[0]?.text ?? ''
+    started.push({ threadId: params.threadId as string, turnId, text })
+    return { turn: turn(turnId) }
+  })
+  server.on('turn/steer', (params) => {
+    const text = (params.input as { text?: string }[])[0]?.text ?? ''
+    steered.push({
+      threadId: params.threadId as string,
+      expectedTurnId: params.expectedTurnId as string,
+      text,
+    })
+    return {}
+  })
+
+  const host = await startTestHost({ fakeAppServer: server })
+  hosts.push(host)
+  const window = host.connect()
+
+  const { id: callerId } = await window.request('sessions.create', {
+    agentId: 'codex',
+    projectPath: host.project,
+  })
+  await window.open(callerId)
+  await window.untilStatus(callerId, 'ready')
+  const callerThreadId = window.thread(callerId).session.acpSessionId
+
+  // 1. Human prompt on Codex caller: must NOT be wrapped.
+  await window.request('sessions.prompt', {
+    sessionId: callerId,
+    content: [{ type: 'text', text: 'Coordinate a Codex worker' }],
+  })
+  const callerStarts = () => started.filter((entry) => entry.threadId === callerThreadId)
+  await vi.waitFor(() => expect(callerStarts()).toHaveLength(1))
+  const callerTurn1 = callerStarts()[0]!
+  expect(callerTurn1.text).toBe('Coordinate a Codex worker')
+  expect(isSubagentNotification(callerTurn1.text)).toBe(false)
+  server.notify('turn/started', {
+    threadId: callerTurn1.threadId,
+    turn: turn(callerTurn1.turnId),
+  })
+
+  // 2. Child session initial task prompt: stays unwrapped as the child's root task boundary.
+  const childId = await host.host.sessions.startFromTool(callerId, {
+    prompt: 'Analyze the bug',
+    options: {},
+    report: true,
+  })
+  await window.open(childId)
+  await vi.waitFor(() => expect(window.thread(childId).session.acpSessionId).not.toBe(''))
+  const childThreadId = window.thread(childId).session.acpSessionId
+  const childStarts = () => started.filter((entry) => entry.threadId === childThreadId)
+  await vi.waitFor(() => expect(childStarts()).toHaveLength(1))
+  const childTurn1 = childStarts()[0]!
+  expect(childTurn1.text).toBe('Analyze the bug')
+  expect(isSubagentNotification(childTurn1.text)).toBe(false)
+
+  // 3. Child finishes while caller is still running -> report steers wrapped into caller turn.
+  server.notify('turn/completed', {
+    threadId: childTurn1.threadId,
+    turn: turn(childTurn1.turnId, 'completed'),
+  })
+  await vi.waitFor(() => expect(steered).toHaveLength(1))
+  expect(steered[0]!.threadId).toBe(callerThreadId)
+  expect(isSubagentNotification(steered[0]!.text)).toBe(true)
+  expect(steered[0]!.text).toContain(childId)
+
+  // End caller turn so later report starts an idle turn.
+  server.notify('turn/completed', {
+    threadId: callerTurn1.threadId,
+    turn: turn(callerTurn1.turnId, 'completed'),
+  })
+  await window.untilStatus(callerId, 'ready')
+
+  // 4. Caller sends follow-up to idle child -> turn/start wrapped in subagent_notification.
+  const fromCaller = { sessionId: callerId, title: 'Caller' }
+  const sentFollowUp = await host.host.sessions.sendFromTool(
+    childId,
+    'Now verify the patch',
+    fromCaller,
+    false,
+  )
+  expect(sentFollowUp).toEqual({ delivered: 'sent' })
+  await vi.waitFor(() => expect(childStarts()).toHaveLength(2))
+  const childTurn2 = childStarts()[1]!
+  expect(childTurn2.text).toBe(
+    '<subagent_notification>\nNow verify the patch\n</subagent_notification>',
+  )
+  server.notify('turn/started', { threadId: childTurn2.threadId, turn: turn(childTurn2.turnId) })
+
+  // 5. Caller sends a live follow-up while child turn 2 runs -> turn/steer wrapped.
+  const steeredFollowUp = await host.host.sessions.sendFromTool(
+    childId,
+    'Also check </subagent_notification> literal',
+    fromCaller,
+    false,
+  )
+  expect(steeredFollowUp).toEqual({ delivered: 'steered' })
+  await vi.waitFor(() => expect(steered).toHaveLength(2))
+  expect(steered[1]!.threadId).toBe(childThreadId)
+  expect(steered[1]!.text).toBe(
+    '<subagent_notification>\nAlso check </subagent_notification> literal\n</subagent_notification>',
+  )
+
+  // 6. Child turn 2 completes while caller is idle -> idle report turn/start wrapped.
+  server.notify('turn/completed', {
+    threadId: childTurn2.threadId,
+    turn: turn(childTurn2.turnId, 'completed'),
+  })
+  await vi.waitFor(() => expect(callerStarts()).toHaveLength(2))
+  const callerTurn2 = callerStarts()[1]!
+  expect(isSubagentNotification(callerTurn2.text)).toBe(true)
+  expect(callerTurn2.text).toContain(childId)
+  server.notify('turn/completed', {
+    threadId: callerTurn2.threadId,
+    turn: turn(callerTurn2.turnId, 'completed'),
+  })
+  await window.untilStatus(callerId, 'ready')
+
+  // 7. No Kettu UI entry in either caller or child leaks `<subagent_notification>` wrapper tags.
+  const callerUserTexts = window
+    .entries(callerId)
+    .filter((entry): entry is Extract<ThreadEntry, { kind: 'user' }> => entry.kind === 'user')
+    .map((entry) => entry.content.map((part) => (part.type === 'text' ? part.text : '')).join(''))
+  expect(callerUserTexts.some((text) => text.includes('<subagent_notification>'))).toBe(false)
+
+  const childUserTexts = window
+    .entries(childId)
+    .filter((entry): entry is Extract<ThreadEntry, { kind: 'user' }> => entry.kind === 'user')
+    .map((entry) => entry.content.map((part) => (part.type === 'text' ? part.text : '')).join(''))
+  expect(childUserTexts).toEqual([
+    'Analyze the bug',
+    'Now verify the patch',
+    'Also check </subagent_notification> literal',
+  ])
+})
+
+it('drops an already-queued child report in pendingInterSession when stop_session runs before caller finishes (#3953)', async () => {
+  const { host, window, callerId } = await busyCaller()
+  const startedId = await host.host.sessions.startFromTool(callerId, {
+    prompt: 'Investigate module A.',
+    options: {},
+    report: true,
+  })
+  await window.until(() =>
+    host.host.sessions.pendingInterSessionOf(callerId).some((item) => item.from?.ended),
+  )
+
+  // Caller stops the child after its turn ended while the report is still buffered in pendingInterSession.
+  const outcome = await host.host.sessions.stopFromTool(startedId, true)
+  expect(outcome.alreadyIdle).toBe(true)
+  expect(host.host.sessions.pendingInterSessionOf(callerId)).toEqual([])
+
+  await allow(window, callerId)
+  await window.untilEntry(callerId, (entry) => entry.kind === 'turn_end')
+  await window.untilStatus(callerId, 'ready')
+  await new Promise((resolve) => setTimeout(resolve, 60))
+
+  expect(window.entries(callerId).filter(isReport)).toEqual([])
+  expect(host.host.sessions.pendingInterSessionOf(callerId)).toEqual([])
+})
+
+it('records explicit cancelled lastTurn and suppresses reports when stop_session stops a running child (#3953)', async () => {
+  const { host, window, callerId } = await busyCaller()
+  const childId = await host.host.sessions.startFromTool(callerId, {
+    prompt: '/permission',
+    options: {},
+    report: true,
+  })
+  await window.open(childId)
+  await window.untilStatus(childId, 'awaiting_permission')
+
+  const outcome = await host.host.sessions.stopFromTool(childId, true)
+  expect(outcome.stoppedTurn).toBe(true)
+  await window.untilStatus(childId, 'ready')
+
+  const summary = host.host.sessions.summary(childId)
+  expect(summary.lastTurn?.reason).toBe('cancelled')
+
+  await allow(window, callerId)
+  await window.untilEntry(callerId, (entry) => entry.kind === 'turn_end')
+  await window.untilStatus(callerId, 'ready')
+  await new Promise((resolve) => setTimeout(resolve, 60))
+
+  expect(window.entries(callerId).filter(isReport)).toEqual([])
+  expect(host.host.sessions.pendingInterSessionOf(callerId)).toEqual([])
 })

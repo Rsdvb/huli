@@ -49,12 +49,14 @@
     "ready": "Ready to deliver",
     "you": "Needs you",
     "running": "Running",
+    "waiting": "Waiting",
     "stopped": "Stopped"
   },
   "stateNotes": {
     "ready": "Finished, and you have not looked yet",
     "you": "Waiting for your answer",
     "running": "",
+    "waiting": "Waiting on background tasks",
     "stopped": "Failed or stuck"
   },
   "columns": {
@@ -69,6 +71,8 @@
     "requests_other": "{{count}} requests are waiting for your answer",
     "failed": "The last turn failed",
     "working": "Working",
+    "waiting": "Waiting on {{work}}",
+    "waitingBackground": "Waiting on background tasks",
     "finished": "Finished"
   },
   "timeline": {
@@ -88,6 +92,6 @@
   },
   "empty": {
     "title": "All quiet",
-    "text": "Tasks and sessions show here while they run, wait for you, stop, or finish with something you have not seen."
+    "text": "Tasks and sessions show here while they run, wait on background tasks, need you, stop, or finish with something you have not seen."
   }
 }

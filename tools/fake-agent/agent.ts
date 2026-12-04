@@ -37,6 +37,7 @@ import { managerRoute, withoutBlocks } from './manager.ts'
 import { boardOf, KITE_TASKS } from './processes.ts'
 import { SCENARIO_RUNNERS, compact, syntheticAttachments, syntheticHistory } from './scenarios.ts'
 import { isReportDraftPrompt, reportDraft } from './report-draft.ts'
+import { isSideQuestionPrompt, sideQuestion } from './side-question.ts'
 import { isTitlesPrompt, titles } from './titles.ts'
 import { isReviewPrompt, review } from './review.ts'
 import type { FakeSessionState, Turn } from './turn.ts'
@@ -291,15 +292,20 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
           }
         : { kind: 'none', label: 'Not logged in' }
 
+  // A gateway signs in with no account: `auth/status` names none, so its answer, which may come
+  // after the pushes, never takes the gateway's place.
+  const signedInAccounts = (): { label: string; email: string; active: boolean }[] =>
+    signedIn && env.FAKE_AGENT_GATEWAY !== '1'
+      ? [{ label: 'Fake Pro', email: 'developer@example.com', active: true }]
+      : []
+
   const pushAuthStatus = (): void => {
     const client = connection?.client
     if (!client || without.has('auth')) return
     void client
       .notify(methods.client.auth.statusUpdate, {
         state: signedIn ? 'authenticated' : 'unauthenticated',
-        accounts: signedIn
-          ? [{ label: 'Fake Pro', email: 'developer@example.com', active: true }]
-          : [],
+        accounts: signedInAccounts(),
       })
       .catch(() => {})
     void client.notify('_auth/status_update', { authStatus: authStatus() }).catch(() => {})
@@ -810,9 +816,7 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
         signedIn || (env.FAKE_AGENT_ENV_VAR && env[env.FAKE_AGENT_ENV_VAR])
           ? 'authenticated'
           : 'unauthenticated',
-      accounts: signedIn
-        ? [{ label: 'Fake Pro', email: 'developer@example.com', active: true }]
-        : [],
+      accounts: signedInAccounts(),
     }))
     .onRequest(methods.agent.authenticate, async (ctx) => {
       if (ctx.params.methodId === 'fake-page-login') {
@@ -1206,7 +1210,8 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
         if (
           titlesMode === 'default' &&
           session.title === null &&
-          choice.scenario !== 'auth-required'
+          choice.scenario !== 'auth-required' &&
+          !isSideQuestionPrompt(text)
         ) {
           session.title =
             choice.text.split('\n')[0]!.slice(0, 50) ||
@@ -1224,9 +1229,11 @@ export function createFakeAgent(options: FakeAgentOptions = {}): AgentApp {
             ? reportDraft
             : isReviewPrompt(text)
               ? review
-              : choice.scenario === 'compact'
-                ? compact
-                : SCENARIO_RUNNERS[choice.scenario]
+              : isSideQuestionPrompt(text)
+                ? sideQuestion
+                : choice.scenario === 'compact'
+                  ? compact
+                  : SCENARIO_RUNNERS[choice.scenario]
         let stopReason: StopReason = 'end_turn'
         try {
           stopReason = await run(turn)

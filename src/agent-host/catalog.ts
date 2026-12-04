@@ -69,7 +69,8 @@ import { VTCODE } from './agents/vtcode'
 import { listArchiveInstalls, programPath, type InstalledArchive } from './archive-install'
 import type { BinaryInstalls } from './binary-install'
 import type { AdapterLookup } from './codex-binary'
-import { findCommand, needsShell, type Env } from './find-command'
+import { isDesktopAppBinary } from './desktop-app-binary'
+import { findCommand, findCommands, needsShell, type Env } from './find-command'
 import { inNpmRange, usable, type HarnessRule } from './harness-manifest'
 import { t, type HostKey } from './i18n'
 import {
@@ -224,6 +225,12 @@ export interface AgentDefinition {
    * lists it only its core tools and a gateway that runs the rest.
    */
   toolGateway?: boolean
+  /**
+   * Declares MCP tools to its model only as it needs them, so Kettu's server lists it all of its
+   * tools. Any other agent without `toolGateway` declares every tool it is given, and gets all but
+   * those that act only when the user asks, with a gateway to those.
+   */
+  defersMcpTools?: boolean
   /** How Kettu can install the harness's program for the user, by its vendor's routes. */
   installs?: BinaryInstalls
   /** The user's own CLI that runs: the SDK's for Claude Code, the program itself for Codex. */
@@ -482,6 +489,8 @@ export interface LaunchSpec {
   /** True only for a resolved `.cmd` or `.bat` on Windows. */
   shell: boolean
   display: CommandWords
+  /** The resolved binary executable when `command` is the runtime hosting the session router. */
+  program?: string
   /** The user's own CLI this launch passes to the SDK, or runs itself. */
   cli?: string
   /** The version of Kettu's own install it runs: a package, a release archive or a uvx package. */
@@ -606,6 +615,19 @@ export type Detection =
     }
 
 /**
+ * The actual executable for a binary harness, avoiding the Node/Electron runtime that hosts the
+ * per-session router.
+ */
+export function binaryProgramOf(def: AgentDefinition, detection: Detection | null): string | null {
+  if (!detection) return null
+  if (detection.cli) return detection.cli.path
+  if (def.launch.kind !== 'binary' || detection.state !== 'available' || !detection.spec) {
+    return null
+  }
+  return detection.spec.program ?? detection.spec.command
+}
+
+/**
  * Whether detection found the user's own program: their CLI, or a binary outside `kettuDir`, where
  * Kettu keeps the programs it installs. One that is found but cannot run, such as a CLI too old or
  * a package harness's program at a version Kettu does not run, counts.
@@ -617,7 +639,7 @@ export function userProgramFound(
 ): boolean {
   if (detection.cli || detection.unused) return true
   if (detection.state !== 'available') return false
-  const command = def.launch.kind === 'binary' ? detection.spec?.command : undefined
+  const command = binaryProgramOf(def, detection)
   if (!command) return false
   const relative = path.relative(kettuDir, command)
   return relative === '' || relative.startsWith('..') || path.isAbsolute(relative)
@@ -694,6 +716,8 @@ export interface DetectContext {
   /** The session router every per-session agent launches through; null in a test without one. */
   sessionRouterPath?: string | null
   isExecutable(file: string): Promise<boolean>
+  /** Identifies desktop GUI app binaries without spawning them; defaults to static file checks. */
+  isDesktopApp?(file: string): Promise<boolean>
   isFile?(file: string): Promise<boolean>
   realpath?(file: string): Promise<string>
   installed?(agentId: AgentId, packageName: string): Promise<InstalledAdapter[]>
@@ -772,6 +796,7 @@ function routedDetection(
       env: { ...runtime.env, ...env },
       shell: false,
       display: { ...display, env },
+      program,
     },
     adapter: null,
   }
@@ -943,18 +968,45 @@ function ownProgramDetection(
   def: AgentDefinition,
   launch: Extract<LaunchKind, { kind: 'package' | 'uvx' }>,
   found: FoundCli,
-  platform: Platform,
+  ctx: Pick<DetectContext, 'platform' | 'nodeRuntime' | 'sessionRouterPath'>,
 ): Detection {
   const command = found.runner ?? found.installed.path
   const args = [...(found.runner ? [found.installed.path] : []), ...(launch.args ?? [])]
   const env = { ...chosenEnv(def), ...found.env }
+  if (launch.kind === 'package' && launch.perSession) {
+    // A per-session package harness runs through the router without --folder-per-session so each
+    // session gets an isolated process while staying in the host's home directory.
+    if (!ctx.sessionRouterPath) {
+      const why = t('detect.why.noRouter')
+      return {
+        state: 'not-installed',
+        detail: t('detect.noRouter', { agent: def.name }),
+        reason: { kind: 'cannot-run', why },
+        cli: found.installed,
+      }
+    }
+    const runtime = ctx.nodeRuntime
+    return {
+      state: 'available',
+      spec: {
+        command: runtime.command,
+        args: [ctx.sessionRouterPath, command, ...args],
+        env: { ...runtime.env, ...env },
+        shell: false,
+        display: { command, args, env },
+        program: found.installed.path,
+      },
+      adapter: null,
+      cli: found.installed,
+    }
+  }
   return {
     state: 'available',
     spec: {
       command,
       args,
       env,
-      shell: needsShell(command, platform),
+      shell: needsShell(command, ctx.platform),
       display: { command, args, env },
     },
     adapter: null,
@@ -996,7 +1048,7 @@ async function userPackageProgram(
   if (!found) return null
   const unused = why(found)
   if (unused) return { unused: { installed: found.installed, why: unused } }
-  return { detection: ownProgramDetection(def, launch, found, ctx.platform) }
+  return { detection: ownProgramDetection(def, launch, found, ctx) }
 }
 
 type Unavailable = Exclude<Detection, { state: 'available' }>
@@ -1007,6 +1059,30 @@ function chosenUnusable(def: AgentDefinition, chosen: string): Unavailable {
     state: 'not-installed',
     detail: t('detect.programUnusable', { agent: def.name, path: chosen }),
     reason: { kind: 'cannot-run', why: t('detect.why.chosenUnusable', { path: chosen }) },
+  }
+}
+
+/** Whether `file` is a desktop GUI application binary rather than a CLI executable. */
+function isDesktopApp(file: string, ctx: DetectContext): Promise<boolean> {
+  return ctx.isDesktopApp ? ctx.isDesktopApp(file) : isDesktopAppBinary(file, ctx.platform)
+}
+
+/** The program picked in Settings or found on PATH is a desktop GUI app, not a CLI binary. */
+function chosenDesktopApp(def: AgentDefinition, chosen: string): Unavailable {
+  const command =
+    def.cli?.command ??
+    (def.launch.kind === 'binary' || def.launch.kind === 'package' ? def.launch.command : null)
+  return {
+    state: 'not-installed',
+    detail: command
+      ? t('detect.programDesktopAppCommand', { agent: def.name, path: chosen, command })
+      : t('detect.programDesktopApp', { agent: def.name, path: chosen }),
+    reason: {
+      kind: 'cannot-run',
+      why: command
+        ? t('detect.why.desktopAppCommand', { path: chosen, command })
+        : t('detect.why.desktopApp', { path: chosen }),
+    },
   }
 }
 
@@ -1063,11 +1139,12 @@ export async function detectAgent(def: AgentDefinition, ctx: DetectContext): Pro
   const chosen = ctx.binaryOverride
   if (chosen && (launch.kind === 'package' || launch.kind === 'uvx')) {
     if (!(await ctx.isExecutable(chosen))) return chosenUnusable(def, chosen)
+    if (await isDesktopApp(chosen, ctx)) return chosenDesktopApp(def, chosen)
     if (!def.cli) {
       const asked = ctx.probeCli ? await ctx.probeCli(chosen, ctx.env) : null
       const version = asked && 'version' in asked ? asked.version : null
       const installed = { path: chosen, version, variable: null, problem: null }
-      return ownProgramDetection(def, launch, { installed, env: {} }, ctx.platform)
+      return ownProgramDetection(def, launch, { installed, env: {} }, ctx)
     }
   }
   if (launch.kind === 'package' && launch.command && !def.cli) {
@@ -1253,18 +1330,40 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
         if (!(await ctx.isExecutable(ctx.binaryOverride))) {
           return chosenUnusable(def, ctx.binaryOverride)
         }
-        if (launch.perSession && ctx.sessionRouterPath) {
-          return routedDetection(ctx.binaryOverride, launch, ctx, display, env)
+        if (await isDesktopApp(ctx.binaryOverride, ctx)) {
+          return chosenDesktopApp(def, ctx.binaryOverride)
         }
-        return binaryDetection(ctx.binaryOverride, launch.args, ctx.platform, display, env)
+        // Probe the chosen executable with `--version` so Settings and update checks see its real
+        // version even when launched through the per-session router.
+        let cli: InstalledCli | undefined
+        if (ctx.probeCli) {
+          const asked = await ctx.probeCli(ctx.binaryOverride, ctx.env)
+          const version = 'version' in asked ? asked.version : null
+          cli = { path: ctx.binaryOverride, version, variable: null, problem: null }
+        }
+        const detected =
+          launch.perSession && ctx.sessionRouterPath
+            ? routedDetection(ctx.binaryOverride, launch, ctx, display, env)
+            : binaryDetection(ctx.binaryOverride, launch.args, ctx.platform, display, env)
+        return cli ? { ...detected, cli } : detected
       }
-      const program = await findCommand(launch.command, ctx)
+      let program: string | null = null
+      let desktopMatch: string | null = null
+      for await (const candidate of findCommands(launch.command, ctx)) {
+        if (await isDesktopApp(candidate, ctx)) {
+          desktopMatch ??= candidate
+          continue
+        }
+        program = candidate
+        break
+      }
       if (program) {
         if (launch.perSession && ctx.sessionRouterPath) {
           return routedDetection(program, launch, ctx, display, env)
         }
         return binaryDetection(program, launch.args, ctx.platform, display, env)
       }
+      if (desktopMatch) return chosenDesktopApp(def, desktopMatch)
       // The user's own copy wins, so their sign-in and configuration stay; without one,
       // Kettu's archive install runs: the version wanted, else the one that ran before.
       if (def.installs?.archive && choice) {
@@ -1318,15 +1417,22 @@ async function detectInstall(def: AgentDefinition, ctx: DetectContext): Promise<
           }
         }
       }
-      // uv keeps what it fetched, so the version recorded runs, else the one that ran before;
-      // with neither, the wanted one, which uvx fetches as it starts.
+      // uv keeps what it fetched; only a version Kettu installed or previously ran counts as
+      // installed, so having uv on PATH never marks uvx harnesses as installed by default.
       const fetched = await (ctx.uvxVersion ?? ((id) => readUvxVersion(ctx.adaptersDir, id)))(
         def.id,
       )
       const known = [fetched, choice.ran].flatMap((v, at) =>
         v ? [{ version: v, installedAt: -at }] : [],
       )
-      const version = orderInstalls(known, choice).runs[0]?.version ?? choice.wanted
+      const version = orderInstalls(known, choice).runs[0]?.version ?? null
+      if (!version) {
+        return {
+          state: 'not-installed',
+          detail: t('detect.uvxNotInstalled', { agent: def.name }),
+          reason: { kind: 'not-installed' },
+        }
+      }
       const args = [`${launch.package}==${version}`, ...launch.args]
       return {
         state: 'available',

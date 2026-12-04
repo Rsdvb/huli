@@ -8,13 +8,22 @@ import {
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Trans, useTranslation } from 'react-i18next'
-import { reportedTurns, type FromSession, type ReportedTurn, type StopReason } from '@shared/thread'
+import type { BotAvatar as BotAvatarSpec } from '@shared/bots'
+import {
+  reportedTurns,
+  type FromBot,
+  type FromSession,
+  type ReportedTurn,
+  type StopReason,
+} from '@shared/thread'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BrandIcon } from '@renderer/components/brand'
 import { useClock } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { useBotsStore } from '@renderer/stores/bots'
 import { hostOfSession } from '@renderer/stores/sessions'
-import { openSession } from '@renderer/stores/view'
+import { openBot, openSession } from '@renderer/stores/view'
 import { reportState, type ReportState } from './helpers'
 import {
   openSessionReport,
@@ -33,7 +42,9 @@ const dayStart = (now: number): number => new Date(now).setHours(0, 0, 0, 0)
 export function FromSessionCard({ from, children }: { from: FromSession; children: ReactNode }) {
   const { t } = useTranslation('session')
   const sender = useSender(from.sessionId)
+  if (from.bot) return <FromBotCard bot={from.bot}>{children}</FromBotCard>
   const title = sender?.title ?? from.title
+  const displayTitle = from.hostName ? `${from.hostName} · ${title}` : title
   return (
     <figure className="ks-from">
       <figcaption className="ks-from__head">
@@ -46,10 +57,46 @@ export function FromSessionCard({ from, children }: { from: FromSession; childre
             className="min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline"
             onClick={() => openSession(sender.id, sender.projectPath)}
           >
-            {title}
+            {displayTitle}
           </button>
         ) : (
-          <span className="min-w-0 truncate">{title}</span>
+          <span className="min-w-0 truncate">{displayTitle}</span>
+        )}
+        <HugeiconsIcon
+          icon={ArrowTurnBackwardIcon}
+          strokeWidth={1.9}
+          aria-hidden
+          className="size-3 shrink-0"
+        />
+      </figcaption>
+      {children}
+    </figure>
+  )
+}
+
+/**
+ * A message a Bot wrote into one of the user's own sessions: the same quoted card, headed by the
+ * Bot's avatar and name, which opens the Bot when it lives on a host shown here.
+ */
+export function FromBotCard({ bot, children }: { bot: FromBot; children: ReactNode }) {
+  const known = useBotsStore((s) => s.byId[bot.id])
+  const name = known?.name ?? bot.name
+  const avatar: BotAvatarSpec = known?.avatar ??
+    bot.avatar ?? { kind: 'monogram', text: [...(name.trim() || 'B')][0]!, palette: 'slate' }
+  return (
+    <figure className="ks-from">
+      <figcaption className="ks-from__head">
+        <BotAvatar avatar={avatar} name={name} botId={bot.id} size={14} />
+        {known ? (
+          <button
+            type="button"
+            className="min-w-0 truncate rounded-sm outline-none hover:text-foreground hover:underline focus-visible:text-foreground focus-visible:underline"
+            onClick={() => openBot(bot.id)}
+          >
+            {name}
+          </button>
+        ) : (
+          <span className="min-w-0 truncate">{name}</span>
         )}
         <HugeiconsIcon
           icon={ArrowTurnBackwardIcon}
@@ -105,7 +152,8 @@ export function ReportLine({
   const many = turns.length > 1
   const state = many ? worstState(turns) : reportState(first.stopReason)
   const title = sender?.title ?? first.title
-  const display = sessionReportDisplay(first, title, today)
+  const displayTitle = from.hostName ? `${from.hostName} · ${title}` : title
+  const display = sessionReportDisplay(first, displayTitle, today)
   return (
     <div className={cn('flex flex-col', className)} data-selectable="">
       <div className="flex min-h-6 min-w-0 items-center gap-2 text-ui text-muted-foreground">
@@ -117,7 +165,7 @@ export function ReportLine({
             <Trans
               t={t}
               i18nKey={`sessionReport.line.${state}`}
-              values={{ title }}
+              values={{ title: displayTitle }}
               components={{
                 title: <SessionLink sender={sender} turn={first} label={display.openLabel} />,
               }}
@@ -134,7 +182,11 @@ export function ReportLine({
       {many && (
         <ul className="flex flex-col pl-5.5">
           {turns.map((turn, index) => (
-            <ReportedRow key={`${turn.sessionId}:${turn.round ?? index}`} turn={turn} />
+            <ReportedRow
+              key={`${turn.sessionId}:${turn.round ?? index}`}
+              turn={turn}
+              hostName={from.hostName}
+            />
           ))}
         </ul>
       )}
@@ -147,12 +199,14 @@ export function ReportLine({
  * One session of a report of several: how its turn ended, and its title, which opens it at the
  * round it reports.
  */
-function ReportedRow({ turn }: { turn: ReportedTurn }) {
+function ReportedRow({ turn, hostName }: { turn: ReportedTurn; hostName?: string | undefined }) {
   const { t } = useTranslation('session')
   const sender = useSender(turn.sessionId)
   const today = useClock(dayStart)
   const state = reportState(turn.stopReason)
-  const title = sender?.title ?? turn.title
+  const title = hostName
+    ? `${hostName} · ${sender?.title ?? turn.title}`
+    : (sender?.title ?? turn.title)
   const display = sessionReportDisplay(turn, title, today)
   return (
     <li className="flex min-h-6 min-w-0 items-center gap-2 text-ui text-muted-foreground">

@@ -9,6 +9,8 @@ import { ArtifactDialogs } from '@renderer/features/artifacts/artifact-dialogs'
 import { AutoPublishNotice } from '@renderer/features/artifacts/auto-publish-notice'
 import { ArtifactConsentDialog } from '@renderer/features/artifacts/consent-dialog'
 import { GitDialogsHost } from '@renderer/features/git/git-dialogs'
+import { BoardDragOverlay } from '@renderer/features/board/drag-overlay'
+import { FileDragOverlay } from '@renderer/features/files/file-drag-overlay'
 import { LinkConfirmHost } from '@renderer/features/session/link-confirm'
 import { MediaViewer } from '@renderer/features/session/media/media-viewer'
 import { SessionExportDialog } from '@renderer/features/session/export/export-dialog'
@@ -23,10 +25,13 @@ import { DebugRestartDialog } from '@renderer/features/shell/debug-mode'
 import {
   CornerControls,
   CornerDragHole,
+  DrawerDragHole,
   PeekDragHole,
   TitleBand,
 } from '@renderer/features/shell/top-bar'
+import { NARROW_WINDOW_MAX_WIDTH } from '@renderer/features/shell/narrow'
 import { useSidebarPeek } from '@renderer/features/shell/sidebar-peek'
+import { useMobileHistory } from '@renderer/features/shell/use-mobile-history'
 import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
 import { QuitConfirm } from '@renderer/features/updates/quit-confirm'
 import { CommandConfirmDialog } from '@renderer/features/updates/command-confirm'
@@ -51,6 +56,7 @@ import { hasBand, isWeb } from '@renderer/lib/platform'
 import { useShortcutLabel } from '@renderer/lib/shortcut-keys'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
+import { useOverlayPresence } from '@renderer/stores/overlays'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { showSearch, useViewStore } from '@renderer/stores/view'
 import { usePathRequest } from '@renderer/web/host-path-request'
@@ -124,6 +130,7 @@ export function App() {
   useAttentionNotices()
   useActionLog()
   useReportNotices()
+  useMobileHistory()
 
   return (
     <TooltipProvider delay={500}>
@@ -220,6 +227,8 @@ export function App() {
           </Suspense>
         )}
         <LinkConfirmHost />
+        <BoardDragOverlay />
+        <FileDragOverlay />
         <Toaster />
         <QuitHint />
       </div>
@@ -251,6 +260,8 @@ function Workbench() {
   const frame = useRef<HTMLDivElement>(null)
   useSidebarPeek(frame)
   useMobilePanelSwipe(frame)
+  // Desktop narrow drawer suspends window drag regions and freezes native browser views under it.
+  useOverlayPresence(!isWeb && drawer, { dismissible: true })
   const [initial] = useState(() => readJson(SIDEBAR_WIDTH, 0) || undefined)
   const save = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(save.current), [])
@@ -312,6 +323,7 @@ function Workbench() {
         {MAIN_FRAME}
       </AppShell>
       <CornerDragHole />
+      {!isWeb && drawer && <DrawerDragHole />}
       {peek && <PeekDragHole />}
     </div>
   )
@@ -329,7 +341,21 @@ function MainFrame() {
   const content = useRef<HTMLDivElement>(null)
   const wing = useRef<HTMLSpanElement>(null)
   const was = useRef(collapsed)
+  // The frame's width as last laid out. The frame does not change width on a toggle, so reading it
+  // here keeps the toggle from forcing a layout of the whole window inside the click.
+  const appWidth = useRef(0)
   useToastArea('main', content)
+
+  useLayoutEffect(() => {
+    const app = frame.current?.closest<HTMLElement>('.ui-as-app')
+    if (!app) return
+    const observer = new ResizeObserver(([entry]) => {
+      const size = entry?.borderBoxSize[0]?.inlineSize
+      if (size !== undefined) appWidth.current = Math.round(size)
+    })
+    observer.observe(app)
+    return () => observer.disconnect()
+  }, [])
 
   useLayoutEffect(() => {
     if (was.current === collapsed) return
@@ -340,10 +366,14 @@ function MainFrame() {
     const main = box?.parentElement
     // A narrow window's sidebar is a drawer over the page, which does not move.
     if (!box || !inner || !wing.current || !app || !main || prefersReducedMotion()) return
-    if (app.offsetWidth <= NARROW_FRAME) return
+    const appW = appWidth.current || app.clientWidth
+    if (appW <= NARROW_FRAME) return
     // The first column's width it glides to: the sidebar's, or the desk's gap once collapsed.
-    const side = parseFloat(getComputedStyle(app).getPropertyValue('--side-col')) || 0
-    const width = app.clientWidth - side - parseFloat(getComputedStyle(main).paddingRight)
+    const rawSide = parseFloat(getComputedStyle(app).getPropertyValue('--side-col'))
+    const side = Number.isFinite(rawSide)
+      ? rawSide
+      : (app.querySelector<HTMLElement>(':scope > .ui-as-side')?.offsetWidth ?? 0)
+    const width = appW - side - parseFloat(getComputedStyle(main).paddingRight)
     inner.style.width = `${width}px`
     // Over the sheets' rounded left edge, so the two meet as one sheet.
     wing.current.style.right = `${width - parseFloat(getComputedStyle(box).borderTopLeftRadius)}px`
@@ -367,14 +397,16 @@ function MainFrame() {
   return (
     <div ref={frame} className="kettu-slide relative flex h-full justify-end rounded-card">
       <div ref={content} className="isolate h-full w-full min-w-0 shrink-0">
-        <MainArea />
+        {MAIN_AREA}
       </div>
       <span ref={wing} aria-hidden className="kettu-slide__wing" />
     </div>
   )
 }
 
-// App Shell's own width for a narrow window, where the sidebar becomes a drawer.
-const NARROW_FRAME = 900
+// App Shell's own width for a narrow window (< 760px), where the sidebar becomes a drawer.
+const NARROW_FRAME = NARROW_WINDOW_MAX_WIDTH
 
+// Made once, so a toggle that renders the frame passes over the main area, which follows its stores.
+const MAIN_AREA = <MainArea />
 const MAIN_FRAME = <MainFrame />

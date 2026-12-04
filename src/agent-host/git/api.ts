@@ -1,5 +1,6 @@
 // The git service's interface, as the rest of the agent host uses it.
 
+import type { AutoFixContext } from '@shared/autofix'
 import type {
   BranchGraphPage,
   BranchList,
@@ -14,6 +15,7 @@ import type {
   PullRequest,
   PullRequestStackLookup,
   PullRequestState,
+  PushTag,
   ReferenceLookup,
   RepositoryReferenceSearchResult,
   RepositorySummary,
@@ -68,9 +70,17 @@ export interface GitServiceApi {
   pull(projectPath: string): Promise<GitOperation>
   /**
    * Pushes the branch to the status's `push` target, which must still be `expected`, the target
-   * the interface showed and asked about.
+   * the interface showed and asked about. Optional `tags` are pushed atomically with the branch.
    */
-  push(projectPath: string, expected: { remote: string; branch: string }): Promise<GitOperation>
+  push(
+    projectPath: string,
+    expected: { remote: string; branch: string; tags?: string[] },
+  ): Promise<GitOperation>
+  /**
+   * On-demand lookup of local tags (lightweight and annotated) pointing to unpushed commits on
+   * the current branch that do not yet exist on `remote`.
+   */
+  pushTags(projectPath: string, remote: string, branch?: string): Promise<PushTag[]>
   /** Creates a GitHub repository for a folder that has no remote, and pushes to it. */
   publish(
     projectPath: string,
@@ -80,7 +90,7 @@ export interface GitServiceApi {
   /** `git switch` to a local branch, or a new one from HEAD; refused amid a merge or conflict. */
   switchBranch(projectPath: string, branch: string, create: boolean): Promise<GitOperation>
   /** Pushes a branch that has no upstream to `remote` under its own name, and tracks it. */
-  publishBranch(projectPath: string, remote: string): Promise<GitOperation>
+  publishBranch(projectPath: string, remote: string, tags?: string[]): Promise<GitOperation>
   /**
    * Commits the working tree state of the changed files at `paths`, relative to the repository
    * root, with a rename's old path, and leaves every other change, staged or not, as it was.
@@ -117,9 +127,9 @@ export interface GitServiceApi {
   /** Read-only paginated commit history graph across branches, tags, and HEAD. */
   graph(projectPath: string, options?: { limit?: number; skip?: number }): Promise<BranchGraphPage>
   /** Details for a pull request chip; `url` matches GITHUB_PULL_REQUEST_URL. */
-  pullRequest(url: string): Promise<PullRequest>
+  pullRequest(url: string, fresh?: boolean): Promise<PullRequest>
   /** Details for an issue reference; `url` matches GITHUB_ISSUE_URL. */
-  issue(url: string): Promise<IssueLookup>
+  issue(url: string, fresh?: boolean): Promise<IssueLookup>
   /** Details for a pull request stack reference; `url` matches GITHUB_STACK_URL. */
   stack(url: string, fresh?: boolean): Promise<PullRequestStackLookup>
   /** Lists recent issues/PRs of `owner/repo` or searches them by number or title. */
@@ -130,11 +140,30 @@ export interface GitServiceApi {
   ): Promise<RepositoryReferenceSearchResult>
   /** What is known of a session row's pull request without asking gh; asks in the background. */
   knownPullRequest(url: string): { state: PullRequestState; failing: boolean } | null
+  /** Last cached full PullRequest object for `url`, if available. */
+  cachedPullRequest(url: string): PullRequest | null
+  /** Collects failed CI logs and unresolved review context for PR AutoFix. */
+  fetchAutoFixContext(projectPath: string, pr: PullRequest): Promise<AutoFixContext>
+  /** Independent background poll pool for PRs with AutoFix enabled. */
+  watchAutoFixPullRequest(
+    url: string,
+    projectPath: string,
+    options?: { resetDelay?: boolean },
+  ): void
+  unwatchAutoFixPullRequest(url: string): void
+  setAutoFixWatches(watches: ReadonlyArray<{ url: string; projectPath: string }>): void
+  onAutoFixPullRequest(listener: (pr: PullRequest, projectPath: string) => void): () => void
   /**
    * Replaces the pull request and issue URLs a subscriber shows. The open ones are read again
-   * while watched, and a change is announced to onReferenceChanged.
+   * while watched, and a change is announced to onReferenceChanged. `boardUrls` marks items
+   * pinned on an active session board so they follow the faster 30s-60s cadence while non-board
+   * items stay heavily cached.
    */
-  watchReferences(subscriberId: string, urls: readonly string[]): void
+  watchReferences(
+    subscriberId: string,
+    urls: readonly string[],
+    boardUrls?: readonly string[],
+  ): void
   /** The subscribers that watch a reference URL. */
   referenceWatchers(url: string): string[]
   /** The avatar URL of a chip's author, null when GitHub's avatar host has none; `login` matches GITHUB_LOGIN. */

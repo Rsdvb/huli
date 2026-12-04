@@ -30,6 +30,7 @@ import {
 } from '../connection'
 import type { HostedContext, HostedSpawnOptions } from '../driver'
 import { libraryServers, parseMarketKeys, type OwnServer } from '../marketplace/servers'
+import { askSmallModelWithModel } from '../outline-titles'
 import { planMarkdown } from '../plan-revision'
 import {
   newTurnScope,
@@ -1698,6 +1699,88 @@ describe('a turn', () => {
     expect(target.thread.session.usage).toMatchObject({ used: 1010, size: 500_000 })
   })
 
+  it('preserves pending post-compaction usage across result and zero-count messages', async () => {
+    const s = await setup()
+    const target = new Target()
+    const { sessionId } = await s.connection.newSession('/repo')
+    s.connection.register(sessionId, target)
+    target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            usage: { used: 0, size: 200_000, cost: null, tokens: null, pending: true },
+            lastRequest: null,
+          },
+        },
+      ],
+      effects: [],
+    })
+
+    // A result closing a compaction turn carries cost/window, never turning pending into 0%.
+    s.sdk.script = (query) => {
+      query.running()
+      query.finish({ total_cost_usd: 0.05 })
+    }
+    await s.connection.prompt(sessionId, [{ type: 'text', text: '/compact' }])
+    expect(target.thread.session.usage).toMatchObject({
+      used: 0,
+      size: 200_000,
+      cost: { amount: 0.05, currency: 'USD' },
+      pending: true,
+    })
+
+    // Zero-token streaming/assistant updates keep pending until real token counts arrive.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        stream(query, {
+          type: 'message_start',
+          message: {
+            id: 'msg_zero',
+            usage: { input_tokens: 0, cache_read_input_tokens: 0, cache_creation_input_tokens: 0 },
+          },
+        }),
+        assistant(query, 'msg_zero', [{ type: 'text', text: 'ok' }], {
+          message: {
+            id: 'msg_zero',
+            model: 'claude-opus-5',
+            content: [{ type: 'text', text: 'ok' }],
+            usage: {
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 0,
+            },
+          },
+        }),
+      )
+      query.finish({ total_cost_usd: 0.05 })
+    }
+    await s.connection.prompt(sessionId, [{ type: 'text', text: 'zero' }])
+    expect(target.thread.session.usage).toMatchObject({ used: 0, size: 200_000, pending: true })
+    expect(target.thread.session.lastRequest).toBeNull()
+
+    // A real subsequent request clears pending with non-zero usage.
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(
+        assistant(query, 'msg_real', [{ type: 'text', text: 'done' }], {
+          message: {
+            id: 'msg_real',
+            model: 'claude-opus-5',
+            content: [{ type: 'text', text: 'done' }],
+            usage: { input_tokens: 500, output_tokens: 20, cache_read_input_tokens: 1_000 },
+          },
+        }),
+      )
+      query.finish({ total_cost_usd: 0.06 })
+    }
+    await s.connection.prompt(sessionId, [{ type: 'text', text: 'real' }])
+    expect(target.thread.session.usage?.used).toBe(1520)
+    expect(target.thread.session.usage?.pending).toBeUndefined()
+  })
+
   it("counts each turn's own spend from the running totals", async () => {
     let turn = 0
     s.sdk.script = (query) => {
@@ -2639,6 +2722,62 @@ describe('a turn', () => {
       s.connection.prompt(sessionId, [{ type: 'text', text: 'Retry' }]),
     ).resolves.toMatchObject({ stopReason: 'end_turn' })
     expect(s.sdk.queries.length).toBeGreaterThan(queriesBefore)
+  })
+
+  it('preserves a result API error when the query exits early before going idle, and lets Retry reopen cleanly', async () => {
+    const apiError =
+      'Agent terminated early due to an API error: Service temporarily unavailable (HTTP 503, api_error)'
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit({
+        type: 'result',
+        subtype: 'error_during_execution',
+        is_error: true,
+        errors: [apiError],
+        stop_reason: null,
+        total_cost_usd: 0,
+        usage: {},
+        modelUsage: {},
+        session_id: query.sessionId,
+      } as SdkMessage)
+      query.close()
+    }
+    const queriesBefore = s.sdk.queries.length
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run check' }]),
+    ).rejects.toMatchObject({ kind: 'agent_error', message: apiError })
+
+    // A retry reopens a fresh query and runs the turn cleanly.
+    s.sdk.script = new FakeClaudeSdk().script
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Run check' }]),
+    ).resolves.toMatchObject({ stopReason: 'end_turn' })
+    expect(s.sdk.queries.length).toBeGreaterThan(queriesBefore)
+  })
+
+  it('preserves synthetic assistant errors when the query exits before sending a result frame', async () => {
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit({
+        type: 'assistant',
+        uuid: 'u-err',
+        session_id: query.sessionId,
+        parent_tool_use_id: null,
+        error: 'authentication_failed',
+        message: {
+          id: 'msg-err',
+          model: '<synthetic>',
+          content: [{ type: 'text', text: 'Not logged in. Please run /login' }],
+        },
+      } as SdkMessage)
+      query.close()
+    }
+    await expect(
+      s.connection.prompt(sessionId, [{ type: 'text', text: 'Hello' }]),
+    ).rejects.toMatchObject({
+      kind: 'auth_required',
+      message: 'Not logged in. Please run /login',
+    })
   })
 })
 
@@ -3855,6 +3994,222 @@ describe('sessions', () => {
     await expect(s.connection.readLimits!()).resolves.toEqual([])
   })
 
+  it("runs hidden titles sessions signed in as the user's Claude Code is, without hooks or plugins", async () => {
+    const s = await setup()
+    s.sdk.settings = {
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'token' },
+      apiKeyHelper: '/usr/local/bin/key',
+      awsAuthRefresh: '/usr/local/bin/aws-refresh',
+      awsCredentialExport: '/usr/local/bin/aws-creds',
+      hooks: { Stop: [] },
+      permissions: { allow: ['Bash'] },
+      enabledPlugins: { tools: true },
+    }
+    await s.connection.newSession('/repo', { hidden: 'titles' })
+    const query = s.sdk.last
+    expect(query.options).toMatchObject({ persistSession: false, settingSources: [] })
+    expect(query.flagSettings).toEqual({
+      disableAllHooks: true,
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'token' },
+      apiKeyHelper: '/usr/local/bin/key',
+      awsAuthRefresh: '/usr/local/bin/aws-refresh',
+      awsCredentialExport: '/usr/local/bin/aws-creds',
+    })
+    const args = s.spawned.at(-1)!.args.join(' ')
+    expect(args).not.toContain('token')
+    expect(args).not.toContain('/usr/local/bin/key')
+    expect(
+      s.sdk.calls.filter((call) => call.method === 'resolveSettings').map((call) => call.args[0]),
+    ).toEqual([
+      { cwd: '/repo', settingSources: [] },
+      { cwd: '/repo', settingSources: ['user'] },
+    ])
+  })
+
+  it('forwards user model catalog settings alongside sign-in settings to hidden sessions without hooks, permissions, or plugins', async () => {
+    const s = await setup()
+    const modelPicker = {
+      replaceBuiltInOptions: true,
+      options: [
+        { model: 'auto/deepseek-v4.1-flash[1m]', label: 'DeepSeek V4.1 Flash' },
+        { model: 'auto/claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+      ],
+    }
+    const modelSettings = {
+      'auto/deepseek-v4.1-flash': { effortLevel: 'low', autoCompactWindow: 200_000 },
+    }
+    const availableModels = ['auto/deepseek-v4.1-flash[1m]', 'auto/claude-sonnet-4-6']
+    const modelOverrides = { 'claude-haiku-4-5': 'us.anthropic.claude-haiku-4-5-v1:0' }
+    s.sdk.settings = {
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'token' },
+      apiKeyHelper: '/usr/local/bin/key',
+      modelPicker,
+      modelSettings,
+      availableModels,
+      modelOverrides,
+      model: 'auto/claude-sonnet-4-6',
+      hooks: { Stop: [] },
+      permissions: { allow: ['Bash'] },
+      enabledPlugins: { tools: true },
+      extraKnownMarketplaces: { custom: {} },
+    }
+    const expectedFlags = {
+      disableAllHooks: true,
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'token' },
+      apiKeyHelper: '/usr/local/bin/key',
+      modelPicker,
+      modelSettings,
+      availableModels,
+      modelOverrides,
+      model: 'auto/claude-sonnet-4-6',
+    }
+
+    await s.connection.newSession('/repo', { hidden: 'titles' })
+    expect(s.sdk.last.options).toMatchObject({ persistSession: false, settingSources: [] })
+    expect(s.sdk.last.flagSettings).toEqual(expectedFlags)
+
+    await s.connection.newSession('/repo', { hidden: 'limits' })
+    expect(s.sdk.last.options).toMatchObject({ persistSession: false, settingSources: [] })
+    expect(s.sdk.last.flagSettings).toEqual(expectedFlags)
+
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_1', [{ type: 'text', text: 'Done.' }]))
+      query.finish()
+    }
+    await s.connection.answerQuestion!(
+      '/repo',
+      [{ type: 'text', text: 'Hi' }],
+      () => {},
+      new AbortController().signal,
+    )
+    expect(s.sdk.last.options).toMatchObject({ persistSession: false, settingSources: [] })
+    expect(s.sdk.last.flagSettings).toEqual(expectedFlags)
+  })
+
+  it('supports small, follow, and pinned custom gateway models in hidden titles sessions', async () => {
+    const s = await setup()
+    const userSettings = {
+      env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'gateway-secret' },
+      model: 'auto/claude-sonnet-4-6',
+      modelPicker: {
+        replaceBuiltInOptions: true,
+        options: [
+          { model: 'auto/claude-sonnet-4-6', label: 'Claude Sonnet 4.6' },
+          { model: 'auto/deepseek-v4.1-flash[1m]', label: 'DeepSeek V4.1 Flash' },
+        ],
+      },
+      modelSettings: {
+        'auto/deepseek-v4.1-flash': { effortLevel: 'low' },
+      },
+      hooks: { Stop: [] },
+      permissions: { allow: ['Bash'] },
+      enabledPlugins: { tools: true },
+    }
+    // Mirror real Claude Code: empty settingSources resolves no user settings, and initialization
+    // populates custom models from the forwarded flagSettings.modelPicker.
+    s.sdk.resolveSettings = async (options) => {
+      s.sdk.calls.push({
+        method: 'resolveSettings',
+        args: [options, process.env.CLAUDE_CONFIG_DIR],
+      })
+      return {
+        effective: options.settingSources?.includes('user') ? userSettings : {},
+        sources: [],
+      }
+    }
+    const baseQuery = s.sdk.query.bind(s.sdk)
+    s.sdk.query = (params) => {
+      const query = baseQuery(params) as FakeQuery
+      const baseInit = query.initializationResult.bind(query)
+      query.initializationResult = async () => {
+        const answer = await baseInit()
+        const picker = query.flagSettings?.modelPicker as
+          { options?: { model: string; label: string }[] } | undefined
+        return {
+          ...answer,
+          models: picker?.options
+            ? picker.options.map((entry) => ({
+                value: entry.model,
+                displayName: entry.label,
+                description: '',
+              }))
+            : answer.models,
+        }
+      }
+      return query
+    }
+    s.sdk.script = (query) => {
+      query.running()
+      query.emit(assistant(query, 'msg_1', [{ type: 'text', text: '{"0":"Gateway Title"}' }]))
+      query.finish()
+    }
+
+    const runtime = { connection: s.connection }
+
+    // 1. Auto small model picks the gateway flash model from forwarded modelPicker.
+    const smallResult = await askSmallModelWithModel(runtime, {
+      dir: '/repo',
+      model: { small: true, model: 'auto/claude-sonnet-4-6' },
+      prompt: 'Title this',
+      name: 'small title',
+      log: () => {},
+    })
+    expect(smallResult).toEqual({
+      messages: ['{"0":"Gateway Title"}'],
+      model: 'DeepSeek V4.1 Flash',
+    })
+    expect(s.sdk.last.calls.find((call) => call.method === 'setModel')?.args).toEqual([
+      'auto/deepseek-v4.1-flash[1m]',
+    ])
+
+    // 2. Follow session keeps the active session's gateway model.
+    const followResult = await askSmallModelWithModel(runtime, {
+      dir: '/repo',
+      model: { small: false, model: 'auto/claude-sonnet-4-6' },
+      prompt: 'Title this',
+      name: 'follow title',
+      log: () => {},
+    })
+    expect(followResult).toEqual({
+      messages: ['{"0":"Gateway Title"}'],
+      model: 'Claude Sonnet 4.6',
+    })
+    // Matches the forwarded default model, so no redundant setModel call is needed.
+    expect(s.sdk.last.calls.find((call) => call.method === 'setModel')).toBeUndefined()
+
+    const followOther = await askSmallModelWithModel(runtime, {
+      dir: '/repo',
+      model: { small: false, model: 'auto/claude-opus-4-6' },
+      prompt: 'Title this',
+      name: 'follow other title',
+      log: () => {},
+    })
+    expect(followOther).toEqual({
+      messages: ['{"0":"Gateway Title"}'],
+      model: 'auto/claude-opus-4-6',
+    })
+    expect(s.sdk.last.calls.find((call) => call.method === 'setModel')?.args).toEqual([
+      'auto/claude-opus-4-6',
+    ])
+
+    // 3. Pinned gateway model validates against setup.config choices and switches cleanly.
+    const pinnedResult = await askSmallModelWithModel(runtime, {
+      dir: '/repo',
+      model: { small: false, model: 'auto/deepseek-v4.1-flash[1m]', pinned: true },
+      prompt: 'Title this',
+      name: 'pinned title',
+      log: () => {},
+    })
+    expect(pinnedResult).toEqual({
+      messages: ['{"0":"Gateway Title"}'],
+      model: 'DeepSeek V4.1 Flash',
+    })
+    expect(s.sdk.last.calls.find((call) => call.method === 'setModel')?.args).toEqual([
+      'auto/deepseek-v4.1-flash[1m]',
+    ])
+  })
+
   it('collects the text of a hidden turn', async () => {
     const s = await setup()
     const { sessionId } = await s.connection.newSession('/repo', { hidden: 'titles' })
@@ -4712,6 +5067,8 @@ describe('background tasks', () => {
         startedAt: started,
         endedAt: started + 10_000,
         summary: 'Background command "Sleep" completed (exit code 0)',
+        stopCapability: 'native',
+        outputReadable: true,
       },
     ])
     query.finish()
@@ -6092,5 +6449,131 @@ describe("Huli: a session's MCP panel", () => {
     })
     expect(sdk.last.options.additionalDirectories).toBeUndefined()
     expect(sdk.last.options.systemPrompt).toEqual({ type: 'preset', preset: 'claude_code' })
+  })
+
+  it('offers bypassPermissions as root only when IS_SANDBOX=1 is present in the session env', async () => {
+    const originalGetuid = process.getuid
+    const originalSandbox = process.env.IS_SANDBOX
+    Object.defineProperty(process, 'getuid', {
+      value: () => 0,
+      configurable: true,
+      writable: true,
+    })
+    delete process.env.IS_SANDBOX
+    try {
+      // Without IS_SANDBOX=1, root sessions hide Full access and reject bypassPermissions default.
+      const plain = await setup()
+      plain.sdk.settings = { permissions: { defaultMode: 'bypassPermissions' } }
+      expect(plain.connection.offersFullAccess?.()).toBe(false)
+      expect(await plain.connection.defaultMode?.('/repo')).toBe('default')
+      const plainOpened = await plain.connection.newSession('/repo', {})
+      expect(plainOpened.config[0]!.choices!.map((choice) => choice.value)).toEqual([
+        'default',
+        'acceptEdits',
+        'plan',
+        'auto',
+      ])
+      expect(plain.sdk.last.options.allowDangerouslySkipPermissions).toBe(false)
+      expect(plain.sdk.last.options.permissionMode).toBe('default')
+
+      // Non-"1" values still keep bypass disabled, matching Claude Code CLI's strict check.
+      const nonStrict = await setup({ IS_SANDBOX: 'true' })
+      expect(nonStrict.connection.offersFullAccess?.()).toBe(false)
+      const nonStrictOpened = await nonStrict.connection.newSession('/repo', {})
+      expect(nonStrictOpened.config[0]!.choices!.map((choice) => choice.value)).not.toContain(
+        'bypassPermissions',
+      )
+      expect(nonStrict.sdk.last.options.allowDangerouslySkipPermissions).toBe(false)
+
+      // With IS_SANDBOX=1 in the resolved agent env (even when absent from daemon process.env),
+      // Full access is offered, passed to the SDK, and preserved in defaultMode.
+      const sandboxed = await setup({ IS_SANDBOX: '1' })
+      sandboxed.sdk.settings = { permissions: { defaultMode: 'bypassPermissions' } }
+      expect(sandboxed.connection.offersFullAccess?.()).toBe(true)
+      expect(await sandboxed.connection.defaultMode?.('/repo')).toBe('bypassPermissions')
+      const sandboxedOpened = await sandboxed.connection.newSession('/repo', {})
+      expect(sandboxedOpened.config[0]!.choices!.map((choice) => choice.value)).toEqual([
+        'default',
+        'acceptEdits',
+        'plan',
+        'auto',
+        'bypassPermissions',
+      ])
+      expect(sandboxed.sdk.last.options.allowDangerouslySkipPermissions).toBe(true)
+      expect(sandboxed.sdk.last.options.permissionMode).toBe('bypassPermissions')
+      expect(sandboxed.sdk.last.options.env).toEqual(expect.objectContaining({ IS_SANDBOX: '1' }))
+    } finally {
+      if (originalGetuid === undefined) {
+        delete (process as { getuid?: () => number }).getuid
+      } else {
+        Object.defineProperty(process, 'getuid', {
+          value: originalGetuid,
+          configurable: true,
+          writable: true,
+        })
+      }
+      if (originalSandbox === undefined) delete process.env.IS_SANDBOX
+      else process.env.IS_SANDBOX = originalSandbox
+    }
+  })
+
+  it('skips querying plan usage when readAccount identifies a custom model gateway', async () => {
+    const s = await setup()
+    s.sdk.account = { tokenSource: 'ANTHROPIC_AUTH_TOKEN', apiProvider: 'firstParty' }
+    const limits = await s.connection.readLimits?.()
+    expect(limits).toEqual([])
+    expect(s.accounts.at(-1)).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
+    expect(s.sdk.calls.map((call) => call.method)).not.toContain('usage')
+  })
+
+  it('classifies auth status fallback as gateway when user settings.json configures ANTHROPIC_AUTH_TOKEN', async () => {
+    const configDir = await mkdtemp(path.join(os.tmpdir(), 'kettu-claude-cfg-'))
+    dirs.push(configDir)
+    await writeFile(
+      path.join(configDir, 'settings.json'),
+      JSON.stringify({
+        env: { ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425', ANTHROPIC_AUTH_TOKEN: 'magpie-token' },
+      }),
+      'utf8',
+    )
+    const s = await setup(
+      { CLAUDE_CONFIG_DIR: configDir },
+      {},
+      {
+        spawn: (options) => {
+          const child = new FakeChild()
+          if (options.args[0] === 'auth' && options.args[1] === 'status') {
+            queueMicrotask(() => {
+              child.stdout.emit(
+                'data',
+                Buffer.from(
+                  JSON.stringify({
+                    loggedIn: true,
+                    authMethod: 'oauth_token',
+                    apiProvider: 'firstParty',
+                    loginExpiresAt: null,
+                  }),
+                ),
+              )
+              child.emit('close', 0)
+            })
+          }
+          return child as never
+        },
+      },
+    )
+    // Fail temporary query initialization so readLimits falls back to `claude auth status --json`.
+    s.sdk.initError = () => new Error('temporary query failed')
+    const limits = await s.connection.readLimits?.()
+    expect(limits).toEqual([])
+    expect(s.accounts.at(-1)).toEqual({
+      kind: 'gateway',
+      label: 'Custom model gateway',
+      email: null,
+    })
   })
 })

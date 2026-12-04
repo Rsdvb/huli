@@ -43,13 +43,12 @@ interface Pending {
   reject(error: PortRejection): void
 }
 
-interface Queued extends Pending {
-  method: string
-  params: unknown
-}
+type Queued =
+  | ({ kind: 'request'; method: string; params: unknown } & Pending)
+  | { kind: 'notify'; method: string; params: unknown }
 
 /** A request on the port, kept whole so one a host stopping while idle never served goes again. */
-type InFlight = Queued
+type InFlight = Extract<Queued, { kind: 'request' }>
 
 export function portError(code: PortErrorCode, message: string, data?: unknown): PortRejection {
   return { name: 'PortRequestError', code, message, ...(data === undefined ? {} : { data }) }
@@ -87,8 +86,20 @@ export class PortClient<Event> {
     return new Promise((resolve, reject) => {
       const pending = this.limited(method, { resolve, reject })
       if (this.port) this.post(this.port, method, params, pending)
-      else this.queued.push({ method, params, ...pending })
+      else this.queued.push({ kind: 'request', method, params, ...pending })
     })
+  }
+
+  /**
+   * Sends a one-way message without allocating a response slot or waiting for a reply.
+   * Used for latency-sensitive terminal input and flow-control acknowledgements.
+   */
+  notify(method: string, params: unknown): void {
+    if (typeof method !== 'string' || !this.options.methods.includes(method)) return
+    this.connect()
+    if (this.state === 'revoked' || this.state === 'failed') return
+    if (this.port) this.postNotify(this.port, method, params)
+    else this.queued.push({ kind: 'notify', method, params })
   }
 
   /**
@@ -105,7 +116,9 @@ export class PortClient<Event> {
       for (const [id, entry] of this.inFlight) {
         if (entry.resolve === limited.resolve) this.inFlight.delete(id)
       }
-      this.queued = this.queued.filter((entry) => entry.resolve !== limited.resolve)
+      this.queued = this.queued.filter(
+        (entry) => entry.kind !== 'request' || entry.resolve !== limited.resolve,
+      )
       const seconds = Math.round(limitMs / 1000)
       pending.reject(
         portError('timeout', `The ${this.options.label} did not answer ${method} in ${seconds} s`),
@@ -151,13 +164,21 @@ export class PortClient<Event> {
 
   private post(port: ClientPort, method: string, params: unknown, pending: Pending): void {
     const id = this.nextId++
-    this.inFlight.set(id, { method, params, ...pending })
+    this.inFlight.set(id, { kind: 'request', method, params, ...pending })
     try {
       port.postMessage({ type: 'request', id, method, params })
     } catch (error) {
       // Params that cannot be cloned, such as functions, never reach the host.
       this.inFlight.delete(id)
       pending.reject(portError('invalid_params', (error as Error).message))
+    }
+  }
+
+  private postNotify(port: ClientPort, method: string, params: unknown): void {
+    try {
+      port.postMessage({ type: 'notify', method, params })
+    } catch {
+      // Uncloneable params never reach the host.
     }
   }
 
@@ -174,8 +195,13 @@ export class PortClient<Event> {
     this.setState('connected')
     const queued = this.queued
     this.queued = []
-    for (const { method, params, resolve, reject } of queued) {
-      this.post(port, method, params, { resolve, reject })
+    for (const entry of queued) {
+      if (entry.kind === 'notify') this.postNotify(port, entry.method, entry.params)
+      else
+        this.post(port, entry.method, entry.params, {
+          resolve: entry.resolve,
+          reject: entry.reject,
+        })
     }
   }
 
@@ -191,8 +217,8 @@ export class PortClient<Event> {
       this.setState('revoked')
       const queued = this.queued
       this.queued = []
-      for (const { reject } of queued) {
-        reject(portError('window_revoked', message))
+      for (const entry of queued) {
+        if (entry.kind === 'request') entry.reject(portError('window_revoked', message))
       }
       return
     }
@@ -201,8 +227,10 @@ export class PortClient<Event> {
       this.setState('failed')
       const queued = this.queued
       this.queued = []
-      for (const { reject } of queued) {
-        reject(portError('host_restarted', `The ${this.options.label} is not running`))
+      for (const entry of queued) {
+        if (entry.kind === 'request') {
+          entry.reject(portError('host_restarted', `The ${this.options.label} is not running`))
+        }
       }
       return
     }

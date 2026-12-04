@@ -6,6 +6,8 @@ import { parseStoredReview, type ReviewRun } from '@shared/review'
 import { parseSideChat, type StoredSideChat } from './side-chat'
 import type { ContextBreakdown } from '@shared/context'
 import { isContextImages } from '@shared/traffic'
+import type { LastRequest } from '@shared/model-requests'
+import type { OutputSpeed, SpeedReading, SpeedSample, SpeedTotals } from '@shared/output-speed'
 import {
   stripLegacyBotContextFromEntry,
   type AgentId,
@@ -46,6 +48,10 @@ export type StoredSession = Pick<
   review?: ReviewRun | null
   /** Huli: the images in its context and what its requests uploaded of them (`shared/traffic`). */
   images?: ContextImages | null
+  /** The latest output speed readings, preserved across session releases and restarts. */
+  speed: OutputSpeed | null
+  /** The latest completed main-thread request, preserved for cache hit rate and usage details. */
+  lastRequest: LastRequest | null
 }
 
 export const EMPTY_SESSION: StoredSession = {
@@ -58,10 +64,24 @@ export const EMPTY_SESSION: StoredSession = {
   sideChat: null,
   review: null,
   images: null,
+  speed: null,
+  lastRequest: null,
 }
 
-export function storedSession(view: SessionView): StoredSession {
+export function storedSession(
+  view: SessionView,
+  fallbackLastRequest: LastRequest | null = null,
+): StoredSession {
   const { title, config, commands, usage, subagent, sideChat, review, images } = view
+  // Never persist an in-flight request (`output === null`); keep the previous completed one instead.
+  const lastRequest =
+    view.lastRequest === null || view.lastRequest === undefined
+      ? null
+      : view.lastRequest.output !== null
+        ? view.lastRequest
+        : fallbackLastRequest !== null && fallbackLastRequest.output !== null
+          ? fallbackLastRequest
+          : null
   return {
     title,
     // 挂起的切换仅在进程运行期有效，落盘时剥离以免重开会话出现残留提示。
@@ -81,6 +101,8 @@ export function storedSession(view: SessionView): StoredSession {
         : null,
     review: review ?? null,
     images: images ?? null,
+    speed: view.speed ?? null,
+    lastRequest,
   }
 }
 
@@ -95,6 +117,9 @@ export function changesStored(changes: Partial<SessionView>): boolean {
     'sideChat' in changes ||
     'review' in changes ||
     'images' in changes ||
+    'speed' in changes ||
+    // An in-flight request (`output === null`) is not persisted until it finishes.
+    ('lastRequest' in changes && changes.lastRequest?.output !== null) ||
     // A read that starts or fails keeps the breakdown it had.
     ('context' in changes && !changes.context?.loading && !changes.context?.error)
   )
@@ -137,6 +162,57 @@ const isBreakdown = (value: unknown): value is ContextBreakdown =>
       ),
   )
 
+const isFiniteNonNeg = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value >= 0
+
+const isFinitePos = (value: unknown): value is number =>
+  typeof value === 'number' && Number.isFinite(value) && value > 0
+
+const isNullableFiniteNonNeg = (value: unknown): value is number | null =>
+  value === null || isFiniteNonNeg(value)
+
+const isSpeedSample = (value: unknown): value is SpeedSample =>
+  isRecord(value) &&
+  isFinitePos(value.tokens) &&
+  isFinitePos(value.ms) &&
+  typeof value.approx === 'boolean' &&
+  isNullableFiniteNonNeg(value.firstTokenMs)
+
+const isSpeedReading = (value: unknown): value is SpeedReading =>
+  isRecord(value) && isFiniteNonNeg(value.rate) && typeof value.approx === 'boolean'
+
+const isSpeedTotals = (value: unknown): value is SpeedTotals =>
+  isRecord(value) &&
+  isFiniteNonNeg(value.tokens) &&
+  isFinitePos(value.ms) &&
+  isFinitePos(value.requests) &&
+  Number.isSafeInteger(value.requests) &&
+  isFiniteNonNeg(value.approx) &&
+  Number.isSafeInteger(value.approx)
+
+const isTurnSpeedTotals = (value: unknown): value is OutputSpeed['turn'] =>
+  isRecord(value) &&
+  (value.since === null || (typeof value.since === 'number' && Number.isFinite(value.since))) &&
+  isSpeedTotals(value)
+
+const isOutputSpeed = (value: unknown): value is OutputSpeed =>
+  isRecord(value) &&
+  isSpeedSample(value.last) &&
+  Array.isArray(value.recent) &&
+  value.recent.length > 0 &&
+  value.recent.every(isSpeedReading) &&
+  isTurnSpeedTotals(value.turn) &&
+  isSpeedTotals(value.session)
+
+const isCompletedLastRequest = (value: unknown): value is LastRequest =>
+  isRecord(value) &&
+  isFiniteNonNeg(value.at) &&
+  isNullableFiniteNonNeg(value.input) &&
+  isNullableFiniteNonNeg(value.cacheRead) &&
+  isNullableFiniteNonNeg(value.cacheWrite) &&
+  isFiniteNonNeg(value.output) &&
+  isNullableFiniteNonNeg(value.ms)
+
 export function parseStoredSession(value: unknown): StoredSession | null {
   if (
     !isRecord(value) ||
@@ -164,6 +240,9 @@ export function parseStoredSession(value: unknown): StoredSession | null {
     review: parseStoredReview(value.review),
     // Huli: absent from sessions stored before images were counted; a damaged one starts again.
     images: isContextImages(value.images) ? value.images : null,
+    // Absent from sessions stored before metrics were kept; damaged or in-flight ones are dropped.
+    speed: isOutputSpeed(value.speed) ? value.speed : null,
+    lastRequest: isCompletedLastRequest(value.lastRequest) ? value.lastRequest : null,
   }
 }
 
@@ -221,6 +300,8 @@ export interface OutlineRow {
   /** As `outlineText` reads it. */
   text: string
   title: string | null
+  /** When the message was sent, if it was stored with a time. */
+  at?: number
 }
 
 export interface StoredOutline {
@@ -304,9 +385,22 @@ export function settled(entry: ThreadEntry): ThreadEntry {
     case 'bot_change':
       // Unanswered Bot confirmation cards end with the turn without applying changes.
       return entry.outcome === null ? { ...entry, outcome: { kind: 'ended' } } : entry
+    case 'bot_target_access':
+      // Unanswered Bot target authorization cards end with the turn without granting access.
+      return entry.outcome === null ? { ...entry, outcome: { decision: 'ended' } } : entry
+    case 'bot_work_request':
+      return entry.permission === null
+        ? entry
+        : { ...entry, permission: null, permissionResult: 'withdrawn' as const }
     case 'genui':
       // Blocking GenUI cards waiting on a turn dismiss on disconnect; passive cards stay active.
       return entry.status === 'waiting' ? { ...entry, status: 'dismissed' } : entry
+    case 'ssh_access':
+      return entry.outcome === null ? { ...entry, outcome: { kind: 'ended' } } : entry
+    case 'ssh_exec':
+      return entry.outcome === null
+        ? { ...entry, phase: 'settled', outcome: { kind: 'ended' } }
+        : entry
     case 'tool': {
       const open = entry.status === 'pending' || entry.status === 'in_progress'
       if (!open && entry.permission === null) return entry

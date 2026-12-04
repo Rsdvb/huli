@@ -1,4 +1,5 @@
 // ACP over the stdio of the agent's process: the driver of every agent that speaks ACP.
+// Negotiates ACP v2 automatically and falls back to ACP v1 for v1-only agents.
 
 import {
   lazyCode,
@@ -8,13 +9,13 @@ import {
   type ProcessDriver,
 } from '../driver'
 import { FolderConnections } from '../folder-connections'
-import type { AcpConnection } from './connection'
+import type { DualAcpConnection } from './negotiate'
 
-const code = lazyCode(() => import('./connection'))
+const code = lazyCode(() => import('./negotiate'))
 
-function connect(transport: AgentTransport, context: DriverContext): AcpConnection {
-  const { def, hooks, spec, env, home } = context
-  return code.get().AcpConnection.connect(transport, {
+function connect(transport: AgentTransport, context: DriverContext): DualAcpConnection {
+  const { def, hooks, spec, env, home, platform, process } = context
+  return code.get().DualAcpConnection.connect(transport, {
     ...hooks,
     agentId: def.id,
     name: def.name,
@@ -22,6 +23,8 @@ function connect(transport: AgentTransport, context: DriverContext): AcpConnecti
     ...(spec ? { spec } : {}),
     ...(env ? { env } : {}),
     ...(home ? { home } : {}),
+    ...(platform ? { platform } : {}),
+    ...(process ? { process } : {}),
   })
 }
 
@@ -40,6 +43,7 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
     return new FolderConnections({
       make: (held) => {
         const env = held ? { ...context.env, ...off } : context.env
+        const startedAt = Date.now()
         const child = context.spawn({
           command: context.spec.command,
           args: context.spec.args,
@@ -50,6 +54,7 @@ export const ACP_FOLDERS_DRIVER: HostedDriver = {
           {
             ...context,
             env,
+            ...(child.pid !== undefined ? { process: { pid: child.pid, startedAt } } : {}),
           },
         )
       },

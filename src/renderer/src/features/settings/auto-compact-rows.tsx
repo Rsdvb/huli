@@ -2,7 +2,7 @@
 // harness that sets one per model, a row per model, each picked from steps or typed in, in the
 // unit the harness's own setting takes.
 
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { ArrowDown01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -11,6 +11,7 @@ import { canonicalClaudeModel, KNOWN_CLAUDE_MODELS } from '@shared/agents'
 import {
   compactChoice,
   compactLabel,
+  compactSpec,
   compactSteps,
   inCompactRange,
   parseCompactValue,
@@ -28,6 +29,7 @@ import {
   ComboboxList,
 } from '@renderer/components/ui/combobox'
 import { errorMessage } from '@renderer/lib/host'
+import { optionsOn, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useAction } from './agent-helpers'
 import { Segmented, Skel } from './controls'
@@ -289,23 +291,39 @@ function AddModel({
 }
 
 export function AutoCompactRows({ status }: { status: AgentStatus }) {
-  const { request } = useHostScope()
+  const { hostId, request } = useHostScope()
   const { t } = useTranslation('settings')
   const [read, setRead] = useState<Read>({ state: 'loading' })
   // Models added here, kept as rows until the file holds a value for them.
   const [added, setAdded] = useState<string[]>([])
   const [save, busy, saveError] = useAction()
-  const load = useCallback(
-    () =>
-      request('agents.autoCompact', { agentId: status.id }).then(
-        (settings) => setRead({ state: 'ready', settings }),
-        (error: unknown) => setRead({ state: 'failed', error: errorMessage(error) }),
-      ),
-    [request, status.id],
-  )
+  const harnessSpec = compactSpec(status.harnessId)
+  // Re-read per-model compact rows when newly discovered models arrive for this agent.
+  const modelKey = useAgentOptionsStore((s) => {
+    if (!harnessSpec?.perModel) return ''
+    const modelOption = optionsOn(s, hostId)[status.id]?.config.find(
+      (o) => o.category === 'model' && o.type === 'select',
+    )
+    return (modelOption?.choices ?? []).map((choice) => choice.value).join('\0')
+  })
+  const loadSeq = useRef(0)
+  const load = useCallback(() => {
+    const seq = ++loadSeq.current
+    return request('agents.autoCompact', { agentId: status.id }).then(
+      (settings) => {
+        if (loadSeq.current === seq) setRead({ state: 'ready', settings })
+      },
+      (error: unknown) => {
+        if (loadSeq.current === seq) setRead({ state: 'failed', error: errorMessage(error) })
+      },
+    )
+  }, [request, status.id])
   useEffect(() => {
     void load()
-  }, [load])
+    return () => {
+      loadSeq.current += 1
+    }
+  }, [load, modelKey])
 
   const claude = status.harnessId === 'claude-code'
   const settings = read.state === 'ready' ? read.settings : null
@@ -321,7 +339,7 @@ export function AutoCompactRows({ status }: { status: AgentStatus }) {
       ]
     : []
   const name = t(claude ? 'agents.claudeSettings.compact.name' : 'agents.autoCompact.name')
-  const unit = settings?.unit ?? (claude ? 'window' : 'trigger')
+  const unit = settings?.unit ?? harnessSpec?.unit ?? (claude ? 'window' : 'trigger')
   const perModel = settings?.models != null
   const description = claude
     ? t('agents.claudeSettings.compact.description')
@@ -363,9 +381,7 @@ export function AutoCompactRows({ status }: { status: AgentStatus }) {
     <RowShell id="auto-compact">
       <div className="k-block">
         <BlockLine text={<RowText name={name} description={description} />}>
-          {preset !== null && read.state === 'loading' && (
-            <Skel width={210} className="k-skel--field" />
-          )}
+          {preset !== null && read.state === 'loading' && <Skel width={210} shape="field" />}
           {preset !== null && choice !== null && (
             <Segmented<CompactChoice>
               label={name}
@@ -380,7 +396,7 @@ export function AutoCompactRows({ status }: { status: AgentStatus }) {
             />
           )}
           {preset === null && !perModel && read.state === 'loading' && (
-            <Skel width={210} className="k-skel--field" />
+            <Skel width={210} shape="field" />
           )}
           {preset === null && !perModel && settings && spec && (
             <ValuePicker

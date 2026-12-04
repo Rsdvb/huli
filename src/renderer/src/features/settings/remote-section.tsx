@@ -4,6 +4,7 @@ import { Add01Icon, AlertCircleIcon, RefreshIcon, Tick02Icon } from '@hugeicons/
 import { useTranslation } from 'react-i18next'
 import { otherAccount, type PairedDevice } from '@shared/remote/device'
 import type { RemoteStatus } from '@shared/remote/status'
+import type { RemotePreventSleep } from '@shared/settings'
 import {
   AlertDialog,
   AlertDialogAction,
@@ -22,16 +23,18 @@ import { isMac, isWeb, isWindows } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { useNow } from '@renderer/lib/use-now'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { nextLocalHostName } from '@renderer/stores/hosts'
 import { openSettingsItem } from '@renderer/stores/view'
 import {
   CONFIRM,
   ControlError,
   DangerButton,
+  LoadingDots,
   Pill,
+  Segmented,
   SetButton,
   SetInput,
   SettingSwitch,
-  Spin,
 } from './controls'
 import { PairDialog } from './remote-pairing'
 import { DeviceIcon, DeviceTile, RemoteBooleanPill, ThisBrowserBadge } from './remote-parts'
@@ -94,14 +97,20 @@ export function RemoteReadOnlyNote() {
   const onHost = useHostContext()
   const hostName = onHost.host ?? ''
   const isDaemon = useHostHas('remoteSwitch') === false
+  const remotePair = useHostHas('remotePair') === true
+  const canRemotePair = !isWeb && hostId !== null && remotePair
   if (!isWeb && hostId === null) return null
-  const key = isDaemon
+  const key = canRemotePair
     ? hostName
-      ? 'remote.readOnly.noteDaemon'
-      : 'remote.readOnly.noteDaemonGeneric'
-    : hostName
-      ? 'remote.readOnly.note'
-      : 'remote.readOnly.noteGeneric'
+      ? 'remote.readOnly.noteDaemonPairable'
+      : 'remote.readOnly.noteDaemonPairableGeneric'
+    : isDaemon
+      ? hostName
+        ? 'remote.readOnly.noteDaemon'
+        : 'remote.readOnly.noteDaemonGeneric'
+      : hostName
+        ? 'remote.readOnly.note'
+        : 'remote.readOnly.noteGeneric'
   return <GroupNote>{t(key, { host: hostName })}</GroupNote>
 }
 
@@ -112,14 +121,20 @@ export function RemoteDevicesReadOnlyNote() {
   const onHost = useHostContext()
   const hostName = onHost.host ?? ''
   const isDaemon = useHostHas('remoteSwitch') === false
+  const remotePair = useHostHas('remotePair') === true
+  const canRemotePair = !isWeb && hostId !== null && remotePair
   if (!isWeb && hostId === null) return null
-  const key = isDaemon
+  const key = canRemotePair
     ? hostName
-      ? 'remote.readOnly.devicesNoteDaemon'
-      : 'remote.readOnly.devicesNoteDaemonGeneric'
-    : hostName
-      ? 'remote.readOnly.devicesNote'
-      : 'remote.readOnly.devicesNoteGeneric'
+      ? 'remote.readOnly.devicesNoteDaemonPairable'
+      : 'remote.readOnly.devicesNoteDaemonPairableGeneric'
+    : isDaemon
+      ? hostName
+        ? 'remote.readOnly.devicesNoteDaemon'
+        : 'remote.readOnly.devicesNoteDaemonGeneric'
+      : hostName
+        ? 'remote.readOnly.devicesNote'
+        : 'remote.readOnly.devicesNoteGeneric'
   return <GroupNote>{t(key, { host: hostName })}</GroupNote>
 }
 
@@ -146,7 +161,7 @@ export function RemoteStatusRow({ status }: { status: RemoteStatus | null }) {
   if (!status || status.state === 'starting' || status.state === 'off') {
     return (
       <StatusLine>
-        <Spin />
+        <LoadingDots decorative className="size-3" />
         {t('remote.status.starting')}
       </StatusLine>
     )
@@ -183,7 +198,7 @@ export function RemoteStatusRow({ status }: { status: RemoteStatus | null }) {
   if (relay.connecting && direct.state !== 'listening') {
     return (
       <StatusLine>
-        <Spin />
+        <LoadingDots decorative className="size-3" />
         {relay.connecting}
       </StatusLine>
     )
@@ -275,10 +290,9 @@ export function HostNameField({ label }: { label: string }) {
   const [apply, error] = useApply()
   const commit = (): void => {
     if (draft === null) return
-    const next = [...draft.trim()].slice(0, 64).join('').trim()
+    const next = nextLocalHostName(name, systemName, draft)
     setDraft(null)
-    const kept = next === '' || next === systemName ? null : next
-    if (kept !== name) apply({ remote: { name: kept } })
+    if (next.changed) apply({ remote: { name: next.value } })
   }
   const onKeyDown = (event: KeyboardEvent<HTMLInputElement>): void => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return
@@ -304,6 +318,37 @@ export function HostNameField({ label }: { label: string }) {
         onChange={(event) => setDraft(event.target.value)}
         onBlur={commit}
         onKeyDown={onKeyDown}
+      />
+    </>
+  )
+}
+
+/** Idle sleep policy while remote access runs on this desktop computer. */
+export function PreventSleepChoice({ label }: { label: string }) {
+  const { hostId, useSettingsStore } = useHostScope()
+  const { t } = useTranslation('settings')
+  const readOnly = isWeb || hostId !== null
+  const value = useSettingsStore((s) => s.settings.remote.preventSleep)
+  const [apply, error] = useApply()
+  if (readOnly) {
+    return (
+      <Pill tone={value === 'off' ? 'neutral' : 'success'}>
+        {t(`remote.preventSleep.${value}`)}
+      </Pill>
+    )
+  }
+  return (
+    <>
+      <ControlError error={error} />
+      <Segmented<RemotePreventSleep>
+        label={label}
+        value={value}
+        options={[
+          { value: 'off', label: t('remote.preventSleep.off') },
+          { value: 'ac', label: t('remote.preventSleep.ac') },
+          { value: 'always', label: t('remote.preventSleep.always') },
+        ]}
+        onChange={(next) => apply({ remote: { preventSleep: next } })}
       />
     </>
   )
@@ -366,16 +411,17 @@ export function AddDeviceButton({ disabled = false }: { disabled?: boolean }) {
   )
 }
 
-/** The list before any device is added: what to do, and Add device on the local host. */
+/** The list before any device is added: what to do, and Add device when pairing is supported. */
 export function NoDevices() {
   const { hostId } = useHostScope()
   const { t } = useTranslation('settings')
-  const readOnly = isWeb || hostId !== null
+  const isDaemon = useHostHas('remoteSwitch') === false
+  const remotePair = useHostHas('remotePair') === true
+  const canPair = !isWeb && (hostId === null || remotePair)
   const onHost = useHostContext()
   const hostName = onHost.host ?? ''
-  const isDaemon = useHostHas('remoteSwitch') === false
   const [open, setOpen] = useState(false)
-  if (readOnly) {
+  if (!canPair) {
     const hintKey = isDaemon
       ? hostName
         ? 'remote.readOnly.emptyHintDaemon'
@@ -443,25 +489,6 @@ export function StaleNote() {
         count: left,
       })}
     </GroupNote>
-  )
-}
-
-/** Allow terminal: whether devices may use this computer's terminal. */
-export function TerminalSwitch({ label }: { label: string }) {
-  const { hostId, useSettingsStore } = useHostScope()
-  const readOnly = isWeb || hostId !== null
-  const checked = useSettingsStore((s) => s.settings.remote.terminal)
-  const [apply, error] = useApply()
-  if (readOnly) return <RemoteBooleanPill value={checked} />
-  return (
-    <>
-      <ControlError error={error} />
-      <SettingSwitch
-        label={label}
-        checked={checked}
-        onChange={(v) => apply({ remote: { terminal: v } })}
-      />
-    </>
   )
 }
 

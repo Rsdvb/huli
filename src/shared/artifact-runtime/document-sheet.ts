@@ -1,8 +1,9 @@
 // What the document viewer and the window that holds it say to each other while the document is
 // shown as a sheet in the artifact viewer. The window drives the viewer with one state, which says
-// how to lay the document out and what to mark; the viewer reports its layout, a block picked to
-// comment on, the words selected and how a typed change is saving. What the viewer reports is the
-// page's, untrusted: only the shapes below pass, each field capped, and it is only ever data.
+// how to lay the document out and what to mark, and with asks such as a format for the words
+// selected; the viewer reports its layout, a block picked to comment on, the words selected, where
+// the caret is and how a typed change is saving. What the viewer reports is the page's, untrusted:
+// only the shapes below pass, each field capped, and it is only ever data.
 
 import { RUNTIME_VERSION } from '../artifact-capabilities'
 import type { ChangedPassage } from '../artifact-changes'
@@ -58,6 +59,52 @@ export interface DocKept {
   now: string
 }
 
+/** What the window's tools ask the editor to do to the selection or at the caret. */
+export const DOC_COMMANDS = [
+  'paragraph',
+  'heading1',
+  'heading2',
+  'heading3',
+  'quote',
+  'codeBlock',
+  'bulletList',
+  'orderedList',
+  'taskList',
+  'table',
+  'rule',
+  'callout',
+  'math',
+  'diagram',
+  'bold',
+  'italic',
+  'strike',
+  'code',
+  'link',
+] as const
+export type DocCommand = (typeof DOC_COMMANDS)[number]
+
+/** The kinds of block the caret can be in, as the window's tools name them. */
+export const DOC_BLOCKS = [
+  'paragraph',
+  'heading1',
+  'heading2',
+  'heading3',
+  'heading',
+  'quote',
+  'codeBlock',
+  'bulletList',
+  'orderedList',
+  'taskList',
+  'table',
+  'callout',
+  'other',
+] as const
+export type DocBlock = (typeof DOC_BLOCKS)[number]
+
+/** The marks the caret's words carry. */
+export const DOC_MARKS = ['bold', 'italic', 'strike', 'code', 'link'] as const
+export type DocMark = (typeof DOC_MARKS)[number]
+
 /** How a typed change is saving: the version it saved as, and whether Undo can take it back. */
 export type DocSaveState = 'editing' | 'saving' | 'saved' | 'failed' | 'conflict' | 'refused'
 
@@ -69,12 +116,28 @@ export type DocReport =
       height: number
       headings: DocHeading[]
       places: DocPlace[]
+      /** Where an agent's cursor is drawn; absent when none is, and from older viewers. */
+      agent?: { y: number; height: number }
     }
   /** A block clicked in comment mode: where it starts, its element and the start of its words. */
   | { t: 'pick'; at: number; tag: string; text: string; box: DocBox }
   /** Words selected in one block, or the selection gone when `at` is null. */
   | { t: 'select'; at: number; tag: string; text: string; quote: string; box: DocBox }
   | { t: 'select'; at: null }
+  /**
+   * Where the caret is while the document is typed in: its block's kind, the marks on its words,
+   * whether it is in a table, whether Undo and Redo can, and the block it is in for a comment, by
+   * where it starts, with the caret's box; null when the document has no caret.
+   */
+  | {
+      t: 'format'
+      block: DocBlock | null
+      marks: DocMark[]
+      table: boolean
+      undo: boolean
+      redo: boolean
+      caret: { at: number; tag: string; text: string; box: DocBox } | null
+    }
   | {
       t: 'save'
       state: DocSaveState
@@ -86,6 +149,23 @@ export type DocReport =
        */
       kept?: DocKept | null
     }
+
+/**
+ * An agent writing the document: the section it holds, by its slug, or null for all of it, the
+ * words of its tag, and where its cursor is when the window knows: its agent, for the mark, and
+ * name, the text it wrote so far and the text that replaces, and whether its call still runs.
+ */
+export interface DocWriting {
+  section: string | null
+  tag: string
+  cursor?: {
+    agent: string
+    name: string
+    text: string | null
+    replacing: string | null
+    live: boolean
+  } | null
+}
 
 /** How the window wants the document shown. */
 export interface DocState {
@@ -122,14 +202,37 @@ export interface DocState {
    * An agent writing the document, by the section's slug, or null for all of it, with the words
    * of its tag; left out or null when no agent writes. Older windows leave it out.
    */
-  writing?: { section: string | null; tag: string } | null
+  writing?: DocWriting | null
   /** What an earlier frame typed and could not save, to show again as typed. */
   kept?: DocKept | null
+  /** Laid out for a narrow place such as the side panel: smaller type, less room around it. */
+  compact?: boolean
+  /** Room left open under a block, by where it starts, for the comment the window shows there. */
+  room?: { at: number; height: number } | null
+  /** The words of the focused block a comment is on, marked in the text. */
+  quote?: string | null
+  /** The line under the title: who wrote it, its project, its date and its version. */
+  byline?: string[]
 }
+
+/** What the window asks of the viewer once: undo or redo typing, save again, or a command. */
+export type DocAsk = 'undo' | 'redo' | 'retry' | DocCommand
 
 export type DocDrive =
   | { v: typeof RUNTIME_VERSION; kind: 'select-doc'; channel: string; state: DocState }
-  | { v: typeof RUNTIME_VERSION; kind: 'select-doc-do'; do: 'undo' | 'retry' }
+  | { v: typeof RUNTIME_VERSION; kind: 'select-doc-do'; do: DocAsk }
+  // The part of the frame the window shows while it scrolls the sheet, in the frame's pixels.
+  | { v: typeof RUNTIME_VERSION; kind: 'select-doc-view'; top: number; height: number }
+
+/** Whether the window's ask is one this viewer knows. */
+export function isDocAsk(value: unknown): value is DocAsk {
+  return (
+    value === 'undo' ||
+    value === 'redo' ||
+    value === 'retry' ||
+    (DOC_COMMANDS as readonly unknown[]).includes(value)
+  )
+}
 
 /** The event the document viewer dispatches on its window for the page script to report. */
 export const DOC_REPORT_EVENT = 'kettu:document-report'
@@ -235,7 +338,19 @@ export function parseDocReport(value: unknown): DocReport | null {
       const places = list(value.places, DOC_PLACES, place)
       if (!Number.isSafeInteger(version) || (version as number) < 1) return null
       if (height === null || !headings || !places) return null
-      return { t: 'layout', version: version as number, height, headings, places }
+      const agent = isRecord(value.agent)
+        ? { y: px(value.agent.y), height: px(value.agent.height) }
+        : null
+      return {
+        t: 'layout',
+        version: version as number,
+        height,
+        headings,
+        places,
+        ...(agent && agent.y !== null && agent.height !== null
+          ? { agent: { y: agent.y, height: agent.height } }
+          : {}),
+      }
     }
     case 'pick': {
       const at = offset(value.at)
@@ -254,6 +369,43 @@ export function parseDocReport(value: unknown): DocReport | null {
       if (at === null || words === null || !quote || !where) return null
       if (typeof value.tag !== 'string' || !TAG.test(value.tag)) return null
       return { t: 'select', at, tag: value.tag, text: words, quote, box: where }
+    }
+    case 'format': {
+      const block = value.block === null ? null : DOC_BLOCKS.find((b) => b === value.block)
+      if (
+        block === undefined ||
+        !Array.isArray(value.marks) ||
+        value.marks.length > DOC_MARKS.length
+      )
+        return null
+      const marks: DocMark[] = []
+      for (const mark of value.marks) {
+        const known = DOC_MARKS.find((m) => m === mark)
+        if (!known) return null
+        if (!marks.includes(known)) marks.push(known)
+      }
+      if (typeof value.table !== 'boolean') return null
+      if (typeof value.undo !== 'boolean' || typeof value.redo !== 'boolean') return null
+      let caret: Extract<DocReport, { t: 'format' }>['caret'] = null
+      if (value.caret !== null) {
+        if (!isRecord(value.caret)) return null
+        const at = offset(value.caret.at)
+        const words = text(value.caret.text, DOC_TEXT_CHARS)
+        const where = box(value.caret.box)
+        const tag = value.caret.tag
+        if (at === null || words === null || !where) return null
+        if (typeof tag !== 'string' || !TAG.test(tag)) return null
+        caret = { at, tag, text: words, box: where }
+      }
+      return {
+        t: 'format',
+        block,
+        marks,
+        table: value.table,
+        undo: value.undo,
+        redo: value.redo,
+        caret,
+      }
     }
     case 'save': {
       const state = SAVE_STATES.find((s) => s === value.state)

@@ -2,6 +2,7 @@
 // each turn carries, streaming into the thread, approvals, steering, forks, hidden sessions,
 // limits and sign-in.
 
+import { appendFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -35,7 +36,14 @@ import {
   turn,
 } from '../testing/fake-app-server'
 import { SIDE_INSTRUCTIONS } from '../side-chat'
-import { CodexConnection } from './connection'
+import { CodexConnection, userInputs } from './connection'
+import { FILE_LINKS } from '../testing/links'
+import type { Model } from './protocol'
+import {
+  isSubagentNotification,
+  unwrapSubagentNotification,
+  wrapSubagentNotification,
+} from './subagent-notification'
 
 const SPEC = {
   command: '/opt/codex/bin/codex',
@@ -66,6 +74,16 @@ function hooks() {
     log: (_level, message) => logs.push(message),
   }
   return { value, accounts, ignored, logs }
+}
+
+/**
+ * Huli: Kite's fake app-server answers `config/read` (for the MCP panel); a case of a Codex without
+ * it, as upstream's fake is, takes the answer away.
+ */
+function withoutConfigRead(server: FakeAppServer): void {
+  server.on('config/read', () => {
+    throw new FakeRpcError(-32601, 'method not found: config/read')
+  })
 }
 
 async function connect(
@@ -316,6 +334,7 @@ describe('context estimates', () => {
 describe('sessions', () => {
   it('trusts the folder only once its own settings may load, and turns its servers off', async () => {
     const { server, connection } = await connect()
+    withoutConfigRead(server)
     const kettuDb = {
       type: 'http' as const,
       name: 'db-kettu',
@@ -380,7 +399,7 @@ describe('sessions', () => {
             { trust_level: 'untrusted' },
           ]),
         ),
-        features: { default_mode_request_user_input: true },
+        features: { default_mode_request_user_input: true, mcp_tool_list_changed: true },
         suppress_unstable_features_warning: true,
         thread_unload_delay_secs: 0,
         mcp_servers: {
@@ -475,7 +494,11 @@ describe('sessions', () => {
     }
     const memory = { text: 'Memory index.' }
     const memoryOff = {
-      features: { default_mode_request_user_input: true, memories: false },
+      features: {
+        default_mode_request_user_input: true,
+        mcp_tool_list_changed: true,
+        memories: false,
+      },
       memories: { use_memories: false, generate_memories: false },
     }
     const opened = await connection.newSession('/project', { mcpServers: [kettu], memory })
@@ -493,22 +516,24 @@ describe('sessions', () => {
     await connection.newSession('/project', { mcpServers: [kettu] })
     const without = server.sent('thread/start')[2] as { config: Record<string, unknown> }
     expect(without).toMatchObject({ developerInstructions: 'Plan first.' })
-    expect(without.config).toMatchObject({ features: { default_mode_request_user_input: true } })
+    expect(without.config).toMatchObject({
+      features: { default_mode_request_user_input: true, mcp_tool_list_changed: true },
+    })
     expect(without.config.features).not.toHaveProperty('memories')
     expect(without.config).not.toHaveProperty('memories')
     expect(connection.ownInstructions).toBe(true)
   })
 
-  it('turns on the question tool in Default mode without its warning on every thread', async () => {
+  it('turns on dynamic MCP tool refresh and default-mode questions without warnings on every thread', async () => {
     const { server, connection } = await connect()
     const opened = await connection.newSession('/project')
     await connection.resumeSession('thread-7', '/project', {})
     await connection.forkSession(opened.sessionId, '/project', {})
     for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
-      // The thread's own `features` table replaces the command line's, so the flag rides in it.
+      // The thread's own `features` table replaces the command line's, so the flags ride in it.
       expect(server.sent(method)[0]).toMatchObject({
         config: {
-          features: { default_mode_request_user_input: true },
+          features: { default_mode_request_user_input: true, mcp_tool_list_changed: true },
           suppress_unstable_features_warning: true,
         },
       })
@@ -763,6 +788,7 @@ describe('sessions', () => {
 
   it("turns off the agent's own copy of a library server and hands Kettu's under a free name", async () => {
     const { server, connection, init } = await connect()
+    withoutConfigRead(server)
     const library = (name: string, spec: MarketServer['spec']): MarketServer => ({
       id: `manual:${name}`,
       name,
@@ -814,6 +840,200 @@ describe('sessions', () => {
       expect(own.map((item) => item.name)).not.toContain(name)
       expect(entry.url).toMatch(/^http:\/\/127\.0\.0\.1:4567\//)
     }
+  })
+
+  it('avoids colliding with disabled or active Codex mcp_servers across start, resume and fork', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: {
+        mcp_servers: {
+          magpie: { command: 'npx', args: ['-y', 'magpie'], enabled: true },
+          'chrome-devtools': {
+            command: 'npx',
+            args: ['-y', 'chrome-devtools-mcp'],
+            enabled: false,
+          },
+          unrelated: { command: 'npx', args: ['-y', 'unrelated'], enabled: true },
+        },
+      },
+      layers: [
+        {
+          name: { type: 'user', file: '/home/.codex/config.toml' },
+          config: {
+            mcp_servers: {
+              magpie: { command: 'npx', args: ['-y', 'magpie'], enabled: true },
+              'chrome-devtools': {
+                command: 'npx',
+                args: ['-y', 'chrome-devtools-mcp'],
+                enabled: false,
+              },
+              unrelated: { command: 'npx', args: ['-y', 'unrelated'], enabled: true },
+            },
+          },
+        },
+      ],
+    }))
+    const mcpServers = [
+      {
+        type: 'http' as const,
+        name: 'magpie-kettu',
+        url: 'http://127.0.0.1:4567/mcp/servers/magpie',
+        headers: [],
+        replaces: ['magpie'],
+      },
+      {
+        type: 'http' as const,
+        name: 'chrome-devtools',
+        url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
+        headers: [],
+      },
+    ]
+    const opened = await connection.newSession('/project', { mcpServers })
+    await connection.resumeSession(opened.sessionId, '/project', { mcpServers })
+    await connection.forkSession(opened.sessionId, '/project', { mcpServers })
+
+    for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
+      const sent = server.sent(method)[0] as {
+        config: { mcp_servers: Record<string, Record<string, unknown>> }
+      }
+      expect(sent.config.mcp_servers).toEqual({
+        'magpie-kettu': {
+          url: 'http://127.0.0.1:4567/mcp/servers/magpie',
+          http_headers: {},
+        },
+        magpie: { enabled: false },
+        'chrome-devtools-kettu': {
+          url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
+          http_headers: {},
+        },
+      })
+      // Unrelated user servers stay untouched; disabled chrome-devtools is never overwritten with url.
+      expect(sent.config.mcp_servers['chrome-devtools']).toBeUndefined()
+      expect(sent.config.mcp_servers.unrelated).toBeUndefined()
+    }
+  })
+
+  it('guards project-layer Codex servers when trusted and skips transport-less disables when untrusted', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: { mcp_servers: {} },
+      layers: [
+        {
+          name: { type: 'project', dotCodexFolder: '/repo/.codex' },
+          disabledReason: 'untrusted',
+          config: {
+            mcp_servers: {
+              'chrome-devtools': { command: 'npx', args: ['-y', 'chrome-devtools-mcp'] },
+            },
+          },
+        },
+        {
+          name: { type: 'user', file: '/home/.codex/config.toml' },
+          config: { mcp_servers: {} },
+        },
+      ],
+    }))
+    const projectInjected = {
+      type: 'http' as const,
+      name: 'chrome-devtools',
+      url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
+      headers: [],
+    }
+
+    // Untrusted: Codex will not load `/repo/.codex`, so emitting `{ enabled: false }` alone would
+    // fail with `invalid transport`, and the injected name does not collide with an active layer.
+    await connection.newSession('/repo/sub', { projectServers: ['chrome-devtools'] })
+    const untrusted = server.sent('thread/start')[0] as { config: Record<string, unknown> }
+    expect(untrusted.config.mcp_servers).toBeUndefined()
+
+    // Trusted: Codex loads `/repo/.codex`, so Kettu disables its copy and renames the injected one.
+    await connection.newSession('/repo/sub', {
+      projectTrusted: true,
+      projectServers: ['chrome-devtools'],
+      mcpServers: [projectInjected],
+    })
+    const trusted = server.sent('thread/start')[1] as {
+      config: { mcp_servers: Record<string, Record<string, unknown>> }
+    }
+    expect(trusted.config.mcp_servers).toEqual({
+      'chrome-devtools-kettu': {
+        url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
+        http_headers: {},
+      },
+      'chrome-devtools': { enabled: false },
+    })
+  })
+
+  it('handles whitespace-normalized names, built-in server clashes and fallback projectServers clashes', async () => {
+    const { server, connection } = await connect()
+    withoutConfigRead(server)
+    // Fallback without config/read support: projectServers clash must still rename instead of merging.
+    await connection.newSession('/project', {
+      projectTrusted: true,
+      projectServers: ['chrome-devtools'],
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'chrome-devtools',
+          url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
+          headers: [],
+        },
+      ],
+    })
+    const fallback = server.sent('thread/start')[0] as {
+      config: { mcp_servers: Record<string, Record<string, unknown>> }
+    }
+    expect(fallback.config.mcp_servers).toEqual({
+      'chrome-devtools-kettu': {
+        url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
+        http_headers: {},
+      },
+      'chrome-devtools': { enabled: false },
+    })
+
+    // With config/read: whitespace normalization and built-in `kettu` clashes are both guarded.
+    server.on('config/read', () => ({
+      config: {
+        mcp_servers: {
+          kettu: { command: 'npx', args: ['-y', 'custom-kettu'] },
+          chrome_devtools: { command: 'npx', args: ['-y', 'chrome-devtools-mcp'] },
+        },
+      },
+      layers: [
+        {
+          name: { type: 'user', file: '/home/.codex/config.toml' },
+          config: {
+            mcp_servers: {
+              kettu: { command: 'npx', args: ['-y', 'custom-kettu'] },
+              chrome_devtools: { command: 'npx', args: ['-y', 'chrome-devtools-mcp'] },
+            },
+          },
+        },
+      ],
+    }))
+    await connection.newSession('/project', {
+      mcpServers: [
+        { type: 'http', name: 'kettu', url: 'http://127.0.0.1:9/mcp', headers: [] },
+        {
+          type: 'http',
+          name: 'chrome devtools',
+          url: 'http://127.0.0.1:4567/mcp/servers/chrome',
+          headers: [],
+        },
+      ],
+    })
+    const guarded = server.sent('thread/start')[1] as {
+      config: { mcp_servers: Record<string, Record<string, unknown>> }
+    }
+    expect(guarded.config.mcp_servers).toEqual({
+      'kettu-kettu': { url: 'http://127.0.0.1:9/mcp', http_headers: {} },
+      kettu: { enabled: false },
+      'chrome_devtools-kettu': {
+        url: 'http://127.0.0.1:4567/mcp/servers/chrome',
+        http_headers: {},
+      },
+      chrome_devtools: { enabled: false },
+    })
   })
 
   it('needs a sign-in before a session opens on an install that has none', async () => {
@@ -2105,6 +2325,141 @@ describe("an MCP server's request", () => {
     ).toEqual({ action: 'decline', content: null, _meta: null })
     expect(t.requests).toHaveLength(1)
   })
+
+  it('exposes session and always persist options for MCP tool call approvals and forwards _meta (#3328)', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    let reply: PermissionAnswer = { optionId: 'allow_session' }
+    const t = threadTarget(() => reply)
+    connection.register('thread-1', t.target)
+
+    const mcpToolApproval = {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      serverName: 'kettu',
+      mode: 'form',
+      message: 'Allow the kettu MCP server to run tool "terminal_run"?',
+      requestedSchema: { type: 'object', properties: {} },
+      _meta: {
+        codex_approval_kind: 'mcp_tool_call',
+        persist: ['session', 'always'],
+        tool_name: 'terminal_run',
+        tool_title: 'Run in a terminal',
+      },
+    }
+
+    const first = server.request('mcpServer/elicitation/request', mcpToolApproval)
+    expect(await first.answer).toEqual({
+      action: 'accept',
+      content: {},
+      _meta: { persist: 'session' },
+    })
+    expect(t.requests[0]!.request.options.map((o) => [o.id, o.kind])).toEqual([
+      ['allow_once', 'allow_once'],
+      ['allow_session', 'allow_always'],
+      ['allow_always', 'allow_always'],
+      ['decline', 'reject_once'],
+      ['dismiss', 'reject_once'],
+    ])
+    expect(t.entry(`t:elicitation:${first.id}`)).toMatchObject({
+      title: 'kettu: terminal_run',
+      status: 'completed',
+    })
+
+    reply = { optionId: 'allow_always' }
+    expect(await server.request('mcpServer/elicitation/request', mcpToolApproval).answer).toEqual({
+      action: 'accept',
+      content: {},
+      _meta: { persist: 'always' },
+    })
+
+    reply = { optionId: 'dismiss' }
+    expect(await server.request('mcpServer/elicitation/request', mcpToolApproval).answer).toEqual({
+      action: 'cancel',
+      content: null,
+      _meta: { codex_approval_cancellation_reason: 'user' },
+    })
+
+    reply = 'cancelled'
+    expect(await server.request('mcpServer/elicitation/request', mcpToolApproval).answer).toEqual({
+      action: 'cancel',
+      content: null,
+      _meta: { codex_approval_cancellation_reason: 'interrupted' },
+    })
+  })
+
+  it('auto-approves MCP tool call approvals with session persistence in Full access while keeping interactive elicitations user-driven (#3328)', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    await connection.setConfigOption('thread-1', 'mode', 'agent-full-access')
+    let denyPlugin = false
+    const t = threadTarget(() => ({ values: { team: 'eng', notify: false } }))
+    const target = {
+      ...t.target,
+      hasPermissionPlugins: () => true,
+      checkPermissionPlugin: async () => (denyPlugin ? { optionId: 'decline' } : null),
+    }
+    connection.register('thread-1', target)
+
+    const mcpToolApproval = {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      serverName: 'kettu',
+      mode: 'form',
+      message: 'Allow kettu to run browser_click?',
+      requestedSchema: { type: 'object', properties: {} },
+      _meta: {
+        codex_approval_kind: 'mcp_tool_call',
+        persist: ['session', 'always'],
+        tool_name: 'browser_click',
+      },
+    }
+
+    const autoApproved = server.request('mcpServer/elicitation/request', mcpToolApproval)
+    expect(await autoApproved.answer).toEqual({
+      action: 'accept',
+      content: {},
+      _meta: { persist: 'session' },
+    })
+    expect(t.requests).toHaveLength(0)
+    expect(t.entry(`t:elicitation:${autoApproved.id}`)).toMatchObject({
+      title: 'kettu: browser_click',
+      status: 'completed',
+      permission: null,
+      permissionResult: { optionId: 'allow_session', kind: 'allow_always' },
+    })
+
+    // PLUG-7: a permission plugin denying the MCP tool approval overrides Full access auto-allow.
+    denyPlugin = true
+    expect(await server.request('mcpServer/elicitation/request', mcpToolApproval).answer).toEqual({
+      action: 'decline',
+      content: null,
+      _meta: null,
+    })
+    denyPlugin = false
+
+    // Real form elicitations and requests marked codex_requires_user_input still go to the user.
+    expect(await server.request('mcpServer/elicitation/request', form).answer).toEqual({
+      action: 'accept',
+      content: { team: 'eng', notify: false },
+      _meta: null,
+    })
+    expect(t.requests).toHaveLength(1)
+
+    const tUserInput = threadTarget(() => ({ optionId: 'allow_once' }))
+    connection.register('thread-1', tUserInput.target)
+    expect(
+      await server.request('mcpServer/elicitation/request', {
+        ...mcpToolApproval,
+        _meta: { ...mcpToolApproval._meta, codex_requires_user_input: true },
+      }).answer,
+    ).toEqual({
+      action: 'accept',
+      content: {},
+      _meta: null,
+    })
+    expect(tUserInput.requests).toHaveLength(1)
+  })
 })
 
 describe('forks', () => {
@@ -2997,7 +3352,11 @@ describe("Huli: a session's MCP panel", () => {
       { id: 'odd', name: 'Odd', description: null, enabled: true, linked: true, url: null },
       { id: 'drive', name: 'Drive', description: null, enabled: false, linked: true, url: null },
     ])
-    expect(server.sent('config/read')).toEqual([{ includeLayers: false, cwd: '/project' }])
+    // The session's start read the layers for its servers' names; the panel reads the origins.
+    expect(server.sent('config/read')).toEqual([
+      { includeLayers: true, cwd: '/project' },
+      { includeLayers: false, cwd: '/project' },
+    ])
     expect(server.sent('app/list')).toEqual([
       { threadId: sessionId },
       { threadId: sessionId, cursor: 'next' },
@@ -3151,7 +3510,11 @@ describe("Huli: the Codex desktop app's MCP servers", () => {
       thread_unload_delay_secs: 0,
     })
     expect(start?.config).not.toHaveProperty('mcp_servers.files')
-    expect(server.sent('config/read')).toEqual([{ includeLayers: false, cwd: '/project' }])
+    // The desktop app's servers, then the layers for the names Kite's own may take.
+    expect(server.sent('config/read')).toEqual([
+      { includeLayers: false, cwd: '/project' },
+      { includeLayers: true, cwd: '/project' },
+    ])
   })
 
   it('starts the threads of a Codex not checked for it as before', async () => {
@@ -4078,4 +4441,542 @@ describe('speed tiers (Fast and Ultrafast)', () => {
       expect.objectContaining({ window: 'seven_day', usedPercent: 12 }),
     ])
   })
+})
+
+describe('inter-session notifications', () => {
+  it('wraps inter-session prompt and steer texts in subagent_notification while leaving human prompts untouched', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+
+    // Regular human prompt and steer stay unwrapped.
+    const humanTurn = connection.prompt('thread-1', [{ type: 'text', text: 'Investigate bug' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({
+      threadId: 'thread-1',
+      input: [{ type: 'text', text: 'Investigate bug', text_elements: [] }],
+    })
+    server.notify('turn/started', { threadId: 'thread-1', turn: turn('turn-1') })
+    await tick()
+
+    expect(await connection.steer('thread-1', [{ type: 'text', text: 'Human steer' }])).toBe(
+      'injected',
+    )
+    expect(server.sent('turn/steer')[0]).toEqual({
+      threadId: 'thread-1',
+      input: [{ type: 'text', text: 'Human steer', text_elements: [] }],
+      expectedTurnId: 'turn-1',
+    })
+
+    // Inter-session steer (including slash-prefixed text and embedded closing tags) is wrapped.
+    const steerText = '/status report with </subagent_notification> literal inside'
+    expect(
+      await connection.steer('thread-1', [{ type: 'text', text: steerText }], {
+        interSession: true,
+      }),
+    ).toBe('injected')
+    const steeredInput = (server.sent('turn/steer')[1] as { input: { text: string }[] }).input
+    expect(steeredInput).toEqual([
+      {
+        type: 'text',
+        text: `<subagent_notification>\n${steerText}\n</subagent_notification>`,
+        text_elements: [],
+      },
+    ])
+    expect(isSubagentNotification(steeredInput[0]!.text)).toBe(true)
+    expect(unwrapSubagentNotification(steeredInput[0]!.text)).toBe(steerText)
+
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-1', 'completed') })
+    await humanTurn
+
+    // Idle inter-session prompt is wrapped on turn/start and skips local slash command interception.
+    const reportText = '/compact follow-up from child session'
+    const interTurn = connection.prompt(
+      'thread-1',
+      [{ type: 'text', text: reportText }],
+      undefined,
+      { interSession: true },
+    )
+    await until(() => server.sent('turn/start').length === 2)
+    const startedInput = (server.sent('turn/start')[1] as { input: { text: string }[] }).input
+    expect(startedInput).toEqual([
+      {
+        type: 'text',
+        text: `<subagent_notification>\n${reportText}\n</subagent_notification>`,
+        text_elements: [],
+      },
+    ])
+    expect(isSubagentNotification(startedInput[0]!.text)).toBe(true)
+    expect(unwrapSubagentNotification(startedInput[0]!.text)).toBe(reportText)
+    server.notify('turn/completed', { threadId: 'thread-1', turn: turn('turn-2', 'completed') })
+    await interTurn
+  })
+
+  it('wraps multi-block inter-session inputs cleanly and preserves round-trip edge cases', () => {
+    const nested = '<subagent_notification>already tagged</subagent_notification>'
+    const wrappedNested = wrapSubagentNotification(nested)
+    expect(isSubagentNotification(wrappedNested)).toBe(true)
+    expect(unwrapSubagentNotification(wrappedNested)).toBe(nested)
+    expect(
+      unwrapSubagentNotification('<SUBAGENT_NOTIFICATION>\nUPPER\n</SUBAGENT_NOTIFICATION>'),
+    ).toBe('UPPER')
+    expect(isSubagentNotification('<subagent_notification>   ')).toBe(false)
+    expect(wrapSubagentNotification('')).toBe('')
+
+    const inputs = userInputs(
+      [
+        { type: 'text', text: 'From child 1' },
+        { type: 'image', mimeType: 'image/png', data: 'AAAA' },
+        { type: 'resource_link', uri: 'file:///repo/a.ts', name: 'a.ts' },
+      ],
+      { interSession: true },
+    )
+    expect(inputs).toEqual([
+      {
+        type: 'text',
+        text: '<subagent_notification>\nFrom child 1\n</subagent_notification>',
+        text_elements: [],
+      },
+      { type: 'image', url: 'data:image/png;base64,AAAA' },
+      {
+        type: 'text',
+        text: '<subagent_notification>\n[@a.ts](file:///repo/a.ts)\n</subagent_notification>',
+        text_elements: [],
+      },
+    ])
+  })
+
+  it('keeps replay, rewind, fork and listed titles clean when Codex omits or replays wrapped notifications', async () => {
+    const { server, connection } = await connect()
+    server.history.set('thread-hist', [
+      {
+        turnId: 'turn-1',
+        item: {
+          type: 'userMessage',
+          id: 'u1',
+          content: [{ type: 'text', text: 'First human prompt', text_elements: [] }],
+        },
+      },
+      {
+        turnId: 'turn-1',
+        item: { type: 'agentMessage', id: 'a1', text: 'First reply', phase: 'final_answer' },
+      },
+      {
+        turnId: 'turn-2',
+        item: {
+          type: 'userMessage',
+          id: 'u2',
+          content: [
+            {
+              type: 'text',
+              text: wrapSubagentNotification('Kettu: child finished.'),
+              text_elements: [],
+            },
+          ],
+        },
+      },
+      {
+        turnId: 'turn-2',
+        item: { type: 'agentMessage', id: 'a2', text: 'Handled report', phase: 'final_answer' },
+      },
+      {
+        turnId: 'turn-3',
+        item: {
+          type: 'userMessage',
+          id: 'u3',
+          content: [{ type: 'text', text: '<subagent_notification>', text_elements: [] }],
+        },
+      },
+      {
+        turnId: 'turn-3',
+        item: { type: 'agentMessage', id: 'a3', text: 'Explained tag', phase: 'final_answer' },
+      },
+    ])
+
+    const t = threadTarget()
+    t.state.replaying = true
+    connection.register('thread-hist', t.target)
+    await connection.loadSession('thread-hist', '/project')
+    const userTexts = t
+      .entries()
+      .filter((entry) => entry.kind === 'user')
+      .map((entry) => (entry.content[0]?.type === 'text' ? entry.content[0].text : ''))
+    expect(userTexts).toEqual([
+      'First human prompt',
+      'Kettu: child finished.',
+      '<subagent_notification>',
+    ])
+
+    // Text-fallback rewind must not match the wrapper tag of turn-2 when searching for literal tag text.
+    server.on('thread/read', () => ({
+      thread: { ...threadResponse('thread-hist').thread, historyMode: 'paginated' },
+    }))
+    server.on('thread/revert', () => ({ thread: threadResponse('thread-hist').thread }))
+    await connection.rewindSession('thread-hist', '/project', {
+      ref: null,
+      text: '<subagent_notification>',
+      occurrence: 1,
+    })
+    expect(server.sent('thread/revert')).toEqual([
+      { threadId: 'thread-hist', beforeTurnId: 'turn-3' },
+    ])
+
+    // Forking at the reply produced after a wrapped inter-session turn still resolves turn-2.
+    await connection.forkSession(
+      'thread-hist',
+      '/project',
+      {},
+      {
+        messageId: 'a2',
+        text: 'Handled report',
+        occurrence: 1,
+      },
+    )
+    expect(server.sent('thread/fork')[0]).toMatchObject({
+      threadId: 'thread-hist',
+      lastTurnId: 'turn-2',
+    })
+
+    // Listed preview strips any outer wrapper tags.
+    server.on('thread/list', () => ({
+      data: [
+        {
+          ...threadResponse('thread-listed').thread,
+          name: null,
+          preview: wrapSubagentNotification('Worker update'),
+        },
+      ],
+      nextCursor: null,
+    }))
+    const listed = await connection.listSessions('/project', null)
+    expect(listed.sessions[0]?.title).toBe('Worker update')
+  })
+
+  it('requests hidden models on model/list so hidden active models keep speed tiers and falls back on older servers', async () => {
+    const hiddenModel: Model = {
+      id: 'gpt-reserve',
+      model: 'gpt-reserve-slug',
+      displayName: 'gpt-reserve',
+      description: 'Hidden reserve model',
+      hidden: true,
+      supportedReasoningEfforts: [{ reasoningEffort: 'high', description: 'Deep' }],
+      defaultReasoningEffort: 'high',
+      serviceTiers: [
+        { id: 'priority', name: 'Fast', description: '2x speed' },
+        { id: 'ultrafast', name: 'Ultrafast', description: 'Fastest speed' },
+      ],
+      isDefault: false,
+    }
+    const { server, connection } = await connect()
+    server.on('model/list', (params) => ({
+      data: params.includeHidden ? [...FAKE_MODELS, hiddenModel] : FAKE_MODELS,
+      nextCursor: null,
+    }))
+    server.on('thread/start', () =>
+      threadResponse('thread-hidden-model', { model: 'gpt-reserve-slug', serviceTier: 'default' }),
+    )
+
+    const opened = await connection.newSession('/project')
+    expect(server.sent('model/list')[0]).toMatchObject({ includeHidden: true })
+    expect(
+      opened.config.find((o) => o.id === 'service-tier')?.choices?.map((c) => c.value),
+    ).toEqual(['default', 'priority', 'ultrafast'])
+    // Hidden models stay out of the picker choices except as the active selection.
+    expect(opened.config.find((o) => o.id === 'reasoning_effort')?.value).toBe('high')
+
+    // Older servers rejecting includeHidden with -32602 fall back to omitting it.
+    const older = await connect()
+    let calls = 0
+    older.server.on('model/list', (params) => {
+      calls++
+      if ('includeHidden' in params) {
+        throw new FakeRpcError(-32602, 'unknown field `includeHidden`')
+      }
+      return { data: FAKE_MODELS, nextCursor: null }
+    })
+    older.server.on('thread/start', () =>
+      threadResponse('thread-older-model', { model: 'gpt-6.1-sol', serviceTier: 'default' }),
+    )
+    const fallbackOpened = await older.connection.newSession('/project')
+    expect(calls).toBe(2)
+    expect(fallbackOpened.config.find((o) => o.id === 'fast-mode')?.value).toBe(false)
+  })
+
+  it('does not cache an empty model/list and republishes active session config on account/updated', async () => {
+    const { server, connection } = await connect()
+    let modelListCount = 0
+    const tierModel: Model = {
+      id: 'gpt-6.3-ultra',
+      displayName: 'gpt-6.3-ultra',
+      description: 'Multi-tier model',
+      supportedReasoningEfforts: [{ reasoningEffort: 'medium', description: 'Balanced' }],
+      defaultReasoningEffort: 'medium',
+      serviceTiers: [
+        { id: 'priority', name: 'Fast', description: '2x speed' },
+        { id: 'ultrafast', name: 'Ultrafast', description: 'Fastest speed' },
+      ],
+      isDefault: true,
+    }
+    server.on('model/list', () => {
+      modelListCount++
+      // First call returns empty list (e.g. transient startup before catalog is ready).
+      if (modelListCount === 1) return { data: [], nextCursor: null }
+      // Second call returns model without speed tiers (e.g. free plan).
+      if (modelListCount === 2) {
+        return { data: [{ ...tierModel, serviceTiers: [] }], nextCursor: null }
+      }
+      // After account/updated, model advertises Fast + Ultrafast tiers.
+      return { data: [tierModel], nextCursor: null }
+    })
+    server.on('thread/start', () =>
+      threadResponse(`thread-acct-${modelListCount}`, {
+        model: tierModel.id,
+        serviceTier: 'default',
+      }),
+    )
+
+    // Empty first read is not cached, so opening a session queries again instead of sticking at [].
+    const first = await connection.newSession('/project')
+    expect(modelListCount).toBe(2)
+    expect(first.config.find((o) => o.id === 'service-tier')).toBeUndefined()
+
+    const t = threadTarget()
+    connection.register(first.sessionId, t.target)
+    // Simulate account change (e.g. upgrade/sign-in refresh); config updates with speed tiers.
+    server.notify('account/updated', {})
+    await until(() =>
+      t.thread().session.config.some((o) => o.id === 'service-tier' && o.type === 'select'),
+    )
+    expect(
+      t
+        .thread()
+        .session.config.find((o) => o.id === 'service-tier')
+        ?.choices?.map((c) => c.value),
+    ).toEqual(['default', 'priority', 'ultrafast'])
+  })
+
+  it('calibrates session context usage from the rollout for historical reasoning and unreported tool outputs (#3315)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-codex-conn-ctx-'))
+    const rolloutFile = path.join(dir, 'rollout-test.jsonl')
+    try {
+      const { server, connection } = await connect()
+      const base = threadResponse('thread-ctx-1')
+      server.on('thread/start', () => ({
+        ...base,
+        thread: { ...base.thread, path: rolloutFile },
+      }))
+
+      // Rollout holds Turn 1's encrypted reasoning (8000 chars -> 1338 tokens) before Turn 2's user boundary,
+      // and reports last_token_usage without last_usage_includes_reasoning: true.
+      await writeFile(
+        rolloutFile,
+        [
+          JSON.stringify({
+            type: 'response_item',
+            payload: {
+              type: 'message',
+              role: 'user',
+              content: [{ type: 'input_text', text: 'Turn 1' }],
+            },
+          }),
+          JSON.stringify({
+            type: 'response_item',
+            payload: { type: 'reasoning', summary: [], encrypted_content: 'a'.repeat(8_000) },
+          }),
+          JSON.stringify({
+            type: 'response_item',
+            payload: {
+              type: 'message',
+              role: 'assistant',
+              content: [{ type: 'output_text', text: 'Done 1' }],
+            },
+          }),
+          JSON.stringify({
+            type: 'response_item',
+            payload: {
+              type: 'message',
+              role: 'user',
+              content: [{ type: 'input_text', text: 'Turn 2' }],
+            },
+          }),
+          JSON.stringify({
+            type: 'response_item',
+            payload: {
+              type: 'custom_tool_call',
+              name: 'exec_command',
+              call_id: 'call_1',
+              input: '{"cmd":"ls"}',
+            },
+          }),
+          JSON.stringify({
+            type: 'event_msg',
+            payload: {
+              type: 'token_count',
+              info: {
+                model_context_window: 475_000,
+                total_token_usage: {
+                  input_tokens: 300_000,
+                  cached_input_tokens: 0,
+                  output_tokens: 2_000,
+                  reasoning_output_tokens: 500,
+                  total_tokens: 302_000,
+                },
+                last_token_usage: {
+                  input_tokens: 300_000,
+                  cached_input_tokens: 0,
+                  output_tokens: 2_000,
+                  reasoning_output_tokens: 500,
+                  total_tokens: 302_000,
+                },
+              },
+            },
+          }),
+        ].join('\n') + '\n',
+      )
+
+      const opened = await connection.newSession('/project')
+      const t = threadTarget()
+      connection.register(opened.sessionId, t.target)
+
+      server.notify('thread/tokenUsage/updated', {
+        threadId: opened.sessionId,
+        turnId: 'turn-2',
+        tokenUsage: {
+          total: usage(302_000, 300_000, 0, 2_000),
+          last: usage(302_000, 300_000, 0, 2_000),
+          modelContextWindow: 475_000,
+        },
+      })
+
+      // Calibrates to include Turn 1's historical encrypted reasoning (1338 tokens).
+      await until(() => t.thread().session.usage?.used === 302_000 + 1338)
+      expect(t.thread().session.usage).toMatchObject({ used: 303_338, size: 475_000 })
+
+      // Append a large tool result (120,000 bytes -> ceil((120000 + 6)/4) = 30002 tokens) and emit item/completed.
+      await appendFile(
+        rolloutFile,
+        JSON.stringify({
+          type: 'response_item',
+          payload: {
+            type: 'custom_tool_call_output',
+            call_id: 'call_1',
+            output: 'z'.repeat(120_000),
+          },
+        }) + '\n',
+      )
+      server.notify('item/completed', {
+        threadId: opened.sessionId,
+        turnId: 'turn-2',
+        item: {
+          type: 'commandExecution',
+          id: 'cmd-1',
+          command: 'ls',
+          cwd: '/project',
+          status: 'completed',
+          commandActions: [],
+          aggregatedOutput: 'z'.repeat(100),
+          exitCode: 0,
+        },
+      })
+
+      const expectedAfterTool = 302_000 + 1338 + Math.ceil((120_000 + 'call_1'.length) / 4)
+      await until(() => t.thread().session.usage?.used === expectedAfterTool)
+      expect(t.thread().session.usage).toMatchObject({ used: expectedAfterTool, size: 475_000 })
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it.skipIf(!FILE_LINKS)(
+    'hydrates fileId-only imageGeneration replays only from the thread folder under CODEX_HOME',
+    async () => {
+      const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-codex-img-replay-'))
+      try {
+        const codexHome = path.join(dir, '.codex')
+        const threadDir = path.join(codexHome, 'generated_images', 'thread-img')
+        await mkdir(threadDir, { recursive: true })
+        const pngBytes = Buffer.from([
+          0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        ])
+        const ownedFile = path.join(threadDir, 'exec-1.png')
+        const outsideFile = path.join(dir, 'outside.png')
+        const escapeLink = path.join(threadDir, 'escape.png')
+        await writeFile(ownedFile, pngBytes)
+        await writeFile(outsideFile, pngBytes)
+        await symlink(outsideFile, escapeLink)
+
+        const server = new FakeAppServer()
+        server.on('initialize', () => ({
+          userAgent: 'Kettu/0.173.0 (Mac OS 27.0.1; arm64) unknown (Kettu; 0.0.0-test)',
+          codexHome,
+          platformFamily: 'unix',
+          platformOs: 'macos',
+        }))
+        const h = hooks()
+        const connection = new CodexConnection(server.transport, h.value, {
+          spec: SPEC,
+          env: { HOME: dir },
+          platform: process.platform,
+        })
+        await connection.initialize('1.2.3')
+        server.history.set('thread-img', [
+          {
+            turnId: 'turn-1',
+            item: {
+              type: 'imageGeneration',
+              id: 'ig-owned',
+              status: 'completed',
+              revisedPrompt: 'Owned image',
+              fileId: 'file_owned',
+              savedPath: ownedFile,
+            },
+          },
+          {
+            turnId: 'turn-1',
+            item: {
+              type: 'imageGeneration',
+              id: 'ig-escape',
+              status: 'completed',
+              revisedPrompt: 'Escaped symlink',
+              fileId: 'file_escape',
+              savedPath: escapeLink,
+            },
+          },
+        ])
+
+        const t = threadTarget()
+        t.state.replaying = true
+        connection.register('thread-img', t.target)
+        await connection.loadSession('thread-img', '/project')
+
+        expect(t.entries()).toMatchObject([
+          {
+            kind: 'tool',
+            id: 't:ig-owned',
+            status: 'completed',
+            content: [
+              {
+                type: 'ref',
+                ref: { kind: 'image', mimeType: 'image/png', data: pngBytes.toString('base64') },
+              },
+            ],
+            locations: [{ path: ownedFile }],
+          },
+          {
+            kind: 'tool',
+            id: 't:ig-escape',
+            status: 'completed',
+            content: [
+              {
+                type: 'ref',
+                ref: { kind: 'unsupported', label: 'Generated image is unavailable' },
+              },
+            ],
+            locations: [{ path: escapeLink }],
+          },
+        ])
+      } finally {
+        await rm(dir, { recursive: true, force: true })
+      }
+    },
+  )
 })

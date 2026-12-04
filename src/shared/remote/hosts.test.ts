@@ -1,11 +1,16 @@
 import { describe, expect, it } from 'vitest'
 import {
   foldedHost,
+  hostDisplayName,
+  MAX_HOST_ALIASES,
+  mergeHostAliases,
+  normalizeHostDisplayName,
   parseHostPairingState,
   parseIdentityFile,
   parseHostStatus,
   parseKnownHost,
   parseSshAddress,
+  parseSshManageResult,
   parseSshPort,
   sameSshAddress,
   type KnownHost,
@@ -115,6 +120,91 @@ describe('parseKnownHost with an SSH route', () => {
     ]) {
       expect(parseKnownHost({ ...host, ssh })).toBeNull()
     }
+  })
+
+  it('keeps valid clientId and prior-name aliases, and rejects malformed ones', () => {
+    const family = '550e8400-e29b-41d4-a716-446655440000'
+    expect(
+      parseKnownHost({
+        ...host,
+        name: 'mini',
+        clientId: family,
+        aliases: ['Miyuu-mini.local', 'mini', 'miyuu-mini.local'],
+      }),
+    ).toEqual({
+      ...host,
+      name: 'mini',
+      clientId: family,
+      aliases: ['Miyuu-mini.local'],
+    })
+    expect(parseKnownHost({ ...host, clientId: 'bad id' })).toBeNull()
+    expect(parseKnownHost({ ...host, aliases: ['ok', 'bad\u0007name'] })).toBeNull()
+    expect(
+      parseKnownHost({
+        ...host,
+        aliases: Array.from({ length: MAX_HOST_ALIASES + 1 }, (_, i) => `old-${i}`),
+      }),
+    ).toBeNull()
+  })
+
+  it('keeps a valid custom displayName and rejects malformed ones', () => {
+    expect(parseKnownHost({ ...host, displayName: 'WSL Ubuntu' })).toEqual({
+      ...host,
+      displayName: 'WSL Ubuntu',
+    })
+    for (const bad of [
+      '',
+      '   ',
+      ' leading',
+      'trailing ',
+      'bad\u0007name',
+      'bad\u007fname',
+      'a'.repeat(65),
+      123,
+      null,
+    ]) {
+      expect(parseKnownHost({ ...host, displayName: bad })).toBeNull()
+    }
+  })
+
+  it('keeps a valid per-host relayRoute and rejects unknown values while keeping omitted backward compatible', () => {
+    expect(parseKnownHost(host)).toEqual(host)
+    for (const relayRoute of ['auto', 'own', 'official'] as const) {
+      expect(parseKnownHost({ ...host, relayRoute })).toEqual({ ...host, relayRoute })
+    }
+    for (const bad of ['', 'direct', 'kettu', 'main', 123, null]) {
+      expect(parseKnownHost({ ...host, relayRoute: bad })).toBeNull()
+    }
+  })
+})
+
+describe('hostDisplayName and normalizeHostDisplayName', () => {
+  it('prefers displayName when set and falls back to hostname when absent', () => {
+    expect(hostDisplayName({ name: 'SuGerady', displayName: 'WSL Ubuntu' })).toBe('WSL Ubuntu')
+    expect(hostDisplayName({ name: 'SuGerady' })).toBe('SuGerady')
+    expect(hostDisplayName({ name: 'SuGerady', displayName: undefined })).toBe('SuGerady')
+  })
+
+  it('trims, strips control chars, caps length, and returns null for blank input', () => {
+    expect(normalizeHostDisplayName('  WSL\u0007 Ubuntu  ')).toBe('WSL Ubuntu')
+    expect(normalizeHostDisplayName('   ')).toBeNull()
+    expect(normalizeHostDisplayName('')).toBeNull()
+    expect(normalizeHostDisplayName(null)).toBeNull()
+    expect(normalizeHostDisplayName('x'.repeat(80))).toBe('x'.repeat(64))
+  })
+})
+
+describe('mergeHostAliases', () => {
+  it('deduplicates case-insensitively, drops the current name and caps to MAX_HOST_ALIASES', () => {
+    expect(mergeHostAliases('mini', undefined, ['mini', 'MINI', ''])).toBeUndefined()
+    expect(
+      mergeHostAliases('mini', ['old-1', 'Miyuu-mini.local'], ['Miyuu-mini.local', 'mini']),
+    ).toEqual(['Miyuu-mini.local', 'old-1'])
+    const many = Array.from({ length: MAX_HOST_ALIASES + 4 }, (_, i) => `old-${i}`)
+    expect(mergeHostAliases('current', many, ['newest'])).toEqual([
+      'newest',
+      ...many.slice(0, MAX_HOST_ALIASES - 1),
+    ])
   })
 })
 
@@ -238,5 +328,21 @@ describe('parseHostPairingState', () => {
     for (const bad of ['12345', '1234567', 'abcdef', 123456, null]) {
       expect(parseHostPairingState({ state: 'confirm', code: bad })).toBeNull()
     }
+  })
+})
+
+describe('parseSshManageResult', () => {
+  it('accepts update_foreground and rejects unknown failure reasons', () => {
+    expect(parseSshManageResult({ ok: true })).toEqual({ ok: true })
+    expect(parseSshManageResult({ ok: false, reason: 'update_foreground' })).toEqual({
+      ok: false,
+      reason: 'update_foreground',
+    })
+    expect(parseSshManageResult({ ok: false, reason: 'ssh_install', detail: 'failed' })).toEqual({
+      ok: false,
+      reason: 'ssh_install',
+      detail: 'failed',
+    })
+    expect(parseSshManageResult({ ok: false, reason: 'not_a_reason' })).toBeNull()
   })
 })

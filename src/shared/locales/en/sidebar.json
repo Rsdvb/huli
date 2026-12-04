@@ -27,6 +27,8 @@
     "scope": {
       "all": "All",
       "sessions": "Sessions",
+      "tasks": "Tasks",
+      "workflows": "Workflows",
       "conversations": "Conversations",
       "artifacts": "Artifacts",
       "routines": "Routines",
@@ -36,6 +38,8 @@
     "group": {
       "recent": "Recent",
       "session": "Sessions",
+      "task": "Tasks",
+      "workflow": "Workflows",
       "conversation": "In conversations",
       "artifact": "Artifacts",
       "routine": "Routines",
@@ -46,6 +50,7 @@
     "action": {
       "newSession": "New session",
       "newBot": "New Bot",
+      "newWorkflow": "New workflow",
       "openProject": "Open project…",
       "openOverview": "Open Overview",
       "openUsage": "Open Usage",
@@ -69,6 +74,8 @@
     "none": {
       "all": "Nothing here yet.",
       "sessions": "No sessions yet.",
+      "tasks": "No tasks yet.",
+      "workflows": "No workflows yet.",
       "conversations": "Search what was said in your sessions.",
       "artifacts": "No artifacts yet.",
       "routines": "No routines yet.",
@@ -89,12 +96,17 @@
     },
     "latest": {
       "sessions": "Latest sessions",
+      "tasks": "Latest tasks",
+      "workflows": "Workflows",
       "conversations": "Conversations",
       "artifacts": "Latest artifacts",
       "routines": "Latest routines",
       "projects": "Latest projects",
       "settings": "All settings"
     },
+    "workflowSteps_one": "{{count}} step",
+    "workflowSteps_other": "{{count}} steps",
+    "workflowPending": "Needs approval",
     "matches_one": "{{count}} message",
     "matches_other": "{{count}} messages",
     "indexing": "Indexing conversations ({{percent}}%). What is built can be searched.",
@@ -118,6 +130,7 @@
       "unpin": "Unpin project",
       "pinNoProject": "Pin",
       "unpinNoProject": "Unpin",
+      "sortBy": "Sort by",
       "openInTerminal": "Open in terminal",
       "startAgent": "Start agent in terminal",
       "startAgentLabel": "Its own CLI, in this folder",
@@ -295,7 +308,9 @@
     "title_one": "{{count}} pull request",
     "title_other": "{{count}} pull requests",
     "more_one": "{{count}} more",
-    "more_other": "{{count}} more"
+    "more_other": "{{count}} more",
+    "moreInBoard_one": "{{count}} more · view all in Board",
+    "moreInBoard_other": "{{count}} more · view all in Board"
   },
   "row": {
     "collapse": "Collapse sub-sessions",
@@ -305,6 +320,8 @@
     "rename": "Rename…",
     "autoResume": "Go on when the plan resets",
     "renameTitle": "Rename session",
+    "regenerateTitle": "Regenerate title with AI",
+    "regeneratingTitle": "Regenerating title…",
     "newSubSession": "New sub-session",
     "subagents": "Sub-agents",
     "delete": "Delete",
@@ -588,6 +605,7 @@
     "waiting_one": "Waiting for you, {{count}} request",
     "waiting_other": "Waiting for you, {{count}} requests",
     "error": "Error",
+    "interrupted": "Interrupted by restart",
     "running": "Running",
     "starting": "Starting",
     "background": "Still running in background: {{work}}",
@@ -612,6 +630,8 @@
     "failed_other": "{{count}} sessions with errors",
     "running_one": "{{count}} session running",
     "running_other": "{{count}} sessions running",
+    "interrupted_one": "{{count}} interrupted session",
+    "interrupted_other": "{{count}} interrupted sessions",
     "starting_one": "{{count}} session starting",
     "starting_other": "{{count}} sessions starting",
     "unread_one": "{{count}} unread session",
@@ -623,6 +643,8 @@
       "failed_other": "{{count}} errors",
       "running_one": "{{count}} running",
       "running_other": "{{count}} running",
+      "interrupted_one": "{{count}} interrupted",
+      "interrupted_other": "{{count}} interrupted",
       "starting_one": "{{count}} starting",
       "starting_other": "{{count}} starting",
       "unread_one": "{{count}} unread",
@@ -666,7 +688,17 @@
     "daysHours": "{{days}}d {{hours}}h"
   },
   "pinned": {
-    "label": "Pinned"
+    "label": "Pinned",
+    "sortLabel": "Sort pinned items"
+  },
+  "sort": {
+    "pin": "Pin order",
+    "activity": "Recent activity",
+    "created": "Date created",
+    "name": "Name",
+    "custom": "Custom order",
+    "switchedToCustom": "Switched {{name}} to custom order",
+    "undo": "Undo"
   },
   "needsYou": {
     "label": "Needs you"
@@ -674,23 +706,35 @@
   "activity": {
     "title": "Activity",
     "waiting": "Waiting for you",
+    "interrupted": "Interrupted",
     "running": "Running",
+    "completed": "Recently completed",
+    "dismissAll": "Dismiss all",
+    "continue": "Continue",
+    "continuing": "Continuing…",
+    "dismiss": "Dismiss",
+    "markAllRead": "Mark all read",
     "waitingCount_one": "{{count}} waiting for you",
     "waitingCount_other": "{{count}} waiting for you",
+    "interruptedCount_one": "{{count}} interrupted",
+    "interruptedCount_other": "{{count}} interrupted",
     "runningCount_one": "{{count}} running",
     "runningCount_other": "{{count}} running",
     "backgroundCount_one": "{{count}} in background",
     "backgroundCount_other": "{{count}} in background",
+    "completedCount_one": "{{count}} recently completed",
+    "completedCount_other": "{{count}} recently completed",
     "separator": " · ",
     "emptyTitle": "No active sessions",
-    "emptyBody": "Sessions that are running or waiting for you appear here.",
+    "emptyBody": "Sessions that are running, interrupted, waiting for you, or recently completed appear here.",
     "backToProjects": "Back to projects"
   },
   "hosts": {
     "all": "All hosts",
     "thisComputer": "This computer",
     "unknown": "Another host",
-    "empty": "No sessions on this host yet."
+    "empty": "No sessions on this host yet.",
+    "addOn": "Add on {{host}}"
   },
   "account": {
     "menuLabel": "Account and hosts",
@@ -772,6 +816,8 @@
     "took": "took {{time}}",
     "moreReferences_one": "{{count}} more issue or pull request",
     "moreReferences_other": "{{count}} more issues and pull requests",
+    "moreReferencesInBoard_one": "{{count}} more · view all in Board",
+    "moreReferencesInBoard_other": "{{count}} more · view all in Board",
     "moreArtifacts_one": "{{count}} more artifact",
     "moreArtifacts_other": "{{count}} more artifacts",
     "artifactFacts": "v{{version}} · {{time}}",
@@ -866,6 +912,8 @@
     "notNow": "Not now",
     "kind": {
       "ios": "iPhone",
+      "android": "Android phone",
+      "harmonyos": "HarmonyOS phone",
       "web": "browser",
       "desktop": "other computer",
       "daemon": "other computer"

@@ -1,9 +1,11 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import {
   ArrowLeft01Icon,
   ArrowRight01Icon,
   ArrowShrink01Icon,
+  Cancel01Icon,
   Delete02Icon,
+  Layers01Icon,
   MinusSignIcon,
   PlusSignIcon,
   RotateLeft01Icon,
@@ -12,11 +14,16 @@ import {
   LinkSquare02Icon,
   SparklesIcon,
 } from '@hugeicons/core-free-icons'
+import { createPortal } from 'react-dom'
 import { useTranslation } from 'react-i18next'
 import type { TFunction } from 'i18next'
 import { DOCUMENT_ENTRY } from '@shared/artifact-document-anchors'
-import { ARTIFACT_ENTRY } from '@shared/artifact-files'
+import type { DocWriting } from '@shared/artifact-runtime/document-sheet'
+import { ARTIFACT_ENTRY, isHtmlPath } from '@shared/artifact-files'
+import { headingSlug } from '@shared/artifact-links'
+import type { ArtifactPosition } from '@shared/artifact-positions'
 import { NO_SESSION } from '@shared/artifacts'
+import { CANVAS_SPLIT_NOTE } from '@shared/artifact-canvas'
 import { emitAppEvent } from '@renderer/app/events'
 import { Icon, type MenuItem } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -24,22 +31,23 @@ import { AgentCursorStyles } from '@renderer/components/affect/agent-cursors'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { toast } from '@renderer/components/ui/toast'
 import { useChanges } from '@renderer/features/session/entries/artifact-changes'
-import { usePhoneWindow } from '@renderer/features/shell/narrow'
+import { useNarrowWindow, usePhoneWindow } from '@renderer/features/shell/narrow'
 import { PaneBody } from '@renderer/features/shell/panel-button'
 import {
   artifactHost,
   artifactRefOf,
   errorMessage,
+  hintArtifactHost,
   host,
-  learnArtifactHost,
 } from '@renderer/lib/host'
 import { useDark } from '@renderer/hooks/use-dark'
 import { useHostHas, useHostHasRecord } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { longAgo } from '@renderer/lib/format'
+import { basename, longAgo } from '@renderer/lib/format'
 import { isWeb } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
 import {
+  savedCamera,
   setViewerState,
   useViewerState,
   viewerStateOf,
@@ -69,6 +77,8 @@ import { anchorOf, anchorsOfGroup } from './anchors'
 import { useArtifactHostConnected, useArtifactHostName, useArtifactShares } from './artifact-host'
 import { useArtifactWalk } from '@renderer/stores/artifact-walk'
 import { useChangeWalk } from './use-change-walk'
+import { landingPlace, type PlaceAsk } from './change-walk'
+import { keepPosition } from './positions'
 import { ChangePill } from './change-pill'
 import { atMaxZoom, atMinZoom } from './camera'
 import { CanvasEditor, type CanvasStates } from './canvas-editor'
@@ -79,7 +89,12 @@ import type { PageActions } from './canvas-view'
 import { DeckPresent } from './deck-present'
 import { DeckSheet } from './deck-sheet'
 import { DocumentSheet } from './document-sheet'
+import { useWorkbook } from './use-workbook'
+import { WorkbookSheet } from './workbook-sheet'
 import { ArtifactEditor, useEditorState, type EditorMode } from './editor'
+import { ArtifactExport } from './export-button'
+import { AgentFollowLayer } from './agent-follow'
+import type { AgentFollow, AgentSight } from './agent-follow-model'
 import { isEditable, modeKey } from './keys'
 import { artifactKind, daysLeft } from './model'
 import { mayLeave } from './unsaved'
@@ -109,9 +124,19 @@ import {
   useWriter,
   type Writer,
 } from './use-present-agents'
-import { useVersions } from './use-versions'
+import { useVersions, versionNote } from './use-versions'
+import { PageChip } from './page-chip'
 import { canvasContent, useViewerTools, type ToolContent } from './viewer-tools'
-import { ViewerBar, type BarPage } from './viewer-bar'
+import {
+  PageCrumb,
+  ViewerBar,
+  ViewerCorner,
+  type BarFiles,
+  type BarPage,
+  type BarProps,
+} from './viewer-bar'
+import { modesOf } from './viewer-modes'
+import { useSwitcher } from './use-switcher'
 import { ArtifactSurface, ViewerEmpty } from './viewer-parts'
 import { ArtifactShell, DockButton, DockRule, ViewerSlot, type RightContent } from './viewer-shell'
 import { useShell } from './viewer-shell-context'
@@ -134,12 +159,13 @@ function editorMode(mode: ViewerMode): EditorMode {
  */
 export default function ArtifactViewer(place: ViewerPlace) {
   const { id } = place
-  const { t } = useTranslation(['artifacts', 'common'])
+  const { t, i18n } = useTranslation(['artifacts', 'common'])
   const panel = place.where === 'panel' ? place : null
+  const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
-  // A session's panel shows the artifacts of the host it runs on.
+  // A session's panel hints the host it runs on when the artifact's owner is not yet known.
   const onHost = panel ? hostOfPath(panel.projectPath) : null
-  if (onHost !== null) learnArtifactHost(id, onHost)
+  hintArtifactHost(id, onHost)
 
   const opened = useRef(place.where === 'main' && place.history === true)
   useEffect(() => {
@@ -172,6 +198,12 @@ export default function ArtifactViewer(place: ViewerPlace) {
   const webPage = !!shown && !shown.canvas && !summary?.type
   const isDocument = !!shown && summary?.type === 'document'
   const isDeck = !!shown && summary?.type === 'slides'
+  const isBook = !!shown && summary?.type === 'sheet'
+  // Where a sheet's formula bar keeps the mode, at its end.
+  const [sheetEnd, setSheetEnd] = useState<HTMLElement | null>(null)
+  const [sheetPill, setSheetPill] = useState<HTMLElement | null>(null)
+  const book = useWorkbook(id, isBook && shown ? shown.version : null)
+  const [bookSheet, setBookSheet] = useState(0)
   const deck = useDeck(id, isDeck && shown ? shown.version : null)
   const deckSlide = useDeckSlide(id)
   // An agent's newest version, which what it changed compares with the version before: a frame,
@@ -251,7 +283,35 @@ export default function ArtifactViewer(place: ViewerPlace) {
     latest: !states.inTrash && (earlier === null || comparing),
   })
   const walk = changeWalk.walk
-  const walkAsk = changeWalk.ask
+  const doneAsk = changeWalk.done
+  // A request's place as each kind finds it: a slide by its title in this version, and the start
+  // of a deck or a document.
+  const asked = changeWalk.ask
+  const walkAsk = useMemo((): PlaceAsk | null => {
+    if (!asked) return null
+    if (asked.start && isDeck) return { ...asked, slide: 1 }
+    if (asked.start && isDocument) return { ...asked, at: 0 }
+    if (asked.slide === undefined || asked.slug === undefined) return asked
+    if (deck === undefined) return null
+    const slides = deck?.slides.map((s, i) => ({ number: i + 1, title: s.title })) ?? null
+    const place = landingPlace(
+      { kind: 'slide', number: asked.slide, slug: asked.slug },
+      slides ? { slides } : null,
+    )
+    return place.kind === 'slide' ? { ...asked, slide: place.number } : asked
+  }, [asked, isDeck, isDocument, deck])
+  // A canvas's page and a web page's file are the viewer's own to show.
+  const docShownNow = !!shown?.doc
+  useEffect(() => {
+    if (!walkAsk) return
+    if (docShownNow && (walkAsk.page !== undefined || walkAsk.start)) {
+      setViewerState(id, { page: walkAsk.page ?? null, opened: null, selection: [] })
+    } else if (webPage && (walkAsk.file !== undefined || walkAsk.start)) {
+      const file = walkAsk.file === ARTIFACT_ENTRY ? undefined : walkAsk.file
+      setViewerState(id, { file: file ?? null })
+    } else return
+    doneAsk(walkAsk.seq)
+  }, [walkAsk, docShownNow, webPage, id, doneAsk])
   const sheetWalk = useMemo(
     () =>
       walk
@@ -266,7 +326,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
     [walk],
   )
   const [docChangesShown, setDocChangesShown] = useState(false)
-  const doneAsk = changeWalk.done
   const askShown = useCallback(
     (seq: number) => {
       if (seq < 0) doneAsk(seq)
@@ -281,11 +340,12 @@ export default function ArtifactViewer(place: ViewerPlace) {
     : offline && state.mode === 'edit'
       ? 'comment'
       : state.mode
-  // Commenting on it or editing it keeps its tab, which a preview would give up to the next click.
+  // Commenting on it or editing it keeps its tab, which a preview would give up to the next click;
+  // a document opens ready to type in, so only what is typed in it keeps it.
   const besidePanel = panel?.panel ?? null
   useEffect(() => {
-    if (besidePanel && mode !== 'view') keepDoc(besidePanel, `artifact:${id}`)
-  }, [besidePanel, mode, id])
+    if (besidePanel && mode !== 'view' && !isDocument) keepDoc(besidePanel, `artifact:${id}`)
+  }, [besidePanel, mode, id, isDocument])
   // A canvas document: the latest is edited live on the host, an earlier one only shown.
   const docShown = shown?.doc ?? null
   const legacyCanvas = !!shown?.canvas && !docShown
@@ -295,11 +355,115 @@ export default function ArtifactViewer(place: ViewerPlace) {
     [latest, docShown, liveCanvas],
   )
   const doc = shownCanvas.doc
+  // A canvas in the earlier format of one HTML file turns into a canvas document the first time it
+  // opens, once: a version that already did, and was undone, stays as it is.
+  const [converted, setConverted] = useState<{ from: number; to: number } | null>(null)
+  const [undoingConvert, setUndoingConvert] = useState(false)
+  const convertAsked = useRef(false)
+  useEffect(() => {
+    if (!latest || !legacyCanvas || !liveCanvas.legacy || !versions || convertAsked.current) return
+    convertAsked.current = true
+    if (versions.some((v) => v.note === CANVAS_SPLIT_NOTE)) return
+    host('artifacts.canvasConvert', { id }).then(
+      (made) => {
+        if (made.from !== null) setConverted({ from: made.from, to: made.version })
+      },
+      (reason: unknown) => console.error('An old canvas was not converted', reason),
+    )
+  }, [id, latest, legacyCanvas, liveCanvas.legacy, versions])
+  // Where this device is in it, kept on its host for the next time a list opens it: a canvas page
+  // with its camera or the frame open on it, a slide, a web page's file. Only once it landed, so the
+  // place it shows first is never kept over the one it lands on.
+  const landed = changeWalk.landed
+  const canvasPage =
+    docShown && doc
+      ? ((doc.canvases.find((c) => c.id === state.page) ?? doc.canvases[0])?.id ?? null)
+      : null
+  const slideTitle = isDeck ? (deck?.slides[deckSlide - 1]?.title ?? null) : null
+  const deckRead = !!deck
+  // The document's section and paragraph on screen, as its sheet says.
+  const [docHere, setDocHere] = useState<{
+    id: string
+    place: ArtifactPosition['place'] | null
+  } | null>(null)
+  const docHereKey = docHere?.id === id && docHere.place ? JSON.stringify(docHere.place) : null
+  const onDocHere = useCallback(
+    (place: ArtifactPosition['place'] | null) => setDocHere({ id, place }),
+    [id],
+  )
+  const here = useMemo((): ArtifactPosition['place'] | null => {
+    if (!latest || !landed) return null
+    if (canvasPage !== null) {
+      return state.opened ? { kind: 'frame', id: state.opened } : { kind: 'page', id: canvasPage }
+    }
+    if (isDeck && deckRead) {
+      return {
+        kind: 'slide',
+        number: deckSlide,
+        slug: (slideTitle && headingSlug(slideTitle)) || null,
+      }
+    }
+    if (webPage) return { kind: 'file', path: state.file ?? ARTIFACT_ENTRY }
+    if (isDocument && docHereKey) return JSON.parse(docHereKey) as ArtifactPosition['place']
+    return null
+  }, [
+    isDocument,
+    docHereKey,
+    latest,
+    landed,
+    canvasPage,
+    state.opened,
+    isDeck,
+    deckRead,
+    deckSlide,
+    slideTitle,
+    webPage,
+    state.file,
+  ])
+  // The camera moves without a render: what it is when the place changes, zooms or the viewer
+  // closes is kept.
+  const zoom = canvasState.zoom
+  useEffect(() => {
+    if (!here) return
+    const keep = (): void =>
+      keepPosition(id, {
+        place: here,
+        camera: here.kind === 'page' ? savedCamera(id, here.id) : null,
+      })
+    keep()
+    return keep
+  }, [id, here, zoom])
   const [following, setFollowing] = useState<string | null>(null)
   const agents = usePresentAgents(artifact.presence, summary?.deletedAt != null)
   const writer = useWriter(artifact.presence, summary?.deletedAt != null)
   const visitors = useVisitors(id)
   const followingNow = following && agents.some((a) => a.sessionId === following) ? following : null
+  // Following the agent writing it: the view moves only once the user asks it to, or opens it from
+  // a card of the write, and each new place is then brought into sight.
+  const writing = writer?.writing ?? null
+  const followingWriter = !!writer && followingNow === writer.sessionId
+  const [agentSight, setAgentSight] = useState<{ sight: AgentSight; label: string | null }>({
+    sight: null,
+    label: null,
+  })
+  const onAgentSight = useCallback((sight: AgentSight, label: string | null) => {
+    setAgentSight((was) => (was.sight === sight && was.label === label ? was : { sight, label }))
+  }, [])
+  const [follows, setFollows] = useState(0)
+  const placeKey = writing ? JSON.stringify([writing.call, writing.place, writing.path]) : null
+  const reveal = followingWriter && placeKey ? `${follows}:${placeKey}` : ''
+  const followWriter = useCallback((sessionId: string) => {
+    setFollowing(sessionId)
+    setFollows((n) => n + 1)
+  }, [])
+  const request = changeWalk.request
+  const [requestTaken, setRequestTaken] = useState<number | null>(null)
+  if (request && writer && requestTaken !== request.seq) {
+    setRequestTaken(request.seq)
+    if (writer.writing?.live && (request.source === 'created' || request.source === 'updated')) {
+      setFollowing(writer.sessionId)
+    }
+  }
   // Deleted while it shows, it stays on screen, dimmed, until it is restored or left.
   const showing = !!(url && shown) && !states.error && !artifact.stopped
 
@@ -621,13 +785,20 @@ export default function ArtifactViewer(place: ViewerPlace) {
       if (!mine) return
       const key = modeKey(event)
       if (key) {
-        if (!latest || (key !== 'view' && !summary)) return
+        if (!latest || (key !== 'view' && !summary) || !modesOf(kind).includes(key)) return
         event.preventDefault()
         setMode(key)
         return
       }
       // Enter types the picked element's text in place.
-      if (event.key === 'Enter' && mode === 'edit' && editor?.get().picked?.selection.textOnly) {
+      const pickedSelection = editor?.get().picked?.selection
+      if (
+        event.key === 'Enter' &&
+        mode === 'edit' &&
+        editor &&
+        pickedSelection?.textOnly &&
+        !pickedSelection.scriptedText
+      ) {
         event.preventDefault()
         editor.textEdit(true)
         return
@@ -641,7 +812,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
       } else if (now.opened !== null) setViewerState(id, { opened: null })
       else if (now.selection.length > 0) setViewerState(id, { selection: [] })
       else if (rightKey) closeRight()
-      else if (panel && maximized && !phone) setMaximized(false)
+      else if (panel && maximized && !phone && !narrow) setMaximized(false)
       else return
       event.preventDefault()
     }
@@ -651,12 +822,14 @@ export default function ArtifactViewer(place: ViewerPlace) {
     editor,
     latest,
     summary,
+    kind,
     setMode,
     id,
     rightKey,
     closeRight,
     panel,
     maximized,
+    narrow,
     phone,
     place.where,
     tools,
@@ -694,6 +867,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             : undefined
         }
         onStep={(direction) => changeWalk.step(direction, state.opened !== null)}
+        onSeeThen={earlier === walk.range.to ? null : (version) => setViewerState(id, { version })}
       />
     ) : null
   const remoteHost = artifactHost(id)
@@ -876,25 +1050,131 @@ export default function ArtifactViewer(place: ViewerPlace) {
     },
     [summary, shown, id, title, target, targetName, t],
   )
-  const writerMark = writer ? (
-    <AgentMark agent={writer.agentId} size={13} hostId={writer.hostId} mono dot={null} />
-  ) : null
+  const writerAgentId = writer?.agentId ?? null
+  const writerHost = writer?.hostId ?? null
+  const writerMark = useMemo(
+    () =>
+      writerAgentId ? (
+        <AgentMark agent={writerAgentId} size={13} hostId={writerHost} mono dot={null} />
+      ) : null,
+    [writerAgentId, writerHost],
+  )
+  const writerSession = writer?.sessionId ?? null
+  const onPageFile = useCallback((file: string | null) => setViewerState(id, { file }), [id])
+  const agentFollow = useMemo((): AgentFollow | null => {
+    if (!writer || !writing || !latest || !writerMark) return null
+    return {
+      writing,
+      agentId: writer.agentId,
+      hostId: writer.hostId,
+      name: writer.name,
+      mark: writerMark,
+      following: followingWriter,
+      reveal,
+      onSight: onAgentSight,
+      onMoved: () => setFollowing(null),
+    }
+  }, [writer, writing, latest, writerMark, followingWriter, reveal, onAgentSight])
+  const followed = followingNow ? agents.find((a) => a.sessionId === followingNow) : undefined
+  const followLayer =
+    showing && latest ? (
+      <AgentFollowLayer
+        following={
+          followed
+            ? {
+                name: agentName(followed.agentId, followed.hostId),
+                mark: (
+                  <AgentMark
+                    agent={followed.agentId}
+                    size={13}
+                    hostId={followed.hostId}
+                    mono
+                    dot={null}
+                  />
+                ),
+                onStop: () => setFollowing(null),
+              }
+            : null
+        }
+        chip={
+          agentFollow && writing?.live && writerSession
+            ? {
+                name: agentFollow.name,
+                mark: agentFollow.mark,
+                place: agentSight.label,
+                sight: agentSight.sight,
+                onFollow: () => followWriter(writerSession),
+              }
+            : null
+        }
+      />
+    ) : null
   // What a document or a deck marks while an agent writes it; a piece of another kind holds all.
   const writerName = writer && latest ? writer.name : null
   const writerPieces = writer?.pieces ?? null
-  const docWriting = useMemo(() => {
-    if (writerName === null) return null
-    const section = writerPieces?.find((p) => p.kind === 'section')
-    return {
-      section: section?.kind === 'section' ? section.slug : null,
-      tag: t('viewer.writing.tag', { agent: writerName }),
+  // Under a document's title: who wrote the version shown, its project, its day and its number.
+  const shownEntry = shown ? versions?.find((v) => v.version === shown.version) : undefined
+  const authorSession = useSessionsStore((s) =>
+    shownEntry?.author ? (s.byId[shownEntry.author] ?? null) : null,
+  )
+  const docByline = useMemo(() => {
+    if (!isDocument || !shown || !summary) return []
+    const parts: string[] = []
+    if (shownEntry?.author === null) parts.push(t('doc.byline.you'))
+    else if (authorSession) {
+      parts.push(agentName(authorSession.agentId, hostOfPath(authorSession.projectPath)))
     }
-  }, [writerName, writerPieces, t])
+    if (!summary.scratch) parts.push(basename(summary.project))
+    if (shownEntry) {
+      const day = new Intl.DateTimeFormat(i18n.language, { dateStyle: 'medium' })
+      parts.push(day.format(shownEntry.createdAt))
+    }
+    parts.push(t('viewer.version', { version: shown.version }))
+    if (summary.projectFile) parts.push(t('doc.byline.synced', { path: summary.projectFile }))
+    return parts
+  }, [isDocument, shown, summary, shownEntry, authorSession, t, i18n.language])
+  const writerAgent = writer?.agentId ?? null
+  // Who wrote a version, as a changed cell's card names it.
+  const bookWriterOf = useCallback(
+    (version: number) => {
+      const author = versions?.find((v) => v.version === version)?.author
+      const session = author ? useSessionsStore.getState().byId[author] : null
+      if (!session) return null
+      const hostId = hostOfPath(session.projectPath)
+      return {
+        name: agentName(session.agentId, hostId),
+        mark: <AgentMark agent={session.agentId} size={12} hostId={hostId} />,
+      }
+    },
+    [versions],
+  )
+  const docWriting = useMemo((): DocWriting | null => {
+    if (writerName === null) return null
+    const held = writerPieces?.find((p) => p.kind === 'section')
+    const at = writing?.place?.kind === 'section' ? writing.place.slug : null
+    const inDoc = !!writing && (writing.path === null || writing.path === DOCUMENT_ENTRY)
+    return {
+      section: at ?? (held?.kind === 'section' ? held.slug : null),
+      tag: t('viewer.writing.tag', { agent: writerName }),
+      cursor:
+        writing && inDoc && writerAgent
+          ? {
+              agent: writerAgent,
+              name: writerName,
+              text: writing.text,
+              replacing: writing.replacing,
+              live: writing.live,
+            }
+          : null,
+    }
+  }, [writerName, writerPieces, writing, writerAgent, t])
   const deckWriting = useMemo(() => {
     if (writerName === null) return null
     const slides = (writerPieces ?? []).flatMap((p) => (p.kind === 'slide' ? [p.number] : []))
-    return slides.length ? slides : null
-  }, [writerName, writerPieces])
+    if (slides.length) return slides
+    // A call that has written nothing yet holds only the slide it is writing, which the deck adds.
+    return writing?.place?.kind === 'slide' && !writerPieces?.length ? [] : null
+  }, [writerName, writerPieces, writing])
   const waitingFor = offline
     ? hostName
       ? t('viewer.offline.waiting', { host: hostName })
@@ -910,11 +1190,20 @@ export default function ArtifactViewer(place: ViewerPlace) {
     return {
       held: new Map(
         writer && latest && mark
-          ? (writer.pieces ?? []).flatMap((piece) =>
-              piece.kind === 'frame' ? [[piece.id, { name: writer.name, mark }] as const] : [],
-            )
+          ? [
+              ...(writer.pieces ?? []).flatMap((piece) =>
+                piece.kind === 'frame' ? [[piece.id, { name: writer.name, mark }] as const] : [],
+              ),
+              ...(writer.writing?.place?.kind === 'frame'
+                ? [[writer.writing.place.id, { name: writer.name, mark }] as const]
+                : []),
+            ]
           : [],
       ),
+      writing:
+        writer && latest && mark && writer.writing?.live && writer.writing.place?.kind === 'frame'
+          ? { frame: writer.writing.place.id, session: writer.sessionId }
+          : null,
       waitingFor,
       ask:
         target && summary
@@ -1050,7 +1339,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             actions={canvasActions}
             agents={latest ? agents : []}
             following={followingNow}
-            onFollowDone={() => setFollowing(null)}
+            follow={agentFollow}
             onViewPage={(page) => void host('artifacts.view', { id, page }).catch(() => {})}
             sessionName={(session) => noteAuthor(agents, session, t('board.note.agent'))}
             reloads={artifact.reloads}
@@ -1117,6 +1406,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 ? { slides: deckWriting, name: writerName, mark: writerMark }
                 : null
             }
+            follow={agentFollow}
             compare={
               pageCompare && (earlier === null || comparing)
                 ? {
@@ -1131,6 +1421,35 @@ export default function ArtifactViewer(place: ViewerPlace) {
                 : null
             }
           />
+        ) : isBook ? (
+          <WorkbookSheet
+            id={id}
+            url={url}
+            shown={shown}
+            title={title}
+            reloads={artifact.reloads}
+            since={since}
+            latest={latest}
+            mode={mode}
+            book={book ?? null}
+            walk={sheetWalk}
+            comments={{
+              threads,
+              shown: latest && (state.right === 'comments' || mode === 'comment'),
+              draft: tools.docDraft,
+              thread: tools.docThread,
+            }}
+            agent={sheetAgent}
+            onAsk={(anchor) => toolsNow.current.askAnchor(anchor, null)}
+            asked={walkAsk?.sheet !== undefined || (walkAsk?.start && isBook) ? walkAsk : null}
+            onAsked={askShown}
+            focusThread={docFocus}
+            endRef={setSheetEnd}
+            pillRef={setSheetPill}
+            writerOf={bookWriterOf}
+            follow={agentFollow}
+            onSheet={setBookSheet}
+          />
         ) : isDocument ? (
           <DocumentSheet
             id={id}
@@ -1139,7 +1458,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
             title={title}
             reloads={artifact.reloads}
             since={since}
-            band={pill !== null}
             latest={latest}
             mode={mode}
             onMode={setMode}
@@ -1149,7 +1467,7 @@ export default function ArtifactViewer(place: ViewerPlace) {
             onChangesShown={setDocChangesShown}
             comments={{
               threads,
-              shown: latest && (state.right === 'comments' || mode === 'comment'),
+              shown: latest,
               blocks: docBlocks,
               draft: tools.docDraft,
               thread: tools.docThread,
@@ -1161,6 +1479,15 @@ export default function ArtifactViewer(place: ViewerPlace) {
             onHeadings={setDocHeadings}
             focusThread={docFocus}
             writing={docWriting}
+            follow={agentFollow}
+            byline={docByline}
+            onComments={() =>
+              setViewerState(id, (s) => ({ right: s.right === 'comments' ? null : 'comments' }))
+            }
+            onTyped={() => {
+              if (besidePanel) keepDoc(besidePanel, `artifact:${id}`)
+            }}
+            onHere={onDocHere}
           />
         ) : typed ? (
           <div className="avs-paper avs-paper--typed">
@@ -1184,7 +1511,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
             reloads={artifact.reloads}
             since={since}
             editor={latest ? (editor ?? undefined) : undefined}
-            band={pill !== null || comparing}
             before={earlier}
             stopped={artifact.stopped}
             onRestart={artifact.restart}
@@ -1210,11 +1536,15 @@ export default function ArtifactViewer(place: ViewerPlace) {
             }
             agent={sheetAgent}
             writer={writer && latest && writerMark ? { name: writer.name, mark: writerMark } : null}
+            file={state.file}
+            onFile={onPageFile}
+            follow={agentFollow}
           />
         )}
         {legacyCanvas && pageName && <LegacyCanvasDock controls={controls} />}
-        {/* A document's own dock asks its session's agent; without one, this asks. */}
-        {typed && latest && summary && !(isDocument && target) && (
+        {/* A document's and a sheet's own capsules ask, with or without a session beside them; a
+            deck's asks the agent beside it, so this is its Ask only without one. */}
+        {typed && latest && summary && !isDocument && !isBook && !(isDeck && target) && (
           <AskDock onAsk={() => tools.askWhole()} />
         )}
       </>
@@ -1231,27 +1561,35 @@ export default function ArtifactViewer(place: ViewerPlace) {
     )
   }
 
-  // The page on screen after the title, for a canvas: a document's page, or the frame in focus.
+  // The page on screen after the title, for a canvas: a document's page with the frame opened on
+  // it, or for a canvas of one file the frame in focus.
   let page: BarPage | null = null
+  let chip: ReactNode = null
+  // The canvas page holding the frame an agent's call writes now.
+  const writingFrame = writing?.live && writing.place?.kind === 'frame' ? writing.place.id : null
+  const writingPage =
+    (writingFrame && doc?.pages.find((p) => p.id === writingFrame)?.canvas) || null
   if (showing && doc) {
-    const current = doc.canvases.find((c) => c.id === state.page) ?? doc.canvases[0]
+    const at = Math.max(
+      0,
+      doc.canvases.findIndex((c) => c.id === state.page),
+    )
+    const current = doc.canvases[at]
     if (current) {
-      page = {
-        name: current.name,
-        items: [
-          ...doc.canvases.map((c) => ({
-            label: c.name,
-            shortcut: String(doc.pages.filter((p) => p.canvas === c.id).length),
-            checked: c.id === current.id,
-            onSelect: () => setViewerState(id, { page: c.id, selection: [], opened: null }),
-          })),
-          {
-            label: t('viewer.showPages'),
-            divider: true,
-            onSelect: () => setViewerState(id, { left: true }),
-          },
-        ],
-      }
+      chip = (
+        <PageChip
+          pageId={current.id}
+          name={current.name}
+          index={at}
+          count={doc.canvases.length}
+          frame={state.opened ? (doc.pages.find((p) => p.id === state.opened)?.name ?? null) : null}
+          writer={
+            writer && writerMark && writingPage !== null && writingPage !== current.id
+              ? { name: writer.name, mark: writerMark }
+              : null
+          }
+        />
+      )
     }
   } else if (showing && pageName && shown?.canvas && canvasState.focused !== null) {
     const count = shown.canvas.pages.length
@@ -1297,7 +1635,6 @@ export default function ArtifactViewer(place: ViewerPlace) {
     onSelect: () => setFollowing(followingNow === agent.sessionId ? null : agent.sessionId),
   }))
 
-  const [besideSlides, setBesideSlides] = useState<boolean | null>(null)
   // Waiting for the content: the shell shows, its cards hold placeholder rows.
   const opening = !showing && !states.error && !artifact.stopped
   const leftCard = useMemo(
@@ -1321,61 +1658,43 @@ export default function ArtifactViewer(place: ViewerPlace) {
               },
             }
           : null
-        : showing && isDeck && deck
+        : showing && docShown
           ? {
-              title: (
+              title: doc ? (
                 <>
-                  {t('deck.slides')}
-                  <small className="ads-count">{deck.slides.length}</small>
-                </>
-              ),
-              // Open in the main area; beside a session it waits to be asked for there, whatever
-              // the main area last did with it.
-              byDefault: place.where === 'main',
-              open: place.where === 'main' ? state.left : besideSlides,
-              onOpenChange: (open: boolean) =>
-                place.where === 'main' ? setViewerState(id, { left: open }) : setBesideSlides(open),
-            }
-          : showing && docShown
-            ? {
-                title: doc
-                  ? t('pages.heading', {
-                      pages: doc.canvases.length,
+                  {t('pages.title')}
+                  <small className="ads-count">
+                    {t('pages.heading', {
+                      pages: t('pages.chipTotal', { count: doc.canvases.length }),
                       frames: t('pages.frames', { count: doc.pages.length }),
-                    })
-                  : t('pages.title'),
-                // Open by default where there is more than one page or many frames to find.
-                byDefault: !!doc && (doc.canvases.length > 1 || doc.pages.length > 8),
+                    })}
+                  </small>
+                </>
+              ) : (
+                t('pages.title')
+              ),
+              width: PAGES_CARD_W,
+              pop: true,
+              // Open by default where there is more than one page or many frames to find.
+              byDefault: !!doc && (doc.canvases.length > 1 || doc.pages.length > 8),
+              open: state.left,
+              onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
+            }
+          : opening && summary && kind !== 'web' && kind !== 'slides'
+            ? {
+                title: kind === 'document' ? t('outline.title') : t('pages.title'),
+                // As each kind opens it once it shows, so nothing jumps when it does.
+                byDefault: kind === 'canvas' ? summary.canvas && summary.pages > 8 : false,
                 open: state.left,
                 onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
               }
-            : opening && summary && kind !== 'web'
-              ? {
-                  title:
-                    kind === 'document'
-                      ? t('outline.title')
-                      : kind === 'slides'
-                        ? t('deck.slides')
-                        : t('pages.title'),
-                  // As each kind opens it once it shows, so nothing jumps when it does.
-                  byDefault:
-                    kind === 'canvas'
-                      ? summary.canvas && summary.pages > 8
-                      : kind === 'slides'
-                        ? place.where === 'main'
-                        : false,
-                  open: state.left,
-                  onOpenChange: (open: boolean) => setViewerState(id, { left: open }),
-                }
-              : null,
+            : null,
     [
       opening,
       summary,
       kind,
       showing,
       isDocument,
-      isDeck,
-      deck,
       docHeadings,
       rightKey,
       closeRight,
@@ -1383,100 +1702,132 @@ export default function ArtifactViewer(place: ViewerPlace) {
       docShown,
       doc,
       state.left,
-      besideSlides,
       id,
       t,
     ],
   )
 
-  const bar = (
-    <ViewerBar
-      where={place.where}
-      kind={kind}
-      title={title}
-      page={page}
-      version={
-        shown
-          ? {
-              number: shown.version,
-              at: versions?.find((v) => v.version === shown.version)?.createdAt ?? null,
-            }
-          : null
-      }
-      historyOpen={rightKey === 'history'}
-      onVersion={toggleHistory}
-      mode={mode}
-      onMode={setMode}
-      comments={threads?.filter((thread) => thread.resolvedAt === null).length ?? 0}
-      modesOff={
-        !showing
-          ? t('viewer.modes.off')
-          : states.inTrash || states.gone
-            ? t('viewer.modes.deleted')
-            : earlier !== null
-              ? t('viewer.modes.earlier', { version: head })
-              : null
-      }
-      editOff={
-        offline
-          ? hostName
-            ? t('viewer.offline.editPaused', { host: hostName })
-            : t('viewer.offline.editPausedLocal')
-          : null
-      }
-      presence={
-        showing ? (
-          <PresenceFaces
-            agents={panel ? agents.slice(0, 3) : agents}
-            presence={artifact.presence}
-            pageName={(pageId) =>
-              pageId ? (doc?.pages.find((p) => p.id === pageId)?.name ?? null) : null
-            }
-            following={followingNow}
-            onFollow={setFollowing}
-            visitors={visitors}
-          />
-        ) : null
-      }
-      presenceItems={showing ? presenceItems : []}
-      onChat={
-        place.where === 'main' && chatSession
-          ? () => openSessionWithArtifact(chatSession.id, chatSession.projectPath, id)
-          : null
-      }
-      onPresent={showing && !states.gone && (shown?.canvas || (isDeck && deck)) ? present : null}
-      onOpenMain={panel ? () => openArtifact(id) : null}
-      share={
-        showing && shown && shares && !states.gone && !states.inTrash
-          ? { id, title, shown: shown.version, head: head ?? shown.version }
-          : null
-      }
-      menu={
-        summary
-          ? {
-              target: {
-                id,
-                title,
-                version: shown?.version ?? summary.version,
-                versions: summary.version,
-                files: shown?.files ?? summary.files,
-                sessionId: summary.sessionId,
-                deletedAt: summary.deletedAt,
-                type: summary.type,
-              },
-              options: {
-                onReload: artifact.reload,
-                historyOpen: rightKey === 'history',
-                onVersionHistory: toggleHistory,
-                onDeleted: place.where === 'main' ? closeArtifact : undefined,
-                onDownloadPng:
-                  renders && shown && !shown.canvas ? () => downloadPng(null) : undefined,
-              },
-            }
-          : null
-      }
-    />
-  )
+  // A web page's HTML files, the entry first, when it has more than one.
+  const htmlFiles =
+    showing && kind === 'web' && shown
+      ? [...shown.paths]
+          .filter(isHtmlPath)
+          .sort((a, b) =>
+            a === ARTIFACT_ENTRY ? -1 : b === ARTIFACT_ENTRY ? 1 : a.localeCompare(b),
+          )
+      : []
+  const currentFile =
+    state.file !== null && shown?.paths.has(state.file) ? state.file : ARTIFACT_ENTRY
+  const files: BarFiles | null =
+    htmlFiles.length > 1
+      ? {
+          current: currentFile,
+          count: htmlFiles.length,
+          items: htmlFiles.map((file) => ({
+            label: file,
+            description:
+              writing?.live && writing.place?.kind === 'file' && writing.place.path === file
+                ? t('viewer.writing.row')
+                : undefined,
+            checked: file === currentFile,
+            onSelect: () => setViewerState(id, { file: file === ARTIFACT_ENTRY ? null : file }),
+          })),
+        }
+      : null
+
+  const switcher = useSwitcher(summary, place.where === 'main')
+  const barProps: BarProps = {
+    where: place.where,
+    kind,
+    title,
+    switcher,
+    files,
+    version: shown
+      ? {
+          number: shown.version,
+          at: versions?.find((v) => v.version === shown.version)?.createdAt ?? null,
+        }
+      : null,
+    historyOpen: rightKey === 'history',
+    onVersion: toggleHistory,
+    mode,
+    onMode: setMode,
+    comments: threads?.filter((thread) => thread.resolvedAt === null).length ?? 0,
+    modesOff: !showing
+      ? t('viewer.modes.off')
+      : states.inTrash || states.gone
+        ? t('viewer.modes.deleted')
+        : earlier !== null
+          ? t('viewer.modes.earlier', { version: head })
+          : null,
+    editOff: offline
+      ? hostName
+        ? t('viewer.offline.editPaused', { host: hostName })
+        : t('viewer.offline.editPausedLocal')
+      : null,
+    presence: showing ? (
+      <PresenceFaces
+        agents={panel ? agents.slice(0, 3) : agents}
+        presence={artifact.presence}
+        pageName={(pageId) =>
+          pageId ? (doc?.pages.find((p) => p.id === pageId)?.name ?? null) : null
+        }
+        following={followingNow}
+        onFollow={setFollowing}
+        visitors={visitors}
+      />
+    ) : null,
+    presenceItems: showing ? presenceItems : [],
+    onChat:
+      place.where === 'main' && chatSession
+        ? () => openSessionWithArtifact(chatSession.id, chatSession.projectPath, id)
+        : null,
+    onPresent: showing && !states.gone && (shown?.canvas || (isDeck && deck)) ? present : null,
+    onOpenMain: panel ? () => openArtifact(id) : null,
+    share:
+      showing && shown && shares && !states.gone && !states.inTrash
+        ? { id, title, shown: shown.version, head: head ?? shown.version }
+        : null,
+    exporting:
+      showing && shown && summary && !summary.deletedAt ? (
+        <ArtifactExport
+          id={id}
+          title={title}
+          version={shown.version}
+          files={shown.files}
+          type={summary.type}
+          project={summary.scratch ? null : summary.project}
+          projectFile={summary.projectFile ?? null}
+          officeFile={summary.officeFile ?? null}
+          sheet={isBook ? bookSheet : undefined}
+          onDownloadPng={renders && !shown.canvas ? () => downloadPng(null) : undefined}
+        />
+      ) : null,
+    menu: summary
+      ? {
+          target: {
+            id,
+            title,
+            version: shown?.version ?? summary.version,
+            versions: summary.version,
+            files: shown?.files ?? summary.files,
+            sessionId: summary.sessionId,
+            deletedAt: summary.deletedAt,
+            type: summary.type,
+            officeFile: summary.officeFile ?? null,
+            ...(isBook && { sheet: bookSheet }),
+          },
+          options: {
+            onReload: artifact.reload,
+            historyOpen: rightKey === 'history',
+            onVersionHistory: toggleHistory,
+            onDeleted: place.where === 'main' ? closeArtifact : undefined,
+            onDownloadPng: renders && shown && !shown.canvas ? () => downloadPng(null) : undefined,
+          },
+        }
+      : null,
+  }
+  const bar = <ViewerBar {...barProps} />
 
   const shell = (
     <ArtifactShell
@@ -1487,13 +1838,43 @@ export default function ArtifactViewer(place: ViewerPlace) {
       left={leftCard}
       right={right}
       expanded={maximized}
+      corner={<ViewerCorner {...barProps} />}
+      start={chip ?? (page ? <PageCrumb page={page} /> : null)}
     >
       <div ref={area} className="avs-stage" data-fault={states.gone ? 'deleted' : undefined}>
         {showing && <AgentCursorStyles />}
         {body}
+        {followLayer}
         {showing && tools.overlay}
       </div>
-      {pill && <ViewerSlot slot="pill">{pill}</ViewerSlot>}
+      {/* A sheet's pill stands in its formula bar, between the address and the mode. */}
+      {pill &&
+        (isBook && sheetPill ? (
+          createPortal(pill, sheetPill)
+        ) : (
+          <ViewerSlot slot="pill">{pill}</ViewerSlot>
+        ))}
+      {converted && latest && doc && (
+        <ConvertedNote
+          pages={doc.canvases.length}
+          frames={doc.pages.length}
+          undoing={undoingConvert}
+          onUndo={() => {
+            setUndoingConvert(true)
+            restoreVersion(id, converted.from, converted.to)
+              .then(
+                () => {
+                  setConverted(null)
+                  liveCanvas.reload()
+                },
+                (error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }),
+              )
+              .finally(() => setUndoingConvert(false))
+          }}
+          onClose={() => setConverted(null)}
+        />
+      )}
+      {isBook && sheetEnd && createPortal(<ViewerCorner {...barProps} inline />, sheetEnd)}
       {opening && (
         <>
           <ViewerSlot slot="left">
@@ -1555,8 +1936,52 @@ export default function ArtifactViewer(place: ViewerPlace) {
   )
 }
 
+/** Said once after an old canvas was converted to pages; Undo restores the version before. */
+function ConvertedNote({
+  pages,
+  frames,
+  undoing,
+  onUndo,
+  onClose,
+}: {
+  pages: number
+  frames: number
+  undoing: boolean
+  onUndo: () => void
+  onClose: () => void
+}) {
+  const { t } = useTranslation('artifacts')
+  return (
+    <div role="status" className="k-cv-note">
+      <Icon icon={Layers01Icon} size={15} />
+      <span>
+        <b>{t('pages.converted')}</b>{' '}
+        {t('pages.convertedText', {
+          pages: t('pages.chipTotal', { count: pages }),
+          frames: t('pages.frames', { count: frames }),
+        })}
+      </span>
+      <span aria-hidden className="k-cv-note__rule" />
+      <button type="button" className="k-cv-note__undo" disabled={undoing} onClick={onUndo}>
+        {t('pages.undoConvert')}
+      </button>
+      <button
+        type="button"
+        className="k-cv-note__close"
+        aria-label={t('pages.closeNote')}
+        title={t('pages.closeNote')}
+        onClick={onClose}
+      >
+        <Icon icon={Cancel01Icon} size={14} />
+      </button>
+    </div>
+  )
+}
+
 /** The room the pill and the dock take over a canvas of one file, which its fit keeps clear. */
 const PILL_ROOM = 56
+/** The Pages card of a canvas document, a little wider than the other kinds' left cards. */
+const PAGES_CARD_W = 290
 const DOCK_ROOM = 48
 
 /**
@@ -1609,8 +2034,10 @@ function Pill({
 
 /** " · 52 min ago · Three onboarding directions", after "Version 1 of 3". */
 function EarlierRest({ createdAt, note }: { createdAt: number; note: string | null }) {
+  const { t } = useTranslation('artifacts')
   const now = useNow()
-  return <span>{` · ${longAgo(createdAt, now)}${note ? ` · ${note}` : ''}`}</span>
+  const said = versionNote(note, t)
+  return <span>{` · ${longAgo(createdAt, now)}${said ? ` · ${said}` : ''}`}</span>
 }
 
 /** " · just now", after "Deleted". */
@@ -1718,10 +2145,10 @@ function OpeningDock({ kind }: { kind: 'canvas' | 'document' | 'web' }) {
   )
   return (
     <ViewerSlot slot="dock">
-      {kind !== 'web' && left && (
+      {kind === 'document' && left && (
         <>
           <DockButton
-            label={t(kind === 'canvas' ? 'pages.title' : 'outline.title')}
+            label={t('outline.title')}
             icon={SidebarLeftIcon}
             pressed={left.shown}
             onClick={() => left.setShown(!left.shown)}

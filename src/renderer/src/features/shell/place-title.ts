@@ -60,6 +60,8 @@ export function placeTitle(place: HistoryPlace): string {
       )
     case 'issues':
       return t('history.places.issues')
+    case 'workflow-editor':
+      return place.workflowId ?? i18n.t('session:newSession.workflow.label')
     case 'artifact': {
       const { list, deleted } = useArtifactsStore.getState()
       const found = [...(list ?? []), ...(deleted ?? [])].find((a) => a.id === place.id)

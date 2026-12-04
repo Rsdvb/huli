@@ -123,6 +123,8 @@ export interface TerminalManagerOptions {
   /** Huli: agent terminals of a session sat idle and were closed; its thread notes them. */
   idleClosed?: (sessionId: string, terminals: ClosedTerminal[]) => void
   log?: ShellLog
+  /** Terminates a Windows shell and its descendant processes before closing its ConPTY handle. */
+  killWindowsTree?: (pid: number) => Promise<void>
   /** Whether a port serves a paired device, which never pauses the pty; none do when absent. */
   isDevicePort?: (port: string) => boolean
   /** The user handed back a terminal an agent's turn uses, after holding it for `durationMs`. */
@@ -194,6 +196,8 @@ interface Terminal {
   typed: ((ok: boolean) => void) | null
   tail: string // the latest output, for the line the cursor waits on
   lastOutputAt: number
+  lastFlushAt: number
+  lastPasswordCheckKey: string | null
   quietTimer: NodeJS.Timeout | null
   quietSeq: number // bumped by each output, so a password check that output overtook is dropped
   /** Huli: the command it was opened to run, which names an agent's tab on Windows. */
@@ -385,6 +389,7 @@ export class TerminalManager {
         agentAllowed: false,
         control: { kind: 'idle' },
         waiting: null,
+        localUrl: null,
       },
       cwd,
       shell,
@@ -409,6 +414,8 @@ export class TerminalManager {
       typed: null,
       tail: '',
       lastOutputAt: this.now(),
+      lastFlushAt: 0,
+      lastPasswordCheckKey: null,
       quietTimer: null,
       quietSeq: 0,
       commandTitle: naming.title || null,
@@ -481,6 +488,8 @@ export class TerminalManager {
       terminal.userTyped = true
       this.touch(terminal)
     }
+    // User input may trigger a fresh password prompt with identical text (e.g. wrong password retry).
+    terminal.lastPasswordCheckKey = null
     terminal.pty?.write(data)
   }
 
@@ -880,6 +889,7 @@ export class TerminalManager {
       owner: null,
       agentAllowed: false,
       waiting: null,
+      localUrl: null,
     })
     delete terminal.info.agentAsks
     // The new shell is the user's: no agent started it, and the user allowed none to use it yet.
@@ -892,6 +902,9 @@ export class TerminalManager {
     terminal.echo = null
     terminal.shellProcess = null
     terminal.program = null
+    terminal.lastFlushAt = 0
+    terminal.lastPasswordCheckKey = null
+    terminal.scanner.reset()
     terminal.flow = new FlowControl()
     terminal.devices = new DeviceFlow()
     await this.spawn(terminal)
@@ -1181,7 +1194,7 @@ export class TerminalManager {
 
   dispose(): void {
     this.clearIdleTimers()
-    for (const terminal of this.terminals.values()) this.stopPty(terminal)
+    for (const terminal of this.terminals.values()) this.stopPty(terminal, true)
     this.terminals.clear()
   }
 
@@ -1247,7 +1260,18 @@ export class TerminalManager {
       terminal.shellProcess = foregroundName(terminal.pty) ?? ''
     }
     terminal.pending += data
-    terminal.batchTimer ??= setTimeout(() => this.flush(terminal), TERMINAL_FLOW.batchMs)
+    if (terminal.batchTimer !== null) return
+    const elapsed = this.now() - terminal.lastFlushAt
+    if (elapsed >= TERMINAL_FLOW.batchMs) {
+      // Flush immediately after an idle gap so keystroke echo has zero batching latency;
+      // continuous bursts arriving within the window coalesce into a single flush.
+      this.flush(terminal)
+    } else {
+      terminal.batchTimer = setTimeout(
+        () => this.flush(terminal),
+        Math.max(1, TERMINAL_FLOW.batchMs - elapsed),
+      )
+    }
   }
 
   private flush(terminal: Terminal): void {
@@ -1256,8 +1280,14 @@ export class TerminalManager {
     const data = terminal.pending
     if (data.length === 0) return
     terminal.pending = ''
+    terminal.lastFlushAt = this.now()
     terminal.replay.append(data)
+    const prevUrl = terminal.scanner.localUrl
     terminal.scanner.scan(data)
+    if (terminal.scanner.localUrl !== prevUrl) {
+      terminal.info.localUrl = terminal.scanner.localUrl
+      this.options.sink.info(this.view(terminal))
+    }
     this.outputArrived(terminal, data)
     if (terminal.ports.size > 0) {
       const windows: string[] = []
@@ -1298,15 +1328,21 @@ export class TerminalManager {
   private async checkPassword(terminal: Terminal): Promise<void> {
     const { pty } = terminal
     const seq = terminal.quietSeq
+    if (!pty || terminal.info.exitCode !== null || terminal.info.waiting === 'password') return
+    // Full-screen TUI apps (vim, htop, less, interactive CLIs) never read canonical passwords.
+    if (terminal.scanner.alternateScreen) return
     // A prompt leaves the cursor after its words; a program that printed whole lines asks nothing.
     const line = cursorLine(terminal.tail)
-    if (!pty || terminal.info.exitCode !== null || !line) return
+    if (!line) return
     let waits: boolean
     if (this.options.platform === 'win32') {
       waits = looksLikePasswordPrompt(line)
     } else {
       this.refreshInfo(terminal)
       if (!terminal.info.busy || !this.options.ttyModes) return
+      const key = `${terminal.program ?? ''}\0${line}`
+      if (terminal.lastPasswordCheckKey === key) return
+      terminal.lastPasswordCheckKey = key
       const modes = await this.options.ttyModes(pty)
       waits = modes !== null && readsPassword(modes)
     }
@@ -1451,18 +1487,41 @@ export class TerminalManager {
     terminal.typed = null
   }
 
-  private stopPty(terminal: Terminal): void {
+  private stopPty(terminal: Terminal, immediate = false): void {
     terminal.generation++
     this.clearTimers(terminal)
     terminal.pending = ''
     const { pty } = terminal
     terminal.pty = null
     if (!pty) return
-    try {
-      pty.kill()
-    } catch (error) {
-      this.options.warn?.(`Could not kill a shell: ${(error as Error).message}`)
+    const killPty = (): void => {
+      try {
+        pty.kill()
+      } catch (error) {
+        this.options.warn?.(`Could not kill a shell: ${(error as Error).message}`)
+      }
     }
+    if (this.options.platform === 'win32' && this.options.killWindowsTree && pty.pid > 0) {
+      let pending: Promise<void>
+      try {
+        pending = Promise.resolve(this.options.killWindowsTree(pty.pid))
+      } catch (error) {
+        pending = Promise.reject(error)
+      }
+      const treeKill = pending.catch((error: unknown) => {
+        this.options.warn?.(
+          `Could not kill a Windows terminal process tree: ${(error as Error).message}`,
+        )
+      })
+      if (immediate) {
+        killPty()
+        void treeKill
+        return
+      }
+      void treeKill.finally(killPty)
+      return
+    }
+    killPty()
   }
 }
 

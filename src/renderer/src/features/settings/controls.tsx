@@ -7,6 +7,7 @@ import {
   FolderOpenIcon,
   Search01Icon,
   Tick02Icon,
+  UnfoldMoreIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { Dropdown, Icon } from '@renderer/components/affect/app-shell'
@@ -20,6 +21,9 @@ import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useSettingsStore } from '@renderer/stores/settings'
+import { LoadingDots } from './loading'
+
+export { LoadingDots, Skel, type SkelShape } from './loading'
 
 /** The width of Settings' confirmations, whose sentences run longer than most. */
 export const CONFIRM = 'data-[size=default]:sm:max-w-105'
@@ -73,30 +77,39 @@ export function SettingSwitch({
   )
 }
 
-/** affectUI's Segmented Control at `lg`, 32 px like the selects beside it. */
+/** affectUI's Segmented Control; defaults to `lg` (32 px) like the selects beside it. */
 export function Segmented<T extends string | number>({
   label,
   value,
   options,
   onChange,
   disabled,
+  size = 'lg',
+  fullWidth,
+  className,
 }: {
   label: string
   value: T
-  options: { value: T; label: string; disabled?: boolean }[]
+  options: { value: T; label: string; icon?: ReactNode; disabled?: boolean }[]
   onChange: (value: T) => void
   disabled?: boolean
+  size?: 'sm' | 'md' | 'lg'
+  fullWidth?: boolean
+  className?: string
 }) {
   return (
     <SegmentedControl
-      size="lg"
+      size={size}
       variant="tray"
+      fullWidth={fullWidth}
+      className={className}
       aria-label={label}
       disabled={disabled}
       value={String(value)}
       options={options.map((o) => ({
         value: String(o.value),
         label: o.label,
+        icon: o.icon,
         disabled: o.disabled,
       }))}
       onChange={(next) => {
@@ -163,38 +176,32 @@ export function DangerButton({
       disabled={disabled || busy}
       {...props}
     >
-      {busy && <Spin />}
+      {busy && <LoadingDots decorative className="size-3 text-current" />}
       {children}
     </button>
   )
 }
 
-/** The settings' small spinner. */
-export function Spin({ label }: { label?: string }) {
-  const { t } = useTranslation('common')
-  return <span role="status" aria-label={label ?? t('loading')} className="ui-ss-spinner" />
-}
-
-/** A loading line, as wide as `width`. */
-export function Skel({ width, className }: { width: number | string; className?: string }) {
-  return <span aria-hidden className={cn('k-skel', className)} style={{ width }} />
-}
-
-/** A state as a quiet badge: gray, green when it is fine, amber when it waits on the user. */
+/** A state as a quiet badge: gray, green when fine, blue for primary/recommended, amber for warning. */
 export function Pill({
   tone = 'neutral',
   className,
   children,
 }: {
-  tone?: 'neutral' | 'attention' | 'success' | 'warning'
+  tone?: 'neutral' | 'attention' | 'success' | 'warning' | 'primary'
   className?: string
   children: ReactNode
 }) {
+  const dataTone =
+    tone === 'success'
+      ? 'ok'
+      : tone === 'primary'
+        ? 'primary'
+        : tone === 'neutral'
+          ? undefined
+          : 'warn'
   return (
-    <span
-      className={cn('ui-ss-badge', className)}
-      data-tone={tone === 'success' ? 'ok' : tone === 'neutral' ? undefined : 'warn'}
-    >
+    <span className={cn('ui-ss-badge', className)} data-tone={dataTone}>
       {children}
     </span>
   )
@@ -325,6 +332,7 @@ export function SettingSelect<T extends string>({
   onChange,
   disabled,
   className,
+  fullWidth,
 }: {
   label: string
   value: T
@@ -332,6 +340,8 @@ export function SettingSelect<T extends string>({
     value: T
     label: string
     icon?: ReactNode
+    /** Quiet inline badge shown next to the chosen value on the trigger (such as a version). */
+    meta?: string
     hint?: string
     disabled?: boolean
     /** Red, for a choice that removes a safeguard, as Full access does. */
@@ -340,12 +350,16 @@ export function SettingSelect<T extends string>({
   onChange: (value: T) => void
   disabled?: boolean
   className?: string
+  /** Matches the popover menu width to the full-width trigger and aligns it to the start edge. */
+  fullWidth?: boolean
 }) {
   const chosen = options.find((o) => o.value === value)
+  const isFull = fullWidth || !!className?.split(/\s+/).includes('k-select--full')
   return (
     <>
       <Dropdown
-        align="end"
+        align={isFull ? 'start' : 'end'}
+        className={isFull ? 'k-select-anchor--full' : undefined}
         items={options.map((o) => ({
           label: o.label,
           logo: o.icon,
@@ -360,7 +374,7 @@ export function SettingSelect<T extends string>({
         trigger={({ open, toggle }) => (
           <button
             type="button"
-            className={cn('ui-ss-select k-select', className)}
+            className={cn('ui-ss-select k-select', isFull && 'k-select--full', className)}
             aria-label={label}
             aria-haspopup="menu"
             aria-expanded={open}
@@ -372,7 +386,9 @@ export function SettingSelect<T extends string>({
               // A value outside the options still shows, rather than a blank field.
               value={chosen?.label ?? value}
               note={chosen?.disabled ? chosen.hint : undefined}
+              meta={chosen?.meta}
               danger={chosen?.danger}
+              chevrons={isFull}
             />
           </button>
         )}
@@ -389,21 +405,27 @@ export function SelectFace({
   mark,
   value,
   note,
+  meta,
   danger,
+  chevrons,
 }: {
   mark?: ReactNode
   value: string
   /** Why the chosen value cannot be used now, such as an agent that is not installed. */
   note?: string
+  meta?: string
   danger?: boolean
+  /** Double up/down arrows for full-width dialog selects. */
+  chevrons?: boolean
 }) {
   return (
     <>
       <SecurityStyles />
       {mark && <span className="k-select__lead">{mark}</span>}
       <span className={cn('k-select__value', danger && 'text-danger')}>{value}</span>
+      {meta && <span className="k-select__meta">{meta}</span>}
       {note && <span className="k-select__note">{note}</span>}
-      <Icon icon={ArrowDown01Icon} size={14} />
+      <Icon icon={chevrons ? UnfoldMoreIcon : ArrowDown01Icon} size={14} />
     </>
   )
 }
@@ -415,6 +437,8 @@ export function SelectFace({
 export function IconAction({
   label,
   icon,
+  size = 'md',
+  className,
   onClick,
   disabled,
   busy,
@@ -423,6 +447,8 @@ export function IconAction({
 }: {
   label: string
   icon: IconSvgElement
+  size?: ButtonProps['size']
+  className?: string
   onClick: () => void
   disabled?: boolean
   busy?: boolean
@@ -436,13 +462,13 @@ export function IconAction({
           <Button
             ref={ref}
             variant="ghost"
-            size="md"
-            className={danger ? 'k-danger-icon' : undefined}
+            size={size}
+            className={cn(danger && 'k-danger-icon', className) || undefined}
             aria-label={label}
             loading={busy}
             disabled={disabled}
             onClick={onClick}
-            icon={<Icon icon={icon} size={14} />}
+            icon={<Icon icon={icon} size={size === 'sm' ? 12 : 14} />}
           />
         }
       />

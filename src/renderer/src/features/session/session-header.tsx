@@ -8,6 +8,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
+import { isBotWorkSession } from '@shared/bots'
 import type { SessionView } from '@shared/thread'
 import { useEntry } from '@renderer/lib/features'
 import { backTo } from '@renderer/app/history'
@@ -28,6 +29,7 @@ import { PlanChip } from './plan-chip'
 import { SessionFamilyMenu } from './session-family-menu'
 import { buildSessionFamily, selectSessionFamilyMembers } from './session-family-model'
 import { SessionWorkspaceChip } from './session-workspace-chip'
+import { TurnDots } from './turn-dots'
 import { ViewersChip } from './viewers-chip'
 import { WorktreeBarChip } from './worktree/worktree-tag'
 import { NoDrag, TopBar } from '@renderer/features/shell/top-bar'
@@ -43,8 +45,11 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { openRoutine, openSession } from '@renderer/stores/view'
+import { useBotsStore } from '@renderer/stores/bots'
+import { openBot, openRoutine, openSession } from '@renderer/stores/view'
+import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { sessionFolder } from '@renderer/lib/session-folder'
+import { cn } from '@renderer/lib/utils'
 
 /** A sub-session's parent at the start of the top bar, then a slash: back to the parent. */
 export function ParentLink({ parent }: { parent: SessionSummary }) {
@@ -86,6 +91,32 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
   )
 }
 
+/** A Bot's work session starts its top bar with the Bot, which goes back to the Bot's page. */
+function BotCrumb({ summary }: { summary: SessionSummary }) {
+  const { t } = useTranslation('bots')
+  const ref = summary.bot!
+  const bot = useBotsStore((s) => s.byId[ref.botId])
+  const name = bot?.name ?? ref.botName ?? ''
+  return (
+    <>
+      <Button
+        variant="quiet"
+        size="compact"
+        className="ks-crumb min-w-16 shrink-1000 gap-1.5 px-1.5"
+        aria-label={t('page.back', { name })}
+        title={t('page.back', { name })}
+        onClick={() => openBot(ref.botId)}
+      >
+        {bot && <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={14} />}
+        <span className="truncate">{name}</span>
+      </Button>
+      <span className="ks-crumb-sep">
+        <Icon icon={ArrowRight01Icon} size={14} />
+      </span>
+    </>
+  )
+}
+
 /**
  * The session's top bar, as App Shell's chat bar: the agent's mark and the title, which a click
  * renames and which drags its pane, then its More menu, the branch's pull request, the agent's plan
@@ -122,11 +153,13 @@ export const SessionHeader = memo(function SessionHeader({
   )
   const title = originTask ? tt('row.startedHere') : (stepTitle ?? sessionTitle(summary))
   const pane = usePane()
+  const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[summary.id]))
   const sessionIsArchived = useSessionsStore((s) => sessionArchived(s.byId, summary.id))
   const projectIsArchived = useProjectsStore((s) => isSessionInArchivedProject(summary, s.projects))
   const archived = sessionIsArchived || projectIsArchived
   const routineLink = useEntry('session.routineLink')
   const flowChips = useEntry('header.flowChips')
+  const botWork = isBotWorkSession(summary)
 
   return (
     <TopBar cornered={pane?.cornered}>
@@ -150,6 +183,7 @@ export const SessionHeader = memo(function SessionHeader({
             </span>
           </>
         )}
+        {summary.bot?.role === 'work' && <BotCrumb summary={summary} />}
         {family?.parent && <SessionFamilyMenu family={family} variant="crumb" />}
         {summary.task && <TaskCrumb summary={summary} />}
         {originTask && <TaskCrumbLink task={originTask} />}
@@ -162,7 +196,7 @@ export const SessionHeader = memo(function SessionHeader({
             <AgentMark agent={summary.agentId} size={16} hostId={hostOfSession(summary)} />
           )}
         </span>
-        {rename.renaming ? (
+        {rename.renaming && !botWork ? (
           <SessionTitleField
             summary={summary}
             onDone={rename.finish}
@@ -178,12 +212,17 @@ export const SessionHeader = memo(function SessionHeader({
             paneId={pane?.paneId ?? null}
             sessionId={summary.id}
             title={title}
+            regenerating={regeneratingTitle}
             description={agentName(summary.agentId, hostOfSession(summary))}
             focused={pane?.focused ?? true}
-            onRename={() => {
-              measureTitle()
-              rename.start()
-            }}
+            onRename={
+              botWork
+                ? undefined
+                : () => {
+                    measureTitle()
+                    rename.start()
+                  }
+            }
           />
         )}
         {summary.task && <StepRoundBadge summary={summary} />}
@@ -198,7 +237,7 @@ export const SessionHeader = memo(function SessionHeader({
           menu={rename.menu}
         />
         {family && !family.parent && <SessionFamilyMenu family={family} variant="chip" />}
-        <BranchNavigator summary={summary} session={session} archived={archived} />
+        {!botWork && <BranchNavigator summary={summary} session={session} archived={archived} />}
         <SessionWorkspaceChip summary={summary} session={session} />
         {summary.worktree && <WorktreeBarChip worktree={summary.worktree} />}
         {summary.issue && flowChips && <IssueBarChip issue={summary.issue} />}
@@ -208,7 +247,7 @@ export const SessionHeader = memo(function SessionHeader({
           (prFlowActive(summary.prFlow) || summary.prFlow.state === 'failed') && (
             <PrFlowChip flow={summary.prFlow} />
           )}
-        {session && !archived && summary.origin !== 'subagent' && (
+        {session && !archived && summary.origin !== 'subagent' && !botWork && (
           <PlanChip sessionId={summary.id} status={session.status} />
         )}
         <ViewersChip sessionId={summary.id} projectPath={summary.projectPath} />
@@ -233,6 +272,7 @@ function TitleButton({
   paneId,
   sessionId,
   title,
+  regenerating = false,
   description,
   focused,
   onRename,
@@ -241,11 +281,28 @@ function TitleButton({
   paneId: string | null
   sessionId: string
   title: string
+  regenerating?: boolean
   description: string
   focused: boolean
-  onRename: () => void
+  onRename?: () => void
 }) {
+  const { t } = useTranslation('sidebar')
   const drag = usePaneDragSource(paneId ?? '', sessionId, !paneId)
+  const label = regenerating ? t('row.regeneratingTitle') : title
+  if (!onRename) {
+    return (
+      <span
+        ref={(element) => {
+          drag.ref(element)
+        }}
+        title={`${label} · ${description}`}
+        data-unfocused={focused ? undefined : ''}
+        className="ks-title inline-flex h-7 min-w-16 shrink-10 items-center px-1 font-sans text-label font-medium text-foreground select-none"
+      >
+        <span className="truncate">{label}</span>
+      </span>
+    )
+  }
   return (
     <Button
       ref={(element) => {
@@ -253,12 +310,18 @@ function TitleButton({
         drag.ref(element)
       }}
       variant="ghost"
-      title={`${title} · ${description}`}
+      title={`${label} · ${description}`}
       data-unfocused={focused ? undefined : ''}
-      className="ks-title -mx-1 h-7 min-w-16 shrink-10 rounded-md px-1 font-sans text-label font-medium focus-visible:outline-[1.5px] focus-visible:-outline-offset-[1.5px] focus-visible:outline-edit-ring focus-visible:outline-solid active:not-aria-[haspopup]:translate-y-0"
-      onClick={onRename}
+      data-regenerating-title={regenerating ? '' : undefined}
+      aria-busy={regenerating || undefined}
+      className={cn(
+        'ks-title -mx-1 h-7 min-w-16 shrink-10 rounded-md px-1 font-sans text-label font-medium focus-visible:outline-[1.5px] focus-visible:-outline-offset-[1.5px] focus-visible:outline-edit-ring focus-visible:outline-solid active:not-aria-[haspopup]:translate-y-0',
+        regenerating && 'gap-1.5 text-tertiary',
+      )}
+      onClick={regenerating ? undefined : onRename}
     >
-      <span className="truncate">{title}</span>
+      {regenerating && <TurnDots phase="working" className="size-3 shrink-0" />}
+      <span className="truncate">{label}</span>
     </Button>
   )
 }

@@ -199,6 +199,7 @@
     "none": "还没有智能体报告套餐限额。用 Claude 或 ChatGPT 订阅登录的账号会显示在这里。",
     "read": "{{ago}}读取",
     "notReported_other": "{{name}} 不提供套餐用量。",
+    "limitsOff": "{{name}} 已关闭套餐限额读取。",
     "notYet": "还没有报告套餐用量。",
     "accounts_other": "{{count}} 个账号",
     "perHost": "按电脑分别读取",
@@ -300,7 +301,29 @@
     "fromCache": "<b>{{share}}</b> 来自缓存",
     "tokens": "<b>{{tokens}}</b> token",
     "atPrices": "按 API 价格 <b>{{cost}}</b>",
-    "andMore_other": "还有 {{count}} 个"
+    "andMore_other": "还有 {{count}} 个",
+    "expandAll": "展开全部 {{count}} 项",
+    "collapseTop": "收起至前 {{count}} 项",
+    "drillDown": "下钻",
+    "drillClear": "取消筛选",
+    "filtered": "已筛选",
+    "drillAction": "按 {{name}} 筛选用量",
+    "drillClearAction": "取消按 {{name}} 筛选"
+  },
+  "drill": {
+    "label": "当前筛选",
+    "model": "模型",
+    "project": "项目",
+    "remove": "取消{{kind}}筛选：{{name}}",
+    "clearAll": "清除筛选"
+  },
+  "export": {
+    "button": "导出",
+    "csv": "导出 CSV（明细表）",
+    "json": "导出 JSON（完整统计）",
+    "exporting": "正在导出 {{name}}…",
+    "exported": "已导出 {{name}}",
+    "failed": "无法导出 {{name}}：{{error}}"
   },
   "noUsage": "这段时间没有用量。",
   "noCost": "这段时间没有费用。",
@@ -350,11 +373,11 @@
   },
   "settings": {
     "title": "用量",
-    "description": "「用量」页统计哪些用量，以及侧边栏显示什么。",
+    "description": "「用量」页统计哪些用量，以及界面中如何显示。",
     "groups": {
       "sources": "统计来源",
       "logs": "日志",
-      "display": "侧边栏",
+      "display": "显示",
       "danger": "危险操作"
     },
     "fromComputer": {
@@ -382,6 +405,13 @@
       "cost": "今日估算费用",
       "limit": "最紧的套餐限额",
       "off": "不显示"
+    },
+    "tokenUnit": {
+      "name": "Token 计量单位",
+      "description": "用量页、侧边栏和会话中紧凑数字的缩写方式。跟随语言时中文默认按「万 / 亿」显示，悬停保留完整精确值。",
+      "keywords": "token 单位 计量 万 亿 K M B 百万 十亿 缩写 格式 unit compact",
+      "locale": "跟随语言",
+      "kmb": "K / M / B"
     },
     "clear": {
       "name": "清除 Kettu 的记录",

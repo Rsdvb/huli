@@ -2,6 +2,8 @@
 // produces for the same work, so a Codex thread reads as it did through codex-acp.
 
 import path from 'node:path'
+import { CARRIED_MEDIA_BYTES, type MediaImageType } from '@shared/media'
+import { resetTimeText } from '@shared/plan-limits'
 import {
   cutToolOutput,
   MAX_APPEAL_CHARS,
@@ -20,6 +22,7 @@ import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
 import { replayedBlock } from '../acp/mapper'
 import { currentLocale, hasMessage, t } from '../i18n'
 import { isSleepMcpTool, isSleepToolName } from '../interruptible-wait'
+import { imageType } from '../media'
 import { planMarkdown, planRevision } from '../plan-revision'
 import { isRowlessCall, isRowWhenFailed } from '../plan-tool'
 import { ANSWERS_OPTION } from '../question-answers'
@@ -61,11 +64,13 @@ import type {
   CommandAction,
   ConfigWarningNotification,
   FileUpdateChange,
+  ImageGenerationFailure,
   ThreadItem,
   ThreadTokenUsage,
   TurnPlanStep,
   UserInput,
 } from './protocol'
+import { unwrapSubagentNotification } from './subagent-notification'
 
 type Item<K extends ThreadItem['type']> = Extract<ThreadItem, { type: K }>
 type ToolChanges = Partial<Omit<ToolEntry, 'kind' | 'id'>>
@@ -243,19 +248,6 @@ function webSearchContent(item: Item<'webSearch'>): ToolContent[] {
     ...(links.length > 0 ? [links.join('\n')] : []),
   ]
   return parts.length > 0 ? [{ type: 'markdown', markdown: parts.join('\n\n') }] : []
-}
-
-/** Huli: why an image was not made, as Codex names it. */
-function imageFailure(failure: { type: string; resetsAt?: number | null }): ToolContent {
-  const markdown =
-    failure.type === 'usageLimitExceeded'
-      ? typeof failure.resetsAt === 'number'
-        ? t('codex.tool.imageLimitUntil', {
-            time: new Date(failure.resetsAt * 1000).toLocaleString(currentLocale()),
-          })
-        : t('codex.tool.imageLimit')
-      : failure.type
-  return { type: 'markdown', markdown }
 }
 
 function agentToolTitle(tool: string): string {
@@ -540,6 +532,141 @@ function agentStates(item: Item<'collabAgentToolCall'>): string | null {
     lines.push(message ? `${status}: ${message}` : status)
   }
   return lines.length > 0 ? lines.map((line) => `- ${line}`).join('\n') : null
+}
+
+/** Maximum decoded size accepted for a generated image, matching main's carried-media cap. */
+export const IMAGE_GENERATION_MAX_BYTES = CARRIED_MEDIA_BYTES
+
+const DATA_IMAGE_HEADER = /^data:image\/[a-z0-9][a-z0-9.+-]*(?:;[^;,]*)*;base64$/i
+const BASE64_BODY = /^[A-Za-z0-9+/]+={0,2}$/
+
+export type ParsedGeneratedImage =
+  | { ok: true; mimeType: Exclude<MediaImageType, 'image/svg+xml'>; data: string }
+  | { ok: false; reason: 'too_large'; bytes: number }
+  | { ok: false; reason: 'invalid' }
+
+/**
+ * Validates a Codex `imageGeneration.result` payload (raw Base64 or `data:image/*;base64,...`),
+ * enforces the byte budget, and sniffs the real raster MIME type from its decoded magic bytes.
+ */
+export function parseImageGenerationResult(
+  raw: string,
+  maxBytes = IMAGE_GENERATION_MAX_BYTES,
+): ParsedGeneratedImage {
+  const trimmed = raw.trim()
+  if (trimmed === '') return { ok: false, reason: 'invalid' }
+
+  let payload = trimmed
+  if (trimmed.slice(0, 5).toLowerCase() === 'data:') {
+    const comma = trimmed.indexOf(',')
+    if (comma < 0 || comma > 128) return { ok: false, reason: 'invalid' }
+    if (!DATA_IMAGE_HEADER.test(trimmed.slice(0, comma))) return { ok: false, reason: 'invalid' }
+    payload = trimmed.slice(comma + 1).trimStart()
+  }
+
+  const maxBase64Chars = Math.ceil(maxBytes / 3) * 4
+  if (payload.length > maxBase64Chars * 2) {
+    const headChunk = payload.slice(0, 64).replace(/\s+/g, '')
+    const headLen = Math.floor(Math.min(headChunk.length, 24) / 4) * 4
+    if (headLen >= 4 && /^[A-Za-z0-9+/]+$/.test(headChunk.slice(0, headLen))) {
+      const mimeType = imageType(Buffer.from(headChunk.slice(0, headLen), 'base64'))
+      if (mimeType !== null) {
+        return { ok: false, reason: 'too_large', bytes: Math.floor((payload.length / 4) * 3) }
+      }
+    }
+    return { ok: false, reason: 'invalid' }
+  }
+
+  const compact = /\s/.test(payload) ? payload.replace(/\s+/g, '') : payload
+  if (compact.length === 0 || !BASE64_BODY.test(compact)) return { ok: false, reason: 'invalid' }
+
+  const hasPadding = compact.endsWith('=')
+  const remainder = compact.length % 4
+  if (remainder === 1 || (hasPadding && remainder !== 0)) return { ok: false, reason: 'invalid' }
+  const normalized = remainder === 0 ? compact : compact + '='.repeat(4 - remainder)
+
+  const padding = normalized.endsWith('==') ? 2 : normalized.endsWith('=') ? 1 : 0
+  const decodedBytes = (normalized.length / 4) * 3 - padding
+  if (decodedBytes <= 0) return { ok: false, reason: 'invalid' }
+
+  // 24 base64 chars decode to 18 bytes, covering every signature checked by `imageType`.
+  const mimeType = imageType(Buffer.from(normalized.slice(0, 24), 'base64'))
+  if (mimeType === null) return { ok: false, reason: 'invalid' }
+  if (decodedBytes > maxBytes) return { ok: false, reason: 'too_large', bytes: decodedBytes }
+
+  return { ok: true, mimeType, data: normalized }
+}
+
+function formatMegabytes(bytes: number): string {
+  return new Intl.NumberFormat(currentLocale(), {
+    style: 'unit',
+    unit: 'megabyte',
+    unitDisplay: 'short',
+    maximumFractionDigits: 0,
+  }).format(bytes / 1_000_000)
+}
+
+function formatImageGenerationFailure(
+  failure: ImageGenerationFailure | null | undefined,
+  now: number,
+): string | null {
+  if (failure === null || failure === undefined) return null
+  if (typeof failure === 'string') {
+    const trimmed = failure.trim()
+    return trimmed === '' ? null : trimmed
+  }
+  if (typeof failure !== 'object' || Array.isArray(failure)) return null
+  const record = failure as Record<string, unknown>
+  if (typeof record.message === 'string' && record.message.trim() !== '') {
+    return record.message.trim()
+  }
+  if (record.type === 'usageLimitExceeded') {
+    const resetsAt =
+      typeof record.resetsAt === 'number' && Number.isFinite(record.resetsAt)
+        ? record.resetsAt < 1e12
+          ? record.resetsAt * 1000
+          : record.resetsAt
+        : null
+    return resetsAt !== null
+      ? t('codex.tool.imageGenerationUsageLimitReset', {
+          time: resetTimeText(resetsAt, now, currentLocale()),
+        })
+      : t('codex.tool.imageGenerationUsageLimit')
+  }
+  for (const field of ['reason', 'detail', 'error', 'type'] as const) {
+    const value = record[field]
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+  }
+  try {
+    const serialized = JSON.stringify(failure)
+    return serialized && serialized !== '{}' ? serialized : null
+  } catch {
+    return null
+  }
+}
+
+function imageGenerationContent(
+  item: Item<'imageGeneration'>,
+  status: ToolEntry['status'],
+  now: number,
+): ToolContent[] {
+  const failure = formatImageGenerationFailure(item.failure, now)
+  if (failure !== null) return [{ type: 'markdown', markdown: failure }]
+  if (typeof item.result === 'string' && item.result.trim() !== '') {
+    const parsed = parseImageGenerationResult(item.result)
+    if (parsed.ok) {
+      return [{ type: 'ref', ref: { kind: 'image', mimeType: parsed.mimeType, data: parsed.data } }]
+    }
+    const label =
+      parsed.reason === 'too_large'
+        ? t('content.imageTooLarge', { size: formatMegabytes(parsed.bytes) })
+        : t('codex.tool.imageInvalid')
+    return [{ type: 'ref', ref: { kind: 'unsupported', label } }]
+  }
+  if (status === 'completed') {
+    return [{ type: 'ref', ref: { kind: 'unsupported', label: t('codex.tool.imageUnavailable') } }]
+  }
+  return []
 }
 
 /** The thread ids of the subagents an item names. */
@@ -1061,16 +1188,22 @@ export class ThreadMapper {
           locations: [{ path: item.path }],
         })
         break
-      case 'imageGeneration':
+      case 'imageGeneration': {
+        const status = done
+          ? item.failure && toolStatus(item.status) !== 'cancelled'
+            ? 'failed'
+            : toolStatus(item.status)
+          : 'in_progress'
         this.tool(ctx, out, item.id, {
           title: t('codex.tool.generateImage'),
           toolKind: 'other',
-          status: done ? toolStatus(item.status) : 'in_progress',
+          status,
           ...(item.revisedPrompt ? { description: oneLine(item.revisedPrompt) } : {}),
+          ...(done ? { content: imageGenerationContent(item, status, ctx.now) } : {}),
           ...(done && item.savedPath ? { locations: [{ path: item.savedPath }] } : {}),
-          ...(done && item.failure ? { content: [imageFailure(item.failure)] } : {}),
         })
         break
+      }
       case 'contextCompaction':
         this.compaction(ctx, out, item.id, done)
         break
@@ -1129,7 +1262,9 @@ export class ThreadMapper {
     ctx.scope.planId = null
     const replies = parseReply(
       item.content
-        .flatMap((input) => (input.type === 'text' ? [withoutAhead(input.text)] : []))
+        .flatMap((input) =>
+          input.type === 'text' ? [withoutAhead(unwrapSubagentNotification(input.text))] : [],
+        )
         .join(''),
     )
     if (replies) {
@@ -1549,8 +1684,12 @@ export class ThreadMapper {
   }
 
   private usage(ctx: MapperContext, out: MapperOutput, usage: ThreadTokenUsage): void {
+    const { last } = usage
+    // A compaction reports a total with no input or output; leave context and cache untouched.
+    if (!last || (last.inputTokens === 0 && last.outputTokens === 0)) return
     const previous = ctx.thread.session.usage
-    const used = usage.last.totalTokens
+    const used = last.totalTokens
+    if (used === 0 && previous?.pending) return
     const request = !ctx.replaying && !ctx.cancelling && used !== previous?.used
     const cache = request
       ? { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null }
@@ -1571,7 +1710,7 @@ export class ThreadMapper {
   }
 
   private title(ctx: MapperContext, out: MapperOutput, title: string | null): void {
-    const cleaned = title === null ? null : titleWithoutAhead(title)
+    const cleaned = title === null ? null : titleWithoutAhead(unwrapSubagentNotification(title))
     if (cleaned === '') return
     // A repeat of the first message is no title: the cut first line stays until a real one comes.
     if (cleaned !== null && repeatsFirstMessage(cleaned, firstUserMessage(ctx.thread))) return
@@ -1596,7 +1735,7 @@ function replayedInput(
 ): UserContent[] {
   switch (input.type) {
     case 'text': {
-      const text = withoutAhead(input.text)
+      const text = withoutAhead(unwrapSubagentNotification(input.text))
       // A text block holding only Kettu's wire-only preamble adds no user bubble content.
       if (text === '' && input.text !== '') return []
       return parseReplayedText(text, entryId, existing, out) ?? [{ type: 'text', text }]

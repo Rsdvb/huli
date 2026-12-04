@@ -1,10 +1,18 @@
 import { useEffect } from 'react'
 import type { AttentionNotice } from '@shared/attention'
+import { botSessionTitle } from '@shared/bots'
 import type { Locale } from '@shared/locale'
 import { eventToast } from '@renderer/components/ui/toast'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
+import { useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
-import { openSession, shownLayoutSessions, useViewStore } from '@renderer/stores/view'
+import {
+  openBot,
+  openSession,
+  shownBotId,
+  shownLayoutSessions,
+  useViewStore,
+} from '@renderer/stores/view'
 import type { ToastId } from '@renderer/components/affect/toaster'
 
 // While the window is in front, a session's turn that ends, fails or waits for the user shows as
@@ -104,7 +112,15 @@ export function buildAttentionToastContent(
 }
 
 export function noticeOf(notice: AttentionNotice): void {
-  if (shownLayoutSessions(useViewStore.getState()).includes(notice.sessionId)) return
+  const view = useViewStore.getState()
+  if (shownLayoutSessions(view).includes(notice.sessionId)) return
+  const activeBotId = shownBotId(view)
+  if (
+    activeBotId &&
+    useBotsStore.getState().byId[activeBotId]?.mainSessionId === notice.sessionId
+  ) {
+    return
+  }
   const notices = shown?.notices ?? new Map<string, AttentionNotice>()
   // A session's newer turn replaces its older one, and moves to the end as the latest.
   notices.delete(notice.sessionId)
@@ -117,7 +133,12 @@ export function noticeOf(notice: AttentionNotice): void {
       label: i18n.t('shell:turnNotice.open'),
       onClick: () => {
         const summary = useSessionsStore.getState().byId[latest]
-        if (summary) openSession(summary.id, summary.projectPath)
+        if (!summary) return
+        if (summary.origin === 'bot_main' && !summary.archivedAt && summary.bot) {
+          openBot(summary.bot.botId)
+        } else {
+          openSession(summary.id, summary.projectPath)
+        }
       },
     },
     {
@@ -132,7 +153,8 @@ export function noticeOf(notice: AttentionNotice): void {
 
 function titleOf(notice: AttentionNotice): string {
   const summary = useSessionsStore.getState().byId[notice.sessionId]
-  const raw = summary ? sessionTitle(summary) : notice.title
+  const botName = summary?.bot ? useBotsStore.getState().byId[summary.bot.botId]?.name : undefined
+  const raw = summary ? botSessionTitle(summary.bot, sessionTitle(summary), botName) : notice.title
   return raw.replace(/\s+/g, ' ').trim() || notice.title.replace(/\s+/g, ' ').trim()
 }
 

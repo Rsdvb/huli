@@ -164,6 +164,8 @@ describe('session-browser-tabs store and mention wiring', () => {
           emulation: null,
           downloadRequest: null,
           profile: { kind: 'shared', label: null },
+          devtoolsMode: 'closed',
+          consoleErrorCount: 0,
         },
       },
     })

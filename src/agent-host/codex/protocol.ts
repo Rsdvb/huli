@@ -88,6 +88,8 @@ export interface Thread {
   ephemeral: boolean
   /** `legacy` threads give their history only with `thread/read` and `includeTurns`. */
   historyMode?: 'legacy' | 'paginated' | (string & {})
+  /** Path to the thread's rollout JSONL on disk, when reported by app-server. */
+  path?: string | null
   model: string | null
   reasoningEffort: ReasoningEffort | null
   /** Unix seconds. */
@@ -285,6 +287,11 @@ interface ItemTimes {
   completedAtMs?: number | null
 }
 
+export type ImageGenerationFailure =
+  | { type: 'usageLimitExceeded'; limitId: string; resetsAt: number | null }
+  | { type?: string; message?: string | null; [key: string]: JsonValue | undefined }
+  | string
+
 /** A question of `request_user_input_async`; no options means the user writes the answer. */
 export interface AsyncUserInputQuestion {
   title: string
@@ -384,10 +391,10 @@ export type ThreadItem = ItemTimes &
         id: string
         status: string
         revisedPrompt: string | null
-        result?: string
-        savedPath?: string
-        /** Since Codex 0.170: why no image was made. */
-        failure?: { type: string; limitId?: string; resetsAt?: number | null } | null
+        failure?: ImageGenerationFailure | null
+        result?: string | null
+        fileId?: string | null
+        savedPath?: string | null
       }
     | { type: 'enteredReviewMode'; id: string; review: string }
     | { type: 'exitedReviewMode'; id: string; review: string }
@@ -433,6 +440,8 @@ export interface ModelServiceTier {
 
 export interface Model {
   id: string
+  /** Underlying model slug, which may differ from `id` for aliased or custom entries. */
+  model?: string
   displayName: string
   description: string
   hidden?: boolean
@@ -580,6 +589,17 @@ export interface AppsListResponse {
 export interface ListMcpServerStatusResponse {
   data: McpServerStatus[]
   nextCursor: string | null
+}
+
+export interface ConfigLayer {
+  name?: { type?: string } | null
+  disabledReason?: string | null
+  config?: { mcp_servers?: Record<string, JsonValue> | null } | null
+}
+
+export interface ConfigReadResponse {
+  config?: { mcp_servers?: Record<string, JsonValue> | null } | null
+  layers?: ConfigLayer[] | null
 }
 
 export interface McpServerStartupNotification {

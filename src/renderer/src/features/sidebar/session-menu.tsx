@@ -47,6 +47,7 @@ import {
   markSessionUnread,
   muteSession,
   pinSession,
+  regenerateSessionTitle,
   renameSession,
   treeIds,
   unarchiveSession,
@@ -82,7 +83,9 @@ import { isLocalProject } from '@renderer/features/files/operations'
 import { PrIcon } from '@renderer/features/git/pr-icon'
 import { modelName } from '@renderer/features/session/conversation-markdown'
 import { sessionLinkProps } from '@renderer/features/session/open-link'
+import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { basename, tokens } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostPath } from '@renderer/lib/host-paths'
@@ -90,7 +93,13 @@ import { currentLocale, i18n } from '@renderer/lib/i18n'
 import { fileManagerName, formatShortcut, isMac, isWeb } from '@renderer/lib/platform'
 import { shortcutKeysOf } from '@renderer/lib/shortcut-keys'
 import { cn } from '@renderer/lib/utils'
-import { agentsOn, isInstalled, usableAgents, useAgentsStore } from '@renderer/stores/agents'
+import {
+  agentName,
+  agentsOn,
+  isInstalled,
+  usableAgents,
+  useAgentsStore,
+} from '@renderer/stores/agents'
 import { pullRequestOf, useGitStore } from '@renderer/stores/git'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
 import { clearSelection } from '@renderer/stores/session-selection'
@@ -119,6 +128,7 @@ import {
 import {
   ACCELERATORS,
   canDeleteAtOnce,
+  isAccidentalMenuStop,
   isRunning,
   MULTI_ACCELERATORS,
   multiSessionMenuGroups,
@@ -295,6 +305,7 @@ export function SessionMenuItems({
     return !!agent?.terminal?.resumes && !agent.disabled && !!summary.acpSessionId
   })
   const { id } = summary
+  const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[id]))
   const terminalCount = useTerminalsStore((s) => (terminal ? terminalsOf(s.byId, id).length : 0))
   const subSessions = useListedSubSessions([id])
   const currentPr = useGitStore((s) => s.currentPr[sessionFolder(summary)] ?? null)
@@ -302,6 +313,14 @@ export function SessionMenuItems({
   const showFinished = useViewStore((s) => s.showFinishedSubagents)
   const listed = subagents ? listedSubagents(subagents, showFinished) : []
   const menuOptions = useMenuOptions(summary.id)
+
+  const openedAtRef = useRef<number | null>(null)
+  useEffect(() => {
+    openedAtRef.current = performance.now()
+    return () => {
+      openedAtRef.current = null
+    }
+  }, [])
 
   useEffect(() => {
     if (terminal) void refreshSessionTerminals(summary.projectPath)
@@ -322,7 +341,13 @@ export function SessionMenuItems({
             key={name}
             {...props}
             variant="destructive"
-            onClick={() => void host('sessions.cancel', { sessionId: id })}
+            onClick={(event) => {
+              if (isAccidentalMenuStop(openedAtRef.current, performance.now(), event?.detail)) {
+                event?.preventBaseUIHandler?.()
+                return
+              }
+              void host('sessions.cancel', { sessionId: id })
+            }}
           >
             <Glyph icon={StopCircleIcon} size={15} />
             {t('row.stop')}
@@ -467,6 +492,24 @@ export function SessionMenuItems({
             <MenuGlyph icon={PencilEdit02Icon} />
             {t('row.rename')}
             {shortcut}
+          </DropdownMenuItem>
+        )
+      case 'regenerateTitle':
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            disabled={regeneratingTitle}
+            onClick={() =>
+              void regenerateSessionTitle(id).catch((error: unknown) => toast(errorMessage(error)))
+            }
+          >
+            {regeneratingTitle ? (
+              <TurnDots phase="working" className="size-3.5" />
+            ) : (
+              <MenuGlyph icon={SparklesIcon} />
+            )}
+            {regeneratingTitle ? t('row.regeneratingTitle') : t('row.regenerateTitle')}
           </DropdownMenuItem>
         )
       case 'fork':
@@ -844,9 +887,10 @@ export function SessionMenuHeader({
   session: SessionView | undefined
 }) {
   const { t } = useTranslation('sidebar')
+  const tokenUnit = useTokenUnit()
   const hostId = hostOfSession(summary)
   const agent = useAgentsStore((s) => agentsOn(s, hostId).byId[summary.agentId])
-  const harness = agent?.harnessName ?? agent?.name ?? ''
+  const harness = agent?.harnessName ?? agent?.name ?? agentName(summary.agentId, hostId)
   const name =
     agent && agent.name !== agent.harnessName
       ? t('row.agentOf', { harness, agent: agent.name })
@@ -855,7 +899,9 @@ export function SessionMenuHeader({
   const used = session?.usage?.tokens?.total
   const detail = [
     model,
-    used !== undefined && used > 0 ? t('row.tokensUsed', { tokens: tokens(used) }) : null,
+    used !== undefined && used > 0
+      ? t('row.tokensUsed', { tokens: tokens(used, tokenUnit) })
+      : null,
   ]
     .filter(Boolean)
     .join(' · ')
@@ -902,6 +948,13 @@ export function MultiSessionMenuItems({
       ),
     ),
   )
+  const openedAtRef = useRef<number | null>(null)
+  useEffect(() => {
+    openedAtRef.current = performance.now()
+    return () => {
+      openedAtRef.current = null
+    }
+  }, [])
   const count = summaries.length
   const each = (run: (summary: SessionSummary) => Promise<unknown>) => () => {
     clearSelection()
@@ -933,7 +986,15 @@ export function MultiSessionMenuItems({
                     key={name}
                     {...props}
                     variant="destructive"
-                    onClick={each((s) => host('sessions.cancel', { sessionId: s.id }))}
+                    onClick={(event) => {
+                      if (
+                        isAccidentalMenuStop(openedAtRef.current, performance.now(), event?.detail)
+                      ) {
+                        event?.preventBaseUIHandler?.()
+                        return
+                      }
+                      each((s) => host('sessions.cancel', { sessionId: s.id }))()
+                    }}
                   >
                     <Glyph icon={StopCircleIcon} size={15} />
                     {t('row.stopCount', { count })}

@@ -3,7 +3,8 @@
 // As raw HTML the sanitizer drops its tags and keeps their text, and a blank line inside it ends
 // the HTML block, so the rest of the picture shows as text and code.
 
-const FENCE = /^ {0,3}(`{3,}|~{3,})/
+import { closesFence, openingFence } from './code-fence'
+
 const OPEN = /^ {0,3}<svg(?=[\s>/])/i
 const TAG = /<(\/?)svg(?=[\s>/])/gi
 const ANY = /<svg[\s>/]/i
@@ -61,20 +62,14 @@ export function fenceInlineSvgFrom(
     const line = lines[i]!
     if (fence !== null) {
       out += line
-      const close = FENCE.exec(line)
-      if (
-        close !== null &&
-        close[1]![0] === fence[0] &&
-        close[1]!.length >= fence.length &&
-        line.slice(close[0].length).trim() === ''
-      ) {
+      if (closesFence(line, fence)) {
         fence = null
       }
       continue
     }
-    const opener = FENCE.exec(line)
-    if (opener) {
-      fence = opener[1]!
+    const opener = openingFence(line)
+    if (opener !== null) {
+      fence = opener
       out += line
       continue
     }

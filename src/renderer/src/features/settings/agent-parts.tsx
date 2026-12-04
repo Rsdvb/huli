@@ -42,9 +42,9 @@ import {
   ControlError,
   IconAction,
   LinkButton,
+  LoadingDots,
   Meter,
   SetButton,
-  Spin,
 } from './controls'
 import { GroupLabel, Notice, RowFrame, RowGroup, RowShell, RowText } from './rows'
 import { openInstall } from './harness-install'
@@ -211,6 +211,7 @@ export function SignInNotice({
   remote,
   onTerminal,
   onApiKey,
+  onAgyLogin,
   onAuthenticate,
   onCancel,
 }: {
@@ -227,15 +228,43 @@ export function SignInNotice({
   onTerminal?: (command: string) => void
   /** Huli: sets the key the page keeps for the agent, for a method that asks for one in a terminal. */
   onApiKey?: () => void
+  /** Opens Kettu's in-app Google OAuth login dialog for Google Antigravity. */
+  onAgyLogin?: () => void
   onAuthenticate: (methodId: string) => void
   onCancel: () => void
 }) {
   const { t } = useTranslation(['settings', 'session', 'common'])
+  if (status.harnessId === 'antigravity' && onAgyLogin) {
+    const isolated = status.isolation?.mode === 'file'
+    const unsupported = !status.isDefault && status.isolation && !status.isolation.supported
+    return (
+      <Notice
+        variant="warning"
+        title={t('agents.signInTitle', { name: status.name })}
+        action={
+          <SetButton variant="primary" disabled={busy || !!unsupported} onClick={onAgyLogin}>
+            {t('agents.antigravity.signInButton')}
+          </SetButton>
+        }
+      >
+        {unsupported
+          ? t('agents.antigravity.versionTooOld', {
+              version: status.version ?? '',
+              minVersion: status.isolation!.minVersion,
+            })
+          : t(
+              isolated
+                ? 'agents.antigravity.signInHintFile'
+                : 'agents.antigravity.signInHintKeychain',
+            )}
+      </Notice>
+    )
+  }
   if (image === null && page === null && pending) {
     return (
       <Notice
         variant="info"
-        icon={<Spin />}
+        icon={<LoadingDots decorative className="size-4" />}
         title={t('agents.signInStarting', { name: status.name })}
         action={
           <SetButton variant="ghost" onClick={onCancel}>
@@ -251,7 +280,7 @@ export function SignInNotice({
     return (
       <Notice
         variant="info"
-        icon={<Spin />}
+        icon={<LoadingDots decorative className="size-4" />}
         title={t('session:signIn.scanTitle')}
         action={
           <SetButton variant="ghost" onClick={onCancel}>
@@ -275,7 +304,7 @@ export function SignInNotice({
     return (
       <Notice
         variant="info"
-        icon={<Spin />}
+        icon={<LoadingDots decorative className="size-4" />}
         title={t('session:signIn.pageOpen')}
         action={
           <>
@@ -512,75 +541,80 @@ export function UsageGroup({
         />
       </>
     ) : null
+
+  const limitRows = limits.map((limit) => {
+    const level = limitLevel(limit)
+    const pace = paceMark(limit, view, now)
+    return (
+      <RowFrame
+        key={limit.window}
+        text={
+          <RowText
+            name={limitLabel(limit)}
+            description={limit.resetsAt ? planReset(limit.resetsAt, now) : t('agents.usageNoReset')}
+          />
+        }
+      >
+        <Meter
+          long
+          value={limitPercent(limit, view) ?? 0}
+          level={level}
+          text={percent(limit, view)}
+          pace={pace}
+          paceText={
+            pace === null
+              ? undefined
+              : t(
+                  view === 'left'
+                    ? 'composer:usage.limits.paceLeft'
+                    : 'composer:usage.limits.paceUsed',
+                  { percent: pace },
+                )
+          }
+          label={t(view === 'left' ? 'composer:usage.limits.left' : 'composer:usage.limits.used', {
+            limit: limitLabel(limit),
+          })}
+        />
+      </RowFrame>
+    )
+  })
+
+  const checkRow = (
+    <RowFrame text={<RowText name={t('agents.planLimits')} />}>
+      <ControlError error={readError} />
+      <SetButton
+        loading={busy}
+        onClick={() =>
+          act(() => request('agents.refreshLimits', { agentId: status.id, force: true, ask: true }))
+        }
+      >
+        {t('agents.checkLimits')}
+      </SetButton>
+    </RowFrame>
+  )
+
   return (
     <section className="k-group" aria-label={t('agents.usage')}>
       <GroupLabel group={{ id: 'usage', label: t('agents.usage'), actions }} />
       {shown ? (
         <RowGroup>
-          {limits.map((limit) => {
-            const level = limitLevel(limit)
-            const pace = paceMark(limit, view, now)
-            return (
-              <RowFrame
-                key={limit.window}
-                text={
-                  <RowText
-                    name={limitLabel(limit)}
-                    description={
-                      limit.resetsAt ? planReset(limit.resetsAt, now) : t('agents.usageNoReset')
-                    }
-                  />
-                }
-              >
-                <Meter
-                  long
-                  value={limitPercent(limit, view) ?? 0}
-                  level={level}
-                  text={percent(limit, view)}
-                  pace={pace}
-                  paceText={
-                    pace === null
-                      ? undefined
-                      : t(
-                          view === 'left'
-                            ? 'composer:usage.limits.paceLeft'
-                            : 'composer:usage.limits.paceUsed',
-                          { percent: pace },
-                        )
-                  }
-                  label={t(
-                    view === 'left' ? 'composer:usage.limits.left' : 'composer:usage.limits.used',
-                    { limit: limitLabel(limit) },
-                  )}
-                />
-              </RowFrame>
-            )
-          })}
+          {limitRows}
           <BalanceRows status={status} />
         </RowGroup>
       ) : limitsReason ? (
         <p className="k-reading">{limitsReason}</p>
       ) : (reading || status.readingSignIn) && status.capabilities.reports ? (
-        <p className="k-reading">{t('agents.readingUsage')}</p>
+        <p className="k-reading">
+          <span className="k-end">
+            <LoadingDots decorative className="size-3" />
+            {t('agents.readingUsage')}
+          </span>
+        </p>
       ) : status.signIn === 'required' && status.capabilities.reports ? (
         <p className="k-reading">{t('agents.usageAfterSignIn', { name: status.name })}</p>
       ) : limitsReadable(status) &&
         (!running || readError || !LIMITS_FROM_SESSIONS.has(harnessOf(status.id))) ? (
-        <RowGroup>
-          <RowFrame text={<RowText name={t('agents.planLimits')} />}>
-            <ControlError error={readError} />
-            <SetButton
-              loading={busy}
-              onClick={() =>
-                act(() =>
-                  request('agents.refreshLimits', { agentId: status.id, force: true, ask: true }),
-                )
-              }
-            >
-              {t('agents.checkLimits')}
-            </SetButton>
-          </RowFrame>
-        </RowGroup>
+        <RowGroup>{checkRow}</RowGroup>
       ) : (
         <p className="k-reading">{t('agents.usageNotReported', { name: status.name })}</p>
       )}

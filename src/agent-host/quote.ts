@@ -2,6 +2,8 @@
 
 import type { Platform } from '@shared/platform'
 
+export type ShellKind = 'posix' | 'powershell' | 'cmd'
+
 // A leading `=` expands in zsh and `^` is a zsh glob operator, so neither is left bare.
 const POSIX_SAFE = /^[A-Za-z0-9_\-+.,/:@%][A-Za-z0-9_\-+=.,/:@%]*$/
 // cmd.exe treats these specially outside quotes; whitespace splits arguments.
@@ -39,23 +41,26 @@ export interface CommandLine {
 }
 
 /**
- * The command as one line for the shell a terminal runs: POSIX on macOS and Linux, PowerShell on
- * Windows, where Kettu's terminal starts pwsh or Windows PowerShell and so does Windows Terminal.
- * The line also runs in PowerShell 5.1, which has no `&&`.
+ * `line` as one line for a shell's syntax. PowerShell's also runs in PowerShell 5.1, which has no
+ * `&&`; it names npm's `.cmd` shims and keeps environment values from expanding.
  */
-export function formatCommand(line: CommandLine, platform: Platform): string {
-  if (platform !== 'win32') {
+export function formatCommandForShell(line: CommandLine, shell: ShellKind): string {
+  const env = Object.entries(line.env ?? {})
+  if (shell === 'posix') {
     const words = [line.command, ...line.args].map(quotePosix).join(' ')
-    const env = Object.entries(line.env ?? {})
     if (env.length === 0) return words
     return `${env.map(([name, value]) => `${name}=${quotePosix(value)}`).join(' ')} ${words}`
+  }
+  if (shell === 'cmd') {
+    const words = [line.command, ...line.args].map(quoteCmd).join(' ')
+    if (env.length === 0) return words
+    return `${env.map(([name, value]) => `set ${quoteCmd(`${name}=${value}`)}`).join(' && ')} && ${words}`
   }
   const program = NODE_SHIMS.has(line.command) ? `${line.command}.cmd` : line.command
   const quoted = quotePowerShell(program)
   // A quoted program is a string to PowerShell until the call operator runs it.
   const head = quoted === program ? program : `& ${quoted}`
   const words = [head, ...line.args.map(quotePowerShell)].join(' ')
-  const env = Object.entries(line.env ?? {})
   if (env.length === 0) return words
   const sets = env.map(([name, value]) => {
     const variable = ENV_NAME.test(name)
@@ -64,4 +69,12 @@ export function formatCommand(line: CommandLine, platform: Platform): string {
     return `${variable} = '${value.replace(/'/g, "''")}'`
   })
   return `${sets.join('; ')}; ${words}`
+}
+
+/**
+ * The command as one line for the shell a terminal runs: POSIX on macOS and Linux, PowerShell on
+ * Windows, where Kettu's terminal starts pwsh or Windows PowerShell and so does Windows Terminal.
+ */
+export function formatCommand(line: CommandLine, platform: Platform, shell?: ShellKind): string {
+  return formatCommandForShell(line, shell ?? (platform === 'win32' ? 'powershell' : 'posix'))
 }

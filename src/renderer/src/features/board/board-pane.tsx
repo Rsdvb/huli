@@ -1,35 +1,71 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
-  ComputerTerminal01Icon,
-  DashboardSquare02Icon,
-  Flowchart01Icon,
-  UserMultiple02Icon,
-} from '@hugeicons/core-free-icons'
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type PointerEvent,
+  type ReactNode,
+} from 'react'
+import { CloudUploadIcon, DashboardSquare02Icon, RefreshIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
+import { BOARD_STATUS_DEFAULT_LIMIT, type BoardSectionId } from '@shared/board'
 import type { BackgroundTaskView, ForegroundTaskView } from '@shared/thread'
-import { RefreshIcon } from '@renderer/components/refresh-icon'
-import { Button } from '@renderer/components/ui/button'
-import { errorMessage, host } from '@renderer/lib/host'
 import { subagentRunning, useSubagentDigests } from '@renderer/features/session/subagent/progress'
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
+import { SortableList } from '@renderer/features/sidebar/sortable-list'
+import { useOutputs } from '@renderer/features/sidebar/use-outputs'
+import { errorMessage, host } from '@renderer/lib/host'
+import { sessionFolder } from '@renderer/lib/session-folder'
 import { artifactListShown, artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
-import { useSessionsStore } from '@renderer/stores/sessions'
+import {
+  dragBoardWidth,
+  maxBoardWidthForStage,
+  MIN_BOARD_WIDTH,
+  resetBoardWidth,
+  setBoardWidth,
+  stepBoardWidth,
+} from '@renderer/stores/board-width'
+import {
+  clearBoardFocusRequest,
+  moveBoardSection,
+  setBoardHistoryOpen,
+  toggleBoardSection,
+  useBoardStore,
+} from '@renderer/stores/board'
+import { issueOf, pullRequestOf, stackOf, useGitStore } from '@renderer/stores/git'
+import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
+import { branchName } from '@renderer/features/git/popover-keys'
+import { runStep } from '@renderer/features/git/steps'
 import { ArtifactRow } from './artifact-row'
 import {
+  DRAWER_AUTO_PEEK_MS,
+  DRAWER_SECTIONS,
   backgroundOrder,
   boardChildren,
   boardSubagents,
+  detectDrawerAutoPeek,
+  snapshotPartitions,
   subagentFailed,
-  summaryParts,
   threadArtifacts,
+  threadReferences,
   type BoardArtifact,
+  type DrawerPartitionKeys,
+  type DrawerPartitionSnapshot,
+  type DrawerSectionId,
 } from './board-model'
-import { EndedAgent, EndedGroup, EndedTask } from './earlier'
-import { AgentLive, TaskLive } from './live-rows'
-import { HeldLive, TakenPorts } from './process-parts'
-import { useBoardActivity } from './use-board-activity'
+import { EndedAgent, EndedTask } from './earlier'
+import { BoardGitSectionContent } from './git-section'
+import { AgentLive, HeldTaskLive, TaskLive } from './live-rows'
+import { TakenPorts } from './process-parts'
+import { ProjectCard } from './project-card'
+import { BoardSection } from './section-shell'
+import { collectBoardStatus } from './status-model'
+import { BoardStatusRow } from './status-section'
 import { useSessionProcesses } from './use-session-processes'
 import { EndedWorkflow } from './workflow-rows'
 import './board.css'
@@ -41,25 +77,132 @@ const NO_HELD: ForegroundTaskView[] = []
 const ROOMY = 6
 
 /**
- * What the session's Board tab shows in the side panel. It answers what the session has going: Now is one card of what is live, those waiting for the user first,
- * then sub-agents, then commands; Earlier counts what ended, a line a kind; Artifacts is what
- * the session wrote.
+ * Keeps `+N` drawers closed by default and opens an expanded section's drawer for 5s when an item
+ * moves from its active area into the folded drawer, skipping loading transitions, collapsed
+ * sections, and manually toggled drawers while canceling cleanly if the user toggles it.
  */
-export default function BoardPane({ sessionId }: { sessionId: string }) {
+function useDrawerAutoPeek(
+  sessionId: string,
+  keys: Record<DrawerSectionId, DrawerPartitionKeys>,
+  options: {
+    ready: Record<DrawerSectionId, boolean>
+    sectionOpen: Record<DrawerSectionId, boolean>
+    historyOpen: Partial<Record<BoardSectionId, boolean>> | undefined
+  },
+) {
+  const { ready, sectionOpen, historyOpen } = options
+  const [peekOpen, setPeekOpen] = useState<Partial<Record<DrawerSectionId, boolean>>>({})
+  const prevRef = useRef<{
+    sessionId: string
+    map: Record<DrawerSectionId, DrawerPartitionSnapshot | null>
+  } | null>(null)
+  const timersRef = useRef<Partial<Record<DrawerSectionId, ReturnType<typeof setTimeout>>>>({})
+
+  const partitionSig = DRAWER_SECTIONS.map(
+    (id) => `${id}:${keys[id].shown.join('\0')}=>${keys[id].folded.join('\0')}`,
+  ).join('\n')
+  const stateSig = DRAWER_SECTIONS.map(
+    (id) =>
+      `${ready[id] ? '1' : '0'}${sectionOpen[id] ? '1' : '0'}${
+        historyOpen?.[id] === true ? 't' : historyOpen?.[id] === false ? 'f' : 'u'
+      }`,
+  ).join('|')
+
+  useEffect(() => {
+    return () => {
+      for (const timer of Object.values(timersRef.current)) {
+        if (timer) clearTimeout(timer)
+      }
+      timersRef.current = {}
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!prevRef.current || prevRef.current.sessionId !== sessionId) {
+      for (const id of DRAWER_SECTIONS) {
+        const timer = timersRef.current[id]
+        if (timer) clearTimeout(timer)
+        delete timersRef.current[id]
+      }
+      prevRef.current = { sessionId, map: snapshotPartitions(keys, ready) }
+      setPeekOpen((cur) => (Object.keys(cur).length === 0 ? cur : {}))
+      return
+    }
+
+    const moved = detectDrawerAutoPeek(prevRef.current.map, keys, {
+      ready,
+      sectionOpen,
+      historyOpen,
+    })
+    prevRef.current = { sessionId, map: snapshotPartitions(keys, ready) }
+
+    for (const id of DRAWER_SECTIONS) {
+      const shouldClear =
+        !ready[id] ||
+        !sectionOpen[id] ||
+        historyOpen?.[id] !== undefined ||
+        keys[id].folded.length === 0
+      if (shouldClear && timersRef.current[id]) {
+        clearTimeout(timersRef.current[id])
+        delete timersRef.current[id]
+        setPeekOpen((cur) => (cur[id] ? { ...cur, [id]: false } : cur))
+      }
+    }
+
+    for (const id of moved) {
+      const existing = timersRef.current[id]
+      if (existing) clearTimeout(existing)
+      setPeekOpen((cur) => (cur[id] ? cur : { ...cur, [id]: true }))
+      timersRef.current[id] = setTimeout(() => {
+        delete timersRef.current[id]
+        setPeekOpen((cur) => (cur[id] ? { ...cur, [id]: false } : cur))
+      }, DRAWER_AUTO_PEEK_MS)
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- partitionSig and stateSig track all transition inputs
+  }, [sessionId, partitionSig, stateSig])
+
+  const clearPeek = useCallback((id: DrawerSectionId) => {
+    const existing = timersRef.current[id]
+    if (existing) {
+      clearTimeout(existing)
+      delete timersRef.current[id]
+    }
+    setPeekOpen((cur) => (cur[id] ? { ...cur, [id]: false } : cur))
+  }, [])
+
+  return { peekOpen, clearPeek }
+}
+
+export type BoardLayoutMode = 'side' | 'floating'
+
+/**
+ * The session's Board content, shared identically across two shells:
+ * - `'side'`: Pinned project card + flat divider-separated sections inside the side panel.
+ * - `'floating'`: Transparent outer rail with independent elevated cards beside the thread.
+ */
+export function BoardContent({
+  sessionId,
+  layout = 'side',
+}: {
+  sessionId: string
+  layout?: BoardLayoutMode
+}) {
   const { t } = useTranslation('board')
+  const summary = useSessionsStore((s) => s.byId[sessionId])
   const background = useThreadsStore(
     (s) => s.replicas[sessionId]?.state?.session.background ?? NO_TASKS,
   )
+  // Huli: what holds up a tool call, and the session's processes, read when the board opens, when
+  // a task starts or ends, something comes to hold up a call or a turn ends, and on Refresh.
   const held = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.foreground ?? NO_HELD)
   const turning = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.status === 'running')
-  // Read again when a task starts or ends, something comes to hold up a call, or a turn ends.
-  const key = [
+  const processKey = [
     ...background.filter((task) => task.status === 'running').map((task) => task.id),
     '|',
     ...held.map((task) => task.toolCallId),
     turning ? 'turn' : 'idle',
   ].join(' ')
-  const processes = useSessionProcesses(sessionId, key)
+  const processes = useSessionProcesses(sessionId, processKey)
   const tasks = processes.data?.tasks ?? background
   const stats = useMemo(
     () => new Map((processes.data?.processes ?? []).map((item) => [item.taskId, item])),
@@ -84,15 +227,51 @@ export default function BoardPane({ sessionId }: { sessionId: string }) {
     const state = s.replicas[sessionId]?.state
     return state ? threadArtifacts(state) : NO_ARTIFACTS
   })
+  const liveThreadRefs = useThreadsStore(
+    useShallow((s) => {
+      const state = s.replicas[sessionId]?.state
+      return state ? threadReferences(state) : []
+    }),
+  )
   const artifacts = useArtifactsStore(
     useShallow((s) => written.filter((a) => artifactStanding(s, a.artifactId) === 'live')),
   )
-  const activity = useBoardActivity(sessionId)
+  const outputs = useOutputs(summary)
+
+  const sectionOrder = useBoardStore((s) => s.sectionOrder)
+  const sectionOpen = useBoardStore((s) => s.sectionOpen)
+  const historyMap = useBoardStore((s) => s.historyOpen[sessionId])
+  const focusRequest = useBoardStore((s) => s.focusRequest)
+
+  const hostId = summary ? hostOfSession(summary) : null
+  const workFolder = summary ? sessionFolder(summary) : null
+  const gitStatus = useGitStore((s) =>
+    workFolder ? (s.status[workFolder] ?? s.status[summary?.projectPath ?? '']) : undefined,
+  )
+  const gitRunning = useGitStore((s) =>
+    gitStatus ? (s.running[gitStatus.projectPath] ?? null) : null,
+  )
+  const branchPr = useGitStore((s) =>
+    workFolder
+      ? (s.currentPr[workFolder] ?? s.currentPr[summary?.projectPath ?? ''] ?? null)
+      : null,
+  )
+  const byHost = useGitStore((s) => s.byHost)
 
   useEffect(() => {
     artifactListShown(true)
     return () => artifactListShown(false)
   }, [])
+
+  const sectionRefs = useRef<Partial<Record<BoardSectionId, HTMLElement | null>>>({})
+  useEffect(() => {
+    if (!focusRequest || focusRequest.sessionId !== sessionId) return
+    const target = sectionRefs.current[focusRequest.section]
+    if (target) {
+      target.scrollIntoView({ behavior: 'smooth', block: 'nearest' })
+    }
+    clearBoardFocusRequest(focusRequest.seq)
+  }, [focusRequest, sessionId])
 
   const subagents = boardSubagents(children)
   const idKey = subagents.map((child) => child.id).join(' ')
@@ -102,68 +281,257 @@ export default function BoardPane({ sessionId }: { sessionId: string }) {
 
   const liveAgents = subagents.filter(subagentRunning)
   const endedAgents = subagents.filter((child) => !subagentRunning(child))
-  const ordered = backgroundOrder(tasks)
-  const liveTasks = ordered.filter((task) => task.status === 'running')
-  const endedTasks = ordered.filter((task) => task.status !== 'running' && task.kind !== 'workflow')
-  const endedWorkflows = ordered.filter(
-    (task) => task.status !== 'running' && task.kind === 'workflow',
-  )
+  const orderedTasks = backgroundOrder(tasks)
+  const liveTasks = orderedTasks.filter((task) => task.status === 'running')
+  // Huli: an ended workflow keeps its agents under its row, and is listed before the commands.
+  const endedTasks = [
+    ...orderedTasks.filter((task) => task.status !== 'running' && task.kind === 'workflow'),
+    ...orderedTasks.filter((task) => task.status !== 'running' && task.kind !== 'workflow'),
+  ]
   const heldCommands = held.filter((task) => task.kind === 'shell')
   const heldAgents = new Map(
     held.filter((task) => task.kind === 'subagent').map((task) => [task.taskId, task]),
   )
   const live = heldCommands.length + liveAgents.length + liveTasks.length
   const compact = live > ROOMY
-  const empty =
-    subagents.length === 0 && tasks.length === 0 && held.length === 0 && artifacts.length === 0
-  const notes = [processes.error, processes.data?.error ?? null, cleanError].filter(
+  const processNotes = [processes.error, processes.data?.error ?? null, cleanError].filter(
     (note): note is string => !!note,
   )
-  const parts = summaryParts(t, activity)
+  const takenPorts = block && processes.data ? processes.data.taken : []
+
+  const statusPartition = useMemo(
+    () =>
+      collectBoardStatus({
+        summary,
+        outputs,
+        threadRefs: liveThreadRefs,
+        branchPr,
+        pullRequestByUrl: (url) => pullRequestOf({ byHost }, hostId, url),
+        issueByUrl: (url) => issueOf({ byHost }, hostId, url),
+        stackByUrl: (url) => stackOf({ byHost }, hostId, url),
+        limit: BOARD_STATUS_DEFAULT_LIMIT,
+      }),
+    [summary, outputs, liveThreadRefs, branchPr, byHost, hostId],
+  )
+
+  const visibleArtifacts = artifacts.slice(0, BOARD_STATUS_DEFAULT_LIMIT)
+  const foldedArtifacts = artifacts.slice(BOARD_STATUS_DEFAULT_LIMIT)
+
+  const { peekOpen, clearPeek } = useDrawerAutoPeek(
+    sessionId,
+    {
+      agents: {
+        shown: liveAgents.map((child) => child.id),
+        folded: endedAgents.map((child) => child.id),
+      },
+      terminals: {
+        shown: [
+          ...heldCommands.map((task) => task.toolCallId),
+          ...liveTasks.map((task) => task.id),
+        ],
+        folded: endedTasks.map((task) => task.id),
+      },
+      status: {
+        shown: statusPartition.visible.map((entry) => entry.key),
+        folded: statusPartition.folded.map((entry) => entry.key),
+      },
+      artifacts: {
+        shown: visibleArtifacts.map((artifact) => artifact.artifactId),
+        folded: foldedArtifacts.map((artifact) => artifact.artifactId),
+      },
+    },
+    {
+      ready: {
+        agents: true,
+        terminals: true,
+        status: summary !== undefined && outputs !== null,
+        artifacts: true,
+      },
+      sectionOpen,
+      historyOpen: historyMap,
+    },
+  )
+
+  const isDrawerOpen = (section: DrawerSectionId): boolean =>
+    historyMap?.[section] === true ||
+    (historyMap?.[section] === undefined && sectionOpen[section] && peekOpen[section] === true)
+
+  const toggleDrawer = (section: DrawerSectionId): void => {
+    const currentlyOpen = isDrawerOpen(section)
+    clearPeek(section)
+    setBoardHistoryOpen(sessionId, section, !currentlyOpen)
+  }
+
+  /** 仅含历史/归档项时退化为单层折叠：默认安静收起，不污染全局 sectionOpen，并兼容 5s 自动窥视。 */
+  const isSingleLayerOpen = (section: DrawerSectionId): boolean =>
+    historyMap?.[section] === true ||
+    (historyMap?.[section] === undefined && sectionOpen[section] && peekOpen[section] === true)
+
+  const toggleSingleLayer = (section: DrawerSectionId): void => {
+    const currentlyOpen = isSingleLayerOpen(section)
+    clearPeek(section)
+    setBoardHistoryOpen(sessionId, section, !currentlyOpen)
+  }
+
   const failedFirst = <T,>(items: T[], failed: (item: T) => boolean) => [
     ...items.filter(failed),
     ...items.filter((item) => !failed(item)),
   ]
 
-  let body: ReactNode
-  if (empty) {
-    body = (
-      <PaneEmpty
-        icon={<PaneIcon icon={DashboardSquare02Icon} size={20} />}
-        title={t('empty.title')}
-        text={t('empty.text')}
-      />
-    )
-  } else {
-    body = (
-      <div className="kb-scroll">
-        {block && processes.data && <TakenPorts taken={processes.data.taken} block={block} />}
-        {notes.map((note) => (
-          <p key={note} role="alert" className="kb-note">
-            {note}
-          </p>
-        ))}
-        {live > 0 && (
-          <section aria-label={t('sections.now')}>
-            <div className="kb-label kb-label--acts">
-              <h3>{t('sections.now')}</h3>
-              {clean === 'all' && liveTasks.length > 0 && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="kb-label__act"
-                  disabled={cleaning}
-                  onClick={runClean}
-                >
-                  {t('actions.stopAll')}
-                </Button>
-              )}
-            </div>
-            <div className="kb-now">
-              {heldCommands.map((task) => (
-                <HeldLive key={task.toolCallId} sessionId={sessionId} task={task} />
-              ))}
-              {liveAgents.map((child) => (
+  const hasSectionContent: Record<BoardSectionId, boolean> = {
+    git: !!gitStatus?.repo,
+    agents: subagents.length > 0,
+    terminals:
+      orderedTasks.length > 0 ||
+      heldCommands.length > 0 ||
+      processNotes.length > 0 ||
+      takenPorts.length > 0,
+    status: statusPartition.all.length > 0,
+    artifacts: artifacts.length > 0,
+  }
+
+  const visibleSections = sectionOrder.filter((id) => hasSectionContent[id])
+  const empty = visibleSections.length === 0
+
+  const renderSection = (id: BoardSectionId, index: number): ReactNode => {
+    const open = sectionOpen[id]
+    const setSectionRef = (el: HTMLElement | null) => {
+      sectionRefs.current[id] = el
+    }
+
+    if (id === 'git' && gitStatus?.repo) {
+      const dirtyCount =
+        gitStatus.changes.staged +
+        gitStatus.changes.unstaged +
+        gitStatus.changes.untracked +
+        gitStatus.changes.conflicted
+      const ahead = gitStatus.upstream?.ahead ?? gitStatus.base?.ahead ?? 0
+      const behind = gitStatus.upstream?.behind ?? gitStatus.base?.behind ?? 0
+      const unpublished = !gitStatus.upstream && !gitStatus.head.detached && !!gitStatus.head.oid
+      const rollupParts: ReactNode[] = [branchName(gitStatus)]
+      if (unpublished) {
+        rollupParts.push(
+          <span key="unpub" className="kb-git-unpub" title={t('git.unpublished')}>
+            <PaneIcon icon={CloudUploadIcon} size={12} />
+          </span>,
+        )
+      } else {
+        if (ahead > 0) rollupParts.push(t('git.ahead', { count: ahead }))
+        if (behind > 0) rollupParts.push(t('git.behind', { count: behind }))
+      }
+      if (dirtyCount > 0) {
+        rollupParts.push(t('git.rollupChanges', { count: dirtyCount }))
+      } else if (!unpublished && ahead === 0 && behind === 0) {
+        rollupParts.push(t('git.rollupClean'))
+      }
+      const gitDot =
+        gitStatus.changes.conflicted > 0 || gitStatus.operation || behind > 0
+          ? 'live'
+          : gitRunning || dirtyCount > 0 || ahead > 0
+            ? 'green'
+            : null
+      const fetching = gitRunning?.kind === 'fetch'
+      return (
+        <BoardSection
+          key={id}
+          id={id}
+          index={index}
+          title={t('sections.git')}
+          open={open}
+          onToggleOpen={() => toggleBoardSection(id)}
+          rollup={joinRollup(rollupParts)}
+          rollupDot={gitDot}
+          headerAction={
+            gitStatus.remote ? (
+              <button
+                type="button"
+                className="kb-git-fetch"
+                title={fetching ? t('git.fetching') : t('git.fetch')}
+                aria-label={fetching ? t('git.fetching') : t('git.fetch')}
+                disabled={gitRunning !== null}
+                onClick={() => void runStep(gitStatus.projectPath, { kind: 'fetch' })}
+              >
+                <PaneIcon
+                  icon={RefreshIcon}
+                  size={13}
+                  spin={fetching ? 'kb-icon-spin' : undefined}
+                />
+              </button>
+            ) : undefined
+          }
+          sectionRef={setSectionRef}
+          sortableDisabled={visibleSections.length <= 1}
+        >
+          <BoardGitSectionContent
+            sessionId={sessionId}
+            summary={summary}
+            status={gitStatus}
+            branchPr={branchPr}
+          />
+        </BoardSection>
+      )
+    }
+
+    if (id === 'agents') {
+      const waitingCount = liveAgents.filter(
+        (child) => child.status === 'awaiting_permission',
+      ).length
+      const runningCount = liveAgents.length - waitingCount
+      const failedEnded = endedAgents.filter(subagentFailed).length
+      const singleLayer = liveAgents.length === 0 && endedAgents.length > 0
+      const drawerOpen = isDrawerOpen(id)
+      const rollupParts: ReactNode[] = []
+      if (waitingCount > 0) {
+        rollupParts.push(
+          <span key="wait" className="kb-rollup--warn">
+            {t('section.rollupNeeds', { count: waitingCount })}
+          </span>,
+        )
+      }
+      if (runningCount > 0) {
+        rollupParts.push(t('section.rollupRunning', { count: runningCount }))
+      }
+      if (rollupParts.length === 0 && endedAgents.length > 0) {
+        rollupParts.push(t('section.rollupEnded', { count: endedAgents.length }))
+      }
+      const endedList =
+        endedAgents.length > 0 ? (
+          <div className="kb-ended">
+            {failedFirst(endedAgents, subagentFailed).map((child) => (
+              <EndedAgent key={child.id} child={child} digest={digests[child.id]?.digest ?? null} />
+            ))}
+          </div>
+        ) : undefined
+      return (
+        <BoardSection
+          key={id}
+          id={id}
+          index={index}
+          title={t('sections.agents')}
+          open={singleLayer ? isSingleLayerOpen(id) : open}
+          onToggleOpen={() => (singleLayer ? toggleSingleLayer(id) : toggleBoardSection(id))}
+          rollup={joinRollup(rollupParts)}
+          rollupDot={
+            waitingCount > 0
+              ? 'live'
+              : runningCount > 0
+                ? 'green'
+                : failedEnded > 0
+                  ? 'danger'
+                  : null
+          }
+          remainingCount={singleLayer ? 0 : endedAgents.length}
+          remainingHasFailure={singleLayer ? false : failedEnded > 0}
+          moreLabel={t('section.moreEnded')}
+          drawerOpen={singleLayer ? false : drawerOpen}
+          onToggleDrawer={singleLayer ? undefined : () => toggleDrawer(id)}
+          sectionRef={setSectionRef}
+          sortableDisabled={visibleSections.length <= 1}
+          drawerContent={singleLayer ? undefined : endedList}
+        >
+          {singleLayer
+            ? endedList
+            : liveAgents.map((child) => (
                 <AgentLive
                   key={child.id}
                   child={child}
@@ -172,6 +540,114 @@ export default function BoardPane({ sessionId }: { sessionId: string }) {
                   sessionId={sessionId}
                   held={child.acpSessionId ? (heldAgents.get(child.acpSessionId) ?? null) : null}
                 />
+              ))}
+        </BoardSection>
+      )
+    }
+
+    if (id === 'terminals') {
+      const failedEnded = endedTasks.filter((task) => task.status === 'failed').length
+      const liveCount = heldCommands.length + liveTasks.length
+      const singleLayer = liveCount === 0 && endedTasks.length > 0
+      const drawerOpen = isDrawerOpen(id)
+      const rollup =
+        liveCount > 0
+          ? t('section.rollupRunning', { count: liveCount })
+          : endedTasks.length > 0
+            ? t('section.rollupEnded', { count: endedTasks.length })
+            : null
+      const endedList =
+        endedTasks.length > 0 ? (
+          <div className="kb-ended">
+            {failedFirst(endedTasks, (task) => task.status === 'failed').map((task) =>
+              task.kind === 'workflow' ? (
+                <EndedWorkflow key={task.id} sessionId={sessionId} task={task} />
+              ) : (
+                <EndedTask key={task.id} sessionId={sessionId} task={task} />
+              ),
+            )}
+          </div>
+        ) : undefined
+      // Huli: Stop all where the agent stops every task at once (Codex), else Clear ended, and
+      // reading the processes again.
+      const cleanAction =
+        clean === 'all' && liveTasks.length > 0
+          ? t('actions.stopAll')
+          : clean === 'ended' && endedTasks.length > 0
+            ? t('actions.clean')
+            : null
+      const processActions =
+        cleanAction !== null || tasks.length > 0 || held.length > 0 ? (
+          <>
+            {cleanAction !== null && (
+              <button type="button" className="kb-sec-act" disabled={cleaning} onClick={runClean}>
+                {cleanAction}
+              </button>
+            )}
+            {(tasks.length > 0 || held.length > 0) && (
+              <button
+                type="button"
+                className="kb-git-fetch"
+                title={t('actions.refresh')}
+                aria-label={t('actions.refresh')}
+                disabled={processes.reading}
+                onClick={processes.refresh}
+              >
+                <PaneIcon
+                  icon={RefreshIcon}
+                  size={13}
+                  spin={processes.reading ? 'kb-icon-spin' : undefined}
+                />
+              </button>
+            )}
+          </>
+        ) : undefined
+      const processHead =
+        takenPorts.length > 0 || processNotes.length > 0 ? (
+          <>
+            {block && takenPorts.length > 0 && <TakenPorts taken={takenPorts} block={block} />}
+            {processNotes.map((note) => (
+              <p key={note} role="alert" className="kb-note">
+                {note}
+              </p>
+            ))}
+          </>
+        ) : null
+      return (
+        <BoardSection
+          key={id}
+          id={id}
+          index={index}
+          title={t('sections.terminals')}
+          open={singleLayer ? isSingleLayerOpen(id) : open}
+          onToggleOpen={() => (singleLayer ? toggleSingleLayer(id) : toggleBoardSection(id))}
+          rollup={rollup}
+          rollupDot={
+            heldCommands.length > 0
+              ? 'live'
+              : liveTasks.length > 0
+                ? 'green'
+                : failedEnded > 0
+                  ? 'danger'
+                  : null
+          }
+          remainingCount={singleLayer ? 0 : endedTasks.length}
+          remainingHasFailure={singleLayer ? false : failedEnded > 0}
+          moreLabel={t('section.moreEnded')}
+          drawerOpen={singleLayer ? false : drawerOpen}
+          onToggleDrawer={singleLayer ? undefined : () => toggleDrawer(id)}
+          sectionRef={setSectionRef}
+          sortableDisabled={visibleSections.length <= 1}
+          drawerContent={singleLayer ? undefined : endedList}
+          headerAction={processActions}
+        >
+          {processHead}
+          {singleLayer ? (
+            endedList
+          ) : (
+            <>
+              {heldCommands.map((task) => (
+                <HeldTaskLive key={task.toolCallId} sessionId={sessionId} task={task} />
               ))}
               {liveTasks.map((task) => (
                 <TaskLive
@@ -183,74 +659,116 @@ export default function BoardPane({ sessionId }: { sessionId: string }) {
                   block={block}
                 />
               ))}
-            </div>
-          </section>
-        )}
-        {(endedAgents.length > 0 || endedTasks.length > 0 || endedWorkflows.length > 0) && (
-          <section aria-label={t('sections.earlier')}>
-            <div className="kb-label kb-label--acts">
-              <h3>{t('sections.earlier')}</h3>
-              {clean === 'ended' && endedTasks.length + endedWorkflows.length > 0 && (
-                <Button
-                  variant="ghost"
-                  size="xs"
-                  className="kb-label__act"
-                  disabled={cleaning}
-                  onClick={runClean}
-                >
-                  {t('actions.clean')}
-                </Button>
-              )}
-            </div>
-            {endedAgents.length > 0 && (
-              <EndedGroup
-                // Opened by itself once nothing is live, when it is all there is to read.
-                key={live === 0 ? 'idle' : 'busy'}
-                icon={UserMultiple02Icon}
-                name={t('earlier.subagents')}
-                count={endedAgents.length}
-                failed={endedAgents.filter(subagentFailed).length}
-                open={live === 0}
-              >
-                {failedFirst(endedAgents, subagentFailed).map((child) => (
-                  <EndedAgent
-                    key={child.id}
-                    child={child}
-                    digest={digests[child.id]?.digest ?? null}
-                  />
-                ))}
-              </EndedGroup>
-            )}
-            {endedWorkflows.length > 0 && (
-              <EndedGroup
-                icon={Flowchart01Icon}
-                name={t('earlier.workflows')}
-                count={endedWorkflows.length}
-                failed={endedWorkflows.filter((task) => task.status === 'failed').length}
-              >
-                {failedFirst(endedWorkflows, (task) => task.status === 'failed').map((task) => (
-                  <EndedWorkflow key={task.id} sessionId={sessionId} task={task} />
-                ))}
-              </EndedGroup>
-            )}
-            {endedTasks.length > 0 && (
-              <EndedGroup
-                icon={ComputerTerminal01Icon}
-                name={t('earlier.commands')}
-                count={endedTasks.length}
-                failed={endedTasks.filter((task) => task.status === 'failed').length}
-              >
-                {failedFirst(endedTasks, (task) => task.status === 'failed').map((task) => (
-                  <EndedTask key={task.id} sessionId={sessionId} task={task} />
-                ))}
-              </EndedGroup>
-            )}
-          </section>
-        )}
-        {artifacts.length > 0 && (
-          <section aria-label={t('sections.artifacts')}>
-            <h3 className="kb-label">{t('sections.artifacts')}</h3>
-            {artifacts.map((artifact) => (
+            </>
+          )}
+        </BoardSection>
+      )
+    }
+
+    if (id === 'status') {
+      const { visible, folded, liveCount, attentionCount, backlogCount, settledCount } =
+        statusPartition
+      const singleLayer = visible.length === 0 && folded.length > 0
+      const drawerOpen = isDrawerOpen(id)
+      const rollupParts: ReactNode[] = []
+      if (liveCount > 0) rollupParts.push(t('section.rollupLive', { count: liveCount }))
+      if (attentionCount > 0) {
+        rollupParts.push(
+          <span key="att" className="kb-rollup--warn">
+            {t('section.rollupAttention', { count: attentionCount })}
+          </span>,
+        )
+      }
+      if (backlogCount > 0) rollupParts.push(t('section.rollupBacklog', { count: backlogCount }))
+      if (rollupParts.length === 0 && settledCount > 0) {
+        rollupParts.push(t('section.rollupSettled', { count: settledCount }))
+      }
+      const foldedList =
+        folded.length > 0 ? (
+          <>
+            {folded.map((entry) => (
+              <BoardStatusRow key={entry.key} sessionId={sessionId} hostId={hostId} entry={entry} />
+            ))}
+          </>
+        ) : undefined
+      return (
+        <BoardSection
+          key={id}
+          id={id}
+          index={index}
+          title={t('sections.status')}
+          open={singleLayer ? isSingleLayerOpen(id) : open}
+          onToggleOpen={() => (singleLayer ? toggleSingleLayer(id) : toggleBoardSection(id))}
+          rollup={joinRollup(rollupParts)}
+          rollupDot={
+            attentionCount > 0
+              ? 'live'
+              : liveCount > 0
+                ? 'green'
+                : statusPartition.foldedHasAttention
+                  ? 'danger'
+                  : null
+          }
+          remainingCount={singleLayer ? 0 : folded.length}
+          remainingHasFailure={singleLayer ? false : statusPartition.foldedHasAttention}
+          moreLabel={t('section.moreArchived')}
+          drawerOpen={singleLayer ? false : drawerOpen}
+          onToggleDrawer={singleLayer ? undefined : () => toggleDrawer(id)}
+          sectionRef={setSectionRef}
+          sortableDisabled={visibleSections.length <= 1}
+          drawerContent={singleLayer ? undefined : foldedList}
+        >
+          {singleLayer
+            ? foldedList
+            : visible.map((entry) => (
+                <BoardStatusRow
+                  key={entry.key}
+                  sessionId={sessionId}
+                  hostId={hostId}
+                  entry={entry}
+                />
+              ))}
+        </BoardSection>
+      )
+    }
+
+    const singleArtifacts = visibleArtifacts.length === 0 && foldedArtifacts.length > 0
+    const drawerOpen = isDrawerOpen('artifacts')
+    const foldedArtifactList =
+      foldedArtifacts.length > 0 ? (
+        <>
+          {foldedArtifacts.map((artifact) => (
+            <ArtifactRow
+              key={artifact.artifactId}
+              sessionId={sessionId}
+              entryId={artifact.entryId}
+              artifactId={artifact.artifactId}
+            />
+          ))}
+        </>
+      ) : undefined
+    return (
+      <BoardSection
+        key={id}
+        id={id}
+        index={index}
+        title={t('sections.artifacts')}
+        open={singleArtifacts ? isSingleLayerOpen('artifacts') : open}
+        onToggleOpen={() =>
+          singleArtifacts ? toggleSingleLayer('artifacts') : toggleBoardSection(id)
+        }
+        rollup={t('section.rollupArtifacts', { count: artifacts.length })}
+        remainingCount={singleArtifacts ? 0 : foldedArtifacts.length}
+        moreLabel={t('section.moreArtifacts')}
+        drawerOpen={singleArtifacts ? false : drawerOpen}
+        onToggleDrawer={singleArtifacts ? undefined : () => toggleDrawer('artifacts')}
+        sectionRef={setSectionRef}
+        sortableDisabled={visibleSections.length <= 1}
+        drawerContent={singleArtifacts ? undefined : foldedArtifactList}
+      >
+        {singleArtifacts
+          ? foldedArtifactList
+          : visibleArtifacts.map((artifact) => (
               <ArtifactRow
                 key={artifact.artifactId}
                 sessionId={sessionId}
@@ -258,42 +776,246 @@ export default function BoardPane({ sessionId }: { sessionId: string }) {
                 artifactId={artifact.artifactId}
               />
             ))}
-          </section>
-        )}
-      </div>
+      </BoardSection>
+    )
+  }
+
+  const handleMove = (from: number, to: number) => {
+    const movedId = visibleSections[from]
+    const targetId = visibleSections[to]
+    if (!movedId || !targetId) return
+    const fullFrom = sectionOrder.indexOf(movedId)
+    const fullTo = sectionOrder.indexOf(targetId)
+    if (fullFrom >= 0 && fullTo >= 0) moveBoardSection(fullFrom, fullTo)
+  }
+
+  const floatScrollRef = useRef<HTMLDivElement>(null)
+  const floatStackRef = useRef<HTMLDivElement>(null)
+  const [floatScrollState, setFloatScrollState] = useState({ overflow: false, hasMoreBelow: false })
+
+  const syncFloatScrollState = useCallback(() => {
+    const el = floatScrollRef.current
+    if (!el) return
+    const overflow = el.scrollHeight - el.clientHeight > 2
+    const hasMoreBelow = overflow && el.scrollHeight - el.clientHeight - el.scrollTop > 12
+    setFloatScrollState((prev) =>
+      prev.overflow === overflow && prev.hasMoreBelow === hasMoreBelow
+        ? prev
+        : { overflow, hasMoreBelow },
+    )
+  }, [])
+
+  useLayoutEffect(() => {
+    if (layout !== 'floating') return
+    const scrollEl = floatScrollRef.current
+    const stackEl = floatStackRef.current
+    if (!scrollEl || !stackEl) return
+    syncFloatScrollState()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(syncFloatScrollState)
+    observer.observe(scrollEl)
+    observer.observe(stackEl)
+    return () => observer.disconnect()
+  }, [layout, syncFloatScrollState])
+
+  if (layout === 'floating') {
+    if (!summary && empty) return null
+    return (
+      <aside
+        className="kb-floating-rail"
+        aria-label={t('title')}
+        data-overflow-scroll={floatScrollState.overflow ? 'true' : undefined}
+        data-has-more-below={floatScrollState.hasMoreBelow ? 'true' : undefined}
+      >
+        <FloatingBoardWidthGrip />
+        <div ref={floatScrollRef} className="kb-floating-scroll" onScroll={syncFloatScrollState}>
+          <div ref={floatStackRef} className="kb-float-stack">
+            {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
+            {!empty && (
+              <SortableList className="kb-float-sections" onMove={handleMove}>
+                {visibleSections.map((id, index) => renderSection(id, index))}
+              </SortableList>
+            )}
+          </div>
+          <div aria-hidden className="kb-floating-blur-fade" />
+        </div>
+      </aside>
     )
   }
 
   return (
     <PaneBody className="kb-pane" aria-label={t('title')}>
-      {!empty && (
-        <div className="kb-head">
-          <span className="kb-head__sum" aria-live="polite">
-            {parts.running === null && parts.needs === null ? (
-              t('summary.idle')
-            ) : (
-              <>
-                {parts.running}
-                {parts.running !== null && parts.needs !== null && ' · '}
-                {parts.needs !== null && <b className="kb-head__needs">{parts.needs}</b>}
-              </>
-            )}
-          </span>
-          {(tasks.length > 0 || held.length > 0) && (
-            <button
-              type="button"
-              className="kp-tool kb-head__refresh"
-              aria-label={t('actions.refresh')}
-              title={t('actions.refresh')}
-              disabled={processes.reading}
-              onClick={processes.refresh}
-            >
-              <RefreshIcon phase={processes.reading ? 'turning' : 'idle'} className="size-[15px]" />
-            </button>
-          )}
-        </div>
-      )}
-      <div className="kb-body">{body}</div>
+      {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
+      <div className="kb-body">
+        {empty ? (
+          <PaneEmpty
+            icon={<PaneIcon icon={DashboardSquare02Icon} size={20} />}
+            title={t('empty.title')}
+            text={t('empty.text')}
+          />
+        ) : (
+          <div className="kb-scroll">
+            <SortableList onMove={handleMove}>
+              {visibleSections.map((id, index) => renderSection(id, index))}
+            </SortableList>
+          </div>
+        )}
+      </div>
     </PaneBody>
   )
+}
+
+/** Side-panel lazy entrypoint preserved for `SidePanelArea` and `board-pane.test.ts`. */
+export default function BoardPane({ sessionId }: { sessionId: string }) {
+  return <BoardContent sessionId={sessionId} layout="side" />
+}
+
+/** Independent multi-card rail mounted beside or over the thread when `boardPlacement === 'floating'`. */
+export function FloatingBoardRail({ sessionId }: { sessionId: string }) {
+  return <BoardContent sessionId={sessionId} layout="floating" />
+}
+
+/** Vertical resize grip along the left edge of the floating board cards. */
+function FloatingBoardWidthGrip() {
+  const { t } = useTranslation('board')
+  const gripRef = useRef<HTMLDivElement>(null)
+  const dragRef = useRef<{
+    x: number
+    startWidth: number
+    stageWidth: number
+    overlay: boolean
+  } | null>(null)
+  const [dragging, setDragging] = useState(false)
+  const [bounds, setBounds] = useState<{ now: number; min: number; max: number } | null>(null)
+
+  const measure = useCallback(() => {
+    const grip = gripRef.current
+    const rail = grip?.closest<HTMLElement>('.kb-floating-rail')
+    const stage = grip?.closest<HTMLElement>('.ks-session-stage')
+    if (!rail || !stage) return null
+    const overlay = stage.dataset.boardOverlay === 'true'
+    const stageWidth = stage.clientWidth
+    const max = maxBoardWidthForStage(stageWidth, overlay)
+    const min = Math.min(MIN_BOARD_WIDTH, max)
+    const now = Math.round(rail.getBoundingClientRect().width)
+    return { now, min, max, stageWidth, overlay }
+  }, [])
+
+  useLayoutEffect(() => {
+    const grip = gripRef.current
+    const rail = grip?.closest<HTMLElement>('.kb-floating-rail')
+    const stage = grip?.closest<HTMLElement>('.ks-session-stage')
+    if (!rail || !stage) return
+    const update = () => {
+      const next = measure()
+      if (!next) return
+      setBounds((current) =>
+        current && current.now === next.now && current.min === next.min && current.max === next.max
+          ? current
+          : { now: next.now, min: next.min, max: next.max },
+      )
+    }
+    update()
+    if (typeof ResizeObserver === 'undefined') return
+    const observer = new ResizeObserver(update)
+    observer.observe(rail)
+    observer.observe(stage)
+    return () => observer.disconnect()
+  }, [measure])
+
+  const setStageResizing = (active: boolean) => {
+    const stage = gripRef.current?.closest<HTMLElement>('.ks-session-stage')
+    if (!stage) return
+    if (active) stage.dataset.boardResizing = 'true'
+    else delete stage.dataset.boardResizing
+  }
+
+  useEffect(() => () => setStageResizing(false), [])
+
+  const onPointerDown = (event: PointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return
+    const metrics = measure()
+    if (!metrics) return
+    event.preventDefault()
+    event.stopPropagation()
+    event.currentTarget.setPointerCapture(event.pointerId)
+    dragRef.current = {
+      x: event.clientX,
+      startWidth: metrics.now,
+      stageWidth: metrics.stageWidth,
+      overlay: metrics.overlay,
+    }
+    setDragging(true)
+    setStageResizing(true)
+  }
+
+  const onPointerMove = (event: PointerEvent<HTMLDivElement>) => {
+    const current = dragRef.current
+    if (!current) return
+    setBoardWidth(
+      dragBoardWidth(
+        current.startWidth,
+        current.stageWidth,
+        current.overlay,
+        event.clientX - current.x,
+      ),
+    )
+  }
+
+  const endDrag = () => {
+    dragRef.current = null
+    setDragging(false)
+    setStageResizing(false)
+  }
+
+  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
+    const metrics = measure()
+    if (!metrics) return
+    const next = stepBoardWidth(
+      metrics.now,
+      metrics.stageWidth,
+      metrics.overlay,
+      event.key,
+      event.shiftKey,
+    )
+    if (next === undefined) return
+    event.preventDefault()
+    if (next === null) {
+      resetBoardWidth()
+      return
+    }
+    setBoardWidth(next)
+  }
+
+  return (
+    <div
+      ref={gripRef}
+      role="separator"
+      aria-orientation="vertical"
+      aria-label={t('width.label')}
+      title={t('width.hint')}
+      aria-valuenow={bounds?.now}
+      aria-valuemin={bounds?.min}
+      aria-valuemax={bounds?.max}
+      tabIndex={0}
+      className="kb-rail-resizer"
+      data-dragging={dragging || undefined}
+      onPointerDown={onPointerDown}
+      onPointerMove={onPointerMove}
+      onPointerUp={endDrag}
+      onPointerCancel={endDrag}
+      onDoubleClick={resetBoardWidth}
+      onKeyDown={onKeyDown}
+    />
+  )
+}
+
+function joinRollup(parts: ReactNode[]): ReactNode {
+  if (parts.length === 0) return null
+  return parts.map((part, index) => (
+    <span key={index} className="kb-rollup-part">
+      {index > 0 && ' · '}
+      {part}
+    </span>
+  ))
 }

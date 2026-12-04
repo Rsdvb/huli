@@ -7,8 +7,10 @@ import { spawn } from 'node:child_process'
 import { writeFileSync } from 'node:fs'
 import { Readable, Writable } from 'node:stream'
 import { ndJsonStream } from '@agentclientprotocol/sdk/unstable'
+import { agentProtocolRouter } from '@agentclientprotocol/sdk/experimental/v2/unstable'
 import { createFakeAgent, loginMarkerPath } from './agent.ts'
 import { runInTerminal } from './terminal.ts'
+import { createFakeV2Agent } from './v2.ts'
 
 const env = process.env
 
@@ -60,11 +62,20 @@ if (env.FAKE_AGENT_SPAWN_CHILD === 'nested') {
   log(`fake-agent: child pid ${child.pid}`)
 }
 
-const connection = createFakeAgent({
+const protocol = (env.FAKE_AGENT_PROTOCOL ?? 'v1').trim()
+const v1App = createFakeAgent({
   env,
   log,
   oneSession: process.argv.includes('--one-session'),
-}).connect(
+})
+const endpoint =
+  protocol === 'v2'
+    ? createFakeV2Agent({ env, log })
+    : protocol === 'dual'
+      ? agentProtocolRouter().withV1(v1App).withV2(createFakeV2Agent({ env, log }))
+      : v1App
+
+const connection = endpoint.connect(
   ndJsonStream(
     Writable.toWeb(process.stdout) as WritableStream<Uint8Array>,
     Readable.toWeb(process.stdin) as ReadableStream<Uint8Array>,

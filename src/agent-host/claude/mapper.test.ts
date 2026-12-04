@@ -7,7 +7,7 @@ import { newTurnScope, type MapperContext, type MapperEffect } from '../session-
 import { ClaudeMapper } from './mapper'
 import type { SdkMessage, StoredMessage } from './sdk'
 
-function run(messages: Record<string, unknown>[]) {
+function run(messages: Record<string, unknown>[], usage: ThreadState['session']['usage'] = null) {
   let thread: ThreadState = threadFromSnapshot({
     session: {
       id: 's',
@@ -18,7 +18,7 @@ function run(messages: Record<string, unknown>[]) {
       title: null,
       config: [],
       commands: [],
-      usage: null,
+      usage,
       error: null,
       turnStartedAt: null,
       turnStartUsed: null,
@@ -56,7 +56,7 @@ function run(messages: Record<string, unknown>[]) {
       thread = applyPatches(thread, out.patches)
     }
   }
-  return { entries: threadEntries(thread), patches, effects }
+  return { thread, entries: threadEntries(thread), patches, effects }
 }
 
 const status = (uuid: string, extra: Record<string, unknown> = {}) => ({
@@ -130,6 +130,84 @@ describe('a compaction', () => {
     expect(entries).toMatchObject([
       { kind: 'compaction', id: 'c:a', status: 'failed', summary: 'too long' },
     ])
+  })
+
+  it('keeps pending post-compaction usage across zero-token and missing-usage events until a real request', () => {
+    const { thread, effects } = run(
+      [
+        {
+          type: 'stream_event',
+          uuid: 's1',
+          event: {
+            type: 'message_start',
+            message: {
+              id: 'm1',
+              usage: {
+                input_tokens: 0,
+                cache_read_input_tokens: 0,
+                cache_creation_input_tokens: 0,
+              },
+            },
+          },
+        },
+        {
+          type: 'stream_event',
+          uuid: 's2',
+          event: {
+            type: 'message_start',
+            message: { id: 'm2' },
+          },
+        },
+        {
+          type: 'assistant',
+          uuid: 'a1',
+          message: {
+            id: 'm2',
+            model: 'claude-opus-5',
+            content: [{ type: 'text', text: 'ok' }],
+            usage: {
+              input_tokens: 0,
+              output_tokens: 0,
+              cache_read_input_tokens: 0,
+              cache_creation_input_tokens: 0,
+            },
+          },
+        },
+      ],
+      { used: 0, size: 200_000, cost: null, tokens: null, pending: true },
+    )
+    expect(thread.session.usage).toEqual({
+      used: 0,
+      size: 200_000,
+      cost: null,
+      tokens: null,
+      pending: true,
+    })
+    expect(thread.session.lastRequest).toBeUndefined()
+    expect(effects).toEqual([])
+
+    const next = run(
+      [
+        {
+          type: 'stream_event',
+          uuid: 's3',
+          event: {
+            type: 'message_start',
+            message: {
+              id: 'm3',
+              usage: {
+                input_tokens: 400,
+                cache_read_input_tokens: 1_200,
+                cache_creation_input_tokens: 50,
+              },
+            },
+          },
+        },
+      ],
+      thread.session.usage,
+    )
+    expect(next.thread.session.usage).toMatchObject({ used: 1_650, size: 200_000 })
+    expect(next.thread.session.usage?.pending).toBeUndefined()
   })
 })
 
@@ -310,5 +388,91 @@ describe('holdsIdleBack', () => {
       description: 'Remote worker',
     } as unknown as SdkMessage)
     expect(mapper.holdsIdleBack()).toBe(true)
+  })
+})
+
+describe('an artifact write whose arguments stream', () => {
+  const stream = (event: Record<string, unknown>) => ({ type: 'stream_event', event })
+  const start = [
+    stream({ type: 'message_start', message: { id: 'm1' } }),
+    stream({
+      type: 'content_block_start',
+      index: 1,
+      content_block: {
+        type: 'tool_use',
+        id: 'tu1',
+        name: 'mcp__kettu__update_artifact',
+        input: {},
+      },
+    }),
+    stream({
+      type: 'content_block_delta',
+      index: 1,
+      delta: { type: 'input_json_delta', partial_json: '{"id":"art_1",' },
+    }),
+    stream({
+      type: 'content_block_delta',
+      index: 1,
+      delta: { type: 'input_json_delta', partial_json: '"edits":[{"old_text":"a"' },
+    }),
+    stream({ type: 'content_block_stop', index: 1 }),
+  ]
+  const writes = (effects: MapperEffect[]) => effects.filter((e) => e.kind === 'artifactWrite')
+
+  it('hands on all of its arguments so far as they arrive, then once whole', () => {
+    expect(writes(run(start).effects)).toEqual([
+      {
+        kind: 'artifactWrite',
+        call: 'tu1',
+        tool: 'update_artifact',
+        json: '{"id":"art_1",',
+        phase: 'delta',
+      },
+      {
+        kind: 'artifactWrite',
+        call: 'tu1',
+        tool: 'update_artifact',
+        json: '{"id":"art_1","edits":[{"old_text":"a"',
+        phase: 'delta',
+      },
+      {
+        kind: 'artifactWrite',
+        call: 'tu1',
+        tool: 'update_artifact',
+        json: '{"id":"art_1","edits":[{"old_text":"a"',
+        phase: 'done',
+      },
+    ])
+  })
+
+  it('says it failed when its result is an error, and leaves other tools alone', () => {
+    const { effects } = run([
+      ...start,
+      {
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [{ type: 'tool_result', tool_use_id: 'tu1', is_error: true, content: 'no' }],
+        },
+        parent_tool_use_id: null,
+      },
+      stream({
+        type: 'content_block_start',
+        index: 2,
+        content_block: {
+          type: 'tool_use',
+          id: 'tu2',
+          name: 'mcp__kettu__read_artifact',
+          input: {},
+        },
+      }),
+      stream({
+        type: 'content_block_delta',
+        index: 2,
+        delta: { type: 'input_json_delta', partial_json: '{"id":"art_1"}' },
+      }),
+    ])
+    expect(writes(effects).at(-1)).toMatchObject({ call: 'tu1', phase: 'failed' })
+    expect(writes(effects).some((e) => 'call' in e && e.call === 'tu2')).toBe(false)
   })
 })

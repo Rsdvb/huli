@@ -11,7 +11,13 @@ import { FEATURE_IDS, FEATURES, type FeatureDef } from '@shared/features'
 import type { PluginTools } from '../plugin-runtime/tools'
 import { SUGGEST_MARKER_PROMPT, SUGGEST_PROMPT, SUGGEST_TOOL } from '../next-message'
 import { PLAN_PROMPT, PLAN_TOOL } from '../plan-tool'
-import { CORE_TOOLS, declared, GATEWAY_TOOL } from '../tool-gateway'
+import {
+  CORE_TOOLS,
+  declared,
+  GATEWAY_TOOL,
+  STEP_CORE_TOOLS,
+  type ToolListing,
+} from '../tool-gateway'
 import {
   ArtifactService,
   type AgentProcess,
@@ -84,6 +90,7 @@ describe('the servers a session attaches with', () => {
       'remember',
       'update_memory',
       'forget_memory',
+      'list_targets',
       'list_agents',
       'list_sessions',
       'get_session',
@@ -100,6 +107,7 @@ describe('the servers a session attaches with', () => {
       'stop_worker',
       'answer_worker_request',
       'report_work',
+      'stop_session',
       'list_workflows',
       'suggest_workflow',
       'create_workflow',
@@ -132,17 +140,21 @@ describe('the servers a session attaches with', () => {
       'switch_mcp_servers',
       // Every change of a Bot asks the user in Kettu's own card, in every mode.
       'list_bots',
-      'list_bot_targets',
-      'dispatch_bot_session',
+      'request_bot_target_access',
       'read_bot_work',
-      'send_to_bot_session',
-      'archive_bot_session',
+      'answer_work_request',
+      'escalate_work_request',
       'handoff_to_bot',
       'create_bot',
       'update_bot',
       'delete_bot',
       // Declarative inline GenUI cards are pure safe UI and never execute arbitrary code.
       'render_ui',
+      // Managed SSH tools gate access and commands through Kettu's own approval cards.
+      'ssh_list_servers',
+      'ssh_request_access',
+      'ssh_read_file',
+      'ssh_exec',
       'read_kettu_guide',
       // It only searches the descriptions of the tools behind the gateway.
       'find_tools',
@@ -226,11 +238,12 @@ async function answer<T>(
   service: ArtifactService,
   method: string,
   params: unknown,
-  gateway = false,
+  gateway: boolean | ToolListing = false,
   suggests: ServiceSuggestMode = false,
   plan = true,
 ): Promise<{ result?: T; error?: { message: string } }> {
-  const [server] = service.servers('s1', '/repo', gateway, suggests, plan)
+  const listing = gateway === true ? 'core' : gateway === false ? 'all' : gateway
+  const [server] = service.servers('s1', '/repo', listing, suggests, plan)
   if (!server || server.type !== 'http') throw new Error('No server')
   const response = await fetch(server.url, {
     method: 'POST',
@@ -352,10 +365,10 @@ describe('the next-message tool', () => {
     for (const suggests of [false, true]) {
       const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, false, suggests)
       expect(result!.tools.some((tool) => tool.name === SUGGEST_TOOL)).toBe(suggests)
-      const [server] = service.servers('s1', '/repo', false, suggests)
+      const [server] = service.servers('s1', '/repo', 'all', suggests)
       const prompt = server?.type === 'http' ? (server.prompt ?? '') : ''
       expect(prompt.includes(SUGGEST_PROMPT)).toBe(suggests)
-      expect(service.guidePrompt(false, false, suggests).includes(SUGGEST_PROMPT)).toBe(suggests)
+      expect(service.guidePrompt(false, 'all', suggests).includes(SUGGEST_PROMPT)).toBe(suggests)
     }
   })
 
@@ -550,6 +563,139 @@ async function call(
   return (await response.json()) as { result?: unknown; error?: { message: string } }
 }
 
+// An agent that declares every MCP tool it is given gets the tools that act only when the user
+// asks behind the gateway, which runs nothing else.
+describe('an agent given the tiered list', () => {
+  const HELD = [
+    'find_settings',
+    'open_settings',
+    'change_settings',
+    'list_routines',
+    'create_routine',
+    'list_mcp_servers',
+    'add_mcp_server',
+    'list_bots',
+    'create_bot',
+    'marketplace_publish',
+  ]
+
+  async function tieredOn(origin = 'user'): Promise<ArtifactService> {
+    const ran = (name: string) => ({ content: [{ type: 'text', text: `ran ${name}` }] })
+    const deps = {
+      log: () => {},
+      plan: {},
+      suggest: { note: () => true },
+      sessions: {
+        info: (id: string) => ({ id, origin, startedBy: null, agentId: 'opencode' }),
+      },
+      memory: { service: { enabled: true } },
+      market: { on: true },
+      workflow: { library: { suggest: true }, isStep: () => false },
+      genui: {},
+      skills: { of: () => [] },
+      settings: { call: async (_: unknown, name: string) => ran(name) },
+      routines: { call: async (_: unknown, name: string) => ran(name) },
+      mcp: { call: async (_: unknown, name: string) => ran(name) },
+      bots: { call: async (_: unknown, name: string) => ran(name) },
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+    return service
+  }
+
+  const listed = async (service: ArtifactService) =>
+    (await answer<{ tools: Tool[] }>(service, 'tools/list', {}, 'tiered', true)).result!.tools
+
+  const viaTiered = async (service: ArtifactService, args: unknown) =>
+    (
+      await answer<CallToolResult>(
+        service,
+        'tools/call',
+        { name: GATEWAY_TOOL, arguments: args },
+        'tiered',
+        true,
+      )
+    ).result!
+
+  it('lists every other tool, and a gateway that names the held ones', async () => {
+    const service = await tieredOn()
+    const tools = await listed(service)
+    const names = tools.map((tool) => tool.name)
+    for (const name of HELD) expect(names).not.toContain(name)
+    // Not run unasked elsewhere, so not held back.
+    expect(names).toContain('marketplace_convert')
+    expect(names).toContain('create_artifact')
+    expect(names).toContain('terminal_run')
+    const gateway = tools.find((tool) => tool.name === GATEWAY_TOOL)!
+    for (const name of HELD) expect(gateway.description).toContain(name)
+    const all = service.toolSummaries().map((tool) => tool.name)
+    expect(names.filter((name) => name !== GATEWAY_TOOL).length).toBeLessThan(all.length)
+  })
+
+  it('runs only the tools it holds back through the gateway', async () => {
+    const service = await tieredOn()
+    const ran = await viaTiered(service, { tool: 'create_routine', arguments: {} })
+    expect(texts(ran)).toBe('ran create_routine')
+    const described = await viaTiered(service, { tool: 'change_settings' })
+    expect(texts(described)).toContain('Arguments of change_settings (JSON Schema): {')
+    for (const tool of ['terminal_run', 'marketplace_convert', 'create_artifact']) {
+      const refused = await viaTiered(service, { tool, arguments: {} })
+      expect(refused.isError).toBe(true)
+      expect(texts(refused)).toContain(`${tool} is in your function list: call it directly.`)
+    }
+    const unknown = await viaTiered(service, { tool: 'no_such_tool', arguments: {} })
+    expect(unknown.isError).toBe(true)
+    expect(texts(unknown)).toContain('no_such_tool is not a Kettu tool this session can use')
+  })
+
+  it('lets only a tiered entry run the gateway without the agent asking', async () => {
+    const service = await tieredOn()
+    const allowed = (listing: ToolListing) => {
+      const [server] = service.servers('s1', '/repo', listing, true)
+      return server?.type === 'http' ? (server.autoAllow ?? []) : []
+    }
+    expect(allowed('tiered')).toContain(GATEWAY_TOOL)
+    expect(allowed('core')).not.toContain(GATEWAY_TOOL)
+    expect(allowed('all')).not.toContain(GATEWAY_TOOL)
+    // Everything the tiered gateway runs is run unasked when called directly too.
+    for (const name of HELD) expect(allowed('all')).toContain(name)
+  })
+
+  it("keeps a Bot's own session's Bot tools listed", async () => {
+    const service = await tieredOn('bot_main')
+    const names = (await listed(service)).map((tool) => tool.name)
+    expect(names).toContain('list_bots')
+    expect(names).not.toContain('create_routine')
+  })
+
+  it('ends the topic of a held part with its tools and their arguments', async () => {
+    const service = await tieredOn()
+    const call = async (topic: string) =>
+      texts(
+        (
+          await answer<CallToolResult>(
+            service,
+            'tools/call',
+            { name: 'read_kettu_guide', arguments: { topic } },
+            'tiered',
+            true,
+          )
+        ).result!,
+      )
+    expect(await call('routines')).toContain('Arguments of create_routine (JSON Schema): {')
+    expect(await call('artifacts')).not.toContain('Arguments of create_artifact')
+  })
+
+  it('tells the agent where the held tools are', async () => {
+    const service = await tieredOn()
+    const [server] = service.servers('s1', '/repo', 'tiered', true)
+    expect(server?.type === 'http' ? server.prompt : '').toContain(GATEWAY_TOOL)
+    expect(service.guidePrompt(false, 'tiered')).toContain(GATEWAY_TOOL)
+    expect(service.guidePrompt(false, 'all')).not.toContain(GATEWAY_TOOL)
+  })
+})
+
 // agy drops the largest MCP tools past a budget of its own and cannot call a dropped one over ACP.
 describe('an agent that drops tools past a budget of its own', () => {
   it('is listed the core tools and the gateway, within 16800 bytes, the gateway the smallest', async () => {
@@ -557,6 +703,39 @@ describe('an agent that drops tools past a budget of its own', () => {
     const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, true)
     const tools = result!.tools
     expect(tools.map((tool) => tool.name).sort()).toEqual([...CORE_TOOLS, GATEWAY_TOOL].sort())
+    const size = (tool: Tool) => JSON.stringify(declared(tool)).length
+    expect(tools.reduce((sum, tool) => sum + size(tool), 0)).toBeLessThanOrEqual(16800)
+    const gateway = tools.find((tool) => tool.name === GATEWAY_TOOL)!
+    for (const tool of tools) {
+      if (tool !== gateway) expect(size(gateway)).toBeLessThan(size(tool))
+    }
+  })
+
+  it('declares workflow step tools directly for step sessions on gateway agents within 16800 bytes', async () => {
+    const deps = {
+      log: () => {},
+      plan: {},
+      suggest: { note: () => true },
+      sessions: {
+        info: (id: string) => ({ id, origin: 'task', startedBy: null, agentId: 'antigravity' }),
+      },
+      memory: { service: { enabled: true } },
+      market: { on: true },
+      computer: { call: () => Promise.reject(new Error('not in this test')) },
+      workflow: { library: { suggest: true }, isStep: () => true },
+      genui: {},
+      skills: { of: () => [] },
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+    const { result } = await answer<{ tools: Tool[] }>(service, 'tools/list', {}, true, false)
+    const tools = result!.tools
+    const names = tools.map((tool) => tool.name)
+    for (const name of STEP_CORE_TOOLS) expect(names).toContain(name)
+    expect(names).toContain(GATEWAY_TOOL)
+    expect(names).not.toContain('list_workflows')
+    expect(names).not.toContain('suggest_workflow')
     const size = (tool: Tool) => JSON.stringify(declared(tool)).length
     expect(tools.reduce((sum, tool) => sum + size(tool), 0)).toBeLessThanOrEqual(16800)
     const gateway = tools.find((tool) => tool.name === GATEWAY_TOOL)!
@@ -929,7 +1108,7 @@ describe("a terminal's bridge", () => {
 describe('per-grant built-in plan and hidden-marker suggestions (#3185)', () => {
   it('hides set_plan and PLAN_PROMPT per-grant for gateway and non-gateway sessions while keeping toolSummaries intact', async () => {
     const service = await everythingOn()
-    for (const gateway of [false, true]) {
+    for (const gateway of ['all', 'core'] as const) {
       const { result } = await answer<{ tools: Tool[] }>(
         service,
         'tools/list',
@@ -1003,14 +1182,203 @@ describe('per-grant built-in plan and hidden-marker suggestions (#3185)', () => 
     expect(legacyNames).toContain(PLAN_TOOL)
     expect(legacyNames).toContain(SUGGEST_TOOL)
 
-    const legacyGuide = service.guidePrompt(false, true, 'tool', true)
+    const legacyGuide = service.guidePrompt(false, 'core', 'tool', true)
     expect(legacyGuide).toContain(PLAN_PROMPT)
     expect(legacyGuide).toContain(SUGGEST_PROMPT)
     expect(legacyGuide).not.toContain(SUGGEST_MARKER_PROMPT)
 
-    const offGuide = service.guidePrompt(false, true, 'none', false)
+    const offGuide = service.guidePrompt(false, 'core', 'none', false)
     expect(offGuide).not.toContain(PLAN_PROMPT)
     expect(offGuide).not.toContain(SUGGEST_PROMPT)
     expect(offGuide).not.toContain(SUGGEST_MARKER_PROMPT)
+  })
+})
+
+describe('structuredContent text fallback through call_kettu_tool', () => {
+  it('appends serialized structuredContent text when a gated server returns empty content', async () => {
+    const gatedTool: Tool = {
+      name: 'lookup_item',
+      description: 'Looks up an item.',
+      inputSchema: { type: 'object', properties: { id: { type: 'string' } } },
+    }
+    const serverRecord = {
+      id: 'srv-1',
+      name: 'ext',
+      title: 'External',
+      on: true,
+      agents: 'all' as const,
+      spec: {
+        type: 'http' as const,
+        url: 'http://127.0.0.1:9999',
+        transport: 'streamable-http' as const,
+        headers: [],
+      },
+    }
+    const deps = {
+      log: () => {},
+      plan: {},
+      sessions: {},
+      libraryServer: (id: string) => (id === 'srv-1' ? serverRecord : undefined),
+      router: {
+        handle: () => {},
+        upgrade: () => {},
+        upgradeEmpty: () => {},
+        forget: () => {},
+        tools: async () => [gatedTool],
+        call: async (_server: unknown, _caller: unknown, _name: string, args: { id?: string }) =>
+          args.id === 'empty'
+            ? { content: [], structuredContent: { id: 'item-99', status: 'ok' } }
+            : {
+                content: [{ type: 'text', text: 'already has text' }],
+                structuredContent: { id: 'item-100', status: 'ok' },
+              },
+      },
+    } as unknown as ArtifactServiceDeps
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const [server] = service.servers('s1', '/repo', 'core', false, true)
+    service.routerAccess('s1', '/repo', null)!.gate(['srv-1'])
+    if (!server || server.type !== 'http') throw new Error('Expected HTTP server')
+    const call = async (args: Record<string, unknown>) => {
+      const response = await fetch(server.url, {
+        method: 'POST',
+        headers: {
+          ...Object.fromEntries(server.headers.map((header) => [header.name, header.value])),
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 1,
+          method: 'tools/call',
+          params: { name: GATEWAY_TOOL, arguments: args },
+        }),
+      })
+      return ((await response.json()) as { result: CallToolResult }).result
+    }
+
+    const fallback = await call({ server: 'ext', tool: 'lookup_item', arguments: { id: 'empty' } })
+    expect(fallback.isError).toBeUndefined()
+    expect(texts(fallback)).toBe('{"id":"item-99","status":"ok"}')
+    expect(fallback.structuredContent).toEqual({ id: 'item-99', status: 'ok' })
+
+    const preserved = await call({ server: 'ext', tool: 'lookup_item', arguments: { id: 'text' } })
+    expect(preserved.isError).toBeUndefined()
+    expect(texts(preserved)).toBe('already has text')
+    expect(preserved.structuredContent).toEqual({ id: 'item-100', status: 'ok' })
+  })
+})
+
+describe('MCP tool exposure by session role', () => {
+  it('crops SESSION_TOOLS and BOT_TOOLS cleanly for normal, bot_main, and derived child sessions', async () => {
+    const infoById: Record<
+      string,
+      { origin: 'user' | 'bot_main' | 'bot_work'; startedBy: string | null }
+    > = {
+      'user-top': { origin: 'user', startedBy: null },
+      'bot-main': { origin: 'bot_main', startedBy: null },
+      'derived-child': { origin: 'user', startedBy: 'user-top' },
+    }
+    const deps = {
+      log: () => {},
+      appVersion: '0.0.0-test',
+      store: { list: async () => [] },
+      types: { list: async () => [], get: async () => null },
+      templates: { list: () => [] },
+      sessionTitle: () => 'Session',
+      runningTurn: () => false,
+      sessionOf: () => null,
+      subagentCall: () => false,
+      plan: { set: async () => {} },
+      report: { add: async () => ({ id: 'r1' }) },
+      sessions: {
+        info: (id: string) => {
+          const role = infoById[id]
+          if (!role) return null
+          return {
+            id,
+            title: id,
+            agentId: 'claude-code',
+            projectPath: '/repo',
+            status: 'ready',
+            updatedAt: 1,
+            parentId: null,
+            startedBy: role.startedBy,
+            archived: false,
+            origin: role.origin,
+          }
+        },
+      },
+      bots: {
+        call: async () => ({ content: [{ type: 'text', text: 'ok' }] }),
+      },
+    } as unknown as ArtifactServiceDeps
+
+    const service = new ArtifactService(deps)
+    services.push(service)
+    await service.start()
+
+    const listAndCall = async (sessionId: string) => {
+      const [server] = service.servers(sessionId, '/repo', 'all')
+      if (!server || server.type !== 'http') throw new Error('Expected HTTP server')
+      const post = async (method: string, params: Record<string, unknown> = {}) => {
+        const res = await fetch(server.url, {
+          method: 'POST',
+          headers: {
+            ...Object.fromEntries(server.headers.map((h) => [h.name, h.value])),
+            'Content-Type': 'application/json',
+            Accept: 'application/json, text/event-stream',
+          },
+          body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+        })
+        return (await res.json()) as { result: { tools?: Tool[] } & CallToolResult }
+      }
+      const listed = (await post('tools/list')).result.tools?.map((tool) => tool.name) ?? []
+      return { listed, call: (name: string) => post('tools/call', { name, arguments: {} }) }
+    }
+
+    // 普通顶层会话：完整 SESSION_TOOLS + 交接/管理类 BOT 工具，严禁 Bot 专属派活工具
+    const userTop = await listAndCall('user-top')
+    expect(userTop.listed).toContain('list_targets')
+    expect(userTop.listed).toContain('start_session')
+    expect(userTop.listed).toContain('handoff_to_bot')
+    expect(userTop.listed).toContain('list_bots')
+    expect(userTop.listed).not.toContain('read_bot_work')
+    expect(userTop.listed).not.toContain('request_bot_target_access')
+    expect(userTop.listed).not.toContain('answer_work_request')
+    expect(userTop.listed).not.toContain('escalate_work_request')
+    const denied = await userTop.call('read_bot_work')
+    expect(denied.result.isError).toBe(true)
+    expect(denied.result.structuredContent).toMatchObject({ code: 'not_allowed' })
+
+    // Bot main chat: unified SESSION_TOOLS plus Bot management and 1-hop peer handoff tools.
+    const botMain = await listAndCall('bot-main')
+    expect(botMain.listed).toContain('list_targets')
+    expect(botMain.listed).toContain('start_session')
+    expect(botMain.listed).toContain('read_bot_work')
+    expect(botMain.listed).toContain('answer_work_request')
+    expect(botMain.listed).toContain('escalate_work_request')
+    expect(botMain.listed).toContain('list_bots')
+    expect(botMain.listed).toContain('request_bot_target_access')
+    expect(botMain.listed).toContain('handoff_to_bot')
+    expect(botMain.listed).toContain('create_bot')
+
+    // Derived child session (leaf): self-management session tools only, no Bot tools.
+    const child = await listAndCall('derived-child')
+    expect(child.listed).toContain('get_session')
+    expect(child.listed).toContain('read_session_history')
+    expect(child.listed).toContain('rename_session')
+    expect(child.listed).toContain('archive_session')
+    expect(child.listed).not.toContain('list_targets')
+    expect(child.listed).not.toContain('start_session')
+    expect(child.listed).not.toContain('send_message')
+    expect(child.listed).not.toContain('stop_session')
+    expect(child.listed).not.toContain('list_bots')
+    expect(child.listed).not.toContain('answer_work_request')
+    expect(child.listed).not.toContain('escalate_work_request')
+    expect(child.listed).not.toContain('handoff_to_bot')
+    expect(child.listed).not.toContain('create_bot')
   })
 })

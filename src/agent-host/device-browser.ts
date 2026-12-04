@@ -95,16 +95,16 @@ export type BrowserTarget = { kind: 'main' } | { kind: 'device'; portId: string 
 
 /**
  * Where the calls of a session whose latest turn `sender` sent go. On a host with a browser of
- * its own (`ownBrowser`, the desktop app), always main. On the daemon: a desktop app's own port,
- * or another of the same app's once that one closed; main for a window, a device without a
- * browser and a turn nobody sent, as a routine's.
+ * its own (`hasMainBrowser`, the desktop app), always main, whoever sent the turn. On the daemon:
+ * a desktop app's own port, or another of the same app's once that one closed, else gone; main
+ * for a window, a device without a browser and a turn nobody sent, as a routine's.
  */
 export function browserTarget(
   sender: TurnSender | null,
   ports: BrowserPorts,
-  ownBrowser: boolean,
+  hasMainBrowser: boolean,
 ): BrowserTarget {
-  if (ownBrowser || !sender?.device) return { kind: 'main' }
+  if (hasMainBrowser || !sender?.device) return { kind: 'main' }
   if (!sender.device.browser) return { kind: 'main' }
   if (ports.deviceOf(sender.portId)?.browser) return { kind: 'device', portId: sender.portId }
   const portId = ports.browserPort(sender.device.id)

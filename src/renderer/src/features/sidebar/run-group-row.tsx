@@ -43,6 +43,7 @@ export const RunGroupRow = memo(function RunGroupRow({
     waiting: runs.reduce((n, run) => n + run.permissionCount, 0),
     failed: counts.failed > 0,
     running: runs.some((run) => run.running),
+    interrupted: runs.some((run) => Boolean(run.summary.interrupted)),
     background: joinBackground(runs.map((run) => run.summary.stillRunning)),
     starting: runs.some((run) => run.summary.status === 'starting'),
     unread: runs.some((run) => run.summary.attention === 'unread'),

@@ -2,15 +2,17 @@ import { mkdtemp, mkdir, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import type * as acp from '@agentclientprotocol/sdk/unstable'
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { applyPatches, threadFromSnapshot, type ThreadState } from '@shared/thread'
 import type { SessionTarget } from '../connection'
 import { newTurnScope } from '../session-updates'
 import {
   AgyMetrics,
   agyFullTranscriptFile,
+  agyStepReader,
   agyTranscriptFile,
   parseAgyPlannerStep,
+  readAgyDbStepSupplement,
   readLatestAgyStep,
   type AgyStepUsage,
 } from './agy-metrics'
@@ -394,7 +396,24 @@ describe('AgyMetrics', () => {
     })
     expect(session().lastRequest?.ms).toBe(3_700)
 
-    // 紧接着来一条 CHECKPOINT 自动压缩步：只更新 lastRequest，不改写 speed 均值。
+    // A CHECKPOINT auto-compaction step must clear stale cache/context state instead of updating speed or lastRequest.
+    target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: {
+            usage: {
+              used: 490_000,
+              size: 512_000,
+              cost: null,
+              tokens: null,
+              cache: { lastRequestAt: 9_000, ttl: null },
+            },
+          },
+        },
+      ],
+      effects: [],
+    })
     clock = 15_000
     latest = {
       stepIndex: 2,
@@ -414,6 +433,307 @@ describe('AgyMetrics', () => {
     await flush()
 
     expect(session().speed?.session.requests).toBe(1)
-    expect(session().lastRequest?.output).toBe(3_000)
+    expect(session().lastRequest).toBeNull()
+    expect(session().usage).toMatchObject({ used: 0, size: 512_000, pending: true })
+    expect(session().usage?.cache).toBeUndefined()
+    expect(session().context?.breakdown ?? null).toBeNull()
+  })
+
+  it('ignores stale CHECKPOINT delayed capture when a post-compaction model step has already started', async () => {
+    const { target, session } = createTarget(1_000)
+    let clock = 2_000
+    let readCalls = 0
+    let resolveCapture!: (step: AgyStepUsage | null) => void
+    const metrics = new AgyMetrics(
+      () => {
+        readCalls += 1
+        return new Promise<AgyStepUsage | null>((resolve) => {
+          resolveCapture = resolve
+        })
+      },
+      {
+        target: () => target,
+        now: () => clock,
+      },
+      [],
+    )
+
+    metrics.onNewSession('conv-race')
+    await metrics.preparePrompt('conv-race')
+    metrics.onUpdate(
+      'conv-race',
+      { sessionUpdate: 'usage_update', used: 490_000, size: 512_000 },
+      false,
+    )
+    // Allow queued capture #1 to start and invoke reader().
+    await vi.waitFor(() => expect(readCalls).toBe(1))
+    // Simulate step 2 completing synchronously before step 1 (CHECKPOINT) SQLite read resolves.
+    clock = 5_000
+    const nextStep: AgyStepUsage = {
+      stepIndex: 2,
+      model: 'gemini-4-neon',
+      createdAt: 4_500,
+      input: 12_000,
+      cacheRead: 6_000,
+      cacheWrite: null,
+      output: 200,
+    }
+    target.apply({
+      patches: [
+        {
+          op: 'session.update',
+          changes: { usage: { used: 18_200, size: 512_000, cost: null, tokens: null } },
+        },
+      ],
+      effects: [],
+    })
+    metrics.onUpdate(
+      'conv-race',
+      { sessionUpdate: 'usage_update', used: 18_200, size: 512_000 },
+      false,
+    )
+    // Resolve capture #1 with CHECKPOINT: must NOT overwrite step 2's usage.
+    resolveCapture({
+      stepIndex: 1,
+      model: null,
+      createdAt: 2_000,
+      input: 490_000,
+      cacheRead: 0,
+      cacheWrite: null,
+      output: 500,
+      isCompaction: true,
+    })
+    await vi.waitFor(() => expect(readCalls).toBe(2))
+    expect(session().usage).toMatchObject({ used: 18_200, size: 512_000 })
+    expect(session().usage?.pending).toBeUndefined()
+    // Resolve capture #2 with the real post-compaction step.
+    resolveCapture(nextStep)
+    await vi.waitFor(() =>
+      expect(session().lastRequest).toMatchObject({ input: 12_000, cacheRead: 6_000, output: 200 }),
+    )
+  })
+
+  it('still emits contextRefresh when capture #1 consumes step 2 while capture #2 is already queued', async () => {
+    const step2: AgyStepUsage = {
+      stepIndex: 2,
+      model: 'gemini-4-neon-xhigh',
+      createdAt: 5_000,
+      input: 12_000,
+      cacheRead: 6_000,
+      cacheWrite: null,
+      output: 200,
+    }
+    const pendingReads: ((step: AgyStepUsage | null) => void)[] = []
+    const { target, session } = createTarget(1_000)
+    const effects: unknown[] = []
+    const origApply = target.apply.bind(target)
+    target.apply = (out) => {
+      effects.push(...out.effects)
+      origApply(out)
+    }
+
+    const metrics = new AgyMetrics(
+      async () =>
+        new Promise<AgyStepUsage | null>((resolve) => {
+          pendingReads.push(resolve)
+        }),
+      { target: () => target, now: () => 5_000 },
+      [0, 0],
+    )
+
+    metrics.onNewSession('conv-burst')
+    await metrics.preparePrompt('conv-burst')
+    metrics.onUpdate(
+      'conv-burst',
+      { sessionUpdate: 'usage_update', used: 1_000, size: 512_000 },
+      false,
+    )
+    metrics.onUpdate(
+      'conv-burst',
+      { sessionUpdate: 'usage_update', used: 18_200, size: 512_000 },
+      false,
+    )
+
+    await vi.waitFor(() => expect(pendingReads).toHaveLength(1))
+    // Capture #1 sees step 2 on disk because step 1 + step 2 flushed together before read #1 ran.
+    pendingReads[0]!(step2)
+    // Capture #2 finds no step > 2 across its retries; contextRefresh must still fire once capture #2 finishes.
+    for (const expectedCount of [2, 3, 4]) {
+      await vi.waitFor(() => expect(pendingReads).toHaveLength(expectedCount))
+      pendingReads[expectedCount - 1]!(step2)
+    }
+    await vi.waitFor(() => expect(effects).toContainEqual({ kind: 'contextRefresh' }))
+    expect(session().lastRequest).toMatchObject({ input: 12_000, cacheRead: 6_000, output: 200 })
+  })
+})
+
+describe('readAgyDbStepSupplement and agyStepReader DB matching', () => {
+  const varint = (v: number): Buffer => {
+    let n = BigInt(v)
+    const out: number[] = []
+    do {
+      let b = Number(n & 0x7fn)
+      n >>= 7n
+      if (n > 0n) b |= 0x80
+      out.push(b)
+    } while (n > 0n)
+    return Buffer.from(out)
+  }
+  const fV = (f: number, v: number) => Buffer.concat([varint((f << 3) | 0), varint(v)])
+  const fB = (f: number, p: Buffer) => Buffer.concat([varint((f << 3) | 2), varint(p.length), p])
+  const fS = (f: number, s: string) => fB(f, Buffer.from(s, 'utf8'))
+
+  it('recovers step-1 gen_metadata[0], rejects CHECKPOINT next-step gen_metadata, and avoids placeholder leakage', async () => {
+    const { DatabaseSync } = await import('node:sqlite')
+    const home = await mkdtemp(path.join(os.tmpdir(), 'agy-metrics-db-3338-'))
+    tempDirs.push(home)
+    const sessionId = '66666666-6666-6666-6666-666666666666'
+
+    const convDir = path.join(home, '.gemini', 'antigravity-cli', 'conversations')
+    await mkdir(convDir, { recursive: true })
+    const db = new DatabaseSync(path.join(convDir, `${sessionId}.db`))
+    try {
+      db.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+      `)
+      // gen_metadata[0] belongs to step 1 (proto3 omits genIdx=0 on step 1).
+      const gen0Chat = Buffer.concat([
+        fV(3, 1532),
+        fB(
+          4,
+          Buffer.concat([
+            fV(1, 1532),
+            fV(2, 1000),
+            fV(3, 300),
+            fV(5, 0),
+            fS(7, 'req-1'),
+            fV(9, 80),
+          ]),
+        ),
+        fB(11, Buffer.concat([fV(1, 1), fV(2, 500_000_000)])), // TTFT = 1500ms
+        fB(12, Buffer.concat([fV(1, 2), fV(2, 400_000_000)])), // Stream = 2400ms
+        fS(19, 'gemini-4-neon'),
+        fB(20, Buffer.concat([fS(1, 'model_enum'), fS(2, 'MODEL_PLACEHOLDER_M532')])),
+      ])
+      // gen_metadata[1] belongs to step 3 (unknown enum 1999 -> gemini-5-krypton).
+      const gen1Chat = Buffer.concat([
+        fV(3, 1999),
+        fB(
+          4,
+          Buffer.concat([
+            fV(1, 1999),
+            fV(2, 2000),
+            fV(3, 500),
+            fV(5, 1000),
+            fS(7, 'req-3'),
+            fV(9, 150),
+          ]),
+        ),
+        fB(11, Buffer.concat([fV(1, 5), fV(2, 0)])), // TTFT = 5000ms
+        fB(12, Buffer.concat([fV(1, 3), fV(2, 0)])), // Stream = 3000ms
+        fS(19, 'gemini-5-krypton'),
+        fB(20, Buffer.concat([fS(1, 'model_enum'), fS(2, 'MODEL_PLACEHOLDER_M999')])),
+      ])
+      db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(0, fB(1, gen0Chat))
+      db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(1, fB(1, gen1Chat))
+
+      const ins = db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)')
+      // Step 1: omitted genMetadataIdx (proto3 default 0), M532.
+      ins.run(
+        1,
+        15,
+        3,
+        Buffer.concat([
+          fB(9, Buffer.concat([fV(1, 1532), fV(2, 1000), fV(3, 300), fV(5, 0), fS(7, 'req-1')])),
+          fB(20, Buffer.concat([fV(2, 1), fS(4, sessionId)])),
+        ]),
+      )
+      // Step 2: CHECKPOINT with genMetadataIdx=1 pointing to step 3's gen_metadata, M532.
+      ins.run(
+        2,
+        23,
+        3,
+        Buffer.concat([
+          fB(
+            9,
+            Buffer.concat([fV(1, 1532), fV(2, 800), fV(3, 1975), fV(5, 5000), fS(7, 'req-cp-2')]),
+          ),
+          fB(20, Buffer.concat([fV(2, 2), fV(3, 1), fS(4, sessionId)])),
+        ]),
+      )
+      // Step 4: trailing CHECKPOINT with M999 (resolved dynamically from gen_metadata[1]).
+      ins.run(
+        4,
+        23,
+        3,
+        Buffer.concat([
+          fB(
+            9,
+            Buffer.concat([fV(1, 1999), fV(2, 600), fV(3, 900), fV(5, 2000), fS(7, 'req-cp-4')]),
+          ),
+          fB(20, Buffer.concat([fV(2, 4), fV(3, 2), fS(4, sessionId)])),
+        ]),
+      )
+      // Step 5: trailing CHECKPOINT with totally unknown M998 (not in static table or gen_metadata).
+      ins.run(
+        5,
+        23,
+        3,
+        Buffer.concat([
+          fB(
+            9,
+            Buffer.concat([fV(1, 1998), fV(2, 400), fV(3, 200), fV(5, 1000), fS(7, 'req-cp-5')]),
+          ),
+          fB(20, Buffer.concat([fV(2, 5), fV(3, 3), fS(4, sessionId)])),
+        ]),
+      )
+    } finally {
+      db.close()
+    }
+
+    // Step 1 must read gen_metadata[0] even when genMetadataIdx was omitted by proto3.
+    const sup1 = await readAgyDbStepSupplement(sessionId, 1, home)
+    expect(sup1).toEqual({
+      thinking: 80,
+      ttftMs: 1500,
+      streamingMs: 2400,
+      model: 'gemini-4-neon',
+    })
+
+    // Step 2 (CHECKPOINT) must reject step 3's gen_metadata[1] and resolve M532 statically.
+    const sup2 = await readAgyDbStepSupplement(sessionId, 2, home)
+    expect(sup2).toEqual({
+      thinking: null,
+      ttftMs: null,
+      streamingMs: null,
+      model: 'gemini-4-neon',
+    })
+
+    // Step 4 (trailing CHECKPOINT) must resolve M999 dynamically via per-DB gen_metadata map.
+    const sup4 = await readAgyDbStepSupplement(sessionId, 4, home)
+    expect(sup4).toEqual({
+      thinking: null,
+      ttftMs: null,
+      streamingMs: null,
+      model: 'gemini-5-krypton',
+    })
+
+    // Step 5 (trailing CHECKPOINT with unresolvable placeholder) must not leak MODEL_PLACEHOLDER_*.
+    const transcriptFile = agyTranscriptFile(sessionId, home)!
+    await mkdir(path.dirname(transcriptFile), { recursive: true })
+    await writeFile(
+      transcriptFile,
+      JSON.stringify({
+        step_index: 5,
+        type: 'CHECKPOINT',
+        created_at: '2026-11-25T10:05:00Z',
+        input_tokens: 400,
+        cache_read_tokens: 1000,
+        output_tokens: 200,
+      }) + '\n',
+    )
+    const step = await agyStepReader(home)(sessionId)
+    expect(step?.model).toBeNull()
   })
 })

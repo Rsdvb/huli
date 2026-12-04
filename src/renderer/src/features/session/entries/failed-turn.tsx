@@ -2,7 +2,7 @@ import { useState } from 'react'
 import { Clock01Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
-import { retryableTurn } from '@shared/thread'
+import { retryableTurn, trailingRetryableNotice, type UserContent } from '@shared/thread'
 import { continueWith, retryTurn } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Button } from '@renderer/components/ui/button'
@@ -19,10 +19,13 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { useFallback } from '../plan-quota'
 import { FailedActions } from '../session-states'
 
+const EMPTY_CONTENT: readonly UserContent[] = []
+
 /**
  * Retry and Report a problem under the notice of a failed turn, while it ends the latest turn and
- * the session is free. Retry sends the turn's message again under its own entry. A turn the plan
- * limit stopped also offers to go on with the agent whose plan has the most room.
+ * the session is free. Retry sends the turn's message again under its own entry (or continues in
+ * place when the loaded page was cut after the turn's opening prompt). A turn the plan limit
+ * stopped also offers to go on with the agent whose plan has the most room.
  */
 export function FailedTurnActions({
   sessionId,
@@ -38,14 +41,19 @@ export function FailedTurnActions({
   planLimit?: boolean
 }) {
   const { t } = useTranslation('session')
-  const prompt = useThreadsStore((s) => {
-    const state = s.replicas[sessionId]?.state
+  const content = useThreadsStore((s) => {
+    const replica = s.replicas[sessionId]
+    const state = replica?.state
     if (!state || state.session.origin === 'subagent') return null
     const { status } = state.session
     // Checked first, so a streaming turn never walks the thread here.
     if (status !== 'ready' && status !== 'closed') return null
     const turn = retryableTurn(state)
-    return turn?.notice.id === entryId ? turn.prompt : null
+    if (turn) return turn.notice.id === entryId ? turn.prompt.content : null
+    if (replica.older !== null && trailingRetryableNotice(state)?.id === entryId) {
+      return EMPTY_CONTENT
+    }
+    return null
   })
   const agentId = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.agentId)
   const hostId = useSessionsStore((s) => {
@@ -54,25 +62,30 @@ export function FailedTurnActions({
   })
   const now = useNow()
   const view = useLimitView()
-  const fallback = useFallback(hostId, agentId ?? null, planLimit && !!prompt, now)
+  const fallback = useFallback(
+    hostId,
+    agentId ?? null,
+    planLimit && !!content && content.length > 0,
+    now,
+  )
   const [retrying, setRetrying] = useState(false)
   const [continuing, setContinuing] = useState(false)
   const [failed, setFailed] = useState<string | null>(null)
-  if (!prompt) return null
+  if (!content) return null
   const retry = () => {
     setRetrying(true)
     setFailed(null)
     // Held after a success: the actions go once the turn that starts reaches the replica.
-    retryTurn(sessionId, prompt.content).catch((e: unknown) => {
+    retryTurn(sessionId, content).catch((e: unknown) => {
       setFailed(errorMessage(e))
       setRetrying(false)
     })
   }
   const carryOn = () => {
-    if (!fallback) return
+    if (!fallback || content.length === 0) return
     setContinuing(true)
     setFailed(null)
-    continueWith(sessionId, fallback.agentId, prompt.content).catch((e: unknown) => {
+    continueWith(sessionId, fallback.agentId, content).catch((e: unknown) => {
       setFailed(errorMessage(e))
       setContinuing(false)
     })

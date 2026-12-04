@@ -526,6 +526,7 @@ export class SessionMapper {
 
   private usage(ctx: MapperContext, out: MapperOutput, step: TokenTotals): void {
     const previous = ctx.thread.session.usage
+    if (step.total === 0) return
     out.patches.push({
       op: 'session.update',
       changes: {
@@ -718,6 +719,8 @@ export class SessionMapper {
         startedAt: job.startedAt,
         endedAt: job.endedAt,
         summary: job.summary,
+        stopCapability: 'none',
+        outputReadable: false,
       }))
   }
 }

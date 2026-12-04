@@ -27,6 +27,8 @@
     "scope": {
       "all": "全部",
       "sessions": "会话",
+      "tasks": "需求",
+      "workflows": "工作流",
       "conversations": "对话",
       "artifacts": "产物",
       "routines": "定时任务",
@@ -36,6 +38,8 @@
     "group": {
       "recent": "最近",
       "session": "会话",
+      "task": "需求",
+      "workflow": "工作流",
       "conversation": "在对话中",
       "artifact": "产物",
       "routine": "定时任务",
@@ -46,6 +50,7 @@
     "action": {
       "newSession": "新建会话",
       "newBot": "新建 Bot",
+      "newWorkflow": "新建工作流",
       "openProject": "打开项目…",
       "openOverview": "打开总览",
       "openUsage": "打开用量",
@@ -67,6 +72,8 @@
     "none": {
       "all": "这里还没有内容。",
       "sessions": "还没有会话。",
+      "tasks": "还没有需求。",
+      "workflows": "还没有工作流。",
       "conversations": "搜索会话里说过的话。",
       "artifacts": "还没有产物。",
       "routines": "还没有定时任务。",
@@ -86,12 +93,16 @@
     },
     "latest": {
       "sessions": "最近的会话",
+      "tasks": "最近的需求",
+      "workflows": "工作流",
       "conversations": "对话",
       "artifacts": "最近的产物",
       "routines": "最近的定时任务",
       "projects": "最近的项目",
       "settings": "全部设置"
     },
+    "workflowSteps_other": "{{count}} 步",
+    "workflowPending": "待批准",
     "matches_other": "{{count}} 条消息",
     "indexing": "正在为对话建立索引（{{percent}}%），已建好的部分可以搜。",
     "hostsSlow": "还在等：{{hosts}}",
@@ -113,6 +124,7 @@
       "unpin": "取消置顶项目",
       "pinNoProject": "置顶",
       "unpinNoProject": "取消置顶",
+      "sortBy": "排序方式",
       "openInTerminal": "在终端中打开",
       "startAgent": "在终端中启动 Agent",
       "startAgentLabel": "Agent 自己的 CLI，在这个文件夹中",
@@ -285,7 +297,9 @@
     "title_one": "{{count}} 个 PR",
     "title_other": "{{count}} 个 PR",
     "more_one": "还有 {{count}} 个",
-    "more_other": "还有 {{count}} 个"
+    "more_other": "还有 {{count}} 个",
+    "moreInBoard_one": "还有 {{count}} 个，在看板查看全部",
+    "moreInBoard_other": "还有 {{count}} 个，在看板查看全部"
   },
   "row": {
     "collapse": "收起子会话",
@@ -294,6 +308,8 @@
     "rename": "重命名…",
     "autoResume": "额度恢复后自动继续",
     "renameTitle": "重命名会话",
+    "regenerateTitle": "用 AI 重新生成标题",
+    "regeneratingTitle": "正在重新生成标题…",
     "newSubSession": "新建子会话",
     "subagents": "子智能体",
     "delete": "删除",
@@ -540,6 +556,7 @@
   "indicator": {
     "waiting_other": "等待你处理，{{count}} 个请求",
     "error": "错误",
+    "interrupted": "因重启中断",
     "running": "运行中",
     "starting": "正在启动",
     "background": "后台还在跑：{{work}}",
@@ -559,12 +576,14 @@
     "waiting_other": "{{count}} 个会话等待确认",
     "failed_other": "{{count}} 个会话出错",
     "running_other": "{{count}} 个会话运行中",
+    "interrupted_other": "{{count}} 个会话已中断",
     "starting_other": "{{count}} 个会话正在启动",
     "unread_other": "{{count}} 个会话有未读回复",
     "short": {
       "waiting_other": "{{count}} 个等待确认",
       "failed_other": "{{count}} 个出错",
       "running_other": "{{count}} 个运行中",
+      "interrupted_other": "{{count}} 个已中断",
       "starting_other": "{{count}} 个正在启动",
       "unread_other": "{{count}} 个未读"
     },
@@ -601,7 +620,17 @@
     "daysHours": "{{days}} 天 {{hours}} 小时"
   },
   "pinned": {
-    "label": "已置顶"
+    "label": "已置顶",
+    "sortLabel": "已置顶排序方式"
+  },
+  "sort": {
+    "pin": "置顶顺序",
+    "activity": "最近活跃",
+    "created": "创建时间",
+    "name": "名称",
+    "custom": "自定义排序",
+    "switchedToCustom": "已将「{{name}}」切换为自定义排序",
+    "undo": "撤销"
   },
   "needsYou": {
     "label": "等你处理"
@@ -609,20 +638,30 @@
   "activity": {
     "title": "活动",
     "waiting": "等你处理",
+    "interrupted": "已中断",
     "running": "运行中",
+    "completed": "刚完成",
+    "dismissAll": "全部忽略",
+    "continue": "继续执行",
+    "continuing": "正在继续…",
+    "dismiss": "忽略",
+    "markAllRead": "全部已读",
     "waitingCount_other": "{{count}} 个等你处理",
+    "interruptedCount_other": "{{count}} 个已中断",
     "runningCount_other": "{{count}} 个运行中",
     "backgroundCount_other": "{{count}} 个后台运行",
+    "completedCount_other": "{{count}} 个刚完成",
     "separator": " · ",
     "emptyTitle": "当前没有活跃会话",
-    "emptyBody": "运行中、等待回复或等待批准的会话会集中显示在这里。",
+    "emptyBody": "运行中、已中断、等你处理或刚完成的未读会话会集中显示在这里。",
     "backToProjects": "回到项目列表"
   },
   "hosts": {
     "all": "全部电脑",
     "thisComputer": "本机",
     "unknown": "另一台电脑",
-    "empty": "这台电脑上还没有会话。"
+    "empty": "这台电脑上还没有会话。",
+    "addOn": "在 {{host}} 上添加"
   },
   "account": {
     "menuLabel": "账号与电脑",
@@ -700,6 +739,7 @@
     "done": "已完成",
     "took": "用时 {{time}}",
     "moreReferences_other": "还有 {{count}} 个 issue 和 PR",
+    "moreReferencesInBoard_other": "还有 {{count}} 个，在看板查看全部",
     "moreArtifacts_other": "还有 {{count}} 个产物",
     "artifactFacts": "v{{version}} · {{time}}",
     "background": "后台在跑",
@@ -779,6 +819,8 @@
     "notNow": "以后再说",
     "kind": {
       "ios": "iPhone",
+      "android": "Android 手机",
+      "harmonyos": "鸿蒙手机",
       "web": "浏览器",
       "desktop": "另一台电脑",
       "daemon": "另一台电脑"

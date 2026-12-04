@@ -51,6 +51,9 @@ export function ContentBlock({
   index,
   content,
   projectPath,
+  full = false,
+  fullKey,
+  forceOpenNonce = 0,
 }: {
   sessionId: string
   entryId: string
@@ -58,19 +61,38 @@ export function ContentBlock({
   index: number
   content: ToolContent
   projectPath: string
+  full?: boolean
+  fullKey?: string
+  forceOpenNonce?: number
 }) {
   const { t } = useTranslation('session')
   switch (content.type) {
     case 'markdown':
       return (
-        <div data-selectable="">
-          <Clamp maxHeight={320} more={t('tool.showAll')}>
-            <Markdown markdown={content.markdown} className="markdown-compact" />
+        <div data-selectable="" data-search-body="" className="min-w-0">
+          <Clamp
+            maxHeight={320}
+            more={t('tool.showAll')}
+            defaultOpen={full}
+            resetKey={fullKey}
+            forceOpenNonce={forceOpenNonce}
+          >
+            <div className="min-w-0">
+              <Markdown markdown={content.markdown} className="markdown-compact" />
+            </div>
           </Clamp>
         </div>
       )
     case 'diff':
-      return <DiffBlock diff={content} projectPath={projectPath} />
+      return (
+        <DiffBlock
+          diff={content}
+          projectPath={projectPath}
+          full={full}
+          fullKey={fullKey}
+          forceOpenNonce={forceOpenNonce}
+        />
+      )
     case 'ref':
       if (content.ref.kind === 'image') {
         return (
@@ -105,6 +127,7 @@ export function ContentBlock({
       }
       return (
         <div
+          data-search-body=""
           className="text-xs text-muted-foreground"
           title={content.ref.kind === 'link' ? content.ref.uri : undefined}
         >

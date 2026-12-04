@@ -22,12 +22,12 @@ import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { openSession } from '@renderer/stores/view'
 import {
   blockedText,
   heldRound,
   needKey,
   nextAfter,
+  openStepSession,
   outcomeTitle,
   stepTitle,
   stuckText,
@@ -106,6 +106,7 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
     round.outcome === null
       ? t('state.done')
       : outcomeTitle(view.workflow, round.stepId, round.outcome)
+  const reportedNote = round.note?.trim() ? round.note : null
   const answer = (approve: boolean) =>
     run(() =>
       host('tasks.review', {
@@ -122,11 +123,7 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
       </p>
       <ApprovalCard
         title={t('review.title', { step })}
-        description={
-          round.note
-            ? t('review.reportedNote', { agent, outcome, note: round.note })
-            : t('review.reported', { agent, outcome })
-        }
+        description={t('review.reported', { agent, outcome })}
         icon={<Glyph icon={FileEditIcon} size={15} />}
         approveLabel={next ? t('review.approveNext', { next }) : t('review.approve')}
         denyLabel={t('review.sendBack')}
@@ -147,6 +144,11 @@ function ReviewCard({ view, roundId }: { view: TaskView; roundId: string }) {
         }}
         preview={
           <div className="flex flex-col gap-2.5">
+            {reportedNote && (
+              <div className="flex min-w-0 flex-col" data-selectable="">
+                <MarkdownNote text={reportedNote} maxHeight={200} />
+              </div>
+            )}
             {round.document && (
               <DocumentChip
                 taskId={view.id}
@@ -209,7 +211,7 @@ function PersonCard({ view, roundId }: { view: TaskView; roundId: string }) {
     <Card
       icon={UserIcon}
       title={t('person.title', { step: stepTitle(view.workflow, step.id) })}
-      body={<Prompt text={step.prompt} />}
+      body={<MarkdownNote text={step.prompt} />}
       error={error}
     >
       <NoteField value={note} onChange={setNote} placeholder={t('person.notePlaceholder')} />
@@ -242,8 +244,11 @@ function AskingCard({
   const { t } = useTranslation('tasks')
   const round = view.rounds.find((r) => r.id === need.roundId)
   const session = useSessionsStore((s) => s.byId[need.sessionId])
-  const hostId = hostOfPath(view.projectPath)
+  const stepHostId = need.hostId ?? round?.hostId ?? null
+  const stepProjectPath = need.projectPath ?? round?.projectPath ?? null
+  const hostId = stepHostId ?? hostOfPath(view.projectPath)
   const agent = round?.by ? agentName(round.by.agentId, hostId) : ''
+  const canOpen = Boolean(session || stepHostId)
   return (
     <Card
       icon={HelpCircleIcon}
@@ -253,8 +258,11 @@ function AskingCard({
       <div className="flex justify-end">
         <Button
           size="sm"
-          disabled={!session}
-          onClick={() => session && openSession(session.id, session.projectPath)}
+          disabled={!canOpen}
+          onClick={() =>
+            canOpen &&
+            openStepSession(need.sessionId, view.projectPath, stepHostId, stepProjectPath)
+          }
         >
           {t('asking.open')}
         </Button>
@@ -315,6 +323,7 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
   const { t } = useTranslation('tasks')
   const round = view.rounds.find((r) => r.id === need.roundId)
   const session = useSessionsStore((s) => (round?.sessionId ? s.byId[round.sessionId] : undefined))
+  const canOpen = Boolean(session || (round?.sessionId && round.hostId))
   const step = stepTitle(view.workflow, need.stepId)
   return (
     <Card
@@ -336,11 +345,14 @@ function StuckCard({ view, need }: { view: TaskView; need: Extract<TaskNeed, { k
         view={view}
         stepId={need.stepId}
         extra={
-          session && (
+          canOpen &&
+          round?.sessionId && (
             <Button
               size="sm"
               variant="outline"
-              onClick={() => openSession(session.id, session.projectPath)}
+              onClick={() =>
+                openStepSession(round.sessionId!, view.projectPath, round.hostId, round.projectPath)
+              }
             >
               {t('asking.open')}
             </Button>
@@ -457,12 +469,12 @@ function Card({
   )
 }
 
-/** A person's step's prompt, cut to a few lines until opened. */
-function Prompt({ text }: { text: string }) {
+/** Markdown note or person step prompt, clamped when tall until expanded. */
+function MarkdownNote({ text, maxHeight = 120 }: { text: string; maxHeight?: number }) {
   const { t } = useTranslation('tasks')
   return (
     <Clamp
-      maxHeight={120}
+      maxHeight={maxHeight}
       more={t('sentBack.more')}
       less={t('sentBack.less')}
       buttonClassName="-mx-1.5 mt-1"

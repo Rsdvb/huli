@@ -124,6 +124,7 @@ export type ToolCallCardProps = {
   shine?: boolean;
   labels?: Partial<ToolCallLabels>;
   className?: string;
+  "data-entry-id"?: string;
 };
 
 export type ToolCallGroupProps = {
@@ -176,6 +177,7 @@ export function ToolCallCard({
   shine = false,
   labels,
   className,
+  "data-entry-id": entryId,
 }: ToolCallCardProps) {
   const id = useId();
   const L = { ...LABELS, ...labels };
@@ -213,6 +215,7 @@ export function ToolCallCard({
   return (
     <div
       className={["ui-tcc", className].filter(Boolean).join(" ")}
+      data-entry-id={entryId}
       data-status={status}
       data-open={open || undefined}
     >
@@ -244,7 +247,7 @@ export function ToolCallCard({
           {icon ?? <WrenchIcon />}
         </span>
         <span className="ui-tcc__main">
-          <code className="ui-tcc__name" title={name}>
+          <code className="ui-tcc__name" data-search-body="" title={name}>
             {name}
             {glint && <Glint>{name}</Glint>}
           </code>

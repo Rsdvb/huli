@@ -3,8 +3,8 @@
 
 import type { Platform } from '../platform'
 import { parseDirectAddress } from './address'
-import { DEVICE_ID, isDeviceName } from './device'
-import { isAccountId, type DirectAddress } from './protocol'
+import { DEVICE_ID, isDeviceName, normalizeDeviceName } from './device'
+import { isAccountId, isClientId, type DirectAddress } from './protocol'
 import { parseHostRelay, relayOrigin, type HostRelay } from './relay'
 import {
   MAX_LISTED_REGIONS,
@@ -24,6 +24,9 @@ export const HOSTS_FILE = ['remote', 'hosts.json'] as const
 
 /** The most addresses kept for one host: as many as a welcome may carry. */
 export const MAX_HOST_ADDRESSES = 64
+
+/** The most prior names remembered for one host to reconcile account client entries after renames. */
+export const MAX_HOST_ALIASES = 8
 
 /** The longest SSH address kept, as long as a host name may be. */
 export const MAX_SSH_TARGET = 255
@@ -76,6 +79,16 @@ export type SshConfigHosts =
 export const sameSshAddress = (a: SshAddress, b: SshAddress): boolean =>
   a.target === b.target && a.sshPort === b.sshPort
 
+/** Per-host relay route preference: automatic RTT selection, prefer own relay, or prefer official relay. */
+export type HostRelayRoute = 'auto' | 'own' | 'official'
+
+const HOST_RELAY_ROUTES: readonly string[] = ['auto', 'own', 'official']
+
+/** Whether `value` is a valid per-host relay route preference. */
+export function isHostRelayRoute(value: unknown): value is HostRelayRoute {
+  return typeof value === 'string' && HOST_RELAY_ROUTES.includes(value)
+}
+
 /** A host this computer was added to. */
 export interface KnownHost {
   /** The first 16 bytes of the host's X25519 public key's SHA-256, in hex, as hosts derive ids. */
@@ -83,6 +96,8 @@ export interface KnownHost {
   /** Its X25519 public key, in base64. */
   publicKey: string
   name: string
+  /** Optional local display name (alias) shown for this host in this computer's UI. */
+  displayName?: string
   platform: Platform
   /** Kettu's version on the host. */
   version: string
@@ -103,6 +118,11 @@ export interface KnownHost {
    */
   relay?: HostRelay
   /**
+   * Optional per-host relay route preference (`'auto'`, `'own'`, or `'official'`), overriding
+   * automatic relay-family selection for this host while preserving backward compatibility.
+   */
+  relayRoute?: HostRelayRoute
+  /**
    * The Kettu account its last welcome named, null for none; absent from a host not welcomed
    * since accounts were kept.
    */
@@ -112,6 +132,16 @@ export interface KnownHost {
    * account's: folded while it still is, until the next welcome.
    */
   otherAccount?: string
+  /**
+   * The host's signed-in client id (`token_family.id`) at the Kettu account service, from its
+   * latest welcome; absent for hosts not welcomed with one or signed out.
+   */
+  clientId?: string
+  /**
+   * Earlier names this host was known by (such as its system hostname or pre-rename display name),
+   * kept so account discovery matches renamed hosts whose account client record kept the old name.
+   */
+  aliases?: string[]
 }
 
 /**
@@ -204,7 +234,14 @@ export interface ClientRelayNodes {
 /** Settings › Hosts as main puts it together. */
 export interface HostsStatus {
   /** This computer, first in the list. */
-  self: { name: string; platform: Platform; version: string; model: string }
+  self: {
+    name: string
+    /** System hostname fallback when no custom local computer name is set. */
+    systemName?: string
+    platform: Platform
+    version: string
+    model: string
+  }
   /** The known hosts, or null until the remote host first reports them. */
   hosts: HostStatus[] | null
   /** The device key is kept in a file only the user can read, without the system's encryption. */
@@ -263,6 +300,8 @@ export type SshManageFailure =
   | 'busy'
   /** The daemon at the address has another key, or there is none: it is another machine. */
   | 'other_host'
+  /** The daemon runs in the foreground without a service, so an SSH update cannot restart it. */
+  | 'update_foreground'
   /** The install script did not install `kettu` there, at `detail`, which was left alone. */
   | 'uninstall_foreign'
   /** A daemon runs there outside its service; only the service was removed. */
@@ -287,6 +326,7 @@ const MANAGE_FAILURES: readonly string[] = [
   'unknown_host',
   'busy',
   'other_host',
+  'update_foreground',
   'uninstall_foreign',
   'uninstall_running',
   'uninstall_failed',
@@ -339,6 +379,8 @@ export type HostPairingFailure =
   | 'other_account'
   /** The pasted pairing link belongs to a different host than the one being updated. */
   | 'other_host'
+  /** 账号已达到套餐允许的设备数量上限，无法再接入新的 daemon。 */
+  | 'device_limit'
   | SshAddFailure
 
 /** Where adding a machine over SSH is, in order; installing or updating only when needed. */
@@ -392,6 +434,58 @@ const isTime = (value: unknown): value is number =>
 
 const isText = (value: unknown, max: number): value is string =>
   typeof value === 'string' && value.length > 0 && value.length <= max
+
+// eslint-disable-next-line no-control-regex
+const ALIAS_CONTROL = /[\u0000-\u001f\u007f-\u009f]/
+
+const isHostAlias = (value: unknown): value is string =>
+  isText(value, 256) && value.trim().length > 0 && !ALIAS_CONTROL.test(value)
+
+/** Whether a value is a valid local custom display name for a known host. */
+export function isHostDisplayName(value: unknown): value is string {
+  return isDeviceName(value) && !ALIAS_CONTROL.test(value)
+}
+
+/** Normalizes a user-typed local display name for a host, or returns null when cleared. */
+export function normalizeHostDisplayName(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const stripped = [...value]
+    .filter((char) => {
+      const code = char.codePointAt(0) ?? 0
+      return code >= 0x20 && (code < 0x7f || code > 0x9f)
+    })
+    .join('')
+  return normalizeDeviceName(stripped)
+}
+
+/** Effective UI display name for a host: its local alias when set, otherwise its hostname. */
+export function hostDisplayName(host: Pick<KnownHost, 'name' | 'displayName'>): string {
+  return host.displayName ?? host.name
+}
+
+/**
+ * Merges `extra` names into `previous` aliases for a host now named `currentName`: drops the
+ * current name and duplicates case-insensitively, keeps newest names first up to
+ * `MAX_HOST_ALIASES`, and returns undefined when none remain.
+ */
+export function mergeHostAliases(
+  currentName: string,
+  previous: readonly string[] | undefined,
+  extra: readonly (string | null | undefined)[],
+): string[] | undefined {
+  const seen = new Set<string>([currentName.trim().toLowerCase()])
+  const kept: string[] = []
+  for (const candidate of [...extra, ...(previous ?? [])]) {
+    if (!isHostAlias(candidate)) continue
+    const trimmed = candidate.trim()
+    const key = trimmed.toLowerCase()
+    if (seen.has(key)) continue
+    seen.add(key)
+    kept.push(trimmed)
+    if (kept.length === MAX_HOST_ALIASES) break
+  }
+  return kept.length > 0 ? kept : undefined
+}
 
 /**
  * An SSH address as typed, trimmed: `user@host`, a host, or an alias of the user's SSH config;
@@ -461,6 +555,7 @@ export function parseKnownHost(value: unknown): KnownHost | null {
   const v = value as Record<string, unknown>
   if (typeof v.id !== 'string' || !DEVICE_ID.test(v.id)) return null
   if (!isText(v.publicKey, 64) || !isText(v.name, 256)) return null
+  if (v.displayName !== undefined && !isHostDisplayName(v.displayName)) return null
   if (!isText(v.platform, 64) || !isText(v.version, 64)) return null
   if (!isDeviceName(v.deviceName) || !isTime(v.addedAt)) return null
   if (!(v.lastOnlineAt === null || isTime(v.lastOnlineAt))) return null
@@ -471,12 +566,21 @@ export function parseKnownHost(value: unknown): KnownHost | null {
   if (ssh === null) return null
   const relay = v.relay === undefined ? undefined : parseHostRelay(v.relay)
   if (relay === null) return null
+  if (v.relayRoute !== undefined && !isHostRelayRoute(v.relayRoute)) return null
   if (!(v.account === undefined || v.account === null || isAccountId(v.account))) return null
   if (!(v.otherAccount === undefined || isAccountId(v.otherAccount))) return null
+  if (!(v.clientId === undefined || isClientId(v.clientId))) return null
+  let aliases: string[] | undefined
+  if (v.aliases !== undefined) {
+    if (!Array.isArray(v.aliases) || v.aliases.length > MAX_HOST_ALIASES) return null
+    if (!v.aliases.every(isHostAlias)) return null
+    aliases = mergeHostAliases(v.name, v.aliases, [])
+  }
   return {
     id: v.id,
     publicKey: v.publicKey,
     name: v.name,
+    ...(v.displayName !== undefined ? { displayName: v.displayName } : {}),
     platform: v.platform as Platform,
     version: v.version,
     addresses: addresses as DirectAddress[],
@@ -486,8 +590,11 @@ export function parseKnownHost(value: unknown): KnownHost | null {
     removed: v.removed === true,
     ...(ssh ? { ssh } : {}),
     ...(relay ? { relay } : {}),
+    ...(v.relayRoute !== undefined ? { relayRoute: v.relayRoute } : {}),
     ...(v.account !== undefined ? { account: v.account as string | null } : {}),
     ...(v.otherAccount !== undefined ? { otherAccount: v.otherAccount as string } : {}),
+    ...(v.clientId !== undefined ? { clientId: v.clientId } : {}),
+    ...(aliases ? { aliases } : {}),
   }
 }
 
@@ -625,6 +732,7 @@ const FAILURES: readonly string[] = [
   'host_offline',
   'other_account',
   'other_host',
+  'device_limit',
   'ssh_missing',
   'ssh_unreachable',
   'ssh_auth',

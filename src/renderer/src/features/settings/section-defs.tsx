@@ -2,8 +2,8 @@ import { useEffect, useMemo, useState } from 'react'
 import {
   AiBrain01Icon,
   Archive01Icon,
+  BubbleChatIcon,
   ComputerTerminal01Icon,
-  DashboardSquare02Icon,
   Delete02Icon,
   GitBranchIcon,
   Globe02Icon,
@@ -15,6 +15,7 @@ import {
   ServerStack02Icon,
   Settings02Icon,
   Share08Icon,
+  StackStarIcon,
   UserCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -22,6 +23,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
+import { hostDisplayName } from '@shared/remote/hosts'
 import { USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { programHere } from '@renderer/features/agents/harness-problem'
@@ -29,13 +31,13 @@ import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
+import { useHostPlatform } from '@renderer/lib/host-platform'
 import {
   formatShortcut,
   isHosted,
   isMac,
   isRelayPage,
   isWeb,
-  isWindows,
   platform,
 } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
@@ -51,6 +53,10 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { openAgentSettings, openHarnessSettings, openSettingsItem } from '@renderer/stores/view'
 import { useAgentHistoryRow } from '@renderer/features/agent-history/settings-row'
+import {
+  CheckAllUpdatesButton,
+  FleetUpdateCard,
+} from '@renderer/features/updates/fleet-update-card'
 import { pageRow } from '@renderer/features/sidebar/sidebar-pages'
 import {
   AboutHero,
@@ -68,6 +74,7 @@ import { ResumeAfterLimit, ResumeText, StallMinutesChoice } from './supervisor-r
 import { AutoSettle, SettleDaysChoice, SettleMerged } from './tidy-rows'
 import { ToolCallsChoice } from './zen-rows'
 import { IslandSidesSelect, IslandSwitch } from './island-row'
+import { NotificationSoundRow } from './notification-sound-row'
 import { usePluginChannelRows } from './plugin-channels'
 import { useIslandDescription } from './island-state'
 import { useStartedSessionRows } from './started-sessions'
@@ -92,12 +99,12 @@ import { CloudSwitchRow, OtherConnections } from './cloud-section'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { FontFamily, FontsCard } from './font-family'
 import { ConsentRow, ConsentsState } from './artifacts-section'
-import { GroupNote } from './rows'
+import { GroupNote, PageHeader } from './rows'
 import { BROUGHT_SHOWN, useBroughtSites } from './brought-sites'
 import { BringSignInsRow, BroughtMoreRow, BroughtSiteRow } from './sign-ins-rows'
 import { WebReaderRow } from './web-reader-rows'
 import { HostPage } from './host-page'
-import { hostLine, platformName, webHostLine } from './host-text'
+import { hostLine, mainRelayOrigin, platformName, webHostLine } from './host-text'
 import {
   AccountComputerRow,
   AccountHostRow,
@@ -107,13 +114,15 @@ import {
 import { useDiscoveredHosts } from './use-discovered'
 import {
   AddHostButton,
+  AutoUpdateSshDaemonsSwitch,
+  ConnectPhoneButton,
   HostRow,
   HostsLoading,
   HostsNote,
   OtherAccountHosts,
   SelfRow,
 } from './hosts-section'
-import { ClientRelayNodesCard, ClientRelayNodesMeasureButton } from './client-relay-nodes'
+import { ClientRelayNodesSummary } from './client-relay-nodes'
 import {
   AutoPublishSwitch,
   KettuSharingAccount,
@@ -142,9 +151,16 @@ import type { GroupDef, RowDef, SectionDef } from './model'
 import {
   AllowedSiteRow,
   AllowedSitesState,
+  AutoCollapseAfterTurn,
+  AutoExpandDepthChoice,
+  AutoExpandToolsChoice,
+  AutoFixMaxFailures,
   BackgroundFetch,
+  BoardPlacement,
   ClearBrowsingData,
   CloseSidePanelWithLastTab,
+  CodeBlockExpand,
+  CodeBlockWrap,
   CodeSize,
   ColorMode,
   ConfirmLinks,
@@ -155,10 +171,14 @@ import {
   IdleAgentTerminals,
   GeneralSwitch,
   OtherAgentSuggestions,
+  GuidedQuestions,
   LightModelChoice,
+  SessionTitleConstraintsField,
+  ThinkingTranslationModelChoice,
   GhTool,
   GitTool,
   Language,
+  NewSessionBoard,
   NewSessionListChoice,
   NotificationPreview,
   NotificationSwitch,
@@ -173,8 +193,11 @@ import {
   ShellPicker,
   SidebarHover,
   SidebarQuickAllow,
+  TerminalCtrlCopyPaste,
+  WebLinkPreviews,
   WebNotificationsNote,
   TextSize,
+  ThoughtExpandChoice,
   WorktreeLocation,
   WorktreePorts,
   Zoom,
@@ -184,7 +207,14 @@ import { useSavedStates } from '@renderer/features/browser/saved-states'
 import { useAllowedSites } from './allowed-sites'
 import { SidebarCard } from './sidebar-pages'
 import { ThemeTiles } from './theme-section'
-import { ClearRecord, FromComputer, LogRow, SidebarEnd, SyncLogs } from './usage-section'
+import {
+  ClearRecord,
+  FromComputer,
+  LogRow,
+  SidebarEnd,
+  SyncLogs,
+  TokenUnitChoice,
+} from './usage-section'
 import { BrowserNameField, ForgetHost, OtherWebHosts, WebHostRow } from './web-host-section'
 
 // The sections of the Settings page as data, so search and the match counts read the same rows
@@ -206,6 +236,7 @@ export function useGeneralSection(): SectionDef {
   })
   const thread = group('thread', t('general.groups.thread'))
   const bin = group('recycleBin', t('general.groups.recycleBin'))
+  const autoExpandTools = useSettingsStore((s) => s.settings.thread.autoExpandTools)
   const startup = group('startup', t('general.groups.startup'))
   const cloud = group('cloud', t('general.groups.cloud'), {
     note: <GroupNote>{t('general.cloud.note')}</GroupNote>,
@@ -248,12 +279,6 @@ export function useGeneralSection(): SectionDef {
         render: () => <RunningSend />,
       },
       {
-        id: 'default-agent',
-        setting: 'general.default-agent',
-        group: sessions,
-        render: () => <DefaultAgent />,
-      },
-      {
         id: 'new-session-list',
         setting: 'general.new-session-list',
         group: sessions,
@@ -274,42 +299,6 @@ export function useGeneralSection(): SectionDef {
         render: () => (
           <GeneralSwitch field="confirmQuitWhileRunning" label={t('general.confirmQuit.name')} />
         ),
-      },
-      {
-        id: 'session-titles',
-        setting: 'general.session-titles',
-        group: sessions,
-        render: () => (
-          <GeneralSwitch field="sessionTitles" label={t('general.sessionTitles.name')} />
-        ),
-      },
-      {
-        id: 'prompt-suggestions',
-        setting: 'general.prompt-suggestions',
-        group: sessions,
-        render: () => (
-          <GeneralSwitch field="promptSuggestions" label={t('general.promptSuggestions.name')} />
-        ),
-      },
-      {
-        id: 'other-agent-suggestions',
-        setting: 'general.other-agent-suggestions',
-        group: sessions,
-        render: () => <OtherAgentSuggestions label={t('general.otherAgentSuggestions.name')} />,
-      },
-      {
-        id: 'agent-passwords',
-        setting: 'general.agent-passwords',
-        group: sessions,
-        render: () => (
-          <GeneralSwitch field="agentPasswords" label={t('general.agentPasswords.name')} />
-        ),
-      },
-      {
-        id: 'light-model',
-        setting: 'general.light-model',
-        group: sessions,
-        render: () => <LightModelChoice label={t('general.lightModel.name')} />,
       },
       {
         id: 'resume-after-limit',
@@ -392,14 +381,46 @@ export function useGeneralSection(): SectionDef {
             } satisfies RowDef,
           ]
         : []),
-      // Huli: the import from the agents is a window's alone; a paired device may not list.
-      ...(isWeb ? [] : [agentHistory]),
       {
         id: 'prompt-cache-drop-notice',
         setting: 'general.prompt-cache-drop-notice',
         group: thread,
         render: () => <PromptCacheDropNotice label={t('general.promptCacheDropNotice.name')} />,
       },
+      {
+        id: 'thought-expand',
+        setting: 'general.thought-expand',
+        group: thread,
+        render: () => <ThoughtExpandChoice label={t('general.thoughtExpand.name')} />,
+      },
+      {
+        id: 'auto-expand-tools',
+        setting: 'general.auto-expand-tools',
+        group: thread,
+        render: () => <AutoExpandToolsChoice label={t('general.autoExpandTools.name')} />,
+      },
+      {
+        id: 'auto-expand-depth',
+        setting: 'general.auto-expand-depth',
+        description:
+          autoExpandTools === 'none' ? t('general.autoExpandDepth.descriptionDisabled') : undefined,
+        group: thread,
+        render: () => <AutoExpandDepthChoice label={t('general.autoExpandDepth.name')} />,
+      },
+      {
+        id: 'auto-collapse-after-turn',
+        setting: 'general.auto-collapse-after-turn',
+        group: thread,
+        render: () => <AutoCollapseAfterTurn label={t('general.autoCollapseAfterTurn.name')} />,
+      },
+      {
+        id: 'web-link-previews',
+        setting: 'general.web-link-previews',
+        group: thread,
+        render: () => <WebLinkPreviews label={t('general.webLinkPreviews.name')} />,
+      },
+      // Huli: the import from the agents is a window's alone; a paired device may not list.
+      ...(isWeb ? [] : [agentHistory]),
       {
         id: 'open-at-login',
         setting: 'general.open-at-login',
@@ -427,12 +448,44 @@ export function useGeneralSection(): SectionDef {
   }
 }
 
+export function useConversationSection(): SectionDef {
+  const { t } = useTranslation('settings')
+  const board = group('board', t('conversation.groups.board'))
+  return {
+    id: 'conversation',
+    title: t('sections.conversation'),
+    description: t('pages.conversation'),
+    icon: BubbleChatIcon,
+    rows: [
+      {
+        id: 'board-placement',
+        setting: 'conversation.board-placement',
+        group: board,
+        render: () => <BoardPlacement />,
+      },
+      {
+        id: 'new-session-board',
+        setting: 'conversation.new-session-board',
+        group: board,
+        render: () => <NewSessionBoard />,
+      },
+      {
+        id: 'guided-questions',
+        setting: 'conversation.guided-questions',
+        group: group('question', t('conversation.groups.question')),
+        render: () => <GuidedQuestions label={t('conversation.guidedQuestions.name')} />,
+      },
+    ],
+  }
+}
+
 export function useAppearanceSection(): SectionDef {
   const { t } = useTranslation('settings')
   const scale = group('scale', t('appearance.groups.scale'))
   const fonts = group('fonts', t('appearance.groups.fonts'), {
     card: () => <FontsCard />,
   })
+  const conversation = group('conversation', t('appearance.groups.conversation'))
   const sidebar = group('sidebar', t('appearance.groups.sidebar'), {
     card: (rows) => <SidebarCard rows={rows} />,
   })
@@ -502,8 +555,20 @@ export function useAppearanceSection(): SectionDef {
       {
         id: 'conversation-width',
         setting: 'appearance.conversation-width',
-        group: group('conversation', t('appearance.groups.conversation')),
+        group: conversation,
         render: () => <ConversationWidth />,
+      },
+      {
+        id: 'code-block-wrap',
+        setting: 'appearance.code-block-wrap',
+        group: conversation,
+        render: () => <CodeBlockWrap label={t('appearance.codeBlockWrap.name')} />,
+      },
+      {
+        id: 'code-block-expand',
+        setting: 'appearance.code-block-expand',
+        group: conversation,
+        render: () => <CodeBlockExpand label={t('appearance.codeBlockExpand.name')} />,
       },
       {
         id: 'sidebar-hover',
@@ -647,7 +712,8 @@ export function useNotificationsSection(): SectionDef {
       id: 'sound',
       setting: 'notifications.sound',
       group: how,
-      render: () => <NotificationSwitch field="sound" label={t('notifications.sound.name')} />,
+      layout: 'block',
+      render: (text) => <NotificationSoundRow text={text} />,
     },
   ]
   // The notch island is the macOS app's own; a browser has none.
@@ -826,12 +892,19 @@ export function useUsageSection(): SectionDef {
       })),
     )
   }
+  const display = group('display', t('settings.groups.display'))
   rows.push(
     {
       id: 'sidebar',
       setting: 'usage.sidebar',
-      group: group('display', t('settings.groups.display')),
+      group: display,
       render: () => <SidebarEnd />,
+    },
+    {
+      id: 'token-unit',
+      setting: 'usage.token-unit',
+      group: display,
+      render: () => <TokenUnitChoice />,
     },
     {
       id: 'clear-record',
@@ -854,6 +927,80 @@ export function useAgentsSection(): SectionDef {
   const onHost = useHostContext()
   const { useAgentsStore } = useHostScope()
   const agents = useAgentsStore(useShallow((s) => usableAgents(s.order, s.byId)))
+  const sessions = group('sessions', t('agents.groups.sessions'))
+  const sessionRows: RowDef[] = [
+    {
+      id: 'default-agent',
+      setting: 'general.default-agent',
+      group: sessions,
+      render: () => <DefaultAgent />,
+    },
+    {
+      id: 'session-titles',
+      setting: 'general.session-titles',
+      group: sessions,
+      render: () => <GeneralSwitch field="sessionTitles" label={t('general.sessionTitles.name')} />,
+    },
+    {
+      id: 'prompt-suggestions',
+      setting: 'general.prompt-suggestions',
+      group: sessions,
+      render: () => (
+        <GeneralSwitch field="promptSuggestions" label={t('general.promptSuggestions.name')} />
+      ),
+    },
+    {
+      id: 'other-agent-suggestions',
+      setting: 'general.other-agent-suggestions',
+      group: sessions,
+      render: () => <OtherAgentSuggestions label={t('general.otherAgentSuggestions.name')} />,
+    },
+    {
+      id: 'agent-passwords',
+      setting: 'general.agent-passwords',
+      group: sessions,
+      render: () => (
+        <GeneralSwitch field="agentPasswords" label={t('general.agentPasswords.name')} />
+      ),
+    },
+    {
+      id: 'light-model',
+      setting: 'general.light-model',
+      group: sessions,
+      render: () => <LightModelChoice label={t('general.lightModel.name')} />,
+    },
+    {
+      id: 'localize-upstream-titles',
+      setting: 'general.localize-upstream-titles',
+      group: sessions,
+      render: () => (
+        <GeneralSwitch
+          field="localizeUpstreamTitles"
+          label={t('general.localizeUpstreamTitles.name')}
+        />
+      ),
+    },
+    {
+      id: 'session-title-constraints',
+      setting: 'general.session-title-constraints',
+      group: sessions,
+      layout: 'block',
+      render: (text) => (
+        <SessionTitleConstraintsField
+          text={text}
+          label={t('general.sessionTitleConstraints.name')}
+        />
+      ),
+    },
+    {
+      id: 'thinking-translation-model',
+      setting: 'general.thinking-translation-model',
+      group: sessions,
+      render: () => (
+        <ThinkingTranslationModelChoice label={t('general.thinkingTranslationModel.name')} />
+      ),
+    },
+  ]
   const idleRows = useIdleSessionRows()
   const trafficRows = useTrafficRows()
   const approvalRows = useAutoApproveRows()
@@ -923,6 +1070,7 @@ export function useAgentsSection(): SectionDef {
               render: () => null,
             },
           ] satisfies RowDef[])),
+      ...sessionRows,
       ...trafficRows,
       ...approvalRows,
       ...(sandboxOn ? sandboxRows : []),
@@ -998,42 +1146,52 @@ export function useHarnessesSection(): SectionDef {
 
 export function useTerminalSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const hostIsWindows = useHostPlatform() === 'win32'
+  const rows: RowDef[] = [
+    {
+      id: 'shell',
+      setting: 'terminal.shell',
+      description: hostIsWindows
+        ? t('terminal.shell.descriptionWindows')
+        : t('terminal.shell.description'),
+      group: group('shell', t('terminal.groups.shell')),
+      render: () => <ShellPicker />,
+    },
+    {
+      id: 'idle-agent',
+      setting: 'terminal.idle-agent',
+      group: group('agents', t('terminal.groups.agents')),
+      render: () => <IdleAgentTerminals label={t('terminal.idleAgent.name')} />,
+    },
+    {
+      id: 'font-family',
+      setting: 'terminal.font-family',
+      group: group('display', t('terminal.groups.display')),
+      render: () => <FontFamily label={t('terminal.fontFamily.name')} />,
+    },
+    {
+      id: 'font-size',
+      setting: 'terminal.font-size',
+      group: group('display', t('terminal.groups.display')),
+      // The preview closes the group, with no line under it.
+      layout: 'bare',
+      render: (text) => <FontSize label={text} />,
+    },
+  ]
+  if (!isMac) {
+    rows.push({
+      id: 'ctrl-copy-paste',
+      setting: 'terminal.ctrl-copy-paste',
+      group: group('shortcuts', t('terminal.groups.shortcuts')),
+      render: () => <TerminalCtrlCopyPaste label={t('terminal.ctrlCopyPaste.name')} />,
+    })
+  }
   return {
     id: 'terminal',
     title: t('sections.terminal'),
     description: t('pages.terminal'),
     icon: ComputerTerminal01Icon,
-    rows: [
-      {
-        id: 'shell',
-        setting: 'terminal.shell',
-        description: isWindows
-          ? t('terminal.shell.descriptionWindows')
-          : t('terminal.shell.description'),
-        group: group('shell', t('terminal.groups.shell')),
-        render: () => <ShellPicker />,
-      },
-      {
-        id: 'idle-agent',
-        setting: 'terminal.idle-agent',
-        group: group('agents', t('terminal.groups.agents')),
-        render: () => <IdleAgentTerminals label={t('terminal.idleAgent.name')} />,
-      },
-      {
-        id: 'font-family',
-        setting: 'terminal.font-family',
-        group: group('display', t('terminal.groups.display')),
-        render: () => <FontFamily label={t('terminal.fontFamily.name')} />,
-      },
-      {
-        id: 'font-size',
-        setting: 'terminal.font-size',
-        group: group('display', t('terminal.groups.display')),
-        // The preview closes the group, with no line under it.
-        layout: 'bare',
-        render: (text) => <FontSize label={text} />,
-      },
-    ],
+    rows,
   }
 }
 
@@ -1075,6 +1233,12 @@ export function useGitSection(): SectionDef {
         setting: 'git.worktree-ports',
         group: group('worktrees', t('git.groups.worktrees')),
         render: () => <WorktreePorts />,
+      },
+      {
+        id: 'autofix-max-failures',
+        setting: 'git.autofix-max-failures',
+        group: group('autofix', t('git.groups.autofix')),
+        render: () => <AutoFixMaxFailures />,
       },
     ],
   }
@@ -1360,13 +1524,9 @@ function useWebHostsSection(): SectionDef {
   const measureRelays = useWebHostStore((s) => s.measureRelays)
   const name = host?.name ?? ''
   const online = host?.connection.state === 'online'
-  const showRelayNodes =
-    isHosted && relayNodes !== null && (relayNodes.official.length > 0 || relayNodes.own.length > 0)
+  const showRelayNodes = isHosted && relayNodes !== null && relayNodes.official.length > 0
   const relayNodesGroup = showRelayNodes
     ? group('relay-nodes', t('hosts.relayNodes.group'), {
-        actions: measureRelays ? (
-          <ClientRelayNodesMeasureButton onMeasure={measureRelays} />
-        ) : undefined,
         note: <GroupNote>{t('hosts.relayNodes.note')}</GroupNote>,
       })
     : null
@@ -1402,11 +1562,12 @@ function useWebHostsSection(): SectionDef {
               group: relayNodesGroup,
               layout: 'custom' as const,
               render: () => (
-                <ClientRelayNodesCard
+                <ClientRelayNodesSummary
                   nodes={relayNodes}
                   onSelect={(next) => {
                     setRelayPreference?.(next)
                   }}
+                  onMeasure={measureRelays ?? undefined}
                 />
               ),
             },
@@ -1464,11 +1625,20 @@ function useDesktopHostsSection(): SectionDef {
   useEffect(() => {
     void loadHosts()
   }, [])
-  const list = group('hosts', t('sections.hosts'), {
-    actions: <AddHostButton />,
+  const hosts = status?.hosts
+  const hasRemoteHosts = (hosts?.length ?? 0) > 0
+  const hasSshHosts = (hosts ?? []).some((host) => Boolean(host.ssh))
+  const list = group('hosts', t('hosts.connectedGroup'), {
+    count: status ? 1 + (hosts?.length ?? 0) : undefined,
+    actions: (
+      <>
+        {hasRemoteHosts && <CheckAllUpdatesButton />}
+        <ConnectPhoneButton />
+        <AddHostButton />
+      </>
+    ),
     note: <HostsNote />,
   })
-  const hosts = status?.hosts
   const rows: RowDef[] = [
     {
       id: 'hosts',
@@ -1487,7 +1657,15 @@ function useDesktopHostsSection(): SectionDef {
       setting: 'hosts.this-computer',
       item: {
         name: status?.self.name ?? t('hosts.self.label'),
-        description: t('hosts.self.label'),
+        description: [
+          t('hosts.self.label'),
+          status?.self.systemName && status.self.systemName !== status.self.name
+            ? status.self.systemName
+            : null,
+          status?.self.version ? t('hosts.version', { version: status.self.version }) : null,
+        ]
+          .filter((part): part is string => !!part)
+          .join(' \u00b7 '),
       },
       group: list,
       layout: 'custom',
@@ -1496,7 +1674,10 @@ function useDesktopHostsSection(): SectionDef {
     ...(hosts ?? []).map((host): RowDef => ({
       id: host.id,
       setting: 'hosts.hosts',
-      item: { name: host.name, description: hostLine(t, host) },
+      item: {
+        name: hostDisplayName(host),
+        description: hostLine(t, host, mainRelayOrigin(status?.relayNodes)),
+      },
       group: list,
       layout: 'custom',
       render: () => <HostRow host={host} />,
@@ -1522,37 +1703,15 @@ function useDesktopHostsSection(): SectionDef {
       render: () => <HostsLoading />,
     })
   }
-  const relayNodes = status?.relayNodes
-  if (relayNodes && (relayNodes.official.length > 0 || relayNodes.own.length > 0)) {
-    const relayNodesGroup = group('relay-nodes', t('hosts.relayNodes.group'), {
-      actions: (
-        <ClientRelayNodesMeasureButton onMeasure={() => window.kettu.hosts.measureRelays()} />
-      ),
-      note: <GroupNote>{t('hosts.relayNodes.note')}</GroupNote>,
-    })
-    rows.push({
-      id: 'relay-nodes',
-      setting: 'hosts.relay-nodes',
-      group: relayNodesGroup,
-      layout: 'custom',
-      render: () => (
-        <ClientRelayNodesCard
-          nodes={relayNodes}
-          preference={relayPreference}
-          onSelect={async (next) => {
-            await window.kettu.settings.update({ remote: { relayPreference: next } })
-          }}
-        />
-      ),
-    })
-  }
+  const found = discovered?.state === 'ok' ? discovered.hosts : []
+  const computers = discovered?.state === 'ok' ? (discovered.computers ?? []) : []
+  const accountTotal = found.length + computers.length
   const account = group('account-hosts', t('hosts.account.group'), {
+    count: accountTotal > 0 ? accountTotal : undefined,
     actions: <AccountHostsActions signedOut={discovered?.state === 'signed_out'} />,
     note: <GroupNote>{t('hosts.account.note')}</GroupNote>,
   })
-  const found = discovered?.state === 'ok' ? discovered.hosts : []
-  const computers = discovered?.state === 'ok' ? (discovered.computers ?? []) : []
-  // The account's computers are found through the relay, which a self-hosted computer never uses.
+  // Placed directly below connected computers so 1-click account discovery is never buried.
   if (!cloudOff) {
     rows.push(
       {
@@ -1560,7 +1719,7 @@ function useDesktopHostsSection(): SectionDef {
         setting: 'hosts.account-hosts',
         group: account,
         layout: 'custom',
-        searchOnly: found.length + computers.length > 0,
+        searchOnly: accountTotal > 0,
         render: () => <AccountHostsState discovered={discovered} />,
       },
       ...found.map((host): RowDef => ({
@@ -1590,11 +1749,49 @@ function useDesktopHostsSection(): SectionDef {
       })),
     )
   }
+  const relayNodes = status?.relayNodes
+  if (!cloudOff && relayNodes && relayNodes.official.length > 0) {
+    const relayNodesGroup = group('relay-nodes', t('hosts.relayNodes.group'))
+    rows.push({
+      id: 'relay-nodes',
+      setting: 'hosts.relay-nodes',
+      group: relayNodesGroup,
+      layout: 'custom',
+      render: () => (
+        <ClientRelayNodesSummary
+          nodes={relayNodes}
+          preference={relayPreference}
+          onSelect={async (next) => {
+            await window.kettu.settings.update({ remote: { relayPreference: next } })
+          }}
+          onMeasure={() => window.kettu.hosts.measureRelays()}
+        />
+      ),
+    })
+  }
+  // Only render the SSH daemon auto-update switch when at least one SSH host exists.
+  if (hasSshHosts) {
+    const sshUpdates = group('ssh-updates', t('hosts.sshUpdates.group'))
+    rows.push({
+      id: 'auto-update-ssh-daemons',
+      setting: 'hosts.auto-update-ssh-daemons',
+      group: sshUpdates,
+      render: () => <AutoUpdateSshDaemonsSwitch label={t('hosts.sshUpdates.autoUpdate.name')} />,
+    })
+  }
   return {
     id: 'hosts',
     title: t('sections.hosts'),
     description: t('pages.hosts'),
     icon: ServerStack02Icon,
+    hero: (
+      <>
+        <PageHeader id="settings-hosts" title={t('sections.hosts')}>
+          {t('pages.hosts')}
+        </PageHeader>
+        <FleetUpdateCard />
+      </>
+    ),
     rows,
     itemPage: (id: string) => <HostPage id={id} />,
   }
@@ -1775,20 +1972,34 @@ export function useArtifactsSection(): SectionDef {
   const projects = useProjectsStore((s) => s.projects)
   const where = (row: ArtifactConsentRow): string =>
     findProjectForPath(projects, row.project)?.name ?? basename(row.project)
+  const documents = group('documents', t('artifacts.documents.group'))
   const list = group('page-permissions', t('artifacts.group'))
   return {
     id: 'artifacts',
     title: t('sections.artifacts'),
     description: t('pages.artifacts'),
-    icon: DashboardSquare02Icon,
-    rows: (rows ?? []).map((row): RowDef => ({
-      id: `consent-${row.artifactId}`,
-      setting: 'artifacts.page-permissions',
-      item: { name: row.title, description: where(row) },
-      group: list,
-      layout: 'custom',
-      render: () => <ConsentRow row={row} where={where(row)} />,
-    })),
+    icon: StackStarIcon,
+    rows: [
+      {
+        id: 'document-project-files',
+        setting: 'artifacts.document-project-files',
+        group: documents,
+        render: () => (
+          <GeneralSwitch
+            field="documentProjectFiles"
+            label={t('artifacts.documents.projectFiles.name')}
+          />
+        ),
+      },
+      ...(rows ?? []).map((row): RowDef => ({
+        id: `consent-${row.artifactId}`,
+        setting: 'artifacts.page-permissions',
+        item: { name: row.title, description: where(row) },
+        group: list,
+        layout: 'custom',
+        render: () => <ConsentRow row={row} where={where(row)} />,
+      })),
+    ],
     footer:
       rows === null ? (
         <ConsentsState state={error ? 'failed' : 'loading'} error={error} onRetry={retry} />

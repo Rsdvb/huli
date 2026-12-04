@@ -60,7 +60,8 @@ import { ConnectButton, ConnectionControls } from './connect'
 import { useBusy, useChoosableAgents, useInstallsLabel, useKept, useKeptSkill } from './hooks'
 import { BundleInstallButton, BundleNote, BundleUpdateButton } from './bundle-install'
 import { AgentPicker } from './install'
-import { InstallButton, KeptControls, Runs } from './listing'
+import { InstallButton } from './install'
+import { KeptControls, Runs } from './listing'
 import { fromKept, itemKey, oauthFlow, updateFor } from './model'
 import { ListingFrame, ListingSkeleton } from './parts'
 import { usePublishedStore } from './published-hooks'
@@ -103,9 +104,6 @@ const KIND = {
   'mcp-server': 'mcp',
   'agent-plugin': 'plugin',
 } as const satisfies Record<PublishKind, ItemKind>
-
-// The agents that do a workflow's steps.
-const STEP_AGENTS = ['claude-code', 'codex', 'pi'] as const satisfies readonly AgentId[]
 
 export function CommunityRow({
   item,
@@ -780,18 +778,16 @@ function Facts({ listing }: { listing: MarketListing }) {
   const agents = useChoosableAgents()
   const updated = Date.parse(listing.updatedAt)
   const steps = listing.kind === 'workflow'
-  const marks: AgentId[] = steps ? [...STEP_AGENTS] : agents.slice(0, 6).map((agent) => agent.id)
+  const marks: AgentId[] = agents.slice(0, 6).map((agent) => agent.id)
   return (
     <div className="k-mkt-facts">
       <span>
         <small>{steps ? t('workflow.facts.runBy') : t('listing.facts.worksWith')}</small>
         <b className="k-mkt-facts__agents">
           {marks.map((agent) => (
-            <AgentMark key={agent} agent={agent} size={15} dot={steps ? null : undefined} />
+            <AgentMark key={agent} agent={agent} size={15} />
           ))}
-          <span className="k-mkt-facts__text">
-            {steps ? t('workflow.facts.stepAgents') : t('listing.everyAgent')}
-          </span>
+          <span className="k-mkt-facts__text">{t('listing.everyAgent')}</span>
         </b>
       </span>
       <span>

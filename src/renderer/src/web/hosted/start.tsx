@@ -13,11 +13,7 @@ import {
   type AccountPairing,
 } from '@shared/remote/pair-account'
 import { decodeRelayBytes } from '@shared/remote/relay'
-import {
-  BROWSER_PAIRING_PATH,
-  parseBrowserPairingLink,
-  type PairingPayload,
-} from '@shared/remote/pairing'
+import { BROWSER_PAIRING_PATH, type PairingPayload } from '@shared/remote/pairing'
 import type { RelayProblem } from '@shared/remote/hosts'
 import { isOwnRelay, type HostRelay } from '@shared/remote/relay'
 import type { Hello } from '@shared/remote/protocol'
@@ -26,6 +22,7 @@ import { installStaleChunkReload, stripRefreshQueryParam } from '../cache-refres
 import { deviceName, type BrowserDevice } from '../device-name'
 import type { HostLink, LinkRoute } from '@shared/remote/link'
 import type { Paired, PairFailure, PairProgress } from '@shared/remote/pair'
+import { readPairingLink } from '../pairing-controller'
 import type { PairingNotice } from '../pairing-page'
 import type { WebSettings } from '../settings'
 import { keepStorage, loadDevice, saveDevice, type WebDevice } from '../storage'
@@ -139,8 +136,7 @@ export async function startHosted(base: HostedBase): Promise<void> {
   if (back !== null) history.replaceState(null, '', back)
   // Another tab signed out or in: this one starts again from what is kept.
   account.onOtherTab(() => location.reload())
-  const payload =
-    location.pathname === BROWSER_PAIRING_PATH ? parseBrowserPairingLink(location.href) : null
+  const payload = readPairingLink(location)
   const status = account.status()
   if (status.state === 'signed-out') {
     const reason = status.reason ?? takeSignedOutReason()
@@ -164,7 +160,7 @@ export async function startHosted(base: HostedBase): Promise<void> {
   ])
   const host = currentHost(hosts)
   if (shouldShowHostedPairing(location.pathname, host !== null, device !== null)) {
-    return showPairing(base, account, device, hosts, payload)
+    return showPairing(base, account, device, hosts)
   }
   return showApp(base, account, device!, hosts, host!, null)
 }
@@ -208,7 +204,6 @@ async function showPairing(
   account: HostedAccount,
   device: WebDevice | null,
   hosts: AccountHosts,
-  payload: PairingPayload | null,
 ): Promise<void> {
   const [{ createRoot }, { PairingPage }, { pair }, { initSettings }] = await Promise.all([
     import('react-dom/client'),
@@ -253,7 +248,9 @@ async function showPairing(
   const onPair = async (
     code: PairingPayload,
     progress: (state: PairProgress) => void,
+    signal?: AbortSignal,
   ): Promise<boolean> => {
+    if (signal?.aborted) return false
     if (!code.relay) {
       progress({ state: 'failed', reason: 'relay_off' })
       return false
@@ -264,6 +261,7 @@ async function showPairing(
       return false
     }
     const key = await deviceKey()
+    if (signal?.aborted) return false
     const paired = await pair(
       {
         dial: relayDial(
@@ -271,6 +269,7 @@ async function showPairing(
           () => relaysOf(account).token(),
           () => {},
           relaysOf(account),
+          signal,
         ),
         payload: code,
         key,
@@ -278,10 +277,14 @@ async function showPairing(
         device: { name, model: base.browser.browser },
         account: accountId,
         dialFailure: (error) => (error instanceof RelayMiss ? PAIR_FAILURES[error.problem] : null),
+        ...(signal ? { signal } : {}),
       },
       progress,
     )
-    if (!paired) return false
+    if (!paired || signal?.aborted) {
+      paired?.opened.channel.close()
+      return false
+    }
     return finishPairing(key, code.hostKey, code.relay, paired)
   }
   // Huli: the account's computers, paired with through the relay and a compared code. Kettu's
@@ -339,7 +342,7 @@ async function showPairing(
   const shown = device ? currentHost(hosts) : null
   page.render(
     <PairingPage
-      initial={payload}
+      initial={readPairingLink(location)}
       notice={takeNotice()}
       deviceName={name}
       hosted={{
@@ -347,6 +350,7 @@ async function showPairing(
         onSwitchAccount: () => void switchAccount(account),
         onBack: shown ? () => location.replace('/') : null,
         computers: <AccountComputersPairing options={accountPairing} />,
+        accountBase: accountUrl,
       }}
       onPair={onPair}
     />,

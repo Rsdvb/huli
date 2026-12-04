@@ -87,6 +87,12 @@ export function runningReport(status: DaemonStatus, account: string): string {
     status.connectedDevices === null
       ? 'unknown, remote access is not running'
       : String(status.connectedDevices)
+  const pairedHosts =
+    status.remoteHosts === undefined
+      ? null
+      : status.remoteHosts.total === 0
+        ? '0'
+        : `${status.remoteHosts.online} online / ${status.remoteHosts.total} total`
   return `Kettu daemon ${status.version} ${state} (pid ${status.pid})
 ${rows([
   ['Data folder', status.dataPath],
@@ -95,6 +101,7 @@ ${rows([
   ['Terminal host', host(status.hosts.terminal)],
   ['Remote host', host(status.hosts.remote)],
   ['Connected devices', devices],
+  ...(pairedHosts !== null ? ([['Paired hosts', pairedHosts]] as [string, string][]) : []),
   ['Direct connections', directLine(status.direct)],
   ...relayRows(status.relay),
   ['Account', account],
@@ -159,7 +166,10 @@ export function requestReport(
 ): string {
   const request = pending?.event.request
   if (!pending || request?.state !== 'confirm') {
-    return 'No device of your Kettu account asks to be added.\n'
+    return (
+      'No device of your Kettu account asks to be added.\n' +
+      'Run `kettu requests --watch` (or `kettu pair`) to wait for incoming requests.\n'
+    )
   }
   const { device, code, expiresAt, deviceConfirmed } = request
   const about = [device.model, platformName(device.platform)]

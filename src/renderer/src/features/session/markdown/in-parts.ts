@@ -384,6 +384,12 @@ function unregister(parts: Parts): void {
   }
 }
 
+/** Whether a text in `within` renders in parts, so a find may have to render one first. */
+export function rendersInParts(within: Element): boolean {
+  for (const root of within.querySelectorAll('.markdown')) if (byRoot.has(root)) return true
+  return false
+}
+
 /**
  * Renders the part of a long text in `within` that shows the folded `words`, which `shows` tells,
  * and resolves with it; null when no long text there holds them, as a short one is all rendered.

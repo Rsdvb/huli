@@ -13,13 +13,14 @@ import type { HostLink } from '@shared/remote/link'
 import { admin } from './admin'
 import type { IconName } from './ui/Icon'
 
-export type ArtifactKind = 'document' | 'slides' | 'web' | 'canvas'
+export type ArtifactKind = 'document' | 'slides' | 'sheet' | 'web' | 'canvas'
 
 export const KINDS: readonly ArtifactKind[] = ['document', 'slides', 'web', 'canvas']
 
 export const KIND_TEXT: Record<ArtifactKind, string> = {
   document: '文档',
   slides: '幻灯片',
+  sheet: '表格',
   web: '页面',
   canvas: '画布',
 }
@@ -27,6 +28,7 @@ export const KIND_TEXT: Record<ArtifactKind, string> = {
 export const KIND_ICON: Record<ArtifactKind, IconName> = {
   document: 'doc',
   slides: 'slides',
+  sheet: 'doc',
   web: 'globe',
   canvas: 'canvas',
 }

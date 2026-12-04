@@ -16,7 +16,12 @@ import type { BackupStatus, RestorePick } from './backup'
 import type { ChatBridgeView, ChatPlatform, ChatPlatformPatch } from './chat-bridge'
 import type {
   BrowserBounds,
+  BrowserConsoleError,
+  BrowserConsoleErrorsEvent,
+  BrowserDevToolsMode,
   BrowserElementAnnotatedEvent,
+  BrowserFindOptions,
+  BrowserFindResult,
   BrowserOriginDecision,
   BrowserState,
   PanePageSizeMode,
@@ -33,6 +38,7 @@ import type { HostRequestOptions, HostSessionChange } from './host-sessions'
 import type { Locale } from './locale'
 import type { MarketKeysPatch, MarketKeyState } from './marketplace'
 import type { CarriedMedia } from './media'
+import type { NotificationSoundPreset } from './notification-sounds'
 import type { Platform } from './platform'
 import type { ProfileDraft } from './provider-profiles'
 import type { DeviceActivity } from './remote/activity'
@@ -46,12 +52,14 @@ import type {
 import type {
   HostPairingState,
   HostPairStart,
+  HostRelayRoute,
   HostsStatus,
   SshAddress,
   SshConfigHosts,
   SshManageResult,
 } from './remote/hosts'
 import type { PairingState } from './remote/pairing'
+import type { RedeemShortPairingResult, ShortPairingCode } from './remote/short-pairing'
 import type { DirectAddress } from './remote/protocol'
 import type { RemoteStatus } from './remote/status'
 import type { UploadRoute } from './remote/upload-progress'
@@ -76,6 +84,18 @@ import type {
   SharingStatus,
   SharingTarget,
 } from './sharing'
+import type {
+  ManagedSshServer,
+  SshAuditQuery,
+  SshAuditRecord,
+  SshBatchImportOptions,
+  SshBulkUpdatePatch,
+  SshCredentialMeta,
+  SshCredentialUpsertInput,
+  SshImportCandidate,
+  SshServerUpsertInput,
+  SshVaultSnapshot,
+} from './ssh-vault'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
 import type { DeviceCaptureKind, DevicesApi } from './device-host'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
@@ -83,7 +103,18 @@ import type { CatalogInstallResult, CatalogState, ThemeInstallResult, ThemesStat
 import type { IslandState } from './island'
 import type { AgentId, HarnessId } from './thread'
 import type { TrayHostAgents, TrayTarget } from './tray'
-import type { ReleaseNotes, UpdateStatus } from './updates'
+import type { ReleaseNotes, ReleaseNotesRequestOptions, UpdateStatus } from './updates'
+
+/** Optional configuration passed when creating an added agent. */
+export interface AddAgentOptions {
+  sharedConfig?: boolean
+}
+
+/** A small UTF-8 file picked by the user (e.g. an Antigravity OAuth token file). */
+export interface PickedTextFile {
+  name: string
+  content: string
+}
 
 /** How a host of the account is connected to: alone, or in a batch under one code. */
 export interface DiscoveredPairOptions {
@@ -250,6 +281,13 @@ export interface ArtifactFrameFailedEvent {
   status: number
 }
 
+/** A frame the app's page holds on an artifact origin loaded another page, as a link in it led. */
+export interface ArtifactNavigatedEvent {
+  origin: string
+  /** The address the frame loaded. */
+  url: string
+}
+
 /** A page on an artifact origin the window opened reported a pick; the page's data, checked. */
 export interface ArtifactSelectedEvent {
   origin: string // as `artifact:open` gave it, without the path
@@ -315,19 +353,31 @@ export interface IpcInvokeContract {
   // `refresh`: read the index from GitHub again rather than the copy main kept.
   'themes:catalog': { args: [refresh: boolean]; result: CatalogState }
   'themes:install-catalog': { args: [id: string]; result: CatalogInstallResult }
-  // `url`: an avatar URL `git.avatarUrl` gave; null when it is none or the picture did not load.
+  // `url`: a trusted GitHub or Gravatar avatar URL; null when it is none or did not load.
   'avatars:load': { args: [url: string]; result: string | null }
   'dialog:open-project': { args: []; result: string | null }
+  'dialog:choose-repository': { args: [defaultPath: string | null]; result: string | null }
   'dialog:choose-agent-binary': { args: [harnessId: HarnessId]; result: string | null }
   // A folder for an agent to add, which `settings:add-agent` then accepts; null when cancelled.
   'dialog:choose-agent-folder': { args: []; result: string | null }
+  // A small UTF-8 credential file (e.g. antigravity-oauth-token); null when cancelled.
+  'dialog:choose-token-file': { args: []; result: PickedTextFile | null }
   // `folder`: one the dialog returned, or null for a new folder Kettu makes. Resolves to the id.
   'settings:add-agent': {
-    args: [harnessId: HarnessId, name: string, folder: string | null]
+    args: [
+      harnessId: HarnessId,
+      name: string,
+      folder: string | null,
+      options: AddAgentOptions | null,
+    ]
     result: AgentId
   }
   'settings:rename-agent': { args: [agentId: AgentId, name: string]; result: void }
   'settings:set-agent-color': { args: [agentId: AgentId, color: AgentColor]; result: void }
+  'settings:set-agent-shared-config': {
+    args: [agentId: AgentId, sharedConfig: boolean]
+    result: void
+  }
   // `trash`: move the folder Kettu made for the agent to the trash.
   'settings:remove-agent': { args: [agentId: AgentId, trash: boolean]; result: void }
   'dialog:choose-shell': { args: []; result: string | null }
@@ -340,6 +390,11 @@ export interface IpcInvokeContract {
   'dialog:choose-new-project-parent': { args: [defaultPath: string | null]; result: string | null }
   // `title`: the session's, which names the file; the path written, false when cancelled.
   'dialog:export-conversation': { args: [title: string, markdown: string]; result: string | false }
+  // `name`: suggested file stem; `format`: csv or json; the path written, false when cancelled.
+  'dialog:export-usage': {
+    args: [name: string, format: 'csv' | 'json', content: string]
+    result: string | false
+  }
   // `defaultPath`: the folder the dialog opens in, the session's; an empty list when cancelled.
   'dialog:add-attachments': {
     args: [kind: 'files' | 'folder', defaultPath: string | null]
@@ -387,6 +442,7 @@ export interface IpcInvokeContract {
   'media:reveal': { args: [url: string]; result: void }
   'media:open-external': { args: [url: string]; result: void }
   'notifications:test': { args: []; result: boolean }
+  'notifications:preview-sound': { args: [sound: NotificationSoundPreset]; result: boolean }
   'island:status': { args: []; result: IslandState }
   'island:retry': { args: []; result: void }
   'update:get-status': { args: []; result: UpdateStatus }
@@ -399,7 +455,10 @@ export interface IpcInvokeContract {
   'update:restart-when-idle': { args: []; result: void }
   'update:cancel-restart-when-idle': { args: []; result: void }
   'update:dismiss': { args: []; result: void }
-  'update:release-notes': { args: [version: string]; result: ReleaseNotes }
+  'update:release-notes': {
+    args: [version: string, options?: ReleaseNotesRequestOptions]
+    result: ReleaseNotes
+  }
   'agent-host:restart': { args: []; result: void }
   'terminal-host:restart': { args: []; result: void }
   'terminal-host:running': { args: []; result: boolean }
@@ -448,8 +507,9 @@ export interface IpcInvokeContract {
     ]
     result: boolean
   }
+  // `sheet`: for CSV, the workbook's sheet to write, from 0; null for the first.
   'artifact:export-as': {
-    args: [id: string, version: number, format: ArtifactExportFormat]
+    args: [id: string, version: number, format: ArtifactExportFormat, sheet: number | null]
     result: string | false
   }
   // `project`: a registered project's folder, or null for No project.
@@ -499,12 +559,46 @@ export interface IpcInvokeContract {
   'profiles:save': { args: [draft: ProfileDraft]; result: string }
   'profiles:remove': { args: [agentId: string, profileId: string]; result: void }
   'profiles:set-default': { args: [agentId: string, profileId: string | null]; result: void }
+  'ssh-vault:get': { args: []; result: SshVaultSnapshot }
+  'ssh-vault:set-enabled': { args: [enabled: boolean]; result: SshVaultSnapshot }
+  'ssh-vault:upsert-server': { args: [input: SshServerUpsertInput]; result: ManagedSshServer }
+  'ssh-vault:bulk-update-servers': {
+    args: [ids: string[], patch: SshBulkUpdatePatch]
+    result: SshVaultSnapshot
+  }
+  'ssh-vault:delete-servers': { args: [ids: string[]]; result: SshVaultSnapshot }
+  'ssh-vault:trust-host-keys': {
+    args: [entries: { serverId: string; algorithm: string; fingerprint: string }[]]
+    result: SshVaultSnapshot
+  }
+  'ssh-vault:upsert-credential': {
+    args: [input: SshCredentialUpsertInput]
+    result: SshCredentialMeta
+  }
+  'ssh-vault:delete-credential': { args: [id: string]; result: SshVaultSnapshot }
+  'ssh-vault:discover-config': {
+    args: []
+    result: { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
+  }
+  'ssh-vault:import-servers': {
+    args: [candidates: SshImportCandidate[], options?: SshBatchImportOptions]
+    result: { imported: ManagedSshServer[]; skipped: string[] }
+  }
+  'ssh-vault:query-audit': { args: [query?: SshAuditQuery]; result: SshAuditRecord[] }
+  'ssh-vault:export-audit': { args: []; result: string }
   'remote:status': { args: []; result: RemoteStatus }
   // A pairing code for this page, voiding any other; null while remote access is not on. Its
   // progress comes as `remote:pairing` under the id.
   'remote:pair': { args: []; result: number | null }
   'remote:pair-close': { args: [codeId: number]; result: void }
   'remote:pair-answer': { args: [codeId: number, add: boolean, name: string]; result: void }
+  // Short-lived 8-character alias for a pairing link backed by the Kettu account service.
+  'remote:short-code-create': {
+    args: [link: string, expiresAt: number]
+    result: ShortPairingCode | null
+  }
+  'remote:short-code-redeem': { args: [code: string]; result: RedeemShortPairingResult }
+  'remote:short-code-revoke': { args: [code: string]; result: void }
   // The discovery request the owner is asked about now, for a window that opens after it came.
   'remote:discovery-pending': { args: []; result: DiscoveryRequestEvent | null }
   'remote:discovery-answer': {
@@ -554,8 +648,18 @@ export interface IpcInvokeContract {
   // This computer's name on a connected host. Each change answers null once done, else a code
   // the page words in the user's language.
   'hosts:rename': { args: [id: string, name: string]; result: 'not_connected' | null }
+  // Local custom display name (alias) for a known host, or null to fall back to its hostname.
+  'hosts:set-display-name': {
+    args: [id: string, name: string | null]
+    result: 'unknown_host' | null
+  }
   'hosts:set-addresses': {
     args: [id: string, addresses: DirectAddress[]]
+    result: 'unknown_host' | null
+  }
+  // Per-host relay route preference ('auto', 'own', or 'official').
+  'hosts:set-relay-route': {
+    args: [id: string, route: HostRelayRoute]
     result: 'unknown_host' | null
   }
   // Forgets the host here; nothing changes on it.
@@ -583,7 +687,10 @@ export interface IpcInvokeContract {
   // Before a large upload: the host's session leaves the relay for a direct address if one answers.
   'hosts:upload-route': { args: [id: string]; result: UploadRoute | null }
   // The session's agent names the page's pill while a turn uses it.
-  'browser:show': { args: [sessionId: string, agent: ControlAgent | null]; result: void }
+  'browser:show': {
+    args: [sessionId: string, agent: ControlAgent | null, readOnly: boolean]
+    result: void
+  }
   'browser:hide': { args: [sessionId: string]; result: void }
   // Destroys the page. The session stays, unlike a session leaving the list.
   'browser:close': { args: [sessionId: string]; result: void }
@@ -608,6 +715,29 @@ export interface IpcInvokeContract {
   'browser:page-size': { args: [sessionId: string, size: PanePageSizeMode]; result: void }
   // Toggles element annotation (pick & highlight) mode on the selected tab; returns active state.
   'browser:set-annotate': { args: [sessionId: string, enabled: boolean]; result: boolean }
+  // Starts or steps an in-page text search on the selected tab; returns Electron's request id.
+  'browser:find': {
+    args: [sessionId: string, text: string, options?: BrowserFindOptions]
+    result: number
+  }
+  // Stops in-page search and clears match highlights on the selected tab.
+  'browser:stop-find': { args: [sessionId: string]; result: void }
+  // Returns keyboard focus to the selected tab's page view when visible and user-controlled.
+  'browser:focus-page': { args: [sessionId: string]; result: void }
+  // Opens, detaches, redocks, or closes DevTools for the selected tab; returns resulting mode.
+  'browser:set-devtools': {
+    args: [sessionId: string, mode: BrowserDevToolsMode]
+    result: BrowserDevToolsMode
+  }
+  // Where the docked DevTools view sits in window pixels; null while no docked slot is mounted.
+  'browser:devtools-bounds': {
+    args: [sessionId: string, bounds: BrowserBounds | null]
+    result: void
+  }
+  // Reads captured console errors for the selected tab.
+  'browser:console-errors': { args: [sessionId: string]; result: BrowserConsoleError[] }
+  // Clears captured console errors for the selected tab.
+  'browser:clear-console-errors': { args: [sessionId: string]; result: void }
   // The page as it looks now, for the pane to show while an overlay would cover the view.
   'browser:freeze': { args: [sessionId: string]; result: string | null }
   'browser:capture': { args: [sessionId: string]; result: Uint8Array | null }
@@ -731,10 +861,12 @@ export interface IpcEventContract {
   'artifact:blocked': ArtifactBlockedEvent
   'artifact:stopped': ArtifactStoppedEvent
   'artifact:frame-failed': ArtifactFrameFailedEvent
+  'artifact:navigated': ArtifactNavigatedEvent
   'artifact:selected': ArtifactSelectedEvent
   'artifact:page-error': ArtifactPageErrorEvent
   'account:changed': AccountStatus
   'sharing:changed': SharingStatus
+  'ssh-vault:changed': SshVaultSnapshot
   'remote:changed': RemoteStatus
   'island:changed': IslandState
   /** Sent only to the page that opened the code. */
@@ -757,6 +889,10 @@ export interface IpcEventContract {
   'browser:opened': { sessionId: string }
   /** The user picked a page element in annotation mode to reference in the session composer. */
   'browser:annotated': BrowserElementAnnotatedEvent
+  /** Electron's findInPage match progress or clear notification for a session's selected tab. */
+  'browser:find-result': BrowserFindResult
+  /** Captured console errors updated for a session's selected tab. */
+  'browser:console-errors': BrowserConsoleErrorsEvent
   /** A session's agent opened a mobile device, which the pane shows if the panel is free. */
   'devices:opened': { sessionId: string; deviceId: string }
   'terminals:ready': null
@@ -911,9 +1047,15 @@ export interface KettuApi {
     export(id: string, version: number): Promise<string | boolean>
     /**
      * Asks where to save a typed version in one of its type's formats, converted on the host:
-     * one file, or a folder for Markdown with pictures. Resolves as `export` does.
+     * one file, or a folder for Markdown with pictures. Resolves as `export` does. `sheet` is the
+     * workbook's sheet a CSV holds, from 0; the first when left out.
      */
-    exportAs(id: string, version: number, format: ArtifactExportFormat): Promise<string | boolean>
+    exportAs(
+      id: string,
+      version: number,
+      format: ArtifactExportFormat,
+      sheet?: number,
+    ): Promise<string | boolean>
     /**
      * Asks for an HTML file or a folder with an `index.html` and makes it an artifact in the
      * project, or in No project when null; null when the user cancelled.
@@ -922,6 +1064,8 @@ export interface KettuApi {
     onBlocked(listener: (event: ArtifactBlockedEvent) => void): () => void
     onStopped(listener: (event: ArtifactStoppedEvent) => void): () => void
     onFrameFailed(listener: (event: ArtifactFrameFailedEvent) => void): () => void
+    /** A page the app's own frames loaded, as a link in an artifact's page led. */
+    onNavigated(listener: (event: ArtifactNavigatedEvent) => void): () => void
     /** A page's pick, from a frame of an origin this window opened. */
     onSelected(listener: (event: ArtifactSelectedEvent) => void): () => void
     /** The errors of the pages' own scripts in frames of the origins this window opened. */
@@ -1030,6 +1174,29 @@ export interface KettuApi {
     /** The profile the agent's new sessions start with; null for its own sign-in. */
     setDefault(agentId: string, profileId: string | null): Promise<void>
   }
+  /** Host-local Managed SSH Servers vault, shared credentials, import and audit log. */
+  sshVault: {
+    get(): Promise<SshVaultSnapshot>
+    setEnabled(enabled: boolean): Promise<SshVaultSnapshot>
+    upsertServer(input: SshServerUpsertInput): Promise<ManagedSshServer>
+    bulkUpdateServers(ids: string[], patch: SshBulkUpdatePatch): Promise<SshVaultSnapshot>
+    deleteServers(ids: string[]): Promise<SshVaultSnapshot>
+    trustHostKeys(
+      entries: { serverId: string; algorithm: string; fingerprint: string }[],
+    ): Promise<SshVaultSnapshot>
+    upsertCredential(input: SshCredentialUpsertInput): Promise<SshCredentialMeta>
+    deleteCredential(id: string): Promise<SshVaultSnapshot>
+    discoverConfig(): Promise<
+      { state: 'ok'; candidates: SshImportCandidate[] } | { state: 'failed'; reason: string }
+    >
+    importServers(
+      candidates: SshImportCandidate[],
+      options?: SshBatchImportOptions,
+    ): Promise<{ imported: ManagedSshServer[]; skipped: string[] }>
+    queryAudit(query?: SshAuditQuery): Promise<SshAuditRecord[]>
+    exportAudit(): Promise<string>
+    onChanged(listener: (snapshot: SshVaultSnapshot) => void): () => void
+  }
   /** Remote access: devices paired with this computer, and pairing more. */
   remote: {
     status(): Promise<RemoteStatus>
@@ -1039,6 +1206,12 @@ export interface KettuApi {
     closePairing(codeId: number): Promise<void>
     /** Adds the device the code paired, under `name`, or rejects it. */
     answerPairing(codeId: number, add: boolean, name: string): Promise<void>
+    /** Mints a best-effort 8-character short code for a pairing link; null when cloud is off or unreachable. */
+    createShortCode(link: string, expiresAt: number): Promise<ShortPairingCode | null>
+    /** Exchanges a user-entered 8-character short code for its underlying pairing link. */
+    redeemShortCode(code: string): Promise<RedeemShortPairingResult>
+    /** Revokes a minted 8-character short code early (best-effort). */
+    revokeShortCode(code: string): Promise<void>
     /** The discovery request waiting for the owner's answer, if any. */
     pendingDiscovery(): Promise<DiscoveryRequestEvent | null>
     /**
@@ -1102,7 +1275,11 @@ export interface KettuApi {
     matchPairing(pairId: number, match: boolean, reverse?: boolean): Promise<void>
     /** Renames this computer on a connected host; null once renamed, else why not. */
     rename(id: string, name: string): Promise<'not_connected' | null>
+    /** Sets or clears a local display name for a known host; null once saved, else why not. */
+    setDisplayName(id: string, name: string | null): Promise<'unknown_host' | null>
     setAddresses(id: string, addresses: DirectAddress[]): Promise<'unknown_host' | null>
+    /** Sets the per-host relay route preference ('auto', 'own', or 'official'). */
+    setRelayRoute(id: string, route: HostRelayRoute): Promise<'unknown_host' | null>
     /** Forgets the host here; nothing changes on it. Null once forgotten, else why not. */
     remove(id: string): Promise<'unknown_host' | null>
     /** Tries the hosts not connected now, without waiting for the next try. */
@@ -1155,11 +1332,18 @@ export interface KettuApi {
     get(): Promise<SettingsFile>
     update(patch: SettingsPatch): Promise<SettingsFile>
     onChanged(listener: (settings: SettingsFile) => void): () => void
-    /** Adds an agent to Claude Code or Codex, in a folder from `chooseAgentFolder` or a new one. */
-    addAgent(harnessId: HarnessId, name: string, folder: string | null): Promise<AgentId>
+    /** Adds an agent to a multi-agent harness, in a folder from `chooseAgentFolder` or a new one. */
+    addAgent(
+      harnessId: HarnessId,
+      name: string,
+      folder: string | null,
+      options?: AddAgentOptions,
+    ): Promise<AgentId>
     renameAgent(agentId: AgentId, name: string): Promise<void>
     /** The dot on an added agent's mark. */
     setAgentColor(agentId: AgentId, color: AgentColor): Promise<void>
+    /** Toggles whether an added Antigravity agent links `~/.gemini/config`. */
+    setAgentSharedConfig(agentId: AgentId, sharedConfig: boolean): Promise<void>
     removeAgent(agentId: AgentId, trash: boolean): Promise<void>
   }
   /** The themes folder, which main reads and checks; the page never names a path. */
@@ -1191,9 +1375,12 @@ export interface KettuApi {
   }
   dialogs: {
     openProject(): Promise<string | null>
+    chooseRepository(defaultPath?: string | null): Promise<string | null>
     chooseAgentBinary(harnessId: HarnessId): Promise<string | null>
     /** Picks or creates a configuration folder for an agent to add, which `addAgent` accepts. */
     chooseAgentFolder(): Promise<string | null>
+    /** Picks a small UTF-8 credential file (e.g. `antigravity-oauth-token`) and reads its text. */
+    chooseTokenFile(): Promise<PickedTextFile | null>
     chooseShell(): Promise<string | null>
     /** Huli: a folder with another copy of an agent's sessions; null when cancelled. */
     chooseHistoryFolder(): Promise<string | null>
@@ -1206,6 +1393,11 @@ export interface KettuApi {
      * written, true where a browser saved it, or false when the user cancelled.
      */
     exportConversation(title: string, markdown: string): Promise<string | boolean>
+    /**
+     * Asks where to save a usage export as CSV or JSON. The path written, true where a browser
+     * downloaded it, or false when the user cancelled.
+     */
+    exportUsage(name: string, format: 'csv' | 'json', content: string): Promise<string | boolean>
   }
   /** Debug mode: this run's ports, and restarting into it or out of it. */
   debug: {
@@ -1268,6 +1460,8 @@ export interface KettuApi {
   notifications: {
     /** Shows a sample notification at once; false when the system does not support them. */
     test(): Promise<boolean>
+    /** Plays a short preview of a built-in notification sound preset; false if muted or unavailable. */
+    previewSound(sound: NotificationSoundPreset): Promise<boolean>
   }
   /** The macOS notch island, as its switch in Settings › Notifications shows it. */
   island: {
@@ -1295,7 +1489,7 @@ export interface KettuApi {
     cancelRestartWhenIdle(): Promise<void>
     dismiss(): Promise<void>
     /** Fetches or reads cached Markdown release notes for a specific version. */
-    releaseNotes(version: string): Promise<ReleaseNotes>
+    releaseNotes(version: string, options?: ReleaseNotesRequestOptions): Promise<ReleaseNotes>
     onChanged(listener: (status: UpdateStatus) => void): () => void
   }
   /** Agents using the desktop apps of this computer. */
@@ -1308,7 +1502,7 @@ export interface KettuApi {
   /** The side panel's browser, one per session with its tabs, all in one profile. */
   browser: {
     /** Shows a session's selected tab, or nothing when it has none yet; `agent` names its pill. */
-    show(sessionId: string, agent: ControlAgent | null): Promise<void>
+    show(sessionId: string, agent: ControlAgent | null, readOnly?: boolean): Promise<void>
     /** Hides the pages, keeping them alive for when the pane shows again. */
     hide(sessionId: string): Promise<void>
     /** Destroys every tab and forgets their addresses. The session stays. */
@@ -1335,6 +1529,20 @@ export interface KettuApi {
     setPageSize(sessionId: string, size: PanePageSizeMode): Promise<void>
     /** Enables or exits element annotation mode on the selected tab; resolves to the resulting state. */
     setAnnotate(sessionId: string, enabled: boolean): Promise<boolean>
+    /** Starts or steps in-page text search on the selected tab; resolves to Electron's request id. */
+    find(sessionId: string, text: string, options?: BrowserFindOptions): Promise<number>
+    /** Stops in-page search and clears highlights on the selected tab. */
+    stopFind(sessionId: string): Promise<void>
+    /** Returns keyboard focus to the selected tab's page when visible and user-controlled. */
+    focusPage(sessionId: string): Promise<void>
+    /** Sets the selected tab's DevTools mode (closed, docked, or detached window). */
+    setDevTools(sessionId: string, mode: BrowserDevToolsMode): Promise<BrowserDevToolsMode>
+    /** Updates the docked DevTools slot rectangle in window pixels, or null when unmounted. */
+    setDevToolsBounds(sessionId: string, bounds: BrowserBounds | null): Promise<void>
+    /** Reads recent console errors captured on the selected tab. */
+    consoleErrors(sessionId: string): Promise<BrowserConsoleError[]>
+    /** Clears captured console errors for the selected tab. */
+    clearConsoleErrors(sessionId: string): Promise<void>
     /** A still of the page for the pane to show, after which main hides the view. */
     freeze(sessionId: string): Promise<string | null>
     thaw(sessionId: string): Promise<void>
@@ -1385,6 +1593,10 @@ export interface KettuApi {
     onOpened(listener: (event: { sessionId: string }) => void): () => void
     /** The user picked a page element while annotation mode was active. */
     onAnnotated(listener: (event: BrowserElementAnnotatedEvent) => void): () => void
+    /** In-page search match progress or close notification for a session's selected tab. */
+    onFindResult(listener: (event: BrowserFindResult) => void): () => void
+    /** Console errors updated for a session's selected tab. */
+    onConsoleErrors(listener: (event: BrowserConsoleErrorsEvent) => void): () => void
   }
   /** Sign-ins brought from the user's own browsers into Kettu's, by site. */
   signIns: {

@@ -55,6 +55,10 @@
   :root .kettu-settings.ui-as[data-ending-style] {
     transform: translateY(24px);
   }
+  :root[data-reduce-motion='always'] .kettu-settings.ui-as[data-starting-style],
+  :root[data-reduce-motion='always'] .kettu-settings.ui-as[data-ending-style] {
+    transform: none;
+  }
   :root .kettu-settings .kettu-settings__nav {
     flex: 1;
     width: auto;
@@ -131,6 +135,12 @@
     flex-wrap: wrap;
   }
 }
+@media (max-width: 719px) and (prefers-reduced-motion: reduce) {
+  :root .kettu-settings.ui-as[data-starting-style],
+  :root .kettu-settings.ui-as[data-ending-style] {
+    transform: none;
+  }
+}
 
 /* Menus, popovers and lists stay inside the screen, and dialogs inside its height
    (components/ui/dialog.tsx). */
@@ -180,9 +190,10 @@
    date picker popover are not clipped by a horizontal scroll box (features/usage/usage-page.tsx). */
 @media (max-width: 719px) {
   :root .k-u__head {
-    flex-wrap: wrap;
     height: auto;
-    padding-bottom: 6px;
+  }
+  :root .k-u__bar {
+    flex-wrap: wrap;
   }
   :root .k-u__lead {
     flex: 1 0 100%;
@@ -192,7 +203,11 @@
     flex: 1 0 100%;
     flex-wrap: wrap;
     justify-content: flex-start;
-    padding: 0 0 6px;
+    padding: 0 0 8px;
+  }
+  :root .k-u__toolbar {
+    flex-wrap: wrap;
+    padding-bottom: 10px;
   }
 }
 

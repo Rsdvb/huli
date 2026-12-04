@@ -15,13 +15,15 @@ import {
   type UsageSource,
   type UsageSummary,
 } from '@shared/usage'
+import { isAgyPlaceholderModel, resolveAgyModelName } from '../acp/agy-proto'
 import { transaction } from '../sqlite'
-import { PRICES, type FileCursor, type UsageRow } from './model'
+import { normalizeModel, PRICES, type FileCursor, type UsageRow } from './model'
 import { buildTurnUsage, parseTurnEntryId } from './record'
 import { keepsNewer } from './rows'
 
-// Huli: Kite's version 4 is the image columns, so Kettu's 4 (the reported cost) is 5 here.
-export const SCHEMA_VERSION = 5
+// Huli: Kite's version 4 is the image columns, so Kettu's 4 (the reported cost) is 5 here and
+// Kettu's 5 (Antigravity's placeholder models) is 6.
+export const SCHEMA_VERSION = 6
 
 /** Every time zone's offset is a multiple of 15 minutes, so a local day is a range of these. */
 export const QUARTER_MS = 900_000
@@ -178,6 +180,134 @@ function addImageColumns(db: DatabaseSync): void {
   }
 }
 
+/**
+ * Huli: Kettu's version 4 to 5 is Kite's 5 to 6, and the rebuilt buckets sum Kite's image columns,
+ * which `addImageColumns` added before.
+ * Version 4 could persist unresolved `model_placeholder_*` rows from Antigravity logs when
+ * CHECKPOINT steps lacked a matching `gen_metadata` row or used newer placeholder enums.
+ * Resolves known static placeholders and same-session neighbor models in place, rebuilds
+ * affected log buckets, and resets Antigravity cursors so local conversation DBs re-scan once
+ * with validated step/gen_metadata matching.
+ */
+function upgradeToV5(db: DatabaseSync): void {
+  const placeholderRows = db
+    .prepare(
+      `SELECT key, agent_id, session_id, model, at
+       FROM usage
+       WHERE source = 'log' AND LOWER(model) LIKE 'model_placeholder_%'`,
+    )
+    .all() as {
+    key?: unknown
+    agent_id?: unknown
+    session_id?: unknown
+    model?: unknown
+    at?: unknown
+  }[]
+
+  const updateModel = db.prepare('UPDATE usage SET model = ? WHERE key = ?')
+  const affectedAgents = new Set<string>()
+  const pendingNeighbor: { key: string; agentId: string; sessionId: string; at: number }[] = []
+
+  // Pass 1: resolve placeholders covered by the static fallback table.
+  for (const row of placeholderRows) {
+    const key = typeof row.key === 'string' ? row.key : ''
+    const agentId = typeof row.agent_id === 'string' ? row.agent_id : ''
+    const rawModel = typeof row.model === 'string' ? row.model : ''
+    if (!key || !agentId || !isAgyPlaceholderModel(rawModel)) continue
+    const resolved = resolveAgyModelName({ model: rawModel })
+    if (resolved && !isAgyPlaceholderModel(resolved)) {
+      const normalized = normalizeModel(resolved)
+      if (normalized && !isAgyPlaceholderModel(normalized)) {
+        updateModel.run(normalized, key)
+        affectedAgents.add(agentId)
+        continue
+      }
+    }
+    const sessionId = typeof row.session_id === 'string' ? row.session_id : ''
+    if (sessionId) {
+      pendingNeighbor.push({ key, agentId, sessionId, at: num(row.at as SQLOutputValue) })
+    }
+  }
+
+  // Pass 2: inherit resolved models from neighboring rows in the same session.
+  if (pendingNeighbor.length > 0) {
+    const prevNeighbor = db.prepare(`
+      SELECT model FROM usage
+      WHERE source = 'log' AND agent_id = ? AND session_id = ?
+        AND model != '' AND LOWER(model) NOT LIKE 'model_placeholder_%'
+        AND at <= ?
+      ORDER BY at DESC, key DESC
+      LIMIT 1
+    `)
+    const nextNeighbor = db.prepare(`
+      SELECT model FROM usage
+      WHERE source = 'log' AND agent_id = ? AND session_id = ?
+        AND model != '' AND LOWER(model) NOT LIKE 'model_placeholder_%'
+        AND at > ?
+      ORDER BY at ASC, key ASC
+      LIMIT 1
+    `)
+    for (const item of pendingNeighbor) {
+      const match =
+        (prevNeighbor.get(item.agentId, item.sessionId, item.at) as
+          { model?: unknown } | undefined) ??
+        (nextNeighbor.get(item.agentId, item.sessionId, item.at) as { model?: unknown } | undefined)
+      const model = typeof match?.model === 'string' ? match.model : ''
+      if (model && !isAgyPlaceholderModel(model)) {
+        updateModel.run(model, item.key)
+        affectedAgents.add(item.agentId)
+      }
+    }
+  }
+
+  if (affectedAgents.size > 0) {
+    const deleteAgentBuckets = db.prepare(
+      "DELETE FROM buckets WHERE source = 'log' AND agent_id = ?",
+    )
+    const rebuildAgentBuckets = db.prepare(`
+      INSERT INTO buckets (quarter, source, agent_id, model, project, reported, rows, input,
+        output, reasoning, cache_read, cache_write, cache_write_1h, turns, images, image_bytes,
+        cost)
+      SELECT
+        CASE WHEN at >= 0 THEN CAST(at / ${QUARTER_MS} AS INTEGER)
+             ELSE CAST((at - ${QUARTER_MS - 1}) / ${QUARTER_MS} AS INTEGER) END,
+        source,
+        agent_id,
+        model,
+        COALESCE(project, ''),
+        CASE WHEN cost IS NULL THEN 0 ELSE 1 END,
+        COUNT(*),
+        SUM(input),
+        SUM(output),
+        COALESCE(SUM(reasoning), 0),
+        SUM(cache_read),
+        SUM(cache_write),
+        SUM(cache_write_1h),
+        SUM(turn),
+        SUM(images),
+        SUM(image_bytes),
+        COALESCE(SUM(cost), 0)
+      FROM usage
+      WHERE source = 'log' AND agent_id = ?
+      GROUP BY
+        CASE WHEN at >= 0 THEN CAST(at / ${QUARTER_MS} AS INTEGER)
+             ELSE CAST((at - ${QUARTER_MS - 1}) / ${QUARTER_MS} AS INTEGER) END,
+        source,
+        agent_id,
+        model,
+        COALESCE(project, ''),
+        CASE WHEN cost IS NULL THEN 0 ELSE 1 END
+    `)
+    for (const agentId of affectedAgents) {
+      deleteAgentBuckets.run(agentId)
+      rebuildAgentBuckets.run(agentId)
+    }
+  }
+
+  // Reset Antigravity cursors so still-present conversation DBs re-scan with validated matching.
+  db.exec("DELETE FROM cursors WHERE agent_id = 'antigravity' OR agent_id LIKE 'antigravity~%'")
+}
+
 /** The price list the queries join, in a temporary table of this connection. */
 function fillPrices(db: DatabaseSync): void {
   db.exec(`CREATE TEMP TABLE IF NOT EXISTS prices (
@@ -228,6 +358,14 @@ export interface DbSession extends TokenParts {
   project: string | null
   /** When its latest counted request in the range was made, in ms. */
   lastAt: number
+}
+
+/** Optional drill-down filters applied by `UsageDb.summary`. */
+export interface DbSummaryFilter {
+  /** Exact model id, or '' for rows without a model. */
+  model?: string
+  /** Raw `buckets.project` values to include ('' stands for no project). */
+  projects?: readonly string[]
 }
 
 /** What one agent's rows from one source hold, for Settings and the page's first day. */
@@ -311,6 +449,11 @@ const SUMS = `
   SUM(CASE WHEN ${PRICED} THEN b.cache_read * (${INPUT_PRICE} - ${READ_PRICE}) ELSE 0 END)
     AS cache_saved`
 
+const FILTER_WHERE = `
+  WHERE b.quarter >= ? AND b.quarter < ?
+    AND (? IS NULL OR b.model = ?)
+    AND (? IS NULL OR b.project IN (SELECT value FROM json_each(?)))`
+
 function prepareAll(db: DatabaseSync) {
   const sql = (text: string): StatementSync => db.prepare(text)
   const cursor = sql('SELECT * FROM cursors WHERE id = ?')
@@ -364,20 +507,38 @@ function prepareAll(db: DatabaseSync) {
       SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY b.quarter, b.agent_id, b.source, b.model`),
+    filteredDayBuckets: sql(`
+      SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
+      ${FILTER_WHERE}
+      GROUP BY b.quarter, b.agent_id, b.source, b.model`),
     // The local hour each bucket began in: its quarter moved by the offset, in quarters.
     clockBuckets: sql(`
       SELECT ((b.quarter + CAST(? AS INTEGER)) % ${QUARTERS_A_DAY}) / 4 AS hour, b.agent_id, b.source, ${SUMS}
       FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY hour, b.agent_id, b.source`),
+    filteredClockBuckets: sql(`
+      SELECT ((b.quarter + CAST(? AS INTEGER)) % ${QUARTERS_A_DAY}) / 4 AS hour, b.agent_id, b.source, ${SUMS}
+      FROM buckets b ${PRICE_JOIN}
+      ${FILTER_WHERE}
+      GROUP BY hour, b.agent_id, b.source`),
     modelBuckets: sql(`
       SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
+      GROUP BY b.agent_id, b.source, b.model`),
+    filteredModelBuckets: sql(`
+      SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
+      ${FILTER_WHERE}
       GROUP BY b.agent_id, b.source, b.model`),
     projectBuckets: sql(`
       SELECT b.agent_id, b.source, b.project, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
       GROUP BY b.agent_id, b.source, b.project, b.model`),
+    filteredProjectBuckets: sql(`
+      SELECT b.agent_id, b.source, b.project, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
+      ${FILTER_WHERE}
+      GROUP BY b.agent_id, b.source, b.project, b.model`),
+    distinctProjects: sql('SELECT DISTINCT project FROM buckets'),
     totals: sql(`
       SELECT b.agent_id, b.source, b.model, ${SUMS} FROM buckets b ${PRICE_JOIN}
       WHERE b.quarter >= ? AND b.quarter < ?
@@ -391,6 +552,19 @@ function prepareAll(db: DatabaseSync) {
           output, COALESCE(reasoning, 0) AS reasoning, cache_read, cache_write, cache_write_1h,
           images, image_bytes, cost IS NOT NULL AS reported, COALESCE(cost, 0) AS cost
         FROM usage WHERE at >= ? AND at < ? AND session_id IS NOT NULL AND session_id != ''
+      ) AS b ${PRICE_JOIN}
+      GROUP BY b.agent_id, b.source, b.session_id`),
+    // Huli: the ranked sessions under the drill-down filters, as `FILTER_WHERE` reads the buckets.
+    filteredSessionSums: sql(`
+      SELECT b.agent_id, b.source, b.session_id, MAX(b.project) AS project, MAX(b.at) AS last_at,
+        ${SUMS}
+      FROM (
+        SELECT agent_id, source, session_id, project, at, model, 1 AS rows, turn AS turns, input,
+          output, COALESCE(reasoning, 0) AS reasoning, cache_read, cache_write, cache_write_1h,
+          images, image_bytes, cost IS NOT NULL AS reported, COALESCE(cost, 0) AS cost
+        FROM usage WHERE at >= ? AND at < ? AND session_id IS NOT NULL AND session_id != ''
+          AND (? IS NULL OR model = ?)
+          AND (? IS NULL OR COALESCE(project, '') IN (SELECT value FROM json_each(?)))
       ) AS b ${PRICE_JOIN}
       GROUP BY b.agent_id, b.source, b.session_id`),
     stats: sql(`
@@ -487,10 +661,12 @@ export class UsageDb {
       if (from === 1) db.exec(UPGRADE_1)
       if (from <= 2) db.exec(UPGRADE_2)
       // Huli: Kite's version 4 is the image columns, so Kettu's version 3 to 4 (the reported cost)
-      // is Kite's 4 to 5. The image columns go first, as the rebuilt buckets keep them; each adds
-      // only what is missing.
-      if (from <= 4) addImageColumns(db)
+      // is Kite's 4 to 5 and its 4 to 5 (Antigravity's placeholder models) Kite's 5 to 6. The
+      // image columns go first, as the rebuilt buckets keep them; each adds only what is missing,
+      // so a Kettu file of version 4 or 5 (cost, no images) upgrades too.
+      if (from <= 5) addImageColumns(db)
       if (from <= 4 && !hasColumn('usage', 'cost')) db.exec(UPGRADE_4)
+      if (from <= 5) upgradeToV5(db)
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     })
   }
@@ -653,6 +829,11 @@ export class UsageDb {
     }, null)
   }
 
+  /** Distinct raw project paths stored in buckets ('' stands for no project). */
+  projects(): string[] {
+    return this.guard((sql) => sql.distinctProjects.all().map((row) => String(row.project)), [])
+  }
+
   /**
    * Sums per period and agent over `dayStarts`, local days or a day's hours (n periods take n + 1
    * ascending boundaries, each on a quarter hour), per model and per project over [from, to), and
@@ -664,16 +845,64 @@ export class UsageDb {
     to: number,
     sources: SourceMap,
     clock?: ClockRequest,
+    filter?: DbSummaryFilter,
   ): DbSummary {
     return this.guard(
       (sql) => {
+        if (filter?.projects !== undefined && filter.projects.length === 0) {
+          return {
+            days: [],
+            clock: [],
+            models: [],
+            projects: [],
+            sessions: [],
+            pricesAsOf: PRICES.asOf,
+          }
+        }
+        const filtered =
+          filter !== undefined && (filter.model !== undefined || filter.projects !== undefined)
+        const modelParam = filter?.model ?? null
+        const projectsFlag = filter?.projects !== undefined ? 1 : null
+        const projectsJson = filter?.projects !== undefined ? JSON.stringify(filter.projects) : null
+        const queryDays = (a: number, b: number) =>
+          filtered
+            ? sql.filteredDayBuckets.all(a, b, modelParam, modelParam, projectsFlag, projectsJson)
+            : sql.dayBuckets.all(a, b)
+        const queryModels = (a: number, b: number) =>
+          filtered
+            ? sql.filteredModelBuckets.all(a, b, modelParam, modelParam, projectsFlag, projectsJson)
+            : sql.modelBuckets.all(a, b)
+        const queryProjects = (a: number, b: number) =>
+          filtered
+            ? sql.filteredProjectBuckets.all(
+                a,
+                b,
+                modelParam,
+                modelParam,
+                projectsFlag,
+                projectsJson,
+              )
+            : sql.projectBuckets.all(a, b)
+        const queryClock = (offsetQuarters: number, a: number, b: number) =>
+          filtered
+            ? sql.filteredClockBuckets.all(
+                offsetQuarters,
+                a,
+                b,
+                modelParam,
+                modelParam,
+                projectsFlag,
+                projectsJson,
+              )
+            : sql.clockBuckets.all(offsetQuarters, a, b)
+
         const counts = (row: Row): boolean =>
           sources[String(row.agent_id) as AgentId] === String(row.source)
         const days = new Map<string, DayUsage>()
         if (dayStarts.length > 1) {
           const quarters = dayStarts.map(quarterOf)
           let day = 0
-          const rows = sql.dayBuckets.all(quarters[0]!, quarters[quarters.length - 1]!)
+          const rows = queryDays(quarters[0]!, quarters[quarters.length - 1]!)
           // Rows come grouped, not ordered; sorting keeps the walk over the days forward only.
           rows.sort((a, b) => num(a.quarter) - num(b.quarter))
           for (const row of rows) {
@@ -687,8 +916,7 @@ export class UsageDb {
             else days.set(key, { day, agentId, ...parts(row) })
           }
         }
-        const models = sql.modelBuckets
-          .all(quarterOf(from), quarterOf(to))
+        const models = queryModels(quarterOf(from), quarterOf(to))
           .filter(counts)
           .map((row) => ({
             agentId: String(row.agent_id) as AgentId,
@@ -696,7 +924,7 @@ export class UsageDb {
             ...parts(row),
           }))
         const projects = new Map<string, Omit<DbSummary['projects'][number], 'scratch'>>()
-        for (const row of sql.projectBuckets.all(quarterOf(from), quarterOf(to)).filter(counts)) {
+        for (const row of queryProjects(quarterOf(from), quarterOf(to)).filter(counts)) {
           const agentId = String(row.agent_id) as AgentId
           const project = row.project === '' ? null : String(row.project)
           const key = `${agentId}\n${project ?? ''}`
@@ -712,7 +940,7 @@ export class UsageDb {
             const a = Math.max(quarterOf(clock.from), quarterOf(zone.from))
             const b = Math.min(end, next ? quarterOf(next.from) : end)
             if (a >= b) return
-            for (const row of sql.clockBuckets.all(zone.offset / 15, a, b)) {
+            for (const row of queryClock(zone.offset / 15, a, b)) {
               if (!counts(row)) continue
               const hour = num(row.hour)
               const agentId = String(row.agent_id) as AgentId
@@ -723,8 +951,18 @@ export class UsageDb {
             }
           })
         }
-        const sessions = sql.sessionSums
-          .all(quarterOf(from) * QUARTER_MS, quarterOf(to) * QUARTER_MS)
+        const sessionRange = [quarterOf(from) * QUARTER_MS, quarterOf(to) * QUARTER_MS] as const
+        const sessions = (
+          filtered
+            ? sql.filteredSessionSums.all(
+                ...sessionRange,
+                modelParam,
+                modelParam,
+                projectsFlag,
+                projectsJson,
+              )
+            : sql.sessionSums.all(...sessionRange)
+        )
           .filter(counts)
           .map((row) => ({
             agentId: String(row.agent_id) as AgentId,

@@ -115,7 +115,8 @@ export class ToolFailure extends Error {
       | 'timeout'
       | 'navigation_failed'
       | 'no_page'
-      | 'invalid',
+      | 'invalid'
+      | 'unavailable',
     message: string,
   ) {
     super(message)
@@ -289,6 +290,10 @@ interface NetworkRequest {
   wallTime: number | null
   timing: ResourceTiming | null
   fromCache: boolean
+  loaderId: string | null
+  frameId: string | null
+  /** True once a main-frame commit claimed this pre-commit request for its navigation. */
+  claimed: boolean
 }
 
 /**
@@ -353,6 +358,8 @@ interface PageState {
   attaching: boolean
   /** Huli: the frame target each element object of such a frame belongs to. */
   objects: Map<string, string>
+  /** Committed main-frame loader ids mapped to the navigation generation they belonged to. */
+  committedLoaders: Map<string, number>
 }
 
 /** Huli: a frame of another site, which Chromium runs in a process of its own. */
@@ -629,6 +636,7 @@ export class BrowserCdp {
       nextSlot: 0,
       attaching: false,
       objects: new Map(),
+      committedLoaders: new Map(),
     }
     this.pages.set(tabId, page)
     if (page.agentUsed) void this.syncRoutes(page)
@@ -670,10 +678,17 @@ export class BrowserCdp {
     ]) {
       void contents.debugger.sendCommand(method).catch(() => {})
     }
+    const navAtStart = page.nav
     void contents.debugger
       .sendCommand('Page.getFrameTree')
-      .then((tree: { frameTree?: { frame?: { id?: string } } }) => {
-        page.frameId = tree.frameTree?.frame?.id ?? null
+      .then((tree: { frameTree?: { frame?: { id?: string; loaderId?: string } } }) => {
+        const frame = tree.frameTree?.frame
+        const frameId = nonEmptyString(frame?.id)
+        if (page.frameId === null && frameId !== null) page.frameId = frameId
+        const loaderId = nonEmptyString(frame?.loaderId)
+        if (page.nav === navAtStart && loaderId !== null && !page.committedLoaders.has(loaderId)) {
+          this.rememberLoader(page, loaderId, navAtStart)
+        }
         return tree
       })
       .catch(() => {})
@@ -1256,9 +1271,14 @@ export class BrowserCdp {
         const request = (params.request ?? {}) as Record<string, unknown>
         const id = String(params.requestId ?? '')
         if (!id) break
+        const loaderId = nonEmptyString(params.loaderId)
+        const frameId = nonEmptyString(params.frameId)
+        const redirect =
+          params.redirectResponse && typeof params.redirectResponse === 'object'
+            ? (params.redirectResponse as Record<string, unknown>)
+            : null
         page.inFlight.add(id)
         const existing = page.requestsById.get(id)
-        const redirect = params.redirectResponse as Record<string, unknown> | undefined
         if (existing) {
           // A redirect goes on under the same id, to the address it was sent to.
           if (redirect) {
@@ -1266,6 +1286,10 @@ export class BrowserCdp {
             existing.url = String(request.url ?? existing.url)
             existing.method = String(request.method ?? existing.method)
             existing.requestHeaders = objectOf(request.headers)
+            // Kettu: a hop keeps to its navigation's loader, so since_navigation finds it.
+            existing.loaderId = loaderId ?? existing.loaderId
+            existing.frameId = frameId ?? existing.frameId
+            if (!existing.claimed) existing.nav = this.requestNav(page, existing.loaderId)
           }
           break
         }
@@ -1276,7 +1300,10 @@ export class BrowserCdp {
           status: null,
           type: String(params.type ?? ''),
           size: null,
-          nav: page.nav,
+          nav: this.requestNav(page, loaderId),
+          loaderId,
+          frameId,
+          claimed: false,
           statusText: '',
           mimeType: '',
           requestHeaders: objectOf(request.headers),
@@ -1342,7 +1369,11 @@ export class BrowserCdp {
             response.fromServiceWorker === true ||
             response.fromPrefetchCache === true
         }
-        if (entry?.type === 'Document' && page.status === null) {
+        if (
+          entry?.type === 'Document' &&
+          page.status === null &&
+          this.isMainFrame(page, params.frameId ?? entry.frameId ?? undefined)
+        ) {
           page.status = Number(response.status ?? 0) || null
         }
         break
@@ -1390,12 +1421,30 @@ export class BrowserCdp {
       case 'Page.frameNavigated': {
         const frame = (params.frame ?? {}) as Record<string, unknown>
         if (frame.parentId !== undefined) break
-        if (typeof frame.id === 'string') page.frameId = frame.id
+        const frameId = nonEmptyString(frame.id)
+        if (frameId !== null) page.frameId = frameId
+        const loaderId = nonEmptyString(frame.loaderId)
+        const prevNav = page.nav
         page.nav += 1
         page.snapshot = null
         page.refs = new RefRegistry()
-        page.status = null
         page.chooser = null
+        // Pre-commit navigation requests (main document, redirects, preloads) arrive before
+        // Page.frameNavigated increments page.nav; re-tag them so since_navigation includes them.
+        const restoredLoader =
+          params.type === 'BackForwardCacheRestore' ||
+          (loaderId !== null && (page.committedLoaders.get(loaderId) ?? prevNav) < prevNav)
+        const claimedStatus = restoredLoader
+          ? null
+          : this.claimNavigationRequests(
+              page,
+              prevNav,
+              frameId,
+              loaderId,
+              nonEmptyString(frame.url),
+            )
+        if (loaderId !== null) this.rememberLoader(page, loaderId, page.nav)
+        page.status = claimedStatus
         break
       }
       case 'Fetch.requestPaused':
@@ -1422,6 +1471,73 @@ export class BrowserCdp {
       default:
         break
     }
+  }
+
+  private requestNav(page: PageState, loaderId: string | null): number {
+    if (loaderId !== null) {
+      const committed = page.committedLoaders.get(loaderId)
+      if (committed !== undefined) return committed
+    }
+    return page.nav
+  }
+
+  private rememberLoader(page: PageState, loaderId: string, nav: number): void {
+    page.committedLoaders.delete(loaderId)
+    page.committedLoaders.set(loaderId, nav)
+    while (page.committedLoaders.size > MAX_REQUESTS) {
+      const oldest = page.committedLoaders.keys().next().value
+      if (oldest === undefined) break
+      page.committedLoaders.delete(oldest)
+    }
+  }
+
+  private claimNavigationRequests(
+    page: PageState,
+    prevNav: number,
+    frameId: string | null,
+    loaderId: string | null,
+    frameUrl: string | null,
+  ): number | null {
+    let matched = false
+    let documentStatus: number | null = null
+    if (loaderId !== null) {
+      for (const entry of page.requests) {
+        if (entry.loaderId !== loaderId) continue
+        entry.nav = page.nav
+        entry.claimed = true
+        matched = true
+        if (entry.type === 'Document') documentStatus = entry.status
+      }
+      if (matched) return documentStatus
+    }
+    // Fallback when loaderId is omitted: claim the most recent unclaimed main-frame Document
+    // request chain from the preceding navigation generation.
+    const expectedUrl = frameUrl === null ? null : stripFragment(frameUrl)
+    let matchedId: string | null = null
+    for (let i = page.requests.length - 1; i >= 0; i -= 1) {
+      const entry = page.requests[i]!
+      if (entry.loaderId !== null || entry.claimed || entry.nav !== prevNav) continue
+      if (entry.type !== 'Document') continue
+      if (frameId !== null && entry.frameId !== null && entry.frameId !== frameId) continue
+      if (expectedUrl !== null && stripFragment(entry.url) !== expectedUrl) continue
+      matchedId = entry.id
+      break
+    }
+    if (matchedId === null) return null
+    for (const entry of page.requests) {
+      if (
+        entry.id !== matchedId ||
+        entry.loaderId !== null ||
+        entry.claimed ||
+        entry.nav !== prevNav
+      ) {
+        continue
+      }
+      entry.nav = page.nav
+      entry.claimed = true
+      if (entry.type === 'Document') documentStatus = entry.status
+    }
+    return documentStatus
   }
 
   private isMainFrame(page: PageState, frameId: unknown): boolean {
@@ -1654,8 +1770,14 @@ export class BrowserCdp {
       outcome = await this.deps.load(sessionId, url)
     } catch (error) {
       const failed = failure(error)
-      // A site the user refused keeps its own code; anything else is the page failing to load.
-      if (failed.code === 'navigation_failed' || failed.code === 'not_allowed') throw failed
+      // A refused site or an unavailable browser keeps its own code; anything else is a load failure.
+      if (
+        failed.code === 'navigation_failed' ||
+        failed.code === 'not_allowed' ||
+        failed.code === 'unavailable'
+      ) {
+        throw failed
+      }
       throw new ToolFailure('navigation_failed', failed.message)
     }
     const page = this.pageOf(sessionId)
@@ -3224,4 +3346,13 @@ function clickButton(value: unknown): string {
 
 function buttonMask(button: string): number {
   return button === 'right' ? 2 : button === 'middle' ? 4 : 1
+}
+
+function nonEmptyString(value: unknown): string | null {
+  return typeof value === 'string' && value !== '' ? value : null
+}
+
+function stripFragment(url: string): string {
+  const hash = url.indexOf('#')
+  return hash === -1 ? url : url.slice(0, hash)
 }

@@ -22,30 +22,52 @@ import type {
 } from './agent-sync'
 import type { AgentResetCategory, AgentResetPreview, AgentResetResult } from './agent-reset'
 import type { CompactUnit } from './auto-compact'
+import type {
+  AutoFixRetryParams,
+  AutoFixSnapshotParams,
+  AutoFixToggleParams,
+  AutoFixWatch,
+} from './autofix'
 import type { DeviceAccessDecision } from './device-agent'
+import type { SshAccessLease, SshLeaseDurationMinutes, SshTestResult } from './ssh-vault'
 import type { GenUiState } from './genui'
 import type { ArtifactChanges } from './artifact-changes'
+import type { OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
-import type { ArtifactContent, ArtifactSession, ArtifactSummary, VersionSummary } from './artifacts'
+import type {
+  ArtifactContent,
+  ArtifactSession,
+  ArtifactSummary,
+  ArtifactWritingPlace,
+  VersionSummary,
+} from './artifacts'
 import type { CommentAnchor, CommentThread } from './artifact-comments'
 import type { CanvasEvent, CanvasState } from './artifact-canvas'
 import type { CanvasOp } from './canvas-doc'
 import type { ParamValue } from './artifact-params'
+import type { ArtifactPosition } from './artifact-positions'
 import type { PreviewStyle } from './artifact-runtime/page-messages'
 import type { ArtifactExportFormat, ArtifactTypeInfo } from './artifact-types'
+import type { SheetResults } from './artifact-sheet'
 import type {
   BotAvatarMimeType,
   BotChannelBinding,
   BotChannelConfig,
   BotChannelView,
   BotChanges,
+  BotCheckFolderResult,
   BotDraft,
+  BotGrantLevel,
+  BotHostProjectMode,
   BotHostTarget,
   BotList,
+  BotMoveBundle,
   BotPairingCode,
   BotRequest,
   BotSessionRef,
+  BotTargetAccessDecision,
   BotView,
+  BotWebhookInput,
   BotWorkspaceFileContent,
   BotWorkspaceList,
 } from './bots'
@@ -80,10 +102,22 @@ import type {
   FolderList,
 } from './files'
 import type { ArtifactContentFile, BackgroundWork } from './host-control'
+import type {
+  RemoteAgentCatalog,
+  RemoteDispatchParams,
+  RemoteDispatchResult,
+  RemoteHistoryTurn,
+  RemoteSessionInspect,
+  RemoteStarterRef,
+  RemoteToolDelivery,
+  RemoteToolStopResult,
+} from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
 import type { IdleReleaseState } from './idle-release'
+import type { WorkflowPermissionMode } from './permission-modes'
 import type { ProjectIcon } from './project-icon'
 export type { ProjectIcon, ProjectIconColor, ProjectIconName } from './project-icon'
+export type { SessionInterrupted, SessionInterruptedReason } from './thread'
 import type {
   AgentHistoryPage,
   HistoryCopyOutcome,
@@ -134,7 +168,12 @@ import type {
   CommunityListing,
   CommunityWorkflow,
 } from './market-community'
-import type { PluginLinkResult, PluginMentionResult, PluginRefSource } from './plugin-refs'
+import type {
+  PluginLinkResult,
+  PluginMentionResult,
+  PluginRefSource,
+  WebLinkPreviewResult,
+} from './plugin-refs'
 import type {
   PluginViewActionInput,
   PluginViewActionResult,
@@ -178,6 +217,7 @@ import type {
   PullRequest,
   PullRequestStackLookup,
   PullRequestState,
+  PushTag,
   ProjectWorktreeSettings,
   ReferenceLookup,
   ProjectRepositorySource,
@@ -227,6 +267,8 @@ import type {
   ApprovedWorkflow,
   SessionTaskRef,
   WorkflowAddSource,
+  WorkflowSaveParams,
+  WorkflowSaveResult,
   WireWorkflowEntry,
   WorkflowSettings,
   WorkflowSettingsChange,
@@ -268,7 +310,9 @@ import type {
   RemoteDelegationPhase,
   FormValues,
   KnownThread,
+  FromSession,
   MarketPublishAsk,
+  SessionInterrupted,
   SessionSnapshot,
   SessionStatus,
   SessionUsage,
@@ -276,6 +320,7 @@ import type {
   CommandOrigin,
   StopReason,
   ThreadEntry,
+  ToolEntry,
   ToolKind,
   UserContent,
   WorkflowAgentDetail,
@@ -470,6 +515,10 @@ export interface OutlineEntry {
   entryId: string
   text: string
   title: string | null
+  /** The message's text as far as the outline reads it, which its filter matches; older hosts leave it out. */
+  body?: string
+  /** When it was sent; absent for messages stored without a time and from older hosts. */
+  at?: number
 }
 
 export interface OutlineTitle {
@@ -494,6 +543,8 @@ export interface SessionFindMatch {
   pos: number
   entryId: string
   role: 'user' | 'agent'
+  /** How many matching occurrences appear in this message; absent from older hosts. */
+  occurrences?: number
 }
 
 /** The search index is still being built: sessions done of those it started with. */
@@ -651,7 +702,7 @@ export type InstallNeed =
   // `minimum` is the harness's own, such as 22.19.0; `found` the version on PATH.
   | { kind: 'node'; minimum: string | null; found: string | null; ok: boolean }
   | { kind: 'npm'; ok: boolean }
-  | { kind: 'uv'; ok: boolean }
+  | { kind: 'uv'; minimum?: string | null; found?: string | null; ok: boolean }
 
 /** What one way of installing a harness brings, which the install window shows before it runs. */
 export interface InstallDetails {
@@ -688,6 +739,39 @@ export interface InstallOffer {
   routes: InstallRoute[]
   /** The vendor's install page; absent when it has none, and on older hosts. */
   guide?: string
+}
+
+/** Probe summary of an existing folder chosen for an isolated Google Antigravity account. */
+export interface AgyFolderProbe {
+  hasToken: boolean
+  usable: boolean
+  email: string | null
+  hasConfig: boolean
+  hasSessions: boolean
+}
+
+/** Read-only probe of this computer's system keyring for a snapshotable Antigravity sign-in. */
+export interface AgyKeychainProbe {
+  available: boolean
+  email: string | null
+}
+
+/** Source used to import OAuth credentials into an isolated Antigravity agent folder. */
+export type AgyTokenImportSource = { kind: 'keychain' } | { kind: 'file'; content: string }
+
+/** Isolation status and fallback terminal commands for a Google Antigravity agent. */
+export interface AgyIsolationInfo {
+  mode: 'file' | 'keychain'
+  supported: boolean
+  minVersion: string
+  sharedConfig: boolean
+  tokenPresent: boolean
+  terminalCommand: string | null
+  loginCommands: {
+    posix: string
+    powershell: string
+    cmd: string
+  }
 }
 
 export interface AgentStatus {
@@ -759,8 +843,12 @@ export interface AgentStatus {
   /** Huli: `balances` are an earlier run's, not read again since. */
   balancesStale?: true
   limitsReason?: LimitsReason
+  /** Legacy flag sent by older hosts when per-agent Antigravity plan-limit reading was turned off. */
+  limitsOff?: boolean
   /** Its sign-in and session history are shared with the vendor's own apps (Antigravity). */
   sharesSignIn?: boolean
+  /** Antigravity account isolation state and fallback CLI commands; absent for other harnesses. */
+  isolation?: AgyIsolationInfo
   /**
    * Huli: deleting a session deletes it from the agent's own history too, through the agent or by
    * removing what it keeps on disk. Absent on older hosts.
@@ -1076,6 +1164,7 @@ export type McpToolGroup =
   | 'routines'
   | 'mcp'
   | 'bots'
+  | 'ssh'
   | 'plugins'
 
 export interface McpToolSummary {
@@ -1181,6 +1270,33 @@ export interface NodeRuntimeInfo {
   task: NodeTask | null
 }
 
+/** How a project or No project group orders its top-level sessions and tasks. */
+export const SESSION_SORT_MODES = ['activity', 'created', 'name', 'custom'] as const
+export type SessionSortMode = (typeof SESSION_SORT_MODES)[number]
+
+/** How the sidebar's Pinned group orders its pinned sessions and tasks. */
+export const PINNED_SESSION_SORT_MODES = ['pin', ...SESSION_SORT_MODES] as const
+export type PinnedSessionSortMode = (typeof PINNED_SESSION_SORT_MODES)[number]
+
+/** Maximum number of row IDs kept in a single custom session order list. */
+export const MAX_SESSION_ORDER = 5000
+
+/** Maximum number of pinned folder keys kept in the custom pinned project order list. */
+export const MAX_PINNED_PROJECT_ORDER = 500
+
+/** Key representing the local host's No project group in `pinnedProjectOrder`. */
+export const PINNED_NO_PROJECT_KEY = 'no-project'
+
+export function isSessionSortMode(value: unknown): value is SessionSortMode {
+  return typeof value === 'string' && (SESSION_SORT_MODES as readonly string[]).includes(value)
+}
+
+export function isPinnedSessionSortMode(value: unknown): value is PinnedSessionSortMode {
+  return (
+    typeof value === 'string' && (PINNED_SESSION_SORT_MODES as readonly string[]).includes(value)
+  )
+}
+
 export interface Project {
   path: string
   name: string
@@ -1211,8 +1327,11 @@ export interface Project {
   // Huli: further folders its sessions work in beside its own, such as a frontend and a backend
   // repository, in the order they were added; absent on hosts older than them.
   folders?: ProjectFolder[]
-  // Huli: the user's order of its sidebar group's rows by id (shared/session-order.ts); null while
-  // they go by latest activity, absent on hosts older than it, which cannot keep one.
+  /** How this project's sessions and tasks are ordered; absent on hosts that lack session sorting. */
+  sessionSort?: SessionSortMode
+  // Ordered row ids (sessions and tasks) kept for the `custom` sort, absent until custom-ordered.
+  // Huli: also the user's order of its sidebar group's rows by id (shared/session-order.ts) that
+  // `projects.orderSessions` keeps; null while they go by latest activity.
   sessionOrder?: string[] | null
   /**
    * The project folder, the repositories found inside it and the added folders, each once; the
@@ -1244,11 +1363,58 @@ export interface ProjectRepository {
   missing?: true
 }
 
+/** Progress snapshot emitted while an on-demand deep repository scan runs for a project. */
+export interface ProjectDeepScanProgress {
+  path: string
+  scanId: string
+  scannedDirs: number
+  maxDirs: number
+  foundCount: number
+  currentDepth: number
+  maxDepth: number
+  done?: boolean
+}
+
+/** Summary returned when an on-demand deep repository scan finishes or is cancelled. */
+export interface ProjectDeepScanResult {
+  project: Project
+  scannedDirs: number
+  maxDirs: number
+  maxDepth: number
+  /** Absolute paths of newly remembered repositories added by this scan. */
+  added: string[]
+  /** Total valid repositories discovered within the scan bounds. */
+  foundCount: number
+  truncated: boolean
+  cancelled: boolean
+}
+
+/** Summary returned when a user manually chooses a Git repository folder inside a project. */
+export interface ProjectAddRepositoryResult {
+  project: Project
+  /** Canonical absolute path of the selected repository root. */
+  repositoryPath: string
+  /** True when the repository was already known in the project's repository list. */
+  alreadyPresent: boolean
+}
+
 /** The sidebar's No project group, which holds the sessions started without a project. */
 export interface NoProject {
   pinnedAt: number | null
-  // Huli: the user's order of its rows, as a project's `sessionOrder`.
+  // Huli: the user's order of its rows, as a project's `sessionOrder`; the ids kept for the No
+  // project group's `custom` sort.
   sessionOrder?: string[] | null
+  /** How the No project group's sessions are ordered; absent on older hosts. */
+  sessionSort?: SessionSortMode
+  /** How the Pinned group's sessions and tasks are ordered; absent on older hosts. */
+  pinnedSessionSort?: PinnedSessionSortMode
+  /** Ordered row IDs kept for the Pinned group's `custom` sort. */
+  pinnedSessionOrder?: string[]
+  /**
+   * Ordered pinned folder keys (project paths or No project keys) once the user reorders the
+   * Pinned group; null until reordered, absent on older hosts that cannot reorder pinned projects.
+   */
+  pinnedProjectOrder?: string[] | null
 }
 
 /** Huli: a further folder of a project, which its sessions' agents may read and change too. */
@@ -1389,6 +1555,7 @@ export interface SessionSummary {
   branch: string | null // the branch checked out when its last turn ended
   pr: { number: number; state: PullRequestState; url: string } | null
   prs?: SessionPullRequest[] // opened in it, then its branch's; absent from older hosts
+  dismissedReferences?: string[] // GitHub PR/issue/stack URLs manually detached from this session
   cache: PromptCache | null // the main thread's prompt cache as its last turn or request left it
   model: string | null // the model option then, for an estimate of the cache's lifetime
   // Huli: the API provider profile it runs with, by id among its agent's; null or absent for the
@@ -1460,16 +1627,22 @@ export interface SessionSummary {
   phase?: TurnPhase['phase'] | null
   // How its last turn ended; null while a turn runs and before any ended; absent from older hosts
   lastTurn?: LastTurn | null
-  // What runs on after its turn ended; null while a turn runs or nothing does; absent from older
-  // hosts
+  // Background work currently running for this session (between turns and during active turns);
+  // null when nothing runs in the background; absent from older hosts
   stillRunning?: StillRunning | null
+  // Set on a Bot's session between turns while sub-sessions it started, its subagents or reports
+  // owed to it still run, so its work is not done yet; absent otherwise and from older hosts
+  workPending?: true
+  // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
+  // cleared or on older hosts
+  interrupted?: SessionInterrupted | null
 }
 
 /**
- * What a session's agent still runs between turns, by its own reports: the background tasks the
- * session board lists and the subagents at work. Agents that list no tasks count subagents alone,
- * or mark `unnamed` when waiting on background work without listed commands or sub-agents (such
- * as scheduled timers).
+ * What a session's agent currently runs in the background, by its own reports: the background
+ * tasks the session board lists and the subagents at work. Agents that list no tasks count
+ * subagents alone, or mark `unnamed` when idle-waiting on background work without listed commands
+ * or sub-agents (such as scheduled timers).
  */
 export interface StillRunning {
   /** Background tasks at work other than workflows: commands, monitors and the like. */
@@ -1516,6 +1689,14 @@ export interface LastTurn {
   reason: StopReason | 'failed' | 'limit'
   /** When it ended, in ms since the epoch. */
   endedAt: number
+  /** How long the turn worked, in ms, when known. */
+  workedMs?: number
+  /** Count of files modified during the turn, when known. */
+  changedFiles?: number
+  /** Plain one-line reply summary for completed turns, when available. */
+  summary?: string
+  /** Process exit code extracted from a failed turn, when known. */
+  exitCode?: number
   /** The error's first line, for `failed` and `limit`. */
   error?: string
   /** The window that stopped it, for `limit`. */
@@ -1806,6 +1987,24 @@ export interface HostContract {
   'agents.authenticate': { params: { agentId: AgentId; methodId: string }; result: void }
   // Stops the agent's sign-in in progress, whose `agents.authenticate` then rejects.
   'agents.cancelSignIn': { params: { agentId: AgentId }; result: void }
+  // Starts `agy acp --login` for an Antigravity agent and returns the Google OAuth URL.
+  'agents.startAgyLogin': { params: { agentId: AgentId }; result: { url: string } }
+  // Submits the authorization code or callback URL to the running `agy acp --login` process.
+  'agents.finishAgyLogin': {
+    params: { agentId: AgentId; code: string }
+    result: { email: string | null }
+  }
+  // Stops an in-progress `agy acp --login` process for this agent.
+  'agents.cancelAgyLogin': { params: { agentId: AgentId }; result: void }
+  // Probes an existing folder for Antigravity tokens, config and sessions before adding it.
+  'agents.probeAgyFolder': { params: { folder: string }; result: AgyFolderProbe }
+  // Read-only probe of this computer's system keyring for a snapshotable Antigravity sign-in.
+  'agents.probeAgyKeychain': { params: void; result: AgyKeychainProbe }
+  // Imports an OAuth token snapshot (from system keyring or token file) into an isolated agent.
+  'agents.importAgyToken': {
+    params: { agentId: AgentId; source: AgyTokenImportSource }
+    result: { email: string | null }
+  }
   'agents.logout': { params: { agentId: AgentId }; result: void }
   'agents.providerAction': { params: AgentProviderAction; result: void }
   'agents.retry': { params: { agentId: AgentId }; result: void }
@@ -2159,6 +2358,19 @@ export interface HostContract {
   }
   // Looks for the project's repositories again now, instead of waiting for a folder to change.
   'projects.rescan': { params: { path: string }; result: Project }
+  // Runs an on-demand bounded deep scan (up to 6 levels / 500 directories) inside the project
+  // folder and persists newly discovered nested repositories on the project.
+  'projects.deepScan': { params: { path: string; scanId?: string }; result: ProjectDeepScanResult }
+  // Cancels an in-flight on-demand deep repository scan for the project.
+  'projects.cancelDeepScan': {
+    params: { path: string; scanId?: string }
+    result: { cancelled: boolean }
+  }
+  // Persists a manually chosen Git repository located inside the project or its added folders.
+  'projects.addRepository': {
+    params: { path: string; repositoryPath: string }
+    result: ProjectAddRepositoryResult
+  }
   'projects.remove': { params: { path: string }; result: void }
   'projects.archive': { params: { path: string }; result: Project }
   'projects.unarchive': { params: { path: string }; result: Project }
@@ -2170,6 +2382,19 @@ export interface HostContract {
   // Huli: the user's order of the project's sidebar rows by id, or of No project's with a null
   // path; null ids go back to latest activity (shared/session-order.ts).
   'projects.orderSessions': { params: { path: string | null; ids: string[] | null }; result: void }
+  // Saves the custom order of pinned projects and No project groups in the sidebar's Pinned group.
+  'projects.setPinnedOrder': { params: { order: string[] }; result: void }
+  // Updates how a project, No project (`path: null`), or the Pinned group (`pinned: true`)
+  // sorts its sessions and tasks, optionally saving a custom row order.
+  'projects.setSessionSort': {
+    params: {
+      path?: string | null
+      pinned?: boolean
+      sort: PinnedSessionSortMode
+      order?: string[]
+    }
+    result: void
+  }
   'projects.noProject': { params: void; result: NoProject }
   // Huli: the project's own choice of the requests the host allows by itself; null keeps the
   // default. The windows' alone: a paired device cannot widen what is allowed without asking.
@@ -2212,6 +2437,9 @@ export interface HostContract {
   // A Windows host's drives that answer now, by their roots (`C:\`), to go up past a drive's root;
   // other systems list none. Older hosts lack it, as their info's `drives` says.
   'paths.drives': { params: void; result: string[] }
+  // Creates a single new folder named `name` directly inside `parent` on the host. Older hosts
+  // lack it, as their info's `mkdir` says.
+  'paths.mkdir': { params: { parent: string; name: string }; result: { path: string } }
   // 省略 `since` 时保持兼容返回全量数组；传入 `since` 时返回增量同步结构（含当前修订号与删除墓碑）。
   // Huli: `epoch`, the run of the host `since` counts in (`SESSION_LIST_EPOCH_FEATURE`): a since of
   // another run reads the whole list, as revisions start again with each run.
@@ -2247,10 +2475,21 @@ export interface HostContract {
       role?: string
       // Optional explicit session title (used by remote Bot work dispatches).
       title?: string
+      // Optional BCP 47 UI language tag of the client sending the first message, used for
+      // auto-generated session titles; older clients omit it and fall back to the host locale.
+      language?: string
       // Optional permission ceiling enforced on the session (e.g. remote Bot work sessions).
       scope?: PermissionScope
+      // Optional owner-only permission preset for Bot work sessions (ignored for non-main sources).
+      permissionMode?: WorkflowPermissionMode | null
       // Optional Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`).
       bot?: BotSessionRef
+      // Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders).
+      registerProject?: boolean
+      // 跨主机创建会话时的来源标注（携带源主机与源会话标题）。
+      from?: FromSession
+      // 跨主机派生来源标识，用于在目标机限制最大跳数为 1，避免跨机环路套娃。
+      remoteStartedBy?: RemoteStarterRef
     }
     result: SessionSummary
   }
@@ -2281,8 +2520,11 @@ export interface HostContract {
   // Bots: persistent coordinators, external channels, and dispatch ledger.
   'bots.list': { params: void; result: BotList }
   'bots.get': { params: { botId: string }; result: BotView }
+  /** Reports which Bot workbench this port currently shows (null when viewing another page). */
+  'bots.show': { params: { botId: string | null }; result: void }
   'bots.create': { params: BotDraft; result: BotView }
   'bots.update': { params: { botId: string; changes: BotChanges }; result: BotView }
+  /** Deletes a Bot along with all of its main and work sessions (`keepSessions` is accepted for legacy clients and ignored). */
   'bots.delete': { params: { botId: string; keepSessions?: boolean }; result: void }
   'bots.setPaused': { params: { botId: string; paused: boolean }; result: BotView }
   'bots.sendMain': {
@@ -2313,6 +2555,12 @@ export interface HostContract {
   }
   'bots.retryPending': { params: { requestId: string }; result: BotRequest }
   'bots.cancelRequest': { params: { requestId: string }; result: BotRequest }
+  // Moves work waiting for its computer to another computer, null for this one.
+  'bots.moveRequest': { params: { requestId: string; hostId: string | null }; result: BotRequest }
+  // Moves a Bot whose work has finished to another home computer.
+  'bots.moveHome': { params: { botId: string; hostId: string }; result: void }
+  // From the computer a Bot moves away from: takes the Bot in here.
+  'bots.moveIn': { params: BotMoveBundle; result: BotView }
   'bots.archiveDone': { params: { botId: string }; result: { archived: number } }
   'bots.answerChange': {
     params: {
@@ -2320,9 +2568,13 @@ export interface HostContract {
       entryId: string
       decision: 'confirm' | 'decline'
       keepSessions?: boolean
+      /** Set when the user edited the proposal on New Bot and created it there. */
+      createdBotId?: string
     }
     result: void
   }
+  /** Marks the named idle Bots dismissed until they work and go idle for 30 days again. */
+  'bots.dismissIdle': { params: { botIds: string[] }; result: { dismissed: number } }
   'bots.uploadAvatar': {
     params: {
       botId: string
@@ -2334,6 +2586,11 @@ export interface HostContract {
   }
   'bots.readAvatar': { params: { botId: string }; result: { dataUrl: string } | null }
   'bots.listTargets': { params: { botId?: string } | void; result: { targets: BotHostTarget[] } }
+  /** Validates a local or remote extra folder path for safety and existence without adding it to sidebar projects. */
+  'bots.checkFolder': {
+    params: { hostId: string | null; path: string }
+    result: BotCheckFolderResult
+  }
   'bots.handoff': {
     params: {
       botId: string
@@ -2345,6 +2602,11 @@ export interface HostContract {
   }
   /** Detaches a single Bot work session and promotes it to a regular user project session. */
   'bots.detachSession': { params: { sessionId: string }; result: { ok: boolean } }
+  /** Stops a Bot work session and copies its full conversation into a new user session in the project. */
+  'bots.copyAsMySession': {
+    params: { sessionId: string }
+    result: { session: SessionSummary; hostId: string | null }
+  }
   /** Lists all installed Bot channel plugins with shared config and live connection status. */
   'bots.channelsList': { params: void; result: BotChannelView[] }
   /** Updates host-level shared config (enabled, defaultBotId, ownerIds, group rules) for a channel plugin. */
@@ -2366,6 +2628,24 @@ export interface HostContract {
   'bots.channelPairStart': {
     params: { channelKey: string }
     result: BotPairingCode
+  }
+  /** Adds a webhook entry; the result holds its secret, which nothing shows again. */
+  'bots.webhookCreate': {
+    params: { botId: string; webhook: BotWebhookInput }
+    result: { bot: BotView; webhookId: string; url: string; secret: string }
+  }
+  'bots.webhookUpdate': {
+    params: { botId: string; webhookId: string; changes: Partial<BotWebhookInput> }
+    result: BotView
+  }
+  /** Makes a new secret for a webhook entry; the old one stops working at once. */
+  'bots.webhookRotate': {
+    params: { botId: string; webhookId: string }
+    result: { bot: BotView; url: string; secret: string }
+  }
+  'bots.webhookRemove': {
+    params: { botId: string; webhookId: string }
+    result: BotView
   }
   /** 列出 Bot 专属工作域（workspace/）下的目录与文件。 */
   'bots.workspaceList': {
@@ -2471,6 +2751,11 @@ export interface HostContract {
     params: { pluginId: string; link: string; url: string }
     result: PluginLinkResult
   }
+  // Automatic Open Graph / meta preview for an ordinary public web link in a reply.
+  'links.preview': {
+    params: { url: string }
+    result: WebLinkPreviewResult
+  }
   // The commands, roles, themes or templates of the plugins that are on, with each one's file.
   'plugins.resources': {
     params: { kind: 'commands' | 'roles' | 'themes' | 'templates' }
@@ -2496,6 +2781,8 @@ export interface HostContract {
   }
   // Unapproved until `workflows.approve` names the hash the user was shown.
   'workflows.add': { params: WorkflowAddSource; result: WireWorkflowEntry }
+  // Creates or updates a user-authored workflow YAML from the editor and optionally approves it.
+  'workflows.save': { params: WorkflowSaveParams; result: WorkflowSaveResult }
   // Reads a GitHub workflow again; a changed file waits for approval again.
   'workflows.update': {
     params: { workflowId: string }
@@ -2524,6 +2811,10 @@ export interface HostContract {
       // The first step's agent and its option values, as the session runs them.
       agentId?: AgentId
       options?: Record<string, string | boolean>
+      // Explicit task-level permission override for `start`, or `'inherit'` for the source session.
+      permissionMode?: WorkflowPermissionMode | 'inherit'
+      // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
+      language?: string
     }
     result: WorkflowSuggestion
   }
@@ -2686,8 +2977,9 @@ export interface HostContract {
   'sessions.outputs': { params: { sessionId: string }; result: SessionOutputs }
   // Summarizes the messages without a title; empty while a summary of the session runs.
   'sessions.outlineTitles': { params: { sessionId: string }; result: { titles: OutlineTitle[] } }
-  // Translates a displayed thinking summary into `language` (a BCP 47 tag) using the lightweight
-  // task model without mutating the stored thread entry.
+  // Translates a displayed thinking summary into `language` (a BCP 47 tag) using the configured
+  // thinking translation model (or falling back to the lightweight task model) without mutating
+  // the stored thread entry.
   'sessions.translateThought': {
     params: {
       sessionId: string
@@ -2695,13 +2987,16 @@ export interface HostContract {
       text: string
       language: string
     }
-    result: { translation: string; agent: string }
+    result: { translation: string; agent: string; model?: string | null }
   }
   'sessions.watch': { params: { sessionId: string }; result: void }
   'sessions.unwatch': { params: { sessionId: string }; result: void }
   // The sessions a port shows in front, none for a page; a turn that ends out of view is unread.
   'sessions.show': { params: { sessionIds: string[] }; result: void }
-  'sessions.prompt': { params: { sessionId: string; content: UserContent[] }; result: void }
+  'sessions.prompt': {
+    params: { sessionId: string; content: UserContent[]; language?: string }
+    result: void
+  }
   // The user started typing in it: a Claude Code session whose agent was let go attaches now, so
   // the message need not wait for its start. Nothing is sent; unused, it is let go again.
   'sessions.attachEarly': { params: { sessionId: string }; result: void }
@@ -2765,6 +3060,10 @@ export interface HostContract {
   'sessions.retry': { params: { sessionId: string }; result: void }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
   'sessions.cancelContinue': { params: { sessionId: string }; result: void }
+  // Explicitly resumes a session interrupted by a host restart, update, or crash.
+  'sessions.resumeInterrupted': { params: { sessionId: string }; result: { resumed: boolean } }
+  // Dismisses the interrupted-by-restart marker on a session without sending a prompt.
+  'sessions.dismissInterrupted': { params: { sessionId: string }; result: void }
   // Asks a side question, answered beside the session; the answer arrives in `sideChat` patches.
   // `agentId` picks the agent that answers for a session whose own agent cannot, and is kept.
   'sessions.sideAsk': {
@@ -2891,6 +3190,7 @@ export interface HostContract {
       content: UserContent[]
       options?: Record<string, string | boolean>
       summarize?: boolean
+      language?: string
     }
     result: void
   }
@@ -2909,6 +3209,7 @@ export interface HostContract {
       content: UserContent[]
       mode?: string
       title?: string
+      language?: string
     }
     result: SessionSummary
   }
@@ -2917,6 +3218,73 @@ export interface HostContract {
   'sessions.recordRemoteDelegation': {
     params: RemoteDelegationRecordParams
     result: { entryId: string }
+  }
+  // 统一跨机调度 RPC：返回本机可用 Agent、选项缓存与角色列表。
+  'sessions.toolCatalog': {
+    params: { agentId?: AgentId }
+    result: RemoteAgentCatalog
+  }
+  // 统一跨机调度 RPC：返回单会话摘要、最新完整回复、权限模式与模型选项。
+  'sessions.toolInspect': {
+    params: { sessionId: string }
+    result: RemoteSessionInspect
+  }
+  // 统一跨机调度 RPC：返回单会话的全部格式化轮次历史，用于远端分页读取。
+  'sessions.toolHistory': {
+    params: { sessionId: string }
+    result: { turns: RemoteHistoryTurn[] }
+  }
+  // 统一跨机调度 RPC：向任意会话发送后续消息或紧急插话（含来源标注）。
+  'sessions.toolSend': {
+    params: { sessionId: string; text: string; from?: FromSession; now?: boolean }
+    result: RemoteToolDelivery
+  }
+  // A Bot's message into one of the user's sessions, as a turn of its own at most at the Bot's level.
+  'sessions.botSend': {
+    params: { sessionId: string; text: string; from: FromSession }
+    result: RemoteToolDelivery
+  }
+  // 统一跨机调度 RPC：停止目标会话及其可选级联子代理与后台任务。
+  'sessions.toolStop': {
+    params: { sessionId: string; cascade?: boolean }
+    result: RemoteToolStopResult
+  }
+  /** Internal tool/Bot archive RPC for remote work sessions without bypassing user read-only guards. */
+  'sessions.toolArchive': {
+    params: { sessionId: string; subSessions?: boolean }
+    result: void
+  }
+  /** Internal tool/Bot rename RPC for remote work sessions without bypassing user read-only guards. */
+  'sessions.toolRename': {
+    params: { sessionId: string; title: string | null }
+    result: void
+  }
+  /** Internal Bot RPC forwarding a Bot or escalated user decision back to a remote work session. */
+  'sessions.toolRespondPermission': {
+    params: {
+      sessionId: string
+      requestId: string
+      optionId?: string
+      note?: string
+      answers?: QuestionAnswer[]
+      values?: FormValues
+    }
+    result: { permissionResult: NonNullable<ToolEntry['permissionResult']> }
+  }
+  /** Copies a local Bot work session into a normal user session in the same project, stopping the original. */
+  'sessions.copyBotWork': {
+    params: { sessionId: string }
+    result: { session: SessionSummary }
+  }
+  /** Permanently deletes a local Bot work session without bypassing user read-only guards for regular callers. */
+  'sessions.deleteBotWork': {
+    params: { sessionId: string }
+    result: void
+  }
+  // 主机侧统一手动跨机委派入口（收编原前端 localStorage 跨机委派逻辑）。
+  'sessions.dispatchRemote': {
+    params: RemoteDispatchParams
+    result: RemoteDispatchResult
   }
   'sessions.context': { params: { sessionId: string }; result: ContextBreakdown | null }
   'sessions.contextEstimates': { params: { sessionId: string }; result: ContextEstimates | null }
@@ -2944,7 +3312,12 @@ export interface HostContract {
   'sessions.suggestTitle': { params: { sessionId: string }; result: { title: string } }
   'sessions.queue': {
     /** `comments` for a message built from comments on passages, which its queue row shows. */
-    params: { sessionId: string; content: UserContent[]; comments?: QueuedComments }
+    params: {
+      sessionId: string
+      content: UserContent[]
+      comments?: QueuedComments
+      language?: string
+    }
     result: { itemId: string | null } // null when it was sent at once
   }
   /**
@@ -2958,7 +3331,18 @@ export interface HostContract {
   }
   /** Huli: the dev servers `.claude/launch.json` names in the session's folder, for presets. */
   'sessions.launchConfigs': { params: { sessionId: string }; result: { configs: LaunchConfig[] } }
-  'sessions.unqueue': { params: { sessionId: string; itemId: string }; result: void }
+  'sessions.unqueue': {
+    params: { sessionId: string; itemId: string; holdForUndo?: boolean }
+    result: void
+  }
+  'sessions.restoreUnqueued': {
+    params: { sessionId: string; itemId: string }
+    result: { restored: boolean }
+  }
+  'sessions.discardUnqueued': {
+    params: { sessionId: string; itemId: string }
+    result: void
+  }
   'sessions.steer': { params: { sessionId: string; itemId: string }; result: void }
   // Steers where the agent can; otherwise stops the turn and sends the prompt as the next one.
   'sessions.sendNow': { params: { sessionId: string; itemId: string }; result: void }
@@ -3023,6 +3407,12 @@ export interface HostContract {
   }
   // title null: back to the agent's title.
   'sessions.rename': { params: { sessionId: string; title: string | null }; result: void }
+  // Regenerates the session's title with the configured lightweight model from its conversation
+  // context in `language` (or the host's UI language when omitted), overriding any previous title.
+  'sessions.regenerateTitle': {
+    params: { sessionId: string; language?: string }
+    result: { title: string }
+  }
   'sessions.close': { params: { sessionId: string }; result: void }
   /**
    * Huli: the lines that resume the session in its agent's own CLI, for a terminal of its host.
@@ -3060,6 +3450,8 @@ export interface HostContract {
   'sessions.unarchive': { params: { sessionId: string }; result: void }
   // unread false: seen, as showing it would mark it.
   'sessions.markUnread': { params: { sessionId: string; unread: boolean }; result: void }
+  // Detaches a GitHub PR, issue or stack URL from the session's board and sidebar references.
+  'sessions.dismissReference': { params: { sessionId: string; url: string }; result: void }
   'sessions.delete': { params: { sessionId: string }; result: void }
   // Once per index: the sessions left with no message go, except `keep`, those with a draft.
   'sessions.removeEmpty': { params: { keep: string[] }; result: void }
@@ -3107,10 +3499,15 @@ export interface HostContract {
   'git.unwatch': { params: { projectPath: string; watcher?: string }; result: void }
   'git.fetch': { params: { projectPath: string }; result: GitOperation }
   'git.pull': { params: { projectPath: string }; result: GitOperation }
-  // Publishes the branch when it has no upstream.
+  // Publishes the branch when it has no upstream; optional tags push atomically with the branch.
   'git.push': {
-    params: { projectPath: string; remote: string; branch: string }
+    params: { projectPath: string; remote: string; branch: string; tags?: string[] }
     result: GitOperation
+  }
+  // On-demand detection of local tags on unpushed commits missing from the target remote.
+  'git.pushTags': {
+    params: { projectPath: string; remote: string; branch?: string }
+    result: PushTag[]
   }
   'git.publish': {
     params: { projectPath: string; name: string; visibility: RepositoryVisibility }
@@ -3162,7 +3559,10 @@ export interface HostContract {
     result: GitOperation
   }
   // Pushes the branch, which has no upstream yet, to one of the repository's remotes and tracks it.
-  'git.publishBranch': { params: { projectPath: string; remote: string }; result: GitOperation }
+  'git.publishBranch': {
+    params: { projectPath: string; remote: string; tags?: string[] }
+    result: GitOperation
+  }
   // Commits the files' working tree changes, paths relative to the repository root, and nothing else.
   'git.commitChanges': {
     params: { projectPath: string; message: string; paths: string[] }
@@ -3170,9 +3570,9 @@ export interface HostContract {
   }
   // Puts the files back as HEAD has them; an untracked or added file is removed.
   'git.discardChanges': { params: { projectPath: string; paths: string[] }; result: GitOperation }
-  'git.pullRequest': { params: { url: string }; result: PullRequest }
+  'git.pullRequest': { params: { url: string; fresh?: boolean }; result: PullRequest }
   // A github.com issue URL, which may turn out to be a pull request.
-  'git.issue': { params: { url: string }; result: IssueLookup }
+  'git.issue': { params: { url: string; fresh?: boolean }; result: IssueLookup }
   // A github.com pull request stack URL; degrades cleanly when unsupported or unreadable.
   'git.stack': { params: { url: string; fresh?: boolean }; result: PullRequestStackLookup }
   // Lists recent issues/PRs for a GitHub repository, or searches them by number or title.
@@ -3180,7 +3580,7 @@ export interface HostContract {
     params: { owner: string; repo: string; query: string }
     result: RepositoryReferenceSearchResult
   }
-  'git.watchReferences': { params: { urls: string[] }; result: void }
+  'git.watchReferences': { params: { urls: string[]; boardUrls?: string[] }; result: void }
   // A chip's author; null when GitHub's avatar host has no picture for the login.
   'git.avatarUrl': { params: { login: string }; result: string | null }
   'git.currentPullRequest': { params: { projectPath: string }; result: PullRequest | null }
@@ -3203,6 +3603,9 @@ export interface HostContract {
     }
     result: SessionSummary
   }
+  'autofix.toggle': { params: AutoFixToggleParams; result: AutoFixWatch }
+  'autofix.retry': { params: AutoFixRetryParams; result: AutoFixWatch }
+  'autofix.snapshot': { params: AutoFixSnapshotParams | void; result: AutoFixWatch[] }
   // Kettu's own repository through this host's gh; the repository is fixed, never a parameter.
   'star.state': { params: void; result: GitHubStarState }
   // Stars it on the user's click; false when gh could not, and the client opens the page instead.
@@ -3317,6 +3720,7 @@ export interface HostContract {
   }
   // `dayStarts`: the periods to sum, local days or a day's hours, as n + 1 ascending boundaries.
   // `clock`: a range to sum by hour of the day as well.
+  // `model` / `project`: optional drill-down filters ('' stands for unknown model / no project).
   'usage.summary': {
     params: {
       dayStarts: number[]
@@ -3324,6 +3728,8 @@ export interface HostContract {
       to: number
       scope: UsageScope
       clock?: ClockRequest
+      model?: string
+      project?: string
     }
     result: UsageSummary
   }
@@ -3375,6 +3781,36 @@ export interface HostContract {
     result: { changes: ArtifactChanges | null }
   }
   'artifacts.rename': { params: { id: string; title: string }; result: void }
+  // A document's version written into its project as `path`, a `.md` file relative to the
+  // project, with its pictures under `images/` beside it; `conflict` when a file is there and
+  // `replace` is false. With `sync`, every later version is written there too. The answer is the
+  // path written.
+  'artifacts.saveToProject': {
+    params: { id: string; version: number; path: string; sync: boolean; replace: boolean }
+    result: { path: string }
+  }
+  // Stops writing new versions to the file `projectFile` names, or `officeFile`; the file stays.
+  'artifacts.stopSync': { params: { id: string }; result: void }
+  // A Word, PowerPoint, Excel or CSV file of the project at `projectPath` opened as a document,
+  // slides or sheet artifact in that project, linked to the file as its `officeFile`; with `sync`
+  // every version is written back to it. The answer is the new artifact.
+  'artifacts.openOfficeFile': {
+    params: { projectPath: string; path: string; sync: boolean }
+    result: { id: string }
+  }
+  // What an Office file of the project at `projectPath` holds, counted by the conversion
+  // `artifacts.openOfficeFile` runs, so the user sees what comes in before it is opened.
+  'artifacts.officeSummary': {
+    params: { projectPath: string; path: string }
+    result: OfficeSummary
+  }
+  // A version written over the `officeFile` it was opened from, in that file's format; `sync` and
+  // `ask` change how later saves go where given. The answer is the path written. A file changed
+  // outside Kettu since it was opened or last written is `conflict` unless `replace`.
+  'artifacts.saveBack': {
+    params: { id: string; version: number; sync?: boolean; ask?: boolean; replace?: boolean }
+    result: { path: string }
+  }
   // Permanently only from Recently deleted.
   'artifacts.delete': { params: { id: string; permanently?: boolean }; result: void }
   'artifacts.undelete': { params: { id: string }; result: void }
@@ -3427,6 +3863,11 @@ export interface HostContract {
   // thread is no viewer. The seen version moves forward to it, never past the latest, and every
   // port hears `artifacts.seen`. The answer is the version now recorded.
   'artifacts.seen': { params: { id: string; version: number }; result: { seen: number | null } }
+  // Where the asking device last left the artifact, which a viewer opened from a list lands on;
+  // null when it never left it anywhere. This computer's own windows count as one device.
+  'artifacts.position': { params: { id: string }; result: ArtifactPosition | null }
+  // Where the asking device leaves the artifact now, kept across restarts.
+  'artifacts.keepPosition': { params: { id: string; position: ArtifactPosition }; result: void }
   // New values for the parameters a page declares, written into its file as the user's version;
   // `conflict` when the file changed since `baseVersion`.
   'artifacts.setParams': {
@@ -3443,6 +3884,12 @@ export interface HostContract {
   'artifacts.canvasOps': {
     params: { id: string; ops: CanvasOp[]; client: string; clientSeq: number }
     result: { seq: number }
+  }
+  // Converts an old canvas, still one `index.html`, into the canvas format as a new version;
+  // `from` is the version converted, null when it already was a canvas document.
+  'artifacts.canvasConvert': {
+    params: { id: string }
+    result: { version: number; from: number | null }
   }
   // The user's direct edit of one element as a new version; `conflict` when the file changed since
   // `baseVersion`. `style` sets properties of its start tag's style; `text` replaces the text of an
@@ -3474,7 +3921,15 @@ export interface HostContract {
   // A typed version converted on the host to one of its type's formats: one file, or Markdown with
   // its pictures under their paths. A deck's PDF is printed by a desktop app instead.
   'artifacts.export': {
-    params: { id: string; version: number; format: ArtifactExportFormat }
+    // `sheet`: for CSV, the workbook's sheet to write, from 0; the first when left out. `results`:
+    // a workbook's formula cells' results as a viewer worked them out, checked against the version.
+    params: {
+      id: string
+      version: number
+      format: ArtifactExportFormat
+      sheet?: number
+      results?: SheetResults
+    }
     result: { title: string; files: { path: string; bytes: ArrayBuffer }[] }
   }
   // A desktop app's side of the browser calls the host sent its port, as main's is for the host's
@@ -3581,6 +4036,19 @@ export interface HostContract {
   // it first; `remember` writes it.
   'sessions.answerMemory': {
     params: { sessionId: string; entryId: string; decision: MemoryDecision }
+    result: void
+  }
+  // The user's answer to a Bot's Just-In-Time target computer/project authorization card.
+  'sessions.answerBotTargetAccess': {
+    params: {
+      sessionId: string
+      entryId: string
+      decision: BotTargetAccessDecision
+      projectMode?: BotHostProjectMode
+      projectPaths?: string[]
+      /** A lower level than the card asked for; the card's level when absent. */
+      level?: BotGrantLevel
+    }
     result: void
   }
   // Takes an agent's project memory write back, while the entry is as that write left it.
@@ -3782,6 +4250,46 @@ export interface HostContract {
   'moves.commit': { params: { moveId: string }; result: void }
   // Huli: a moved session goes on here again.
   'sessions.clearMoved': { params: { sessionId: string }; result: void }
+  // Managed SSH Servers: session approval card answers, active leases, and live connection probes.
+  'sessions.answerSshAccess': {
+    params: {
+      sessionId: string
+      entryId: string
+      decision: 'allow' | 'allow_readonly' | 'deny'
+      durationMinutes?: SshLeaseDurationMinutes
+    }
+    result: void
+  }
+  'sessions.answerSshExec': {
+    params: {
+      sessionId: string
+      entryId: string
+      decision: 'run' | 'deny'
+      canary?: boolean
+      canaryAlias?: string
+    }
+    result: void
+  }
+  'sessions.answerSshRollout': {
+    params: {
+      sessionId: string
+      entryId: string
+      decision: 'continue' | 'stop'
+    }
+    result: void
+  }
+  'ssh.listLeases': {
+    params: { sessionId?: string } | void
+    result: SshAccessLease[]
+  }
+  'ssh.revokeLease': {
+    params: { leaseId?: string; all?: boolean }
+    result: { revoked: number }
+  }
+  'ssh.probeServers': {
+    params: { serverIds: string[] }
+    result: SshTestResult[]
+  }
 }
 
 export type HostMethod = keyof HostContract
@@ -3820,6 +4328,12 @@ export const HOST_METHODS = [
   'environment.setNodeChoice',
   'agents.authenticate',
   'agents.cancelSignIn',
+  'agents.startAgyLogin',
+  'agents.finishAgyLogin',
+  'agents.cancelAgyLogin',
+  'agents.probeAgyFolder',
+  'agents.probeAgyKeychain',
+  'agents.importAgyToken',
   'agents.logout',
   'agents.providerAction',
   'agents.retry',
@@ -3939,6 +4453,9 @@ export const HOST_METHODS = [
   'projects.add',
   'projects.update',
   'projects.rescan',
+  'projects.deepScan',
+  'projects.cancelDeepScan',
+  'projects.addRepository',
   'projects.remove',
   'projects.archive',
   'projects.unarchive',
@@ -3952,6 +4469,8 @@ export const HOST_METHODS = [
   'projects.suggestFolders',
   'projects.move',
   'projects.orderSessions',
+  'projects.setPinnedOrder',
+  'projects.setSessionSort',
   'projects.noProject',
   'projects.worktreeSettings',
   'projects.setWorktreeSettings',
@@ -3961,6 +4480,7 @@ export const HOST_METHODS = [
   'projects.create',
   'paths.complete',
   'paths.drives',
+  'paths.mkdir',
   'sessions.list',
   'sessions.create',
   'sessions.prepare',
@@ -4011,6 +4531,8 @@ export const HOST_METHODS = [
   'sessions.sideAgents',
   'sessions.retry',
   'sessions.cancelContinue',
+  'sessions.resumeInterrupted',
+  'sessions.dismissInterrupted',
   'sessions.rewind',
   'sessions.putBack',
   'sessions.previewUndoTurn',
@@ -4038,6 +4560,18 @@ export const HOST_METHODS = [
   'sessions.delegateAgents',
   'sessions.delegate',
   'sessions.recordRemoteDelegation',
+  'sessions.toolCatalog',
+  'sessions.toolInspect',
+  'sessions.toolHistory',
+  'sessions.toolSend',
+  'sessions.botSend',
+  'sessions.toolStop',
+  'sessions.toolArchive',
+  'sessions.toolRename',
+  'sessions.toolRespondPermission',
+  'sessions.copyBotWork',
+  'sessions.deleteBotWork',
+  'sessions.dispatchRemote',
   'sessions.context',
   'sessions.contextEstimates',
   'sessions.queue',
@@ -4049,6 +4583,8 @@ export const HOST_METHODS = [
   'sessions.runCommand',
   'sessions.launchConfigs',
   'sessions.unqueue',
+  'sessions.restoreUnqueued',
+  'sessions.discardUnqueued',
   'sessions.steer',
   'sessions.sendNow',
   'sessions.resumeQueue',
@@ -4070,6 +4606,7 @@ export const HOST_METHODS = [
   'sessions.mcpServers',
   'sessions.mcpServer',
   'sessions.rename',
+  'sessions.regenerateTitle',
   'sessions.close',
   'sessions.terminalCommand',
   'sessions.pin',
@@ -4081,6 +4618,7 @@ export const HOST_METHODS = [
   'sessions.archive',
   'sessions.unarchive',
   'sessions.markUnread',
+  'sessions.dismissReference',
   'sessions.delete',
   'sessions.removeEmpty',
   'sessions.takeReturned',
@@ -4101,6 +4639,7 @@ export const HOST_METHODS = [
   'routines.webhookSecret',
   'bots.list',
   'bots.get',
+  'bots.show',
   'bots.create',
   'bots.update',
   'bots.delete',
@@ -4110,18 +4649,28 @@ export const HOST_METHODS = [
   'bots.dispatch',
   'bots.retryPending',
   'bots.cancelRequest',
+  'bots.moveRequest',
+  'bots.moveHome',
+  'bots.moveIn',
   'bots.archiveDone',
   'bots.answerChange',
+  'bots.dismissIdle',
   'bots.uploadAvatar',
   'bots.readAvatar',
   'bots.listTargets',
+  'bots.checkFolder',
   'bots.handoff',
   'bots.detachSession',
+  'bots.copyAsMySession',
   'bots.channelsList',
   'bots.channelConfigure',
   'bots.channelBind',
   'bots.channelTest',
   'bots.channelPairStart',
+  'bots.webhookCreate',
+  'bots.webhookUpdate',
+  'bots.webhookRotate',
+  'bots.webhookRemove',
   'bots.workspaceList',
   'bots.workspaceRead',
   'bots.workspaceClean',
@@ -4147,12 +4696,14 @@ export const HOST_METHODS = [
   'plugins.refs',
   'plugins.mentionSearch',
   'plugins.linkCard',
+  'links.preview',
   'plugins.resources',
   'commands.list',
   'roles.list',
   'workflows.list',
   'workflows.read',
   'workflows.add',
+  'workflows.save',
   'workflows.update',
   'workflows.approve',
   'workflows.remove',
@@ -4184,6 +4735,7 @@ export const HOST_METHODS = [
   'git.fetch',
   'git.pull',
   'git.push',
+  'git.pushTags',
   'git.publish',
   'git.createPullRequest',
   'git.commit',
@@ -4209,6 +4761,9 @@ export const HOST_METHODS = [
   'git.tools',
   'github.issues',
   'github.startIssue',
+  'autofix.toggle',
+  'autofix.retry',
+  'autofix.snapshot',
   'star.state',
   'star.add',
   'star.dismiss',
@@ -4252,6 +4807,11 @@ export const HOST_METHODS = [
   'artifacts.versions',
   'artifacts.changes',
   'artifacts.rename',
+  'artifacts.saveToProject',
+  'artifacts.stopSync',
+  'artifacts.openOfficeFile',
+  'artifacts.officeSummary',
+  'artifacts.saveBack',
   'artifacts.delete',
   'artifacts.undelete',
   'artifacts.restoreVersion',
@@ -4268,9 +4828,12 @@ export const HOST_METHODS = [
   'artifacts.editElement',
   'artifacts.view',
   'artifacts.seen',
+  'artifacts.position',
+  'artifacts.keepPosition',
   'artifacts.setParams',
   'artifacts.canvas',
   'artifacts.canvasOps',
+  'artifacts.canvasConvert',
   'artifacts.runtime',
   'artifacts.consent',
   'artifacts.consents',
@@ -4300,6 +4863,7 @@ export const HOST_METHODS = [
   'sessions.answerProjectHooks',
   'sessions.answerReport',
   'sessions.answerMemory',
+  'sessions.answerBotTargetAccess',
   'sessions.undoMemory',
   'memory.overview',
   'memory.list',
@@ -4361,6 +4925,12 @@ export const HOST_METHODS = [
   'moves.undo',
   'moves.commit',
   'sessions.clearMoved',
+  'sessions.answerSshAccess',
+  'sessions.answerSshExec',
+  'sessions.answerSshRollout',
+  'ssh.listLeases',
+  'ssh.revokeLease',
+  'ssh.probeServers',
 ] as const satisfies readonly HostMethod[]
 
 /** Huli: a list asked for with the hashes of the items a device holds (`itemHash`). */
@@ -4406,6 +4976,7 @@ export type HostEvent =
   | { type: 'agent.status'; status: AgentStatus }
   | { type: 'agent.removed'; agentId: AgentId }
   | { type: 'agent.options'; options: AgentOptions }
+  | { type: 'ssh.leases'; leases: SshAccessLease[] }
   // To the port whose `agents.authenticate` runs: the agent's sign-in page, for its device to open.
   | { type: 'agents.signInLink'; agentId: AgentId; url: string }
   // Huli: to the same port, a picture its user scans to sign in, such as Doubao's QR code, as
@@ -4423,11 +4994,13 @@ export type HostEvent =
   | { type: 'projects.changed'; projects: Project[]; noProject?: NoProject }
   // Huli: to the port whose `projects.clone` runs: what git is doing now.
   | { type: 'projects.cloneProgress'; progress: CloneProgress }
+  | { type: 'projects.deepScanProgress'; progress: ProjectDeepScanProgress }
   | { type: 'environment.changed'; info: EnvironmentInfo }
   | { type: 'git.changed'; status: GitStatus }
   | { type: 'git.pr'; projectPath: string; pr: PullRequest | null }
   | { type: 'git.reference'; url: string; found: ReferenceLookup } // to the ports watching `url`
   | { type: 'git.tools'; tools: GitTools }
+  | { type: 'autofix.changed'; watch: AutoFixWatch }
   // To the ports watching the project's files, by the path each named it: list and read them again.
   | { type: 'files.changed'; projectPath: string }
   | { type: 'star.changed'; state: GitHubStarState }
@@ -4458,6 +5031,11 @@ export type HostEvent =
   | { type: 'artifacts.version'; id: string; version: number }
   // To every port: the owner's seen version of the artifact moved, as `artifacts.seen` recorded it.
   | { type: 'artifacts.seen'; id: string; version: number }
+  // Syncing an Office file stopped on its own: the file changed outside Kettu
+  | { type: 'artifacts.syncStopped'; id: string; path: string }
+  // To every port: where agents write the artifact now, null once none does. Hearing it does not
+  // count as showing the artifact.
+  | { type: 'artifacts.writing'; id: string; writing: ArtifactWritingPlace | null }
   // `clients` are the other clients showing it, as `session.viewers` names them for the receiver.
   | {
       type: 'artifacts.activity'
@@ -4490,13 +5068,7 @@ export type HostEvent =
   | { type: 'bot.removed'; botId: string }
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
   | { type: 'bot.channelsChanged'; channels: BotChannelView[] } // Plugin Bot channel states or config changed
-  | {
-      type: 'bot.hostOnline'
-      hostId: string
-      hostName: string
-      pendingCount: number
-      botIds: string[]
-    }
+  | { type: 'bot.targetsChanged' } // This computer's target metadata (such as its display name) changed
   // To the port of the desktop app that sent the turn: a call for its main to run on the session's
   // page, answered by `browser.answer`.
   | { type: 'browser.call'; call: BrowserDeviceCall }

@@ -1,4 +1,9 @@
 import { create } from 'zustand'
+import type {
+  ProjectAddRepositoryResult,
+  ProjectDeepScanProgress,
+  ProjectDeepScanResult,
+} from '@shared/agent-host'
 import {
   GITHUB_LOGIN,
   type GitOperation,
@@ -8,6 +13,7 @@ import {
   type Issue,
   type PullRequest,
   type PullRequestStack,
+  type PushTag,
   type ReferenceLookup,
   type RepositoryReferenceItem,
   type RepositorySummary,
@@ -39,8 +45,8 @@ export interface FailedOperation {
 export type GitOperationRequest =
   | { kind: 'fetch' }
   | { kind: 'pull' }
-  | { kind: 'push'; remote: string; branch: string }
-  | { kind: 'publishBranch'; remote: string }
+  | { kind: 'push'; remote: string; branch: string; tags?: string[] }
+  | { kind: 'publishBranch'; remote: string; tags?: string[] }
   | { kind: 'publishRepo'; name: string; visibility: RepositoryVisibility }
   | { kind: 'switch'; branch: string; create: boolean }
   | { kind: 'commit'; message: string; paths: string[] }
@@ -54,6 +60,10 @@ export type GitDialog =
       kind: 'confirmPush'
       operation: Extract<GitOperationRequest, { kind: 'push' }>
       count: number
+      /** True when pushing straight to the repository default branch. */
+      toDefaultBranch: boolean
+      /** Local tags on unpushed commits not yet present on the target remote. */
+      tags: PushTag[]
     }
   | { kind: 'discard'; paths: string[] }
   | { kind: 'newBranch' }
@@ -171,6 +181,8 @@ export interface GitStore {
   byHost: Record<string, HostGitState>
   /** By project, the fetch, pull, push or publish that is running. */
   running: Record<string, RunningOperation>
+  /** By project, whether push is checking for unpushed local tags before confirming or running. */
+  checkingPush: Record<string, boolean>
   /** By project, the last operation that failed, until the next one starts. */
   failed: Record<string, FailedOperation>
   dialogs: Record<string, GitDialog>
@@ -190,6 +202,8 @@ export interface GitStore {
   repositoriesLoading: Record<string, boolean>
   /** By project primary path, why the last `git.repositories` request failed. */
   repositoriesError: Record<string, string | null>
+  /** By project primary path, active on-demand deep repository scan progress. */
+  deepScan: Record<string, ProjectDeepScanProgress>
   /** By project primary path, the repository root explicitly selected in the Git pane. */
   selectedRepo: Record<string, string>
   /** By panel, the repository root targeted by the Branch Graph tab. */
@@ -201,6 +215,7 @@ export const useGitStore = create<GitStore>()(() => ({
   currentPr: {},
   byHost: {},
   running: {},
+  checkingPush: {},
   failed: {},
   dialogs: {},
   paneTab: {},
@@ -211,6 +226,7 @@ export const useGitStore = create<GitStore>()(() => ({
   repositories: {},
   repositoriesLoading: {},
   repositoriesError: {},
+  deepScan: {},
   selectedRepo: {},
   paneGraphRepo: {},
 }))
@@ -421,6 +437,7 @@ export function forgetHostGit(hostId: string): void {
     const repositories = dropHost(s.repositories)
     const repositoriesLoading = dropHost(s.repositoriesLoading)
     const repositoriesError = dropHost(s.repositoriesError)
+    const deepScan = dropHost(s.deepScan)
     const selectedRepo = dropHost(s.selectedRepo)
     const byHost = key in s.byHost ? without(s.byHost, key) : s.byHost
     if (
@@ -428,11 +445,12 @@ export function forgetHostGit(hostId: string): void {
       repositories === s.repositories &&
       repositoriesLoading === s.repositoriesLoading &&
       repositoriesError === s.repositoriesError &&
+      deepScan === s.deepScan &&
       selectedRepo === s.selectedRepo
     ) {
       return s
     }
-    return { byHost, repositories, repositoriesLoading, repositoriesError, selectedRepo }
+    return { byHost, repositories, repositoriesLoading, repositoriesError, deepScan, selectedRepo }
   })
 }
 
@@ -552,6 +570,87 @@ export async function rescanProjectRepositories(projectPath: string): Promise<Re
   return summaries
 }
 
+let deepScanSeq = 0
+const DEFAULT_DEEP_SCAN_MAX_DIRS = 500
+const DEFAULT_DEEP_SCAN_MAX_DEPTH = 6
+
+/** Applies a `projects.deepScanProgress` push event for an active on-demand deep scan. */
+export function receiveProjectDeepScanProgress(progress: ProjectDeepScanProgress): void {
+  useGitStore.setState((s) => {
+    const current = s.deepScan[progress.path]
+    if (progress.done) {
+      if (!current || current.scanId !== progress.scanId) return {}
+      return { deepScan: without(s.deepScan, progress.path) }
+    }
+    if (current && current.scanId !== progress.scanId) return {}
+    return { deepScan: { ...s.deepScan, [progress.path]: progress } }
+  })
+}
+
+/**
+ * Triggers an on-demand bounded deep repository scan for `projectPath`, tracks its live progress,
+ * and refreshes repository summaries when the scan completes without cancellation.
+ */
+export async function deepScanProjectRepositories(
+  projectPath: string,
+): Promise<ProjectDeepScanResult> {
+  const scanId = `deep-${Date.now()}-${++deepScanSeq}`
+  useGitStore.setState((s) => ({
+    deepScan: {
+      ...s.deepScan,
+      [projectPath]: {
+        path: projectPath,
+        scanId,
+        scannedDirs: 0,
+        maxDirs: DEFAULT_DEEP_SCAN_MAX_DIRS,
+        foundCount: 0,
+        currentDepth: 0,
+        maxDepth: DEFAULT_DEEP_SCAN_MAX_DEPTH,
+      },
+    },
+    repositoriesError: { ...s.repositoriesError, [projectPath]: null },
+  }))
+  try {
+    const result = await useProjectsStore.getState().deepScan(projectPath, scanId)
+    if (!result.cancelled) {
+      const summaries = await loadProjectRepositories(projectPath, { force: true })
+      const selected = useGitStore.getState().selectedRepo[projectPath]
+      if (selected && summaries.some((summary) => summary.root === selected && !summary.failed)) {
+        refreshGitProject(selected)
+      }
+    }
+    return result
+  } finally {
+    useGitStore.setState((s) =>
+      s.deepScan[projectPath]?.scanId === scanId
+        ? { deepScan: without(s.deepScan, projectPath) }
+        : {},
+    )
+  }
+}
+
+/** Cancels the currently active deep repository scan for `projectPath`, if any. */
+export async function cancelProjectDeepScan(projectPath: string): Promise<boolean> {
+  const active = useGitStore.getState().deepScan[projectPath]
+  if (!active) return false
+  const result = await useProjectsStore.getState().cancelDeepScan(projectPath, active.scanId)
+  return result.cancelled
+}
+
+/**
+ * Persists a manually chosen repository folder inside `projectPath`, refreshes repository
+ * summaries, and switches the active Git pane selection to the chosen repository.
+ */
+export async function addProjectRepository(
+  projectPath: string,
+  repositoryPath: string,
+): Promise<ProjectAddRepositoryResult> {
+  const result = await useProjectsStore.getState().addRepository(projectPath, repositoryPath)
+  await loadProjectRepositories(projectPath, { force: true })
+  selectProjectRepository(projectPath, result.repositoryPath)
+  return result
+}
+
 /** Records which repository root a panel's Branch Graph tab should display. */
 export function setPaneGraphRepo(panel: string, repoRoot: string | null): void {
   useGitStore.setState((s) => ({
@@ -562,8 +661,9 @@ export function setPaneGraphRepo(panel: string, repoRoot: string | null): void {
 }
 
 const RETRY_MS = 60_000
-// A card shown this long after its details were read reads them again.
-const STALE_MS = 60_000
+// Active board cards check freshness at 30s; non-board links stay heavily cached for 5m.
+export const BOARD_STALE_MS = 30_000
+const STALE_MS = 5 * 60_000
 const MAX_CACHED_REFS = 200
 const MAX_CACHED_AVATARS = 200
 const referenceLoads = new Map<string, Promise<unknown>>()
@@ -647,7 +747,11 @@ export async function loadPullRequest(
   const cached = hostGitOf(useGitStore.getState(), hostId).pullRequests[url]
   if (cached && !fresh) return cached
   await loadOnce(hostId, url, async () =>
-    receivePullRequest(await hostAt(hostId, 'git.pullRequest', { url }), url, hostId),
+    receivePullRequest(
+      await hostAt(hostId, 'git.pullRequest', fresh ? { url, fresh: true } : { url }),
+      url,
+      hostId,
+    ),
   )
   return hostGitOf(useGitStore.getState(), hostId).pullRequests[url] ?? null
 }
@@ -657,7 +761,11 @@ function loadIssue(url: string, fresh = false, hostId: string | null = null): Pr
   const h = hostGitOf(useGitStore.getState(), hostId)
   if (!fresh && (h.issues[url] || h.pullRequestAliases[url])) return Promise.resolve()
   return loadOnce(hostId, url, async () => {
-    receiveReference(url, await hostAt(hostId, 'git.issue', { url }), hostId)
+    receiveReference(
+      url,
+      await hostAt(hostId, 'git.issue', fresh ? { url, fresh: true } : { url }),
+      hostId,
+    )
   })
 }
 
@@ -729,8 +837,9 @@ export function loadReference(
   ref: GitHubReference,
   fresh = false,
   hostId: string | null = null,
+  staleMs = STALE_MS,
 ): void {
-  const again = fresh && isStale(hostId, ref.url)
+  const again = fresh && isStale(hostId, ref.url, staleMs)
   if (again) forget(hostId, ref.url)
   if (ref.kind === 'pull') {
     void loadPullRequest(ref.url, again, hostId)
@@ -752,7 +861,7 @@ export function retryReference(ref: GitHubReference, hostId: string | null = nul
 }
 
 // Merged and closed pull requests, closed issues, and closed/unreadable stacks do not change enough to read again.
-function isStale(hostId: string | null, url: string): boolean {
+function isStale(hostId: string | null, url: string, staleMs = STALE_MS): boolean {
   const h = hostGitOf(useGitStore.getState(), hostId)
   const unavailable = h.stackUnavailable[url]
   if (
@@ -762,7 +871,7 @@ function isStale(hostId: string | null, url: string): boolean {
     return true
   }
   const at = loadedAtByHost.get(gitHostKey(hostId))?.get(url)
-  if (at === undefined || Date.now() - at < STALE_MS) return false
+  if (at === undefined || Date.now() - at < staleMs) return false
   const pr = h.pullRequests[h.pullRequestAliases[url] ?? url]
   if (pr) return pr.state === 'open' || pr.state === 'draft'
   const stack = h.stacks[url]
@@ -796,19 +905,30 @@ export function isReferenceSettled(
   return issue !== undefined && issue.state !== 'open'
 }
 
-// The references on screen, counted once per host for each place that shows one.
-const shownReferencesByHost = new Map<string | null, Map<string, number>>()
+// The references on screen, counted once per host for each place that shows one (with board priority).
+const shownReferencesByHost = new Map<
+  string | null,
+  Map<string, { total: number; board: number }>
+>()
 const sentReferencesByHost = new Map<string | null, string>()
 let referenceSync: ReturnType<typeof setTimeout> | null = null
 
 /** Tells the host a reference is on screen, so it keeps its state current, until released. */
-export function watchReference(url: string, hostId: string | null = null): () => void {
+export function watchReference(
+  url: string,
+  hostId: string | null = null,
+  priority: 'board' | 'default' = 'default',
+): () => void {
   let shown = shownReferencesByHost.get(hostId)
   if (!shown) {
     shown = new Map()
     shownReferencesByHost.set(hostId, shown)
   }
-  shown.set(url, (shown.get(url) ?? 0) + 1)
+  const prev = shown.get(url) ?? { total: 0, board: 0 }
+  shown.set(url, {
+    total: prev.total + 1,
+    board: prev.board + (priority === 'board' ? 1 : 0),
+  })
   scheduleReferenceSync()
   let released = false
   return () => {
@@ -816,8 +936,11 @@ export function watchReference(url: string, hostId: string | null = null): () =>
     released = true
     const current = shownReferencesByHost.get(hostId)
     if (!current) return
-    const left = (current.get(url) ?? 1) - 1
-    if (left > 0) current.set(url, left)
+    const entry = current.get(url)
+    if (!entry) return
+    const leftTotal = entry.total - 1
+    const leftBoard = Math.max(0, entry.board - (priority === 'board' ? 1 : 0))
+    if (leftTotal > 0) current.set(url, { total: leftTotal, board: leftBoard })
     else current.delete(url)
     if (current.size === 0) shownReferencesByHost.delete(hostId)
     scheduleReferenceSync()
@@ -837,12 +960,15 @@ function syncHostReferences(hostId: string | null, again: boolean): void {
   const visible = typeof document === 'undefined' || document.visibilityState === 'visible'
   const shown = shownReferencesByHost.get(hostId)
   const urls = visible && shown ? [...shown.keys()] : []
-  const key = urls.join('\n')
+  const boardUrls =
+    visible && shown ? [...shown].filter(([, counts]) => counts.board > 0).map(([url]) => url) : []
+  const key = boardUrls.length > 0 ? `${urls.join('\n')}\0${boardUrls.join('\n')}` : urls.join('\n')
   const sent = sentReferencesByHost.get(hostId) ?? ''
   if (key === sent && (!again || key === '')) return
   if (key === '') sentReferencesByHost.delete(hostId)
   else sentReferencesByHost.set(hostId, key)
-  void hostAt(hostId, 'git.watchReferences', { urls }).catch(() => {
+  const payload = boardUrls.length > 0 ? { urls, boardUrls } : { urls }
+  void hostAt(hostId, 'git.watchReferences', payload).catch(() => {
     if (key !== '' && sentReferencesByHost.get(hostId) === key) {
       sentReferencesByHost.delete(hostId)
     }
@@ -1028,9 +1154,18 @@ function send(projectPath: string, request: GitOperationRequest): Promise<GitOpe
     case 'pull':
       return host('git.pull', { projectPath })
     case 'push':
-      return host('git.push', { projectPath, remote: request.remote, branch: request.branch })
+      return host('git.push', {
+        projectPath,
+        remote: request.remote,
+        branch: request.branch,
+        ...(request.tags && request.tags.length > 0 ? { tags: request.tags } : {}),
+      })
     case 'publishBranch':
-      return host('git.publishBranch', { projectPath, remote: request.remote })
+      return host('git.publishBranch', {
+        projectPath,
+        remote: request.remote,
+        ...(request.tags && request.tags.length > 0 ? { tags: request.tags } : {}),
+      })
     case 'publishRepo':
       return host('git.publish', {
         projectPath,
@@ -1108,6 +1243,14 @@ export function takeCommitAsk(projectPath: string): CommitAsk | null {
   const ask = useGitStore.getState().commitAsk[projectPath] ?? null
   if (ask) useGitStore.setState((s) => ({ commitAsk: without(s.commitAsk, projectPath) }))
   return ask
+}
+
+export function setCheckingPush(projectPath: string, checking: boolean): void {
+  useGitStore.setState((s) => ({
+    checkingPush: checking
+      ? { ...s.checkingPush, [projectPath]: true }
+      : without(s.checkingPush, projectPath),
+  }))
 }
 
 export function dismissGitFailure(projectPath: string): void {

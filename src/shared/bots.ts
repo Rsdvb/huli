@@ -3,6 +3,7 @@
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
 import { isAgentId, type AgentId } from './agents'
+import type { WorkflowPermissionMode } from './permission-modes'
 import type { Platform } from './platform'
 import {
   isBotChannelReplyMode,
@@ -17,19 +18,35 @@ import {
   type PermissionScope,
   type TimeLimitMinutes,
 } from './routines'
+import type { FormValues, QuestionAnswer, SessionInterrupted, StopReason } from './thread'
 
-/** Eight flagship origami character presets (never reuse underlying agent vendor logos). */
+/** The twelve flat origami animals a preset avatar draws (never an agent vendor's logo). */
 export const BOT_AVATAR_PRESETS = [
-  'architect',
+  'whale',
+  'fox',
+  'elephant',
+  'penguin',
+  'rabbit',
+  'bear',
   'owl',
-  'sentinel',
-  'scribe',
-  'courier',
-  'compass',
-  'anvil',
-  'spark',
+  'lion',
+  'turtle',
+  'snail',
+  'bat',
+  'lamb',
 ] as const
 export type BotAvatarPreset = (typeof BOT_AVATAR_PRESETS)[number]
+
+/** Preset ids from before the animals, still sent by older hosts and apps: the closest animal. */
+const LEGACY_BOT_AVATAR_PRESETS: Readonly<Record<string, BotAvatarPreset>> = {
+  architect: 'fox',
+  sentinel: 'penguin',
+  scribe: 'bear',
+  courier: 'rabbit',
+  compass: 'lion',
+  anvil: 'elephant',
+  spark: 'whale',
+}
 
 /** Eight curated avatar theme palettes mapped to --bot-avatar-* tokens in tokens.css. */
 export const BOT_AVATAR_PALETTES = [
@@ -69,6 +86,8 @@ export interface BotChannelBinding {
   replyMode?: BotChannelReplyMode
   /** Optional routing scopes matched by the channel (e.g. `owner/repo` on GitHub). */
   scope?: string[]
+  /** Highest level work from this channel may run at; read-only when absent, never full access. */
+  maxLevel?: Exclude<BotGrantLevel, 'full'>
 }
 
 /** Per-Bot channel bindings keyed by `plugin:<pluginId>:<channelId>` (zero plaintext secrets). */
@@ -138,6 +157,207 @@ export type BotTargetMode = (typeof BOT_TARGET_MODES)[number]
 /** Safe default for newly created Bots: local Home Host registered projects only. */
 export const DEFAULT_BOT_TARGET_MODE: BotTargetMode = 'local'
 
+/** Per-computer project authorization granularity for explicit Bot host allowlists. */
+export const BOT_HOST_PROJECT_MODES = ['all_projects', 'selected_projects'] as const
+export type BotHostProjectMode = (typeof BOT_HOST_PROJECT_MODES)[number]
+
+/** Access level granted for an extra non-project folder authorized to a Bot. */
+export const BOT_FOLDER_ACCESS_LEVELS = ['read', 'write'] as const
+export type BotFolderAccess = (typeof BOT_FOLDER_ACCESS_LEVELS)[number]
+
+/** Safe default for newly added extra folders: read-only. */
+export const DEFAULT_BOT_FOLDER_ACCESS: BotFolderAccess = 'read'
+
+/** Single authorized registered project entry under a Bot's authorized computer record. */
+export interface BotAuthorizedProject {
+  path: string
+  name?: string
+}
+
+/** Single extra non-project folder authorized under a Bot's computer record (never added to the sidebar). */
+export interface BotAuthorizedFolder {
+  path: string
+  name?: string
+  /** Access level for this extra folder: 'read' (default) or 'write' (read & write). */
+  access: BotFolderAccess
+}
+
+/** Machine-readable reason code when an extra Bot folder path fails safety or existence checks. */
+export type BotExtraFolderDenyCode =
+  | 'invalid_path'
+  | 'not_absolute'
+  | 'root_directory'
+  | 'system_directory'
+  | 'home_directory'
+  | 'secret_directory'
+  | 'kettu_data_directory'
+  | 'not_found'
+  | 'not_directory'
+  | 'host_offline'
+  | 'host_not_found'
+  | 'check_failed'
+
+/** Result returned by `bots.checkFolder` when validating a local or remote extra folder path. */
+export type BotCheckFolderResult =
+  | { ok: true; path: string; name: string }
+  | { ok: false; code: BotExtraFolderDenyCode; reason: string }
+
+/** Explicit authorization entry for one computer (hostId === null refers to the local Home Host). */
+export interface BotAuthorizedHost {
+  hostId: string | null
+  hostName?: string
+  projectMode: BotHostProjectMode
+  /** Registered projects allowed when projectMode === 'selected_projects'; empty for 'all_projects'. */
+  projects: BotAuthorizedProject[]
+  /** Extra non-project folders on this computer (stored on the Bot only, never added to sidebar projects). */
+  extraFolders?: BotAuthorizedFolder[]
+}
+
+/** Policy applied when a Bot requests or attempts to dispatch to an unauthorized computer or project. */
+export const BOT_UNASSIGNED_TARGET_POLICIES = ['ask', 'deny'] as const
+export type BotUnassignedTargetPolicy = (typeof BOT_UNASSIGNED_TARGET_POLICIES)[number]
+
+/** Default policy for unauthorized targets: prompt the user with a Just-In-Time authorization card. */
+export const DEFAULT_BOT_UNASSIGNED_TARGET_POLICY: BotUnassignedTargetPolicy = 'ask'
+
+/** Minimal non-sensitive index entry for an unassigned paired computer (projects/agents/load hidden). */
+export interface BotUnassignedHostIndex {
+  hostId: string | null
+  name: string
+  platform: Platform
+  online: boolean
+}
+
+/** Ephemeral in-memory session-scoped target grant created by "Allow once" on an authorization card. */
+export interface BotTemporaryGrant {
+  hostId: string | null
+  projectMode: BotHostProjectMode
+  projectPaths: string[]
+  /** Level the user allowed; absent means read-only. */
+  level?: BotGrantLevel
+}
+
+/** User decision submitted to settle a Just-In-Time Bot target authorization card. */
+export type BotTargetAccessDecision = 'allow_once' | 'allow_permanent' | 'decline'
+
+/** Final settled outcome recorded on a BotTargetAccessEntry thread card. */
+export type BotTargetAccessOutcome =
+  | {
+      decision: 'allow_once' | 'allow_permanent'
+      projectMode: BotHostProjectMode
+      projectPaths: string[]
+      level?: BotGrantLevel
+    }
+  | { decision: 'decline' | 'expired' | 'ended' }
+
+/** How far a Bot may go in a granted project, folder or computer, lowest first. */
+export const BOT_GRANT_LEVELS = ['read', 'write', 'commands', 'full'] as const
+export type BotGrantLevel = (typeof BOT_GRANT_LEVELS)[number]
+
+/** How far a Bot may go on a granted Kettu-managed SSH server. */
+export const BOT_SSH_GRANT_LEVELS = ['read', 'exec'] as const
+export type BotSshGrantLevel = (typeof BOT_SSH_GRANT_LEVELS)[number]
+
+export const BOT_MAX_GRANTS = 200
+
+/**
+ * One resource a Bot may touch. A computer grant covers every project on it, including ones
+ * added later; hostId null is the Bot's home computer.
+ */
+export type BotGrant =
+  | {
+      kind: 'project' | 'folder'
+      hostId: string | null
+      hostName?: string
+      path: string
+      name?: string
+      level: BotGrantLevel
+    }
+  | { kind: 'computer'; hostId: string | null; hostName?: string; level: BotGrantLevel }
+  | { kind: 'ssh'; serverId: string; name?: string; level: BotSshGrantLevel }
+
+/**
+ * A webhook entry: an address whose every call opens a work session in the Bot's own folder, the
+ * instruction as its prompt and the request's body as data. The secret that signs calls stays in
+ * the home computer's key store, never here.
+ */
+export interface BotWebhook {
+  /** The entry id in the address, made at random by the home computer. */
+  id: string
+  name: string
+  /** What to do when it fires, as the session's prompt. */
+  instruction: string
+  /** Highest level a call's session may run at; never full access. */
+  maxLevel: Exclude<BotGrantLevel, 'full'>
+  /** Where the result is posted once the work ends; null for none. */
+  callbackUrl: string | null
+  createdAt: number
+  /** When the secret was last made, at creation or a rotation. */
+  secretAt: number
+}
+
+/** What the owner sets on a webhook entry; the rest is Kettu's. */
+export interface BotWebhookInput {
+  name: string
+  instruction: string
+  maxLevel?: BotWebhook['maxLevel']
+  callbackUrl?: string | null
+}
+
+export const BOT_WEBHOOK_ID_RE = /^[A-Za-z0-9_-]{16,64}$/
+export const BOT_MAX_WEBHOOKS = 20
+export const BOT_WEBHOOK_NAME_CHARS = 60
+export const BOT_WEBHOOK_INSTRUCTION_CHARS = 1_000
+export const BOT_WEBHOOK_URL_CHARS = 2_048
+
+/** An http(s) callback address without credentials in it, or null when it is not one. */
+export function cleanBotWebhookUrl(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  const text = value.trim()
+  if (!text || text.length > BOT_WEBHOOK_URL_CHARS) return null
+  const url = URL.parse(text)
+  if (!url || (url.protocol !== 'https:' && url.protocol !== 'http:')) return null
+  if (url.username || url.password) return null
+  return url.toString()
+}
+
+function isWebhookLevel(value: unknown): value is BotWebhook['maxLevel'] {
+  return value === 'read' || value === 'write' || value === 'commands'
+}
+
+/** Webhook entries read from untrusted input: malformed ones dropped, one per id. */
+export function normalizeBotWebhooks(raw: unknown): BotWebhook[] {
+  if (!Array.isArray(raw)) return []
+  const seen = new Set<string>()
+  const out: BotWebhook[] = []
+  for (const item of raw) {
+    if (typeof item !== 'object' || item === null || Array.isArray(item)) continue
+    const o = item as Record<string, unknown>
+    if (typeof o.id !== 'string' || !BOT_WEBHOOK_ID_RE.test(o.id) || seen.has(o.id)) continue
+    const name = typeof o.name === 'string' ? o.name.trim().slice(0, BOT_WEBHOOK_NAME_CHARS) : ''
+    const instruction =
+      typeof o.instruction === 'string'
+        ? o.instruction.trim().slice(0, BOT_WEBHOOK_INSTRUCTION_CHARS)
+        : ''
+    if (!name || !instruction) continue
+    const createdAt =
+      typeof o.createdAt === 'number' && Number.isFinite(o.createdAt) ? o.createdAt : 0
+    seen.add(o.id)
+    out.push({
+      id: o.id,
+      name,
+      instruction,
+      maxLevel: isWebhookLevel(o.maxLevel) ? o.maxLevel : 'read',
+      callbackUrl: cleanBotWebhookUrl(o.callbackUrl),
+      createdAt,
+      secretAt:
+        typeof o.secretAt === 'number' && Number.isFinite(o.secretAt) ? o.secretAt : createdAt,
+    })
+    if (out.length >= BOT_MAX_WEBHOOKS) break
+  }
+  return out
+}
+
 /** Single managed project target; hostId === null refers to the local Home Host. */
 export interface BotTargetRef {
   hostId: string | null
@@ -182,6 +402,8 @@ export const BOT_HANDLE_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export const BOT_DESCRIPTION_CHARS = 240
 export const BOT_ROLE_CHARS = 20_000
 export const BOT_MAX_TARGETS = 100
+export const BOT_MAX_EXTRA_FOLDERS = 50
+export const BOT_MAX_AUTHORIZED_HOSTS = 50
 export const BOT_MAX_CONCURRENT_MIN = 1
 export const BOT_MAX_CONCURRENT_MAX = 20
 export const BOT_MAX_DAILY_MIN = 1
@@ -190,9 +412,45 @@ export const BOT_MAX_ROUNDS_MIN = 1
 export const BOT_MAX_ROUNDS_MAX = 50
 export const BOT_GLOBAL_CONCURRENT_MIN = 1
 export const BOT_GLOBAL_CONCURRENT_MAX = 50
+export const BOT_IDLE_DAYS = 30
+export const BOT_IDLE_MS = BOT_IDLE_DAYS * 24 * 60 * 60 * 1000
 export const BOT_AVATAR_MAX_BYTES = 64 * 1024
 export const BOT_AVATAR_MIME_TYPES = ['image/webp', 'image/png', 'image/jpeg'] as const
 export type BotAvatarMimeType = (typeof BOT_AVATAR_MIME_TYPES)[number]
+
+/**
+ * Provenance record of how a Bot was created. Informational record only; who created a Bot
+ * confers no authority over it.
+ */
+export interface BotCreatedBy {
+  kind: 'user' | 'bot' | 'session'
+  /** Creation timestamp (ms). */
+  at: number
+  /** Proposing Bot id when created from a Bot main chat. */
+  botId?: string
+  /** Proposing Bot display name snapshot kept even if the creator Bot is later deleted. */
+  botName?: string
+  /** Originating session id when created from a Bot or regular session. */
+  sessionId?: string
+  /** Originating session title snapshot when created from a regular user session. */
+  sessionTitle?: string
+  /** Short excerpt of the user request that asked for this Bot. */
+  request?: string
+}
+
+/** Snapshot of who proposed creating a Bot, attached to a create confirmation card. */
+export interface BotProposerInfo {
+  /** Proposing Bot id when proposed by a Bot (absent for regular user sessions). */
+  botId?: string
+  /** Proposing Bot display name snapshot. */
+  botName?: string
+  /** Proposing Bot avatar snapshot. */
+  avatar?: BotAvatar
+  /** Indices in `bot.grants` that the proposing Bot does not itself hold at that level. */
+  widerGrantIndices?: number[]
+  /** Provenance record to save on the Bot once created (directly or via Edit first). */
+  createdBy?: BotCreatedBy
+}
 
 /** Bot configuration persisted in <userData>/bots/<botId>/bot.json. */
 export interface Bot {
@@ -206,18 +464,27 @@ export interface Bot {
   agentId: AgentId
   model: string | null
   effort: string | null
-  /** Target scope mode: local projects only (default), explicit selected targets, or all paired computers. */
-  targetMode: BotTargetMode
-  /** Explicit allowlist of (hostId, projectPath) targets used when targetMode === 'selected'. */
-  targets: BotTargetRef[]
-  /** Maximum permission ceiling for dispatched work sessions. */
-  scope: PermissionScope
+  /** What the Bot may touch: projects, folders, whole computers and SSH servers, each at a level. */
+  grants: BotGrant[]
   limits: BotLimits
   /** External channels attached to this Bot (Telegram, Feishu, GitHub). */
   channels?: BotChannelsConfig
+  /** Webhook entries; their secrets stay in the key store. */
+  webhooks?: BotWebhook[]
   paused: boolean
   /** Bound main conversation session ID; created lazily on first message. */
   mainSessionId: string | null
+  /** Persisted unread flag set when background work completes while this Bot is not viewed. */
+  unread?: boolean
+  /** Provenance record of which Bot or session created this Bot, when, and at which request. */
+  createdBy?: BotCreatedBy
+  /** Persisted timestamp (ms) of the last work received or performed by this Bot. */
+  lastWorkAt?: number
+  /**
+   * Timestamp (ms) when the user dismissed an idle-Bot reminder for this Bot. Kept so it is not
+   * flagged again until it performs new work and goes idle for 30 days again.
+   */
+  idleDismissedAt?: number
   createdAt: number
   updatedAt: number
 }
@@ -225,7 +492,19 @@ export interface Bot {
 /** Full Bot view sent to clients, combining bot.json, ROLE.md and live aggregate counts. */
 export interface BotView extends Bot {
   roleMarkdown: string
+  /** Computers and projects derived from `grants` for clients that still read the host list. */
+  authorizedHosts: BotAuthorizedHost[]
+  /** Always 'ask': a missing grant shows a card. */
+  unassignedTargetPolicy: BotUnassignedTargetPolicy
+  targetMode: BotTargetMode
+  targets: BotTargetRef[]
+  /** Highest project-level grant as a scope, for clients that still show one. */
+  scope: PermissionScope
+  /** 'full-access' when any project, folder or computer grant is at full access. */
+  ownerPermissionMode?: WorkflowPermissionMode | null
   status: BotStatus
+  /** Whether this Bot has unseen completed work (main reply or dispatched task) since last opened. */
+  unread: boolean
   /** Unarchived requests currently active or waiting for user approval. */
   activeCount: number
   /** Requests requiring user approval or attention after failure. */
@@ -237,6 +516,11 @@ export interface BotView extends Bot {
   /** Number of entries in this Bot's dedicated memory layer. */
   memoryCount: number
   lastActivityAt: number | null
+  /**
+   * What a webhook entry's address starts with, its id following; null while the home computer
+   * is not signed in to a Kettu account, which webhook entries need.
+   */
+  webhookBaseUrl?: string | null
 }
 
 /** Payload for creating a new Bot. */
@@ -248,12 +532,18 @@ export interface BotDraft {
   agentId: AgentId
   model?: string | null
   effort?: string | null
+  grants?: BotGrant[]
+  /** @deprecated Converted to grants at the scope level when `grants` is absent. */
+  authorizedHosts?: BotAuthorizedHost[]
+  unassignedTargetPolicy?: BotUnassignedTargetPolicy
   targetMode?: BotTargetMode
   targets?: BotTargetRef[]
   scope?: PermissionScope
+  ownerPermissionMode?: WorkflowPermissionMode | null
   limits?: Partial<BotLimits>
   channels?: BotChannelsConfig
   roleMarkdown?: string
+  createdBy?: BotCreatedBy
 }
 
 /** Partial update payload for an existing Bot. */
@@ -265,9 +555,14 @@ export interface BotChanges {
   agentId?: AgentId
   model?: string | null
   effort?: string | null
+  grants?: BotGrant[]
+  /** @deprecated Converted to grants at the scope level when `grants` is absent. */
+  authorizedHosts?: BotAuthorizedHost[]
+  unassignedTargetPolicy?: BotUnassignedTargetPolicy
   targetMode?: BotTargetMode
   targets?: BotTargetRef[]
   scope?: PermissionScope
+  ownerPermissionMode?: WorkflowPermissionMode | null
   limits?: Partial<BotLimits>
   channels?: BotChannelsConfig
   roleMarkdown?: string
@@ -301,7 +596,8 @@ export const BOT_TERMINAL_STATUSES: ReadonlySet<BotRequestStatus> = new Set([
 ])
 
 /** All possible request origins for Bot dispatches and isolated external threads. */
-export type BotRequestSourceKind = 'main' | 'mention' | 'handoff' | 'channel' | 'routine'
+export type BotRequestSourceKind =
+  'main' | 'mention' | 'handoff' | 'channel' | 'routine' | 'webhook'
 
 /** Trigger provenance attached to a BotRequest for routing, UI badges and reply delivery. */
 export interface BotRequestSource {
@@ -325,6 +621,10 @@ export interface BotRequestSource {
   messageId?: string | null
   /** Human-readable sender or thread label (display only; never used for auth). */
   senderLabel?: string | null
+  /** The webhook entry a call came to when kind === 'webhook'. */
+  webhookId?: string
+  /** The caller's `X-Kettu-Key`: later calls with the same key join this work while it is open. */
+  webhookKey?: string | null
   /** Linked Routine and run IDs when triggered from a scheduled Routine. */
   routineId?: string
   runId?: string
@@ -347,9 +647,31 @@ export interface BotRequest {
   targetPlatform: Platform
   projectPath: string
   projectName: string
+  /** True when dispatched to a Bot-only extra folder rather than a registered sidebar project. */
+  extraFolder?: boolean
+  /** Access level of the extra folder when `extraFolder` is true. */
+  folderAccess?: BotFolderAccess
+  /** True when the work runs in the Bot's own folder on its home computer, not in a project. */
+  workspace?: true
+  /** The work in the Bot's own folder that started this work; its outcome goes back there. */
+  parentRequestId?: string
+  /** True when this work was dispatched to fulfill a handoff (cannot be handed off again). */
+  handedOff?: true
   agentId: AgentId
   model: string | null
+  /** Reasoning effort the work session starts with; absent to keep the agent's own. */
+  effort?: string | null
   scope: PermissionScope
+  /** Effective permission tier granted for owner-initiated dispatches (null for scope-gated). */
+  permissionMode?: WorkflowPermissionMode | null
+  /** Level the work session runs at: the lower of its grant and its entry's ceiling. */
+  level?: BotGrantLevel
+  /** True when the user allowed this target just this once from a card. */
+  once?: true
+  /** Optional explicit permission mode passed from `start_session(mode: ...)` after clamping. */
+  requestedMode?: string | null
+  /** Optional speed tier forwarded from `start_session(service_tier: ...)`. */
+  serviceTier?: string | null
   worktree: boolean
   branch: string | null
   /** Real session ID created on the target host once dispatched. */
@@ -365,6 +687,67 @@ export interface BotRequest {
   startedAt: number | null
   endedAt: number | null
   archivedAt: number | null
+  /** Time the work session spent working, for the time limit; waits for the user or a computer do not count. */
+  workedMs?: number
+  /** When it started waiting for its computer to come online; it expires a day later. */
+  waitingSince?: number
+  /** When its computer went away while it worked, until that is settled on reconnect. */
+  cutAt?: number
+  /** When its computer came back after `cutAt`; a failure soon after still counts as the cut. */
+  reconnectedAt?: number
+  /** How many times its computer cut it off; it resumes on its own only after the first. */
+  interruptions?: number
+  /** The first attempt's request id when this redoes earlier work (a retry or another review round). */
+  taskId?: string
+  /** Which attempt of its task this is, from 2; absent for a first attempt. */
+  attempt?: number
+  /** The later attempt that replaced this one; only the latest attempt counts as the result. */
+  supersededBy?: string
+  /** Concise label of the pending escalated request waiting on the user (for sidebar subtitle). */
+  waitingTitle?: string | null
+  /** Entry id of the escalated `bot_work_request` card in the Bot's main chat, while waiting. */
+  escalatedEntryId?: string | null
+}
+
+/** Whether a session is a Bot-owned work session (read-only to the user). */
+export function isBotWorkSession(
+  session: { origin?: string; bot?: { role?: string } | null } | null | undefined,
+): boolean {
+  return Boolean(session && (session.origin === 'bot_work' || session.bot?.role === 'work'))
+}
+
+/** The task a request belongs to: its first attempt's id. */
+export function botTaskIdOf(request: Pick<BotRequest, 'id' | 'taskId'>): string {
+  return request.taskId ?? request.id
+}
+
+/**
+ * Splits requests into the rows a work record shows: each task's latest attempt, with the attempts
+ * it superseded under it, newest first.
+ */
+export function groupBotAttempts<T extends BotRequest>(
+  requests: readonly T[],
+): { rows: T[]; earlier: Map<string, T[]> } {
+  const byTask = new Map<string, T[]>()
+  for (const request of requests) {
+    const key = botTaskIdOf(request)
+    const list = byTask.get(key)
+    if (list) list.push(request)
+    else byTask.set(key, [request])
+  }
+  const rows: T[] = []
+  const earlier = new Map<string, T[]>()
+  for (const request of requests) {
+    const group = byTask.get(botTaskIdOf(request))!
+    const latest = group.find((item) => !item.supersededBy) ?? group[group.length - 1]!
+    if (latest.id !== request.id) continue
+    rows.push(request)
+    const rest = group
+      .filter((item) => item.id !== latest.id)
+      .sort((a, b) => (b.attempt ?? 1) - (a.attempt ?? 1))
+    if (rest.length > 0) earlier.set(request.id, rest)
+  }
+  return { rows, earlier }
 }
 
 /** Live snapshot of a target host's online state, projects, agents and load. */
@@ -376,8 +759,40 @@ export interface BotHostTarget {
   online: boolean
   self: boolean
   projects: { path: string; name: string }[]
+  /** Extra non-project folders authorized for the Bot on this computer (populated when filtered for a Bot). */
+  extraFolders?: BotAuthorizedFolder[]
   agents: { id: AgentId; name: string; ready: boolean; mcp: boolean }[]
+  /**
+   * Live host load snapshot. `workingSessions` counts all listed sessions on this host
+   * (excluding prepared, routine, and task sessions) whose status is starting, running,
+   * or awaiting_permission, identically across the local Home Host and remote hosts.
+   */
   load: { cpuPct: number | null; memPct: number | null; workingSessions: number } | null
+}
+
+/**
+ * Returns whether a session status counts toward `BotHostTarget.load.workingSessions`
+ * (active turn starting, running, or awaiting user approval).
+ */
+export function isWorkingSessionStatus(status: string | undefined): boolean {
+  return status === 'starting' || status === 'running' || status === 'awaiting_permission'
+}
+
+/**
+ * Counts active sessions on a host using one unified definition for both local and remote
+ * `BotHostTarget.load.workingSessions`: listed sessions (excluding prepared, routine, and
+ * task sessions) whose status is starting, running, or awaiting_permission.
+ */
+export function countHostWorkingSessions(
+  sessions: readonly { status: string; origin?: string; prepared?: unknown }[],
+): number {
+  let count = 0
+  for (const session of sessions) {
+    if (session.prepared) continue
+    if (session.origin === 'routine' || session.origin === 'task') continue
+    if (isWorkingSessionStatus(session.status)) count++
+  }
+  return count
 }
 
 /** Bot ownership metadata carried on a SessionSummary / SessionView. */
@@ -393,6 +808,20 @@ export interface BotSessionRef {
   sourceKind?: BotRequestSourceKind
 }
 
+/**
+ * A Bot's session as it reads outside the Bot's own page, "Dev · title"; `name` is the Bot's
+ * current name when known, since the one the session keeps is from when it started.
+ */
+export function botSessionTitle(
+  bot: Pick<BotSessionRef, 'botName'> | null | undefined,
+  title: string,
+  name?: string,
+): string {
+  const label = name || bot?.botName
+  if (!bot || !label) return title
+  return title ? `${label} · ${title}` : label
+}
+
 /** Controlled MCP self-management actions (always require user confirmation card). */
 export type BotChangeAction = 'create' | 'update' | 'delete' | 'role_edit'
 
@@ -405,6 +834,9 @@ export interface BotCardFields {
   agentId: AgentId
   model: string | null
   effort: string | null
+  grants?: BotGrant[]
+  authorizedHosts?: BotAuthorizedHost[]
+  unassignedTargetPolicy?: BotUnassignedTargetPolicy
   targetMode?: BotTargetMode
   targets: BotTargetRef[]
   scope: PermissionScope
@@ -416,7 +848,7 @@ export interface BotCardFields {
 
 /** Outcome recorded on a Bot confirmation card. */
 export type BotChangeOutcome =
-  | { kind: 'done'; botId: string }
+  | { kind: 'done'; botId: string; botName?: string }
   | { kind: 'declined' | 'expired' | 'ended' }
   | { kind: 'failed'; message: string }
 
@@ -444,7 +876,7 @@ export interface BotWorkspaceEntry {
 /** `bots.workspaceList` 返回的目录条目与空间占用概览。 */
 export interface BotWorkspaceList {
   botId: string
-  /** 展示路径，例如 `bots/<handle>/workspace`。 */
+  /** The folder's real absolute path on the Bot's home computer. */
   displayPath: string
   /** 当前所在相对路径，根目录为 `""`。 */
   currentPath: string
@@ -466,6 +898,10 @@ export interface BotWorkspaceFileContent {
 /** Bot 专属工作域单次文本预览读取上限（512 KB）。 */
 export const BOT_WORKSPACE_READ_MAX_BYTES = 512 * 1024
 
+/** Answer payload forwarded back to a Bot work session's pending request. */
+export type BotWorkPermissionAnswer =
+  { optionId: string; note?: string } | { answers: QuestionAnswer[] } | { values: FormValues }
+
 /** Bridge calls from local AgentHost to main/remote-host for cross-computer dispatch and cloud auth. */
 export type BotRemoteCall =
   | { kind: 'list_targets' }
@@ -476,15 +912,38 @@ export type BotRemoteCall =
       projectPath: string
       agentId: AgentId
       model?: string | null
+      effort?: string | null
       prompt: string
       title: string
       scope: PermissionScope
+      /** Optional owner-only permission tier ceiling (ignored for non-main sources on target). */
+      permissionMode?: WorkflowPermissionMode | null
+      /** Optional explicit permission mode requested by `start_session`. */
+      mode?: string | null
+      /** Optional speed tier requested by `start_session`. */
+      serviceTier?: string | null
       worktree?: boolean
+      /** True when dispatching to a Bot-only extra folder (must not be added to sidebar projects). */
+      extraFolder?: boolean
       bot: BotSessionRef
     }
+  | { kind: 'check_folder'; hostId: string; path: string }
   | { kind: 'send_session'; hostId: string; sessionId: string; text: string }
   | { kind: 'archive_session'; hostId: string; sessionId: string }
+  | { kind: 'delete_session'; hostId: string; sessionId: string }
+  | { kind: 'stop_session'; hostId: string; sessionId: string }
   | { kind: 'read_session_reply'; hostId: string; sessionId: string }
+  | { kind: 'read_work_requests'; hostId: string; sessionId: string }
+  | {
+      kind: 'respond_permission'
+      hostId: string
+      sessionId: string
+      requestId: string
+      answer: BotWorkPermissionAnswer
+    }
+  | { kind: 'copy_work_session'; hostId: string; sessionId: string }
+  | { kind: 'session_state'; hostId: string; sessionId: string }
+  | { kind: 'move_bot'; hostId: string; bundle: BotMoveBundle }
 
 /** Result returned by the main/remote-host bridge. */
 export type BotRemoteAnswer =
@@ -505,7 +964,61 @@ export type BotRemoteEvent =
       title?: string | null
       branch?: string | null
       archivedAt?: number | null
+      /** Its own turn ended but its sub-sessions, subagents or reports owed to it still run. */
+      workPending?: boolean
+      /** When its last turn ended, null for none; tells a turn cut off from one that finished. */
+      lastTurnEndedAt?: number | null
+      /** Terminal reason of the last turn, distinguishing stopped/cancelled turns from completed ones. */
+      lastTurnReason?: StopReason | 'failed' | 'limit' | null
+      /** Persisted host-restart interruption marker on the session, when unresolved. */
+      interrupted?: SessionInterrupted | null
     }
+
+/** What a session looks like to the Bot that started it, read again after its computer came back. */
+export interface BotWorkSessionState {
+  status: string
+  permissionCount: number
+  error: string | null
+  lastTurnEndedAt: number | null
+  lastTurnReason?: StopReason | 'failed' | 'limit' | null
+  workPending: boolean
+  archivedAt?: number | null
+  interrupted?: SessionInterrupted | null
+}
+
+/** A file of a Bot's folder or memory carried to its new home computer. */
+export interface BotMoveFile {
+  /** Relative path with `/` separators. */
+  path: string
+  /** Contents in base64. */
+  data: string
+}
+
+/** Most bytes of files a Bot takes when it moves, which fit one message to the other computer. */
+export const BOT_MOVE_MAX_BYTES = 20 * 1024 * 1024
+
+/** Everything a Bot takes to its new home computer. */
+export interface BotMoveBundle {
+  /** The new home computer's id as the old one knows it. */
+  toHostId: string
+  bot: Bot
+  roleMarkdown: string
+  avatar: { fileName: string; data: string } | null
+  memory: BotMoveFile[]
+  workspace: BotMoveFile[]
+  requests: BotRequest[]
+}
+
+/**
+ * The error a session's last turn ended with, or null when it did not end in an error. A turn's
+ * failure leaves the session ready, so its status alone does not say it.
+ */
+export function lastTurnError(
+  lastTurn: { reason: string; error?: string } | null | undefined,
+): string | null {
+  if (!lastTurn || (lastTurn.reason !== 'failed' && lastTurn.reason !== 'limit')) return null
+  return lastTurn.error ?? (lastTurn.reason === 'limit' ? 'Plan limit reached.' : 'Turn failed.')
+}
 
 /** Three starter Bot template IDs. */
 export const BOT_EXAMPLE_IDS = ['dev-manager', 'pr-reviewer', 'ci-oncall'] as const
@@ -524,7 +1037,7 @@ export const BOT_EXAMPLES: readonly BotExampleSpec[] = [
   {
     id: 'dev-manager',
     defaultHandle: 'dev',
-    avatar: { kind: 'preset', preset: 'architect', palette: 'fox' },
+    avatar: { kind: 'preset', preset: 'fox', palette: 'fox' },
     scope: { level: 'commands', web: true },
     limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 4 },
   },
@@ -538,7 +1051,7 @@ export const BOT_EXAMPLES: readonly BotExampleSpec[] = [
   {
     id: 'ci-oncall',
     defaultHandle: 'oncall',
-    avatar: { kind: 'preset', preset: 'sentinel', palette: 'amber' },
+    avatar: { kind: 'preset', preset: 'penguin', palette: 'amber' },
     scope: { level: 'commands', web: true },
     limits: { ...DEFAULT_BOT_LIMITS, maxConcurrent: 2, timeLimitMinutes: 30 },
   },
@@ -546,6 +1059,29 @@ export const BOT_EXAMPLES: readonly BotExampleSpec[] = [
 
 export function isBotAvatarPreset(value: unknown): value is BotAvatarPreset {
   return (BOT_AVATAR_PRESETS as readonly unknown[]).includes(value)
+}
+
+/** A preset id, an old one read as its animal; null when it is neither. */
+export function botAvatarPreset(value: unknown): BotAvatarPreset | null {
+  if (isBotAvatarPreset(value)) return value
+  if (typeof value === 'string' && Object.hasOwn(LEGACY_BOT_AVATAR_PRESETS, value)) {
+    return LEGACY_BOT_AVATAR_PRESETS[value]
+  }
+  return null
+}
+
+/** A valid avatar with an old preset id moved to its animal; null when it is not an avatar. */
+export function normalizeBotAvatar(value: unknown): BotAvatar | null {
+  if (typeof value === 'object' && value !== null) {
+    const o = value as Record<string, unknown>
+    if (o.kind === 'preset') {
+      const preset = botAvatarPreset(o.preset)
+      return preset && isBotAvatarPalette(o.palette)
+        ? { kind: 'preset', preset, palette: o.palette }
+        : null
+    }
+  }
+  return isBotAvatar(value) ? value : null
 }
 
 export function isBotAvatarPalette(value: unknown): value is BotAvatarPalette {
@@ -591,6 +1127,380 @@ export function isBotAvatar(value: unknown): value is BotAvatar {
 
 export function isBotTargetMode(value: unknown): value is BotTargetMode {
   return (BOT_TARGET_MODES as readonly unknown[]).includes(value)
+}
+
+export function isBotHostProjectMode(value: unknown): value is BotHostProjectMode {
+  return (BOT_HOST_PROJECT_MODES as readonly unknown[]).includes(value)
+}
+
+export function isBotUnassignedTargetPolicy(value: unknown): value is BotUnassignedTargetPolicy {
+  return (BOT_UNASSIGNED_TARGET_POLICIES as readonly unknown[]).includes(value)
+}
+
+export function isBotFolderAccess(value: unknown): value is BotFolderAccess {
+  return (BOT_FOLDER_ACCESS_LEVELS as readonly unknown[]).includes(value)
+}
+
+export function isBotAuthorizedProject(value: unknown): value is BotAuthorizedProject {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  return (
+    typeof o.path === 'string' &&
+    o.path.trim().length > 0 &&
+    (o.name === undefined || typeof o.name === 'string')
+  )
+}
+
+export function isBotAuthorizedFolder(value: unknown): value is BotAuthorizedFolder {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  return (
+    typeof o.path === 'string' &&
+    o.path.trim().length > 0 &&
+    (o.name === undefined || typeof o.name === 'string') &&
+    isBotFolderAccess(o.access)
+  )
+}
+
+export function isBotAuthorizedHost(value: unknown): value is BotAuthorizedHost {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  return (
+    (o.hostId === null || (typeof o.hostId === 'string' && o.hostId.length > 0)) &&
+    (o.hostName === undefined || typeof o.hostName === 'string') &&
+    isBotHostProjectMode(o.projectMode) &&
+    Array.isArray(o.projects) &&
+    o.projects.length <= BOT_MAX_TARGETS &&
+    o.projects.every(isBotAuthorizedProject) &&
+    (o.extraFolders === undefined ||
+      (Array.isArray(o.extraFolders) &&
+        o.extraFolders.length <= BOT_MAX_EXTRA_FOLDERS &&
+        o.extraFolders.every(isBotAuthorizedFolder)))
+  )
+}
+
+export function isBotTargetAccessOutcome(value: unknown): value is BotTargetAccessOutcome {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  if (o.decision === 'decline' || o.decision === 'expired' || o.decision === 'ended') {
+    return true
+  }
+  if (o.decision === 'allow_once' || o.decision === 'allow_permanent') {
+    return (
+      isBotHostProjectMode(o.projectMode) &&
+      Array.isArray(o.projectPaths) &&
+      o.projectPaths.length <= BOT_MAX_TARGETS &&
+      o.projectPaths.every((p) => typeof p === 'string' && p.trim().length > 0) &&
+      (o.level === undefined || isBotGrantLevel(o.level))
+    )
+  }
+  return false
+}
+
+export function isBotGrantLevel(value: unknown): value is BotGrantLevel {
+  return (BOT_GRANT_LEVELS as readonly unknown[]).includes(value)
+}
+
+export function isBotSshGrantLevel(value: unknown): value is BotSshGrantLevel {
+  return (BOT_SSH_GRANT_LEVELS as readonly unknown[]).includes(value)
+}
+
+const GRANT_KEYS: Record<BotGrant['kind'], ReadonlySet<string>> = {
+  project: new Set(['kind', 'hostId', 'hostName', 'path', 'name', 'level']),
+  folder: new Set(['kind', 'hostId', 'hostName', 'path', 'name', 'level']),
+  computer: new Set(['kind', 'hostId', 'hostName', 'level']),
+  ssh: new Set(['kind', 'serverId', 'name', 'level']),
+}
+
+/** Whether a value is a well-formed grant with no unknown keys. */
+export function isBotGrant(value: unknown): value is BotGrant {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  if (o.kind !== 'project' && o.kind !== 'folder' && o.kind !== 'computer' && o.kind !== 'ssh') {
+    return false
+  }
+  if (!Object.keys(o).every((key) => GRANT_KEYS[o.kind as BotGrant['kind']].has(key))) return false
+  const optionalText = (v: unknown) => v === undefined || (typeof v === 'string' && v.length <= 200)
+  if (o.kind === 'ssh') {
+    return (
+      typeof o.serverId === 'string' &&
+      o.serverId.trim().length > 0 &&
+      o.serverId.length <= 200 &&
+      optionalText(o.name) &&
+      isBotSshGrantLevel(o.level)
+    )
+  }
+  const hostOk =
+    o.hostId === null ||
+    (typeof o.hostId === 'string' && o.hostId.trim().length > 0 && o.hostId.length <= 200)
+  if (!hostOk || !optionalText(o.hostName) || !isBotGrantLevel(o.level)) return false
+  if (o.kind === 'computer') return true
+  return (
+    typeof o.path === 'string' &&
+    o.path.trim().length > 0 &&
+    o.path.length <= 4096 &&
+    optionalText(o.name)
+  )
+}
+
+/** Default authorized host list for a brand new Bot: local Home Host only (all registered projects). */
+export function defaultBotAuthorizedHosts(): BotAuthorizedHost[] {
+  return [{ hostId: null, projectMode: 'all_projects', projects: [] }]
+}
+
+function normalizeExtraFolderList(
+  folders: readonly BotAuthorizedFolder[] | undefined,
+): BotAuthorizedFolder[] {
+  if (!Array.isArray(folders) || folders.length === 0) return []
+  const byPath = new Map<string, BotAuthorizedFolder>()
+  for (const raw of folders) {
+    if (!isBotAuthorizedFolder(raw)) continue
+    const cleanPath = raw.path.trim()
+    if (!cleanPath) continue
+    const cleanName =
+      typeof raw.name === 'string' && raw.name.trim().length > 0 ? raw.name.trim() : undefined
+    const existing = byPath.get(cleanPath)
+    if (existing) {
+      byPath.set(cleanPath, {
+        path: cleanPath,
+        ...((cleanName ?? existing.name) ? { name: cleanName ?? existing.name } : {}),
+        access: raw.access,
+      })
+      continue
+    }
+    if (byPath.size >= BOT_MAX_EXTRA_FOLDERS) break
+    byPath.set(cleanPath, {
+      path: cleanPath,
+      ...(cleanName ? { name: cleanName } : {}),
+      access: raw.access,
+    })
+  }
+  return [...byPath.values()]
+}
+
+/** Deduplicates and normalizes a Bot's explicit authorizedHosts allowlist. */
+export function normalizeAuthorizedHosts(hosts: readonly BotAuthorizedHost[]): BotAuthorizedHost[] {
+  const byHost = new Map<string | null, BotAuthorizedHost>()
+  for (const raw of hosts) {
+    if (!isBotAuthorizedHost(raw)) continue
+    const hostId = raw.hostId === null ? null : raw.hostId.trim()
+    if (hostId === '') continue
+    const hostName =
+      typeof raw.hostName === 'string' && raw.hostName.trim().length > 0
+        ? raw.hostName.trim()
+        : undefined
+    const cleanProjects: BotAuthorizedProject[] = []
+    if (raw.projectMode === 'selected_projects') {
+      const seen = new Set<string>()
+      for (const proj of raw.projects) {
+        const cleanPath = proj.path.trim()
+        if (!cleanPath || seen.has(cleanPath)) continue
+        seen.add(cleanPath)
+        cleanProjects.push({
+          path: cleanPath,
+          ...(proj.name && proj.name.trim() ? { name: proj.name.trim() } : {}),
+        })
+        if (cleanProjects.length >= BOT_MAX_TARGETS) break
+      }
+    }
+    const cleanExtraFolders = normalizeExtraFolderList(raw.extraFolders)
+    const existing = byHost.get(hostId)
+    if (!existing) {
+      byHost.set(hostId, {
+        hostId,
+        ...(hostName ? { hostName } : {}),
+        projectMode: raw.projectMode,
+        projects: raw.projectMode === 'all_projects' ? [] : cleanProjects,
+        ...(cleanExtraFolders.length > 0 ? { extraFolders: cleanExtraFolders } : {}),
+      })
+      if (byHost.size >= BOT_MAX_AUTHORIZED_HOSTS) break
+      continue
+    }
+    const mergedExtraFolders = normalizeExtraFolderList([
+      ...(existing.extraFolders ?? []),
+      ...cleanExtraFolders,
+    ])
+    if (existing.projectMode === 'all_projects' || raw.projectMode === 'all_projects') {
+      byHost.set(hostId, {
+        hostId,
+        ...((hostName ?? existing.hostName) ? { hostName: hostName ?? existing.hostName } : {}),
+        projectMode: 'all_projects',
+        projects: [],
+        ...(mergedExtraFolders.length > 0 ? { extraFolders: mergedExtraFolders } : {}),
+      })
+      continue
+    }
+    const mergedProjects = [...existing.projects]
+    const seen = new Set(mergedProjects.map((p) => p.path))
+    for (const proj of cleanProjects) {
+      if (seen.has(proj.path) || mergedProjects.length >= BOT_MAX_TARGETS) continue
+      seen.add(proj.path)
+      mergedProjects.push(proj)
+    }
+    byHost.set(hostId, {
+      hostId,
+      ...((hostName ?? existing.hostName) ? { hostName: hostName ?? existing.hostName } : {}),
+      projectMode: 'selected_projects',
+      projects: mergedProjects,
+      ...(mergedExtraFolders.length > 0 ? { extraFolders: mergedExtraFolders } : {}),
+    })
+  }
+  return [...byHost.values()]
+}
+
+/**
+ * Converts legacy `(targetMode, targets)` fields into explicit `authorizedHosts`.
+ * Legacy `targetMode === 'all'` starts with the local Home Host and sets `legacyExpandAllPending`
+ * so the host expands it once to currently known paired computers on first discovery.
+ */
+export function authorizedHostsFromLegacy(
+  targetMode: BotTargetMode,
+  targets: readonly BotTargetRef[],
+): { authorizedHosts: BotAuthorizedHost[]; legacyExpandAllPending?: boolean } {
+  if (targetMode === 'local') {
+    return { authorizedHosts: defaultBotAuthorizedHosts() }
+  }
+  if (targetMode === 'all') {
+    return {
+      authorizedHosts: defaultBotAuthorizedHosts(),
+      legacyExpandAllPending: true,
+    }
+  }
+  // targetMode === 'selected': group targets by hostId; empty remains [] (fail-closed).
+  const grouped = new Map<string | null, BotAuthorizedProject[]>()
+  for (const ref of targets) {
+    if (!isBotTargetRef(ref)) continue
+    const list = grouped.get(ref.hostId) ?? []
+    list.push({
+      path: ref.projectPath.trim(),
+      ...(ref.projectName ? { name: ref.projectName } : {}),
+    })
+    grouped.set(ref.hostId, list)
+  }
+  const authorizedHosts: BotAuthorizedHost[] = []
+  for (const [hostId, projects] of grouped.entries()) {
+    authorizedHosts.push({
+      hostId,
+      projectMode: 'selected_projects',
+      projects,
+    })
+  }
+  return { authorizedHosts: normalizeAuthorizedHosts(authorizedHosts) }
+}
+
+/**
+ * Derives backward-compatible legacy `(targetMode, targets)` from explicit `authorizedHosts`.
+ * Never emits `targetMode: 'all'` unless `legacyExpandAllPending` is explicitly set.
+ */
+export function deriveLegacyTargetsFromAuthorizedHosts(
+  authorizedHosts: readonly BotAuthorizedHost[],
+  legacyExpandAllPending?: boolean,
+): { targetMode: BotTargetMode; targets: BotTargetRef[] } {
+  if (legacyExpandAllPending) {
+    return { targetMode: 'all', targets: [] }
+  }
+  const normalized = normalizeAuthorizedHosts(authorizedHosts)
+  if (
+    normalized.length === 1 &&
+    normalized[0]!.hostId === null &&
+    normalized[0]!.projectMode === 'all_projects'
+  ) {
+    return { targetMode: 'local', targets: [] }
+  }
+  const targets: BotTargetRef[] = []
+  for (const host of normalized) {
+    if (host.projectMode !== 'selected_projects') continue
+    for (const proj of host.projects) {
+      targets.push({
+        hostId: host.hostId,
+        projectPath: proj.path,
+        ...(proj.name ? { projectName: proj.name } : {}),
+      })
+      if (targets.length >= BOT_MAX_TARGETS) break
+    }
+    if (targets.length >= BOT_MAX_TARGETS) break
+  }
+  return { targetMode: 'selected', targets }
+}
+
+/** Returns a Bot's effective explicit authorizedHosts list, falling back to legacy fields if absent. */
+export function effectiveAuthorizedHosts(bot: BotTargetPolicy): BotAuthorizedHost[] {
+  if (Array.isArray(bot.authorizedHosts)) {
+    return normalizeAuthorizedHosts(bot.authorizedHosts)
+  }
+  const mode = bot.targetMode ?? DEFAULT_BOT_TARGET_MODE
+  const refs = Array.isArray(bot.targets) ? bot.targets : []
+  return authorizedHostsFromLegacy(mode, refs).authorizedHosts
+}
+
+/** Merges a permanent authorization decision into an existing Bot's authorizedHosts list. */
+export function mergeBotHostAuthorization(
+  current: readonly BotAuthorizedHost[],
+  grant: {
+    hostId: string | null
+    hostName?: string
+    platform: Platform
+    projectMode: BotHostProjectMode
+    projects: readonly BotAuthorizedProject[]
+  },
+): BotAuthorizedHost[] {
+  const normalized = normalizeAuthorizedHosts(current)
+  const idx = normalized.findIndex((h) => h.hostId === grant.hostId)
+  if (grant.projectMode === 'all_projects') {
+    const entry: BotAuthorizedHost = {
+      hostId: grant.hostId,
+      ...(grant.hostName ? { hostName: grant.hostName } : {}),
+      projectMode: 'all_projects',
+      projects: [],
+    }
+    if (idx === -1) return normalizeAuthorizedHosts([...normalized, entry])
+    const copy = [...normalized]
+    copy[idx] = {
+      ...entry,
+      ...((entry.hostName ?? copy[idx]!.hostName)
+        ? { hostName: entry.hostName ?? copy[idx]!.hostName }
+        : {}),
+      ...(copy[idx]!.extraFolders && copy[idx]!.extraFolders.length > 0
+        ? { extraFolders: copy[idx]!.extraFolders }
+        : {}),
+    }
+    return normalizeAuthorizedHosts(copy)
+  }
+
+  if (idx === -1) {
+    return normalizeAuthorizedHosts([
+      ...normalized,
+      {
+        hostId: grant.hostId,
+        ...(grant.hostName ? { hostName: grant.hostName } : {}),
+        projectMode: 'selected_projects',
+        projects: [...grant.projects],
+      },
+    ])
+  }
+
+  const existing = normalized[idx]!
+  if (existing.projectMode === 'all_projects') {
+    return normalized
+  }
+  const seenKeys = new Set(
+    existing.projects.map((p) => normalizeBotProjectPath(p.path, grant.platform)),
+  )
+  const mergedProjects = [...existing.projects]
+  for (const proj of grant.projects) {
+    const key = normalizeBotProjectPath(proj.path, grant.platform)
+    if (!key || seenKeys.has(key)) continue
+    seenKeys.add(key)
+    mergedProjects.push(proj)
+  }
+  const copy = [...normalized]
+  copy[idx] = {
+    ...existing,
+    ...(grant.hostName ? { hostName: grant.hostName } : {}),
+    projectMode: 'selected_projects',
+    projects: mergedProjects,
+  }
+  return normalizeAuthorizedHosts(copy)
 }
 
 /**
@@ -746,56 +1656,643 @@ export function botProjectBasename(projectPath: string, platform: Platform): str
   return idx >= 0 ? cleaned.slice(idx + 1) || cleaned : cleaned
 }
 
-/** Result of checking whether a Bot is authorized to dispatch to a (hostId, projectPath) target. */
-export type AuthorizedBotTargetResult =
-  | { ok: true; host: BotHostTarget; project: { path: string; name: string } }
-  | { ok: false; reason: string }
+// High-risk POSIX directories blocked together with all of their descendants.
+const POSIX_BLOCKED_SYSTEM_PREFIXES: readonly string[] = [
+  '/etc',
+  '/private/etc',
+  '/bin',
+  '/sbin',
+  '/usr/bin',
+  '/usr/sbin',
+  '/usr/lib',
+  '/usr/libexec',
+  '/lib',
+  '/lib64',
+  '/boot',
+  '/dev',
+  '/proc',
+  '/sys',
+  '/root',
+  '/var/root',
+  '/private/var/root',
+  '/var/db',
+  '/private/var/db',
+  '/run',
+  '/var/run',
+  '/private/var/run',
+  '/system',
+  '/library/keychains',
+  '/library/security',
+  '/library/preferences/systemconfiguration',
+  '/library/launchdaemons',
+  '/library/launchagents',
+]
+
+// High-risk POSIX top-level directories blocked as exact roots (subfolders such as /Users/alice/Docs stay allowed).
+const POSIX_BLOCKED_EXACT_ROOTS: ReadonlySet<string> = new Set([
+  '/users',
+  '/home',
+  '/volumes',
+  '/mnt',
+  '/media',
+  '/usr',
+  '/var',
+  '/private',
+  '/private/var',
+  '/library',
+  '/applications',
+  '/opt',
+])
+
+// High-risk Windows top-level directories blocked together with all of their descendants.
+const WINDOWS_BLOCKED_SYSTEM_ROOT_SEGMENTS: ReadonlySet<string> = new Set([
+  'windows',
+  'system volume information',
+  '$recycle.bin',
+  'recovery',
+  'boot',
+  'efi',
+])
+
+// High-risk Windows container directories blocked as exact roots (subfolders stay allowed unless matched below).
+const WINDOWS_BLOCKED_EXACT_ROOT_SEGMENTS: ReadonlySet<string> = new Set([
+  'users',
+  'programdata',
+  'program files',
+  'program files (x86)',
+])
+
+// Secret, credential, and cryptographic directory segments blocked at any path depth (case-insensitive).
+const BLOCKED_SECRET_SEGMENTS: ReadonlySet<string> = new Set([
+  '.ssh',
+  '.gnupg',
+  '.gpg',
+  '.aws',
+  '.kube',
+  '.docker',
+  '.azure',
+  '.gcloud',
+  '.password-store',
+  '.1password',
+  '.op',
+  '.bitwarden',
+  '.pki',
+  '.git',
+])
+
+const BLOCKED_ENV_SEGMENT_RE = /^\.env(?:$|[._-]|rc$)/i
+
+// Multi-segment sensitive credential store paths blocked anywhere inside a folder path.
+const BLOCKED_SECRET_CHAINS: readonly (readonly string[])[] = [
+  ['library', 'keychains'],
+  ['library', 'security'],
+  ['library', 'cookies'],
+  ['.config', 'gcloud'],
+  ['.config', 'gh'],
+  ['.config', 'op'],
+  ['.config', '1password'],
+  ['.config', 'sops'],
+  ['.config', 'aws'],
+  ['.local', 'share', 'keyrings'],
+  ['appdata', 'roaming', 'microsoft', 'protect'],
+  ['appdata', 'roaming', 'microsoft', 'credentials'],
+  ['appdata', 'roaming', 'microsoft', 'crypto'],
+  ['appdata', 'local', 'microsoft', 'credentials'],
+  ['appdata', 'local', 'microsoft', 'vault'],
+]
+
+function normalizeSegmentKey(segment: string, platform: Platform): string {
+  const cleaned = platform === 'win32' ? segment.replace(/[. ]+$/, '') : segment
+  return cleaned.toLowerCase()
+}
+
+function hasSegmentChain(segments: readonly string[], chain: readonly string[]): boolean {
+  if (segments.length < chain.length) return false
+  for (let i = 0; i <= segments.length - chain.length; i++) {
+    let matched = true
+    for (let j = 0; j < chain.length; j++) {
+      if (segments[i + j] !== chain[j]) {
+        matched = false
+        break
+      }
+    }
+    if (matched) return true
+  }
+  return false
+}
+
+/** Whether `folderPath` uses a `~` home-directory prefix. */
+export function isHomeRelativeBotFolderPath(folderPath: string, platform: Platform): boolean {
+  const trimmed = folderPath.trim()
+  return (
+    trimmed === '~' ||
+    trimmed.startsWith('~/') ||
+    (platform === 'win32' && trimmed.startsWith('~\\'))
+  )
+}
+
+/** Whether `folderPath` is an absolute path according to `platform` path rules. */
+export function isAbsoluteBotFolderPath(folderPath: string, platform: Platform): boolean {
+  const trimmed = folderPath.trim()
+  if (!trimmed) return false
+  if (platform === 'win32') {
+    const cleaned = stripWindowsExtendedPrefix(trimmed)
+    return /^[A-Za-z]:[\\/]/.test(cleaned) || /^\\\\[^\\]+\\[^\\]+/.test(cleaned)
+  }
+  return trimmed.startsWith('/')
+}
+
+/** Infers the path platform for a stored extra folder when a remote host snapshot is unavailable. */
+export function inferBotFolderPlatform(
+  folderPath: string,
+  fallback: Platform = 'darwin',
+): Platform {
+  const trimmed = folderPath.trim()
+  const cleaned = stripWindowsExtendedPrefix(trimmed)
+  if (/^[A-Za-z]:[\\/]/.test(cleaned) || /^\\\\[^\\]+\\[^\\]+/.test(cleaned)) {
+    return 'win32'
+  }
+  if (trimmed.startsWith('/')) {
+    return fallback === 'win32' ? 'linux' : fallback
+  }
+  return fallback
+}
+
+function pathMatchesOrContains(a: string, b: string, platform: Platform): boolean {
+  const caseInsensitive = platform === 'win32' || platform === 'darwin'
+  const lhs = caseInsensitive ? a.toLowerCase() : a
+  const rhs = caseInsensitive ? b.toLowerCase() : b
+  if (lhs === rhs) return true
+  const sep = platform === 'win32' ? '\\' : '/'
+  const lhsPrefix = lhs.endsWith(sep) ? lhs : `${lhs}${sep}`
+  const rhsPrefix = rhs.endsWith(sep) ? rhs : `${rhs}${sep}`
+  return rhs.startsWith(lhsPrefix) || lhs.startsWith(rhsPrefix)
+}
+
+/** Result of validating whether a folder path is safe to authorize as a Bot extra folder. */
+export type BotExtraFolderSafetyResult =
+  { ok: true; normalizedPath: string } | { ok: false; code: BotExtraFolderDenyCode; reason: string }
 
 /**
- * Filters a full list of discovered host targets down to only the hosts and registered projects
- * authorized by the Bot's `targetMode` and `targets` allowlist.
+ * Validates that an extra Bot folder path is absolute and does not point to a filesystem root,
+ * high-risk OS/system directory, user home root, secret/credential store, or Kettu data folder.
+ */
+export function checkBotExtraFolderSafety(
+  folderPath: string,
+  platform: Platform,
+  options?: {
+    homeDir?: string
+    userDataPath?: string
+    /** Allow unexpanded `~/sub` paths during remote pre-checks while still blocking `~` and secret segments. */
+    allowHomePrefix?: boolean
+  },
+): BotExtraFolderSafetyResult {
+  const trimmed = folderPath.trim()
+  if (!trimmed || /[\0\r\n]/.test(trimmed)) {
+    return {
+      ok: false,
+      code: 'invalid_path',
+      reason: 'Folder path is empty or contains invalid characters.',
+    }
+  }
+
+  if (isHomeRelativeBotFolderPath(trimmed, platform)) {
+    if (trimmed === '~' || trimmed === '~/' || (platform === 'win32' && trimmed === '~\\')) {
+      return {
+        ok: false,
+        code: 'home_directory',
+        reason:
+          'Cannot authorize the entire home directory root. Choose a specific subfolder instead.',
+      }
+    }
+    if (!options?.allowHomePrefix) {
+      return {
+        ok: false,
+        code: 'not_absolute',
+        reason: 'Folder path must be an absolute path.',
+      }
+    }
+    const rawTail = trimmed.slice(2).split(/[\\/]+/)
+    const normSegments = normalizeSegments(rawTail, true)
+    if (normSegments.length === 0) {
+      return {
+        ok: false,
+        code: 'home_directory',
+        reason:
+          'Cannot authorize the entire home directory root. Choose a specific subfolder instead.',
+      }
+    }
+    if (normSegments[0] === '..') {
+      return {
+        ok: false,
+        code: 'invalid_path',
+        reason: 'Folder path must not traverse above the home directory.',
+      }
+    }
+    const lowerSegs = normSegments.map((s) => normalizeSegmentKey(s, platform))
+    if (lowerSegs.includes('.kettu')) {
+      return {
+        ok: false,
+        code: 'kettu_data_directory',
+        reason: 'Cannot authorize Kettu internal configuration or data directories.',
+      }
+    }
+    for (const seg of lowerSegs) {
+      if (BLOCKED_SECRET_SEGMENTS.has(seg) || BLOCKED_ENV_SEGMENT_RE.test(seg)) {
+        return {
+          ok: false,
+          code: 'secret_directory',
+          reason: `Cannot authorize secret or credential directory "${seg}".`,
+        }
+      }
+    }
+    for (const chain of BLOCKED_SECRET_CHAINS) {
+      if (hasSegmentChain(lowerSegs, chain)) {
+        return {
+          ok: false,
+          code: 'secret_directory',
+          reason: `Cannot authorize credential store directory "${chain.join('/')}".`,
+        }
+      }
+    }
+    return { ok: true, normalizedPath: trimmed }
+  }
+
+  if (!isAbsoluteBotFolderPath(trimmed, platform)) {
+    return {
+      ok: false,
+      code: 'not_absolute',
+      reason: 'Folder path must be an absolute path.',
+    }
+  }
+
+  const normalized = normalizeBotProjectPath(trimmed, platform)
+  if (!normalized) {
+    return { ok: false, code: 'invalid_path', reason: 'Folder path is invalid.' }
+  }
+
+  let segments: string[]
+  if (platform === 'win32') {
+    const uncMatch = normalized.match(/^\\\\([^\\]+)\\([^\\]+)(?:\\(.*))?$/)
+    if (uncMatch) {
+      const tail = uncMatch[3] ? uncMatch[3].split('\\').filter(Boolean) : []
+      if (tail.length === 0) {
+        return {
+          ok: false,
+          code: 'root_directory',
+          reason: 'Cannot authorize a network share root. Choose a specific subfolder instead.',
+        }
+      }
+      segments = tail
+    } else {
+      const driveMatch = normalized.match(/^[a-z]:\\(.*)$/)
+      if (!driveMatch) {
+        return { ok: false, code: 'not_absolute', reason: 'Folder path must be an absolute path.' }
+      }
+      const tail = driveMatch[1] ? driveMatch[1].split('\\').filter(Boolean) : []
+      if (tail.length === 0) {
+        return {
+          ok: false,
+          code: 'root_directory',
+          reason: 'Cannot authorize a drive root. Choose a specific subfolder instead.',
+        }
+      }
+      segments = tail
+    }
+  } else {
+    if (normalized === '/') {
+      return {
+        ok: false,
+        code: 'root_directory',
+        reason: 'Cannot authorize the filesystem root "/". Choose a specific subfolder instead.',
+      }
+    }
+    segments = normalized.slice(1).split('/').filter(Boolean)
+    if (segments.length === 0) {
+      return {
+        ok: false,
+        code: 'root_directory',
+        reason: 'Cannot authorize the filesystem root "/". Choose a specific subfolder instead.',
+      }
+    }
+  }
+
+  const lowerSegments = segments.map((s) => normalizeSegmentKey(s, platform))
+
+  // Check Kettu internal data directory first.
+  if (lowerSegments.includes('.kettu')) {
+    return {
+      ok: false,
+      code: 'kettu_data_directory',
+      reason: 'Cannot authorize Kettu internal configuration or data directories.',
+    }
+  }
+  if (options?.userDataPath) {
+    const userDataNorm = normalizeBotProjectPath(options.userDataPath, platform)
+    if (userDataNorm && pathMatchesOrContains(normalized, userDataNorm, platform)) {
+      return {
+        ok: false,
+        code: 'kettu_data_directory',
+        reason: 'Cannot authorize Kettu application data directory or its parent.',
+      }
+    }
+  }
+
+  // Check secret/credential directories at any depth.
+  for (const seg of lowerSegments) {
+    if (BLOCKED_SECRET_SEGMENTS.has(seg) || BLOCKED_ENV_SEGMENT_RE.test(seg)) {
+      return {
+        ok: false,
+        code: 'secret_directory',
+        reason: `Cannot authorize secret or credential directory "${seg}".`,
+      }
+    }
+  }
+  for (const chain of BLOCKED_SECRET_CHAINS) {
+    if (hasSegmentChain(lowerSegments, chain)) {
+      return {
+        ok: false,
+        code: 'secret_directory',
+        reason: `Cannot authorize credential store directory "${chain.join('/')}".`,
+      }
+    }
+  }
+
+  // Check OS/system protected directories.
+  if (platform === 'win32') {
+    const isDrivePath = /^[a-z]:\\/.test(normalized)
+    if (isDrivePath) {
+      const first = lowerSegments[0]!
+      if (WINDOWS_BLOCKED_SYSTEM_ROOT_SEGMENTS.has(first)) {
+        return {
+          ok: false,
+          code: 'system_directory',
+          reason: `Cannot authorize protected Windows system directory "${normalized}".`,
+        }
+      }
+      if (lowerSegments.length === 1 && WINDOWS_BLOCKED_EXACT_ROOT_SEGMENTS.has(first)) {
+        return {
+          ok: false,
+          code: 'system_directory',
+          reason: `Cannot authorize top-level system directory "${normalized}". Choose a specific subfolder instead.`,
+        }
+      }
+      if (lowerSegments.length === 2 && first === 'users') {
+        return {
+          ok: false,
+          code: 'home_directory',
+          reason:
+            'Cannot authorize the entire user home directory root. Choose a specific subfolder instead.',
+        }
+      }
+    }
+  } else {
+    const lowerPosix = `/${lowerSegments.join('/')}`
+    if (POSIX_BLOCKED_EXACT_ROOTS.has(lowerPosix)) {
+      return {
+        ok: false,
+        code: 'system_directory',
+        reason: `Cannot authorize top-level system directory "${normalized}". Choose a specific subfolder instead.`,
+      }
+    }
+    for (const prefix of POSIX_BLOCKED_SYSTEM_PREFIXES) {
+      if (lowerPosix === prefix || lowerPosix.startsWith(`${prefix}/`)) {
+        return {
+          ok: false,
+          code: 'system_directory',
+          reason: `Cannot authorize protected system directory "${normalized}".`,
+        }
+      }
+    }
+    if (
+      lowerSegments.length === 2 &&
+      (lowerSegments[0] === 'users' || lowerSegments[0] === 'home')
+    ) {
+      return {
+        ok: false,
+        code: 'home_directory',
+        reason:
+          'Cannot authorize the entire user home directory root. Choose a specific subfolder instead.',
+      }
+    }
+  }
+
+  // Check exact match against the host's reported home directory.
+  if (options?.homeDir) {
+    const homeNorm = normalizeBotProjectPath(options.homeDir, platform)
+    if (homeNorm) {
+      const caseInsensitive = platform === 'win32' || platform === 'darwin'
+      const sameHome = caseInsensitive
+        ? normalized.toLowerCase() === homeNorm.toLowerCase()
+        : normalized === homeNorm
+      if (sameHome) {
+        return {
+          ok: false,
+          code: 'home_directory',
+          reason:
+            'Cannot authorize the entire user home directory root. Choose a specific subfolder instead.',
+        }
+      }
+    }
+  }
+
+  return { ok: true, normalizedPath: normalized }
+}
+
+/** Returns the normalized extra folders configured on a single authorized host entry. */
+export function effectiveExtraFolders(
+  host: Pick<BotAuthorizedHost, 'extraFolders'>,
+): BotAuthorizedFolder[] {
+  return normalizeExtraFolderList(host.extraFolders)
+}
+
+/** Counts the total number of extra authorized folders across all authorized host entries. */
+export function countAuthorizedExtraFolders(hosts: readonly BotAuthorizedHost[]): number {
+  let total = 0
+  for (const entry of hosts) {
+    total += entry.extraFolders?.length ?? 0
+  }
+  return total
+}
+
+/** Machine-readable reason code when a Bot target dispatch check fails. */
+export type AuthorizedBotTargetDenyCode =
+  | 'invalid_path'
+  | 'dangerous_path'
+  | 'host_not_found'
+  | 'host_unauthorized'
+  | 'project_unauthorized'
+  | 'project_unregistered'
+  | 'host_offline_unknown'
+
+/** Result of checking whether a Bot is authorized to dispatch to a (hostId, projectPath) target. */
+export type AuthorizedBotTargetResult =
+  | {
+      ok: true
+      host: BotHostTarget
+      project: { path: string; name: string }
+      source: 'project' | 'extra_folder'
+      folderAccess?: BotFolderAccess
+    }
+  | {
+      ok: false
+      code: AuthorizedBotTargetDenyCode
+      reason: string
+      host?: BotHostTarget
+      matchedRegisteredProject?: { path: string; name: string }
+    }
+
+/** Minimal Bot target authorization fields accepted by target filtering and resolution helpers. */
+export interface BotTargetPolicy {
+  authorizedHosts?: BotAuthorizedHost[]
+  targetMode?: BotTargetMode
+  targets?: BotTargetRef[]
+  legacyExpandAllPending?: boolean
+}
+
+interface EffectiveHostRule {
+  allProjects: boolean
+  projects: BotAuthorizedProject[]
+  extraFolders: BotAuthorizedFolder[]
+}
+
+function buildEffectiveHostRules(
+  bot: BotTargetPolicy,
+  allTargets: readonly BotHostTarget[],
+  grants?: readonly BotTemporaryGrant[],
+): Map<string | null, EffectiveHostRule> {
+  const rules = new Map<string | null, EffectiveHostRule>()
+
+  const addAll = (hostId: string | null, extraFolders: readonly BotAuthorizedFolder[] = []) => {
+    const existing = rules.get(hostId)
+    const mergedExtra = normalizeExtraFolderList([
+      ...(existing?.extraFolders ?? []),
+      ...extraFolders,
+    ])
+    rules.set(hostId, { allProjects: true, projects: [], extraFolders: mergedExtra })
+  }
+
+  const addSelected = (
+    hostId: string | null,
+    projects: readonly BotAuthorizedProject[],
+    extraFolders: readonly BotAuthorizedFolder[] = [],
+  ) => {
+    const existing = rules.get(hostId)
+    const mergedExtra = normalizeExtraFolderList([
+      ...(existing?.extraFolders ?? []),
+      ...extraFolders,
+    ])
+    if (existing?.allProjects) {
+      rules.set(hostId, { ...existing, extraFolders: mergedExtra })
+      return
+    }
+    const nextProjects = existing ? [...existing.projects, ...projects] : [...projects]
+    rules.set(hostId, {
+      allProjects: false,
+      projects: nextProjects,
+      extraFolders: mergedExtra,
+    })
+  }
+
+  if (bot.authorizedHosts === undefined && bot.targetMode === 'all') {
+    for (const host of allTargets) addAll(host.hostId)
+  } else {
+    const hosts = effectiveAuthorizedHosts(bot)
+    for (const entry of hosts) {
+      const extra = effectiveExtraFolders(entry)
+      if (entry.projectMode === 'all_projects') {
+        addAll(entry.hostId, extra)
+      } else {
+        addSelected(entry.hostId, entry.projects, extra)
+      }
+    }
+  }
+
+  if (grants) {
+    for (const grant of grants) {
+      if (grant.projectMode === 'all_projects') {
+        addAll(grant.hostId)
+      } else {
+        addSelected(
+          grant.hostId,
+          grant.projectPaths.map((p) => ({ path: p })),
+        )
+      }
+    }
+  }
+
+  return rules
+}
+
+function safeExtraFoldersForHost(
+  folders: readonly BotAuthorizedFolder[],
+  platform: Platform,
+): BotAuthorizedFolder[] {
+  const out: BotAuthorizedFolder[] = []
+  const seen = new Set<string>()
+  for (const folder of folders) {
+    const safety = checkBotExtraFolderSafety(folder.path, platform)
+    if (!safety.ok) continue
+    const key = normalizeBotProjectPath(folder.path, platform)
+    if (!key || seen.has(key)) continue
+    seen.add(key)
+    out.push({
+      path: folder.path,
+      name: folder.name || botProjectBasename(folder.path, platform),
+      access: folder.access,
+    })
+  }
+  return out
+}
+
+/**
+ * Filters a full list of discovered host targets down to only the hosts, registered projects, and
+ * safe extra folders authorized by the Bot's explicit `authorizedHosts` allowlist (plus session grants).
  */
 export function filterAuthorizedTargets(
-  bot: Pick<Bot, 'targetMode' | 'targets'>,
+  bot: BotTargetPolicy,
   allTargets: readonly BotHostTarget[],
+  grants?: readonly BotTemporaryGrant[],
 ): BotHostTarget[] {
-  if (bot.targetMode === 'local') {
-    return allTargets.filter((host) => host.hostId === null)
-  }
-  if (bot.targetMode === 'all') {
-    return allTargets.map((host) => ({ ...host, projects: [...host.projects] }))
-  }
-  // targetMode === 'selected': fail-closed when allowlist is empty.
-  if (bot.targets.length === 0) return []
+  const rules = buildEffectiveHostRules(bot, allTargets, grants)
+  if (rules.size === 0) return []
+
   const authorized: BotHostTarget[] = []
   for (const host of allTargets) {
-    const refs = bot.targets.filter((ref) => ref.hostId === host.hostId)
-    if (refs.length === 0) continue
+    const rule = rules.get(host.hostId)
+    if (!rule) continue
+    const extraFolders = safeExtraFoldersForHost(rule.extraFolders, host.platform)
+    const extraField = extraFolders.length > 0 ? { extraFolders } : {}
+    if (rule.allProjects) {
+      authorized.push({ ...host, projects: [...host.projects], ...extraField })
+      continue
+    }
+    if (rule.projects.length === 0 && extraFolders.length === 0) continue
     const allowedKeys = new Set(
-      refs.map((ref) => normalizeBotProjectPath(ref.projectPath, host.platform)),
+      rule.projects.map((proj) => normalizeBotProjectPath(proj.path, host.platform)),
     )
     if (host.hostId === null || host.online || host.projects.length > 0) {
       const projects = host.projects.filter((proj) =>
         allowedKeys.has(normalizeBotProjectPath(proj.path, host.platform)),
       )
-      if (projects.length === 0) continue
-      authorized.push({ ...host, projects })
+      if (projects.length === 0 && extraFolders.length === 0) continue
+      authorized.push({ ...host, projects, ...extraField })
     } else {
       // Offline remote host whose live project list is unavailable: show explicit allowlist entries
       // so the user and Bot can still inspect offline status and queue waiting_host requests.
       const seen = new Set<string>()
       const projects: { path: string; name: string }[] = []
-      for (const ref of refs) {
-        const key = normalizeBotProjectPath(ref.projectPath, host.platform)
+      for (const proj of rule.projects) {
+        const key = normalizeBotProjectPath(proj.path, host.platform)
         if (!key || seen.has(key)) continue
         seen.add(key)
         projects.push({
-          path: ref.projectPath,
-          name: ref.projectName || botProjectBasename(ref.projectPath, host.platform),
+          path: proj.path,
+          name: proj.name || botProjectBasename(proj.path, host.platform),
         })
       }
-      if (projects.length > 0) {
-        authorized.push({ ...host, projects })
+      if (projects.length > 0 || extraFolders.length > 0) {
+        authorized.push({ ...host, projects, ...extraField })
       }
     }
   }
@@ -803,129 +2300,174 @@ export function filterAuthorizedTargets(
 }
 
 /**
+ * Returns minimal non-sensitive metadata for paired computers not currently authorized for this Bot.
+ * Projects, agents, and host load are intentionally omitted to prevent cross-host information leaks.
+ */
+export function listUnassignedHosts(
+  bot: BotTargetPolicy,
+  allTargets: readonly BotHostTarget[],
+  grants?: readonly BotTemporaryGrant[],
+): BotUnassignedHostIndex[] {
+  const authorizedIds = new Set(
+    filterAuthorizedTargets(bot, allTargets, grants).map((host) => host.hostId),
+  )
+  const unassigned: BotUnassignedHostIndex[] = []
+  for (const host of allTargets) {
+    if (authorizedIds.has(host.hostId)) continue
+    unassigned.push({
+      hostId: host.hostId,
+      name: host.name,
+      platform: host.platform,
+      online: host.online,
+    })
+  }
+  return unassigned
+}
+
+/**
  * Authoritatively checks whether a Bot may dispatch to `(targetHostId, projectPath)` against the
- * discovered registered projects on each host. Never allows unregistered arbitrary directory paths
- * or unauthorized remote computers.
+ * discovered registered projects, explicit extra folders on each host, and optional session grants.
+ * Never allows unauthorized computers, unregistered arbitrary paths, or high-risk system/secret roots.
  */
 export function resolveAuthorizedTarget(
-  bot: Pick<Bot, 'targetMode' | 'targets'>,
+  bot: BotTargetPolicy,
   targetHostId: string | null,
   projectPath: string,
   allTargets: readonly BotHostTarget[],
+  grants?: readonly BotTemporaryGrant[],
 ): AuthorizedBotTargetResult {
   const cleanPath = projectPath.trim()
   if (!cleanPath) {
-    return { ok: false, reason: 'Project path is required.' }
+    return { ok: false, code: 'invalid_path', reason: 'Project path is required.' }
   }
 
-  if (bot.targetMode === 'local') {
-    if (targetHostId !== null) {
-      return {
-        ok: false,
-        reason:
-          'This Bot is restricted to projects on this computer (targetMode: local) and cannot dispatch to remote computers.',
-      }
-    }
-    const localHost = allTargets.find((host) => host.hostId === null)
-    if (!localHost) {
-      return { ok: false, reason: 'Local Home Host target is unavailable.' }
-    }
-    const wantKey = normalizeBotProjectPath(cleanPath, localHost.platform)
-    const matched = localHost.projects.find(
-      (proj) => normalizeBotProjectPath(proj.path, localHost.platform) === wantKey,
-    )
-    if (!matched) {
-      return {
-        ok: false,
-        reason: `Project "${cleanPath}" is not a registered project on this computer.`,
-      }
-    }
-    return { ok: true, host: localHost, project: matched }
-  }
-
-  if (bot.targetMode === 'selected') {
-    if (bot.targets.length === 0) {
-      return {
-        ok: false,
-        reason:
-          'This Bot has no authorized projects configured (targetMode: selected). Select at least one project before dispatching.',
-      }
-    }
-    const hostInfo = allTargets.find((host) => host.hostId === targetHostId)
-    if (!hostInfo) {
-      return {
-        ok: false,
-        reason:
-          targetHostId === null
-            ? 'Local Home Host target is unavailable.'
-            : `Remote computer "${targetHostId}" is not a paired host.`,
-      }
-    }
-    const wantKey = normalizeBotProjectPath(cleanPath, hostInfo.platform)
-    const allowedRef = bot.targets.find(
-      (ref) =>
-        ref.hostId === targetHostId &&
-        normalizeBotProjectPath(ref.projectPath, hostInfo.platform) === wantKey,
-    )
-    if (!allowedRef) {
-      return {
-        ok: false,
-        reason: `Project "${cleanPath}" on "${hostInfo.name}" is not in this Bot's authorized targets.`,
-      }
-    }
-    if (targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) {
-      const matched = hostInfo.projects.find(
-        (proj) => normalizeBotProjectPath(proj.path, hostInfo.platform) === wantKey,
-      )
-      if (!matched) {
-        return {
-          ok: false,
-          reason: `Project "${cleanPath}" is not a registered project on "${hostInfo.name}".`,
-        }
-      }
-      return { ok: true, host: hostInfo, project: matched }
-    }
-    // Offline remote host without a cached live project list: allow queuing waiting_host for an
-    // explicitly allowlisted target; retryPending re-verifies against the live project list on reconnect.
-    return {
-      ok: true,
-      host: hostInfo,
-      project: {
-        path: allowedRef.projectPath,
-        name:
-          allowedRef.projectName || botProjectBasename(allowedRef.projectPath, hostInfo.platform),
-      },
-    }
-  }
-
-  // targetMode === 'all'
   const hostInfo = allTargets.find((host) => host.hostId === targetHostId)
   if (!hostInfo) {
     return {
       ok: false,
+      code: 'host_not_found',
       reason:
         targetHostId === null
           ? 'Local Home Host target is unavailable.'
           : `Remote computer "${targetHostId}" is not a paired host.`,
     }
   }
+
   const wantKey = normalizeBotProjectPath(cleanPath, hostInfo.platform)
   const matched = hostInfo.projects.find(
     (proj) => normalizeBotProjectPath(proj.path, hostInfo.platform) === wantKey,
   )
-  if (!matched) {
+
+  const rules = buildEffectiveHostRules(bot, allTargets, grants)
+  const rule = rules.get(targetHostId)
+
+  if (!rule) {
+    return {
+      ok: false,
+      code: 'host_unauthorized',
+      reason: `Computer "${hostInfo.name}" is not authorized for this Bot.`,
+      host: hostInfo,
+      ...(matched ? { matchedRegisteredProject: matched } : {}),
+    }
+  }
+
+  const matchExtraFolder = (): AuthorizedBotTargetResult | null => {
+    const folder = rule.extraFolders.find(
+      (item) => normalizeBotProjectPath(item.path, hostInfo.platform) === wantKey,
+    )
+    if (!folder) return null
+    const safety = checkBotExtraFolderSafety(folder.path, hostInfo.platform)
+    if (!safety.ok) {
+      return {
+        ok: false,
+        code: 'dangerous_path',
+        reason: safety.reason,
+        host: hostInfo,
+      }
+    }
+    return {
+      ok: true,
+      host: hostInfo,
+      project: {
+        path: folder.path,
+        name: folder.name || botProjectBasename(folder.path, hostInfo.platform),
+      },
+      source: 'extra_folder',
+      folderAccess: folder.access,
+    }
+  }
+
+  if (rule.allProjects) {
+    if (matched) {
+      return { ok: true, host: hostInfo, project: matched, source: 'project' }
+    }
+    const extraVerdict = matchExtraFolder()
+    if (extraVerdict) return extraVerdict
     if (targetHostId !== null && !hostInfo.online && hostInfo.projects.length === 0) {
       return {
         ok: false,
+        code: 'host_offline_unknown',
         reason: `Remote computer "${hostInfo.name}" is offline and its registered project list is unavailable.`,
+        host: hostInfo,
       }
     }
     return {
       ok: false,
-      reason: `Project "${cleanPath}" is not a registered project on "${hostInfo.name}".`,
+      code: 'project_unregistered',
+      reason: `Project "${cleanPath}" is not a registered project or authorized folder on "${hostInfo.name}".`,
+      host: hostInfo,
     }
   }
-  return { ok: true, host: hostInfo, project: matched }
+
+  // selected_projects on this host
+  const allowedProj = rule.projects.find(
+    (proj) => normalizeBotProjectPath(proj.path, hostInfo.platform) === wantKey,
+  )
+  if (!allowedProj) {
+    const extraVerdict = matchExtraFolder()
+    if (extraVerdict) return extraVerdict
+    if ((targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) && !matched) {
+      return {
+        ok: false,
+        code: 'project_unregistered',
+        reason: `Project "${cleanPath}" is not a registered project or authorized folder on "${hostInfo.name}".`,
+        host: hostInfo,
+      }
+    }
+    return {
+      ok: false,
+      code: 'project_unauthorized',
+      reason: `Project "${cleanPath}" on "${hostInfo.name}" is not in this Bot's authorized targets.`,
+      host: hostInfo,
+      ...(matched ? { matchedRegisteredProject: matched } : {}),
+    }
+  }
+
+  if (targetHostId === null || hostInfo.online || hostInfo.projects.length > 0) {
+    if (!matched) {
+      const extraVerdict = matchExtraFolder()
+      if (extraVerdict) return extraVerdict
+      return {
+        ok: false,
+        code: 'project_unregistered',
+        reason: `Project "${cleanPath}" is not a registered project on "${hostInfo.name}".`,
+        host: hostInfo,
+      }
+    }
+    return { ok: true, host: hostInfo, project: matched, source: 'project' }
+  }
+
+  // Offline remote host without a cached live project list: allow queuing waiting_host for an
+  // explicitly allowlisted target; retryPending re-verifies against the live project list on reconnect.
+  return {
+    ok: true,
+    host: hostInfo,
+    project: {
+      path: allowedProj.path,
+      name: allowedProj.name || botProjectBasename(allowedProj.path, hostInfo.platform),
+    },
+    source: 'project',
+  }
 }
 
 export function isBotLimits(value: unknown): value is BotLimits {
@@ -970,13 +2512,14 @@ export function isBotRequestSourceKind(value: unknown): value is BotRequestSourc
     value === 'mention' ||
     value === 'handoff' ||
     value === 'channel' ||
-    value === 'routine'
+    value === 'routine' ||
+    value === 'webhook'
   )
 }
 
 /** Whether a request originated from an external or unattended source rather than in-app user chat. */
 export function isExternalBotSource(kind: BotRequestSourceKind | undefined): boolean {
-  return kind === 'channel' || kind === 'routine'
+  return kind === 'channel' || kind === 'routine' || kind === 'webhook'
 }
 
 function cleanStringList(value: unknown, max = 100): string[] {
@@ -1006,6 +2549,9 @@ export function normalizeBotChannels(raw: unknown): BotChannelsConfig {
     if (isBotChannelReplyMode(o.replyMode)) binding.replyMode = o.replyMode
     const scope = cleanStringList(o.scope, 200)
     if (scope.length > 0) binding.scope = scope
+    if (o.maxLevel === 'read' || o.maxLevel === 'write' || o.maxLevel === 'commands') {
+      binding.maxLevel = o.maxLevel
+    }
     result[key] = binding
   }
   return result
@@ -1097,6 +2643,16 @@ export function isBotCardFields(value: unknown): value is BotCardFields {
     isAgentId(o.agentId) &&
     (o.model === null || typeof o.model === 'string') &&
     (o.effort === null || typeof o.effort === 'string') &&
+    (o.grants === undefined ||
+      (Array.isArray(o.grants) &&
+        o.grants.length <= BOT_MAX_GRANTS &&
+        o.grants.every(isBotGrant))) &&
+    (o.authorizedHosts === undefined ||
+      (Array.isArray(o.authorizedHosts) &&
+        o.authorizedHosts.length <= BOT_MAX_AUTHORIZED_HOSTS &&
+        o.authorizedHosts.every(isBotAuthorizedHost))) &&
+    (o.unassignedTargetPolicy === undefined ||
+      isBotUnassignedTargetPolicy(o.unassignedTargetPolicy)) &&
     (o.targetMode === undefined || isBotTargetMode(o.targetMode)) &&
     Array.isArray(o.targets) &&
     o.targets.length <= BOT_MAX_TARGETS &&
@@ -1121,4 +2677,134 @@ export function parseLeadingBotMention(text: string): { handle: string; body: st
 /** Formats a channel's `howToAsk` template for a specific Bot handle. */
 export function formatChannelHowToAsk(template: string, handle: string): string {
   return template.replace(/\{\{\s*handle\s*\}\}/g, handle)
+}
+
+/** Validates a BotCreatedBy provenance record. */
+export function isBotCreatedBy(value: unknown): value is BotCreatedBy {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  if (o.kind !== 'user' && o.kind !== 'bot' && o.kind !== 'session') return false
+  if (typeof o.at !== 'number' || !Number.isFinite(o.at) || o.at < 0) return false
+  if (o.botId !== undefined && typeof o.botId !== 'string') return false
+  if (o.botName !== undefined && typeof o.botName !== 'string') return false
+  if (o.sessionId !== undefined && typeof o.sessionId !== 'string') return false
+  if (o.sessionTitle !== undefined && typeof o.sessionTitle !== 'string') return false
+  if (o.request !== undefined && typeof o.request !== 'string') return false
+  return true
+}
+
+/** Sanitizes a BotCreatedBy record from untrusted or persisted input, or returns undefined. */
+export function normalizeBotCreatedBy(raw: unknown, fallbackAt?: number): BotCreatedBy | undefined {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return undefined
+  const o = raw as Record<string, unknown>
+  if (o.kind !== 'user' && o.kind !== 'bot' && o.kind !== 'session') return undefined
+  const at =
+    typeof o.at === 'number' && Number.isFinite(o.at) && o.at > 0
+      ? o.at
+      : typeof fallbackAt === 'number' && Number.isFinite(fallbackAt) && fallbackAt >= 0
+        ? fallbackAt
+        : 0
+  const clean = (v: unknown, max: number): string | undefined => {
+    if (typeof v !== 'string') return undefined
+    const trimmed = v.trim().slice(0, max)
+    return trimmed.length > 0 ? trimmed : undefined
+  }
+  const botId = clean(o.botId, 128)
+  const botName = clean(o.botName, BOT_NAME_CHARS)
+  const sessionId = clean(o.sessionId, 128)
+  const sessionTitle = clean(o.sessionTitle, 160)
+  const request = clean(o.request, BOT_DESCRIPTION_CHARS)
+  return {
+    kind: o.kind,
+    at,
+    ...(botId ? { botId } : {}),
+    ...(botName ? { botName } : {}),
+    ...(sessionId ? { sessionId } : {}),
+    ...(sessionTitle ? { sessionTitle } : {}),
+    ...(request ? { request } : {}),
+  }
+}
+
+/** Validates a BotProposerInfo snapshot attached to a BotChangeEntry. */
+export function isBotProposerInfo(value: unknown): value is BotProposerInfo {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const o = value as Record<string, unknown>
+  if (o.botId !== undefined && typeof o.botId !== 'string') return false
+  if (o.botName !== undefined && typeof o.botName !== 'string') return false
+  if (o.avatar !== undefined && !isBotAvatar(o.avatar)) return false
+  if (
+    o.widerGrantIndices !== undefined &&
+    (!Array.isArray(o.widerGrantIndices) ||
+      !o.widerGrantIndices.every((i) => typeof i === 'number' && Number.isInteger(i) && i >= 0))
+  ) {
+    return false
+  }
+  if (o.createdBy !== undefined && !isBotCreatedBy(o.createdBy)) return false
+  return true
+}
+
+/** Latest known work timestamp (ms) for a Bot, or null when it has never worked. */
+export function botLastWorkAt(bot: Pick<BotView, 'lastWorkAt' | 'lastActivityAt'>): number | null {
+  const persisted =
+    typeof bot.lastWorkAt === 'number' && Number.isFinite(bot.lastWorkAt) && bot.lastWorkAt > 0
+      ? bot.lastWorkAt
+      : null
+  const live =
+    typeof bot.lastActivityAt === 'number' &&
+    Number.isFinite(bot.lastActivityAt) &&
+    bot.lastActivityAt > 0
+      ? bot.lastActivityAt
+      : null
+  if (persisted !== null && live !== null) return Math.max(persisted, live)
+  return persisted ?? live
+}
+
+/**
+ * Whether a Bot qualifies for the once-per-idle-period 30-day idle reminder:
+ * - Not currently working or waiting for user approval / offline host
+ * - No active entry (no routine naming it, no webhook, no enabled channel or default channel)
+ * - No work for at least 30 days (from last work, or from creation if it has never worked)
+ * - Not already dismissed since its last work (a dismissed Bot stays quiet until it works again
+ *   and then goes idle for another 30 days)
+ */
+export function isBotIdleEligible(
+  bot: Pick<
+    BotView,
+    | 'id'
+    | 'createdAt'
+    | 'lastWorkAt'
+    | 'lastActivityAt'
+    | 'idleDismissedAt'
+    | 'webhooks'
+    | 'channels'
+    | 'activeCount'
+    | 'pendingHostCount'
+    | 'status'
+  >,
+  context: {
+    now: number
+    hasRoutine: boolean
+    isChannelDefault?: boolean
+  },
+): boolean {
+  if (bot.activeCount > 0 || bot.pendingHostCount > 0) return false
+  if (bot.status === 'running' || bot.status === 'needs_you') return false
+  if (context.hasRoutine) return false
+  if ((bot.webhooks?.length ?? 0) > 0) return false
+  if (context.isChannelDefault) return false
+  if (Object.values(bot.channels ?? {}).some((binding) => binding.enabled)) return false
+
+  const lastWork = botLastWorkAt(bot)
+  const dismissedAt =
+    typeof bot.idleDismissedAt === 'number' &&
+    Number.isFinite(bot.idleDismissedAt) &&
+    bot.idleDismissedAt > 0
+      ? bot.idleDismissedAt
+      : null
+  if (dismissedAt !== null && (lastWork === null || lastWork <= dismissedAt)) {
+    return false
+  }
+  const referenceAt = lastWork ?? (bot.createdAt > 0 ? bot.createdAt : null)
+  if (referenceAt === null) return false
+  return context.now - referenceAt >= BOT_IDLE_MS
 }

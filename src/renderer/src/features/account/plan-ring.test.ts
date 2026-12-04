@@ -1,7 +1,7 @@
 import { createElement, isValidElement, type ReactElement, type ReactNode } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
-import type { AgentStatus, PlanLimit } from '@shared/agent-host'
+import type { AgentStatus, PlanLimit, SessionSummary } from '@shared/agent-host'
 import enSidebar from '@shared/locales/en/sidebar.json'
 import enUsage from '@shared/locales/en/usage.json'
 import { DEFAULT_SETTINGS } from '@shared/settings'
@@ -384,30 +384,26 @@ describe('PlanRing limit view sync (#3017)', () => {
     // Huli: the sidebar's ring stays plain until a window nears its end: amber from 90% used, red
     // once used up.
     const usedOuterRings = parseRenderedRings(usedOuterHtml)
+    // Multi-window model groups display Gemini (7d, 5h) before Claude (7d, 5h), so PlanRings
+    // draws innermost-to-outermost in exact reverse: 5h Claude, 7d Claude, 5h Gemini, 7d Gemini.
     expect(usedOuterRings).toEqual([
-      { levelClass: 'text-limit-ok', percent: 14, lineCap: 'round' },
       { levelClass: 'text-limit-ok', percent: 75, lineCap: 'round' },
-      { levelClass: 'text-limit-ok', percent: 2, lineCap: 'round' },
       { levelClass: 'text-limit-warn', percent: 92, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 14, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 2, lineCap: 'round' },
     ])
     // The cards keep every window's own level: amber from 70%, red from 90%.
     const usedCardRings = parseRenderedRings(usedCardHtml)
     expect(usedCardRings).toEqual([
-      { levelClass: 'text-limit-ok', percent: 14, lineCap: 'round' },
       { levelClass: 'text-limit-warn', percent: 75, lineCap: 'round' },
-      { levelClass: 'text-limit-ok', percent: 2, lineCap: 'round' },
       { levelClass: 'text-limit-bad', percent: 92, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 14, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 2, lineCap: 'round' },
     ])
-    // Usage page orders rings from outermost down (longest window first) before reversing for PlanRings.
-    expect(
-      parseRenderedRings(extractUsageCardRingsSvg(usedPageHtml))
-        .map((r) => `${r.levelClass}:${r.percent}`)
-        .sort(),
-    ).toEqual(usedCardRings.map((r) => `${r.levelClass}:${r.percent}`).sort())
-    expect(usedOuterHtml).toContain('14% used')
-    expect(usedOuterHtml).toContain('75% used')
-    expect(usedOuterHtml).toContain('2% used')
-    expect(usedOuterHtml).toContain('92% used')
+    expect(parseRenderedRings(extractUsageCardRingsSvg(usedPageHtml))).toEqual(usedCardRings)
+    expect(usedOuterHtml).toContain(
+      '7d Gemini 2% used · 5h Gemini 14% used · 7d Claude 92% used · 5h Claude 75% used',
+    )
 
     // Left view: outer ring arcs invert to remaining share while preserving severity colors.
     setLimitView('left')
@@ -419,27 +415,178 @@ describe('PlanRing limit view sync (#3017)', () => {
 
     const leftOuterRings = parseRenderedRings(leftOuterHtml)
     expect(leftOuterRings).toEqual([
-      { levelClass: 'text-limit-ok', percent: 86, lineCap: 'round' },
       { levelClass: 'text-limit-ok', percent: 25, lineCap: 'round' },
-      { levelClass: 'text-limit-ok', percent: 98, lineCap: 'round' },
       { levelClass: 'text-limit-warn', percent: 8, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 86, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 98, lineCap: 'round' },
     ])
     const leftCardRings = parseRenderedRings(leftCardHtml)
     expect(leftCardRings).toEqual([
-      { levelClass: 'text-limit-ok', percent: 86, lineCap: 'round' },
       { levelClass: 'text-limit-warn', percent: 25, lineCap: 'round' },
-      { levelClass: 'text-limit-ok', percent: 98, lineCap: 'round' },
       { levelClass: 'text-limit-bad', percent: 8, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 86, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 98, lineCap: 'round' },
     ])
-    expect(
-      parseRenderedRings(extractUsageCardRingsSvg(leftPageHtml))
-        .map((r) => `${r.levelClass}:${r.percent}`)
-        .sort(),
-    ).toEqual(leftCardRings.map((r) => `${r.levelClass}:${r.percent}`).sort())
-    expect(leftOuterHtml).toContain('86% left')
-    expect(leftOuterHtml).toContain('25% left')
-    expect(leftOuterHtml).toContain('98% left')
-    expect(leftOuterHtml).toContain('8% left')
+    expect(parseRenderedRings(extractUsageCardRingsSvg(leftPageHtml))).toEqual(leftCardRings)
+    expect(leftOuterHtml).toContain(
+      '7d Gemini 98% left · 5h Gemini 86% left · 7d Claude 8% left · 5h Claude 25% left',
+    )
+  })
+
+  it('orders Antigravity model groups identically across PlanRing, PlanLimitCard, and PlanLimits without inversion (#3556)', () => {
+    const agent = makeAgent({
+      limits: [
+        makeLimit({
+          window: 'seven_day_gemini_models',
+          label: 'Weekly · Gemini Models',
+          usedPercent: 12,
+          resetsAt: NOW + 5 * DAY,
+          state: 'ok',
+        }),
+        makeLimit({
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 34,
+          resetsAt: NOW + 3 * HOUR,
+          state: 'ok',
+        }),
+        makeLimit({
+          window: 'seven_day_claude_and_gpt_models',
+          label: 'Weekly · Claude and GPT models',
+          usedPercent: 78,
+          resetsAt: NOW + 5 * DAY,
+          state: 'warning',
+        }),
+        makeLimit({
+          window: 'five_hour_claude_and_gpt_models',
+          label: '5-hour · Claude and GPT models',
+          usedPercent: 95,
+          resetsAt: NOW + 3 * HOUR,
+          state: 'warning',
+        }),
+      ],
+    })
+    seedAgent(agent)
+
+    const hosts = [{ hostId: null, agents: [agent] }]
+    const [card] = planCards(accountAgents(hosts, newestReadings(hosts)), NOW)
+    expect(card).toBeDefined()
+
+    const ringHtml = renderToStaticMarkup(createElement(PlanRing))
+    const cardHtml = renderToStaticMarkup(
+      createElement(PlanLimitCard, { card: card!, index: 0, dragging: false, onOpen: () => {} }),
+    )
+    const pageHtml = renderToStaticMarkup(createElement(PlanLimits, { used: {} }))
+
+    const cardLabels = [
+      ...cardHtml.matchAll(
+        /<span aria-hidden="true" class="min-w-0 flex-1 truncate text-tertiary">([^<]+)<\/span>/g,
+      ),
+    ].map((m) => m[1]!)
+    expect(cardLabels).toEqual(['7d Gemini', '5h Gemini', '7d Claude and GPT', '5h Claude and GPT'])
+
+    const pageLabels = [
+      ...pageHtml.matchAll(/<span aria-hidden="true" class="k-u-plan__win">([^<]+)<\/span>/g),
+    ].map((m) => m[1]!)
+    expect(pageLabels).toEqual([
+      '7d · Gemini',
+      '5h · Gemini',
+      '7d · Claude and GPT',
+      '5h · Claude and GPT',
+    ])
+
+    expect(ringHtml).toContain(
+      '7d Gemini 12% used · 5h Gemini 34% used · 7d Claude and GPT 78% used · 5h Claude and GPT 95% used',
+    )
+
+    // Rings match innermost-to-outermost across all three surfaces: 5h Claude, 7d Claude, 5h Gemini, 7d Gemini.
+    const expectedRings = [
+      { levelClass: 'text-limit-bad', percent: 95, lineCap: 'round' },
+      { levelClass: 'text-limit-warn', percent: 78, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 34, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 12, lineCap: 'round' },
+    ]
+    // Huli: the sidebar's ring in the same order, amber from 90% used, red once used up.
+    expect(parseRenderedRings(ringHtml)).toEqual([
+      { levelClass: 'text-limit-warn', percent: 95, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 78, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 34, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 12, lineCap: 'round' },
+    ])
+    expect(parseRenderedRings(cardHtml)).toEqual(expectedRings)
+    expect(parseRenderedRings(extractUsageCardRingsSvg(pageHtml))).toEqual(expectedRings)
+  })
+
+  it('preserves Claude Code base pool and per-model weekly order without inverting Opus and Sonnet (#3556)', () => {
+    const claude = makeAgent({
+      id: 'claude-code',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Code',
+      account: { kind: 'account', label: 'Claude Max', tier: '5x', email: 'alex@example.com' },
+      limits: [
+        makeLimit({
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 20,
+          resetsAt: NOW + 2 * HOUR,
+        }),
+        makeLimit({
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 40,
+          resetsAt: NOW + 5 * DAY,
+        }),
+        makeLimit({
+          window: 'seven_day_opus',
+          label: 'Weekly · Opus',
+          usedPercent: 72,
+          resetsAt: NOW + 5 * DAY,
+        }),
+        makeLimit({
+          window: 'seven_day_sonnet',
+          label: 'Weekly · Sonnet',
+          usedPercent: 15,
+          resetsAt: NOW + 5 * DAY,
+        }),
+      ],
+    })
+    seedAgent(claude)
+
+    const hosts = [{ hostId: null, agents: [claude] }]
+    const [card] = planCards(accountAgents(hosts, newestReadings(hosts)), NOW)
+    expect(card).toBeDefined()
+
+    const ringHtml = renderToStaticMarkup(createElement(PlanRing))
+    const cardHtml = renderToStaticMarkup(
+      createElement(PlanLimitCard, { card: card!, index: 0, dragging: false, onOpen: () => {} }),
+    )
+    const pageHtml = renderToStaticMarkup(createElement(PlanLimits, { used: {} }))
+
+    const cardLabels = [
+      ...cardHtml.matchAll(
+        /<span aria-hidden="true" class="min-w-0 flex-1 truncate text-tertiary">([^<]+)<\/span>/g,
+      ),
+    ].map((m) => m[1]!)
+    expect(cardLabels).toEqual(['7d', 'Opus', 'Sonnet', '5h'])
+
+    const pageLabels = [
+      ...pageHtml.matchAll(/<span aria-hidden="true" class="k-u-plan__win">([^<]+)<\/span>/g),
+    ].map((m) => m[1]!)
+    expect(pageLabels).toEqual(['7d', '7d · Opus', '7d · Sonnet', '5h'])
+
+    const expectedRings = [
+      { levelClass: 'text-limit-ok', percent: 20, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 15, lineCap: 'round' },
+      { levelClass: 'text-limit-warn', percent: 72, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 40, lineCap: 'round' },
+    ]
+    // Huli: the sidebar's ring keeps 72% plain.
+    expect(parseRenderedRings(ringHtml)).toEqual(
+      expectedRings.map((ring) => ({ ...ring, levelClass: 'text-limit-ok' })),
+    )
+    expect(parseRenderedRings(cardHtml)).toEqual(expectedRings)
+    expect(parseRenderedRings(extractUsageCardRingsSvg(pageHtml))).toEqual(expectedRings)
   })
 
   it('handles 0% and 100% reached boundaries accurately across used and left views', () => {
@@ -485,7 +632,7 @@ describe('PlanRing limit view sync (#3017)', () => {
   })
 })
 
-describe('PlanRing stability across agents and views (#3188)', () => {
+describe('PlanRing strict per-agent visibility and stability (#3188)', () => {
   function seedAgents(agents: AgentStatus[], main: MainView): void {
     useAgentsStore.setState({
       byId: Object.fromEntries(agents.map((a) => [a.id, a])),
@@ -500,6 +647,31 @@ describe('PlanRing stability across agents and views (#3188)', () => {
       hostOrder: [],
     })
   }
+
+  const sessionOf = (id: string, agentId: SessionSummary['agentId']): SessionSummary => ({
+    id,
+    agentId,
+    projectPath: '/tmp/project',
+    acpSessionId: null,
+    status: 'ready',
+    title: id,
+    createdAt: NOW - HOUR,
+    updatedAt: NOW,
+    parentId: null,
+    origin: 'user',
+    description: null,
+    routine: null,
+    scratch: false,
+    pinnedAt: null,
+    archivedAt: null,
+    attention: 'none',
+    permissionCount: 0,
+    missing: false,
+    branch: null,
+    pr: null,
+    cache: null,
+    model: null,
+  })
 
   const codexAgent = () =>
     makeAgent({
@@ -545,25 +717,38 @@ describe('PlanRing stability across agents and views (#3188)', () => {
       limits: [],
     })
 
-  it('stays visible with Codex limits when focusing an agent without limits (Google Antigravity or OpenCode)', () => {
+  it('hides the ring when focusing an agent without limits (Google Antigravity or OpenCode) even if Codex has limits', () => {
     const agents = [codexAgent(), antigravityWithoutLimits(), openCodeWithoutLimits()]
 
     seedAgents(agents, { kind: 'new', agentId: 'antigravity', noProject: true })
-    const onAntigravityHtml = renderToStaticMarkup(createElement(PlanRing))
-    expect(onAntigravityHtml).toContain('Codex')
-    expect(onAntigravityHtml).toContain('42% used')
-    expect(parseRenderedRings(onAntigravityHtml)).toEqual([
-      { levelClass: 'text-limit-ok', percent: 42, lineCap: 'round' },
-      { levelClass: 'text-limit-ok', percent: 18, lineCap: 'round' },
-    ])
+    expect(renderToStaticMarkup(createElement(PlanRing))).toBe('')
 
     seedAgents(agents, { kind: 'new', agentId: 'opencode', noProject: true })
-    const onOpenCodeHtml = renderToStaticMarkup(createElement(PlanRing))
-    expect(onOpenCodeHtml).toContain('Codex')
-    expect(onOpenCodeHtml).toContain('42% used')
+    expect(renderToStaticMarkup(createElement(PlanRing))).toBe('')
+
+    useSessionsStore.setState({
+      byId: {
+        's-agy': sessionOf('s-agy', 'antigravity'),
+        's-codex': sessionOf('s-codex', 'codex'),
+      },
+      loaded: true,
+      error: null,
+    })
+
+    seedAgents(agents, { kind: 'session', sessionId: 's-agy' })
+    expect(renderToStaticMarkup(createElement(PlanRing))).toBe('')
+
+    // A session whose summary is not loaded yet shows nothing, not another agent's limits.
+    seedAgents(agents, { kind: 'session', sessionId: 's-unloaded' })
+    expect(renderToStaticMarkup(createElement(PlanRing))).toBe('')
+
+    seedAgents(agents, { kind: 'session', sessionId: 's-codex' })
+    const sessionCodexHtml = renderToStaticMarkup(createElement(PlanRing))
+    expect(sessionCodexHtml).toContain('Codex')
+    expect(sessionCodexHtml).toContain('42% used')
   })
 
-  it('renders on non-agent pages (Launch, Overview, Usage) whenever any account has limits', () => {
+  it('renders nothing on non-agent pages (Launch, Overview, Usage) when no card was previously selected', () => {
     const agents = [codexAgent(), antigravityWithoutLimits()]
     for (const main of [
       { kind: 'launch' as const },
@@ -571,13 +756,24 @@ describe('PlanRing stability across agents and views (#3188)', () => {
       { kind: 'usage' as const },
     ]) {
       seedAgents(agents, main)
-      const html = renderToStaticMarkup(createElement(PlanRing))
-      expect(html).toContain('Codex')
-      expect(html).toContain('42% used')
+      expect(renderToStaticMarkup(createElement(PlanRing))).toBe('')
     }
   })
 
-  it('keeps rendering when all windows have passed resetsAt and when OpenCode only has persisted limits', () => {
+  it('shows Codex limits only when Codex itself is focused, and OpenCode when persisted limits exist', () => {
+    seedAgents([codexAgent(), antigravityWithoutLimits()], {
+      kind: 'new',
+      agentId: 'codex',
+      noProject: true,
+    })
+    const codexHtml = renderToStaticMarkup(createElement(PlanRing))
+    expect(codexHtml).toContain('Codex')
+    expect(codexHtml).toContain('42% used')
+    expect(parseRenderedRings(codexHtml)).toEqual([
+      { levelClass: 'text-limit-ok', percent: 42, lineCap: 'round' },
+      { levelClass: 'text-limit-ok', percent: 18, lineCap: 'round' },
+    ])
+
     const expiredCodex = makeAgent({
       id: 'codex',
       harnessId: 'codex',
@@ -622,7 +818,7 @@ describe('PlanRing stability across agents and views (#3188)', () => {
     expect(openCodeHtml).toContain('31% used')
   })
 
-  it('renders nothing only when no configured account has limits or balances', () => {
+  it('renders nothing when no configured account has limits or balances', () => {
     seedAgents([antigravityWithoutLimits(), openCodeWithoutLimits()], {
       kind: 'new',
       agentId: 'antigravity',

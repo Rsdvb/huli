@@ -16,6 +16,7 @@ import type { ToolCallLabels } from '@renderer/components/affect/tool-call-card'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ToolCallGroup } from '@renderer/components/affect/tool-call-card'
 import { cn } from '@renderer/lib/utils'
+import { useFindRevealGroupNonce } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useEntryAnimation } from '../use-thread'
 import { runLabels, runSummary, type RunStep, type SummaryPart } from './helpers'
@@ -31,7 +32,12 @@ import {
 import { StepCard, StepStub } from './tool-call'
 import { useToolCallLabels, type StepFacts } from './tool-call-model'
 import { cachedStats, useDiffStats } from './use-diff-stats'
-import { useOpenedOnce } from './use-opened'
+import {
+  expandPrefsKey,
+  shouldAutoExpandRun,
+  useAutoExpand,
+  useThreadExpandPrefs,
+} from './use-opened'
 
 interface RunGroupProps {
   sessionId: string
@@ -176,11 +182,26 @@ export const RunGroup = memo(function RunGroup({
   })
   // Loads the counts of every edit's diffs, which the line then reads from the cache.
   useDiffStats(snapshot.diffs)
-  const [opened, onOpenChange, opening] = useOpenedOnce()
+  const prefs = useThreadExpandPrefs()
+  const revealNonce = useFindRevealGroupNonce(sessionId, entryIds)
+  const autoOpen = snapshot.items.length > 1 && shouldAutoExpandRun(snapshot.items, prefs)
+  const {
+    open: groupOpen,
+    opened,
+    onOpenChange,
+    opening,
+  } = useAutoExpand(autoOpen, expandPrefsKey(prefs), revealNonce)
   // A first open mounts the steps a window can show, with their entrance; the rest follow in a
-  // transition, without one.
+  // transition, without one. Search reveals mount all steps immediately so the target renders now.
   const [shownSteps, setShownSteps] = useState(Number.POSITIVE_INFINITY)
   const [lateFrom, setLateFrom] = useState(Number.POSITIVE_INFINITY)
+  const [seenReveal, setSeenReveal] = useState(revealNonce)
+  if (revealNonce !== seenReveal) {
+    setSeenReveal(revealNonce)
+    if (revealNonce > 0 && shownSteps !== Number.POSITIVE_INFINITY) {
+      setShownSteps(Number.POSITIVE_INFINITY)
+    }
+  }
   const open = useCallback(
     (next: boolean) => {
       if (next && !opened) {
@@ -312,6 +333,7 @@ export const RunGroup = memo(function RunGroup({
       duration={computed.summary.running ? undefined : computed.total}
       icons={computed.icons}
       trail={trail}
+      open={groupOpen}
       onOpenChange={open}
     >
       {snapshot.items.map((item, index) => card(item, index, !opened || index >= shownSteps))}

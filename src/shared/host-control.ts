@@ -7,8 +7,10 @@ import type { ChatAccount, ChatBridgeConfig, ChatBridgeStatus, ChatPlatform } fr
 import type { RuntimeAnswer } from './artifact-capabilities'
 import type { ArtifactImportResult } from './artifacts'
 import type { ArtifactExportFormat, ArtifactTypeInfo, ExportedFile } from './artifact-types'
+import type { SheetResults } from './artifact-sheet'
 import type { AttachmentGrant } from './attachments'
 import type { BotRemoteAnswer, BotRemoteCall, BotRemoteEvent } from './bots'
+import type { HostBridgeAnswer, HostBridgeCall, HostBridgeEvent } from './host-dispatch'
 import type {
   BrowserForward,
   BrowserOriginAnswer,
@@ -17,9 +19,11 @@ import type {
 } from './browser'
 import type { ComputerApp, ComputerFrame, ComputerHold } from './computer-use'
 import type { ControlOutcome } from './control'
+import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from './ssh-vault'
 import type { Locale } from './locale'
 import type { MarketAccount, MarketCall, MarketCallAnswer } from './market-publish'
 import type { MediaGrantRecord } from './media'
+import type { NotificationSoundScenario } from './notification-sounds'
 import type { Platform } from './platform'
 import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { PortError } from './port-rpc'
@@ -39,13 +43,15 @@ import type { HostAdminEvent, HostAdminMethod, JoinedDevice, JoinedVia } from '.
 import type {
   ClientRelayNodes,
   HostPairingState,
+  HostRelayRoute,
   HostStatus,
   SshAddress,
   SshManageAction,
   SshManageResult,
 } from './remote/hosts'
+import type { DaemonDelegationMode } from './account-api'
 import type { PairingState } from './remote/pairing'
-import type { DirectAddress } from './remote/protocol'
+import type { DirectAddress, WelcomeDaemonClientInfo } from './remote/protocol'
 import type { UploadRoute } from './remote/upload-progress'
 import type { ReportBuildResult, ReportRequest } from './report'
 import type { TerminalCall, TerminalCallAnswer } from './terminal-agent'
@@ -153,9 +159,6 @@ export type MainToHost =
       }
       // Huli: the mihomo program the desktop app ships for the agents' network.
       mihomoPath?: string
-      // The desktop app's own browser, where every browser call of the host's sessions runs;
-      // absent under the daemon, which sends them to the desktop app that sent the turn.
-      ownBrowser?: boolean
       // What the host's requests to Kettu's download service say they are: the app or the daemon.
       userAgent?: string
       // The currently signed-in Kettu account id when Kettu's services are on; null when signed out.
@@ -163,6 +166,11 @@ export type MainToHost =
       // Huli: the review demo computer's project, which its paired devices are kept to; only the
       // daemon in demo mode sends it (tools/huli/README.md, Review demo computer).
       demo?: { project: string }
+      // Whether the parent process answers `host:resolve-proxy` for OS system proxy lookups.
+      canResolveSystemProxy?: boolean
+      // The desktop app's own browser, where every browser call of the host's sessions runs,
+      // whoever sent the turn; false under the daemon, which sends them to the app that sent it.
+      hasMainBrowser?: boolean
     }
   | { type: 'host:connect'; windowId: number } // the port travels in the transfer list
   // A paired device's session, which may do less than a window. In the desktop app the port
@@ -187,12 +195,17 @@ export type MainToHost =
       webhookSecrets?: Record<string, string>
       // The secrets the plugins declare, by plugin id then key; read by the plugin's own script only.
       pluginSecrets?: Record<string, Record<string, string>>
+      // The secrets of Bots' webhook entries, by entry id; they only check calls' signatures.
+      botWebhookSecrets?: Record<string, string>
       // The key that seals the backups of agents' MCP files, once host:mcp-backup-key made one.
       backupKey?: string
     }
   // Huli: the chat bridges' credentials, bound accounts and the binding under way, whole, after
   // host:init at every start and whenever they change; only the agent host reads them.
   | { type: 'host:chat-bridge'; config: ChatBridgeConfig }
+  // Host-local Managed SSH Servers metadata and secret pushes (secrets go to agent-host memory only).
+  | { type: 'host:ssh-vault'; vault: SshVaultSnapshot }
+  | { type: 'host:ssh-secrets'; secrets: SshSecretsPush }
   | { type: 'mcp-install-result'; callId: number; error: string | null }
   | { type: 'mcp-backup-key-result'; callId: number; error: string | null }
   | { type: 'host:busy-request'; requestId: number }
@@ -234,6 +247,10 @@ export type MainToHost =
       id: string
       version: number
       format: ArtifactExportFormat
+      /** For CSV, the sheet to write, from 0. */
+      sheet?: number
+      /** For a workbook, its formula cells' results as a viewer worked them out. */
+      results?: SheetResults
     }
   | { type: 'host:power'; state: 'suspend' | 'resume' }
   // Huli: whether any window of the app shows; the GitHub flow reads more slowly while none does.
@@ -264,14 +281,18 @@ export type MainToHost =
   | { type: 'market-result'; callId: number; answer: MarketCallAnswer }
   // The answer to a host:trash-call: null once every path is in the trash, else why one is not.
   | { type: 'trash-result'; callId: number; error: string | null }
-  // `host:reveal-path` 的应答：主进程在本地文件管理器定位或打开路径是否成功。
+  // The answer to a host:reveal-path: whether the parent revealed or opened the path.
   | { type: 'reveal-path-result'; callId: number; ok: boolean }
+  // The answer to a host:resolve-proxy: PAC proxy string from the OS/Chromium proxy stack, or null.
+  | { type: 'proxy-result'; callId: number; proxy: string | null }
   // The answer to a host:settings-call.
   | { type: 'settings-result'; callId: number; answer: SettingsCallAnswer }
   // Huli: the answer to a host:theme-call.
   | { type: 'theme-result'; callId: number; answer: ThemeCallAnswer }
   // The answer to a host:plugin-secret: null once the key store holds the change, else why not.
   | { type: 'plugin-secret-result'; callId: number; error: string | null }
+  // The answer to a host:bot-webhook-secret: null once the key store holds the change, else why not.
+  | { type: 'bot-webhook-secret-result'; callId: number; error: string | null }
   // A browser call now waits for the user to answer a new origin, so its limit grows to that wait.
   | { type: 'host:browser-waiting'; callId: number; waiting: boolean }
   // A page waits for a new origin: the session's thread shows it, waiting for the user.
@@ -302,6 +323,10 @@ export type MainToHost =
   | { type: 'bot-remote-result'; callId: number; answer: BotRemoteAnswer }
   // Remote host online/offline and session state updates forwarded from main to BotManager.
   | { type: 'host:bot-remote-event'; event: BotRemoteEvent }
+  // 通用跨机调度桥的调用结果（主进程返回给 AgentHost）。
+  | { type: 'host-bridge-result'; callId: number; answer: HostBridgeAnswer }
+  // 通用跨机调度桥的远端主机与会话事件（主进程推送给 AgentHost）。
+  | { type: 'host:bridge-event'; event: HostBridgeEvent }
   | { type: 'host:shutdown' }
   /** Huli: main's own request of a host method, answered by host:main-answer. */
   | { type: 'host:main-call'; callId: number; method: string; params: unknown }
@@ -491,6 +516,8 @@ export type HostToMain =
       agentId?: AgentId
       /** 回合完成时改动的文件总数，供移动端通知副标题精炼呈现。 */
       changedFiles?: number
+      /** Optional sound scenario override (for example, Bot or subtask turn completion). */
+      soundScenario?: NotificationSoundScenario
       title: string
       body: string
       // A request the notification may allow once itself, without opening the session; absent
@@ -533,6 +560,8 @@ export type HostToMain =
       sessionId?: string
       front?: AttentionFront
     }
+  /** Sound-only notification cue (such as a background subagent finishing without a banner). */
+  | { type: 'host:sound'; scenario: NotificationSoundScenario }
   | { type: 'host:badge'; count: number } // pending permission requests across sessions
   // Huli: each chat bridge's connection, when one changed.
   | { type: 'host:chat-bridge-status'; statuses: Record<ChatPlatform, ChatBridgeStatus> }
@@ -555,6 +584,8 @@ export type HostToMain =
   | { type: 'host:routines-working'; working: boolean }
   // Huli: whether the host is moving its stored data to a new format, which the backup waits out.
   | { type: 'host:migrating'; running: boolean }
+  // Bot work runs on this host, which keeps the computer from idle sleep.
+  | { type: 'host:bot-work-working'; working: boolean }
   | { type: 'host:busy'; requestId: number; sessions: BusySession[] }
   | { type: 'host:update-resume'; requestId: number; sessions: UpdateResumeSession[] }
   | { type: 'host:report'; requestId: number; result: ReportBuildResult }
@@ -598,6 +629,10 @@ export type HostToMain =
   | { type: 'host:bot-remote-call'; callId: number; call: BotRemoteCall }
   // Whether local Bots currently need remote host/session events forwarded from main.
   | { type: 'host:bot-remote-events'; needed: boolean }
+  // 通用跨机调度桥调用，经主进程 HostSessions 路由到已配对远端主机。
+  | { type: 'host:bridge-call'; callId: number; call: HostBridgeCall }
+  // 告知主进程 AgentHost 当前是否有活跃跨机追踪需要转发远端事件。
+  | { type: 'host:bridge-events'; needed: boolean }
   // The turn of a session whose agent used a device ended: its devices are nobody's now.
   | { type: 'host:device-turn-ended'; sessionId: string }
   // An agent's terminal tool call for the terminal host; answered by terminal-result.
@@ -609,8 +644,10 @@ export type HostToMain =
   | { type: 'host:market-call'; callId: number; call: MarketCall }
   // Absolute paths for the system's trash, which only main reaches; answered by trash-result.
   | { type: 'host:trash-call'; callId: number; paths: string[] }
-  // 请求主进程在系统文件管理器中打开目录或高亮文件，仅桌面端支持，由 reveal-path-result 应答。
+  // Ask main to reveal or open a local path in the system file manager; answered by reveal-path-result.
   | { type: 'host:reveal-path'; callId: number; path: string; isDirectory: boolean }
+  // Ask main or the daemon to resolve the OS system proxy for an http(s) URL; answered by proxy-result.
+  | { type: 'host:resolve-proxy'; callId: number; url: string }
   // Keeps a plugin's secret in the key store, or with a null value clears it; with a null key it
   // clears every secret of the plugin. Answered by plugin-secret-result, after host:market-keys.
   | {
@@ -620,6 +657,9 @@ export type HostToMain =
       key: string | null
       value: string | null
     }
+  // Keeps a Bot webhook entry's secret in the key store, or with a null value clears it.
+  // Answered by bot-webhook-secret-result, after host:market-keys.
+  | { type: 'host:bot-webhook-secret'; callId: number; entryId: string; value: string | null }
   // An agent's settings tool reads the settings, or changes them through the same checks as the
   // Settings page, from whoever keeps the file: main or the daemon. Answered by settings-result.
   | { type: 'host:settings-call'; callId: number; call: SettingsCall }
@@ -638,6 +678,8 @@ export type HostToMain =
   | { type: 'host:plugin-host'; run: boolean }
   // The index of the themes plugins bring changed, so the themes are read again.
   | { type: 'host:plugin-themes' }
+  // Append one host-local Managed SSH audit record to ssh-audit.jsonl.
+  | { type: 'host:ssh-audit'; record: SshAuditRecord }
   | { type: 'host:stopped' }
   | { type: 'host:main-answer'; callId: number; result: unknown }
   | { type: 'host:main-answer'; callId: number; error: PortError }
@@ -691,12 +733,16 @@ export type MainToDeviceHost =
       /** The packaged app's resources, which hold the helpers; null in development. */
       resourcesPath: string | null
       allowDevices: boolean
+      /** Whether a desktop window shows; the daemon, which has none, leaves it out. */
+      windowsVisible?: boolean
       // Under Node.js, the local socket the host takes its ports on; the desktop app hands them over.
       socketPath?: string
     }
   // The port travels in the transfer list; `device` names the paired device it serves, if any.
   | { type: 'device-host:connect'; windowId: number; device?: PortDevice }
   | { type: 'device-host:allow-devices'; allowed: boolean }
+  // Every desktop window was hidden or minimized, or one shows again.
+  | { type: 'device-host:windows-visible'; visible: boolean }
   | { type: 'device-host:locale'; locale: Locale }
   | { type: 'device-host:sessions-ended'; sessionIds: string[] }
   /** An agent's device tool call, which the agent host sent its parent. */
@@ -726,6 +772,29 @@ export type RemoteHostStopReason = 'remote_off' | 'stopping'
 /** How the host's parent answers an owner's call: the result, or the error that refused it. */
 export type AdminAnswer = { result: unknown } | { error: PortError }
 
+/** daemon 主机的静态系统信息，由 daemon 传给 remote-host 随 Welcome 下发。 */
+export interface DaemonClientMeta {
+  os: string
+  arch: string
+  user?: string
+}
+
+/** main 响应 remote-host 代签发 daemon 账号凭证的结果。 */
+export type DelegateDaemonAnswer =
+  | {
+      ok: true
+      familyId: string
+      account: { id: string; email: string; name: string | null; avatarUrl: string | null }
+      subscription: string
+      refreshToken: string
+    }
+  | {
+      ok: false
+      reason: 'device_limit' | 'signed_out' | 'network' | 'failed'
+      devices?: number
+      maxDevices?: number
+    }
+
 export type MainToRemoteHost =
   | {
       type: 'remote-host:init'
@@ -736,6 +805,8 @@ export type MainToRemoteHost =
       locale: Locale
       /** The name devices show for this computer, and the one it suggests when it pairs. */
       hostName: string
+      /** This computer's OS hostname, sent in welcomes so renamed hosts still reconcile. */
+      systemName?: string
       /**
        * The 32 bytes of the host's X25519 private key, in base64. Never logged. Absent while remote
        * access is off: the host then listens nowhere and takes no device.
@@ -761,10 +832,19 @@ export type MainToRemoteHost =
        * The desktop app as a device of other hosts: the 32 bytes of its own X25519 private key, in
        * base64 and never logged, and its system as its hello names it. Absent under the daemon.
        */
-      device?: { privateKey: string; platform: string }
+      device?: {
+        privateKey: string
+        platform: string
+        /** 出向客户端类型；缺省为 desktop，无头 daemon 传入 daemon。 */
+        kind?: 'desktop' | 'daemon'
+        /** 是否在握手中声明支持内置浏览器调用；缺省为 true，无头 daemon 传入 false。 */
+        browser?: boolean
+      }
       // Under Node.js: the agent host's socket, which each device's session connects to, and a
       // local socket devices may connect on, each connection a stream transport.
       agentHostSocket?: string
+      /** Node.js daemon 下的出向主机连接池私有套接字路径，用于承接各远端主机的主协议端口。 */
+      hostPortSocket?: string
       socketPath?: string
       /**
        * Under the daemon: the port to take channels from SSH on, on 127.0.0.1 alone, as the last
@@ -806,6 +886,8 @@ export type MainToRemoteHost =
        * sends it.
        */
       demo?: DemoInit & { project: string; loopback?: boolean }
+      /** 仅 daemon 提供：系统与运行用户元数据，供 remote-host 在 Welcome 中上报。 */
+      daemonInfo?: DaemonClientMeta
     }
   // The answer to remote-host:open-port: the agent host's port travels in the transfer list, and
   // none comes while the agent host is not running. It answers remote-host:open-terminal-port the
@@ -911,8 +993,12 @@ export type MainToRemoteHost =
   | { type: 'remote-host:pair-host-close'; pairId: number }
   // Renames this computer on a host it is connected to; the host's `renamed` answers.
   | { type: 'remote-host:rename-on-host'; id: string; name: string }
+  // Sets or clears the local custom display name (alias) for a known host.
+  | { type: 'remote-host:host-display-name'; id: string; name: string | null }
   // The addresses a known host is tried at, as the owner edited them here.
   | { type: 'remote-host:host-addresses'; id: string; addresses: DirectAddress[] }
+  // Per-host relay route preference ('auto', 'own', or 'official') for a known host.
+  | { type: 'remote-host:host-relay-route'; id: string; route: HostRelayRoute }
   // Forgets a host here; nothing changes on it.
   | { type: 'remote-host:remove-host'; id: string }
   // An action of the page of a host added over SSH, run there over SSH; answered by
@@ -983,6 +1069,8 @@ export type MainToRemoteHost =
   | { type: 'remote-host:presence'; present: boolean }
   // Outbound patch pace (ms) requested from connected remote hosts (0 when visible, throttled when hidden).
   | { type: 'remote-host:client-pace'; ms: number }
+  // 回答 remote-host:delegate-daemon：返回代签发的 daemon 凭证或失败原因。
+  | ({ type: 'remote-host:daemon-delegated'; requestId: number } & DelegateDaemonAnswer)
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
 
@@ -1114,6 +1202,20 @@ export type RemoteHostToMain =
     }
   | { type: 'remote-host:events-flushed'; requestId: number }
   | { type: 'remote-host:relay-measured'; requestId: number }
+  // 向 main 请求为尚未登录账号的 daemon 代签发凭证；由 remote-host:daemon-delegated 应答。
+  | {
+      type: 'remote-host:delegate-daemon'
+      requestId: number
+      clientInfo: WelcomeDaemonClientInfo
+      mode: DaemonDelegationMode
+    }
+  // 当代签发后挂载失败、并发撞车或取消时，立即通知 main 撤销多余的 daemon 凭证。
+  | { type: 'remote-host:revoke-daemon'; refreshToken: string }
+  // 通知 main 刷新账号额度统计（例如 daemon 挂载账号成功后立即更新设备用量）。
+  | { type: 'remote-host:account-check' }
+  // An official relay refused the active credential (4401); parent refreshes if still current.
+  // Never logged.
+  | { type: 'remote-host:relay-unauthorized'; token: string }
   | { type: 'remote-host:reset'; requestId: number }
   | { type: 'remote-host:stop-serving'; requestId: number }
   | { type: 'remote-host:stopped' }

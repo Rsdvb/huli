@@ -73,9 +73,29 @@ vi.mock('@renderer/components/ui/dropdown-menu', () => ({
     recordedItems.push({ text: collectText(children), disabled: !!disabled, onClick })
     return createElement('button', { type: 'button', disabled }, children)
   },
+  DropdownMenuLabel: ({ children }: { children?: ReactNode }) =>
+    createElement('div', { role: 'presentation' }, children),
+  DropdownMenuRadioGroup: ({ children, value }: { children?: ReactNode; value?: string }) =>
+    createElement('div', { role: 'radiogroup', 'data-value': value }, children),
+  DropdownMenuRadioItem: ({ children, value }: { children?: ReactNode; value?: string }) =>
+    createElement('div', { role: 'menuitemradio', 'data-value': value }, children),
   DropdownMenuSeparator: () => createElement('hr'),
   DropdownMenuShortcut: ({ children }: { children?: ReactNode }) =>
     createElement('kbd', null, children),
+  DropdownMenuSub: ({ children }: { children?: ReactNode }) =>
+    createElement('div', { 'data-sub': 'true' }, children),
+  DropdownMenuSubContent: ({ children }: { children?: ReactNode }) =>
+    createElement('div', { role: 'menu' }, children),
+  DropdownMenuSubTrigger: ({
+    children,
+    disabled,
+  }: {
+    children?: ReactNode
+    disabled?: boolean
+  }) => {
+    recordedItems.push({ text: collectText(children), disabled: !!disabled })
+    return createElement('button', { type: 'button', disabled }, children)
+  },
 }))
 
 vi.mock('@renderer/features/settings/host-sections', () => ({
@@ -422,7 +442,7 @@ describe('ProjectMenuItems', () => {
 })
 
 describe('NoProjectMenuItems', () => {
-  it('opens the remote host archived page from a remote No project row', async () => {
+  it('starts a remote No project session and opens the remote host archived page from a remote No project row', async () => {
     const { NoProjectMenuItems } = await import('./project-menu')
 
     renderToStaticMarkup(
@@ -435,16 +455,20 @@ describe('NoProjectMenuItems', () => {
     )
 
     expect(recordedItems.map((item) => item.text)).toEqual([
+      'project.menu.newSessionMod+N',
       'project.menu.pinNoProject',
       'project.menu.showArchived',
     ])
     expect(recordedItems.every((item) => !item.disabled)).toBe(true)
 
+    recordedItems.find((item) => item.text.startsWith('project.menu.newSession'))!.onClick?.()
+    expect(newSessionMock).toHaveBeenCalledWith(null, true, HOST_A)
+
     recordedItems.find((item) => item.text === 'project.menu.showArchived')!.onClick?.()
     expect(openHostSettingsItemMock).toHaveBeenCalledWith(HOST_A, 'archived', null)
   })
 
-  it('keeps showArchived available for older remote hosts without No project pinning and disables when away', async () => {
+  it('keeps newSession and showArchived available for older remote hosts without No project pinning and disables when away', async () => {
     const { NoProjectMenuItems } = await import('./project-menu')
 
     renderToStaticMarkup(
@@ -456,8 +480,62 @@ describe('NoProjectMenuItems', () => {
       }),
     )
 
-    expect(recordedItems).toHaveLength(1)
-    expect(recordedItems[0]!.text).toBe('project.menu.showArchived')
-    expect(recordedItems[0]!.disabled).toBe(true)
+    expect(recordedItems.map((item) => item.text)).toEqual([
+      'project.menu.newSessionMod+N',
+      'project.menu.showArchived',
+    ])
+    expect(recordedItems.every((item) => item.disabled)).toBe(true)
+  })
+
+  it('renders session sort submenus and PinnedSortMenuItems when sorting is supported', async () => {
+    const { ProjectMenuItems, NoProjectMenuItems, PinnedSortMenuItems } =
+      await import('./project-menu')
+    const project = makeProject({
+      path: '/srv/sort-demo',
+      name: 'Sort Demo',
+      sessionSort: 'created',
+    })
+
+    const projHtml = renderToStaticMarkup(
+      createElement(ProjectMenuItems, {
+        project,
+        away: false,
+        onEdit: vi.fn(),
+        onPin: vi.fn(),
+        onSortChange: vi.fn(),
+        onImport: vi.fn(),
+        onArchive: vi.fn(),
+        onRemove: vi.fn(),
+      }),
+    )
+    expect(projHtml).toContain('project.menu.sortBy')
+    expect(projHtml).toContain('data-value="created"')
+    expect(projHtml).toContain('sort.activity')
+    expect(projHtml).toContain('sort.custom')
+
+    const noProjHtml = renderToStaticMarkup(
+      createElement(NoProjectMenuItems, {
+        hostId: null,
+        pinned: false,
+        sortMode: 'custom',
+        canSort: true,
+        away: false,
+        onPin: vi.fn(),
+        onSortChange: vi.fn(),
+      }),
+    )
+    expect(noProjHtml).toContain('project.menu.sortBy')
+    expect(noProjHtml).toContain('data-value="custom"')
+
+    const pinnedHtml = renderToStaticMarkup(
+      createElement(PinnedSortMenuItems, {
+        value: 'pin',
+        onChange: vi.fn(),
+      }),
+    )
+    expect(pinnedHtml).toContain('project.menu.sortBy')
+    expect(pinnedHtml).toContain('sort.pin')
+    expect(pinnedHtml).toContain('sort.custom')
+    expect(pinnedHtml).toContain('data-value="pin"')
   })
 })

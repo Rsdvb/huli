@@ -41,16 +41,27 @@ export function SubagentBadge({
   parent,
   subagents,
   onOpen,
+  onPopupOpenChange,
 }: {
   parent: SessionSummary
   subagents: SessionSummary[]
   /** The badge's list opened, taking the place of the row's own card. */
   onOpen: () => void
+  /** Reports open/close transitions so the owning row can hold spacing without `:has()`. */
+  onPopupOpenChange?: (open: boolean) => void
 }) {
   const showFinished = useViewStore((s) => s.showFinishedSubagents)
   const listed = listedSubagents(subagents, showFinished)
   if (listed.length === 0) return null
-  return <BadgeCard parent={parent} listed={listed} showFinished={showFinished} onOpen={onOpen} />
+  return (
+    <BadgeCard
+      parent={parent}
+      listed={listed}
+      showFinished={showFinished}
+      onOpen={onOpen}
+      onPopupOpenChange={onPopupOpenChange}
+    />
+  )
 }
 
 function BadgeCard({
@@ -58,20 +69,32 @@ function BadgeCard({
   listed,
   showFinished,
   onOpen,
+  onPopupOpenChange,
 }: {
   parent: SessionSummary
   listed: SessionSummary[]
   showFinished: boolean
   onOpen: () => void
+  onPopupOpenChange?: (open: boolean) => void
 }) {
   const { t } = useTranslation('sidebar')
   const [open, setOpen] = useState(false)
+  // The list mounts only once it opens and leaves once it has closed, as Kettu's does.
+  const [mounted, setMounted] = useState(false)
   const [side, setSide] = useState<'top' | 'bottom'>('bottom')
   const trigger = useRef<HTMLAnchorElement>(null)
   const popup = useRef<HTMLDivElement>(null)
   // An item's own menu is open: the pointer is on it, outside the card, and Escape is the menu's.
   const menuOpen = useRef(false)
-  const close = useCallback(() => setOpen(false), [])
+  // The row passes a new callback each render; the latest one is told, and `close` stays stable.
+  const popupChanged = useRef(onPopupOpenChange)
+  useEffect(() => {
+    popupChanged.current = onPopupOpenChange
+  }, [onPopupOpenChange])
+  const close = useCallback(() => {
+    setOpen(false)
+    popupChanged.current?.(false)
+  }, [])
   useCloseWhenAway(open, close, trigger, popup, menuOpen)
 
   const running = listed.filter(subagentRunning)
@@ -120,10 +143,15 @@ function BadgeCard({
           return
         }
         if (next) {
+          setMounted(true)
           setSide(roomySide(trigger.current))
           onOpen()
         } else menuOpen.current = false
         setOpen(next)
+        onPopupOpenChange?.(next)
+      }}
+      onOpenChangeComplete={(next) => {
+        if (!next) setMounted(false)
       }}
     >
       <HoverCardTrigger
@@ -148,47 +176,49 @@ function BadgeCard({
           running.length > 0 && <RingSpinner aria-hidden className="size-[9px] border-[1.25px]" />
         )}
       </HoverCardTrigger>
-      <HoverCardContent
-        ref={popup}
-        side={side}
-        align="center"
-        sideOffset={12}
-        // Huli: on the side picked as it opens, never beside the badge, where a long list was moved
-        // up over the sidebar, nor flipping as it grows; it scrolls within the room there.
-        collisionAvoidance={{ side: 'none', align: 'shift' }}
-        className="flex max-h-[min(60vh,var(--available-height))] w-[300px] flex-col p-[5px]"
-        // Huli: an item's own menu, not the row's as well, which holds this list in React's tree;
-        // and focus coming back to an item from its menu must not open the row's card.
-        onContextMenu={(event) => event.stopPropagation()}
-        onFocus={(event) => event.stopPropagation()}
-      >
-        <div className="flex shrink-0 items-center px-2 pt-1.5 pb-1">
-          <span className="flex-1 text-small font-medium text-tertiary">
-            {t('subagents.title')}
-          </span>
-          {running.length > 0 && (
-            <span className="text-caption text-tertiary tabular-nums">
-              {t('subagents.runningShort', { count: running.length })}
+      {mounted && (
+        <HoverCardContent
+          ref={popup}
+          side={side}
+          align="center"
+          sideOffset={12}
+          // Huli: on the side picked as it opens, never beside the badge, where a long list was moved
+          // up over the sidebar, nor flipping as it grows; it scrolls within the room there.
+          collisionAvoidance={{ side: 'none', align: 'shift' }}
+          className="flex max-h-[min(60vh,var(--available-height))] w-[300px] flex-col p-[5px]"
+          // Huli: an item's own menu, not the row's as well, which holds this list in React's tree;
+          // and focus coming back to an item from its menu must not open the row's card.
+          onContextMenu={(event) => event.stopPropagation()}
+          onFocus={(event) => event.stopPropagation()}
+        >
+          <div className="flex shrink-0 items-center px-2 pt-1.5 pb-1">
+            <span className="flex-1 text-small font-medium text-tertiary">
+              {t('subagents.title')}
             </span>
-          )}
-        </div>
-        <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
-          <ul className="flex flex-col">{running.map(item)}</ul>
-          {finished.length > 0 &&
-            (running.length > 0 ? (
-              <FinishedSection count={finished.length}>
+            {running.length > 0 && (
+              <span className="text-caption text-tertiary tabular-nums">
+                {t('subagents.runningShort', { count: running.length })}
+              </span>
+            )}
+          </div>
+          <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+            <ul className="flex flex-col">{running.map(item)}</ul>
+            {finished.length > 0 &&
+              (running.length > 0 ? (
+                <FinishedSection count={finished.length}>
+                  <ul className="flex flex-col">{finished.map(item)}</ul>
+                </FinishedSection>
+              ) : (
                 <ul className="flex flex-col">{finished.map(item)}</ul>
-              </FinishedSection>
-            ) : (
-              <ul className="flex flex-col">{finished.map(item)}</ul>
-            ))}
-        </div>
-        <div role="separator" className="mx-[3px] my-[5px] h-px shrink-0 bg-(--border-subtle)" />
-        <label className="flex h-[30px] shrink-0 items-center gap-[9px] rounded-tile px-2 text-[13.5px] text-primary">
-          <span className="min-w-0 flex-1 truncate">{t('subagents.showFinished')}</span>
-          <Switch size="sm" checked={showFinished} onCheckedChange={setShowFinishedSubagents} />
-        </label>
-      </HoverCardContent>
+              ))}
+          </div>
+          <div role="separator" className="mx-[3px] my-[5px] h-px shrink-0 bg-(--border-subtle)" />
+          <label className="flex h-[30px] shrink-0 items-center gap-[9px] rounded-tile px-2 text-[13.5px] text-primary">
+            <span className="min-w-0 flex-1 truncate">{t('subagents.showFinished')}</span>
+            <Switch size="sm" checked={showFinished} onCheckedChange={setShowFinishedSubagents} />
+          </label>
+        </HoverCardContent>
+      )}
     </HoverCard>
   )
 }

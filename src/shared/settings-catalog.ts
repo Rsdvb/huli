@@ -5,13 +5,22 @@
 import { isFullAccessMode } from './agents'
 import { ELEVATED_MODES } from './computer-use'
 import { FEATURE_IDS, featureOn, type FeatureId } from './features'
+import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
 import { takesAutoCompact } from './auto-compact'
 import { IDLE_RELEASE_MODES } from './idle-release'
 import { LOCALE_NAMES, LOCALES } from './locale'
+import {
+  NOTIFICATION_SOUND_PRESETS,
+  NOTIFICATION_SOUND_TIMINGS,
+  type NotificationSoundPreset,
+  type NotificationSoundScenario,
+} from './notification-sounds'
 import type { Platform } from './platform'
 import { takesProfiles } from './provider-profiles'
 import { PLUGIN_SETTING_CHARS } from './plugins'
 import {
+  AUTO_EXPAND_DEPTHS,
+  AUTO_EXPAND_TOOLS,
   BACKUP_KEEP_MAX,
   BACKUP_KEEP_MIN,
   cjkFontKey,
@@ -19,10 +28,15 @@ import {
   CONVERSATION_WIDTHS,
   isBackupTime,
   isFontFamilyName,
+  isSessionTitleConstraints,
   MAX_FONT_FAMILY_CHARS,
+  MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
   type UserFontRole,
   NEW_SESSION_LISTS,
+  REMOTE_PREVENT_SLEEP_MODES,
   RUNNING_SENDS,
+  THOUGHT_EXPAND_MODES,
+  TOKEN_UNITS,
   ZOOM_LEVELS,
   type SidebarPage,
   type SettingsFile,
@@ -44,6 +58,7 @@ import { WORKING_STEP_LIMITS } from './workflow'
 
 export const SETTINGS_SECTIONS = [
   'general',
+  'conversation',
   'appearance',
   'agents',
   // Huli: manager mode's roster.
@@ -51,6 +66,7 @@ export const SETTINGS_SECTIONS = [
   'harnesses',
   'memory',
   'terminal',
+  'ssh-servers',
   'git',
   'notifications',
   'account',
@@ -431,6 +447,32 @@ const FEATURE_ENTRIES = Object.fromEntries(
     } satisfies CatalogEntry,
   ]),
 ) as Record<`features.${FeatureId}`, CatalogEntry>
+
+const SOUND_PRESET_OPTIONS: readonly SettingOption[] = NOTIFICATION_SOUND_PRESETS.map((value) => ({
+  value,
+  label: { key: `notifications.sound.presets.${value}` },
+}))
+
+/** One scenario's built-in notification sound choice inside Settings › Notifications › How. */
+function notificationSoundScenario(scenario: NotificationSoundScenario): CatalogEntry {
+  return {
+    section: 'notifications',
+    row: 'sound',
+    group: 'notifications.groups.how',
+    name: `notifications.sound.scenarios.${scenario}`,
+    description: `notifications.sound.scenarioDescriptions.${scenario}`,
+    keywords: 'notifications.sound.keywords',
+    part: 'desktop',
+    access: 'change',
+    kind: 'choice',
+    options: SOUND_PRESET_OPTIONS,
+    get: (file) => file.notifications.sounds[scenario],
+    patch: (value) => ({
+      notifications: { sounds: { [scenario]: value as NotificationSoundPreset } },
+    }),
+  }
+}
+
 /** A limit on the sessions agents start: raising one lets agents use more of the plan. */
 function startedLimit(
   key: StartedLimitKey,
@@ -496,12 +538,12 @@ const ENTRIES = {
     ),
   },
   'general.default-agent': {
-    section: 'general',
+    section: 'agents',
     row: 'default-agent',
-    group: 'general.groups.sessions',
+    group: 'agents.groups.sessions',
     name: 'general.defaultAgent.name',
     description: 'general.defaultAgent.description',
-    part: 'desktop',
+    part: 'host',
     access: 'change',
     kind: 'choice',
     options: (ctx) => [
@@ -551,9 +593,9 @@ const ENTRIES = {
     ...flag('general', 'confirmQuitWhileRunning', (file) => file.general.confirmQuitWhileRunning),
   },
   'general.session-titles': {
-    section: 'general',
+    section: 'agents',
     row: 'session-titles',
-    group: 'general.groups.sessions',
+    group: 'agents.groups.sessions',
     name: 'general.sessionTitles.name',
     description: 'general.sessionTitles.description',
     keywords: 'general.sessionTitles.keywords',
@@ -562,9 +604,9 @@ const ENTRIES = {
     ...flag('general', 'sessionTitles', (file) => file.general.sessionTitles),
   },
   'general.prompt-suggestions': {
-    section: 'general',
+    section: 'agents',
     row: 'prompt-suggestions',
-    group: 'general.groups.sessions',
+    group: 'agents.groups.sessions',
     name: 'general.promptSuggestions.name',
     description: 'general.promptSuggestions.description',
     keywords: 'general.promptSuggestions.keywords',
@@ -574,9 +616,9 @@ const ENTRIES = {
   },
   // Huli: the suggestions of agents without their own, which cost a request of the plan each turn.
   'general.other-agent-suggestions': {
-    section: 'general',
+    section: 'agents',
     row: 'other-agent-suggestions',
-    group: 'general.groups.sessions',
+    group: 'agents.groups.sessions',
     name: 'general.otherAgentSuggestions.name',
     description: 'general.otherAgentSuggestions.description',
     keywords: 'general.otherAgentSuggestions.keywords',
@@ -585,9 +627,9 @@ const ENTRIES = {
     ...flag('general', 'otherAgentSuggestions', (file) => file.general.otherAgentSuggestions),
   },
   'general.agent-passwords': {
-    section: 'general',
+    section: 'agents',
     row: 'agent-passwords',
-    group: 'general.groups.sessions',
+    group: 'agents.groups.sessions',
     name: 'general.agentPasswords.name',
     description: 'general.agentPasswords.description',
     keywords: 'general.agentPasswords.keywords',
@@ -597,12 +639,52 @@ const ENTRIES = {
     ...flag('general', 'agentPasswords', (file) => file.general.agentPasswords),
   },
   'general.light-model': {
-    section: 'general',
+    section: 'agents',
     row: 'light-model',
-    group: 'general.groups.sessions',
+    group: 'agents.groups.sessions',
     name: 'general.lightModel.name',
     description: 'general.lightModel.description',
     keywords: 'general.lightModel.keywords',
+    part: 'host',
+    kind: 'info',
+  },
+  'general.localize-upstream-titles': {
+    section: 'agents',
+    row: 'localize-upstream-titles',
+    group: 'agents.groups.sessions',
+    name: 'general.localizeUpstreamTitles.name',
+    description: 'general.localizeUpstreamTitles.description',
+    keywords: 'general.localizeUpstreamTitles.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('general', 'localizeUpstreamTitles', (file) => file.general.localizeUpstreamTitles),
+  },
+  'general.session-title-constraints': {
+    section: 'agents',
+    row: 'session-title-constraints',
+    group: 'agents.groups.sessions',
+    name: 'general.sessionTitleConstraints.name',
+    description: 'general.sessionTitleConstraints.description',
+    keywords: 'general.sessionTitleConstraints.keywords',
+    part: 'host',
+    access: 'change',
+    kind: 'text',
+    chars: MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
+    check: (value) => isSessionTitleConstraints(value),
+    get: (file) => file.general.sessionTitleConstraints,
+    patch: (value) => ({
+      general: {
+        sessionTitleConstraints: value === null ? '' : String(value),
+      },
+    }),
+  },
+  'general.thinking-translation-model': {
+    section: 'agents',
+    row: 'thinking-translation-model',
+    group: 'agents.groups.sessions',
+    name: 'general.thinkingTranslationModel.name',
+    description: 'general.thinkingTranslationModel.description',
+    keywords: 'general.thinkingTranslationModel.keywords',
     part: 'host',
     kind: 'info',
   },
@@ -672,6 +754,76 @@ const ENTRIES = {
     access: 'change',
     ...flag('thread', 'promptCacheDropNotice', (file) => file.thread.promptCacheDropNotice),
   },
+  'general.thought-expand': {
+    section: 'general',
+    row: 'thought-expand',
+    group: 'general.groups.thread',
+    name: 'general.thoughtExpand.name',
+    description: 'general.thoughtExpand.description',
+    keywords: 'general.thoughtExpand.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'thread',
+      'thoughtExpand',
+      (file) => file.thread.thoughtExpand,
+      choices(THOUGHT_EXPAND_MODES, (mode) => `general.thoughtExpand.${mode}`),
+    ),
+  },
+  'general.auto-expand-tools': {
+    section: 'general',
+    row: 'auto-expand-tools',
+    group: 'general.groups.thread',
+    name: 'general.autoExpandTools.name',
+    description: 'general.autoExpandTools.description',
+    keywords: 'general.autoExpandTools.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'thread',
+      'autoExpandTools',
+      (file) => file.thread.autoExpandTools,
+      choices(AUTO_EXPAND_TOOLS, (mode) => `general.autoExpandTools.${mode}`),
+    ),
+  },
+  'general.auto-expand-depth': {
+    section: 'general',
+    row: 'auto-expand-depth',
+    group: 'general.groups.thread',
+    name: 'general.autoExpandDepth.name',
+    description: 'general.autoExpandDepth.description',
+    keywords: 'general.autoExpandDepth.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'thread',
+      'autoExpandDepth',
+      (file) => file.thread.autoExpandDepth,
+      choices(AUTO_EXPAND_DEPTHS, (depth) => `general.autoExpandDepth.${depth}`),
+    ),
+  },
+  'general.auto-collapse-after-turn': {
+    section: 'general',
+    row: 'auto-collapse-after-turn',
+    group: 'general.groups.thread',
+    name: 'general.autoCollapseAfterTurn.name',
+    description: 'general.autoCollapseAfterTurn.description',
+    keywords: 'general.autoCollapseAfterTurn.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'autoCollapseAfterTurn', (file) => file.thread.autoCollapseAfterTurn),
+  },
+  'general.web-link-previews': {
+    section: 'general',
+    row: 'web-link-previews',
+    group: 'general.groups.thread',
+    name: 'general.webLinkPreviews.name',
+    description: 'general.webLinkPreviews.description',
+    keywords: 'general.webLinkPreviews.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'webLinkPreviews', (file) => file.thread.webLinkPreviews),
+  },
   'general.open-at-login': {
     section: 'general',
     row: 'open-at-login',
@@ -704,6 +856,39 @@ const ENTRIES = {
     keywords: 'general.others.keywords',
     part: 'desktop',
     kind: 'info',
+  },
+
+  // ---- Conversation
+  'conversation.board-placement': {
+    section: 'conversation',
+    row: 'board-placement',
+    group: 'conversation.groups.board',
+    name: 'conversation.boardPlacement.name',
+    description: 'conversation.boardPlacement.description',
+    keywords: 'conversation.boardPlacement.keywords',
+    part: 'desktop',
+    kind: 'info',
+  },
+  'conversation.new-session-board': {
+    section: 'conversation',
+    row: 'new-session-board',
+    group: 'conversation.groups.board',
+    name: 'conversation.newSessionBoard.name',
+    description: 'conversation.newSessionBoard.description',
+    keywords: 'conversation.newSessionBoard.keywords',
+    part: 'desktop',
+    kind: 'info',
+  },
+  'conversation.guided-questions': {
+    section: 'conversation',
+    row: 'guided-questions',
+    group: 'conversation.groups.question',
+    name: 'conversation.guidedQuestions.name',
+    description: 'conversation.guidedQuestions.description',
+    keywords: 'conversation.guidedQuestions.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('thread', 'guidedQuestions', (file) => file.thread.guidedQuestions),
   },
 
   // ---- Appearance
@@ -804,6 +989,28 @@ const ENTRIES = {
       (file) => file.appearance.conversationWidth,
       choices(CONVERSATION_WIDTHS, (width) => `appearance.conversationWidth.${width}`),
     ),
+  },
+  'appearance.code-block-wrap': {
+    section: 'appearance',
+    row: 'code-block-wrap',
+    group: 'appearance.groups.conversation',
+    name: 'appearance.codeBlockWrap.name',
+    description: 'appearance.codeBlockWrap.description',
+    keywords: 'appearance.codeBlockWrap.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'codeBlockWrap', (file) => file.appearance.codeBlockWrap),
+  },
+  'appearance.code-block-expand': {
+    section: 'appearance',
+    row: 'code-block-expand',
+    group: 'appearance.groups.conversation',
+    name: 'appearance.codeBlockExpand.name',
+    description: 'appearance.codeBlockExpand.description',
+    keywords: 'appearance.codeBlockExpand.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'codeBlockExpand', (file) => file.appearance.codeBlockExpand),
   },
   'appearance.sidebar-hover': {
     section: 'appearance',
@@ -1006,10 +1213,35 @@ const ENTRIES = {
     group: 'notifications.groups.how',
     name: 'notifications.sound.name',
     description: 'notifications.sound.description',
+    keywords: 'notifications.sound.keywords',
     part: 'desktop',
     access: 'change',
     ...flag('notifications', 'sound', (file) => file.notifications.sound),
   },
+  'notifications.sound-timing': {
+    section: 'notifications',
+    row: 'sound',
+    group: 'notifications.groups.how',
+    name: 'notifications.sound.timing.name',
+    description: 'notifications.sound.timing.description',
+    keywords: 'notifications.sound.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'notifications',
+      'soundTiming',
+      (file) => file.notifications.soundTiming,
+      NOTIFICATION_SOUND_TIMINGS.map((value) => ({
+        value,
+        label: { key: `notifications.sound.timing.${value}` },
+      })),
+    ),
+  },
+  'notifications.sound.approval': notificationSoundScenario('approval'),
+  'notifications.sound.turn-ended': notificationSoundScenario('turnEnded'),
+  'notifications.sound.bot': notificationSoundScenario('bot'),
+  'notifications.sound.subtask': notificationSoundScenario('subtask'),
+  'notifications.sound.error': notificationSoundScenario('error'),
   'notifications.badge': {
     section: 'notifications',
     row: 'badge',
@@ -1121,6 +1353,17 @@ const ENTRIES = {
     name: 'hosts.self.label',
     part: 'desktop',
     kind: 'info',
+  },
+  'hosts.auto-update-ssh-daemons': {
+    section: 'hosts',
+    row: 'auto-update-ssh-daemons',
+    group: 'hosts.sshUpdates.group',
+    name: 'hosts.sshUpdates.autoUpdate.name',
+    description: 'hosts.sshUpdates.autoUpdate.description',
+    keywords: 'hosts.sshUpdates.autoUpdate.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('remote', 'autoUpdateSshDaemons', (file) => file.remote.autoUpdateSshDaemons),
   },
   'hosts.account-hosts': {
     section: 'hosts',
@@ -1790,6 +2033,16 @@ const ENTRIES = {
       WORKING_STEP_LIMITS.map((n) => ({ value: n, label: { text: String(n) } })),
     ),
   },
+  'agents.workflow-default-step-agent': {
+    section: 'agents',
+    row: 'workflow-default-step-agent',
+    group: 'agents.workflow.group',
+    name: 'agents.workflow.defaultStepAgent.name',
+    description: 'agents.workflow.defaultStepAgent.description',
+    keywords: 'agents.workflow.defaultStepAgent.keywords',
+    part: 'host',
+    kind: 'info',
+  },
   'agents.bots-manage': {
     section: 'agents',
     row: 'bots-manage',
@@ -2050,6 +2303,22 @@ const ENTRIES = {
       choices(['today', 'cost', 'limit', 'off'], (end) => `usage:settings.sidebar.${end}`),
     ),
   },
+  'usage.token-unit': {
+    section: 'usage',
+    row: 'token-unit',
+    group: 'usage:settings.groups.display',
+    name: 'usage:settings.tokenUnit.name',
+    description: 'usage:settings.tokenUnit.description',
+    keywords: 'usage:settings.tokenUnit.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'usage',
+      'tokenUnit',
+      (file) => file.usage.tokenUnit,
+      choices(TOKEN_UNITS, (unit) => `usage:settings.tokenUnit.${unit}`),
+    ),
+  },
   'usage.clear-record': {
     section: 'usage',
     row: 'clear-record',
@@ -2117,6 +2386,21 @@ const ENTRIES = {
     get: (file) => file.git.portBase,
     patch: (value) => ({ git: { portBase: Number(value) } }),
   },
+  'git.autofix-max-failures': {
+    section: 'git',
+    row: 'autofix-max-failures',
+    group: 'git.groups.autofix',
+    name: 'git.autoFixMaxFailures.name',
+    description: 'git.autoFixMaxFailures.description',
+    keywords: 'git.autoFixMaxFailures.keywords',
+    part: 'host',
+    access: 'change',
+    kind: 'number',
+    min: AUTOFIX_FAILURES_MIN,
+    max: AUTOFIX_FAILURES_MAX,
+    get: (file) => file.git.autoFixMaxFailures,
+    patch: (value) => ({ git: { autoFixMaxFailures: Number(value) } }),
+  },
 
   // ---- Archived
   'archived.sessions': {
@@ -2143,6 +2427,17 @@ const ENTRIES = {
   },
 
   // ---- Artifacts
+  'artifacts.document-project-files': {
+    section: 'artifacts',
+    row: 'document-project-files',
+    group: 'artifacts.documents.group',
+    name: 'artifacts.documents.projectFiles.name',
+    description: 'artifacts.documents.projectFiles.description',
+    keywords: 'artifacts.documents.projectFiles.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('general', 'documentProjectFiles', (file) => file.general.documentProjectFiles),
+  },
   'artifacts.page-permissions': {
     section: 'artifacts',
     row: 'page-permissions',
@@ -2275,6 +2570,18 @@ const ENTRIES = {
       [12, 13, 14].map((size) => ({ value: size, label: { text: `${size}` } })),
     ),
   },
+  'terminal.ctrl-copy-paste': {
+    section: 'terminal',
+    row: 'ctrl-copy-paste',
+    group: 'terminal.groups.shortcuts',
+    name: 'terminal.ctrlCopyPaste.name',
+    description: 'terminal.ctrlCopyPaste.description',
+    keywords: 'terminal.ctrlCopyPaste.keywords',
+    part: 'desktop',
+    access: 'change',
+    on: (ctx) => ctx.desktop && ctx.platform !== 'darwin',
+    ...flag('terminal', 'ctrlCopyPaste', (file) => file.terminal.ctrlCopyPaste),
+  },
 
   // ---- Remote access
   'remote.remote': {
@@ -2299,6 +2606,21 @@ const ENTRIES = {
     chars: 64,
     get: (file) => file.remote.name,
     patch: (value) => ({ remote: { name: value === '' || value === null ? null : String(value) } }),
+  },
+  'remote.prevent-sleep': {
+    section: 'remote',
+    row: 'prevent-sleep',
+    name: 'remote.preventSleep.name',
+    description: 'remote.preventSleep.description',
+    keywords: 'remote.preventSleep.keywords',
+    part: 'host',
+    access: 'change',
+    ...pick(
+      'remote',
+      'preventSleep',
+      (file) => file.remote.preventSleep,
+      choices(REMOTE_PREVENT_SLEEP_MODES, (mode) => `remote.preventSleep.${mode}`),
+    ),
   },
   'remote.devices': {
     section: 'remote',
@@ -2384,18 +2706,6 @@ const ENTRIES = {
     part: 'host',
     kind: 'list',
     get: (file) => file.remote.direct.addresses.length,
-  },
-  'remote.terminal': {
-    section: 'remote',
-    row: 'terminal',
-    group: 'remote.groups.permissions',
-    name: 'remote.terminal.name',
-    description: 'remote.terminal.description',
-    keywords: 'remote.terminal.keywords',
-    part: 'host',
-    access: 'ask',
-    warning: 'agentSettings.warning.terminal',
-    ...flag('remote', 'terminal', (file) => file.remote.terminal),
   },
   'remote.discoverable': {
     section: 'remote',
@@ -2499,7 +2809,15 @@ const ENTRIES = {
       const url = typeof value === 'string' ? value.trim() : ''
       if (url === '') return { proxy: { mode: 'environment' } }
       const noProxy = file.proxy.mode === 'custom' ? file.proxy.noProxy : ''
-      return { proxy: { mode: 'custom', url, noProxy } }
+      const applyToBrowser = file.proxy.mode === 'custom' && file.proxy.applyToBrowser === true
+      return {
+        proxy: {
+          mode: 'custom',
+          url,
+          noProxy,
+          ...(applyToBrowser ? { applyToBrowser: true } : {}),
+        },
+      }
     },
   },
   // Huli: the loopback port routines' webhooks listen on.
@@ -2662,6 +2980,46 @@ const ENTRIES = {
     keywords: 'about.github.keywords',
     part: 'host',
     kind: 'action',
+  },
+  'ssh-servers.enabled': {
+    section: 'ssh-servers',
+    row: 'enabled',
+    name: 'sshServers.enabled.name',
+    description: 'sshServers.enabled.description',
+    keywords: 'sshServers.enabled.keywords',
+    part: 'host',
+    kind: 'switch',
+    access: 'read',
+  },
+  'ssh-servers.servers': {
+    section: 'ssh-servers',
+    row: 'servers',
+    name: 'sshServers.servers.name',
+    description: 'sshServers.servers.description',
+    keywords: 'sshServers.servers.keywords',
+    part: 'host',
+    kind: 'list',
+    access: 'read',
+  },
+  'ssh-servers.credentials': {
+    section: 'ssh-servers',
+    row: 'credentials',
+    name: 'sshServers.credentials.name',
+    description: 'sshServers.credentials.description',
+    keywords: 'sshServers.credentials.keywords',
+    part: 'host',
+    kind: 'list',
+    access: 'read',
+  },
+  'ssh-servers.audit': {
+    section: 'ssh-servers',
+    row: 'audit',
+    name: 'sshServers.audit.name',
+    description: 'sshServers.audit.description',
+    keywords: 'sshServers.audit.keywords',
+    part: 'host',
+    kind: 'list',
+    access: 'read',
   },
 
   // ---- Huli: Kite's own rows; see tools/huli/README.md.

@@ -163,7 +163,7 @@ function CardFace({ card, wide }: { card: PlanCard; wide: boolean }) {
         <span className="relative flex shrink-0">
           {count > 0 ? (
             <PlanRings
-              rings={card.windows.map((w) => ({
+              rings={[...card.windows].reverse().map((w) => ({
                 id: w.id,
                 percent: shownPercent(w.percent, view),
                 level: w.level,
@@ -189,7 +189,7 @@ function CardFace({ card, wide }: { card: PlanCard; wide: boolean }) {
           )}
         </span>
         <span className="flex min-w-0 flex-1 flex-col gap-px">
-          {[...card.windows].reverse().map((w) => {
+          {card.windows.map((w) => {
             const parts = { kind: w.window, count: null, scope: w.model }
             const name = windowLabel(parts)
             // Model groups have windows of two lengths each, so their lines name the length and

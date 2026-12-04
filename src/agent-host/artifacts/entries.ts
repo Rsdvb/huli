@@ -32,13 +32,18 @@ type OwnEntry = Extract<
       | 'routine_change'
       | 'mcp_change'
       | 'bot_change'
+      | 'bot_target_access'
       | 'bot_dispatch'
       | 'bot_handoff'
+      | 'bot_work_request'
       | 'task_delivery'
       | 'plugin_denial'
       | 'remote_delegation'
       | 'takeover'
       | 'genui'
+      | 'ssh_access'
+      | 'ssh_exec'
+      | 'ssh_alert'
   }
 >
 
@@ -176,8 +181,10 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
     case 'routine_change':
     case 'mcp_change':
     case 'bot_change':
+    case 'bot_target_access':
     case 'bot_dispatch':
     case 'bot_handoff':
+    case 'bot_work_request':
     case 'task_delivery':
     case 'plugin_denial':
     case 'remote_delegation':
@@ -186,6 +193,9 @@ function isOwn(entry: ThreadEntry): entry is OwnEntry {
     case 'turn_end':
     case 'takeover':
     case 'genui':
+    case 'ssh_access':
+    case 'ssh_exec':
+    case 'ssh_alert':
       return true
     case 'notice':
       return entry.after !== undefined

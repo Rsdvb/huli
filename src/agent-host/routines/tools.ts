@@ -2,7 +2,7 @@
 // runs on, and creates, changes, deletes or runs one for the user. Listing never asks; the other
 // four always wait for the user's answer in a card, in Full access too, since a Routine later runs
 // on its own while nobody watches and spends the user's plan. They keep the rules of the Routines
-// page: only Claude Code, Codex and Pi agents, a schedule that runs, and its defaults where none is
+// page: any installed and enabled agent, a schedule that runs, and its defaults where none is
 // named.
 
 import type { CallToolResult, Tool } from '@modelcontextprotocol/sdk/types.js'
@@ -10,12 +10,18 @@ import type { AgentOptions, AgentStatus, RoutineList } from '@shared/agent-host'
 import { harnessOf, type AgentId, type HarnessId } from '@shared/agents'
 import { CONTROL_WAIT_MS } from '@shared/control'
 import {
+  isWorkflowPermissionMode,
+  WORKFLOW_PERMISSION_MODES,
+  type WorkflowPermissionMode,
+} from '@shared/permission-modes'
+import {
   DEFAULT_KEPT_RUN_SESSIONS,
   DEFAULT_ON_LIMIT,
   DEFAULT_SCOPE,
   DEFAULT_TIME_LIMIT,
   isTimeLimit,
   PROMPT_CHARS,
+  ROUTINE_HARNESSES as SHARED_ROUTINE_HARNESSES,
   ROUTINE_ID,
   ROUTINE_NAME_CHARS,
   ROUTINE_NAME_FROM_PROMPT,
@@ -61,8 +67,8 @@ export const ROUTINE_TOOL_NAMES = [
 export const ROUTINE_ASKING_TOOLS = [CREATE_ROUTINE, UPDATE_ROUTINE, DELETE_ROUTINE, RUN_ROUTINE]
 /** How long a card waits before nothing happens. */
 export const ROUTINE_WAIT_MS = 10 * 60_000
-/** The harnesses Kettu can hold to a Routine's permissions, and so the only ones that run one. */
-export const ROUTINE_HARNESSES: readonly HarnessId[] = ['claude-code', 'codex', 'pi']
+/** Every harness Kettu supports can run Routines. */
+export const ROUTINE_HARNESSES: readonly HarnessId[] = SHARED_ROUTINE_HARNESSES
 
 const AGENT_CHARS = 120
 const OPTION_CHARS = 200
@@ -121,7 +127,7 @@ const SETTINGS: Record<string, object> = {
     type: 'string',
     maxLength: AGENT_CHARS,
     description:
-      'The agent its runs start, an id list_agents gives; only Claude Code, Codex and Pi agents ' +
+      'The agent its runs start, an id list_agents gives; any installed and enabled agent can ' +
       'run Routines. Without it on create, your own agent.',
   },
   model: {
@@ -153,6 +159,19 @@ const SETTINGS: Record<string, object> = {
   web: {
     type: 'boolean',
     description: 'Whether its runs may fetch pages and search the web; false by default.',
+  },
+  permissionMode: {
+    type: ['string', 'null'],
+    enum: [...WORKFLOW_PERMISSION_MODES, null],
+    description:
+      'Optional session permission preset for runs: ask, accept-edits, auto, or full-access; ' +
+      'null (default) keeps the scope-gated sandbox.',
+  },
+  allowSubsessions: {
+    type: 'boolean',
+    description:
+      'Whether runs of this Routine may call start_session to spawn sub-sessions (false by default). ' +
+      'When true, sub-sessions are capped to this Routine permission ceiling.',
   },
   timeLimitMinutes: {
     type: 'integer',
@@ -277,6 +296,8 @@ export interface RoutineToolsDeps {
   agents(): readonly AgentStatus[]
   /** The agent's cached options, which list its models and efforts; null before a read. */
   agentOptions(agentId: AgentId): AgentOptions | null
+  /** Whether the agent's cached options are stale due to an external config change. */
+  optionsStale?(agentId: AgentId): Promise<boolean>
   /** Reads the agent's options in a hidden session, as New session does for a new agent. */
   readOptions(agentId: AgentId): Promise<void>
   sessionAgent(sessionId: string): AgentId | null
@@ -544,6 +565,19 @@ function webOf(value: unknown): boolean {
   return value
 }
 
+function permissionModeOf(value: unknown): WorkflowPermissionMode | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (isWorkflowPermissionMode(value)) return value
+  throw new Refusal('permissionMode must be ask, accept-edits, auto, full-access or null.')
+}
+
+function allowSubsessionsOf(value: unknown): boolean | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'boolean') throw new Refusal('allowSubsessions must be true or false.')
+  return value
+}
+
 function timeLimitOf(value: unknown): Routine['timeLimitMinutes'] {
   if (!isTimeLimit(value)) {
     throw new Refusal(`timeLimitMinutes must be one of ${TIME_LIMITS.join(', ')}.`)
@@ -638,12 +672,15 @@ export class RoutineTools {
         (run.startedAt !== null ? ` at ${localTime(run.startedAt)}` : '') +
         (run.error ? ` (${run.error.message})` : '')
       : 'no runs yet'
+    const permissionExtra =
+      (view.permissionMode ? `, mode ${view.permissionMode}` : '') +
+      (view.allowSubsessions ? ', sub-sessions allowed' : '')
     const line =
       `- ${view.id} "${view.name}": ${state}${next}\n` +
       (schedule ? `  schedule: ${scheduleText(schedule)}\n` : `  runs on: ${runsOn}\n`) +
       `  agent ${view.agentId} (${this.agentName(view.agentId)}${model ? `, ${model}` : ''}); ` +
       `project ${view.projectPath ?? "the Routine's own folder"}; ` +
-      `scope ${view.scope.level} (${LEVEL_WORDS[view.scope.level]}), ${view.scope.web ? 'web' : 'no web'}; ` +
+      `scope ${view.scope.level} (${LEVEL_WORDS[view.scope.level]}), ${view.scope.web ? 'web' : 'no web'}${permissionExtra}; ` +
       `time limit ${view.timeLimitMinutes} minutes\n` +
       `  ${runText}; ${view.runs} run${view.runs === 1 ? '' : 's'} on record, ${view.sessions} with a session`
     return {
@@ -663,6 +700,8 @@ export class RoutineTools {
         project: view.projectPath,
         scope: view.scope.level,
         web: view.scope.web,
+        permissionMode: view.permissionMode ?? null,
+        allowSubsessions: view.allowSubsessions === true,
         timeLimitMinutes: view.timeLimitMinutes,
         activeRun: view.activeRun ? runData(view.activeRun) : null,
         lastRun: view.lastRun ? runData(view.lastRun) : null,
@@ -688,8 +727,7 @@ export class RoutineTools {
     }
     if (!ROUTINE_HARNESSES.includes(harnessOf(status.id))) {
       throw new Refusal(
-        `Nothing was done: ${status.name} cannot run Routines. Only Claude Code, Codex and Pi ` +
-          `agents do, since Kettu can hold only theirs to a Routine's permissions. ${this.eligibleText()}`,
+        `Nothing was done: ${status.name} cannot run Routines. ${this.eligibleText()}`,
       )
     }
     if (harnessOf(status.id) === 'pi' && status.capabilities?.mcpHttp === false) {
@@ -714,26 +752,30 @@ export class RoutineTools {
           s.registered !== false &&
           !s.uninstalled &&
           !s.disabled &&
+          harnessOf(s.id) !== 'fake-agent' &&
           ROUTINE_HARNESSES.includes(harnessOf(s.id)) &&
           !(harnessOf(s.id) === 'pi' && s.capabilities?.mcpHttp === false),
       )
     return eligible.length === 0
-      ? 'This computer has no Claude Code, Codex or Pi agent turned on.'
+      ? 'This computer has no enabled agent available to run Routines.'
       : `Agents that run Routines here: ${eligible.map((s) => `${s.id} (${s.name})`).join(', ')}.`
   }
 
   /** The agent's options, read first when Kettu has none and a model or effort is asked for. */
   private async optionsOf(agentId: AgentId, pick: StartPick): Promise<AgentOptions | null> {
     const cached = this.deps.agentOptions(agentId)
-    if (cached || (pick.model === undefined && pick.effort === undefined)) return cached
+    if (pick.model === undefined && pick.effort === undefined) return cached
+    if (cached && !((await this.deps.optionsStale?.(agentId)) ?? false)) return cached
     const name = this.agentName(agentId)
     try {
       await this.deps.readOptions(agentId)
     } catch (error) {
-      throw new Refusal(
-        `Kettu could not read the models of ${name}: ${(error as Error).message.replace(/\.$/, '')}. ` +
-          'Leave model and effort out, or try again.',
-      )
+      if (!cached) {
+        throw new Refusal(
+          `Kettu could not read the models of ${name}: ${(error as Error).message.replace(/\.$/, '')}. ` +
+            'Leave model and effort out, or try again.',
+        )
+      }
     }
     const options = this.deps.agentOptions(agentId)
     if (!options) {
@@ -810,6 +852,10 @@ export class RoutineTools {
       model: names.model,
       effort: names.effort,
       scope: routine.scope,
+      ...(routine.permissionMode !== undefined ? { permissionMode: routine.permissionMode } : {}),
+      ...(routine.allowSubsessions !== undefined
+        ? { allowSubsessions: routine.allowSubsessions }
+        : {}),
       timeLimitMinutes: routine.timeLimitMinutes,
       enabled: routine.enabled,
     }
@@ -883,6 +929,8 @@ export class RoutineTools {
       level: o.scope === undefined || o.scope === null ? DEFAULT_SCOPE.level : levelOf(o.scope),
       web: o.web === undefined || o.web === null ? DEFAULT_SCOPE.web : webOf(o.web),
     }
+    const permissionMode = permissionModeOf(o.permissionMode)
+    const allowSubsessions = allowSubsessionsOf(o.allowSubsessions)
     const draft: RoutineDraft = {
       name,
       prompt,
@@ -891,6 +939,8 @@ export class RoutineTools {
       options,
       trigger: { kind: 'schedule', schedule },
       scope,
+      ...(permissionMode !== undefined ? { permissionMode } : {}),
+      ...(allowSubsessions !== undefined ? { allowSubsessions } : {}),
       timeLimitMinutes:
         o.timeLimitMinutes === undefined || o.timeLimitMinutes === null
           ? DEFAULT_TIME_LIMIT
@@ -977,6 +1027,16 @@ export class RoutineTools {
         web: hasWeb ? webOf(o.web) : view.scope.web,
       }
       if (scope.level !== view.scope.level || scope.web !== view.scope.web) changes.scope = scope
+    }
+    if ('permissionMode' in o && o.permissionMode !== undefined) {
+      const nextMode = permissionModeOf(o.permissionMode) ?? null
+      if (nextMode !== (view.permissionMode ?? null)) changes.permissionMode = nextMode
+    }
+    if (o.allowSubsessions !== undefined && o.allowSubsessions !== null) {
+      const nextAllow = allowSubsessionsOf(o.allowSubsessions)
+      if (nextAllow !== undefined && nextAllow !== (view.allowSubsessions === true)) {
+        changes.allowSubsessions = nextAllow
+      }
     }
     if (o.timeLimitMinutes !== undefined && o.timeLimitMinutes !== null) {
       const limit = timeLimitOf(o.timeLimitMinutes)

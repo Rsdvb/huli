@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentStatus, PlanLimit, RoutineList, SessionSummary } from '@shared/agent-host'
+import type { BotSessionRef } from '@shared/bots'
 import { markdownFirstLine } from '@shared/markdown-line'
 import { nextRuns } from '@shared/schedule'
 import type { GithubEvent, RunCause } from '@shared/github-flow'
@@ -28,7 +29,12 @@ import {
   type RunView,
   type WebhookState,
 } from '@shared/routines'
-import { limitsForModel, resetTimeText, windowParts } from '@shared/plan-limits'
+import {
+  limitsForModel,
+  modelOptionForValue,
+  resetTimeText,
+  windowParts,
+} from '@shared/plan-limits'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { HostError } from '../errors'
 import { eventPrompt } from '../github-flow/decide'
@@ -96,7 +102,14 @@ export interface RoutineBotBridge {
     routine: Routine,
     run: RoutineRun,
   ): Promise<
-    | { ok: true; scope: PermissionScope; prompt: string; agentId?: AgentId }
+    | {
+        ok: true
+        scope: PermissionScope
+        prompt: string
+        agentId?: AgentId
+        worktree?: boolean
+        bot: BotSessionRef
+      }
     | { ok: false; reason: string }
   >
   /** Records the started routine session inside the Bot's ledger so it appears under the Bot subtree. */
@@ -108,6 +121,9 @@ export interface RoutineBotBridge {
     projectPath: string
     scope: PermissionScope
     agentId: AgentId
+    worktree?: boolean
+    branch?: string | null
+    bot: BotSessionRef
   }): Promise<void>
   /** Updates Bot ledger on completion and alerts owner's paired IM on failure or timeout. */
   notifyRunEnded(botId: string, routine: Routine, run: RoutineRun): Promise<void>
@@ -290,10 +306,12 @@ export class RoutinesManager {
   async create(draft: RoutineDraft): Promise<RoutineView> {
     if (!this.loaded) await this.load()
     const now = this.now()
-    const { botId, ...rest } = draft
+    const { botId, permissionMode, allowSubsessions, ...rest } = draft
     const routine: Routine = {
       ...rest,
       ...(typeof botId === 'string' && botId.length > 0 ? { botId } : {}),
+      ...(permissionMode ? { permissionMode } : {}),
+      ...(allowSubsessions === true ? { allowSubsessions: true } : {}),
       id: `r-${randomBytes(6).toString('hex')}`,
       name: routineName(draft.name, draft.prompt),
       projectPath:
@@ -335,6 +353,14 @@ export class RoutinesManager {
     if (changes.options !== undefined) next.options = changes.options
     if (changes.trigger !== undefined) next.trigger = changes.trigger
     if (changes.scope !== undefined) next.scope = changes.scope
+    if (changes.permissionMode !== undefined) {
+      if (changes.permissionMode === null) delete next.permissionMode
+      else next.permissionMode = changes.permissionMode
+    }
+    if (changes.allowSubsessions !== undefined) {
+      if (changes.allowSubsessions) next.allowSubsessions = true
+      else delete next.allowSubsessions
+    }
     if (changes.timeLimitMinutes !== undefined) next.timeLimitMinutes = changes.timeLimitMinutes
     if (changes.keptRunSessions !== undefined) next.keptRunSessions = changes.keptRunSessions
     if (changes.onLimit !== undefined) next.onLimit = changes.onLimit
@@ -691,8 +717,8 @@ export class RoutinesManager {
   /** The agent's plan limits that hold back `model`. */
   private limitsFor(agentId: AgentId, model: string | null): readonly PlanLimit[] {
     const limits = this.deps.agents.limits(agentId)
-    const option = this.deps.agents.modelOption(agentId)
-    return option && model !== null ? limitsForModel(limits, { ...option, value: model }) : limits
+    const option = modelOptionForValue(this.deps.agents.modelOption(agentId), model)
+    return option ? limitsForModel(limits, option) : limits
   }
 
   /** Whether the agent's limits were last read longer ago than a scheduled run trusts. */
@@ -1121,6 +1147,8 @@ export class RoutinesManager {
     let effectivePrompt = live.prompt ?? routine.prompt
     // Huli: a run switched at a plan limit goes to the other agent.
     let effectiveAgent = live.run.switched?.to ?? routine.agentId
+    let botRef: BotSessionRef | null = null
+    let botWorktree = false
     let folder: string
     try {
       if (routine.botId && this.deps.bots) {
@@ -1133,6 +1161,9 @@ export class RoutinesManager {
         }
         effectiveScope = prepared.scope
         effectivePrompt = prepared.prompt
+        botRef = prepared.bot
+        botWorktree =
+          prepared.worktree ?? (routine.projectPath !== null && effectiveScope.level !== 'read')
         if (prepared.agentId && !live.run.switched) effectiveAgent = prepared.agentId
       }
       folder = routine.projectPath ?? (await this.routineFolder(routine.id))
@@ -1140,6 +1171,9 @@ export class RoutinesManager {
         this.discard(live)
         return
       }
+      // Bot-assigned routines stay capped by the Bot's scope sandbox and never bypass it via
+      // routine-level permission presets.
+      const effectivePermissionMode = routine.botId ? null : (routine.permissionMode ?? null)
       summary = await this.deps.sessions.createRun({
         agentId: effectiveAgent,
         projectPath: folder,
@@ -1157,8 +1191,17 @@ export class RoutinesManager {
         },
         scope: effectiveScope,
         mode: askingModeForScope(effectiveAgent, effectiveScope.level),
+        ...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
+        ...(routine.allowSubsessions === true ? { allowSubsessions: true } : {}),
+        ...(botRef
+          ? {
+              bot: botRef,
+              worktree: botWorktree,
+              worktreeText: routine.name,
+            }
+          : {}),
       })
-      if (routine.botId && this.deps.bots) {
+      if (routine.botId && this.deps.bots && botRef) {
         void this.deps.bots
           .recordRun({
             botId: routine.botId,
@@ -1168,6 +1211,9 @@ export class RoutinesManager {
             projectPath: folder,
             scope: effectiveScope,
             agentId: effectiveAgent,
+            worktree: summary.worktree !== undefined,
+            branch: summary.branch,
+            bot: botRef,
           })
           .catch(() => {})
       }

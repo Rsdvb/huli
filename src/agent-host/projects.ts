@@ -1,12 +1,21 @@
 // Recent project folders, kept in state/projects.json.
 
+import { randomUUID } from 'node:crypto'
 import { realpath as fsRealpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import {
+  MAX_PINNED_PROJECT_ORDER,
   MAX_PROJECT_FOLDERS,
+  MAX_SESSION_ORDER,
+  PINNED_NO_PROJECT_KEY,
   type NoProject,
+  type PinnedSessionSortMode,
   type Project,
+  type ProjectAddRepositoryResult,
+  type ProjectDeepScanProgress,
+  type ProjectDeepScanResult,
   type ProjectRepository,
+  type SessionSortMode,
   type SuggestedFolder,
 } from '@shared/agent-host'
 import { validateProjectIcon, type ProjectIcon } from '@shared/project-icon'
@@ -18,9 +27,15 @@ import { sameSandbox, type SandboxChoice } from '@shared/sandbox'
 import { invalidParams, notFound } from './errors'
 import type { Exec } from './git/exec'
 import { t } from './i18n'
-import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey } from './paths'
+import { canonicalizePath, folderName, isAbsolutePath, isInside, pathKey, samePath } from './paths'
 import {
+  DEEP_DISCOVERY_MAX_DEPTH,
+  DEEP_DISCOVERY_MAX_DIRS,
+  deepDiscoverRepositories,
+  gitEntry,
+  isInRepository,
   MAX_IGNORED_REPOSITORIES,
+  MAX_REMEMBERED_REPOSITORIES,
   normalizeRepositoryPath,
   ProjectRepositoryIndex,
   type ProjectScan,
@@ -72,10 +87,6 @@ function refused(problem: MountProblem | null): problem is RefusedFolder {
   return (REFUSED_FOLDERS as readonly string[]).includes(problem ?? '')
 }
 
-function sameIds(a: readonly string[] | undefined, b: readonly string[]): boolean {
-  return a !== undefined && a.length === b.length && a.every((id, index) => id === b[index])
-}
-
 export interface ProjectUpdate {
   name?: string | null
   folders?: string[]
@@ -99,7 +110,11 @@ export class Projects {
   /** Huli: removed projects in the recycle bin, stored with the others, kept out of every lookup. */
   private binned: ProjectRecord[] = []
   private noProjectPinnedAt: number | undefined
+  private noProjectSessionSort: SessionSortMode | undefined
   private noProjectSessionOrder: string[] | undefined
+  private pinnedSessionSort: PinnedSessionSortMode | undefined
+  private pinnedSessionOrder: string[] | undefined
+  private pinnedProjectOrder: string[] | undefined
   private newProjectParent: string | undefined
   private missing = new Map<string, boolean>()
   private listeners = new Set<(projects: Project[], noProject: NoProject) => void>()
@@ -107,6 +122,10 @@ export class Projects {
   private readonly realpath: (value: string) => Promise<string>
   private readonly isDirectory: (value: string) => Promise<boolean>
   private readonly repositories: ProjectRepositoryIndex
+  private readonly activeDeepScans = new Map<
+    string,
+    { scanId: string; controller: AbortController }
+  >()
 
   constructor(private readonly deps: ProjectsDeps) {
     this.now = deps.now ?? Date.now
@@ -143,18 +162,50 @@ export class Projects {
         seenIgnore.add(key)
         return [normalized]
       })
+      const seenRemembered = new Set<string>()
+      const rememberedRepositories = (record.rememberedRepositories ?? [])
+        .flatMap((raw) => {
+          if (typeof raw !== 'string') return []
+          const normalized = normalizeRepositoryPath(raw)
+          if (normalized !== null) {
+            const key = `rel:${this.deps.platform === 'win32' ? normalized.toLowerCase() : normalized}`
+            if (seenRemembered.has(key)) return []
+            seenRemembered.add(key)
+            return [normalized]
+          }
+          if (
+            isAbsolutePath(raw, this.deps.platform) &&
+            folders.some((folder) => isInside(raw, folder, this.deps.platform))
+          ) {
+            const key = `abs:${this.key(raw)}`
+            if (seenRemembered.has(key)) return []
+            seenRemembered.add(key)
+            return [raw]
+          }
+          return []
+        })
+        .slice(0, MAX_REMEMBERED_REPOSITORIES)
       const tidied: ProjectRecord = { ...record }
       if (folders.length > 0) tidied.folders = folders
       else delete tidied.folders
       if (ignoreRepositories.length > 0) tidied.ignoreRepositories = ignoreRepositories
       else delete tidied.ignoreRepositories
+      if (rememberedRepositories.length > 0) tidied.rememberedRepositories = rememberedRepositories
+      else delete tidied.rememberedRepositories
       return tidied
     }
     this.records = file.projects.filter((record) => record.deletedAt === undefined).map(tidy)
     // Huli: removed projects in the recycle bin.
     this.binned = file.projects.filter((record) => record.deletedAt !== undefined).map(tidy)
     this.noProjectPinnedAt = file.noProjectPinnedAt
+    this.noProjectSessionSort = file.noProjectSessionSort
     this.noProjectSessionOrder = file.noProjectSessionOrder
+      ? [...file.noProjectSessionOrder]
+      : undefined
+    this.pinnedSessionSort = file.pinnedSessionSort
+    this.pinnedSessionOrder = file.pinnedSessionOrder ? [...file.pinnedSessionOrder] : undefined
+    const loadedPinnedOrder = this.normalizePinnedProjectOrder(file.pinnedProjectOrder ?? [])
+    this.pinnedProjectOrder = loadedPinnedOrder.length > 0 ? loadedPinnedOrder : undefined
     this.newProjectParent = file.newProjectParent
     await this.refreshMissing(false)
   }
@@ -188,14 +239,18 @@ export class Projects {
         missing: this.missing.get(this.key(folder)) ?? false,
       })),
       ...(record.manager ? { manager: record.manager } : {}),
-      sessionOrder: record.sessionOrder ? [...record.sessionOrder] : null,
+      ...sessionSortView(record.sessionSort, record.sessionOrder),
       ...(ignored.length > 0 ? { ignoreRepositories: [...ignored] } : {}),
       ...this.repositoryField(record),
     }
   }
 
   private scanRequest(record: ProjectRecord): ScanRequest {
-    return { ignore: record.ignoreRepositories ?? [], folders: record.folders ?? [] }
+    return {
+      ignore: record.ignoreRepositories ?? [],
+      folders: record.folders ?? [],
+      remembered: record.rememberedRepositories ?? [],
+    }
   }
 
   private repositoryField(record: ProjectRecord): {
@@ -226,7 +281,7 @@ export class Projects {
         ...missing(record.path),
       },
     ]
-    for (const relative of scan.discovery.repositories) {
+    for (const relative of [...scan.discovery.repositories, ...scan.remembered.inProject]) {
       const folder = api.join(record.path, ...relative.split('/'))
       const key = this.key(folder)
       if (seen.has(key)) continue
@@ -248,6 +303,17 @@ export class Projects {
         source: 'added',
         git: scan.addedInRepository.get(key) ?? false,
         ...missing(folder),
+      })
+    }
+    for (const folder of scan.remembered.inFolders) {
+      const key = this.key(folder)
+      if (seen.has(key)) continue
+      seen.add(key)
+      list.push({
+        path: folder,
+        name: folderName(folder, this.deps.platform),
+        source: 'added',
+        git: true,
       })
     }
     return list
@@ -303,23 +369,334 @@ export class Projects {
   }
 
   /**
-   * The project a repository found inside its folder belongs to. Only a found repository's own
-   * folder matches, never a folder inside it or a folder that is no repository.
+   * Runs an on-demand bounded deep repository scan inside `record.path` (up to 6 levels / 500
+   * directories by default), reports progress, and persists newly discovered deep repositories.
+   */
+  async deepScan(
+    record: ProjectRecord,
+    options?: {
+      scanId?: string
+      onProgress?: (progress: ProjectDeepScanProgress) => void
+      maxDepth?: number
+      maxDirs?: number
+    },
+  ): Promise<ProjectDeepScanResult> {
+    const api = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const projectKey = this.key(record.path)
+    const scanId = options?.scanId?.trim() || randomUUID()
+    const maxDepth = options?.maxDepth ?? DEEP_DISCOVERY_MAX_DEPTH
+    const maxDirs = options?.maxDirs ?? DEEP_DISCOVERY_MAX_DIRS
+
+    // Abort any older in-flight deep scan for the same project before starting a fresh one.
+    const previous = this.activeDeepScans.get(projectKey)
+    if (previous) previous.controller.abort()
+    const controller = new AbortController()
+    this.activeDeepScans.set(projectKey, { scanId, controller })
+
+    let lastProgress: ProjectDeepScanProgress = {
+      path: record.path,
+      scanId,
+      scannedDirs: 0,
+      maxDirs,
+      foundCount: 0,
+      currentDepth: 0,
+      maxDepth,
+    }
+    const emit = (progress: ProjectDeepScanProgress): void => {
+      lastProgress = progress
+      options?.onProgress?.(progress)
+    }
+
+    try {
+      const discovery = await deepDiscoverRepositories(record.path, {
+        platform: this.deps.platform,
+        exec: this.deps.exec,
+        ignore: record.ignoreRepositories ?? [],
+        maxDepth,
+        maxDirs,
+        signal: controller.signal,
+        onProgress: (progress) =>
+          emit({
+            path: record.path,
+            scanId,
+            ...progress,
+          }),
+      })
+
+      if (discovery.cancelled) {
+        return {
+          project: this.toProject(record),
+          scannedDirs: discovery.scannedDirs,
+          maxDirs: discovery.maxDirs,
+          maxDepth: discovery.maxDepth,
+          added: [],
+          foundCount: 0,
+          truncated: false,
+          cancelled: true,
+        }
+      }
+
+      const beforeScan = await this.repositories.get(record.path, this.scanRequest(record))
+      const shallowKeys = new Set(
+        beforeScan.discovery.repositories.map((rel) =>
+          this.deps.platform === 'win32' ? rel.toLowerCase() : rel,
+        ),
+      )
+      const knownKeys = new Set([
+        ...shallowKeys,
+        ...beforeScan.remembered.inProject.map((rel) =>
+          this.deps.platform === 'win32' ? rel.toLowerCase() : rel,
+        ),
+      ])
+
+      const nextRemembered = [...(record.rememberedRepositories ?? [])]
+      const rememberedKeys = new Set(
+        nextRemembered.map((entry) => {
+          const normalized = normalizeRepositoryPath(entry)
+          if (normalized !== null) {
+            return `rel:${this.deps.platform === 'win32' ? normalized.toLowerCase() : normalized}`
+          }
+          return `abs:${this.key(entry)}`
+        }),
+      )
+
+      const added: string[] = []
+      let mutated = false
+      let truncated = discovery.truncated
+
+      for (const relative of discovery.repositories) {
+        const relKey = this.deps.platform === 'win32' ? relative.toLowerCase() : relative
+        const isDeepOrUnlisted = relative.split('/').length > 2 || !shallowKeys.has(relKey)
+        if (isDeepOrUnlisted && !rememberedKeys.has(`rel:${relKey}`)) {
+          if (nextRemembered.length >= MAX_REMEMBERED_REPOSITORIES) {
+            truncated = true
+            break
+          }
+          rememberedKeys.add(`rel:${relKey}`)
+          nextRemembered.push(relative)
+          mutated = true
+        }
+        if (!knownKeys.has(relKey)) {
+          knownKeys.add(relKey)
+          added.push(api.join(record.path, ...relative.split('/')))
+        }
+      }
+
+      if (mutated) {
+        record.rememberedRepositories = nextRemembered
+        await this.repositories.rescan(record.path, this.scanRequest(record))
+        this.changed()
+      } else if (await this.repositories.rescan(record.path, this.scanRequest(record))) {
+        this.notify()
+      }
+
+      return {
+        project: this.toProject(record),
+        scannedDirs: discovery.scannedDirs,
+        maxDirs: discovery.maxDirs,
+        maxDepth: discovery.maxDepth,
+        added,
+        foundCount: discovery.repositories.length,
+        truncated,
+        cancelled: false,
+      }
+    } finally {
+      if (this.activeDeepScans.get(projectKey)?.scanId === scanId) {
+        this.activeDeepScans.delete(projectKey)
+      }
+      options?.onProgress?.({ ...lastProgress, done: true })
+    }
+  }
+
+  /** Cancels an active deep repository scan for `record`, optionally matching `scanId`. */
+  cancelDeepScan(record: ProjectRecord, scanId?: string): { cancelled: boolean } {
+    const projectKey = this.key(record.path)
+    const active = this.activeDeepScans.get(projectKey)
+    if (!active) return { cancelled: false }
+    if (scanId && active.scanId !== scanId) return { cancelled: false }
+    active.controller.abort()
+    return { cancelled: true }
+  }
+
+  /**
+   * Validates and persists a manually chosen Git repository located inside `record.path` or one
+   * of its associated `record.folders`. Enforces realpath containment and Git root verification.
+   */
+  async addRepository(
+    record: ProjectRecord,
+    repositoryPath: string,
+  ): Promise<ProjectAddRepositoryResult> {
+    const api = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const canonicalRepo = await this.resolveDirectory(repositoryPath)
+    const canonicalPrimary = await canonicalizePath(
+      record.path,
+      this.deps.platform,
+      this.realpath,
+    ).catch(() => api.resolve(record.path))
+
+    if (samePath(canonicalRepo, canonicalPrimary, this.deps.platform)) {
+      if (!(await isInRepository(canonicalRepo, this.deps.platform))) {
+        throw invalidParams(t('project.repositoryNotGit', { path: repositoryPath }))
+      }
+      if (await this.repositories.rescan(record.path, this.scanRequest(record))) this.notify()
+      return { project: this.toProject(record), repositoryPath: record.path, alreadyPresent: true }
+    }
+
+    if (isInside(canonicalRepo, canonicalPrimary, this.deps.platform)) {
+      const kind = await gitEntry(canonicalRepo)
+      if (kind === null) {
+        throw invalidParams(t('project.repositoryNotGit', { path: repositoryPath }))
+      }
+      const relative = normalizeRepositoryPath(api.relative(canonicalPrimary, canonicalRepo))
+      if (relative === null) {
+        throw invalidParams(t('project.repositoryOutsideProject', { path: repositoryPath }))
+      }
+      const relKey = this.deps.platform === 'win32' ? relative.toLowerCase() : relative
+      const displayPath = api.join(record.path, ...relative.split('/'))
+
+      const beforeScan = await this.repositories.get(record.path, this.scanRequest(record))
+      const alreadyPresent =
+        beforeScan.discovery.repositories.some(
+          (entry) => (this.deps.platform === 'win32' ? entry.toLowerCase() : entry) === relKey,
+        ) ||
+        beforeScan.remembered.inProject.some(
+          (entry) => (this.deps.platform === 'win32' ? entry.toLowerCase() : entry) === relKey,
+        )
+
+      let mutated = false
+      // Restoring a previously ignored repository ensures the user's explicit selection appears immediately.
+      if (record.ignoreRepositories?.length) {
+        const keptIgnore = record.ignoreRepositories.filter(
+          (entry) => (this.deps.platform === 'win32' ? entry.toLowerCase() : entry) !== relKey,
+        )
+        if (keptIgnore.length !== record.ignoreRepositories.length) {
+          if (keptIgnore.length > 0) record.ignoreRepositories = keptIgnore
+          else delete record.ignoreRepositories
+          mutated = true
+        }
+      }
+
+      const coveredByShallow =
+        kind === 'directory' &&
+        relative.split('/').length <= 2 &&
+        beforeScan.discovery.repositories.some(
+          (entry) => (this.deps.platform === 'win32' ? entry.toLowerCase() : entry) === relKey,
+        )
+
+      const existingRemembered = record.rememberedRepositories ?? []
+      const alreadyRemembered = existingRemembered.some((entry) => {
+        const normalized = normalizeRepositoryPath(entry)
+        return (
+          normalized !== null &&
+          (this.deps.platform === 'win32' ? normalized.toLowerCase() : normalized) === relKey
+        )
+      })
+
+      if (!coveredByShallow && !alreadyRemembered) {
+        if (existingRemembered.length >= MAX_REMEMBERED_REPOSITORIES) {
+          throw invalidParams(
+            t('project.tooManyRepositories', { max: MAX_REMEMBERED_REPOSITORIES }),
+          )
+        }
+        record.rememberedRepositories = [...existingRemembered, relative]
+        mutated = true
+      }
+
+      if (mutated) {
+        await this.repositories.rescan(record.path, this.scanRequest(record))
+        this.changed()
+      } else if (await this.repositories.rescan(record.path, this.scanRequest(record))) {
+        this.notify()
+      }
+      return {
+        project: this.toProject(record),
+        repositoryPath: displayPath,
+        alreadyPresent,
+      }
+    }
+
+    for (const folder of record.folders ?? []) {
+      const canonicalFolder = await canonicalizePath(
+        folder,
+        this.deps.platform,
+        this.realpath,
+      ).catch(() => api.resolve(folder))
+      if (samePath(canonicalRepo, canonicalFolder, this.deps.platform)) {
+        if (!(await isInRepository(canonicalRepo, this.deps.platform))) {
+          throw invalidParams(t('project.repositoryNotGit', { path: repositoryPath }))
+        }
+        if (await this.repositories.rescan(record.path, this.scanRequest(record))) this.notify()
+        return { project: this.toProject(record), repositoryPath: folder, alreadyPresent: true }
+      }
+      if (!isInside(canonicalRepo, canonicalFolder, this.deps.platform)) continue
+      const kind = await gitEntry(canonicalRepo)
+      if (kind === null) {
+        throw invalidParams(t('project.repositoryNotGit', { path: repositoryPath }))
+      }
+      const relInFolder = normalizeRepositoryPath(api.relative(canonicalFolder, canonicalRepo))
+      if (relInFolder === null) continue
+      const displayPath = api.join(folder, ...relInFolder.split('/'))
+      const targetKey = this.key(displayPath)
+
+      const beforeScan = await this.repositories.get(record.path, this.scanRequest(record))
+      const alreadyPresent = beforeScan.remembered.inFolders.some(
+        (entry) => this.key(entry) === targetKey,
+      )
+      const existingRemembered = record.rememberedRepositories ?? []
+      const alreadyRemembered = existingRemembered.some(
+        (entry) => isAbsolutePath(entry, this.deps.platform) && this.key(entry) === targetKey,
+      )
+
+      if (!alreadyRemembered) {
+        if (existingRemembered.length >= MAX_REMEMBERED_REPOSITORIES) {
+          throw invalidParams(
+            t('project.tooManyRepositories', { max: MAX_REMEMBERED_REPOSITORIES }),
+          )
+        }
+        record.rememberedRepositories = [...existingRemembered, displayPath]
+        await this.repositories.rescan(record.path, this.scanRequest(record))
+        this.changed()
+      } else if (await this.repositories.rescan(record.path, this.scanRequest(record))) {
+        this.notify()
+      }
+
+      return {
+        project: this.toProject(record),
+        repositoryPath: displayPath,
+        alreadyPresent,
+      }
+    }
+
+    throw invalidParams(t('project.repositoryOutsideProject', { path: repositoryPath }))
+  }
+
+  /**
+   * The project a repository found inside its folder belongs to. Only a found or remembered
+   * repository's own folder matches, never a subfolder inside it or a folder that is no repository.
    */
   async matchRepository(value: string): Promise<ProjectRecord | undefined> {
     if (!isAbsolutePath(value, this.deps.platform)) return undefined
     const api = this.deps.platform === 'win32' ? path.win32 : path.posix
     const key = this.key(value)
     for (const record of this.records) {
-      if (!isInside(value, record.path, this.deps.platform)) continue
-      // Repositories are looked for two levels down at most.
-      const depth = api.relative(record.path, value).split(/[\\/]/).length
-      if (depth > 2) continue
-      const scan = await this.repositories.get(record.path, this.scanRequest(record))
-      const found = scan.discovery.repositories.some(
-        (relative) => this.key(api.join(record.path, ...relative.split('/'))) === key,
-      )
-      if (found) return record
+      const hasRemembered = (record.rememberedRepositories?.length ?? 0) > 0
+      if (isInside(value, record.path, this.deps.platform)) {
+        const depth = api.relative(record.path, value).split(/[\\/]/).length
+        if (depth > 2 && !hasRemembered) continue
+        const scan = await this.repositories.get(record.path, this.scanRequest(record))
+        const found = [...scan.discovery.repositories, ...scan.remembered.inProject].some(
+          (relative) => this.key(api.join(record.path, ...relative.split('/'))) === key,
+        )
+        if (found) return record
+        continue
+      }
+      if (
+        hasRemembered &&
+        record.folders?.some((folder) => isInside(value, folder, this.deps.platform))
+      ) {
+        const scan = await this.repositories.get(record.path, this.scanRequest(record))
+        if (scan.remembered.inFolders.some((folder) => this.key(folder) === key)) return record
+      }
     }
     return undefined
   }
@@ -349,7 +726,15 @@ export class Projects {
   noProject(): NoProject {
     return {
       pinnedAt: this.noProjectPinnedAt ?? null,
-      sessionOrder: this.noProjectSessionOrder ? [...this.noProjectSessionOrder] : null,
+      ...sessionSortView(this.noProjectSessionSort, this.noProjectSessionOrder),
+      pinnedSessionSort: this.pinnedSessionSort ?? 'pin',
+      ...(this.pinnedSessionOrder && this.pinnedSessionOrder.length > 0
+        ? { pinnedSessionOrder: [...this.pinnedSessionOrder] }
+        : {}),
+      pinnedProjectOrder:
+        this.pinnedProjectOrder && this.pinnedProjectOrder.length > 0
+          ? [...this.pinnedProjectOrder]
+          : null,
     }
   }
 
@@ -405,8 +790,11 @@ export class Projects {
       for (const folder of this.foldersOf(record)) add(folder)
       const scan = this.repositories.peek(record.path, this.scanRequest(record))
       if (!scan) continue
-      for (const relative of scan.discovery.repositories) {
+      for (const relative of [...scan.discovery.repositories, ...scan.remembered.inProject]) {
         add(api.join(record.path, ...relative.split('/')))
+      }
+      for (const folder of scan.remembered.inFolders) {
+        add(folder)
       }
     }
     return [...out.values()]
@@ -718,6 +1106,18 @@ export class Projects {
       }
       if (nextFolders.length > 0) record.folders = nextFolders
       else delete record.folders
+      // Drop remembered absolute repositories whose owning added folder was removed.
+      if (record.rememberedRepositories?.length) {
+        const keptRemembered = record.rememberedRepositories.filter((entry) => {
+          if (normalizeRepositoryPath(entry) !== null) return true
+          return (
+            isAbsolutePath(entry, this.deps.platform) &&
+            nextFolders.some((folder) => isInside(entry, folder, this.deps.platform))
+          )
+        })
+        if (keptRemembered.length > 0) record.rememberedRepositories = keptRemembered
+        else delete record.rememberedRepositories
+      }
     }
 
     if (nextIgnore !== undefined) {
@@ -802,7 +1202,9 @@ export class Projects {
 
   /** Huli: into the recycle bin, with its settings; `purge` deletes it for good. */
   remove(record: ProjectRecord): void {
+    this.cancelDeepScan(record)
     this.records = this.records.filter((item) => item !== record)
+    this.removePinnedProjectOrderEntry(record.path)
     this.repositories.forget(record.path)
     for (const folder of this.foldersOf(record)) {
       if (!this.isFolder(folder) && !this.find(folder)) this.missing.delete(this.key(folder))
@@ -859,6 +1261,7 @@ export class Projects {
   archive(record: ProjectRecord): Project {
     if (record.archivedAt !== undefined) return this.toProject(record)
     delete record.pinnedAt
+    this.removePinnedProjectOrderEntry(record.path)
     record.archivedAt = this.now()
     this.changed()
     return this.toProject(record)
@@ -881,8 +1284,13 @@ export class Projects {
   pin(record: ProjectRecord, pinned: boolean): void {
     if (pinned && record.archivedAt !== undefined) return
     if (pinned === (record.pinnedAt !== undefined)) return
-    if (pinned) record.pinnedAt = this.now()
-    else delete record.pinnedAt
+    if (pinned) {
+      record.pinnedAt = this.now()
+      this.appendPinnedProjectOrderEntry(record.path)
+    } else {
+      delete record.pinnedAt
+      this.removePinnedProjectOrderEntry(record.path)
+    }
     this.changed()
   }
 
@@ -900,18 +1308,115 @@ export class Projects {
    * null goes back to latest activity. The ids come validated, each once.
    */
   orderSessions(record: ProjectRecord | null, ids: readonly string[] | null): void {
-    const before = record ? record.sessionOrder : this.noProjectSessionOrder
-    if (ids === null ? before === undefined : sameIds(before, ids)) return
-    const next = ids === null ? undefined : [...ids]
-    if (!record) this.noProjectSessionOrder = next
-    else if (next) record.sessionOrder = next
-    else delete record.sessionOrder
-    this.changed()
+    // Kite's manual order is Kettu's custom sort; back to activity drops the order it kept.
+    if (ids === null) {
+      if (record) this.setSessionSort(record, 'activity', [])
+      else this.setNoProjectSessionSort('activity', [])
+    } else if (record) {
+      this.setSessionSort(record, 'custom', ids)
+    } else {
+      this.setNoProjectSessionSort('custom', ids)
+    }
   }
 
   pinNoProject(pinned: boolean): void {
     if (pinned === (this.noProjectPinnedAt !== undefined)) return
-    this.noProjectPinnedAt = pinned ? this.now() : undefined
+    if (pinned) {
+      this.noProjectPinnedAt = this.now()
+      this.appendPinnedProjectOrderEntry(PINNED_NO_PROJECT_KEY)
+    } else {
+      this.noProjectPinnedAt = undefined
+      this.removePinnedProjectOrderEntry(PINNED_NO_PROJECT_KEY)
+    }
+    this.changed()
+  }
+
+  /** Saves the user's custom order for pinned projects and No project groups. */
+  setPinnedProjectOrder(order: readonly string[]): void {
+    const normalized = this.normalizePinnedProjectOrder(order)
+    const nextOrder = normalized.length > 0 ? normalized : undefined
+    if (sameOrder(this.pinnedProjectOrder, nextOrder)) return
+    this.pinnedProjectOrder = nextOrder
+    this.changed()
+  }
+
+  private canonicalPinnedOrderEntry(entry: string): string {
+    if (isSpecialPinnedKey(entry)) return entry
+    const api = this.deps.platform === 'win32' ? path.win32 : path.posix
+    const resolved = isAbsolutePath(entry, this.deps.platform) ? api.resolve(entry) : entry
+    return this.findPrimary(resolved)?.path ?? resolved
+  }
+
+  private pinnedOrderKey(entry: string): string {
+    return isSpecialPinnedKey(entry) ? entry : this.key(entry)
+  }
+
+  private normalizePinnedProjectOrder(order: readonly string[]): string[] {
+    const seen = new Set<string>()
+    const out: string[] = []
+    for (const raw of order) {
+      if (!raw) continue
+      const entry = this.canonicalPinnedOrderEntry(raw)
+      const dedupKey = this.pinnedOrderKey(entry)
+      if (seen.has(dedupKey)) continue
+      seen.add(dedupKey)
+      out.push(entry)
+      if (out.length >= MAX_PINNED_PROJECT_ORDER) break
+    }
+    return out
+  }
+
+  private appendPinnedProjectOrderEntry(entry: string): void {
+    if (!this.pinnedProjectOrder || this.pinnedProjectOrder.length === 0) return
+    const target = this.pinnedOrderKey(entry)
+    const next = this.pinnedProjectOrder.filter((item) => this.pinnedOrderKey(item) !== target)
+    next.push(entry)
+    this.pinnedProjectOrder = next.slice(-MAX_PINNED_PROJECT_ORDER)
+  }
+
+  private removePinnedProjectOrderEntry(entry: string): void {
+    if (!this.pinnedProjectOrder || this.pinnedProjectOrder.length === 0) return
+    const target = this.pinnedOrderKey(entry)
+    const next = this.pinnedProjectOrder.filter((item) => this.pinnedOrderKey(item) !== target)
+    this.pinnedProjectOrder = next.length > 0 ? next : undefined
+  }
+
+  /** Updates how a project orders its sessions and tasks, optionally saving a custom row order. */
+  setSessionSort(record: ProjectRecord, sort: SessionSortMode, order?: readonly string[]): void {
+    const nextSort = sort === 'activity' ? undefined : sort
+    const nextOrder = order !== undefined ? normalizeOrder(order) : record.sessionOrder
+    if (record.sessionSort === nextSort && sameOrder(record.sessionOrder, nextOrder)) return
+    if (nextSort === undefined) delete record.sessionSort
+    else record.sessionSort = nextSort
+    if (!nextOrder || nextOrder.length === 0) delete record.sessionOrder
+    else record.sessionOrder = nextOrder
+    this.changed()
+  }
+
+  /** Updates how the No project group orders its sessions, optionally saving a custom row order. */
+  setNoProjectSessionSort(sort: SessionSortMode, order?: readonly string[]): void {
+    const nextSort = sort === 'activity' ? undefined : sort
+    const nextOrder = order !== undefined ? normalizeOrder(order) : this.noProjectSessionOrder
+    if (
+      this.noProjectSessionSort === nextSort &&
+      sameOrder(this.noProjectSessionOrder, nextOrder)
+    ) {
+      return
+    }
+    this.noProjectSessionSort = nextSort
+    this.noProjectSessionOrder = nextOrder && nextOrder.length > 0 ? nextOrder : undefined
+    this.changed()
+  }
+
+  /** Updates how the Pinned group orders its sessions and tasks, optionally saving a custom row order. */
+  setPinnedSessionSort(sort: PinnedSessionSortMode, order?: readonly string[]): void {
+    const nextSort = sort === 'pin' ? undefined : sort
+    const nextOrder = order !== undefined ? normalizeOrder(order) : this.pinnedSessionOrder
+    if (this.pinnedSessionSort === nextSort && sameOrder(this.pinnedSessionOrder, nextOrder)) {
+      return
+    }
+    this.pinnedSessionSort = nextSort
+    this.pinnedSessionOrder = nextOrder && nextOrder.length > 0 ? nextOrder : undefined
     this.changed()
   }
 
@@ -946,13 +1451,36 @@ export class Projects {
         ...(record.ignoreRepositories
           ? { ignoreRepositories: [...record.ignoreRepositories] }
           : {}),
+        ...(record.rememberedRepositories
+          ? { rememberedRepositories: [...record.rememberedRepositories] }
+          : {}),
+        ...(record.sessionOrder ? { sessionOrder: [...record.sessionOrder] } : {}),
+        // Huli: an order kept under latest activity names its sort, as `parseProjectsFile` takes
+        // an order with no sort for one of Kite's older hosts, where it was the custom sort.
+        ...(record.sessionOrder && record.sessionSort === undefined
+          ? { sessionSort: 'activity' as const }
+          : {}),
       })),
       ...(this.noProjectPinnedAt === undefined
         ? {}
         : { noProjectPinnedAt: this.noProjectPinnedAt }),
-      ...(this.noProjectSessionOrder === undefined
+      ...(this.noProjectSessionSort === undefined
+        ? this.noProjectSessionOrder && this.noProjectSessionOrder.length > 0
+          ? { noProjectSessionSort: 'activity' as const }
+          : {}
+        : { noProjectSessionSort: this.noProjectSessionSort }),
+      ...(this.noProjectSessionOrder && this.noProjectSessionOrder.length > 0
+        ? { noProjectSessionOrder: [...this.noProjectSessionOrder] }
+        : {}),
+      ...(this.pinnedSessionSort === undefined
         ? {}
-        : { noProjectSessionOrder: [...this.noProjectSessionOrder] }),
+        : { pinnedSessionSort: this.pinnedSessionSort }),
+      ...(this.pinnedSessionOrder && this.pinnedSessionOrder.length > 0
+        ? { pinnedSessionOrder: [...this.pinnedSessionOrder] }
+        : {}),
+      ...(this.pinnedProjectOrder && this.pinnedProjectOrder.length > 0
+        ? { pinnedProjectOrder: [...this.pinnedProjectOrder] }
+        : {}),
       ...(this.newProjectParent === undefined ? {} : { newProjectParent: this.newProjectParent }),
     })
     this.notify()
@@ -968,8 +1496,55 @@ export class Projects {
     return this.deps.file.flush()
   }
 
-  /** Stops watching the projects' folders. */
+  /** Stops watching the projects' folders and cancels any in-flight deep scans. */
   dispose(): void {
+    for (const active of this.activeDeepScans.values()) active.controller.abort()
+    this.activeDeepScans.clear()
     this.repositories.dispose()
   }
+}
+
+const REMOTE_HOST_PATH_KEY = /^kettu-host:[0-9a-f]{32}:[\s\S]+$/
+const REMOTE_NO_PROJECT_KEY = /^no-project:[0-9a-f]{32}$/
+
+function isSpecialPinnedKey(entry: string): boolean {
+  return (
+    entry === PINNED_NO_PROJECT_KEY ||
+    REMOTE_NO_PROJECT_KEY.test(entry) ||
+    REMOTE_HOST_PATH_KEY.test(entry)
+  )
+}
+
+/**
+ * A group's sort on the wire. Huli: `sessionOrder` is also Kite's manual order, which Kite's phones
+ * and older clients read: the custom sort's ids, null under any other sort.
+ */
+function sessionSortView(
+  sort: SessionSortMode | undefined,
+  order: readonly string[] | undefined,
+): { sessionSort: SessionSortMode; sessionOrder: string[] | null } {
+  const mode = sort ?? 'activity'
+  return { sessionSort: mode, sessionOrder: mode === 'custom' ? [...(order ?? [])] : null }
+}
+
+function normalizeOrder(order: readonly string[]): string[] {
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const id of order) {
+    if (!id || seen.has(id)) continue
+    seen.add(id)
+    out.push(id)
+    if (out.length >= MAX_SESSION_ORDER) break
+  }
+  return out
+}
+
+function sameOrder(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const listA = a ?? []
+  const listB = b ?? []
+  if (listA.length !== listB.length) return false
+  for (let i = 0; i < listA.length; i++) {
+    if (listA[i] !== listB[i]) return false
+  }
+  return true
 }

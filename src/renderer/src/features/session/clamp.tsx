@@ -61,6 +61,9 @@ export function Clamp({
   maxHeight,
   more,
   less,
+  defaultOpen = false,
+  resetKey,
+  forceOpenNonce = 0,
   children,
   className,
   buttonClassName,
@@ -70,6 +73,12 @@ export function Clamp({
   more?: string
   /** The button's label while open; defaults to "Show less". */
   less?: string
+  /** Whether to start expanded instead of clamped. */
+  defaultOpen?: boolean
+  /** Resets open state to `defaultOpen` when changed (e.g. a setting preference). */
+  resetKey?: string
+  /** Positive nonce that forces the clamp open when search jumps into this entry. */
+  forceOpenNonce?: number
   children: ReactNode
   className?: string
   buttonClassName?: string
@@ -77,14 +86,26 @@ export function Clamp({
   const { t } = useTranslation('session')
   const ref = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(0)
-  const [open, setOpen] = useState(false)
+  const [open, setOpen] = useState(defaultOpen || forceOpenNonce > 0)
+  const [seenKey, setSeenKey] = useState(resetKey)
+  const [seenDefault, setSeenDefault] = useState(defaultOpen)
+  const [seenForce, setSeenForce] = useState(forceOpenNonce)
+  if (resetKey !== seenKey || defaultOpen !== seenDefault) {
+    setSeenKey(resetKey)
+    setSeenDefault(defaultOpen)
+    setOpen(defaultOpen || forceOpenNonce > 0)
+  }
+  if (forceOpenNonce !== seenForce) {
+    setSeenForce(forceOpenNonce)
+    if (forceOpenNonce > 0) setOpen(true)
+  }
 
   useLayoutEffect(() => {
     const el = ref.current
-    if (!el) return
+    if (!el || typeof ResizeObserver === 'undefined') return
     const measured = { el, setHeight }
     // The children too: the clamped box itself stops growing at its max-height.
-    const targets = [el, ...el.children]
+    const targets = el.children ? [el, ...el.children] : [el]
     for (const target of targets) {
       measuredBy.set(target, measured)
       observer().observe(target)
@@ -113,7 +134,7 @@ export function Clamp({
       <div
         ref={ref}
         className={cn(
-          'overflow-hidden transition-[max-height] duration-(--duration-base) ease-out-expo motion-reduce:transition-none',
+          'relative min-w-0 overflow-hidden transition-[max-height] duration-(--duration-base) ease-out-expo motion-reduce:transition-none',
           clamped && 'mask-b-from-[calc(100%-56px)] mask-b-to-100%',
           className,
         )}

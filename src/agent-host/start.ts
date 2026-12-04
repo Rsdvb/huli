@@ -69,6 +69,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       writeLog('warn', 'host', `Priority not lowered: ${String(outcome.error)}`)
     }
   }
+  let createdHost: AgentHost | null = null
 
   function init(message: Extract<MainToHost, { type: 'host:init' }>): void {
     if (host) {
@@ -93,11 +94,15 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       ...(message.isPackaged ? {} : { harnessesDir: join(message.userDataPath, 'harnesses') }),
       computer: message.computer ?? null,
       mihomoPath: message.mihomoPath ?? null,
-      ownBrowser: message.ownBrowser === true,
       ...(message.userAgent ? { userAgent: message.userAgent } : {}),
       accountId: message.accountId ?? null,
       demo: typeof message.demo?.project === 'string' ? { project: message.demo.project } : null,
+      canResolveSystemProxy: message.canResolveSystemProxy === true,
+      hasMainBrowser: message.hasMainBrowser === true,
       send,
+      onCreated: (created) => {
+        createdHost = created
+      },
       git: (deps) => createGitService(deps),
       mirrorTraffic: !message.isPackaged && process.env.KETTU_ACP_LOG === '1',
       // Huli: a copy an agent runs to test a change resets no real keychain or Credential Manager
@@ -132,6 +137,19 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     return true
   }
 
+  /**
+   * Delivers `*-result` replies and `connectPluginHost` directly to the constructed host instance
+   * without waiting for `AgentHost.start()` to settle, preventing circular deadlocks if any
+   * startup call awaits IPC or wakes a plugin.
+   */
+  function withCreatedHost(run: (host: AgentHost) => unknown): boolean {
+    if (createdHost) {
+      run(createdHost)
+      return true
+    }
+    return withHost(run)
+  }
+
   // A rejection must not end the host, which serves every session.
   process.on('unhandledRejection', (reason) => {
     writeLog('error', 'host', `Unhandled rejection: ${(reason as Error)?.stack ?? String(reason)}`)
@@ -154,6 +172,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
             message.agentEnv,
             message.pluginSecrets,
             message.backupKey,
+            message.botWebhookSecrets,
           )
           h.setProfiles(message.profiles)
           h.setProjectSecrets(message.projectSecrets)
@@ -162,6 +181,12 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         break
       case 'host:chat-bridge':
         withHost((h) => h.setChatBridge(message.config))
+        break
+      case 'host:ssh-vault':
+        withHost((h) => h.setSshVault(message.vault))
+        break
+      case 'host:ssh-secrets':
+        withHost((h) => h.setSshSecrets(message.secrets))
         break
       case 'host:market-account':
         withHost((h) => h.setMarketAccount(message.account))
@@ -188,7 +213,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           typeof message.answer === 'object' &&
           message.answer !== null
         ) {
-          withHost((h) => h.marketResult(message.callId, message.answer))
+          withCreatedHost((h) => h.marketResult(message.callId, message.answer))
         }
         break
       case 'theme-result':
@@ -206,7 +231,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           typeof message.answer === 'object' &&
           message.answer !== null
         ) {
-          withHost((h) => h.settingsResult(message.callId, message.answer))
+          withCreatedHost((h) => h.settingsResult(message.callId, message.answer))
         }
         break
       case 'mcp-backup-key-result':
@@ -214,7 +239,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           Number.isSafeInteger(message.callId) &&
           (message.error === null || typeof message.error === 'string')
         ) {
-          withHost((h) => h.mcpBackupKeyResult(message.callId, message.error))
+          withCreatedHost((h) => h.mcpBackupKeyResult(message.callId, message.error))
         }
         break
       case 'mcp-install-result':
@@ -222,7 +247,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           Number.isSafeInteger(message.callId) &&
           (message.error === null || typeof message.error === 'string')
         ) {
-          withHost((h) => h.mcpInstallResult(message.callId, message.error))
+          withCreatedHost((h) => h.mcpInstallResult(message.callId, message.error))
         }
         break
       case 'plugin-secret-result':
@@ -230,7 +255,15 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           Number.isSafeInteger(message.callId) &&
           (message.error === null || typeof message.error === 'string')
         ) {
-          withHost((h) => h.pluginSecretResult(message.callId, message.error))
+          withCreatedHost((h) => h.pluginSecretResult(message.callId, message.error))
+        }
+        break
+      case 'bot-webhook-secret-result':
+        if (
+          Number.isSafeInteger(message.callId) &&
+          (message.error === null || typeof message.error === 'string')
+        ) {
+          withCreatedHost((h) => h.botWebhookSecretResult(message.callId, message.error))
         }
         break
       case 'trash-result':
@@ -238,12 +271,20 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           Number.isSafeInteger(message.callId) &&
           (message.error === null || typeof message.error === 'string')
         ) {
-          withHost((h) => h.trashResult(message.callId, message.error))
+          withCreatedHost((h) => h.trashResult(message.callId, message.error))
         }
         break
       case 'reveal-path-result':
         if (Number.isSafeInteger(message.callId) && typeof message.ok === 'boolean') {
-          withHost((h) => h.revealPathResult(message.callId, message.ok))
+          withCreatedHost((h) => h.revealPathResult(message.callId, message.ok))
+        }
+        break
+      case 'proxy-result':
+        if (
+          Number.isSafeInteger(message.callId) &&
+          (message.proxy === null || typeof message.proxy === 'string')
+        ) {
+          withCreatedHost((h) => h.proxyResult(message.callId, message.proxy))
         }
         break
       case 'host:busy-request':
@@ -289,32 +330,49 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
         break
       case 'host:artifact-export-request':
         withHost((h) =>
-          h.artifactExport(message.requestId, message.id, message.version, message.format),
+          h.artifactExport(
+            message.requestId,
+            message.id,
+            message.version,
+            message.format,
+            Number.isSafeInteger(message.sheet) ? message.sheet : undefined,
+            message.results,
+          ),
         )
         break
       case 'browser-result':
         if (Number.isSafeInteger(message.callId)) {
-          withHost((h) => h.browserResult(message.callId, message.result, message.error))
+          withCreatedHost((h) => h.browserResult(message.callId, message.result, message.error))
         }
         break
       case 'device-result':
         if (Number.isSafeInteger(message.callId) && typeof message.answer === 'object') {
-          withHost((h) => h.deviceResult(message.callId, message.answer))
+          withCreatedHost((h) => h.deviceResult(message.callId, message.answer))
         }
         break
       case 'terminal-result':
         if (Number.isSafeInteger(message.callId) && typeof message.answer === 'object') {
-          withHost((h) => h.terminalResult(message.callId, message.answer))
+          withCreatedHost((h) => h.terminalResult(message.callId, message.answer))
         }
         break
       case 'bot-remote-result':
         if (Number.isSafeInteger(message.callId) && typeof message.answer === 'object') {
-          withHost((h) => h.botRemoteResult(message.callId, message.answer))
+          withCreatedHost((h) => h.botRemoteResult(message.callId, message.answer))
         }
         break
       case 'host:bot-remote-event':
         if (typeof message.event === 'object' && message.event !== null) {
           withHost((h) => h.botRemoteEvent(message.event))
+        }
+        break
+      case 'host-bridge-result':
+        if (Number.isSafeInteger(message.callId) && typeof message.answer === 'object') {
+          withCreatedHost((h) => h.hostBridgeResult(message.callId, message.answer))
+        }
+        break
+      case 'host:bridge-event':
+        if (typeof message.event === 'object' && message.event !== null) {
+          withHost((h) => h.hostBridgeEvent(message.event))
         }
         break
       case 'host:browser-waiting':
@@ -465,7 +523,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
       if (!withHost((h) => h.connect(port, device))) port.close()
     },
     connectPluginHost: (port) => {
-      if (!withHost((h) => h.connectPluginHost(port))) port.close()
+      if (!withCreatedHost((h) => h.connectPluginHost(port))) port.close()
     },
   }
 }

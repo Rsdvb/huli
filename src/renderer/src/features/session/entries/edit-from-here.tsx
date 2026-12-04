@@ -45,7 +45,12 @@ export function useEditable(
 ): boolean {
   const ok = useThreadsStore((s) => {
     const session = s.replicas[sessionId]?.state?.session
-    return !!session && session.origin !== 'subagent' && session.status !== 'starting'
+    return (
+      !!session &&
+      session.origin !== 'subagent' &&
+      session.origin !== 'bot_work' &&
+      session.status !== 'starting'
+    )
   })
   const archived = useSessionsStore((s) => sessionArchived(s.byId, sessionId))
   const editable = useThreadsStore((s) => {

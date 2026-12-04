@@ -71,12 +71,14 @@ import { Handshake, type KeyPair, type TransportCiphers } from '@shared/remote/n
 import { pairingCode } from '@shared/remote/pairing'
 import { bytesOf, findPlaces, isBinary, type Place } from '@shared/remote/places'
 import {
+  ACCOUNT_ATTACH_FEATURE,
   AGENT_LIST_KNOWN_FEATURE,
   BACKGROUND_PACE_MS,
   BACKGROUND_RESUME_MS,
   BROWSER_FEATURE,
   drawsDigests,
   IMAGE_REFS_FEATURE,
+  isClientId,
   LEAN_THREADS_FEATURE,
   LOAD_FEATURE,
   negotiate,
@@ -104,6 +106,7 @@ import {
   type FeaturesOff,
   type TerminalAccess,
   type Welcome,
+  type WelcomeDaemon,
 } from '@shared/remote/protocol'
 import {
   NOTIFICATIONS_GET,
@@ -253,10 +256,17 @@ export interface RemoteServerOptions {
    * another is turned away on every path. Absent, as in tests, the host is signed in to none.
    */
   account?(): string | null
+  /**
+   * The host's signed-in client id (`token_family.id`) at the Kettu account service, included in
+   * welcomes while signed in so paired devices can reconcile this host after renames.
+   */
+  clientId?(): string | null
   /** The host's id on the relay, which a batch of computers connected to at once must name. */
   relayId?(): string | null
   /** Whether welcomes offer `remote.addReverseHost`, which the host's parent then runs. */
   reverseHosts?(): boolean
+  /** 仅 daemon 提供：实时返回纯自建中继标志与客户端元数据，随 Welcome 下发。 */
+  daemon?(): WelcomeDaemon | null
   /** A device that was not paired was added, by any path. */
   joined?(device: PairedDevice, via: JoinedVia): void
   /** The relay regions, which devices that read them hear of; none without the relay. */
@@ -321,7 +331,8 @@ export class RemoteServer {
     this.now = options.now ?? Date.now
     this.previews = new DevPreviews({ log: options.log, now: this.now })
     this.uploads = new UploadCounts(MAX_UPLOADS, options.maxUnwritten)
-    this.terminalAllowed = options.terminal ?? false
+    // Paired devices may use the terminal unless the parent says otherwise (Kettu's #3543).
+    this.terminalAllowed = options.terminal ?? true
     this.offFeatures = [...(options.featuresOff ?? [])]
   }
 
@@ -392,9 +403,12 @@ export class RemoteServer {
     for (const session of this.sessions) session.sendAddresses(this.directAddresses)
   }
 
-  /** Whether devices may use the terminal: in each welcome, and sent again when it changes. */
+  /**
+   * Whether devices may use the terminal: in each welcome, and sent again when it changes. Huli:
+   * never on the demo computer, whatever its parent says, now that devices have it by default.
+   */
   get terminal(): boolean {
-    return this.terminalAllowed
+    return this.terminalAllowed && !this.options.demo
   }
 
   /** Huli: the features turned off: in each welcome, and sent again when they change. */
@@ -414,7 +428,7 @@ export class RemoteServer {
   setTerminal(allowed: boolean): void {
     if (allowed === this.terminalAllowed) return
     this.terminalAllowed = allowed
-    for (const session of this.sessions) session.terminalChanged(allowed)
+    for (const session of this.sessions) session.terminalChanged(this.terminal)
   }
 
   /** Whether the device shows the session in front now, connected and not in the background. */
@@ -1827,6 +1841,10 @@ class DeviceSession {
     this.regionsOffered = this.server.options.regions?.offered() === true
     this.readsRegions = this.regionsOffered && connection.readsRegions
     this.responseStream = connection.responseStream
+    const clientId =
+      this.server.account !== null ? (this.server.options.clientId?.() ?? null) : null
+    // Huli: a demo device may not attach an account, so it hears nothing of the daemon's own.
+    const daemon = this.server.options.demo ? null : (this.server.options.daemon?.() ?? null)
     const welcome: Welcome = {
       type: 'welcome',
       protocol: this.version,
@@ -1848,6 +1866,7 @@ class DeviceSession {
         ...(this.regionsOffered ? [REGIONS_CHANNEL_FEATURE] : []),
         ...(this.standbys ? [STANDBY_FEATURE] : []),
         ...(this.server.options.reverseHosts?.() ? [REVERSE_HOST_FEATURE] : []),
+        ...(daemon ? [ACCOUNT_ATTACH_FEATURE] : []),
       ],
       role: this.role,
       device: { id: this.device.id, name: this.device.name },
@@ -1859,6 +1878,8 @@ class DeviceSession {
       ...(this.token ? { resume: this.token } : {}),
       ...(resumed ? { resumed } : {}),
       ...(this.server.account !== null ? { account: this.server.account } : {}),
+      ...(isClientId(clientId) ? { clientId } : {}),
+      ...(daemon ? { daemon } : {}),
     }
     connection.channel!.send({ kind: 'json', value: welcome }).catch(() => {})
   }
@@ -1964,7 +1985,8 @@ class DeviceSession {
       (forbiddenToDevices(method, params) ||
         namesUploadFile(method, params) ||
         REMOTE_HOST_ONLY.has(method) ||
-        // A project's worktree setup is a command the host runs, so it needs the terminal's leave.
+        // A project's worktree setup is a command the host runs, so it needs the terminal's leave,
+        // which devices have unless the parent turned it off.
         (method === 'projects.setWorktreeSettings' && !this.server.terminal) ||
         this.demoRefuses(method, params))
     if (refused) {
@@ -2237,10 +2259,11 @@ class DeviceSession {
     this.titles.request(id, method)
     if (method === 'sessions.show') {
       const ids = (params as { sessionIds?: unknown } | null)?.sessionIds
+      const list = Array.isArray(ids)
+        ? [...new Set(ids.filter((value): value is string => typeof value === 'string'))]
+        : []
       // The agent host refuses a list that is not one, and the device then shows nothing.
-      this.shown = new Set(
-        Array.isArray(ids) ? ids.filter((value): value is string => typeof value === 'string') : [],
-      )
+      this.shown = new Set(list)
     }
     if (typeof id === 'number' && Object.hasOwn(NOTED, method as string)) {
       const kind = NOTED[method as keyof typeof NOTED]
@@ -2288,7 +2311,7 @@ class DeviceSession {
         await opened?.handle.close()
         return reply({ type: 'response', id, result: { kind: 'not_found' } })
       }
-      const { handle, size } = opened
+      const { handle, size, mtimeMs, ctimeMs } = opened
       if (range.offset > size) {
         await handle.close()
         return fail({ code: 'invalid_params', message: 'offset is past the end of the file' })
@@ -2297,9 +2320,16 @@ class DeviceSession {
       const { stream, finished } = this.downloads.open(fileSource(handle, range.offset, length))
       streaming = true
       void finished.then(() => this.mediaReads--)
+      const changedSinceAuthorize =
+        size !== media.size || (media.mtimeMs !== undefined && mtimeMs !== media.mtimeMs)
       const result: MediaReadResult = {
         kind: 'granted',
-        media: { ...media, size },
+        media: {
+          ...media,
+          size,
+          mtimeMs,
+          ...(changedSinceAuthorize ? { version: `${size}:${mtimeMs}:${ctimeMs}` } : {}),
+        },
         offset: range.offset,
         length,
         bytes: { $stream: stream, size: length },
@@ -2658,12 +2688,16 @@ function mediaRange(params: unknown): { offset: number; length: number | null } 
  * The file the agent host authorized, open, when it is still a regular file at the same real
  * path; null otherwise, as when it was swapped for a link since.
  */
-async function openMedia(real: string): Promise<{ handle: FileHandle; size: number } | null> {
+async function openMedia(
+  real: string,
+): Promise<{ handle: FileHandle; size: number; mtimeMs: number; ctimeMs: number } | null> {
   try {
     if ((await realpath(real)) !== real) return null
     const handle = await open(real, 'r')
     const info = await handle.stat().catch(() => null)
-    if (info?.isFile()) return { handle, size: info.size }
+    if (info?.isFile()) {
+      return { handle, size: info.size, mtimeMs: info.mtimeMs, ctimeMs: info.ctimeMs }
+    }
     await handle.close()
     return null
   } catch {

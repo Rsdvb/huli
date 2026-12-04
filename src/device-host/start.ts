@@ -71,6 +71,7 @@ export function startDeviceHost(
   /** Huli: agreed to stop; calls go unanswered, and main sends them to the next process. */
   let resting = false
   let lastIdle: boolean | null = null
+  let windowsVisible = true
   let recheck: ReturnType<typeof setTimeout> | null = null
 
   /**
@@ -82,7 +83,9 @@ export function startDeviceHost(
     const devices = manager
     if (!server || !devices || !actions) return
     const holds = devices.holdsDevices()
-    devices.setPolling(server.wantsList || holds)
+    // While no window shows (Kettu's `windowsVisible`), a window's list waits; a paired device's
+    // port, whose screen the host cannot see, still counts.
+    devices.setPolling((windowsVisible ? server.wantsList : server.servesDevices) || holds)
     const lasting =
       server.unused && calls === 0 && running.size === 0 && !holds && devices.leasesKnown()
     const idle = lasting && devices.settled() && actions.idle()
@@ -100,6 +103,7 @@ export function startDeviceHost(
 
   function init(message: Extract<MainToDeviceHost, { type: 'device-host:init' }>): void {
     if (isLocale(message.locale)) setLocale(message.locale)
+    windowsVisible = message.windowsVisible !== false
     let env: Promise<Env> | null = null
     const loadEnv = (): Promise<Env> => {
       env ??= resolveShellEnvironment({
@@ -137,6 +141,7 @@ export function startDeviceHost(
       loadEnv,
       () => devices.toolPaths(),
       (line) => console.log(line),
+      message.platform,
     )
     server = new PortServer(
       {
@@ -365,6 +370,13 @@ export function startDeviceHost(
         break
       case 'device-host:allow-devices':
         server?.setAllowDevices(message.allowed)
+        update()
+        break
+      case 'device-host:windows-visible':
+        windowsVisible = message.visible === true
+        update()
+        // What changed while no window showed is listed at once, not on the next tick.
+        if (windowsVisible && server?.wantsList) void manager?.list().catch(() => undefined)
         break
       case 'device-host:locale':
         if (isLocale(message.locale)) setLocale(message.locale)

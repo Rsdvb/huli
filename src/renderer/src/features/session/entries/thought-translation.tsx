@@ -24,6 +24,9 @@ export interface ThoughtSummaryViewProps {
   step?: TextStep
   streaming: boolean
   maxHeight: number
+  defaultOpen?: boolean
+  resetKey?: string
+  forceOpenNonce?: number
   className?: string
   /** Test hook for overriding the RPC requester. */
   requester?: ThoughtTranslateRequester
@@ -40,6 +43,9 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
   step,
   streaming,
   maxHeight,
+  defaultOpen = false,
+  resetKey,
+  forceOpenNonce = 0,
   className,
   requester,
 }: ThoughtSummaryViewProps) {
@@ -58,6 +64,17 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
     record.status === 'translated' &&
     record.view === 'translation' &&
     record.translation !== null
+  const translationAgent = record.agent?.trim() || null
+  const translationModel = record.model?.trim() || null
+  const translationAttribution =
+    translationAgent && translationModel
+      ? translationAgent.toLowerCase() === translationModel.toLowerCase()
+        ? translationAgent
+        : `${translationAgent} · ${translationModel}`
+      : (translationAgent ?? translationModel)
+  const translationSource = translationAttribution
+    ? t('thoughtTranslation.translatedBy', { agent: translationAttribution })
+    : null
   const displayedMarkdown = showingTranslation ? record.translation! : markdown
 
   const handleTranslate = useCallback(() => {
@@ -76,14 +93,25 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
     <div
       data-selectable=""
       data-thought-view-mode={showingTranslation ? 'translation' : 'original'}
-      className={cn('text-muted-foreground', className)}
+      className={cn('min-w-0 text-muted-foreground', className)}
     >
       {canTranslate && (
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-2">
           {showingTranslation && (
-            <Badge variant="neutral" data-thought-translated-badge="">
-              {t('thoughtTranslation.translated')}
-            </Badge>
+            <span className="inline-flex min-w-0 items-center gap-1.5">
+              <Badge variant="neutral" data-thought-translated-badge="">
+                {t('thoughtTranslation.translated')}
+              </Badge>
+              {translationSource && (
+                <span
+                  data-thought-translated-source=""
+                  className="min-w-0 truncate text-caption text-tertiary"
+                  title={translationSource}
+                >
+                  {translationSource}
+                </span>
+              )}
+            </span>
           )}
           {record.status !== 'error' && (
             <div className="ml-auto flex items-center gap-1.5">
@@ -92,7 +120,7 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
                   role="group"
                   aria-label={t('thoughtTranslation.switchLabel')}
                   data-thought-toggle=""
-                  className="inline-flex items-center gap-0.5 rounded-md bg-subtle p-0.5"
+                  className="inline-flex items-center gap-0.5 rounded-md bg-segment-track p-0.5 shadow-[inset_0_0_0_var(--hairline)_var(--segment-track-border)]"
                 >
                   <button
                     type="button"
@@ -101,8 +129,8 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
                     className={cn(
                       'inline-flex h-5 items-center rounded-sm px-2 text-caption font-medium transition-colors outline-none focus-ring',
                       record.view === 'original'
-                        ? 'bg-raised text-foreground shadow-segment'
-                        : 'text-muted-foreground hover:text-foreground',
+                        ? 'bg-segment-thumb text-(--segment-text-active) shadow-segment'
+                        : 'text-(--segment-text) hover:text-(--segment-text-hover)',
                     )}
                     onClick={handleSelectOriginal}
                   >
@@ -115,8 +143,8 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
                     className={cn(
                       'inline-flex h-5 items-center rounded-sm px-2 text-caption font-medium transition-colors outline-none focus-ring',
                       record.view === 'translation'
-                        ? 'bg-raised text-foreground shadow-segment'
-                        : 'text-muted-foreground hover:text-foreground',
+                        ? 'bg-segment-thumb text-(--segment-text-active) shadow-segment'
+                        : 'text-(--segment-text) hover:text-(--segment-text-hover)',
                     )}
                     onClick={handleSelectTranslation}
                   >
@@ -180,8 +208,14 @@ export const ThoughtSummaryView = memo(function ThoughtSummaryView({
       )}
       <SessionIdContext value={sessionId}>
         <EntryIdContext value={entryId}>
-          <Clamp maxHeight={maxHeight} buttonClassName="-mx-1.5">
-            <div className="min-w-0">
+          <Clamp
+            maxHeight={maxHeight}
+            defaultOpen={defaultOpen}
+            resetKey={resetKey}
+            forceOpenNonce={forceOpenNonce}
+            buttonClassName="-mx-1.5"
+          >
+            <div data-search-body="" className="min-w-0">
               <Markdown
                 markdown={displayedMarkdown}
                 step={showingTranslation ? undefined : step}

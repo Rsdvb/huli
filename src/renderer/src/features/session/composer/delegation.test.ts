@@ -1261,6 +1261,7 @@ describe('Composer manual delegation flow', () => {
       sessionId: 'parent-1',
       agentId: 'codex',
       content: [{ type: 'text', text: 'Review the auth PR' }],
+      language: 'en',
     })
     expect(hostMock).not.toHaveBeenCalledWith('sessions.queue', expect.anything())
     expect(readDraft('parent-1')).toBe('Review the auth PR')
@@ -1344,6 +1345,7 @@ describe('Composer manual delegation flow', () => {
     expect(hostMock).toHaveBeenLastCalledWith('sessions.queue', {
       sessionId: 'parent-1',
       content: [{ type: 'text', text: 'Normal follow-up message' }],
+      language: 'en',
     })
   })
 })

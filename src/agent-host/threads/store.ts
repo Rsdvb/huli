@@ -10,6 +10,7 @@ import type { RuntimeCall, RuntimeCallName, RuntimeCalls } from '../artifacts/ru
 import { translate, type HostMessage } from '../i18n'
 import type { RoutineCall, RoutineCallName, RoutineCalls } from '../routines/calls'
 import type { TaskCall, TaskCallName, TaskCalls } from '../workflow/model'
+import type { AutoFixCall, AutoFixCallName, AutoFixCalls } from '../autofix/calls'
 import type { FindAnswer, SearchAnswer } from '../search/reads'
 import type { Snippet, SnippetPick } from '../search/index'
 import type { LogFn } from '../storage'
@@ -549,6 +550,14 @@ export class ThreadStore {
     return this.request({ op: 'task', call: { name, params } as TaskCall })
   }
 
+  /** A call on the PR AutoFix watch table, which shares the database. */
+  autofix<K extends AutoFixCallName>(
+    name: K,
+    params: AutoFixCalls[K]['params'],
+  ): Promise<AutoFixCalls[K]['result']> {
+    return this.request({ op: 'autofix', call: { name, params } as AutoFixCall })
+  }
+
   /** Settles once every request made so far is answered, whatever the answer. */
   async flush(): Promise<void> {
     await Promise.allSettled([...this.inflight])
@@ -561,19 +570,29 @@ export class ThreadStore {
       this.readerIdle = null
       const reader = this.reader
       this.reader = null
+      if (reader) reader.retired = true
+      this.writer.retired = true
+      const slots = reader ? [reader, this.writer] : [this.writer]
       if (!this.stopped) {
-        // The reader closes first, so the writer folds the whole WAL into the file.
-        if (reader) await this.closeSlot(reader)
-        await this.closeSlot(this.writer)
+        // Post close to the reader first so an idle reader releases its snapshot ahead of the
+        // writer's WAL checkpoint, while bounding both workers under one timeout window.
+        const closing = slots.map((slot) => this.closeSlot(slot))
+        this.stopped = 'The thread store is closed'
+        await Promise.all(
+          slots.map(async (slot, index) => {
+            await closing[index]
+            this.fail(slot, new ThreadStoreError('The thread store is closed', 'unavailable'))
+            await slot.worker.terminate()
+          }),
+        )
+        // Huli: readers retired while the store ran end too.
+        await Promise.all(this.retiringReaders)
+        return
       }
       this.stop('The thread store is closed')
       if (reader)
         this.fail(reader, new ThreadStoreError('The thread store is closed', 'unavailable'))
-      await Promise.all([
-        this.writer.worker.terminate(),
-        reader?.worker.terminate(),
-        ...this.retiringReaders,
-      ])
+      await Promise.all([...slots.map((slot) => slot.worker.terminate()), ...this.retiringReaders])
     })()
     return this.closing
   }

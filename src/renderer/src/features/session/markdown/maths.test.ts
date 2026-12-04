@@ -133,4 +133,23 @@ describe('reply maths', () => {
     expect(render('where:\n\\[\nf(x) = ', true)).toBe('where:\n[d:f(x) = ]')
     expect(fenceBracketMath('\\[\nf(x)', false)).toBe('\\[\nf(x)')
   })
+
+  it('does not treat leading multi-backtick inline code as a fence before or inside blockquotes', () => {
+    expect(render('```inline code```\n\n\\[\nx^2\n\\]')).toBe('inline code\n[d:x^2]')
+    expect(render('````inline ```code````\n\n\\[\nx^2\n\\]')).toBe('inline ```code\n[d:x^2]')
+
+    const quoted = ['> ```code``` ', '> \\[', '> x^2', '> \\]', '', '\\[', 'y^2', '\\]'].join('\n')
+    expect(fenceBracketMath(quoted, false)).toBe(
+      ['> ```code``` ', '> $$', '> x^2', '> $$', '', '$$', 'y^2', '$$'].join('\n'),
+    )
+    expect(render(quoted)).toBe('code\n[d:x^2]\n[d:y^2]')
+
+    // Real backtick fences in blockquotes and tilde fences with backticks in info strings still protect code.
+    expect(render('> ```\n> \\[\n> x^2\n> \\]\n> ```\n\n\\[\ny^2\n\\]')).toBe(
+      '\\[\nx^2\n\\]\n[d:y^2]',
+    )
+    expect(render('~~~ ```tex```\n\\[\nx^2\n\\]\n~~~\n\n\\[\ny^2\n\\]')).toBe(
+      '\\[\nx^2\n\\]\n[d:y^2]',
+    )
+  })
 })

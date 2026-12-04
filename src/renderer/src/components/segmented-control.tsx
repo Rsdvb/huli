@@ -1,5 +1,6 @@
 import type { CSSProperties, ReactNode } from 'react'
 import { ToggleGroup, ToggleGroupItem } from '@renderer/components/ui/toggle-group'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { useSegmentThumb, type SegmentBox } from '@renderer/hooks/use-segment-thumb'
 import { cn } from '@renderer/lib/utils'
 
@@ -7,6 +8,10 @@ export interface Segment<T extends string> {
   value: T
   /** The label, or a function of whether the thumb is on this segment. */
   label: ReactNode | ((active: boolean) => ReactNode)
+  /** Shown but never chosen. It still takes hover and focus, so its tooltip can say why. */
+  disabled?: boolean
+  /** Said on hover and focus, such as what the segment does or why it cannot be chosen. */
+  tooltip?: ReactNode
 }
 
 /** The raised thumb under the chosen segment, sliding by `translate` from one to the next. */
@@ -31,13 +36,19 @@ export function SegmentThumb({
       aria-hidden
       data-slot="segmented-thumb"
       className={cn(
-        'pointer-events-none absolute inset-y-0.5 left-0 overflow-hidden rounded-segment bg-segment-thumb shadow-segment contain-strict',
+        'pointer-events-none absolute top-0 left-0 overflow-hidden rounded-segment bg-segment-thumb shadow-segment contain-strict',
         placed &&
-          'transition-[translate,width,scale,box-shadow] duration-(--duration-base) ease-standard motion-reduce:transition-none',
+          'transition-[translate,width,height,scale,box-shadow] duration-(--duration-base) ease-standard motion-reduce:transition-none',
         pressed && 'scale-97',
         className,
       )}
-      style={{ width: box.width, translate: `${box.x}px 0` } satisfies CSSProperties}
+      style={
+        {
+          width: box.width,
+          height: box.height,
+          translate: `${box.x}px ${box.y}px`,
+        } satisfies CSSProperties
+      }
     >
       {children}
     </span>
@@ -55,8 +66,10 @@ export function SegmentedControl<T extends string>({
   thumbClassName,
   thumb,
   size = 'default',
+  wrap = false,
   className,
   itemClassName,
+  tooltipSide = 'top',
   ...aria
 }: {
   value: T
@@ -68,9 +81,13 @@ export function SegmentedControl<T extends string>({
   thumb?: ReactNode
   /** `small` sits in a pane's or a block's header: tighter corners and no ring around the track. */
   size?: 'default' | 'small'
+  /** Wrap onto extra rows when the segments are wider than the track. */
+  wrap?: boolean
   className?: string
   /** Layout for each segment, such as tighter padding where many share a narrow track. */
   itemClassName?: string
+  /** Where the segments' tooltips open. */
+  tooltipSide?: 'top' | 'bottom'
   'aria-label'?: string
   'aria-labelledby'?: string
 }) {
@@ -80,7 +97,12 @@ export function SegmentedControl<T extends string>({
     active,
     handlers,
     thumb: place,
-  } = useSegmentThumb(index, segments.length, (at) => onChange(segments[at].value))
+  } = useSegmentThumb(
+    index,
+    segments.length,
+    (at) => onChange(segments[at].value),
+    (at) => !!segments[at]?.disabled,
+  )
 
   return (
     <ToggleGroup
@@ -91,11 +113,12 @@ export function SegmentedControl<T extends string>({
       value={[value]}
       onValueChange={(next) => {
         const picked = segments.find((s) => s.value === next[0])
-        if (picked && picked.value !== value) onChange(picked.value)
+        if (picked && !picked.disabled && picked.value !== value) onChange(picked.value)
       }}
       {...handlers}
       className={cn(
         'relative',
+        wrap && 'flex-wrap',
         size === 'small' &&
           'data-[variant=segmented]:rounded-tile data-[variant=segmented]:shadow-none',
         className,
@@ -110,24 +133,43 @@ export function SegmentedControl<T extends string>({
       >
         {thumb}
       </SegmentThumb>
-      {segments.map((s, i) => (
-        <ToggleGroupItem
-          key={s.value}
-          value={s.value}
-          // No toggle size: its height utility would outrank an itemClassName height.
-          size={null}
-          data-active={i === active || undefined}
-          className={cn(
-            "relative h-6.5 flex-auto rounded-segment px-2.5 text-hint font-medium [&_svg:not([class*='size-'])]:size-3.5",
-            size === 'small' && 'rounded-md',
-            itemClassName,
-          )}
-        >
-          <span className="truncate">
-            {typeof s.label === 'function' ? s.label(i === active) : s.label}
-          </span>
-        </ToggleGroupItem>
-      ))}
+      {segments.map((s, i) => {
+        const content = typeof s.label === 'function' ? s.label(i === active) : s.label
+        const plain = typeof content === 'string' || typeof content === 'number'
+        const item = (
+          <ToggleGroupItem
+            key={s.value}
+            value={s.value}
+            // No toggle size: its height utility would outrank an itemClassName height.
+            size={null}
+            // Not natively disabled, which would drop hover and focus and with them the tooltip.
+            aria-disabled={s.disabled || undefined}
+            data-active={i === active || undefined}
+            className={cn(
+              "relative h-6.5 flex-auto rounded-segment px-2.5 text-hint font-medium [&_svg:not([class*='size-'])]:size-3.5",
+              wrap && 'max-w-full min-w-0 flex-[1_0_auto]',
+              size === 'small' && 'rounded-md',
+              s.disabled &&
+                'cursor-not-allowed opacity-40 hover:bg-transparent hover:text-(--segment-text) focus-visible:opacity-60',
+              itemClassName,
+            )}
+          >
+            {plain ? (
+              <span className="truncate">{content}</span>
+            ) : (
+              <span className="flex min-w-0 items-center">{content}</span>
+            )}
+          </ToggleGroupItem>
+        )
+        if (!s.tooltip) return item
+        // The trigger keeps the segment's slot, which the thumb finds the segments by.
+        return (
+          <Tooltip key={s.value}>
+            <TooltipTrigger data-slot="toggle-group-item" render={item} />
+            <TooltipContent side={tooltipSide}>{s.tooltip}</TooltipContent>
+          </Tooltip>
+        )
+      })}
     </ToggleGroup>
   )
 }

@@ -1,8 +1,9 @@
+import { readFile, stat } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { isMiniSessionId } from '@shared/mini-window'
 import type { MiniWindow } from './mini-window'
 import type { ScreenCapture } from './screen-capture'
-import { isAbsolute, join } from 'node:path'
+import { basename, isAbsolute, join } from 'node:path'
 import {
   app,
   BrowserWindow,
@@ -17,30 +18,53 @@ import {
 import { ATTACHMENT_LIMIT, type AttachmentGrant } from '@shared/attachments'
 import { addressKey, parseDirectAddress } from '@shared/remote/address'
 import { DEVICE_ID } from '@shared/remote/device'
-import { accountComputers, parsePairGroup, type DiscoveredHosts } from '@shared/remote/discovery'
 import {
+  accountComputers,
+  attachClientKinds,
+  parsePairGroup,
+  type DiscoveredHosts,
+} from '@shared/remote/discovery'
+import {
+  isHostRelayRoute,
   MAX_HOST_ADDRESSES,
+  normalizeHostDisplayName,
   parseIdentityFile,
   parseSshAddress,
   type HostPairStart,
+  type HostRelayRoute,
   type HostsStatus,
   type SshManageAction,
   type SshManageResult,
 } from '@shared/remote/hosts'
 import { parsePairingLink } from '@shared/remote/pairing'
+import {
+  createShortPairingCode,
+  redeemShortPairingCode,
+  revokeShortPairingCode,
+  SHORT_PAIRING,
+  type ShortPairingFetch,
+} from '@shared/remote/short-pairing'
 import { isRelayHostId } from '@shared/remote/relay'
 import { parseOwnRelayInput } from './own-relay'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RemoteStatus } from '@shared/remote/status'
 import {
+  BROWSER_FIND_TEXT_MAX_CHARS,
+  isBrowserDevToolsMode,
   PANE_PAGE_SIZE_MODES,
   type BrowserBounds,
+  type BrowserDevToolsMode,
+  type BrowserFindOptions,
   type BrowserOriginDecision,
   type PanePageSizeMode,
 } from '@shared/browser'
 import { isAgentId } from '@shared/agents'
 import { isControlOutcome, type ControlAgent } from '@shared/control'
 import { featureOn, type FeatureId } from '@shared/features'
+import {
+  isNotificationSoundPreset,
+  type NotificationSoundPreset,
+} from '@shared/notification-sounds'
 import { isAgentColor } from '@shared/settings'
 import { isComputerPermissionKind } from '@shared/computer-use'
 import type {
@@ -53,6 +77,7 @@ import type {
   ReportPrepareResult,
   UnsavedFile,
 } from '@shared/ipc'
+import type { ReleaseNotesRequestOptions } from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTrayTarget } from '@shared/tray'
@@ -88,7 +113,7 @@ import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from
 import { grantedPath, type MediaGrants } from './media'
 import { copyImage, onHostText, revealMedia, saveMediaAs } from './media-actions'
 import type { IslandBridge } from './island/bridge'
-import { notifyTest } from './notifications'
+import { notifyTest, previewNotificationSound } from './notifications'
 import { openLocalFile } from './open-file'
 import type { QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
@@ -102,6 +127,16 @@ import type { TrayPanel } from './tray-panel'
 import type { SettingsStore } from './settings'
 import type { Sharing } from './sharing'
 import { listSshConfigHosts } from './ssh-config'
+import type { SshAuditLog } from './ssh-audit'
+import type { SshVault } from './ssh-vault'
+import type {
+  SshAuditQuery,
+  SshBatchImportOptions,
+  SshBulkUpdatePatch,
+  SshCredentialUpsertInput,
+  SshImportCandidate,
+  SshServerUpsertInput,
+} from '@shared/ssh-vault'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
 import { framesSettled, isRevoked } from './subframes'
@@ -111,10 +146,11 @@ import { saveCapture } from './device-captures'
 import type { DeviceHost } from './device-host'
 import { exportThemeFile, installThemeFile, revealThemeFile } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
+import { exportUsageFile } from './usage-export'
 import type { ThemeStore } from './themes'
 import type { HuliAccountDevices } from './huli-account'
 import type { Updater } from './updater'
-import { isComputerOverlay, isOverlay, isPanel, ownPageOf } from './window'
+import { isComputerOverlay, isDevToolsContents, isOverlay, isPanel, ownPageOf } from './window'
 import { folderArgs, forwardArgs, type PortForwards } from './port-forwards'
 
 const log = createLogger('ipc')
@@ -125,6 +161,9 @@ export interface IpcDeps {
   account: Account
   /** Huli: the account's devices and computers on Huli Cloud. */
   accountDevices: HuliAccountDevices
+  /** Short pairing codes' account service; Kite Cloud serves none (`SHORT_PAIRING`). */
+  accountBase: string
+  accountFetch: ShortPairingFetch
   agentFolders: AgentFolders
   themes: ThemeStore
   avatars: Avatars
@@ -138,6 +177,8 @@ export interface IpcDeps {
   mediaGrants: MediaGrants
   sharing: Sharing
   marketKeys: MarketKeys
+  sshVault: SshVault
+  sshAudit: SshAuditLog
   remoteHost: RemoteHost
   remoteOffers: RemoteOffers
   hostSessions: HostSessions
@@ -222,7 +263,12 @@ const CAPTURE_CHANNELS = new Set<string>(['capture:done', 'capture:cancel'])
 export function mayUse(event: IpcMainInvokeEvent | IpcMainEvent, channel: string): boolean {
   // The overlays' pages talk only to their own channels, which each checks itself.
   const page = rendererPage(event.senderFrame?.url)
-  if (isOverlay(event.sender) || isComputerOverlay(event.sender)) return false
+  if (
+    isOverlay(event.sender) ||
+    isComputerOverlay(event.sender) ||
+    isDevToolsContents(event.sender)
+  )
+    return false
   if (page === 'overlay' || page === 'computer-overlay') return false
   // Huli: the mini window's and the screenshot overlay's pages, by their window or their URL.
   const own = ownPageOf(event.sender) ?? (page === 'mini' || page === 'capture' ? page : null)
@@ -269,6 +315,18 @@ function on<C extends keyof IpcSendContract>(
 function harnessId(value: unknown): HarnessId {
   if (!isHarnessId(value)) throw new Error(`Unknown harness "${String(value)}"`)
   return value
+}
+
+function releaseNotesOptions(value: unknown): ReleaseNotesRequestOptions | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Release notes options must be an object')
+  }
+  const revalidate = (value as { revalidate?: unknown }).revalidate
+  if (revalidate !== undefined && typeof revalidate !== 'boolean') {
+    throw new Error('Release notes "revalidate" must be a boolean')
+  }
+  return revalidate ? { revalidate: true } : undefined
 }
 
 const SESSION_ID_MAX_CHARS = 256
@@ -355,6 +413,51 @@ function browserBounds(value: unknown): BrowserBounds {
   }
 }
 
+/** Validates an in-page search query passed over IPC from the renderer. */
+export function browserFindText(value: unknown): string {
+  if (
+    typeof value !== 'string' ||
+    value.length > BROWSER_FIND_TEXT_MAX_CHARS ||
+    value.includes('\0')
+  ) {
+    throw new Error(
+      `A find query must be a string of at most ${BROWSER_FIND_TEXT_MAX_CHARS} characters`,
+    )
+  }
+  return value
+}
+
+/** Validates optional in-page find flags passed over IPC from the renderer. */
+export function browserFindOptions(value: unknown): BrowserFindOptions | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Find options must be an object')
+  }
+  const { forward, findNext, matchCase } = value as Record<string, unknown>
+  if (forward !== undefined && typeof forward !== 'boolean') {
+    throw new Error('Find option "forward" must be a boolean')
+  }
+  if (findNext !== undefined && typeof findNext !== 'boolean') {
+    throw new Error('Find option "findNext" must be a boolean')
+  }
+  if (matchCase !== undefined && typeof matchCase !== 'boolean') {
+    throw new Error('Find option "matchCase" must be a boolean')
+  }
+  return {
+    ...(forward !== undefined ? { forward } : {}),
+    ...(findNext !== undefined ? { findNext } : {}),
+    ...(matchCase !== undefined ? { matchCase } : {}),
+  }
+}
+
+/** Validates a built-in browser DevTools mode passed over IPC from the renderer. */
+export function browserDevToolsMode(value: unknown): BrowserDevToolsMode {
+  if (!isBrowserDevToolsMode(value)) {
+    throw new Error('A DevTools mode must be closed, docked or detached')
+  }
+  return value
+}
+
 /** A rectangle of the caller's page: four finite numbers from 0, at least a pixel in size. */
 function pageRect(value: unknown): PageRect {
   if (typeof value !== 'object' || value === null) throw new Error('A rectangle must be an object')
@@ -390,6 +493,19 @@ function hostIdArg(value: unknown): string {
   return value
 }
 
+/** A local custom display name for a known host, or null to clear back to its hostname. */
+function hostDisplayNameArg(value: unknown): string | null {
+  if (value === null) return null
+  if (typeof value !== 'string') {
+    throw new Error('"hosts:set-display-name" takes a string or null')
+  }
+  const trimmed = value.trim()
+  if (trimmed === '') return null
+  const normalized = normalizeHostDisplayName(trimmed)
+  if (!normalized) throw new Error('Invalid host display name')
+  return normalized
+}
+
 /** The addresses a host is tried at, as the owner edited them: each one once, one at least. */
 function hostAddresses(value: unknown): DirectAddress[] {
   if (!Array.isArray(value) || value.length === 0 || value.length > MAX_HOST_ADDRESSES) {
@@ -400,6 +516,14 @@ function hostAddresses(value: unknown): DirectAddress[] {
   const kept = addresses as DirectAddress[]
   if (new Set(kept.map(addressKey)).size !== kept.length) throw new Error('An address is repeated')
   return kept
+}
+
+/** Per-host relay route preference, validated at the IPC boundary. */
+function hostRelayRouteArg(value: unknown): HostRelayRoute {
+  if (!isHostRelayRoute(value)) {
+    throw new Error('"hosts:set-relay-route" takes "auto", "own", or "official"')
+  }
+  return value
 }
 
 /** The longest text a pairing link may be: its version, keys and every address it may carry. */
@@ -509,10 +633,20 @@ export function launchToInteractive(): number | null {
   return launchToInteractiveMs
 }
 
+/** A notification sound preset chosen in Settings › Notifications: untrusted input from renderer. */
+export function notificationSoundPresetArg(value: unknown): NotificationSoundPreset {
+  if (!isNotificationSoundPreset(value)) {
+    throw new Error(`Unknown notification sound preset "${String(value)}"`)
+  }
+  return value
+}
+
 export function registerIpcHandlers({
   settings,
   account,
   accountDevices,
+  accountBase,
+  accountFetch,
   agentFolders,
   themes,
   avatars,
@@ -526,6 +660,8 @@ export function registerIpcHandlers({
   mediaGrants,
   sharing,
   marketKeys,
+  sshVault,
+  sshAudit,
   remoteHost,
   remoteOffers,
   hostSessions,
@@ -576,13 +712,16 @@ export function registerIpcHandlers({
     actionLog.info('settings.update', { patch })
     return next
   })
-  handle('settings:add-agent', 3, (_, harness, name, folder) =>
-    agentFolders.add(harness, name, folder),
+  handle('settings:add-agent', 4, (_, harness, name, folder, options) =>
+    agentFolders.add(harness, name, folder, options),
   )
   handle('settings:rename-agent', 2, (_, id, name) => agentFolders.rename(id, name))
   handle('settings:set-agent-color', 2, (_, id, color) => {
     settings.colorAgent(id, color)
   })
+  handle('settings:set-agent-shared-config', 2, (_, id, sharedConfig) =>
+    agentFolders.setSharedConfig(id, sharedConfig),
+  )
   handle('settings:remove-agent', 2, (_, id, trash) => agentFolders.remove(id, trash))
   handle('login-item:status', 0, () => loginItemStatus())
 
@@ -605,6 +744,21 @@ export function registerIpcHandlers({
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.openProject'),
       properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
+  handle('dialog:choose-repository', 1, async ({ window }, defaultPath) => {
+    if (defaultPath !== null && typeof defaultPath !== 'string') {
+      throw new Error('defaultPath must be a string or null')
+    }
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseRepository'),
+      ...(defaultPath ? { defaultPath } : {}),
+      properties: ['openDirectory', 'dontAddToRecent'],
     }
     const result = window
       ? await dialog.showOpenDialog(window, options)
@@ -668,6 +822,23 @@ export function registerIpcHandlers({
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
 
+  handle('dialog:choose-token-file', 0, async ({ window }) => {
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseTokenFile'),
+      properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    const file = result.canceled ? null : (result.filePaths[0] ?? null)
+    if (!file) return null
+    const info = await stat(file)
+    if (!info.isFile()) throw new Error('Selected path is not a file')
+    if (info.size > 1024 * 1024) throw new Error('Token file is too large (max 1 MiB)')
+    const content = await readFile(file, 'utf8')
+    return { name: basename(file), content }
+  })
+
   handle('dialog:choose-shell', 0, async ({ window }) => {
     const path = await chooseProgram(window, t('dialogs.chooseShell'))
     if (path) settings.setShellPath(path)
@@ -676,6 +847,10 @@ export function registerIpcHandlers({
 
   handle('dialog:export-conversation', 2, ({ window }, title, markdown) =>
     exportConversationFile(window, title, markdown),
+  )
+
+  handle('dialog:export-usage', 3, ({ window }, name, format, content) =>
+    exportUsageFile(window, name, format, content),
   )
 
   // Granted to this computer's agent host, and kept for a window to send to another host.
@@ -791,6 +966,9 @@ export function registerIpcHandlers({
   })
 
   handle('notifications:test', 0, () => notifyTest(settings.get()))
+  handle('notifications:preview-sound', 1, (_, sound) =>
+    previewNotificationSound(notificationSoundPresetArg(sound)),
+  )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
 
@@ -808,7 +986,9 @@ export function registerIpcHandlers({
   handle('update:restart-when-idle', 0, () => updater.restartWhenIdle())
   handle('update:cancel-restart-when-idle', 0, () => updater.cancelRestartWhenIdle())
   handle('update:dismiss', 0, () => updater.dismiss())
-  handle('update:release-notes', 1, (_, version) => updater.releaseNotes(version))
+  handle('update:release-notes', 2, (_, version, options) =>
+    updater.releaseNotes(version, releaseNotesOptions(options)),
+  )
 
   handle('agent-host:restart', 0, () => {
     agentHost.restart()
@@ -844,8 +1024,8 @@ export function registerIpcHandlers({
   handle('artifact:png', 5, ({ window }, id, version, page, size, name) =>
     artifacts.savePng(window, id, version, page, size, name),
   )
-  handle('artifact:export-as', 3, ({ window }, id, version, format) =>
-    artifacts.exportAs(window, id, version, format),
+  handle('artifact:export-as', 4, ({ window }, id, version, format, sheet) =>
+    artifacts.exportAs(window, id, version, format, sheet),
   )
   handle('artifact:import', 2, ({ window }, project, kind) =>
     artifacts.import(window, project, kind),
@@ -899,6 +1079,83 @@ export function registerIpcHandlers({
   handle('profiles:set-default', 2, (_, agentId, profileId) =>
     marketKeys.setDefaultProfile(agentId, profileId),
   )
+  handle('ssh-vault:get', 0, () => sshVault.snapshot())
+  handle('ssh-vault:set-enabled', 1, (_, enabled) => {
+    if (typeof enabled !== 'boolean') throw new TypeError('enabled must be a boolean')
+    return sshVault.setEnabled(enabled)
+  })
+  handle('ssh-vault:upsert-server', 1, (_, input) => {
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+      throw new TypeError('input must be an object')
+    }
+    return sshVault.upsertServer(input as SshServerUpsertInput)
+  })
+  handle('ssh-vault:bulk-update-servers', 2, (_, ids, patch) => {
+    if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) {
+      throw new TypeError('ids must be a list of strings')
+    }
+    if (typeof patch !== 'object' || patch === null || Array.isArray(patch)) {
+      throw new TypeError('patch must be an object')
+    }
+    return sshVault.bulkUpdateServers(ids, patch as SshBulkUpdatePatch)
+  })
+  handle('ssh-vault:delete-servers', 1, (_, ids) => {
+    if (!Array.isArray(ids) || !ids.every((id) => typeof id === 'string')) {
+      throw new TypeError('ids must be a list of strings')
+    }
+    return sshVault.deleteServers(ids)
+  })
+  handle('ssh-vault:trust-host-keys', 1, (_, entries) => {
+    if (!Array.isArray(entries)) throw new TypeError('entries must be an array')
+    // Huli: each entry is checked here, as every IPC argument is.
+    const short = (value: unknown): value is string =>
+      typeof value === 'string' && value.length > 0 && value.length <= 512
+    for (const entry of entries as unknown[]) {
+      const { serverId, algorithm, fingerprint } = (entry ?? {}) as Record<string, unknown>
+      if (!short(serverId) || !short(algorithm) || !short(fingerprint)) {
+        throw new TypeError('each entry needs a serverId, algorithm and fingerprint')
+      }
+    }
+    return sshVault.trustHostKeys(
+      entries as { serverId: string; algorithm: string; fingerprint: string }[],
+    )
+  })
+  handle('ssh-vault:upsert-credential', 1, (_, input) => {
+    if (typeof input !== 'object' || input === null || Array.isArray(input)) {
+      throw new TypeError('input must be an object')
+    }
+    return sshVault.upsertCredential(input as SshCredentialUpsertInput)
+  })
+  handle('ssh-vault:delete-credential', 1, (_, id) => {
+    if (typeof id !== 'string' || !id) throw new TypeError('id must be a string')
+    return sshVault.deleteCredential(id)
+  })
+  handle('ssh-vault:discover-config', 0, () => sshVault.discoverFromSshConfig())
+  handle('ssh-vault:import-servers', 2, (_, candidates, options) => {
+    if (!Array.isArray(candidates)) throw new TypeError('candidates must be an array')
+    if (
+      options !== undefined &&
+      options !== null &&
+      (typeof options !== 'object' || Array.isArray(options))
+    ) {
+      throw new TypeError('options must be an object')
+    }
+    return sshVault.importServers(
+      candidates as SshImportCandidate[],
+      (options ?? undefined) as SshBatchImportOptions | undefined,
+    )
+  })
+  handle('ssh-vault:query-audit', 1, (_, query) => {
+    if (
+      query !== undefined &&
+      query !== null &&
+      (typeof query !== 'object' || Array.isArray(query))
+    ) {
+      throw new TypeError('query must be an object')
+    }
+    return sshAudit.query((query ?? undefined) as SshAuditQuery | undefined)
+  })
+  handle('ssh-vault:export-audit', 0, () => sshAudit.exportJsonl())
 
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.
@@ -932,6 +1189,41 @@ export function registerIpcHandlers({
     if (typeof add !== 'boolean') throw new Error('"remote:pair-answer" takes whether to add')
     const owned = ownCode(event.sender, codeId)
     if (owned !== null) remoteHost.answerPairing(owned, add, add ? deviceName(name) : '')
+  })
+  // Huli: Kite Cloud serves no short pairing codes (SHORT_PAIRING), so none is asked for.
+  handle('remote:short-code-create', 2, async (_, value, expiresAt) => {
+    if (!SHORT_PAIRING || !settings.get().cloud.enabled) return null
+    const link = typeof value === 'string' && value.length <= MAX_PAIRING_LINK ? value.trim() : ''
+    if (!parsePairingLink(link)) return null
+    if (typeof expiresAt !== 'number' || !Number.isFinite(expiresAt)) return null
+    const token =
+      account.status().state === 'signed-in'
+        ? ((await account.currentToken().catch(() => null))?.token ?? null)
+        : null
+    return createShortPairingCode({
+      base: accountBase,
+      link,
+      expiresAt,
+      token,
+      fetch: accountFetch,
+    })
+  })
+  handle('remote:short-code-redeem', 1, async (_, code) => {
+    if (!SHORT_PAIRING || !settings.get().cloud.enabled) return { ok: false, reason: 'unreachable' }
+    if (typeof code !== 'string') return { ok: false, reason: 'invalid' }
+    return redeemShortPairingCode({
+      base: accountBase,
+      code,
+      fetch: accountFetch,
+    })
+  })
+  handle('remote:short-code-revoke', 1, async (_, code) => {
+    if (!SHORT_PAIRING || !settings.get().cloud.enabled || typeof code !== 'string') return
+    await revokeShortPairingCode({
+      base: accountBase,
+      code,
+      fetch: accountFetch,
+    })
   })
   handle('remote:discovery-pending', 0, () => remoteHost.pendingDiscovery())
   handle('remote:discovery-answer', 3, async (_, requestId, add, name) => {
@@ -1031,6 +1323,7 @@ export function registerIpcHandlers({
       account.clients().catch(() => null),
     ])
     const status = account.status()
+    if (clients && status.state === 'signed-in') void account.syncClientName()
     if (discovered.state !== 'ok' || !clients || status.state !== 'signed-in') return discovered
     const computers = accountComputers({
       listed: discovered.hosts,
@@ -1040,18 +1333,7 @@ export function registerIpcHandlers({
       account: status.account.id,
       now: Date.now(),
     })
-    // Matched by name, as the list of computers is: a renamed one says nothing.
-    const kinds = new Map(
-      clients
-        .filter(
-          (client) => !client.current && (client.kind === 'desktop' || client.kind === 'daemon'),
-        )
-        .map((client) => [client.name, client.kind as 'desktop' | 'daemon']),
-    )
-    const hosts = discovered.hosts.map((host) => {
-      const kind = kinds.get(host.name)
-      return kind ? { ...host, kind } : host
-    })
+    const hosts = attachClientKinds(discovered.hosts, clients)
     return { ...discovered, hosts, computers }
   })
   handle('hosts:pair-discovered', 2, async ({ event }, relayId, value): Promise<HostPairStart> => {
@@ -1083,8 +1365,14 @@ export function registerIpcHandlers({
   handle('hosts:rename', 2, (_, id, name) =>
     remoteHost.renameOnHost(hostIdArg(id), deviceName(name)) ? null : 'not_connected',
   )
+  handle('hosts:set-display-name', 2, (_, id, name) =>
+    remoteHost.setHostDisplayName(hostIdArg(id), hostDisplayNameArg(name)) ? null : 'unknown_host',
+  )
   handle('hosts:set-addresses', 2, (_, id, addresses) =>
     remoteHost.setHostAddresses(hostIdArg(id), hostAddresses(addresses)) ? null : 'unknown_host',
+  )
+  handle('hosts:set-relay-route', 2, (_, id, route) =>
+    remoteHost.setHostRelayRoute(hostIdArg(id), hostRelayRouteArg(route)) ? null : 'unknown_host',
   )
   handle('hosts:remove', 1, (_, id) =>
     remoteHost.removeHost(hostIdArg(id)) ? null : 'unknown_host',
@@ -1127,19 +1415,31 @@ export function registerIpcHandlers({
   handle('hosts:forwards', 0, () => portForwards.list())
   handle('hosts:upload-route', 1, (_, id) => remoteHost.uploadRoute(hostIdArg(id)))
 
-  handle('browser:show', 2, (_, id, agent) => browserViews.show(sessionId(id), controlAgent(agent)))
+  handle('browser:show', 3, (_, id, agent, readOnly) => {
+    if (typeof readOnly !== 'boolean')
+      throw new Error('"browser:show" takes a boolean readOnly flag')
+    browserViews.show(sessionId(id), controlAgent(agent), readOnly)
+  })
   handle('browser:hide', 1, (_, id) => browserViews.hide(sessionId(id)))
   handle('browser:close', 1, (_, id) => browserViews.close(sessionId(id)))
-  handle('browser:new-tab', 1, (_, id) => browserViews.newTab(sessionId(id)))
+  handle('browser:new-tab', 1, (_, id) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return null
+    return browserViews.newTab(page)
+  })
   handle('browser:select-tab', 2, (_, id, tab) =>
     browserViews.selectTab(sessionId(id), browserTabId(tab)),
   )
-  handle('browser:close-tab', 2, (_, id, tab) =>
-    browserViews.closeTab(sessionId(id), browserTabId(tab)),
-  )
-  handle('browser:revoke-tab', 2, (_, id, tab) =>
-    browserViews.allowTab(sessionId(id), browserTabId(tab), false),
-  )
+  handle('browser:close-tab', 2, (_, id, tab) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.closeTab(page, browserTabId(tab))
+  })
+  handle('browser:revoke-tab', 2, (_, id, tab) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.allowTab(page, browserTabId(tab), false)
+  })
   handle('browser:bounds', 2, (_, id, bounds) =>
     browserViews.setBounds(sessionId(id), browserBounds(bounds)),
   )
@@ -1151,9 +1451,11 @@ export function registerIpcHandlers({
     if (browserViews.paneControl(page)) browserViews.navigate(page, address)
   })
   // Opening a link from the thread selects a matching tab or opens a user tab without disturbing the agent's.
-  handle('browser:open-link', 2, (_, id, url) =>
-    browserViews.openLink(sessionId(id), browserUrl(url)),
-  )
+  handle('browser:open-link', 2, (_, id, url) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.openLink(page, browserUrl(url))
+  })
   handle('browser:back', 1, (_, id) => {
     if (browserViews.paneControl(sessionId(id))) browserViews.back(sessionId(id))
   })
@@ -1163,7 +1465,11 @@ export function registerIpcHandlers({
   handle('browser:reload', 1, (_, id) => {
     if (browserViews.paneControl(sessionId(id))) browserViews.reload(sessionId(id))
   })
-  handle('browser:stop', 1, (_, id) => browserViews.stop(sessionId(id)))
+  handle('browser:stop', 1, (_, id) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.stop(page)
+  })
   handle('browser:open-external', 1, (_, id) => browserViews.openExternal(sessionId(id)))
   handle('browser:page-size', 2, async (_, id, size) => {
     if (!(PANE_PAGE_SIZE_MODES as readonly unknown[]).includes(size)) {
@@ -1184,6 +1490,21 @@ export function registerIpcHandlers({
     if (enabled && !browserViews.paneControl(page)) return false
     return browserViews.setAnnotate(page, enabled)
   })
+  handle('browser:find', 3, (_, id, text, options) =>
+    browserViews.findInPage(sessionId(id), browserFindText(text), browserFindOptions(options)),
+  )
+  handle('browser:stop-find', 1, (_, id) => browserViews.stopFindInPage(sessionId(id)))
+  handle('browser:focus-page', 1, (_, id) => browserViews.focusPage(sessionId(id)))
+  handle('browser:set-devtools', 2, (_, id, mode) =>
+    browserViews.setDevTools(sessionId(id), browserDevToolsMode(mode)),
+  )
+  handle('browser:devtools-bounds', 2, (_, id, bounds) =>
+    browserViews.setDevToolsBounds(sessionId(id), bounds === null ? null : browserBounds(bounds)),
+  )
+  handle('browser:console-errors', 1, (_, id) => browserViews.consoleErrors(sessionId(id)))
+  handle('browser:clear-console-errors', 1, (_, id) =>
+    browserViews.clearConsoleErrors(sessionId(id)),
+  )
   handle('browser:freeze', 1, (_, id) => browserViews.freeze(sessionId(id)))
   handle('browser:thaw', 1, (_, id) => browserViews.thaw(sessionId(id)))
   handle('browser:capture', 1, (_, id) => browserViews.capture(sessionId(id)))
@@ -1200,7 +1521,9 @@ export function registerIpcHandlers({
   })
   // The pane's bar and the thread's card both answer through main, so the page and the thread agree.
   handle('browser:answer-origin', 3, (_, id, requestId, decision) => {
-    browserViews.answerOrigin(sessionId(id), originRequestId(requestId), originDecision(decision))
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return
+    browserViews.answerOrigin(page, originRequestId(requestId), originDecision(decision))
   })
   handle('computer:status', 0, () => computerUseStatus())
   handle('computer:request-permission', 1, (_, kind) => {

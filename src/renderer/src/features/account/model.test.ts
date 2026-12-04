@@ -9,7 +9,15 @@ import {
   type HostAgentList,
 } from '@renderer/lib/plan-readings'
 import { resolveActiveHostId } from '@renderer/lib/active-host'
-import { currentCard, planCards, ringCard, ringCardRef } from './model'
+import {
+  currentCard,
+  hasModelGroups,
+  planCards,
+  resolvePlanRingCard,
+  ringCard,
+  ringCardRef,
+  systemName,
+} from './model'
 
 const NOW = 1_764_000_000_000
 const HOUR = 3_600_000
@@ -192,8 +200,8 @@ describe('account planCards and currentCard host-scoped behavior', () => {
   })
 })
 
-describe('ringCard stability and OpenCode persisted card fallback (#3188)', () => {
-  it('retains the last displayed card when switching to an agent without plan limits', () => {
+describe('ringCard strict per-agent visibility and OpenCode persisted fallback (#3188)', () => {
+  it('hides the ring on agents without limits and clears kept instead of falling back to another agent', () => {
     const hosts: HostAgentList[] = [
       {
         hostId: null,
@@ -233,22 +241,40 @@ describe('ringCard stability and OpenCode persisted card fallback (#3188)', () =
 
     const cards = planCards(accountAgents(hosts, newestReadings(hosts)), NOW)
     const claudeCard = cards.find((c) => c.agentId === 'claude-code')!
-    const codexCard = cards.find((c) => c.agentId === 'codex')!
 
-    // Focusing Claude Code selects Claude Code.
-    const onClaude = ringCard(cards, claudeCard.key, null, [])
-    expect(onClaude?.key).toBe(claudeCard.key)
+    const onClaude = resolvePlanRingCard(cards, claudeCard.key, null, true)
+    expect(onClaude.card?.key).toBe(claudeCard.key)
+    expect(onClaude.kept?.key).toBe(claudeCard.key)
 
-    // Switching to Google Antigravity (no limits) keeps the previously displayed Claude card.
-    const onAntigravity = ringCard(cards, ownKey(null, 'antigravity'), ringCardRef(claudeCard), [])
-    expect(onAntigravity?.key).toBe(claudeCard.key)
+    // A page without an agent keeps the last card shown, through a read that briefly lacks it.
+    const onOverview = resolvePlanRingCard(cards, null, onClaude.kept, false)
+    expect(onOverview.card?.key).toBe(claudeCard.key)
+    const withoutClaude = cards.filter((c) => c.key !== claudeCard.key)
+    const gap = resolvePlanRingCard(withoutClaude, null, onOverview.kept, false)
+    expect(gap).toEqual({ card: null, kept: onOverview.kept })
+    expect(resolvePlanRingCard(cards, null, gap.kept, false).card?.key).toBe(claudeCard.key)
 
-    // Switching to a page with no agent and no kept card falls back to popover order / tightest.
-    expect(ringCard(cards, null, null, [])?.key).toBe(codexCard.key)
-    expect(ringCard(cards, null, null, [claudeCard.key, codexCard.key])?.key).toBe(claudeCard.key)
+    // An agent without limits shows nothing, not another agent's card, and leaves nothing to keep.
+    const onAntigravity = resolvePlanRingCard(
+      cards,
+      ownKey(null, 'antigravity'),
+      onOverview.kept,
+      true,
+    )
+    expect(onAntigravity).toEqual({ card: null, kept: null })
+    expect(resolvePlanRingCard(cards, null, onAntigravity.kept, false)).toEqual({
+      card: null,
+      kept: null,
+    })
+
+    // A session or New session whose agent is not known yet shows nothing either.
+    expect(ringCard(cards, null, ringCardRef(claudeCard), true)).toBeNull()
+
+    // A page without an agent and nothing kept shows nothing, not the first card.
+    expect(ringCard(cards, null, null, false)).toBeNull()
   })
 
-  it('follows the same host agent across account key enrichment without dropping the ring', () => {
+  it('follows the same host agent across account key enrichment without dropping the ring or switching to another agent', () => {
     const beforeAccount: HostAgentList[] = [
       {
         hostId: null,
@@ -300,12 +326,12 @@ describe('ringCard stability and OpenCode persisted card fallback (#3188)', () =
     const enrichedCodex = enrichedCards.find((c) => c.agentId === 'codex')!
     expect(enrichedCodex.key).not.toBe(initialCodex.key)
 
-    // On a non-agent page (`currentKey === null`), kept ref still matches the enriched Codex card.
-    expect(ringCard(enrichedCards, null, ringCardRef(initialCodex), [])?.key).toBe(
+    // On a page without an agent, the kept ref still finds the enriched Codex card.
+    expect(ringCard(enrichedCards, null, ringCardRef(initialCodex), false)?.key).toBe(
       enrichedCodex.key,
     )
 
-    // If a different email signs in on the same agent slot, do not treat it as the same kept card.
+    // A different email on the same agent slot is another account: nothing shows, not Claude Code.
     const switchedAccount: HostAgentList[] = [
       {
         hostId: null,
@@ -331,9 +357,7 @@ describe('ringCard stability and OpenCode persisted card fallback (#3188)', () =
       accountAgents(switchedAccount, newestReadings(switchedAccount)),
       NOW,
     )
-    expect(ringCard(switchedCards, null, ringCardRef(enrichedCodex), [])?.agentId).toBe(
-      'claude-code',
-    )
+    expect(ringCard(switchedCards, null, ringCardRef(enrichedCodex), false)).toBeNull()
   })
 
   it('rebuilds OpenCode provider cards from persisted limits before providers refresh and keeps expired windows visible', () => {
@@ -366,10 +390,178 @@ describe('ringCard stability and OpenCode persisted card fallback (#3188)', () =
     expect(cards).toHaveLength(1)
     expect(cards[0]!.key).toBe(`${ownKey(null, 'opencode')}:zai-coding-plan`)
     expect(cards[0]!.name).toBe('Z.ai Coding Plan')
-    // Expired 5-hour window resets to 0% rather than disappearing.
+    // Expired 5-hour window resets to 0% rather than disappearing, ordered outermost first.
     expect(cards[0]!.windows).toEqual([
-      expect.objectContaining({ id: 'five_hour', percent: 0, level: 'ok' }),
       expect.objectContaining({ id: 'seven_day', percent: 30, level: 'ok' }),
+      expect.objectContaining({ id: 'five_hour', percent: 0, level: 'ok' }),
     ])
+  })
+})
+
+describe('planCards model-group and single-pool window ordering (#3556)', () => {
+  it('groups Antigravity multi-window model pools in upstream order with weekly before 5-hour', () => {
+    const antigravity = makeAgent({
+      id: 'antigravity',
+      harnessId: 'antigravity',
+      harnessName: 'Google Antigravity',
+      name: 'Google Antigravity',
+      account: { kind: 'account', label: 'Google AI Ultra', email: 'alex@example.com' },
+      limits: [
+        makeLimit({
+          window: 'seven_day_gemini_models',
+          label: 'Weekly · Gemini Models',
+          usedPercent: 12,
+          resetsAt: NOW + 5 * 24 * HOUR,
+        }),
+        makeLimit({
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 24,
+          resetsAt: NOW + 3 * HOUR,
+        }),
+        makeLimit({
+          window: 'seven_day_claude_and_gpt_models',
+          label: 'Weekly · Claude and GPT models',
+          usedPercent: 40,
+          resetsAt: NOW + 5 * 24 * HOUR,
+        }),
+        makeLimit({
+          window: 'five_hour_claude_and_gpt_models',
+          label: '5-hour · Claude and GPT models',
+          usedPercent: 60,
+          resetsAt: NOW + 3 * HOUR,
+        }),
+      ],
+    })
+
+    const hosts: HostAgentList[] = [{ hostId: null, agents: [antigravity] }]
+    const [card] = planCards(accountAgents(hosts, newestReadings(hosts)), NOW)
+    expect(card).toBeDefined()
+    expect(hasModelGroups(card!)).toBe(true)
+    expect(card!.windows.map((w) => [w.id, w.model, w.percent])).toEqual([
+      ['seven_day_gemini_models', 'Gemini Models', 12],
+      ['five_hour_gemini_models', 'Gemini Models', 24],
+      ['seven_day_claude_and_gpt_models', 'Claude and GPT models', 40],
+      ['five_hour_claude_and_gpt_models', 'Claude and GPT models', 60],
+    ])
+  })
+
+  it('regroups interleaved model-group limits and preserves expired-window reset handling', () => {
+    const antigravity = makeAgent({
+      id: 'antigravity',
+      harnessId: 'antigravity',
+      harnessName: 'Google Antigravity',
+      name: 'Google Antigravity',
+      account: { kind: 'account', label: 'Google AI Ultra', email: 'alex@example.com' },
+      limits: [
+        makeLimit({
+          window: 'five_hour_gemini_models',
+          label: '5-hour · Gemini Models',
+          usedPercent: 85,
+          resetsAt: NOW - 60_000,
+          observedAt: NOW - 120_000,
+          state: 'warning',
+        }),
+        makeLimit({
+          window: 'five_hour_claude_and_gpt_models',
+          label: '5-hour · Claude and GPT models',
+          usedPercent: 75,
+          resetsAt: NOW + 3 * HOUR,
+        }),
+        makeLimit({
+          window: 'seven_day_gemini_models',
+          label: 'Weekly · Gemini Models',
+          usedPercent: 18,
+          resetsAt: NOW + 5 * 24 * HOUR,
+        }),
+        makeLimit({
+          window: 'seven_day_claude_and_gpt_models',
+          label: 'Weekly · Claude and GPT models',
+          usedPercent: 92,
+          resetsAt: NOW + 5 * 24 * HOUR,
+          state: 'warning',
+        }),
+      ],
+    })
+
+    const hosts: HostAgentList[] = [{ hostId: null, agents: [antigravity] }]
+    const [card] = planCards(accountAgents(hosts, newestReadings(hosts)), NOW)
+    expect(card!.windows.map((w) => [w.id, w.percent, w.level])).toEqual([
+      ['seven_day_gemini_models', 18, 'ok'],
+      ['five_hour_gemini_models', 0, 'ok'],
+      ['seven_day_claude_and_gpt_models', 92, 'bad'],
+      ['five_hour_claude_and_gpt_models', 75, 'warn'],
+    ])
+  })
+
+  it('keeps Claude Code base pool outermost and preserves upstream order across per-model weekly slices', () => {
+    const claude = makeAgent({
+      id: 'claude-code',
+      harnessId: 'claude-code',
+      harnessName: 'Claude Code',
+      name: 'Claude Code',
+      account: {
+        kind: 'account',
+        label: 'Claude Max',
+        tier: '5x',
+        email: 'alex@example.com',
+      },
+      limits: [
+        makeLimit({ window: 'five_hour', label: '5-hour', usedPercent: 30 }),
+        makeLimit({
+          window: 'seven_day',
+          label: 'Weekly',
+          usedPercent: 45,
+          resetsAt: NOW + 4 * 24 * HOUR,
+        }),
+        makeLimit({
+          window: 'seven_day_opus',
+          label: 'Weekly · Opus',
+          usedPercent: 60,
+          resetsAt: NOW + 4 * 24 * HOUR,
+        }),
+        makeLimit({
+          window: 'seven_day_sonnet',
+          label: 'Weekly · Sonnet',
+          usedPercent: 15,
+          resetsAt: NOW + 4 * 24 * HOUR,
+        }),
+      ],
+    })
+
+    const hosts: HostAgentList[] = [{ hostId: null, agents: [claude] }]
+    const [card] = planCards(accountAgents(hosts, newestReadings(hosts)), NOW)
+    expect(hasModelGroups(card!)).toBe(false)
+    expect(card!.windows.map((w) => [w.id, w.model])).toEqual([
+      ['seven_day', null],
+      ['seven_day_opus', 'Opus'],
+      ['seven_day_sonnet', 'Sonnet'],
+      ['five_hour', null],
+    ])
+  })
+
+  it('orders multi-period plan-wide pools from longest to shortest (monthly, weekly, 5-hour)', () => {
+    const codex = makeAgent({
+      limits: [
+        makeLimit({ window: 'five_hour', label: '5-hour', usedPercent: 10 }),
+        makeLimit({ window: 'monthly', label: 'Monthly', usedPercent: 50 }),
+        makeLimit({ window: 'seven_day', label: 'Weekly', usedPercent: 25 }),
+      ],
+    })
+    const hosts: HostAgentList[] = [{ hostId: null, agents: [codex] }]
+    const [card] = planCards(accountAgents(hosts, newestReadings(hosts)), NOW)
+    expect(card!.windows.map((w) => w.id)).toEqual(['monthly', 'seven_day', 'five_hour'])
+  })
+})
+
+describe('account systemName formatting', () => {
+  it('strips trailing parenthetical details and normalizes legacy Windows 10.0 strings', () => {
+    expect(systemName('macOS 26.1 (arm64)')).toBe('macOS 26.1')
+    expect(systemName('Windows 11 (26300, x64)')).toBe('Windows 11')
+    expect(systemName('Windows 10.0.26300 (x64)')).toBe('Windows 11')
+    expect(systemName('Windows 10.0.19045 (x64)')).toBe('Windows 10')
+    expect(systemName('Debian GNU/Linux 12 (bookworm) (x64)')).toBe(
+      'Debian GNU/Linux 12 (bookworm)',
+    )
   })
 })

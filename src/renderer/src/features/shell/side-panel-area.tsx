@@ -4,6 +4,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
@@ -30,7 +31,14 @@ import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
+import { notePanel } from '@renderer/stores/files'
 import { useProjectsStore } from '@renderer/stores/projects'
+import {
+  PreviewFloatingChatContext,
+  resolvePreviewChatSession,
+  usePreviewChatStore,
+} from '@renderer/stores/preview-chat'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import {
   createTerminal,
   finishTerminalLoad,
@@ -44,10 +52,13 @@ import {
   shownDoc,
   toggleTerminal,
   useViewStore,
+  visibleSidePane,
   type SidePane,
   type TerminalPlacement,
 } from '@renderer/stores/view'
-import { usePhoneWindow } from './narrow'
+import { artifactKind, type ArtifactKind } from '@renderer/features/artifacts/model'
+import { useArtifactsStore } from '@renderer/stores/artifacts'
+import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { OverlayBoundaryContext } from './overlay-boundary'
 import { SHEET, SHEET_PANEL } from './sheet'
 import {
@@ -63,6 +74,11 @@ import { SurfacesPane, SurfaceTabs } from './surface-tabs'
 
 const FilesPanel = lazy(() => import('@renderer/features/files/files-panel'))
 const DocPane = lazy(() => import('@renderer/features/files/doc-pane'))
+const PreviewFloatingChat = lazy(() =>
+  import('@renderer/features/files/preview-floating-chat').then((module) => ({
+    default: module.PreviewFloatingChat,
+  })),
+)
 const ArtifactViewer = lazy(() => import('@renderer/features/artifacts/artifact-viewer'))
 const DevicesPane = lazy(() => import('@renderer/features/devices/devices-pane'))
 const ComputerPane = lazy(() => import('@renderer/features/computer/computer-pane'))
@@ -73,7 +89,18 @@ const WorkersPane = lazy(() => import('@renderer/features/manager/workers-pane')
 // Huli: through the pick of a project's repositories, for one with further folders.
 const GitPane = lazy(() => import('@renderer/features/git/pane/git-pane'))
 const BranchGraphPane = lazy(() => import('@renderer/features/git/pane/branch-graph-pane'))
+const ArtifactsListPane = lazy(() => import('@renderer/features/artifacts/side-list'))
 const PluginPane = lazy(() => import('@renderer/features/plugin-views/plugin-pane'))
+const BotWorkPane = lazy(() =>
+  import('@renderer/features/bots/bot-work-panel').then((module) => ({
+    default: module.BotWorkPane,
+  })),
+)
+const BotMemoryPane = lazy(() =>
+  import('@renderer/features/bots/bot-work-panel').then((module) => ({
+    default: module.BotMemoryPane,
+  })),
+)
 const BrowserPane = lazy(() =>
   import('@renderer/features/browser/browser-pane').then((module) => ({
     default: module.BrowserPane,
@@ -84,6 +111,17 @@ const BrowserPane = lazy(() =>
 const MIN_WIDTH = 360
 // The panel keeps one width whatever tab it shows.
 const PANEL = { id: 'side-panel', defaultSize: '480px', minSize: MIN_WIDTH } as const
+// An artifact opens the panel at the width tier its kind reads at: the middle one for a canvas, a
+// deck or a web page, whose page list, slides and laid-out pages want the room; a document reads
+// narrow. Only while the content beside it keeps room to read.
+const ARTIFACT_PANEL: Record<ArtifactKind, number | null> = {
+  canvas: 648,
+  slides: 648,
+  web: 648,
+  document: null,
+  sheet: 648,
+}
+const CONTENT_ROOM = 560
 
 /**
  * The pane the side panel holds and how it moves. Opening or closing glides the pane on the
@@ -92,53 +130,108 @@ const PANEL = { id: 'side-panel', defaultSize: '480px', minSize: MIN_WIDTH } as 
  */
 function usePaneGlide(
   panel: string | null,
+  projectPath: string,
   pane: SidePane | undefined,
   placement: TerminalPlacement,
   maximized: boolean,
+  phone: boolean,
 ) {
-  const [state, setState] = useState(() => initialPaneGlideState(panel, pane, placement, maximized))
-  const next = nextPaneGlideState(state, {
+  const [state, setState] = useState(() => ({
+    glide: initialPaneGlideState(panel, pane, placement, maximized),
+    projectPath,
+  }))
+  const currentHeldPanel = state.glide.heldPanel
+  const currentHeldProjectPath = currentHeldPanel === panel ? projectPath : state.projectPath
+  const heldRemote = hostOfPath(currentHeldProjectPath) !== null
+  const heldTerminalAllowed = useTerminalAllowed(currentHeldProjectPath)
+  const heldPanelClosed = useViewStore((s) =>
+    currentHeldPanel && currentHeldPanel !== panel
+      ? visibleSidePane(s, currentHeldPanel, {
+          remote: heldRemote,
+          terminalAllowed: heldTerminalAllowed,
+          phone,
+        }) === undefined
+      : false,
+  )
+  const nextGlide = nextPaneGlideState(state.glide, {
     panel,
     pane,
     placement,
     maximized,
     reducedMotion: prefersReducedMotion(),
+    heldPanelClosed,
   })
-  if (next !== state) setState(next)
-  const { held, glide, wasMaximized } = next
+  const nextProjectPath = nextGlide.heldPanel === panel ? projectPath : state.projectPath
+  if (nextGlide !== state.glide || nextProjectPath !== state.projectPath) {
+    setState({ glide: nextGlide, projectPath: nextProjectPath })
+  }
+  const { held, heldPanel, glide, wasMaximized } = nextGlide
   const cancelGlide = useCallback(() => {
-    setState((current) => finishPaneGlideState(current))
+    setState((current) => {
+      const finished = finishPaneGlideState(current.glide)
+      return finished === current.glide ? current : { ...current, glide: finished }
+    })
   }, [])
   useEffect(() => {
     if (!glide) return
     const timer = setTimeout(() => {
-      setState((current) => finishPaneGlideState(current))
+      setState((current) => {
+        const finished = finishPaneGlideState(current.glide)
+        return finished === current.glide ? current : { ...current, glide: finished }
+      })
     }, SIDE_PANEL_GLIDE_MS)
     return () => clearTimeout(timer)
   }, [glide])
-  return { held, glide, wasMaximized, cancelGlide }
+  return {
+    held,
+    heldPanel,
+    heldProjectPath: nextProjectPath,
+    glide,
+    wasMaximized,
+    cancelGlide,
+  }
 }
 
 /**
- * The main area with the side panel of the pane in focus on its right: its session's, or New
- * session's in its project, with one row of tabs for everything open there. Opening or closing
- * it glides the content's edge as App Shell's work area does. Maximized, the panel covers the whole area while the layout underneath keeps its sizes.
- * Dragging the edge past the content's minimum folds the content away and maximizes the panel.
+ * The main area with the side panel on its right: its session's, or New session's in its project
+ * (or in split view, a retained unfocused pane's panel while the focused pane has none), with one
+ * row of tabs for everything open there. Opening or closing it glides the content's edge as App
+ * Shell's work area does. Maximized, the panel covers the whole area while the layout underneath
+ * keeps its sizes. Dragging the edge past the content's minimum folds the content away and
+ * maximizes the panel.
  */
 export function SidePanelArea({
   projectPath,
   panel,
+  focusedProjectPath,
+  focusedPanel,
   children,
 }: {
   projectPath: string
   /** Null at New session with No project, which has no side panel. */
   panel: string | null
+  /** Focused pane's working folder when different from a retained split side panel's folder. */
+  focusedProjectPath?: string | null
+  /** Focused pane's panel key when different from a retained split side panel. */
+  focusedPanel?: string | null
   children: ReactNode
 }) {
+  const dockPanel = focusedPanel !== undefined ? focusedPanel : panel
+  const dockProjectPath = focusedProjectPath ?? projectPath
   const remote = hostOfPath(projectPath) !== null
   const terminal = useTerminalAllowed(projectPath)
-  // A phone has no room beside or below the thread: a pane always covers the whole area there.
+  const dockTerminal = useTerminalAllowed(dockProjectPath)
+  useEffect(() => {
+    if (panel) notePanel(panel, projectPath)
+  }, [panel, projectPath])
+  useEffect(() => {
+    if (dockPanel && dockPanel !== panel) notePanel(dockPanel, dockProjectPath)
+  }, [dockPanel, dockProjectPath, panel])
+  // Narrow windows (< 760 px) and phones have no room for two 360 px panes side by side, so an
+  // open side panel overlays the main area instead of squeezing or clipping either column.
+  const narrow = useNarrowWindow()
   const phone = usePhoneWindow()
+  const compactPane = phone || narrow
   const rawPlacement = useViewStore((s) => s.terminalPlacement)
   const placement: TerminalPlacement = phone ? 'side' : rawPlacement
   // Another host's project has its files, its artifacts and this computer's browser through its
@@ -147,21 +240,46 @@ export function SidePanelArea({
   const devicesOn = useEntry('pane.devices')
   const workersOn = useEntry('pane.workers')
   const pane = useViewStore((s) => {
-    const shown = panel ? s.sidePane[panel] : undefined
-    if ((shown === 'devices' && !devicesOn) || (shown === 'workers' && !workersOn)) return undefined
-    if (shown === 'terminal' && placement === 'bottom') return undefined
-    if (!remote) return shown
-    if (shown === 'devices' || shown === 'computer') return undefined
-    return shown === 'terminal' && !terminal ? undefined : shown
+    const shown = visibleSidePane(s, panel, { remote, terminalAllowed: terminal, phone })
+    return (shown === 'devices' && !devicesOn) || (shown === 'workers' && !workersOn)
+      ? undefined
+      : shown
   })
   const bottomOpen = useViewStore(
-    (s) => placement === 'bottom' && !!panel && terminal && s.bottomTerminalOpen[panel] === true,
+    (s) =>
+      placement === 'bottom' &&
+      !!dockPanel &&
+      dockTerminal &&
+      s.bottomTerminalOpen[dockPanel] === true,
   )
-  const doc = useViewStore((s) => shownDoc(s, panel))
-  const artifactId = doc?.kind === 'artifact' ? doc.id : undefined
-  const maximized = (useViewStore((s) => s.sidePaneMaximized) || phone) && !!pane
+  const maximized = (useViewStore((s) => s.sidePaneMaximized) || compactPane) && !!pane
+  const terminalPanel = placement === 'bottom' ? dockPanel : panel
+  const terminalProjectPath = placement === 'bottom' ? dockProjectPath : projectPath
   const terminalOpen = placement === 'bottom' ? bottomOpen : pane === 'terminal'
-  const { held, glide, wasMaximized, cancelGlide } = usePaneGlide(panel, pane, placement, maximized)
+  const { held, heldPanel, heldProjectPath, glide, wasMaximized, cancelGlide } = usePaneGlide(
+    panel,
+    projectPath,
+    pane,
+    placement,
+    maximized,
+    phone,
+  )
+  const renderPanel = heldPanel
+  const renderProjectPath = heldProjectPath
+  const doc = useViewStore((s) => shownDoc(s, renderPanel))
+  const artifactId = doc?.kind === 'artifact' ? doc.id : undefined
+  const [areaWidth, setAreaWidth] = useState(0)
+  const artifactWidth = useArtifactsStore((s) => {
+    const shown = artifactId ? s.list?.find((a) => a.id === artifactId) : undefined
+    return shown ? ARTIFACT_PANEL[artifactKind(shown)] : null
+  })
+  const fits = artifactWidth !== null && areaWidth - artifactWidth >= CONTENT_ROOM
+  const openSize = fits ? `${artifactWidth}px` : PANEL.defaultSize
+  // Taken once as the panel opens; what it shows next keeps the width it has.
+  const [opensAt, setOpensAt] = useState({ open: !!held, size: openSize })
+  if (opensAt.open !== !!held) {
+    setOpensAt({ open: !!held, size: held ? openSize : opensAt.size })
+  }
   const layout = useDefaultLayout({
     id: 'side-panel',
     panelIds: held ? ['content', PANEL.id] : ['content'],
@@ -170,9 +288,19 @@ export function SidePanelArea({
   })
   const groupRef = useGroupRef()
   const areaRef = useRef<HTMLDivElement>(null)
+  useLayoutEffect(() => {
+    const area = areaRef.current
+    if (!area) return
+    const observer = new ResizeObserver(([entry]) => {
+      if (entry) setAreaWidth(Math.round(entry.contentRect.width))
+    })
+    observer.observe(area)
+    return () => observer.disconnect()
+  }, [])
   const contentRef = usePanelRef()
   const contentBox = useRef<HTMLDivElement>(null)
   const sidePanelBox = useRef<HTMLDivElement>(null)
+  const paneShellRef = useRef<HTMLDivElement>(null)
   const mainColRef = useRef<HTMLDivElement>(null)
   const [mainCol, setMainCol] = useState<HTMLDivElement | null>(null)
   const setMainColElement = useCallback((node: HTMLDivElement | null) => {
@@ -183,7 +311,24 @@ export function SidePanelArea({
   // The layout before the drag that folds the content, which Restore brings back.
   const settled = useRef<Layout | null>(null)
   const [folded, setFolded] = useState(false)
-  const overlayGlide = maximized || phone || folded || (glide === 'close' && wasMaximized)
+  const floatingChatSessionId = resolvePreviewChatSession(renderPanel, held, maximized || folded)
+  const floatingChatSessionExists = useSessionsStore((s) =>
+    floatingChatSessionId ? !!s.byId[floatingChatSessionId] : false,
+  )
+  const floatingChatActive =
+    !!floatingChatSessionId && floatingChatSessionExists && glide !== 'close'
+  const floatingChatMode = usePreviewChatStore((s) =>
+    renderPanel ? (s.modeByPanel[renderPanel] ?? 'collapsed') : 'collapsed',
+  )
+  const floatingChatHost = useMemo(
+    () => ({
+      active: floatingChatActive,
+      panel: floatingChatActive ? renderPanel : null,
+      sessionId: floatingChatActive ? floatingChatSessionId : null,
+    }),
+    [floatingChatActive, renderPanel, floatingChatSessionId],
+  )
+  const overlayGlide = maximized || compactPane || folded || (glide === 'close' && wasMaximized)
   const interruptedTx = useRef<number | null>(null)
   useLayoutEffect(() => {
     const area = areaRef.current
@@ -241,7 +386,7 @@ export function SidePanelArea({
       }
     })
   }
-  const previous = useRef({ panel: panel ?? '', open: terminalOpen })
+  const previous = useRef({ panel: terminalPanel ?? '', open: terminalOpen })
   // Stays set for a second run of one open, so that run still starts a tab instead of closing.
   const opening = useRef(false)
 
@@ -249,32 +394,36 @@ export function SidePanelArea({
   // reached by switching sessions, gives way once the list comes back empty. A list that fails, or
   // that finishes after the panel or pane changed, leaves the pane as it is.
   useEffect(() => {
-    const now = { panel: panel ?? '', open: terminalOpen }
+    const now = { panel: terminalPanel ?? '', open: terminalOpen }
     const tracked = trackTerminalOpen(previous.current, now, opening.current)
     opening.current = tracked.opening
     previous.current = now
-    if (!terminalOpen || !panel) return
+    if (!terminalOpen || !terminalPanel) return
     let stale = false
-    const sessionId = panelSession(panel)
+    const sessionId = panelSession(terminalPanel)
     const extraRoots = sessionId
       ? [
           ...new Set(
-            terminalFolderOptions(projectPath, useProjectsStore.getState().projects)
+            terminalFolderOptions(terminalProjectPath, useProjectsStore.getState().projects)
               .map((option) => option.targetProjectPath)
-              .filter((target) => target !== projectPath),
+              .filter((target) => target !== terminalProjectPath),
           ),
         ]
       : []
     void Promise.all([
-      loadTerminals(projectPath, panel),
+      loadTerminals(terminalProjectPath, terminalPanel),
       ...extraRoots.map((root) => loadTerminals(root)),
     ]).then(([loaded]) => {
-      finishTerminalLoad(projectPath, panel, { explicitOpen: tracked.explicitOpen, stale, loaded })
+      finishTerminalLoad(terminalProjectPath, terminalPanel, {
+        explicitOpen: tracked.explicitOpen,
+        stale,
+        loaded,
+      })
     })
     return () => {
       stale = true
     }
-  }, [projectPath, panel, terminalOpen])
+  }, [terminalProjectPath, terminalPanel, terminalOpen])
 
   // Whatever the side panel shows, its row lists the terminals the session still has while docked
   // on the side.
@@ -297,32 +446,57 @@ export function SidePanelArea({
   useEffect(
     () =>
       onAppEvent((event) => {
-        if (!terminal || !panel) return
+        const resolveTarget = (requested?: string | null) => {
+          if (requested) {
+            if (requested === dockPanel && dockTerminal) {
+              return { panel: dockPanel, projectPath: dockProjectPath }
+            }
+            if (requested === panel && terminal) {
+              return { panel, projectPath }
+            }
+            return null
+          }
+          if (dockPanel && dockTerminal) return { panel: dockPanel, projectPath: dockProjectPath }
+          if (panel && terminal) return { panel, projectPath }
+          return null
+        }
+
         if (event.kind === 'new-terminal') {
-          toggleTerminal(panel, true)
-          void createTerminal(projectPath, panel)
-        } else if (event.kind === 'run-in-terminal' && event.panel === panel) {
-          toggleTerminal(panel, true)
-          void createTerminal(projectPath, panel, undefined, { text: event.command, run: false })
-        } else if (event.kind === 'open-terminal' && event.panel === panel) {
-          toggleTerminal(panel, true)
-          const targetProject = event.projectPath ?? projectPath
+          const target = resolveTarget(event.panel)
+          if (!target) return
+          toggleTerminal(target.panel, true)
+          void createTerminal(target.projectPath, target.panel)
+        } else if (event.kind === 'run-in-terminal') {
+          const target = resolveTarget(event.panel)
+          if (!target) return
+          toggleTerminal(target.panel, true)
+          void createTerminal(target.projectPath, target.panel, undefined, {
+            text: event.command,
+            run: false,
+          })
+        } else if (event.kind === 'open-terminal') {
+          const target = resolveTarget(event.panel)
+          if (!target) return
+          toggleTerminal(target.panel, true)
+          const targetProject = event.projectPath ?? target.projectPath
           void createTerminal(
             targetProject,
-            panel,
+            target.panel,
             undefined,
             event.folder ? { folder: event.folder } : undefined,
           )
-        } else if (event.kind === 'sign-in-terminal' && event.panel === panel) {
-          toggleTerminal(panel, true)
-          void createTerminal(projectPath, panel, undefined, {
+        } else if (event.kind === 'sign-in-terminal') {
+          const target = resolveTarget(event.panel)
+          if (!target) return
+          toggleTerminal(target.panel, true)
+          void createTerminal(target.projectPath, target.panel, undefined, {
             text: event.command,
             run: true,
             signInAgent: event.agentId,
           })
         }
       }),
-    [projectPath, panel, terminal],
+    [projectPath, panel, terminal, dockProjectPath, dockPanel, dockTerminal],
   )
 
   return (
@@ -357,8 +531,12 @@ export function SidePanelArea({
           <OverlayBoundaryContext value={held && !maximized && !folded ? mainCol : null}>
             <div className="kp-main-col__body">{children}</div>
           </OverlayBoundaryContext>
-          {bottomOpen && panel && (
-            <TerminalBottomDock panel={panel} projectPath={projectPath} containerRef={mainColRef} />
+          {bottomOpen && dockPanel && (
+            <TerminalBottomDock
+              panel={dockPanel}
+              projectPath={dockProjectPath}
+              containerRef={mainColRef}
+            />
           )}
         </div>
         {glide === 'open' && !overlayGlide && (
@@ -383,64 +561,88 @@ export function SidePanelArea({
             panelRef={paneRef}
             elementRef={sidePanelBox}
             {...PANEL}
+            defaultSize={opensAt.size}
             groupResizeBehavior="preserve-pixel-size"
             className="min-w-0"
             style={SHEET_PANEL}
           >
-            {panel && (
-              <LinkSessionContext value={panelSession(panel)}>
-                <div
-                  data-side-panel={panel}
-                  data-pane={held}
-                  data-maximized={maximized || (glide === 'close' && wasMaximized) || undefined}
-                  className={cn('kp-pane', SHEET)}
-                >
-                  <SurfaceTabs panel={panel} projectPath={projectPath} maximized={maximized} />
-                  {held === 'terminal' ? (
-                    <TerminalPanel projectPath={projectPath} panel={panel} />
-                  ) : (
-                    <Suspense fallback={<div className="min-h-0 flex-1" />}>
-                      {held === 'files' ? (
-                        <FilesPanel projectPath={projectPath} panel={panel} />
-                      ) : held === 'file' || held === 'diff' ? (
-                        <DocPane projectPath={projectPath} panel={panel} />
-                      ) : held === 'git' ? (
-                        <GitPane panel={panel} projectPath={projectPath} />
-                      ) : held === 'gitGraph' ? (
-                        <BranchGraphPane panel={panel} projectPath={projectPath} />
-                      ) : held === 'browser' ? (
-                        <BrowserPane panel={panel} maximized={maximized} />
-                      ) : held === 'devices' ? (
-                        <DevicesPane panel={panel} />
-                      ) : held === 'surfaces' ? (
-                        <SurfacesPane panel={panel} projectPath={projectPath} />
-                      ) : held === 'computer' ? (
-                        <ComputerPane panel={panel} />
-                      ) : held === 'requests' ? (
-                        <RequestsPane key={panel} panel={panel} />
-                      ) : held === 'board' ? (
-                        <BoardPane sessionId={panel} />
-                      ) : held === 'sideChat' ? (
-                        <SideChatPane key={panel} sessionId={panel} />
-                      ) : held === 'workers' ? (
-                        <WorkersPane key={panel} panel={panel} />
-                      ) : held === 'plugin' ? (
-                        <PluginPane panel={panel} projectPath={projectPath} />
-                      ) : (
-                        artifactId && (
-                          <ArtifactViewer
-                            key={artifactId}
-                            where="panel"
-                            projectPath={projectPath}
-                            panel={panel}
-                            id={artifactId}
-                            maximized={maximized}
-                          />
-                        )
-                      )}
-                    </Suspense>
-                  )}
-                </div>
+            {renderPanel && (
+              <LinkSessionContext value={panelSession(renderPanel)}>
+                <PreviewFloatingChatContext value={floatingChatHost}>
+                  <div
+                    ref={paneShellRef}
+                    data-side-panel={renderPanel}
+                    data-pane={held}
+                    data-maximized={maximized || (glide === 'close' && wasMaximized) || undefined}
+                    data-floating-chat={floatingChatActive ? floatingChatMode : undefined}
+                    className={cn('kp-pane', SHEET)}
+                  >
+                    <SurfaceTabs
+                      panel={renderPanel}
+                      projectPath={renderProjectPath}
+                      maximized={maximized}
+                    />
+                    {held === 'terminal' ? (
+                      <TerminalPanel projectPath={renderProjectPath} panel={renderPanel} />
+                    ) : (
+                      <Suspense fallback={<div className="min-h-0 flex-1" />}>
+                        {held === 'files' || held === 'file' ? (
+                          <FilesPanel projectPath={renderProjectPath} panel={renderPanel} />
+                        ) : held === 'diff' ? (
+                          <DocPane projectPath={renderProjectPath} panel={renderPanel} />
+                        ) : held === 'git' ? (
+                          <GitPane panel={renderPanel} projectPath={renderProjectPath} />
+                        ) : held === 'gitGraph' ? (
+                          <BranchGraphPane panel={renderPanel} projectPath={renderProjectPath} />
+                        ) : held === 'browser' ? (
+                          <BrowserPane panel={renderPanel} maximized={maximized} />
+                        ) : held === 'devices' ? (
+                          <DevicesPane panel={renderPanel} />
+                        ) : held === 'surfaces' ? (
+                          <SurfacesPane panel={renderPanel} projectPath={renderProjectPath} />
+                        ) : held === 'computer' ? (
+                          <ComputerPane panel={renderPanel} />
+                        ) : held === 'requests' ? (
+                          <RequestsPane key={renderPanel} panel={renderPanel} />
+                        ) : held === 'board' ? (
+                          <BoardPane sessionId={renderPanel} />
+                        ) : held === 'sideChat' ? (
+                          <SideChatPane key={renderPanel} sessionId={renderPanel} />
+                        ) : held === 'workers' ? (
+                          <WorkersPane key={renderPanel} panel={renderPanel} />
+                        ) : held === 'artifacts' ? (
+                          <ArtifactsListPane panel={renderPanel} projectPath={renderProjectPath} />
+                        ) : held === 'plugin' ? (
+                          <PluginPane panel={renderPanel} projectPath={renderProjectPath} />
+                        ) : held === 'botWork' ? (
+                          <BotWorkPane panel={renderPanel} />
+                        ) : held === 'botMemory' ? (
+                          <BotMemoryPane key={renderPanel} panel={renderPanel} />
+                        ) : (
+                          artifactId && (
+                            <ArtifactViewer
+                              key={artifactId}
+                              where="panel"
+                              projectPath={renderProjectPath}
+                              panel={renderPanel}
+                              id={artifactId}
+                              maximized={maximized}
+                            />
+                          )
+                        )}
+                      </Suspense>
+                    )}
+                    {floatingChatActive && floatingChatSessionId && (
+                      <Suspense fallback={null}>
+                        <PreviewFloatingChat
+                          panel={renderPanel}
+                          sessionId={floatingChatSessionId}
+                          paneRef={paneShellRef}
+                        />
+                      </Suspense>
+                    )}
+                  </div>
+                </PreviewFloatingChatContext>
               </LinkSessionContext>
             )}
           </ResizablePanel>

@@ -11,12 +11,13 @@ import {
   type UsageScope,
   type UsageStatus,
   type UsageSummary,
+  type UsageSummaryFilter,
   type ProjectUsage,
   type SessionUsage,
   type UsageTotal,
 } from '@shared/usage'
 import type { LogFn } from '../storage'
-import type { SourceMap, SourceStats, UsageDbStatus } from './db'
+import type { DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'
 import { PRICES, type LogReader, type UsageRow } from './model'
 import type { ScanResult } from './protocol'
 import type { UsageStore } from './store'
@@ -120,6 +121,10 @@ export class UsageManager {
     if (this.interval) clearInterval(this.interval)
     this.firstTimer = null
     this.interval = null
+    if (this.scanning) {
+      this.scanCancelled = true
+      void this.deps.store?.cancel().catch(() => {})
+    }
   }
 
   /** The setting changed: turning it on starts the first import, off stops a scan. */
@@ -173,6 +178,17 @@ export class UsageManager {
   async syncAgents(agentIds: AgentId[]): Promise<void> {
     const agents = agentIds.filter((id) => this.deps.readers.some((r) => r.agentId === id))
     if (agents.length > 0) await this.scan(agents)
+  }
+
+  /** Re-reads cached reader environments (e.g. after added agent folders change) and publishes status. */
+  async refreshEnvs(agentIds?: AgentId[]): Promise<void> {
+    const targets = (agentIds ?? this.deps.readers.map((r) => r.agentId)).filter((id) =>
+      this.deps.readers.some((r) => r.agentId === id),
+    )
+    if (targets.length === 0) return
+    await this.readEnvs(targets)
+    this.publish()
+    if (this.fromComputer) void this.scan(targets)
   }
 
   /** A failure is logged, and the promise resolves with it for the callers that report it. */
@@ -308,6 +324,7 @@ export class UsageManager {
     to: number,
     scope: UsageScope,
     clock?: ClockRequest,
+    filter?: UsageSummaryFilter,
   ): Promise<UsageSummary> {
     const sources = this.sources(scope)
     const { store } = this.deps
@@ -315,20 +332,40 @@ export class UsageManager {
       .filter((s) => sources[s.agentId] === s.source)
       .reduce<number | null>((min, s) => (min === null || s.first < min ? s.first : min), null)
     const agents = this.agentsWithUsage()
+    const empty: UsageSummary = {
+      days: [],
+      clock: [],
+      models: [],
+      projects: [],
+      sessions: [],
+      sources,
+      first,
+      agents,
+      pricesAsOf: PRICES.asOf,
+    }
     if (!store || this.unavailable) {
-      return {
-        days: [],
-        clock: [],
-        models: [],
-        projects: [],
-        sessions: [],
-        sources,
-        first,
-        agents,
-        pricesAsOf: PRICES.asOf,
+      return empty
+    }
+    let dbFilter: DbSummaryFilter | undefined
+    if (filter && (filter.model !== undefined || filter.project !== undefined)) {
+      dbFilter = {}
+      if (filter.model !== undefined) dbFilter.model = filter.model
+      if (filter.project !== undefined) {
+        const stored = await store.projects()
+        const matched =
+          filter.project === ''
+            ? stored.filter((raw) => raw === '' || this.deps.isScratch(raw))
+            : stored.filter(
+                (raw) =>
+                  raw !== '' &&
+                  !this.deps.isScratch(raw) &&
+                  (this.deps.worktreeProject?.(raw) || raw) === filter.project,
+              )
+        if (matched.length === 0) return empty
+        dbFilter.projects = matched
       }
     }
-    const summary = await store.summary(dayStarts, from, to, sources, clock)
+    const summary = await store.summary(dayStarts, from, to, sources, clock, dbFilter)
     const projectOf = (project: string | null) =>
       (project !== null && this.deps.worktreeProject?.(project)) || project
     const projects = mergeProjects(

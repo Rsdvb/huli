@@ -14,6 +14,7 @@ export function firstWaiting(sessionId: string): string | null {
     const entry = state.byId[id]
     const waiting =
       (entry?.kind === 'tool' && !!entry.permission && !waitsBehind(queue, id)) ||
+      (entry?.kind === 'bot_work_request' && !!entry.permission) ||
       (entry?.kind === 'browser_origin' && entry.decision === null) ||
       (entry?.kind === 'device_access' && entry.decision === null) ||
       (entry?.kind === 'surface_access' && entry.decision === null) ||
@@ -27,6 +28,10 @@ export function firstWaiting(sessionId: string): string | null {
       (entry?.kind === 'routine_change' && entry.outcome === null) ||
       (entry?.kind === 'mcp_change' && entry.outcome === null) ||
       (entry?.kind === 'bot_change' && entry.outcome === null) ||
+      (entry?.kind === 'bot_target_access' && entry.outcome === null) ||
+      (entry?.kind === 'ssh_access' && entry.outcome === null) ||
+      (entry?.kind === 'ssh_exec' &&
+        (entry.phase === 'pending_exec' || entry.phase === 'pending_rollout')) ||
       (entry?.kind === 'genui' && entry.status === 'waiting')
     if (waiting) return id
   }
@@ -46,14 +51,16 @@ export function pressWaitingCard(sessionId: string, key: CardKey): boolean {
   const id = firstWaiting(sessionId)
   if (!id) return false
   const scope = `[data-entry-id="${CSS.escape(id)}"]`
-  const target = document.querySelector<HTMLElement>(
+  const selector =
     key === 'escape'
       ? `${scope} :is(.ui-apc__deny, .ui-prc__btn--deny)`
       : key === 'confirm'
         ? `${scope} :is(.ui-prc__btn--primary, .ui-xcc__action, .ui-apc__approve, [data-answer-enter])`
         : key === 'enter'
-          ? `${scope} :is(.ui-prc__btn--primary, [data-answer-enter], [data-answer-option][data-highlighted])`
-          : `${scope} :is([data-answer-option="${key}"], .ui-xcc__rows > .ui-xcc__row:nth-child(${key}))`,
+          ? `${scope} :is(.ui-prc__btn--primary, .ui-xcc__action, [data-answer-enter], [data-answer-option][data-highlighted])`
+          : `${scope} :is([data-answer-option="${key}"], [data-review-row="${key - 1}"], .ui-xcc__rows > .ui-xcc__row:nth-child(${key}))`
+  const target = [...document.querySelectorAll<HTMLElement>(selector)].find(
+    (el) => !el.closest('[inert]'),
   )
   if (!target) return false
   // A card busy with an answer takes the key and does nothing more.
@@ -64,8 +71,9 @@ export function pressWaitingCard(sessionId: string, key: CardKey): boolean {
     return true
   }
   // The row of the user's own answer is a field to type in.
-  const field =
-    target instanceof HTMLInputElement ? target : target.querySelector<HTMLInputElement>('input')
+  const field = target.matches('input, textarea')
+    ? target
+    : target.querySelector<HTMLElement>('input, textarea')
   if (field) field.focus()
   else target.click()
   return true

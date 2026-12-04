@@ -23,7 +23,6 @@ import { css as generalCss } from '@renderer/components/affect/settings-general'
 import { css as modelsCss } from '@renderer/components/affect/settings-models'
 import { css as prefsCss } from '@renderer/components/affect/settings-preferences'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
-import { Skeleton } from '@renderer/components/ui/skeleton'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
@@ -43,6 +42,7 @@ import {
   useViewStore,
   type SettingsSection,
 } from '@renderer/stores/view'
+import { Skel } from './controls'
 import { HostPicker } from './host-picker'
 import { HOST_SECTIONS } from './host-sections'
 import {
@@ -67,6 +67,7 @@ import {
   useHarnessesSection,
   useAppearanceSection,
   useBrowserSection,
+  useConversationSection,
   useGeneralSection,
   useGitSection,
   useHostsSection,
@@ -85,6 +86,7 @@ import { useChatBridgeSection } from './chat-bridge-section'
 import { useFeaturesSection } from './features-section'
 import { useManagerSection } from './manager-section'
 import { useMemorySection } from './memory-section'
+import { useSshServersSection } from './ssh-servers/ssh-servers-section'
 
 const FLASH_MS = 1200
 
@@ -142,6 +144,7 @@ export function SettingsContent({ titleId }: { titleId?: string }) {
   const chatBridgeOn = useEntry('settings.chatBridge')
   const client = [
     useGeneralSection(),
+    useConversationSection(),
     useAppearanceSection(),
     ...(isWeb ? [] : [shortcuts]),
     useNotificationsSection(),
@@ -212,6 +215,7 @@ function SettingsLayout({
       useArtifactsSection(),
       useSharingSection(),
       useTerminalSection(),
+      useSshServersSection(),
       useComputerUseSection(),
     ],
     [useRemoteSection(), useAdvancedSection()],
@@ -452,12 +456,12 @@ function SettingsSkeleton() {
               key={row}
               text={
                 <RowText
-                  name={<Skeleton render={<span />} className="block h-3.5 w-36" />}
-                  description={<Skeleton render={<span />} className="mt-1.5 block h-3 w-60" />}
+                  name={<Skel className="h-3.5 w-36" />}
+                  description={<Skel className="mt-1.5 w-60" />}
                 />
               }
             >
-              <Skeleton className="h-5 w-9 rounded-full" />
+              <Skel shape="switch" />
             </RowFrame>
           ))}
         </RowGroup>

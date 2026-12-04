@@ -35,6 +35,8 @@ function makeState(overrides: Partial<BrowserState> = {}): BrowserState {
     downloadRequest: null,
     profile: { kind: 'shared', label: null },
     annotating: false,
+    devtoolsMode: 'closed',
+    consoleErrorCount: 0,
     ...overrides,
   }
 }

@@ -36,7 +36,7 @@ import {
   SetButton,
   SettingSelect,
   SettingSwitch,
-  Spin,
+  LoadingDots,
 } from './controls'
 import { BlockLine } from './rows'
 import { useApply } from './use-apply'
@@ -175,7 +175,7 @@ function ContainerImage() {
         {error && <span className="k-error"> {error}</span>}
       </span>
       <span className="k-end">
-        {busy !== null && busy !== 'check' && <Spin />}
+        {busy !== null && busy !== 'check' && <LoadingDots />}
         {(!status || !status.engine) && (
           <SetButton
             disabled={busy !== null}

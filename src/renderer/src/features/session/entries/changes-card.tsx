@@ -11,6 +11,7 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { ProjectRepository } from '@shared/agent-host'
+import { isBotWorkSession } from '@shared/bots'
 import { isDiffContentItem, toolContentItems, type ToolEntry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
@@ -104,6 +105,7 @@ export const ChangesCard = memo(function ChangesCard({
   const [undoOpen, setUndoOpen] = useState(false)
   const [undoneLocally, setUndoneLocally] = useState(false)
   const summary = useSessionsStore((s) => s.byId[sessionId])
+  const botWork = isBotWorkSession(summary)
   const worktree = summary?.worktree
   const worktreeRepos = worktree?.repositories
   const isTaskFolderWorktree = Boolean(worktreeRepos && worktreeRepos.length > 0)
@@ -279,20 +281,22 @@ export const ChangesCard = memo(function ChangesCard({
             {totals && <Counts insertions={totals.insertions} deletions={totals.deletions} />}
             {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
           </button>
-          <span className="ks-changes__actions">
-            <Button
-              variant="outline"
-              className="ks-btn"
-              disabled={busy || undone}
-              aria-label={undoLabel}
-              title={undoTitle}
-              data-changes-undo=""
-              onClick={() => setUndoOpen(true)}
-            >
-              <Icon icon={Undo02Icon} size={14} />
-              <span className="ks-btn__label">{undoLabel}</span>
-            </Button>
-          </span>
+          {!botWork && (
+            <span className="ks-changes__actions">
+              <Button
+                variant="outline"
+                className="ks-btn"
+                disabled={busy || undone}
+                aria-label={undoLabel}
+                title={undoTitle}
+                data-changes-undo=""
+                onClick={() => setUndoOpen(true)}
+              >
+                <Icon icon={Undo02Icon} size={14} />
+                <span className="ks-btn__label">{undoLabel}</span>
+              </Button>
+            </span>
+          )}
         </div>
 
         <Collapsible open={cardOpen}>
@@ -334,14 +338,16 @@ export const ChangesCard = memo(function ChangesCard({
           </CollapsibleContent>
         </Collapsible>
 
-        <TurnUndoDialog
-          open={undoOpen}
-          onOpenChange={setUndoOpen}
-          sessionId={sessionId}
-          projectPath={projectPath}
-          toolIds={toolIds}
-          onApplied={() => setUndoneLocally(true)}
-        />
+        {!botWork && (
+          <TurnUndoDialog
+            open={undoOpen}
+            onOpenChange={setUndoOpen}
+            sessionId={sessionId}
+            projectPath={projectPath}
+            toolIds={toolIds}
+            onApplied={() => setUndoneLocally(true)}
+          />
+        )}
       </section>
     )
   }
@@ -406,18 +412,20 @@ export const ChangesCard = memo(function ChangesCard({
           {undone && <span className="ks-changes__undone">{t('changes.undone')}</span>}
         </button>
         <span className="ks-changes__actions">
-          <Button
-            variant="outline"
-            className="ks-btn"
-            disabled={busy || undone}
-            aria-label={undoLabel}
-            title={undoTitle}
-            data-changes-undo=""
-            onClick={() => setUndoOpen(true)}
-          >
-            <Icon icon={Undo02Icon} size={14} />
-            <span className="ks-btn__label">{undoLabel}</span>
-          </Button>
+          {!botWork && (
+            <Button
+              variant="outline"
+              className="ks-btn"
+              disabled={busy || undone}
+              aria-label={undoLabel}
+              title={undoTitle}
+              data-changes-undo=""
+              onClick={() => setUndoOpen(true)}
+            >
+              <Icon icon={Undo02Icon} size={14} />
+              <span className="ks-btn__label">{undoLabel}</span>
+            </Button>
+          )}
           {first && <ReviewButton sessionId={sessionId} projectPath={projectPath} />}
           {first && (
             <Button
@@ -481,14 +489,16 @@ export const ChangesCard = memo(function ChangesCard({
           </div>
         </CollapsibleContent>
       </Collapsible>
-      <TurnUndoDialog
-        open={undoOpen}
-        onOpenChange={setUndoOpen}
-        sessionId={sessionId}
-        projectPath={projectPath}
-        toolIds={toolIds}
-        onApplied={() => setUndoneLocally(true)}
-      />
+      {!botWork && (
+        <TurnUndoDialog
+          open={undoOpen}
+          onOpenChange={setUndoOpen}
+          sessionId={sessionId}
+          projectPath={projectPath}
+          toolIds={toolIds}
+          onApplied={() => setUndoneLocally(true)}
+        />
+      )}
     </section>
   )
 })

@@ -141,7 +141,7 @@ export function projectDirName(project: string): string {
 
 export class MemoryService {
   private on = true
-  private readonly listeners = new Set<() => void>()
+  private readonly listeners = new Set<(scope?: MemoryScope) => void>()
   /** Writes in turn, so counts, ids and undo checks see each other's results. */
   private tail: Promise<unknown> = Promise.resolve()
   /** Files already logged as unreadable, so a read of the layer logs each once. */
@@ -159,17 +159,17 @@ export class MemoryService {
     return result
   }
 
-  private changed(): void {
+  private changed(scope?: MemoryScope): void {
     for (const listener of this.listeners) {
       try {
-        listener()
+        listener(scope)
       } catch (error) {
         this.deps.log('error', `A memory listener failed: ${(error as Error).message}`)
       }
     }
   }
 
-  onChange(listener: () => void): () => void {
+  onChange(listener: (scope?: MemoryScope) => void): () => void {
     this.listeners.add(listener)
     return () => this.listeners.delete(listener)
   }
@@ -229,6 +229,11 @@ export class MemoryService {
 
   private globalLayer(): Layer {
     return { dir: path.join(this.deps.root, 'global'), heading: 'Global memory', project: null }
+  }
+
+  /** The folder of a Bot's own memory layer. */
+  botFolder(botId: string): string {
+    return this.botLayer(botId).dir
   }
 
   private botLayer(botId: string): Layer {
@@ -474,9 +479,9 @@ export class MemoryService {
       const undo = await this.recordUndo(layer, entry.id, before, text)
       this.deps.log(
         'info',
-        `Memory ${existing ? 'updated' : 'added'} ${layer.project ? 'project' : 'global'} entry ${entry.id}${by.agentId ? ` for ${by.agentId}` : ''}`,
+        `Memory ${existing ? 'updated' : 'added'} ${layer.project ? 'project' : layer.botId ? 'bot' : 'global'} entry ${entry.id}${by.agentId ? ` for ${by.agentId}` : ''}`,
       )
-      this.changed()
+      this.changed(scope)
       return { entry, undo }
     })
   }
@@ -500,9 +505,9 @@ export class MemoryService {
       const undo = await this.recordUndo(layer, id, before, null)
       this.deps.log(
         'info',
-        `Memory removed ${layer.project ? 'project' : 'global'} entry ${id}${by.agentId ? ` for ${by.agentId}` : ''}`,
+        `Memory removed ${layer.project ? 'project' : layer.botId ? 'bot' : 'global'} entry ${id}${by.agentId ? ` for ${by.agentId}` : ''}`,
       )
-      this.changed()
+      this.changed(scope)
       this.deps.binChanged?.()
       const rel = path.relative(this.deps.root, layer.dir).split(path.sep).join('/')
       return { undo, title: entry.title, binId: `${rel}/${binned}` }
@@ -741,7 +746,13 @@ export class MemoryService {
       await this.writeIndex(layer, await this.readLayer(layer))
       await rm(path.join(this.undoDir, `${undoId}.json`), { force: true })
       this.deps.log('info', `Memory undid a write to entry ${record.memoryId}`)
-      this.changed()
+      const scope: MemoryScope =
+        record.layer === 'bot' && record.botId
+          ? { layer: 'bot', botId: record.botId }
+          : known
+            ? { layer: 'project', project: known.path }
+            : { layer: 'global' }
+      this.changed(scope)
       return 'undone'
     })
   }

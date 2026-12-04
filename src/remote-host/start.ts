@@ -3,9 +3,13 @@
 // over or taken by the direct listener; in the desktop app it also connects to other hosts as a
 // device. index.ts runs it in Electron's utility process, node-main.ts under Node.js.
 
+import os from 'node:os'
 import path from 'node:path'
+import type { DaemonDelegationMode } from '@shared/account-api'
 import type {
   AdminAnswer,
+  DaemonClientMeta,
+  DelegateDaemonAnswer,
   MainToRemoteHost,
   OwnRelayInit,
   OwnRelayStatus,
@@ -21,9 +25,14 @@ import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import { isPortError } from '@shared/port-rpc'
 import { DEVICE_ID, type PortDevice } from '@shared/remote/device'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
-import { isAccountId } from '@shared/remote/protocol'
+import { isAccountId, type WelcomeDaemonClientInfo } from '@shared/remote/protocol'
 import { importKeyPair } from '@shared/remote/noise'
-import { parseSshAddress, parseSshManageAction, type SshManageResult } from '@shared/remote/hosts'
+import {
+  isHostRelayRoute,
+  parseSshAddress,
+  parseSshManageAction,
+  type SshManageResult,
+} from '@shared/remote/hosts'
 import { parsePairingLink } from '@shared/remote/pairing'
 import { PUSH_URL } from '@shared/remote/push'
 import {
@@ -42,6 +51,7 @@ import {
   parseRelayInfo,
   relayHostId,
   relayInfoPath,
+  relayTokenFamily,
   type HostRelay,
 } from '@shared/remote/relay'
 import { RelayHost } from '@shared/remote/relay-host'
@@ -77,6 +87,9 @@ import { clearUploads } from './uploads'
 /** How long an owner's call may wait for the parent, which may reach the network for it. */
 const ADMIN_TIMEOUT_MS = 60_000
 
+/** 向父进程请求代签发 daemon 凭证的超时时间。 */
+const DELEGATE_DAEMON_TIMEOUT_MS = 30_000
+
 /** How long reading a relay's region list may take. */
 const RELAY_INFO_TIMEOUT_MS = 15_000
 
@@ -94,13 +107,15 @@ async function fetchRelayInfo(url: string, pin?: string): Promise<unknown> {
   return jsonOf(response.text)
 }
 
-/** Reads JSON from a relay, with the relay's token as a bearer token when given. */
+/** Reads JSON from a relay, with the relay's token as a bearer token and optional cert pin. */
 async function fetchRelayJson(
   url: string,
   token?: string,
+  pin?: string,
 ): Promise<{ status: number; body: unknown }> {
   const response = await relayRequest(url, {
     headers: token ? { authorization: `Bearer ${token}` } : {},
+    ...(pin ? { pin } : {}),
     timeoutMs: RELAY_HOSTS_TIMEOUT_MS,
   })
   return { status: response.status, body: jsonOf(response.text) }
@@ -185,8 +200,10 @@ export function startRemoteHost(
   let serving: Promise<Serving | null> = Promise.resolve(null)
   let client: HostClient | null = null
   let hostName = ''
+  let systemName = ''
   // Whether devices may use the terminal; each server starts with it and hears when it changes.
-  let terminal = false
+  // Devices have it unless the parent says otherwise (Kettu's #3543).
+  let terminal = true
   // Huli: the features turned off in Settings > Features, the same way.
   let featuresOff: string[] = []
   // The relay: its main origin, Use the Kettu relay, and the account's access token now, which
@@ -200,6 +217,14 @@ export function startRemoteHost(
   /** What the relays get: the relay token, or the access token where they take no other. */
   const relayCredential = (): string | null =>
     relayToken === null ? null : (relayOnlyToken ?? relayToken)
+  /** Tells the parent when an official relay refuses the current credential (4401). */
+  const reportRelayUnauthorized = (token: string): void => {
+    if (token.length === 0 || token !== relayCredential()) return
+    send({ type: 'remote-host:relay-unauthorized', token })
+  }
+  /** This host's signed-in client id (`token_family.id`), from its current relay token. */
+  const hostClientId = (): string | null =>
+    account === null || relayToken === null ? null : relayTokenFamily(relayOnlyToken)
   // The owner's own relay runs independently alongside (or instead of) the Kettu relay.
   let ownRelay: OwnRelayInit | null = null
   let ownInfo: OwnRelayStatus | null = null
@@ -219,6 +244,14 @@ export function startRemoteHost(
   let regions: RemoteRegions | null = null
   // What serves devices now, for the regions to reach.
   let live: Serving | null = null
+  // Serialized snapshot last sent in `remote-host:hosts`, to skip no-op relay-node broadcasts.
+  let lastRelayNodesKey = ''
+  /** Pushes an updated client relay-node snapshot when shared official relay RTTs changed. */
+  const notifyRelayNodes = (force = false): void => {
+    if (!client) return
+    if (!force && JSON.stringify(client.relayNodes()) === lastRelayNodesKey) return
+    client.relayNodesChanged()
+  }
   // The push gateway, what waits for the user now and whether they are at the desktop app, which
   // a server starting later begins with.
   let pushUrl = PUSH_URL
@@ -231,8 +264,33 @@ export function startRemoteHost(
   let discoverable = false
   // The Kettu account this computer is signed in to, as a host and as a device alike.
   let account: string | null = null
+  // 仅 daemon 主机在 init 中传入的静态系统与用户元数据。
+  let daemonInfo: DaemonClientMeta | null = null
   const adminCalls = new Map<number, (answer: AdminAnswer) => void>()
   let nextAdminCall = 1
+  const delegateCalls = new Map<number, (answer: DelegateDaemonAnswer) => void>()
+  let nextDelegateCall = 1
+
+  /** 向父进程请求为未登录 daemon 代签发独立凭证，超时后按失败返回。 */
+  function delegateDaemon(
+    clientInfo: WelcomeDaemonClientInfo,
+    mode: DaemonDelegationMode,
+  ): Promise<DelegateDaemonAnswer> {
+    const requestId = nextDelegateCall++
+    return new Promise((resolve) => {
+      const timer = setTimeout(
+        () => finish({ ok: false, reason: 'network' }),
+        DELEGATE_DAEMON_TIMEOUT_MS,
+      )
+      const finish = (answer: DelegateDaemonAnswer): void => {
+        clearTimeout(timer)
+        delegateCalls.delete(requestId)
+        resolve(answer)
+      }
+      delegateCalls.set(requestId, finish)
+      send({ type: 'remote-host:delegate-daemon', requestId, clientInfo, mode })
+    })
+  }
 
   /** Asks the parent to run an owner's call; answered with an error when it does not in time. */
   function admin(deviceId: string, method: HostAdminMethod, params: unknown): Promise<AdminAnswer> {
@@ -365,7 +423,12 @@ export function startRemoteHost(
       pairing,
       discovery,
       ...(demo && demoInit ? { demo: { pairing: demo, project: demoInit.project } } : {}),
-      host: { name: hostName, platform, version: appVersion },
+      host: {
+        name: hostName,
+        platform,
+        version: appVersion,
+        ...(systemName ? { systemName } : {}),
+      },
       uploads,
       openAgentPort: (device) => deps.openAgentPort(device),
       terminal,
@@ -378,6 +441,22 @@ export function startRemoteHost(
       relay: onRelay,
       relayId: () => relayId,
       reverseHosts: () => init?.reverseHosts === true && client !== null,
+      ...(daemonInfo
+        ? {
+            daemon: () => ({
+              // 仅在启用自建中继且关闭官方中继时视为纯自建豁免。
+              ownRelayOnly: ownRelay !== null && !relayEnabled,
+              clientInfo: {
+                kind: 'daemon' as const,
+                name: (hostName || systemName || 'Kettu Daemon').slice(0, 100),
+                os: daemonInfo!.os,
+                arch: daemonInfo!.arch,
+                version: appVersion,
+                ...(daemonInfo!.user ? { user: daemonInfo!.user } : {}),
+              },
+            }),
+          }
+        : {}),
       joined: (device, via) => {
         const { id, name, platform } = device
         send({ type: 'remote-host:device-joined', device: { id, name, platform }, via })
@@ -385,6 +464,7 @@ export function startRemoteHost(
         if (!demo) notifications?.deviceJoined(device)
       },
       account: () => account,
+      clientId: hostClientId,
       regions: {
         offered: () => (relayEnabled ? (regions?.offered ?? false) : false),
         message: () =>
@@ -445,7 +525,10 @@ export function startRemoteHost(
         // account may ask to be added is what discoverable says.
         profile: () =>
           hostProfile(staticKey.publicKey, server.options.host.name, platform, discovery.on),
-        changed,
+        changed: () => {
+          changed()
+          notifyRelayNodes()
+        },
         drained: () => regions?.hostDrained(),
         failed: () => regions?.regionFailed(),
         connected: (region, ok) => {
@@ -454,10 +537,12 @@ export function startRemoteHost(
           // reached now too.
           if (ok) client?.nudge()
         },
+        unauthorized: (_region, token) => reportRelayUnauthorized(token),
         measured: (region, rtt) => regions?.hostMeasured(region, rtt),
         legsChanged: () => {
           changed()
           server.regionsChanged()
+          notifyRelayNodes()
         },
         log,
       })
@@ -618,6 +703,7 @@ export function startRemoteHost(
         applyDiscovery(current)
         current.server.ownRelayChanged()
         current.server.options.changed()
+        notifyRelayNodes()
       })
       .catch((error: unknown) => log('error', `Cannot move the relay: ${(error as Error).message}`))
     return relayMoves
@@ -684,6 +770,7 @@ export function startRemoteHost(
     current.direct.stop()
     current.loopback?.stop()
     await current.server.stop(reason)
+    notifyRelayNodes()
     return null
   }
 
@@ -697,7 +784,8 @@ export function startRemoteHost(
     const started: HostClient = new HostClient({
       key,
       hosts,
-      client: { kind: 'desktop', version: appVersion, platform: device.platform },
+      client: { kind: device.kind ?? 'desktop', version: appVersion, platform: device.platform },
+      ...(device.browser !== undefined ? { browser: device.browser } : {}),
       name: () => hostName,
       account: () => account,
       openMainPort: deps.openMainPort,
@@ -709,16 +797,19 @@ export function startRemoteHost(
               token: relayCredential,
               openSocket: openRelaySocket,
               fetchJson: fetchRelayJson,
+              unauthorized: reportRelayUnauthorized,
               ...(regions ? { regions } : {}),
             },
           }
         : {}),
       changed: () => {
         if (ready) {
+          const relayNodes = started.relayNodes()
+          lastRelayNodesKey = JSON.stringify(relayNodes)
           send({
             type: 'remote-host:hosts',
             hosts: started.list(),
-            relayNodes: started.relayNodes(),
+            relayNodes,
           })
         }
       },
@@ -742,6 +833,11 @@ export function startRemoteHost(
           return added !== null
         },
       },
+      daemonAccount: {
+        delegate: delegateDaemon,
+        revoke: (refreshToken) => send({ type: 'remote-host:revoke-daemon', refreshToken }),
+        check: () => send({ type: 'remote-host:account-check' }),
+      },
       isForwardPortReserved: (port) => {
         const direct = live?.direct.status
         if (direct?.state === 'listening' && direct.port === port) return true
@@ -756,10 +852,12 @@ export function startRemoteHost(
     started.start()
     const report = (): void => {
       ready = true
+      const relayNodes = started.relayNodes()
+      lastRelayNodesKey = JSON.stringify(relayNodes)
       send({
         type: 'remote-host:hosts',
         hosts: started.list(),
-        relayNodes: started.relayNodes(),
+        relayNodes,
       })
     }
     return { client: started, report }
@@ -768,7 +866,12 @@ export function startRemoteHost(
   async function begin(message: Init): Promise<void> {
     init = message
     hostName = message.hostName
-    terminal = message.terminal === true && !message.demo
+    systemName =
+      typeof message.systemName === 'string' && message.systemName.length > 0
+        ? message.systemName
+        : os.hostname()
+    // Huli: the demo computer has no terminal for its devices, whatever it is told.
+    terminal = message.terminal !== false && !message.demo
     featuresOff = offList(message.featuresOff)
     if (typeof message.push === 'string') pushUrl = message.push
     waiting = parseWaiting(message.waiting) ?? {}
@@ -779,6 +882,21 @@ export function startRemoteHost(
     }
     discoverable = message.discoverable === true
     account = isAccountId(message.account) ? message.account : null
+    if (
+      message.daemonInfo &&
+      typeof message.daemonInfo.os === 'string' &&
+      message.daemonInfo.os.length > 0 &&
+      typeof message.daemonInfo.arch === 'string' &&
+      message.daemonInfo.arch.length > 0
+    ) {
+      daemonInfo = {
+        os: message.daemonInfo.os,
+        arch: message.daemonInfo.arch,
+        ...(typeof message.daemonInfo.user === 'string' && message.daemonInfo.user.length > 0
+          ? { user: message.daemonInfo.user }
+          : {}),
+      }
+    }
     if (message.relay && typeof message.relay.url === 'string') {
       relayUrl = message.relay.url
       ownRelay = ownOf(message.relay.own)
@@ -832,8 +950,16 @@ export function startRemoteHost(
         selectedRegions: relayRegions,
         relayPreference,
         hostLegRtt: (url) =>
-          live?.relay.current?.legs().find((leg) => leg.url === url)?.hostRtt ?? null,
-        statusChanged: () => live?.server.options.changed(),
+          relayEnabled && relayCredential()
+            ? (live?.relay.current?.legs().find((leg) => leg.url === url)?.hostRtt ?? null)
+            : null,
+        measureHostLegs: async () => {
+          if (relayEnabled && relayCredential()) await live?.relay.current?.measure()
+        },
+        statusChanged: () => {
+          live?.server.options.changed()
+          notifyRelayNodes()
+        },
         log,
       })
     } catch (error) {
@@ -1012,15 +1138,22 @@ export function startRemoteHost(
         relayToken = typeof message.token === 'string' ? message.token : null
         relayOnlyToken = relayToken && typeof message.relay === 'string' ? message.relay : null
         const now = relayCredential()
+        // Only broadcast relayMoved when official relay availability actually toggled (signed in
+        // <-> signed out), never on periodic relay token refreshes.
+        const officialAvailabilityChanged =
+          relayEnabled && relayUrl !== null && (had !== null) !== (now !== null)
         withRunning(() => regions?.update())
         withServing((current) => {
           // Only the official relay takes account/relay tokens; the own relay keeps its own key.
           current.relay.current?.setToken(relayEnabled ? now : null)
           applyDiscovery(current)
-          if (ownRelay) void current.server.relayMoved(nextRelay(current))
+          if (ownRelay && officialAvailabilityChanged) {
+            void current.server.relayMoved(nextRelay(current))
+          }
         })
-        // Hosts not reached for want of a sign-in are tried now.
+        // Hosts not reached for want of a sign-in (or after a stale token was refused) are tried now.
         if (!had && now) withRunning(() => client?.retryAll())
+        else if (had && now && now !== had) withRunning(() => client?.retryOffline())
         // Without a token the relay may not be used, so links through it end too.
         if (had && !now) withRunning(() => client?.leaveRelay())
         break
@@ -1067,6 +1200,7 @@ export function startRemoteHost(
         const started = withRunning(async () => {
           try {
             await regions?.measureNow()
+            notifyRelayNodes(true)
           } finally {
             done()
           }
@@ -1116,7 +1250,11 @@ export function startRemoteHost(
         withRunning(() => client?.suspend())
         break
       case 'remote-host:resume':
-        withServing(({ direct }) => direct.checkAddresses())
+        withServing(({ direct, relay, ownSwitch }) => {
+          direct.checkAddresses()
+          relay.current?.resume()
+          ownSwitch.current?.resume()
+        })
         withRunning(() => client?.resume())
         break
       case 'remote-host:nudge':
@@ -1174,6 +1312,27 @@ export function startRemoteHost(
               : { code: 'internal', message: t('remote.hostCouldNotAnswer') },
           })
         } else answer({ result: message.result })
+        break
+      }
+      case 'remote-host:daemon-delegated': {
+        const answer = delegateCalls.get(message.requestId)
+        if (!answer) break
+        if (message.ok) {
+          answer({
+            ok: true,
+            familyId: message.familyId,
+            account: message.account,
+            subscription: message.subscription,
+            refreshToken: message.refreshToken,
+          })
+        } else {
+          answer({
+            ok: false,
+            reason: message.reason,
+            ...(message.devices !== undefined ? { devices: message.devices } : {}),
+            ...(message.maxDevices !== undefined ? { maxDevices: message.maxDevices } : {}),
+          })
+        }
         break
       }
       case 'remote-host:admin-event': {
@@ -1359,9 +1518,22 @@ export function startRemoteHost(
           })
         }
         break
+      case 'remote-host:host-display-name':
+        if (
+          typeof message.id === 'string' &&
+          (message.name === null || typeof message.name === 'string')
+        ) {
+          withClient((c) => c.setDisplayName(message.id, message.name))
+        }
+        break
       case 'remote-host:host-addresses':
         if (typeof message.id === 'string' && Array.isArray(message.addresses)) {
           withClient((c) => c.setAddresses(message.id, uniqueAddresses(message.addresses)))
+        }
+        break
+      case 'remote-host:host-relay-route':
+        if (typeof message.id === 'string' && isHostRelayRoute(message.route)) {
+          withClient((c) => c.setHostRelayRoute(message.id, message.route))
         }
         break
       case 'remote-host:remove-host':

@@ -1,4 +1,4 @@
-import { useEffect, useEffectEvent, useMemo, useRef, useState } from 'react'
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type ReactNode } from 'react'
 import { ApiIcon } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -24,7 +24,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui
 import { useCachePhase } from '@renderer/features/prompt-cache/cache-phase'
 import { BranchTrayLink, FolderBranchLinks } from '@renderer/features/git/git-status'
 import { limitPhrase, resetTime } from '@renderer/lib/format'
-import { onAppEvent } from '@renderer/app/events'
+import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { errorMessage, host } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
@@ -80,6 +80,7 @@ import {
   pairedHostTargets,
 } from './cross-host-delegation'
 import { canOfferDelegation, isDelegatableAgentStatus, setDraftDelegateTarget } from './delegation'
+import { draftQuotes, serializeComposerQuotes } from './draft-quotes'
 import { mentionSurfacesOf } from './mention-surfaces'
 import { OptionMenu } from './control-row'
 import { useModeControl } from './mode-control'
@@ -100,7 +101,7 @@ import { RewoundHeader } from './rewound-header'
 import { dialStops, splitName, type SelectOption } from './levels'
 import { shownChoice } from './model-list'
 import { ModelMenu } from './model-menu'
-import { nextChoice, nextMode } from './modes'
+import { nextChoice } from './modes'
 import { HeldStrip, OutsideConfirm } from './held-strip'
 import { outsideConfirmed } from './outside-confirmed'
 import { OutOfCreditStrip } from './out-of-credit-strip'
@@ -112,7 +113,7 @@ import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
 import { CACHE_NOTICE_MIN_TOKENS, CacheDropNotice, CacheNotice } from './cache-notice'
 import { QueueButton, SendButton, StopButton } from './send-button'
-import { SessionPlace } from './session-place'
+import { BotLevelLink, SessionPlace } from './session-place'
 import { ProfileChip } from './profile-chip'
 import { SandboxChip } from './sandbox-chip'
 import { SwitchConfirm } from './switch-confirm'
@@ -134,12 +135,11 @@ import { useBoxText, usePromptBox } from './use-prompt-box'
 import { useSessionFolder } from '@renderer/lib/session-folder'
 import { firstWaiting, pressWaitingCard } from '../waiting-card'
 import { inFlightQueuedSend, resolveEmptyComposerQueueSend, runQueuedSendNow } from '../queue-send'
-import { limitsForModel } from '@shared/plan-limits'
+import { holdingLimit, limitsForModel, modelOptionForValue } from '@shared/plan-limits'
 import { planQuota } from '@shared/plan-quota'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
-import { BotProjectsChip } from '@renderer/features/bots/bot-projects-chip'
 import { botByHandle, useBotsStore } from '@renderer/stores/bots'
 
 const valuesOf = (config: readonly ConfigOption[]): Record<string, string | boolean> =>
@@ -172,20 +172,25 @@ export function Composer({
   session,
   agentName: ownName,
   mustSwitch = false,
+  floatingBoardVisible = false,
+  top,
 }: {
   session: SessionView
   agentName: string
   mustSwitch?: boolean
+  /** True while the floating right-hand board is open (not closed, not Side mode, not phone). */
+  floatingBoardVisible?: boolean
+  /** Rows in the tray above the input: the queue and who is operating. */
+  top?: ReactNode
 }) {
-  const { t, i18n } = useTranslation(['composer', 'session', 'bots'])
+  const { t, i18n } = useTranslation('composer')
+  const { t: tSession } = useTranslation('session')
+  const { t: tBots } = useTranslation('bots')
   const { t: ta } = useTranslation('agents')
-  // One namespace: the three above make this call's types too deep with Kite's catalogs.
-  const { t: tc } = useTranslation('composer')
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
+  const hideTrayPlace = floatingBoardVisible
   const botsById = useBotsStore((s) => s.byId)
-  // Bot 主对话时解析所属 Bot，用于在输入区左下工具栏挂载受管项目速选芯片
-  const mainBot = isBotMain && session.bot?.botId ? (botsById[session.bot.botId] ?? null) : null
   // A task this conversation started still runs; what is said here goes to this agent alone.
   const taskRunning = useTasksStore((s) => taskFrom(s.summaries, sessionId)?.status === 'running')
   // Workflow suggestion card the user clicked Edit on, while it is still waiting for an answer.
@@ -346,7 +351,7 @@ export function Composer({
   const [delegating, setDelegating] = useState(false)
   const accountStatus = useAccountStore((s) => s.status)
   const hostsStatus = useHostsStore((s) => s.status)
-  const selfName = tc('place.thisComputer', isMac ? { context: 'mac' } : {})
+  const selfName = t('place.thisComputer', isMac ? { context: 'mac' } : {})
   const crossHostTargets = useMemo(
     () =>
       pairedHostTargets({
@@ -377,7 +382,7 @@ export function Composer({
     if (hostId === null) return hostsStatus?.self.name?.trim() || selfName
     return hostsStatus?.hosts?.find((item) => item.id === hostId)?.name ?? t('place.unknownHost')
   }, [hostId, hostsStatus, selfName, t])
-  const originSessionTitle = session.title?.trim() || t('session:sessionReport.agent')
+  const originSessionTitle = session.title?.trim() || tSession('sessionReport.agent')
   const originContextPreview = useMemo(
     () =>
       crossHostOpen
@@ -390,7 +395,8 @@ export function Composer({
   )
   const openCrossHostDialog = () => {
     if (starting) return
-    setCrossHostInitialTask(box.editor.current?.text() ?? box.source.text)
+    const raw = box.editor.current?.text() ?? box.source.text
+    setCrossHostInitialTask(serializeComposerQuotes(raw, draftQuotes(sessionId)))
     setCrossHostOpen(true)
   }
   /** Whether a message can go now, as it is or into the queue. */
@@ -473,7 +479,7 @@ export function Composer({
   // Why the send key does nothing now, for the line under the box.
   const unsendable =
     mustSwitch && !pending
-      ? t('session:newSession.chooseAgentFirst')
+      ? tSession('newSession.chooseAgentFirst')
       : starting
         ? t('prompt.waitForStart', { agent: agentName })
         : (blocked?.message ?? null)
@@ -487,7 +493,8 @@ export function Composer({
   const commands = useSlashCommands(hostId, builtin, session.commands)
   const askBeside = (): boolean => {
     if (!sideOn) return false
-    const question = sideQuestionOf(box.editor.current?.text() ?? box.source.text)
+    const raw = box.editor.current?.text() ?? box.source.text
+    const question = sideQuestionOf(serializeComposerQuotes(raw, draftQuotes(sessionId)))
     if (question === null) return false
     if (attachments.length > 0 || artifacts.length > 0 || browserAnnotations.length > 0) {
       setError(t('attachments.sideNoAttachments'))
@@ -524,11 +531,16 @@ export function Composer({
   const shellTyped = useBoxText(box, (text) => /^\s*!\S/.test(text))
   const model = config.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
   const effort = config.find((o) => o.category === 'thought_level' && isSelect(o))
+  const summaryModel = useSessionsStore((s) => s.byId[sessionId]?.model ?? null)
+  const limitModel =
+    model ?? (pending || mustSwitch ? undefined : modelOptionForValue(undefined, summaryModel))
+  const now = useNow()
   // A used-up window of another model does not hold this session back.
-  const modelLimits = limitsForModel(limits ?? [], model)
-  const reached = modelLimits.find((l) => l.state === 'reached')
+  const modelLimits = limitsForModel(limits ?? [], limitModel)
+  const heldLimit = holdingLimit(limits ?? [], limitModel, now)
+  const reached = heldLimit?.reached ? heldLimit.limit : undefined
   // Between turns, a used-up plan suggests an agent with room; picking it waits for the message.
-  const clock = useNow()
+  const clock = now
   const quota = agent && !pending && !mustSwitch ? planQuota(agent, clock, modelLimits) : null
   const fallback = useFallback(hostId, session.agentId, quota?.kind === 'out', clock)
   const [keptQuota, setKeptQuota] = useState(false)
@@ -696,7 +708,7 @@ export function Composer({
   const handoffToBot = (): boolean => {
     if (isBotMain) return false
     const raw = box.editor.current?.text() ?? box.source.text
-    const parsed = parseLeadingBotMention(raw)
+    const parsed = parseLeadingBotMention(serializeComposerQuotes(raw, draftQuotes(sessionId)))
     if (!parsed || !parsed.body) return false
     const target = botByHandle(useBotsStore.getState().byId, parsed.handle)
     if (!target) return false
@@ -710,7 +722,7 @@ export function Composer({
         ...(session.title ? { contextSummary: session.title } : {}),
       })
       .then(() => {
-        toast(t('bots:handoff.sent', { name: target.name, handle: target.handle }), undefined, {
+        toast(tBots('handoff.sent', { name: target.name, handle: target.handle }), undefined, {
           tone: 'success',
         })
       })
@@ -755,11 +767,12 @@ export function Composer({
   // The comments stay in the composer until the message is sent, and with it when it fails.
   const takeContent = () => {
     const taken = box.take()
+    const expandedPrompt = serializeComposerQuotes(taken.prompt, taken.quotes)
     const comments = commentsOf(sessionId)
     keepComments(sessionId)
-    const withBrowser = formatBrowserAnnotationsPrompt(taken.prompt, taken.browserAnnotations)
+    const withBrowser = formatBrowserAnnotationsPrompt(expandedPrompt, taken.browserAnnotations)
     const withArtifacts = formatAttachedArtifactsPrompt(withBrowser, taken.artifacts)
-    const sent = selection && taken.prompt.trim() ? selection : null
+    const sent = selection && expandedPrompt.trim() ? selection : null
     const prompt = sent ? selectionPrompt(withArtifacts, sent) : withArtifacts
     if (sent) setPaneSelection(null)
     // Huli: the comments on diff lines and page elements go after it, with their screenshots
@@ -781,10 +794,10 @@ export function Composer({
     const first = comments[0]?.comment ?? notes[0]?.text ?? pageNotes[0]?.comment ?? ''
     // How the message reads in the queue: the count, then the text or else the first comment.
     const summary =
-      count > 0 && (taken.prompt.trim() || first.trim())
+      count > 0 && (expandedPrompt.trim() || first.trim())
         ? {
             count,
-            text: (taken.prompt.trim() || first.trim()).slice(0, QUEUED_COMMENTS_TEXT),
+            text: (expandedPrompt.trim() || first.trim()).slice(0, QUEUED_COMMENTS_TEXT),
           }
         : null
     const content: UserContent[] = [
@@ -852,12 +865,14 @@ export function Composer({
     useSuggestionsStore.getState().stopEditing(sessionId)
     const releaseSuggestion = suppressSuggestion(sessionId)
     const options = Object.keys(now.values).length > 0 ? { options: now.values } : {}
+    const language = i18n.language || undefined
     host('sessions.switchAgent', {
       sessionId,
       agentId: now.agentId,
       content,
       ...options,
       ...(now.summarize ? { summarize: true } : {}),
+      ...(language ? { language } : {}),
     })
       .then(() => {
         releaseSuggestion(false)
@@ -881,10 +896,12 @@ export function Composer({
     setDelegating(true)
     useSuggestionsStore.getState().stopEditing(sessionId)
     const releaseSuggestion = suppressSuggestion(sessionId)
+    const language = i18n.language || undefined
     host('sessions.delegate', {
       sessionId,
       agentId: target.agentId,
       content,
+      ...(language ? { language } : {}),
     })
       .then((child) => {
         releaseSuggestion(false)
@@ -927,7 +944,13 @@ export function Composer({
     useSuggestionsStore.getState().stopEditing(sessionId)
     const unshow = shown ? showSending(sessionId, content) : null
     const releaseSuggestion = shown ? null : suppressSuggestion(sessionId)
-    host('sessions.queue', { sessionId, content, ...(summary ? { comments: summary } : {}) })
+    const language = i18n.language || undefined
+    host('sessions.queue', {
+      sessionId,
+      content,
+      ...(summary ? { comments: summary } : {}),
+      ...(language ? { language } : {}),
+    })
       .then(({ itemId }) => {
         removeComments(sessionId, commentIds)
         dropSentNotes(noteIds)
@@ -979,16 +1002,27 @@ export function Composer({
 
   // A step asked for and not yet reported, so quick presses keep stepping from it.
   const stepped = useRef<Record<string, { from: string | undefined; to: string }>>({})
+  const effortReported =
+    effort?.pending?.value ?? (effort?.value === undefined ? undefined : String(effort.value))
+  useEffect(() => {
+    if (!effort) return
+    const asked = stepped.current[effort.id]
+    if (asked && asked.from !== effortReported) delete stepped.current[effort.id]
+  }, [effort, effortReported])
   // Shift+Tab steps through the permission modes and Alt+E through the effort levels.
   const cycle = (category: 'mode' | 'thought_level') => {
+    if (category === 'mode') {
+      if (!mode) return false
+      return modeControl.onApprovalCycle ? modeControl.onApprovalCycle() : true
+    }
     const option = config.find((o) => o.category === category && o.type === 'select')
     if (!option?.choices?.length) return false
     const reported =
       option.pending?.value ?? (option.value === undefined ? undefined : String(option.value))
     const asked = stepped.current[option.id]
     const current = asked && asked.from === reported ? asked.to : reported
-    const levels = category === 'mode' ? null : dialStops(option as SelectOption, current)
-    const next = levels ? nextChoice(levels.stops, levels.shown) : nextMode(option.choices, current)
+    const levels = dialStops(option as SelectOption, current)
+    const next = nextChoice(levels.stops, levels.shown)
     if (next === undefined || next === current) return true
     stepped.current[option.id] = { from: reported, to: next }
     if (pending) {
@@ -1111,6 +1145,13 @@ export function Composer({
     else if (now.holds) blockedEnter.enter()
   }
 
+  // The idle line, which the agent's guess at the next message takes the place of.
+  const botName = isBotMain
+    ? ((session.bot ? botsById[session.bot.botId]?.name : undefined) ?? session.bot?.botName ?? '')
+    : ''
+  const idleLine = isBotMain
+    ? tBots('page.placeholder', { name: botName })
+    : t('prompt.placeholder.ask')
   const placeholder = starting
     ? t('prompt.placeholder.starting', { agent: agentName })
     : activeDelegate && delegateName
@@ -1147,7 +1188,7 @@ export function Composer({
                     )
                   : taskRunning
                     ? t('prompt.placeholder.taskRunning')
-                    : t('prompt.placeholder.ask')
+                    : idleLine
 
   const cache = cacheExpiry(session, agent?.account ?? null)
   const timed = cache?.expiresAt != null ? cache : null
@@ -1247,8 +1288,21 @@ export function Composer({
     <div
       ref={root}
       data-composer=""
+      data-composer-session={sessionId}
       className="kettu-composer"
       data-starting={starting || undefined}
+      onDragOver={(event) => {
+        if (!event.dataTransfer.types.includes('application/x-kettu-board-ref')) return
+        event.preventDefault()
+        event.dataTransfer.dropEffect = 'copy'
+      }}
+      onDrop={(event) => {
+        const ref = event.dataTransfer.getData('application/x-kettu-board-ref')
+        if (!ref) return
+        event.preventDefault()
+        event.stopPropagation()
+        emitAppEvent({ kind: 'insert-at-caret', sessionId, text: ref })
+      }}
       data-editing-workflow={editingSuggestion ? '' : undefined}
     >
       <AnimatePresence initial={false}>
@@ -1433,7 +1487,7 @@ export function Composer({
                       status={mentionedBot.status}
                     />
                     <span className="min-w-0 truncate">
-                      {t('bots:handoff.banner', {
+                      {tBots('handoff.banner', {
                         name: mentionedBot.name,
                         handle: mentionedBot.handle,
                       })}
@@ -1453,7 +1507,6 @@ export function Composer({
         start={
           !starting && (
             <>
-              {isBotMain && mainBot && <BotProjectsChip bot={mainBot} />}
               {leftOthers.map((o) => (
                 <OptionMenu key={o.id} option={o} onSelect={set} />
               ))}
@@ -1511,6 +1564,7 @@ export function Composer({
           discardRecording: t('controls.discardRecording'),
           useRecording: t('controls.useRecording'),
         }}
+        top={top}
         foot={
           <>
             <AnimatePresence initial={false}>
@@ -1528,30 +1582,36 @@ export function Composer({
             </AnimatePresence>
             <div className="ui-as-composer__tray kettu-tray">
               <TrayStyles />
-              {!isBotMain && (
+              {!hideTrayPlace && (
                 <span className="kettu-tray__group">
                   <SessionPlace sessionId={sessionId} projectPath={session.projectPath} />
-                  <BranchTrayLink projectPath={folder} sessionId={sessionId} />
-                  <FolderBranchLinks projectPath={session.projectPath} sessionId={sessionId} />
-                  {!pending && !mustSwitch && (
-                    <ProfileChip
-                      agentId={session.agentId}
-                      hostId={hostId}
-                      value={profileId}
-                      onChange={chooseProfile}
-                      disabledHint={profileHint}
-                      triggerRef={profileTrigger}
-                    />
-                  )}
-                  {!pending && !mustSwitch && sandboxShown && (
-                    <SandboxChip
-                      agentId={session.agentId}
-                      hostId={hostId}
-                      value={sandboxChoice ?? SANDBOX_OFF}
-                      folder={folder}
-                      onChange={chooseSandbox}
-                      disabledHint={sandboxHint}
-                    />
+                  {isBotMain ? (
+                    <BotLevelLink />
+                  ) : (
+                    <>
+                      <BranchTrayLink projectPath={folder} sessionId={sessionId} />
+                      <FolderBranchLinks projectPath={session.projectPath} sessionId={sessionId} />
+                      {!pending && !mustSwitch && (
+                        <ProfileChip
+                          agentId={session.agentId}
+                          hostId={hostId}
+                          value={profileId}
+                          onChange={chooseProfile}
+                          disabledHint={profileHint}
+                          triggerRef={profileTrigger}
+                        />
+                      )}
+                      {!pending && !mustSwitch && sandboxShown && (
+                        <SandboxChip
+                          agentId={session.agentId}
+                          hostId={hostId}
+                          value={sandboxChoice ?? SANDBOX_OFF}
+                          folder={folder}
+                          onChange={chooseSandbox}
+                          disabledHint={sandboxHint}
+                        />
+                      )}
+                    </>
                   )}
                 </span>
               )}
@@ -1562,7 +1622,7 @@ export function Composer({
               )}
               <span
                 className={
-                  isBotMain
+                  hideTrayPlace
                     ? 'kettu-tray__group kettu-tray__group--end ml-auto'
                     : 'kettu-tray__group kettu-tray__group--end'
                 }

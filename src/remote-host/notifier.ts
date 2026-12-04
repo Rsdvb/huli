@@ -325,6 +325,8 @@ export class Notifier {
   private order: string[] = []
   /** Per subject, what a device may still need to hear: a request that waits or a recent turn not seen. */
   private readonly open = new Map<string, OpenAttention>()
+  /** Per session, the requests it notified of that may still wait, by id, the oldest first. */
+  private readonly openRequests = new Map<string, Map<string, OpenAttention>>()
   /** Per device, what its notification of each subject is about. */
   private readonly told = new Map<string, Map<string, Told>>()
   /** Per device and subject, the notification waiting to merge with a newer one. */
@@ -369,6 +371,12 @@ export class Notifier {
     this.pruneStaleOpen(now)
     if (!ofAgent(attention.kind)) this.open.set(subject, { attention, at: now })
     if (attention.kind === 'permission') {
+      if (attention.requestId) {
+        const byReq = this.openRequests.get(subject) ?? new Map<string, OpenAttention>()
+        byReq.delete(attention.requestId)
+        byReq.set(attention.requestId, { attention, at: now })
+        this.openRequests.set(subject, byReq)
+      }
       this.order = [...this.order.filter((id) => id !== subject), subject]
     }
     for (const device of this.options.devices()) this.consider(device, subject, attention, now)
@@ -383,9 +391,25 @@ export class Notifier {
         .map(([sessionId, ids]) => [sessionId, new Set(ids)]),
     )
     this.order = this.order.filter((sessionId) => this.waiting.has(sessionId))
+    for (const [sessionId, byReq] of this.openRequests) {
+      const liveIds = this.waiting.get(sessionId)
+      if (!liveIds) {
+        this.openRequests.delete(sessionId)
+        continue
+      }
+      for (const reqId of byReq.keys()) {
+        if (!liveIds.has(reqId)) byReq.delete(reqId)
+      }
+      if (byReq.size === 0) this.openRequests.delete(sessionId)
+    }
     for (const [subject, entry] of this.open) {
       if (entry.attention.kind === 'permission' && !this.stillWaiting(entry.attention)) {
-        this.open.delete(subject)
+        const remaining = this.latestOpenRequest(subject)
+        if (remaining) {
+          this.open.set(subject, remaining)
+        } else {
+          this.open.delete(subject)
+        }
       }
     }
     for (const [key, queued] of this.queued) {
@@ -434,7 +458,9 @@ export class Notifier {
     this.pruneStaleOpen(now)
     for (const [subject, entry] of this.open) {
       if (entry.attention.kind === 'permission' && !this.stillWaiting(entry.attention)) {
-        this.open.delete(subject)
+        const remaining = this.latestOpenRequest(subject)
+        if (remaining) this.open.set(subject, remaining)
+        else this.open.delete(subject)
       }
     }
     for (const device of this.options.devices()) {
@@ -675,6 +701,17 @@ export class Notifier {
     if (ofAgent(attention.kind)) return true
     if (attention.kind === 'permission') return this.stillWaiting(attention)
     return this.open.get(subject)?.attention === attention
+  }
+
+  /** The latest request of the session that still waits, of those it notified of; none when none. */
+  private latestOpenRequest(sessionId: string): OpenAttention | undefined {
+    const byReq = this.openRequests.get(sessionId)
+    if (!byReq) return undefined
+    let latest: OpenAttention | undefined
+    for (const entry of byReq.values()) {
+      if (this.stillWaiting(entry.attention)) latest = entry
+    }
+    return latest
   }
 
   private stillWaiting(attention: Attention): boolean {

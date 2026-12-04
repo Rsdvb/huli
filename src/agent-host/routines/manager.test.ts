@@ -9,7 +9,7 @@ import { routinesFile, type JsonFile, type RoutinesFile } from '../storage'
 import type { ThreadStore } from '../threads/store'
 import type { RoutineCallName, RoutineCalls, RoutineRunStats } from './calls'
 import type { RoutineSessions, RunTurnResult } from './hooks'
-import { RoutinesManager } from './manager'
+import { RoutinesManager, type RoutineBotBridge } from './manager'
 
 const ID = 'r-0123456789ab'
 const NOW = Date.UTC(2026, 10, 25, 12)
@@ -135,7 +135,15 @@ class FakeRuns {
   }
 }
 
-function setup(overrides?: { file?: JsonFile<RoutinesFile>; initialRoutines?: Routine[] }) {
+function setup(overrides?: {
+  file?: JsonFile<RoutinesFile>
+  initialRoutines?: Routine[]
+  bots?: RoutineBotBridge
+  sessionSummary?: (
+    params: Parameters<RoutineSessions['createRun']>[0],
+    id: string,
+  ) => SessionSummary
+}) {
   const store = new FakeRuns()
   const saved: RoutinesFile[] = []
   const file =
@@ -161,14 +169,18 @@ function setup(overrides?: { file?: JsonFile<RoutinesFile>; initialRoutines?: Ro
   let creating: Promise<void> = Promise.resolve()
   let now = NOW
   let timer: (() => void) | null = null
+  const createdRuns: Parameters<RoutineSessions['createRun']>[0][] = []
   const sessions: RoutineSessions = {
     // A session starts after its folder is resolved, as the sessions manager starts one.
     createRun: async (params) => {
+      createdRuns.push(params)
       await creating
       const id = `s-${live.size + 1}`
       live.add(id)
       manager.hooks.sessionCreated(id, params.routine)
-      return { id } as SessionSummary
+      return overrides?.sessionSummary
+        ? overrides.sessionSummary(params, id)
+        : ({ id, branch: null } as SessionSummary)
     },
     continueRun: async () => {},
     cancel: async () => {},
@@ -193,6 +205,7 @@ function setup(overrides?: { file?: JsonFile<RoutinesFile>; initialRoutines?: Ro
       name: () => 'Claude Code',
       statuses: () => [],
     },
+    ...(overrides?.bots ? { bots: overrides.bots } : {}),
     log: () => {},
     events: {
       changed: (view) => {
@@ -265,6 +278,7 @@ function setup(overrides?: { file?: JsonFile<RoutinesFile>; initialRoutines?: Ro
     attention,
     live,
     deletedWith,
+    createdRuns,
     holdProject,
     holdCreate,
     advance,
@@ -525,5 +539,157 @@ describe('RoutinesManager', () => {
     expect(createdWithBot.botId).toBe('bot-3')
     const savedBot = h.saved.at(-1)?.routines.find((r) => r.id === createdWithBot.id)
     expect(savedBot?.botId).toBe('bot-3')
+  })
+
+  it('persists permissionMode and allowSubsessions, and forces null permissionMode when bound to a Bot (#2885)', async () => {
+    const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-routines-perm-'))
+    try {
+      const file1 = routinesFile(dir, () => {})
+      const h1 = setup({ file: file1 })
+      await h1.manager.load()
+
+      const standalone = await h1.manager.create({
+        name: 'Unattended full access',
+        prompt: 'Run nightly migration',
+        agentId: 'claude-code',
+        projectPath: '/p',
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+        scope: { level: 'commands', web: false },
+        permissionMode: 'full-access',
+        allowSubsessions: true,
+        timeLimitMinutes: 60,
+        keptRunSessions: 100,
+        onLimit: 'wait',
+      })
+      expect(standalone.permissionMode).toBe('full-access')
+      expect(standalone.allowSubsessions).toBe(true)
+
+      const botBound = await h1.manager.create({
+        name: 'Bot-bound routine',
+        prompt: 'Check PRs',
+        agentId: 'claude-code',
+        projectPath: '/p',
+        options: [],
+        trigger: { kind: 'schedule', schedule: { kind: 'weekly', days: [1], time: '09:00' } },
+        scope: { level: 'edit', web: false },
+        permissionMode: 'full-access',
+        allowSubsessions: true,
+        botId: 'bot-1',
+        timeLimitMinutes: 60,
+        keptRunSessions: 100,
+        onLimit: 'wait',
+      })
+      await file1.flush()
+
+      // Reload from disk to confirm persistence.
+      const file2 = routinesFile(dir, () => {})
+      const h2 = setup({ file: file2 })
+      await h2.manager.load()
+      const reloaded = (await h2.manager.list()).routines
+      expect(reloaded.find((r) => r.id === standalone.id)).toMatchObject({
+        permissionMode: 'full-access',
+        allowSubsessions: true,
+      })
+
+      // Running standalone routine passes permissionMode='full-access' & allowSubsessions=true.
+      await h2.manager.runNow(standalone.id)
+      await settle()
+      expect(h2.createdRuns[0]).toMatchObject({
+        permissionMode: 'full-access',
+        allowSubsessions: true,
+      })
+
+      // Running Bot-bound routine MUST strip permissionMode down to null/undefined so Bot scope holds.
+      await h2.manager.runNow(botBound.id)
+      await settle()
+      expect(h2.createdRuns[1]?.permissionMode ?? null).toBeNull()
+      expect(h2.createdRuns[1]?.allowSubsessions).toBe(true)
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('forwards Bot routine worktree decision to createRun and records worktree branch in Bot ledger (#3902)', async () => {
+    const recorded: Parameters<RoutineBotBridge['recordRun']>[0][] = []
+    const writeRoutine: Routine = {
+      ...ROUTINE,
+      id: 'r-bot-write',
+      name: 'Nightly lint fix',
+      botId: 'bot-1',
+      scope: { level: 'edit', web: false },
+    }
+    const readRoutine: Routine = {
+      ...ROUTINE,
+      id: 'r-bot-read',
+      name: 'Morning audit',
+      botId: 'bot-1',
+      scope: { level: 'read', web: false },
+    }
+    const bots: RoutineBotBridge = {
+      prepareRun: async (_botId, routine) => ({
+        ok: true,
+        scope: routine.scope,
+        prompt: routine.prompt,
+        agentId: routine.agentId,
+        worktree: routine.scope.level !== 'read',
+        bot: {
+          botId: 'bot-1',
+          role: 'work',
+          requestId: `req-${routine.id}`,
+          homeHostId: null,
+          botName: 'Dev',
+          botHandle: 'dev',
+          sourceKind: 'routine',
+        },
+      }),
+      recordRun: async (params) => {
+        recorded.push(params)
+      },
+      notifyRunEnded: async () => {},
+    }
+    const h = setup({
+      initialRoutines: [writeRoutine, readRoutine],
+      bots,
+      sessionSummary: (params, id) =>
+        ({
+          id,
+          branch: params.worktree ? 'kettu/nightly-lint-fix' : null,
+          ...(params.worktree
+            ? {
+                worktree: {
+                  path: '/p-worktrees/kettu-nightly-lint-fix',
+                  branch: 'kettu/nightly-lint-fix',
+                  base: 'main',
+                  baseOid: 'a'.repeat(40),
+                  state: 'ready',
+                },
+              }
+            : {}),
+        }) as SessionSummary,
+    })
+    await h.manager.load()
+
+    await h.manager.runNow(writeRoutine.id)
+    await settle()
+    expect(h.createdRuns[0]).toMatchObject({
+      worktree: true,
+      worktreeText: 'Nightly lint fix',
+    })
+    expect(recorded[0]).toMatchObject({
+      worktree: true,
+      branch: 'kettu/nightly-lint-fix',
+    })
+
+    await h.manager.runNow(readRoutine.id)
+    await settle()
+    expect(h.createdRuns[1]).toMatchObject({
+      worktree: false,
+      worktreeText: 'Morning audit',
+    })
+    expect(recorded[1]).toMatchObject({
+      worktree: false,
+      branch: null,
+    })
   })
 })

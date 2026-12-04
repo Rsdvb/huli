@@ -36,6 +36,7 @@ export type ProjectMenuItem =
   | 'newSession'
   | 'edit'
   | 'pin'
+  | 'sortBy'
   | 'importSessions'
   | 'openInTerminal'
   | 'startAgent'
@@ -60,6 +61,8 @@ export interface ProjectMenuContext {
   worktreeSettings: boolean
   /** Whether the project's host supports pinning projects. */
   canPin: boolean
+  /** Whether the project's host supports per-project session sorting. */
+  canSort?: boolean
   /** Whether the project's host supports archiving projects. */
   canArchive: boolean
   /** Whether the project's folder is missing on disk. */
@@ -84,6 +87,7 @@ export interface ProjectMenuContext {
 export function projectMenuGroups(ctx: ProjectMenuContext): ProjectMenuItem[][] {
   const groups: ProjectMenuItem[][] = [
     ['newSession', 'edit', ...(ctx.canPin ? (['pin'] as const) : [])],
+    ...(ctx.canSort ? [['sortBy' as const]] : []),
     [
       'importSessions',
       ...(ctx.terminal ? (['openInTerminal'] as const) : []),
@@ -124,6 +128,7 @@ export function isProjectMenuItemDisabled(
       return ctx.gone || ctx.away
     case 'edit':
     case 'pin':
+    case 'sortBy':
     case 'showArchived':
     case 'showBin':
     case 'archive':
@@ -132,13 +137,15 @@ export function isProjectMenuItemDisabled(
   }
 }
 
-export type NoProjectMenuItem = 'newSession' | 'pin' | 'showArchived' | 'showBin'
+export type NoProjectMenuItem = 'newSession' | 'pin' | 'sortBy' | 'showArchived' | 'showBin'
 
 export interface NoProjectMenuContext {
-  /** Scratch sessions start on this computer only. */
+  /** True when the No project group belongs to this computer. */
   local: boolean
   /** Whether the host supports pinning the No project group. */
   canPin: boolean
+  /** Whether the host supports sorting sessions inside the No project group. */
+  canSort?: boolean
   /** Whether the remote host is offline / unreachable. */
   away: boolean
   /** Huli: this computer's recycle bin, which Settings shows. */
@@ -148,7 +155,8 @@ export interface NoProjectMenuContext {
 /** The groups a No project row's menu shows, with no empty groups. */
 export function noProjectMenuGroups(ctx: NoProjectMenuContext): NoProjectMenuItem[][] {
   const groups: NoProjectMenuItem[][] = [
-    [...(ctx.local ? (['newSession'] as const) : []), ...(ctx.canPin ? (['pin'] as const) : [])],
+    ['newSession', ...(ctx.canPin ? (['pin'] as const) : [])],
+    ...(ctx.canSort ? [['sortBy' as const]] : []),
     ['showArchived', ...(ctx.bin ? (['showBin'] as const) : [])],
   ]
   return groups.filter((group) => group.length > 0)
@@ -161,8 +169,8 @@ export function isNoProjectMenuItemDisabled(
 ): boolean {
   switch (item) {
     case 'newSession':
-      return false
     case 'pin':
+    case 'sortBy':
     case 'showArchived':
     case 'showBin':
       return ctx.away

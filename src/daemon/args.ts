@@ -3,7 +3,15 @@
 import { parseArgs } from 'node:util'
 import type { LogLevel } from '@shared/log/process-log'
 import { parseAddress, parsePort } from '@shared/remote/address'
+import {
+  parseIdentityFile,
+  parseSshPort,
+  parseSshTarget,
+  type SshAddress,
+} from '@shared/remote/hosts'
+import { normalizeShortPairingCode, parsePairingLink } from '@shared/remote/pairing'
 import type { DirectAddress } from '@shared/remote/protocol'
+import { isRelayHostId } from '@shared/remote/relay'
 import type { ReportExtra, ReportRangeName } from '@shared/report'
 import { ADDRESS_PROBLEM, PORT_PROBLEM } from './control'
 import { LOG_LEVELS } from './logs'
@@ -18,11 +26,20 @@ export type Command =
   | { kind: 'status' }
   | { kind: 'devices' }
   | { kind: 'devices-remove'; id: string }
-  /** A device of the account that asks to be added: shown, added, under `name` if given, or not. */
-  | { kind: 'requests' }
+  /** 本 daemon 已配对出向主机管理（列出、同账号发现、链接添加、发现配对、SSH 添加与移除）。 */
+  | { kind: 'hosts' }
+  | { kind: 'hosts-discover' }
+  | { kind: 'hosts-add'; link: string }
+  | { kind: 'hosts-add-code'; code: string }
+  | { kind: 'hosts-pair'; relayId: string; reverse: boolean }
+  | { kind: 'hosts-ssh'; address: SshAddress }
+  | { kind: 'hosts-remove'; id: string }
+  /** A device of the account that asks to be added: shown, watched live, added, or turned down. */
+  | { kind: 'requests'; watch: boolean }
   | { kind: 'requests-add'; name: string | null }
   | { kind: 'requests-reject' }
-  | { kind: 'pair' }
+  /** `noQr`: omit the terminal QR code and print the short code and link only (`--link` / `--no-qr`). */
+  | { kind: 'pair'; noQr: boolean }
   | { kind: 'direct' }
   /** `yes`: change it without asking. */
   | { kind: 'direct-port'; port: number; yes: boolean }
@@ -39,9 +56,10 @@ export type Command =
   | { kind: 'update' }
   /**
    * Signs in with a device code confirmed in a browser; with `username` and `passwordFile`
-   * (`-` for standard input), Huli: confirms it itself with the account's password.
+   * (`-` for standard input), Huli: confirms it itself with the account's password. `noQr`: omit
+   * the terminal QR code and print the URL and user code only (`--no-qr`).
    */
-  | { kind: 'login'; username: string | null; passwordFile: string | null }
+  | { kind: 'login'; username: string | null; passwordFile: string | null; noQr: boolean }
   | { kind: 'logout' }
   /** `request`: the JSON the desktop app sends, or null for none. */
   | { kind: 'ssh-setup'; request: string | null }
@@ -91,8 +109,14 @@ Commands:
   status                       Say whether the daemon is running, with its details
   devices                      List the devices paired with this computer
   devices remove <id>          Remove a paired device and close its sessions
-  pair                         Add a device: show a code to scan, then confirm the device
-  requests                     Show the device of your Kettu account that asks to be added
+  hosts                        List the remote hosts this computer connects to
+  hosts discover               List online hosts of your Kettu account you can pair with
+  hosts add <link|code>        Pair with a remote host using a pairing link or 8-character code
+  hosts pair <relay-id>        Pair with a discovered host of your Kettu account
+  hosts ssh <user@host[:port]> Add a remote machine over SSH
+  hosts remove <id>            Remove a paired remote host and disconnect it
+  pair [--link]                Add a device: QR code, 8-character code, link, or live account approval
+  requests [--watch]           Show or interactively watch account pairing requests
   requests add [<name>]        Add it, under another name if given, once the codes match
   requests reject              Turn it down
   direct                       Show the port and the addresses devices connect to directly
@@ -112,7 +136,7 @@ Commands:
   service install              Run the daemon as a service that starts with the computer
   service uninstall            Stop the service and remove it
   update                       Update to the latest release, and the service with it
-  login                        Sign in to a Kettu account, confirmed in a browser on any device
+  login [--no-qr]              Sign in to a Kettu account, confirmed in a browser on any device
   logout                       Sign out of the Kettu account
   report                       Save a problem report: the logs and settings, in a zip, and
                                submit it to Kettu when signed in, for an id to put in an issue
@@ -132,6 +156,12 @@ Options:
                                inspectors on 127.0.0.1 for that run only. They have no password,
                                so any program on this computer can run code in the daemon
   -y, --yes                    Change the port without asking
+  --link                       kettu pair: omit the terminal QR code (print short code and link only)
+  --no-qr                      kettu pair / kettu login: omit the terminal QR code
+  -w, --watch                  kettu requests: stay open and approve incoming requests interactively
+  --reverse                    kettu hosts pair: also let the remote host connect back here
+  -p, --port <port>            kettu hosts ssh: SSH server port
+  -i, --identity <file>        kettu hosts ssh: absolute path to an SSH private key file
   -m, --message <text>         kettu report: what happened; asked for when left out
   --range <range>              kettu report: the time the logs cover: hour (the default),
                                today or 2d
@@ -164,7 +194,7 @@ Environment:
   KITE_DEMO                    1 runs the review demo computer (Huli; see its README)
 
 Write an IPv6 address in brackets, as [fd00::1]:4567.
-kettu status and the devices, requests, pair, direct, terminal, relay and verbose commands exit
+kettu status and the devices, hosts, requests, pair, direct, terminal, relay and verbose commands exit
 with 3 when the daemon is not running. kettu direct exits with 1 when direct connections cannot
 listen. kettu report without a running daemon saves the logs and settings alone.
 `
@@ -173,6 +203,12 @@ const OPTIONS = {
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean' },
   yes: { type: 'boolean', short: 'y' },
+  link: { type: 'boolean' },
+  'no-qr': { type: 'boolean' },
+  watch: { type: 'boolean', short: 'w' },
+  reverse: { type: 'boolean' },
+  port: { type: 'string', short: 'p' },
+  identity: { type: 'string', short: 'i' },
   debug: { type: 'boolean' },
   message: { type: 'string', short: 'm' },
   range: { type: 'string' },
@@ -200,6 +236,11 @@ const OPTION_COMMAND: Partial<Record<OptionName, Command['kind'] | Command['kind
   png: ['demo-code', 'demo-rotate'],
   forget: 'demo-rotate',
   yes: 'direct-port',
+  link: 'pair',
+  watch: 'requests',
+  reverse: 'hosts-pair',
+  port: 'hosts-ssh',
+  identity: 'hosts-ssh',
   message: 'report',
   range: 'report',
   with: 'report',
@@ -267,6 +308,14 @@ export function parseCommand(argv: readonly string[]): Command {
   const debug = given.has('debug')
   if (command.kind === 'run' || command.kind === 'restart') return { ...command, debug }
   if (debug) return { kind: 'usage', message: "'--debug' is only for kettu run and kettu restart" }
+  const noQr = given.has('no-qr')
+  if (command.kind === 'pair') return { ...command, noQr: noQr || given.has('link') }
+  if (noQr && command.kind !== 'login') {
+    return { kind: 'usage', message: "'--no-qr' is only for kettu pair and kettu login" }
+  }
+  if (command.kind === 'requests') return { ...command, watch: given.has('watch') }
+  if (command.kind === 'hosts-pair') return { ...command, reverse: given.has('reverse') }
+  if (command.kind === 'hosts-ssh') return hostsSshCommand(command.address, given)
   if (command.kind === 'report') return reportCommand(given)
   if (command.kind === 'logs') return logsCommand(given)
   const value = (name: OptionName): string | null => given.get(name)?.value ?? null
@@ -276,7 +325,7 @@ export function parseCommand(argv: readonly string[]): Command {
     if ((username === null) !== (passwordFile === null)) {
       return { kind: 'usage', message: "'--username' and '--password-file' go together" }
     }
-    return { kind: 'login', username, passwordFile }
+    return { kind: 'login', username, passwordFile, noQr }
   }
   if (command.kind === 'demo-code') return { kind: 'demo-code', png: value('png') }
   if (command.kind === 'demo-rotate') {
@@ -291,7 +340,46 @@ export function parseCommand(argv: readonly string[]): Command {
 }
 
 function commandName(kind: Command['kind']): string {
-  return kind === 'direct-port' ? 'direct port' : kind.replace(/^demo-/, 'demo ')
+  if (kind === 'direct-port') return 'direct port'
+  if (kind === 'hosts-pair') return 'hosts pair'
+  if (kind === 'hosts-ssh') return 'hosts ssh'
+  return kind.replace(/^demo-/, 'demo ')
+}
+
+/** 合并 `kettu hosts ssh` 的可选 --port 与 --identity 参数并校验合法性。 */
+function hostsSshCommand(base: SshAddress, given: Given): Command {
+  const portText = given.get('port')?.value
+  let sshPort = base.sshPort
+  if (portText !== undefined) {
+    if (sshPort !== undefined) {
+      return {
+        kind: 'usage',
+        message: 'Specify the SSH port once, either in target:port or --port',
+      }
+    }
+    const parsed = /^\d+$/.test(portText) ? parseSshPort(Number(portText)) : null
+    if (parsed === null) {
+      return { kind: 'usage', message: 'SSH port must be a number from 1 to 65535' }
+    }
+    sshPort = parsed
+  }
+  const identityText = given.get('identity')?.value
+  let identityFile = base.identityFile
+  if (identityText !== undefined) {
+    const parsed = parseIdentityFile(identityText)
+    if (parsed === null) {
+      return { kind: 'usage', message: '--identity must be an absolute path to a key file' }
+    }
+    identityFile = parsed
+  }
+  return {
+    kind: 'hosts-ssh',
+    address: {
+      target: base.target,
+      ...(sshPort !== undefined ? { sshPort } : {}),
+      ...(identityFile !== undefined ? { identityFile } : {}),
+    },
+  }
 }
 
 function reportCommand(given: Given): Command {
@@ -366,7 +454,7 @@ function parseWords(words: string[], yes: boolean): Command {
     case 'update':
       return extra(0) ?? { kind: 'update' }
     case 'login':
-      return extra(0) ?? { kind: 'login', username: null, passwordFile: null }
+      return extra(0) ?? { kind: 'login', username: null, passwordFile: null, noQr: false }
     // Huli: the review demo computer's own commands; their options are read once known.
     case 'demo':
       if (rest[0] === 'code') return extra(1) ?? { kind: 'demo-code', png: null }
@@ -380,7 +468,7 @@ function parseWords(words: string[], yes: boolean): Command {
     case 'logout':
       return extra(0) ?? { kind: 'logout' }
     case 'pair':
-      return extra(0) ?? { kind: 'pair' }
+      return extra(0) ?? { kind: 'pair', noQr: false }
     case 'ssh-setup':
       return extra(1) ?? { kind: 'ssh-setup', request: rest[0] ?? null }
     // Their options are read once the command is known.
@@ -423,8 +511,10 @@ function parseWords(words: string[], yes: boolean): Command {
       }
       if (rest.length < 2) return { kind: 'usage', message: "Name the device's id to remove" }
       return extra(2) ?? { kind: 'devices-remove', id: rest[1]! }
+    case 'hosts':
+      return parseHosts(rest)
     case 'requests':
-      if (rest.length === 0) return { kind: 'requests' }
+      if (rest.length === 0) return { kind: 'requests', watch: false }
       if (rest[0] === 'reject') return extra(1) ?? { kind: 'requests-reject' }
       if (rest[0] !== 'add') {
         return { kind: 'usage', message: `Unknown requests command ${quote(rest[0]!)}` }
@@ -507,4 +597,69 @@ function parseDirect(rest: string[], yes: boolean): Command {
   const address = parseAddress(value)
   if (!address) return { kind: 'usage', message: ADDRESS_PROBLEM }
   return { kind: action === 'add' ? 'direct-add' : 'direct-remove', address }
+}
+
+/** 解析 `kettu hosts` 子命令：`discover`、`add`、`pair`、`ssh`、`remove`。 */
+function parseHosts(rest: string[]): Command {
+  const [action, value, extra] = rest
+  if (action === undefined) return { kind: 'hosts' }
+  if (action === 'discover') {
+    return value !== undefined
+      ? { kind: 'usage', message: `Unexpected argument ${quote(value)}` }
+      : { kind: 'hosts-discover' }
+  }
+  if (action === 'add') {
+    if (value === undefined) {
+      return { kind: 'usage', message: 'Name the pairing link or 8-character code to add' }
+    }
+    if (extra !== undefined)
+      return { kind: 'usage', message: `Unexpected argument ${quote(extra)}` }
+    const trimmed = value.trim()
+    if (parsePairingLink(trimmed)) {
+      return { kind: 'hosts-add', link: trimmed }
+    }
+    const shortCode = normalizeShortPairingCode(trimmed)
+    if (shortCode) {
+      return { kind: 'hosts-add-code', code: shortCode }
+    }
+    return { kind: 'usage', message: 'That is not a valid Kettu pairing link or 8-character code' }
+  }
+  if (action === 'pair') {
+    if (value === undefined) return { kind: 'usage', message: "Name the host's relay id to pair" }
+    if (extra !== undefined)
+      return { kind: 'usage', message: `Unexpected argument ${quote(extra)}` }
+    if (!isRelayHostId(value)) {
+      return { kind: 'usage', message: 'That is not a valid relay host id' }
+    }
+    return { kind: 'hosts-pair', relayId: value, reverse: false }
+  }
+  if (action === 'ssh') {
+    if (value === undefined) return { kind: 'usage', message: 'Name the SSH target, as user@host' }
+    if (extra !== undefined)
+      return { kind: 'usage', message: `Unexpected argument ${quote(extra)}` }
+    // 支持 `user@host:2222` 写法，自动拆分非 IPv6 目标尾部端口。
+    let rawTarget = value
+    let sshPort: number | undefined
+    const colon = value.lastIndexOf(':')
+    if (colon > 0 && value.indexOf(':') === colon && /^\d+$/.test(value.slice(colon + 1))) {
+      const parsedPort = parseSshPort(Number(value.slice(colon + 1)))
+      if (parsedPort === null) {
+        return { kind: 'usage', message: 'SSH port must be a number from 1 to 65535' }
+      }
+      rawTarget = value.slice(0, colon)
+      sshPort = parsedPort
+    }
+    const target = parseSshTarget(rawTarget)
+    if (!target) {
+      return { kind: 'usage', message: 'That is not a valid SSH target' }
+    }
+    return { kind: 'hosts-ssh', address: { target, ...(sshPort !== undefined ? { sshPort } : {}) } }
+  }
+  if (action === 'remove') {
+    if (value === undefined) return { kind: 'usage', message: "Name the host's id to remove" }
+    if (extra !== undefined)
+      return { kind: 'usage', message: `Unexpected argument ${quote(extra)}` }
+    return { kind: 'hosts-remove', id: value }
+  }
+  return { kind: 'usage', message: `Unknown hosts command ${quote(action)}` }
 }

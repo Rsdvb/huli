@@ -32,4 +32,6 @@ export const PI: AgentDefinition = {
   // Huli: `pi`, and `--session <file>`, which interactive mode takes as RPC mode does (1.6.0's
   // docs); the host finds the file, as another folder's session opens only by it.
   terminal: { args: [], resume: (file) => ['--session', file] },
+  // Kettu's extension declares a core of its tools and leaves the rest to pi's tool_search.
+  defersMcpTools: true,
 }

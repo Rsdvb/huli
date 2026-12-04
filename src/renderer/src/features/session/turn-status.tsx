@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionSummary } from '@shared/agent-host'
 import { activeBrowserControl } from '@shared/browser'
+import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import { clockTime, daysBefore, duration, monthDayTime, tokens } from '@renderer/lib/format'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { isPageHidden, subscribePageVisibility } from '@renderer/lib/page-visibility'
@@ -58,7 +59,7 @@ function subagentWaits(byId: Record<string, SessionSummary>, sessionId: string):
 }
 
 /** The time since `since` in whole seconds, ticking on its own so nothing around it re-renders. */
-function TurnClock({ since }: { since: number }) {
+export function TurnClock({ since }: { since: number }) {
   useTranslation()
   const [now, setNow] = useState(Date.now)
   useEffect(() => {
@@ -134,6 +135,7 @@ export const TurnStatus = memo(function TurnStatus({
   afterSent: boolean
 }) {
   const { t } = useTranslation(['session', 'control'])
+  const tokenUnit = useTokenUnit()
   const startedAt = useThreadsStore(
     (s) => s.replicas[sessionId]?.state?.session.turnStartedAt ?? null,
   )
@@ -281,7 +283,7 @@ export const TurnStatus = memo(function TurnStatus({
             <>
               {separator}
               <span aria-live="off" className="shrink-0 tabular">
-                {t('thread.tokens', { count: added, tokens: tokens(added) })}
+                {t('thread.tokens', { count: added, tokens: tokens(added, tokenUnit) })}
               </span>
             </>
           )}

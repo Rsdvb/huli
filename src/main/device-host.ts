@@ -43,6 +43,7 @@ export class DeviceHost {
   private readonly sent = new Map<number, DeviceCall>()
   /** Huli: the process is stopping to rest; calls it never served go to the next one. */
   private resting = false
+  private windowsVisible = true
 
   constructor(deps: DeviceHostDeps) {
     this.host = new UtilityHost<MainToDeviceHost, DeviceHostToMain>({
@@ -59,6 +60,7 @@ export class DeviceHost {
         dataDir: app.getPath('userData'),
         resourcesPath: app.isPackaged ? process.resourcesPath : null,
         allowDevices: deps.allowDevices(),
+        windowsVisible: this.windowsVisible,
       }),
       connectMessage: (windowId) => ({ type: 'device-host:connect', windowId }),
       shutdownMessage: { type: 'device-host:shutdown' },
@@ -116,6 +118,13 @@ export class DeviceHost {
 
   setAllowDevices(allowed: boolean): void {
     this.host.post({ type: 'device-host:allow-devices', allowed })
+  }
+
+  /** Whether a desktop window shows, which the host lists devices again for while it does. */
+  setWindowsVisible(visible: boolean): void {
+    if (visible === this.windowsVisible) return
+    this.windowsVisible = visible
+    this.host.post({ type: 'device-host:windows-visible', visible })
   }
 
   /** Tells the process the interface language changed, for the text it writes. */
