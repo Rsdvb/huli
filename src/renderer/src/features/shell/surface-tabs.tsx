@@ -45,7 +45,7 @@ import type { AgentId } from '@shared/thread'
 import { SESSION_DEVICE_LIMIT, type DeviceInfo } from '@shared/device-host'
 import { useEntry } from '@renderer/lib/features'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
-import { NEW_SESSION_DRAFT } from '@renderer/features/session/composer/drafts'
+import { newSessionDraftId } from '@renderer/features/session/composer/drafts'
 import { surfaceMention } from '@renderer/features/session/composer/chips'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { host } from '@renderer/lib/host'
@@ -156,6 +156,7 @@ import {
   isDocKind,
   keepDoc,
   leaveEmptySidePanel,
+  newSessionPanelPath,
   noteSelectedTab,
   panelSession,
   isBoardFloatingNow,
@@ -1533,7 +1534,9 @@ function SurfaceTab({
             onClick={() =>
               emitAppEvent({
                 kind: 'mention-into-composer',
-                draft: panelSession(panel) ?? NEW_SESSION_DRAFT,
+                draft:
+                  panelSession(panel) ??
+                  newSessionDraftId({ projectPath: newSessionPanelPath(panel) }),
                 mention: surfaceMention(mention, item.id),
               })
             }

@@ -1691,6 +1691,10 @@ export class AcpConnection implements AgentConnection {
     return this.appendsSystemPrompt
   }
 
+  get reportsBack(): boolean {
+    return this.agy
+  }
+
   close(): void {
     this.configQueues.clear()
     this.prompting.clear()

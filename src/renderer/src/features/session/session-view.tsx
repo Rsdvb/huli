@@ -777,7 +777,7 @@ function SessionBody({
                               agentId={summary.agentId}
                               hostId={hostId}
                               computerView={computer ? (session.computer ?? null) : null}
-                              showBackground={!running && !showFloatingBoard}
+                              showBackground={!showFloatingBoard}
                             />
                           }
                         />

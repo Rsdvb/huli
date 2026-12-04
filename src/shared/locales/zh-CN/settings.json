@@ -1319,7 +1319,7 @@
         "codex": "跟随 Codex（自动审查）",
         "deepseek": "跟随 DeepSeek Harness",
         "doubao": "跟随豆包（沙箱）",
-        "antigravity": "跟随 Antigravity（Default）"
+        "antigravity": "跟随 Antigravity（默认）"
       },
       "unused": "这个智能体用过之后才能选择。",
       "unoffered": "{{mode}}（已不再提供）",

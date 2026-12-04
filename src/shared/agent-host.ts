@@ -1627,8 +1627,8 @@ export interface SessionSummary {
   phase?: TurnPhase['phase'] | null
   // How its last turn ended; null while a turn runs and before any ended; absent from older hosts
   lastTurn?: LastTurn | null
-  // What runs on after its turn ended; null while a turn runs or nothing does; absent from older
-  // hosts
+  // Background work currently running for this session (between turns and during active turns);
+  // null when nothing runs in the background; absent from older hosts
   stillRunning?: StillRunning | null
   // Set on a Bot's session between turns while sub-sessions it started, its subagents or reports
   // owed to it still run, so its work is not done yet; absent otherwise and from older hosts
@@ -1639,10 +1639,10 @@ export interface SessionSummary {
 }
 
 /**
- * What a session's agent still runs between turns, by its own reports: the background tasks the
- * session board lists and the subagents at work. Agents that list no tasks count subagents alone,
- * or mark `unnamed` when waiting on background work without listed commands or sub-agents (such
- * as scheduled timers).
+ * What a session's agent currently runs in the background, by its own reports: the background
+ * tasks the session board lists and the subagents at work. Agents that list no tasks count
+ * subagents alone, or mark `unnamed` when idle-waiting on background work without listed commands
+ * or sub-agents (such as scheduled timers).
  */
 export interface StillRunning {
   /** Background tasks at work other than workflows: commands, monitors and the like. */
@@ -2524,6 +2524,7 @@ export interface HostContract {
   'bots.show': { params: { botId: string | null }; result: void }
   'bots.create': { params: BotDraft; result: BotView }
   'bots.update': { params: { botId: string; changes: BotChanges }; result: BotView }
+  /** Deletes a Bot along with all of its main and work sessions (`keepSessions` is accepted for legacy clients and ignored). */
   'bots.delete': { params: { botId: string; keepSessions?: boolean }; result: void }
   'bots.setPaused': { params: { botId: string; paused: boolean }; result: BotView }
   'bots.sendMain': {
@@ -3274,6 +3275,11 @@ export interface HostContract {
   'sessions.copyBotWork': {
     params: { sessionId: string }
     result: { session: SessionSummary }
+  }
+  /** Permanently deletes a local Bot work session without bypassing user read-only guards for regular callers. */
+  'sessions.deleteBotWork': {
+    params: { sessionId: string }
+    result: void
   }
   // 主机侧统一手动跨机委派入口（收编原前端 localStorage 跨机委派逻辑）。
   'sessions.dispatchRemote': {
@@ -4564,6 +4570,7 @@ export const HOST_METHODS = [
   'sessions.toolRename',
   'sessions.toolRespondPermission',
   'sessions.copyBotWork',
+  'sessions.deleteBotWork',
   'sessions.dispatchRemote',
   'sessions.context',
   'sessions.contextEstimates',
