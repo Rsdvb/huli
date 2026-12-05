@@ -51,6 +51,12 @@ appId: io.github.rsdvb.huli
     visible: 'PAUSE_NEVER'
     timeout: 48000
     optional: true
+# The 40 calls take some 64 s, and as they end the row leaves 进行中 for its project: a tap while
+# it moved landed on the project's header and folded it. The row is tapped once it has settled.
+- extendedWaitUntil:
+    notVisible:
+      text: '.*Fix the flaky login test.*运行中.*'
+    timeout: 40000
 - tapOn:
     text: '.*Fix the flaky login test.*'
     waitToSettleTimeoutMs: 500
