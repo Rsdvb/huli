@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { ANTIGRAVITY } from './agents/antigravity'
+import { CLAUDE_CODE } from './agents/claude-code'
 import {
   globalInstallOf,
   installMethodOf,
@@ -48,6 +49,29 @@ describe.each(['bash', 'sh'] as const)('the %s script route', (shell) => {
     })
     const update = await updatePlan(installs, 'script', { ...ctx, program: '/bin/vendor' })
     expect(update).toEqual({ command: plan?.command, run: plan?.run })
+  })
+})
+
+describe('Claude Code script install detection', () => {
+  it('detects the native installer on Windows, which copies the program into .local\\bin', async () => {
+    const installs = CLAUDE_CODE.installs!
+    const win = { platform: 'win32' as const, home: 'C:\\Users\\Ann' }
+    expect(installMethodOf(installs, 'C:\\Users\\Ann\\.local\\bin\\claude.exe', win)).toBe('script')
+    expect(
+      installMethodOf(installs, '/Users/ann/.local/share/claude/versions/2.1.326', {
+        platform: 'darwin',
+        home: '/Users/ann',
+      }),
+    ).toBe('script')
+    const plan = await updatePlan(installs, 'script', {
+      ...context,
+      platform: 'win32',
+      program: 'C:\\Users\\Ann\\.local\\bin\\claude.exe',
+    })
+    expect(plan?.run).toEqual({
+      program: 'C:\\Users\\Ann\\.local\\bin\\claude.exe',
+      args: ['update'],
+    })
   })
 })
 
