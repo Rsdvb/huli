@@ -18,6 +18,7 @@ import {
   type WorkItem,
 } from '../sessionMenu'
 import { Press } from '../ui/Press'
+import { useShownModal } from '../ui/shownModal'
 import { G, Icon } from '../ui/session/icons'
 import { baseName } from '../ui/session/format'
 import { radius, space, type as typeScale, useTokens } from '../ui/tokens'
@@ -44,6 +45,7 @@ export function DeleteSessionDialog(props: {
   const agent = useAgent(props.summary?.agentId)
   const { summary } = props
   const [stake, setStake] = useState<Stake | null>(null)
+  const presented = useShownModal(props.visible && summary !== null)
   const id = summary?.id ?? null
   const folder = summary ? stakeFolder(summary) : null
 
@@ -104,7 +106,14 @@ export function DeleteSessionDialog(props: {
   const canArchive = summary.parentId === null && summary.archivedAt === null
 
   return (
-    <Modal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
+    <Modal
+      key={presented.key}
+      visible={props.visible}
+      transparent
+      animationType="fade"
+      onShow={presented.onShow}
+      onRequestClose={props.onClose}
+    >
       <View style={[styles.backdrop, { backgroundColor: c.scrim }]}>
         <View style={[styles.card, { backgroundColor: c.surfaceRaised, borderColor: c.border }]}>
           <Text style={[typeScale.headline, { color: c.text }]}>删除“{title}”？</Text>
