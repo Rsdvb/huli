@@ -1,8 +1,8 @@
 // The line under a finished turn: when it ended and how long it took, and buttons to copy its
-// reply, to fork the session from it and, under the latest turn, to undo that turn.
+// reply and to fork the session from it.
 
 import { memo, useEffect, useState } from 'react'
-import { ActivityIndicator, StyleSheet, Text, View } from 'react-native'
+import { StyleSheet, Text, View } from 'react-native'
 import { useSessionRows } from './context'
 import { copyText } from './feedback'
 import { momentText, spanText } from './format'
@@ -26,7 +26,7 @@ export const TurnFooter = memo(function TurnFooter(props: {
   replies: Footer['replies']
 }) {
   const { c } = useSessionTokens()
-  const { fork, undo } = useSessionRows((r) => ({ fork: r.fork, undo: r.undo }))
+  const { fork } = useSessionRows((r) => ({ fork: r.fork }))
   const [copied, setCopied] = useState(false)
   useEffect(() => {
     if (!copied) return
@@ -77,23 +77,6 @@ export const TurnFooter = memo(function TurnFooter(props: {
             <Icon icon={G.fork} size={16} color={c.textTertiary} />
           </PressScale>
         ) : null}
-        {undo && undo.end === props.end.id ? (
-          <PressScale
-            hitSlop={10}
-            disabled={undo.blocked}
-            onPress={undo.run}
-            accessibilityRole="button"
-            accessibilityLabel={undo.busy ? '正在撤销这一轮' : '撤销这一轮'}
-            accessibilityState={{ disabled: undo.blocked, busy: !!undo.busy }}
-            style={[styles.button, undo.blocked && !undo.busy && styles.blocked]}
-          >
-            {undo.busy ? (
-              <ActivityIndicator size="small" color={c.textTertiary} />
-            ) : (
-              <Icon icon={G.undo} size={16} color={c.textTertiary} />
-            )}
-          </PressScale>
-        ) : null}
       </View>
     </View>
   )
@@ -104,5 +87,4 @@ const styles = StyleSheet.create({
   text: { flex: 1, fontSize: 13, lineHeight: 18, fontVariant: ['tabular-nums'] },
   actions: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   button: { width: 32, height: 32, alignItems: 'center', justifyContent: 'center' },
-  blocked: { opacity: 0.38 },
 })

@@ -461,25 +461,6 @@
     "linked": "议题 #{{number}}",
     "started": "已为 #{{number}} 开了会话"
   },
-  "prFlow": {
-    "autoMerge": "检查通过后自动合并",
-    "watch": "盯着这个 PR",
-    "autoMergeOn": "检查都通过后，纸鸢会合并 #{{number}}，再归档这个会话。",
-    "watchOn": "检查失败、出现冲突或有人审查时，纸鸢会告诉代理。",
-    "chip": "#{{number}} 的自动处理：{{state}}",
-    "watching": "盯着中",
-    "state": {
-      "waiting": "等待检查",
-      "checks_failed": "检查失败",
-      "conflict": "有合并冲突",
-      "changes_requested": "要求修改",
-      "blocked": "被阻止",
-      "merging": "正在合并",
-      "merged": "已合并",
-      "closed": "已关闭",
-      "failed": "合并失败"
-    }
-  },
   "journey": {
     "title": "从更改到合并的进度",
     "label": {

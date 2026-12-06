@@ -3051,7 +3051,6 @@ export class AgentHost {
       idleRelease: this.idleRelease,
       diagnostics: this.diagnostics,
       git: () => this.git,
-      prFlowChanged: () => void this.githubFlow.refresh(),
       options: this.agentOptions,
       settings: () => this.settings,
       ...(options.sessionTimings ? { timings: options.sessionTimings } : {}),
@@ -3858,7 +3857,6 @@ export class AgentHost {
       agentName: (agentId) => this.agents.name(agentId),
       log,
     })
-    const sessions = this.sessions
     this.githubFlow = new GithubFlow({
       exec: this.execRunner.exec,
       home: os.homedir(),
@@ -3868,15 +3866,6 @@ export class AgentHost {
         return status.remote?.github ?? null
       },
       // Huli: with GitHub automation off it reads nothing, so it keeps no timer.
-      sessions: {
-        flows: () => (this.featureOn('github') ? sessions.prFlows() : []),
-        update: (sessionId, url, change) => sessions.updatePrFlow(sessionId, url, change),
-        setState: (sessionId, state) => sessions.setPrFlowState(sessionId, state),
-        note: (sessionId, severity, title, description) =>
-          sessions.flowNote(sessionId, severity, title, description),
-        tell: (sessionId, text) => sessions.tellFromHost(sessionId, text),
-        closeMerged: (sessionId, headOid) => sessions.closeMerged(sessionId, headOid),
-      },
       routines: {
         triggers: () => (this.featureOn('github') ? this.routines.eventTriggers() : []),
         idle: (routineId) => this.routines.idleForEvent(routineId),
@@ -8294,10 +8283,6 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.handoff(sessionId)
       },
-      'sessions.revert': ({ sessionId, entryId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.revert(sessionId, entryId)
-      },
       'sessions.rewindPreview': ({ sessionId, entryId }) =>
         sessions.rewindPreview(sessionId, entryId),
       'sessions.restoreFiles': ({ sessionId, entryId, token }) => {
@@ -8549,15 +8534,6 @@ export class AgentHost {
       'manager.pause': ({ sessionId, paused }) => sessions.pauseManager(sessionId, paused),
       'manager.detach': ({ sessionId, detached }) => sessions.detachWorker(sessionId, detached),
       'manager.moreTurns': ({ sessionId }) => sessions.moreManagerTurns(sessionId),
-      'sessions.setPrFlow': ({ sessionId, url, autoMerge, watch }) => {
-        sessions.assertUserWritable(sessionId)
-        return this.gitCall(() =>
-          sessions.setPrFlow(sessionId, url, {
-            ...(autoMerge === undefined ? {} : { autoMerge }),
-            ...(watch === undefined ? {} : { watch }),
-          }),
-        )
-      },
       'sessions.stall': ({ sessionId, action }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.stallAction(sessionId, action)

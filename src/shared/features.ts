@@ -89,13 +89,12 @@ export const FEATURES = [
     entries: [
       'projectMenu.issues',
       'page.issues',
-      'sessionMenu.prFlow',
       'header.flowChips',
       'sidebar.issueBadge',
       'routine.trigger',
       'phone.flowChips',
     ],
-    methods: ['github.issues', 'github.startIssue', 'sessions.setPrFlow'],
+    methods: ['github.issues', 'github.startIssue'],
   },
   {
     id: 'sandbox',

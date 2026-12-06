@@ -49,10 +49,7 @@
     "cannotFork": "{{agent}} cannot fork sessions",
     "cannotForkAt": "{{agent}} can fork only from its latest reply",
     "noForkPoint": "This reply cannot be forked from",
-    "cannotRevert": "{{agent}} cannot undo turns",
-    "noRevertPoint": "This message does not start a turn that can be undone",
     "revertNotLatest": "Only the latest turn can be undone, and another turn came after this one",
-    "revertEarlierAgent": "This turn was another agent's, so it cannot be undone here",
     "forkTitle": "{{title}} (fork)",
     "forkTitleNumbered": "{{title}} (fork {{n}})",
     "alreadyInSession": "This session is already part of a Kettu session",
@@ -1003,7 +1000,6 @@
     }
   },
   "claude": {
-    "noRevertPoint": "Claude Code can't find this turn in its history",
     "mode": {
       "default": {
         "name": "Ask before edits",
@@ -1176,8 +1172,6 @@
       "unknown": "Codex has no such setting here"
     },
     "noForkPoint": "Codex can't find this reply in its history",
-    "noRevertPoint": "Codex can't find this turn in its history",
-    "revertOlderThread": "Codex can undo turns only in sessions a newer Codex started",
     "desktopMcp": {
       "notSaved": "Codex hasn't saved this session yet. Send a message first, then choose Start anyway.",
       "stillLoaded": "Codex is still busy with this session and couldn't reopen it. Try again once it's idle."
@@ -2409,24 +2403,11 @@
     "omitted": "… {{count}} more parts were too long to send; see them in Kite."
   },
   "githubFlow": {
-    "noMethod": "The repository allows no merge method Kite can use.",
     "notOnGithub": "This project's remote is not on GitHub.",
     "notThisSession": "That pull request is not one of this session's.",
     "noRepoAccess": "gh could not read this repository: {{error}}",
     "issuePrompt": "Please work on this GitHub issue, {{repo}}#{{number}}: {{title}}\n{{url}}",
     "issueNoBody": "(The issue has no description.)",
-    "wake": {
-      "intro": "GitHub: pull request #{{number}} \"{{title}}\" needs your attention ({{url}}).",
-      "checks_one": "{{count}} check failed:",
-      "checks_other": "{{count}} checks failed:",
-      "conflict": "It now conflicts with {{base}}. Rebase or merge {{base}} into the branch and resolve:",
-      "more_one": "…and {{count}} more file",
-      "more_other": "…and {{count}} more files",
-      "changesRequested": "{{author}} requested changes:",
-      "reviewed": "{{author}} reviewed it:",
-      "commented": "{{author}} commented:",
-      "outro": "Please look into it and push the fix to this pull request's branch."
-    },
     "event": {
       "header": "This run was started by a GitHub event:",
       "issue": "New issue {{title}}",
@@ -2437,26 +2418,6 @@
       "behindTitle_other": "{{branch}} is {{count}} commits behind {{base}}",
       "behind_one": "The branch {{branch}} is {{count}} commit behind {{base}}.",
       "behind_other": "The branch {{branch}} is {{count}} commits behind {{base}}."
-    },
-    "note": {
-      "merged": "Merged pull request #{{number}} ({{method}}) once its checks passed",
-      "archived": "The session was archived.",
-      "worktreeRemoved": "Its worktree was removed; the branch {{branch}} stays.",
-      "worktreeKept": "Its worktree was kept: {{reason}}",
-      "keptUncommitted_one": "it has {{count}} uncommitted change.",
-      "keptUncommitted_other": "it has {{count}} uncommitted changes.",
-      "keptAhead": "its branch has commits the pull request does not.",
-      "keptShared": "another session works in it.",
-      "keptFailed": "{{error}}",
-      "mergeFailed": "Could not merge pull request #{{number}}",
-      "closed": "Pull request #{{number}} was closed, so it will not be merged.",
-      "mergedElsewhere": "Pull request #{{number}} was merged outside Kite, so there is nothing left to merge.",
-      "told": "Told the agent about pull request #{{number}}: {{what}}",
-      "toldChecks": "checks failed",
-      "toldConflict": "a merge conflict",
-      "toldReview": "a review",
-      "toldComment": "a comment",
-      "separator": ", "
     }
   },
   "risk": {

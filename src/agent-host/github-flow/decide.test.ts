@@ -2,68 +2,14 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { isGithubEvent } from '@shared/github-flow'
-import conflictJson from './fixtures/pr-conflict.json'
 import failingJson from './fixtures/pr-failing.json'
-import greenJson from './fixtures/pr-green.json'
-import {
-  advanceCursor,
-  mergeDecision,
-  mergeMethodOf,
-  readyHead,
-  remember,
-  SEEN_KEPT,
-  triggerFires,
-  wakeMessage,
-  watchEvents,
-  type TriggerCursor,
-} from './decide'
-import {
-  actionsJobOf,
-  mapFlowPullRequest,
-  mapRepoInfo,
-  mapRestIssues,
-  parseIncluded,
-  type FlowPullRequest,
-} from './gh-api'
+import { advanceCursor, remember, SEEN_KEPT, triggerFires, type TriggerCursor } from './decide'
+import { mapPrChecks, mapRepoInfo, mapRestIssues, parseIncluded } from './gh-api'
 
 const fixture = (name: string): string => readFileSync(join(__dirname, 'fixtures', name), 'utf8')
 const repo = { owner: 'octo-org', repo: 'hello-world' }
-const idle = { busy: false, readyBefore: null, methods: null }
-
-function pr(json: unknown, change: Partial<FlowPullRequest> = {}): FlowPullRequest {
-  return { ...mapFlowPullRequest(json), ...change }
-}
 
 describe('reading what gh records', () => {
-  it('maps a pull request that conflicts with its base', () => {
-    const conflict = pr(conflictJson)
-    expect(conflict).toMatchObject({
-      number: 42,
-      state: 'open',
-      mergeable: 'conflicting',
-      mergeState: 'DIRTY',
-      review: 'review_required',
-      author: 'octocat',
-      base: 'main',
-      head: 'kite/fix-login',
-    })
-    expect(conflict.headOid).toMatch(/^[0-9a-f]{40}$/)
-    expect(conflict.checks.state).toBe('passing')
-  })
-
-  it('maps failing checks, a bot review and the comments', () => {
-    const failing = pr(failingJson)
-    expect(failing.checks.state).toBe('failing')
-    expect(failing.checks.runs[0]).toMatchObject({
-      name: 'Unit and Integration Tests / build (windows-latest)',
-      outcome: 'failed',
-    })
-    expect(failing.reviews).toEqual([
-      expect.objectContaining({ author: 'copilot-pull-request-reviewer', state: 'COMMENTED' }),
-    ])
-    expect(failing.comments.map((comment) => comment.author)).toEqual(['hubot', 'octocat'])
-  })
-
   it('splits gh api --include output, a 304 included, and leaves pull requests out of issues', () => {
     const answer = parseIncluded(fixture('issues.http'))
     expect(answer?.status).toBe(200)
@@ -92,7 +38,16 @@ describe('reading what gh records', () => {
     expect(parseIncluded('gh: not json')).toBeNull()
   })
 
-  it('reads the merge methods a repository allows, or none known for a reader', () => {
+  it('maps the checks of the open pull requests', () => {
+    const [failing] = mapPrChecks([failingJson, { number: 'x' }])
+    expect(failing?.checks.state).toBe('failing')
+    expect(failing?.checks.runs[0]).toMatchObject({
+      name: 'Unit and Integration Tests / build (windows-latest)',
+      outcome: 'failed',
+    })
+  })
+
+  it('reads the default branch and merge methods of a repository', () => {
     expect(
       mapRepoInfo({
         default_branch: 'main',
@@ -105,164 +60,6 @@ describe('reading what gh records', () => {
       defaultBranch: 'trunk',
       methods: null,
     })
-    expect(mergeMethodOf(null)).toBe('squash')
-    expect(mergeMethodOf(['rebase'])).toBe('rebase')
-    expect(mergeMethodOf([])).toBeNull()
-  })
-
-  it('finds the Actions run and job of a check', () => {
-    expect(
-      actionsJobOf('https://github.com/octo-org/hello-world/actions/runs/41720844033/job/12621'),
-    ).toEqual({ run: '41720844033', job: '12621' })
-    expect(actionsJobOf('https://ci.example.com/build/1')).toBeNull()
-    expect(actionsJobOf(null)).toBeNull()
-  })
-})
-
-describe('merging once the checks pass', () => {
-  it('merges a green, approved, clean pull request at the head whose checks passed', () => {
-    const green = pr(greenJson)
-    expect(mergeDecision(green, idle)).toEqual({
-      kind: 'merge',
-      method: 'squash',
-      headOid: green.headOid,
-    })
-    expect(mergeDecision(green, { ...idle, methods: ['merge', 'rebase'] })).toMatchObject({
-      kind: 'merge',
-      method: 'merge',
-    })
-  })
-
-  it('waits for failing or running checks, a conflict, a change request, a review and the agent', () => {
-    const green = pr(greenJson)
-    expect(mergeDecision(pr(failingJson), idle)).toEqual({ kind: 'wait', state: 'checks_failed' })
-    expect(mergeDecision(pr(conflictJson), idle)).toEqual({ kind: 'wait', state: 'conflict' })
-    const pending = {
-      ...green.checks,
-      state: 'pending' as const,
-      pending: 1,
-    }
-    expect(mergeDecision({ ...green, checks: pending }, idle)).toEqual({
-      kind: 'wait',
-      state: 'waiting',
-    })
-    expect(mergeDecision({ ...green, review: 'changes_requested' }, idle)).toEqual({
-      kind: 'wait',
-      state: 'changes_requested',
-    })
-    expect(mergeDecision({ ...green, mergeState: 'BLOCKED' }, idle)).toEqual({
-      kind: 'wait',
-      state: 'blocked',
-    })
-    expect(mergeDecision({ ...green, mergeState: 'BEHIND' }, idle).kind).toBe('wait')
-    // Mergeable but with a check that is not required failing: not "checks pass".
-    expect(mergeDecision({ ...green, mergeState: 'UNSTABLE' }, idle).kind).toBe('wait')
-    expect(mergeDecision({ ...green, mergeable: 'unknown' }, idle).kind).toBe('wait')
-    expect(mergeDecision({ ...green, state: 'draft' }, idle)).toEqual({
-      kind: 'wait',
-      state: 'blocked',
-    })
-    expect(mergeDecision(green, { ...idle, busy: true })).toEqual({
-      kind: 'wait',
-      state: 'waiting',
-    })
-  })
-
-  it('needs two reads of the same head when the pull request has no checks at all', () => {
-    const none = { state: 'none' as const, passed: 0, failed: 0, pending: 0, runs: [] }
-    const bare = { ...pr(greenJson), checks: none }
-    expect(mergeDecision(bare, idle).kind).toBe('wait')
-    expect(readyHead(bare)).toBe(bare.headOid)
-    expect(mergeDecision(bare, { ...idle, readyBefore: bare.headOid }).kind).toBe('merge')
-    expect(mergeDecision(bare, { ...idle, readyBefore: 'f'.repeat(40) }).kind).toBe('wait')
-    expect(readyHead(pr(greenJson))).toBeNull()
-  })
-
-  it('stops at a merged or closed pull request, and when no method is allowed', () => {
-    const green = pr(greenJson)
-    expect(mergeDecision({ ...green, state: 'merged' }, idle)).toEqual({
-      kind: 'stop',
-      state: 'merged',
-    })
-    expect(mergeDecision({ ...green, state: 'closed' }, idle)).toEqual({
-      kind: 'stop',
-      state: 'closed',
-    })
-    expect(mergeDecision(green, { ...idle, methods: [] })).toMatchObject({
-      kind: 'stop',
-      state: 'failed',
-    })
-  })
-})
-
-describe('watching a pull request for its agent', () => {
-  it('tells of failing checks, a review and a reviewer comment once each, not the author’s', () => {
-    const failing = pr(failingJson)
-    const first = watchEvents(failing, new Set(), true)
-    expect(first.events.map((event) => event.key)).toEqual([
-      `checks:${failing.headOid}`,
-      `review:${failing.reviews[0]!.id}`,
-      'comment:IC_kwDOA1',
-    ])
-    const seen = new Set(first.events.map((event) => event.key))
-    expect(watchEvents(failing, seen, true).events).toEqual([])
-    // A new head with checks failing again is a new event.
-    const pushed = { ...failing, headOid: 'a'.repeat(40) }
-    expect(watchEvents(pushed, seen, true).events.map((event) => event.key)).toEqual([
-      `checks:${'a'.repeat(40)}`,
-    ])
-  })
-
-  it('takes reviews and comments from before the watch as seen, but tells of failures', () => {
-    const failing = pr(failingJson)
-    const { events, quiet } = watchEvents(failing, new Set(), false)
-    expect(events.map((event) => event.kind)).toEqual(['checks_failed'])
-    expect(quiet).toEqual([`review:${failing.reviews[0]!.id}`, 'comment:IC_kwDOA1'])
-  })
-
-  it('tells of a conflict once per head, and nothing once merged or closed', () => {
-    const conflict = pr(conflictJson)
-    expect(watchEvents(conflict, new Set(), true).events).toEqual([
-      { key: `conflict:${conflict.headOid}`, kind: 'conflict' },
-    ])
-    expect(watchEvents({ ...pr(failingJson), state: 'merged' }, new Set(), true).events).toEqual([])
-  })
-
-  it('writes one message with the failed checks, the log command, conflicts and reviews', () => {
-    const failing = pr(failingJson)
-    const { events } = watchEvents(failing, new Set(), true)
-    const message = wakeMessage(failing, events, {
-      conflicts: null,
-      lineComments: [
-        {
-          author: 'copilot-pull-request-reviewer',
-          path: 'build.go',
-          line: 12,
-          body: 'This never returns.',
-          createdAt: 0,
-        },
-      ],
-    })
-    expect(message).toContain('#43')
-    expect(message).toContain(failing.url)
-    expect(message).toContain('build (windows-latest)')
-    expect(message).toContain('gh run view 41720844033 --job 126212878432 --log-failed')
-    expect(message).toContain('build.go:12: This never returns.')
-    expect(message).toContain('> Could you also bump the timeout?')
-    const conflict = pr(conflictJson)
-    const told = wakeMessage(conflict, watchEvents(conflict, new Set(), true).events, {
-      conflicts: ['src/login.ts', 'README.md'],
-      lineComments: [],
-    })
-    expect(told).toContain('- src/login.ts\n- README.md')
-  })
-
-  it('remembers at most the newest keys', () => {
-    const many = Array.from({ length: SEEN_KEPT + 5 }, (_, i) => `k${i}`)
-    const kept = remember([], many)
-    expect(kept).toHaveLength(SEEN_KEPT)
-    expect(kept.at(-1)).toBe(`k${SEEN_KEPT + 4}`)
-    expect(remember(['a', 'b'], ['a'])).toEqual(['b', 'a'])
   })
 })
 
@@ -306,19 +103,8 @@ describe('GitHub events that start a routine', () => {
   })
 
   it('takes failing checks that were there when armed as the state things are in', () => {
-    const failing = pr(failingJson)
-    const snapshot = {
-      kind: 'checks_failed' as const,
-      prs: [
-        {
-          url: failing.url,
-          number: 43,
-          title: failing.title,
-          headOid: failing.headOid,
-          checks: failing.checks,
-        },
-      ],
-    }
+    const failing = mapPrChecks([failingJson])[0]!
+    const snapshot = { kind: 'checks_failed' as const, prs: [failing] }
     const first = triggerFires({ kind: 'checks_failed' }, snapshot, armed)
     expect(first.fires).toEqual([])
     expect(first.quiet).toEqual([`checks:43:${failing.headOid}`])
@@ -358,6 +144,14 @@ describe('GitHub events that start a routine', () => {
     expect(triggerFires(event, at('2'.repeat(40), 0), cursor).fires).toEqual([])
     const behind = triggerFires(event, at('2'.repeat(40), 2), cursor)
     expect(behind.fires[0]?.cause.title).toBe('release is 2 commits behind main')
+  })
+
+  it('remembers the newest keys only', () => {
+    const keys = Array.from({ length: SEEN_KEPT + 5 }, (_, i) => `k${i}`)
+    const seen = remember([], keys)
+    expect(seen).toHaveLength(SEEN_KEPT)
+    expect(seen.at(-1)).toBe(`k${SEEN_KEPT + 4}`)
+    expect(remember(['a', 'b'], ['a'])).toEqual(['b', 'a'])
   })
 
   it('accepts only the events and fields a routine may name', () => {

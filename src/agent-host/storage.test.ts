@@ -534,7 +534,7 @@ describe('the host files', () => {
     }
   })
 
-  it("keeps a session's linked issue and pull request automation, and drops what does not read", () => {
+  it("keeps a session's linked issue, and its retired pull request automation as it was", () => {
     const url = 'https://github.com/octo-org/hello-world/pull/7'
     const linked: SessionRecord = {
       ...session,
@@ -555,20 +555,15 @@ describe('the host files', () => {
         sessions: [session],
       })
     }
-    for (const prFlow of [
-      { url: 'https://example.com/a/b/pull/1', autoMerge: true, watch: false, seen: [] },
-      { url, autoMerge: 'yes', watch: false, seen: [] },
-      { url, autoMerge: true, watch: false },
-    ]) {
-      expect(parseSessionsFile({ sessions: [{ ...session, prFlow }] })).toEqual({
-        version: 1,
-        sessions: [session],
-      })
-    }
+    // Nothing reads it any more, so whatever object a Kite wrote stays as it was.
     const odd = { url, autoMerge: false, watch: true, seen: ['a', 7, ''], ended: { state: 'gone' } }
     expect(parseSessionsFile({ sessions: [{ ...session, prFlow: odd }] })).toEqual({
       version: 1,
-      sessions: [{ ...session, prFlow: { url, autoMerge: false, watch: true, seen: ['a'] } }],
+      sessions: [{ ...session, prFlow: odd }],
+    })
+    expect(parseSessionsFile({ sessions: [{ ...session, prFlow: 'x' }] })).toEqual({
+      version: 1,
+      sessions: [session],
     })
   })
 

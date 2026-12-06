@@ -69,7 +69,6 @@ function makeAgent(overrides: Partial<AgentStatus> = {}): AgentStatus {
       deleteSession: true,
       forkSession: false,
       forkAtMessage: false,
-      revertTurns: false,
       steering: false,
       reports: true,
       context: true,

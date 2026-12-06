@@ -84,7 +84,6 @@ function claudeCode(): AgentStatus {
     configDir: null,
     kettuServer: { runs: true, active: true },
     capabilities: {
-      revertTurns: false,
       loadSession: true,
       listSessions: true,
       resumeSession: true,

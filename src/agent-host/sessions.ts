@@ -445,7 +445,6 @@ import {
   type ProjectHooksGate,
   type PromptBlock,
   type ListedSession,
-  type RevertPoint,
   type OpenedSession,
   type SessionMemory,
   type SessionOptions,
@@ -495,7 +494,7 @@ import {
   type WorktreeFailure,
   type WorktreeKeptRepository,
 } from '@shared/git'
-import type { PrFlowState, SessionIssue, SessionPrFlow } from '@shared/github-flow'
+import type { SessionIssue } from '@shared/github-flow'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@shared/turn-undo'
 import { applyTurnUndo, previewTurnUndo } from './turn-undo'
 import type { GitEventDraft, GitServiceApi } from './git/api'
@@ -635,7 +634,6 @@ import {
   type SessionRole,
   type SessionsFile,
   type StoredGroup,
-  type StoredPrFlow,
   type WorktreeRecord,
   MAX_SESSION_REFS,
 } from './storage'
@@ -1137,8 +1135,6 @@ export interface SessionManagerDeps {
   reportsDir: string
   diagnostics: Diagnostics
   git(): GitServiceApi | null
-  /** Huli: a session's pull request automation was turned on or off, or its session went. */
-  prFlowChanged?(): void
   events: SessionEvents
   /** Each agent's options for New session, kept from its new sessions and the user's choices. */
   options?: AgentOptionsStore
@@ -2522,7 +2518,6 @@ export class SessionManager {
   /** Huli: the sessions whose agent runs in a container of their own now. */
   private readonly containerLives = new Set<string>()
   /** Huli: what each session's pull request automation saw last; in memory, read again at start. */
-  private readonly prFlowStates = new Map<string, PrFlowState>()
   /** 按会话 ID 缓存单条记录的紧凑 JSON，避免大索引每次落盘对数千条记录重复 JSON.stringify。 */
   private readonly serializedRecords = new Map<string, string>()
   /** 自上次落盘序列化以来发生变更的会话 ID。 */
@@ -3330,7 +3325,6 @@ export class SessionManager {
           }
         : null,
       issue: record.issue ? sessionIssue(record.issue) : null,
-      prFlow: record.prFlow ? this.prFlowSummary(record.id, record.prFlow) : null,
       board: this.boardOf(record),
       ...(record.manager ? { manager: this.manager.managerSummary(record) } : {}),
       ...(record.worker ? { worker: this.manager.workerSummary(record) } : {}),
@@ -19390,55 +19384,6 @@ export class SessionManager {
     this.touch(live.id)
   }
 
-  /**
-   * Undoes the latest turn, which the user's message `entryId` starts: the agent takes it out of
-   * the session's history, then the thread drops its entries. Files it changed stay as they are.
-   */
-  async revert(sessionId: string, entryId: string): Promise<void> {
-    if (this.recordOf(sessionId).origin === 'subagent') {
-      throw new HostError('restricted', t('session.subagent.noRevert'))
-    }
-    const live = await this.revive(sessionId)
-    const ready = (): void => {
-      const { status } = live.thread.session
-      if (status !== 'ready' && status !== 'closed') throw busyError(status)
-      if (waitingCount(live) > 0) throw busyError('awaiting_permission')
-    }
-    ready()
-    revertCut(live.thread, entryId)
-    // A turn an agent that had the session before ran is not in this agent's history.
-    if (writerOf(live.thread, entryId, this.firstAgentOf(live.record)) !== live.record.agentId) {
-      throw new HostError('restricted', t('session.revertEarlierAgent'))
-    }
-    try {
-      await this.attachClosed(live)
-    } catch (error) {
-      throw agentError(error)
-    }
-    const runtime = await this.deps.agents.ensureReady(live.record.agentId)
-    const { connection } = runtime
-    if (!runtime.init.capabilities.revertTurns || !connection.revertTurns) {
-      throw new HostError(
-        'agent_unavailable',
-        t('session.cannotRevert', { agent: this.deps.agents.name(live.record.agentId) }),
-      )
-    }
-    // A message sent while the session attached starts a turn after the one to undo.
-    ready()
-    const cut = revertCut(live.thread, entryId)
-    try {
-      await connection.revertTurns(live.record.acpSessionId, cut.point)
-    } catch (error) {
-      throw agentError(error)
-    }
-    if (this.live.get(live.id) !== live) return
-    this.emit(live, [{ op: 'entry.remove', ids: cut.ids }])
-    // The totals keep what the turn spent; the context is read again where the agent reports it.
-    live.contextRevision++
-    this.refreshContext(live)
-    this.touch(live.id)
-  }
-
   // Huli: what Edit from here and Rewind to here would do to the files, and the files put back.
 
   /** A session the files of which a rewind may put back: not a subagent, between turns. */
@@ -22180,227 +22125,6 @@ export class SessionManager {
     record.autoResume = on
     if (!on && record.limitPause) this.setLimitPause(record, null)
     else this.saveRecord(sessionId)
-  }
-
-  // Huli: the GitHub flow. A session's pull request merged once its checks pass, then the session
-  // archived, and its agent told of new failures, conflicts and reviews.
-
-  private prFlowSummary(sessionId: string, flow: StoredPrFlow): SessionPrFlow {
-    const ref = githubReferenceOf(flow.url)
-    return {
-      url: flow.url,
-      number: ref?.number ?? 0,
-      autoMerge: flow.autoMerge,
-      watch: flow.watch,
-      state: flow.ended?.state ?? this.prFlowStates.get(sessionId) ?? null,
-      ...(flow.ended?.message ? { message: flow.ended.message } : {}),
-    }
-  }
-
-  /** The pull requests a session may automate: those it opened, and its branch's or folder's. */
-  private async prUrlsOf(record: SessionRecord): Promise<string[]> {
-    const git = this.deps.git()
-    const branch =
-      record.branch && git
-        ? (git.branchPullRequests(workDir(record)).get(record.branch) ??
-          git.branchPullRequests(record.projectPath).get(record.branch) ??
-          null)
-        : null
-    const urls = sessionPullRequests(record, branch?.url ?? null, git).map((pr) => pr.url)
-    if (git) {
-      const current = await git.currentPullRequest(workDir(record)).catch(() => null)
-      if (current && !urls.includes(current.url)) urls.push(current.url)
-    }
-    return urls
-  }
-
-  /**
-   * Turns the session's pull request automation on or off, each switch only when named. Watching
-   * anew takes the reviews and comments already there as seen; both off forgets it.
-   */
-  async setPrFlow(
-    sessionId: string,
-    url: string,
-    change: { autoMerge?: boolean; watch?: boolean },
-  ): Promise<SessionSummary> {
-    const record = this.recordOf(sessionId)
-    if (record.origin === 'subagent') throw new HostError('restricted', t('supervisor.notHere'))
-    if (this.isArchived(record)) throw invalidParams('An archived session automates nothing')
-    if (!(await this.prUrlsOf(record)).includes(url)) {
-      throw invalidParams(t('githubFlow.notThisSession'))
-    }
-    const kept = record.prFlow
-    const current: StoredPrFlow =
-      kept && kept.url === url && !kept.ended
-        ? kept
-        : { url, autoMerge: false, watch: false, seen: kept?.url === url ? kept.seen : [] }
-    const next: StoredPrFlow = {
-      ...current,
-      ...(change.autoMerge === undefined ? {} : { autoMerge: change.autoMerge }),
-      ...(change.watch === undefined ? {} : { watch: change.watch }),
-    }
-    if (next.watch && !current.watch) delete next.baselined
-    this.prFlowStates.delete(sessionId)
-    if (next.autoMerge || next.watch) record.prFlow = next
-    else delete record.prFlow
-    this.saveRecord(sessionId)
-    this.deps.prFlowChanged?.()
-    return this.summary(sessionId)
-  }
-
-  /** The sessions whose pull request automation runs, for the GitHub flow. */
-  prFlows(): {
-    sessionId: string
-    flow: StoredPrFlow
-    folder: string
-    busy: boolean
-    worktree: boolean
-  }[] {
-    // Each session once: a live one's record is also in the index.
-    const ids = new Set([...this.records.keys(), ...this.live.keys()])
-    return [...ids].flatMap((id) => {
-      const record = this.live.get(id)?.record ?? this.records.get(id)
-      const flow = record?.prFlow
-      if (!record) return []
-      if (!flow || flow.ended || (!flow.autoMerge && !flow.watch)) return []
-      if (record.origin === 'subagent' || this.isArchived(record)) return []
-      const view = this.live.get(record.id)?.thread.session
-      const busy =
-        !!view &&
-        (view.status === 'running' ||
-          view.status === 'awaiting_permission' ||
-          view.status === 'starting' ||
-          view.queue.length > 0)
-      return [
-        {
-          sessionId: record.id,
-          flow: { ...flow, seen: [...flow.seen] },
-          folder: workDir(record),
-          busy,
-          worktree: !!record.worktree && record.worktree.path !== '',
-        },
-      ]
-    })
-  }
-
-  /** Changes the stored automation of a session, while it is still that pull request's. */
-  updatePrFlow(sessionId: string, url: string, change: (flow: StoredPrFlow) => StoredPrFlow): void {
-    if (!this.has(sessionId)) return
-    const record = this.recordOf(sessionId)
-    if (!record.prFlow || record.prFlow.url !== url) return
-    const next = change(record.prFlow)
-    if (JSON.stringify(next) === JSON.stringify(record.prFlow)) return
-    record.prFlow = next
-    this.saveRecord(sessionId)
-  }
-
-  /** What the automation saw last, for the session's chip; in memory only. */
-  setPrFlowState(sessionId: string, state: PrFlowState | null): void {
-    if (state === null) {
-      if (!this.prFlowStates.delete(sessionId)) return
-    } else {
-      if (this.prFlowStates.get(sessionId) === state) return
-      this.prFlowStates.set(sessionId, state)
-    }
-    if (this.has(sessionId)) this.touch(sessionId)
-  }
-
-  /** An info, warning or error note in the session's thread from the GitHub flow. */
-  async flowNote(
-    sessionId: string,
-    severity: 'info' | 'warning' | 'error',
-    title: string,
-    description?: string,
-  ): Promise<void> {
-    if (!this.has(sessionId) || this.stopped) return
-    const live = await this.revive(sessionId)
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id: this.nextId(live),
-          severity,
-          title,
-          ...(description ? { description } : {}),
-          after: agentEntryBefore(live.thread),
-        },
-      },
-    ])
-    this.persist(live)
-    this.touch(live.id)
-  }
-
-  /**
-   * Sends the agent a message from the GitHub flow: at once when the session is idle, else at the
-   * end of its queue. An archived session gets none, and false.
-   */
-  async tellFromHost(sessionId: string, text: string): Promise<boolean> {
-    if (!this.has(sessionId) || this.stopped) return false
-    if (this.isArchived(this.recordOf(sessionId))) return false
-    const live = await this.revive(sessionId)
-    const content: UserContent[] = [{ type: 'text', text }]
-    const { status, queue } = live.thread.session
-    if (canSend(status) && queue.length === 0 && !this.waitsForWorktree(live)) {
-      this.sendPrompt(live, content)
-      return true
-    }
-    this.update(live, { queue: [...queue, { id: randomUUID(), content, at: this.now() }] })
-    this.persist(live)
-    this.touch(live.id)
-    return true
-  }
-
-  /**
-   * After its pull request merged at `headOid`: whether the session's worktree goes, which it does
-   * only when nothing in it is left out of the merge, or why it stays; `finish` then removes it,
-   * keeping its branch, and archives the session.
-   */
-  async closeMerged(
-    sessionId: string,
-    headOid: string,
-  ): Promise<{
-    removing: { branch: string } | null
-    kept: string | null
-    finish: () => Promise<void>
-  }> {
-    const record = this.recordOf(sessionId)
-    const worktree = record.worktree
-    let removing: { branch: string } | null = null
-    let kept: string | null = null
-    let inspection: (WorktreeInspection & { others: string[] }) | null = null
-    if (worktree && worktree.path !== '' && worktree.removed === undefined) {
-      try {
-        const found = await this.inspectWorktree(sessionId)
-        if (!found.exists) {
-          // Gone already: nothing to remove.
-        } else if (found.others.length > 0) {
-          kept = t('githubFlow.note.keptShared')
-        } else if (found.uncommitted > 0) {
-          kept = t('githubFlow.note.keptUncommitted', { count: found.uncommitted })
-        } else if (found.head !== headOid && found.unpushed > 0 && !found.merged) {
-          kept = t('githubFlow.note.keptAhead')
-        } else {
-          inspection = found
-          removing = { branch: worktree.branch }
-        }
-      } catch (error) {
-        kept = t('githubFlow.note.keptFailed', { error: (error as Error).message })
-      }
-    }
-    const finish = async (): Promise<void> => {
-      if (inspection) {
-        await this.removeWorktree(sessionId, 'keep', inspection).catch((error: unknown) => {
-          this.deps.diagnostics.log(
-            'warn',
-            `Could not remove the worktree of a merged session: ${(error as Error).message}`,
-          )
-        })
-      }
-      await this.archive(sessionId)
-      this.deps.prFlowChanged?.()
-    }
-    return { removing, kept, finish }
   }
 
   /**
@@ -26015,7 +25739,6 @@ export class SessionManager {
     this.saveRecord(sessionId)
     if (clearedAnyInterrupted) this.writeIndexNow()
     this.deps.events.ended(all.map((item) => item.id))
-    if (record.prFlow) this.deps.prFlowChanged?.()
   }
 
   /**
@@ -26492,7 +26215,6 @@ export class SessionManager {
     record.archivedAt = this.now()
     this.saveRecord(sessionId)
     this.deps.events.ended(all.map((item) => item.id))
-    if (record.prFlow) this.deps.prFlowChanged?.()
   }
 
   /**
@@ -29168,7 +28890,6 @@ export class SessionManager {
   private tidyFacts(record: SessionRecord): TidyFacts {
     const live = this.live.get(record.id)
     const status = live?.thread.session.status ?? 'closed'
-    const flow = record.prFlow
     return {
       listed:
         record.parentId === null &&
@@ -29182,7 +28903,6 @@ export class SessionManager {
         status === 'awaiting_permission' ||
         (live !== undefined && waitingCount(live) > 0) ||
         record.limitPause !== undefined ||
-        (flow !== undefined && flow.ended === undefined) ||
         record.manager !== undefined ||
         record.worker !== undefined,
       updatedAt: live?.thread.session.updatedAt ?? record.updatedAt,
@@ -30294,7 +30014,6 @@ export class SessionManager {
     }
     await this.closeAll(all, true)
     this.deps.events.ended(all.map((item) => item.id))
-    if (record.prFlow) queueMicrotask(() => this.deps.prFlowChanged?.())
     const at = this.now()
     const own = binKey('session', record.id)
     for (const item of all) this.toBin(item, at, item === record ? group : (group ?? own), false)
@@ -32108,34 +31827,6 @@ export function forkCut(
   return { entries, point: { messageId, text: entry.markdown, occurrence } }
 }
 
-/**
- * The latest turn, which the user's message `entryId` starts, as a revert takes it out: its
- * entries, and the point that tells the agent where its history is cut.
- */
-export function revertCut(
-  thread: Pick<ThreadState, 'order' | 'byId'>,
-  entryId: string,
-): { ids: string[]; point: RevertPoint } {
-  const entry = thread.byId[entryId]
-  if (entry?.kind !== 'user' || entry.steered) {
-    throw new HostError('invalid_params', t('session.noRevertPoint'))
-  }
-  const at = thread.order.indexOf(entryId)
-  const ids = thread.order.slice(at)
-  const later = ids.slice(1).some((id) => {
-    const next = thread.byId[id]
-    return next?.kind === 'user' && !next.steered
-  })
-  if (later) throw new HostError('conflict', t('session.revertNotLatest'))
-  return {
-    ids,
-    point: {
-      removed: agentItemIds(ids),
-      kept: agentItemIds(thread.order.slice(0, at)).reverse(),
-    },
-  }
-}
-
 /** Huli: where a rewind to one of the user's messages cuts the thread. */
 export interface RewindCut {
   /** The first entry it takes out: a user's message that starts a turn. */
@@ -32169,15 +31860,6 @@ export function rewindCut(thread: Pick<ThreadState, 'order' | 'byId'>, entryId: 
     messages: ids.filter(startsTurn).length,
     keepsAny: before.some(startsTurn),
   }
-}
-
-/** The ids the agent gave the messages and tool calls of these entries, in their order. */
-function agentItemIds(ids: readonly string[]): string[] {
-  return ids.flatMap((id) => {
-    const messageId = entryMessageId(id)
-    if (messageId !== null) return [messageId]
-    return id.startsWith('t:') ? [id.slice(2)] : []
-  })
 }
 
 /** The plan limit that stopped a session's last turn, and when it carries on; null for none. */

@@ -4661,7 +4661,7 @@
       },
       "github": {
         "name": "GitHub 自动化",
-        "description": "议题收件箱、检查通过后自动合并、盯 PR 和定时任务的 GitHub 触发。关掉后纸鸢不再读 GitHub。"
+        "description": "议题收件箱和定时任务的 GitHub 触发。关掉后纸鸢不再读 GitHub。盯 PR 用会话 GitHub 区的自动修复。"
       },
       "sandbox": {
         "name": "沙箱",

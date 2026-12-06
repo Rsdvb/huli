@@ -1958,29 +1958,6 @@ describe('routine requests', () => {
     rejects(() => posix['routines.webhookSecret']({ routineId, secret: 'mine' }))
   })
 
-  it("sets a session's pull request automation only for a pull request URL and a switch", () => {
-    const url = 'https://github.com/octo-org/hello-world/pull/7'
-    expect(posix['sessions.setPrFlow']({ sessionId: 's', url, autoMerge: true })).toEqual({
-      sessionId: 's',
-      url,
-      autoMerge: true,
-    })
-    expect(posix['sessions.setPrFlow']({ sessionId: 's', url, watch: false })).toEqual({
-      sessionId: 's',
-      url,
-      watch: false,
-    })
-    rejects(() => posix['sessions.setPrFlow']({ sessionId: 's', url }))
-    rejects(() => posix['sessions.setPrFlow']({ sessionId: 's', url, autoMerge: 'yes' }))
-    for (const bad of [
-      'https://github.com/octo-org/hello-world/issues/7',
-      'https://example.com/octo-org/hello-world/pull/7',
-      'https://github.com/octo-org/hello-world/pull/7/files',
-    ]) {
-      rejects(() => posix['sessions.setPrFlow']({ sessionId: 's', url: bad, watch: true }))
-    }
-  })
-
   // Huli: a session's mute and how far a device saw it, from a window or a paired phone.
   it('takes a mute only as a flag, and a seen mark only as a time and an entry or null', () => {
     expect(posix['sessions.setMuted']({ sessionId: 's', muted: true })).toEqual({
@@ -3299,16 +3276,6 @@ describe('worktree requests', () => {
       worktree: 'same',
     })
     rejects(() => posix['sessions.fork']({ sessionId: 's', worktree: 'other' }))
-  })
-
-  it('undoes a turn only at the message that starts it', () => {
-    expect(posix['sessions.revert']({ sessionId: 's', entryId: 'e:4', extra: 1 })).toEqual({
-      sessionId: 's',
-      entryId: 'e:4',
-    })
-    rejects(() => posix['sessions.revert']({ sessionId: 's' }))
-    rejects(() => posix['sessions.revert']({ sessionId: 's', entryId: 4 }))
-    rejects(() => posix['sessions.revert']({ sessionId: 's', entryId: 'x'.repeat(1_025) }))
   })
 
   it('previews a rewind, and restores files only with a preview token', () => {

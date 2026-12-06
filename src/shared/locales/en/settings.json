@@ -4744,7 +4744,7 @@
       },
       "github": {
         "name": "GitHub automation",
-        "description": "The issue inbox, merge when checks pass, PR watch and routines' GitHub triggers. Off, Kite reads nothing from GitHub."
+        "description": "The issue inbox and routines' GitHub triggers. Off, Kite reads nothing from GitHub. Kettu's autofix watches pull requests."
       },
       "sandbox": {
         "name": "Sandbox",

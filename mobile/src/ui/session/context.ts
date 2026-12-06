@@ -1,5 +1,5 @@
 // What the rows of one session's conversation share: which session, the folder its paths are
-// shown under, and whether a reply can be forked from or its turn undone.
+// shown under, and whether a reply can be forked from.
 //
 // It is a store rather than a context's value: every row reads the session's id from it, and a
 // context whose value changed, as it did with each undo, notice or command list, drew every row
@@ -24,12 +24,6 @@ export interface SessionRowsContext {
   fork: ((entryId: string | null) => void) | null
   /** Whether a fork can stop at a reply rather than take the whole session. */
   forkAtMessage: boolean
-  /**
-   * Undo of the latest turn, under the footer of its end `end`, where the agent can take a turn out
-   * of its history; `blocked` while the session is not between turns or an undo runs, `busy`
-   * while it runs.
-   */
-  undo?: { end: string; blocked: boolean; busy?: boolean; run: () => void } | null
   /** The notice of a failed latest turn that Retry sends again, while the session is free. */
   retryNotice?: string | null
   /** The notice of a latest turn the agent's exit cut short, which Resume continues. */

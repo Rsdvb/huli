@@ -139,7 +139,7 @@ import type { BoardStatus, SessionBoard } from './session-board'
 import type { SessionSettled, SessionSnooze, SnoozeUntil } from './session-tidy'
 import type { SeenMark } from './recap'
 import type { GroupRunStart, KeptRun, RunChanges, SessionGroupRef } from './run-groups'
-import type { IssueInbox, SessionIssue, SessionPrFlow } from './github-flow'
+import type { IssueInbox, SessionIssue } from './github-flow'
 import type {
   AgentOwnPlugins,
   BuiltinSkillsResult,
@@ -977,7 +977,6 @@ export interface AgentStatus {
     deleteSession: boolean
     forkSession: boolean
     forkAtMessage: boolean // `session/fork` up to a message, through the adapters' fork point
-    revertTurns: boolean // takes the latest turn out of a session's history, as Codex's `thread/revert`
     steering: boolean // `_session/steering` into a running turn
     rewind?: boolean // cuts a session's conversation before a turn, for an edit from a message
     rewindFiles?: boolean // that cut also takes back the files the agent changed since
@@ -1615,8 +1614,6 @@ export interface SessionSummary {
   group?: SessionGroupRef | null
   // Huli: the GitHub issue it was started for; null for none; absent from older hosts
   issue?: SessionIssue | null
-  // Huli: its pull request merged once green or watched for its agent; null while neither is on
-  prFlow?: SessionPrFlow | null
   // Huli: its column on the user's task board, for the user's own top-level session; null for
   // the others; absent from older hosts
   board?: SessionBoard | null
@@ -3310,9 +3307,6 @@ export interface HostContract {
   // of the agent in the same folder with it as the first message and links the two. Resolves once
   // the summary was asked for; the new session comes when the turn ends.
   'sessions.handoff': { params: { sessionId: string }; result: void }
-  // Undoes the latest turn, which `entryId`, the user's message, starts: the agent's history loses
-  // it and the thread its entries. What it changed on disk stays.
-  'sessions.revert': { params: { sessionId: string; entryId: string }; result: void }
   // Huli: what taking the session back to before `entryId`, one of the user's messages, would do
   // to its conversation and files, changing nothing.
   'sessions.rewindPreview': {
@@ -3563,15 +3557,6 @@ export interface HostContract {
   'sessions.limitPause': { params: { sessionId: string; action: LimitPauseAction }; result: void }
   /** Huli: whether the session goes on by itself after a plan limit, over the settings' choice. */
   'sessions.setAutoResume': { params: { sessionId: string; on: boolean }; result: void }
-  /**
-   * Huli: merges the session's pull request at `url` once its checks pass, then archives the
-   * session, and/or tells its agent of new failures, conflicts and reviews. Each switch changes
-   * only when named; both off ends it. `url` must be one of the session's pull requests.
-   */
-  'sessions.setPrFlow': {
-    params: { sessionId: string; url: string; autoMerge?: boolean; watch?: boolean }
-    result: SessionSummary
-  }
   /** Huli: moves the user's own top-level session to a column of the task board. */
   'sessions.setBoardStatus': { params: { sessionId: string; status: BoardStatus }; result: void }
   // Huli: manager mode. `set` switches a session's mode between turns or changes its choices;
@@ -4773,7 +4758,6 @@ export const HOST_METHODS = [
   'sessions.undoTurn',
   'sessions.fork',
   'sessions.handoff',
-  'sessions.revert',
   'sessions.rewindPreview',
   'sessions.restoreFiles',
   'sessions.undoRewindFiles',
@@ -4825,7 +4809,6 @@ export const HOST_METHODS = [
   'sessions.resumeQueue',
   'sessions.limitPause',
   'sessions.setAutoResume',
-  'sessions.setPrFlow',
   'sessions.setBoardStatus',
   'manager.set',
   'manager.stopAll',

@@ -20,8 +20,6 @@ export type SessionMenuItem =
   | 'autoResume'
   | 'board'
   | 'manager'
-  | 'autoMerge'
-  | 'watchPr'
   | 'fork'
   | 'forkSame'
   | 'handoff'
@@ -126,8 +124,6 @@ export interface SessionMenuContext {
   movable?: boolean
   /** Huli: this window can follow it in the mini window, as the desktop app's can. */
   mini?: boolean
-  /** Huli: it has an open pull request to merge once green or to watch. */
-  prFlow?: boolean
   /** Its row's badge lists sub-agents, which the menu lists too. */
   subagents?: boolean
   /** Huli: its agent offers options of the menu's, such as Claude Code's output style. */
@@ -161,7 +157,6 @@ export function sessionMenuGroups(
     exportable = false,
     movable = false,
     mini = false,
-    prFlow = false,
     subagents = false,
     menuOptions = false,
     leave = false,
@@ -245,9 +240,6 @@ export function sessionMenuGroups(
           'autoResume',
         ]
       : []
-  // Huli: its pull request merged once its checks pass, or watched for its agent.
-  const flow: SessionMenuItem[] =
-    prFlow && topLevel && entryShown('sessionMenu.prFlow') ? ['autoMerge', 'watchPr'] : []
   // Huli: 稍后提醒, 收起 and 永不收起, for a session of the user's own in the list (会话整理).
   const tidy: SessionMenuItem[] =
     topLevel &&
@@ -274,7 +266,6 @@ export function sessionMenuGroups(
           ],
           tidy,
           own,
-          flow,
           [
             'openInEditor',
             'showInFolder',
@@ -293,7 +284,6 @@ export function sessionMenuGroups(
             : ['unread', ...mute, 'rename', 'regenerateTitle'],
           tidy,
           own,
-          flow,
           [...forks, 'newSubSession', ...(subagents ? (['subagents'] as const) : [])],
           [
             ...(shown ? [] : (['openInSplit'] as const)),

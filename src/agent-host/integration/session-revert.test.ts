@@ -1,7 +1,6 @@
 import { readFile, writeFile } from 'node:fs/promises'
 import path from 'node:path'
-import { afterEach, expect, it, vi } from 'vitest'
-import type { ThreadEntry } from '@shared/thread'
+import { afterEach, expect, it } from 'vitest'
 import { SUGGEST_QUESTION } from '../next-message'
 import { FakeAppServer, turn } from '../testing/fake-app-server'
 import { startTestHost, type TestHost } from '../testing/harness'
@@ -75,46 +74,6 @@ async function twoTurns(
   }
   return { server, window, id, writes, project: () => host.project }
 }
-
-const said = (entries: ThreadEntry[]): string[] =>
-  entries.flatMap((entry) => {
-    if (entry.kind === 'agent') return [entry.markdown]
-    if (entry.kind === 'user')
-      return entry.content.flatMap((c) => (c.type === 'text' ? c.text : []))
-    return []
-  })
-
-it('takes the latest turn out of Codex’s history, the thread and the stored thread', async () => {
-  const { server, window, id, writes } = await twoTurns()
-  const thread = window.thread(id)
-  const message = window
-    .entries(id)
-    .filter((entry) => entry.kind === 'user')
-    .at(-1)!
-  const threadId = thread.session.acpSessionId!
-  const [, secondTurn] = new Set(server.history.get(threadId)!.map((entry) => entry.turnId))
-  const before = writes.length
-
-  await window.request('sessions.revert', { sessionId: id, entryId: message.id })
-
-  expect(server.sent('thread/revert')).toEqual([{ threadId, beforeTurnId: secondTurn }])
-  expect(server.history.get(threadId)?.map((entry) => entry.item.id)).toHaveLength(2)
-  await vi.waitFor(() => expect(said(window.entries(id))).toEqual(['one', 're: one']))
-  // The store keeps no way to drop entries, so the thread is written whole without the turn.
-  await vi.waitFor(() => expect(writes.slice(before).some((write) => write.replace)).toBe(true))
-  const stored = writes.slice(before).find((write) => write.replace)!
-  expect(said(stored.entries.map((positioned) => positioned.entry))).toEqual(['one', 're: one'])
-})
-
-it('undoes only the latest turn', async () => {
-  const { server, window, id } = await twoTurns()
-  const first = window.entries(id).find((entry) => entry.kind === 'user')!
-  await expect(
-    window.request('sessions.revert', { sessionId: id, entryId: first.id }),
-  ).rejects.toMatchObject({ code: 'conflict' })
-  expect(server.sent('thread/revert')).toEqual([])
-  expect(said(window.entries(id))).toEqual(['one', 're: one', 'two', 're: two'])
-})
 
 const userIds = (window: Awaited<ReturnType<typeof twoTurns>>['window'], id: string): string[] =>
   window

@@ -610,8 +610,8 @@ export interface SessionRecord {
   group?: StoredGroup
   /** Huli: the GitHub issue it was started for, by its canonical URL. */
   issue?: string
-  /** Huli: its pull request merged once its checks pass, watched for its agent, or both. */
-  prFlow?: StoredPrFlow
+  /** Huli: retired (GitHub pull request automation, now Kettu's autofix); kept as it was read. */
+  prFlow?: Retired
   /** Huli: its column on the user's task board; absent puts it in progress from its creation. */
   board?: SessionBoard
   /**
@@ -683,6 +683,17 @@ export interface SessionRecord {
   interrupted?: SessionInterrupted
 }
 
+/**
+ * Huli: what a feature since removed left in a record, kept as it was read and written back as it
+ * is, so nothing the user made is lost and an older Kite still finds it. Nothing reads it.
+ */
+export type Retired = Readonly<Record<string, unknown>>
+
+/** A retired field's value, kept when it is an object as it was written; anything else goes. */
+function retired<K extends string>(key: K, value: unknown): { [P in K]?: Retired } {
+  return isRecord(value) ? ({ [key]: value } as { [P in K]?: Retired }) : {}
+}
+
 /** An edit from a message, until the next send cuts the agent's own session or Put back undoes it. */
 export interface RewoundRecord {
   /** The edited message, the first of the entries set aside. */
@@ -698,19 +709,6 @@ export interface RewoundRecord {
   carry?: PendingCarry
   /** How the last turn set aside ended, which Put back restores. */
   lastTurn?: LastTurn
-}
-
-/** Huli: a session's pull request automation, as its record keeps it. */
-export interface StoredPrFlow {
-  url: string
-  autoMerge: boolean
-  watch: boolean
-  /** The events its agent was told of, or took as seen when the watch began; the newest last. */
-  seen: string[]
-  /** The first read since the watch began is done. */
-  baselined?: true
-  /** It ended: merged, closed, or a merge that failed, with why. */
-  ended?: { state: 'merged' | 'closed' | 'failed'; message?: string }
 }
 
 /** A best-of-N run's group, as each of its runs' records keeps it. */
@@ -2001,7 +1999,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(typeof item.autoResume === 'boolean' ? { autoResume: item.autoResume } : {}),
       ...groupOf(item.group),
       ...(isString(item.issue) && GITHUB_ISSUE_URL.test(item.issue) ? { issue: item.issue } : {}),
-      ...prFlowOf(item.prFlow),
+      ...retired('prFlow', item.prFlow),
       ...boardOf(item.board),
       ...portsOf(item.ports),
       ...managerOf(item.manager, item.updatedAt),
@@ -2422,44 +2420,6 @@ function movedToOf(value: unknown): { movedTo?: MovedTo } {
       projectPath: value.projectPath,
       at: value.at,
       ...(value.sameComputer === true ? { sameComputer: true as const } : {}),
-    },
-  }
-}
-
-const MAX_PR_FLOW_SEEN = 200
-
-/** Huli: a session's pull request automation; one that does not read is dropped, and so ends. */
-function prFlowOf(value: unknown): { prFlow?: StoredPrFlow } {
-  if (
-    !isRecord(value) ||
-    !isString(value.url) ||
-    !GITHUB_PULL_REQUEST_URL.test(value.url) ||
-    typeof value.autoMerge !== 'boolean' ||
-    typeof value.watch !== 'boolean' ||
-    !Array.isArray(value.seen)
-  ) {
-    return {}
-  }
-  const seen = value.seen
-    .filter((key): key is string => isString(key) && key.length > 0 && key.length <= 200)
-    .slice(-MAX_PR_FLOW_SEEN)
-  const ended = isRecord(value.ended) ? value.ended : null
-  const state = ended?.state
-  return {
-    prFlow: {
-      url: value.url,
-      autoMerge: value.autoMerge,
-      watch: value.watch,
-      seen,
-      ...(value.baselined === true ? { baselined: true as const } : {}),
-      ...(state === 'merged' || state === 'closed' || state === 'failed'
-        ? {
-            ended: {
-              state,
-              ...(isString(ended?.message) ? { message: ended.message.slice(0, 1000) } : {}),
-            },
-          }
-        : {}),
     },
   }
 }

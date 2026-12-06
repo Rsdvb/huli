@@ -4344,10 +4344,6 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'sessions.handoff': session,
-    'sessions.revert': (params) => {
-      const o = fields(params)
-      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
-    },
     'sessions.rewindPreview': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
@@ -4707,23 +4703,6 @@ export function createValidators(platform: Platform): Validators {
         throw invalidParams(`status must be one of ${BOARD_STATUSES.join(', ')}`)
       }
       return { sessionId: sessionId(o), status: o.status }
-    },
-    'sessions.setPrFlow': (params) => {
-      const o = fields(params)
-      const url = string(o, 'url', URL_CHARS)
-      if (!GITHUB_PULL_REQUEST_URL.test(url))
-        throw invalidParams('url is not a GitHub pull request')
-      const autoMerge = optionalFlag(o, 'autoMerge')
-      const watch = optionalFlag(o, 'watch')
-      if (autoMerge === undefined && watch === undefined) {
-        throw invalidParams('autoMerge or watch must be given')
-      }
-      return {
-        sessionId: sessionId(o),
-        url,
-        ...(autoMerge === undefined ? {} : { autoMerge }),
-        ...(watch === undefined ? {} : { watch }),
-      }
     },
     'sessions.stall': (params) => {
       const o = fields(params)
