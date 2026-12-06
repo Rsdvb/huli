@@ -109,7 +109,7 @@ import { ensureSharedAgyConfig } from '@shared/antigravity-config-link'
 import { signsInWithKeyOnly } from '@shared/agents'
 import { takesAutoCompact } from '@shared/auto-compact'
 import type { AgentProcess, NodeRuntime } from '@shared/host-control'
-import { limitOutlived } from '@shared/plan-limits'
+import { laterReading, limitOutlived } from '@shared/plan-limits'
 import type { Platform } from '@shared/platform'
 import { agentColor, type AddedAgent, type HostSettings } from '@shared/settings'
 import {
@@ -5744,14 +5744,11 @@ export class AgentManager {
     const slot = this.slots.get(agentId)
     if (!slot || throughGateway(slot)) return
     const before = slot.limits.get(limit.window)
-    // Claude Code often reports a window without its utilization; the use `/usage` read for the
-    // same period still holds. `/usage` gives the reset to the minute, the events to the second.
-    const samePeriod =
-      before?.resetsAt != null &&
-      limit.resetsAt !== null &&
-      Math.abs(before.resetsAt - limit.resetsAt) < 60_000
-    const keep = limit.usedPercent === null && before?.usedPercent != null && samePeriod
-    slot.limits.set(limit.window, keep ? { ...limit, usedPercent: before.usedPercent } : limit)
+    // Claude Code often reports a window without its utilization, and `/usage` reads it in whole
+    // points: the use already known for the same period holds.
+    const next = laterReading(before, limit)
+    if (next === before) return
+    slot.limits.set(limit.window, next)
     this.emit(slot)
   }
 

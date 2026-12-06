@@ -2,6 +2,7 @@
 // agents, and every view shows the newest of those readings, the window's and the island's alike.
 
 import type { AgentStatus, PlanLimit } from './agent-host'
+import { laterReading, windowParts } from './plan-limits'
 
 /** What picking an account's newest plan limit reading inspects on each agent. */
 export type PlanReadingAgent = Pick<AgentStatus, 'harnessId' | 'account' | 'limits'>
@@ -44,22 +45,51 @@ export interface PlanReading {
 
 /**
  * The newest reading of each account on any of `hosts`. Limits belong to the account, so one
- * signed in on several computers shows one reading everywhere; windows of two readings are never
- * mixed, so a window only an older one has does not come back.
+ * signed in on several computers shows one reading everywhere. The newest reading says which
+ * windows there are, so a plan-wide window only an older one has does not come back; each of its
+ * windows keeps the latest use any reading has of it (`laterReading`), and a per-model window
+ * another reading still holds stays, since one computer's agent may not report it.
  */
 export function newestReadings(hosts: readonly HostPlanList[]): Map<string, PlanReading> {
-  const readings = new Map<string, PlanReading>()
+  const all = new Map<string, PlanReading[]>()
   for (const { hostId, agents } of hosts) {
     for (const agent of agents) {
       const key = accountKey(agent)
       const readAt = readAtOf(agent.limits)
       if (key === null || readAt === null) continue
-      const kept = readings.get(key)
-      if (kept && kept.readAt >= readAt) continue
-      readings.set(key, { hostId, limits: agent.limits, readAt })
+      const list = all.get(key)
+      const reading = { hostId, limits: agent.limits, readAt }
+      if (list) list.push(reading)
+      else all.set(key, [reading])
     }
   }
+  const readings = new Map<string, PlanReading>()
+  for (const [key, list] of all) {
+    let newest = list[0]!
+    for (const reading of list) if (reading.readAt > newest.readAt) newest = reading
+    readings.set(key, list.length === 1 ? newest : merged(newest, list))
+  }
   return readings
+}
+
+function merged(newest: PlanReading, list: readonly PlanReading[]): PlanReading {
+  const windows = new Map(newest.limits.map((limit) => [limit.window, limit]))
+  let changed = false
+  for (const reading of list) {
+    if (reading === newest) continue
+    for (const limit of reading.limits) {
+      const kept = windows.get(limit.window)
+      if (!kept) {
+        const holds = limit.resetsAt !== null && limit.resetsAt > newest.readAt
+        if (!holds || windowParts(limit).scope === null) continue
+      }
+      const next = laterReading(kept, limit)
+      if (next === kept) continue
+      windows.set(limit.window, next)
+      changed = true
+    }
+  }
+  return changed ? { ...newest, limits: [...windows.values()] } : newest
 }
 
 /** The agent's limits as last read of its account on any host; its own when its account cannot be told. */

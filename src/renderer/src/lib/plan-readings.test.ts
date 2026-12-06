@@ -130,6 +130,45 @@ describe('plan-readings multi-host account identity and compact focus', () => {
     expect(focused[0]!.hostScoped).toBeUndefined()
   })
 
+  it('keeps each window at its newest use across readings of one account', () => {
+    const week = { window: 'seven_day', label: 'Weekly', resetsAt: NOW + 3 * 24 * HOUR }
+    const fable = makeLimit({
+      window: 'seven_day_fable',
+      label: 'Weekly · Fable',
+      usedPercent: 46,
+      resetsAt: NOW + 3 * 24 * HOUR,
+      observedAt: NOW - 30_000,
+    })
+    // This computer heard a rate limit event to a tenth; the other read whole points later,
+    // without the Fable week.
+    const local = makeAgent({
+      limits: [makeLimit({ ...week, usedPercent: 84.7, observedAt: NOW - 30_000 }), fable],
+    })
+    const remote = makeAgent({
+      limits: [
+        makeLimit({ ...week, usedPercent: 84, resetsAt: week.resetsAt + 467, observedAt: NOW }),
+        makeLimit({ usedPercent: 12, observedAt: NOW }),
+      ],
+    })
+    const readings = newestReadings([
+      { hostId: null, agents: [local] },
+      { hostId: 'host-studio', agents: [remote] },
+    ])
+    const limits = readings.get(accountKey(local)!)!.limits
+    expect(limits.map((limit) => [limit.window, limit.usedPercent])).toEqual([
+      ['seven_day', 84.7],
+      ['five_hour', 12],
+      ['seven_day_fable', 46],
+    ])
+    // A plan-wide window only the older reading has does not come back.
+    const older = makeAgent({ limits: [makeLimit({ window: 'daily', observedAt: NOW - HOUR })] })
+    const alone = newestReadings([
+      { hostId: null, agents: [older] },
+      { hostId: 'host-studio', agents: [remote] },
+    ])
+    expect(alone.get(accountKey(older)!)!.limits).toBe(remote.limits)
+  })
+
   it('never guesses cross-host identity by resetsAt for unidentified accounts', () => {
     const sharedReset = NOW + 3 * HOUR
     const localAgy = makeAntigravity({}, [
