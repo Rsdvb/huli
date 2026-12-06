@@ -106,6 +106,7 @@ import type {
   FileBytesParams,
   FileContent,
   FileList,
+  FilesUnchanged,
   FileSearch,
   FileWritten,
   FolderList,
@@ -3855,7 +3856,13 @@ export interface HostContract {
   'attachments.remove': { params: { id: string }; result: void }
   // The ids of these the host still holds, for the drafts that name them; each is kept from now.
   'attachments.held': { params: { ids: string[] }; result: string[] }
-  'files.list': { params: { projectPath: string }; result: FileList }
+  // Huli: `known`, the hash of the list the caller holds (null for none yet), is answered with
+  // the list's hash, and with `unchanged` alone while the list still has it. Older hosts drop it.
+  'files.list': {
+    params: { projectPath: string; known?: string | null }
+    result: FileList
+    deviceResult: FileList | FilesUnchanged
+  }
   // Keeps the connection told, with `files.changed`, when the project's folder changes on disk,
   // until `files.unwatch`.
   'files.watch': { params: { projectPath: string }; result: void }

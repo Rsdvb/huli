@@ -1,5 +1,7 @@
 // A project's files as the phone reads them with `files.list`: kept for a short while per folder,
 // so the mention menu and the file browser share one read, and matched by name for a search.
+// Huli: read again, the list names the hash of the one held, and a computer that still has the
+// same list answers `unchanged` with no paths (an older one ignores it and sends the list).
 
 import { useCallback, useEffect, useState } from 'react'
 import type { FileList } from '@shared/files'
@@ -9,6 +11,8 @@ import { call, errorText } from './git'
 const KEEP_MS = 60_000
 
 const kept = new WeakMap<HostLink, Map<string, { at: number; list: Promise<FileList> }>>()
+/** The last list each folder read, with its hash, kept across a failed read. */
+const held = new WeakMap<HostLink, Map<string, FileList>>()
 
 /**
  * The folder's files, read again once the kept list is `maxAge` old (a minute by default) or
@@ -24,9 +28,26 @@ export function readFiles(
   if (!byFolder) kept.set(link, (byFolder = new Map()))
   const known = byFolder.get(folder)
   if (known && !fresh && Date.now() - known.at < maxAge) return known.list
-  const list = call(link, 'files.list', { projectPath: folder })
+  let lists = held.get(link)
+  if (!lists) held.set(link, (lists = new Map()))
+  const before = lists.get(folder) ?? null
+  const list = call(link, 'files.list', {
+    projectPath: folder,
+    known: before?.hash ?? null,
+  }).then((answer) => {
+    if (!('unchanged' in answer)) return answer
+    if (before && answer.hash === before.hash) return before
+    // Told unchanged of a list no longer held here: read it whole.
+    return call(link, 'files.list', { projectPath: folder }) as Promise<FileList>
+  })
   byFolder.set(folder, { at: Date.now(), list })
-  list.catch(() => byFolder.delete(folder))
+  list.then(
+    (read) => {
+      if (read.hash) lists.set(folder, read)
+      else lists.delete(folder)
+    },
+    () => byFolder.delete(folder),
+  )
   return list
 }
 
