@@ -41,8 +41,9 @@ appId: io.github.rsdvb.huli
     visible:
       text: '给 .* 发消息 回复.*'
     timeout: 120000
+# The title button, named by the session's title (the first message) and its agent.
 - tapOn:
-    text: 'Fix the flaky login test, .*'
+    text: 'kiwiword, .*'
 - waitForAnimationToEnd
 - takeScreenshot: f01-title-menu
 - tapOn: '在会话中查找'

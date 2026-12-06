@@ -46,8 +46,9 @@ appId: io.github.rsdvb.huli
     timeout: 20000
 - takeScreenshot: n01-card-two
 # The folded row opens its own request in the card.
+# Each row reads as its title and its line together.
 - tapOn:
-    text: '在等你处理'
+    text: '.*在等你处理'
     index: 1
 - waitForAnimationToEnd
 - extendedWaitUntil:

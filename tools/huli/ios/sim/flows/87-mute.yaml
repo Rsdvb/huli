@@ -29,6 +29,11 @@ appId: io.github.rsdvb.huli
     timeout: 120000
 - tapOn: '返回'
 - waitForAnimationToEnd
+# Sessions other flows left on the computer can push the row under the tab bar.
+- scrollUntilVisible:
+    element:
+      text: '.*Fix the flaky login test.*'
+    centerElement: true
 - longPressOn:
     text: '.*Fix the flaky login test.*'
 - waitForAnimationToEnd
