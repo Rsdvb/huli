@@ -1106,8 +1106,9 @@ function Session() {
   const stall = session ? (session.stall ?? null) : (summary?.stall ?? null)
   const openOutside = session?.openOutside ?? null
   // Why Send does nothing now, for the line over the text.
-  const unsendable =
-    mustSwitch && !pendingSwitch
+  const unsendable = view.gone
+    ? '电脑上找不到这个会话了'
+    : mustSwitch && !pendingSwitch
       ? '先选择 Agent'
       : starting
         ? `等 ${shownName} 启动后再发送`
@@ -1763,7 +1764,7 @@ function Session() {
             <GlassCapsule height={34} elevated style={styles.bannerPill}>
               <Icon icon={G.warning} size={14} color={c.warning} />
               <Text style={[styles.bannerText, { color: c.textSecondary }]} numberOfLines={1}>
-                没能读到最新内容
+                {view.gone ? '电脑上找不到这个会话了' : '没能读到最新内容'}
               </Text>
               <Text style={[styles.bannerText, { color: c.tint }]}>重试</Text>
             </GlassCapsule>
