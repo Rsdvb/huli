@@ -23,6 +23,9 @@ import { G, Icon } from '../ui/session/icons'
 import { baseName } from '../ui/session/format'
 import { radius, space, type as typeScale, useTokens } from '../ui/tokens'
 
+/** How long the dialog waits for what the session has at stake before it lets 删除 go. */
+const STAKE_WAIT_MS = 6000
+
 interface Stake {
   /** Null when the computer could not read the folder. */
   files: number | null
@@ -53,20 +56,33 @@ export function DeleteSessionDialog(props: {
     setStake(null)
     if (!props.visible || !id || !link || !connected) return
     let live = true
+    // Reads have no deadline, and a slow `git status` on a large folder held 删除 disabled for as
+    // long as it took: past STAKE_WAIT_MS the dialog goes on, saying the folder was not checked.
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<null>((resolve) => {
+      timer = setTimeout(() => resolve(null), STAKE_WAIT_MS)
+    })
     void Promise.all([
       folder
-        ? call(link, 'git.changes', { projectPath: folder }).then(
-            (files) => files.length,
-            () => null,
-          )
+        ? Promise.race([
+            call(link, 'git.changes', { projectPath: folder }).then(
+              (files) => files.length,
+              () => null,
+            ),
+            late,
+          ])
         : Promise.resolve(0),
       call(link, 'sessions.runningWork', { sessionIds: [id] }).then(
         ({ sessions }) => workItems(sessions),
         () => [],
       ),
-    ]).then(([files, work]) => live && setStake({ files, work }))
+    ]).then(([files, work]) => {
+      clearTimeout(timer)
+      if (live) setStake({ files, work })
+    })
     return () => {
       live = false
+      clearTimeout(timer)
     }
   }, [props.visible, id, folder, link, connected])
 
