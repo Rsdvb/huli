@@ -113,6 +113,14 @@ appId: io.github.rsdvb.huli
     visible: '已就绪'
     timeout: 30000
     optional: true
+# The sign-in page opens when the computer sends it, which on a loaded runner can come after the
+# launch above, putting Safari back over the app: bring the app to the front once more.
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible: '已就绪'
+    timeout: 15000
+    optional: true
 - takeScreenshot: g12-signed-in-again
 - tapOn: '返回'
 - waitForAnimationToEnd
@@ -210,6 +218,14 @@ appId: io.github.rsdvb.huli
 - extendedWaitUntil:
     visible: '已就绪'
     timeout: 30000
+    optional: true
+# The sign-in page opens when the computer sends it, which on a loaded runner can come after the
+# launch above, putting Safari back over the app: bring the app to the front once more.
+- launchApp:
+    stopApp: false
+- extendedWaitUntil:
+    visible: '已就绪'
+    timeout: 15000
     optional: true
 - takeScreenshot: g20-signed-in-again-dark
 - tapOn: '返回'

@@ -70,8 +70,10 @@ import {
   type Takes,
 } from '../attachments'
 import {
+  caretAfter,
   editText,
   leadingCommand,
+  mayList,
   mentionAt,
   replaceRange,
   slashAt,
@@ -79,6 +81,7 @@ import {
   type MentionQuery,
 } from '../composerText'
 import { readDraft, useDraftsReady, writeDraft, type SavedAttachment } from '../drafts'
+import { restoredMentions, savedMentions } from '../draftFormat'
 import { matchFiles, useProjectFiles } from '../files'
 import { useComputerId, useEntryOn, useHostState, useLink, useLinkDown, useSessions } from '../host'
 import { folder as folderName, sessionTitle } from '../sessions'
@@ -400,12 +403,10 @@ export function Composer(props: ComposerProps) {
       byId.set(saved.attachment.id, item.key)
       return item
     })
-    const restoredMentions = draft.mentions.flatMap((m) => {
-      const key = byId.get(m.attachmentId)
-      return key ? [{ key, from: m.from, to: m.to }] : []
-    })
+    const back = restoredMentions(draft.mentions, byId)
+    for (const [sessionId, title] of back.titles) sessionTitles.current.set(sessionId, title)
     change(() => restoredItems)
-    setBox({ text: draft.text, mentions: restoredMentions })
+    setBox({ text: draft.text, mentions: back.mentions })
     if (byId.size > 0) unchecked.current = byId
   }, [restored, draftKey, computer, draftsReady])
 
@@ -443,10 +444,7 @@ export function Composer(props: ComposerProps) {
         uri: item.source.uri,
         ...(item.source.projectPath ? { projectPath: item.source.projectPath } : {}),
       })),
-      mentions: mentions.flatMap((m) => {
-        const attachmentId = ids.get(m.key)
-        return attachmentId ? [{ from: m.from, to: m.to, attachmentId }] : []
-      }),
+      mentions: savedMentions(mentions, ids, sessionTitles.current),
     })
   }, [restored, draftKey, computer, text, items, mentions])
 
@@ -816,6 +814,7 @@ export function Composer(props: ComposerProps) {
     setBox(edit)
     for (const key of edit.dropped) remove(key, false)
     if (edit.caret !== null) placeCaret(edit.caret)
+    else setCaret(caretAfter(edit))
   }
 
   /** Puts a file of the project in as a mention, in place of `range` or at the caret. */
@@ -989,6 +988,10 @@ export function Composer(props: ComposerProps) {
 
   const send = async (now = false) => {
     if (!canSend) return
+    // `canSend` is this render's: a second tap before the next render finds the box emptied by
+    // the first, and must not send an empty message.
+    const left = latestText.current.trim().length > 0 || latest.current.length > 0
+    if (!allowEmpty && !left) return
     haptic.tap()
     const taken = {
       text: latestText.current,
@@ -1149,8 +1152,7 @@ export function Composer(props: ComposerProps) {
               caretRef.current = end
               // The caret renders the box only where a `/` or `@` list could show, so moving it
               // or typing plain text costs no render of its own.
-              const lists = latestText.current.startsWith('/') || latestText.current.includes('@')
-              setCaret(lists ? end : null)
+              setCaret(mayList(latestText.current) ? end : null)
             }}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
@@ -1302,14 +1304,19 @@ function Spans(props: { text: string; mentions: readonly Mention[]; color: strin
   const { text, mentions } = props
   const parts = useMemo(() => {
     const out: { key: string; text: string; chip: boolean }[] = []
+    // Keyed by the chips' order, never by offsets: typing must not remount the pieces under the
+    // caret (iOS drops or doubles the marked text of a Pinyin composition), and two mentions of
+    // one session share a mention key.
     let at = 0
+    let chips = 0
     for (const m of [...mentions].sort((a, b) => a.from - b.from)) {
       if (m.from < at || m.to > text.length) continue
-      if (m.from > at) out.push({ key: `t${at}`, text: text.slice(at, m.from), chip: false })
-      out.push({ key: m.key, text: text.slice(m.from, m.to), chip: true })
+      if (m.from > at) out.push({ key: `t${chips}`, text: text.slice(at, m.from), chip: false })
+      out.push({ key: `c${chips}`, text: text.slice(m.from, m.to), chip: true })
+      chips++
       at = m.to
     }
-    if (at < text.length) out.push({ key: `t${at}`, text: text.slice(at), chip: false })
+    if (at < text.length) out.push({ key: 'end', text: text.slice(at), chip: false })
     return out
   }, [text, mentions])
   return (

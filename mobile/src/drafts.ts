@@ -12,35 +12,14 @@
 import { useSyncExternalStore } from 'react'
 import { AppState } from 'react-native'
 import { Directory, File, Paths } from 'expo-file-system'
-import { parseDiffNotes, type DiffNote } from '@shared/diff-notes'
-import { isAttachment, type Attachment } from '@shared/thread'
+import type { DiffNote } from '@shared/diff-notes'
 import { RESET_AT_LAUNCH } from './dev/launchReset'
+import { parseDraft, type Draft } from './draftFormat'
 import { isRemoved } from './removedComputers'
 
+export type { Draft, SavedAttachment, SavedMention } from './draftFormat'
+
 export const NEW_SESSION_DRAFT = 'new'
-
-/** A draft's attachment: the computer's record, and what the phone picked it from. */
-export interface SavedAttachment {
-  attachment: Attachment
-  kind: 'image' | 'file' | 'project' | 'text'
-  /** Where it came from on the phone, or the project path a mention named. */
-  uri: string
-  projectPath?: string
-}
-
-/** A mention's `@name` in the text, by its range, and the attachment it stands for. */
-export interface SavedMention {
-  from: number
-  to: number
-  attachmentId: string
-}
-
-export interface Draft {
-  text: string
-  attachments: SavedAttachment[]
-  mentions: SavedMention[]
-  notes?: DiffNote[]
-}
 
 const VERSION = 1
 /** A pause in typing this long writes the drafts; leaving the app writes them at once. */
@@ -58,42 +37,6 @@ let version = 0
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value)
-
-function isSaved(value: unknown): value is SavedAttachment {
-  return (
-    isRecord(value) &&
-    isAttachment(value.attachment) &&
-    (value.kind === 'image' ||
-      value.kind === 'file' ||
-      value.kind === 'project' ||
-      value.kind === 'text') &&
-    typeof value.uri === 'string'
-  )
-}
-
-function isMention(value: unknown): value is SavedMention {
-  return (
-    isRecord(value) &&
-    typeof value.from === 'number' &&
-    typeof value.to === 'number' &&
-    typeof value.attachmentId === 'string'
-  )
-}
-
-function parseDraft(value: unknown): Draft | null {
-  if (!isRecord(value) || typeof value.text !== 'string') return null
-  const attachments = Array.isArray(value.attachments) ? value.attachments.filter(isSaved) : []
-  const ids = new Set(attachments.map((a) => a.attachment.id))
-  const mentions = (Array.isArray(value.mentions) ? value.mentions.filter(isMention) : []).filter(
-    (m) =>
-      ids.has(m.attachmentId) &&
-      m.from >= 0 &&
-      m.to > m.from &&
-      m.to <= (value.text as string).length,
-  )
-  const notes = parseDiffNotes(value.notes)
-  return { text: value.text, attachments, mentions, ...(notes.length > 0 ? { notes } : {}) }
-}
 
 function fileOf(computer: string): File {
   return new File(
@@ -221,7 +164,19 @@ function schedule(computer: string): void {
   )
 }
 
-async function save(computer: string): Promise<void> {
+/** Each computer's save in flight: the next waits for it, so an older write never lands last. */
+const saving = new Map<string, Promise<void>>()
+
+function save(computer: string): Promise<void> {
+  const next = (saving.get(computer) ?? Promise.resolve()).then(() => saveNow(computer))
+  saving.set(computer, next)
+  void next.finally(() => {
+    if (saving.get(computer) === next) saving.delete(computer)
+  })
+  return next
+}
+
+async function saveNow(computer: string): Promise<void> {
   if (isRemoved(computer)) return
   // Never over the file before it has been read, or the drafts in it would be lost.
   await loadDrafts(computer)

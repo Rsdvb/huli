@@ -129,6 +129,25 @@ export function withCommand(text: string, name: string, names: readonly string[]
   return `/${name} ${rest.trimStart()}`
 }
 
+/**
+ * Whether the text could hold a `/` command or an `@` mention list, so the composer tracks the
+ * caret for it: the full-width `＠` that Chinese keyboards type counts, as `mentionAt` takes it.
+ */
+export function mayList(text: string): boolean {
+  return text.startsWith('/') || /[@＠]/.test(text)
+}
+
+/**
+ * The caret after an edit the keyboard made, for the lists: iOS reports the new selection before
+ * the new text, against the text without the `@` or `/` just typed, so the edit sets it too.
+ */
+export function caretAfter(
+  edit: Pick<Edited, 'text' | 'caret' | 'at' | 'inserted'>,
+): number | null {
+  if (!mayList(edit.text)) return null
+  return edit.caret ?? edit.at + edit.inserted.length
+}
+
 export interface MentionQuery {
   /** Where the `@` is. */
   start: number

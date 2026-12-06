@@ -4,16 +4,8 @@
 // one; and pin, rename, cancel and delete. The computer's events keep it current.
 
 import { useEffect, useState } from 'react'
-import {
-  ActivityIndicator,
-  Animated,
-  KeyboardAvoidingView,
-  Platform,
-  StyleSheet,
-  Text,
-  TextInput,
-  View,
-} from 'react-native'
+import { ActivityIndicator, Animated, StyleSheet, Text, TextInput, View } from 'react-native'
+import { KeyboardAvoidingView } from 'react-native-keyboard-controller'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
 import { router, useLocalSearchParams } from 'expo-router'
 import type { TaskSummary, TaskView } from '@shared/workflow'
@@ -154,10 +146,7 @@ export default function TaskPage() {
 
   return (
     <Screen>
-      <KeyboardAvoidingView
-        style={styles.flex}
-        behavior={Platform.OS === 'ios' ? 'padding' : undefined}
-      >
+      <KeyboardAvoidingView style={styles.flex} behavior="padding">
         <Animated.ScrollView
           {...header.scrollProps}
           keyboardShouldPersistTaps="handled"

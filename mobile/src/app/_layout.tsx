@@ -25,6 +25,9 @@ import { SelectTextHost } from '../ui/session/SelectText'
 import { useTokens } from '../ui/tokens'
 import { watchUpdates } from '../update'
 
+// Drawing a screen that throws shows this in its place rather than ending the app.
+export { RouteError as ErrorBoundary } from '../ui/RouteError'
+
 // A screen opened from a link or a notification still has the tabs to go back to.
 export const unstable_settings = { anchor: '(tabs)' }
 

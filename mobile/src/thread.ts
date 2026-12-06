@@ -28,12 +28,13 @@ import {
   type ThreadEntry,
   type ThreadState,
 } from '@shared/thread'
-import { readThread, recentThread, writeThread } from './cache'
+import { dropThread, readThread, recentThread, writeThread } from './cache'
 import { useComputerId } from './host'
 import { hostErrorText } from './hostErrors'
 import { createStore, useSelector, type Store } from './select'
 import { viewsOf } from './sessionViews'
 import { keepOlderPages } from './threadMerge'
+import { GONE_TEXT, readRetryWait } from './threadRetry'
 
 export interface ThreadView {
   /** The thread, null until there is one; read it with `useThreadSelector`. */
@@ -44,6 +45,8 @@ export interface ThreadView {
   cacheRead: boolean
   /** Why the computer's copy could not be read; the cache's, if any, still shows. */
   error: string | null
+  /** The computer has no such session (deleted, or in the recycle bin): it is not read again. */
+  gone: boolean
   /**
    * How many times the computer's copy has been read: one read after the app comes back to the
    * front holds what happened while it was away, even when the thread came out the same.
@@ -75,10 +78,6 @@ const APPLY_EVERY = 50
  * rather than once a batch.
  */
 const REQUESTS_AFTER = 250
-/** How long after a failed read it is tried again, doubling with each failure up to the most. */
-const RETRY_FIRST = 2000
-const RETRY_MOST = 30_000
-
 /** Whether two answers of what waits hold the same entries, so the screen keeps its own. */
 function sameEntries(a: readonly ThreadEntry[], b: readonly ThreadEntry[]): boolean {
   return a.length === b.length && a.every((e, i) => JSON.stringify(e) === JSON.stringify(b[i]))
@@ -99,6 +98,7 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
   const [cacheRead, setCacheRead] = useState(first !== null || !computer)
   const cachedRef = useRef(first !== null)
   const [error, setError] = useState<string | null>(null)
+  const [gone, setGone] = useState(false)
   const [older, setOlderState] = useState<number | null>(null)
   // The cursor as it is now, for answers that come after it may have moved.
   const olderRef = useRef<number | null>(null)
@@ -157,11 +157,28 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
   // The thread the computer sent goes to the cache now and then, and when the screen closes.
   const latest = useRef<ThreadState | null>(null)
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // A session deleted on the computer is dropped from the cache (host.tsx); this screen's last
+  // write must not put it back.
+  const dropped = useRef(false)
+  const stopSaving = useCallback(() => {
+    dropped.current = true
+    latest.current = null
+    if (saveTimer.current) clearTimeout(saveTimer.current)
+    saveTimer.current = null
+  }, [])
+  useEffect(
+    () =>
+      link.onHostEvent((raw) => {
+        const event = raw as HostEvent
+        if (event.type === 'session.removed' && event.sessionId === sessionId) stopSaving()
+      }),
+    [link, sessionId, stopSaving],
+  )
   useEffect(() => {
     if (!computer) return
     const save = () => {
       const thread = store.get()
-      if (cachedRef.current || !thread) return
+      if (cachedRef.current || dropped.current || !thread) return
       latest.current = thread
       if (saveTimer.current) return
       saveTimer.current = setTimeout(() => {
@@ -255,6 +272,8 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
         pending.current = null
         setThread({ ...kept, session: { ...kept.session, ...snapshot.session } })
         setError(null)
+        setGone(false)
+        dropped.current = false
         setReads((count) => count + 1)
         failures.current = 0
         reloadRequests()
@@ -280,6 +299,8 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
       setOlder(merged.older)
       setPlan(snapshot.plan ?? null)
       setError(null)
+      setGone(false)
+      dropped.current = false
       setReads((count) => count + 1)
       failures.current = 0
       reloadRequests()
@@ -287,15 +308,32 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
       if (mine !== generation.current) return
       // What came in while it was read is not kept: the next read has it.
       pending.current = null
+      const wait = readRetryWait(failure, failures.current)
+      if (wait === null) {
+        stopSaving()
+        if (computer) void dropThread(computer, sessionId)
+        setGone(true)
+        setError(GONE_TEXT)
+        return
+      }
       setError(hostErrorText(failure, '打不开这个会话。'))
-      const wait = Math.min(RETRY_MOST, RETRY_FIRST * 2 ** failures.current)
       failures.current++
       retryTimer.current = setTimeout(() => {
         retryTimer.current = null
         void openRef.current()
       }, wait)
     }
-  }, [link, sessionId, reloadRequests, setThread, store, applyQueued, setOlder])
+  }, [
+    link,
+    sessionId,
+    computer,
+    reloadRequests,
+    setThread,
+    store,
+    applyQueued,
+    setOlder,
+    stopSaving,
+  ])
   openRef.current = open
 
   useEffect(() => {
@@ -400,6 +438,7 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
     cached,
     cacheRead,
     error,
+    gone,
     reads,
     retry,
     hasOlder: older !== null && !cached,
