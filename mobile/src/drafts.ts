@@ -164,7 +164,19 @@ function schedule(computer: string): void {
   )
 }
 
-async function save(computer: string): Promise<void> {
+/** Each computer's save in flight: the next waits for it, so an older write never lands last. */
+const saving = new Map<string, Promise<void>>()
+
+function save(computer: string): Promise<void> {
+  const next = (saving.get(computer) ?? Promise.resolve()).then(() => saveNow(computer))
+  saving.set(computer, next)
+  void next.finally(() => {
+    if (saving.get(computer) === next) saving.delete(computer)
+  })
+  return next
+}
+
+async function saveNow(computer: string): Promise<void> {
   if (isRemoved(computer)) return
   // Never over the file before it has been read, or the drafts in it would be lost.
   await loadDrafts(computer)
