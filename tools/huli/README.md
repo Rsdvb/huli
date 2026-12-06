@@ -3835,6 +3835,9 @@ And as the 2026-12-06 merge (Kettu v0.1.50 to v0.1.53) settled it:
   it.
 - Kite's group-hover variants moved with Kettu's custom variants to `styles/theme.css`, with new
   ones for the Bot workbench and the workflow editor.
+- Kettu's nine origami app icons (#4147) are copies of Kite's icon in the artwork, as the earlier
+  variants are; the picker stays hidden. `brand-text.mjs` no longer lists `installed.tsx`, whose
+  search for Kettu is gone.
 - Kettu's CNB mirror runs in `KettuAI/Kettu` only; the README's sponsor block is left out.
 - No database migrations (thread database 17, usage database 6) and no new dependencies.
 
