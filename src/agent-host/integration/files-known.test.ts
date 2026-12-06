@@ -45,7 +45,7 @@ it('tells a phone that holds the list as it is that it is unchanged', async () =
   const same = (await phone.request('files.list', {
     projectPath: project,
     known: first.hash!,
-  })) as FilesUnchanged
+  })) as unknown as FilesUnchanged
   expect(same).toEqual({ unchanged: true, hash: first.hash })
 
   // A file more: the list again, with another hash.
