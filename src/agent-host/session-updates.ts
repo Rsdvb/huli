@@ -2,6 +2,7 @@
 // acts on. Every protocol's mapper produces these, and the helpers here hold for each of them.
 
 import type { PlanLimit } from '@shared/agent-host'
+import { laterReading, windowParts } from '@shared/plan-limits'
 import {
   stripLegacyBotContextFromContent,
   type BackgroundTaskView,
@@ -583,14 +584,17 @@ export function mergeReadLimit(
   read: PlanLimit,
   now: number,
 ): PlanLimit {
-  const merged = readOver(before, read, now)
+  const over = readOver(before, read, now)
+  const merged = before && before.state !== 'reached' ? laterReading(before, over) : over
   if (!before?.extraUsage || merged.state !== 'reached' || !stillOn(before, now)) return merged
   return { ...merged, extraUsage: true }
 }
 
 /**
  * The windows after a read of the plan limits. A read lists every window the plan has, so one it
- * no longer lists is gone, as a plan without a 5-hour window answers it null. The extra usage
+ * no longer lists is gone, as a plan without a 5-hour window answers it null; but a per-model
+ * window, such as Claude Code's Fable week, stays until it resets, since its usage read leaves one
+ * out now and then and the bar would come and go. The extra usage
  * window comes only in rate limit events and stays only while extra usage is in use or its budget
  * is used up, and until it resets. A read with no windows changes nothing, since Claude Code's
  * read answers none when it fails.
@@ -612,7 +616,10 @@ export function mergeReadLimits(
   const inUse = merged.some((limit) => limit.extraUsage)
   const kept = known.filter(
     (limit) =>
-      limit.window === 'overage' && !listed.has('overage') && overageStands(limit, inUse, now),
+      !listed.has(limit.window) &&
+      (limit.window === 'overage'
+        ? overageStands(limit, inUse, now)
+        : limit.resetsAt !== null && limit.resetsAt > now && windowParts(limit).scope !== null),
   )
   return [...merged, ...kept]
 }

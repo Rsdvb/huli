@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import type { AgentStatus, PlanLimit } from './agent-host'
-import { holdingLimit, limitsForModel, modelOptionForValue } from './plan-limits'
+import { holdingLimit, laterReading, limitsForModel, modelOptionForValue } from './plan-limits'
 import { reachedLimit, sessionModel, tightestLimit } from './session-groups'
 import type { ConfigOption } from './thread'
 
@@ -355,5 +355,42 @@ describe('limitsForModel and holdingLimit for Antigravity model pools (#3377)', 
       'five_hour_gemini_models',
     ])
     expect(holdingLimit(ANTIGRAVITY_LIMITS, parenthesized, NOW)).toBeNull()
+  })
+})
+
+describe('laterReading', () => {
+  const week = makeLimit('seven_day', 'Weekly', 84.7, { observedAt: NOW - 60_000 })
+
+  it('keeps the higher use of one period, whichever reading came last', () => {
+    const read = { ...week, usedPercent: 84, resetsAt: week.resetsAt! + 467, observedAt: NOW }
+    expect(laterReading(week, read)).toEqual({ ...read, usedPercent: 84.7 })
+    expect(laterReading(read, week)).toEqual({ ...read, usedPercent: 84.7 })
+    expect(laterReading(week, { ...read, usedPercent: 85 })).toEqual({ ...read, usedPercent: 85 })
+  })
+
+  it('never lets an older reading replace a newer one', () => {
+    const older = { ...week, resetsAt: null, usedPercent: 10, observedAt: NOW - HOUR }
+    expect(laterReading({ ...week, resetsAt: null }, older)).toEqual({ ...week, resetsAt: null })
+  })
+
+  it('takes a later period over an earlier one', () => {
+    const next = { ...week, usedPercent: 3, resetsAt: week.resetsAt! + 7 * DAY, observedAt: 0 }
+    expect(laterReading(week, next)).toBe(next)
+    expect(laterReading(next, week)).toBe(next)
+  })
+
+  it('fills a reading without its use or reset from the period it is in', () => {
+    const bare = { ...week, usedPercent: null, resetsAt: null, state: 'warning' as const }
+    expect(laterReading(week, { ...bare, observedAt: NOW })).toEqual({
+      ...week,
+      state: 'warning',
+      observedAt: NOW,
+    })
+  })
+
+  it('lets the end of a block lower the use', () => {
+    const reached = { ...week, usedPercent: 100, state: 'reached' as const }
+    const read = { ...week, usedPercent: 99, observedAt: NOW }
+    expect(laterReading(reached, read)).toBe(read)
   })
 })

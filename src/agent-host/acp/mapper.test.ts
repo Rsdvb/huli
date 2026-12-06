@@ -1716,7 +1716,7 @@ describe('extensions and helpers', () => {
     const unknown = { ...read, usedPercent: null }
     expect(mergeReadLimit(reached, unknown, 10)).toEqual({ ...unknown, state: 'reached' })
     expect(mergeReadLimit(reached, unknown, 3_000)).toEqual(unknown)
-    const warning = { ...reached, usedPercent: 80, state: 'warning' as const }
+    const warning = { ...reached, usedPercent: 30, state: 'warning' as const }
     expect(mergeReadLimit(warning, read, 10)).toEqual({ ...read, state: 'warning' })
   })
 
@@ -1734,6 +1734,48 @@ describe('extensions and helpers', () => {
       window('seven_day', 4, 10),
     ])
     expect(mergeReadLimits(known, [], 10)).toEqual(known)
+  })
+
+  it('keeps the higher use of one period, whichever source read it last', () => {
+    // Rate limit events give the use to a tenth, Claude Code's usage read in whole points and
+    // its reset to the millisecond: the read must not take the week back from 84.7 to 84.
+    const resets = 1_797_156_000_000
+    const event: PlanLimit = {
+      window: 'seven_day',
+      label: 'Weekly',
+      usedPercent: 84.7,
+      resetsAt: resets,
+      state: 'ok',
+      observedAt: 100,
+    }
+    const read: PlanLimit = { ...event, usedPercent: 84, resetsAt: resets + 467, observedAt: 200 }
+    expect(mergeReadLimit(event, read, 200)).toEqual({ ...read, usedPercent: 84.7 })
+    expect(mergeReadLimit(event, { ...read, usedPercent: 85 }, 200)).toEqual({
+      ...read,
+      usedPercent: 85,
+    })
+    // A new period starts over.
+    const next = { ...read, usedPercent: 2, resetsAt: resets + 7 * 86_400_000 }
+    expect(mergeReadLimit(event, next, 200)).toEqual(next)
+  })
+
+  it('keeps a per-model window the read leaves out until it resets', () => {
+    const window = (id: string, label: string, usedPercent: number): PlanLimit => ({
+      window: id,
+      label,
+      usedPercent,
+      resetsAt: 9_000,
+      state: 'ok',
+      observedAt: 5,
+    })
+    const fable = window('seven_day_fable', 'Weekly · Fable', 46)
+    const known = [window('five_hour', '5-hour', 4), window('seven_day', 'Weekly', 29), fable]
+    const read = [
+      { ...window('five_hour', '5-hour', 5), observedAt: 10 },
+      { ...window('seven_day', 'Weekly', 30), observedAt: 10 },
+    ]
+    expect(mergeReadLimits(known, read, 10)).toEqual([...read, fable])
+    expect(mergeReadLimits(known, read, 9_500)).toEqual(read)
   })
 
   describe('extra usage', () => {

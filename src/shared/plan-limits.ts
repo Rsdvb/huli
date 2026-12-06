@@ -160,6 +160,52 @@ export function limitOutlived(
   return limit.resetsAt === null && !limitHolds(limit, now)
 }
 
+// Claude Code's usage read gives a reset to the millisecond and its rate limit events to the second.
+const PERIOD_SLACK_MS = 60_000
+
+/**
+ * Huli: whether two readings of one window count the same period: their resets agree to the
+ * minute, or one names no reset while the other's is still ahead of it.
+ */
+function samePeriod(newer: PlanLimit, older: PlanLimit): boolean {
+  if (newer.resetsAt !== null && older.resetsAt !== null) {
+    return Math.abs(newer.resetsAt - older.resetsAt) < PERIOD_SLACK_MS
+  }
+  const named = newer.resetsAt ?? older.resetsAt
+  return named !== null && named > Math.min(newer.observedAt, older.observedAt)
+}
+
+/**
+ * Huli: the one reading of a window to show of two, from different sources or computers. A later
+ * period wins; else the newer reading, never an older one. Within one period use only grows, so
+ * the higher use stands whichever came last: rate limit events give it to a tenth and the usage
+ * read in whole points, and alternating them made the week flip between 84% and 85%. A reading
+ * without its use or reset takes them from the other; one after a block shows its use as read.
+ */
+export function laterReading(kept: PlanLimit | undefined, read: PlanLimit): PlanLimit {
+  if (!kept) return read
+  if (
+    kept.resetsAt !== null &&
+    read.resetsAt !== null &&
+    Math.abs(kept.resetsAt - read.resetsAt) >= PERIOD_SLACK_MS
+  ) {
+    return read.resetsAt > kept.resetsAt ? read : kept
+  }
+  const newer = read.observedAt >= kept.observedAt ? read : kept
+  const older = newer === read ? kept : read
+  if (!samePeriod(newer, older)) return newer
+  if (older.state === 'reached' && newer.state !== 'reached' && newer.usedPercent !== null) {
+    return newer
+  }
+  const usedPercent =
+    newer.usedPercent === null || older.usedPercent === null
+      ? (newer.usedPercent ?? older.usedPercent)
+      : Math.max(newer.usedPercent, older.usedPercent)
+  const resetsAt = newer.resetsAt ?? older.resetsAt
+  if (usedPercent === newer.usedPercent && resetsAt === newer.resetsAt) return newer
+  return { ...newer, usedPercent, resetsAt }
+}
+
 /**
  * Builds a model ConfigOption focused on `value`, falling back to a synthetic select option when
  * the agent's cached model choices are not loaded yet so model-pool filtering still runs.

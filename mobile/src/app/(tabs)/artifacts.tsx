@@ -6,7 +6,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Animated, FlatList, ScrollView, StyleSheet, Text, View } from 'react-native'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { router } from 'expo-router'
+import { router, useNavigation } from 'expo-router'
 import type { HostEvent } from '@shared/agent-host'
 import type { ArtifactSummary } from '@shared/artifacts'
 import {
@@ -40,7 +40,7 @@ import { Icon } from '../../ui/Icon'
 import { Press } from '../../ui/Press'
 import { Screen } from '../../ui/Screen'
 import { useCollapsingHeader } from '../../ui/ScrollHeader'
-import { useWhenShown } from '../../ui/focus'
+import { useOnShown } from '../../ui/focus'
 import { usePullRefresh } from '../../ui/PullRefresh'
 import { Skeleton } from '../../ui/Skeleton'
 import {
@@ -161,8 +161,25 @@ function ArtifactsTab() {
 
   // The tabs all mount at start, so the list (and the cards' previews) is read only once the tab
   // shows: each change to it (a new version is one too) reads it again while it shows, or once
-  // when it shows again, and so does a new connection, which may have missed changes.
-  const reloadShown = useWhenShown(() => reload(true))
+  // when it shows again, and so does a new connection, which may have missed changes. Under the
+  // native tabs useIsFocused does not reliably turn true again, which left the list stale until
+  // a restart, so the navigator's own state says whether the tab shows, and its focus event or a
+  // press of its tab whether it came into view.
+  const navigation = useNavigation()
+  const missed = useRef(true)
+  const reloadShown = useCallback(() => {
+    if (!navigation.isFocused()) {
+      missed.current = true
+      return
+    }
+    missed.current = false
+    reload(true)
+  }, [navigation, reload])
+  useOnShown(() => {
+    if (!missed.current) return
+    missed.current = false
+    reload(true)
+  })
   useEffect(() => {
     if (!link) return
     return link.onHostEvent((raw: unknown) => {

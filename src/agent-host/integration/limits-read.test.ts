@@ -1305,7 +1305,9 @@ describe('Google Antigravity plan limits', () => {
     busy = 0
     agents.sessionActivityChanged('antigravity')
     await waitFor(() => runProgram.mock.calls.length === 1)
-    expect(agents.status('antigravity').limits).toHaveLength(2)
+    // The read's windows land after its program answers, not when it starts.
+    await waitFor(() => agents.status('antigravity').limits.length === 2)
+    expect(runProgram).toHaveBeenCalledTimes(1)
   })
 
   it('bypasses the 60s cooldown when a cached window has expired and refreshes idle expired Antigravity accounts in background', async () => {
