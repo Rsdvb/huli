@@ -11,4 +11,5 @@ export const platform: PushPlatform = {
   share: async () => {},
   unshare: async () => {},
   setQuiet: async () => {},
+  dismissSession: async () => {},
 }

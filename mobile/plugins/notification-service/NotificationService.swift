@@ -142,6 +142,10 @@ private enum Notice {
     let quiet = keys.quiet == true
     result.title = (quiet ? nil : text(content["title"])) ?? fallback.title
     result.body = (quiet ? nil : text(content["body"])) ?? fallback.body
+    // Huli: with more than one computer paired, the subtitle says which one it came from.
+    if keys.hosts.count > 1, text(content["hostName"]) != nil {
+      result.subtitle = hostName
+    }
 
     // expo-notifications hands the app userInfo["body"] as the notification's data.
     var data: [String: Any] = ["host": host, "kind": kind]

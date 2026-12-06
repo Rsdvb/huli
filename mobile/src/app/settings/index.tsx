@@ -43,6 +43,7 @@ const PUSH_TEXT: Record<PushStatus, string> = {
   unsupported: '不可用',
   off: '关闭',
   'signed-out': '暂收不到',
+  refused: '被 Apple 拒绝',
   on: '开启',
 }
 

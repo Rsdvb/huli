@@ -43,6 +43,10 @@ const pickNothingWaits = (d: HostData) => {
   return true
 }
 
+/** Huli: until when activity tokens the computer would not keep are not offered again. */
+let tokensRestUntil = 0
+const TOKENS_REST_MS = 60_000
+
 export function LiveBridge() {
   const link = useMaybeLink()
   const phase = useHostSelector(pickPhase)
@@ -179,11 +183,20 @@ export function LiveBridge() {
           enabled,
           nothingWaits: nothingWaits && foreground && freshAt.current !== null,
         })
+        // Huli: the sessions change many times a turn and each change ran this again, so tokens
+        // the computer does not keep (one Apple refused) were offered every second or two; after
+        // three tries that did not take, it waits a while before offering them again.
+        if (Date.now() < tokensRestUntil) return
+        let taken = false
         for (let attempt = 0; attempt < 3 && live; attempt++) {
-          if (await tokensGiven()) break
+          if (await tokensGiven()) {
+            taken = true
+            break
+          }
           await syncPush(link).catch(() => {})
           await wait(1500)
         }
+        tokensRestUntil = taken || !live ? 0 : Date.now() + TOKENS_REST_MS
       })()
     }, 1500)
     return () => {

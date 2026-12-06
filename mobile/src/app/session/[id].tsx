@@ -25,7 +25,7 @@ import {
   useKeyboardState,
 } from 'react-native-keyboard-controller'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Stack, router, useLocalSearchParams } from 'expo-router'
+import { Stack, router, useIsFocused, useLocalSearchParams } from 'expo-router'
 import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import { requestQueue, waitsBehind } from '@shared/permission-queue'
 import { limitsForModel } from '@shared/plan-limits'
@@ -132,6 +132,7 @@ import {
   useEntryOn,
   useAgents,
   useComputerId,
+  useActiveHost,
   useHostSelector,
   useHostState,
   useLink,
@@ -139,6 +140,7 @@ import {
   type HostData,
 } from '../../host'
 import { sessionMuted, useMuted } from '../../push/muted'
+import { platform as pushPlatform } from '../../push/platform'
 import { backgroundLine, backgroundOnly, folder, sessionTitle } from '../../sessions'
 import { hostErrorText } from '../../hostErrors'
 import { sessionTerminals, useTerminalAllowed } from '../../terminals'
@@ -388,6 +390,12 @@ function Session() {
   const [finding, setFinding] = useState(false)
   const findJump = useMemo(() => createStore<FindTarget | null>(null), [])
   useEffect(() => setFinding(false), [id])
+  // Huli: opened here, the session's notifications are read: they leave the list.
+  const pushId = useActiveHost()?.pushId ?? null
+  const screenFocused = useIsFocused()
+  useEffect(() => {
+    if (screenFocused) void pushPlatform.dismissSession(pushId, id).catch(() => {})
+  }, [screenFocused, pushId, id])
   const recapShown = useSelector(recapSlot, (shown) => shown !== null)
   const [recapRoom, setRecapRoom] = useState(0)
   const [contextOpen, setContextOpen] = useState(false)

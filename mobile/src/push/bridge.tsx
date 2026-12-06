@@ -42,14 +42,15 @@ export function PushBridge() {
 
   useEffect(() => {
     if (!link || session === null) return
-    const run = (): void =>
-      void syncPush(link)
+    // Each new connection hands the computer the phone's current target, even an unchanged one.
+    const run = (fresh = false): void =>
+      void syncPush(link, { fresh })
         .then((id) => {
           if (id) notePushId(id, pushTokenOf(link))
         })
         .catch(() => {})
-    run()
-    const offTarget = platform.onTargetChange(run)
+    run(true)
+    const offTarget = platform.onTargetChange(() => run())
     // Notifications are switched in the system's Settings, which takes the app to the background;
     // a glance at Control Center or Face ID only makes it inactive.
     let away = false

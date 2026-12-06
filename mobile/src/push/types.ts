@@ -31,4 +31,9 @@ export interface PushPlatform {
   unshare(host: string): Promise<void>
   /** Sets whether the extension shows only each notification's kind, for every host it keeps. */
   setQuiet(quiet: boolean): Promise<void>
+  /**
+   * Huli: takes a session's delivered notifications off the list, as the user opened it here;
+   * `host` is the id its notifications carry, null for any computer's.
+   */
+  dismissSession(host: string | null, sessionId: string): Promise<void>
 }
