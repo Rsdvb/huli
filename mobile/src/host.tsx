@@ -891,7 +891,9 @@ export function HostProvider(props: { children: ReactNode }) {
     }
     setHost({ unreachable: false })
     setAttempt((n) => n + 1)
-    link.reconnectNow()
+    // A new network gives up the tries on the one that went, rather than only skipping the wait.
+    if (reason === 'network') link.networkChanged()
+    else link.reconnectNow()
   }, [])
 
   const retry = useCallback(() => wake('retry'), [wake])

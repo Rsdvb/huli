@@ -37,8 +37,12 @@ export class RelayUnavailable extends Error {
   }
 }
 
-/** Joins the computer through the relay; rejects without a token or when no relay joins it. */
-export async function dialRelayTo(relay: HostRelay): Promise<Transport> {
+/**
+ * Joins the computer through the relay; rejects without a token, when no relay joins it, or once
+ * `signal` aborts. The relay is dialed by its name and, a moment later, at the address the name
+ * spells (relay-device.ts), whose certificate the system checks as any.
+ */
+export async function dialRelayTo(relay: HostRelay, signal?: AbortSignal): Promise<Transport> {
   const token = await tokens()
   if (!token) throw new RelayUnavailable('signed_out')
   const result = await dialRelay({
@@ -47,6 +51,7 @@ export async function dialRelayTo(relay: HostRelay): Promise<Transport> {
     token,
     openSocket: (url) => new WebSocket(url),
     timeoutMs: RELAY_TIMEOUT_MS,
+    ...(signal ? { signal } : {}),
   })
   if (result.kind !== 'joined') {
     throw new RelayUnavailable(result.kind === 'refused' ? result.reason : result.kind)
@@ -56,7 +61,9 @@ export async function dialRelayTo(relay: HostRelay): Promise<Transport> {
   if (typeof socket.bufferedAmount !== 'number') {
     Object.defineProperty(socket, 'bufferedAmount', { value: 0 })
   }
-  return webSocketTransport(socket, true)
+  const transport = await webSocketTransport(socket, true)
+  // The connection log says when the relay was reached at its address.
+  return result.entry === 'address' ? { ...transport, via: 'address' } : transport
 }
 
 /**
@@ -64,12 +71,13 @@ export async function dialRelayTo(relay: HostRelay): Promise<Transport> {
  * connection is open; at once when `now`, as for a computer without a usable address.
  */
 export function afterGrace(
-  dial: () => Promise<Transport>,
+  dial: (signal?: AbortSignal) => Promise<Transport>,
   options: { now: boolean; direct: () => boolean },
-): () => Promise<Transport> {
-  return async () => {
+): (signal?: AbortSignal) => Promise<Transport> {
+  return async (signal) => {
     if (!options.now) await new Promise((resolve) => setTimeout(resolve, RELAY_GRACE_MS))
+    if (signal?.aborted) throw new RelayUnavailable('aborted')
     if (options.direct()) throw new RelayUnavailable('direct')
-    return dial()
+    return dial(signal)
   }
 }
