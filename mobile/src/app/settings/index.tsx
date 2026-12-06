@@ -43,6 +43,7 @@ const PUSH_TEXT: Record<PushStatus, string> = {
   unsupported: '不可用',
   off: '关闭',
   'signed-out': '暂收不到',
+  refused: '被 Apple 拒绝',
   on: '开启',
 }
 
@@ -194,7 +195,7 @@ export default function Settings() {
             plainIcon
             value={PUSH_TEXT[push]}
             chevron
-            onPress={() => void Linking.openSettings()}
+            onPress={() => router.push('/settings/notifications')}
           />
           <ListRow
             title="额度提醒"
@@ -299,6 +300,14 @@ export default function Settings() {
             }
             chevron
             onPress={() => router.push('/settings/computers')}
+          />
+          <ListRow
+            title="电脑负载"
+            icon="chart"
+            plainIcon
+            chevron
+            disabled={!connected}
+            onPress={() => router.push('/settings/load')}
           />
           {routinesOn ? (
             <ListRow

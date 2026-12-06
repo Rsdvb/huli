@@ -25,7 +25,7 @@ import {
   useKeyboardState,
 } from 'react-native-keyboard-controller'
 import { useSafeAreaInsets } from 'react-native-safe-area-context'
-import { Stack, router, useLocalSearchParams } from 'expo-router'
+import { Stack, router, useIsFocused, useLocalSearchParams } from 'expo-router'
 import type { AgentStatus, SessionSummary } from '@shared/agent-host'
 import { requestQueue, waitsBehind } from '@shared/permission-queue'
 import { limitsForModel } from '@shared/plan-limits'
@@ -46,7 +46,7 @@ import {
   updatePendingSwitch,
   usePendingSwitch,
 } from '../../agentSwitch'
-import { AttachPages, useAttachPages } from '../../components/AttachMenu'
+import { AttachPages, sentMessages, useAttachPages } from '../../components/AttachMenu'
 import { useSessionChanges } from '../../components/ChangesButton'
 import {
   Composer,
@@ -109,6 +109,8 @@ import { useSessionActions } from '../../components/SessionActions'
 import { CHIPS_HEIGHT, hasChips, SessionChips } from '../../components/SessionChips'
 import { NotesStrip, useHasDraftNotes } from '../../components/DiffNotes'
 import { sessionMenuPages } from '../../components/SessionMenu'
+import { FIND_BAR_ROOM, FindBar } from '../../components/FindBar'
+import type { FindTarget } from '../../ui/session/find'
 import { useSessionPane } from '../../components/SessionPane'
 import {
   HeldStrip,
@@ -130,6 +132,7 @@ import {
   useEntryOn,
   useAgents,
   useComputerId,
+  useActiveHost,
   useHostSelector,
   useHostState,
   useLink,
@@ -137,6 +140,7 @@ import {
   type HostData,
 } from '../../host'
 import { sessionMuted, useMuted } from '../../push/muted'
+import { platform as pushPlatform } from '../../push/platform'
 import { backgroundLine, backgroundOnly, folder, sessionTitle } from '../../sessions'
 import { hostErrorText } from '../../hostErrors'
 import { sessionTerminals, useTerminalAllowed } from '../../terminals'
@@ -384,6 +388,16 @@ function Session() {
   const scrolling = useMemo(() => createStore(false), [])
   // The recap of time away the conversation finds, shown in a bar under the header.
   const recapSlot = useMemo(() => createStore<RecapShown | null>(null), [])
+  // Find in the session: the bar under the header, and where it sends the conversation.
+  const [finding, setFinding] = useState(false)
+  const findJump = useMemo(() => createStore<FindTarget | null>(null), [])
+  useEffect(() => setFinding(false), [id])
+  // Huli: opened here, the session's notifications are read: they leave the list.
+  const pushId = useActiveHost()?.pushId ?? null
+  const screenFocused = useIsFocused()
+  useEffect(() => {
+    if (screenFocused) void pushPlatform.dismissSession(pushId, id).catch(() => {})
+  }, [screenFocused, pushId, id])
   const recapShown = useSelector(recapSlot, (shown) => shown !== null)
   const [recapRoom, setRecapRoom] = useState(0)
   const [contextOpen, setContextOpen] = useState(false)
@@ -1008,6 +1022,7 @@ function Session() {
     commands: session?.commands ?? [],
     touched,
     count: attachCount,
+    sent: menu.page === 'history' ? sentMessages(view.store.get()) : NO_SENT,
   })
 
   const others = usableAgents(agents)
@@ -1132,6 +1147,7 @@ function Session() {
         onNewSubSession: newChild,
         onShowParent: () => summary.parentId && openSession(summary.parentId),
         onOpenUrl: (url) => openUrl(url),
+        ...(hasThread ? { onFind: () => setFinding(true) } : {}),
       })
     : null
 
@@ -1241,6 +1257,8 @@ function Session() {
         return attachPages.mention
       case 'slash':
         return attachPages.slash
+      case 'history':
+        return attachPages.history
       case 'mode':
         return modePage(control)
       case 'model': {
@@ -1380,6 +1398,8 @@ function Session() {
         phase={turn.phase}
         dock={dock}
         keyboardOverlap={overlap}
+        find={findJump}
+        findRoom={finding ? FIND_BAR_ROOM : 0}
       />
     )
     // The rows' file references open the folder's files.
@@ -1755,6 +1775,16 @@ function Session() {
           onRoom={setRecapRoom}
         />
       ) : null}
+      {finding && hasThread ? (
+        <FindBar
+          top={headerHeight + 6 + (chips ? CHIPS_HEIGHT : 0)}
+          link={connected ? link : null}
+          sessionId={id}
+          thread={view.store}
+          jump={findJump}
+          onClose={() => setFinding(false)}
+        />
+      ) : null}
       {hasThread && view.error && !linkDown ? (
         <View style={[styles.banner, { top: headerHeight + 8 + (chips ? CHIPS_HEIGHT : 0) }]}>
           <PressScale
@@ -1835,6 +1865,8 @@ function PinnedPlans(props: { entries: ToolEntry[]; sessionId: string }) {
     </View>
   ))
 }
+
+const NO_SENT: readonly string[] = []
 
 const styles = StyleSheet.create({
   root: { flex: 1 },

@@ -1,7 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { SessionProgress } from '@shared/host-control'
 import { DEFAULT_CHOICES, type DevicePush, type NotificationChoices } from '@shared/remote/push'
-import { AWAY_CATCHUP_MAX_AGE_MS, Notifier, STALE_TURN_ALERT_MS, type PushJob } from './notifier'
+import {
+  AWAY_CATCHUP_MAX_AGE_MS,
+  Notifier,
+  STALE_TURN_ALERT_MS,
+  type Attention,
+  type PushJob,
+} from './notifier'
 
 const APNS = 'a1'.repeat(32)
 const START = 'c3'.repeat(32)
@@ -523,5 +529,105 @@ describe('Notifier away catch-up window and stale alert guards', () => {
     notifier.seen('s-1')
     expect(jobs.some((job) => job.type === 'background' && job.subject === 's-1')).toBe(true)
     notifier.stop()
+  })
+})
+
+describe('Huli: pacing what a device hears', () => {
+  const turnEnded = (sessionId: string, extra: Partial<Attention> = {}): Attention => ({
+    kind: 'turn-ended',
+    sessionId,
+    title: `${sessionId} done`,
+    body: 'Done',
+    inFront: false,
+    devices: [],
+    ...extra,
+  })
+
+  function paced(options: { foreground?: boolean } = {}) {
+    let now = 50_000
+    const jobs: PushJob[] = []
+    const push: DevicePush = {
+      target: { apns: { token: APNS, environment: 'production' } },
+      choices: { ...DEFAULT_CHOICES, onlyAway: false },
+    }
+    const notifier = new Notifier({
+      devices: () => [{ id: 'phone', push }],
+      showing: () => false,
+      foreground: () => options.foreground ?? false,
+      send: (job) => jobs.push(job),
+      mergeMs: 10,
+      pacing: { cooldownMs: 60_000, perWindow: 3, windowMs: 60_000, quietTurnMs: 90_000 },
+      now: () => now,
+    })
+    const advance = (ms: number) => {
+      now += ms
+      vi.advanceTimersByTime(ms)
+    }
+    const alerts = () => jobs.filter((job) => job.type === 'alert')
+    return { notifier, advance, alerts }
+  }
+
+  it('tells no turn of a sub-session or sub-agent', () => {
+    const t = paced()
+    t.notifier.attention(turnEnded('child', { subtask: true }))
+    t.advance(100)
+    expect(t.alerts()).toEqual([])
+  })
+
+  it('merges the turns of one session that end within the cooldown into one notice after it', () => {
+    const t = paced()
+    t.notifier.attention(turnEnded('s1'))
+    t.advance(20)
+    expect(t.alerts()).toHaveLength(1)
+    t.advance(5_000)
+    t.notifier.attention(turnEnded('s1', { body: 'Second' }))
+    t.advance(10_000)
+    t.notifier.attention(turnEnded('s1', { body: 'Third' }))
+    t.advance(20_000)
+    expect(t.alerts()).toHaveLength(1)
+    t.advance(30_000)
+    expect(t.alerts()).toHaveLength(2)
+    expect(t.alerts()[1]).toMatchObject({ body: 'Third' })
+  })
+
+  it('holds what passes the per-minute limit until there is room, but never a request', () => {
+    const t = paced()
+    for (const id of ['a', 'b', 'c', 'd']) t.notifier.attention(turnEnded(id))
+    t.advance(20)
+    expect(t.alerts().map((job) => job.subject)).toEqual(['a', 'b', 'c'])
+    t.notifier.setWaiting({ p: ['r1'] })
+    t.notifier.attention({
+      kind: 'permission',
+      sessionId: 'p',
+      requestId: 'r1',
+      title: 'Run tests?',
+      body: 'pnpm test',
+      inFront: false,
+      devices: [],
+    })
+    t.advance(20)
+    expect(t.alerts().map((job) => job.subject)).toEqual(['a', 'b', 'c', 'p'])
+    t.advance(60_000)
+    expect(t.alerts().map((job) => job.subject)).toEqual(['a', 'b', 'c', 'p', 'd'])
+  })
+
+  it('keeps quiet about a short turn the device started while its app is still open', () => {
+    const open = paced({ foreground: true })
+    open.notifier.promptedBy('phone', 's1')
+    open.advance(20_000)
+    open.notifier.attention(turnEnded('s1'))
+    open.advance(20)
+    expect(open.alerts()).toEqual([])
+    // A long turn, or a turn the app left for, is told.
+    open.advance(120_000)
+    open.notifier.attention(turnEnded('s1'))
+    open.advance(20)
+    expect(open.alerts()).toHaveLength(1)
+
+    const away = paced({ foreground: false })
+    away.notifier.promptedBy('phone', 's1')
+    away.notifier.attention(turnEnded('s1'))
+    away.advance(20)
+    expect(away.alerts()).toHaveLength(1)
   })
 })

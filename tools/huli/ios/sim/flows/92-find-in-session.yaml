@@ -1,0 +1,71 @@
+# Huli: find in the session. Two turns, the first naming a word the second does not; the title
+# menu's 在会话中查找 opens the bar under the header, the word finds the first turn's message and
+# the reply that quotes it (the computer's sessions.find), the conversation jumps up to the newest
+# match (counted last, as 2 / 2, which VoiceOver reads 第 2 条，共 2 条) and marks it, 上一条 moves
+# to the older one (1 / 2), and closing the bar takes the mark away.
+# Ends: both appearances
+appId: io.github.rsdvb.huli
+---
+- launchApp:
+    stopApp: true
+    arguments:
+      huliNoAsk: 'YES'
+      huliReset: 'YES'
+- tapOn:
+    text: '允许'
+    optional: true
+- tapOn: '会话'
+- tapOn: '新会话'
+- waitForAnimationToEnd
+- tapOn:
+    text: '(想让|给) .*'
+- inputText: '/basic-turn kiwiword'
+- tapOn:
+    text: '选一个项目，或者直接说你要什么。'
+    optional: true
+- tapOn: '发送'
+- extendedWaitUntil:
+    visible:
+      text: '给 .* 发消息 回复.*'
+    timeout: 120000
+# A second turn pushes the first up out of view.
+- tapOn:
+    text: '给 .* 发消息.*'
+- inputText: '/basic-turn'
+- swipe:
+    start: 50%, 30%
+    end: 50%, 92%
+    duration: 500
+- tapOn: '发送'
+- extendedWaitUntil:
+    visible:
+      text: '给 .* 发消息 回复.*'
+    timeout: 120000
+# The title button, named by the session's title (the first message) and its agent.
+- tapOn:
+    text: 'kiwiword, .*'
+- waitForAnimationToEnd
+- takeScreenshot: f01-title-menu
+- tapOn: '在会话中查找'
+- waitForAnimationToEnd
+- inputText: 'kiwiword'
+- extendedWaitUntil:
+    visible:
+      id: 'find-count'
+      text: '第 2 条，共 2 条.*'
+    timeout: 15000
+- waitForAnimationToEnd
+- takeScreenshot: f02-newest-match
+- tapOn:
+    id: 'find-older'
+- waitForAnimationToEnd
+- assertVisible:
+    id: 'find-count'
+    text: '第 1 条，共 2 条.*'
+- takeScreenshot: f03-older-match
+- tapOn:
+    id: 'find-close'
+- waitForAnimationToEnd
+- assertNotVisible:
+    id: 'find-count'
+- takeScreenshot: f04-closed

@@ -1,0 +1,72 @@
+# Huli: 需要你 on Home as one card. Two sessions each wait on a command's permission; back on Home
+# the card shows the first one's request with its buttons and the second as a folded row, a tap on
+# which opens that one's request in its place. 允许一次 answers it from Home, the card moves on to
+# the other, and once that is answered too the card goes.
+# Ends: both appearances
+appId: io.github.rsdvb.huli
+---
+- launchApp:
+    stopApp: true
+    arguments:
+      huliNoAsk: 'YES'
+      huliReset: 'YES'
+- tapOn:
+    text: '允许'
+    optional: true
+# Two sessions that wait.
+- repeat:
+    times: 2
+    commands:
+      - tapOn: '会话'
+      - tapOn: '新会话'
+      - waitForAnimationToEnd
+      - tapOn:
+          text: '(想让|给) .*'
+      - inputText: '/permission'
+      - tapOn:
+          text: '选一个项目，或者直接说你要什么。'
+          optional: true
+      - swipe:
+          start: 50%, 30%
+          end: 50%, 92%
+          duration: 500
+      - tapOn: '发送'
+      - extendedWaitUntil:
+          visible: '允许一次'
+          timeout: 120000
+      - tapOn: '返回'
+      - waitForAnimationToEnd
+- tapOn: '会话'
+- extendedWaitUntil:
+    visible:
+      id: 'needs-you-card'
+    timeout: 20000
+- extendedWaitUntil:
+    visible: '允许一次'
+    timeout: 20000
+- takeScreenshot: n01-card-two
+# The folded row opens its own request in the card.
+# Each row reads as its title and its line together.
+- tapOn:
+    text: '.*在等你处理'
+    index: 1
+- waitForAnimationToEnd
+- extendedWaitUntil:
+    visible: '允许一次'
+    timeout: 20000
+- takeScreenshot: n02-other-open
+- tapOn: '允许一次'
+- extendedWaitUntil:
+    visible: 'PAUSE_NEVER'
+    timeout: 2500
+    optional: true
+- extendedWaitUntil:
+    visible: '允许一次'
+    timeout: 20000
+- takeScreenshot: n03-moved-on
+- tapOn: '允许一次'
+- extendedWaitUntil:
+    notVisible:
+      id: 'needs-you-card'
+    timeout: 30000
+- takeScreenshot: n04-card-gone

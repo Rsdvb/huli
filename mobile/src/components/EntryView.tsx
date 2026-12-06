@@ -2,13 +2,14 @@
 // it carried, its work folded into runs of quiet lines that open, an answered request as one line,
 // a plan's answer, the turn's changes and footer, and the host's own records as small notes.
 
-import { memo, useMemo, useRef } from 'react'
-import { Pressable, StyleSheet, Text, View } from 'react-native'
+import { memo, useMemo, useRef, type ReactNode } from 'react'
+import { Pressable, StyleSheet, Text, View, type ViewStyle } from 'react-native'
 import type { ArtifactAction, ThreadEntry, ToolEntry } from '@shared/thread'
 import { openArtifact } from '../artifacts'
 import { countRender } from '../ui/renders'
 import { useSessionRows } from '../ui/session/context'
 import { useDisclosure } from '../ui/session/disclosure'
+import { useFindMarked } from '../ui/session/find'
 import { ContextMenu } from '../ui/ContextMenu'
 import { LongPressView } from '../ui/LongPressView'
 import { joinGroups, type MenuNode } from '../ui/menu'
@@ -459,6 +460,17 @@ const SPACING: Partial<Record<ThreadEntry['kind'], [number, number]>> = {
 }
 
 /** A row of the conversation list, which redraws only when its own data changed. */
+/** A message's row, tinted while the find in the session shows it. */
+function FindMark(props: { entryId: string; style: ViewStyle; children: ReactNode }) {
+  const marked = useFindMarked(props.entryId)
+  const { s } = useSessionTokens()
+  return (
+    <View style={[props.style, marked && { backgroundColor: s.accentSoft, ...styles.findMark }]}>
+      {props.children}
+    </View>
+  )
+}
+
 export const ThreadRow = memo(
   function ThreadRow(props: { row: Row }) {
     const { row } = props
@@ -494,14 +506,15 @@ export const ThreadRow = memo(
       const [top, bottom] = SPACING.agent!
       // A later part stands as far below the one before as the whole reply's blocks stood apart.
       return (
-        <View
+        <FindMark
+          entryId={entry.id}
           style={{
             paddingTop: part.index === 0 ? top : partGap(part.joint),
             paddingBottom: part.last ? bottom : 0,
           }}
         >
           <Reply entry={entry} writing={!!row.writing} part={part} />
-        </View>
+        </FindMark>
       )
     }
     const { entry } = row
@@ -514,15 +527,17 @@ export const ThreadRow = memo(
     }
     const [top, bottom] = SPACING[entry.kind] ?? [3, 3]
     return (
-      <View style={{ paddingTop: top, paddingBottom: bottom }}>
+      <FindMark entryId={entry.id} style={{ paddingTop: top, paddingBottom: bottom }}>
         <EntryView entry={entry} writing={!!row.writing} />
-      </View>
+      </FindMark>
     )
   },
   (a, b) => sameRow(a.row, b.row),
 )
 
 const styles = StyleSheet.create({
+  // Reaches a little past the text on each side, so the tint frames it.
+  findMark: { borderRadius: 12, marginHorizontal: -8, paddingHorizontal: 8 },
   quiet: {
     flexDirection: 'row',
     alignItems: 'center',

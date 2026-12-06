@@ -221,6 +221,11 @@ export interface NotificationsState {
   signedIn: boolean
   /** The host's id and its Ed25519 public key in base64url, which signs what it sends. */
   host: { id: string; key: string }
+  /**
+   * Huli: Apple refused the push token the device handed over, so the host keeps no target for
+   * it; absent from older hosts and while the token is taken.
+   */
+  refused?: true
 }
 
 /** The channel requests a device makes of the remote host itself for its notifications. */

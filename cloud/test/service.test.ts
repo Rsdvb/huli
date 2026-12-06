@@ -581,7 +581,8 @@ describe('push gateway', () => {
     const answer = await push(access, alert())
     apnsAnswer = { ok: true }
     expect(answer.status).toBe(410)
-    expect(await answer.json()).toEqual({ error: 'unregistered' })
+    // Apple's reason too, which tells a token of the other environment (BadDeviceToken) apart.
+    expect(await answer.json()).toEqual({ error: 'unregistered', apns: 'Unregistered' })
   })
 
   it('times a Live Activity as the host asks, urgent unless it says it may wait', async () => {

@@ -202,7 +202,7 @@ export function PictureViewer(props: { picture: Picture; onClose(): void }) {
       visible
       animationType="fade"
       onRequestClose={onClose}
-      supportedOrientations={['portrait']}
+      supportedOrientations={['portrait', 'landscape']}
     >
       <View style={[styles.viewer, { backgroundColor: s.scrim }]}>
         {Platform.OS === 'ios' ? (

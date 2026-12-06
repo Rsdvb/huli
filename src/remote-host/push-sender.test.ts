@@ -120,6 +120,20 @@ describe('sending a push', () => {
     })
   })
 
+  it('Huli: pushes nothing more to a token Apple refused, and logs which token and why', async () => {
+    const t = await setup([410])
+    t.sender.send(job)
+    await t.finished
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(t.logs.some((line) => line.includes('device token (sandbox) of device phone'))).toBe(
+      true,
+    )
+    expect(t.sender.isRefused(DEVICE_TOKEN)).toBe(true)
+    t.sender.send({ ...job, subject: 's2' })
+    await new Promise((resolve) => setTimeout(resolve, 20))
+    expect(t.requests).toHaveLength(1)
+  })
+
   it('leaves out the title, the text and the answers for a device without details', async () => {
     const t = await setup([200], { choices: { ...DEFAULT_CHOICES, details: false } })
     t.sender.send(job)

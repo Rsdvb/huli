@@ -27,6 +27,8 @@ export type PushStatus =
   | 'off'
   /** The computer is not signed in to Huli Cloud, which it sends them through. */
   | 'signed-out'
+  /** Huli: Apple refused this phone's push token, so the computer keeps none. */
+  | 'refused'
   | 'on'
 
 let status: PushStatus = 'pending'
@@ -49,6 +51,8 @@ export function pushStatusText(value: PushStatus): string | null {
       return '通知：已关闭，可在系统设置中为纸鸢开启'
     case 'signed-out':
       return '通知：电脑未登录 Kite Cloud，暂时收不到'
+    case 'refused':
+      return '通知：Apple 不接受这台手机的推送地址，更新或重装纸鸢后再试'
     case 'on':
       return '通知：已开启'
   }
@@ -97,6 +101,11 @@ export function syncPush(link: HostLink, options: SyncOptions = {}): Promise<str
 
 export interface SyncOptions {
   /**
+   * Huli: a new connection: the target goes to the computer whatever it was last given, so one
+   * that lost it (Apple refused a token, its file was restored) has the phone's current one.
+   */
+  fresh?: boolean
+  /**
    * A paired computer other than the one shown, as a new push target reaches them all: it asks the
    * user nothing, says nothing of the status, and takes no part in the shown computer's Live
    * Activity state.
@@ -124,6 +133,7 @@ export async function pushChoicesChanged(link: HostLink | null): Promise<void> {
 
 async function syncOnce(link: HostLink, options: SyncOptions): Promise<string | null> {
   const background = options.background === true
+  if (options.fresh) sent.delete(link)
   const status = (next: PushStatus): void => {
     if (!background) setStatus(next)
   }
@@ -183,12 +193,17 @@ async function syncOnce(link: HostLink, options: SyncOptions): Promise<string | 
   const liveProgress = follows && liveTurnsWanted()
   if (follows && current.choices.liveProgress !== liveProgress) choices.liveProgress = liveProgress
   const changed = Object.keys(choices).length > 0
+  let refused = current.refused === true
   if (!current.target.apns || activityChanged || changed || sent.get(link) !== text) {
-    await link.request(NOTIFICATIONS_SET, { target, ...(changed ? { choices } : {}) })
+    const answer = (await link.request(NOTIFICATIONS_SET, {
+      target,
+      ...(changed ? { choices } : {}),
+    })) as NotificationsState | null
     sent.set(link, text)
+    refused = answer?.refused === true
   }
   tokens.set(link, target.apns.token)
-  status(current.signedIn ? 'on' : 'signed-out')
+  status(refused ? 'refused' : current.signedIn ? 'on' : 'signed-out')
   return current.host.id
 }
 

@@ -188,6 +188,13 @@ const NOTED = {
   'sessions.delete': 'session-deleted',
 } as const
 
+/** Huli: the requests by which a device writes to a session, starting or steering its turn. */
+const PROMPTS: ReadonlySet<string> = new Set([
+  'sessions.prompt',
+  'sessions.queue',
+  'sessions.steer',
+])
+
 /** The requests of one connection waiting for an answer to note; more are not noted. */
 const MAX_NOTED = 64
 
@@ -2346,6 +2353,13 @@ class DeviceSession {
         : []
       // The agent host refuses a list that is not one, and the device then shows nothing.
       this.shown = new Set(list)
+    }
+    // Huli: a turn the device starts itself and soon sees end is not pushed to it.
+    if (PROMPTS.has(method as string) && this.device) {
+      const sessionId = (params as { sessionId?: unknown } | null)?.sessionId
+      if (typeof sessionId === 'string') {
+        this.server.options.notifications?.()?.promptedBy(this.device.id, sessionId)
+      }
     }
     if (typeof id === 'number' && Object.hasOwn(NOTED, method as string)) {
       const kind = NOTED[method as keyof typeof NOTED]

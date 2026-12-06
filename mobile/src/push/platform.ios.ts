@@ -209,6 +209,17 @@ export const platform: PushPlatform = {
     await SecureStore.setItemAsync(KEYS_ITEM, JSON.stringify({ ...before, quiet }), options)
   },
 
+  async dismissSession(host, sessionId) {
+    const shown = await Notifications.getPresentedNotificationsAsync()
+    const ids = shown
+      .filter((n) => {
+        const data = n.request.content.data as Record<string, unknown> | null
+        return data?.sessionId === sessionId && (host === null || data.host === host)
+      })
+      .map((n) => n.request.identifier)
+    await Promise.all(ids.map((id) => Notifications.dismissNotificationAsync(id).catch(() => {})))
+  },
+
   async unshare(hostId) {
     const before = await loadShared().catch(() => null)
     if (!before) return

@@ -1,5 +1,5 @@
 import { useEffect } from 'react'
-import { StyleSheet } from 'react-native'
+import { Platform, StyleSheet } from 'react-native'
 import { GestureHandlerRootView } from 'react-native-gesture-handler'
 import { Stack } from 'expo-router'
 import { StatusBar } from 'expo-status-bar'
@@ -51,6 +51,12 @@ const MANAGE_PAGES = [
   'network-node',
 ] as const
 
+// The phone stays upright, but for the full-screen viewers (a diff, a file, a PDF, a dev server's
+// page), which turn with it as Kettu's iOS viewers do; an iPad turns everywhere, as it always has.
+const UPRIGHT = Platform.OS === 'ios' && Platform.isPad ? 'default' : 'portrait'
+const TURNS = { orientation: 'default' } as const
+const VIEWERS = ['diff', 'file', 'pdf'] as const
+
 // Launched to measure the conversation list (dev/LongThreadScreen.tsx): that screen, and no other.
 const longThread = launchedLongThread()
 const scrollLab = launchedScrollLab()
@@ -90,6 +96,7 @@ export default function Layout() {
                   headerShadowVisible: false,
                   contentStyle: { backgroundColor: c.bg },
                   headerBackTitle: '返回',
+                  orientation: UPRIGHT,
                 }}
               >
                 <Stack.Screen name="(tabs)" options={{ headerShown: false }} />
@@ -104,6 +111,8 @@ export default function Layout() {
                 <Stack.Screen name="settings/computers" options={{ headerShown: false }} />
                 <Stack.Screen name="settings/computer" options={{ headerShown: false }} />
                 <Stack.Screen name="settings/lock" options={{ headerShown: false }} />
+                <Stack.Screen name="settings/notifications" options={{ headerShown: false }} />
+                <Stack.Screen name="settings/load" options={{ headerShown: false }} />
                 <Stack.Screen name="settings/licenses" options={{ headerShown: false }} />
                 {MANAGE_PAGES.map((name) => (
                   <Stack.Screen
@@ -115,7 +124,10 @@ export default function Layout() {
                 <Stack.Screen name="dev-servers" options={{ headerShown: false }} />
                 <Stack.Screen name="background/[id]" options={{ headerShown: false }} />
                 <Stack.Screen name="mcp/[id]" options={{ headerShown: false }} />
-                <Stack.Screen name="dev-preview" options={{ headerShown: false }} />
+                <Stack.Screen name="dev-preview" options={{ headerShown: false, ...TURNS }} />
+                {VIEWERS.map((name) => (
+                  <Stack.Screen key={name} name={name} options={TURNS} />
+                ))}
                 <Stack.Screen name="archived" options={{ headerShown: false }} />
                 <Stack.Screen name="recycle-bin" options={{ headerShown: false }} />
                 <Stack.Screen name="artifacts-deleted" options={{ headerShown: false }} />

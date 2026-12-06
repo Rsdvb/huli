@@ -18,6 +18,7 @@ import {
   type ProgressPhase,
   type PushActions,
   type PushQuestion,
+  type PushTarget,
 } from '@shared/remote/push'
 import type { RelayKey } from '@shared/remote/relay'
 import { MAX_WITHDRAWN, type NotificationsWithdrawn } from '@shared/remote/web-push'
@@ -122,6 +123,7 @@ export function parseAttention(value: unknown): Attention | null {
     body,
     request,
     front,
+    soundScenario,
   } = value as Record<string, unknown>
   if (typeof kind !== 'string' || !KINDS.includes(kind)) return null
   if (typeof title !== 'string' || typeof body !== 'string') return null
@@ -178,6 +180,8 @@ export function parseAttention(value: unknown): Attention | null {
       }
     }
   }
+  // Huli: the agent host marks the turns of sub-sessions, sub-agents and workflow steps so.
+  if (kind === 'turn-ended' && soundScenario === 'subtask') attention.subtask = true
   if (typeof front === 'object' && front !== null) {
     const { any, devices } = front as Record<string, unknown>
     attention.inFront = any === true
@@ -283,6 +287,8 @@ export class DeviceNotifications {
   private readonly withdrawn = new Map<string, Map<string, string>>()
   /** The discovery request the devices were told of, told once however often it changes. */
   private toldRequest: number | null = null
+  /** Huli: devices whose push token Apple refused and that handed the same one over again. */
+  private readonly refusedDevices = new Set<string>()
 
   constructor(private readonly options: DeviceNotificationsOptions) {
     const { devices } = options
@@ -381,7 +387,39 @@ export class DeviceNotifications {
         : null,
       signedIn: this.options.token() !== null,
       host: { id: this.options.hostId, key: this.publicKey },
+      ...(this.refusedDevices.has(deviceId) ? { refused: true } : {}),
     }
+  }
+
+  /**
+   * Huli: a target without the tokens Apple refused, which a device may hand over again (an app
+   * keeps its token, an activity that ended may still be reported); a refused device token leaves
+   * none, as nothing would reach the device through it.
+   */
+  private withoutRefused(deviceId: string, target: PushTarget | null): PushTarget | null {
+    if (!target) return null
+    const refused = (token: string | undefined) => !!token && this.sender.isRefused(token)
+    if (refused(target.apns.token)) {
+      this.refusedDevices.add(deviceId)
+      return null
+    }
+    this.refusedDevices.delete(deviceId)
+    const { activity } = target
+    if (
+      !activity ||
+      !(refused(activity.start) || refused(activity.update) || refused(activity.progress?.token))
+    ) {
+      return target
+    }
+    return withoutEmptyActivity({
+      ...target,
+      activity: {
+        ...activity,
+        ...(refused(activity.start) ? { start: undefined } : {}),
+        ...(refused(activity.update) ? { update: undefined } : {}),
+        ...(refused(activity.progress?.token) ? { progress: undefined } : {}),
+      },
+    })
   }
 
   /**
@@ -394,7 +432,10 @@ export class DeviceNotifications {
   ): Promise<NotificationsState | 'invalid' | null> {
     const { devices } = this.options
     const before = devices.push(deviceId)
-    const target = update.target === undefined ? (before?.target ?? null) : update.target
+    const target =
+      update.target === undefined
+        ? (before?.target ?? null)
+        : this.withoutRefused(deviceId, update.target)
     const { activity } = target ?? {}
     for (const token of [
       target?.apns.token,
@@ -443,6 +484,11 @@ export class DeviceNotifications {
 
   seen(sessionId: string): void {
     this.notifier.seen(sessionId)
+  }
+
+  /** Huli: the device sent the session a message; a short turn that follows is not told. */
+  promptedBy(deviceId: string, sessionId: string): void {
+    this.notifier.promptedBy(deviceId, sessionId)
   }
 
   setPresent(present: boolean): void {
