@@ -296,6 +296,8 @@ const live = (status: string | undefined) =>
 // Phases in which the agent thinks or writes rather than works in the app it uses.
 const QUIET_PHASES = new Set(['thinking', 'writing', 'compacting', 'approval'])
 
+export { RouteError as ErrorBoundary } from '../../ui/RouteError'
+
 // Its glass is drawn solid: the conversation under it changes as replies stream in and it scrolls.
 export default function SessionScreen() {
   return (

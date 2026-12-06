@@ -47,6 +47,7 @@ import { keepResult } from '../dev/FrameMeter'
 import type { WritableStore } from '../select'
 import { useThreadSelector, type ThreadView } from '../thread'
 import { countRender } from '../ui/renders'
+import { RowBoundary } from '../ui/RouteError'
 import { RevealContext, type AnchorTarget } from '../ui/session/anchors'
 import { haptic } from '../ui/session/feedback'
 import { useSessionTokens } from '../ui/session/palette'
@@ -163,7 +164,9 @@ export function Conversation(props: {
           onOpen={() => setOpenTurns((open) => new Set(open).add(item.turn))}
         />
       ) : (
-        <ThreadRow row={item} />
+        <RowBoundary resetKey={item} fallback={<RowFailed />}>
+          <ThreadRow row={item} />
+        </RowBoundary>
       ),
     [],
   )
@@ -414,7 +417,18 @@ export function Conversation(props: {
   )
 }
 
+/** A row that failed to draw, as a newer computer's entry this phone cannot read may. */
+function RowFailed() {
+  const { c } = useSessionTokens()
+  return (
+    <Text style={[styles.failed, { color: c.textTertiary }]}>
+      这一条在手机上显示不了，可以在电脑上查看。
+    </Text>
+  )
+}
+
 const styles = StyleSheet.create({
+  failed: { fontSize: 13, lineHeight: 18, paddingVertical: 8 },
   content: { paddingHorizontal: 18, paddingBottom: 12 },
   older: { paddingVertical: 14, alignItems: 'center' },
   olderFailed: { flexDirection: 'row', justifyContent: 'center', gap: 8 },
