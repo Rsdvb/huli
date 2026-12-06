@@ -3423,7 +3423,7 @@ conflict, someone on a branch:
   `harnesses`.
 - `git grep` for Kettu's domain (`kettu` dot `sh`) must find no more lines than
   before: 185 after the 2026-11-23 merge and again after the 2026-11-24 and 2026-11-25 ones, 184
-  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones, its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
+  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 one, its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
   Kettu's services points at Kite Cloud or stays off; a test that spells out its download service
   as a place of its own takes one of its own (`downloads.example`); Kettu's own Android download
   lines stay out of the READMEs.
@@ -3776,6 +3776,67 @@ And as the 2026-12-05 merge (Kettu v0.1.49) settled it:
   keeping the turns of the sessions still running.
 - `sessions.deleteBotWork` is a new host method, so a review demo device is refused it. No database
   migrations and no new dependencies.
+
+And as the 2026-12-06 merge (Kettu v0.1.50 to v0.1.53) settled it:
+
+- Kettu trimmed and layered its tests (#4175): `vitest.config.mts` runs projects (`unit` in
+  threads without isolation, `isolated`, `integration` in forks) from `tools/testing/projects.mjs`,
+  and `tools/lint/test-hygiene.mjs`, part of `pnpm lint`, keeps tests out of the renderer's
+  features, components and app, and a root `src/agent-host` test beside a module of its name. Kite
+  keeps its per-test home (`globalSetup`, `setupFiles`), the poll timeout and Windows' timeouts and
+  quarter of the cores; a fourth project, `huli` (`HULI_TESTS`), runs Kite Cloud's, the tools',
+  `mobile/test` and two named Kite tests, which the hygiene rules leave alone. Kite's root host
+  tests without a module of their name moved to `src/agent-host/integration/`; the others that
+  start a host or stub globals are in the two lists under a Huli comment. Kettu's deletions stand
+  for the UI tests Kite had only adapted; Kite's tests of its own that they held moved: the
+  remembered-model rename to `stores/start-options.test.ts`, agy 1.5.24's and Copilot's usage
+  replies to `vendor-usage/huli-parsers.test.ts`, the program a variable names to
+  `harnesses/detect-reasons.test.ts`, an older host without `cloud` to
+  `web/settings-cloud.test.ts`. Dropped with Kettu's: the usage meter's render tests (the sidebar
+  ring's 90% amber, the tray's quiet limit), the picked element's source in a browser reference,
+  and the tray panel's review order (below).
+- The Dynamic Island is a Tier 3 native plugin (#4196, #4221): the Marketplace installs it, and
+  `notifications.island` follows its state. Kite publishes no signed native plugin manifest, so
+  main's `ClientNativePluginHost` gets a `fetcher` that refuses: nothing is downloaded, and the
+  island installs from the helper the app ships (`bundledIslandHelperFile`, which an old install
+  with the island on migrates to). A test copy still never starts it. Kite's island sides menu
+  stays beside Kettu's Manage row; `Panel.swift` keeps Kite's notch-precise hit test, the menu
+  bar band watch and `inNotch` beside Kettu's warm-zone pointer tracking (built by
+  `huli-island.yml` only, so check it there).
+- The menu bar panel became Kettu's quick actions with widgets (#4085, #4150), with no request
+  review: Kite's oldest-request-first order there went with it (`inQueueOrder` stays for the
+  others). The tray has one image in every state (#4072): the artwork now holds only
+  `tray-menubar(@2x).png` (the template) and `tray-black`/`tray-white`, and `render.mjs` draws
+  those. Kite's retry while the image is missing stays.
+- The desktop browser engines (#4170, #4171): Chrome direct connects locally. The extension is
+  Kettu's, so Kite links to no download or guide page (`browserExtensionDownloadUrl` is null and
+  the rows hide), writes the Native Messaging manifests and registry keys only on Settings'
+  Register (`startExtensionHost({ register: false })`), and a test copy starts no extension host.
+  Kite's browser extensions of `cdp.ts` (frame targets, routes, uploads) run over Kettu's
+  `CdpTarget`, which takes a child session; a PDF of a desktop browser's tab prints over the
+  protocol.
+- Thread entries: Kettu's report of a job handed to a Bot is `from.botHandoff` in Kite, since
+  Kite's stored `from.handoff: true` marks a handoff summary. The phone lists the six new Bot
+  entry kinds as computer-only.
+- Bot connections (one chat bot or app per Bot, #4081 and on): a channel whose plugin needs
+  Kettu's connector neither connects (`connect`), runs a connection (`connectionShouldRun`) nor
+  starts shared. `account_context` still hands out no token, on the desktop and the daemon.
+- Marketplace v2 (#4196): Kettu's spaces (Discover, Installed, Published). Kite reads no community
+  service: Published and the guest sign-in hint are hidden, Discover's community sections never
+  wait, Plugins lists Kite's GitHub directory after the native plugins, and Agent sync is a fourth
+  space while Settings › Features has it on.
+- Kettu's tray of chips: `hideTrayPlace` and the Bot's level link went (a Bot's chat uses the mode
+  menu); Kite's profile, sandbox and folder-branch chips stay.
+- Devices: Kettu's `devices.watchList`/`unwatchList` reach Kite's `devices.listen`, which also
+  keeps the device host from its idle stop; the windows send `devices.listen`.
+- Git: Kettu's coalescer and epochs replace the refresher; Kite's paced tool-call refresh
+  (`TOOL_REFRESH_MS`) stays on top, bumping the worktree epoch.
+- The agent host's i18n is Kettu's instance of its own; `settings-words.ts` adds its catalogs to
+  it.
+- Kite's group-hover variants moved with Kettu's custom variants to `styles/theme.css`, with new
+  ones for the Bot workbench and the workflow editor.
+- Kettu's CNB mirror runs in `KettuAI/Kettu` only; the README's sponsor block is left out.
+- No database migrations (thread database 17, usage database 6) and no new dependencies.
 
 ## Tests
 

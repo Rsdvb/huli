@@ -394,6 +394,8 @@ function nextText(
       return next.end === 'done' ? '需求完成了。' : '需求以放弃结束。'
     case 'retry':
       return retry
+    case 'stop':
+      return '该步骤已关闭，已停止重复上报。'
     case 'stuck':
       return '被拒绝的次数太多：需求在等你。'
   }
