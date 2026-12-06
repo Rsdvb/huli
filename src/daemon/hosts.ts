@@ -5,7 +5,12 @@ import type { McpInstallEntry } from '@shared/mcp-discovery'
 // and so are its direct connections.
 
 import type { HostEvent } from '@shared/agent-host'
-import { lastTurnError, type BotRemoteAnswer, type BotRemoteCall } from '@shared/bots'
+import {
+  lastTurnError,
+  type BotAccountContextData,
+  type BotRemoteAnswer,
+  type BotRemoteCall,
+} from '@shared/bots'
 import type { DeviceCall } from '@shared/device-agent'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import type { TerminalCall } from '@shared/terminal-agent'
@@ -77,6 +82,7 @@ import { readOsSystemProxy } from '../agent-host/proxy-resolve'
 import {
   checkRemoteBotFolder,
   deleteRemoteBotSession,
+  detachRemoteBotSession,
   dispatchRemoteBotSession,
   listRemoteBotTargets,
 } from '../main/bot-remote-dispatch'
@@ -205,6 +211,7 @@ export interface HostsOptions {
   pluginSecret?(pluginId: unknown, key: unknown, value: unknown): Promise<string | null>
   /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
   botWebhookSecret?(entryId: unknown, value: unknown): Promise<string | null>
+  botChannelSecret?(connectionId: unknown, values: unknown): Promise<string | null>
   /** The agent host's first start found the programs of these harnesses; the daemon adds their agents. */
   firstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so the daemon reads them again. */
@@ -1524,13 +1531,11 @@ export class Hosts {
     }
     if (call.kind === 'account_context') {
       // Huli: Kite Cloud's token goes to no Bot or plugin; Kettu's connectors would take it.
-      return {
-        ok: true,
-        data: {
-          hostId: this.hostName() || this.options.hostName,
-          accessToken: null,
-        },
+      const data: BotAccountContextData = {
+        hostId: this.hostName() || this.options.hostName,
+        accessToken: null,
       }
+      return { ok: true, data }
     }
     const open = new Set(this.hostPool.openHosts())
     if (call.kind === 'list_targets') {
@@ -1577,6 +1582,12 @@ export class Hosts {
       }
       if (call.kind === 'delete_session') {
         return await deleteRemoteBotSession({
+          call,
+          callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
+        })
+      }
+      if (call.kind === 'detach_session') {
+        return await detachRemoteBotSession({
           call,
           callHost: (hostId, method, payload) => this.hostPool.call(hostId, method, payload),
         })
@@ -1973,6 +1984,17 @@ export class Hosts {
               ? run(message.entryId, message.value)
               : Promise.resolve('The daemon keeps no secrets for webhook entries.')
           ).then((error) => this.agent.post({ type: 'bot-webhook-secret-result', callId, error }))
+        }
+        break
+      case 'host:bot-channel-secret':
+        if (Number.isSafeInteger(message.callId)) {
+          const { callId } = message
+          const run = this.options.botChannelSecret
+          void (
+            run
+              ? run(message.connectionId, message.values)
+              : Promise.resolve('The daemon keeps no credentials for Bot channels.')
+          ).then((error) => this.agent.post({ type: 'bot-channel-secret-result', callId, error }))
         }
         break
       case 'host:trash-call':

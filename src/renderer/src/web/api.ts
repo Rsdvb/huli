@@ -370,6 +370,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onConfirmQuit: never,
       onConfirmQuitResolved: never,
       setUnsaved: () => {},
+      setPageVisibility: () => {},
       closeWindow: () => {},
       onCommand: (listener) => {
         commands.add(listener)
@@ -611,6 +612,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       },
       // Huli: a browser picks among the folders the host offers instead; see new-project-dialog.
       chooseNewProjectParent: (defaultPath) => askPath('project', defaultPath),
+      chooseMcpbFile: () => Promise.resolve(null),
       chooseTokenFile: async () => {
         const file = await new Promise<File | null>((resolve) => {
           const input = document.createElement('input')
@@ -648,6 +650,10 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       exportUsage: async (name, format, content) => {
         const mime = format === 'csv' ? 'text/csv;charset=utf-8' : 'application/json;charset=utf-8'
         downloadFile(new Blob([content], { type: mime }), `${safeName(name, 'usage')}.${format}`)
+        return true
+      },
+      exportBot: async (name, zip) => {
+        downloadFile(new Blob([zip], { type: 'application/zip' }), name)
         return true
       },
     },
@@ -732,6 +738,15 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       retry: () => Promise.resolve(),
       onChanged: () => () => {},
     },
+    // Web 浏览器客户端不承载本机桌面原生插件（Tier 3）。
+    nativePlugins: {
+      list: async () => [],
+      install: () => unsupported('install a native desktop plugin'),
+      uninstall: () => unsupported('uninstall a native desktop plugin'),
+      setEnabled: () => unsupported('toggle a native desktop plugin'),
+      restart: () => unsupported('restart a native desktop plugin'),
+      onChanged: never,
+    },
     updates: {
       getStatus: () => admin('updates.status'),
       check: () => admin('updates.check'),
@@ -812,6 +827,47 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       onAnnotated: never,
       onFindResult: never,
       onConsoleErrors: never,
+      externalStatus: async () => ({
+        connected: false,
+        browserName: null,
+        browserVersion: null,
+        port: null,
+        portPath: null,
+        error: null,
+        detectedBrowsers: [],
+        extensionConnected: false,
+        extensionInstances: [],
+        nativeHostRegistered: false,
+        nativeHostBrowsers: [],
+        nativeHostPath: null,
+        ipcPath: null,
+      }),
+      externalTest: () => unsupported('connect to a desktop browser'),
+      externalDisconnect: async () => {},
+      externalSessionState: async (sessionId) => ({
+        sessionId,
+        engine: 'builtin',
+        connected: false,
+        browserName: null,
+        browserVersion: null,
+        profileName: null,
+        instanceId: null,
+        control: { kind: 'idle' },
+        agentTab: null,
+        tabs: [],
+        privateTabCount: 0,
+        error: null,
+      }),
+      setSessionEngine: () => unsupported('switch the browser engine'),
+      externalChromeTabs: async () => [],
+      externalShareTab: () => unsupported('share a Chrome tab'),
+      externalRevokeTab: () => unsupported('revoke a Chrome tab'),
+      externalFocusTab: () => unsupported('focus a Chrome tab'),
+      externalCloseTab: () => unsupported('close a Chrome tab'),
+      externalRegisterHost: () => unsupported('register the browser extension host'),
+      externalSetDefaultInstance: () => unsupported('select the default browser profile'),
+      externalPingInstance: async () => ({ ok: false, error: 'Unavailable in web client' }),
+      onExternalState: never,
     },
     // Kettu's browser runs in the desktop app, so there is nothing to bring sign-ins into.
     signIns: {

@@ -819,8 +819,11 @@ export interface AgentConnection {
 
   /** Routes a session's updates to `target`, first replaying any that arrived early. */
   register(sessionId: string, target: SessionTarget): void
-  /** Stops routing a session's updates; with `target`, only while it is the one registered. */
-  unregister(sessionId: string, target?: SessionTarget): void
+  /**
+   * Stops routing a session's updates; with `target`, only while it is the one registered.
+   * 当 `options.unload` 为 true 时仅从活跃内存卸载路由（不加入永久忽略表），以便子 Agent 再次唤醒时恢复。
+   */
+  unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void
   /** Updates for a session Kettu closed wait for its next register again, like early ones. */
   reopen(sessionId: string): void
   /** The session `id` runs under: its own if Kettu has it, else the one the agent named. */
@@ -878,6 +881,12 @@ export interface AgentConnection {
    * agent's own record of the denial a tool entry's appeal keeps. Absent where it takes none.
    */
   allowDenied?(sessionId: string, event: string): Promise<void>
+  /** 按字节偏移分段读取后台任务完整运行日志（用于居中日志弹窗的分页加载与 Live Tail）。 */
+  taskLog?(
+    sessionId: string,
+    taskId: string,
+    options?: { maxBytes?: number; beforeOffset?: number },
+  ): Promise<import('@shared/agent-host').TaskLogResult>
   /**
    * Answers a side question from the session's own conversation, beside its turn and without
    * adding to it. Absent where the agent has no side question of its own; rejects with

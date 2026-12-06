@@ -12,6 +12,7 @@ import { randomBytes, randomUUID } from 'node:crypto'
 import { rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { isAgentId, type AgentId } from '@shared/agents'
+import { BOT_CHANNEL_CONNECTION_ID } from '@shared/plugin-bot-channels'
 import { PLUGIN_ID } from '@shared/plugins'
 import {
   specInputs,
@@ -53,6 +54,8 @@ export interface MarketKeysPush {
   pluginSecrets: Record<string, Record<string, string>>
   /** The secrets of Bots' webhook entries, by entry id, left out with none; they check calls alone. */
   botWebhookSecrets?: Record<string, string>
+  /** Each Bot channel connection's credentials, by connection id, left out with none. */
+  botChannelSecrets?: Record<string, Record<string, string>>
   /** The key that seals the backups of agents' MCP files, once one was asked for. */
   backupKey?: string
 }
@@ -77,6 +80,10 @@ const MAX_SECRET_PLUGINS = 1000
 /** The most webhook entries whose secrets may be kept. */
 const MAX_WEBHOOK_SECRETS = 2000
 const WEBHOOK_ID = /^[A-Za-z0-9_-]{16,64}$/
+/** The most Bot channel connections whose credentials may be kept. */
+const MAX_CHANNEL_CONNECTIONS = 1000
+/** The most credentials one connection keeps. */
+const MAX_CHANNEL_FIELDS = 16
 const MAX_SEALED_CHARS = 64 * 1024 * 1024
 /** The most a server's OAuth sign-in may hold, in UTF-8 bytes. */
 export const MAX_OAUTH_BYTES = 64 * 1024
@@ -119,6 +126,7 @@ interface Contents {
   webhooks: Map<string, string>
   pluginSecrets: Keys
   botWebhookSecrets: Map<string, string>
+  botChannelSecrets: Keys
   backupKey: string | null
 }
 
@@ -217,6 +225,15 @@ function parseWebhookSecrets(raw: unknown): Map<string, string> | null {
   return secrets
 }
 
+function parseChannelSecrets(raw: unknown): Keys | null {
+  const secrets = parseValues(raw, MAX_CHANNEL_CONNECTIONS)
+  if (!secrets) return null
+  for (const [id, values] of secrets) {
+    if (!BOT_CHANNEL_CONNECTION_ID.test(id) || values.size > MAX_CHANNEL_FIELDS) return null
+  }
+  return secrets
+}
+
 function parseOAuth(raw: unknown): Map<string, string> | null {
   if (!isRecord(raw)) return null
   const entries = Object.entries(raw)
@@ -243,6 +260,7 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
         webhooks: new Map(),
         pluginSecrets: new Map(),
         botWebhookSecrets: new Map(),
+        botChannelSecrets: new Map(),
         backupKey: null,
       }
     )
@@ -259,6 +277,8 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
     raw.pluginSecrets === undefined ? new Map() : parseValues(raw.pluginSecrets, MAX_SECRET_PLUGINS)
   const botWebhookSecrets =
     raw.botWebhookSecrets === undefined ? new Map() : parseWebhookSecrets(raw.botWebhookSecrets)
+  const botChannelSecrets =
+    raw.botChannelSecrets === undefined ? new Map() : parseChannelSecrets(raw.botChannelSecrets)
   // Added within version 3 as well: 32 bytes in base64.
   const backupKey = raw.backupKey === undefined ? null : raw.backupKey
   if (backupKey !== null && !isBackupKey(backupKey)) return null
@@ -270,7 +290,8 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
     projects &&
     webhooks &&
     pluginSecrets &&
-    botWebhookSecrets && {
+    botWebhookSecrets &&
+    botChannelSecrets && {
       keys,
       oauth,
       agentEnv,
@@ -279,6 +300,7 @@ function parseContents(raw: unknown, version: 1 | 2 | 3): Contents | null {
       webhooks,
       pluginSecrets,
       botWebhookSecrets,
+      botChannelSecrets,
       backupKey,
     }
   )
@@ -339,6 +361,7 @@ function contentsObject({
   webhooks,
   pluginSecrets,
   botWebhookSecrets,
+  botChannelSecrets,
   backupKey,
 }: Contents): MarketKeysPush {
   return {
@@ -352,6 +375,7 @@ function contentsObject({
     ...(botWebhookSecrets.size > 0
       ? { botWebhookSecrets: Object.fromEntries(botWebhookSecrets) }
       : {}),
+    ...(botChannelSecrets.size > 0 ? { botChannelSecrets: toObject(botChannelSecrets) } : {}),
     ...(backupKey ? { backupKey } : {}),
   }
 }
@@ -418,6 +442,7 @@ function pruned(
     webhooks,
     pluginSecrets,
     botWebhookSecrets,
+    botChannelSecrets,
     backupKey,
   }: Contents,
   servers: readonly MarketServer[],
@@ -431,6 +456,7 @@ function pruned(
     webhooks,
     pluginSecrets,
     botWebhookSecrets,
+    botChannelSecrets,
     backupKey,
   }
   for (const server of servers) {
@@ -594,6 +620,7 @@ export class MarketKeys {
       webhooks: new Map(),
       pluginSecrets: new Map(),
       botWebhookSecrets: new Map(),
+      botChannelSecrets: new Map(),
       backupKey: null,
     }
     let readOnly: ReadOnly | null = null
@@ -912,6 +939,48 @@ export class MarketKeys {
     })
   }
 
+  /**
+   * Keeps a Bot channel connection's credentials, replacing those before, or clears them with null.
+   * Settles once the file holds the change; a clearing is used at once.
+   */
+  async setBotChannelSecrets(connectionId: unknown, values: unknown): Promise<void> {
+    if (typeof connectionId !== 'string' || !BOT_CHANNEL_CONNECTION_ID.test(connectionId)) {
+      throw invalid('Not a Bot channel connection')
+    }
+    let kept: Map<string, string> | null = null
+    if (values !== null) {
+      if (!isRecord(values)) throw invalid('Credentials are texts by name')
+      const entries = Object.entries(values)
+      if (entries.length > MAX_CHANNEL_FIELDS) throw invalid('Too many credentials')
+      kept = new Map()
+      for (const [name, value] of entries) {
+        if (name.length === 0 || name.length > MAX_INPUT_NAME || typeof value !== 'string') {
+          throw invalid('Credentials are texts by name')
+        }
+        if (value === '') continue
+        const problem = valueProblem(value, false)
+        if (problem) throw invalid(valueProblemText(problem, name))
+        kept.set(name, value)
+      }
+    }
+    await this.run(async () => {
+      if (this.readOnly) throw new MarketKeysError('unavailable', readOnlyText(this.readOnly))
+      const botChannelSecrets = new Map(this.contents.botChannelSecrets)
+      if (kept === null || kept.size === 0) {
+        if (!botChannelSecrets.delete(connectionId)) return
+      } else {
+        if (
+          !botChannelSecrets.has(connectionId) &&
+          botChannelSecrets.size >= MAX_CHANNEL_CONNECTIONS
+        ) {
+          throw invalid('Too many Bot channel connections keep credentials')
+        }
+        botChannelSecrets.set(connectionId, kept)
+      }
+      await this.commit({ ...this.contents, botChannelSecrets }, kept !== null && kept.size > 0)
+    })
+  }
+
   /** Everything the agent host is sent: the values, and every OAuth sign-in. */
   contentsForHost(): MarketKeysPush {
     return contentsObject(this.contents)
@@ -1058,6 +1127,7 @@ export class MarketKeys {
       contents.webhooks.size === 0 &&
       contents.pluginSecrets.size === 0 &&
       contents.botWebhookSecrets.size === 0 &&
+      contents.botChannelSecrets.size === 0 &&
       contents.backupKey === null
     ) {
       await rm(file, { force: true })

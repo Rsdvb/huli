@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import {
+  browserExtensionDocsUrl,
+  browserExtensionDownloadUrl,
   canonicalBrowserUrl,
   desktopViewportFor,
   fitPageViewport,
@@ -353,5 +355,15 @@ describe('session browser tab projection and validation (#2260)', () => {
         { id: 't1', url: null, title: null, active: false, by: 'agent', allowed: true },
       ]),
     ).toBeNull()
+  })
+})
+
+describe('browserExtensionDownloadUrl & browserExtensionDocsUrl', () => {
+  // Huli: Kite publishes no extension of its own and sends no one to Kettu's site.
+  it('give no page in any language', () => {
+    for (const language of ['zh-CN', 'en', 'en-US']) {
+      expect(browserExtensionDownloadUrl(language)).toBeNull()
+      expect(browserExtensionDocsUrl(language)).toBeNull()
+    }
   })
 })

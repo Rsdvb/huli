@@ -13,6 +13,12 @@ import { AskCard, QuietLine, useSender, WaitingLine } from './kit'
 /** What each kind is, in a few words. */
 const KIND_NAME: Partial<Record<ThreadEntry['kind'], string>> = {
   bot_change: 'Bot 的改动',
+  bot_channel_reply: 'Bot 在聊天软件里的回复',
+  bot_delivery: 'Bot 交付的代码改动',
+  bot_event: 'Bot 的状态变化',
+  bot_notice: 'Bot 收到的外部请求',
+  bot_receipt: 'Bot 的工作回执',
+  bot_ssh_access: 'Bot 访问 SSH 服务器',
   bot_dispatch: 'Bot 派发任务',
   bot_handoff: 'Bot 交接',
   bot_target_access: 'Bot 访问另一台电脑',

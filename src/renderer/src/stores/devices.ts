@@ -1,3 +1,4 @@
+import { useEffect } from 'react'
 import { create } from 'zustand'
 import type { DeviceEnvironment, DeviceInfo, DeviceOperator } from '@shared/device-host'
 import { toast } from '@renderer/components/ui/toast'
@@ -53,6 +54,40 @@ function refusal(error: unknown): string {
     : errorMessage(error)
 }
 
+// 记录当前窗口内处于可见态的设备列表界面数量，仅在 > 0 时请求宿主开启周期轮询。
+let pollConsumers = 0
+
+/**
+ * Huli: `devices.listen` also keeps the host running while a view shows the list; without one it
+ * stops a while after its last use. An older host, as a paired computer may run, has no such
+ * request and lists as before.
+ */
+function syncHostPolling(active: boolean): void {
+  void window.kettu.devices.request('devices.listen', { on: active }).catch(() => undefined)
+}
+
+/** 持有设备列表按需轮询引用；首个观察者接入时保留上次列表并立即刷新，全部离开后停止轮询。 */
+export function retainDevicePolling(): () => void {
+  let released = false
+  pollConsumers += 1
+  if (pollConsumers === 1) syncHostPolling(true)
+  void loadDevices()
+  return () => {
+    if (released) return
+    released = true
+    pollConsumers = Math.max(0, pollConsumers - 1)
+    if (pollConsumers === 0) syncHostPolling(false)
+  }
+}
+
+/** 声明当前组件可见时需要实时设备列表轮询。 */
+export function useDevicePolling(active = true): void {
+  useEffect(() => {
+    if (!active) return
+    return retainDevicePolling()
+  }, [active])
+}
+
 /** Lists the devices and what this computer can run, once the pane or the toggle needs them. */
 export async function loadDevices(): Promise<void> {
   try {
@@ -63,29 +98,6 @@ export async function loadDevices(): Promise<void> {
     useDevicesStore.setState({ environment, devices, loaded: true, error: null })
   } catch (error) {
     useDevicesStore.setState({ loaded: true, error: errorMessage(error) })
-  }
-}
-
-let listening = 0
-
-function sendListen(on: boolean): void {
-  // An older host, as a paired computer may run, has no such request and lists as before.
-  void window.kettu.devices.request('devices.listen', { on }).catch(() => undefined)
-}
-
-/**
- * Huli: a view that shows the device list, as the Devices pane: while one does, the host lists
- * again every few seconds and keeps running; without one it stops a while after its last use.
- */
-export function listenDevices(): () => void {
-  listening++
-  if (listening === 1) sendListen(true)
-  let done = false
-  return () => {
-    if (done) return
-    done = true
-    listening--
-    if (listening === 0) sendListen(false)
   }
 }
 
@@ -208,9 +220,15 @@ export function initDevices(): void {
     if (event.type === 'device.opened' && isWeb) opened(event)
   })
   window.kettu.devices.onConnection((state) => {
-    // A host that started again after a crash has forgotten who listens.
-    if (state === 'connected' && listening > 0) sendListen(true)
-    if (state === 'connected' && useDevicesStore.getState().loaded) void loadDevices()
+    if (state !== 'connected') return
+    if (pollConsumers > 0) {
+      syncHostPolling(true)
+      void loadDevices()
+      return
+    }
+    if (useDevicesStore.getState().devices.some((device) => device.sessionId !== null)) {
+      void loadDevices()
+    }
   })
 }
 

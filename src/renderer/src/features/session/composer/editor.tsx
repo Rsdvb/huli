@@ -15,7 +15,7 @@ import { history, redo, standardKeymap, undo, undoDepth } from '@codemirror/comm
 import { Annotation, Compartment, EditorState, Prec, type Extension } from '@codemirror/state'
 import { EditorView, keymap, placeholder as placeholderText } from '@codemirror/view'
 import { MAX_HEIGHT_SHARE, useComposerHeight } from '@renderer/stores/composer-height'
-import { cjkWordKeymap } from './cjk-words'
+import { cjkWordKeymap, cjkWordMouseSelection } from './cjk-words'
 import { ARTIFACT_DRAG_TYPE } from './artifact-attachments'
 import { chipHooks, chips, keepAsText, type ChipHooks } from './editor-chips'
 import { focusOnContextMenu } from './editor-context-menu'
@@ -336,6 +336,7 @@ export function ComposerEditor({
             ...standardKeymap.filter((binding) => binding.key !== 'Enter'),
           ]),
           markdownPreview,
+          cjkWordMouseSelection,
           EditorView.lineWrapping,
           EditorView.cursorScrollMargin.of({ x: 5, y: 16 }),
           theme,

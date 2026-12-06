@@ -153,6 +153,10 @@ export interface DeviceFrame {
 export interface DeviceContract {
   'devices.environment': { params: Record<string, never>; result: DeviceEnvironment }
   'devices.list': { params: { sessionId?: string }; result: DeviceInfo[] }
+  /** 订阅设备列表轮询，供当前可见的设备界面按需开启周期发现。 */
+  'devices.watchList': { params: Record<string, never>; result: void }
+  /** 取消设备列表轮询订阅；全部界面关闭且无远端设备连接时停止轮询。 */
+  'devices.unwatchList': { params: Record<string, never>; result: void }
   /**
    * Huli: the port shows the device list, as the Devices pane does: the host lists again every
    * few seconds while some port listens, so plugged-in phones show up, and stays running.
@@ -230,6 +234,8 @@ export const DEVICE_METHODS = [
   'devices.environment',
   'devices.list',
   'devices.listen',
+  'devices.watchList',
+  'devices.unwatchList',
   'devices.open',
   'devices.move',
   'devices.close',

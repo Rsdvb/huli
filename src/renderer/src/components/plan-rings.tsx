@@ -51,7 +51,8 @@ export function PlanRings({
       viewBox={`0 0 ${size} ${size}`}
       width={size}
       height={size}
-      className={cn('shrink-0 -rotate-90', className)}
+      // Joined by hand: the menu bar panel draws these without the class merger.
+      className={className ? `shrink-0 -rotate-90 ${className}` : 'shrink-0 -rotate-90'}
     >
       {rings.map((ring, i) => {
         const fromOuter = rings.length - 1 - i

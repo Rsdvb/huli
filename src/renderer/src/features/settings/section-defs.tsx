@@ -43,6 +43,13 @@ import {
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { useEntry, useFeature } from '@renderer/lib/features'
 import { agentName, awaitsPackage, harnessStatuses, usableAgents } from '@renderer/stores/agents'
+import {
+  BrowserAutoTakeOver,
+  BrowserDefaultEngine,
+  BrowserExternalConnectionRow,
+  BrowserIdleDetach,
+  BrowserIsolateTabs,
+} from './browser-engine-rows'
 import { useAccountStore } from '@renderer/stores/account'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
@@ -73,7 +80,7 @@ import { useSandboxRows } from './sandbox'
 import { ResumeAfterLimit, ResumeText, StallMinutesChoice } from './supervisor-rows'
 import { AutoSettle, SettleDaysChoice, SettleMerged } from './tidy-rows'
 import { ToolCallsChoice } from './zen-rows'
-import { IslandSidesSelect, IslandSwitch } from './island-row'
+import { IslandManageRow, IslandSidesSelect } from './island-row'
 import { NotificationSoundRow } from './notification-sound-row'
 import { usePluginChannelRows } from './plugin-channels'
 import { useIslandDescription } from './island-state'
@@ -716,14 +723,15 @@ export function useNotificationsSection(): SectionDef {
       render: (text) => <NotificationSoundRow text={text} />,
     },
   ]
-  // The notch island is the macOS app's own; a browser has none.
+  // 灵动岛仅在 macOS 桌面端显示，统一收口为指向 Marketplace 单一家园的克制状态行。
   if (isMac && !isWeb) {
     rows.push({
       id: 'island',
       setting: 'notifications.island',
       group: how,
       description: islandDescription,
-      render: () => <IslandSwitch label={t('notifications.island.name')} />,
+      layout: 'custom',
+      render: () => <IslandManageRow />,
     })
     rows.push({
       id: 'island-sides',
@@ -1263,6 +1271,45 @@ export function useBrowserSection(): SectionDef {
     count: savedStates?.length,
     note: <GroupNote>{t('browser.savedStates.note')}</GroupNote>,
   })
+  const engineGroup = group('engine', t('browser.groups.engine'))
+  const externalSafetyGroup = group('external-safety', t('browser.groups.externalSafety'))
+  const engineRows: RowDef[] = isWeb
+    ? []
+    : [
+        {
+          id: 'default-engine',
+          setting: 'browser.default-engine',
+          group: engineGroup,
+          render: () => <BrowserDefaultEngine label={t('browser.engine.defaultName')} />,
+        },
+        {
+          id: 'external-connection',
+          setting: 'browser.external-connection',
+          group: engineGroup,
+          layout: 'custom',
+          render: () => <BrowserExternalConnectionRow />,
+        },
+        {
+          id: 'isolate-tabs',
+          setting: 'browser.isolate-tabs',
+          group: externalSafetyGroup,
+          render: () => <BrowserIsolateTabs label={t('browser.externalSafety.isolateTabs.name')} />,
+        },
+        {
+          id: 'auto-takeover',
+          setting: 'browser.auto-takeover',
+          group: externalSafetyGroup,
+          render: () => (
+            <BrowserAutoTakeOver label={t('browser.externalSafety.autoTakeOver.name')} />
+          ),
+        },
+        {
+          id: 'idle-detach',
+          setting: 'browser.idle-detach',
+          group: externalSafetyGroup,
+          render: () => <BrowserIdleDetach label={t('browser.externalSafety.idleDetach.name')} />,
+        },
+      ]
   const brought = useBroughtSites()
   const [allBrought, setAllBrought] = useState(false)
   const signIns = group('sign-ins', t('browser.groups.signIns'))
@@ -1306,6 +1353,7 @@ export function useBrowserSection(): SectionDef {
           : []),
       ]
   const rows: RowDef[] = [
+    ...engineRows,
     ...signInRows,
     {
       id: 'open-links-in',

@@ -52,11 +52,13 @@ import {
   BROWSER_FIND_TEXT_MAX_CHARS,
   isBrowserDevToolsMode,
   PANE_PAGE_SIZE_MODES,
+  SESSION_BROWSER_ENGINES,
   type BrowserBounds,
   type BrowserDevToolsMode,
   type BrowserFindOptions,
   type BrowserOriginDecision,
   type PanePageSizeMode,
+  type SessionBrowserEngine,
 } from '@shared/browser'
 import { isAgentId } from '@shared/agents'
 import { isControlOutcome, type ControlAgent } from '@shared/control'
@@ -80,7 +82,7 @@ import type {
 import type { ReleaseNotesRequestOptions } from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
-import { isTrayTarget } from '@shared/tray'
+import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
 import type { Account } from './account'
 import type { AgentFolders } from './agent-folders'
 import type { AgentHost } from './agent-host'
@@ -95,6 +97,7 @@ import type { BrowserViews } from './browser/views'
 import { placeOf } from './browser/place'
 import type { StateTools } from './browser/state-tools'
 import { isStateName } from '@shared/browser-args'
+import type { ExternalBrowserManager } from './browser/external'
 import type { SiteIcons } from './browser/site-icons'
 import { originOf } from './browser/origins'
 import type { SignIns } from './browser/signins/service'
@@ -113,6 +116,7 @@ import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from
 import { grantedPath, type MediaGrants } from './media'
 import { copyImage, onHostText, revealMedia, saveMediaAs } from './media-actions'
 import type { IslandBridge } from './island/bridge'
+import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
 import { openLocalFile } from './open-file'
 import type { QuitFlow } from './quit'
@@ -123,6 +127,7 @@ import type { RemoteOffers } from './remote-offer'
 import { isRendererUrl, rendererPage } from './renderer'
 import { MoveFailed, type SessionMover } from './session-move'
 import type { TrayHostAgentsFeed } from './tray-host-agents'
+import { limitKeys } from './tray-limit-reads'
 import type { TrayPanel } from './tray-panel'
 import type { SettingsStore } from './settings'
 import type { Sharing } from './sharing'
@@ -147,6 +152,7 @@ import type { DeviceHost } from './device-host'
 import { exportThemeFile, installThemeFile, revealThemeFile } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
 import { exportUsageFile } from './usage-export'
+import { exportBotFile } from './bot-export'
 import type { ThemeStore } from './themes'
 import type { HuliAccountDevices } from './huli-account'
 import type { Updater } from './updater'
@@ -173,6 +179,7 @@ export interface IpcDeps {
   artifacts: Artifacts
   genUiFrames: GenUiFrames
   browserViews: BrowserViews
+  externalBrowser: ExternalBrowserManager
   siteIcons: SiteIcons
   mediaGrants: MediaGrants
   sharing: Sharing
@@ -194,6 +201,8 @@ export interface IpcDeps {
   quit: QuitFlow
   reports: Reports
   island: Pick<IslandBridge, 'state' | 'retry'>
+  nativePlugins: NativePluginIpcHost
+  onPageVisibility?: (windowId: number, hidden: boolean) => void
 }
 
 interface Caller {
@@ -236,11 +245,16 @@ const PANEL_CHANNELS = new Set<string>([
   'settings:get',
   'themes:get',
   'remote:status',
+  'island:status',
   'agent-host:connect',
+  'agent-host:restart',
   'tray:open',
   'tray:quit',
   'tray:hide',
   'tray:resize',
+  'tray:switch',
+  'tray:save-widgets',
+  'tray:limits-due',
   'tray:host-agents',
 ])
 
@@ -350,6 +364,20 @@ function sessionId(value: unknown): string {
 export function browserTabId(value: unknown): string {
   if (typeof value !== 'string' || !/^t[0-9]{1,15}$/.test(value)) {
     throw new Error('A browser tab id must be a tab main named')
+  }
+  return value
+}
+
+export function externalTargetId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._:-]{1,160}$/.test(value)) {
+    throw new Error('An external browser target id must be a valid identifier')
+  }
+  return value
+}
+
+export function externalInstanceId(value: unknown): string {
+  if (typeof value !== 'string' || !/^[A-Za-z0-9._-]{1,128}$/.test(value)) {
+    throw new Error('An external browser instance id must be a valid identifier')
   }
   return value
 }
@@ -656,6 +684,7 @@ export function registerIpcHandlers({
   artifacts,
   genUiFrames,
   browserViews,
+  externalBrowser,
   siteIcons,
   mediaGrants,
   sharing,
@@ -674,6 +703,8 @@ export function registerIpcHandlers({
   quit,
   reports,
   island,
+  nativePlugins,
+  onPageVisibility,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
   handle('app:default-browser', 0, () => defaultBrowser(app))
@@ -822,6 +853,18 @@ export function registerIpcHandlers({
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
 
+  handle('dialog:choose-mcpb-file', 0, async ({ window }) => {
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseMcpbFile'),
+      filters: [{ name: 'MCP Bundle', extensions: ['mcpb'] }],
+      properties: ['openFile', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
   handle('dialog:choose-token-file', 0, async ({ window }) => {
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.chooseTokenFile'),
@@ -858,6 +901,8 @@ export function registerIpcHandlers({
     grantedFiles.remember(grants)
     return agentHost.grant(grants)
   }
+  handle('dialog:export-bot', 2, ({ window }, name, zip) => exportBotFile(window, name, zip))
+
   handle('dialog:add-attachments', 2, async ({ window }, kind, defaultPath) => {
     if (kind !== 'files' && kind !== 'folder') throw new Error('kind must be files or folder')
     const options: Electron.OpenDialogOptions = {
@@ -971,6 +1016,7 @@ export function registerIpcHandlers({
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
+  registerNativePluginIpc(handle, nativePlugins)
 
   handle('update:get-status', 0, () => updater.getStatus())
   handle('update:check', 0, () => updater.check())
@@ -1467,8 +1513,7 @@ export function registerIpcHandlers({
   })
   handle('browser:stop', 1, (_, id) => {
     const page = sessionId(id)
-    if (browserViews.isReadOnly(page)) return
-    browserViews.stop(page)
+    if (browserViews.paneControl(page)) browserViews.stop(page)
   })
   handle('browser:open-external', 1, (_, id) => browserViews.openExternal(sessionId(id)))
   handle('browser:page-size', 2, async (_, id, size) => {
@@ -1545,11 +1590,58 @@ export function registerIpcHandlers({
   handle('browser:load-site-icon', 1, (_, url) => siteIcons.link(browserUrl(url)))
   // Records only the site, never an icon: those come from the browser's own pages.
   handle('browser:site-opened', 1, (_, url) => siteIcons.visited(browserUrl(url)))
+  handle('browser:external-status', 0, () => externalBrowser.status())
+  handle('browser:external-test', 0, () => externalBrowser.testConnection())
+  handle('browser:external-disconnect', 0, () => externalBrowser.disconnect())
+  handle('browser:external-session-state', 1, (_, id) =>
+    externalBrowser.sessionState(sessionId(id)),
+  )
+  handle('browser:set-session-engine', 2, (_, id, engine) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page) && engine !== 'builtin') {
+      throw new Error('Isolated Bot sessions must use Kettu built-in browser')
+    }
+    if (!(SESSION_BROWSER_ENGINES as readonly unknown[]).includes(engine)) {
+      throw new Error('A session browser engine must be builtin, extension or autoconnect')
+    }
+    return externalBrowser.setSessionEngine(page, engine as SessionBrowserEngine)
+  })
+  handle('browser:external-chrome-tabs', 1, (_, id) =>
+    externalBrowser.listUserChromeTabs(sessionId(id)),
+  )
+  handle('browser:external-share-tab', 2, (_, id, targetId) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
+    return externalBrowser.shareTab(page, externalTargetId(targetId))
+  })
+  handle('browser:external-revoke-tab', 2, (_, id, targetId) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
+    return externalBrowser.revokeTab(page, externalTargetId(targetId))
+  })
+  handle('browser:external-focus-tab', 1, (_, targetId) =>
+    externalBrowser.focusTab(externalTargetId(targetId)),
+  )
+  handle('browser:external-close-tab', 2, (_, id, targetId) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
+    return externalBrowser.closeSessionTab(page, externalTargetId(targetId))
+  })
+  handle('browser:external-register-host', 0, () => externalBrowser.registerNativeHost())
+  handle('browser:external-set-default-instance', 1, (_, instanceId) =>
+    externalBrowser.setDefaultExtensionInstance(externalInstanceId(instanceId)),
+  )
+  handle('browser:external-ping-instance', 1, (_, instanceId) =>
+    externalBrowser.pingExtensionInstance(externalInstanceId(instanceId)),
+  )
 
   on('agent-host:connect', (event) => agentHost.connect(event.sender))
   on('terminal-host:connect', (event) => terminalHost.connect(event.sender))
   on('device-host:connect', (event) => deviceHost.connect(event.sender))
-  on('host-sessions:connect', (event) => hostSessions.connect(event.sender))
+  on('host-sessions:connect', (event) => {
+    hostSessions.connect(event.sender)
+    remoteHost.connectWindowEvents(event.sender)
+  })
 
   on('app:confirm-quit-unhandled', (event, id) => {
     if (Number.isSafeInteger(id)) quit.unhandled(id as number, event.sender)
@@ -1559,6 +1651,12 @@ export function registerIpcHandlers({
     const valid = unsavedFiles(files)
     if (valid) quit.setUnsaved(event.sender, valid)
     else log.warn('Rejected "app:set-unsaved" with malformed files')
+  })
+
+  on('app:page-visibility', (event, hidden) => {
+    if (typeof hidden !== 'boolean') return
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (window) onPageVisibility?.(window.id, hidden)
   })
 
   on('app:close-window', (event) => BrowserWindow.fromWebContents(event.sender)?.close())
@@ -1632,6 +1730,32 @@ export function registerTrayIpc(panel: TrayPanel, hostAgents: TrayHostAgentsFeed
   })
   on('tray:resize', (event, height) => {
     if (panel.owns(event.sender)) panel.resize(height)
+  })
+  handle('tray:switch', 2, ({ event }, which, action) => {
+    if (!panel.owns(event.sender)) {
+      throw new Error('Rejected "tray:switch" call from untrusted sender')
+    }
+    if (!isTraySwitch(which) || !isTraySwitchAction(action)) {
+      throw new Error('"tray:switch" takes a switch and an action')
+    }
+    return panel.switchTile(which, action)
+  })
+  handle('tray:save-widgets', 1, ({ event }, widgets) => {
+    if (!panel.owns(event.sender)) {
+      throw new Error('Rejected "tray:save-widgets" call from untrusted sender')
+    }
+    if (!isTrayWidgetList(widgets)) {
+      throw new Error('"tray:save-widgets" takes a valid list of tray widgets')
+    }
+    return panel.saveWidgets(widgets)
+  })
+  handle('tray:limits-due', 1, ({ event }, keys) => {
+    if (!panel.owns(event.sender)) {
+      throw new Error('Rejected "tray:limits-due" call from untrusted sender')
+    }
+    const parsed = limitKeys(keys)
+    if (!parsed) throw new Error('"tray:limits-due" takes a list of account keys')
+    return panel.limitsDue(parsed)
   })
   handle('tray:host-agents', 0, ({ event }) => {
     if (!panel.owns(event.sender)) {

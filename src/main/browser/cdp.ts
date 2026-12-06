@@ -3,7 +3,6 @@
 // real input event, so a framework that listens for one behaves as it would for the user.
 
 import { AsyncLocalStorage } from 'node:async_hooks'
-import type { WebContents } from 'electron'
 import {
   BROWSER_CONSOLE_LEVELS,
   BROWSER_WAIT_STATES,
@@ -72,6 +71,7 @@ import { UploadRefused, type UploadFile } from './upload'
 import { emulationText, emulationValue } from './emulation'
 import { answerFor, mockedLabel, RouteBook, ruleText } from './routes'
 import { summarizeTrace, TRACE_CATEGORIES, traceEvents, traceText } from './trace'
+import { asCdpTarget, isCdpTarget, type CdpTarget, type CdpTargetLike } from './transport'
 
 /** How long the network stays quiet before a page counts as settled. */
 export const QUIET_MS = 500
@@ -133,8 +133,8 @@ export interface LoadOutcome {
 export interface BrowserCdpDeps {
   /** The agent's tab in the session's browser, which its calls act on; null when none is open. */
   tab(sessionId: string): string | null
-  /** A tab's web contents, or null when it has none now. */
-  tabContents(tabId: string): WebContents | null
+  /** A tab's CDP target (Electron WebContents or external CdpTarget), or null when unavailable. */
+  tabContents(tabId: string): CdpTargetLike | null
   /** Loads a URL in the agent's tab, making a tab when the browser has none. */
   load(sessionId: string, url: string): Promise<LoadOutcome>
   back(sessionId: string): Promise<LoadOutcome>
@@ -335,7 +335,7 @@ interface PageState {
   /** The file chooser the agent's last action opened, which waits for files; null when none. */
   chooser: FileChooser | null
   /** Huli: the tab's page, whose debugger the rules' paused requests are answered on. */
-  contents: WebContents
+  contents: CdpTarget
   /** Huli: the session the tab is in, and whether the agent used it, so its rules apply. */
   session: string | null
   agentUsed: boolean
@@ -601,11 +601,15 @@ export class BrowserCdp {
   /** Huli: what each session's downloads said since the agent's last action, for its result. */
   private readonly downloadNotes = new Map<string, string[]>()
 
+  /** Unsubscribes CDP event listeners for watched tabs when forgotten. */
+  private readonly unwatch = new Map<string, () => void>()
+
   constructor(private readonly deps: BrowserCdpDeps) {}
 
   /** A tab's debugger starts handing its events here; the debugger stays attached as it was. */
-  watch(tabId: string, contents: WebContents, sessionId: string | null = null): void {
+  watch(tabId: string, source: CdpTargetLike, sessionId: string | null = null): void {
     if (this.pages.has(tabId)) return
+    const target = asCdpTarget(source)
     const page: PageState = {
       nav: 0,
       loading: false,
@@ -623,7 +627,7 @@ export class BrowserCdp {
       status: null,
       frameId: null,
       chooser: null,
-      contents,
+      contents: target,
       session: sessionId,
       // A tab made for the agent, or a popup of its call, takes the session's rules at once.
       agentUsed: sessionId !== null && this.deps.tab(sessionId) === tabId,
@@ -640,10 +644,11 @@ export class BrowserCdp {
     }
     this.pages.set(tabId, page)
     if (page.agentUsed) void this.syncRoutes(page)
-    this.enableDomains(page, contents)
-    contents.debugger.on('message', (_event, method, params, session?: string) => {
-      this.event(page, method, params as Record<string, unknown>, session || null)
+    this.enableDomains(page, target)
+    const off = target.onMessage((method, params, session) => {
+      this.event(page, method, params, session ?? null)
     })
+    this.unwatch.set(tabId, off)
   }
 
   /**
@@ -651,9 +656,10 @@ export class BrowserCdp {
    * command. Electron preserves existing `message` listeners across detach/attach, so no listener
    * is added again.
    */
-  reattached(tabId: string, contents: WebContents): void {
+  reattached(tabId: string, source: CdpTargetLike): void {
     const page = this.pages.get(tabId)
     if (!page) return
+    const target = asCdpTarget(source)
     // Drop transient network/loading trackers whose completion events were lost across detach.
     page.inFlight.clear()
     page.loading = false
@@ -664,11 +670,11 @@ export class BrowserCdp {
     page.objects.clear()
     page.attaching = false
     page.fetchKey = ''
-    this.enableDomains(page, contents)
+    this.enableDomains(page, target)
     if (page.agentUsed) void this.syncRoutes(page)
   }
 
-  private enableDomains(page: PageState, contents: WebContents): void {
+  private enableDomains(page: PageState, target: CdpTarget): void {
     for (const method of [
       'DOM.enable',
       'Runtime.enable',
@@ -676,12 +682,14 @@ export class BrowserCdp {
       'Network.enable',
       'Accessibility.enable',
     ]) {
-      void contents.debugger.sendCommand(method).catch(() => {})
+      void target.sendCommand(method).catch(() => {})
     }
     const navAtStart = page.nav
-    void contents.debugger
-      .sendCommand('Page.getFrameTree')
-      .then((tree: { frameTree?: { frame?: { id?: string; loaderId?: string } } }) => {
+    void target
+      .sendCommand<{ frameTree?: { frame?: { id?: string; loaderId?: string } } }>(
+        'Page.getFrameTree',
+      )
+      .then((tree) => {
         const frame = tree.frameTree?.frame
         const frameId = nonEmptyString(frame?.id)
         if (page.frameId === null && frameId !== null) page.frameId = frameId
@@ -701,7 +709,7 @@ export class BrowserCdp {
   private async attachFrames(page: PageState): Promise<void> {
     if (page.attaching) return
     page.attaching = true
-    await page.contents.debugger
+    await page.contents
       .sendCommand('Target.setAutoAttach', {
         autoAttach: true,
         waitForDebuggerOnStart: false,
@@ -722,7 +730,7 @@ export class BrowserCdp {
     const session = typeof params.sessionId === 'string' ? params.sessionId : null
     if (!session) return
     const command = (method: string, extra: Record<string, unknown> = {}): void => {
-      void page.contents.debugger.sendCommand(method, extra, session).catch(() => {})
+      void page.contents.sendCommand(method, extra, session).catch(() => {})
     }
     if (info.type === 'iframe' && typeof info.targetId === 'string') {
       const frame: ChildFrame = { session, targetId: info.targetId, parent, slot: ++page.nextSlot }
@@ -828,6 +836,8 @@ export class BrowserCdp {
   /** A tab's page is gone. */
   forget(tabId: string): void {
     this.pages.get(tabId)?.trace?.(null)
+    this.unwatch.get(tabId)?.()
+    this.unwatch.delete(tabId)
     this.pages.delete(tabId)
   }
 
@@ -1124,23 +1134,24 @@ export class BrowserCdp {
     return page
   }
 
-  private contentsOf(sessionId: string): WebContents {
+  private contentsOf(sessionId: string): CdpTarget {
     this.pageOf(sessionId)
     const tab = this.tabOf(sessionId)
-    const contents = tab === null ? null : this.deps.tabContents(tab)
-    if (!contents || contents.isDestroyed()) {
+    const raw = tab === null ? null : this.deps.tabContents(tab)
+    const target = raw === null ? null : asCdpTarget(raw)
+    if (!target || target.isDestroyed()) {
       throw new ToolFailure(
         'no_page',
         'This session has no page yet. Use browser_navigate to open one.',
       )
     }
-    if (contents.isCrashed()) {
+    if (target.isCrashed()) {
       throw new ToolFailure(
         'no_page',
         'The page crashed. Reload it with browser_reload, or open another with browser_navigate.',
       )
     }
-    return contents
+    return target
   }
 
   /** The tab the current call acts on: the one held for this call, else the agent's current tab. */
@@ -1204,8 +1215,8 @@ export class BrowserCdp {
     }
     if (injecting && state) state.injecting += 1
     try {
-      if (routed.target === null) return (await contents.debugger.sendCommand(method, params)) as T
-      const answer = (await contents.debugger.sendCommand(method, params, routed.target)) as T
+      if (routed.target === null) return await contents.sendCommand<T>(method, params)
+      const answer = await contents.sendCommand<T>(method, params, routed.target)
       // Huli: an object of a frame of another site is used on its target from now on.
       const object = (answer as { object?: { objectId?: string } } | null)?.object?.objectId
       if (method === 'DOM.resolveNode' && object && state) {
@@ -2323,7 +2334,7 @@ export class BrowserCdp {
       await this.send(sessionId, 'DOM.scrollIntoViewIfNeeded', { backendNodeId: backend }).catch(
         () => {},
       )
-      // The element's box in the top document, so a capture clips where the element shows.
+      // 将元素包围盒换算到顶层文档坐标系（使用顶层窗口的滚动偏移），保证跨同源 iframe 截图裁剪准确。
       const box = await this.onElement<{
         x: number
         y: number
@@ -2343,9 +2354,11 @@ export class BrowserCdp {
             const outer = frame.getBoundingClientRect()
             x += outer.x
             y += outer.y
-            view = frame.ownerDocument.defaultView
+            const parentView = frame.ownerDocument.defaultView
+            if (!parentView) break
+            view = parentView
           }
-          return { x: x + window.scrollX, y: y + window.scrollY, width: rect.width, height: rect.height }
+          return { x: x + view.scrollX, y: y + view.scrollY, width: rect.width, height: rect.height }
         }`,
       )
       if (box.width <= 0 || box.height <= 0) {
@@ -2957,8 +2970,8 @@ export class BrowserCdp {
     page.fetchKey = key
     const command =
       patterns.length === 0
-        ? page.contents.debugger.sendCommand('Fetch.disable')
-        : page.contents.debugger.sendCommand('Fetch.enable', {
+        ? page.contents.sendCommand('Fetch.disable')
+        : page.contents.sendCommand('Fetch.enable', {
             patterns: patterns.map((urlPattern) => ({ urlPattern, requestStage: 'Request' })),
           })
     await command.catch((error: unknown) => {
@@ -2983,7 +2996,7 @@ export class BrowserCdp {
     const request = (params.request ?? {}) as Record<string, unknown>
     const url = String(request.url ?? '')
     const answer = (method: string, extra: Record<string, unknown> = {}): Promise<unknown> =>
-      page.contents.debugger.sendCommand(method, { requestId, ...extra }).catch(() => {})
+      page.contents.sendCommand(method, { requestId, ...extra }).catch(() => {})
     const sessionId = page.session
     let decided =
       sessionId === null
@@ -3106,15 +3119,20 @@ export class BrowserCdp {
     const { landscape, background } = pdfArgs(args)
     await this.gate(sessionId)
     const contents = this.contentsOf(sessionId)
-    // Electron prints through its own printing, which the debugger's Page.printToPDF lacks.
-    const data = await contents
-      .printToPDF({ landscape, printBackground: background, preferCSSPageSize: true })
-      .catch((error: unknown) => {
-        throw new ToolFailure(
-          'invalid',
-          `The page could not be printed: ${(error as Error).message}`,
-        )
-      })
+    const tab = this.tabOf(sessionId)
+    const raw = tab === null ? null : this.deps.tabContents(tab)
+    const options = { landscape, printBackground: background, preferCSSPageSize: true }
+    // Electron prints through its own printing, which the debugger's Page.printToPDF lacks; a
+    // desktop browser's tab prints over the protocol.
+    const data = await (
+      raw && !isCdpTarget(raw)
+        ? raw.printToPDF(options)
+        : contents
+            .sendCommand<{ data: string }>('Page.printToPDF', options)
+            .then((printed) => Buffer.from(printed.data, 'base64'))
+    ).catch((error: unknown) => {
+      throw new ToolFailure('invalid', `The page could not be printed: ${(error as Error).message}`)
+    })
     const path = await this.deps.saveFile?.(
       sessionId,
       pdfName(contents.getTitle(), contents.getURL()),

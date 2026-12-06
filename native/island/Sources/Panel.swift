@@ -24,9 +24,11 @@ final class IslandController {
   /// The middle of the island's top edge, in screen coordinates.
   private var top = CGPoint.zero
   private var monitors: [Any] = []
+  private var moveMonitors: [Any] = []
   private var observers: [(NotificationCenter, NSObjectProtocol)] = []
   private var hoverTimer: Timer?
   private var leaveTimer: Timer?
+  private var pollTimer: Timer?
   private var inside = false
   /// The pointer's latest place and time, and its speed in points per ms, smoothed.
   private var lastPoint: CGPoint?
@@ -41,6 +43,12 @@ final class IslandController {
   private let watcher = MenuBarWatcher()
   private var area: BarArea?
   private var inBar = false
+
+  /// 鼠标进入屏幕顶部预热区时挂载原生移动监听，离开迟滞带后退回低频坐标轮询，避免全局每像素唤醒。
+  private static let warmZoneEnter: CGFloat = 160
+  private static let warmZoneExit: CGFloat = 200
+  private static let warmPollInterval: TimeInterval = 0.18
+  private static let warmPollTolerance: TimeInterval = 0.04
 
   /// `floating`, `notchScreen`, `fakeNotch` and `fixedRoom` are development switches: draw the
   /// island as on a screen without a notch, keep to the screen with the notch whichever display is
@@ -84,6 +92,17 @@ final class IslandController {
     watcher.onRoom = { [weak self] room in self?.setRoom(room) }
     place()
     watch()
+    syncPointerTracking()
+  }
+
+  deinit {
+    hoverTimer?.invalidate()
+    leaveTimer?.invalidate()
+    pollTimer?.invalidate()
+    hideWork?.cancel()
+    for m in moveMonitors { NSEvent.removeMonitor(m) }
+    for m in monitors { NSEvent.removeMonitor(m) }
+    for (center, token) in observers { center.removeObserver(token) }
   }
 
   // MARK: The menu bar's room
@@ -160,6 +179,7 @@ final class IslandController {
       area = next
       watcher.check()
     }
+    syncPointerTracking()
   }
 
   private func watch() {
@@ -217,26 +237,7 @@ final class IslandController {
         }
       ))
 
-    // Moving the pointer needs no permission to be seen; keys are only read while the island
-    // holds the keyboard, through the local monitor.
-    let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
-    if let m = NSEvent.addGlobalMonitorForEvents(
-      matching: moves,
-      handler: { [weak self] _ in
-        self?.pointerMoved()
-      })
-    {
-      monitors.append(m)
-    }
-    if let m = NSEvent.addLocalMonitorForEvents(
-      matching: moves,
-      handler: { [weak self] event in
-        self?.pointerMoved()
-        return event
-      })
-    {
-      monitors.append(m)
-    }
+    // 点击与按键监听事件频率极低，常驻注册；高频鼠标移动监听按需在顶部预热区或展开态挂载。
     if let m = NSEvent.addGlobalMonitorForEvents(
       matching: [.leftMouseDown, .rightMouseDown],
       handler: { [weak self] event in
@@ -265,6 +266,102 @@ final class IslandController {
   }
 
   // MARK: Pointer and keys
+
+  private func isReachable() -> Bool {
+    model.mode != .hidden && (model.mode != .rest || model.geometry.hasNotch)
+  }
+
+  private func inWarmZone(_ point: CGPoint, margin: CGFloat) -> Bool {
+    point.y >= top.y - margin
+  }
+
+  private func mountMoveMonitors() {
+    guard moveMonitors.isEmpty else { return }
+    let moves: NSEvent.EventTypeMask = [.mouseMoved, .leftMouseDragged]
+    if let m = NSEvent.addGlobalMonitorForEvents(
+      matching: moves,
+      handler: { [weak self] _ in
+        self?.pointerMoved()
+      })
+    {
+      moveMonitors.append(m)
+    }
+    if let m = NSEvent.addLocalMonitorForEvents(
+      matching: moves,
+      handler: { [weak self] event in
+        self?.pointerMoved()
+        return event
+      })
+    {
+      moveMonitors.append(m)
+    }
+  }
+
+  private func unmountMoveMonitors() {
+    guard !moveMonitors.isEmpty else { return }
+    for m in moveMonitors { NSEvent.removeMonitor(m) }
+    moveMonitors.removeAll()
+    lastPoint = nil
+    speed = 0
+  }
+
+  private func startWarmPoll() {
+    guard pollTimer == nil else { return }
+    let timer = Timer(
+      timeInterval: Self.warmPollInterval,
+      repeats: true,
+      block: { [weak self] _ in
+        self?.pollWarmZone()
+      })
+    timer.tolerance = Self.warmPollTolerance
+    RunLoop.main.add(timer, forMode: .common)
+    pollTimer = timer
+  }
+
+  private func stopWarmPoll() {
+    pollTimer?.invalidate()
+    pollTimer = nil
+  }
+
+  private func pollWarmZone() {
+    guard isReachable() else {
+      stopWarmPoll()
+      unmountMoveMonitors()
+      return
+    }
+    let point = NSEvent.mouseLocation
+    if inWarmZone(point, margin: Self.warmZoneEnter) {
+      stopWarmPoll()
+      mountMoveMonitors()
+      pointerMoved(at: point)
+    }
+  }
+
+  /// 根据当前岛状态与指针区域动态切换监听策略：不可达时全休眠，远离顶部时退回低频轮询。
+  private func syncPointerTracking(at point: CGPoint? = nil) {
+    guard isReachable() else {
+      stopWarmPoll()
+      unmountMoveMonitors()
+      return
+    }
+    if model.mode == .open || inside {
+      stopWarmPoll()
+      mountMoveMonitors()
+      return
+    }
+    let current = point ?? NSEvent.mouseLocation
+    if moveMonitors.isEmpty {
+      if inWarmZone(current, margin: Self.warmZoneEnter) {
+        stopWarmPoll()
+        mountMoveMonitors()
+      } else {
+        startWarmPoll()
+      }
+    } else if !inWarmZone(current, margin: Self.warmZoneExit) {
+      unmountMoveMonitors()
+      startWarmPoll()
+    }
+  }
 
   private func islandRect() -> NSRect {
     let size = model.frameSize()
@@ -301,16 +398,18 @@ final class IslandController {
     }
   }
 
-  private func pointerMoved() {
-    let point = NSEvent.mouseLocation
-    let time = ProcessInfo.processInfo.systemUptime
-    if let last = lastPoint, time > lastMove {
-      let now = hypot(point.x - last.x, point.y - last.y) / ((time - lastMove) * 1000)
-      speed = 0.6 * now + 0.4 * speed
-    }
-    lastPoint = point
-    lastMove = time
+  private func pointerMoved(at givenPoint: CGPoint? = nil) {
+    let point = givenPoint ?? NSEvent.mouseLocation
     let over = answers(point)
+    if over || inside || inWarmZone(point, margin: Self.warmZoneEnter) {
+      let time = ProcessInfo.processInfo.systemUptime
+      if let last = lastPoint, time > lastMove {
+        let now = hypot(point.x - last.x, point.y - last.y) / ((time - lastMove) * 1000)
+        speed = 0.6 * now + 0.4 * speed
+      }
+      lastPoint = point
+      lastMove = time
+    }
     // At rest or kept in the notch, the island lets clicks through and hears them globally.
     let catches = over && model.mode != .rest && !model.inNotch
     if panel.ignoresMouseEvents == catches { panel.ignoresMouseEvents = !catches }
@@ -325,9 +424,11 @@ final class IslandController {
       inBar = bar
       if model.mode == .collapsed || model.mode == .grown { watcher.pointerCrossed() }
     }
-    guard over != inside else { return }
-    inside = over
-    if over { entered() } else { left() }
+    if over != inside {
+      inside = over
+      if over { entered() } else { left() }
+    }
+    syncPointerTracking(at: point)
   }
 
   /// The pointer rests on the island for 120 ms and moves slower than 1.2 pt per ms before it

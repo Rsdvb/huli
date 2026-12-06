@@ -92,7 +92,7 @@ const noUpstreamName = {
 /**
  * Huli: Tailwind's group and peer state variants compile to .x:is(:where(.group):hover *), and
  * with any rule of that shape in the page Chromium restyles the whole subtree of every element
- * whose hover, focus or contents change. The plain variants in globals.css say the same; the
+ * whose hover, focus or contents change. The plain variants in theme.css say the same; the
  * unnamed group-hover is redefined there and so stays allowed.
  * @type {import('eslint').Rule.RuleModule}
  */
@@ -103,7 +103,7 @@ const noGroupStateVariant = {
     schema: [],
     messages: {
       variant:
-        '{{ variant }} restyles a whole subtree on every change: use the plain variants in styles/globals.css (hover-<group>:, focus-within-<group>:, focus-visible-<group>:) or an arbitrary [[data-slot=x]:has(...)_&]: variant.',
+        '{{ variant }} restyles a whole subtree on every change: use the plain variants in styles/theme.css (hover-<group>:, focus-within-<group>:, focus-visible-<group>:) or an arbitrary [[data-slot=x]:has(...)_&]: variant.',
     },
   },
   create(context) {

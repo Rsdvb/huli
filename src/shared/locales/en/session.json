@@ -356,6 +356,9 @@
       "rejectAlways": "Always denied",
       "allowedByRoutine": "Allowed by the routine",
       "autoApproved": "Approved automatically · {{level}}",
+      "deniedOutsideScope": "Denied automatically: outside what it may do",
+      "allowedWithinBot": "Allowed within {{name}}'s level",
+      "allowedWithinBotUnnamed": "Allowed within the Bot's level",
       "cancelled": "Expired",
       "withdrawn": "Expired",
       "onDevice": "{{answer}} · {{device}}",
@@ -597,6 +600,7 @@
     "undo": "Undo",
     "undoLabel": "Undo “{{title}}”",
     "undone": "Undone",
+    "globalAlwaysAsks": "Global memory always asks",
     "proposal": {
       "remember": {
         "action": "remember something about you",
@@ -833,6 +837,23 @@
   },
   "pluginDenial": {
     "text": "<b>{{plugin}}</b> denied <b>{{request}}</b>: {{reason}}"
+  },
+  "kettuEvent": {
+    "workAsks": {
+      "permission": "asks to approve: {{label}}",
+      "permissionBare": "asks for approval",
+      "question": "asks: {{label}}",
+      "questionBare": "has a question",
+      "plan": "sent its plan for review",
+      "elicitation": "waits for an answer: {{label}}",
+      "elicitationBare": "waits for an answer",
+      "open": "Open {{title}}"
+    },
+    "resumed": {
+      "cut": "The computer was cut off; Kettu asked this work to continue from where it stopped",
+      "background": "The computer was cut off while background work ran; Kettu asked this work to check it and continue",
+      "released": "Started again; Kettu asked this work to continue from where it stopped"
+    }
   },
   "sessionReport": {
     "line": {
@@ -1259,8 +1280,8 @@
         "refused": "{{agent}} did not accept {{option}} {{wanted}}, so it starts with {{actual}}.",
         "replaced": "{{agent}}'s default {{option}} changed to {{actual}} outside Kettu, so it starts with that instead of {{wanted}}."
       },
-      "noOption": "{{agent}} has no {{option}} option now, so {{wanted}} is not used.",
-      "noSwitch": "{{agent}} has no {{option}} option now, so it cannot be turned on.",
+      "noOption": "{{agent}} does not support {{option}} for the current selection, so {{wanted}} is ignored.",
+      "noSwitch": "{{agent}} does not support {{option}} for the current selection, so it cannot be turned on.",
       "switchOff": "{{agent}} starts with {{option}} off, not on.",
       "switchOn": "{{agent}} starts with {{option}} on, not off."
     },
@@ -1427,6 +1448,7 @@
       "ctaAddAndStart": "Add & start",
       "ctaGenerate": "Generate flowchart",
       "autoModelTrigger": "Auto · Agent picks model",
+      "followSessionTrigger": "Follow · Use selected model",
       "modelPolicyHeading": "Model scheduling",
       "autoModelTitle": "Auto · Let agents pick models",
       "autoModelDesc": "Each step selects the right agent, model and effort automatically from your prompt complexity, step hint and remaining limits.",
@@ -2283,6 +2305,7 @@
         "endDropped": "The task ends as dropped.",
         "retryReport": "{{agent}} fixes this and reports again.",
         "retryPick": "{{agent}} picks again.",
+        "stop": "This step is closed; stopped reporting.",
         "stuck": "Refused too often: the task waits for you.",
         "start_one": "{{steps}} starts next.",
         "start_other": "{{steps}} start next.",
@@ -2456,7 +2479,9 @@
         "skill": "Skill",
         "file": "File"
       }
-    }
+    },
+    "reviewNoticePublic": "Public listings go through automated safety checks and background review before appearing in Discover.",
+    "reviewNoticePrivate": "Only me listings stay private to your Kettu account and sync across your paired computers."
   },
   "sideChat": {
     "title": "Side chat",
@@ -3474,5 +3499,38 @@
     "removedNote": "Pick another agent to carry on, or add it again",
     "offNote": "Turn it on, or pick another agent to carry on",
     "actionFailed": "That didn't go through"
+  },
+  "channelReply": {
+    "waiting": "Reply waiting for you to send · <b>{{place}}</b>",
+    "took": "Took {{time}}",
+    "audience": "Everyone in the group can see it · Sent as “{{name}}”",
+    "audienceNoName": "Everyone in the group can see it",
+    "editNote": "You are changing only the copy that goes out; {{name}}’s chat stays as it is",
+    "keep": "Keep in Kettu",
+    "edit": "Edit",
+    "send": "Send",
+    "cancel": "Cancel",
+    "sentAuto": "Sent back to <b>{{place}}</b> · {{time}}",
+    "sentReport": "Result sent back to <b>{{place}}</b> · {{time}}",
+    "sentGroup": "Sent to <b>{{place}}</b> · {{time}}",
+    "sentOwner": "Sent to <b>{{place}}</b> · You sent it at {{time}}",
+    "sentEdited": "Sent to <b>{{place}}</b> · You changed and sent it at {{time}}",
+    "kept": "Kept in Kettu, not sent to <b>{{place}}</b>",
+    "failed": "Could not send it to <b>{{place}}</b>",
+    "ask": "{{sender}}: {{text}}"
+  },
+  "channelSource": {
+    "direct": "From {{channel}} · {{time}}",
+    "group": "From {{channel}} · {{chat}} · {{time}}",
+    "quoted": "Replying to {{author}}: {{text}}"
+  },
+  "headerOverflow": {
+    "trigger_one": "1 more session detail",
+    "trigger_other": "{{count}} more session details",
+    "title": "More session context",
+    "count_one": "1 item",
+    "count_other": "{{count}} items",
+    "back": "Back",
+    "viewers": "Also viewing"
   }
 }

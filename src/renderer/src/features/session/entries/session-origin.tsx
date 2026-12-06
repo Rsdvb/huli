@@ -4,7 +4,11 @@ import {
   ArrowTurnBackwardIcon,
   ArrowUpRight01Icon,
   CheckmarkCircle02Icon,
+  HelpCircleIcon,
+  RefreshIcon,
+  SquareLock02Icon,
   StopCircleIcon,
+  Task01Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { Trans, useTranslation } from 'react-i18next'
@@ -12,6 +16,7 @@ import type { BotAvatar as BotAvatarSpec } from '@shared/bots'
 import {
   reportedTurns,
   type FromBot,
+  type FromKettuEvent,
   type FromSession,
   type ReportedTurn,
   type StopReason,
@@ -32,6 +37,7 @@ import {
   type SessionReportTime,
 } from './session-report'
 import { TurnEndTag } from './turn-end-tag'
+import './bot-cards.css'
 
 const dayStart = (now: number): number => new Date(now).setHours(0, 0, 0, 0)
 
@@ -124,6 +130,66 @@ export function KettuCard({ children }: { children: ReactNode }) {
       </figcaption>
       {children}
     </figure>
+  )
+}
+
+/**
+ * Something Kettu told the agent that nobody said, such as a work session's request waking the chat
+ * that handed the work out, or the prompt that resumes cut-off work: a muted event line drawn from
+ * the event's fields, while the agent still gets the full text.
+ */
+export function KettuEventLine({
+  from,
+  event,
+  className,
+}: {
+  from: FromSession
+  event: FromKettuEvent
+  className?: string
+}) {
+  const { t } = useTranslation('session')
+  const sender = useSender(event.kind === 'work_asks' ? from.sessionId : '')
+  if (event.kind === 'resumed') {
+    return (
+      <div className={cn('ks-botevent', className)} data-selectable="">
+        <HugeiconsIcon icon={RefreshIcon} strokeWidth={1.9} aria-hidden className="size-3.5" />
+        <span className="min-w-0 truncate">{t(`kettuEvent.resumed.${event.reason}`)}</span>
+      </div>
+    )
+  }
+  const title = sender?.title ?? from.title
+  const displayTitle = from.hostName ? `${from.hostName} · ${title}` : title
+  const icon =
+    event.ask === 'plan'
+      ? Task01Icon
+      : event.ask === 'question' || event.ask === 'elicitation'
+        ? HelpCircleIcon
+        : SquareLock02Icon
+  const sentence =
+    event.ask === 'plan'
+      ? t('kettuEvent.workAsks.plan')
+      : event.label
+        ? t(`kettuEvent.workAsks.${event.ask}`, { label: event.label })
+        : t(`kettuEvent.workAsks.${event.ask}Bare`)
+  return (
+    <div className={cn('ks-botevent', className)} data-selectable="">
+      <HugeiconsIcon icon={icon} strokeWidth={1.9} aria-hidden className="size-3.5" />
+      {sender ? (
+        <button
+          type="button"
+          className="max-w-[60%] shrink-0 truncate rounded-sm font-medium text-secondary outline-none hover:underline focus-visible:underline"
+          title={t('kettuEvent.workAsks.open', { title: displayTitle })}
+          onClick={() => openSession(sender.id, sender.projectPath)}
+        >
+          {displayTitle}
+        </button>
+      ) : (
+        <b className="max-w-[60%] shrink-0 truncate">{displayTitle}</b>
+      )}
+      <span className="min-w-0 truncate" title={event.label || undefined}>
+        {sentence}
+      </span>
+    </div>
   )
 }
 

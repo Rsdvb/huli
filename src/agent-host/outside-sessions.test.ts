@@ -2,7 +2,13 @@ import { mkdir, mkdtemp, realpath, rm, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { claudeOutside, findHolder, readLastRequest, readTail } from './outside-sessions'
+import {
+  claudeOutside,
+  findHolder,
+  readLastRequest,
+  readPiTail,
+  readTail,
+} from './outside-sessions'
 import { claudeProjectFolder } from './prompt-cache'
 
 const SESSION = '2fe6b9a7-d648-4721-8783-29cfccf98185'
@@ -323,5 +329,40 @@ describe('claudeOutside with a session continued in another folder', () => {
       uuid: 'a2',
       outside: true,
     })
+  })
+})
+
+describe('readPiTail', () => {
+  let folder: string
+
+  beforeEach(async () => {
+    folder = await realpath(await mkdtemp(path.join(os.tmpdir(), 'kettu-pi-tail-')))
+  })
+
+  afterEach(async () => {
+    await rm(folder, { recursive: true, force: true })
+  })
+
+  it('读取 Pi JSONL 最后一条有效条目 id 与修改时间，并忽略损坏尾行和仅含 header 的文件', async () => {
+    const file = path.join(folder, '2026-01-01_pi-1.jsonl')
+    await writeFile(
+      file,
+      [
+        line({ type: 'session', version: 3, id: 'pi-1', cwd: '/work/app' }),
+        line({ type: 'message', id: 'm1', parentId: null, message: { role: 'user' } }),
+        line({ type: 'message', id: 'm2', parentId: 'm1', message: { role: 'assistant' } }),
+        '{broken',
+      ].join('\n'),
+    )
+    const tail = await readPiTail(file)
+    expect(tail).toMatchObject({ uuid: 'm2', outside: true })
+    expect(typeof tail?.updatedAt).toBe('number')
+
+    const headerOnly = path.join(folder, '2026-01-01_pi-empty.jsonl')
+    await writeFile(
+      headerOnly,
+      line({ type: 'session', version: 3, id: 'pi-empty', cwd: '/work/app' }),
+    )
+    await expect(readPiTail(headerOnly)).resolves.toBeNull()
   })
 })

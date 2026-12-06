@@ -1661,6 +1661,7 @@ export function Dropdown({
   side = "bottom",
   title,
   header,
+  footer,
   className,
 }: {
   trigger: (props: { open: boolean; toggle: () => void }) => ReactNode;
@@ -1671,6 +1672,8 @@ export function Dropdown({
   title?: string;
   /** Anything above the items, e.g. who is signed in */
   header?: ReactNode;
+  /** Anything below the items, e.g. a note on what picking one does */
+  footer?: ReactNode;
   className?: string;
 }) {
   const [open, setOpen] = useState(false);
@@ -1688,6 +1691,7 @@ export function Dropdown({
             refocus(anchorTrigger(anchor.current));
           }}
         />
+        {footer}
       </Popover>
     </span>
   );

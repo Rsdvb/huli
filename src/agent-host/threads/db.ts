@@ -78,7 +78,8 @@ import {
 import { hasMedia, mediaDirOf, putMedia, readMedia, removeMedia, sweepMedia } from './media'
 import { originOf, type MessageOrigin, type StoredOrigin } from './origins'
 import type { HostMessage } from '../i18n'
-import type { ThreadDbStatus, ThreadErrorCode } from './protocol'
+import type { EncodedThreadLoad, ThreadDbStatus, ThreadErrorCode } from './protocol'
+import { TRANSFER_THRESHOLD_BYTES } from './transfer'
 import {
   declarationAt,
   prepareRuntime,
@@ -499,6 +500,8 @@ function githubLinks(markdown: string): string[] {
 const CARRIED_KINDS: ReadonlySet<string> = new Set(['image', 'audio', 'video'])
 // How a stored entry or session view names bytes it keeps apart, as JSON.stringify writes it.
 const NAMED_BLOB = /"blob":"([0-9a-f]{64})"/g
+
+const utf8Encoder = new TextEncoder()
 
 export type ThreadDbLog = (level: 'info' | 'warn' | 'error', message: string) => void
 
@@ -1478,11 +1481,17 @@ export class ThreadDb {
         // The latest write decides: a deleted artifact is gone even if earlier turns wrote it.
         if (row.action !== 'delete') artifacts.push({ id, title: optionalText(row.title) ?? '' })
       }
+      // 使用游标迭代边扫边收，集满上限（50 条）立即终止扫描，避免将整段会话回复全部拉入内存。
       const references: string[] = []
-      for (const row of sql.linkingReplies.all(sessionId)) {
+      const seenRefs = new Set<string>()
+      for (const row of sql.linkingReplies.iterate(sessionId)) {
         const links = githubLinks(optionalText(row.markdown) ?? '')
         for (let i = links.length - 1; i >= 0; i--) {
-          if (!references.includes(links[i]!)) references.push(links[i]!)
+          const link = links[i]!
+          if (seenRefs.has(link)) continue
+          seenRefs.add(link)
+          references.push(link)
+          if (references.length >= OUTPUT_REFERENCES) break
         }
         if (references.length >= OUTPUT_REFERENCES) break
       }
@@ -1494,7 +1503,7 @@ export class ThreadDb {
         head: { agentId: stored.agentId, acpSessionId: stored.acpSessionId },
         outputs: {
           artifacts,
-          references: references.slice(0, OUTPUT_REFERENCES),
+          references,
           reply,
           turnMs: typeof ms === 'number' || typeof ms === 'bigint' ? Number(ms) : null,
           plan: planEntry?.kind === 'plan' ? planEntry.items : null,
@@ -1560,15 +1569,85 @@ export class ThreadDb {
         const entry = this.entryOf(sql, sessionId, row, 'refs')
         if (entry) setAside.push({ pos: Number(row.pos), entry })
       }
-      // Huli: the stored sizes of its pictures, read from the rows rather than the files.
-      const imageSizes: Record<string, number> = {}
-      for (const row of sql.legacyImagesOf.all(sessionId)) {
-        imageSizes[String(row.hash)] = Number(row.size)
-      }
-      for (const row of sql.imagesOf.all(sessionId)) imageSizes[String(row.hash)] = Number(row.size)
+      const imageSizes = this.imageSizesOf(sql, sessionId)
       const { session, ...rest } = head
       return { head: rest, session, entries, setAside, imageSizes }
     }, null)
+  }
+
+  /**
+   * 面向 worker -> host 的 `load` 读取：
+   * - 小线程（原始 JSON < 16KB）：直接解析返回对象；
+   * - 大线程（>= 16KB）：跳过不含 blob 引用的条目的 worker 侧 `JSON.parse`，将所有条目直接拼接为
+   *   原始 UTF-8 `Uint8Array`，供 worker 以 Transferable 零拷贝传回宿主侧一次性 `JSON.parse`。
+   */
+  loadEncoded(
+    sessionId: string,
+  ): { kind: 'raw'; payload: EncodedThreadLoad } | { kind: 'parsed'; thread: StoredThread } | null {
+    return this.guard((sql) => {
+      const head = this.headOf(sql, sessionId)
+      if (!head) return null
+      const rows = sql.range.all(sessionId, 0, END)
+      let totalChars = 0
+      for (const row of rows) totalChars += String(row.json).length
+
+      // 暂存区条目通常很少，直接容错解析，确保单条损坏不影响主线程加载。
+      const setAside: PositionedEntry[] = []
+      for (const row of sql.setAside.all(sessionId)) {
+        const entry = this.entryOf(sql, sessionId, row, 'refs')
+        if (entry) setAside.push({ pos: Number(row.pos), entry })
+      }
+      const { session, ...rest } = head
+
+      if (totalChars < TRANSFER_THRESHOLD_BYTES) {
+        const entries: PositionedEntry[] = []
+        for (const row of rows) {
+          const entry = this.entryOf(sql, sessionId, row, 'refs')
+          if (!entry) return null
+          entries.push({ pos: Number(row.pos), entry })
+        }
+        const imageSizes = this.imageSizesOf(sql, sessionId)
+        return { kind: 'parsed', thread: { head: rest, session, entries, setAside, imageSizes } }
+      }
+
+      const parts: string[] = ['[']
+      for (let i = 0; i < rows.length; i++) {
+        const row = rows[i]!
+        const raw = String(row.json)
+        let entryJson = raw
+        // 含 `"blob"` 键的条目需查询 SQLite blobs 表完成图片存在性校验或音视频内联还原。
+        if (raw.includes('"blob"')) {
+          const entry = this.entryOf(sql, sessionId, row, 'refs')
+          if (!entry) return null
+          entryJson = JSON.stringify(entry)
+        }
+        parts.push(`${i > 0 ? ',' : ''}{"pos":${Number(row.pos)},"entry":${entryJson}}`)
+      }
+      parts.push(']')
+      const entriesJson = utf8Encoder.encode(parts.join(''))
+      return {
+        kind: 'raw',
+        payload: {
+          sessionId,
+          head: rest,
+          session,
+          entriesJson,
+          entryCount: rows.length,
+          setAside,
+          imageSizes: this.imageSizesOf(sql, sessionId),
+        },
+      }
+    }, null)
+  }
+
+  /** Huli: the stored sizes of a thread's pictures, read from the rows rather than the files. */
+  private imageSizesOf(sql: Statements, sessionId: string): Record<string, number> {
+    const imageSizes: Record<string, number> = {}
+    for (const row of sql.legacyImagesOf.all(sessionId)) {
+      imageSizes[String(row.hash)] = Number(row.size)
+    }
+    for (const row of sql.imagesOf.all(sessionId)) imageSizes[String(row.hash)] = Number(row.size)
+    return imageSizes
   }
 
   /** The entries an edit set aside as stored, parsed only for the bytes they name. */

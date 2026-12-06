@@ -167,6 +167,14 @@ export const validators: { [M in DeviceMethod]: (raw: unknown) => DeviceParams<M
     if (typeof params.on !== 'boolean') throw new ValidationError('on must be a boolean')
     return { on: params.on }
   },
+  'devices.watchList': (raw) => {
+    object(raw ?? {}, [])
+    return {}
+  },
+  'devices.unwatchList': (raw) => {
+    object(raw ?? {}, [])
+    return {}
+  },
   'devices.open': (raw) => {
     const params = object(raw, ['deviceId', 'sessionId'])
     return { deviceId: deviceId(params), sessionId: sessionId(params) }

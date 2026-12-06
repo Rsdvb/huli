@@ -27,6 +27,12 @@ const otherHosts = new HostsClient({
       if (port) listener(port)
     })
   },
+  onEventPort: (listener) => {
+    ipcRenderer.on('host-events:port', (event) => {
+      const [port] = event.ports as unknown as ClientPort[]
+      if (port) listener(port)
+    })
+  },
 })
 
 const terminals = new PortClient<TerminalEvent>({
@@ -96,6 +102,7 @@ const onSharingChanged = subscribe('sharing:changed')
 const onSshVaultChanged = subscribe('ssh-vault:changed')
 const onRemoteChanged = subscribe('remote:changed')
 const onIslandChanged = subscribe('island:changed')
+const onNativePluginsChanged = subscribe('native-plugins:changed')
 const onRemotePairing = subscribe('remote:pairing')
 const onRemoteDiscovery = subscribe('remote:discovery')
 const onRemoteOffer = subscribe('remote:offer')
@@ -104,6 +111,7 @@ const onHostPairing = subscribe('hosts:pairing')
 const onBrowserState = subscribe('browser:state')
 const onSavedStates = subscribe('browser:saved-states')
 const onHostForwards = subscribe('hosts:forwards')
+const onBrowserExternalState = subscribe('browser:external-state')
 const onBrowserOpened = subscribe('browser:opened')
 const onBrowserAnnotated = subscribe('browser:annotated')
 const onBrowserFindResult = subscribe('browser:find-result')
@@ -155,6 +163,7 @@ const api: KettuApi = {
     onAttention,
     reportInteractive: () => send('perf:interactive'),
     setUnsaved: (files) => send('app:set-unsaved', files),
+    setPageVisibility: (hidden) => send('app:page-visibility', Boolean(hidden)),
     closeWindow: () => send('app:close-window'),
     onShortcut,
   },
@@ -331,6 +340,7 @@ const api: KettuApi = {
     chooseRepository: (defaultPath = null) => invoke('dialog:choose-repository', defaultPath),
     chooseAgentBinary: (harnessId) => invoke('dialog:choose-agent-binary', harnessId),
     chooseAgentFolder: () => invoke('dialog:choose-agent-folder'),
+    chooseMcpbFile: () => invoke('dialog:choose-mcpb-file'),
     chooseTokenFile: () => invoke('dialog:choose-token-file'),
     chooseShell: () => invoke('dialog:choose-shell'),
     chooseHistoryFolder: () => invoke('dialog:choose-history-folder'),
@@ -339,6 +349,7 @@ const api: KettuApi = {
       invoke('dialog:choose-new-project-parent', defaultPath),
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
     exportUsage: (name, format, content) => invoke('dialog:export-usage', name, format, content),
+    exportBot: (name, zip) => invoke('dialog:export-bot', name, zip),
   },
   debug: {
     get: () => invoke('debug:get'),
@@ -387,6 +398,14 @@ const api: KettuApi = {
     status: () => invoke('island:status'),
     retry: () => invoke('island:retry'),
     onChanged: onIslandChanged,
+  },
+  nativePlugins: {
+    list: () => invoke('native-plugins:list'),
+    install: (id) => invoke('native-plugins:install', id),
+    uninstall: (id) => invoke('native-plugins:uninstall', id),
+    setEnabled: (id, enabled) => invoke('native-plugins:set-enabled', id, enabled),
+    restart: (id) => invoke('native-plugins:restart', id),
+    onChanged: onNativePluginsChanged,
   },
   computer: {
     status: () => invoke('computer:status'),
@@ -450,6 +469,21 @@ const api: KettuApi = {
     onAnnotated: onBrowserAnnotated,
     onFindResult: onBrowserFindResult,
     onConsoleErrors: onBrowserConsoleErrors,
+    externalStatus: () => invoke('browser:external-status'),
+    externalTest: () => invoke('browser:external-test'),
+    externalDisconnect: () => invoke('browser:external-disconnect'),
+    externalSessionState: (id) => invoke('browser:external-session-state', id),
+    setSessionEngine: (id, engine) => invoke('browser:set-session-engine', id, engine),
+    externalChromeTabs: (id) => invoke('browser:external-chrome-tabs', id),
+    externalShareTab: (id, targetId) => invoke('browser:external-share-tab', id, targetId),
+    externalRevokeTab: (id, targetId) => invoke('browser:external-revoke-tab', id, targetId),
+    externalFocusTab: (targetId) => invoke('browser:external-focus-tab', targetId),
+    externalCloseTab: (id, targetId) => invoke('browser:external-close-tab', id, targetId),
+    externalRegisterHost: () => invoke('browser:external-register-host'),
+    externalSetDefaultInstance: (instanceId) =>
+      invoke('browser:external-set-default-instance', instanceId),
+    externalPingInstance: (instanceId) => invoke('browser:external-ping-instance', instanceId),
+    onExternalState: onBrowserExternalState,
   },
   signIns: {
     sources: () => invoke('sign-ins:sources'),

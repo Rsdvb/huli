@@ -35,7 +35,7 @@ import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from 
 import { isPhoneWindow, NARROW_WINDOW } from '@renderer/features/shell/narrow'
 import { armStopGuard } from '@renderer/features/session/composer/stop-guard'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { readJson, writeJson } from '@renderer/lib/storage'
+import { readJson, writeRaw } from '@renderer/lib/storage'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSettingsStore } from '@renderer/stores/settings-store'
@@ -83,6 +83,8 @@ type PageView =
       routineId: string | null
       example?: RoutineExampleId
       duplicate?: RoutineDuplicateDraft
+      /** The Bot New routine starts named, when it opened from that Bot's settings. */
+      botId?: string
     }
   // Bot workbench and create/edit configuration screens.
   | { kind: 'bot'; botId: string }
@@ -104,6 +106,8 @@ type PageView =
       kind: 'marketplace'
       item?: string
       tab?: MarketplaceTab
+      /** Installed 空间的二级分类标签，默认 overview。 */
+      subtab?: MarketplaceInstalledTab
       hostId?: string | null
       from?: SessionView
     }
@@ -122,6 +126,10 @@ export type SessionView = Extract<PaneView, { kind: 'session' }>
 /** The Marketplace directory's tabs. */
 export type MarketplaceTab =
   'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'installed' | 'sync' | 'published'
+
+/** Installed 空间下的二级子页签。 */
+export type MarketplaceInstalledTab =
+  'overview' | 'plugins' | 'mcp' | 'skills' | 'workflows' | 'commands' | 'builtin'
 
 // An artifact in the viewer, which Back leaves for what the main area showed before; `history`
 // opens it with its version history.
@@ -194,8 +202,9 @@ export type SidePane =
   | 'plugin'
   | 'board'
   | 'sideChat'
-  | 'botWork'
+  | 'botTasks'
   | 'botMemory'
+  | 'botWorkspace'
 
 /**
  * The kinds opened from a list, each a tab of its own: files, their changes, artifacts and the
@@ -256,6 +265,17 @@ export function docKey(tab: Pick<DocTab, 'kind' | 'id'>): string {
   return `${tab.kind}:${tab.id}`
 }
 
+/** 早期已废弃的侧边面板标识，读取旧配置时丢弃；botMemory 在 Bot v3 中作为原生单实例标签重新启用。 */
+const RETIRED_PANES: ReadonlySet<string> = new Set(['botWork'])
+
+/** Bot 原生融合侧栏三件套（任务、记忆速查、工作区），与会话标签平级共存。 */
+export const BOT_SINGLE_TABS = ['botTasks', 'botMemory', 'botWorkspace'] as const
+export type BotSingleTab = (typeof BOT_SINGLE_TABS)[number]
+
+export function isBotSingleTab(pane: SidePane | null | undefined): pane is BotSingleTab {
+  return !!pane && (BOT_SINGLE_TABS as readonly SidePane[]).includes(pane)
+}
+
 const SINGLE_TABS: readonly SidePane[] = [
   'files',
   'git',
@@ -267,8 +287,9 @@ const SINGLE_TABS: readonly SidePane[] = [
   'computer',
   // Huli: a manager session's workers.
   'workers',
-  'botWork',
+  'botTasks',
   'botMemory',
+  'botWorkspace',
 ]
 
 export function isSingleTab(pane: SidePane | null | undefined): pane is SingleTab {
@@ -312,6 +333,14 @@ export function readNewSessionBoardMode(value: unknown): NewSessionBoardMode {
   return value === 'wide' || value === 'last' ? value : 'off'
 }
 
+/** Bot 侧边栏卡片的缩放密度档位：紧凑 S(30px)、舒适 M(38px)、详览 L(44px)。 */
+export type BotSidebarDensity = 'compact' | 'comfortable' | 'detailed'
+
+/** 校验并读取持久化的 Bot 侧边栏密度，无效值默认回退到舒适档。 */
+export function readBotSidebarDensity(value: unknown): BotSidebarDensity {
+  return value === 'compact' || value === 'detailed' ? value : 'comfortable'
+}
+
 /** Fallback tab when moving the terminal out of a side panel that may still hold other tabs. */
 export type SidePanelFallback = SidePane | { docKey: string } | null
 
@@ -336,8 +365,8 @@ interface ViewStore {
     /** A row to scroll to and flash once its page shows, as an agent's open_settings asks. */
     row?: string | null
   }
-  /** A Bot's settings and the tab they show, in its page's place while that Bot is shown. Not persisted. */
-  botManage: { botId: string; page: BotManagePage } | null
+  /** 当前展示的 Bot 配置中心标签页（非持久化）。 */
+  botManage: { botId: string; page: BotManageTab } | null
   /** The side panel the shown Bot page uses: its main chat's once it has one. */
   botPagePanel: { botId: string; panel: string } | null
   /** The shortcuts dialog, over whatever the window shows. Not persisted. */
@@ -372,6 +401,10 @@ interface ViewStore {
    * this device, like the hosts' order.
    */
   botOrder: Record<string, string[]>
+  /** 侧边栏 Bot 卡片缩放密度（紧凑 / 舒适 / 详览），按本设备持久化。 */
+  botDensity: BotSidebarDensity
+  /** 用户在侧边栏中手动展开子对话列表的 Bot ID 集合。 */
+  expandedBots: Record<string, boolean>
   /** Parent sessions the user collapsed or expanded; others follow activity. */
   expandedParents: Record<string, boolean>
   /** Groups whose every row shows, past the first few; by the group's key. Not persisted. */
@@ -447,6 +480,8 @@ interface Persisted {
   hostFilter?: string | null
   hostOrder?: string[]
   botOrder?: Record<string, string[]>
+  botDensity?: BotSidebarDensity
+  expandedBots?: Record<string, boolean>
   expandedParents: Record<string, boolean>
   showFinishedSubagents?: boolean
   /** Per panel; the per-project `sidePane` of earlier versions is not read. */
@@ -504,6 +539,8 @@ export const useViewStore = create<ViewStore>()(() => ({
     ? saved.hostOrder.filter((id): id is string => typeof id === 'string')
     : [],
   botOrder: savedBotOrder(saved.botOrder),
+  botDensity: readBotSidebarDensity(saved.botDensity),
+  expandedBots: savedBooleanMap(saved.expandedBots),
   expandedParents: saved.expandedParents ?? {},
   allRowsShown: {},
   showFinishedSubagents: saved.showFinishedSubagents === true,
@@ -578,9 +615,10 @@ function undockKindFromSaved(
   },
   kind: 'terminal' | 'board',
   onShown?: (panel: string) => void,
+  shouldUndock?: (panel: string) => boolean,
 ): void {
   for (const [panel, pane] of Object.entries(panels.sidePane)) {
-    if (pane !== kind) continue
+    if (pane !== kind || (shouldUndock && !shouldUndock(panel))) continue
     onShown?.(panel)
     const fallback = defaultFallbackExcluding(panels, panel, kind)
     if (!fallback) {
@@ -594,7 +632,7 @@ function undockKindFromSaved(
     }
   }
   for (const [panel, pane] of Object.entries(panels.sideLast)) {
-    if (pane === kind) delete panels.sideLast[panel]
+    if (pane === kind && (!shouldUndock || shouldUndock(panel))) delete panels.sideLast[panel]
   }
 }
 
@@ -641,11 +679,18 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   const held = (panel: string, pane: SidePane) =>
     !isDocKind(pane) || sideDoc[panel]?.startsWith(`${pane}:`)
   const migratePane = (pane: SidePane): SidePane => (pane === 'file' ? 'files' : pane)
+  // A Bot's work and memory moved from side panel tabs to the Bot page's own panel.
+  const retired = (pane: string) => RETIRED_PANES.has(pane)
+  for (const [panel, order] of Object.entries(sideOrder)) {
+    if (Array.isArray(order) && order.some(retired)) {
+      sideOrder[panel] = order.filter((key) => !retired(key))
+    }
+  }
   const panes = (given: Record<string, SidePane> | undefined) =>
     Object.fromEntries(
       Object.entries(given ?? {})
         .map(([panel, pane]) => [panel, migratePane(pane)] as const)
-        .filter(([panel, pane]) => held(panel, pane)),
+        .filter(([panel, pane]) => !retired(pane) && held(panel, pane)),
     )
   const sidePane = panes(from.sidePanes)
   const sideLast = panes(from.sideLast)
@@ -667,12 +712,15 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
     }
   }
   const boardPlacement = readBoardPlacement(from.boardPlacement)
+  const seededBotPanels = readFlagMap(from.seededBotPanels)
+  const isSavedBotPanel = (panel: string) => isBotBoardPanel({ seededBotPanels, sideTabs }, panel)
   const floatingBoardOpen: Record<string, true> = {}
   // Legacy persisted `floatingBoardClosed` opt-out entries are ignored now that floating boards
   // start closed by default.
   if (from.floatingBoardOpen && typeof from.floatingBoardOpen === 'object') {
     for (const [panel, open] of Object.entries(from.floatingBoardOpen)) {
-      if (open === true) floatingBoardOpen[panel] = true
+      // Bot 主对话面板不支持悬浮看板，恢复时直接丢弃旧版本遗留的悬浮开启记录。
+      if (open === true && !isSavedBotPanel(panel)) floatingBoardOpen[panel] = true
     }
   }
   const panels = { sidePane, sideLast, sideTabs, sideOrder, sideDocs, sideDoc }
@@ -686,9 +734,14 @@ function savedPanels(from: Partial<Persisted>): SidePanels {
   }
   // Keep side and floating board state consistent if persisted state mixed them.
   if (boardPlacement === 'floating') {
-    undockKindFromSaved(panels, 'board', (panel) => {
-      floatingBoardOpen[panel] = true
-    })
+    undockKindFromSaved(
+      panels,
+      'board',
+      (panel) => {
+        floatingBoardOpen[panel] = true
+      },
+      (panel) => !isSavedBotPanel(panel),
+    )
   } else {
     for (const panel of Object.keys(floatingBoardOpen)) delete floatingBoardOpen[panel]
   }
@@ -736,6 +789,15 @@ function savedBotOrder(value: unknown): Record<string, string[]> {
   )
 }
 
+function savedBooleanMap(value: unknown): Record<string, boolean> {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
+  const next: Record<string, boolean> = {}
+  for (const [key, flag] of Object.entries(value)) {
+    if (flag === true) next[key] = true
+  }
+  return next
+}
+
 function readFlagMap(value: unknown): Record<string, true> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return {}
   const next: Record<string, true> = {}
@@ -750,6 +812,7 @@ function remembered<T>(panels: Record<string, T>): Record<string, T> {
 }
 
 let saveTimer: ReturnType<typeof setTimeout> | undefined
+let lastSavedViewJson = ''
 useViewStore.subscribe((state) => {
   clearTimeout(saveTimer)
   saveTimer = setTimeout(() => {
@@ -761,6 +824,8 @@ useViewStore.subscribe((state) => {
       hostFilter: state.hostFilter,
       hostOrder: state.hostOrder,
       botOrder: state.botOrder,
+      botDensity: state.botDensity,
+      expandedBots: state.expandedBots,
       expandedParents: state.expandedParents,
       showFinishedSubagents: state.showFinishedSubagents,
       sidePanes: remembered(state.sidePane),
@@ -781,7 +846,10 @@ useViewStore.subscribe((state) => {
       layout: saveLayout(state.layout),
       artifactsDisplay: state.artifactsView,
     }
-    writeJson(KEY, persisted)
+    // 跳过非持久化 UI 状态变化产生的重复 localStorage 写入。
+    const text = JSON.stringify(persisted)
+    if (text === lastSavedViewJson) return
+    if (writeRaw(KEY, text)) lastSavedViewJson = text
   }, 300)
 })
 
@@ -935,10 +1003,17 @@ export interface VisibleSidePaneOptions {
   terminalAllowed?: boolean
   /** Override for phone viewport detection (defaults to `isPhoneWindow()`). */
   phone?: boolean
+  /** 该面板是否为 Bot 主对话会话（禁用悬浮看板，看板始终停靠在侧边面板中）。 */
+  botMain?: boolean
 }
 
 export type SidePanelVisibilityState = Pick<ViewStore, 'sidePane'> &
-  Partial<Pick<ViewStore, 'terminalPlacement' | 'boardPlacement'>>
+  Partial<
+    Pick<
+      ViewStore,
+      'terminalPlacement' | 'boardPlacement' | 'botPagePanel' | 'seededBotPanels' | 'sideTabs'
+    >
+  >
 
 /**
  * The side pane kind currently visible for `panel`, accounting for bottom-docked terminals,
@@ -957,7 +1032,17 @@ export function visibleSidePane(
   if (shown === 'terminal' && placement === 'bottom') return undefined
   if (
     shown === 'board' &&
-    isBoardFloatingNow({ boardPlacement: state.boardPlacement ?? 'side' }, panel, phone)
+    !options?.botMain &&
+    isBoardFloatingNow(
+      {
+        boardPlacement: state.boardPlacement ?? 'side',
+        botPagePanel: state.botPagePanel,
+        seededBotPanels: state.seededBotPanels,
+        sideTabs: state.sideTabs,
+      },
+      panel,
+      phone,
+    )
   ) {
     return undefined
   }
@@ -1000,11 +1085,17 @@ function panePanelKey(
 
 function paneSidePanelInfo(
   state: Pick<ViewStore, 'projectPath' | 'sidePane'> &
-    Partial<Pick<ViewStore, 'terminalPlacement' | 'boardPlacement'>>,
+    Partial<
+      Pick<
+        ViewStore,
+        'terminalPlacement' | 'boardPlacement' | 'botPagePanel' | 'seededBotPanels' | 'sideTabs'
+      >
+    >,
   pane: Pane,
   options?: {
     projects?: readonly Project[]
     terminalAllowed?: (projectPath: string) => boolean
+    isBotMain?: (panel: string) => boolean
     phone?: boolean
     expectedPanel?: string
   },
@@ -1020,6 +1111,7 @@ function paneSidePanelInfo(
     remote,
     terminalAllowed,
     phone: options?.phone,
+    botMain: options?.isBotMain?.(panel),
   })
   return {
     panel,
@@ -1041,7 +1133,17 @@ export interface ResolvedSplitSidePanel {
 }
 
 export type SplitSidePanelState = Pick<ViewStore, 'layout' | 'projectPath' | 'sidePane'> &
-  Partial<Pick<ViewStore, 'terminalPlacement' | 'boardPlacement' | 'retainedSidePanel'>>
+  Partial<
+    Pick<
+      ViewStore,
+      | 'terminalPlacement'
+      | 'boardPlacement'
+      | 'retainedSidePanel'
+      | 'botPagePanel'
+      | 'seededBotPanels'
+      | 'sideTabs'
+    >
+  >
 
 /**
  * Resolves which split pane's side panel should be displayed.
@@ -1054,6 +1156,7 @@ export function resolveSplitSidePanel(
   options?: {
     projects?: readonly Project[]
     terminalAllowed?: (projectPath: string) => boolean
+    isBotMain?: (panel: string) => boolean
     compact?: boolean
     phone?: boolean
   },
@@ -1064,6 +1167,7 @@ export function resolveSplitSidePanel(
   const focusedInfo = paneSidePanelInfo(state, focused, {
     projects: options?.projects,
     terminalAllowed: options?.terminalAllowed,
+    isBotMain: options?.isBotMain,
     phone,
   })
   if (focusedInfo.open) {
@@ -1076,6 +1180,7 @@ export function resolveSplitSidePanel(
       const retainedInfo = paneSidePanelInfo(state, candidate, {
         projects: options?.projects,
         terminalAllowed: options?.terminalAllowed,
+        isBotMain: options?.isBotMain,
         phone,
         expectedPanel: retained.panel,
       })
@@ -1595,7 +1700,13 @@ export function openRoutine(
     replace = false,
     example,
     duplicate,
-  }: { replace?: boolean; example?: RoutineExampleId; duplicate?: RoutineDuplicateDraft } = {},
+    botId,
+  }: {
+    replace?: boolean
+    example?: RoutineExampleId
+    duplicate?: RoutineDuplicateDraft
+    botId?: string
+  } = {},
 ): void {
   const open = () =>
     useViewStore.setState((s) => ({
@@ -1604,11 +1715,36 @@ export function openRoutine(
         routineId,
         ...(example ? { example } : {}),
         ...(duplicate ? { duplicate } : {}),
+        ...(botId ? { botId } : {}),
       },
       settings: { ...s.settings, open: false },
     }))
   if (replace) inPlace(open)
   else open()
+}
+
+/** 设置侧边栏 Bot 列表的缩放密度档位。 */
+export function setBotDensity(botDensity: BotSidebarDensity): void {
+  useViewStore.setState({ botDensity })
+}
+
+/** 依次循环切换侧边栏 Bot 缩放密度：紧凑 S -> 舒适 M -> 详览 L。 */
+export function cycleBotDensity(): void {
+  const order: readonly BotSidebarDensity[] = ['compact', 'comfortable', 'detailed']
+  useViewStore.setState((s) => {
+    const next = order[(order.indexOf(s.botDensity) + 1) % order.length]!
+    return { botDensity: next }
+  })
+}
+
+/** 切换侧边栏某个 Bot 卡片下的多对话子列表展开/收起状态。 */
+export function toggleBotExpanded(botId: string): void {
+  useViewStore.setState((s) => {
+    const expandedBots = { ...s.expandedBots }
+    if (expandedBots[botId]) delete expandedBots[botId]
+    else expandedBots[botId] = true
+    return { expandedBots }
+  })
 }
 
 /** Opens the workbench view for a specific Bot. */
@@ -1624,14 +1760,25 @@ export function openBot(botId: string, { replace = false }: { replace?: boolean 
   else open()
 }
 
-/** The tabs of a Bot's settings. */
-export type BotManagePage = 'profile' | 'grants' | 'entries' | 'advanced'
+/** Bot v3 配置中心 4 个高内聚标签页：角色与大脑、授权与边界、入口与触发、运行与系统。 */
+export type BotManageTab = 'brain' | 'access' | 'triggers' | 'system'
 
-/** Shows a Bot's page with its settings on `page`, Profile unless given. */
-export function openBotManage(botId: string, page: BotManagePage = 'profile'): void {
+/** 兼容旧版 5 栏标识的入参类型，由 normalizeBotManagePage 统一收敛到新版 4 栏。 */
+export type BotManagePage = BotManageTab | 'role' | 'resources' | 'collab' | 'entries' | 'advanced'
+
+/** 将旧版设置标签键平滑映射到 Bot v3 4 栏配置中心。 */
+export function normalizeBotManagePage(page?: BotManagePage): BotManageTab {
+  if (page === 'access' || page === 'resources') return 'access'
+  if (page === 'triggers' || page === 'entries' || page === 'collab') return 'triggers'
+  if (page === 'system' || page === 'advanced') return 'system'
+  return 'brain'
+}
+
+/** 打开指定 Bot 的配置中心并定位到对应标签（默认落入「角色与大脑」）。 */
+export function openBotManage(botId: string, page: BotManagePage = 'brain'): void {
   const { main, settings } = useViewStore.getState()
   if (main.kind !== 'bot' || main.botId !== botId || settings.open) openBot(botId)
-  useViewStore.setState({ botManage: { botId, page } })
+  useViewStore.setState({ botManage: { botId, page: normalizeBotManagePage(page) } })
 }
 
 export function closeBotManage(): void {
@@ -1683,11 +1830,13 @@ export function openBotEditor(
 export function openMarketplace({
   item,
   tab,
+  subtab,
   hostId,
   from,
 }: {
   item?: string
   tab?: MarketplaceTab
+  subtab?: MarketplaceInstalledTab
   hostId?: string | null
   from?: SessionView
 } = {}): void {
@@ -1699,18 +1848,52 @@ export function openMarketplace({
           ? s.main.hostId
           : undefined
     return {
-      main: { ...marketplaceView(item, tab, keptHost), ...(item && from ? { from } : {}) },
+      main: {
+        ...marketplaceView(item, tab, keptHost, subtab),
+        ...(item && from ? { from } : {}),
+      },
       settings: { ...s.settings, open: false },
     }
   })
 }
 
 /** Shows another tab of the Marketplace's directory in place, as the same step of the history. */
-export function setMarketplaceTab(tab: MarketplaceTab): void {
+export function setMarketplaceTab(tab: MarketplaceTab, subtab?: MarketplaceInstalledTab): void {
   useViewStore.setState((s) =>
     s.main.kind === 'marketplace' && !s.main.item
-      ? { main: marketplaceView(undefined, tab, s.main.hostId) }
+      ? {
+          main: marketplaceView(
+            undefined,
+            tab,
+            s.main.hostId,
+            tab === 'installed' ? (subtab ?? s.main.subtab) : undefined,
+          ),
+        }
       : s,
+  )
+}
+
+/** 在 Installed 空间内切换二级分类，保持历史栈不新增条目。 */
+export function setMarketplaceSubtab(subtab: MarketplaceInstalledTab): void {
+  useViewStore.setState((s) =>
+    s.main.kind === 'marketplace' && !s.main.item
+      ? { main: marketplaceView(undefined, 'installed', s.main.hostId, subtab) }
+      : s,
+  )
+}
+
+/** 在 Marketplace 顶栏显性切换目标主机（#3845），原地更新当前页作用域。 */
+export function setMarketplaceHost(hostId: string | null): void {
+  inPlace(() =>
+    useViewStore.setState((s) => {
+      if (s.main.kind !== 'marketplace') return s
+      return {
+        main: {
+          ...marketplaceView(s.main.item, s.main.tab, hostId, s.main.subtab),
+          ...(s.main.from ? { from: s.main.from } : {}),
+        },
+      }
+    }),
   )
 }
 
@@ -1723,7 +1906,7 @@ export function unpinMarketplaceHost(): void {
       if (s.main.kind !== 'marketplace' || s.main.hostId === undefined) return s
       return {
         main: {
-          ...marketplaceView(s.main.item, s.main.tab),
+          ...marketplaceView(s.main.item, s.main.tab, undefined, s.main.subtab),
           ...(s.main.from ? { from: s.main.from } : {}),
         },
       }
@@ -1735,11 +1918,13 @@ function marketplaceView(
   item: string | undefined,
   tab: MarketplaceTab | undefined,
   hostId?: string | null,
+  subtab?: MarketplaceInstalledTab,
 ): MainView {
   return {
     kind: 'marketplace',
     ...(item ? { item } : {}),
     ...(tab && tab !== 'all' ? { tab } : {}),
+    ...(tab === 'installed' && subtab && subtab !== 'overview' ? { subtab } : {}),
     ...(hostId !== undefined ? { hostId } : {}),
   }
 }
@@ -2244,7 +2429,8 @@ export function toggleSidePane(panel: string, pane: SidePane, open?: boolean): v
   useViewStore.setState((s) => {
     const shown = s.sidePane[panel] === pane
     const next = open ?? !shown
-    const dockedBoard = pane === 'board' && !isBoardFloatingNow(s, panel)
+    const dockedBoard =
+      pane === 'board' && !isBoardFloatingNow(s, panel) && !isBotBoardPanel(s, panel)
     if (next === shown) {
       if (dockedBoard && isNewSessionPanel(panel) && s.boardDraftChoice[panel] !== next) {
         return { boardDraftChoice: { ...s.boardDraftChoice, [panel]: next } }
@@ -2268,7 +2454,8 @@ export function toggleSidePane(panel: string, pane: SidePane, open?: boolean): v
 export function closeSidePanel(panel: string): void {
   useViewStore.setState((s) => {
     if (!s.sidePane[panel]) return s
-    const closingBoard = s.sidePane[panel] === 'board' && !isBoardFloatingNow(s, panel)
+    const closingBoard =
+      s.sidePane[panel] === 'board' && !isBoardFloatingNow(s, panel) && !isBotBoardPanel(s, panel)
     return {
       ...closedPanel(s, panel),
       ...(closingBoard ? boardManualChange(s, panel, false) : {}),
@@ -2304,7 +2491,6 @@ function hasSidePanelState(
     | 'sideDoc'
     | 'sideFile'
     | 'bottomTerminalOpen'
-    | 'floatingBoardOpen'
   >,
   panel: string,
 ): boolean {
@@ -2316,69 +2502,73 @@ function hasSidePanelState(
     (s.sideDocs[panel]?.length ?? 0) > 0 ||
     panel in s.sideDoc ||
     panel in s.sideFile ||
-    s.bottomTerminalOpen[panel] === true ||
-    s.floatingBoardOpen[panel] === true
+    s.bottomTerminalOpen[panel] === true
   )
 }
 
 /**
- * Seeds a Bot page's side panel with Work and Memory tabs at most once per Bot/panel.
- *
- * When the Bot transitions from its pre-session panel (`bot:<botId>`) to its newly created
- * `mainSessionId`, transfers the pre-session panel state (including closed/dismissed state and
- * any tabs the user kept or removed) instead of re-seeding or re-opening the side panel.
- * Auto-opens `botWork` only on the first unseeded visit for a Bot when `autoOpen` is true and
- * the panel has no prior state; later updates, message sends, remounts, or new topics never
- * re-open a panel the user closed.
+ * 初始化 Bot 原生融合侧边栏：预置「任务 / 记忆 / 工作区」三个原生单实例标签（空闲时默认收起），
+ * 当 Bot 从首次对话前的临时面板（bot:<botId>）切换到主对话会话时无缝迁移已打开的标签与顺序。
  */
-export function seedBotSidePanel(
-  botId: string,
-  panel: string,
-  { autoOpen }: { autoOpen: boolean },
-): void {
+export function seedBotSidePanel(botId: string, panel: string): void {
   useViewStore.setState((s) => {
-    if (s.seededBotPanels[panel] === true) {
-      return s.seededBots[botId] === true ? s : { seededBots: withFlag(s.seededBots, botId, true) }
+    const draftPanel = botPanel(botId)
+    // 清理旧版本遗留的 Bot 悬浮看板开启状态，避免无法关闭的悬浮卡片残留。
+    const hadStaleFloating =
+      s.floatingBoardOpen[panel] === true || s.floatingBoardOpen[draftPanel] === true
+    const cleanFloating = (openMap: Record<string, true>) =>
+      withFloatingBoardOpen(withFloatingBoardOpen(openMap, panel, false), draftPanel, false)
+    const ensureBotTabs = (tabsMap: Record<string, SingleTab[]>, key: string) => {
+      const existing = tabsMap[key] ?? []
+      const missing = BOT_SINGLE_TABS.filter((tab) => !existing.includes(tab))
+      if (missing.length === 0) return tabsMap
+      return { ...tabsMap, [key]: [...missing, ...existing] }
     }
 
-    const draftPanel = botPanel(botId)
+    if (s.seededBotPanels[panel] === true) {
+      const nextTabs = ensureBotTabs(s.sideTabs, panel)
+      if (s.seededBots[botId] === true && !hadStaleFloating && nextTabs === s.sideTabs) return s
+      return {
+        ...(nextTabs !== s.sideTabs ? { sideTabs: nextTabs } : {}),
+        ...(s.seededBots[botId] === true
+          ? {}
+          : { seededBots: withFlag(s.seededBots, botId, true) }),
+        ...(hadStaleFloating ? { floatingBoardOpen: cleanFloating(s.floatingBoardOpen) } : {}),
+      }
+    }
+
     const isMainSession = panel !== draftPanel
-    const panelHasState = hasSidePanelState(s, panel)
     const draftSeededOrUsed =
       s.seededBotPanels[draftPanel] === true || hasSidePanelState(s, draftPanel)
 
-    if (isMainSession && !panelHasState && draftSeededOrUsed) {
+    if (isMainSession && !hasSidePanelState(s, panel) && draftSeededOrUsed) {
+      const handedPanels = handPanel(s, draftPanel, panel)
       return {
-        ...handPanel(s, draftPanel, panel),
+        ...handedPanels,
+        sideTabs: ensureBotTabs(handedPanels.sideTabs, panel),
+        floatingBoardOpen: cleanFloating(handedPanels.floatingBoardOpen),
         seededBotPanels: withFlag(withFlag(s.seededBotPanels, draftPanel, false), panel, true),
         seededBots: withFlag(s.seededBots, botId, true),
       }
     }
 
-    if (panelHasState) {
-      return {
-        seededBotPanels: withFlag(s.seededBotPanels, panel, true),
-        seededBots: withFlag(s.seededBots, botId, true),
-      }
-    }
-
-    const shouldAutoOpen = autoOpen && s.seededBots[botId] !== true
-    let sideTabs = withTab(s.sideTabs, panel, 'botWork')
-    sideTabs = withTab(sideTabs, panel, 'botMemory')
-
     return {
-      ...(shouldAutoOpen
-        ? {
-            sidePane: withPane(s.sidePane, panel, 'botWork'),
-            sidePaneMaximized: s.sidePane[panel] ? s.sidePaneMaximized : false,
-            ...clearedRetained(s, panel, true),
-          }
-        : {}),
-      sideTabs,
+      sideTabs: ensureBotTabs(s.sideTabs, panel),
+      ...(hadStaleFloating ? { floatingBoardOpen: cleanFloating(s.floatingBoardOpen) } : {}),
       seededBotPanels: withFlag(s.seededBotPanels, panel, true),
       seededBots: withFlag(s.seededBots, botId, true),
     }
   })
+}
+
+/** 切换 Bot 顶栏快捷按钮对应的原生侧栏标签：当前已展开且正展示该标签则收起，否则展开并切换过去。 */
+export function toggleBotSideTab(panel: string, tab: BotSingleTab): void {
+  const current = useViewStore.getState().sidePane[panel]
+  if (current === tab) {
+    closeSidePanel(panel)
+    return
+  }
+  openSingleTab(panel, tab)
 }
 
 /**
@@ -2395,7 +2585,8 @@ export function openSingleTab(
     const key = `${tab}:`
     const order = s.sideOrder[panel] ?? []
     const after = !alreadyOpen && fromPanel ? order.indexOf(selectedKeys.get(panel) ?? '') : -1
-    const dockedBoard = tab === 'board' && !isBoardFloatingNow(s, panel)
+    const dockedBoard =
+      tab === 'board' && !isBoardFloatingNow(s, panel) && !isBotBoardPanel(s, panel)
     return {
       sidePane: withPane(s.sidePane, panel, tab),
       sideTabs: withTab(s.sideTabs, panel, tab),
@@ -2419,7 +2610,8 @@ export function removeSideTab(panel: string, tab: SingleTab): void {
     const kept = tabs.filter((other) => other !== tab)
     if (kept.length > 0) sideTabs[panel] = kept
     else delete sideTabs[panel]
-    const closingBoard = tab === 'board' && !isBoardFloatingNow(s, panel)
+    const closingBoard =
+      tab === 'board' && !isBoardFloatingNow(s, panel) && !isBotBoardPanel(s, panel)
     return {
       sideTabs,
       ...(closingBoard ? boardManualChange(s, panel, false) : {}),
@@ -2428,8 +2620,12 @@ export function removeSideTab(panel: string, tab: SingleTab): void {
 }
 
 /** Selects a session's board tab or toggles its floating board rail when floating is active. */
-export function toggleBoard(sessionId: string, open?: boolean): void {
-  if (isBoardFloatingNow(useViewStore.getState(), sessionId)) {
+export function toggleBoard(
+  sessionId: string,
+  open?: boolean,
+  options?: { allowFloating?: boolean },
+): void {
+  if (options?.allowFloating !== false && isBoardFloatingNow(useViewStore.getState(), sessionId)) {
     useViewStore.setState((s) => {
       const currentlyOpen = s.floatingBoardOpen[sessionId] === true
       const next = open ?? !currentlyOpen
@@ -2873,7 +3069,10 @@ export function closeBottomTerminal(panel: string): void {
 function undockSidePaneKind(
   s: ViewStore,
   kind: 'terminal' | 'board',
-  options?: { fallbackPane?: (panel: string) => SidePanelFallback },
+  options?: {
+    fallbackPane?: (panel: string) => SidePanelFallback
+    shouldUndock?: (panel: string) => boolean
+  },
 ): {
   sidePane: Record<string, SidePane>
   sideLast: Record<string, SidePane>
@@ -2889,7 +3088,7 @@ function undockSidePaneKind(
   const undockedPanels: string[] = []
 
   for (const [panel, pane] of Object.entries(s.sidePane)) {
-    if (pane !== kind) continue
+    if (pane !== kind || (options?.shouldUndock && !options.shouldUndock(panel))) continue
     undockedPanels.push(panel)
     const fallback = options?.fallbackPane
       ? options.fallbackPane(panel)
@@ -2908,7 +3107,9 @@ function undockSidePaneKind(
   }
 
   for (const [panel, last] of Object.entries(sideLast)) {
-    if (last === kind) sideLast = withPane(sideLast, panel, null)
+    if (last === kind && (!options?.shouldUndock || options.shouldUndock(panel))) {
+      sideLast = withPane(sideLast, panel, null)
+    }
   }
 
   return { sidePane, sideLast, sideDoc, sidePaneMaximized, undockedPanels }
@@ -3090,16 +3291,29 @@ export function applyNewSessionBoardDefault(
   })
 }
 
+/** 判断该面板是否属于 Bot 页面或其主对话（Bot 主对话禁用悬浮看板，始终走侧边面板标签）。 */
+export function isBotBoardPanel(
+  state: Partial<Pick<ViewStore, 'botPagePanel' | 'seededBotPanels' | 'sideTabs'>>,
+  panel: string | null | undefined,
+): boolean {
+  if (!panel) return false
+  if (botOfPanel(panel) !== null) return true
+  if (state.botPagePanel?.panel === panel) return true
+  return state.seededBotPanels?.[panel] === true
+}
+
 /**
  * Whether `panel` currently uses floating board layout (`boardPlacement === 'floating'` and non-phone
  * viewport). Narrow desktop stages remain floating as a cropped overlay instead of falling back to `'side'`.
+ * Bot 主对话面板始终停靠在侧边面板中，不使用悬浮看板。
  */
 export function isBoardFloatingNow(
-  state: Pick<ViewStore, 'boardPlacement'>,
-  _panel?: string | null,
+  state: Pick<ViewStore, 'boardPlacement'> &
+    Partial<Pick<ViewStore, 'botPagePanel' | 'seededBotPanels' | 'sideTabs'>>,
+  panel?: string | null,
   phone = isPhoneViewport(),
 ): boolean {
-  return state.boardPlacement === 'floating' && !phone
+  return state.boardPlacement === 'floating' && !phone && !isBotBoardPanel(state, panel)
 }
 
 /** Sets whether `panel` has its floating board rail open; the most recently changed comes last. */
@@ -3116,7 +3330,8 @@ function withFloatingBoardOpen(
 
 /** Whether the floating board rail is currently open for `panel`. */
 export function isFloatingBoardOpen(
-  state: Pick<ViewStore, 'boardPlacement' | 'floatingBoardOpen'>,
+  state: Pick<ViewStore, 'boardPlacement' | 'floatingBoardOpen'> &
+    Partial<Pick<ViewStore, 'botPagePanel' | 'seededBotPanels' | 'sideTabs'>>,
   panel: string | null | undefined,
   phone = isPhoneViewport(),
 ): boolean {
@@ -3130,7 +3345,8 @@ export function isFloatingBoardOpen(
  * stage is narrower than `MIN_FLOATING_BOARD_STAGE_PX`.
  */
 export function isBoardOverlayNow(
-  state: Pick<ViewStore, 'boardPlacement' | 'narrowBoardPanels'>,
+  state: Pick<ViewStore, 'boardPlacement' | 'narrowBoardPanels'> &
+    Partial<Pick<ViewStore, 'botPagePanel' | 'seededBotPanels' | 'sideTabs'>>,
   panel: string | null | undefined,
   phone = isPhoneViewport(),
 ): boolean {
@@ -3166,7 +3382,11 @@ export function setBoardPlacement(
     if (s.boardPlacement === placement) return s
 
     if (placement === 'floating') {
-      const undocked = undockSidePaneKind(s, 'board', options)
+      const undocked = undockSidePaneKind(s, 'board', {
+        ...options,
+        // Bot 主对话面板的看板保持停靠在侧边面板中，不迁移到悬浮看板。
+        shouldUndock: (panel) => !isBotBoardPanel(s, panel),
+      })
       let floatingBoardOpen: Record<string, true> = {}
       for (const panel of undocked.undockedPanels) {
         floatingBoardOpen = withFloatingBoardOpen(floatingBoardOpen, panel, true)

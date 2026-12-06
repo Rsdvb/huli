@@ -6,6 +6,7 @@ import {
   type BrowserConsoleError,
   type BrowserElementAnnotatedEvent,
   type BrowserState,
+  type ExternalBrowserSessionState,
 } from '@shared/browser'
 import { emitAppEvent } from '@renderer/app/events'
 import { toast } from '@renderer/components/ui/toast'
@@ -14,8 +15,8 @@ import {
   updateDraftBrowserAnnotation,
 } from '@renderer/features/session/composer/browser-annotations'
 import { i18n } from '@renderer/lib/i18n'
-import { readJson, writeJson } from '@renderer/lib/storage'
-import { sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
+import { readJson, writeRaw } from '@renderer/lib/storage'
+import { activeBrowserIdsOf, sessionArchived, useSessionsStore } from '@renderer/stores/sessions'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
   awaitSurfaceKeys,
@@ -28,6 +29,8 @@ import { panelSession, toggleSidePane, useViewStore, type SidePane } from '@rend
 interface BrowserStore {
   /** What main last said about each session's page. */
   bySession: Record<string, BrowserState>
+  /** What main last said about each session's external Chrome state. */
+  externalBySession: Record<string, ExternalBrowserSessionState>
   /** A still of the page, shown in its place while an overlay would cover the view. */
   stills: Record<string, string>
   /** Sessions whose page an agent opened while the pane showed something else. */
@@ -35,6 +38,7 @@ interface BrowserStore {
   /** Captured console errors for each session's selected browser tab. */
   consoleErrors: Record<string, { tabId: string | null; items: BrowserConsoleError[] }>
   receive(state: BrowserState): void
+  receiveExternal(state: ExternalBrowserSessionState): void
   setConsoleErrors(sessionId: string, tabId: string | null, items: BrowserConsoleError[]): void
   setStill(sessionId: string, still: string | null): void
   /** The pane shows the page now, so the toggle's dot is no longer needed. */
@@ -44,11 +48,17 @@ interface BrowserStore {
 
 export const useBrowserStore = create<BrowserStore>()((set) => ({
   bySession: {},
+  externalBySession: {},
   stills: {},
   unseen: {},
   consoleErrors: {},
   receive(state) {
     set((s) => ({ bySession: { ...s.bySession, [state.sessionId]: state } }))
+  },
+  receiveExternal(state) {
+    set((s) => ({
+      externalBySession: { ...s.externalBySession, [state.sessionId]: state },
+    }))
   },
   setConsoleErrors(sessionId, tabId, items) {
     set((s) => ({
@@ -74,14 +84,16 @@ export const useBrowserStore = create<BrowserStore>()((set) => ({
   forget(sessionId) {
     set((s) => {
       const bySession = { ...s.bySession }
+      const externalBySession = { ...s.externalBySession }
       const stills = { ...s.stills }
       const unseen = { ...s.unseen }
       const consoleErrors = { ...s.consoleErrors }
       delete bySession[sessionId]
+      delete externalBySession[sessionId]
       delete stills[sessionId]
       delete unseen[sessionId]
       delete consoleErrors[sessionId]
-      return { bySession, stills, unseen, consoleErrors }
+      return { bySession, externalBySession, stills, unseen, consoleErrors }
     })
   },
 }))
@@ -123,6 +135,23 @@ function firstLoad(): boolean {
   }
 }
 
+let lastSavedPagesJson = ''
+
+function persistSavedPages(): void {
+  const json = JSON.stringify(savedPages)
+  if (json === lastSavedPagesJson) return
+  if (writeRaw(PAGES_KEY, json)) lastSavedPagesJson = json
+}
+
+function sameStringList(a: readonly string[], b: readonly string[]): boolean {
+  if (a === b) return true
+  if (a.length !== b.length) return false
+  for (let i = 0; i < a.length; i++) {
+    if (a[i] !== b[i]) return false
+  }
+  return true
+}
+
 function rememberPages(state: BrowserState): void {
   if (toRestore.has(state.sessionId)) return
   const pages = state.tabs.flatMap((tab) => (tab.url ? [{ id: tab.id, url: tab.url }] : []))
@@ -134,7 +163,7 @@ function rememberPages(state: BrowserState): void {
     savedPages[state.sessionId] = { pages, selected: Math.max(selected, 0) }
   }
   for (const id of Object.keys(savedPages).slice(0, -REMEMBERED_SESSIONS)) delete savedPages[id]
-  writeJson(PAGES_KEY, savedPages)
+  persistSavedPages()
 }
 
 function forgetSavedPages(sessionId: string): void {
@@ -142,13 +171,13 @@ function forgetSavedPages(sessionId: string): void {
   awaitSurfaceKeys(sessionId, [])
   if (sessionId in savedPages) {
     delete savedPages[sessionId]
-    writeJson(PAGES_KEY, savedPages)
+    persistSavedPages()
   }
 }
 
 /** Sessions that remain active (present and not archived) and may keep open browser tabs. */
 export function activeBrowserSessionIds(byId: Record<string, SessionSummary>): string[] {
-  return Object.keys(byId).filter((id) => !sessionArchived(byId, id))
+  return [...activeBrowserIdsOf(byId)]
 }
 
 /**
@@ -279,6 +308,17 @@ export function initBrowser(): void {
     useBrowserStore.getState().receive(state)
     rememberPages(state)
   })
+  window.kettu.browser.onExternalState((state) => {
+    const sessions = useSessionsStore.getState()
+    const ended =
+      sessions.loaded &&
+      (!(state.sessionId in sessions.byId) || sessionArchived(sessions.byId, state.sessionId))
+    if (ended) {
+      useBrowserStore.getState().forget(state.sessionId)
+      return
+    }
+    useBrowserStore.getState().receiveExternal(state)
+  })
   window.kettu.browser.onAnnotated(handleBrowserAnnotatedEvent)
   window.kettu.browser.onConsoleErrors((event) => {
     useBrowserStore.getState().setConsoleErrors(event.sessionId, event.tabId, event.errors)
@@ -286,6 +326,8 @@ export function initBrowser(): void {
   window.kettu.browser.onOpened(({ sessionId }) => {
     const { byId } = useSessionsStore.getState()
     if (!(sessionId in byId) || sessionArchived(byId, sessionId)) return
+    const ext = useBrowserStore.getState().externalBySession[sessionId]
+    if (ext && ext.engine !== 'builtin') return
     const shown = useViewStore.getState().sidePane[sessionId]
     if (shown === undefined || shown === 'surfaces') {
       // Nothing else in the session's panel: show the browser, without taking the focus.
@@ -315,11 +357,24 @@ export function initBrowser(): void {
       toast(i18n.t('control:note.closed.browserPanel'), undefined, { tone: 'info' })
     }
   })
-  let known = new Set(activeBrowserSessionIds(useSessionsStore.getState().byId))
+  let known = new Set(activeBrowserIdsOf(useSessionsStore.getState().byId))
+  let lastSyncedIds: readonly string[] | null = null
+  let syncedLoaded = false
   const syncSessions = (
     state: Pick<ReturnType<typeof useSessionsStore.getState>, 'byId' | 'loaded'>,
+    prev?: Pick<ReturnType<typeof useSessionsStore.getState>, 'byId' | 'loaded'>,
   ): void => {
-    const ids = activeBrowserSessionIds(state.byId)
+    if (prev && state.byId === prev.byId && state.loaded === prev.loaded) return
+    const ids = activeBrowserIdsOf(state.byId)
+    // 活跃会话集合与加载态均未变化时直接跳过清理和 IPC，避免每次流式心跳重发全量 ID 列表。
+    if (
+      state.loaded === syncedLoaded &&
+      lastSyncedIds !== null &&
+      sameStringList(ids, lastSyncedIds)
+    ) {
+      lastSyncedIds = ids
+      return
+    }
     const active = new Set(ids)
     for (const id of known) {
       if (!active.has(id)) {
@@ -328,17 +383,24 @@ export function initBrowser(): void {
       }
     }
     if (state.loaded) {
-      for (const id of Object.keys(state.byId)) {
+      // 只检查已持有的浏览器会话与待恢复缓存，不再二次扫描全表 state.byId。
+      for (const id of Object.keys(useBrowserStore.getState().bySession)) {
         if (!active.has(id)) {
-          if (id in useBrowserStore.getState().bySession) {
-            useBrowserStore.getState().forget(id)
-          }
+          useBrowserStore.getState().forget(id)
           forgetSavedPages(id)
         }
       }
+      for (const id of Object.keys(savedPages)) {
+        if (!active.has(id)) forgetSavedPages(id)
+      }
+      for (const id of [...toRestore.keys()]) {
+        if (!active.has(id)) forgetSavedPages(id)
+      }
     }
     known = active
-    if (state.loaded) window.kettu.browser.setSessions(ids)
+    lastSyncedIds = ids
+    syncedLoaded = state.loaded
+    if (state.loaded) window.kettu.browser.setSessions([...ids])
   }
   // Until this computer's sessions are read the store is empty, which would close every page.
   useSessionsStore.subscribe(syncSessions)

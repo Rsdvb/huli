@@ -360,8 +360,14 @@ export const EntryView = memo(function EntryView(props: {
       return <GenUiEntry entry={entry} {...request} />
     // Answered on the computer for now; their card says so and names it.
     case 'bot_change':
+    case 'bot_channel_reply':
+    case 'bot_delivery':
     case 'bot_dispatch':
+    case 'bot_event':
     case 'bot_handoff':
+    case 'bot_notice':
+    case 'bot_receipt':
+    case 'bot_ssh_access':
     case 'bot_target_access':
     case 'bot_work_request':
     case 'task_delivery':

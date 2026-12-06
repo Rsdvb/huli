@@ -125,6 +125,8 @@ async function revealLocalPath(target: unknown, isDirectory: unknown): Promise<b
 
 export interface AgentHostDeps {
   settings(): HostSettings
+  /** The only events a page's port takes, as the menu bar panel's; undefined for every event. */
+  portEvents?(webContents: WebContents): readonly string[] | undefined
   /** The Marketplace's key store, values and OAuth sign-ins, which follows init at each start. */
   marketKeys(): MarketKeysPush
   /** Managed SSH servers topology snapshot pushed to agent-host at start and on change. */
@@ -170,6 +172,7 @@ export interface AgentHostDeps {
   pluginSecret?: (pluginId: unknown, key: unknown, value: unknown) => Promise<string | null>
   /** Keeps a Bot webhook entry's secret in the key store, or clears it; null once it holds it. */
   botWebhookSecret?: (entryId: unknown, value: unknown) => Promise<string | null>
+  botChannelSecret?: (connectionId: unknown, values: unknown) => Promise<string | null>
   /** The host's first start found the programs of these harnesses; main adds their agents. */
   onFirstStart?(harnesses: unknown): void
   /** The themes plugins bring changed, so main reads them again. */
@@ -479,6 +482,8 @@ export class AgentHost {
   /** Whether local agent-host Bots currently need remote host/session events forwarded. */
   private botRemoteEventsNeeded = false
   private hostBridgeEventsNeeded = false
+  /** 各桌面窗口当前的补丁节拍，agent-host 重启后自动重放。 */
+  private readonly windowPaces = new Map<number, number>()
 
   constructor(private readonly deps: AgentHostDeps) {
     this.host = new UtilityHost<MainToHost, HostToMain>({
@@ -531,9 +536,19 @@ export class AgentHost {
           ...(deps.browserTabs
             ? [{ type: 'host:browser-tabs-sync' as const, sessions: deps.browserTabs() }]
             : []),
+          ...[...this.windowPaces.entries()].map(([windowId, paceMs]) => ({
+            type: 'host:window-pace' as const,
+            windowId,
+            paceMs,
+          })),
         ]
       },
-      connectMessage: (windowId) => ({ type: 'host:connect', windowId }),
+      connectMessage: (windowId, webContents) => {
+        const events = deps.portEvents?.(webContents)
+        return events
+          ? { type: 'host:connect', windowId, events }
+          : { type: 'host:connect', windowId }
+      },
       shutdownMessage: { type: 'host:shutdown' },
       readyType: 'host:ready',
       stoppedType: 'host:stopped',
@@ -566,6 +581,24 @@ export class AgentHost {
 
   revoke(webContents: WebContents): void {
     this.host.revoke(webContents)
+  }
+
+  /** 为指定主窗口设置补丁节流间隔；仅在数值变化时通知宿主，并在退出关闭时清理记录。 */
+  setWindowPace(windowId: number, paceMs: number): void {
+    if (!Number.isSafeInteger(windowId) || windowId <= 0) return
+    const next = Number.isFinite(paceMs) && paceMs > 0 ? Math.round(paceMs) : 0
+    const prev = this.windowPaces.get(windowId) ?? 0
+    if (next === prev) return
+    if (next === 0) this.windowPaces.delete(windowId)
+    else this.windowPaces.set(windowId, next)
+    this.host.post({ type: 'host:window-pace', windowId, paceMs: next })
+  }
+
+  /** 窗口销毁后清理对应的节拍缓存，并通知宿主释放记录。 */
+  forgetWindowPace(windowId: number): void {
+    if (this.windowPaces.delete(windowId)) {
+      this.host.post({ type: 'host:window-pace', windowId, paceMs: 0 })
+    }
   }
 
   /**
@@ -1169,6 +1202,17 @@ export class AgentHost {
             ? run(message.entryId, message.value)
             : Promise.resolve('This build keeps no secrets for webhook entries.')
         ).then((error) => this.host.post({ type: 'bot-webhook-secret-result', callId, error }))
+        break
+      }
+      case 'host:bot-channel-secret': {
+        const { callId } = message
+        if (!Number.isSafeInteger(callId)) break
+        const run = this.deps.botChannelSecret
+        void (
+          run
+            ? run(message.connectionId, message.values)
+            : Promise.resolve('This build keeps no credentials for Bot channels.')
+        ).then((error) => this.host.post({ type: 'bot-channel-secret-result', callId, error }))
         break
       }
       case 'host:settings-call': {

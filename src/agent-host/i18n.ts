@@ -5,14 +5,17 @@ import { i18nOptions, type Locale } from '@shared/locale'
 import en from '@shared/locales/en/host.json'
 import zhCN from '@shared/locales/zh-CN/host.json'
 
-// English until host:init, which is also what the tests see. The settings rows' words are in
-// settings-words.ts.
-void i18next.init(i18nOptions('en', { en: { host: en }, 'zh-CN': { host: zhCN } }, 'host'))
+// Use a dedicated instance so agent-host catalogs never collide with other i18next consumers.
+export const i18n = i18next.createInstance()
 
-export const t = i18next.getFixedT(null, 'host')
+// English until host:init, which is also what the tests see. The settings rows' words are in
+// settings-words.ts, which adds them to this instance.
+void i18n.init(i18nOptions('en', { en: { host: en }, 'zh-CN': { host: zhCN } }, 'host'))
+
+export const t = i18n.getFixedT(null, 'host')
 
 /** Text for agents, which reads the same whatever the user's language. */
-export const tEnglish = i18next.getFixedT('en', 'host')
+export const tEnglish = i18n.getFixedT('en', 'host')
 
 export type HostKey = ParseKeys<'host'>
 
@@ -39,21 +42,21 @@ export function translateEnglish(message: HostMessage): string {
 
 /** The language the host writes in, for dates and times formatted to match. */
 export function currentLocale(): string {
-  return i18next.language
+  return i18n.language
 }
 
 /** Whether the host's catalog has a message, for keys made from what an agent reports. */
 export function hasMessage(key: string): boolean {
-  return i18next.exists(key, { ns: 'host' })
+  return i18n.exists(key, { ns: 'host' })
 }
 
 export function setLocale(locale: Locale): boolean {
-  if (i18next.language === locale) return false
-  void i18next.changeLanguage(locale)
+  if (i18n.language === locale) return false
+  void i18n.changeLanguage(locale)
   return true
 }
 
 /** Words as a list the user's language writes: `a, b and c`. */
 export function listOf(items: readonly string[]): string {
-  return new Intl.ListFormat(i18next.language, { type: 'conjunction' }).format(items)
+  return new Intl.ListFormat(i18n.language, { type: 'conjunction' }).format(items)
 }

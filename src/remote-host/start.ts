@@ -21,7 +21,9 @@ import { isBrowserForward, isBrowserForwardPort } from '@shared/browser'
 import { setLocale, t } from '@shared/hosts-text'
 import { isLocale } from '@shared/locale'
 import { writeLog } from '@shared/log/process-log'
+import type { FromHosts } from '@shared/host-sessions'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
+import { DirectWindowEvents } from './window-events'
 import { isPortError } from '@shared/port-rpc'
 import { DEVICE_ID, type PortDevice } from '@shared/remote/device'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
@@ -141,6 +143,8 @@ export interface StartedRemoteHost {
    * or does not serve devices.
    */
   accept(transport: Transport): void
+  /** 注册一个桌面窗口的远端事件直连端口。 */
+  connectWindow(windowId: number, port: PortChannel<FromHosts>): void
 }
 
 interface Serving {
@@ -199,6 +203,7 @@ export function startRemoteHost(
   // Serving starts and stops in the order main asks, each after the one before.
   let serving: Promise<Serving | null> = Promise.resolve(null)
   let client: HostClient | null = null
+  const windowEvents = new DirectWindowEvents()
   let hostName = ''
   let systemName = ''
   // Whether devices may use the terminal; each server starts with it and hears when it changes.
@@ -789,6 +794,8 @@ export function startRemoteHost(
       name: () => hostName,
       account: () => account,
       openMainPort: deps.openMainPort,
+      dispatchToMain: (hostId, message, toMain) => windowEvents.dispatch(hostId, message, toMain),
+      hostPortClosed: (hostId) => windowEvents.hostClosed(hostId),
       relayPreference,
       ...(relayUrl
         ? {
@@ -880,6 +887,7 @@ export function startRemoteHost(
     if (typeof message.clientPaceMs === 'number' && Number.isFinite(message.clientPaceMs)) {
       clientPaceMs = Math.max(0, Math.round(message.clientPaceMs))
     }
+    windowEvents.setEnabled(message.directWindowEvents === true)
     discoverable = message.discoverable === true
     account = isAccountId(message.account) ? message.account : null
     if (
@@ -1406,6 +1414,11 @@ export function startRemoteHost(
           withRunning(() => client?.setPace(ms))
         }
         break
+      case 'remote-host:window-pace':
+        if (Number.isSafeInteger(message.windowId) && typeof message.paceMs === 'number') {
+          windowEvents.setWindowPace(message.windowId, message.paceMs)
+        }
+        break
       case 'remote-host:host-name':
         if (typeof message.name === 'string') {
           hostName = message.name
@@ -1619,6 +1632,7 @@ export function startRemoteHost(
           const stopped = serving.then((current) => stopServing(current, reason))
           serving = stopped
           await Promise.all([stopped, client?.stop(), kept])
+          windowEvents.closeAll()
           send({ type: 'remote-host:stopped' })
           // Lets remote-host:stopped leave before the process ends.
           setImmediate(() => process.exit(0))
@@ -1634,6 +1648,9 @@ export function startRemoteHost(
       void running
         .then(() => serving)
         .then((current) => (current ? current.server.accept(transport) : transport.close()))
+    },
+    connectWindow: (windowId, port) => {
+      windowEvents.connectWindow(windowId, port)
     },
   }
 }

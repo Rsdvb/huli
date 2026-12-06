@@ -364,7 +364,11 @@ describe('createValidators', () => {
   })
 
   it('takes a session and a bounded task id for a background task', () => {
-    for (const method of ['sessions.stopTask', 'sessions.taskOutput'] as const) {
+    for (const method of [
+      'sessions.stopTask',
+      'sessions.taskOutput',
+      'sessions.taskLog',
+    ] as const) {
       expect(posix[method]({ sessionId: 's', taskId: 'b1', other: 1 })).toEqual({
         sessionId: 's',
         taskId: 'b1',
@@ -374,6 +378,24 @@ describe('createValidators', () => {
       rejects(() => posix[method]({ sessionId: 's', taskId: 'x'.repeat(257) }))
       rejects(() => posix[method]({ taskId: 'b1' }))
     }
+    expect(
+      posix['sessions.taskLog']({
+        sessionId: 's',
+        taskId: 'b1',
+        maxBytes: 64 * 1024,
+        beforeOffset: 4096,
+      }),
+    ).toEqual({
+      sessionId: 's',
+      taskId: 'b1',
+      maxBytes: 64 * 1024,
+      beforeOffset: 4096,
+    })
+    rejects(() => posix['sessions.taskLog']({ sessionId: 's', taskId: 'b1', maxBytes: 512 }))
+    rejects(() =>
+      posix['sessions.taskLog']({ sessionId: 's', taskId: 'b1', maxBytes: 512 * 1024 + 1 }),
+    )
+    rejects(() => posix['sessions.taskLog']({ sessionId: 's', taskId: 'b1', beforeOffset: -1 }))
   })
 
   it("Huli: takes a workflow task and a whole agent index for an agent's detail", () => {
@@ -4672,7 +4694,8 @@ describe('worktree requests', () => {
       channelKey,
       binding: {
         enabled: true,
-        replyMode: 'summary',
+        replyMode: 'auto',
+        replyLength: 'summary',
         scope: ['owner/repo'],
         maxLevel: 'commands',
       },

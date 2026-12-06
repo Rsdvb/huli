@@ -833,15 +833,16 @@ describe('workflow default step agent (#3466)', () => {
   const pinnedAgy = { mode: 'pinned', agentId: 'antigravity', model: 'gemini-2.5-pro' } as const
   const pinnedOpenCode = { mode: 'pinned', agentId: 'opencode', model: 'deepseek-r1' } as const
 
-  it('defaults to auto and preserves valid choices on load', async () => {
-    expect(DEFAULT_SETTINGS.workflow.defaultStepAgent).toEqual({ mode: 'auto' })
+  it('defaults to session and preserves valid choices on load', async () => {
+    expect(DEFAULT_SETTINGS.workflow.defaultStepAgent).toEqual({ mode: 'session' })
     expect((await SettingsStore.load(dir)).get().workflow.defaultStepAgent).toEqual({
-      mode: 'auto',
+      mode: 'session',
     })
     for (const choice of [
       { mode: 'auto' },
       { mode: 'session' },
       pinned,
+      { ...pinned, effort: 'high' },
       pinnedAdded,
       pinnedAgy,
       pinnedOpenCode,
@@ -865,6 +866,7 @@ describe('workflow default step agent (#3466)', () => {
     { mode: 'pinned', agentId: 'codex', model: '   ' },
     { mode: 'pinned', agentId: 'codex', model: 'm\0' },
     { mode: 'pinned', agentId: 'codex', model: 'm'.repeat(201) },
+    { mode: 'pinned', agentId: 'codex', model: 'm', effort: '' },
     { ...pinned, extra: true },
   ]
 
@@ -872,7 +874,7 @@ describe('workflow default step agent (#3466)', () => {
     for (const choice of bad) {
       await save({ version: 1, workflow: { defaultStepAgent: choice } })
       expect((await SettingsStore.load(dir)).get().workflow.defaultStepAgent).toEqual({
-        mode: 'auto',
+        mode: 'session',
       })
       expect(() => validateSettingsPatch({ workflow: { defaultStepAgent: choice } })).toThrow()
     }
@@ -887,29 +889,44 @@ describe('workflow default step agent (#3466)', () => {
       withLimit,
       validateSettingsPatch({ workflow: { defaultStepAgent: pinned } }),
     )
-    expect(next.workflow).toEqual({ maxWorkingSteps: 4, defaultStepAgent: pinned })
+    expect(next.workflow).toEqual({
+      enabled: true,
+      maxWorkingSteps: 4,
+      defaultStepAgent: pinned,
+      customModels: {},
+      customModelTiers: {},
+    })
     expect(splitSettingsPatch({ workflow: { defaultStepAgent: { mode: 'session' } } })).toEqual({
       host: { workflow: { defaultStepAgent: { mode: 'session' } } },
       client: null,
     })
     expect(hostSettings(next, 'en').workflow).toEqual({
+      enabled: true,
       maxWorkingSteps: 4,
       defaultStepAgent: pinned,
+      customModels: {},
+      customModelTiers: {},
     })
 
     const part = hostSettingsPart(next)
     expect(part.workflow.defaultStepAgent).toEqual(pinned)
     expect(withHostSettings(DEFAULT_SETTINGS, part).workflow).toEqual({
+      enabled: true,
       maxWorkingSteps: 4,
       defaultStepAgent: pinned,
+      customModels: {},
+      customModelTiers: {},
     })
 
-    // Older hosts that omit workflow.defaultStepAgent fall back cleanly to auto.
+    // Older hosts that omit workflow.defaultStepAgent fall back cleanly to session.
     const olderPart = hostSettingsPart(withLimit)
     delete olderPart.workflow.defaultStepAgent
     expect(withHostSettings(next, olderPart).workflow).toEqual({
+      enabled: true,
       maxWorkingSteps: 4,
-      defaultStepAgent: { mode: 'auto' },
+      defaultStepAgent: { mode: 'session' },
+      customModels: {},
+      customModelTiers: {},
     })
 
     const back = mergeSettings(
@@ -919,13 +936,13 @@ describe('workflow default step agent (#3466)', () => {
     expect(back.workflow.defaultStepAgent).toEqual({ mode: 'session' })
   })
 
-  it('resets back to auto when the pinned step agent is removed', () => {
+  it('resets back to session when the pinned step agent is removed', () => {
     const withDefaultPinned = mergeSettings(
       mergeSettings(DEFAULT_SETTINGS, { agents: { codex: { enabled: true } } }),
       { workflow: { defaultStepAgent: pinned } },
     )
     expect(withoutAgent(withDefaultPinned, 'codex').workflow.defaultStepAgent).toEqual({
-      mode: 'auto',
+      mode: 'session',
     })
 
     const withAdded = withAddedAgent(DEFAULT_SETTINGS, {
@@ -938,7 +955,7 @@ describe('workflow default step agent (#3466)', () => {
       workflow: { defaultStepAgent: pinnedAdded },
     })
     expect(withoutAgent(withAddedPinned, 'claude-code~work').workflow.defaultStepAgent).toEqual({
-      mode: 'auto',
+      mode: 'session',
     })
 
     // Removing an unrelated agent preserves the pinned workflow default.
@@ -949,6 +966,29 @@ describe('workflow default step agent (#3466)', () => {
       created: true,
     })
     expect(withoutAgent(withOther, 'codex~alt').workflow.defaultStepAgent).toEqual(pinnedAdded)
+  })
+
+  it('persists workflow enabled toggle, customModels and customModelTiers', async () => {
+    const patched = mergeSettings(
+      DEFAULT_SETTINGS,
+      validateSettingsPatch({
+        workflow: {
+          enabled: false,
+          customModels: { codex: ['xingchiapi/gpt-6.1-sol'] },
+          customModelTiers: { 'codex:xingchiapi/gpt-6.1-sol': 'strong' },
+        },
+      }),
+    )
+    expect(patched.workflow.enabled).toBe(false)
+    expect(patched.workflow.customModels).toEqual({ codex: ['xingchiapi/gpt-6.1-sol'] })
+    expect(patched.workflow.customModelTiers).toEqual({
+      'codex:xingchiapi/gpt-6.1-sol': 'strong',
+    })
+    expect(() =>
+      validateSettingsPatch({
+        workflow: { customModelTiers: { 'codex:foo': 'invalid' as never } },
+      }),
+    ).toThrow()
   })
 })
 
@@ -3488,5 +3528,93 @@ describe('notification sound settings validation, merging, and legacy persistenc
       validateSettingsPatch({ notifications: { sounds: { unknownScenario: 'glass' } } }),
     ).toThrow()
     expect(() => validateSettingsPatch({ notifications: { sounds: 'glass' } })).toThrow()
+  })
+})
+
+describe('appearance.effortControl host sync', () => {
+  it('defaults to segments, routes effortControl to host, and preserves other client appearance keys', async () => {
+    expect((await SettingsStore.load(dir)).get().appearance.effortControl).toBe('segments')
+
+    const mixedPatch = validateSettingsPatch({
+      appearance: { effortControl: 'dial', theme: 'dark', textSize: 'large' },
+    })
+    expect(splitSettingsPatch(mixedPatch)).toEqual({
+      host: { appearance: { effortControl: 'dial' } },
+      client: { appearance: { theme: 'dark', textSize: 'large' } },
+    })
+
+    const hostFile = mergeSettings(DEFAULT_SETTINGS, { appearance: { effortControl: 'dial' } })
+    expect(hostSettingsPart(hostFile).appearance).toEqual({ effortControl: 'dial' })
+
+    const clientFile = mergeSettings(DEFAULT_SETTINGS, {
+      appearance: { theme: 'dark', textSize: 'large', effortControl: 'segments' },
+    })
+    const synced = withHostSettings(clientFile, hostSettingsPart(hostFile))
+    expect(synced.appearance.effortControl).toBe('dial')
+    expect(synced.appearance.theme).toBe('dark')
+    expect(synced.appearance.textSize).toBe('large')
+
+    // 旧版主机未下发 appearance.effortControl 时，回退为默认分段样式且不覆盖客户端本地外观设置
+    const olderPart = hostSettingsPart(DEFAULT_SETTINGS)
+    delete olderPart.appearance
+    const clientWithStaleDial = mergeSettings(DEFAULT_SETTINGS, {
+      appearance: { theme: 'dark', effortControl: 'dial' },
+    })
+    const fallback = withHostSettings(clientWithStaleDial, olderPart)
+    expect(fallback.appearance.effortControl).toBe('segments')
+    expect(fallback.appearance.theme).toBe('dark')
+
+    for (const bad of ['slider', '', 1, null, {}]) {
+      expect(() => validateSettingsPatch({ appearance: { effortControl: bad } })).toThrow()
+    }
+  })
+})
+
+describe('appearance.trayWidgets setting', () => {
+  it('defaults to the standard widget layout, persists valid layouts, and sanitizes invalid entries', async () => {
+    const fresh = (await SettingsStore.load(dir)).get().appearance.trayWidgets
+    expect(fresh.map((item) => item.kind)).toEqual([
+      'new-session',
+      'remote',
+      'island',
+      'sound',
+      'usage',
+      'limits',
+    ])
+
+    const custom = [
+      { kind: 'new-session' as const, size: '2x1' as const },
+      { kind: 'open-kettu' as const, size: '2x1' as const },
+      { kind: 'usage' as const, size: '4x1' as const },
+    ]
+    const patch = validateSettingsPatch({ appearance: { trayWidgets: custom } })
+    expect(patch).toEqual({ appearance: { trayWidgets: custom } })
+    expect(splitSettingsPatch(patch)).toEqual({ host: null, client: patch })
+
+    const store = await SettingsStore.load(dir)
+    store.update(patch)
+    await store.flush()
+    expect((await SettingsStore.load(dir)).get().appearance.trayWidgets).toEqual(custom)
+
+    await save({
+      version: 1,
+      appearance: {
+        trayWidgets: [
+          { kind: 'usage', size: '1x1' },
+          { kind: 'unknown-widget', size: '2x1' },
+          { kind: 'remote', size: '2x1' },
+          { kind: 'remote', size: '1x1' },
+        ],
+      },
+    })
+    const loaded = (await SettingsStore.load(dir)).get().appearance.trayWidgets
+    expect(loaded).toEqual([
+      { kind: 'usage', size: '4x2' },
+      { kind: 'remote', size: '2x1' },
+    ])
+
+    for (const bad of ['compact', 123, null, {}, [{ kind: 'usage', size: '1x1' }]]) {
+      expect(() => validateSettingsPatch({ appearance: { trayWidgets: bad } })).toThrow()
+    }
   })
 })

@@ -128,6 +128,8 @@ export const PROBE = `function (action) {
   let x = localX
   let y = localY
   let view = window
+  // Within each frame's own viewport on the way up too, not only the top one's (Kettu #4177).
+  let framed = x >= 0 && y >= 0 && x <= window.innerWidth && y <= window.innerHeight
   for (let depth = 0; depth < 8 && view !== window.top; depth++) {
     const frame = view.frameElement
     if (!frame) break
@@ -135,6 +137,8 @@ export const PROBE = `function (action) {
     x += box.x
     y += box.y
     view = frame.ownerDocument.defaultView
+    if (!view) break
+    if (framed) framed = x >= 0 && y >= 0 && x <= view.innerWidth && y <= view.innerHeight
   }
   probe.x = x
   probe.y = y
@@ -144,7 +148,7 @@ export const PROBE = `function (action) {
     width = window.top.innerWidth
     height = window.top.innerHeight
   } catch (error) {}
-  probe.inside = x >= 0 && y >= 0 && x <= width && y <= height
+  probe.inside = framed && x >= 0 && y >= 0 && x <= width && y <= height
   if (action !== 'click' || !probe.visible) return probe
   const root = el.getRootNode()
   const at = (typeof root.elementFromPoint === 'function' ? root : document).elementFromPoint(localX, localY)

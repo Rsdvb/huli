@@ -8,6 +8,7 @@ import { IndexReads } from '../search/reads'
 import { ThreadDb, ThreadDbError } from './db'
 import type { ThreadReply, ThreadRequest, ThreadWorkerData } from './protocol'
 import { MediaUpkeep, type UpkeepOptions } from './upkeep'
+import { prepareTransferable } from './transfer'
 
 /**
  * Opens the database at `file`, reports how with a `ready` reply, and returns the handler that
@@ -15,7 +16,7 @@ import { MediaUpkeep, type UpkeepOptions } from './upkeep'
  */
 export function startThreadService(
   { file, contentDir, reader }: ThreadWorkerData,
-  reply: (message: ThreadReply) => void,
+  reply: (message: ThreadReply, transfer?: readonly ArrayBuffer[]) => void,
   now?: () => number,
   indexing?: IndexerOptions,
   upkeepOptions?: UpkeepOptions,
@@ -67,7 +68,16 @@ export function startThreadService(
       return
     }
     try {
-      reply({ type: 'result', id: request.id, value: run(db, request, indexer, reads) })
+      const answered = run(db, request, indexer, reads)
+      reply(
+        {
+          type: 'result',
+          id: request.id,
+          value: answered.value,
+          ...(answered.encoding ? { encoding: answered.encoding } : {}),
+        },
+        answered.transfer,
+      )
     } catch (error) {
       const known = error instanceof ThreadDbError ? error : null
       reply({
@@ -88,9 +98,49 @@ export function startThreadService(
   return Object.assign(handle, { upkeep })
 }
 
+interface RunResult {
+  value: unknown
+  encoding?: 'thread-load'
+  transfer?: readonly ArrayBuffer[]
+}
+
 function run(
   db: ThreadDb,
   request: ThreadRequest,
+  indexer: Indexer | null,
+  reads: IndexReads | null,
+): RunResult {
+  switch (request.op) {
+    case 'load': {
+      // 大线程条目以原始 JSON UTF-8 + Transferable 零拷贝回传，避免 worker 解析与 Structured Clone 双重编解码。
+      const loaded = db.loadEncoded(request.sessionId)
+      if (!loaded) return { value: null }
+      if (loaded.kind === 'parsed') return { value: loaded.thread }
+      const { view, transfer } = prepareTransferable(loaded.payload.entriesJson)
+      return {
+        value: transfer ? { ...loaded.payload, entriesJson: view } : loaded.payload,
+        encoding: 'thread-load',
+        ...(transfer ? { transfer: [transfer] } : {}),
+      }
+    }
+    case 'blob': {
+      // 大于阈值的二进制附件使用 Transferable 零拷贝回传宿主线程。
+      const blob = db.blob(request.sessionId, request.hash)
+      if (!blob) return { value: null }
+      const { view, transfer } = prepareTransferable(blob.data)
+      return {
+        value: transfer ? { ...blob, data: view } : blob,
+        ...(transfer ? { transfer: [transfer] } : {}),
+      }
+    }
+    default:
+      return { value: runPlain(db, request, indexer, reads) }
+  }
+}
+
+function runPlain(
+  db: ThreadDb,
+  request: Exclude<ThreadRequest, { op: 'load' } | { op: 'blob' }>,
   indexer: Indexer | null,
   reads: IndexReads | null,
 ): unknown {
@@ -101,8 +151,6 @@ function run(
       return db.tail(request.sessionId, request.from, request.images)
     case 'entry':
       return db.entry(request.sessionId, request.entryId, request.images)
-    case 'load':
-      return db.load(request.sessionId)
     case 'write': {
       const before = indexer?.markBefore(request.sessionId) ?? null
       db.write(request.sessionId, request.change)
@@ -113,8 +161,6 @@ function run(
       db.remove(request.sessionIds)
       indexer?.removed(request.sessionIds)
       return null
-    case 'blob':
-      return db.blob(request.sessionId, request.hash)
     case 'mediaTotals':
       return db.mediaTotals()
     case 'sizes':

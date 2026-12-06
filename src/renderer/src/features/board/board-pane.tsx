@@ -9,10 +9,20 @@ import {
   type PointerEvent,
   type ReactNode,
 } from 'react'
-import { CloudUploadIcon, DashboardSquare02Icon, RefreshIcon } from '@hugeicons/core-free-icons'
+import {
+  ArrowExpand01Icon,
+  CloudUploadIcon,
+  DashboardSquare02Icon,
+  RefreshIcon,
+} from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { BOARD_STATUS_DEFAULT_LIMIT, type BoardSectionId } from '@shared/board'
+import { harnessOf, isAgentId } from '@shared/agents'
+import {
+  BOARD_STATUS_DEFAULT_LIMIT,
+  STATUS_PRIORITY_TIER,
+  type BoardSectionId,
+} from '@shared/board'
 import type { BackgroundTaskView, ForegroundTaskView } from '@shared/thread'
 import { subagentRunning, useSubagentDigests } from '@renderer/features/session/subagent/progress'
 import { PaneBody, PaneEmpty, PaneIcon } from '@renderer/features/shell/panel-button'
@@ -58,7 +68,10 @@ import {
   type DrawerPartitionSnapshot,
   type DrawerSectionId,
 } from './board-model'
-import { EndedAgent, EndedTask } from './earlier'
+import { CommandLogsDialog } from './command-logs-dialog'
+import { collectSessionCommandRuns } from './command-runs-model'
+import { EndedAgent, EndedCommandRow, EndedTask } from './earlier'
+import { computeOverlaySectionMaxHeights } from './floating-board-glide'
 import { BoardGitSectionContent } from './git-section'
 import { AgentLive, HeldTaskLive, TaskLive } from './live-rows'
 import { TakenPorts } from './process-parts'
@@ -99,7 +112,8 @@ function useDrawerAutoPeek(
   const timersRef = useRef<Partial<Record<DrawerSectionId, ReturnType<typeof setTimeout>>>>({})
 
   const partitionSig = DRAWER_SECTIONS.map(
-    (id) => `${id}:${keys[id].shown.join('\0')}=>${keys[id].folded.join('\0')}`,
+    (id) =>
+      `${id}:${keys[id].shown.join('\0')}=>${keys[id].folded.join('\0')}=>${(keys[id].peekableFolded ?? keys[id].folded).join('\0')}`,
   ).join('\n')
   const stateSig = DRAWER_SECTIONS.map(
     (id) =>
@@ -183,19 +197,20 @@ export type BoardLayoutMode = 'side' | 'floating'
 export function BoardContent({
   sessionId,
   layout = 'side',
+  overlay = false,
 }: {
   sessionId: string
   layout?: BoardLayoutMode
+  overlay?: boolean
 }) {
   const { t } = useTranslation('board')
   const summary = useSessionsStore((s) => s.byId[sessionId])
-  const background = useThreadsStore(
-    (s) => s.replicas[sessionId]?.state?.session.background ?? NO_TASKS,
-  )
+  const threadState = useThreadsStore((s) => s.replicas[sessionId]?.state)
+  const background = threadState?.session.background ?? NO_TASKS
   // Huli: what holds up a tool call, and the session's processes, read when the board opens, when
   // a task starts or ends, something comes to hold up a call or a turn ends, and on Refresh.
-  const held = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.foreground ?? NO_HELD)
-  const turning = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.status === 'running')
+  const held = threadState?.session.foreground ?? NO_HELD
+  const turning = threadState?.session.status === 'running'
   const processKey = [
     ...background.filter((task) => task.status === 'running').map((task) => task.id),
     '|',
@@ -223,16 +238,12 @@ export function BoardContent({
       })
   }
   const children = useSessionsStore(useShallow((s) => boardChildren(s.byId, sessionId)))
-  const written = useThreadsStore((s) => {
-    const state = s.replicas[sessionId]?.state
-    return state ? threadArtifacts(state) : NO_ARTIFACTS
-  })
-  const liveThreadRefs = useThreadsStore(
-    useShallow((s) => {
-      const state = s.replicas[sessionId]?.state
-      return state ? threadReferences(state) : []
-    }),
+  const written = threadState ? threadArtifacts(threadState) : NO_ARTIFACTS
+  const liveThreadRefs = useMemo(
+    () => (threadState ? threadReferences(threadState) : []),
+    [threadState],
   )
+  const [openLogRunId, setOpenLogRunId] = useState<string | null>(null)
   const artifacts = useArtifactsStore(
     useShallow((s) => written.filter((a) => artifactStanding(s, a.artifactId) === 'live')),
   )
@@ -264,6 +275,10 @@ export function BoardContent({
   }, [])
 
   const sectionRefs = useRef<Partial<Record<BoardSectionId, HTMLElement | null>>>({})
+  const bodyContentRefs = useRef<Partial<Record<BoardSectionId, HTMLDivElement | null>>>({})
+  const [overlayMaxHeights, setOverlayMaxHeights] = useState<
+    Partial<Record<BoardSectionId, number>>
+  >({})
   useEffect(() => {
     if (!focusRequest || focusRequest.sessionId !== sessionId) return
     const target = sectionRefs.current[focusRequest.section]
@@ -281,7 +296,7 @@ export function BoardContent({
 
   const liveAgents = subagents.filter(subagentRunning)
   const endedAgents = subagents.filter((child) => !subagentRunning(child))
-  const orderedTasks = backgroundOrder(tasks)
+  const orderedTasks = useMemo(() => backgroundOrder(tasks), [tasks])
   const liveTasks = orderedTasks.filter((task) => task.status === 'running')
   // Huli: an ended workflow keeps its agents under its row, and is listed before the commands.
   const endedTasks = [
@@ -291,6 +306,23 @@ export function BoardContent({
   const heldCommands = held.filter((task) => task.kind === 'shell')
   const heldAgents = new Map(
     held.filter((task) => task.kind === 'subagent').map((task) => [task.taskId, task]),
+  )
+  const sessionHarness = summary && isAgentId(summary.agentId) ? harnessOf(summary.agentId) : null
+  const projectFolder = workFolder ?? summary?.projectPath ?? ''
+  const sessionCommandRuns = useMemo(
+    () =>
+      collectSessionCommandRuns({
+        sessionId,
+        backgroundTasks: orderedTasks,
+        thread: threadState,
+        projectPath: projectFolder,
+        harness: sessionHarness,
+      }),
+    [sessionId, orderedTasks, threadState, projectFolder, sessionHarness],
+  )
+  const plainCommandRuns = useMemo(
+    () => sessionCommandRuns.filter((run) => !run.isBackground),
+    [sessionCommandRuns],
   )
   const live = heldCommands.length + liveAgents.length + liveTasks.length
   const compact = live > ROOMY
@@ -334,10 +366,16 @@ export function BoardContent({
       status: {
         shown: statusPartition.visible.map((entry) => entry.key),
         folded: statusPartition.folded.map((entry) => entry.key),
+        // 仅当可见条目真实进入 SETTLED（合并/关闭）才触发 5s 自动展开，避免超过 8 条上限被挤出时误展开。
+        peekableFolded: statusPartition.folded
+          .filter((entry) => entry.priorityTier === STATUS_PRIORITY_TIER.SETTLED)
+          .map((entry) => entry.key),
       },
       artifacts: {
         shown: visibleArtifacts.map((artifact) => artifact.artifactId),
         folded: foldedArtifacts.map((artifact) => artifact.artifactId),
+        // 产物仅按上限数量折叠，无归档状态迁移，不因新增条目挤出第 8 条而自动弹开。
+        peekableFolded: [],
       },
     },
     {
@@ -383,6 +421,7 @@ export function BoardContent({
     agents: subagents.length > 0,
     terminals:
       orderedTasks.length > 0 ||
+      plainCommandRuns.length > 0 ||
       heldCommands.length > 0 ||
       processNotes.length > 0 ||
       takenPorts.length > 0,
@@ -398,6 +437,11 @@ export function BoardContent({
     const setSectionRef = (el: HTMLElement | null) => {
       sectionRefs.current[id] = el
     }
+    const setBodyContentRef = (el: HTMLDivElement | null) => {
+      bodyContentRefs.current[id] = el
+    }
+    const overlayMaxHeight =
+      layout === 'floating' && overlay ? (overlayMaxHeights[id] ?? null) : null
 
     if (id === 'git' && gitStatus?.repo) {
       const dirtyCount =
@@ -460,6 +504,8 @@ export function BoardContent({
             ) : undefined
           }
           sectionRef={setSectionRef}
+          overlayMaxHeight={overlayMaxHeight}
+          bodyContentRef={setBodyContentRef}
           sortableDisabled={visibleSections.length <= 1}
         >
           <BoardGitSectionContent
@@ -526,6 +572,8 @@ export function BoardContent({
           drawerOpen={singleLayer ? false : drawerOpen}
           onToggleDrawer={singleLayer ? undefined : () => toggleDrawer(id)}
           sectionRef={setSectionRef}
+          overlayMaxHeight={overlayMaxHeight}
+          bodyContentRef={setBodyContentRef}
           sortableDisabled={visibleSections.length <= 1}
           drawerContent={singleLayer ? undefined : endedList}
         >
@@ -546,15 +594,23 @@ export function BoardContent({
     }
 
     if (id === 'terminals') {
-      const failedEnded = endedTasks.filter((task) => task.status === 'failed').length
+      const openRunLogs = (runId?: string) => {
+        const targetId = runId ?? sessionCommandRuns[0]?.id ?? null
+        if (targetId) setOpenLogRunId(targetId)
+      }
+      const hasBackground = orderedTasks.length > 0
+      const failedEnded = hasBackground
+        ? endedTasks.filter((task) => task.status === 'failed').length
+        : plainCommandRuns.filter((run) => run.status === 'failed').length
       const liveCount = heldCommands.length + liveTasks.length
-      const singleLayer = liveCount === 0 && endedTasks.length > 0
+      const endedCount = hasBackground ? endedTasks.length : plainCommandRuns.length
+      const singleLayer = liveCount === 0 && endedCount > 0
       const drawerOpen = isDrawerOpen(id)
       const rollup =
         liveCount > 0
           ? t('section.rollupRunning', { count: liveCount })
-          : endedTasks.length > 0
-            ? t('section.rollupEnded', { count: endedTasks.length })
+          : endedCount > 0
+            ? t('section.rollupEnded', { count: endedCount })
             : null
       const endedList =
         endedTasks.length > 0 ? (
@@ -563,9 +619,20 @@ export function BoardContent({
               task.kind === 'workflow' ? (
                 <EndedWorkflow key={task.id} sessionId={sessionId} task={task} />
               ) : (
-                <EndedTask key={task.id} sessionId={sessionId} task={task} />
+                <EndedTask
+                  key={task.id}
+                  sessionId={sessionId}
+                  task={task}
+                  onOpenLogs={openRunLogs}
+                />
               ),
             )}
+          </div>
+        ) : !hasBackground && plainCommandRuns.length > 0 ? (
+          <div className="kb-ended">
+            {failedFirst(plainCommandRuns, (run) => run.status === 'failed').map((run) => (
+              <EndedCommandRow key={run.id} run={run} onOpenLogs={openRunLogs} />
+            ))}
           </div>
         ) : undefined
       // Huli: Stop all where the agent stops every task at once (Codex), else Clear ended, and
@@ -636,10 +703,30 @@ export function BoardContent({
           moreLabel={t('section.moreEnded')}
           drawerOpen={singleLayer ? false : drawerOpen}
           onToggleDrawer={singleLayer ? undefined : () => toggleDrawer(id)}
+          headerAction={
+            sessionCommandRuns.length > 0 || processActions ? (
+              <>
+                {sessionCommandRuns.length > 0 && (
+                  <button
+                    type="button"
+                    className="kb-sec-header-action"
+                    title={t('actions.logsHint')}
+                    aria-label={t('actions.logsHint')}
+                    onClick={() => openRunLogs()}
+                  >
+                    <PaneIcon icon={ArrowExpand01Icon} size={11} />
+                    <span>{t('actions.logs')}</span>
+                  </button>
+                )}
+                {processActions}
+              </>
+            ) : undefined
+          }
           sectionRef={setSectionRef}
+          overlayMaxHeight={overlayMaxHeight}
+          bodyContentRef={setBodyContentRef}
           sortableDisabled={visibleSections.length <= 1}
           drawerContent={singleLayer ? undefined : endedList}
-          headerAction={processActions}
         >
           {processHead}
           {singleLayer ? (
@@ -657,6 +744,7 @@ export function BoardContent({
                   compact={compact}
                   stats={stats.get(task.id) ?? null}
                   block={block}
+                  onOpenLogs={openRunLogs}
                 />
               ))}
             </>
@@ -715,6 +803,8 @@ export function BoardContent({
           drawerOpen={singleLayer ? false : drawerOpen}
           onToggleDrawer={singleLayer ? undefined : () => toggleDrawer(id)}
           sectionRef={setSectionRef}
+          overlayMaxHeight={overlayMaxHeight}
+          bodyContentRef={setBodyContentRef}
           sortableDisabled={visibleSections.length <= 1}
           drawerContent={singleLayer ? undefined : foldedList}
         >
@@ -763,6 +853,8 @@ export function BoardContent({
         drawerOpen={singleArtifacts ? false : drawerOpen}
         onToggleDrawer={singleArtifacts ? undefined : () => toggleDrawer('artifacts')}
         sectionRef={setSectionRef}
+        overlayMaxHeight={overlayMaxHeight}
+        bodyContentRef={setBodyContentRef}
         sortableDisabled={visibleSections.length <= 1}
         drawerContent={singleArtifacts ? undefined : foldedArtifactList}
       >
@@ -789,6 +881,7 @@ export function BoardContent({
     if (fullFrom >= 0 && fullTo >= 0) moveBoardSection(fullFrom, fullTo)
   }
 
+  const railRef = useRef<HTMLElement>(null)
   const floatScrollRef = useRef<HTMLDivElement>(null)
   const floatStackRef = useRef<HTMLDivElement>(null)
   const [floatScrollState, setFloatScrollState] = useState({ overflow: false, hasMoreBelow: false })
@@ -805,63 +898,199 @@ export function BoardContent({
     )
   }, [])
 
+  const visibleSectionsKey = visibleSections.join(',')
+  const overlayLayoutSig = visibleSections
+    .map(
+      (id) =>
+        `${id}:${sectionOpen[id] ? 1 : 0}:${historyMap?.[id] === true ? 1 : 0}:${
+          id !== 'git' && peekOpen[id] === true ? 1 : 0
+        }`,
+    )
+    .join('|')
+
+  const syncOverlaySectionHeights = useCallback(() => {
+    if (layout !== 'floating' || !overlay || visibleSections.length === 0) {
+      setOverlayMaxHeights((prev) => (Object.keys(prev).length === 0 ? prev : {}))
+      return
+    }
+    const railEl = railRef.current
+    const stackEl = floatStackRef.current
+    if (!railEl || !stackEl) return
+
+    const stageEl = railEl.closest<HTMLElement>('.ks-session-stage')
+    const composerEl = stageEl?.querySelector<HTMLElement>('.ks-composer-gutter') ?? null
+    const composerRaw = stageEl ? getComputedStyle(stageEl).getPropertyValue('--kb-composer-h') : ''
+    const parsedComposerH = Number.parseFloat(composerRaw)
+    const composerH = Number.isFinite(parsedComposerH)
+      ? parsedComposerH
+      : (composerEl?.offsetHeight ?? 0)
+    const targetMax = stageEl && stageEl.clientHeight > 0 ? stageEl.clientHeight - composerH : 0
+    const computedMax = Number.parseFloat(getComputedStyle(railEl).maxHeight)
+    const maxRailHeight =
+      targetMax > 0 ? targetMax : Number.isFinite(computedMax) && computedMax > 0 ? computedMax : 0
+    if (!Number.isFinite(maxRailHeight) || maxRailHeight <= 0) {
+      setOverlayMaxHeights((prev) => (Object.keys(prev).length === 0 ? prev : {}))
+      return
+    }
+
+    const stackStyle = getComputedStyle(stackEl)
+    const stackPadY =
+      (Number.parseFloat(stackStyle.paddingTop) || 0) +
+      (Number.parseFloat(stackStyle.paddingBottom) || 0)
+    const stackGap = Number.parseFloat(stackStyle.rowGap || stackStyle.gap) || 10
+    const projectEl = stackEl.querySelector<HTMLElement>(':scope > .kb-project-card')
+    const projectHeight = projectEl ? projectEl.offsetHeight + stackGap : 0
+    const sectionsEl = stackEl.querySelector<HTMLElement>(':scope > .kb-float-sections')
+    const sectionsGap = sectionsEl
+      ? Number.parseFloat(getComputedStyle(sectionsEl).rowGap || '10') || 10
+      : 10
+    const totalSectionsGap = Math.max(0, visibleSections.length - 1) * sectionsGap
+    const budgetPx = Math.floor(maxRailHeight - stackPadY - projectHeight - totalSectionsGap)
+
+    // 读取各分区不受限高影响的真实自然高度，避免 ResizeObserver 产生振荡。
+    const naturalHeights = visibleSections.map((id) => {
+      const sec = sectionRefs.current[id]
+      if (!sec) return 0
+      if (sec.dataset.open === 'false') return Math.ceil(sec.offsetHeight)
+      const secStyle = getComputedStyle(sec)
+      const secPadY =
+        (Number.parseFloat(secStyle.paddingTop) || 0) +
+        (Number.parseFloat(secStyle.paddingBottom) || 0)
+      const topEl = sec.querySelector<HTMLElement>(':scope > .kb-sec-top')
+      const bodyEl = sec.querySelector<HTMLElement>('.kb-sec-body')
+      const bodyContentEl = bodyContentRefs.current[id]
+      const bodyStyle = bodyEl ? getComputedStyle(bodyEl) : null
+      const bodyPadY = bodyStyle
+        ? (Number.parseFloat(bodyStyle.paddingTop) || 0) +
+          (Number.parseFloat(bodyStyle.paddingBottom) || 0)
+        : 0
+      const contentH = bodyContentEl ? bodyContentEl.scrollHeight : bodyEl ? bodyEl.scrollHeight : 0
+      return Math.ceil(secPadY + (topEl?.offsetHeight ?? 0) + bodyPadY + contentH)
+    })
+
+    const caps = computeOverlaySectionMaxHeights(budgetPx, naturalHeights)
+    const next: Partial<Record<BoardSectionId, number>> = {}
+    visibleSections.forEach((id, idx) => {
+      const cap = caps[idx]
+      if (cap != null) next[id] = cap
+    })
+
+    setOverlayMaxHeights((prev) => {
+      const prevKeys = Object.keys(prev) as BoardSectionId[]
+      const nextKeys = Object.keys(next) as BoardSectionId[]
+      if (prevKeys.length === nextKeys.length && nextKeys.every((k) => prev[k] === next[k])) {
+        return prev
+      }
+      return next
+    })
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- visibleSectionsKey tracks visibleSections ordering and membership
+  }, [layout, overlay, visibleSectionsKey])
+
   useLayoutEffect(() => {
     if (layout !== 'floating') return
     const scrollEl = floatScrollRef.current
     const stackEl = floatStackRef.current
+    const railEl = railRef.current
     if (!scrollEl || !stackEl) return
+    syncOverlaySectionHeights()
     syncFloatScrollState()
     if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(syncFloatScrollState)
+    const onResize = () => {
+      syncOverlaySectionHeights()
+      syncFloatScrollState()
+    }
+    const observer = new ResizeObserver(onResize)
     observer.observe(scrollEl)
     observer.observe(stackEl)
+    if (railEl) {
+      observer.observe(railEl)
+      const stageEl = railEl.closest<HTMLElement>('.ks-session-stage')
+      if (stageEl) {
+        observer.observe(stageEl)
+        const composerEl = stageEl.querySelector<HTMLElement>('.ks-composer-gutter')
+        if (composerEl) observer.observe(composerEl)
+      }
+    }
+    const projectEl = stackEl.querySelector<HTMLElement>(':scope > .kb-project-card')
+    if (projectEl) observer.observe(projectEl)
+    for (const id of visibleSections) {
+      const contentEl = bodyContentRefs.current[id]
+      if (contentEl) observer.observe(contentEl)
+    }
     return () => observer.disconnect()
-  }, [layout, syncFloatScrollState])
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- visibleSectionsKey and overlayLayoutSig track section nodes and open state
+  }, [
+    layout,
+    overlay,
+    visibleSectionsKey,
+    overlayLayoutSig,
+    syncOverlaySectionHeights,
+    syncFloatScrollState,
+  ])
+
+  const logsDialog =
+    openLogRunId !== null ? (
+      <CommandLogsDialog
+        sessionId={sessionId}
+        runs={sessionCommandRuns}
+        openRunId={openLogRunId}
+        onOpenChange={(nextOpen) => {
+          if (!nextOpen) setOpenLogRunId(null)
+        }}
+        onSelectRun={(runId) => setOpenLogRunId(runId)}
+      />
+    ) : null
 
   if (layout === 'floating') {
-    if (!summary && empty) return null
+    if ((!summary && empty) || summary?.origin === 'bot_main') return null
     return (
-      <aside
-        className="kb-floating-rail"
-        aria-label={t('title')}
-        data-overflow-scroll={floatScrollState.overflow ? 'true' : undefined}
-        data-has-more-below={floatScrollState.hasMoreBelow ? 'true' : undefined}
-      >
-        <FloatingBoardWidthGrip />
-        <div ref={floatScrollRef} className="kb-floating-scroll" onScroll={syncFloatScrollState}>
-          <div ref={floatStackRef} className="kb-float-stack">
-            {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
-            {!empty && (
-              <SortableList className="kb-float-sections" onMove={handleMove}>
-                {visibleSections.map((id, index) => renderSection(id, index))}
-              </SortableList>
-            )}
+      <>
+        <aside
+          ref={railRef}
+          className="kb-floating-rail"
+          aria-label={t('title')}
+          data-overflow-scroll={floatScrollState.overflow ? 'true' : undefined}
+          data-has-more-below={floatScrollState.hasMoreBelow ? 'true' : undefined}
+        >
+          <FloatingBoardWidthGrip />
+          <div ref={floatScrollRef} className="kb-floating-scroll" onScroll={syncFloatScrollState}>
+            <div ref={floatStackRef} className="kb-float-stack">
+              {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
+              {!empty && (
+                <SortableList className="kb-float-sections" onMove={handleMove}>
+                  {visibleSections.map((id, index) => renderSection(id, index))}
+                </SortableList>
+              )}
+            </div>
           </div>
-          <div aria-hidden className="kb-floating-blur-fade" />
-        </div>
-      </aside>
+        </aside>
+        {logsDialog}
+      </>
     )
   }
 
   return (
-    <PaneBody className="kb-pane" aria-label={t('title')}>
-      {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
-      <div className="kb-body">
-        {empty ? (
-          <PaneEmpty
-            icon={<PaneIcon icon={DashboardSquare02Icon} size={20} />}
-            title={t('empty.title')}
-            text={t('empty.text')}
-          />
-        ) : (
-          <div className="kb-scroll">
-            <SortableList onMove={handleMove}>
-              {visibleSections.map((id, index) => renderSection(id, index))}
-            </SortableList>
-          </div>
-        )}
-      </div>
-    </PaneBody>
+    <>
+      <PaneBody className="kb-pane" aria-label={t('title')}>
+        {summary && <ProjectCard sessionId={sessionId} summary={summary} />}
+        <div className="kb-body">
+          {empty ? (
+            <PaneEmpty
+              icon={<PaneIcon icon={DashboardSquare02Icon} size={20} />}
+              title={t('empty.title')}
+              text={t('empty.text')}
+            />
+          ) : (
+            <div className="kb-scroll">
+              <SortableList onMove={handleMove}>
+                {visibleSections.map((id, index) => renderSection(id, index))}
+              </SortableList>
+            </div>
+          )}
+        </div>
+      </PaneBody>
+      {logsDialog}
+    </>
   )
 }
 
@@ -871,8 +1100,14 @@ export default function BoardPane({ sessionId }: { sessionId: string }) {
 }
 
 /** Independent multi-card rail mounted beside or over the thread when `boardPlacement === 'floating'`. */
-export function FloatingBoardRail({ sessionId }: { sessionId: string }) {
-  return <BoardContent sessionId={sessionId} layout="floating" />
+export function FloatingBoardRail({
+  sessionId,
+  overlay = false,
+}: {
+  sessionId: string
+  overlay?: boolean
+}) {
+  return <BoardContent sessionId={sessionId} layout="floating" overlay={overlay} />
 }
 
 /** Vertical resize grip along the left edge of the floating board cards. */

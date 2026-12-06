@@ -247,6 +247,7 @@ export function TaskLive({
   compact = false,
   stats = null,
   block = null,
+  onOpenLogs,
 }: {
   sessionId: string
   task: BackgroundTaskView
@@ -254,11 +255,21 @@ export function TaskLive({
   /** Huli: what the board's latest reading found of its processes. */
   stats?: TaskProcess | null
   block?: PortBlock | null
+  onOpenLogs?: (runId: string) => void
 }) {
   if (task.kind === 'workflow') {
     return <WorkflowLive sessionId={sessionId} task={task} compact={compact} />
   }
-  return <TaskRow sessionId={sessionId} task={task} compact={compact} stats={stats} block={block} />
+  return (
+    <TaskRow
+      sessionId={sessionId}
+      task={task}
+      compact={compact}
+      stats={stats}
+      block={block}
+      onOpenLogs={onOpenLogs}
+    />
+  )
 }
 
 function TaskRow({
@@ -267,12 +278,14 @@ function TaskRow({
   compact,
   stats,
   block,
+  onOpenLogs,
 }: {
   sessionId: string
   task: BackgroundTaskView
   compact: boolean
   stats: TaskProcess | null
   block: PortBlock | null
+  onOpenLogs?: ((runId: string) => void) | undefined
 }) {
   const { t } = useTranslation('board')
   const id = useId()
@@ -363,6 +376,11 @@ function TaskRow({
     )
   }
 
+  // Huli: what the task says of its progress comes before its output's last line.
+  const liveLine = open
+    ? null
+    : (task.progress ?? (outputReadable && output.text ? lastLine(output.text) : null))
+
   return (
     <div className="kb-item" data-open={open || undefined}>
       <StatusRow
@@ -390,14 +408,15 @@ function TaskRow({
         label={label}
         labelTone={tone}
         subtitle={
-          one ? undefined : (
-            <span className="kb-sub-seg kb-sub-seg--flex kb-sub-mono">
-              {open
-                ? command
-                : (task.progress ??
-                  (outputReadable && output.text ? lastLine(output.text) : null) ??
-                  command)}
-            </span>
+          one ? undefined : liveLine ? (
+            <>
+              <TurnDots phase="working" className="kb-sub-dots" />
+              <span className="kb-sub-seg kb-sub-seg--flex kb-sub-mono kb-sub-mono--live">
+                {liveLine}
+              </span>
+            </>
+          ) : (
+            <span className="kb-sub-seg kb-sub-seg--flex kb-sub-mono">{command}</span>
           )
         }
         trailing={renderTrailing()}
@@ -413,6 +432,7 @@ function TaskRow({
           task={task}
           output={outputReadable ? output : null}
           onStop={capability !== 'none' ? stop : undefined}
+          onOpenLogs={onOpenLogs ? () => onOpenLogs(task.id) : undefined}
           stopping={stopping}
           requested={requested}
         />

@@ -82,8 +82,10 @@ export function waitsForUser(entry: ThreadEntry, now = Date.now()): boolean {
       return genuiWaits(entry)
     // The phone cannot answer these; their card says to answer on the computer.
     case 'bot_change':
+    case 'bot_channel_reply':
     case 'bot_dispatch':
     case 'bot_handoff':
+    case 'bot_ssh_access':
     case 'bot_target_access':
     case 'bot_work_request':
     case 'remote_delegation':

@@ -66,7 +66,7 @@ export function showLimitAlert(alert: PlanAlert, hostId: string | null): void {
       ? i18n.t('usage:alert.noReset')
       : out
         ? i18n.t('usage:alert.back', { time: backTime(alert.resetsAt, now) })
-        : planReset(alert.resetsAt, now)
+        : (planReset(alert.resetsAt, now) ?? i18n.t('usage:alert.noReset'))
   alertToast(
     title,
     detail,

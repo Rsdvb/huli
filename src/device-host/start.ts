@@ -150,6 +150,13 @@ export function startDeviceHost(
         'devices.listen': (port, params) => {
           server?.listen(port, params.on)
         },
+        // Kettu's names for the same; Kite's windows send `devices.listen`.
+        'devices.watchList': (port) => {
+          server?.listen(port, true)
+        },
+        'devices.unwatchList': (port) => {
+          server?.listen(port, false)
+        },
         'devices.open': (_, params) => devices.open(params.deviceId, params.sessionId),
         'devices.move': async (_, params) => {
           // The other session's agent may be acting on it right now.

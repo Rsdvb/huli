@@ -300,12 +300,13 @@ export function NewSessionView({
     return () => leaveNewSession()
   }, [])
 
+  const workflowEnabled = useSettingsStore((s) => s.settings.workflow.enabled !== false)
   const taskProject = !parent && !noProject && project && !folderMissing ? project : null
   const taskPathForMode = taskProject ? (startPath ?? taskProject.path) : null
   const sessionMode = useWorkflowChoice((s) =>
     taskPathForMode ? (s.modes[taskPathForMode] ?? 'chat') : 'chat',
   )
-  const inWorkflowMode = !!taskPathForMode && sessionMode === 'workflow'
+  const inWorkflowMode = workflowEnabled && !!taskPathForMode && sessionMode === 'workflow'
 
   return (
     <div className="relative flex h-full min-h-0 flex-col" {...drop.handlers}>
@@ -562,13 +563,14 @@ ${parent?.projectPath ?? project?.path ?? ''}`
   // A task runs in a project of its own host, never as a sub-session or with No project.
   const taskProject = !parent && !inScratch && project && !folderMissing ? project : null
   const taskPath = taskProject ? (workingPath ?? taskProject.path) : null
+  const workflowEnabled = useSettingsStore((s) => s.settings.workflow.enabled !== false)
   const workflows = useHostWorkflows(hostId)
   const sessionMode = useWorkflowChoice((s) => (taskPath ? (s.modes[taskPath] ?? 'chat') : 'chat'))
   const storedSelection = useWorkflowChoice((s) => (taskPath ? s.selections[taskPath] : undefined))
   const modelPolicy = useWorkflowChoice((s) => s.modelPolicy)
   const draftStepPins = useWorkflowChoice((s) => s.stepPins)
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
-  const workflowMode = !!taskPath && sessionMode === 'workflow'
+  const workflowMode = workflowEnabled && !!taskPath && sessionMode === 'workflow'
   const selection = useMemo(
     () => (workflowMode ? resolveWorkflowSelection(storedSelection, workflows.entries) : null),
     [workflowMode, storedSelection, workflows.entries],
@@ -1367,18 +1369,20 @@ ${parent?.projectPath ?? project?.path ?? ''}`
                     )}
                   </>
                 )}
-                {several ? null : workflowMode ? (
-                  <WorkflowModelPicker
-                    hostId={hostId}
-                    agentId={effectiveWorkflowAgentId}
-                    onChooseManual={choose}
-                  />
-                ) : (
+                {/* Workflow 模式下始终保留统一双栏模型选择器（含自定义模型输入），旁侧附策略胶囊。 */}
+                {!several && (
                   <AgentPicker
                     agentId={agentId}
                     onChoose={choose}
                     onChooseRole={chooseRole}
                     hostId={hostId}
+                  />
+                )}
+                {!several && workflowMode && (
+                  <WorkflowModelPicker
+                    hostId={hostId}
+                    agentId={effectiveWorkflowAgentId}
+                    onChooseManual={choose}
                   />
                 )}
                 {agentId && profileId !== undefined && !workflowMode && !several && (
@@ -1457,7 +1461,7 @@ ${parent?.projectPath ?? project?.path ?? ''}`
                   />
                 )}
               </span>
-              {!parent && (
+              {!parent && workflowEnabled && (
                 <ModeSwitch
                   taskPath={taskPath}
                   mode={sessionMode}

@@ -3,7 +3,14 @@ import { ApiIcon } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { isFullAccessMode } from '@shared/agents'
-import { parseLeadingBotMention } from '@shared/bots'
+import {
+  botChatCeiling,
+  botChatOfSession,
+  isBotDefaultChat,
+  isBotOutsideChat,
+  parseLeadingBotMention,
+} from '@shared/bots'
+import { botModeAllowedByCeiling } from '@shared/permission-modes'
 import { cacheExpiry, knownExpiry, shouldShowCacheDropNotice } from '@shared/prompt-cache'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import {
@@ -43,7 +50,7 @@ import {
 import { agentsOn, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
-import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { taskFrom, useTasksStore } from '@renderer/stores/tasks'
 import { useSuggestionsStore } from '@renderer/stores/workflow-suggestions'
 import { AgentMarkHost } from '@renderer/components/agents/agent-mark-host'
@@ -56,7 +63,7 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { SANDBOX_OFF, type SandboxChoice } from '@shared/sandbox'
 import { showSending, suppressSuggestion, useThreadsStore } from '@renderer/stores/threads'
 import { refreshLimits } from '@renderer/stores/usage'
-import { artifactShown, useViewStore } from '@renderer/stores/view'
+import { artifactShown, openBotManage, useViewStore } from '@renderer/stores/view'
 import { askSide, openSideChat, sideQuestionOf } from '@renderer/stores/side-chat'
 import {
   commentsOf,
@@ -113,7 +120,7 @@ import { builtinCommands } from './builtin-commands'
 import { PromptBox } from './prompt-box'
 import { CACHE_NOTICE_MIN_TOKENS, CacheDropNotice, CacheNotice } from './cache-notice'
 import { QueueButton, SendButton, StopButton } from './send-button'
-import { BotLevelLink, SessionPlace } from './session-place'
+import { SessionPlace } from './session-place'
 import { ProfileChip } from './profile-chip'
 import { SandboxChip } from './sandbox-chip'
 import { SwitchConfirm } from './switch-confirm'
@@ -172,14 +179,11 @@ export function Composer({
   session,
   agentName: ownName,
   mustSwitch = false,
-  floatingBoardVisible = false,
   top,
 }: {
   session: SessionView
   agentName: string
   mustSwitch?: boolean
-  /** True while the floating right-hand board is open (not closed, not Side mode, not phone). */
-  floatingBoardVisible?: boolean
   /** Rows in the tray above the input: the queue and who is operating. */
   top?: ReactNode
 }) {
@@ -189,7 +193,6 @@ export function Composer({
   const { t: ta } = useTranslation('agents')
   const sessionId = session.id
   const isBotMain = session.origin === 'bot_main'
-  const hideTrayPlace = floatingBoardVisible
   const botsById = useBotsStore((s) => s.byId)
   // A task this conversation started still runs; what is said here goes to this agent alone.
   const taskRunning = useTasksStore((s) => taskFrom(s.summaries, sessionId)?.status === 'running')
@@ -600,7 +603,51 @@ export function Composer({
     cacheRestart.at === lastRequestAt &&
     !activeRunning &&
     CACHE_PER_MODEL.has(harnessOf(session.agentId))
-  const modeControl = useModeControl(mode, set)
+  const ownBot = isBotMain && session.bot ? botsById[session.bot.botId] : undefined
+  const botName = isBotMain ? (ownBot?.name ?? session.bot?.botName ?? '') : ''
+  const botChat = ownBot ? botChatOfSession(ownBot, sessionId) : null
+  // Bot 对话复用原生权限模式选择器；外部群聊按入口上限置灰，并在菜单底部提示资源/入口护栏。
+  const botCeiling = ownBot ? botChatCeiling(ownBot, botChat) : 'full'
+  const botOutside = isBotOutsideChat(botChat)
+  const modeAgentId = pending?.agentId ?? session.agentId
+  const botModeOptions =
+    isBotMain && ownBot
+      ? {
+          ...(botCeiling !== 'full'
+            ? {
+                isDisabled: (choice: string) =>
+                  !botModeAllowedByCeiling(modeAgentId, choice, botCeiling),
+              }
+            : {}),
+          foot:
+            botOutside && botCeiling !== 'full' ? (
+              <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
+                {tBots('chats.modeNoteGroup', { level: tBots(`grants.levels.${botCeiling}`) })}{' '}
+                <button
+                  type="button"
+                  className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
+                  onClick={() => openBotManage(ownBot.id, 'triggers')}
+                >
+                  {tBots('chats.modeNoteGroupLink')}
+                </button>
+                {tBots('chats.modeNoteEnd')}
+              </span>
+            ) : (
+              <span className="mt-1 block border-t border-(--border-subtle) pt-1.5">
+                {tBots('chats.modeNote')}{' '}
+                <button
+                  type="button"
+                  className="ui-ccc__menu-link underline decoration-(--border-strong) underline-offset-2"
+                  onClick={() => openBotManage(ownBot.id, 'access')}
+                >
+                  {tBots('chats.modeNoteLink')}
+                </button>
+                {tBots('chats.modeNoteEnd')}
+              </span>
+            ),
+        }
+      : undefined
+  const modeControl = useModeControl(mode, set, botModeOptions)
 
   // Huli: the API profile the session runs with; a change between turns starts its agent again.
   const profileId = useSessionsStore((s) => s.byId[sessionId]?.profileId ?? null)
@@ -1146,12 +1193,13 @@ export function Composer({
   }
 
   // The idle line, which the agent's guess at the next message takes the place of.
-  const botName = isBotMain
-    ? ((session.bot ? botsById[session.bot.botId]?.name : undefined) ?? session.bot?.botName ?? '')
-    : ''
-  const idleLine = isBotMain
-    ? tBots('page.placeholder', { name: botName })
-    : t('prompt.placeholder.ask')
+  const idleLine = !isBotMain
+    ? t('prompt.placeholder.ask')
+    : ownBot && botChat && !isBotDefaultChat(ownBot, botChat)
+      ? tBots(botChat.kind === 'channel' ? 'chats.placeholderChannel' : 'chats.placeholderIn', {
+          title: botChat.title || sessionTitle(session),
+        })
+      : tBots('page.placeholder', { name: botName })
   const placeholder = starting
     ? t('prompt.placeholder.starting', { agent: agentName })
     : activeDelegate && delegateName
@@ -1527,6 +1575,9 @@ export function Composer({
             <AgentMenu
               agentId={pending?.agentId ?? (mustSwitch ? null : session.agentId)}
               values={pending ? pending.values : valuesOf(session.config)}
+              liveConfig={
+                !pending && !mustSwitch && session.config.length > 0 ? session.config : undefined
+              }
               onValues={(optionId, value) => void set(optionId, value)}
               onChoose={chooseAgent}
               hostId={hostId}
@@ -1582,55 +1633,46 @@ export function Composer({
             </AnimatePresence>
             <div className="ui-as-composer__tray kettu-tray">
               <TrayStyles />
-              {!hideTrayPlace && (
-                <span className="kettu-tray__group">
-                  <SessionPlace sessionId={sessionId} projectPath={session.projectPath} />
-                  {isBotMain ? (
-                    <BotLevelLink />
-                  ) : (
-                    <>
-                      <BranchTrayLink projectPath={folder} sessionId={sessionId} />
-                      <FolderBranchLinks projectPath={session.projectPath} sessionId={sessionId} />
-                      {!pending && !mustSwitch && (
-                        <ProfileChip
-                          agentId={session.agentId}
-                          hostId={hostId}
-                          value={profileId}
-                          onChange={chooseProfile}
-                          disabledHint={profileHint}
-                          triggerRef={profileTrigger}
-                        />
-                      )}
-                      {!pending && !mustSwitch && sandboxShown && (
-                        <SandboxChip
-                          agentId={session.agentId}
-                          hostId={hostId}
-                          value={sandboxChoice ?? SANDBOX_OFF}
-                          folder={folder}
-                          onChange={chooseSandbox}
-                          disabledHint={sandboxHint}
-                        />
-                      )}
-                    </>
-                  )}
-                </span>
-              )}
+              <span className="kettu-tray__group">
+                <SessionPlace sessionId={sessionId} projectPath={session.projectPath} />
+                {!isBotMain && (
+                  <>
+                    <BranchTrayLink projectPath={folder} sessionId={sessionId} />
+                    <FolderBranchLinks projectPath={session.projectPath} sessionId={sessionId} />
+                    {!pending && !mustSwitch && (
+                      <ProfileChip
+                        agentId={session.agentId}
+                        hostId={hostId}
+                        value={profileId}
+                        onChange={chooseProfile}
+                        disabledHint={profileHint}
+                        triggerRef={profileTrigger}
+                      />
+                    )}
+                    {!pending && !mustSwitch && sandboxShown && (
+                      <SandboxChip
+                        agentId={session.agentId}
+                        hostId={hostId}
+                        value={sandboxChoice ?? SANDBOX_OFF}
+                        folder={folder}
+                        onChange={chooseSandbox}
+                        disabledHint={sandboxHint}
+                      />
+                    )}
+                  </>
+                )}
+              </span>
               {shownError && (
                 <p className="kettu-tray__error" role="alert" title={shownError}>
                   {shownError}
                 </p>
               )}
-              <span
-                className={
-                  hideTrayPlace
-                    ? 'kettu-tray__group kettu-tray__group--end ml-auto'
-                    : 'kettu-tray__group kettu-tray__group--end'
-                }
-              >
+              <span className="kettu-tray__group kettu-tray__group--end">
                 <SpeedButton speed={session.speed} />
                 <CacheButton
                   cache={timed}
                   lastRequest={session.lastRequest}
+                  turnCache={session.turnCache}
                   running={activeRunning}
                   used={session.usage?.used ?? 0}
                 />

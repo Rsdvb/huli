@@ -228,7 +228,6 @@ function iconComposer(dir) {
 // orange where the image is no template.
 const DOT = { cx: 14.5, cy: 14, r: 3, gap: 1.5 }
 const RUNNING_DOT_R = 2.5
-const TRAY_BREATH = [1, 0.85, 0.69, 0.53, 0.38, 0.25]
 const TRAY_ATTENTION = '#F0652A'
 
 /** The tray glyph in `color`, on the 18 pt canvas (`menubar`) or cut to its 16 px square. */
@@ -262,48 +261,27 @@ function traySvg({
 
 function renderTray(dir) {
   rmSync(dir, { recursive: true, force: true })
-  const menubar = {
-    '': {},
-    '-off': { opacity: 0.45 },
-    ...Object.fromEntries(
-      TRAY_BREATH.map((dotOpacity, i) => [`-running-${i}`, { dot: 'running', dotOpacity }]),
-    ),
+  // The menu bar's one template image (macOS draws it for the bar's appearance), as Kettu's tray
+  // keeps the same icon in every state since #4072.
+  for (const [scale, suffix] of [
+    [1, ''],
+    [2, '@2x'],
+  ]) {
+    const size = 18 * scale
+    out(path.join(dir, `tray-menubar${suffix}.png`), png(traySvg({ size }), size))
   }
-  for (const ground of ['dark', 'light']) {
-    const variants = {
-      ...menubar,
-      '-attention': {
-        color: ground === 'dark' ? '#fff' : '#000',
-        opacity: 0.85,
-        dot: true,
-        dotColor: TRAY_ATTENTION,
-      },
-    }
-    for (const [variant, options] of Object.entries(variants)) {
-      for (const [scale, suffix] of [
-        [1, ''],
-        [2, '@2x'],
-      ]) {
-        const size = 18 * scale
-        const file = `tray-menubar-on-${ground}${variant}${suffix}.png`
-        out(path.join(dir, file), png(traySvg({ size, ...options }), size))
-      }
-    }
-  }
-  for (const dot of [false, true]) {
-    for (const [name, color] of [
-      ['black', '#000'],
-      ['white', '#fff'],
-    ]) {
-      const file = `tray-${name}${dot ? '-dot' : ''}`
-      const sizes = [16, 20, 24, 32, 40, 48].map((size) => ({
-        size,
-        data: png(traySvg({ framing: 'tray', size, color, dot }), size),
-      }))
-      out(path.join(dir, `${file}.ico`), ico(sizes))
-      out(path.join(dir, `${file}.png`), sizes.find((s) => s.size === 24).data)
-      out(path.join(dir, `${file}@2x.png`), sizes.find((s) => s.size === 48).data)
-    }
+  for (const [name, color] of [
+    ['black', '#000'],
+    ['white', '#fff'],
+  ]) {
+    const file = `tray-${name}`
+    const sizes = [16, 20, 24, 32, 40, 48].map((size) => ({
+      size,
+      data: png(traySvg({ framing: 'tray', size, color }), size),
+    }))
+    out(path.join(dir, `${file}.ico`), ico(sizes))
+    out(path.join(dir, `${file}.png`), sizes.find((s) => s.size === 24).data)
+    out(path.join(dir, `${file}@2x.png`), sizes.find((s) => s.size === 48).data)
   }
 }
 

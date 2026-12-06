@@ -6,8 +6,8 @@ import type { AgentId } from './thread'
 // Who uses a surface an agent can drive: a browser tab, a device, a terminal or an app. One set of
 // rules for all of them, counted by the turn rather than by the call:
 //   idle   no turn uses it; the user's input goes through.
-//   agent  from the turn's first call on it until the turn ends; the user's clicks and keys there
-//          are held back, and only Take over takes it.
+//   agent  Agent 接管周期（从本回合首次调用到回合结束）：拦截用户的点击、滚动与按键输入，
+//          仅用户点击「接管（Take over）」后才释放控制权。
 //   you    the user took over; the agent's calls wait, in segments, until Hand back.
 //   asks   the agent asked the user to do a step only a person can do; its call waits for Done.
 
@@ -454,8 +454,6 @@ export type ControlOverlayRequest =
   | { type: 'take-over' }
   | { type: 'hand-back' }
   | { type: 'answer'; outcome: ControlOutcome }
-  /** A wheel over the surface, which goes through to it. */
-  | { type: 'wheel'; x: number; y: number; deltaX: number; deltaY: number }
   /**
    * The pill's box with its shadow's room, in CSS pixels, for the `pill` layout's bounds, and where
    * the user put it; without a place it is centred at the bottom.
@@ -466,7 +464,6 @@ export type ControlOverlayRequest =
   /** The user's Allow or Deny on the upload `id`. */
   | { type: 'consent'; id: number; allow: boolean }
 
-const MAX_WHEEL = 10_000
 const MAX_EDGE = 100_000
 
 function pillPlace(value: unknown): PillPlace | null {
@@ -492,16 +489,6 @@ export function parseOverlayRequest(value: unknown): ControlOverlayRequest | nul
       return { type: request.type }
     case 'answer':
       return isControlOutcome(request.outcome) ? { type: 'answer', outcome: request.outcome } : null
-    case 'wheel':
-      if (!['x', 'y'].every((key) => finite(key, MAX_EDGE))) return null
-      if (!['deltaX', 'deltaY'].every((key) => finite(key, MAX_WHEEL))) return null
-      return {
-        type: 'wheel',
-        x: request.x as number,
-        y: request.y as number,
-        deltaX: request.deltaX as number,
-        deltaY: request.deltaY as number,
-      }
     case 'pill': {
       if (!finite('width', MAX_EDGE) || !finite('height', MAX_EDGE)) return null
       const { width, height } = request as { width: number; height: number }

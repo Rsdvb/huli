@@ -225,6 +225,11 @@ export class DualAcpConnection implements AgentConnection {
   cleanTasks?: AgentConnection['cleanTasks']
   listAllSessions?: AgentConnection['listAllSessions']
   takesFolders?: AgentConnection['takesFolders']
+  taskLog?: (
+    sessionId: string,
+    taskId: string,
+    options?: { maxBytes?: number; beforeOffset?: number },
+  ) => Promise<import('@shared/agent-host').TaskLogResult>
 
   private constructor(
     transport: AcpTransport,
@@ -265,6 +270,23 @@ export class DualAcpConnection implements AgentConnection {
       }
       this.cancelTaskPrompt = (sessionId, taskId) =>
         this.delegate?.cancelTaskPrompt?.(sessionId, taskId) ?? null
+      this.taskOutput = (sessionId, taskId) => {
+        const d = this.requireDelegate()
+        if (!d.taskOutput) {
+          throw new AgentRequestError(
+            'agent_error',
+            'taskOutput is not available on this connection',
+          )
+        }
+        return d.taskOutput(sessionId, taskId)
+      }
+      this.taskLog = (sessionId, taskId, options) => {
+        const d = this.requireDelegate()
+        if (!d.taskLog) {
+          throw new AgentRequestError('agent_error', 'taskLog is not available on this connection')
+        }
+        return d.taskLog(sessionId, taskId, options)
+      }
     }
   }
 
@@ -320,6 +342,9 @@ export class DualAcpConnection implements AgentConnection {
       : undefined
     this.takesFolders = delegate.takesFolders
       ? (sessionId) => delegate.takesFolders!(sessionId)
+      : undefined
+    this.taskLog = delegate.taskLog
+      ? (sessionId, taskId, options) => delegate.taskLog!(sessionId, taskId, options)
       : undefined
   }
 
@@ -640,8 +665,8 @@ export class DualAcpConnection implements AgentConnection {
     this.requireDelegate().register(sessionId, target)
   }
 
-  unregister(sessionId: string, target?: SessionTarget): void {
-    this.delegate?.unregister(sessionId, target)
+  unregister(sessionId: string, target?: SessionTarget, options?: { unload?: boolean }): void {
+    this.delegate?.unregister(sessionId, target, options)
   }
 
   reopen(sessionId: string): void {

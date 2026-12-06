@@ -815,6 +815,7 @@ export class ArtifactService {
       computer: this.deps.computer !== undefined,
       market: this.marketOn,
       suggest: this.workflowTools?.suggests ?? false,
+      workflows: this.workflowTools?.enabled ?? true,
       memory: this.memoryOn,
       board: this.featureOn('board'),
       devices: this.featureOn('devices'),

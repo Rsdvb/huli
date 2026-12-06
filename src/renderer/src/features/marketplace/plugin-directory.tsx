@@ -52,13 +52,11 @@ export function ListedPluginRow({
   source,
   tab,
   fresh,
-  card,
 }: {
   plugin: ListedPlugin
   source: PluginCatalogSource
   tab: MarketplaceTab
   fresh?: boolean
-  card?: boolean
 }) {
   const { t } = useTranslation('marketplace')
   const install = useContext(PluginInstallContext)
@@ -90,7 +88,6 @@ export function ListedPluginRow({
       }
       line={line || null}
       fresh={fresh}
-      card={card}
       end={
         installed ? (
           <InstalledCheck name={title} onOpen={open} />

@@ -137,6 +137,9 @@ function MainAreaContent() {
   // Re-evaluate retained split side panels when remote host terminal permissions change.
   const hostsStatus = useHostsStore((s) => s.status)
   const sidePane = useViewStore((s) => s.sidePane)
+  const sideTabs = useViewStore((s) => s.sideTabs)
+  const botPagePanel = useViewStore((s) => s.botPagePanel)
+  const seededBotPanels = useViewStore((s) => s.seededBotPanels)
   const terminalPlacement = useViewStore((s) => s.terminalPlacement)
   const boardPlacement = useViewStore((s) => s.boardPlacement)
   const retainedSidePanel = useViewStore((s) => s.retainedSidePanel)
@@ -147,6 +150,9 @@ function MainAreaContent() {
         layout,
         projectPath: selected,
         sidePane,
+        sideTabs,
+        botPagePanel,
+        seededBotPanels,
         terminalPlacement,
         boardPlacement,
         retainedSidePanel,
@@ -154,6 +160,7 @@ function MainAreaContent() {
       {
         projects,
         terminalAllowed: (path) => allowsTerminal(hostOfPath(path)),
+        isBotMain: (panel) => useSessionsStore.getState().byId[panel]?.origin === 'bot_main',
         compact: compactPane,
         phone,
       },
@@ -163,6 +170,9 @@ function MainAreaContent() {
     layout,
     selected,
     sidePane,
+    sideTabs,
+    botPagePanel,
+    seededBotPanels,
     terminalPlacement,
     boardPlacement,
     retainedSidePanel,
@@ -297,10 +307,14 @@ function MainAreaContent() {
       <PageSheet>
         <Suspense fallback={null}>
           <RoutinePage
-            key={main.routineId ?? `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}`}
+            key={
+              main.routineId ??
+              `new:${main.example ?? ''}:${main.duplicate?.sourceId ?? ''}:${main.botId ?? ''}`
+            }
             routineId={main.routineId}
             example={main.example ?? null}
             duplicate={main.duplicate ?? null}
+            botId={main.botId ?? null}
           />
         </Suspense>
       </PageSheet>
@@ -360,6 +374,7 @@ function MainAreaContent() {
           <MarketplacePage
             item={main.item ?? null}
             tab={main.tab ?? 'all'}
+            subtab={main.subtab}
             hostId={main.hostId}
             from={main.from}
           />
@@ -381,7 +396,8 @@ function MainAreaContent() {
   if (main.kind === 'task') {
     const page = (
       <Suspense fallback={<PageSheet>{null}</PageSheet>}>
-        <TaskPage key={main.taskId} taskId={main.taskId} flow={main.flow ?? true} />
+        {/* view.ts 通过省略 flow 字段表示时间线视图，因此仅在显式 flow === true 时进入流程图。 */}
+        <TaskPage key={main.taskId} taskId={main.taskId} flow={main.flow === true} />
       </Suspense>
     )
     // The documents its steps hand in open beside it, in a side panel of its own.

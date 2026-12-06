@@ -8,6 +8,7 @@ import type {
   McpTerminalRow,
   McpTerminalTarget,
 } from './mcp-terminal'
+import type { SkillTerminalRow } from './skill-terminal'
 // The contract between the renderer and the agent host, over the agent host port.
 
 import type { CodebuddyShellOverride, CodebuddySite, PromptCacheTtl } from './agents'
@@ -49,12 +50,14 @@ import type { ArtifactPosition } from './artifact-positions'
 import type { PreviewStyle } from './artifact-runtime/page-messages'
 import type { ArtifactExportFormat, ArtifactTypeInfo } from './artifact-types'
 import type { SheetResults } from './artifact-sheet'
+import type { BotDeliveryAction } from './bot-delivery'
 import type {
   BotAvatarMimeType,
-  BotChannelBinding,
+  BotChannelBindingPatch,
   BotChannelConfig,
   BotChannelView,
   BotChanges,
+  BotChatStart,
   BotCheckFolderResult,
   BotDraft,
   BotGrantLevel,
@@ -65,9 +68,15 @@ import type {
   BotPairingCode,
   BotRequest,
   BotSessionRef,
+  BotSshGrantLevel,
   BotTargetAccessDecision,
   BotView,
   BotWebhookInput,
+  BotWorkDeliveryAnswer,
+  BotWorkDeliveryOp,
+  BotMemoryProposal,
+  BotSpaceList,
+  BotWorkspaceEntry,
   BotWorkspaceFileContent,
   BotWorkspaceList,
 } from './bots'
@@ -133,8 +142,13 @@ import type { GroupRunStart, KeptRun, RunChanges, SessionGroupRef } from './run-
 import type { IssueInbox, SessionIssue, SessionPrFlow } from './github-flow'
 import type {
   AgentOwnPlugins,
+  BuiltinSkillsResult,
   CatalogServer,
+  CommandsAndRolesResult,
   ConnectStart,
+  ExternalSkillConflictStrategy,
+  ExternalSkillImportResult,
+  LocalSkillPreview,
   MarketCatalog,
   MarketConnection,
   MarketConnections,
@@ -144,14 +158,18 @@ import type {
   MarketSkillRepository,
   MarketSkills,
   McpOAuth,
+  SkillFilesResult,
   SkillSource,
+  SkillUpdatesResult,
 } from './marketplace'
 import type {
   ListingChange,
   MarketAccount,
+  MarketDirectorySort,
   MarketProblem,
   MarketPublished,
   MarketPublisher,
+  MarketRuntimeTier,
   MarketVersionFiles,
   MineListing,
   PublishDraft,
@@ -292,6 +310,7 @@ import type {
 import type { LimitPause, LimitPauseAction, Stall, StallAction } from './supervisor'
 import type {
   AgentId,
+  BotSshAccessDecision,
   HarnessId,
   Attachment,
   ConfigOption,
@@ -990,6 +1009,8 @@ export interface AgentOptions {
   agentId: AgentId
   config: ConfigOption[] // from the agent's last `session/new`, at the agent's own values
   levels: Record<string, ConfigOption> // the `thought_level` option each model offered, by model
+  /** 已观测到不提供 `thought_level` 的模型值列表，避免回退显示默认模型的思考等级。 */
+  noLevels?: string[]
   remembered: Record<string, string | boolean> // the user's last values, by option id
   // The agent's own values in each folder, by `pathKey`, as its last `session/new` there gave them.
   defaults?: Record<string, Record<string, string | boolean>>
@@ -1633,6 +1654,9 @@ export interface SessionSummary {
   // Set on a Bot's session between turns while sub-sessions it started, its subagents or reports
   // owed to it still run, so its work is not done yet; absent otherwise and from older hosts
   workPending?: true
+  // When a Bot's work session for another computer last reported its change ready to deliver,
+  // which that computer then reads; absent otherwise and from older hosts
+  botDeliveryAt?: number
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null
@@ -2242,6 +2266,38 @@ export interface HostContract {
   }
   // Huli: whether a github.com link names one plugin or a marketplace, and its plugins if so.
   'market.pluginLink': { params: { url: string }; result: PluginLink }
+  // 读取已安装、内置或本地技能的 SKILL.md 正文与文件树（限大小并防路径穿越）。
+  'market.skillFiles': {
+    params: { id: string; kind?: 'installed' | 'builtin' | 'local'; path?: string }
+    result: SkillFilesResult
+  }
+  // 从原始本地目录或托管目录重新读取 SKILL.md 元数据并写回更新。
+  'market.reloadSkill': { params: { id: string }; result: MarketSkill }
+  // 预检本地技能文件夹（解析 SKILL.md、文件清单与同名冲突），不落盘。
+  'market.previewLocalSkill': { params: { path: string }; result: LocalSkillPreview }
+  // 从外部 Agent 目录一键导入技能到 Kettu 托管库，支持同名冲突检查、覆盖或重命名。
+  'market.importExternalSkill': {
+    params: {
+      path: string
+      agents?: 'all' | AgentId[]
+      conflict?: ExternalSkillConflictStrategy
+      newName?: string
+    }
+    result: ExternalSkillImportResult
+  }
+  // 批量检查已安装托管技能（catalog / github / kettu）的上游更新。
+  'market.checkSkillUpdates': { params: { ids?: string[] }; result: SkillUpdatesResult }
+  // 读取 Kettu 内置 kettu-* 技能列表、启停状态及文件内容。
+  'market.builtinSkills': { params: void; result: BuiltinSkillsResult }
+  // 列出当前主机各 Agent 终端 CLI 目录的受管 Skills 软链同步状态。
+  'market.skillTerminal': { params: void; result: SkillTerminalRow[] }
+  // 开启或关闭指定 Agent 的终端 Skills 目录受管软链同步（关闭即精准移除受管软链）。
+  'market.setSkillTerminal': {
+    params: { agentId: AgentId; on: boolean }
+    result: SkillTerminalRow[]
+  }
+  // 扫描并返回当前主机已安装的自定义 Commands 与 Roles（含来源与文件路径）。
+  'market.commandsAndRoles': { params: void; result: CommandsAndRolesResult }
   // Any window's or device's answer to a Marketplace card: Publish (or Unlist) or Not now; the
   // first counts. On a first publish, Publish carries the publisher name, which is set before
   // anything else and refused with the reason when the service does not take it.
@@ -2294,7 +2350,16 @@ export interface HostContract {
   // The Kettu Marketplace's public listings and the account's own Only me ones, matching `q` and
   // of `kind` when given, read again after a few minutes or on `refresh`. Reads no file of any.
   'market.community': {
-    params: { q?: string; kind?: PublishKind; cursor?: string; refresh?: boolean }
+    params: {
+      q?: string
+      kind?: PublishKind
+      category?: string
+      publisher?: string
+      sort?: MarketDirectorySort
+      runtimeTier?: MarketRuntimeTier
+      cursor?: string
+      refresh?: boolean
+    }
     result: CommunityDirectory
   }
   'market.communityListing': { params: { id: string }; result: CommunityListing }
@@ -2304,13 +2369,18 @@ export interface HostContract {
   // Where every item installed from the Kettu Marketplace stands with its listing.
   'market.communityInstalled': { params: { refresh?: boolean }; result: CommunityInstalled }
   // Downloads a workflow listing's current version, checks every file and the workflow, and writes
-  // it into the workflow library unapproved, in place of the version it has of the listing.
-  'market.addCommunityWorkflow': { params: { id: string }; result: WireWorkflowEntry }
+  // it into the workflow library; approve=true 时直接一步完成批准。
+  'market.addCommunityWorkflow': {
+    params: { id: string; approve?: boolean }
+    result: WireWorkflowEntry
+  }
   'market.reportCommunity': { params: { id: string; message: string }; result: void }
   // A server listing's MCP bundle, in two steps: prepare downloads, checks and stages it and says
   // what it runs and asks for, running nothing; commit moves it into place with the values its
   // arguments take and gives the server to keep; cancel removes what was staged.
   'market.bundlePrepare': { params: { id: string }; result: BundlePlan }
+  // 校验并暂存本机磁盘上的 .mcpb 包，不启动进程；用户确认后走 market.bundleCommit 安装。
+  'market.bundlePrepareLocal': { params: { path: string }; result: BundlePlan }
   'market.bundleCommit': {
     params: { token: string; values: Record<string, string> }
     result: CatalogServer
@@ -2487,6 +2557,8 @@ export interface HostContract {
       permissionMode?: WorkflowPermissionMode | null
       // Optional Bot ownership metadata for remote Bot work sessions (`origin: 'bot_work'`).
       bot?: BotSessionRef
+      // What a remote Bot work session is told about delivering its change, as its home would.
+      botContext?: string
       // Set false to skip adding the folder to the main sidebar project list (used by Bot extra folders).
       registerProject?: boolean
       // 跨主机创建会话时的来源标注（携带源主机与源会话标题）。
@@ -2523,12 +2595,20 @@ export interface HostContract {
   // Bots: persistent coordinators, external channels, and dispatch ledger.
   'bots.list': { params: void; result: BotList }
   'bots.get': { params: { botId: string }; result: BotView }
-  /** Reports which Bot workbench this port currently shows (null when viewing another page). */
-  'bots.show': { params: { botId: string | null }; result: void }
+  /**
+   * Reports which Bot workbench this port currently shows (null when viewing another page), and
+   * which of its chats by session ID (the main chat when absent).
+   */
+  'bots.show': { params: { botId: string | null; chatSessionId?: string | null }; result: void }
   'bots.create': { params: BotDraft; result: BotView }
   'bots.update': { params: { botId: string; changes: BotChanges }; result: BotView }
-  /** Deletes a Bot along with all of its main and work sessions (`keepSessions` is accepted for legacy clients and ignored). */
+  /**
+   * Deletes a Bot with its chats, memory, space, entries and work record. The work sessions it ran
+   * in projects stay as the user's own unless `keepSessions` is false; work in its space goes too.
+   */
   'bots.delete': { params: { botId: string; keepSessions?: boolean }; result: void }
+  /** A zip of the Bot's definition, ROLE.md, chats, memory and space, for keeping before a delete. */
+  'bots.export': { params: { botId: string }; result: { fileName: string; bytes: ArrayBuffer } }
   'bots.setPaused': { params: { botId: string; paused: boolean }; result: BotView }
   'bots.sendMain': {
     params: {
@@ -2541,6 +2621,33 @@ export interface HostContract {
     result: { sessionId: string; bot: BotView }
   }
   'bots.resetMain': { params: { botId: string }; result: BotView }
+  /** Opens a new chat beside the main one, or the empty one already open. */
+  'bots.newChat': { params: { botId: string }; result: { chatId: string; bot: BotView } }
+  /** Sends the user's message into one of a Bot's chats; the first one can pick its agent. */
+  'bots.sendChat': {
+    params: {
+      botId: string
+      chatId: string
+      text: string
+      content?: UserContent[]
+      start?: BotChatStart
+    }
+    result: { sessionId: string; bot: BotView }
+  }
+  /** 归档任意对话（含默认对话）；未完成工作回报自动迁往新默认对话。 */
+  'bots.archiveChat': { params: { botId: string; chatId: string }; result: BotView }
+  /** 永久删除任意对话（活跃或已归档），不影响 Bot 记忆、空间与运行中的工作会话。 */
+  'bots.deleteChat': { params: { botId: string; chatId: string }; result: BotView }
+  /** 重命名 Bot 对话并同步对应会话标题。 */
+  'bots.renameChat': { params: { botId: string; chatId: string; title: string }; result: BotView }
+  /** 将指定未归档个人对话设为默认对话（接收 @mention 与后台回报）。 */
+  'bots.setDefaultChat': { params: { botId: string; chatId: string }; result: BotView }
+  'bots.restoreChat': { params: { botId: string; chatId: string }; result: BotView }
+  /** Sets one chat's level; the Bot's default for new chats stays as it is. */
+  'bots.setChatLevel': {
+    params: { botId: string; chatId: string; level: BotGrantLevel }
+    result: BotView
+  }
   'bots.dispatch': {
     params: {
       botId: string
@@ -2558,13 +2665,34 @@ export interface HostContract {
   }
   'bots.retryPending': { params: { requestId: string }; result: BotRequest }
   'bots.cancelRequest': { params: { requestId: string }; result: BotRequest }
+  /** The user's answer on a delivery card. */
+  'bots.deliveryAction': {
+    params: { requestId: string; action: BotDeliveryAction }
+    result: BotRequest
+  }
   // Moves work waiting for its computer to another computer, null for this one.
   'bots.moveRequest': { params: { requestId: string; hostId: string | null }; result: BotRequest }
+  'bots.moveToFront': { params: { requestId: string }; result: BotRequest }
   // Moves a Bot whose work has finished to another home computer.
   'bots.moveHome': { params: { botId: string; hostId: string }; result: void }
   // From the computer a Bot moves away from: takes the Bot in here.
   'bots.moveIn': { params: BotMoveBundle; result: BotView }
   'bots.archiveDone': { params: { botId: string }; result: { archived: number } }
+  /** Dismisses finished or approval-timed-out requests from the Tasks panel without deleting history. */
+  'bots.archiveRequests': {
+    params: { requestIds: string[] }
+    result: { requests: BotRequest[] }
+  }
+  /** 停止残余工作会话、清理未交付临时工作树并将任务彻底移出当前清单。 */
+  'bots.cleanupRequests': {
+    params: { requestIds: string[] }
+    result: { requests: BotRequest[] }
+  }
+  /** Restores previously dismissed Bot requests back into the Tasks panel. */
+  'bots.unarchiveRequests': {
+    params: { requestIds: string[] }
+    result: { requests: BotRequest[] }
+  }
   'bots.answerChange': {
     params: {
       sessionId: string
@@ -2617,20 +2745,59 @@ export interface HostContract {
     params: { channelKey: string; config: Partial<BotChannelConfig> }
     result: BotChannelView
   }
-  /** Updates a single Bot's binding (enabled, replyMode, scope) for an installed channel plugin. */
+  /**
+   * Updates a single Bot's entry on an installed channel plugin: on or off, how group replies go
+   * back, its ceiling, scope, the agent its new chats start on and its project.
+   */
   'bots.channelBind': {
-    params: { botId: string; channelKey: string; binding: Partial<BotChannelBinding> }
+    params: { botId: string; channelKey: string; binding: BotChannelBindingPatch }
     result: BotView
   }
-  /** Runs the channel plugin's `botChannel.test` hook to verify its configured credentials. */
-  'bots.channelTest': {
-    params: { channelKey: string }
-    result: { ok: boolean; label?: string; error?: string }
+  /** Joins, or declines, a group the Bot's own bot was mentioned in; joining takes that mention. */
+  'bots.channelGroupAnswer': {
+    params: { botId: string; channelKey: string; chatId: string; join: boolean }
+    result: { ok: true }
   }
-  /** Generates a 6-digit `/pair <code>` token shared across all Bots using this channel plugin. */
+  /** Takes a group off an entry's list; a later mention there asks the owner again. */
+  'bots.channelGroupRemove': {
+    params: { botId: string; channelKey: string; chatId: string }
+    result: { ok: true }
+  }
+  /** Sends a group reply kept for the owner, with the owner's copy when given, or keeps it in Kettu. */
+  'bots.channelReplyAnswer': {
+    params: { botId: string; replyId: string; action: 'send' | 'keep'; text?: string }
+    result: BotView
+  }
+  /**
+   * Runs the channel plugin's `botChannel.test` hook: on that Bot's own connection when `botId` is
+   * given, else on a shared app's settings.
+   */
+  'bots.channelTest': {
+    params: { channelKey: string; botId?: string }
+    result: { ok: boolean; label?: string; error?: string; conflict?: boolean }
+  }
+  /** Makes a 6-digit `/pair <code>` code for that Bot's own connection, or for a shared app. */
   'bots.channelPairStart': {
-    params: { channelKey: string }
+    params: { channelKey: string; botId?: string }
     result: BotPairingCode
+  }
+  /**
+   * Connects a Bot's own bot or app to a chat channel with its credentials, which go to the key
+   * store; credentials left out keep what is kept. Refused for a bot another Bot uses.
+   */
+  'bots.channelConnect': {
+    params: { botId: string; channelKey: string; credentials: Record<string, string> }
+    result: BotView
+  }
+  /** Disconnects a Bot's own bot or app and forgets its credentials. */
+  'bots.channelDisconnect': {
+    params: { botId: string; channelKey: string }
+    result: BotView
+  }
+  /** Unbinds an owner account from a Bot's own connection. */
+  'bots.channelOwnerUnbind': {
+    params: { botId: string; channelKey: string; ownerId: string }
+    result: { ok: true }
   }
   /** Adds a webhook entry; the result holds its secret, which nothing shows again. */
   'bots.webhookCreate': {
@@ -2669,6 +2836,20 @@ export interface HostContract {
   'bots.workspaceReveal': {
     params: { botId: string; path?: string }
     result: { ok: boolean }
+  }
+  /** The three parts of a Bot's space: notes, what the user sent and temporary files. */
+  'bots.spaceList': { params: { botId: string }; result: BotSpaceList }
+  /** Hands a file the user dropped into the Bot's space, kept with what the user sent. */
+  'bots.spaceAdd': {
+    params: { botId: string; name: string; bytes: ArrayBuffer }
+    result: BotWorkspaceEntry
+  }
+  /** Bot memories outside sessions proposed, waiting for the user's answer. */
+  'bots.memoryProposals': { params: { botId: string }; result: BotMemoryProposal[] }
+  /** Answers a proposed Bot memory from the Bot's panel, as its card in the thread would. */
+  'bots.answerMemoryProposal': {
+    params: { botId: string; sessionId: string; entryId: string; decision: MemoryDecision }
+    result: void
   }
   // Kettu's plugins: packages in the Agent Plugins format, installed on the host. See plugins.
   'plugins.list': { params: void; result: { plugins: InstalledKettuPlugin[] } }
@@ -2798,6 +2979,11 @@ export interface HostContract {
     params: { workflowId: string; stepId: string; pick: StepPick | null }
     result: WireWorkflowEntry
   }
+  // 切换工作流启用或隐藏状态；关闭后新建会话与 Agent 建议自动过滤该工作流。
+  'workflows.setEnabled': {
+    params: { workflowId: string; enabled: boolean }
+    result: WireWorkflowEntry
+  }
   'workflows.settings': { params: void; result: WorkflowSettings }
   'workflows.setSettings': { params: WorkflowSettingsChange; result: WorkflowSettings }
   // The cards the workflow tools leave in a session: a suggestion to run a requirement through a
@@ -2840,6 +3026,17 @@ export interface HostContract {
   }
   // Lets a step that waits for the user go on.
   'tasks.retry': { params: { taskId: string; stepId: string; note?: string }; result: TaskView }
+  // 清除失效或卡死的异步待答标志并唤醒当前步骤续报（兜底 KR-P4SZS2）。
+  'tasks.clearAsking': { params: { taskId: string; roundId: string }; result: TaskView }
+  // 从失步/异常停止的轮次原地重开该步骤继续执行（兜底 KR-N4KHC3）。
+  'tasks.reopenRound': {
+    params: { taskId: string; roundId: string; note?: string }
+    result: TaskView
+  }
+  // 远端主机离线时将该步骤降级切回本机继续执行。
+  'tasks.runLocal': { params: { taskId: string; stepId: string }; result: TaskView }
+  // 退回达到上限后单次追加 +1 轮上限并继续推进。
+  'tasks.extendSendBackLimit': { params: { taskId: string; stepId: string }; result: TaskView }
   'tasks.cancel': { params: { taskId: string }; result: TaskView }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
@@ -3060,6 +3257,11 @@ export interface HostContract {
   // Huli: the board's Clean: forgets the ended tasks, or for an agent that lists only running
   // ones, as Codex, stops them all.
   'sessions.cleanTasks': { params: { sessionId: string }; result: void }
+  // 后台任务完整运行日志的分段读取接口（突破 8 KiB 限制，支持按字节偏移向前分页加载）。
+  'sessions.taskLog': {
+    params: { sessionId: string; taskId: string; maxBytes?: number; beforeOffset?: number }
+    result: TaskLogResult
+  }
   'sessions.retry': { params: { sessionId: string }; result: void }
   // Drops the continuation Kettu planned after the plan window that stopped the last turn resets.
   'sessions.cancelContinue': { params: { sessionId: string }; result: void }
@@ -3283,6 +3485,11 @@ export interface HostContract {
   'sessions.deleteBotWork': {
     params: { sessionId: string }
     result: void
+  }
+  /** The delivery of a Bot work session another computer started: read, answered or cleaned up there. */
+  'sessions.botWorkDelivery': {
+    params: { sessionId: string } & BotWorkDeliveryOp
+    result: BotWorkDeliveryAnswer
   }
   // 主机侧统一手动跨机委派入口（收编原前端 localStorage 跨机委派逻辑）。
   'sessions.dispatchRemote': {
@@ -4056,6 +4263,17 @@ export interface HostContract {
     }
     result: void
   }
+  // The user's answer to a Bot's ask for an SSH server: Deny, Just this once or Add to grants.
+  'sessions.answerBotSshAccess': {
+    params: {
+      sessionId: string
+      entryId: string
+      decision: BotSshAccessDecision
+      /** Read-only instead of the exec the card asked for; the card's level when absent. */
+      level?: BotSshGrantLevel
+    }
+    result: void
+  }
   // Takes an agent's project memory write back, while the entry is as that write left it.
   'sessions.undoMemory': {
     params: { sessionId: string; entryId: string }
@@ -4426,6 +4644,15 @@ export const HOST_METHODS = [
   'market.addSkill',
   'market.pluginCatalog',
   'market.pluginLink',
+  'market.skillFiles',
+  'market.reloadSkill',
+  'market.previewLocalSkill',
+  'market.importExternalSkill',
+  'market.checkSkillUpdates',
+  'market.builtinSkills',
+  'market.skillTerminal',
+  'market.setSkillTerminal',
+  'market.commandsAndRoles',
   'market.answerPublish',
   'settings.answerChange',
   'settings.undoChange',
@@ -4441,6 +4668,7 @@ export const HOST_METHODS = [
   'market.addCommunityWorkflow',
   'market.reportCommunity',
   'market.bundlePrepare',
+  'market.bundlePrepareLocal',
   'market.bundleCommit',
   'market.bundleCancel',
   'market.account',
@@ -4530,6 +4758,7 @@ export const HOST_METHODS = [
   'sessions.reloadPlugins',
   'sessions.toBackground',
   'sessions.cleanTasks',
+  'sessions.taskLog',
   'sessions.sideAsk',
   'sessions.sideStop',
   'sessions.sideClear',
@@ -4576,6 +4805,7 @@ export const HOST_METHODS = [
   'sessions.toolRespondPermission',
   'sessions.copyBotWork',
   'sessions.deleteBotWork',
+  'sessions.botWorkDelivery',
   'sessions.dispatchRemote',
   'sessions.context',
   'sessions.contextEstimates',
@@ -4648,16 +4878,30 @@ export const HOST_METHODS = [
   'bots.create',
   'bots.update',
   'bots.delete',
+  'bots.export',
   'bots.setPaused',
   'bots.sendMain',
   'bots.resetMain',
+  'bots.newChat',
+  'bots.sendChat',
+  'bots.archiveChat',
+  'bots.deleteChat',
+  'bots.renameChat',
+  'bots.setDefaultChat',
+  'bots.restoreChat',
+  'bots.setChatLevel',
   'bots.dispatch',
   'bots.retryPending',
   'bots.cancelRequest',
+  'bots.deliveryAction',
   'bots.moveRequest',
+  'bots.moveToFront',
   'bots.moveHome',
   'bots.moveIn',
   'bots.archiveDone',
+  'bots.archiveRequests',
+  'bots.cleanupRequests',
+  'bots.unarchiveRequests',
   'bots.answerChange',
   'bots.dismissIdle',
   'bots.uploadAvatar',
@@ -4672,6 +4916,12 @@ export const HOST_METHODS = [
   'bots.channelBind',
   'bots.channelTest',
   'bots.channelPairStart',
+  'bots.channelConnect',
+  'bots.channelDisconnect',
+  'bots.channelOwnerUnbind',
+  'bots.channelGroupAnswer',
+  'bots.channelGroupRemove',
+  'bots.channelReplyAnswer',
   'bots.webhookCreate',
   'bots.webhookUpdate',
   'bots.webhookRotate',
@@ -4680,6 +4930,10 @@ export const HOST_METHODS = [
   'bots.workspaceRead',
   'bots.workspaceClean',
   'bots.workspaceReveal',
+  'bots.spaceList',
+  'bots.spaceAdd',
+  'bots.memoryProposals',
+  'bots.answerMemoryProposal',
   'plugins.list',
   'plugins.inspect',
   'plugins.install',
@@ -4713,6 +4967,7 @@ export const HOST_METHODS = [
   'workflows.approve',
   'workflows.remove',
   'workflows.pin',
+  'workflows.setEnabled',
   'workflows.settings',
   'workflows.setSettings',
   'workflows.suggestions',
@@ -4725,6 +4980,10 @@ export const HOST_METHODS = [
   'tasks.review',
   'tasks.answer',
   'tasks.retry',
+  'tasks.clearAsking',
+  'tasks.reopenRound',
+  'tasks.runLocal',
+  'tasks.extendSendBackLimit',
   'tasks.cancel',
   'tasks.delete',
   'tasks.note',
@@ -4869,6 +5128,7 @@ export const HOST_METHODS = [
   'sessions.answerReport',
   'sessions.answerMemory',
   'sessions.answerBotTargetAccess',
+  'sessions.answerBotSshAccess',
   'sessions.undoMemory',
   'memory.overview',
   'memory.list',
@@ -5011,6 +5271,7 @@ export type HostEvent =
   | { type: 'star.changed'; state: GitHubStarState }
   | { type: 'usage.changed' } // the figures changed; a page showing them reads again
   | { type: 'market.discoveryChanged' }
+  | { type: 'market.skillTerminalChanged' }
   | { type: 'market.mcpCheckChanged'; serverId: string; check: McpCheck }
   | { type: 'market.mcpToolsChanged'; serverId: string; changes: McpToolChanges | null }
   | { type: 'market.keysChanged' } // the Marketplace's keys changed; a page showing them reads again
@@ -5072,6 +5333,7 @@ export type HostEvent =
   | { type: 'bot.changed'; bot: BotView } // Bot definition, role, channels or aggregate status changed
   | { type: 'bot.removed'; botId: string }
   | { type: 'bot.request'; request: BotRequest } // Dispatched work or offline pending item updated
+  | { type: 'bot.memoryProposals'; botId: string; proposals: BotMemoryProposal[] } // Bot memories waiting for the user
   | { type: 'bot.channelsChanged'; channels: BotChannelView[] } // Plugin Bot channel states or config changed
   | { type: 'bot.targetsChanged' } // This computer's target metadata (such as its display name) changed
   // To the port of the desktop app that sent the turn: a call for its main to run on the session's
@@ -5098,6 +5360,21 @@ export type HostEvent =
   | { type: 'webReader.changed'; status: WebReaderStatus }
   // To ports watching or showing a session: the session's reported browser tabs changed.
   | { type: 'browser.tabs'; sessionId: string; tabs: SessionBrowserTab[] }
+
+/** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
+export interface TaskLogResult {
+  output: string
+  /** 当前片段在完整日志中的起始字节偏移（>= 0），用于继续向前分页加载。 */
+  startOffset: number
+  /** 当前片段在完整日志中的结束字节偏移。 */
+  endOffset: number
+  /** 日志总字节数。 */
+  totalBytes: number
+  /** 是否存在更早的未加载日志（`startOffset > 0` 或底层缓冲已截断）。 */
+  hasEarlier: boolean
+  /** 脱敏展示用的本地日志文件路径（可选，例如 `~/.gemini/.../task-88.log`）。 */
+  logPath?: string | null
+}
 
 export interface AgentsApi {
   request<M extends HostMethod>(method: M, params: HostParams<M>): Promise<HostResult<M>>

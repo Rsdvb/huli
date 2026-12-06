@@ -341,6 +341,10 @@ export interface HostClientOptions {
   account?(): string | null
   /** A port to main for a welcomed host's session, or null when there is none. */
   openMainPort?(hostId: string): Promise<PortChannel | null>
+  /** 可选直连事件路由钩子：高频事件直发渲染窗口，主进程仅保留控制面和轻量元数据。 */
+  dispatchToMain?(hostId: string, message: unknown, toMain: (msg: unknown) => void): void
+  /** 远端主机连接关闭时通知直连事件路由器清理对应主机的节流器。 */
+  hostPortClosed?(hostId: string): void
   /** The hosts or their connections changed. */
   changed(): void
   /** How a pairing goes, for the Add host that pasted its link. */
@@ -385,6 +389,8 @@ export interface HostClientOptions {
   regionsChanged?(hostId: string): void
   /** How often the network interfaces are read for a change; null reads them never. */
   networkCheckMs?: number | null
+  /** Delay before comparing alternate paths after a relay or address update. */
+  compareAfterMs?: number
   /** Local ports owned by Kettu itself that browser forwards must never bind directly. */
   isForwardPortReserved?(port: number): boolean
   /** Opens a file main named for an upload; the disk's own unless a test watches the reads. */
@@ -1413,7 +1419,9 @@ class HostLink {
   /** The host's regions or this computer's legs to them changed: a session on the relay compares. */
   regionsChanged(): void {
     const session = this.session
-    if (session?.open && 'relay' in session.via) this.compareSoon(COMPARE_AFTER_MS)
+    if (session?.open && 'relay' in session.via) {
+      this.compareSoon(this.client.options.compareAfterMs ?? COMPARE_AFTER_MS)
+    }
   }
 
   /**
@@ -1669,7 +1677,9 @@ class HostLink {
     this.settleAside(resumed)
     // A session on a path without a relay keeps one on standby; one on the relay tries the rest.
     if (!('relay' in session.via)) void this.joinStandby(session)
-    else if (this.host?.addresses.length) this.compareSoon(COMPARE_AFTER_MS)
+    else if (this.host?.addresses.length) {
+      this.compareSoon(this.client.options.compareAfterMs ?? COMPARE_AFTER_MS)
+    }
     // 对存量未登录且非纯自建中继的 daemon 执行后台静默补登，不阻塞也不踢掉既有连接。
     if (this.client.needsDaemonAttach(welcome)) {
       if (!resumed) this.resetDaemonAttachBackoff()
@@ -1876,8 +1886,13 @@ class HostLink {
   }
 
   private toMain(message: unknown): void {
-    if (this.port) this.port.send(message)
-    else if (this.queued.length < MAX_QUEUED) this.queued.push(message)
+    const sendMain = (payload: unknown): void => {
+      if (this.port) this.port.send(payload)
+      else if (this.queued.length < MAX_QUEUED) this.queued.push(payload)
+    }
+    const dispatch = this.client.options.dispatchToMain
+    if (dispatch) dispatch(this.id, message, sendMain)
+    else sendMain(message)
   }
 
   private addresses(addresses: DirectAddress[], answered: Via): void {
@@ -1888,7 +1903,9 @@ class HostLink {
     })
     this.client.options.changed()
     // The host may have joined a network this computer is on.
-    if ('relay' in answered && addresses.length > 0) this.compareSoon(COMPARE_AFTER_MS)
+    if ('relay' in answered && addresses.length > 0) {
+      this.compareSoon(this.client.options.compareAfterMs ?? COMPARE_AFTER_MS)
+    }
   }
 
   private ended(session: HostSession, { welcomed, reason }: SessionEnd): void {
@@ -1952,6 +1969,7 @@ class HostLink {
     const port = this.port
     this.port = null
     port?.close()
+    this.client.options.hostPortClosed?.(this.id)
   }
 
   /**
