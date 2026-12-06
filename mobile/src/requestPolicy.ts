@@ -1,4 +1,4 @@
-// What the phone asks of its requests beyond the link's defaults: how long a change may wait to be
+// What the phone asks of its requests beyond the link's defaults: how long a request may wait to be
 // sent while the computer cannot be reached, and whether the computer runs a request sent again
 // under the same client id once. React-free, so the phone's tests read it.
 
@@ -13,9 +13,16 @@ import { CLIENT_IDS_FEATURE } from '@shared/remote/protocol'
 export const CHANGE_SEND_MS = 30_000
 
 /**
- * The actions of requests that only read, which wait for the computer as long as it takes: the
- * screen that asked is still waiting for them. Everything else counts as a change.
+ * How long a read may wait to go while the computer is away. Past it the read fails with `timeout`,
+ * never having gone, so the screen that asked shows that it could not reach the computer and asks
+ * again (on its retry, or on the next connection) rather than spinning for as long as the link is
+ * down. Longer than a change's: a read harms nothing by going late, and most drops are back within
+ * it. A read that went waits for its answer as before; a connection that went is noticed and its
+ * session resumed, which sends again what the computer did not read.
  */
+export const READ_SEND_MS = 45_000
+
+/** The actions of requests that only read. Everything else counts as a change. */
 const READS = new Set([
   'allowed',
   'attach',
@@ -86,9 +93,9 @@ export function readsOnly(method: string): boolean {
   return READS.has(action)
 }
 
-/** The link's send deadline for a method: none for reads, CHANGE_SEND_MS for changes. */
-export function sendDeadline(method: string): number | null {
-  return readsOnly(method) ? null : CHANGE_SEND_MS
+/** The link's send deadline for a method: READ_SEND_MS for reads, CHANGE_SEND_MS for changes. */
+export function sendDeadline(method: string): number {
+  return readsOnly(method) ? READ_SEND_MS : CHANGE_SEND_MS
 }
 
 /** Whether the computer the link is connected to runs a request sent again under its id once. */

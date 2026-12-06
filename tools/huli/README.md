@@ -2397,9 +2397,12 @@ What kept the phone's sessions from going stale or doubled, from the 12-05 audit
   request that failed before it went (`failedUnsent`); one that went and lost its answer is sent
   again only to a computer that keeps ids, and to an older one is marked as maybe delivered
   (连接中断，这条可能已经送达…) for the user to retry or withdraw. The session, New session and
-  share screens send with an id too (`sendOnce.ts`) and ask again once after a lost answer.
-  Changes have a 30 s send deadline (`requestPolicy.ts`): one that could not go by then fails with
-  `timeout`, never having gone; reads wait as before.
+  share screens send with an id too (`sendOnce.ts`) and ask again once after a lost answer, on a
+  later host session only (never on the connection that lost it, whose drop the link may not have
+  noticed yet) and only to a computer that keeps ids. Changes have a 30 s send deadline
+  (`requestPolicy.ts`): one that could not go by then fails with `timeout`, never having gone;
+  reads have 45 s, so a screen waiting on one while the computer is away says so and asks again
+  rather than spinning for as long as the link is down.
 - **One owner of watched and shown sessions** (`sessionViews.ts`). Screens count their watches per
   link, and the last to close unwatches; the shown list is the session of the session screen
   focused last (the iPad pane counts as one), so a diff or file pushed over it keeps it shown and
