@@ -211,4 +211,14 @@ describe('opening a session', () => {
     expect(stackPlan(stack([null, 'a']), 'z')).toEqual({ kind: 'push' })
     expect(stackPlan(null, 'a')).toEqual({ kind: 'push' })
   })
+
+  it("reads the app's stack under Expo Router's root route", () => {
+    const root = (inner: ReturnType<typeof stack>) => ({
+      index: 0,
+      routes: [{ name: '__root', state: inner }],
+    })
+    expect(stackPlan(root(stack([null, 'a', 'search'])), 'a')).toEqual({ kind: 'back', count: 1 })
+    expect(stackPlan(root(stack([null, 'a'])), 'a')).toEqual({ kind: 'front' })
+    expect(stackPlan(root(stack([null])), 'a')).toEqual({ kind: 'push' })
+  })
 })

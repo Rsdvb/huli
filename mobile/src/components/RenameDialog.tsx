@@ -14,6 +14,7 @@ import {
 import { LockLayer } from '../lock'
 import { haptic } from '../ui/haptics'
 import { Press } from '../ui/Press'
+import { useShownModal } from '../ui/shownModal'
 import { radius, space, type as typeScale, useTokens } from '../ui/tokens'
 
 const MAX_TITLE = 200
@@ -33,6 +34,7 @@ export function RenameDialog(props: {
   const [text, setText] = useState(props.title)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const presented = useShownModal(props.visible)
 
   useEffect(() => {
     if (!props.visible) return
@@ -56,7 +58,14 @@ export function RenameDialog(props: {
   }
 
   return (
-    <Modal visible={props.visible} transparent animationType="fade" onRequestClose={props.onClose}>
+    <Modal
+      key={presented.key}
+      visible={props.visible}
+      transparent
+      animationType="fade"
+      onShow={presented.onShow}
+      onRequestClose={props.onClose}
+    >
       <KeyboardAvoidingView
         style={[styles.backdrop, { backgroundColor: c.scrim }]}
         behavior={Platform.OS === 'ios' ? 'padding' : undefined}

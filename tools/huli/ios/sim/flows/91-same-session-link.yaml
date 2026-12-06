@@ -3,6 +3,9 @@
 # opens a screen over whatever shows; its row of the same session then returns to the screen below,
 # so one Back reaches the list. Before, a second screen of the session was pushed: Back then showed
 # the first, whose watch the second's close had dropped, so it froze, and the two drafts clashed.
+# Every flow's /basic-turn session is called Fix the flaky login test and stays on the computer, so
+# this one is given a title of its own (the fake agent takes a command's words as the title) and
+# searched by it, which finds it alone. iOS asks before a link from outside opens the app.
 # Ends: the session list
 appId: io.github.rsdvb.huli
 ---
@@ -19,7 +22,7 @@ appId: io.github.rsdvb.huli
 - waitForAnimationToEnd
 - tapOn:
     text: '(想让|给) .*'
-- inputText: '/basic-turn'
+- inputText: '/basic-turn Samelink check'
 - tapOn:
     text: '选一个项目，或者直接说你要什么。'
     optional: true
@@ -30,14 +33,19 @@ appId: io.github.rsdvb.huli
     timeout: 120000
 - takeScreenshot: s01-session
 # A link opens search over the session, its words filled in.
-- openLink: huli://search?q=basic-turn
+- openLink: huli://search?q=samelink
+- tapOn:
+    text: '(Open|打开)'
+    optional: true
+# Search's own heading, which the session's screen has none of.
 - extendedWaitUntil:
     visible:
-      text: '.*Fake agent: basic-turn.*'
+      text: '对话内容.*'
     timeout: 15000
+- waitForAnimationToEnd
 - takeScreenshot: s02-search
 - tapOn:
-    text: '.*Fake agent: basic-turn.*'
+    text: '.*Samelink check.*'
     index: 0
 - waitForAnimationToEnd
 - extendedWaitUntil:
