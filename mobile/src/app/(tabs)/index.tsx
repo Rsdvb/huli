@@ -179,7 +179,9 @@ export default function Home() {
         {selected ? (
           <SessionPaneProvider id={selected} open={setSelected} close={close}>
             <Suspense fallback={<View style={[styles.pane, { backgroundColor: c.bg }]} />}>
-              <SessionScreen key={selected} />
+              {/* Keyed by the computer too: a switch must not hand the composer's text, and its
+                  draft writes, to the next computer. */}
+              <SessionScreen key={`${hostId ?? ''}\0${selected}`} />
             </Suspense>
           </SessionPaneProvider>
         ) : (
