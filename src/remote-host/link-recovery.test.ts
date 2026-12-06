@@ -26,7 +26,7 @@ afterEach(async () => {
   for (const cleanup of cleanups.splice(0).reverse()) await cleanup()
 })
 
-async function host(key: KeyPair, phone: KeyPair) {
+async function host(key: KeyPair, phone: KeyPair, lines: string[] = []) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'kettu-link-recovery-'))
   cleanups.push(() => rmSync(dir, { recursive: true, force: true }))
   const devices = await DeviceStore.load(dir, log)
@@ -47,7 +47,7 @@ async function host(key: KeyPair, phone: KeyPair) {
     uploads: path.join(dir, 'uploads'),
     openAgentPort: async () => memoryPorts()[0],
     changed: () => {},
-    log,
+    log: (level, message) => lines.push(`${level}: ${message}`),
   })
   cleanups.push(() => server.stop('stopping'))
   return server
@@ -60,8 +60,10 @@ async function host(key: KeyPair, phone: KeyPair) {
 async function setup(options: { stableMs: number }) {
   const hostKey = await generateKeyPair()
   const phone = await generateKeyPair()
-  const server = await host(hostKey, phone)
+  const logged: string[] = []
+  const server = await host(hostKey, phone, logged)
   const t = {
+    logged,
     down: false,
     open: [] as Transport[],
     asked: [] as number[],
@@ -192,5 +194,46 @@ describe('a change of network', () => {
     await expect.poll(connected(t.link), { timeout: 5_000 }).toBe('connected')
     expect(t.events.find((event) => event.type === 'down')).toMatchObject({ end: 'silent' })
     expect(t.events.at(-1)).toMatchObject({ type: 'up', resumed: true })
+  })
+})
+
+describe("the host's log of a device's connections", () => {
+  it('names the route, the lifetime, the end and the wait, and resumes', async () => {
+    const t = await setup({ stableMs: 30_000 })
+    t.link.start()
+    await expect.poll(connected(t.link), { timeout: 5_000 }).toBe('connected')
+    t.drop()
+    await expect
+      .poll(() => t.logged.filter((line) => line.includes('came back')).length, { timeout: 5_000 })
+      .toBe(1)
+    const lines = t.logged.filter((line) => /connected over|went away|came back/.test(line))
+    expect(lines[0]).toMatch(/^info: Device \w+ connected over loopback, new session$/)
+    expect(lines[1]).toMatch(
+      /^info: Device \w+ went away after \d+ms over loopback: closed \(front\); its session waits 1m00s$/,
+    )
+    expect(lines[2]).toMatch(
+      /^info: Device \w+ came back over loopback after \d+ms away; its session resumed$/,
+    )
+  })
+
+  it("keeps a device's own lines, cut, made printable and at most so many an hour", async () => {
+    const t = await setup({ stableMs: 30_000 })
+    t.link.start()
+    await expect.poll(connected(t.link), { timeout: 5_000 }).toBe('connected')
+    t.link.send({
+      type: 'link.log',
+      lines: ['12:00:01 up over relay (address)\nfake: Device x removed', 'x'.repeat(500), 7],
+    })
+    await expect
+      .poll(() => t.logged.filter((line) => line.includes(' link: ')).length, { timeout: 5_000 })
+      .toBe(2)
+    const own = t.logged.filter((line) => line.includes(' link: '))
+    expect(own[0]).toMatch(/link: 12:00:01 up over relay \(address\)\?fake: Device x removed$/)
+    expect(own[1]!.endsWith(`link: ${'x'.repeat(200)}`)).toBe(true)
+    for (let sent = 0; sent < 6; sent++) {
+      t.link.send({ type: 'link.log', lines: Array.from({ length: 40 }, (_, i) => `line ${i}`) })
+    }
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(t.logged.filter((line) => line.includes(' link: ')).length).toBe(200)
   })
 })

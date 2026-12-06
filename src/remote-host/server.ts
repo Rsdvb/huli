@@ -131,6 +131,15 @@ import {
 } from '@shared/remote/streams'
 import { decodeRelayBytes, encodeRelayBytes, type HostRelay } from '@shared/remote/relay'
 import {
+  addressKind,
+  bytes,
+  duration,
+  LINK_LOG_FEATURE,
+  parseLinkLog,
+  type LinkEnd,
+  type RouteKind,
+} from '@shared/remote/link-log'
+import {
   REGIONS_CHANNEL_FEATURE,
   type RelayOwnMessage,
   type RelayRegionsMessage,
@@ -163,6 +172,9 @@ import { UploadCounts, UploadError, Uploads } from './uploads'
 
 /** How long a connection has from being accepted to its hello. */
 const HELLO_TIMEOUT_MS = 10_000
+
+/** Huli: the most lines of its link's log a device has the host keep in an hour. */
+const LINK_LOG_HOURLY = 200
 
 /** Refusals report at most once a second, so a flood of them does not flood main with statuses. */
 const REFUSED_REPORT_MS = 1_000
@@ -320,7 +332,7 @@ export class RemoteServer {
   private offFeatures: string[]
   private stopped = false
   private sweeper: ReturnType<typeof setInterval> | null = null
-  private readonly now: () => number
+  readonly now: () => number
   /** Each device's uploads in flight and their bytes not yet written, over all its connections. */
   readonly uploads: UploadCounts
   /** The artifact frames devices' sessions opened, which the direct port serves. */
@@ -694,8 +706,30 @@ export class RemoteServer {
     return session?.live && session.device.id === deviceId ? session : null
   }
 
+  /** Huli: when each device's last connection went, for the log line of its next. */
+  private readonly wentAt = new Map<string, number>()
+
+  /** Huli: a device's connection went at `at`. */
+  wentAway(deviceId: string, at: number): void {
+    this.wentAt.delete(deviceId)
+    this.wentAt.set(deviceId, at)
+    // Kept for the devices seen lately alone.
+    if (this.wentAt.size > 256) this.wentAt.delete(this.wentAt.keys().next().value!)
+  }
+
+  /** Huli: how long ago the device's last connection went, as a log line says it. */
+  awayFor(deviceId: string): string {
+    const at = this.wentAt.get(deviceId)
+    if (at === undefined) return ''
+    return ` after ${duration((this.options.now ?? Date.now)() - at)} away`
+  }
+
   /** A connection's hello, naming the device's app version, opened a session it now belongs to. */
   started(connection: DeviceConnection, session: DeviceSession, version: string): void {
+    this.options.log(
+      'info',
+      `Device ${session.device.id} connected over ${connection.route}${this.awayFor(session.device.id)}, new session`,
+    )
     this.connections.delete(connection)
     this.sessions.add(session)
     this.options.devices.connected(session.device.id, version)
@@ -780,6 +814,10 @@ interface Discovery {
 /** One connection of a device: its handshake and hello, then the session it opened or resumed. */
 class DeviceConnection {
   device: PairedDevice | null = null
+  /** Huli: the route it came by, when its session took it, and why this side ended it. */
+  readonly route: RouteKind | 'loopback'
+  upAt = 0
+  endCause: LinkEnd | null = null
   /** Whether the device's hello said it reads `relay.regions`. */
   readsRegions = false
   /** 客户端是否在 hello 中声明支持超过 64 KiB 的大响应走字节流分块传输。 */
@@ -820,6 +858,9 @@ class DeviceConnection {
     readonly local: string | null = null,
   ) {
     const { options } = server
+    // A direct connection names the address of this computer it came in on, which tells the
+    // local network from Tailscale; the loopback's, from SSH or this computer, names none.
+    this.route = viaRelay ? 'relay' : local === null ? 'loopback' : addressKind(local)
     this.timer = setTimeout(() => this.end(), options.helloTimeoutMs ?? HELLO_TIMEOUT_MS)
     transport.onClose(() => this.end())
     transport.onMessage((message) => {
@@ -1150,7 +1191,12 @@ class DeviceConnection {
         return this.joined(kept)
       }
       const kept = this.server.takeSession(hello.resume.token, device.id)
+      this.upAt = this.server.now()
       if (kept?.resume(this, hello.resume.received, hello.standby === 'keep')) {
+        this.server.options.log(
+          'info',
+          `Device ${device.id} came back over ${this.route}${this.server.awayFor(device.id)}; its session resumed`,
+        )
         return this.joined(kept)
       }
       // Its device received what the host never sent: that session cannot go on.
@@ -1170,6 +1216,7 @@ class DeviceConnection {
     })
     if (this.state !== 'opening') return port?.close()
     if (!port) return this.close('unavailable')
+    this.upAt = this.server.now()
     const session = new DeviceSession(this.server, this.device, version, port)
     this.session = session
     this.state = 'session'
@@ -1334,7 +1381,12 @@ class DeviceConnection {
       ping: () => this.sendNow({ type: 'ping' } satisfies Ping),
       buffered: () => this.transport.buffered(),
       silent: () => {
-        this.server.options.log('info', `Device ${this.device?.id} stopped answering`)
+        this.endCause = 'silent'
+        const backlog = this.transport.buffered()
+        this.server.options.log(
+          'info',
+          `Device ${this.device?.id} stopped answering after ${duration(this.server.now() - this.upAt)} over ${this.route}${backlog > 0 ? `, ${bytes(backlog)} unsent` : ''}`,
+        )
         this.end()
       },
     })
@@ -1391,7 +1443,7 @@ class DeviceSession {
     number,
     { method: string; sessionId?: string; decryptedAt: number }
   >()
-  private readonly now: () => number
+  readonly now: () => number
   private port: PortChannel | null
   private terminal: DeviceTerminal | null = null
   private devices: DeviceDevices | null = null
@@ -1686,19 +1738,26 @@ class DeviceSession {
     const wasForeground = this.foreground
     this.connection = null
     this.outbox.detach()
+    const now = this.server.now()
+    this.server.wentAway(this.device.id, now)
     if (this.state !== 'open') return
     if (!this.resumable) return this.end()
     this.state = 'away'
-    this.server.options.log('info', `Device ${this.device.id} went away; its session waits`)
-    this.frontChanged(wasForeground)
-    // Their bytes on the way are lost; the device sends them again in uploads of their own.
-    this.uploads.dropUnfinished()
-    this.forwards.dropConnections()
     const { options } = this.server
     const waitMs =
       this.paceMs >= BACKGROUND_PACE_MS
         ? (options.backgroundResumeMs ?? BACKGROUND_RESUME_MS)
         : (options.resumeMs ?? RESUME_MS)
+    // Huli: the route, how long the connection lived, why it ended and whether the device was in
+    // front, so the log tells a phone put away from a route that keeps dropping.
+    this.server.options.log(
+      'info',
+      `Device ${this.device.id} went away after ${duration(now - connection.upAt)} over ${connection.route}: ${connection.endCause ?? 'closed'} (${wasForeground ? 'front' : 'background'}); its session waits ${duration(waitMs)}`,
+    )
+    this.frontChanged(wasForeground)
+    // Their bytes on the way are lost; the device sends them again in uploads of their own.
+    this.uploads.dropUnfinished()
+    this.forwards.dropConnections()
     this.awayTimer = setTimeout(() => this.end(), waitMs)
     options.changed()
   }
@@ -1862,6 +1921,7 @@ class DeviceSession {
         RESPONSE_STREAM_FEATURE,
         REMOVE_SELF_ONLY_FEATURE,
         CLIENT_IDS_FEATURE,
+        LINK_LOG_FEATURE,
         ...(this.version >= PUSH_VERSION && this.server.options.notifications?.()
           ? [PUSH_FEATURE, WEB_PUSH_FEATURE]
           : []),
@@ -1924,6 +1984,8 @@ class DeviceSession {
       case 'relay.prefer':
         if (this.regionsOffered) this.server.options.regions?.preferred(this.device.id, value)
         return
+      case 'link.log':
+        return this.linkLog(value)
       case 'rename':
         void this.server.renameDevice(this.device.id, name, 'device').then((renamed) => {
           if (!renamed) {
@@ -1954,6 +2016,24 @@ class DeviceSession {
         return
     }
     this.toHost(value)
+  }
+
+  /** Huli: lines of its link's log a device kept since it last sent, at most so many an hour. */
+  private linkLogLines = 0
+  private linkLogHour = 0
+
+  private linkLog(value: unknown): void {
+    const lines = parseLinkLog(value)
+    if (!lines) return
+    const hour = Math.floor(this.now() / 3_600_000)
+    if (hour !== this.linkLogHour) {
+      this.linkLogHour = hour
+      this.linkLogLines = 0
+    }
+    for (const line of lines) {
+      if (++this.linkLogLines > LINK_LOG_HOURLY) return
+      this.server.options.log('info', `Device ${this.device.id} link: ${line}`)
+    }
   }
 
   /** The device's terminals, whose port to the terminal host opens at its first request. */
