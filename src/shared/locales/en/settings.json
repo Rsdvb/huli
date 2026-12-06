@@ -213,7 +213,7 @@
     "autoExpandDepth": {
       "name": "Expansion depth",
       "description": "How far auto-expanded steps open: the step list, card details, or full output and diffs.",
-      "descriptionDisabled": "Turn on auto-expand above to choose how far steps open.",
+      "descriptionDisabled": "Turn on auto-expand in General to choose how far steps open.",
       "keywords": "expand depth detail full clamp output diff group steps",
       "groups": "Step list",
       "details": "Details",
@@ -221,7 +221,7 @@
     },
     "autoCollapseAfterTurn": {
       "name": "Auto-collapse intermediate steps after turn",
-      "description": "Steps still expand according to the rules above while running. Once a turn finishes, intermediate thinking, tool calls and step groups collapse into one summary row above the final reply.",
+      "description": "Steps still expand by the auto-expand rules in General while running. Once a turn finishes, intermediate thinking, tool calls and step groups collapse into one summary row above the final reply.",
       "keywords": "auto collapse intermediate steps after turn finished fold summary final reply thinking tools groups"
     },
     "webLinkPreviews": {

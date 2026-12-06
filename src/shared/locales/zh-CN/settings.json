@@ -211,7 +211,7 @@
     "autoExpandDepth": {
       "name": "自动展开程度",
       "description": "自动展开时打开到哪一层：仅展开分组列表、展开步骤详情，或连同长输出与 diff 完整展开。",
-      "descriptionDisabled": "开启上方的默认展开后，可选择展开程度。",
+      "descriptionDisabled": "在「通用」里开启默认展开后，可选择展开程度。",
       "keywords": "展开程度 粒度 分组 详情 完整 全文 输出 diff depth full details",
       "groups": "仅分组",
       "details": "步骤详情",
@@ -219,7 +219,7 @@
     },
     "autoCollapseAfterTurn": {
       "name": "回合完成后自动折叠中间步骤",
-      "description": "执行过程中仍按上方规则实时展开；本轮结束后自动将中间思考、工具调用与分组收起为一条摘要，仅保留最终回复。",
+      "description": "执行过程中仍按「通用」里的展开规则实时展开；本轮结束后自动将中间思考、工具调用与分组收起为一条摘要，仅保留最终回复。",
       "keywords": "自动折叠 回合 完成 中间步骤 思考 工具 分组 摘要 收起 auto collapse turn steps"
     },
     "webLinkPreviews": {
