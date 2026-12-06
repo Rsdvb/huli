@@ -28,7 +28,7 @@ import {
   type ThreadEntry,
   type ThreadState,
 } from '@shared/thread'
-import { readThread, recentThread, writeThread } from './cache'
+import { dropThread, readThread, recentThread, writeThread } from './cache'
 import { useComputerId } from './host'
 import { hostErrorText } from './hostErrors'
 import { createStore, useSelector, type Store } from './select'
@@ -157,11 +157,28 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
   // The thread the computer sent goes to the cache now and then, and when the screen closes.
   const latest = useRef<ThreadState | null>(null)
   const saveTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  // A session deleted on the computer is dropped from the cache (host.tsx); this screen's last
+  // write must not put it back.
+  const dropped = useRef(false)
+  const stopSaving = useCallback(() => {
+    dropped.current = true
+    latest.current = null
+    if (saveTimer.current) clearTimeout(saveTimer.current)
+    saveTimer.current = null
+  }, [])
+  useEffect(
+    () =>
+      link.onHostEvent((raw) => {
+        const event = raw as HostEvent
+        if (event.type === 'session.removed' && event.sessionId === sessionId) stopSaving()
+      }),
+    [link, sessionId, stopSaving],
+  )
   useEffect(() => {
     if (!computer) return
     const save = () => {
       const thread = store.get()
-      if (cachedRef.current || !thread) return
+      if (cachedRef.current || dropped.current || !thread) return
       latest.current = thread
       if (saveTimer.current) return
       saveTimer.current = setTimeout(() => {
@@ -256,6 +273,7 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
         setThread({ ...kept, session: { ...kept.session, ...snapshot.session } })
         setError(null)
         setGone(false)
+        dropped.current = false
         setReads((count) => count + 1)
         failures.current = 0
         reloadRequests()
@@ -282,6 +300,7 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
       setPlan(snapshot.plan ?? null)
       setError(null)
       setGone(false)
+      dropped.current = false
       setReads((count) => count + 1)
       failures.current = 0
       reloadRequests()
@@ -291,6 +310,8 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
       pending.current = null
       const wait = readRetryWait(failure, failures.current)
       if (wait === null) {
+        stopSaving()
+        if (computer) void dropThread(computer, sessionId)
         setGone(true)
         setError(GONE_TEXT)
         return
@@ -302,7 +323,17 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
         void openRef.current()
       }, wait)
     }
-  }, [link, sessionId, reloadRequests, setThread, store, applyQueued, setOlder])
+  }, [
+    link,
+    sessionId,
+    computer,
+    reloadRequests,
+    setThread,
+    store,
+    applyQueued,
+    setOlder,
+    stopSaving,
+  ])
   openRef.current = open
 
   useEffect(() => {
