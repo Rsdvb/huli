@@ -116,7 +116,6 @@ export const CODE = {
   ],
   'src/renderer/src/features/settings/theme-section.tsx': ["theme?.name ?? 'Kettu'"],
   'src/renderer/src/features/marketplace/builtin.tsx': ['<h1>Kettu</h1>'],
-  'src/renderer/src/features/marketplace/installed.tsx': ["matchesText(['Kettu']"],
   'src/renderer/src/features/marketplace/published-keys.ts': ["return 'Kettu'"],
   'src/renderer/src/features/session/entries/computer-setup-entry.tsx': ['label="Kettu"'],
   'src/renderer/src/features/updates/update-review.tsx': ['name="Kettu"'],
