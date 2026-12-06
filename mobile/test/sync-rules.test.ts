@@ -3,11 +3,18 @@
 // older pages it holds; the counted watches and the one shown list; and where a session's screen
 // stands on the stack.
 
-import { describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type { LinkState } from '@shared/remote/link'
 import { threadFromSnapshot, type ThreadEntry, type ThreadState } from '@shared/thread'
 import { classifyFailure, pickNext, retryAfter } from '../src/outboxPolicy'
-import { CHANGE_SEND_MS, keepsClientIds, newClientId, sendDeadline } from '../src/requestPolicy'
+import {
+  CHANGE_SEND_MS,
+  keepsClientIds,
+  newClientId,
+  READ_SEND_MS,
+  sendDeadline,
+} from '../src/requestPolicy'
+import { MaybeSent, requestOnce } from '../src/sendOnce'
 import { SessionViews, type ViewsLink } from '../src/sessionViews'
 import { stackPlan } from '../src/sessionStack'
 import { keepOlderPages } from '../src/threadMerge'
@@ -51,14 +58,15 @@ describe('the outbox', () => {
 })
 
 describe('requests', () => {
-  it('gives changes a send deadline and lets reads wait', () => {
+  it('gives changes a send deadline, and reads a longer one', () => {
     expect(sendDeadline('sessions.archive')).toBe(CHANGE_SEND_MS)
     expect(sendDeadline('permissions.respond')).toBe(CHANGE_SEND_MS)
     expect(sendDeadline('sessions.queue')).toBe(CHANGE_SEND_MS)
-    expect(sendDeadline('sessions.list')).toBeNull()
-    expect(sendDeadline('sessions.open')).toBeNull()
-    expect(sendDeadline('sessions.watch')).toBeNull()
-    expect(sendDeadline('git.status')).toBeNull()
+    expect(sendDeadline('sessions.list')).toBe(READ_SEND_MS)
+    expect(sendDeadline('sessions.open')).toBe(READ_SEND_MS)
+    expect(sendDeadline('sessions.watch')).toBe(READ_SEND_MS)
+    expect(sendDeadline('git.status')).toBe(READ_SEND_MS)
+    expect(READ_SEND_MS).toBeGreaterThan(CHANGE_SEND_MS)
   })
 
   it('names client ids apart and reads whether the computer keeps them', () => {
@@ -220,5 +228,86 @@ describe('opening a session', () => {
     expect(stackPlan(root(stack([null, 'a', 'search'])), 'a')).toEqual({ kind: 'back', count: 1 })
     expect(stackPlan(root(stack([null, 'a'])), 'a')).toEqual({ kind: 'front' })
     expect(stackPlan(root(stack([null])), 'a')).toEqual({ kind: 'push' })
+  })
+})
+
+describe('a send asked again after a lost answer', () => {
+  beforeEach(() => vi.useFakeTimers())
+  afterEach(() => vi.useRealTimers())
+
+  const LOST = { code: 'host_restarted', message: 'The connection to the host ended' }
+  const connected = (session: number, features = ['client-ids']): LinkState =>
+    ({ kind: 'connected', session, welcome: { features } }) as unknown as LinkState
+
+  /** A link the test moves between states, whose requests it answers in turn. */
+  function fakeLink(first: LinkState) {
+    const listeners = new Set<(state: LinkState) => void>()
+    const asked: {
+      params: unknown
+      resolve: (v: unknown) => void
+      reject: (e: unknown) => void
+    }[] = []
+    const link = {
+      state: first,
+      onState(listener: (state: LinkState) => void) {
+        listeners.add(listener)
+        listener(link.state)
+        return () => void listeners.delete(listener)
+      },
+      request(_method: string, params: unknown) {
+        return new Promise((resolve, reject) => asked.push({ params, resolve, reject }))
+      },
+      set(state: LinkState) {
+        link.state = state
+        for (const listener of [...listeners]) listener(state)
+      },
+    }
+    return { link, asked }
+  }
+
+  it('waits for a later host session, never resending on the connection that lost it', async () => {
+    const { link, asked } = fakeLink(connected(1))
+    const result = requestOnce<string>(link, 'sessions.queue', { sessionId: 's' })
+    // The answer is lost while the link still says it is connected on the same session.
+    asked[0]!.reject(LOST)
+    await vi.advanceTimersByTimeAsync(100)
+    expect(asked).toHaveLength(1)
+    link.set({ kind: 'reconnecting', reason: null, kept: false } as LinkState)
+    link.set(connected(2))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked).toHaveLength(2)
+    // Under the same id, which the computer runs once.
+    expect(asked[1]!.params).toEqual(asked[0]!.params)
+    asked[1]!.resolve('done')
+    await expect(result).resolves.toBe('done')
+  })
+
+  it('resends at once when the link is on a later session already', async () => {
+    const { link, asked } = fakeLink(connected(1))
+    const result = requestOnce<string>(link, 'sessions.queue', { sessionId: 's' })
+    link.set(connected(2))
+    asked[0]!.reject(LOST)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(asked).toHaveLength(2)
+    asked[1]!.resolve('done')
+    await expect(result).resolves.toBe('done')
+  })
+
+  it('says it may have gone when the link is not back in time, or reaches an older computer', async () => {
+    const away = fakeLink(connected(1))
+    const late = requestOnce(away.link, 'sessions.queue', {})
+    late.catch(() => {})
+    away.asked[0]!.reject(LOST)
+    await vi.advanceTimersByTimeAsync(15_000)
+    await expect(late).rejects.toBeInstanceOf(MaybeSent)
+
+    const older = fakeLink(connected(1))
+    const twice = requestOnce(older.link, 'sessions.queue', {})
+    twice.catch(() => {})
+    older.asked[0]!.reject(LOST)
+    older.link.set(connected(2, []))
+    await vi.advanceTimersByTimeAsync(0)
+    await expect(twice).rejects.toBeInstanceOf(MaybeSent)
+    expect(older.asked).toHaveLength(1)
   })
 })
