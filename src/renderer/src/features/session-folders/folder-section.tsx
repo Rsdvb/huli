@@ -38,14 +38,12 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
-import { useEntry } from '@renderer/lib/features'
 import { GroupOrderItems } from '@renderer/features/sidebar/group-order-menu'
 import { GroupRenameHints } from '@renderer/features/sidebar/rename-hints'
 import { useRowGroup, type RowGroup } from '@renderer/features/sidebar/row-drag'
 import { RenameScope } from '@renderer/features/sidebar/rename-scope'
 import { limitRows, rowInSight, ROWS_SHOWN } from '@renderer/features/sidebar/row-limit'
 import { INDENT_PAD, SessionRow } from '@renderer/features/sidebar/session-row'
-import { RunGroupRow } from '@renderer/features/sidebar/run-group-row'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import {
@@ -253,13 +251,9 @@ function FolderGroup({
       [folder.sessionIds, roots],
     ),
   )
-  const fold = useEntry('sidebar.runGroup')
   // Huli: the user's own order once a row was dragged (shared/session-order.ts), else activity.
   const order = folderOrder(folder)
-  const rows = useMemo(
-    () => sidebarRows(nodes, [], byGroupOrder(order), fold),
-    [nodes, order, fold],
-  )
+  const rows = useMemo(() => sidebarRows(nodes, [], byGroupOrder(order)), [nodes, order])
   useRowGroup(
     useMemo(
       (): RowGroup => ({
@@ -270,11 +264,7 @@ function FolderGroup({
         folderId: folder.id,
         name: folder.name,
         rows: rows.map((row) => row.id),
-        sessions: new Map(
-          rows.flatMap((row) =>
-            row.kind === 'group' ? [[row.id, row.runs.map((run) => run.summary.id)]] : [],
-          ),
-        ),
+        sessions: new Map(),
         order,
         away: false,
         missing: false,
@@ -361,14 +351,6 @@ function FolderGroup({
               {limited.rows.map((row) =>
                 row.kind === 'session' ? (
                   <SessionRow key={row.id} node={row.node} tabStopId={tabStopId} indent />
-                ) : row.kind === 'group' ? (
-                  <RunGroupRow
-                    key={row.id}
-                    group={row.group}
-                    runs={row.runs}
-                    tabStopId={tabStopId}
-                    indent
-                  />
                 ) : null,
               )}
             </AnimatePresence>

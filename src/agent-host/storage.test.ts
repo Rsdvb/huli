@@ -508,30 +508,13 @@ describe('the host files', () => {
     })
   })
 
-  it("keeps a best-of-N run's group and drops one that does not read", () => {
-    const run: SessionRecord = {
-      ...session,
-      group: { id: 'g1', title: 'Fix the clock', size: 3, kept: 's2' },
-    }
+  it("keeps a retired best-of-N run's group as it was, and drops one that is no object", () => {
+    const run = { ...session, group: { id: 'g1', title: 'Fix the clock', size: 3, kept: '' } }
     expect(parseSessionsFile({ sessions: [run] })).toEqual({ version: 1, sessions: [run] })
-    const open = { ...session, group: { id: 'g1', title: 'Fix', size: 2, kept: '' } }
-    expect(parseSessionsFile({ sessions: [open] })).toEqual({
+    expect(parseSessionsFile({ sessions: [{ ...session, group: 'g1' }] })).toEqual({
       version: 1,
-      sessions: [{ ...session, group: { id: 'g1', title: 'Fix', size: 2 } }],
+      sessions: [session],
     })
-    for (const group of [
-      'g1',
-      { id: '', title: 'x', size: 2 },
-      { id: 'g1', title: 7, size: 2 },
-      { id: 'g1', title: 'x', size: 0 },
-      { id: 'g1', title: 'x', size: 2.5 },
-      { id: 'g1', title: 'x'.repeat(501), size: 2 },
-    ]) {
-      expect(parseSessionsFile({ sessions: [{ ...session, group }] })).toEqual({
-        version: 1,
-        sessions: [session],
-      })
-    }
   })
 
   it("keeps a session's linked issue, and its retired pull request automation as it was", () => {
@@ -1118,7 +1101,7 @@ describe('the host files', () => {
     }
   })
 
-  it("keeps a manager session's field and a worker's, and drops what does not read", () => {
+  it("keeps a retired manager session's field and a worker's as they were", () => {
     const manager = {
       autoReview: true,
       approvals: 'low',
@@ -1154,19 +1137,16 @@ describe('the host files', () => {
     expect(parseSessionsFile({ sessions: both })).toEqual({ version: 1, sessions: both })
     const off = { ...session, managerOff: true }
     expect(parseSessionsFile({ sessions: [off] })).toEqual({ version: 1, sessions: [off] })
-    for (const bad of [
-      { manager: 'x' },
-      { manager: {} },
-      { worker: { ...worker, role: 'boss' } },
-    ]) {
-      expect(parseSessionsFile({ sessions: [{ ...session, ...bad }] })).toEqual({
-        version: 1,
-        sessions: [session],
-      })
-    }
+    // Nothing reads them any more, so whatever object a Kite wrote stays as it was.
+    const odd = { ...session, manager: {}, worker: { ...worker, role: 'boss' } }
+    expect(parseSessionsFile({ sessions: [odd] })).toEqual({ version: 1, sessions: [odd] })
+    expect(parseSessionsFile({ sessions: [{ ...session, manager: 'x' }] })).toEqual({
+      version: 1,
+      sessions: [session],
+    })
   })
 
-  it("keeps a project's own manager roster, dropping entries that do not read", () => {
+  it("keeps a project's retired manager roster as it was", () => {
     const project = { path: '/repo', name: 'repo', addedAt: 1, lastOpenedAt: 2 }
     const writer = {
       id: 'w-0a1b2c3d',
@@ -1185,13 +1165,10 @@ describe('the host files', () => {
       version: 1,
       projects: [{ ...project, manager }],
     })
-    expect(
-      parseProjectsFile({
-        projects: [{ ...project, manager: { workers: [writer, { id: 1 }], reviewerId: 'gone' } }],
-      }),
-    ).toEqual({
+    const odd = { workers: [writer, { id: 1 }], reviewerId: 'gone' }
+    expect(parseProjectsFile({ projects: [{ ...project, manager: odd }] })).toEqual({
       version: 1,
-      projects: [{ ...project, manager: { workers: [writer], reviewerId: null } }],
+      projects: [{ ...project, manager: odd }],
     })
     expect(parseProjectsFile({ projects: [{ ...project, manager: 3 }] })).toEqual({
       version: 1,

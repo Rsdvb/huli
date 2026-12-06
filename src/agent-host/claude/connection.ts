@@ -168,9 +168,6 @@ import type {
 /** Claude Code's tools that move a session into another worktree mid-session. */
 export const WORKTREE_TOOLS = ['EnterWorktree', 'ExitWorktree'] as const
 
-/** Huli: the tools a manager or a read-only worker never gets: Claude Code's file writers. */
-export const READ_ONLY_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'] as const
-
 export type LoadSdk = (entry: string) => Promise<ClaudeSdk>
 
 const CONFIG_DIR = 'CLAUDE_CONFIG_DIR'
@@ -1503,12 +1500,7 @@ export class ClaudeConnection implements AgentConnection {
       ...(allowedTools.length > 0 && !bare ? { allowedTools } : {}),
       // Kettu keeps a session in its folder: the panels, the diffs and the permission scope follow
       // that folder, and a worktree is Kettu's to make.
-      // Huli: a session manager mode holds to reading never sees the tools that write files.
-      ...(bare
-        ? {}
-        : {
-            disallowedTools: [...WORKTREE_TOOLS, ...(options.readOnly ? READ_ONLY_TOOLS : [])],
-          }),
+      ...(bare ? {} : { disallowedTools: [...WORKTREE_TOOLS] }),
       permissionMode: mode,
       allowDangerouslySkipPermissions: allowBypass,
       canUseTool: (name, toolInput, permission) =>

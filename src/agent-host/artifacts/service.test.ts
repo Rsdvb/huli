@@ -100,13 +100,6 @@ describe('the servers a session attaches with', () => {
       'start_session',
       'read_session_history',
       'send_message',
-      // Huli: manager mode's own tools, which check what each may do themselves.
-      'list_workers',
-      'start_worker',
-      'get_worker',
-      'stop_worker',
-      'answer_worker_request',
-      'report_work',
       'stop_session',
       'list_workflows',
       'suggest_workflow',
@@ -428,13 +421,12 @@ describe('the Marketplace tools', () => {
 })
 
 describe('the feature switches of Settings > Features', () => {
-  /** A service whose session is a manager or a worker, with the secrets, theme and Routine tools. */
-  async function switched(features: { current: Record<string, boolean> }, role: string) {
+  /** A service with the secrets, theme and Routine tools. */
+  async function switched(features: { current: Record<string, boolean> }) {
     const deps = {
       log: () => {},
       plan: {},
       sessions: {},
-      manager: () => ({ roleOf: () => role }),
       secrets: { call: () => Promise.reject(new Error('not in this test')) },
       theme: { call: () => Promise.reject(new Error('not in this test')) },
       webReader: { read: () => Promise.reject(new Error('not in this test')) },
@@ -454,20 +446,17 @@ describe('the feature switches of Settings > Features', () => {
   const allOn = (): Record<string, boolean> =>
     Object.fromEntries(FEATURE_IDS.map((id) => [id, true]))
 
-  /** Each feature's tools, as a session of its role lists them with everything on. */
-  async function toolsOf(feature: FeatureDef, role: string): Promise<string[]> {
+  /** Each feature's tools, as a session lists them with everything on. */
+  async function toolsOf(feature: FeatureDef): Promise<string[]> {
     const on = { current: allOn() }
-    const all = await listed(await switched(on, role))
+    const all = await listed(await switched(on))
     const off = { current: { ...allOn(), [feature.id]: false } }
-    const without = new Set(await listed(await switched(off, role)))
+    const without = new Set(await listed(await switched(off)))
     return all.filter((name) => !without.has(name))
   }
 
   it('offer every tool the registry names while its feature is on', async () => {
-    const all = new Set([
-      ...(await listed(await switched({ current: allOn() }, 'manager'))),
-      ...(await listed(await switched({ current: allOn() }, 'worker'))),
-    ])
+    const all = new Set(await listed(await switched({ current: allOn() })))
     for (const feature of FEATURES as readonly FeatureDef[]) {
       for (const name of feature.tools ?? []) expect(all, `${feature.id}: ${name}`).toContain(name)
     }
@@ -476,45 +465,32 @@ describe('the feature switches of Settings > Features', () => {
   it("neither list nor answer a feature's tools while it is off, and offer them again once on", async () => {
     const expected: Record<string, string[]> = {
       board: ['set_board_status'],
-      manager: [
-        'list_workers',
-        'start_worker',
-        'get_worker',
-        'stop_worker',
-        'answer_worker_request',
-      ],
       secrets: ['request_secrets'],
       agentTheme: ['read_theme', 'set_theme_colors'],
       webReader: ['read_web_page'],
     }
     for (const [id, names] of Object.entries(expected)) {
       const feature = (FEATURES as readonly FeatureDef[]).find((each) => each.id === id)!
-      expect((await toolsOf(feature, 'manager')).sort(), id).toEqual([...names].sort())
+      expect((await toolsOf(feature)).sort(), id).toEqual([...names].sort())
     }
     const devices = (FEATURES as readonly FeatureDef[]).find((each) => each.id === 'devices')!
-    const deviceTools = await toolsOf(devices, 'manager')
+    const deviceTools = await toolsOf(devices)
     expect(deviceTools.length).toBeGreaterThan(10)
     expect(deviceTools.every((name) => name.startsWith('device_'))).toBe(true)
 
-    const features = { current: { manager: false, board: false } as Record<string, boolean> }
-    const service = await switched(features, 'worker')
-    const off = await listed(service)
-    expect(off).not.toContain('report_work')
-    expect(off).not.toContain('set_board_status')
-    for (const name of ['report_work', 'set_board_status']) {
-      const answer = await call(service, name, {})
-      expect(answer.error?.message).toContain('turned its feature off')
-    }
+    const features = { current: { board: false } as Record<string, boolean> }
+    const service = await switched(features)
+    expect(await listed(service)).not.toContain('set_board_status')
+    const answer = await call(service, 'set_board_status', {})
+    expect(answer.error?.message).toContain('turned its feature off')
     features.current = {}
-    const on = await listed(service)
-    expect(on).toContain('report_work')
-    expect(on).toContain('set_board_status')
+    expect(await listed(service)).toContain('set_board_status')
   })
 
   // Huli: background web reading downloads a program, so it waits for the user's own yes.
   it('keep a feature that starts off unlisted and unanswered until the user turns it on', async () => {
     const features = { current: {} as Record<string, boolean> }
-    const service = await switched(features, 'worker')
+    const service = await switched(features)
     expect(await listed(service)).not.toContain('read_web_page')
     const answer = await call(service, 'read_web_page', { url: 'https://example.com/' })
     expect(answer.error?.message).toContain('turned its feature off')
@@ -524,14 +500,8 @@ describe('the feature switches of Settings > Features', () => {
     expect(await listed(service)).toContain('read_web_page')
   })
 
-  it('keep start_session for a manager while manager mode is off', async () => {
-    const service = await switched({ current: { manager: false } }, 'manager')
-    expect(await listed(service)).toContain('start_session')
-    expect(await listed(await switched({ current: {} }, 'manager'))).not.toContain('start_session')
-  })
-
   it("tell agents nothing of a feature that is off in the service's instructions", async () => {
-    const service = await switched({ current: { board: false, devices: false } }, 'manager')
+    const service = await switched({ current: { board: false, devices: false } })
     const { instructions } = await rpc<{ instructions?: string }>(service, 'initialize', INITIALIZE)
     expect(instructions).not.toContain('set_board_status')
     expect(instructions).not.toContain('device_')

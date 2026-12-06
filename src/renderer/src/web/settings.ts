@@ -40,7 +40,7 @@ export interface SettingsLink {
 
 type Section = Exclude<
   keyof SettingsFile,
-  'version' | 'agentRegistrationVersion' | 'remoteDirectVersion'
+  'version' | 'agentRegistrationVersion' | 'remoteDirectVersion' | 'manager'
 >
 
 /** The keys this browser keeps, by section: every key the host does not take. */
@@ -49,7 +49,8 @@ const CLIENT_KEYS: Partial<Record<Section, readonly string[]>> = Object.fromEntr
     if (
       section === 'version' ||
       section === 'agentRegistrationVersion' ||
-      section === 'remoteDirectVersion'
+      section === 'remoteDirectVersion' ||
+      section === 'manager'
     ) {
       return []
     }

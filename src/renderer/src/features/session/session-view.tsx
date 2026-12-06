@@ -14,7 +14,6 @@ import { isActivelyRunning, type SessionSummary } from '@shared/agent-host'
 import { isBotWorkSession } from '@shared/bots'
 import type { AgentId } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
-import { useEntry } from '@renderer/lib/features'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
 import { useToastFloor } from '@renderer/components/ui/toast'
 import { ProjectPathContext } from '@renderer/features/files/file-refs'
@@ -73,7 +72,6 @@ import { ExtensionStatusBar, ExtensionWidgets } from './extension-ui'
 import { InterruptedRow } from './interrupted-row'
 import { preloadRenderers, useRenderersReady } from './markdown/preload'
 import { LinkSessionContext } from './open-link'
-import { ManagerStrip } from '@renderer/features/manager/manager-strip'
 import { SessionHeader } from './session-header'
 import { AccountMovedRow, ActionErrorRow, AgentGoneRow, FailedRow } from './session-state-row'
 import { ComposerTray } from './composer-tray'
@@ -144,7 +142,6 @@ function SessionBody({
   awayBar?: ReactNode
   lockedBar?: ReactNode
 }) {
-  const managerStrip = useEntry('composer.managerStrip')
   const { t } = useTranslation(['session', 'common', 'control'])
   const sessionId = summary.id
   const replicaStatus = useThreadsStore((s) => s.replicas[sessionId]?.status ?? 'loading')
@@ -769,9 +766,6 @@ function SessionBody({
                     enabled={!!session && !archived && !away}
                   />
                   <div className="flex flex-col">
-                    {summary.manager && !archived && managerStrip && (
-                      <ManagerStrip sessionId={sessionId} />
-                    )}
                     {away ? (
                       (awayBar ?? (session && <HostAway host={away} inline />))
                     ) : lockedBar ? (

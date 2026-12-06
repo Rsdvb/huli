@@ -185,8 +185,6 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
           h.setWebhookSecrets(message.webhookSecrets)
         })
         break
-      case 'host:chat-bridge':
-        withHost((h) => h.setChatBridge(message.config))
         break
       case 'host:ssh-vault':
         withHost((h) => h.setSshVault(message.vault))

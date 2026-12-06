@@ -7,7 +7,6 @@ import { ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { useEntry } from '@renderer/lib/features'
 import { Glyph } from '@renderer/features/shell/glyph'
 import {
   byParked,
@@ -27,7 +26,6 @@ import { SETTLED_GROUP, SNOOZED_GROUP, showAllRows, useViewStore } from '@render
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
 import { limitRows, rowInSight, ROWS_SHOWN } from './row-limit'
-import { RunGroupRow } from './run-group-row'
 import { SessionRow } from './session-row'
 
 const KEY: Record<ParkedKind, string> = { snoozed: SNOOZED_GROUP, settled: SETTLED_GROUP }
@@ -86,8 +84,7 @@ export function ParkedGroup({
       [summaries, kind, hosts, projects],
     ),
   )
-  const fold = useEntry('sidebar.runGroup')
-  const rows = useMemo(() => sidebarRows(tree, [], byParked(kind), fold), [tree, kind, fold])
+  const rows = useMemo(() => sidebarRows(tree, [], byParked(kind)), [tree, kind])
   if (rows.length === 0) return null
   const limited = limitRows(rows, allShown, (row) => rowInSight(row, shownId))
   const tabStopId = stop?.kind === 'session' ? stop.id : null
@@ -123,13 +120,6 @@ export function ParkedGroup({
                     node={row.node}
                     tabStopId={tabStopId}
                     showHost={!!hosts}
-                  />
-                ) : row.kind === 'group' ? (
-                  <RunGroupRow
-                    key={row.id}
-                    group={row.group}
-                    runs={row.runs}
-                    tabStopId={tabStopId}
                   />
                 ) : null,
               )}

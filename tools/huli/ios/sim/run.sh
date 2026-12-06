@@ -53,9 +53,6 @@ started=$(date +%s)
 node "$KETTU_FAKE_AGENT" < /dev/null > /dev/null 2>&1 || true
 echo "fake agent warm-up: $(($(date +%s) - started)) s"
 mkdir -p "$KETTU_DAEMON_DATA"
-# Huli: a manager-mode roster of the fake agent, for the manager flow, in a fresh data folder.
-[ -f "$KETTU_DAEMON_DATA/settings.json" ] ||
-  node tools/huli/ios/sim/seed-manager.mjs "$KETTU_DAEMON_DATA/settings.json"
 # Huli: a project whose sessions keep the user's own order, for the session order flow alone.
 if [[ "${FLOWS:-}" == *session-order* ]]; then
   node tools/huli/ios/sim/seed-order.mjs "$KETTU_DAEMON_DATA" "$OUT/order-project"

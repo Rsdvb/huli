@@ -28,14 +28,6 @@ import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
 import { isBotRequestSourceKind, type BotSessionRef } from '@shared/bots'
 import { isGithubEvent } from '@shared/github-flow'
 import type { Platform } from '@shared/platform'
-import {
-  readProjectManager,
-  readStoredManager,
-  readStoredWorker,
-  type ProjectManagerSettings,
-  type StoredManager,
-  type StoredWorker,
-} from '@shared/manager'
 import { isProfileId } from '@shared/provider-profiles'
 import { isBoardStatus, type SessionBoard } from '@shared/session-board'
 import { seenMarkOf, type SeenMark } from '@shared/recap'
@@ -451,7 +443,7 @@ export interface ProjectRecord {
   sessionOrder?: string[]
   worktree?: Partial<ProjectWorktreeSettings> // only what differs from the defaults
   autoApprove?: AutoApprove // Huli: absent keeps the settings' default
-  manager?: ProjectManagerSettings // Huli: its own manager-mode roster and choices
+  manager?: Retired // Huli: retired manager mode's roster of the project, kept as it was read
   sandbox?: SandboxChoice // Huli: the sandbox its sessions start in; absent keeps the default
   // Huli: further folders its sessions work in, absolute and resolved, each once, never `path`;
   // a session may also start in one of them. Absent for none.
@@ -606,8 +598,8 @@ export interface SessionRecord {
   limitPause?: LimitPause
   /** Huli: the user's own choice of going on after a plan limit; absent follows the settings. */
   autoResume?: boolean
-  /** Huli: a run of a best-of-N group, which every run of it names alike. */
-  group?: StoredGroup
+  /** Huli: retired (a best-of-N run's group, from before best of N went); kept as it was read. */
+  group?: Retired
   /** Huli: the GitHub issue it was started for, by its canonical URL. */
   issue?: string
   /** Huli: retired (GitHub pull request automation, now Kettu's autofix); kept as it was read. */
@@ -619,11 +611,11 @@ export interface SessionRecord {
    * no live session took them meanwhile; only a live session's block holds them.
    */
   ports?: PortBlock
-  /** Huli: a manager session (总管模式): its choices, the task's counters, its loops. */
-  manager?: StoredManager
-  /** Huli: a worker a manager session started from its roster. */
-  worker?: StoredWorker
-  /** Huli: manager mode was switched off; the next prompt tells its agent so. */
+  /** Huli: retired manager mode's state of a manager session, kept as it was read. */
+  manager?: Retired
+  /** Huli: retired manager mode's state of a worker session, kept as it was read. */
+  worker?: Retired
+  /** Huli: retired manager mode's mark that it was switched off, kept as it was read. */
   managerOff?: true
   /** Huli: moved to another computer, where it goes on; this one stays as it was left. */
   movedTo?: MovedTo
@@ -709,15 +701,6 @@ export interface RewoundRecord {
   carry?: PendingCarry
   /** How the last turn set aside ended, which Put back restores. */
   lastTurn?: LastTurn
-}
-
-/** A best-of-N run's group, as each of its runs' records keeps it. */
-export interface StoredGroup {
-  id: string
-  title: string
-  size: number
-  /** The run the user kept, by session id. */
-  kept?: string
 }
 
 /** The values of the last request a session made outside Kettu, as its agent recorded them. */
@@ -1164,7 +1147,7 @@ export function parseProjectsFile(
       ...sessionSortOf('sessionSort', 'sessionOrder', item.sessionSort, item.sessionOrder),
       ...projectWorktreeOf(item.worktree),
       ...(isAutoApprove(item.autoApprove) ? { autoApprove: item.autoApprove } : {}),
-      ...projectManagerOf(item.manager),
+      ...retired('manager', item.manager),
       ...sandboxField(item.sandbox),
       ...projectFoldersOf(item.folders, item.path, platform),
       ...ignoredRepositoriesOf(item.ignoreRepositories),
@@ -1729,8 +1712,6 @@ function agentWorktreeOf(value: unknown): { agentWorktree?: SessionRecord['agent
   }
 }
 
-const MAX_GROUP_TITLE = 500
-
 /** Huli: a session's board column; one that does not read is dropped, which puts it in progress. */
 function boardOf(value: unknown): { board?: SessionBoard } {
   if (!isRecord(value) || !isBoardStatus(value.status) || !isTime(value.at)) return {}
@@ -1793,48 +1774,6 @@ function portsOf(value: unknown): { ports?: PortBlock } {
     return {}
   }
   return { ports: { first, count } }
-}
-
-/** Huli: a manager field that does not read is dropped, and the session is an ordinary one. */
-function managerOf(value: unknown, now: number): { manager?: StoredManager } {
-  const manager = readStoredManager(value, now)
-  return manager ? { manager } : {}
-}
-
-function workerOf(value: unknown): { worker?: StoredWorker } {
-  const worker = readStoredWorker(value)
-  return worker ? { worker } : {}
-}
-
-function projectManagerOf(value: unknown): { manager?: ProjectManagerSettings } {
-  const manager = readProjectManager(value)
-  return manager ? { manager } : {}
-}
-
-/** A run's group; one that does not read is dropped, and the run is then a session on its own. */
-function groupOf(value: unknown): { group?: StoredGroup } {
-  if (
-    !isRecord(value) ||
-    !isString(value.id) ||
-    value.id === '' ||
-    value.id.length > 100 ||
-    !isString(value.title) ||
-    value.title.length > MAX_GROUP_TITLE ||
-    typeof value.size !== 'number' ||
-    !Number.isInteger(value.size) ||
-    value.size < 1 ||
-    value.size > 16
-  ) {
-    return {}
-  }
-  return {
-    group: {
-      id: value.id,
-      title: value.title,
-      size: value.size,
-      ...(isString(value.kept) && value.kept !== '' ? { kept: value.kept } : {}),
-    },
-  }
 }
 
 /** Huli: how far a session was seen; a mark that does not read is dropped, as if none was. */
@@ -1997,13 +1936,13 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(item.instructionsAhead === true ? { instructionsAhead: true as const } : {}),
       ...limitPauseField(item.limitPause),
       ...(typeof item.autoResume === 'boolean' ? { autoResume: item.autoResume } : {}),
-      ...groupOf(item.group),
+      ...retired('group', item.group),
       ...(isString(item.issue) && GITHUB_ISSUE_URL.test(item.issue) ? { issue: item.issue } : {}),
       ...retired('prFlow', item.prFlow),
       ...boardOf(item.board),
       ...portsOf(item.ports),
-      ...managerOf(item.manager, item.updatedAt),
-      ...workerOf(item.worker),
+      ...retired('manager', item.manager),
+      ...retired('worker', item.worker),
       ...(item.managerOff === true ? { managerOff: true as const } : {}),
       ...movedToOf(item.movedTo),
       ...tidyOf(item.tidy),

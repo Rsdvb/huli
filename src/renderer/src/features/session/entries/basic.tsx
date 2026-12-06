@@ -63,7 +63,6 @@ import { UserActions } from './message-actions'
 import { ReplyRunChip } from './reply-run-chip'
 import { GenUiActionRow } from '../genui/genui-action-row'
 import { SentCommandNote } from './sent-command'
-import { DigestCard } from '@renderer/features/manager/digest-card'
 import { HandoffResultCard } from './handoff-cards'
 import {
   FromBotCard,
@@ -120,10 +119,6 @@ export const UserEntry = memo(function UserEntry({
   }
   if (report) {
     return <ReportLine from={report} end={end} className={animation} />
-  }
-  // Huli: so is manager mode's report on its workers.
-  if (entry.from?.digest) {
-    return <DigestCard from={entry.from} content={entry.content} className={animation} />
   }
   // Kettu's own nudge to the agent, such as a work session's request or a resume, is an event.
   if (entry.from?.event) {

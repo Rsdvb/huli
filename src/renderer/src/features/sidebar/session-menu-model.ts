@@ -19,7 +19,6 @@ export type SessionMenuItem =
   | 'menuOptions'
   | 'autoResume'
   | 'board'
-  | 'manager'
   | 'fork'
   | 'forkSame'
   | 'handoff'
@@ -232,14 +231,7 @@ export function sessionMenuGroups(
     summary.archivedAt === null &&
     entryShown('sessionMenu.board')
   const own: SessionMenuItem[] =
-    summary.origin === 'user'
-      ? [
-          ...(onBoard ? (['board'] as const) : []),
-          // Huli: manager mode, for a session the user started.
-          ...(topLevel && entryShown('sessionMenu.manager') ? (['manager'] as const) : []),
-          'autoResume',
-        ]
-      : []
+    summary.origin === 'user' ? [...(onBoard ? (['board'] as const) : []), 'autoResume'] : []
   // Huli: 稍后提醒, 收起 and 永不收起, for a session of the user's own in the list (会话整理).
   const tidy: SessionMenuItem[] =
     topLevel &&

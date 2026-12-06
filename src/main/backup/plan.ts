@@ -9,8 +9,9 @@
 //   without a keyring they are plain text; a restore keeps the ones in place, so pairings and the
 //   sign-in carry on.
 // - `market-keys.json`, `published-artifacts.json` and `chat-bridge.json`: the Marketplace
-//   servers' keys, the sharing token and the chat bots' credentials, encrypted the same way;
-//   they are entered again after a loss.
+//   servers' keys, the sharing token and the retired chat bridges' credentials, which an older Kite
+//   kept and this one leaves on disk unread, encrypted the same way; they are entered again after a
+//   loss.
 // - `agent-network/`: the proxy subscriptions' addresses and nodes, which hold the provider's
 //   tokens and passwords in plain text; the subscriptions are added again after a loss.
 // - What is rebuilt or fetched again: the search index, thumbnails, the Marketplace's catalogs and

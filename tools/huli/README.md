@@ -249,7 +249,7 @@ which keeps the user's order from then on; a row dropped on a project of another
   The picked rows move together, in their order. Groups never dragged keep their order as before.
 - Stored on the host (`src/shared/session-order.ts`): a project's `sessionOrder` in
   `state/projects.json` (No project's as `noProjectSessionOrder`), the row ids in the order shown
-  (sessions, best-of-N groups, tasks), at most `MAX_ORDERED_ROWS` ids of `ORDER_ID_CHARS`; a folder's
+  (sessions and tasks; an older Kite also kept best-of-N groups), at most `MAX_ORDERED_ROWS` ids of `ORDER_ID_CHARS`; a folder's
   is `manual` in `state/session-folders.json` with its `sessionIds` in order. No thread database
   migration. `projects.orderSessions` and `folders.order` (null back to activity) are validated in
   `validate.ts` and `session-folders.ts`; `Project.sessionOrder` and `NoProject.sessionOrder` are
@@ -267,7 +267,7 @@ which keeps the user's order from then on; a row dropped on a project of another
   motion drops the slide. A drop saves the order at once on the host and in the window. Over the
   sidebar the split takes no drop.
 - Onto another project: its header and rows show as a target only where a move can go (another
-  project, its computer online, the session idle, top-level, not a manager's or a worker's, sent,
+  project, its computer online, the session idle, top-level, sent,
   not moved, and the window the desktop app's); elsewhere a drop says why. On another computer
   the dialog previews that computer at once and says when its project for the repository is
   another than the one dropped on; on the same computer it moves the session into that project
@@ -286,126 +286,62 @@ Hooks into upstream files: `src/shared/agent-host.ts`, `host-request-limits.ts`,
 `features/split/session-drag{,-model}.tsx` (the sidebar's drop, the chip's count) and
 `styles/affect.css`.
 
-### Best of N (同时交给几个 Agent)
+### Retired features (2026-12-07 consolidation)
 
-One message runs on 2 to 4 agents or models at once, after Cursor's `/best-of-n`. Each run is an
-ordinary session in a new worktree cut from the branch New session shows (the worktree's copy
-and setup command run as for any worktree session), and its record names its group
-(`group: { id, title, size, kept? }`, which every run carries alike), so no store of its own
-exists: the session list, its events and the phone get the groups for free.
+The owner asked for fewer, clearer features ("好多我也没用上 改合并合并"); the plan is
+`产品优化\合并方案.md` in the owner's folder. These Kite features went, each for the upstream or
+Kite feature that covers it, and none of their user data was deleted:
 
-- `src/shared/run-groups.ts`: the group reference, `RunChanges`, `runPhase` (working,
-  waiting, done, failed) shared by the desktop and the phone.
-- `src/agent-host/groups/`: `groups.start` (the runs at once, each with its own copy of the
-  prompt's attachments, whose records a sent message releases; worktrees are made one at a time
-  per project so their names stay distinct), `groups.changes` and `groups.fileDiff` (a run against
-  its base commit, uncommitted and untracked files included, read only when asked), `groups.keep`
-  and `groups.discard`. Paired devices may call them all; the host checks everything.
-- Keep this merges the run's branch into the project's own checkout (`git merge --no-ff`, as a
-  task's parallel branches are merged), after committing what the run left uncommitted to that
-  branch. It is refused while the run works, once a run was kept, when that checkout is on no
-  branch, amid a merge or rebase, or has tracked changes; a merge that conflicts is aborted and
-  the run's commit taken back, so a refusal changes neither checkout.
-- Archiving the other runs (offered after a keep, and from the page's note) commits what each
-  left uncommitted to its branch, removes its worktree and archives it. Branches always stay, so
-  no run's work is lost; they are deleted by hand.
-- Desktop: the way-of-working menu's 同时交给几个 Agent and the runs' chips
-  (`features/session/new-session/runs-bar.tsx`, `run-starts.ts`, `stores/best-of-n.ts`), the
-  group page (`features/groups/`, a `group` page view), whose run cards read their changes again
-  on each git status event of their worktrees, and the sidebar's group row
-  (`features/sidebar/run-group-row.tsx`; `sidebarRows` folds two or more listed runs into it).
-- Phone: `mobile/src/homeList.ts` folds a group's runs into one row where its loudest run would
-  be (`components/BestOfRow.tsx`), opening to the runs' rows; a finished run's menu offers 保留这个.
-- The fake agent's `/write [file] [text]` makes a real edit, to compare runs with.
+| Gone                                                                                 | Use instead                                                     | What stays on disk, unread                                                                                                               |
+| ------------------------------------------------------------------------------------ | --------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| Undo this turn (`sessions.revert`, Codex `revertTurns`, desktop and phone buttons)   | Kettu's Edit from here, or Kite's Rewind to here on the message | nothing                                                                                                                                  |
+| GitHub merge when green and PR watch (`sessions.setPrFlow`, chips, menu items)       | Kettu's autofix in the session's GitHub area                    | a session record's `prFlow`                                                                                                              |
+| Chat apps (Feishu, DingTalk, WeCom, QQ, Telegram bridges; Settings › 聊天软件)       | Kettu's Bots with a channel plugin from the Marketplace         | `chat-bridge.json` (encrypted credentials, bound accounts); the backup still leaves it out                                               |
+| Best of N (`groups.*`, the group page and row, New session's 同时交给几个 Agent)     | separate worktree sessions, or a workflow                       | a run's `group` in its session record; its branch and worktree as they were                                                              |
+| Manager mode (`manager.*`, `projects.setManager`, the roster page, 工人 pane, strip) | Kettu's Bots (dispatch across computers) and workflows          | `manager` in `settings.json` (the roster), a project's `manager` in `state/projects.json`, a session's `manager`, `worker`, `managerOff` |
 
-### Manager mode (总管模式)
+- Kept verbatim: `src/agent-host/storage.ts` reads each such field as `Retired` (any object, as
+  written) and writes it back unchanged, so a rollback to an older Kite finds it; main keeps the
+  roster in `settings.json` the same way (`settings-schema.ts`), takes no patch of it and sends it
+  to no host. `storage.test.ts` and `settings.test.ts` check both.
+- Old threads still show what these features wrote: a manager's report reads as a message from
+  another session (`FromSession.digest` stays in the thread model), and a request the read-only
+  guard answered keeps its line.
+- A former manager session is an ordinary one: its agent may still be in its asking mode, which the
+  user can change. Its workers stay its sub-sessions.
+- Phones of an older Kite: `RETIRED_FEATURES` in `src/shared/features.ts` is always in the
+  `featuresOff` the remote host sends, so an installed phone hides the manager switch, the
+  manager banner and best-of-N rows instead of calling methods this host no longer has.
+- Removed with them: `src/agent-host/{chat-bridge,groups,manager}/`, `src/main/chat-bridge.ts`,
+  `src/shared/{chat-bridge,run-groups,manager}.ts`, `features/{groups,manager}/`, the settings
+  sections' files, `mobile/src/components/{BestOfRow,ManagerBanner}.tsx`,
+  `mobile/src/app/workers/[id].tsx`, the simulator's `95-manager` flow and its seed. The fake
+  agent's `fake:/manager-demo` scenario is left in `tools/fake-agent`, unused.
 
-One session is the manager: it never changes files, splits the user's task, dispatches each step
-to a worker from a roster (an agent, model, level, profile and persona), checks the reports and
-goes on, while the user talks only to it. T3 Code (MIT) was read for the idea, not copied: its
-issues with parents left unwoken and interjections that interrupted children shaped the wake.
+### GitHub flow (议题、GitHub 触发)
 
-- `src/shared/manager.ts`: the roster and its checks (`managerSettingsProblem`,
-  `readManagerSettings`, a project's own `ProjectManagerSettings` over the settings'), what records
-  and summaries carry, and the pure decisions: `canDispatch` (stopped, paused, turns or tokens
-  spent, slots, one writer per folder, a writer's folder kept through its review loop),
-  `reviewNext` (the loop's next step), `readOnlyDecision` (what a reading session runs, is
-  refused or asks), `managerMayAnswer`, `restartPlan`, digest merging. Settings key `manager`;
-  a project's choice in its record (`projects.setManager`, the windows' alone).
-- `src/agent-host/manager/hub.ts` holds the rest behind a port to the session manager: a worker
-  reports once it **settles** (no turn, nothing waiting, its queue empty or paused, no plan-limit
-  pause), not at each turn's end, so an interjection, a queued follow-up or a turn the agent
-  starts itself wakes the manager once, with what the user said quoted. `worker.owed` is saved
-  when a turn starts and cleared only after the digest is in the manager's saved queue; a digest
-  still waiting there takes newer reports (one wake for several workers), and the manager is
-  never steered or interrupted by one. After a restart, owed workers go on by themselves (or the
-  manager is told, by the setting), at most a manager's slots at once and once per 10 minutes.
-  The review loop is Kite's: a finished implementation goes to the default reviewer (in the
-  implementer's folder), changes go back, and the manager hears only of the end.
-- `report_work` is checked against its schema and refused with what to fix; a turn that ends
-  without it is reminded once, then read from its reply. `start_worker`, `list_workers`,
-  `get_worker`, `stop_worker` and `answer_worker_request` are listed for a manager alone (and
-  `start_session` is not); `answer_worker_request` answers only what Kite rates low now, when the
-  user chose 总管可以批低风险的.
-- Read-only: Claude Code loses `Edit`, `Write`, `MultiEdit` and `NotebookEdit`; every harness runs
-  in its asking mode (`readOnlyModeOf`), and the guard in `requestPermission` allows reads and
-  project checks and refuses changes with a reason the agent reads. A manager's own edit that
-  still gets through pauses it.
-- Desktop: Settings › 总管模式 (`features/settings/manager-*.ts*`), New session's chip
-  (`features/manager/new-session-chip.tsx`), the 工人 pane (`workers-pane.tsx`, lazily loaded),
-  the strip above the composer, the 汇报 card and the session menu's switch. Phone: the banner,
-  the 工人 screen with approvals (`mobile/src/app/workers/[id].tsx`) and New session's switch.
-- Sandboxes: a worker starts in its manager's sandbox, else its roster entry's, else the
-  project's or the default (`createWorker`). A container gets no Kite tools, so a contained
-  worker's last reply is its report (a reviewer's verdict from a `VERDICT:` line) and it is never
-  reminded of `report_work`; a manager cannot run in a container.
-- A manager, and a worker its manager still runs, refuse to move to another computer
-  (`moveFacts`). A worker paused at its plan limit keeps its slot and folder; a limit stop that
-  does not resume reports `limit`, not a failure. A worker's secret cards are answered in the 工人
-  pane and on the phone, never by the manager.
-- The fake agent's `fake:/manager-demo`, `/work` (`--ask`, `--secret`, `--fail-once`, `--read`)
-  and `/review` drive it end to end; simulator flow `95-manager` with a roster `seed-manager.mjs`
-  writes.
+After T3 Code's Issues page and JetBrains Air's triggers. Everything goes through the user's own
+`gh` (no auth of Kite's own) and only reads. Its merge when green and PR watch were retired for
+Kettu's autofix (see Retired features).
 
-### GitHub flow (议题、自动合并、盯 PR、GitHub 触发)
-
-After T3 Code's Issues page, Conductor, Claude desktop's merge when ready and JetBrains Air's
-triggers. Everything goes through the user's own `gh` (no auth of Kite's own) and only reads,
-except the merge.
-
-- `src/shared/github-flow.ts`: the inbox's issues, a session's linked issue and pull request
-  automation (`SessionPrFlow`), the routine events (`GithubEvent`) and a run's cause.
-- `src/agent-host/github-flow/gh-api.ts`: the `gh` calls and their mapping. REST reads go through
-  `gh api --include` with the last ETag in `If-None-Match`; gh exits 1 on a 304, which is read
-  from the status line. The merge is `gh pr merge <url> --squash|--merge|--rebase
---match-head-commit <oid>` (squash, else a merge commit, else rebase, as the repository
-  allows), run outside any checkout so gh touches no local branch.
-- `decide.ts` (pure, tested with recorded responses in `fixtures/`): merge only an open, not
-  draft pull request whose checks all passed, which GitHub calls mergeable and CLEAN (or
-  HAS_HOOKS), with no change requested and the session's agent idle; with no checks at all, two
-  reads must find the same head ready. The watch tells the agent once per head of failing checks
-  (names, links, `gh run view <run> --job <job> --log-failed`) and of a conflict (files from
-  `git merge-tree` in the session's folder), and once per review or comment by someone other
-  than the author; reviews and comments from before the watch began count as seen. Triggers:
-  issues and pull requests opened after the trigger was armed; checks, pushes and a branch
-  behind the default branch count from the first read on, each event once.
-- `flow.ts`: the reads. Only repositories that a session's automation or an enabled routine
-  trigger needs are read, one timer each, at most once a minute, at the git service's cadence
-  (60 s while checks run, else 5 min), three times slower while no window shows
+- `src/shared/github-flow.ts`: the inbox's issues, a session's linked issue, the routine events
+  (`GithubEvent`) and a run's cause. `src/agent-host/github-flow/gh-api.ts`: the `gh` calls and
+  their mapping; REST reads go through `gh api --include` with the last ETag in `If-None-Match`
+  (gh exits 1 on a 304, read from the status line). `decide.ts` (pure, tested): issues and pull
+  requests opened after the trigger was armed; checks, pushes and a branch behind the default
+  branch count from the first read on, each event once.
+- `flow.ts`: the reads. Only repositories that an enabled routine trigger needs are read, one
+  timer each, at most once a minute, at the git service's cadence (60 s while checks run, else 5 min), three times slower while no window shows
   (`host:windows-visible` from `watchWindowsShown` in `src/main/window.ts`), backing off after
   failures up to 30 min, and not at all while the computer sleeps. With nothing turned on there
   is no timer. The issue inbox is read when its page opens or on Refresh, never polled.
-- Sessions: `issue` and `prFlow` in the session record (`seen` keys, `ended`); `setPrFlow`
-  accepts only one of the session's pull requests. After a merge the session is archived, and its
-  worktree removed (its branch kept) unless it has uncommitted changes, commits the merge lacks,
-  or another session works in it; a note in the thread says what happened. Routine triggers'
-  cursors live in `state/github-flow.json`; a routine on an event keeps its schedule for older
-  clients, and a run on an event gets the event appended to its prompt.
-- Desktop: the project menu's 议题 opens `features/issues/issues-page.tsx`; the session menus'
-  检查通过后自动合并 and 盯着这个 PR, the top bar's issue and automation chips and the row's
-  issue badge (`features/git/flow-chips.tsx`, `flow-model.ts`); the routine page's trigger
-  (`features/routines/trigger-field.tsx`). Phone: the session's chips show the linked issue and
-  the automation's state; routines show their event.
+- Sessions: `issue` in the session record. Routine triggers' cursors live in
+  `state/github-flow.json`; a routine on an event keeps its schedule for older clients, and a run
+  on an event gets the event appended to its prompt.
+- Desktop: the project menu's 议题 opens `features/issues/issues-page.tsx`; the top bar's issue
+  chip and the row's issue badge (`features/git/flow-chips.tsx`); the routine page's trigger
+  (`features/routines/trigger-field.tsx`). Phone: the session's chips show the linked issue;
+  routines show their event.
 - Checking it without GitHub: a fake `gh.exe` (a C# launcher compiled with the .NET Framework's
   `csc.exe` that runs a Node script of recorded answers) first on the test copy's `PATH`, and a
   repository whose `origin` names a github.com repository nothing is pushed to.
@@ -447,7 +383,7 @@ task's steps and sub-sessions are not on it.
 ### Worktree ports (KITE_PORT)
 
 After Conductor's `$CONDUCTOR_PORT`: each session Kite makes a worktree for (New session's
-worktree, a best-of-N run, a fork into a worktree of its own) holds a block of 10 ports that no
+worktree, a fork into a worktree of its own) holds a block of 10 ports that no
 other live session holds, so the dev servers of parallel worktrees never collide. A sub-session
 and a fork into the same worktree share their parent's block; a workflow task's worktree gets
 none.
@@ -661,7 +597,7 @@ deterministic classifier, and the user may have the host answer low ones by itse
   its shell (Bash or PowerShell), MCP tools by server, Codex's command, `cwd`, network requests and
   sandbox grants; every other agent's request is read from its tool entry.
 - `sessions.ts` puts `risk: { level, reason }` on `PendingPermission` (cards, the phone, the
-  notification's line, the chat bridge) and, when the setting allows, answers `allow_once` itself:
+  notification's line) and, when the setting allows, answers `allow_once` itself:
   `permissionResult.by === 'risk'`, folded as work with 已自动批准 · 低风险, and counted on a folded
   run's line. Never a medium or high request (except, at the edits level, an edit inside the
   project outside agents', editors', hooks' and CI's settings), never in plan mode, never a
@@ -2768,7 +2704,7 @@ Only the user's own top-level sessions are snoozed or settled.
 Settings › 通用 › 会话 holds the rules (`tidy` in the settings, on by default): settle a session
 idle for 1, 3, 7 (default), 14 or 30 days, and one whose pull request merged (its branch's, else
 the latest it opened) after an hour of quiet, once per pull request. Pinned sessions, ones at work
-(a turn, a wait, a limit pause, PR automation, manager or worker sessions, background work) and
+(a turn, a wait, a limit pause, background work) and
 ones set to 永不收起 never settle by a rule; a parent older than the rules sends none, so nothing
 settles.
 
@@ -2920,72 +2856,14 @@ Measured in the test copy (fake agent, one session, 8 s of a turn): all 1536 ms 
 time, 542 ms of script, 299 layouts; conclusions only 559 ms, 264 ms, 21 layouts. Idle, 10 s:
 0 ms either way.
 
-### Chat apps (聊天软件)
-
-Settings › 聊天软件 lets the user drive the agents from a bot of their own in Feishu, DingTalk,
-WeCom, QQ or Telegram. Every bot connects out from this computer, so no public address is needed:
-
-| Platform | Mode                                                           | Buttons               | Files in / out |
-| -------- | -------------------------------------------------------------- | --------------------- | -------------- |
-| Feishu   | custom app, events and card callbacks over the long connection | card JSON 2.0 buttons | yes / yes      |
-| DingTalk | internal app's bot in Stream mode (bot message callback only)  | text commands         | yes / yes      |
-| WeCom    | AI bot (智能机器人) in API mode over the long connection       | button cards (≤ 6)    | yes / yes      |
-| QQ       | QQ open platform bot over the WebSocket gateway, C2C only      | text commands         | yes / no       |
-| Telegram | Bot API long polling (getUpdates), through Kite's own proxy    | inline keyboards      | yes / yes      |
-
-All of them speak the platforms' raw protocols; no SDK is added. Feishu's frames are the
-`pbbp2.Frame` protobuf of its official SDKs, coded by hand in `feishu-frame.ts`. Every request and
-connection goes the way Kite's own requests go (Advanced › Proxy, else the environment's proxy
-variables, else directly), through `node-proxy/download.ts`'s tunnel and the `ws` package the
-remote host already bundles.
-
-- Where: the agent host loads `src/agent-host/chat-bridge/` with `import()` only once a bridge is
-  on with its credentials; with none on, nothing of it runs or loads. Each bridge has its own port
-  into the host's `PortHub`, served as a paired device's (`chat-<platform>`), so every request it
-  makes takes the phone's validation and refusals, and what it sends or answers is marked as from
-  that app. It hears what needs the user from the same `host:attention` main's notifications get.
-- Credentials: main keeps them with the bound accounts in `chat-bridge.json`, encrypted by the
-  system like the Marketplace's keys (nothing is kept where the system cannot encrypt), read off
-  the start's path, and sends them whole to the agent host (`host:chat-bridge`). A window gets
-  `ChatBridgeView` alone: which credentials are set, a secret's last 4 characters, the accounts,
-  each connection's state and last error (`host:chat-bridge-status`). The values are log secrets in
-  the agent host. The backup leaves the file out.
-- Who: only bound accounts, and only in a one-to-one chat with the bot, get any answer; everyone
-  else, and every group, gets none. Binding: 绑定 makes a 6-digit code in main, good for 10 minutes
-  and for one account; the agent host reports it when an unbound account sends it
-  (`host:chat-bridge-bind`), main checks it is the code under way and keeps the account. Five wrong
-  codes use a binding up. Button presses are checked against the bound accounts too, and carry
-  only a random key the bridge maps to the request. New credentials of another bot drop the
-  accounts of the one before.
-- In the chat: `/list` (sessions that need you first), `/s 3`, plain text to the chosen session
-  (`sessions.queue`, `/now` steers with `sessions.sendNow`), `/new 2 1` then the first message
-  (`sessions.create`), `/stop`, `/y` `/n` `/2 note` for the request in front, answers to questions
-  (one at a time for an ask of several; secret ones are refused), plans with their options,
-  `/get 1` for the last turn's artifact as a file, `//` to send a slash command to the agent.
-  Pictures and files become attachments as the phone's do (`attachments.add`, 20 MB). A finished
-  turn's reply comes whole for a session the chat chose or wrote to in the last day, else as a
-  line; replies are cut to each platform's size, code blocks closed and reopened (`split.ts`).
-- Pace: each platform's published limits (`pacing.ts`), a 429 or its code waits as told,
-  reconnects back off from 1 s to 5 minutes; a timer runs only while a message waits or a
-  reconnect is due. Free Feishu and DingTalk organizations have a monthly API quota.
-- Files: `src/shared/chat-bridge.ts`, `src/main/chat-bridge.ts` (+ test), `src/agent-host/chat-bridge/`
-  (`service.ts`, `controller.ts`, `commands.ts`, `access.ts`, `split.ts`, `pacing.ts`, `net.ts`,
-  `lifeline.ts`, `markdown.ts`, `host-client.ts`, one file per platform, tests for the commands,
-  the allowlist and binding, splitting, Feishu's frames and WeCom's file decryption), and
-  `features/settings/chat-bridge-*.tsx`, `stores/chat-bridge.ts`, `chatBridge` in
-  `locales/*/{settings,host}.json`. Hooks: `host-control.ts`, `ipc.ts`, `preload/index.ts`,
-  `main/index.ts`, `main/agent-host.ts`, `main/ipc.ts`, `agent-host/host.ts`, `start.ts`,
-  `settings-catalog.ts`, `settings-page.tsx`, `web-sections.ts`, `use-search-entries.ts`. The daemon
-  has no chat bridges.
-
 ### Rewinding to a message (从这里重新编辑、回退到这里)
 
 Upstream Kettu's Edit from here (KettuAI/Kettu #2271) is the conversation half, taken whole:
 `sessions.rewind` (`{ sessionId, entryId, draft }` → `{ content }`) sets the turns from a message
 aside, gives the message back to the composer, and cuts the agent's own session there at the next
 send (Claude Code by a fork before the prompt, Codex by `thread/revert`); Put back
-(`sessions.putBack`) returns them until then. Huli's Undo this turn (`sessions.revert`, Codex's
-`revertTurns`) stays beside it. On it Huli adds:
+(`sessions.putBack`) returns them until then. Huli's Undo this turn, which stood beside it, is
+retired (see Retired features). On it Huli adds:
 
 - 回退到这里 (Rewind to here) beside 从这里重新编辑 under the message (`useEditFrom(…, 'rewind')`
   in `edit-from-here.tsx`): the message and its reply stay, `sessions.rewind` goes at the next
@@ -3054,12 +2932,9 @@ feature already loaded leaves memory at the next launch).
 | Feature (id)                           | Off, it stops                                                                                                                           |
 | -------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
 | 看板 (`board`)                         | the Overview's board view (now lazily loaded), the rows' column mark, the session menus' 看板 ›, `set_board_status`                     |
-| 总管模式 (`manager`)                   | Settings › 总管模式, New session's chip, the 工人 pane, the strip, the menu switch, the manager tools, restart recovery                 |
-| 同时交给几个 Agent (`bestOfN`)         | the way-of-working item, the group page and row (runs list one by one), `groups.*`                                                      |
 | 定时任务 (`routines`)                  | the sidebar row, its pages and palette entries, the schedule's timer, event runs and the webhook listener; windows and phones read none |
-| GitHub 自动化 (`github`)               | the issue inbox, auto-merge and PR watch, the GitHub chips, routine triggers; the flow reads nothing, so no timer                       |
+| GitHub 自动化 (`github`)               | the issue inbox, the issue chips, routine triggers; the flow reads nothing, so no timer                                                 |
 | 沙箱 (`sandbox`)                       | where a sandbox is chosen (Settings, project menu, New session); see below                                                              |
-| 聊天软件遥控 (`chatBridge`)            | Settings › 聊天软件; the agent host gets no bridge, so its code never loads and a running one disconnects                               |
 | Agent 同步 (`agentSync`)               | the Marketplace's Sync tab and `sync.*`                                                                                                 |
 | 端口转发 (`portForwarding`)            | the browser's and the host page's Ports, a remote localhost through a forward, the terminal watch; forwards stop                        |
 | 手机预览开发服务器 (`devPreview`)      | the phone's 开发服务器 entries; the remote host refuses `preview.open` and closes open previews                                         |
@@ -3081,7 +2956,7 @@ rather than repeating it, and so it does to Kettu's next-message suggestions (�
 browser, Git, the Marketplace (it holds the workflow library, the only page for installed MCP
 servers and skills and the Kettu MCP switch, and the code that hands agents Kite's own skills) and
 artifacts (Kite's MCP server is the artifacts service itself, and workflow steps hand in their
-documents, the chat bridge's `/get` and sharing are artifacts). A project's further folders stay
+documents and sharing are artifacts). A project's further folders stay
 too: they are the project's own data, which a session works in, with nothing running at rest.
 
 - One source of truth: `src/shared/features.ts` lists each feature with its id, its entry points
@@ -3212,7 +3087,7 @@ the host raises as the session's attention of kind `note` (`sessions.noteToUser`
 where a finished turn's notice goes: main's desktop notification (under Settings › 通知 › Agent
 主动通知, `notifications.agentNotes`, on by default and shown while the feature is), the phones'
 push (`choices.turnEnded`, the notification extension's `note` with the reply action of a
-finished turn), the chat bridges and the island, unless the session is muted (below).
+finished turn) and the island, unless the session is muted (below).
 
 The session's mute (静音通知, in the desktop's row and More menus and the phone's): the host keeps
 it with the session (`SessionRecord.muted`, `SessionSummary.muted`, absent from older hosts,
@@ -3472,8 +3347,8 @@ Where both had built the same thing, as the 2026-11-23 merge settled it:
 - Comments: Kettu's passage comments and Kite's diff and page notes are separate lists over the
   composer, and its Send sends both.
 - Maths: the app's rule (Kettu's single `$`, `\(` and `\[`) is the PDF export's too.
-- Edit from here is Kettu's; Kite's Undo (reverting the latest turn) stays beside it, and a refused
-  turn's Edit message uses it.
+- Edit from here is Kettu's, and a refused turn's Edit message uses it; Kite's Undo (reverting the
+  latest turn) was retired on 2026-12-07.
 - The notch island (macOS) never runs in a test copy (`KITE_TEST_WINDOW`).
 - `.github/ISSUE_TEMPLATE` leaves out Kettu's lines on earning points with a Kettu account.
 

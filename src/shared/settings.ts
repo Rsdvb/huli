@@ -5,7 +5,6 @@ import { AUTOFIX_MAX_FAILURES } from './autofix'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
 import type { IdleSessionsSettings } from './idle-release'
 import type { LanguageSetting, Locale } from './locale'
-import { DEFAULT_MANAGER_SETTINGS, type ManagerSettings } from './manager'
 import type { MarketServer, MarketSkill } from './marketplace'
 import { DEFAULT_FEATURES, type FeatureSettings } from './features'
 import {
@@ -371,8 +370,9 @@ export interface SettingsFile {
   // Huli: which permission requests the host allows once by itself, for a project that keeps the
   // default; a project may choose its own. Agents never change it.
   permissions: { autoApprove: AutoApprove }
-  // Huli: manager mode's roster, review loop, approvals and limits; a project may have its own.
-  manager: ManagerSettings
+  // Huli: retired manager mode's roster and choices, kept in the file as they were read so the
+  // user's roster is not lost; nothing reads or changes them.
+  manager?: Readonly<Record<string, unknown>>
   // Huli: the sandbox a session of a project that keeps the default starts in, and whether a
   // sandboxed session's edits inside its project need no asking. Agents never change it.
   sandbox: SandboxSettings
@@ -821,7 +821,6 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   backup: { enabled: true, time: '03:00', keep: 7, folder: null },
   keyboard: { shortcuts: {}, screenshot: null },
   permissions: { autoApprove: 'off' },
-  manager: DEFAULT_MANAGER_SETTINGS,
   sandbox: { ...DEFAULT_SANDBOX_SETTINGS },
   features: { ...DEFAULT_FEATURES },
 }
@@ -941,7 +940,6 @@ export interface SettingsPatch {
     preventSleep?: RemotePreventSleep
   }
   permissions?: Partial<SettingsFile['permissions']>
-  manager?: ManagerSettings // replaced whole
   sandbox?: Partial<SandboxSettings>
   features?: Partial<FeatureSettings>
   // Huli: the shortcuts replaced whole.
@@ -1006,8 +1004,6 @@ export interface HostSettings {
   autoApprove?: AutoApprove
   // Huli: the host lowers its own priority; absent from a parent older than it, which leaves it.
   lowerAgentPriority?: boolean
-  // Huli: manager mode's settings; absent from a parent older than it, which has none.
-  manager?: ManagerSettings
   // Huli: the sandbox default and its approvals rule; absent from a parent older than it, which
   // starts every session unsandboxed.
   sandbox?: SandboxSettings

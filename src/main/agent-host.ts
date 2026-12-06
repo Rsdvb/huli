@@ -82,7 +82,6 @@ import { ContentCache } from './artifacts/content-cache'
 import { computerHostOptions, mihomoPath } from './computer-use'
 import { GrantRequests } from './grant-requests'
 import type { MarketKeysPush } from './market-keys'
-import type { ChatBridgeConfig } from '@shared/chat-bridge'
 import { marketCallOf } from './market-api'
 import { t } from './i18n'
 import { createLogger } from './log'
@@ -143,12 +142,6 @@ export interface AgentHostDeps {
   onWebhookSecret?(routineId: unknown, secret: unknown): void
   /** The Kettu account the Marketplace tools publish with, which follows init at each start. */
   marketAccount(): MarketAccount | null
-  /** Huli: the chat bridges' configuration, which follows init at each start. */
-  chatBridge?(): ChatBridgeConfig
-  /** Huli: the chat bridges' connections changed; checked by the store. */
-  onChatBridgeStatus?(statuses: unknown): void
-  /** Huli: an account sent a bridge the binding's code; the store checks it. */
-  onChatBridgeBind?(platform: unknown, code: unknown, account: unknown): void
   /** The active Kettu account id for artifact ownership and isolation, or null when signed out. */
   accountId?(): string | null
   /** The window's color mode, which follows init at each start. */
@@ -530,9 +523,6 @@ export class AgentHost {
           { type: 'host:account', accountId: deps.accountId?.() ?? null },
           { type: 'host:color-mode', mode: deps.colorMode() },
           ...(onBattery === null ? [] : [{ type: 'host:battery' as const, onBattery }]),
-          ...(deps.chatBridge
-            ? [{ type: 'host:chat-bridge' as const, config: deps.chatBridge() }]
-            : []),
           ...(deps.browserTabs
             ? [{ type: 'host:browser-tabs-sync' as const, sessions: deps.browserTabs() }]
             : []),
@@ -653,11 +643,6 @@ export class AgentHost {
   /** The Marketplace's key store, whole; a host started later gets it too. */
   pushMarketKeys(contents: MarketKeysPush): void {
     this.host.post({ type: 'host:market-keys', ...contents })
-  }
-
-  /** Huli: the chat bridges' configuration, whole; a host started later gets it too. */
-  pushChatBridge(config: ChatBridgeConfig): void {
-    this.host.post({ type: 'host:chat-bridge', config })
   }
 
   /** Pushes the updated Managed SSH topology snapshot to agent-host. */
@@ -1314,12 +1299,6 @@ export class AgentHost {
       }
       case 'host:attention':
         this.deps.onAttention(message)
-        break
-      case 'host:chat-bridge-status':
-        this.deps.onChatBridgeStatus?.(message.statuses)
-        break
-      case 'host:chat-bridge-bind':
-        this.deps.onChatBridgeBind?.(message.platform, message.code, message.account)
         break
       case 'host:sound':
         if (isNotificationSoundScenario(message.scenario)) this.deps.onSound?.(message.scenario)

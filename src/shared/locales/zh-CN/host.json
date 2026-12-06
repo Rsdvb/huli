@@ -2279,101 +2279,6 @@
     "xhigh": "超高",
     "max": "最高"
   },
-  "groups": {
-    "untitled": "同时交给几个 Agent",
-    "keeping": "正在保留这一组里的一个结果。",
-    "alreadyKept": "这一组已经保留过一个结果了。",
-    "stillWorking": "这个运行还在进行。等它完成，或者先停止它，再保留。",
-    "mainDetached": "项目本身的工作区不在任何分支上，所以没有合并。先切换到一个分支。",
-    "mainBusy": "项目本身的工作区正在合并、变基或进行其他操作。先完成或中止它。",
-    "mainChanged_one": "项目本身的工作区有 1 处未提交的改动（{{files}}）。先提交或暂存，再保留这个结果。",
-    "mainChanged_other": "项目本身的工作区有 {{count}} 处未提交的改动（{{files}}）。先提交或暂存，再保留这个结果。",
-    "branchMoved": "这个运行的工作树已经不在它的分支 {{branch}} 上，所以没有保留。",
-    "nothingToKeep": "这个运行没有改动任何文件，没有可保留的内容。",
-    "conflicts_one": "这个运行和项目本身的工作区在 {{files}} 上有冲突。没有合并任何内容；可以手动解决，或者保留另一个结果。",
-    "conflicts_other": "这个运行和项目本身的工作区在 {{count}} 个文件上有冲突（{{files}}）。没有合并任何内容；可以手动解决，或者保留另一个结果。",
-    "mergeFailed": "Git 没能合并这个运行：{{error}}",
-    "keptRun": "你保留的那个结果不会被归档。",
-    "discardFailed": "有的运行没能归档：{{error}}",
-    "noWorktree": "这个运行的工作树已经不在了。"
-  },
-  "chatBridge": {
-    "platform": {
-      "feishu": "飞书",
-      "dingtalk": "钉钉",
-      "wecom": "企业微信",
-      "qq": "QQ",
-      "telegram": "Telegram"
-    },
-    "menu": {
-      "list": "需要你的和最近的会话",
-      "s": "选择会话：/s 3",
-      "new": "开新会话：/new 项目号 Agent号",
-      "stop": "停止当前会话的这一轮",
-      "now": "立即插进正在进行的一轮",
-      "y": "允许",
-      "n": "拒绝",
-      "help": "用法"
-    },
-    "help": "**纸鸢 · 用聊天软件操控 Agent**\n`/list` 需要你的和最近的会话\n`/s 3` 选第 3 个会话，之后直接发消息给它（正在忙时会排队）\n`/now 文字` 立即插进正在进行的一轮\n`/new` 开新会话（`/new 2 1`：项目 2、Agent 1），下一条消息就是它的第一句\n`/stop` 停止当前这一轮\n`/y` 允许 · `/n` 拒绝 · `/2` 选第 2 项（`/2 补充说明` 可附带备注）\n`/get 1` 取回上一轮的第 1 个产出\n图片和文件可以直接发；`//compact` 这样以两个斜杠开头会原样发给 Agent。",
-    "bound": "已绑定 {{name}}，现在可以在这里操控纸鸢了。",
-    "untitled": "未命名会话",
-    "state": {
-      "waiting": "等你处理",
-      "running": "进行中",
-      "error": "出错了",
-      "idle": "空闲"
-    },
-    "listTitle": "**会话**",
-    "listHint": "发 `/s 编号` 选择会话。",
-    "noSessions": "还没有会话。发 `/new` 开一个。",
-    "noSuchSession": "没有这个编号的会话，先发 `/list` 看看。",
-    "noSession": "还没选会话。发 `/list` 选一个，或 `/new` 开一个。",
-    "selected": "已切换到「{{title}}」（{{state}}）。直接发消息给它。",
-    "current": "当前会话：「{{title}}」（{{state}}）",
-    "stopped": "已让它停下。",
-    "nowHint": "用法：`/now 要插进去的话`",
-    "noProject": "不选项目（临时文件夹）",
-    "newProjects": "**项目**",
-    "newAgents": "**Agent**",
-    "newHint": "发 `/new 项目号 Agent号` 选好，例如 `/new 1 2`；不写 Agent 号就用默认的。",
-    "noSuchProject": "没有这个项目，先发 `/new` 看看编号。",
-    "noSuchAgent": "没有这个 Agent，先发 `/new` 看看编号。",
-    "noAgents": "没有能用的 Agent，请先在纸鸢里装好一个。",
-    "newReady": "好的，下一条消息会在「{{where}}」开一个新会话。",
-    "created": "已在「{{where}}」开了新会话，正在处理。",
-    "sent": "已发送。",
-    "queued": "它正在忙，已排进队列。发 `/now 文字` 可以立即插进去。",
-    "steered": "已插进正在进行的一轮。",
-    "fileTooLarge": "「{{name}}」超过 20 MB，没有发送。",
-    "openKite": "这一项需要在纸鸢里处理。",
-    "optionsHint": "发 `/y` 允许、`/n` 拒绝，或 `/编号` 选择。",
-    "choiceHint": "发 `/编号` 选择。",
-    "multiHint": "可以多选，例如 `/1 3`。",
-    "textHint": "也可以直接回复文字。",
-    "secretQuestion": "这个问题要填的是密码之类的内容，请在纸鸢里回答，别发到聊天里。",
-    "noRequest": "现在没有等你回答的请求。",
-    "answerQuestion": "这是一个问题，请发 `/编号` 选择或直接回复文字。",
-    "noSuchOption": "没有这一项。",
-    "oneOption": "这里只能选一项。",
-    "noText": "这个问题只能从选项里选。",
-    "alreadyAnswered": "这个请求已经处理过了。",
-    "answered": "已回答。",
-    "turnEnded": "**「{{title}}」完成了**",
-    "turnFailed": "**「{{title}}」出错了**",
-    "stalled": "**「{{title}}」好像卡住了**，可以发 `/s` 选中后 `/stop`。",
-    "open": "进入",
-    "replyFrom": "**「{{title}}」的回复**",
-    "noReply": "（这一轮没有文字回复）",
-    "artifacts": "**这一轮的产出**",
-    "getHint": "发 `/get 编号` 取回文件。",
-    "noSuchArtifact": "没有这个产出。",
-    "buttonGone": "这个按钮已经过期了。",
-    "unknown": "不认识 /{{name}}。发 `/help` 看用法，或用 `//` 开头把它原样发给 Agent。",
-    "gone": "它已经不在了（可能已在别处处理或被删除）。",
-    "failed": "没能完成：{{reason}}",
-    "omitted": "……还有 {{count}} 段太长没有发出，请在纸鸢里查看。"
-  },
   "githubFlow": {
     "notOnGithub": "这个项目的远程仓库不在 GitHub 上。",
     "notThisSession": "这个拉取请求不属于这个会话。",
@@ -2433,31 +2338,6 @@
       "mcpDanger": "可能删除、发送或执行操作的 MCP 工具",
       "input": "向正在运行的命令输入内容"
     }
-  },
-  "manager": {
-    "untitled": "总管",
-    "outOfRounds": {
-      "title": "有一项审阅需要你决定",
-      "body": "「{{name}}」的改动到轮数上限仍未通过审阅，总管会问你接下来怎么办。"
-    },
-    "wakesSpent": "本任务的回合用完了，Kite 不再叫醒总管。给总管发消息或再给一些回合就能接着做。",
-    "answered": {
-      "allowed": "总管批准了：{{name}} {{what}} · 低风险",
-      "denied": "总管拒绝了：{{name}} {{what}} · 低风险"
-    },
-    "stoppedAll": {
-      "title": "已全部停止：总管和 {{count}} 个工人",
-      "description": "给总管发消息即可接着做。"
-    },
-    "switchedOn": "已开启总管模式：这个会话只拆分、派活、验收，改文件交给工人。",
-    "switchedOff": "已关闭总管模式：这个会话又可以自己改文件了。",
-    "betweenTurns": "总管模式只能在两轮之间切换，且会话里没有在运行的东西。",
-    "unsupported": "这个智能体没法限制成只读，不能当总管。",
-    "notTopLevel": "只有你自己开的会话能当总管。",
-    "workersWorking": "先停止工人或等它们做完，再关闭总管模式。",
-    "modeLocked": "总管只读：它的模式只能是每次改动前都要询问的那种。",
-    "contained": "总管靠 Kite 的工具派活，在容器里的 agent 用不了这些工具。给这个会话选 agent 自己的沙箱，或者不用沙箱。",
-    "editedFiles": "总管自己改了文件（{{files}}），总管模式已暂停它。请检查改动后再继续。"
   },
   "sandbox": {
     "tier": {

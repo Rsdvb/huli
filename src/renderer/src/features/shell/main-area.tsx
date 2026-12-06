@@ -46,7 +46,6 @@ const ArtifactsPage = lazy(() => import('@renderer/features/artifacts/artifacts-
 const ArtifactViewer = lazy(() => import('@renderer/features/artifacts/artifact-viewer'))
 const MarketplacePage = lazy(() => import('@renderer/features/marketplace/marketplace-page'))
 const TaskPage = lazy(() => import('@renderer/features/tasks/task-page'))
-const GroupPage = lazy(() => import('@renderer/features/groups/group-page'))
 const IssuesPage = lazy(() => import('@renderer/features/issues/issues-page'))
 const WorkflowEditorPage = lazy(() => import('@renderer/features/workflows/workflow-editor'))
 
@@ -72,8 +71,6 @@ function mainResetKey(main: MainView): string {
       return `task:${main.taskId}:${main.flow ? '1' : '0'}`
     case 'workflow-editor':
       return `workflow:${main.hostId ?? ''}:${main.workflowId ?? 'new'}`
-    case 'group':
-      return `group:${main.groupId}`
     case 'issues':
       return `issues:${main.projectPath}`
     default:
@@ -264,11 +261,9 @@ function MainAreaContent() {
 
   // Huli: a page whose feature Settings > Features turned off gives way to the Overview.
   const routinesOn = useEntry('page.routines')
-  const groupOn = useEntry('page.group')
   const issuesOn = useEntry('page.issues')
   const pageOff =
     ((main.kind === 'routines' || main.kind === 'routine') && !routinesOn) ||
-    (main.kind === 'group' && !groupOn) ||
     (main.kind === 'issues' && !issuesOn)
   useEffect(() => {
     if (pageOff) useViewStore.setState({ main: { kind: 'overview' } })
@@ -407,15 +402,6 @@ function MainAreaContent() {
       </SidePanelArea>
     ) : (
       page
-    )
-  }
-  if (main.kind === 'group') {
-    return (
-      <PageSheet>
-        <Suspense fallback={null}>
-          <GroupPage key={main.groupId} groupId={main.groupId} />
-        </Suspense>
-      </PageSheet>
     )
   }
   if (main.kind === 'issues') {

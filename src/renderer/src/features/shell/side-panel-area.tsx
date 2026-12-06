@@ -86,7 +86,6 @@ const ComputerPane = lazy(() => import('@renderer/features/computer/computer-pan
 const RequestsPane = lazy(() => import('@renderer/features/requests/requests-pane'))
 const BoardPane = lazy(() => import('@renderer/features/board/board-pane'))
 const SideChatPane = lazy(() => import('@renderer/features/side-chat/side-chat-rail'))
-const WorkersPane = lazy(() => import('@renderer/features/manager/workers-pane'))
 // Huli: through the pick of a project's repositories, for one with further folders.
 const GitPane = lazy(() => import('@renderer/features/git/pane/git-pane'))
 const BranchGraphPane = lazy(() => import('@renderer/features/git/pane/branch-graph-pane'))
@@ -243,7 +242,6 @@ export function SidePanelArea({
   // connection, and its terminal while the host allows it.
   // Huli: a pane whose feature Settings > Features turned off does not show.
   const devicesOn = useEntry('pane.devices')
-  const workersOn = useEntry('pane.workers')
   const pane = useViewStore((s) => {
     const shown = visibleSidePane(s, panel, {
       remote,
@@ -251,9 +249,7 @@ export function SidePanelArea({
       phone,
       botMain: panelBotMain,
     })
-    return (shown === 'devices' && !devicesOn) || (shown === 'workers' && !workersOn)
-      ? undefined
-      : shown
+    return shown === 'devices' && !devicesOn ? undefined : shown
   })
   const bottomOpen = useViewStore(
     (s) =>
@@ -618,8 +614,6 @@ export function SidePanelArea({
                           <BoardPane sessionId={renderPanel} />
                         ) : held === 'sideChat' ? (
                           <SideChatPane key={renderPanel} sessionId={renderPanel} />
-                        ) : held === 'workers' ? (
-                          <WorkersPane key={renderPanel} panel={renderPanel} />
                         ) : held === 'artifacts' ? (
                           <ArtifactsListPane panel={renderPanel} projectPath={renderProjectPath} />
                         ) : held === 'botTasks' ||

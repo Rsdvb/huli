@@ -165,7 +165,6 @@ import { Icon } from '../../ui/session/Icon'
 import { StateView } from '../../ui/session/StateView'
 import { StatusLine } from '../../ui/session/StatusLine'
 import { SubagentBar } from '../../components/SubagentBar'
-import { ManagerBanner } from '../../components/ManagerBanner'
 import { foldsIntoRun, latestPlan } from '../../ui/session/turns'
 import {
   askedText,
@@ -397,7 +396,6 @@ function Session() {
   // Muted on its computer, or on the phone's own list for a computer that keeps no mutes.
   const muted = useMuted(id) || sessionMuted(id, summary)
   const terminalAllowed = useTerminalAllowed(link, hostState)
-  const managerBanner = useEntryOn('phone.managerBanner')
   const devServers = useEntryOn('phone.devServers')
   const mcpPage = useEntryOn('phone.mcp')
   // A system menu says nothing as it opens, so what it shows is read beforehand there.
@@ -1422,7 +1420,6 @@ function Session() {
               onOpenParent={openSession}
             />
           )}
-          {summary?.manager && managerBanner && <ManagerBanner summary={summary} />}
           <Composer
             key={id}
             hidden={summary?.origin === 'subagent'}

@@ -1658,41 +1658,15 @@ describe('the backup', () => {
   })
 })
 
-describe('manager mode settings', () => {
-  const writer = {
-    id: 'w-0a1b2c3d',
-    name: '写手',
-    role: 'implement',
-    agentId: 'codex',
-    model: null,
-    effort: null,
-    profileId: null,
-    mode: null,
-    worktree: false,
-    persona: '',
-  }
-  const manager = { ...DEFAULT_SETTINGS.manager, workers: [writer], approvals: 'low' }
+describe('retired manager mode settings', () => {
+  const roster = { workers: [{ id: 'w-0a1b2c3d', name: '写手' }], approvals: 'low' }
 
-  it('takes a valid roster whole and sends it to the host', () => {
-    const patch = validateSettingsPatch({ manager })
-    const next = mergeSettings(DEFAULT_SETTINGS, patch)
-    expect(next.manager).toEqual(manager)
-    expect(hostSettings(next, 'en').manager).toEqual(manager)
-  })
-
-  it('refuses a roster with problems, changing nothing', () => {
-    expect(() =>
-      validateSettingsPatch({ manager: { ...manager, workers: [writer, writer] } }),
-    ).toThrow(/repeats/)
-    expect(() =>
-      validateSettingsPatch({ manager: { ...manager, limits: { concurrent: 3 } } }),
-    ).toThrow()
-    expect(() => validateSettingsPatch({ manager: { workers: [] } })).toThrow(/needs/)
-  })
-
-  it('reads a stored roster, dropping entries that do not validate', async () => {
-    await save({ version: 1, manager: { ...manager, workers: [writer, { name: 'x' }] } })
-    expect((await SettingsStore.load(dir)).get().manager.workers).toEqual([writer])
+  it('keeps a stored roster as it was, sends it to no host and takes no change to it', async () => {
+    await save({ version: 1, manager: roster })
+    const settings = (await SettingsStore.load(dir)).get()
+    expect(settings.manager).toEqual(roster)
+    expect('manager' in hostSettings(settings, 'en')).toBe(false)
+    expect(() => validateSettingsPatch({ manager: roster })).toThrow(/Unknown setting/)
   })
 })
 
@@ -1719,11 +1693,11 @@ describe('the feature switches', () => {
   it('take only known features and booleans in a change, merged key by key', () => {
     const off = mergeSettings(
       DEFAULT_SETTINGS,
-      validateSettingsPatch({ features: { manager: false, devices: false } }),
+      validateSettingsPatch({ features: { zenView: false, devices: false } }),
     )
     const back = mergeSettings(off, validateSettingsPatch({ features: { devices: true } }))
-    expect(back.features).toEqual({ ...allOn, manager: false })
-    expect(hostSettings(back, 'en').features).toEqual({ ...allOn, manager: false })
+    expect(back.features).toEqual({ ...allOn, zenView: false })
+    expect(hostSettings(back, 'en').features).toEqual({ ...allOn, zenView: false })
     for (const features of [{ nope: false }, { board: 'false' }, { board: null }, []]) {
       expect(() => validateSettingsPatch({ features })).toThrow()
     }

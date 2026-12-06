@@ -160,7 +160,6 @@ import { copyResumeCommand, resumeInTerminal } from '@renderer/features/agents/a
 import { MoveToFolderMenu } from '@renderer/features/session-folders/move-menu'
 import { RowOrderItems } from './group-order-menu'
 import { BoardStatusMenu } from '@renderer/features/task-board/status'
-import { ManagerMenu } from '@renderer/features/manager/manager-menu'
 import { askExport, canExport, exportAs } from '@renderer/features/session/export/export'
 import { askMove, canMove } from '@renderer/features/session/move/move'
 import { askMcpPanel } from '@renderer/features/session/mcp/mcp-panel'
@@ -452,8 +451,6 @@ export function SessionMenuItems({
         return <MenuOptions key={name} sessionId={summary.id} />
       case 'board':
         return <BoardStatusMenu key={name} summary={summary} />
-      case 'manager':
-        return <ManagerMenu key={name} summary={summary} />
       case 'rename':
         return (
           <DropdownMenuItem key={name} {...props} onClick={onRename}>

@@ -20,7 +20,6 @@ import {
   SessionMenuItems,
 } from '@renderer/features/sidebar/session-menu'
 import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
-import { useEntry } from '@renderer/lib/features'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { useDevicesStore } from '@renderer/stores/devices'
@@ -109,7 +108,7 @@ export function HeaderTools({
 
 /** 顶栏快捷按钮定义，对应侧边面板中的常用标签。 */
 interface Tool {
-  id: 'workers' | 'board' | 'files'
+  id: 'board' | 'files'
   /** 悬停提示文案，必要时附带运行与待处理摘要。 */
   label: string
   icon: IconSvgElement
@@ -151,7 +150,7 @@ function useToolSlots(ref: RefObject<HTMLElement | null>, fixedSlots: number): n
   return slots
 }
 
-/** 顶栏快捷按钮列表：依次为看板和文件；Huli: a manager session's workers first. */
+/** 顶栏快捷按钮列表：依次为看板和文件。 */
 function useBarTools({
   panel,
   sessionId,
@@ -176,8 +175,6 @@ function useBarTools({
   const floatingBoardOpen = useViewStore((s) => !isBotMain && isFloatingBoardOpen(s, panel, phone))
   const activity = useBoardActivity(sessionId ?? '')
   const boardNews = useBoardNews(sessionId)
-  const workersOn = useEntry('pane.workers')
-  const manager = useSessionsStore((s) => (sessionId ? !!s.byId[sessionId]?.manager : false))
   // 选中标签并打开面板；非焦点分屏点击时先聚焦该分屏。
   const select = (id: Tool['id']) => () => {
     if (context && !context.focused) focusPane(context.paneId)
@@ -188,15 +185,6 @@ function useBarTools({
     toggleSidePane(panel, id, true)
   }
   const tools: Tool[] = []
-  if (workersOn && manager) {
-    tools.push({
-      id: 'workers',
-      label: t('headerTools.workers'),
-      icon: SURFACE_ICON.workers,
-      open: shownPane === 'workers',
-      onSelect: select('workers'),
-    })
-  }
   if (board && sessionId) {
     const parts = summaryParts(tb, activity)
     tools.push({

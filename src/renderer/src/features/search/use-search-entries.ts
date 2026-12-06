@@ -58,11 +58,9 @@ const SECTIONS: readonly SettingsSection[] = [
   'account',
   'hosts',
   'browser',
-  'chat-bridge',
   'backup',
   'features',
   'agents',
-  'manager',
   'harnesses',
   'memory',
   'usage',
@@ -646,14 +644,11 @@ function useSectionEntries(): SearchEntry[] {
     const english = i18n.getFixedT('en', ['settings', 'usage'])
     const noAccount = isWeb || cloudOff
     // Huli: a section whose feature is off, as the page leaves it out.
-    const gated: Partial<Record<SettingsSection, FeatureEntry>> = {
-      manager: 'settings.manager',
-      'chat-bridge': 'settings.chatBridge',
-    }
+    const gated: Partial<Record<SettingsSection, FeatureEntry>> = {}
     const shown = SECTIONS.filter(
       (id) =>
         !(noAccount && id === 'account') &&
-        !(isWeb && (id === 'backup' || id === 'chat-bridge' || id === 'features')) &&
+        !(isWeb && (id === 'backup' || id === 'features')) &&
         !(gated[id] && !entryOn(features, gated[id])),
     )
     return shown.map((id): SearchEntry => {

@@ -532,8 +532,6 @@ function sessionProblem(summary: SessionSummary, group: RowGroup): string | null
     i18n.t(`session:move.problems.${key}`, { agent: '' })
   if (summary.scratch) return problem('noProject')
   if (summary.parentId !== null || summary.origin === 'subagent') return problem('subagent')
-  if (summary.manager) return problem('manager')
-  if (summary.worker) return problem('worker')
   if (summary.prepared) return problem('prepared')
   if (summary.movedTo) return i18n.t('sidebar:rowDrag.moved')
   if (BUSY.has(summary.status) || runningMove(summary.id)) return problem('busy')

@@ -136,7 +136,7 @@ export function StepCard({
         level: t(`permission.risk.${result.risk?.level ?? 'low'}`),
       })
     }
-    // Huli: manager mode's guard, or the manager's agent, answered it.
+    // Huli: retired manager mode's guard answered it, in a thread from then.
     if (note === undefined && typeof result === 'object' && result?.by === 'readonly') {
       note = t(
         result.kind === 'allow_once'

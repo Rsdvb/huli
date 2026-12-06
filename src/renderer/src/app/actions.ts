@@ -4,7 +4,6 @@ import {
   type ReturnedMessage,
   type SessionSummary,
 } from '@shared/agent-host'
-import type { GroupRunStart } from '@shared/run-groups'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import { stripLegacyBotContext, type AgentId, type UserContent } from '@shared/thread'
@@ -74,7 +73,6 @@ import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import { sessionStarted } from '@renderer/features/session/new-session/prepared'
-import { clearManagerDraft, managerStart } from '@renderer/features/manager/draft'
 import { roleStarted } from '@renderer/features/session/new-session/role-choice'
 import { clearPicks, type OptionValues } from '@renderer/stores/agent-options'
 import { useAgentsStore } from '@renderer/stores/agents'
@@ -83,7 +81,6 @@ import {
   setDraftAttachments,
   type DraftAttachment,
 } from '@renderer/stores/attachments'
-import { agentName } from '@renderer/stores/agents'
 import {
   activeProjects,
   findProjectForSession,
@@ -112,7 +109,6 @@ import {
   closeLayoutSession,
   closeSplitPane,
   newSessionAt,
-  openGroup,
   openNewSession,
   openSession,
   placeNewSession,
@@ -380,8 +376,6 @@ export async function createSession(
     clearDraft(draftKey)
     emitAppEvent({ kind: 'draft-written', draft: draftKey })
   }
-  // Huli: a manager starts in a session of its own, held to reading, never in the prepared one.
-  const manager = managerStart(agentId, parentId)
   try {
     const language = i18n.language || undefined
     const createParams = {
@@ -390,16 +384,14 @@ export async function createSession(
       ...(parentId ? { parentId } : {}),
       ...(options && Object.keys(options).length > 0 ? { options } : {}),
       ...(prompt !== null ? { prompt, ...(language ? { language } : {}) } : {}),
-      ...(preparedId && !manager ? { preparedId } : {}),
+      ...(preparedId ? { preparedId } : {}),
       ...(worktree ? { worktree } : {}),
       ...profile,
       ...(role ? { role } : {}),
-      ...(manager ? { manager } : {}),
     }
     const summary = await (projectPath === null && !parentId && hostId !== null
       ? hostAt(hostId, 'sessions.create', createParams)
       : host('sessions.create', createParams))
-    if (manager) clearManagerDraft()
     // Drop the prepared session once a session starts: if adopted it is now that session, and if
     // a fresh session started instead (such as a new worktree or role), discard it without keeping
     // one-off choices like permission mode for the next New session.
@@ -629,41 +621,6 @@ export async function takeReturnedMessages(
     restoreAttachments(draft, content)
     flushDraft(draft)
     emitAppEvent({ kind: 'draft-written', draft })
-  }
-}
-
-/**
- * Huli: New session's send to several agents at once: one run per agent, each in a worktree cut
- * from `base`, then the group's page. The message leaves the draft as it goes and comes back to it
- * when no run could start.
- */
-export async function startGroup(
-  projectPath: string,
-  base: string,
-  prompt: UserContent[],
-  runs: GroupRunStart[],
-): Promise<void> {
-  let held: DraftAttachment[] | null = null
-  if (draftIsPrompt(prompt, NEW_SESSION_DRAFT)) {
-    held = draftAttachments(NEW_SESSION_DRAFT)
-    clearDraft(NEW_SESSION_DRAFT)
-    setDraftAttachments(NEW_SESSION_DRAFT, [])
-  }
-  preloadRenderers()
-  try {
-    const { sessions, failed } = await host('groups.start', { projectPath, base, prompt, runs })
-    for (const summary of sessions) useSessionsStore.getState().upsert(summary)
-    const groupId = sessions[0]?.group?.id
-    if (groupId) openGroup(groupId)
-    if (failed.length > 0) {
-      const agents = failed.map((run) => agentName(run.agentId, hostOfPath(projectPath)))
-      toast(i18n.t('session:group.someFailed', { agents, count: failed.length }), undefined, {
-        tone: 'warning',
-      })
-    }
-  } catch (error) {
-    if (held) putBackDraft(NEW_SESSION_DRAFT, promptText(prompt), held)
-    throw error
   }
 }
 

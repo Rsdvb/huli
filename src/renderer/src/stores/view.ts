@@ -113,8 +113,6 @@ type PageView =
     }
   // A task's page, opened from its row in the sidebar: its flowchart (default) or timeline.
   | { kind: 'task'; taskId: string; flow?: true }
-  // Huli: a best-of-N group's runs side by side, opened from its row or after it starts.
-  | { kind: 'group'; groupId: string }
   // Huli: a project's open GitHub issues, opened from its menu.
   | { kind: 'issues'; projectPath: string }
   // Hybrid dual-mode workflow editor (visual canvas <-> YAML <-> AI rewrite), opened on demand.
@@ -197,8 +195,6 @@ export type SidePane =
   | 'file'
   | 'diff'
   | 'artifact'
-  // Huli: a manager session's workers.
-  | 'workers'
   | 'plugin'
   | 'board'
   | 'sideChat'
@@ -285,8 +281,6 @@ const SINGLE_TABS: readonly SidePane[] = [
   'requests',
   'artifacts',
   'computer',
-  // Huli: a manager session's workers.
-  'workers',
   'botTasks',
   'botMemory',
   'botWorkspace',
@@ -1937,14 +1931,6 @@ export function openTask(taskId: string, { flow = true }: { flow?: boolean } = {
   }))
 }
 
-/** Huli: a best-of-N group's page, where its runs are compared and one is kept. */
-export function openGroup(groupId: string): void {
-  useViewStore.setState((s) => ({
-    main: { kind: 'group', groupId },
-    settings: { ...s.settings, open: false },
-  }))
-}
-
 /** Huli: a project's issue inbox, its open GitHub issues each a session away. */
 export function openIssues(projectPath: string): void {
   useViewStore.setState((s) => ({
@@ -3507,8 +3493,6 @@ export function viewKey(view: HistoryView): string {
       return `artifact:${view.id}`
     case 'task':
       return `task:${view.taskId}`
-    case 'group':
-      return `group:${view.groupId}`
     case 'issues':
       return `issues:${view.projectPath}`
     case 'workflow-editor':
