@@ -43,33 +43,6 @@ export const FEATURES = [
     methods: ['sessions.setBoardStatus'],
   },
   {
-    id: 'manager',
-    entries: [
-      'settings.manager',
-      'newSession.manager',
-      'pane.workers',
-      'composer.managerStrip',
-      'sessionMenu.manager',
-      'phone.managerBanner',
-      'phone.newSessionManager',
-    ],
-    tools: [
-      'list_workers',
-      'start_worker',
-      'get_worker',
-      'stop_worker',
-      'answer_worker_request',
-      'report_work',
-    ],
-    // Turning a session or a project into a manager; stopping and pausing its workers stay.
-    methods: ['manager.set', 'projects.setManager'],
-  },
-  {
-    id: 'bestOfN',
-    entries: ['newSession.bestOfN', 'sidebar.runGroup', 'page.group', 'phone.bestOfRow'],
-    methods: ['groups.start', 'groups.changes', 'groups.fileDiff', 'groups.keep', 'groups.discard'],
-  },
-  {
     id: 'routines',
     entries: [
       'sidebar.routines',
@@ -89,19 +62,17 @@ export const FEATURES = [
     entries: [
       'projectMenu.issues',
       'page.issues',
-      'sessionMenu.prFlow',
       'header.flowChips',
       'sidebar.issueBadge',
       'routine.trigger',
       'phone.flowChips',
     ],
-    methods: ['github.issues', 'github.startIssue', 'sessions.setPrFlow'],
+    methods: ['github.issues', 'github.startIssue'],
   },
   {
     id: 'sandbox',
     entries: ['settings.sandbox', 'projectMenu.sandbox', 'newSession.sandbox', 'composer.sandbox'],
   },
-  { id: 'chatBridge', entries: ['settings.chatBridge'] },
   {
     id: 'agentSync',
     entries: ['marketplace.sync'],
@@ -192,9 +163,15 @@ export function entryOn(
   return featureOn(features, featureOfEntry(entry))
 }
 
-/** The features turned off, as the remote host tells paired devices. */
+/**
+ * Features since removed, which a paired phone of an older Kite still offers: told they are off,
+ * it hides their entry points instead of calling methods this host no longer has.
+ */
+export const RETIRED_FEATURES: readonly string[] = ['chatBridge', 'bestOfN', 'manager']
+
+/** The features turned off, as the remote host tells paired devices; the retired ones always. */
 export function featuresOff(features: Partial<Record<string, boolean>> | null | undefined) {
-  return FEATURE_IDS.filter((id) => !featureOn(features, id))
+  return [...FEATURE_IDS.filter((id) => !featureOn(features, id)), ...RETIRED_FEATURES]
 }
 
 /** The same as settings from a list of the features turned off; unknown ids are left out. */

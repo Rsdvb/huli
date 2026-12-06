@@ -467,25 +467,6 @@
     "linked": "Issue #{{number}}",
     "started": "Started a session for #{{number}}"
   },
-  "prFlow": {
-    "autoMerge": "Merge when checks pass",
-    "watch": "Watch this pull request",
-    "autoMergeOn": "Kite merges #{{number}} once its checks pass, then archives the session.",
-    "watchOn": "Kite tells the agent when checks fail, a conflict appears or a review comes in.",
-    "chip": "Pull request automation for #{{number}}: {{state}}",
-    "watching": "Watching",
-    "state": {
-      "waiting": "Waiting for checks",
-      "checks_failed": "Checks failed",
-      "conflict": "Merge conflict",
-      "changes_requested": "Changes requested",
-      "blocked": "Blocked",
-      "merging": "Merging",
-      "merged": "Merged",
-      "closed": "Closed",
-      "failed": "Merge failed"
-    }
-  },
   "journey": {
     "title": "Progress from changes to merge",
     "label": {

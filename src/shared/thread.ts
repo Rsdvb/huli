@@ -2,7 +2,6 @@
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
 import { isAgentId, type AgentId } from './agents'
-import { DIGEST_ITEMS_MAX, isDigestItem, type DigestItem } from './manager'
 import {
   normalizeBotAvatar,
   isBotCardFields,
@@ -596,7 +595,10 @@ export interface FromSession {
    * wait as one: each of them, oldest first. The first is also the one the fields above name.
    */
   reports?: ReportedTurn[]
-  /** Huli: set on manager mode's report to a manager: each worker it reports on. */
+  /**
+   * Huli: set on a report of retired manager mode to its manager: each worker it reported on. A
+   * thread written then still holds it; it reads as a message from another session now.
+   */
   digest?: DigestItem[]
   /**
    * Huli: set on a new session's first message when it goes on from the sender's handoff summary
@@ -827,6 +829,31 @@ function parseReportedTurn(value: unknown): ReportedTurn | undefined {
   if (!isReportedTurn(value)) return undefined
   const ended = parseFromSessionEnded(value)
   return ended ? { sessionId: value.sessionId, title: value.title, ...ended } : undefined
+}
+
+/** Huli: one worker of a retired manager-mode report, kept as stored. */
+export interface DigestItem {
+  sessionId: string
+  name: string
+  status: string
+  line: string
+  round?: number
+  said?: string[]
+  request?: { id: string; what: string }
+}
+
+const DIGEST_ITEMS_MAX = 12
+
+function isDigestItem(value: unknown): value is DigestItem {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const item = value as Record<string, unknown>
+  return (
+    typeof item.sessionId === 'string' &&
+    typeof item.name === 'string' &&
+    typeof item.status === 'string' &&
+    typeof item.line === 'string' &&
+    (item.round === undefined || (typeof item.round === 'number' && Number.isInteger(item.round)))
+  )
 }
 
 /**
@@ -2641,8 +2668,8 @@ export interface ToolEntry {
     | {
         optionId: string
         kind: PermissionKind
-        // Huli: 'readonly', manager mode's guard of a session that only reads; 'manager', the
-        // manager's agent answering its worker's low request.
+        // Huli: 'readonly' and 'manager', from retired manager mode: its guard of a session that only
+        // read, and a manager's agent answering its worker's low request; stored threads keep them.
         by?: 'routine' | 'task' | 'bot' | 'risk' | 'readonly' | 'manager'
         // Huli: the request's risk when the host answered it by itself, which its line says.
         risk?: PermissionRisk
@@ -3294,25 +3321,6 @@ export function failedAfterTurnEnd(
     if (state.byId[state.order[i]!]?.kind === 'turn_end') return true
   }
   return false
-}
-
-/**
- * What the user wrote in the turn the message `startId` starts, through the thread's end, as Undo
- * gives it back to the composer: the text of that message and of those steered into the turn, a
- * blank line apart. Answers Kettu sent for a card are no message of the user's, and attachments
- * and images are left out.
- */
-export function turnText(state: Pick<ThreadState, 'order' | 'byId'>, startId: string): string {
-  const at = state.order.indexOf(startId)
-  if (at === -1) return ''
-  return state.order
-    .slice(at)
-    .flatMap((id) => {
-      const entry = state.byId[id]
-      if (entry?.kind !== 'user' || entry.approval) return []
-      return entry.content.flatMap((c) => (c.type === 'text' && c.text.trim() ? [c.text] : []))
-    })
-    .join('\n\n')
 }
 
 /** The id the agent gave a message, from its entry id (`m:<messageId>`); null when it gave none. */

@@ -93,7 +93,6 @@ function fakeAgent(): AgentStatus {
       deleteSession: true,
       forkSession: false,
       forkAtMessage: false,
-      revertTurns: false,
       steering: true,
       reports: false,
       context: false,

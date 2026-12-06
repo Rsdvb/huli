@@ -139,8 +139,7 @@ import type { BinList, BinProjectChoice, BinRestoreResult } from './recycle-bin'
 import type { BoardStatus, SessionBoard } from './session-board'
 import type { SessionSettled, SessionSnooze, SnoozeUntil } from './session-tidy'
 import type { SeenMark } from './recap'
-import type { GroupRunStart, KeptRun, RunChanges, SessionGroupRef } from './run-groups'
-import type { IssueInbox, SessionIssue, SessionPrFlow } from './github-flow'
+import type { IssueInbox, SessionIssue } from './github-flow'
 import type {
   AgentOwnPlugins,
   BuiltinSkillsResult,
@@ -262,12 +261,6 @@ import type { SessionProcesses } from './task-processes'
 import type { PluginReload, SessionMcpAction, SessionMcpView } from './session-mcp'
 import type { AgentSandboxSupport, ContainerStatus, SandboxChoice } from './sandbox'
 import type { WebReaderStatus } from './web-reader'
-import type {
-  ManagerChoices,
-  ManagerSummary,
-  ProjectManagerSettings,
-  WorkerSummary,
-} from './manager'
 import type {
   PermissionScope,
   RoutineChanges,
@@ -978,7 +971,6 @@ export interface AgentStatus {
     deleteSession: boolean
     forkSession: boolean
     forkAtMessage: boolean // `session/fork` up to a message, through the adapters' fork point
-    revertTurns: boolean // takes the latest turn out of a session's history, as Codex's `thread/revert`
     steering: boolean // `_session/steering` into a running turn
     rewind?: boolean // cuts a session's conversation before a turn, for an edit from a message
     rewindFiles?: boolean // that cut also takes back the files the agent changed since
@@ -1341,8 +1333,6 @@ export interface Project {
   // Huli: which permission requests the host allows by itself in this project; null keeps the
   // settings' default, absent on hosts older than it.
   autoApprove?: AutoApprove | null
-  // Huli: the project's own manager-mode roster and choices; null keeps the settings'.
-  manager?: ProjectManagerSettings | null
   // Huli: the sandbox its sessions start in; null keeps the settings' default, absent on hosts
   // older than sandboxes.
   sandbox?: SandboxChoice | null
@@ -1612,19 +1602,11 @@ export interface SessionSummary {
   // Huli: a running subagent's latest one-line summary of what it does, as its agent wrote it;
   // null or absent when there is none
   progress?: string | null
-  // Huli: a run of a best-of-N group; null for a session on its own; absent from older hosts
-  group?: SessionGroupRef | null
   // Huli: the GitHub issue it was started for; null for none; absent from older hosts
   issue?: SessionIssue | null
-  // Huli: its pull request merged once green or watched for its agent; null while neither is on
-  prFlow?: SessionPrFlow | null
   // Huli: its column on the user's task board, for the user's own top-level session; null for
   // the others; absent from older hosts
   board?: SessionBoard | null
-  // Huli: a manager session (总管模式): its choices, its workers' state and the task's counters
-  manager?: ManagerSummary | null
-  // Huli: a worker of a manager session, with its roster name, role and latest report
-  worker?: WorkerSummary | null
   // Huli: moved to another computer, where it goes on; absent while it was not
   movedTo?: MovedTo
   // Huli: handed off to a new session of its agent, which goes on from its summary: the latest
@@ -2473,12 +2455,6 @@ export interface HostContract {
     params: { path: string; autoApprove: AutoApprove | null }
     result: void
   }
-  // Huli: the project's own manager-mode roster and choices; null keeps the settings'. The
-  // windows' alone, as the choice that lets the manager answer requests widens what runs.
-  'projects.setManager': {
-    params: { path: string; manager: ProjectManagerSettings | null }
-    result: void
-  }
   // Huli: the sandbox the project's new sessions start in; null keeps the default. The windows'
   // alone, like what is allowed without asking.
   'projects.setSandbox': { params: { path: string; sandbox: SandboxChoice | null }; result: void }
@@ -2537,8 +2513,6 @@ export interface HostContract {
       // Huli: the agent's API provider profile it runs with; null for the agent's own sign-in,
       // absent for the agent's default.
       profileId?: string | null
-      // Huli: a manager session (总管模式) with these choices.
-      manager?: ManagerChoices
       // Huli: the sandbox it runs in; absent for the project's or the default. A device's choice
       // is ignored: it starts in the computer's.
       sandbox?: SandboxChoice
@@ -3311,9 +3285,6 @@ export interface HostContract {
   // of the agent in the same folder with it as the first message and links the two. Resolves once
   // the summary was asked for; the new session comes when the turn ends.
   'sessions.handoff': { params: { sessionId: string }; result: void }
-  // Undoes the latest turn, which `entryId`, the user's message, starts: the agent's history loses
-  // it and the thread its entries. What it changed on disk stays.
-  'sessions.revert': { params: { sessionId: string; entryId: string }; result: void }
   // Huli: what taking the session back to before `entryId`, one of the user's messages, would do
   // to its conversation and files, changing nothing.
   'sessions.rewindPreview': {
@@ -3353,26 +3324,6 @@ export interface HostContract {
     result: SessionSummary
   }
   'worktrees.retrySetup': { params: { sessionId: string }; result: void }
-  // Huli: best of N. One prompt on 2 to 4 agents at once, each run a session in a new worktree cut
-  // from `base`; the runs that started, in the order asked, and why the others could not.
-  'groups.start': {
-    params: { projectPath: string; base: string; prompt: UserContent[]; runs: GroupRunStart[] }
-    result: { sessions: SessionSummary[]; failed: { agentId: AgentId; message: string }[] }
-  }
-  // A run's changes against the commit its worktree was cut from, read when asked.
-  'groups.changes': { params: { sessionId: string }; result: RunChanges }
-  // One file of those changes: the base's side against the run's working tree.
-  'groups.fileDiff': {
-    params: { sessionId: string; path: string; oldPath: string | null }
-    result: FileDiff
-  }
-  // Merges the run's branch, its uncommitted changes committed to it first, into the project's
-  // own checkout. Refused while a run works, once one was kept, when that checkout has changes
-  // not committed or is amid a merge, and when the merge conflicts, which is then undone.
-  'groups.keep': { params: { sessionId: string }; result: KeptRun }
-  // Archives runs the user did not keep and removes their worktrees; what a run had not committed
-  // is committed to its branch first, and every branch stays.
-  'groups.discard': { params: { sessionIds: string[] }; result: void }
   // Goes on without the setup command; what waited for it is sent.
   'worktrees.skipSetup': { params: { sessionId: string }; result: void }
   // The output kept of the last setup run, or with `from` what it wrote after that offset:
@@ -3564,29 +3515,8 @@ export interface HostContract {
   'sessions.limitPause': { params: { sessionId: string; action: LimitPauseAction }; result: void }
   /** Huli: whether the session goes on by itself after a plan limit, over the settings' choice. */
   'sessions.setAutoResume': { params: { sessionId: string; on: boolean }; result: void }
-  /**
-   * Huli: merges the session's pull request at `url` once its checks pass, then archives the
-   * session, and/or tells its agent of new failures, conflicts and reviews. Each switch changes
-   * only when named; both off ends it. `url` must be one of the session's pull requests.
-   */
-  'sessions.setPrFlow': {
-    params: { sessionId: string; url: string; autoMerge?: boolean; watch?: boolean }
-    result: SessionSummary
-  }
   /** Huli: moves the user's own top-level session to a column of the task board. */
   'sessions.setBoardStatus': { params: { sessionId: string; status: BoardStatus }; result: void }
-  // Huli: manager mode. `set` switches a session's mode between turns or changes its choices;
-  // `stopAll` stops the manager and every worker of it; `pause` holds new dispatches and
-  // reports; `detach` lets the user take a worker over or hand it back; `moreTurns` gives the
-  // task 10 more worker turns.
-  'manager.set': {
-    params: { sessionId: string; on: boolean; choices?: ManagerChoices }
-    result: void
-  }
-  'manager.stopAll': { params: { sessionId: string }; result: void }
-  'manager.pause': { params: { sessionId: string; paused: boolean }; result: void }
-  'manager.detach': { params: { sessionId: string; detached: boolean }; result: void }
-  'manager.moreTurns': { params: { sessionId: string }; result: void }
   /** Huli: stops a turn that looks stuck, stops it and goes on again, or keeps waiting. */
   'sessions.stall': { params: { sessionId: string; action: StallAction }; result: void }
   /**
@@ -4702,7 +4632,6 @@ export const HOST_METHODS = [
   'projects.touch',
   'projects.pin',
   'projects.setAutoApprove',
-  'projects.setManager',
   'projects.setSandbox',
   'projects.addFolder',
   'projects.removeFolder',
@@ -4780,7 +4709,6 @@ export const HOST_METHODS = [
   'sessions.undoTurn',
   'sessions.fork',
   'sessions.handoff',
-  'sessions.revert',
   'sessions.rewindPreview',
   'sessions.restoreFiles',
   'sessions.undoRewindFiles',
@@ -4791,11 +4719,6 @@ export const HOST_METHODS = [
   'worktrees.retrySetup',
   'worktrees.skipSetup',
   'worktrees.setupLog',
-  'groups.start',
-  'groups.changes',
-  'groups.fileDiff',
-  'groups.keep',
-  'groups.discard',
   'worktrees.addRepository',
   'sessions.switchAgent',
   'sessions.delegateAgents',
@@ -4832,13 +4755,7 @@ export const HOST_METHODS = [
   'sessions.resumeQueue',
   'sessions.limitPause',
   'sessions.setAutoResume',
-  'sessions.setPrFlow',
   'sessions.setBoardStatus',
-  'manager.set',
-  'manager.stopAll',
-  'manager.pause',
-  'manager.detach',
-  'manager.moreTurns',
   'sessions.stall',
   'sessions.allowDenied',
   'sessions.blob',

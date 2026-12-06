@@ -427,11 +427,7 @@
     "deleteRemovesAgentCopy_other": "Deleted from the bin for good, they’re also deleted from {{agent}}’s own local history, so the official app and CLI won’t show them anymore.",
     "deleteRemovesAgentCopyNow_one": "It’s also deleted from {{agent}}’s own local history, so the official app and CLI won’t show it anymore.",
     "deleteRemovesAgentCopyNow_other": "They’re also deleted from {{agent}}’s own local history, so the official app and CLI won’t show them anymore.",
-    "autoMerge": "Merge when checks pass",
-    "watchPr": "Watch this pull request",
     "issue": "Issue #{{number}}",
-    "manager": "Manager session",
-    "managerBadge": "Manager",
     "suggestTitle": "Regenerate the title from the conversation",
     "suggestingTitle": "Writing a title…",
     "mini": "Open in mini window"

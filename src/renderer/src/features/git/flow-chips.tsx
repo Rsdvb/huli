@@ -1,11 +1,9 @@
 import { useEffect, useMemo } from 'react'
-import { EyeIcon, GitMergeIcon, RadioButtonIcon } from '@hugeicons/core-free-icons'
+import { RadioButtonIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { GitHubReference } from '@shared/git'
-import type { PrFlowState, SessionIssue, SessionPrFlow } from '@shared/github-flow'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import type { SessionIssue } from '@shared/github-flow'
 import { Glyph } from '@renderer/features/shell/glyph'
-import { cn } from '@renderer/lib/utils'
 import { loadReference } from '@renderer/stores/git'
 import { ReferenceHoverCard, ReferenceIcon } from './gh-reference'
 import { useReferenceData } from './gh-reference-data'
@@ -39,55 +37,6 @@ export function IssueBarChip({ issue }: { issue: SessionIssue }) {
     </a>
   )
   return <ReferenceHoverCard reference={reference} trigger={chip} />
-}
-
-const STATE_TONE: Partial<Record<PrFlowState, string>> = {
-  checks_failed: 'text-danger',
-  conflict: 'text-danger',
-  failed: 'text-danger',
-  changes_requested: 'text-warning',
-  merged: 'text-merged',
-}
-
-/**
- * What the session's pull request automation sees now, as a chip in its top bar: merging once the
- * checks pass, or watching, with the state the last read found.
- */
-export function PrFlowChip({ flow }: { flow: SessionPrFlow }) {
-  const { t } = useTranslation('git')
-  const state = flow.state
-    ? t(`prFlow.state.${flow.state}`)
-    : flow.autoMerge
-      ? t('prFlow.state.waiting')
-      : t('prFlow.watching')
-  const label = t('prFlow.chip', { number: flow.number, state })
-  const detail = [
-    flow.autoMerge && t('prFlow.autoMergeOn', { number: flow.number }),
-    flow.watch && t('prFlow.watchOn'),
-    flow.message,
-  ]
-    .filter(Boolean)
-    .join(' ')
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            role="img"
-            aria-label={label}
-            className={cn('ks-chip app-region-no-drag', flow.state && STATE_TONE[flow.state])}
-          />
-        }
-      >
-        <Glyph icon={flow.autoMerge ? GitMergeIcon : EyeIcon} size={13} />
-        <span className="ks-chip__text text-current">{state}</span>
-      </TooltipTrigger>
-      <TooltipContent className="max-w-72">
-        <span className="block font-medium">{label}</span>
-        {detail && <span className="mt-0.5 block">{detail}</span>}
-      </TooltipContent>
-    </Tooltip>
-  )
 }
 
 /** A session's linked issue on its row: the issue's icon, and its card on hover. */

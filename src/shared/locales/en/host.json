@@ -49,10 +49,7 @@
     "cannotFork": "{{agent}} cannot fork sessions",
     "cannotForkAt": "{{agent}} can fork only from its latest reply",
     "noForkPoint": "This reply cannot be forked from",
-    "cannotRevert": "{{agent}} cannot undo turns",
-    "noRevertPoint": "This message does not start a turn that can be undone",
     "revertNotLatest": "Only the latest turn can be undone, and another turn came after this one",
-    "revertEarlierAgent": "This turn was another agent's, so it cannot be undone here",
     "forkTitle": "{{title}} (fork)",
     "forkTitleNumbered": "{{title}} (fork {{n}})",
     "alreadyInSession": "This session is already part of a Kettu session",
@@ -1003,7 +1000,6 @@
     }
   },
   "claude": {
-    "noRevertPoint": "Claude Code can't find this turn in its history",
     "mode": {
       "default": {
         "name": "Ask before edits",
@@ -1176,8 +1172,6 @@
       "unknown": "Codex has no such setting here"
     },
     "noForkPoint": "Codex can't find this reply in its history",
-    "noRevertPoint": "Codex can't find this turn in its history",
-    "revertOlderThread": "Codex can undo turns only in sessions a newer Codex started",
     "desktopMcp": {
       "notSaved": "Codex hasn't saved this session yet. Send a message first, then choose Start anyway.",
       "stillLoaded": "Codex is still busy with this session and couldn't reopen it. Try again once it's idle."
@@ -2313,120 +2307,12 @@
     "xhigh": "Extra high",
     "max": "Max"
   },
-  "groups": {
-    "untitled": "Best of N",
-    "keeping": "This group's run is being kept already.",
-    "alreadyKept": "A run of this group was kept already.",
-    "stillWorking": "This run is still working. Wait for it to finish, or stop it, before keeping it.",
-    "mainDetached": "The project's own checkout is on no branch, so nothing was merged. Switch it to a branch first.",
-    "mainBusy": "The project's own checkout is in the middle of a merge, rebase or other operation. Finish or abort it first.",
-    "mainChanged_one": "The project's own checkout has an uncommitted change ({{files}}). Commit or stash it before keeping this run.",
-    "mainChanged_other": "The project's own checkout has {{count}} uncommitted changes ({{files}}). Commit or stash them before keeping this run.",
-    "branchMoved": "This run's worktree is no longer on its branch {{branch}}, so it was not kept.",
-    "nothingToKeep": "This run changed nothing, so there is nothing to keep.",
-    "conflicts_one": "This run conflicts with the project's own checkout in {{files}}. Nothing was merged; resolve it by hand or keep another run.",
-    "conflicts_other": "This run conflicts with the project's own checkout in {{count}} files ({{files}}). Nothing was merged; resolve them by hand or keep another run.",
-    "mergeFailed": "Git could not merge this run: {{error}}",
-    "keptRun": "The run you kept is not set aside.",
-    "discardFailed": "Some runs could not be set aside: {{error}}",
-    "noWorktree": "This run's worktree is gone."
-  },
-  "chatBridge": {
-    "platform": {
-      "feishu": "Feishu",
-      "dingtalk": "DingTalk",
-      "wecom": "WeCom",
-      "qq": "QQ",
-      "telegram": "Telegram"
-    },
-    "menu": {
-      "list": "Sessions that need you and recent ones",
-      "s": "Choose a session: /s 3",
-      "new": "New session: /new project agent",
-      "stop": "Stop the session's running turn",
-      "now": "Into the running turn now",
-      "y": "Allow",
-      "n": "Deny",
-      "help": "How to use"
-    },
-    "help": "**Kite from your chat app**\n`/list` sessions that need you, and recent ones\n`/s 3` choose session 3; then just write to it (queued while it works)\n`/now text` into the running turn now\n`/new` a new session (`/new 2 1`: project 2, agent 1); your next message starts it\n`/stop` stop the running turn\n`/y` allow · `/n` deny · `/2` choose option 2 (`/2 a note` adds a note)\n`/get 1` the last turn's first artifact, as a file\nSend pictures and files as they are; start with two slashes, as `//compact`, to send a command to the agent as written.",
-    "bound": "{{name}} is bound. You can drive Kite from here now.",
-    "untitled": "Untitled session",
-    "state": {
-      "waiting": "needs you",
-      "running": "working",
-      "error": "failed",
-      "idle": "idle"
-    },
-    "listTitle": "**Sessions**",
-    "listHint": "Send `/s number` to choose one.",
-    "noSessions": "No sessions yet. Send `/new` to start one.",
-    "noSuchSession": "No session has that number; send `/list` first.",
-    "noSession": "No session is chosen. Send `/list` to choose one, or `/new` to start one.",
-    "selected": "Now on “{{title}}” ({{state}}). Write to it here.",
-    "current": "Current session: “{{title}}” ({{state}})",
-    "stopped": "Told it to stop.",
-    "nowHint": "Usage: `/now what to say`",
-    "noProject": "No project (a scratch folder)",
-    "newProjects": "**Projects**",
-    "newAgents": "**Agents**",
-    "newHint": "Send `/new project agent`, such as `/new 1 2`; without an agent, the default one.",
-    "noSuchProject": "No such project; send `/new` to see the numbers.",
-    "noSuchAgent": "No such agent; send `/new` to see the numbers.",
-    "noAgents": "No agent can start; set one up in Kite first.",
-    "newReady": "OK: your next message starts a new session in “{{where}}”.",
-    "created": "Started a new session in “{{where}}”; it is working on it.",
-    "sent": "Sent.",
-    "queued": "It is busy, so the message is queued. Send `/now text` to put it in now.",
-    "steered": "Put into the running turn.",
-    "fileTooLarge": "“{{name}}” is over 20 MB and was not sent.",
-    "openKite": "This one needs Kite itself.",
-    "optionsHint": "Send `/y` to allow, `/n` to deny, or `/number` to choose.",
-    "choiceHint": "Send `/number` to choose.",
-    "multiHint": "Choose several as `/1 3`.",
-    "textHint": "Or just write your answer.",
-    "secretQuestion": "This asks for something secret, such as a password; answer it in Kite, not in a chat.",
-    "noRequest": "Nothing waits for your answer now.",
-    "answerQuestion": "This is a question: send `/number` to choose, or write your answer.",
-    "noSuchOption": "There is no such option.",
-    "oneOption": "Choose only one here.",
-    "noText": "This question takes one of its options only.",
-    "alreadyAnswered": "This request was answered already.",
-    "answered": "Answered.",
-    "turnEnded": "**“{{title}}” is done**",
-    "turnFailed": "**“{{title}}” failed**",
-    "stalled": "**“{{title}}” looks stuck**; choose it with `/s`, then `/stop`.",
-    "open": "Open",
-    "replyFrom": "**Reply in “{{title}}”**",
-    "noReply": "(This turn wrote no reply.)",
-    "artifacts": "**What this turn made**",
-    "getHint": "Send `/get number` for the file.",
-    "noSuchArtifact": "There is no such artifact.",
-    "buttonGone": "This button has expired.",
-    "unknown": "/{{name}} is no command. Send `/help`, or start with `//` to send it to the agent as written.",
-    "gone": "It is gone (answered elsewhere, or deleted).",
-    "failed": "That did not work: {{reason}}",
-    "omitted": "… {{count}} more parts were too long to send; see them in Kite."
-  },
   "githubFlow": {
-    "noMethod": "The repository allows no merge method Kite can use.",
     "notOnGithub": "This project's remote is not on GitHub.",
     "notThisSession": "That pull request is not one of this session's.",
     "noRepoAccess": "gh could not read this repository: {{error}}",
     "issuePrompt": "Please work on this GitHub issue, {{repo}}#{{number}}: {{title}}\n{{url}}",
     "issueNoBody": "(The issue has no description.)",
-    "wake": {
-      "intro": "GitHub: pull request #{{number}} \"{{title}}\" needs your attention ({{url}}).",
-      "checks_one": "{{count}} check failed:",
-      "checks_other": "{{count}} checks failed:",
-      "conflict": "It now conflicts with {{base}}. Rebase or merge {{base}} into the branch and resolve:",
-      "more_one": "…and {{count}} more file",
-      "more_other": "…and {{count}} more files",
-      "changesRequested": "{{author}} requested changes:",
-      "reviewed": "{{author}} reviewed it:",
-      "commented": "{{author}} commented:",
-      "outro": "Please look into it and push the fix to this pull request's branch."
-    },
     "event": {
       "header": "This run was started by a GitHub event:",
       "issue": "New issue {{title}}",
@@ -2437,26 +2323,6 @@
       "behindTitle_other": "{{branch}} is {{count}} commits behind {{base}}",
       "behind_one": "The branch {{branch}} is {{count}} commit behind {{base}}.",
       "behind_other": "The branch {{branch}} is {{count}} commits behind {{base}}."
-    },
-    "note": {
-      "merged": "Merged pull request #{{number}} ({{method}}) once its checks passed",
-      "archived": "The session was archived.",
-      "worktreeRemoved": "Its worktree was removed; the branch {{branch}} stays.",
-      "worktreeKept": "Its worktree was kept: {{reason}}",
-      "keptUncommitted_one": "it has {{count}} uncommitted change.",
-      "keptUncommitted_other": "it has {{count}} uncommitted changes.",
-      "keptAhead": "its branch has commits the pull request does not.",
-      "keptShared": "another session works in it.",
-      "keptFailed": "{{error}}",
-      "mergeFailed": "Could not merge pull request #{{number}}",
-      "closed": "Pull request #{{number}} was closed, so it will not be merged.",
-      "mergedElsewhere": "Pull request #{{number}} was merged outside Kite, so there is nothing left to merge.",
-      "told": "Told the agent about pull request #{{number}}: {{what}}",
-      "toldChecks": "checks failed",
-      "toldConflict": "a merge conflict",
-      "toldReview": "a review",
-      "toldComment": "a comment",
-      "separator": ", "
     }
   },
   "risk": {
@@ -2500,31 +2366,6 @@
       "mcpDanger": "An MCP tool that may delete, send or run something",
       "input": "Types into a command that runs already"
     }
-  },
-  "manager": {
-    "untitled": "Manager",
-    "outOfRounds": {
-      "title": "A review needs your decision",
-      "body": "{{name}} was not approved within the round limit. The manager will ask you how to go on."
-    },
-    "wakesSpent": "Manager mode stopped waking the manager: this task's turns are spent. Send it a message or give more turns to go on.",
-    "answered": {
-      "allowed": "The manager allowed: {{name}} {{what}} · low risk",
-      "denied": "The manager denied: {{name}} {{what}} · low risk"
-    },
-    "stoppedAll": {
-      "title": "Stopped everything: the manager and {{count}} workers",
-      "description": "Send the manager a message to go on."
-    },
-    "switchedOn": "Manager mode is on: this session plans, dispatches and checks; workers change the files.",
-    "switchedOff": "Manager mode is off: this session changes files itself again.",
-    "betweenTurns": "Manager mode can be switched between turns, with nothing running in the session.",
-    "unsupported": "This agent cannot be held to reading, so it cannot be the manager.",
-    "notTopLevel": "Only a session you started yourself can be a manager.",
-    "workersWorking": "Stop the workers or wait for them to finish before switching manager mode off.",
-    "modeLocked": "A manager reads only: its mode stays one that asks before every change.",
-    "contained": "A manager dispatches through Kite's tools, which an agent in a container does not get. Give this session its agent's own sandbox or none.",
-    "editedFiles": "The manager changed files itself ({{files}}), so manager mode paused it. Check the change, then resume."
   },
   "sandbox": {
     "tier": {
@@ -2585,7 +2426,7 @@
     "note": "This project also has these folders beside the one you work in. You may read and change files in them as part of the task, by their full paths:",
     "mount": "The sandbox cannot mount the project folder {{folder}}: {{reason}}"
   },
-  "featureOff": "{{name}} is turned off in Settings › Features.",
+  "featureOff": "{{name}} is turned off in Settings › More options.",
   "hostError": {
     "agentNoRequest": "The agent takes no such request",
     "noFolder": "This session has no folder to run in",

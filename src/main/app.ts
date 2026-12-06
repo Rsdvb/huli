@@ -115,7 +115,6 @@ import {
   appInfo,
   launchToInteractive,
   registerBackupIpc,
-  registerChatBridgeIpc,
   registerIpcHandlers,
   registerSessionExportIpc,
   registerSessionMoveIpc,
@@ -184,7 +183,6 @@ import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
 import { installDiscoveredMcp } from './mcp-install'
-import { ChatBridgeStore, chatBridgeFile } from './chat-bridge'
 import { MarketUnauthorized, runMarketCall } from './market-api'
 import { computerModelForRun } from './system-model'
 import { caretBlinkForRun } from './caret'
@@ -785,14 +783,6 @@ async function start(): Promise<void> {
     () => computerHold,
     (url) => rendererPage(url) === 'index',
   )
-  // Huli: the chat bridges' credentials and accounts; the host loads the bridges once one is on.
-  const chatBridge = new ChatBridgeStore({
-    file: chatBridgeFile(userDataPath),
-    cipher: identityCipher,
-    pushed: (config) => agentHost.pushChatBridge(config),
-    changed: (view) => broadcast('chat-bridge:changed', view),
-    log: createLogger('chat-bridge'),
-  })
   // Made with the updater, further down; the island reads it only once it runs.
   let updaterMade: Updater | null = null
   const islandLog = createLogger('island')
@@ -960,9 +950,6 @@ async function start(): Promise<void> {
     portEvents: (webContents) => (trayPanel?.owns(webContents) ? TRAY_HOST_EVENTS : undefined),
     colorMode,
     marketKeys: () => marketKeys.contentsForHost(),
-    chatBridge: () => chatBridge.configForHost(),
-    onChatBridgeStatus: (statuses) => chatBridge.setStatuses(statuses),
-    onChatBridgeBind: (platform, code, account) => void chatBridge.bind(platform, code, account),
     sshVault: () => sshVault.snapshot(),
     sshSecrets: () => sshSecrets.pushPayload(),
     onSshAudit: (record) => void sshAudit.append(record),
@@ -1047,7 +1034,6 @@ async function start(): Promise<void> {
       island.localHostReady()
     },
     onDown: () => {
-      chatBridge.hostDown()
       island.localHostDown()
       // No turn of this computer's host runs now; another host's turns go on with their pages.
       browserTools?.endTurns(
@@ -1872,7 +1858,6 @@ async function start(): Promise<void> {
         updater.flush(),
         sharing.flush(),
         marketKeys.flush(),
-        chatBridge.flush(),
         sshAudit.flush(),
         browserOrigins.flush(),
         signIns.store.flush(),
@@ -2204,7 +2189,6 @@ async function start(): Promise<void> {
     },
   })
   registerBackupIpc(backup)
-  registerChatBridgeIpc(chatBridge)
   registerSessionExportIpc()
   registerSessionMoveIpc(
     new SessionMover({

@@ -1,6 +1,6 @@
-// Huli: Settings > Features, this computer's: a switch for each of Kite's big optional
-// features, from the registry in src/shared/features.ts. See tools/huli/README.md (Feature
-// switches).
+// Huli: Settings > More options (the former Features page): first the General rows few change,
+// then this computer's switch for each of Kite's big optional features, from the registry in
+// src/shared/features.ts. See tools/huli/README.md (Feature switches).
 
 import { ToggleOnIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -20,6 +20,14 @@ import {
   PromptSuggestionsLink,
 } from './features-rows'
 import { WebReaderSwitch } from './web-reader-rows'
+import { ResumeText, StallMinutesChoice } from './supervisor-rows'
+import {
+  AutoCollapseAfterTurn,
+  AutoExpandDepthChoice,
+  OutlineSummaries,
+  PromptCacheDropNotice,
+  WebLinkPreviews,
+} from './sections'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { GroupNote } from './rows'
 
@@ -28,6 +36,55 @@ export function useFeaturesSection(): SectionDef {
   // The default sandbox holds its switch on: hidden, new sessions would still start in it.
   const sandboxHeld = useSettingsStore((s) => s.settings.sandbox.tier !== 'off')
   const sandboxOn = useSettingsStore((s) => featureOn(s.settings.features, 'sandbox'))
+  const autoExpandTools = useSettingsStore((s) => s.settings.thread.autoExpandTools)
+  const more: GroupDef = { id: 'features-more', label: t('features.groups.more') }
+  // Huli: General's rows that few change, moved here so General keeps what most people set.
+  const moreRows: RowDef[] = [
+    {
+      id: 'resume-text',
+      setting: 'general.resume-text',
+      group: more,
+      render: () => <ResumeText label={t('general.resumeText.name')} />,
+    },
+    {
+      id: 'stall-minutes',
+      setting: 'general.stall-minutes',
+      group: more,
+      render: () => <StallMinutesChoice label={t('general.stallMinutes.name')} />,
+    },
+    {
+      id: 'outline-summaries',
+      setting: 'general.outline-summaries',
+      group: more,
+      render: () => <OutlineSummaries label={t('general.outlineSummaries.name')} />,
+    },
+    {
+      id: 'prompt-cache-drop-notice',
+      setting: 'general.prompt-cache-drop-notice',
+      group: more,
+      render: () => <PromptCacheDropNotice label={t('general.promptCacheDropNotice.name')} />,
+    },
+    {
+      id: 'auto-expand-depth',
+      setting: 'general.auto-expand-depth',
+      description:
+        autoExpandTools === 'none' ? t('general.autoExpandDepth.descriptionDisabled') : undefined,
+      group: more,
+      render: () => <AutoExpandDepthChoice label={t('general.autoExpandDepth.name')} />,
+    },
+    {
+      id: 'auto-collapse-after-turn',
+      setting: 'general.auto-collapse-after-turn',
+      group: more,
+      render: () => <AutoCollapseAfterTurn label={t('general.autoCollapseAfterTurn.name')} />,
+    },
+    {
+      id: 'web-link-previews',
+      setting: 'general.web-link-previews',
+      group: more,
+      render: () => <WebLinkPreviews label={t('general.webLinkPreviews.name')} />,
+    },
+  ]
   const groups = Object.fromEntries(
     FEATURE_GROUPS.map((id, i) => [
       id,
@@ -40,7 +97,7 @@ export function useFeaturesSection(): SectionDef {
       } satisfies GroupDef,
     ]),
   ) as Record<FeatureGroup, GroupDef>
-  const rows: RowDef[] = FEATURE_GROUPS.flatMap((group) => [
+  const switches: RowDef[] = FEATURE_GROUPS.flatMap((group) => [
     ...FEATURE_IDS.filter((id) => FEATURE_GROUP[id] === group).map((id): RowDef => ({
       id,
       setting: `features.${id}` as SettingId,
@@ -95,6 +152,6 @@ export function useFeaturesSection(): SectionDef {
     title: t('sections.features'),
     description: t('pages.features'),
     icon: ToggleOnIcon,
-    rows,
+    rows: [...moreRows, ...switches],
   }
 }

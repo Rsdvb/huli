@@ -4,8 +4,7 @@
     "files": "文件",
     "closePane": "关闭窗格",
     "leaveSession": "离开会话",
-    "sideChatNews": "有新回答",
-    "workers": "工人"
+    "sideChatNews": "有新回答"
   },
   "hostBanner": {
     "restarting": "正在重启智能体后台进程，会话会自动恢复。",
@@ -96,7 +95,6 @@
       "marketplaceItem": "市场 › {{item}}",
       "settings": "设置 › {{section}}",
       "settingsItem": "设置 › {{section}} › {{item}}",
-      "group": "同时交给几个 Agent",
       "issues": "议题"
     }
   },
@@ -137,7 +135,6 @@
       "sideChat": "侧聊",
       "requests": "请求",
       "computer": "Computer",
-      "workers": "工人",
       "artifact": "产物",
       "plugins": "插件",
       "artifacts": "产物",

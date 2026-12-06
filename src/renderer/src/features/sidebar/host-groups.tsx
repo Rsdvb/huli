@@ -6,7 +6,6 @@ import { Alert02Icon, ArrowRight01Icon, ComputerIcon, LaptopIcon } from '@hugeic
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { useEntry } from '@renderer/lib/features'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { HostIcon, OnlineDot } from '@renderer/features/settings/remote-parts'
 import { deviceShape } from '@renderer/features/settings/remote-text'
@@ -38,7 +37,6 @@ import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
 import { SessionRow } from './session-row'
 import { TaskRow } from './task-row'
-import { RunGroupRow } from './run-group-row'
 import { NeedsYouAllowAll } from './quick-allow'
 
 // Its rows' group, for the rename keys at its end; no project path looks like it.
@@ -60,7 +58,6 @@ export function NeedsYouGroup({
   const projects = useProjectsStore((s) => s.projects)
   // The sessions that need you and their parents, so a sub-session's request lists its root.
   const summaries = useSessionsStore(useShallow((s) => needsYouSummaries(s.byId)))
-  const fold = useEntry('sidebar.runGroup')
   const shown = (host: string | null) =>
     hosts.includes(host) && !(host !== null && away.includes(host))
   const tasks = useTasksStore(
@@ -85,23 +82,14 @@ export function NeedsYouGroup({
         }),
         tasks,
         byActivity,
-        fold,
       ),
-    [summaries, hosts, away, tasks, projects, fold],
+    [summaries, hosts, away, tasks, projects],
   )
   // Huli: the sessions with requests waiting, for 全部允许 once two or more of them wait.
   const waiting = useMemo(
     () =>
       rows
-        .flatMap((row) =>
-          row.kind === 'session'
-            ? [row.node]
-            : row.kind === 'group'
-              ? row.runs
-              : row.origin
-                ? [row.origin]
-                : [],
-        )
+        .flatMap((row) => (row.kind === 'session' ? [row.node] : row.origin ? [row.origin] : []))
         .filter((node) => node.permissionCount > 0),
     [rows],
   )
@@ -119,8 +107,6 @@ export function NeedsYouGroup({
             {rows.map((row) =>
               row.kind === 'session' ? (
                 <SessionRow key={row.id} node={row.node} tabStopId={null} showHost asBot />
-              ) : row.kind === 'group' ? (
-                <RunGroupRow key={row.id} group={row.group} runs={row.runs} tabStopId={null} />
               ) : (
                 <TaskRow key={row.id} task={row.task} tabStopId={null} showHost flat />
               ),

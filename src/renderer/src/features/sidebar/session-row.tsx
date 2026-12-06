@@ -297,10 +297,9 @@ export const SessionRow = memo(function SessionRow({
   const allowing = !away && node.permissionCount > 0
   const owner = useBotsStore((s) => (asBot && summary.bot ? s.byId[summary.bot.botId] : undefined))
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[summary.id]))
-  // Huli: a manager's worker shows the task its manager gave it.
   const title = asBot
     ? botSessionTitle(summary.bot, sessionTitle(summary), owner?.name)
-    : summary.worker?.title || sessionTitle(summary)
+    : sessionTitle(summary)
   const ownerProject = useProjectsStore((s) =>
     summary.scratch ? undefined : findProjectForSession(s.projects, summary),
   )
@@ -408,18 +407,7 @@ export const SessionRow = memo(function SessionRow({
         </span>
       ) : (
         <span className="ui-as-side__text" dir="auto">
-          {/* Huli: a manager's worker leads with its roster name; a manager says it is one. */}
-          {summary.worker && <span className="text-(--faint)">{summary.worker.name} · </span>}
           {title}
-        </span>
-      )}
-      {summary.manager && (
-        <span
-          aria-label={t('row.manager')}
-          title={t('row.manager')}
-          className="shrink-0 text-[11px] font-normal text-(--faint)"
-        >
-          {t('row.managerBadge')}
         </span>
       )}
       {summary.worktree && (

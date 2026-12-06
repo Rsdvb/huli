@@ -4,7 +4,6 @@ import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus, Project, SessionSortMode } from '@shared/agent-host'
-import { useEntry } from '@renderer/lib/features'
 import { newSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
 import {
@@ -123,7 +122,6 @@ import { SessionRow } from './session-row'
 import { sidePointer } from './side-pointer'
 import { SortableGroup, SortableList } from './sortable-list'
 import { TaskRow } from './task-row'
-import { RunGroupRow } from './run-group-row'
 import { useRowGroup, type RowGroup } from './row-drag'
 import { ParkedGroup } from './parked-group'
 
@@ -558,13 +556,7 @@ function ProjectGroup({
   const open = useViewStore((s) => !s.collapsedProjects[key])
   const allShown = useViewStore((s) => !!s.allRowsShown[key])
   const shownId = useViewStore((s) =>
-    s.main.kind === 'session'
-      ? s.main.sessionId
-      : s.main.kind === 'task'
-        ? s.main.taskId
-        : s.main.kind === 'group'
-          ? s.main.groupId
-          : null,
+    s.main.kind === 'session' ? s.main.sessionId : s.main.kind === 'task' ? s.main.taskId : null,
   )
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreMounted, setMoreMounted] = useState(false)
@@ -604,7 +596,6 @@ function ProjectGroup({
     }, [listed, project, allProjects, hostId]),
   )
   const tasks = useTasksStore(useShallow((s) => (project ? listedTasks(s.summaries, folders) : [])))
-  const fold = useEntry('sidebar.runGroup')
   // Kettu's sort modes; Kite's dragged order is the `custom` one (an older order reads as it).
   const sortMode: SessionSortMode = project
     ? projectSessionSort(project)
@@ -612,10 +603,10 @@ function ProjectGroup({
   const order = project ? project.sessionOrder : noProject?.sessionOrder
   const rows = useMemo(
     () =>
-      sidebarRows(tree, tasks, () => 0, fold).sort(
+      sidebarRows(tree, tasks, () => 0).sort(
         compareSidebarRows(sortMode, order ?? undefined, 'top'),
       ),
-    [tree, tasks, sortMode, order, fold],
+    [tree, tasks, sortMode, order],
   )
   const persistSort = useCallback(
     (nextSort: SessionSortMode, nextOrder?: readonly string[]) => {
@@ -955,8 +946,6 @@ function GroupRow({
 }) {
   return row.kind === 'session' ? (
     <SessionRow node={row.node} tabStopId={tabStopId} indent={indent} showHost={showHost} />
-  ) : row.kind === 'group' ? (
-    <RunGroupRow group={row.group} runs={row.runs} tabStopId={tabStopId} indent={indent} />
   ) : (
     <TaskRow
       task={row.task}
@@ -1050,8 +1039,7 @@ function PinnedGroup({
       }),
     ),
   )
-  const fold = useEntry('sidebar.runGroup')
-  const rows = useMemo(() => sidebarRows(tree, tasks, byPin, fold), [tree, tasks, fold])
+  const rows = useMemo(() => sidebarRows(tree, tasks, byPin), [tree, tasks])
   // A No project group shows only while it has sessions, pinned or not.
   const scratchHosts = useSessionsStore(
     useShallow((s) => hostsWithNoProjectSessions(s.byId, hosts ?? [null])),

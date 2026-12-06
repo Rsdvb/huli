@@ -26,7 +26,6 @@ import {
   type SubagentCount,
 } from '../../components/SessionRow'
 import { TaskRow, taskMenu } from '../../components/tasks/TaskRow'
-import { BestOfRow } from '../../components/BestOfRow'
 import { NeedsYouCard } from '../../components/NeedsYouCard'
 import {
   FilterNote,
@@ -431,16 +430,6 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
   const insets = useSafeAreaInsets()
   const list = useRef<FlashListRef<HomeItem>>(null)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
-  // Best-of-N groups opened to their runs, by their list key; closed on every launch.
-  const [openBestOf, setOpenBestOf] = useState<ReadonlySet<string>>(new Set())
-  const toggleBestOf = useCallback((key: string) => {
-    setOpenBestOf((was) => {
-      const next = new Set(was)
-      if (next.has(key)) next.delete(key)
-      else next.add(key)
-      return next
-    })
-  }, [])
   const [selection, setSelection] = useState<ReadonlySet<string> | null>(null)
   const activeId = active?.id ?? ''
   const several = host.computers.length > 1
@@ -580,7 +569,6 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
     [byComputer],
   )
 
-  const foldBestOf = useEntryOn('phone.bestOfRow')
   // Selecting, the sessions that wait are rows again, to be checked as the others are.
   const needsCard = selection === null
   const items = useMemo<HomeItem[]>(
@@ -597,14 +585,11 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
         collapsed,
         expanded,
         showEmptyFolders: shell.filter.kind === 'all',
-        openBestOf,
-        foldBestOf,
         projectOrders,
         needsCard,
       }),
     [
       needsCard,
-      foldBestOf,
       projectOrders,
       listed,
       foldersOf,
@@ -615,7 +600,6 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
       collapsed,
       expanded,
       shell.filter,
-      openBestOf,
     ],
   )
 
@@ -1407,13 +1391,6 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
         </Press>
       )
     }
-    if (item.kind === 'bestOf') {
-      return (
-        <View style={styles.groupPad}>
-          <BestOfRow bestOf={item.bestOf} onToggle={() => toggleBestOf(item.key)} />
-        </View>
-      )
-    }
     if (item.kind === 'needs') {
       return (
         <NeedsYouCard
@@ -1448,7 +1425,7 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
     const p = item.placed
     const s = p.session
     const here = p.computer === activeId
-    const row = (
+    return (
       <HomeRow
         placed={p}
         taskTitle={s.task && here ? taskTitles.get(s.task.taskId) : undefined}
@@ -1465,8 +1442,6 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
         actions={rowActions}
       />
     )
-    // A best-of-N run sits under its group's row.
-    return item.run ? <View style={styles.run}>{row}</View> : row
   }
 
   return (
@@ -1683,7 +1658,6 @@ const styles = StyleSheet.create({
   placeholder: { flex: 1, justifyContent: 'center' },
   pad: { paddingHorizontal: space.xl },
   groupPad: { paddingHorizontal: space.md },
-  run: { paddingLeft: space.xl },
   group: {
     flexDirection: 'row',
     alignItems: 'center',

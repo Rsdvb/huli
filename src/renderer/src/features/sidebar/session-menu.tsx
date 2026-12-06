@@ -6,7 +6,6 @@ import {
   Cancel01Icon,
   CancelCircleIcon,
   CommandLineIcon,
-  EyeIcon,
   FolderRemoveIcon,
   ComputerArrowUpIcon,
   ComputerTerminal01Icon,
@@ -16,7 +15,6 @@ import {
   PictureInPictureOnIcon,
   FolderOpenIcon,
   GitBranchIcon,
-  GitMergeIcon,
   Layout2ColumnIcon,
   LinkSquare02Icon,
   Notification03Icon,
@@ -158,12 +156,10 @@ import { sessionPullRequests } from './session-prs'
 import { SubagentsMenu } from './subagents-menu'
 import { listedSubagents } from './subagents'
 import { sessionFolder } from '@renderer/lib/session-folder'
-import { prFlowActive, prFlowTarget, setPrFlow } from '@renderer/features/git/flow-model'
 import { copyResumeCommand, resumeInTerminal } from '@renderer/features/agents/agent-terminal'
 import { MoveToFolderMenu } from '@renderer/features/session-folders/move-menu'
 import { RowOrderItems } from './group-order-menu'
 import { BoardStatusMenu } from '@renderer/features/task-board/status'
-import { ManagerMenu } from '@renderer/features/manager/manager-menu'
 import { askExport, canExport, exportAs } from '@renderer/features/session/export/export'
 import { askMove, canMove } from '@renderer/features/session/move/move'
 import { askMcpPanel } from '@renderer/features/session/mcp/mcp-panel'
@@ -308,8 +304,6 @@ export function SessionMenuItems({
   const regeneratingTitle = useSessionsStore((s) => Boolean(s.regeneratingTitles?.[id]))
   const terminalCount = useTerminalsStore((s) => (terminal ? terminalsOf(s.byId, id).length : 0))
   const subSessions = useListedSubSessions([id])
-  const currentPr = useGitStore((s) => s.currentPr[sessionFolder(summary)] ?? null)
-  const prTarget = prFlowTarget(summary, currentPr)
   const showFinished = useViewStore((s) => s.showFinishedSubagents)
   const listed = subagents ? listedSubagents(subagents, showFinished) : []
   const menuOptions = useMenuOptions(summary.id)
@@ -457,35 +451,6 @@ export function SessionMenuItems({
         return <MenuOptions key={name} sessionId={summary.id} />
       case 'board':
         return <BoardStatusMenu key={name} summary={summary} />
-      case 'manager':
-        return <ManagerMenu key={name} summary={summary} />
-      case 'autoMerge':
-      case 'watchPr': {
-        if (!prTarget) return null
-        const flow =
-          summary.prFlow && prFlowActive(summary.prFlow) && summary.prFlow.url === prTarget.url
-            ? summary.prFlow
-            : null
-        const on = !!flow && (name === 'autoMerge' ? flow.autoMerge : flow.watch)
-        return (
-          <DropdownMenuCheckboxItem
-            key={name}
-            {...props}
-            checked={on}
-            onCheckedChange={(checked) =>
-              setPrFlow(
-                id,
-                prTarget.url,
-                name === 'autoMerge' ? { autoMerge: checked } : { watch: checked },
-              )
-            }
-            closeOnClick
-          >
-            <MenuGlyph icon={name === 'autoMerge' ? GitMergeIcon : EyeIcon} />
-            {t(name === 'autoMerge' ? 'row.autoMerge' : 'row.watchPr')}
-          </DropdownMenuCheckboxItem>
-        )
-      }
       case 'rename':
         return (
           <DropdownMenuItem key={name} {...props} onClick={onRename}>
@@ -860,7 +825,6 @@ export function SessionMenuItems({
     exportable: canExport(),
     movable: canMove() && !summary.scratch && summary.origin !== 'subagent',
     mini: local && window.kettu.mini !== undefined,
-    prFlow: prTarget !== null,
     subagents: listed.length > 0,
     menuOptions: menuOptions.length > 0,
     leave: canLeave,

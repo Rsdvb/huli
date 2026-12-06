@@ -1,6 +1,6 @@
-// Huli: the GitHub flow. A project's open issues, each one a session away; a session's pull request
-// merged once its checks pass, or watched for what its agent should hear; and routines that run on
-// GitHub events. What the desktop and the phone both read is here.
+// Huli: the GitHub flow. A project's open issues, each one a session away, and routines that run on
+// GitHub events. What the desktop and the phone both read is here. (A session's pull request is
+// watched by Kettu's autofix.)
 
 import type { IssueLabel } from './git'
 
@@ -42,35 +42,6 @@ export interface SessionIssue {
   owner: string
   repo: string
   number: number
-}
-
-/**
- * What a session's pull request automation sees now: waiting for checks or a review, the checks
- * failing, a conflict, merging, merged, or stopped (closed, or a merge that failed).
- */
-export type PrFlowState =
-  | 'waiting'
-  | 'checks_failed'
-  | 'conflict'
-  | 'changes_requested'
-  | 'blocked'
-  | 'merging'
-  | 'merged'
-  | 'closed'
-  | 'failed'
-
-/** A session's pull request, merged once its checks pass, watched for its agent, or both. */
-export interface SessionPrFlow {
-  url: string
-  number: number
-  /** Merge it once every required check passes and GitHub says it can be merged. */
-  autoMerge: boolean
-  /** Tell the agent once of each new failure, conflict and review. */
-  watch: boolean
-  /** null until the pull request has been read. */
-  state: PrFlowState | null
-  /** Why it stopped, for `failed`. */
-  message?: string
 }
 
 /** A GitHub event a routine runs on, in its project's repository. */

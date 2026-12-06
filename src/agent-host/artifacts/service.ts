@@ -201,14 +201,6 @@ import {
 import { isPluginToolName } from '@shared/plugins'
 import type { PluginTools } from '../plugin-runtime/tools'
 import { artifactWrite, type ArtifactWrite } from './entries'
-import type { ManagerHub } from '../manager/hub'
-import {
-  isManagerToolName,
-  MANAGER_TOOL_NAMES,
-  MANAGER_TOOLS,
-  ManagerTools,
-  WORKER_TOOLS,
-} from '../manager/tools'
 import type { ArtifactData } from './runtime/data'
 import { DATA_READ_TOOLS, DATA_TOOLS, DataTools, isDataToolName } from './runtime/data-tools'
 import {
@@ -266,8 +258,6 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
       [MEMORY_TOOLS, 'memory'],
       [REPORT_TOOLS, 'reports'],
       [WORKFLOW_TOOLS, 'workflows'],
-      [MANAGER_TOOLS, 'sessions'],
-      [WORKER_TOOLS, 'sessions'],
       [SETTINGS_TOOLS, 'settings'],
       [SECRET_TOOLS, 'secrets'],
       [THEME_TOOLS, 'theme'],
@@ -402,8 +392,6 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   computer?: ComputerCalls
   /** The workflow tools; without them the service lists none. */
   workflow?: WorkflowToolsDeps
-  /** Huli: manager mode's coordinator, behind the manager's and workers' tools. */
-  manager?: () => ManagerHub
   /**
    * The Marketplace tools, listed only while the host is signed in to a Kettu account with Kettu's
    * services on; without them none.
@@ -565,7 +553,6 @@ function entry(
         ...SKILL_TOOL_NAMES,
         ...MEMORY_TOOL_NAMES,
         ...SESSION_TOOLS.map((tool) => tool.name),
-        ...MANAGER_TOOL_NAMES,
         ...WORKFLOW_TOOL_NAMES,
         ...MARKET_AUTO_ALLOW,
         ...SETTINGS_TOOL_NAMES,
@@ -640,7 +627,6 @@ export class ArtifactService {
   private readonly terminalTools: TerminalTools | null
   private readonly dataTools: DataTools | null
   private readonly workflowTools: WorkflowTools | null
-  private readonly managerTools: ManagerTools | null
   private readonly skillTools: SkillTools | null
   private sdk: Promise<Sdk> | null = null
   /** Why the last `start()` could not listen; cleared once it does. */
@@ -657,7 +643,6 @@ export class ArtifactService {
     this.suggestTools = deps.suggest ? new SuggestTools(deps.suggest) : null
     this.memoryTools = deps.memory ? new MemoryTools(deps.memory) : null
     this.workflowTools = deps.workflow ? new WorkflowTools(deps.workflow) : null
-    this.managerTools = deps.manager ? new ManagerTools(deps.manager) : null
     this.skillTools = deps.skills ? new SkillTools(deps.skills) : null
     this.serviceTools = deps.computer ? [...SERVICE_TOOLS, ...COMPUTER_TOOLS] : SERVICE_TOOLS
     const browserCall = deps.browserCall
@@ -899,17 +884,10 @@ export class ArtifactService {
     }
   }
 
-  /**
-   * Every tool the session may use now; a step's session alone gets the step's tools, a manager its
-   * own in place of start_session, a worker report_work.
-   */
+  /** Every tool the session may use now; a step's session alone gets the step's tools. */
   private allTools(grant?: Grant): Tool[] {
     const sessionId = grant && 'sessionId' in grant ? grant.sessionId : null
-    const managing = this.featureOn('manager') ? (this.managerTools?.listed(sessionId) ?? []) : []
-    const service =
-      managing === MANAGER_TOOLS
-        ? this.serviceTools.filter((tool) => tool.name !== 'start_session')
-        : this.serviceTools
+    const service = this.serviceTools
     const role = this.sessionRoleOf(sessionId)
     const allowedSessionNames = new Set(sessionToolsForRole(role).map((tool) => tool.name))
     // Without a session, as for the Marketplace's page, every tool some agent gets.
@@ -929,7 +907,6 @@ export class ArtifactService {
       guideTool(this.guideFlags),
       ...(skills ? SKILL_TOOLS : []),
       ...serviceTools,
-      ...managing,
       // Without a session, as for the Marketplace's page, while some agent may get it.
       ...(this.suggestTools && (grant ? grant.suggests : true) ? SUGGEST_TOOLS : []),
       ...(this.memoryOn ? MEMORY_TOOLS : []),
@@ -1635,14 +1612,6 @@ export class ArtifactService {
         ErrorCode.InvalidParams,
         `${name} is not available: the user turned its feature off in Kite's settings`,
       )
-    }
-    if (this.managerTools && isManagerToolName(name)) {
-      try {
-        return await this.managerTools.call(caller, name, input)
-      } catch (error) {
-        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
-        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
-      }
     }
     if (this.skillTools && isSkillToolName(name)) return this.skillTools.call(caller, name, input)
     if (isSessionToolName(name)) {

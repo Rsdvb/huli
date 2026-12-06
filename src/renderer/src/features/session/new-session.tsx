@@ -33,7 +33,7 @@ import { resolveSandbox, type SandboxChoice } from '@shared/sandbox'
 import { usableWorkflow, type Workflow, type WireWorkflowEntry } from '@shared/workflow'
 import { limitsForModel } from '@shared/plan-limits'
 import { planQuota } from '@shared/plan-quota'
-import { startGroup, startNewSession } from '@renderer/app/actions'
+import { startNewSession } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ChatComposer } from '@renderer/components/affect/chat-composer'
 import { Button } from '@renderer/components/ui/button'
@@ -78,7 +78,6 @@ import {
   agentKey,
   optionsLoaded,
   optionsOn,
-  pickOption,
   picksOf,
   preparedFor,
   useAgentOptionsStore,
@@ -184,20 +183,16 @@ import { applyRole, suggestedAgent, toggleRole, useRoleChoice } from './new-sess
 import { useStartConfig } from './new-session/use-start-config'
 import { openTask } from './new-session/open-task'
 import {
-  chooseWorkflow,
   chooseWorkflowPermissionMode,
   resolveWorkflowSelection,
   taskStarted,
   useWorkflowChoice,
 } from './new-session/workflow-choice'
-import { WorkflowMenu, TaskWorktreeNote, TaskWorktreeTag } from './new-session/workflow-menu'
+import { TaskWorktreeNote, TaskWorktreeTag } from './new-session/workflow-menu'
 import { WorkflowLaunchCard } from './new-session/workflow-launch-card'
 import { WorkflowModelPicker } from './new-session/workflow-model-picker'
 import { ModeSwitch } from './new-session/mode-switch'
 import { runsSteps, workflowName } from './new-session/workflow-picks'
-import { RunsBar } from './new-session/runs-bar'
-import { runStarts, useRunsReady } from './new-session/run-starts'
-import { setBestOfN, useBestOfN } from '@renderer/stores/best-of-n'
 import { COMMUNITY_MARKETPLACE } from '@renderer/stores/marketplace'
 import { WorktreeTrayTag } from './worktree/worktree-tag'
 import {
@@ -212,7 +207,6 @@ import {
   shouldUseMultiRepoWorktree,
 } from './new-session/worktree-repos'
 import { FoldersWorktreeNote, WorktreeMenu, WorktreeNote } from './new-session/worktree-menu'
-import { ManagerChip } from '@renderer/features/manager/new-session-chip'
 import { ParentLink } from './session-header'
 import { ColumnScroller } from './session-states'
 import { TurnDots } from './turn-dots'
@@ -602,16 +596,8 @@ ${parent?.projectPath ?? project?.path ?? ''}`
   const libraryPendingApproval =
     selection?.kind === 'library' &&
     workflows.entries.some((e) => e.id === selection.workflowId && !usableWorkflow(e))
-  // Huli: best of N, the message on several agents at once, each in a worktree of its own.
-  const bestOfNOn = useEntry('newSession.bestOfN')
-  const managerOn = useEntry('newSession.manager')
   // Huli: a sandbox the session would start in shows even with the feature off, never hidden.
   const sandboxOn = useEntry('newSession.sandbox')
-  const several = useBestOfN(
-    (s) => bestOfNOn && !workflowMode && !!taskProject && !!gitStatus && !!s.on[taskProject.path],
-  )
-  const runCount = useBestOfN((s) => s.runs.length)
-  const runsReady = useRunsReady(hostId)
   // Huli: a signed-out agent takes no message; its sign-in shows under the box instead. One that
   // tells its sign-in only by refusing a session cannot be asked, so after "I've signed in" the
   // message may go and find out. A workflow whose agents are picked by themselves is not held.
@@ -623,21 +609,19 @@ ${parent?.projectPath ?? project?.path ?? ''}`
   useSignInRecheck(hostId, agentId)
   const canSend =
     !submitting &&
-    (several
-      ? !!taskProject && !!gitStatus && holdsMessage && !held && runsReady
-      : !holdsForSignIn &&
-        (workflowMode
-          ? aiGenerateMode
-            ? !!effectiveWorkflowAgentId && !!taskProject && holdsMessage && !held
-            : !!effectiveWorkflowAgentId &&
-              !!taskProject &&
-              (!!workflow || !!marketTarget) &&
-              !libraryPendingApproval &&
-              holdsMessage &&
-              !held &&
-              attachments.length === 0 &&
-              !firstOff
-          : !!agentId && ready && holdsMessage && !held && !branchHeld && !noWorktreeRepos))
+    !holdsForSignIn &&
+    (workflowMode
+      ? aiGenerateMode
+        ? !!effectiveWorkflowAgentId && !!taskProject && holdsMessage && !held
+        : !!effectiveWorkflowAgentId &&
+          !!taskProject &&
+          (!!workflow || !!marketTarget) &&
+          !libraryPendingApproval &&
+          holdsMessage &&
+          !held &&
+          attachments.length === 0 &&
+          !firstOff
+      : !!agentId && ready && holdsMessage && !held && !branchHeld && !noWorktreeRepos)
   const parentConfig = useSessionView(parent?.id ?? '')?.config
   const cachedEntry = useAgentOptionsStore((s) =>
     agentId ? optionsOn(s, hostId)[agentId] : undefined,
@@ -793,42 +777,8 @@ ${parent?.projectPath ?? project?.path ?? ''}`
     }
   }
 
-  // Huli: the message goes to every run at once, each in a worktree cut from the branch here.
-  const sendToSeveral = async () => {
-    if (!taskProject || !gitStatus) return
-    const runs = runStarts(hostId, useBestOfN.getState().runs)
-    if (!runs) return
-    const text = editor.current?.text() ?? box.source.text
-    const surfaces = mentionSurfacesOf(newSessionPanel(taskProject.path))
-    const content: UserContent[] = [
-      ...(text.trim() ? [{ type: 'text' as const, text }] : []),
-      ...attachmentContent(attachments),
-      ...surfaceRefs(text, mentionResolver([], null, surfaces)).map((ref) => ({
-        type: 'ref' as const,
-        ref,
-      })),
-    ]
-    try {
-      await startGroup(taskProject.path, currentBase(gitStatus) ?? 'HEAD', content, runs)
-    } catch (error) {
-      box.setError(errorMessage(error))
-    }
-  }
-
   // The message leaves the draft with the request and comes back to it if the start fails.
   const send = async () => {
-    if (several) {
-      if (!canSend || sending.current) return
-      sending.current = true
-      setSubmitting(true)
-      try {
-        await sendToSeveral()
-      } finally {
-        sending.current = false
-        setSubmitting(false)
-      }
-      return
-    }
     const activeAgentId = workflowMode ? effectiveWorkflowAgentId : agentId
     if (!canSend || !activeAgentId || sending.current) return
     sending.current = true
@@ -965,33 +915,29 @@ ${parent?.projectPath ?? project?.path ?? ''}`
     }
   }
 
-  const blocked = several
-    ? !runsReady
-      ? t('group.runs.notReady')
-      : (held?.message ?? null)
-    : !(workflowMode ? effectiveWorkflowAgentId : agentId)
-      ? t('newSession.chooseAgentFirst')
-      : holdsForSignIn
-        ? t('newSession.signInFirst', { agent: name })
-        : !inScratch && !project
-          ? t('newSession.chooseProjectFirst')
-          : folderMissing
-            ? t('newSession.missingLine')
-            : libraryPendingApproval
-              ? t('newSession.workflow.needsApprovalHint')
-              : firstOff
-                ? t('newSession.workflow.stepAgents')
-                : startingTask && attachments.length > 0
-                  ? t('newSession.workflow.textOnly')
-                  : !workflowMode && noWorktreeRepos
-                    ? t('worktree.selectAtLeastOneRepo')
-                    : !workflowMode && branchHeld === 'invalid'
-                      ? t('worktree.branchInvalid')
-                      : !workflowMode && branchHeld === 'failed'
-                        ? t('worktree.templateFailed', { message: templateError })
-                        : !workflowMode && branchHeld === 'reading'
-                          ? t('worktree.templateReading')
-                          : (held?.message ?? null)
+  const blocked = !(workflowMode ? effectiveWorkflowAgentId : agentId)
+    ? t('newSession.chooseAgentFirst')
+    : holdsForSignIn
+      ? t('newSession.signInFirst', { agent: name })
+      : !inScratch && !project
+        ? t('newSession.chooseProjectFirst')
+        : folderMissing
+          ? t('newSession.missingLine')
+          : libraryPendingApproval
+            ? t('newSession.workflow.needsApprovalHint')
+            : firstOff
+              ? t('newSession.workflow.stepAgents')
+              : startingTask && attachments.length > 0
+                ? t('newSession.workflow.textOnly')
+                : !workflowMode && noWorktreeRepos
+                  ? t('worktree.selectAtLeastOneRepo')
+                  : !workflowMode && branchHeld === 'invalid'
+                    ? t('worktree.branchInvalid')
+                    : !workflowMode && branchHeld === 'failed'
+                      ? t('worktree.templateFailed', { message: templateError })
+                      : !workflowMode && branchHeld === 'reading'
+                        ? t('worktree.templateReading')
+                        : (held?.message ?? null)
   const blockedEnter = useBlockedEnter({
     // A missing folder is said under the box already.
     reason: folderMissing ? null : blocked,
@@ -1093,7 +1039,7 @@ ${parent?.projectPath ?? project?.path ?? ''}`
     }
     return pick(optionId, value)
   }
-  const modeControl = useModeControl(several ? undefined : mode, pickMode)
+  const modeControl = useModeControl(mode, pickMode)
   // Huli: the agent's other menus, such as Codex's collaboration and speed or Cline's provider, as
   // the session's composer shows them, so the first message starts with them set.
   const others = agentId
@@ -1160,7 +1106,6 @@ ${parent?.projectPath ?? project?.path ?? ''}`
   }
 
   const hasModelMenu =
-    !several &&
     !!agentId &&
     !!config?.some(
       (o) =>
@@ -1370,22 +1315,20 @@ ${parent?.projectPath ?? project?.path ?? ''}`
                   </>
                 )}
                 {/* Workflow 模式下始终保留统一双栏模型选择器（含自定义模型输入），旁侧附策略胶囊。 */}
-                {!several && (
-                  <AgentPicker
-                    agentId={agentId}
-                    onChoose={choose}
-                    onChooseRole={chooseRole}
-                    hostId={hostId}
-                  />
-                )}
-                {!several && workflowMode && (
+                <AgentPicker
+                  agentId={agentId}
+                  onChoose={choose}
+                  onChooseRole={chooseRole}
+                  hostId={hostId}
+                />
+                {workflowMode && (
                   <WorkflowModelPicker
                     hostId={hostId}
                     agentId={effectiveWorkflowAgentId}
                     onChooseManual={choose}
                   />
                 )}
-                {agentId && profileId !== undefined && !workflowMode && !several && (
+                {agentId && profileId !== undefined && !workflowMode && (
                   <ProfileChip
                     agentId={agentId}
                     hostId={hostId}
@@ -1393,44 +1336,16 @@ ${parent?.projectPath ?? project?.path ?? ''}`
                     onChange={(id) => setProfilePick({ key: pickKey, id })}
                   />
                 )}
-                {agentId &&
-                  sandbox &&
-                  (sandboxOn || sandbox.tier !== 'off') &&
-                  !workflowMode &&
-                  !several && (
-                    <SandboxChip
-                      agentId={agentId}
-                      hostId={hostId}
-                      value={sandbox}
-                      folder={projectPath}
-                      onChange={(choice) => setSandboxPick({ key: sandboxKey, choice })}
-                    />
-                  )}
-                {/* Huli: in Chat, best of N is picked beside Chat and the library's workflows. */}
-                {taskProject && taskPath && !workflowMode && gitStatus && bestOfNOn && (
-                  <WorkflowMenu
+                {agentId && sandbox && (sandboxOn || sandbox.tier !== 'off') && !workflowMode && (
+                  <SandboxChip
+                    agentId={agentId}
                     hostId={hostId}
-                    workflowId={null}
-                    firstAgentId={agentId}
-                    onChoose={(id) => {
-                      setBestOfN(taskProject.path, false, null)
-                      chooseWorkflow(taskPath, id)
-                      requestAnimationFrame(() => editor.current?.focus())
-                    }}
-                    bestOfN={{
-                      chosen: several,
-                      runs: runCount,
-                      onChoose: () => {
-                        chooseWorkflow(taskPath, null)
-                        setBestOfN(taskProject.path, true, agentId)
-                        requestAnimationFrame(() => editor.current?.focus())
-                      },
-                    }}
+                    value={sandbox}
+                    folder={projectPath}
+                    onChange={(choice) => setSandboxPick({ key: sandboxKey, choice })}
                   />
                 )}
-                {several && gitStatus ? (
-                  <TaskWorktreeTag base={currentBase(gitStatus)} several />
-                ) : startingTask && gitStatus ? (
+                {startingTask && gitStatus ? (
                   <TaskWorktreeTag base={currentBase(gitStatus)} />
                 ) : canUseWorktree && workingPath ? (
                   <WorktreeMenu
@@ -1445,20 +1360,6 @@ ${parent?.projectPath ?? project?.path ?? ''}`
                   <WorktreeTrayTag worktree={parent.worktree} />
                 ) : (
                   !inScratch && workingPath && <BranchLabel projectPath={workingPath} />
-                )}
-                {!parent && !workflowMode && !several && managerOn && (
-                  <ManagerChip
-                    agentId={agentId}
-                    projectPath={project?.path ?? null}
-                    onSuggest={(suggested, profile, model) => {
-                      choose(suggested)
-                      setProfilePick({ key: `${hostId ?? ''}\n${suggested}`, id: profile })
-                      const option = optionsOn(useAgentOptionsStore.getState(), hostId)[
-                        suggested
-                      ]?.config.find((o) => o.category === 'model')
-                      if (option && model) pickOption(hostId, suggested, option.id, model)
-                    }}
-                  />
                 )}
               </span>
               {!parent && workflowEnabled && (
@@ -1504,10 +1405,7 @@ ${parent?.projectPath ?? project?.path ?? ''}`
             {shownError}
           </p>
         )}
-        {several && <RunsBar hostId={hostId} />}
-        {several && gitStatus ? (
-          <TaskWorktreeNote base={currentBase(gitStatus)} several />
-        ) : startingTask && gitStatus ? (
+        {startingTask && gitStatus ? (
           <TaskWorktreeNote base={currentBase(gitStatus)} />
         ) : !workflowMode && canUseWorktree && workingPath ? (
           <WorktreeNote
@@ -1523,19 +1421,15 @@ ${parent?.projectPath ?? project?.path ?? ''}`
           !inScratch &&
           project && <FoldersWorktreeNote projectPath={project.path} />
         )}
-        {!several &&
-          agentId &&
-          signedOut &&
-          status &&
-          !(workflowMode && modelPolicy === 'auto') && (
-            <StartSignIn
-              status={status}
-              hostId={hostId}
-              name={name ?? status.name}
-              unsure={triedAnyway === agentId}
-              onSignedIn={() => setTriedAnyway(agentId)}
-            />
-          )}
+        {agentId && signedOut && status && !(workflowMode && modelPolicy === 'auto') && (
+          <StartSignIn
+            status={status}
+            hostId={hostId}
+            name={name ?? status.name}
+            unsure={triedAnyway === agentId}
+            onSignedIn={() => setTriedAnyway(agentId)}
+          />
+        )}
         {agentId && role && (
           <RoleNotices role={role} agentId={agentId} agents={roleAgents} hostId={hostId} />
         )}

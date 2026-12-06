@@ -13,7 +13,6 @@ import type { PageErrorMessage, SelectMessage } from './artifact-runtime/page-me
 import type { ArtifactExportFormat } from './artifact-types'
 import type { GrantedAttachment } from './attachments'
 import type { BackupStatus, RestorePick } from './backup'
-import type { ChatBridgeView, ChatPlatform, ChatPlatformPatch } from './chat-bridge'
 import type {
   BrowserBounds,
   BrowserConsoleError,
@@ -850,19 +849,6 @@ export interface IpcInvokeContract {
     result: string
   }
   'sessions:moves': { args: []; result: MoveProgress[] }
-  // Huli: the chat bridges (Settings › 聊天软件). The page sends credentials and never reads them
-  // back: each answer is the view, with a secret's last characters at most.
-  'chat-bridge:state': { args: []; result: ChatBridgeView }
-  'chat-bridge:save': {
-    args: [platform: ChatPlatform, patch: ChatPlatformPatch]
-    result: ChatBridgeView
-  }
-  'chat-bridge:start-binding': { args: [platform: ChatPlatform]; result: ChatBridgeView }
-  'chat-bridge:cancel-binding': { args: []; result: ChatBridgeView }
-  'chat-bridge:unbind': {
-    args: [platform: ChatPlatform, accountId: string]
-    result: ChatBridgeView
-  }
   /** Probes installed desktop browsers and Chrome 144+ DevToolsActivePort readiness. */
   'browser:external-status': { args: []; result: ExternalBrowserStatus }
   /** Actively tests connecting to Chrome 144+ DevToolsActivePort (may prompt Chrome Allow). */
@@ -992,8 +978,6 @@ export interface IpcEventContract {
   'tray:hidden': null
   /** Huli: the backup's status changed. */
   'backup:changed': BackupStatus
-  /** Huli: the chat bridges' view changed: a connection, an account, the binding. */
-  'chat-bridge:changed': ChatBridgeView
   /** Huli: to the mini window's page: the session it follows. */
   'mini:target': MiniTarget
   /** Huli: to the screenshot overlay's page: the frozen display it shows. */
@@ -1770,17 +1754,6 @@ export interface KettuApi {
      * null where the browser saves it and the page never learns where.
      */
     saveCapture(device: string, kind: DeviceCaptureKind, data: ArrayBuffer): Promise<string | null>
-  }
-  /** Huli: the chat bridges of this computer (Settings › 聊天软件); absent in the web client. */
-  chatBridge?: {
-    state(): Promise<ChatBridgeView>
-    /** Sets credentials (null clears one) or the switch; the credentials never come back. */
-    save(platform: ChatPlatform, patch: ChatPlatformPatch): Promise<ChatBridgeView>
-    /** A one-time code for the user's own account to send the bot. */
-    startBinding(platform: ChatPlatform): Promise<ChatBridgeView>
-    cancelBinding(): Promise<ChatBridgeView>
-    unbind(platform: ChatPlatform, accountId: string): Promise<ChatBridgeView>
-    onChanged(listener: (view: ChatBridgeView) => void): () => void
   }
   /** Huli: the daily backup of this computer's data folder; absent in the web client. */
   backup?: {

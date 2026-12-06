@@ -1,3 +1,4 @@
+import { FEATURE_IDS } from '@shared/features'
 import { isHosted } from '@renderer/lib/platform'
 import type { SectionDef } from './model'
 
@@ -12,11 +13,11 @@ const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
   browser: ['open-links-in', 'clear-data', 'allowed-sites'],
   // The agents' network is the desktop app's computer's own, which no device sees.
   'agent-network': 'all',
-  // Huli: so is the backup of its data folder, and so are the chat apps' bots it runs.
+  // Huli: so is the backup of its data folder.
   backup: 'all',
-  'chat-bridge': 'all',
-  // Huli: and so are the feature switches, which the desktop app's window and computer follow.
-  features: 'all',
+  // Huli: and so are the feature switches, which the desktop app's window and computer follow;
+  // More options keeps the General rows it holds.
+  features: [...FEATURE_IDS, 'prompt-suggestions', 'computer-use', 'computer-elevated'],
   ...(isHosted ? {} : { account: 'all' as const }),
   // Kettu's cloud is switched on the computer itself.
   general: ['confirm-quit', 'background', 'open-at-login', 'cloud', 'other-connections'],

@@ -11,7 +11,6 @@ import {
   GitForkIcon,
   Idea01Icon,
   ShapesIcon,
-  UserGroupIcon,
   StackStarIcon,
   Task01Icon,
 } from '@hugeicons/core-free-icons'
@@ -65,8 +64,6 @@ export type SurfaceRowId =
   | 'sideChat'
   | 'requests'
   | 'computer'
-  // Huli: a manager session's workers.
-  | 'workers'
   | 'botTasks'
   | 'botMemory'
   | 'botWorkspace'
@@ -84,7 +81,6 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   sideChat: BubbleChatQuestionIcon,
   requests: REQUESTS_ICON,
   computer: ComputerIcon,
-  workers: UserGroupIcon,
   botTasks: Task01Icon,
   botMemory: Idea01Icon,
   botWorkspace: Folder01Icon,
@@ -108,7 +104,6 @@ const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
   { id: 'sideChat', key: null, group: 1 },
   { id: 'requests', key: 'R', group: 1 },
   { id: 'computer', key: 'C', group: 1 },
-  { id: 'workers', key: 'W', group: 1 },
 ]
 
 /** How many of the session's artifacts the list offers; the board lists them all. */
@@ -164,10 +159,8 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
   const phone = usePhoneWindow()
   // A sub-agent's page shows its parent's work: it has no board and no side chat of its own.
   const subagent = summary?.origin === 'subagent'
-  // Huli: a pane whose feature Settings > Features turned off is not offered; the workers only
-  // in a manager session.
+  // Huli: a pane whose feature Settings > Features turned off is not offered.
   const devicesOn = useEntry('pane.devices')
-  const workers = useEntry('pane.workers') && !!summary?.manager
   const sideChatKeys = useShortcutKeys('sideChat')
   // A Bot work session is read-only: users inspect its existing surfaces without creating new ones.
   const botWork = isBotWorkSession(summary)
@@ -196,7 +189,6 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
         ? null
         : 'noRequests',
     computer: computer ? null : isWeb ? 'webComputer' : 'computer',
-    workers: null,
     botTasks: null,
     botMemory: null,
     botWorkspace: null,
@@ -214,9 +206,7 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
           row.id !== 'devices' &&
           row.id !== 'sideChat')) &&
       !(boardFloating && row.id === 'board') &&
-      (row.id !== 'devices' || devicesOn) &&
-      // Huli: the workers share W with a Bot's work, so a Bot's session lists only its work.
-      (row.id !== 'workers' || (workers && !bot)),
+      (row.id !== 'devices' || devicesOn),
   ).map((row) => ({
     ...row,
     icon: SURFACE_ICON[row.id],

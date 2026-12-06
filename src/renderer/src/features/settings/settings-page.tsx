@@ -82,9 +82,7 @@ import { useComputerUseSection } from './computer-section'
 import { useAgentNetworkSection } from './agent-network-section'
 import { useBackupSection } from './backup-section'
 import { useShortcutsSection } from './shortcuts-section'
-import { useChatBridgeSection } from './chat-bridge-section'
 import { useFeaturesSection } from './features-section'
-import { useManagerSection } from './manager-section'
 import { useMemorySection } from './memory-section'
 import { useSshServersSection } from './ssh-servers/ssh-servers-section'
 
@@ -137,11 +135,9 @@ export function SettingsContent({ titleId }: { titleId?: string }) {
   const cloudOff = useCloudOff()
   const account = useAccountSection()
   const devices = useDevicesSection()
-  const chatBridge = useChatBridgeSection()
   // Huli: this computer's keys, which a browser's page has none of.
   const shortcuts = useShortcutsSection()
   const devicesOn = useEntry('settings.devices')
-  const chatBridgeOn = useEntry('settings.chatBridge')
   const client = [
     useGeneralSection(),
     useConversationSection(),
@@ -153,7 +149,6 @@ export function SettingsContent({ titleId }: { titleId?: string }) {
     useBrowserSection(),
     ...(devicesOn ? [devices] : []),
     useAgentNetworkSection(),
-    ...(chatBridgeOn ? [chatBridge] : []),
     useBackupSection(),
     useFeaturesSection(),
   ]
@@ -197,13 +192,10 @@ function SettingsLayout({
 }) {
   const { t } = useTranslation('settings')
   // The list in clusters: what belongs to this client first, then the host's, then About.
-  const manager = useManagerSection()
-  const managerOn = useEntry('settings.manager')
   const all: SectionDef[][] = [
     client,
     [
       useAgentsSection(),
-      ...(managerOn ? [manager] : []),
       useHarnessesSection(),
       useMemorySection(),
       useUsageSection(),

@@ -286,7 +286,6 @@ describe('what a Routine may run', () => {
             deleteSession: true,
             forkSession: true,
             forkAtMessage: true,
-            revertTurns: false,
             steering: false,
             reports: false,
             context: false,

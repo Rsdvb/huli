@@ -10197,7 +10197,6 @@ export class AgentManager {
         deleteSession: capabilities?.deleteSession ?? false,
         forkSession: capabilities?.forkSession ?? false,
         forkAtMessage: capabilities?.forkAtMessage ?? false,
-        revertTurns: capabilities?.revertTurns ?? false,
         steering: capabilities?.steering ?? false,
         ...(capabilities?.rewind ? { rewind: true } : {}),
         ...(capabilities?.rewindFiles ? { rewindFiles: true } : {}),

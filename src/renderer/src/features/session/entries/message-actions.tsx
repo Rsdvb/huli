@@ -3,28 +3,17 @@ import {
   ArrowTurnBackwardIcon,
   ArrowTurnDownIcon,
   PencilEdit02Icon,
-  Undo02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
-import { turnText, type StopReason, type UserContent } from '@shared/thread'
-import { forkSession, putBackUndone } from '@renderer/app/actions'
+import type { StopReason, UserContent } from '@shared/thread'
+import { forkSession } from '@renderer/app/actions'
 import { MessageActions } from '@renderer/components/affect/message-actions'
 import { ForkIcon } from '@renderer/components/fork-icon'
-import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@renderer/components/ui/alert-dialog'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { fullTime, longAgo, mediumAgo } from '@renderer/lib/format'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorMessage } from '@renderer/lib/host'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -36,7 +25,7 @@ import { lastUserEntryId } from '../turn-phase'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { ChangesCard } from './changes-card'
 import { useEditable, useEditFrom } from './edit-from-here'
-import { forkBlocked, forkEntry, latestTurnStart, revertBlocked } from './helpers'
+import { forkBlocked, forkEntry } from './helpers'
 import { RefusalEnd } from './refusal-end'
 import { completedTurnDuration } from './turn-end'
 import { TurnEndTag } from './turn-end-tag'
@@ -177,9 +166,8 @@ export function UserActions({
 
 /**
  * Under a turn's reply: the files the turn changed, how the turn ended when it did not end on its
- * own, then Copy for the turn's messages, Fork where the agent can fork from it, Undo for the latest
- * turn where the agent can take it out of its history, and the merged timestamp and turn duration
- * on hover or focus.
+ * own, then Copy for the turn's messages, Fork where the agent can fork from it, and the merged
+ * timestamp and turn duration on hover or focus.
  */
 export const ReplyFooter = memo(
   function ReplyFooter({
@@ -217,21 +205,9 @@ export const ReplyFooter = memo(
               projectPath: view.projectPath,
               origin: view.origin,
               blocked: forkBlocked(view.status),
-              revertBlocked: revertBlocked(view.status),
             }
           : null
       }),
-    )
-    // Only the latest reply scans for the message its turn starts at; no other one offers Undo.
-    const turnStart = useThreadsStore((s) => {
-      const state = s.replicas[sessionId]?.state
-      return latest && state ? latestTurnStart(state, lastId) : null
-    })
-    const canRevert = useAgentsStore((s) =>
-      session
-        ? (agentsOn(s, hostOfSession(session)).byId[session.agentId]?.capabilities?.revertTurns ??
-          false)
-        : false,
     )
     const forkAt = useAgentsStore((s) =>
       session
@@ -242,8 +218,6 @@ export const ReplyFooter = memo(
         : null,
     )
     const [forking, setForking] = useState(false)
-    const [confirming, setConfirming] = useState(false)
-    const [reverting, setReverting] = useState(false)
     const [costOpen, setCostOpen] = useState(false)
     const [error, setError] = useState<string | null>(null)
     const hovered = useReplyHover((s) => s.key === replyKey)
@@ -271,29 +245,7 @@ export const ReplyFooter = memo(
         setForking(false)
       }
     }
-    const revert = async () => {
-      if (turnStart === null) return
-      setReverting(true)
-      setError(null)
-      // Read before the turn's entries leave the thread.
-      const state = useThreadsStore.getState().replicas[sessionId]?.state
-      const text = state ? turnText(state, turnStart) : ''
-      try {
-        await host('sessions.revert', { sessionId, entryId: turnStart })
-        putBackUndone(sessionId, text)
-      } catch (e) {
-        setError(errorMessage(e))
-      } finally {
-        setReverting(false)
-      }
-    }
     const showFork = forkAt !== null && session?.origin === 'user'
-    const showRevert = canRevert && turnStart !== null && session?.origin === 'user'
-    const revertLabel = reverting
-      ? t('replyFooter.reverting')
-      : session?.revertBlocked
-        ? t('replyFooter.revertNotReady')
-        : t('replyFooter.revert')
     const blocked = session?.blocked ?? false
     const forkLabel = forking
       ? t('replyFooter.forking')
@@ -361,7 +313,7 @@ export const ReplyFooter = memo(
         )}
         <div
           className={cn('ks-reply-foot', animation)}
-          data-shown={hovered || forking || reverting || costOpen ? '' : undefined}
+          data-shown={hovered || forking || costOpen ? '' : undefined}
         >
           <div className="ks-reply-foot__actions">
             <MessageActions
@@ -370,8 +322,8 @@ export const ReplyFooter = memo(
               actions={['copy']}
               label={t('replyFooter.label')}
               labels={labels}
-              extraActions={[
-                ...(showFork
+              extraActions={
+                showFork
                   ? [
                       {
                         key: 'fork',
@@ -382,24 +334,8 @@ export const ReplyFooter = memo(
                         onClick: () => void fork(),
                       },
                     ]
-                  : []),
-                ...(showRevert
-                  ? [
-                      {
-                        key: 'revert',
-                        tip: revertLabel,
-                        label: revertLabel,
-                        icon: reverting ? (
-                          <Spinner />
-                        ) : (
-                          <HugeiconsIcon icon={Undo02Icon} strokeWidth={1.9} />
-                        ),
-                        disabled: reverting || (session?.revertBlocked ?? false),
-                        onClick: () => setConfirming(true),
-                      },
-                    ]
-                  : []),
-              ]}
+                  : []
+              }
               after={after}
             />
           </div>
@@ -409,15 +345,6 @@ export const ReplyFooter = memo(
             </span>
           )}
         </div>
-        {showRevert && (
-          <RevertConfirm
-            open={confirming}
-            onAnswer={(go) => {
-              setConfirming(false)
-              if (go) void revert()
-            }}
-          />
-        )}
       </>
     )
   },
@@ -430,27 +357,6 @@ export const ReplyFooter = memo(
     sameIds(a.agentIds, b.agentIds) &&
     sameIds(a.toolIds, b.toolIds),
 )
-
-/** Asks before Undo takes the latest turn out of the session; the files it changed stay. */
-function RevertConfirm({ open, onAnswer }: { open: boolean; onAnswer: (go: boolean) => void }) {
-  const { t } = useTranslation(['session', 'common'])
-  return (
-    <AlertDialog open={open} onOpenChange={(next) => !next && onAnswer(false)}>
-      <AlertDialogContent>
-        <AlertDialogHeader>
-          <AlertDialogTitle>{t('replyFooter.revertTitle')}</AlertDialogTitle>
-          <AlertDialogDescription>{t('replyFooter.revertBody')}</AlertDialogDescription>
-        </AlertDialogHeader>
-        <AlertDialogFooter>
-          <AlertDialogCancel>{t('common:actions.cancel')}</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" onClick={() => onAnswer(true)}>
-            {t('replyFooter.revertConfirm')}
-          </AlertDialogAction>
-        </AlertDialogFooter>
-      </AlertDialogContent>
-    </AlertDialog>
-  )
-}
 
 const sameIds = (a: string[], b: string[]): boolean =>
   a.length === b.length && a.every((id, i) => id === b[i])

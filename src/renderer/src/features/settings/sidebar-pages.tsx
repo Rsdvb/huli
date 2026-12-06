@@ -105,7 +105,7 @@ function PageLine({
 }) {
   const { t } = useTranslation('settings')
   const move = t('appearance.sidebarPages.move', { name })
-  // Huli: a page whose feature is off stays out of the sidebar until 功能管理 turns it on again.
+  // Huli: a page whose feature is off stays out of the sidebar until More options turns it on again.
   const featureOn = usePageFeatureOn(page)
   return (
     <div className="ui-sg-row k-sort-line">

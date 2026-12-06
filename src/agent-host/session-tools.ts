@@ -123,8 +123,6 @@ export interface ToolSession {
   board?: BoardStatus | null
   /** Huli: the ports its worktree holds while it is live; null without a block. */
   ports?: PortBlock | null
-  /** Huli: a manager session (总管模式), which starts workers rather than sessions. */
-  manager?: boolean
   /** The project's own path when `projectPath` is one of its additional folders. */
   projectOwner?: string
   /** Started with No project: its folder is its own scratch folder, not a project. */
@@ -277,8 +275,6 @@ export interface SessionToolsDeps {
   offersFullAccess?(agentId: AgentId): boolean
   /** The mode the user set for an agent's new sessions in Settings › Agent. */
   startMode(agentId: AgentId): string | undefined
-  /** Huli: why a manager may not send this worker a message now, or null; managers only. */
-  sendRefusal?(callerId: string, sessionId: string): string | null
   /**
    * Huli: whether the user referenced the session in a message of the caller's (@ in the
    * composer), which lets the caller read its history wherever it is.
@@ -2820,12 +2816,6 @@ export class SessionTools {
         'A session started by another session cannot start sessions (max depth is 1). Only a top-level user session can.',
       )
     }
-    if (callerInfo.manager) {
-      throw new SessionToolError(
-        'not_allowed',
-        'You are the manager: dispatch work with start_worker to a worker from the roster.',
-      )
-    }
 
     // Enforce concurrency, daily, and per-parent unarchived child limits.
     const localStarted = this.deps
@@ -3685,8 +3675,6 @@ export class SessionTools {
         )
       }
     }
-    const refused = this.deps.sendRefusal?.(caller.sessionId, session.id) ?? null
-    if (refused) throw new SessionToolError('limit', refused)
     const { delivered, reason } = await this.deps.send(
       session.id,
       value,

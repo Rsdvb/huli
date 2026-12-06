@@ -112,7 +112,6 @@ function fakeAgent(id: AgentStatus['id'], name: string): AgentStatus {
     configDir: null,
     kettuServer: { runs: true, active: true },
     capabilities: {
-      revertTurns: false,
       loadSession: true,
       listSessions: true,
       resumeSession: true,

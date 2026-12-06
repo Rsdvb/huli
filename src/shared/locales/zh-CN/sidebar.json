@@ -401,11 +401,7 @@
     "deleteKeepsAppCopy": "{{agent}} 自己保留的那份，Kettu 删不掉。",
     "deleteRemovesAgentCopy_other": "从回收站彻底删除时，也会从 {{agent}} 自己的本地历史里删除，官方客户端和应用里不会再显示。",
     "deleteRemovesAgentCopyNow_other": "也会从 {{agent}} 自己的本地历史里删除，官方客户端和应用里不会再显示。",
-    "autoMerge": "检查通过后自动合并",
-    "watchPr": "盯着这个 PR",
     "issue": "议题 #{{number}}",
-    "manager": "总管会话",
-    "managerBadge": "总管",
     "suggestTitle": "根据对话重新生成标题",
     "suggestingTitle": "正在写标题…",
     "mini": "在小窗中打开"

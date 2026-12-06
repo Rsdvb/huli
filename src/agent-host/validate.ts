@@ -175,12 +175,6 @@ import {
 } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import {
-  isManagerChoices,
-  projectManagerProblem,
-  type ManagerChoices,
-  type ProjectManagerSettings,
-} from '@shared/manager'
-import {
   CLONE_ID,
   CLONE_URL_CHARS,
   cloneUrlProblem,
@@ -192,7 +186,6 @@ import { isProfileId } from '@shared/provider-profiles'
 import { BIN_KEY_CHARS, MAX_BIN_KEYS, parseBinKey } from '@shared/recycle-bin'
 import { AUTO_APPROVE_LEVELS, isAutoApprove } from '@shared/risk'
 import { sandboxChoiceOf, type SandboxChoice } from '@shared/sandbox'
-import { GROUP_RUNS_MAX, GROUP_RUNS_MIN, type GroupRunStart } from '@shared/run-groups'
 import { BOARD_STATUSES, isBoardStatus } from '@shared/session-board'
 import { SEEN_ENTRY_CHARS } from '@shared/recap'
 import { isOrderId, MAX_ORDERED_ROWS, ORDER_ID_CHARS } from '@shared/session-order'
@@ -1095,27 +1088,6 @@ function worktreeRequest(
     ...(branch === undefined ? {} : { branch }),
     ...(repositories === undefined ? {} : { repositories }),
   }
-}
-
-/** Huli: a best-of-N group's runs, each an agent and the values it starts with. */
-function groupRuns(value: unknown): GroupRunStart[] {
-  if (!Array.isArray(value) || value.length < GROUP_RUNS_MIN || value.length > GROUP_RUNS_MAX) {
-    throw invalidParams(`runs must be a list of ${GROUP_RUNS_MIN} to ${GROUP_RUNS_MAX} runs`)
-  }
-  return value.map((item) => {
-    const o = fields(item)
-    const options = o.options === undefined ? undefined : configValues(o.options)
-    return { agentId: agentId(o), ...(options === undefined ? {} : { options }) }
-  })
-}
-
-/** Huli: the runs of one group, at most as many as a group holds. */
-function groupSessions(o: Fields): string[] {
-  const value = o.sessionIds
-  if (!Array.isArray(value) || value.length === 0 || value.length > GROUP_RUNS_MAX) {
-    throw invalidParams(`sessionIds must be a list of 1 to ${GROUP_RUNS_MAX} sessions`)
-  }
-  return [...new Set(value.map((id) => sessionId({ sessionId: id })))]
 }
 
 const WORKFLOW_ID = /^[a-z0-9][a-z0-9-]{0,63}$/
@@ -2041,14 +2013,6 @@ function optionalFlag(o: Fields, key: string): boolean | undefined {
   if (value !== undefined && typeof value !== 'boolean')
     throw invalidParams(`${key} must be a boolean`)
   return value
-}
-
-/** Huli: a manager session's choices: the review loop, and who answers its workers' requests. */
-function managerChoices(value: unknown): ManagerChoices {
-  if (!isManagerChoices(value)) {
-    throw invalidParams('manager must be { autoReview: true or false, approvals: user or low }')
-  }
-  return { autoReview: value.autoReview, approvals: value.approvals }
 }
 
 /** A moved Bot's shape; the Bot manager reads its definition and requests as it reads its own. */
@@ -3703,17 +3667,6 @@ export function createValidators(platform: Platform): Validators {
         pinned: flag(o, 'pinned'),
       }
     },
-    'projects.setManager': (params) => {
-      const o = fields(params)
-      if (o.manager !== null) {
-        const problem = projectManagerProblem(o.manager)
-        if (problem) throw invalidParams(`manager ${problem}`)
-      }
-      return {
-        path: absolutePath(o, 'path', platform),
-        manager: o.manager === null ? null : structuredClone(o.manager as ProjectManagerSettings),
-      }
-    },
     'projects.setSandbox': (params) => {
       const o = fields(params)
       return {
@@ -3990,7 +3943,6 @@ export function createValidators(platform: Platform): Validators {
         ...(from !== undefined ? { from } : {}),
         ...(remoteStartedBy !== undefined ? { remoteStartedBy } : {}),
         ...(o.worktree !== undefined ? { worktree: worktreeRequest(o.worktree, platform) } : {}),
-        ...(o.manager !== undefined ? { manager: managerChoices(o.manager) } : {}),
       }
     },
     'sessions.prepare': (params) => {
@@ -4344,10 +4296,6 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'sessions.handoff': session,
-    'sessions.revert': (params) => {
-      const o = fields(params)
-      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
-    },
     'sessions.rewindPreview': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
@@ -4387,28 +4335,6 @@ export function createValidators(platform: Platform): Validators {
         expected: inspection(o.expected, platform),
       }
     },
-    'groups.start': (params) => {
-      const o = fields(params)
-      const prompt = promptContent(o.prompt)
-      if (prompt.length === 0) throw invalidParams('prompt must not be empty')
-      return {
-        projectPath: absolutePath(o, 'projectPath', platform),
-        base: baseRef(o, 'base'),
-        prompt,
-        runs: groupRuns(o.runs),
-      }
-    },
-    'groups.changes': session,
-    'groups.fileDiff': (params) => {
-      const o = fields(params)
-      return {
-        sessionId: sessionId(o),
-        path: gitPath(o, 'path'),
-        oldPath: o.oldPath === null || o.oldPath === undefined ? null : gitPath(o, 'oldPath'),
-      }
-    },
-    'groups.keep': session,
-    'groups.discard': (params) => ({ sessionIds: groupSessions(fields(params)) }),
     'worktrees.retrySetup': session,
     'worktrees.skipSetup': session,
     'worktrees.setupLog': (params) => {
@@ -4683,47 +4609,12 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { sessionId: sessionId(o), on: flag(o, 'on') }
     },
-    'manager.set': (params) => {
-      const o = fields(params)
-      return {
-        sessionId: sessionId(o),
-        on: flag(o, 'on'),
-        ...(o.choices !== undefined ? { choices: managerChoices(o.choices) } : {}),
-      }
-    },
-    'manager.stopAll': session,
-    'manager.pause': (params) => {
-      const o = fields(params)
-      return { sessionId: sessionId(o), paused: flag(o, 'paused') }
-    },
-    'manager.detach': (params) => {
-      const o = fields(params)
-      return { sessionId: sessionId(o), detached: flag(o, 'detached') }
-    },
-    'manager.moreTurns': session,
     'sessions.setBoardStatus': (params) => {
       const o = fields(params)
       if (!isBoardStatus(o.status)) {
         throw invalidParams(`status must be one of ${BOARD_STATUSES.join(', ')}`)
       }
       return { sessionId: sessionId(o), status: o.status }
-    },
-    'sessions.setPrFlow': (params) => {
-      const o = fields(params)
-      const url = string(o, 'url', URL_CHARS)
-      if (!GITHUB_PULL_REQUEST_URL.test(url))
-        throw invalidParams('url is not a GitHub pull request')
-      const autoMerge = optionalFlag(o, 'autoMerge')
-      const watch = optionalFlag(o, 'watch')
-      if (autoMerge === undefined && watch === undefined) {
-        throw invalidParams('autoMerge or watch must be given')
-      }
-      return {
-        sessionId: sessionId(o),
-        url,
-        ...(autoMerge === undefined ? {} : { autoMerge }),
-        ...(watch === undefined ? {} : { watch }),
-      }
     },
     'sessions.stall': (params) => {
       const o = fields(params)

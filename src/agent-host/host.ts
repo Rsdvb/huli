@@ -377,9 +377,6 @@ import {
 } from '@shared/workflow'
 import { STEP_HARNESSES } from './workflow/picks'
 import { createTaskGit } from './workflow/git'
-import { createGroupGit } from './groups/git'
-import { SessionGroups } from './groups/groups'
-import { managerGit } from './manager/git'
 import { GithubFlow } from './github-flow/flow'
 import { optionsOfPick, pickOfOptions, workflowAgents } from './workflow/host-agents'
 import { WorkflowLibrary, workflowsFile } from './workflow/library'
@@ -469,8 +466,6 @@ import { removeSessionEnv, sessionEnvFiles } from './secrets/deliver'
 import { SECRET_WAIT_MS, SecretTools } from './secrets/tools'
 import { StaleThemeUndo, THEME_WAIT_MS, ThemeTools } from './theme/tools'
 import type { ThemeCall, ThemeCallAnswer, ThemeSnapshot } from '@shared/theme-palette'
-import { anyBridgeOn, parseChatBridgeConfig, type ChatBridgeConfig } from '@shared/chat-bridge'
-import type { ChatBridgeService } from './chat-bridge/service'
 import {
   backupKey,
   bridgeDataArg,
@@ -827,7 +822,6 @@ export class AgentHost {
   readonly tasks: TaskEngine
   /** Huli: the recycle bin over every kind's store (回收站). */
   readonly recycleBin: RecycleBin
-  private readonly groups: SessionGroups
   /** Huli: the issue inbox, pull requests merged once green or watched, and GitHub triggers. */
   private readonly githubFlow: GithubFlow
   /** The routines' GitHub triggers the flow last planned for. */
@@ -1062,9 +1056,6 @@ export class AgentHost {
   /** The Marketplace tools of Kettu's MCP service. */
   private readonly marketTools: MarketTools
   /** Huli: the chat bridges, loaded once one is turned on; see tools/huli/README.md (Chat apps). */
-  private chatBridge: ChatBridgeService | null = null
-  private chatBridgeLoad: Promise<ChatBridgeService> | null = null
-  private chatBridgeConfig: ChatBridgeConfig | null = null
   private readonly pluginConverter: PluginConverter
   /** What each plugin's script keeps for itself, in its own folder. */
   private readonly pluginStorage = new PluginStorage(
@@ -2361,8 +2352,6 @@ export class AgentHost {
         inheritanceScope: (callerId, target) => this.sessions.inheritanceScope(callerId, target),
         offersFullAccess: (agentId) => this.agents.offersFullAccess(agentId),
         startMode: (agentId) => startModeIn(this.settings, agentId),
-        sendRefusal: (callerId, sessionId) =>
-          this.sessions.manager.sendRefusal(callerId, sessionId),
         referenced: (callerId, sessionId) => this.sessions.referencedBy(callerId, sessionId),
         defaultMode: (agentId, callerId) =>
           this.agents.defaultMode(agentId, this.sessions.workFolder(callerId)),
@@ -2453,7 +2442,6 @@ export class AgentHost {
           }
         },
       },
-      manager: () => this.sessions.manager,
       log,
       appVersion: options.appVersion,
     })
@@ -2626,7 +2614,6 @@ export class AgentHost {
     this.sessions = new SessionManager({
       platform,
       agents: this.agents,
-      managerGit: managerGit(this.execRunner.exec),
       projects: this.projects,
       autoApprove: () => this.settings.autoApprove ?? 'off',
       sandbox: () => this.settings.sandbox,
@@ -3051,7 +3038,6 @@ export class AgentHost {
       idleRelease: this.idleRelease,
       diagnostics: this.diagnostics,
       git: () => this.git,
-      prFlowChanged: () => void this.githubFlow.refresh(),
       options: this.agentOptions,
       settings: () => this.settings,
       ...(options.sessionTimings ? { timings: options.sessionTimings } : {}),
@@ -3845,20 +3831,6 @@ export class AgentHost {
       swept: () => this.artifacts.purge(),
       log,
     })
-    const attachments = this.attachments
-    this.groups = new SessionGroups({
-      sessions: this.sessions,
-      git: createGroupGit(this.execRunner.exec),
-      exec: this.execRunner.exec,
-      copyAttachment: (id) => ({
-        type: 'ref',
-        ref: { kind: 'attachment', attachment: attachments.copy(id) },
-      }),
-      releaseAttachments: (ids) => void attachments.release(ids),
-      agentName: (agentId) => this.agents.name(agentId),
-      log,
-    })
-    const sessions = this.sessions
     this.githubFlow = new GithubFlow({
       exec: this.execRunner.exec,
       home: os.homedir(),
@@ -3868,15 +3840,6 @@ export class AgentHost {
         return status.remote?.github ?? null
       },
       // Huli: with GitHub automation off it reads nothing, so it keeps no timer.
-      sessions: {
-        flows: () => (this.featureOn('github') ? sessions.prFlows() : []),
-        update: (sessionId, url, change) => sessions.updatePrFlow(sessionId, url, change),
-        setState: (sessionId, state) => sessions.setPrFlowState(sessionId, state),
-        note: (sessionId, severity, title, description) =>
-          sessions.flowNote(sessionId, severity, title, description),
-        tell: (sessionId, text) => sessions.tellFromHost(sessionId, text),
-        closeMerged: (sessionId, headOid) => sessions.closeMerged(sessionId, headOid),
-      },
       routines: {
         triggers: () => (this.featureOn('github') ? this.routines.eventTriggers() : []),
         idle: (routineId) => this.routines.idleForEvent(routineId),
@@ -4046,18 +4009,7 @@ export class AgentHost {
     await clearFlagSettings(flagSettingsFolder(options.userDataPath)).catch((error: unknown) =>
       writeLog('warn', 'host', `Could not clear Claude Code's settings files: ${String(error)}`),
     )
-    // Huli: what needs the user goes to the chat bridges as well as to main's notifications.
-    let started: AgentHost | null = null
-    const host = new AgentHost({
-      ...options,
-      send: (message) => {
-        options.send(message)
-        if (message.type === 'host:attention' && 'sessionId' in message && message.sessionId) {
-          started?.chatBridge?.attention({ ...message, sessionId: message.sessionId })
-        }
-      },
-    })
-    started = host
+    const host = new AgentHost(options)
     options.onCreated?.(host)
     const [, , , remembered, updates, listing, manifest, pendingUpdateResume] = await Promise.all([
       host.scratch.ready(),
@@ -4703,13 +4655,10 @@ export class AgentHost {
       this.routineTriggersChanged()
     }
     if (changed('github') || changed('routines')) void this.githubFlow.refresh()
-    if (changed('chatBridge')) this.applyChatBridge()
     if (changed('sessionTidy')) this.sessions.tidyChanged()
     if (changed('board') || changed('devices')) void this.ownSkillsChanged()
     else if (
-      ['manager', 'secrets', 'agentTheme', 'webReader', 'agentNotify'].some((id) =>
-        changed(id as FeatureId),
-      )
+      ['secrets', 'agentTheme', 'webReader', 'agentNotify'].some((id) => changed(id as FeatureId))
     ) {
       this.sessions.libraryChanged(() => true)
     }
@@ -4729,52 +4678,6 @@ export class AgentHost {
       }
     }
     return gated as unknown as Handlers
-  }
-
-  /**
-   * Huli: `host:chat-bridge`. The bridges' code loads only once one is on; with none on, it does
-   * nothing and holds nothing.
-   */
-  setChatBridge(raw: unknown): void {
-    const config = parseChatBridgeConfig(raw)
-    if (!config) {
-      this.diagnostics.log('warn', 'host:chat-bridge was not a configuration; ignored')
-      return
-    }
-    this.chatBridgeConfig = config
-    this.applyChatBridge()
-  }
-
-  /** Huli: the bridges as main last configured them, none while their feature is off. */
-  private applyChatBridge(): void {
-    const stored = this.chatBridgeConfig
-    if (!stored) return
-    const config = this.featureOn('chatBridge') ? stored : { platforms: {}, binding: null }
-    if (this.chatBridge) {
-      this.chatBridge.setConfig(config)
-      return
-    }
-    if (!anyBridgeOn(config) || this.stopping) return
-    this.chatBridgeLoad ??= import('./chat-bridge/service').then(({ ChatBridgeService }) => {
-      const service = new ChatBridgeService({
-        serve: (channel, device) => void this.hub.add(channel, device),
-        route: () => routeFor(this.ownProxy()),
-        send: (message) => this.options.send(message),
-        defaultAgent: () => this.settings.defaultAgent,
-        log: (level, message) => this.diagnostics.log(level, message),
-      })
-      this.chatBridge = service
-      return service
-    })
-    void this.chatBridgeLoad.then(
-      () => {
-        if (!this.stopping) this.applyChatBridge()
-      },
-      (error: unknown) => {
-        this.chatBridgeLoad = null
-        this.diagnostics.log('error', `The chat bridges did not load: ${(error as Error).message}`)
-      },
-    )
   }
 
   /** `host:market-account`: the Kettu account the Marketplace tools publish with, or none. */
@@ -7372,7 +7275,6 @@ export class AgentHost {
   shutdown(): Promise<void> {
     this.stopping ??= (async () => {
       this.webhooks.close()
-      this.chatBridge?.stop()
       this.tasks.close()
       this.autofix.beginShutdown()
       await this.routines.shutdown()
@@ -8078,8 +7980,6 @@ export class AgentHost {
       'webReader.remove': () => this.webReader.remove(),
       'projects.setAutoApprove': ({ path, autoApprove }) =>
         projects.setAutoApprove(projects.match(path), autoApprove),
-      'projects.setManager': ({ path, manager }) =>
-        projects.setManager(projects.match(path), manager),
       'projects.worktreeSettings': ({ path }) =>
         projects.worktreeSettings(projects.match(path).path),
       'projects.setWorktreeSettings': ({ path, settings }) =>
@@ -8101,7 +8001,6 @@ export class AgentHost {
           : sessions.list(projectPath),
       'sessions.create': ({ clientId, ...params }, { portId, device }) =>
         this.clientIds.once(clientScope('sessions.create', portId, device), clientId, async () => {
-          if (params.manager && !this.featureOn('manager')) throw featureOff('manager')
           // A worktree is made with git, which is found as the agents find it.
           if (params.worktree || params.bot) await this.env.ready()
           if (params.prompt) this.shareSurfaces(null, params.prompt)
@@ -8294,10 +8193,6 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.handoff(sessionId)
       },
-      'sessions.revert': ({ sessionId, entryId }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.revert(sessionId, entryId)
-      },
       'sessions.rewindPreview': ({ sessionId, entryId }) =>
         sessions.rewindPreview(sessionId, entryId),
       'sessions.restoreFiles': ({ sessionId, entryId, token }) => {
@@ -8319,17 +8214,6 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return this.gitCall(() => sessions.removeWorktree(sessionId, branch, expected))
       },
-      'groups.start': async (params) => {
-        // Its worktrees are made with git, which is found as the agents find it.
-        await this.env.ready()
-        this.shareSurfaces(null, params.prompt)
-        return this.groups.start(params)
-      },
-      'groups.changes': ({ sessionId }) => this.gitCall(() => this.groups.changes(sessionId)),
-      'groups.fileDiff': ({ sessionId, path, oldPath }) =>
-        this.gitCall(() => this.groups.fileDiff(sessionId, path, oldPath)),
-      'groups.keep': ({ sessionId }) => this.gitCall(() => this.groups.keep(sessionId)),
-      'groups.discard': ({ sessionIds }) => this.gitCall(() => this.groups.discard(sessionIds)),
       'worktrees.retrySetup': ({ sessionId }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.retryWorktreeSetup(sessionId)
@@ -8541,23 +8425,6 @@ export class AgentHost {
       },
       'sessions.setBoardStatus': ({ sessionId, status }) =>
         sessions.setBoardStatus(sessionId, status),
-      'manager.set': ({ sessionId, on, choices }) => {
-        sessions.assertUserWritable(sessionId)
-        return sessions.setManager(sessionId, on, choices)
-      },
-      'manager.stopAll': ({ sessionId }) => sessions.stopAllWorkers(sessionId),
-      'manager.pause': ({ sessionId, paused }) => sessions.pauseManager(sessionId, paused),
-      'manager.detach': ({ sessionId, detached }) => sessions.detachWorker(sessionId, detached),
-      'manager.moreTurns': ({ sessionId }) => sessions.moreManagerTurns(sessionId),
-      'sessions.setPrFlow': ({ sessionId, url, autoMerge, watch }) => {
-        sessions.assertUserWritable(sessionId)
-        return this.gitCall(() =>
-          sessions.setPrFlow(sessionId, url, {
-            ...(autoMerge === undefined ? {} : { autoMerge }),
-            ...(watch === undefined ? {} : { watch }),
-          }),
-        )
-      },
       'sessions.stall': ({ sessionId, action }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.stallAction(sessionId, action)

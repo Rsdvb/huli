@@ -1,7 +1,7 @@
-// Huli: the GitHub flow's reads and what they start. Only repositories that a session's pull
-// request automation or an enabled routine trigger needs are read, each at most once a minute, at
-// the pull request cadence the git service keeps, slower while no window shows, backing off after
-// failures and not at all while the computer sleeps. With nothing turned on, no timer runs.
+// Huli: the GitHub flow's reads and what they start. Only repositories that an enabled routine
+// trigger needs are read, each at most once a minute, at the pull request cadence the git service
+// keeps, slower while no window shows, backing off after failures and not at all while the computer
+// sleeps. With nothing turned on, no timer runs. The issue inbox is read only when asked.
 
 import { GITHUB_ISSUE_URL, githubReferenceOf, type GitTools } from '@shared/git'
 import {
@@ -9,49 +9,30 @@ import {
   type GithubEvent,
   type InboxFilter,
   type IssueInbox,
-  type PrFlowState,
   type RunCause,
 } from '@shared/github-flow'
 import { HostError, invalidParams, notFound } from '../errors'
-import { describeFailure, GH_TIMEOUT_MS, GIT_TIMEOUT_MS, type Exec } from '../git/exec'
+import { GH_TIMEOUT_MS, type Exec } from '../git/exec'
 import { t } from '../i18n'
-import type { GithubFlowFile, JsonFile, LogFn, StoredPrFlow } from '../storage'
-import {
-  advanceCursor,
-  mergeDecision,
-  readyHead,
-  remember,
-  triggerFires,
-  wakeMessage,
-  watchEvents,
-  type TriggerCursor,
-  type TriggerSnapshot,
-  type WatchEvent,
-} from './decide'
+import type { GithubFlowFile, JsonFile, LogFn } from '../storage'
+import { advanceCursor, triggerFires, type TriggerCursor, type TriggerSnapshot } from './decide'
 import {
   checkRepo,
-  flowViewArgs,
   inboxPath,
   issuePath,
-  lineCommentsPath,
-  mapFlowPullRequest,
-  mapLineComments,
   mapPrChecks,
   mapRefOid,
   mapRepoInfo,
   mapRestIssue,
   mapRestIssues,
   mapRestPulls,
-  mergePullRequest,
   prChecksArgs,
   pullsPath,
   readBehind,
   refPath,
   repoPath,
   restRead,
-  type FlowPullRequest,
   type GhFailure,
-  type LineComment,
   type Repo,
   type RepoInfo,
 } from './gh-api'
@@ -81,14 +62,6 @@ export function nextDelay(wanted: number, failures: number, visible: boolean): n
   return Math.max(delay, MIN_INTERVAL_MS)
 }
 
-export interface FlowSession {
-  sessionId: string
-  flow: StoredPrFlow
-  folder: string
-  busy: boolean
-  worktree: boolean
-}
-
 export interface FlowTrigger {
   routineId: string
   projectPath: string
@@ -97,31 +70,11 @@ export interface FlowTrigger {
 
 export interface GithubFlowDeps {
   exec: Exec
-  /** Where gh runs for reads and the merge: outside any checkout, so it touches no branch. */
+  /** Where gh runs for reads: outside any checkout, so it touches no branch. */
   home: string
   tools(): Promise<GitTools>
   /** The GitHub repository of a folder's remote; null when it has none on github.com. */
   repoOf(folder: string): Promise<Repo | null>
-  sessions: {
-    flows(): FlowSession[]
-    update(sessionId: string, url: string, change: (flow: StoredPrFlow) => StoredPrFlow): void
-    setState(sessionId: string, state: PrFlowState | null): void
-    note(
-      sessionId: string,
-      severity: 'info' | 'warning' | 'error',
-      title: string,
-      description?: string,
-    ): Promise<void>
-    tell(sessionId: string, text: string): Promise<boolean>
-    closeMerged(
-      sessionId: string,
-      headOid: string,
-    ): Promise<{
-      removing: { branch: string } | null
-      kept: string | null
-      finish(): Promise<void>
-    }>
-  }
   routines: {
     /** The enabled routines that run on a GitHub event, in a project. */
     triggers(): FlowTrigger[]
@@ -149,8 +102,6 @@ interface RepoState {
   timer: unknown
   polling: boolean
   rest: Map<string, { etag: string | null; json: unknown }>
-  /** Pull requests a read found ready but for their missing checks, by URL: their head. */
-  readyHeads: Map<string, string>
   behind: Map<string, { oid: string; baseOid: string; behind: number | null }>
 }
 
@@ -360,12 +311,6 @@ export class GithubFlow {
       entry.parts.push(part)
       needs.set(key, entry)
     }
-    for (const session of this.deps.sessions.flows()) {
-      const ref = githubReferenceOf(session.flow.url)
-      // A switch turned on reads soon, as a new session would.
-      const { autoMerge, watch } = session.flow
-      if (ref?.kind === 'pull') need(ref, `s:${session.sessionId}:${autoMerge}:${watch}`)
-    }
     for (const trigger of this.deps.routines.triggers()) {
       const repo = await this.cachedRepoOf(trigger.projectPath)
       if (repo) need(repo, `r:${trigger.routineId}:${JSON.stringify(trigger.event)}`)
@@ -390,7 +335,6 @@ export class GithubFlow {
           timer: null,
           polling: false,
           rest: new Map(),
-          readyHeads: new Map(),
           behind: new Map(),
         }
         this.repos.set(key, created)
@@ -436,17 +380,6 @@ export class GithubFlow {
       if (tools.gh.state !== 'ready') {
         failed = true
       } else {
-        const read = new Set<string>()
-        for (const session of this.deps.sessions.flows()) {
-          const ref = githubReferenceOf(session.flow.url)
-          if (ref?.kind !== 'pull' || repoKey(ref) !== state.key || this.stopped) continue
-          // Each session once a read, so nothing is merged or told twice.
-          if (read.has(session.sessionId)) continue
-          read.add(session.sessionId)
-          const result = await this.pollSession(state, session)
-          failed ||= result.failed
-          wanted = Math.min(wanted, result.wanted)
-        }
         for (const trigger of this.deps.routines.triggers()) {
           const repo = await this.cachedRepoOf(trigger.projectPath)
           if (!repo || repoKey(repo) !== state.key || this.stopped) continue
@@ -464,15 +397,7 @@ export class GithubFlow {
     state.failures = failed ? state.failures + 1 : 0
     state.wanted = wanted
     if (this.repos.get(state.key) !== state) return
-    // An automation that ended here leaves nothing to read for it: plan again rather than wait.
-    const left = this.deps.sessions.flows().some((session) => {
-      const ref = githubReferenceOf(session.flow.url)
-      return ref?.kind === 'pull' && repoKey(ref) === state.key
-    })
     this.schedule(state, nextDelay(wanted, state.failures, this.visible))
-    if (!left && state.signature.split('\n').some((part) => part.startsWith('s:'))) {
-      void this.refresh()
-    }
   }
 
   private async rest(
@@ -503,217 +428,6 @@ export class GithubFlow {
       return mapRepoInfo(read.json)
     } catch {
       return null
-    }
-  }
-
-  private async pollSession(
-    state: RepoState,
-    session: FlowSession,
-  ): Promise<{ failed: boolean; wanted: number }> {
-    const { flow } = session
-    const result = await this.deps.exec('gh', flowViewArgs(flow.url), {
-      cwd: this.deps.home,
-      timeoutMs: GH_TIMEOUT_MS,
-    })
-    if (result.failure !== null || result.code !== 0) {
-      this.deps.log('warn', `GitHub flow: gh pr view failed: ${describeFailure(result)}`)
-      return { failed: true, wanted: FAST_MS }
-    }
-    let pr: FlowPullRequest
-    try {
-      pr = mapFlowPullRequest(JSON.parse(result.stdout))
-    } catch (error) {
-      this.deps.log('warn', `GitHub flow: unexpected gh pr view output: ${messageOf(error)}`)
-      return { failed: true, wanted: FAST_MS }
-    }
-    const wanted = pr.checks.state === 'pending' || pr.mergeable === 'unknown' ? FAST_MS : SLOW_MS
-    let told = false
-    if (flow.watch) told = await this.watch(state, session, pr)
-    if (flow.autoMerge) {
-      await this.merge(state, session, pr, told)
-    } else if (pr.state === 'merged' || pr.state === 'closed') {
-      // Nothing more can happen to watch, so the reads stop.
-      const ended = { state: pr.state }
-      this.deps.sessions.update(session.sessionId, flow.url, (current) => ({ ...current, ended }))
-      this.deps.sessions.setState(session.sessionId, null)
-    } else {
-      this.deps.sessions.setState(session.sessionId, watchState(pr))
-    }
-    return { failed: false, wanted }
-  }
-
-  /** Tells the agent of what is new on its pull request; true when a message went. */
-  private async watch(
-    state: RepoState,
-    session: FlowSession,
-    pr: FlowPullRequest,
-  ): Promise<boolean> {
-    const { flow } = session
-    const { events, quiet } = watchEvents(pr, new Set(flow.seen), flow.baselined === true)
-    let told: string[] = []
-    if (events.length > 0) {
-      const conflicts = events.some((event) => event.kind === 'conflict')
-        ? await this.conflictFiles(session.folder, pr)
-        : null
-      const reviewed = events.filter(
-        (event): event is Extract<WatchEvent, { kind: 'review' }> => event.kind === 'review',
-      )
-      const lineComments =
-        reviewed.length > 0
-          ? await this.lineComments(state, pr, Math.min(...reviewed.map((e) => e.at)) - 60_000)
-          : []
-      const message = wakeMessage(pr, events, { conflicts, lineComments })
-      const what = [...new Set(events.map((event) => toldWord(event.kind)))].join(
-        t('githubFlow.note.separator'),
-      )
-      // The note goes above the message it explains; an archived session gets neither.
-      await this.deps.sessions.note(
-        session.sessionId,
-        'info',
-        t('githubFlow.note.told', { number: pr.number, what }),
-      )
-      if (await this.deps.sessions.tell(session.sessionId, message)) {
-        told = events.map((event) => event.key)
-      }
-    }
-    this.deps.sessions.update(session.sessionId, flow.url, (current) => ({
-      ...current,
-      seen: remember(current.seen, [...quiet, ...told]),
-      baselined: true,
-    }))
-    return told.length > 0
-  }
-
-  private async merge(
-    state: RepoState,
-    session: FlowSession,
-    pr: FlowPullRequest,
-    toldNow: boolean,
-  ): Promise<void> {
-    const { sessionId, flow } = session
-    const info = pr.state === 'open' ? await this.repoInfo(state) : null
-    const decision = mergeDecision(pr, {
-      busy: session.busy || toldNow,
-      readyBefore: state.readyHeads.get(pr.url) ?? null,
-      methods: info?.methods ?? null,
-    })
-    const ready = readyHead(pr)
-    if (ready) state.readyHeads.set(pr.url, ready)
-    else state.readyHeads.delete(pr.url)
-    const end = (ended: NonNullable<StoredPrFlow['ended']>): void => {
-      this.deps.sessions.update(sessionId, flow.url, (current) => ({ ...current, ended }))
-      this.deps.sessions.setState(sessionId, null)
-    }
-    if (decision.kind === 'wait') {
-      this.deps.sessions.setState(sessionId, decision.state)
-      return
-    }
-    if (decision.kind === 'stop') {
-      end({ state: decision.state, ...(decision.message ? { message: decision.message } : {}) })
-      if (decision.state === 'merged') {
-        await this.deps.sessions.note(
-          sessionId,
-          'info',
-          t('githubFlow.note.mergedElsewhere', { number: pr.number }),
-        )
-      } else if (decision.state === 'closed') {
-        await this.deps.sessions.note(
-          sessionId,
-          'warning',
-          t('githubFlow.note.closed', { number: pr.number }),
-        )
-      } else {
-        await this.deps.sessions.note(
-          sessionId,
-          'error',
-          t('githubFlow.note.mergeFailed', { number: pr.number }),
-          decision.message,
-        )
-      }
-      return
-    }
-    this.deps.sessions.setState(sessionId, 'merging')
-    const merged = await mergePullRequest(
-      this.deps.exec,
-      this.deps.home,
-      pr.url,
-      decision.method,
-      decision.headOid,
-    )
-    if (!merged.ok) {
-      end({ state: 'failed', message: merged.message })
-      this.deps.log('warn', `GitHub flow: merging ${pr.url} failed: ${merged.message}`)
-      await this.deps.sessions.note(
-        sessionId,
-        'error',
-        t('githubFlow.note.mergeFailed', { number: pr.number }),
-        merged.message,
-      )
-      return
-    }
-    this.deps.log('info', `GitHub flow: merged ${pr.url} (${decision.method})`)
-    end({ state: 'merged' })
-    const close = await this.deps.sessions.closeMerged(sessionId, decision.headOid)
-    const description = [
-      t('githubFlow.note.archived'),
-      close.removing
-        ? t('githubFlow.note.worktreeRemoved', { branch: close.removing.branch })
-        : close.kept
-          ? t('githubFlow.note.worktreeKept', { reason: close.kept })
-          : null,
-    ]
-      .filter(Boolean)
-      .join(' ')
-    await this.deps.sessions.note(
-      sessionId,
-      'info',
-      t('githubFlow.note.merged', { number: pr.number, method: decision.method }),
-      description,
-    )
-    await close.finish()
-  }
-
-  /** The files the pull request's head conflicts in with its base, as the folder's git sees them. */
-  private async conflictFiles(folder: string, pr: FlowPullRequest): Promise<string[] | null> {
-    if (!isBranchName(pr.base)) return null
-    const git = (args: string[]) =>
-      this.deps.exec('git', args, { cwd: folder, timeoutMs: GIT_TIMEOUT_MS })
-    const refs = await git(['for-each-ref', '--format=%(refname)', `refs/remotes/*/${pr.base}`])
-    const base = refs.code === 0 ? refs.stdout.split('\n').find((line) => line.trim()) : undefined
-    if (!base?.startsWith('refs/remotes/')) return null
-    const head =
-      /^[0-9a-f]{40}$/.test(pr.headOid) &&
-      (await git(['cat-file', '-e', `${pr.headOid}^{commit}`])).code === 0
-        ? pr.headOid
-        : 'HEAD'
-    const merged = await git([
-      'merge-tree',
-      '--write-tree',
-      '--name-only',
-      '--no-messages',
-      base.trim(),
-      head,
-    ])
-    // 1 is a merge with conflicts; anything else is a git without merge-tree's --write-tree.
-    if (merged.failure !== null || merged.code !== 1) return null
-    const lines = merged.stdout
-      .split('\n')
-      .map((line) => line.trim())
-      .filter(Boolean)
-    return [...new Set(lines.slice(1))]
-  }
-
-  private async lineComments(
-    state: RepoState,
-    pr: FlowPullRequest,
-    since: number,
-  ): Promise<LineComment[]> {
-    const read = await this.rest(state, lineCommentsPath(pr, pr.number, Math.max(0, since)))
-    if (!read.ok) return []
-    try {
-      return mapLineComments(read.json).filter((comment) => comment.author !== pr.author)
-    } catch {
-      return []
     }
   }
 
@@ -872,27 +586,5 @@ export class GithubFlow {
       )
       return null
     }
-  }
-}
-
-function watchState(pr: FlowPullRequest): PrFlowState | null {
-  if (pr.state === 'merged') return 'merged'
-  if (pr.state === 'closed') return 'closed'
-  if (pr.checks.state === 'failing') return 'checks_failed'
-  if (pr.mergeable === 'conflicting') return 'conflict'
-  if (pr.review === 'changes_requested') return 'changes_requested'
-  return 'waiting'
-}
-
-function toldWord(kind: WatchEvent['kind']): string {
-  switch (kind) {
-    case 'checks_failed':
-      return t('githubFlow.note.toldChecks')
-    case 'conflict':
-      return t('githubFlow.note.toldConflict')
-    case 'review':
-      return t('githubFlow.note.toldReview')
-    case 'comment':
-      return t('githubFlow.note.toldComment')
   }
 }

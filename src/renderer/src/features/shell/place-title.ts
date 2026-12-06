@@ -9,7 +9,7 @@ import { otherHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { useBotsStore } from '@renderer/stores/bots'
-import { groupTitle, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import type { HistoryPlace, SettingsPlace } from '@renderer/stores/view'
 import { marketplaceScope, useMarketplaceScope } from '@renderer/stores/window-host'
@@ -54,10 +54,6 @@ export function placeTitle(place: HistoryPlace): string {
     }
     case 'task':
       return useTasksStore.getState().summaries[place.taskId]?.title ?? t('history.places.task')
-    case 'group':
-      return (
-        groupTitle(useSessionsStore.getState().byId, place.groupId) ?? t('history.places.group')
-      )
     case 'issues':
       return t('history.places.issues')
     case 'workflow-editor':
@@ -93,7 +89,6 @@ export function usePlaceTitle(place: HistoryPlace): string {
   )
   useArtifactsStore((s) => (place.kind === 'artifact' ? s.list : null))
   useTasksStore((s) => (place.kind === 'task' ? s.summaries[place.taskId]?.title : null))
-  useSessionsStore((s) => (place.kind === 'group' ? groupTitle(s.byId, place.groupId) : null))
   const market = useMarketplaceScope(place.kind === 'marketplace' ? place.hostId : undefined)
   market.useMarketplaceStore((s) => (place.kind === 'marketplace' && place.item ? s.catalog : null))
   market.useMarketplaceStore((s) => (place.kind === 'marketplace' && place.item ? s.plugins : null))

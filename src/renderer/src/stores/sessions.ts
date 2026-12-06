@@ -9,10 +9,8 @@ import {
 } from '@shared/agent-host'
 import { harnessOf, type HarnessId } from '@shared/thread'
 import type { TaskSummary } from '@shared/workflow'
-import type { SessionGroupRef } from '@shared/run-groups'
 import { rankBy } from '@shared/session-order'
 import { isParked } from '@shared/session-tidy'
-import { entryShown } from '@renderer/lib/features'
 import { errorMessage, host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
@@ -1243,11 +1241,7 @@ export const byParked =
   (row: SidebarRow): number => {
     const of = (s: SessionSummary) =>
       kind === 'snoozed' ? (s.snooze?.until ?? 0) : -(s.settled?.at ?? 0)
-    return row.kind === 'session'
-      ? of(row.node.summary)
-      : row.kind === 'group'
-        ? Math.min(...row.runs.map((run) => of(run.summary)))
-        : 0
+    return row.kind === 'session' ? of(row.node.summary) : 0
   }
 
 /** Huli: whether a parked group is open: Snoozed unless the user closed it, Settled once opened. */
@@ -1544,21 +1538,16 @@ function sameNode(a: SessionNode, b: SessionNode): boolean {
 export type SidebarRow =
   | { kind: 'session'; id: string; node: SessionNode }
   | { kind: 'task'; id: string; task: TaskSummary; origin?: SessionNode }
-  // Huli: a best-of-N group's runs listed here, two or more, oldest first; `id` is the group's.
-  | { kind: 'group'; id: string; group: SessionGroupRef; runs: SessionNode[] }
 
 /**
- * A group's sessions and tasks in one list, by `order` of each. Runs of one best-of-N group make
- * one row while two or more of them are listed; a run left alone is a session's row again. With
- * `fold` off (Huli: best-of-N turned off in Settings > Features), each run is a row of its own. A
- * task started from a session of the same list takes that session's row, the session hanging under
- * it; one session goes under one task, the latest.
+ * A group's sessions and tasks in one list, by `order` of each. A task started from a session of
+ * the same list takes that session's row, the session hanging under it; one session goes under one
+ * task, the latest.
  */
 export function sidebarRows(
   nodes: readonly SessionNode[],
   tasks: readonly TaskSummary[],
   order: (row: SidebarRow) => number,
-  fold = entryShown('sidebar.runGroup'),
 ): SidebarRow[] {
   const byId = new Map(nodes.map((node) => [node.summary.id, node]))
   const origins = new Map<string, SessionNode>()
@@ -1571,22 +1560,7 @@ export function sidebarRows(
     taken.add(node.summary.id)
   }
   const listed = nodes.filter((node) => !taken.has(node.summary.id))
-  const runs = new Map<string, SessionNode[]>()
-  for (const node of listed) {
-    const group = fold ? node.summary.group : undefined
-    if (group) runs.set(group.id, [...(runs.get(group.id) ?? []), node])
-  }
-  const rows: SidebarRow[] = []
-  for (const node of listed) {
-    const group = fold ? node.summary.group : undefined
-    const together = group ? runs.get(group.id) : undefined
-    if (!group || !together || together.length < 2) {
-      rows.push({ kind: 'session', id: node.summary.id, node })
-    } else if (together[0] === node) {
-      const sorted = [...together].sort((a, b) => a.summary.createdAt - b.summary.createdAt)
-      rows.push({ kind: 'group', id: group.id, group, runs: sorted })
-    }
-  }
+  const rows: SidebarRow[] = listed.map((node) => ({ kind: 'session', id: node.summary.id, node }))
   for (const task of tasks) {
     const origin = origins.get(task.id)
     rows.push(
@@ -1599,15 +1573,9 @@ export function sidebarRows(
 /** Latest activity first, as a project's group lists its rows; a task counts its conversation's. */
 export const byActivity = (row: SidebarRow): number => -rowUpdatedAt(row)
 
-/** Huli: the ids a row answers to in a group's own order: its own, then its runs' or its origin's. */
+/** Huli: the ids a row answers to in a group's own order: its own, then its origin's. */
 export const sidebarRowIds = (row: SidebarRow): string[] =>
-  row.kind === 'session'
-    ? [row.id]
-    : row.kind === 'group'
-      ? [row.id, ...row.runs.map((run) => run.summary.id)]
-      : row.origin
-        ? [row.id, row.origin.summary.id]
-        : [row.id]
+  row.kind === 'session' ? [row.id] : row.origin ? [row.id, row.origin.summary.id] : [row.id]
 
 /**
  * Huli: a group's rows in the user's order once it keeps one (shared/session-order.ts), new rows
@@ -1625,64 +1593,21 @@ export const byPin = (row: SidebarRow): number => rowPinnedAt(row)
 function rowUpdatedAt(row: SidebarRow): number {
   return row.kind === 'session'
     ? row.node.summary.updatedAt
-    : row.kind === 'group'
-      ? Math.max(...row.runs.map((run) => run.summary.updatedAt))
-      : Math.max(row.task.updatedAt, row.origin?.summary.updatedAt ?? 0)
+    : Math.max(row.task.updatedAt, row.origin?.summary.updatedAt ?? 0)
 }
 
 function rowCreatedAt(row: SidebarRow): number {
-  return row.kind === 'session'
-    ? row.node.summary.createdAt
-    : row.kind === 'group'
-      ? Math.min(...row.runs.map((run) => run.summary.createdAt))
-      : row.task.createdAt
+  return row.kind === 'session' ? row.node.summary.createdAt : row.task.createdAt
 }
 
 function rowPinnedAt(row: SidebarRow): number {
-  return (
-    (row.kind === 'session'
-      ? row.node.summary.pinnedAt
-      : row.kind === 'group'
-        ? Math.min(...row.runs.map((run) => run.summary.pinnedAt ?? Infinity))
-        : row.task.pinnedAt) ?? 0
-  )
+  return (row.kind === 'session' ? row.node.summary.pinnedAt : row.task.pinnedAt) ?? 0
 }
 
 function rowTitle(row: SidebarRow): string {
   return row.kind === 'session'
     ? sessionTitle(row.node.summary)
-    : row.kind === 'group'
-      ? row.group.title
-      : row.task.title?.trim() || row.task.id
-}
-
-/**
- * Huli: whether a best-of-N group's row shows its runs: as the user left it, else while its page
- * or one of its runs is in front.
- */
-export function groupExpanded(
-  view: { main: MainView; expandedParents: Record<string, boolean> },
-  row: { id: string; runs: readonly SessionNode[] },
-): boolean {
-  const own = view.expandedParents[row.id]
-  if (own !== undefined) return own
-  const { main } = view
-  if (main.kind === 'group') return main.groupId === row.id
-  if (main.kind === 'session') return row.runs.some((run) => run.summary.id === main.sessionId)
-  return false
-}
-
-/** Huli: the runs of a best-of-N group the window knows of, oldest first. */
-export function groupRuns(byId: Record<string, SessionSummary>, groupId: string): SessionSummary[] {
-  return Object.values(byId)
-    .filter((s) => s.group?.id === groupId)
-    .sort((a, b) => a.createdAt - b.createdAt)
-}
-
-/** Huli: a best-of-N group's title from any of its runs, or null when none is known. */
-export function groupTitle(byId: Record<string, SessionSummary>, groupId: string): string | null {
-  for (const s of Object.values(byId)) if (s.group?.id === groupId) return s.group.title
-  return null
+    : row.task.title?.trim() || row.task.id
 }
 
 /**
@@ -1857,20 +1782,15 @@ export function visibleOrder(
     rows.flatMap((row) =>
       row.kind === 'session'
         ? flattenTree([row.node], open ? expanded : () => false)
-        : row.kind === 'group'
-          ? [
-              row.id,
-              ...(open && groupExpanded(view, row) ? row.runs.map((run) => run.summary.id) : []),
-            ]
-          : [
-              row.id,
-              ...(open && taskExpanded(view, row.id, byId, row.origin?.summary.id)
-                ? [
-                    ...(row.origin ? [row.origin.summary.id] : []),
-                    ...startedSteps(row.task).map((step) => step.id),
-                  ]
-                : []),
-            ],
+        : [
+            row.id,
+            ...(open && taskExpanded(view, row.id, byId, row.origin?.summary.id)
+              ? [
+                  ...(row.origin ? [row.origin.summary.id] : []),
+                  ...startedSteps(row.task).map((step) => step.id),
+                ]
+              : []),
+          ],
     )
   const projectRows = (project: Project): string[] =>
     view.collapsedProjects[project.path]
@@ -2007,9 +1927,7 @@ export function sidebarTabStop(
       ? view.main.sessionId
       : view.main.kind === 'task'
         ? view.main.taskId
-        : view.main.kind === 'group'
-          ? view.main.groupId
-          : null
+        : null
   if (front !== null && order.includes(front)) return { kind: 'session', id: front }
   const hosts = view.hosts ?? [null]
   const visibleProjects = activeProjects(projects)

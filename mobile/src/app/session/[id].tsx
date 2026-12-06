@@ -32,7 +32,6 @@ import { limitsForModel } from '@shared/plan-limits'
 import { fallbackAgent, planQuota } from '@shared/plan-quota'
 import {
   harnessOf,
-  turnText,
   type ThreadEntry,
   type ThreadState,
   type ToolEntry,
@@ -124,7 +123,6 @@ import {
   useSessionConfig,
 } from '../../components/SessionDock'
 import { useProjectFiles } from '../../files'
-import { confirm } from '../../manage/kit'
 import { call, sessionFolder } from '../../git'
 import {
   sameFields,
@@ -171,8 +169,7 @@ import { Icon } from '../../ui/session/Icon'
 import { StateView } from '../../ui/session/StateView'
 import { StatusLine } from '../../ui/session/StatusLine'
 import { SubagentBar } from '../../components/SubagentBar'
-import { ManagerBanner } from '../../components/ManagerBanner'
-import { foldsIntoRun, latestPlan, latestTurn } from '../../ui/session/turns'
+import { foldsIntoRun, latestPlan } from '../../ui/session/turns'
 import {
   askedText,
   doingText,
@@ -415,7 +412,6 @@ function Session() {
   // Muted on its computer, or on the phone's own list for a computer that keeps no mutes.
   const muted = useMuted(id) || sessionMuted(id, summary)
   const terminalAllowed = useTerminalAllowed(link, hostState)
-  const managerBanner = useEntryOn('phone.managerBanner')
   const devServers = useEntryOn('phone.devServers')
   const mcpPage = useEntryOn('phone.mcp')
   // A system menu says nothing as it opens, so what it shows is read beforehand there.
@@ -675,46 +671,6 @@ function Session() {
     [forkAtMessage, link, id, pane],
   )
 
-  // Undo takes the latest turn out of the session, as the desktop's does, where the agent can; its
-  // message goes back to the composer to edit, unless the user is writing another there.
-  const lastTurn = useThreadSelector(view, latestTurn, sameFields)
-  const canRevert = !!agent?.capabilities.revertTurns && summary?.origin === 'user'
-  const [reverting, setReverting] = useState(false)
-  const revertStart = lastTurn.start
-  const revert = useCallback(async () => {
-    if (revertStart === null) return
-    const go = await confirm({
-      title: '撤销最近一轮？',
-      message:
-        '你的上一条消息和这条回复会从对话里移除，Agent 也会忘掉它们。这一轮改过的文件保持原样。',
-      confirm: '撤销这一轮',
-    })
-    if (!go) return
-    // Read before the turn's entries leave the thread.
-    const thread = view.store.get()
-    const text = thread ? turnText(thread, revertStart) : ''
-    setReverting(true)
-    try {
-      await link.request('sessions.revert', { sessionId: id, entryId: revertStart })
-      haptic.success()
-      const back = !!text.trim() && !!composer.current?.putBack(text)
-      if (!text.trim() || back) {
-        showNotice({
-          text: back ? '已撤销这一轮，消息放回了输入框' : '已撤销这一轮',
-          tone: 'success',
-        })
-      } else {
-        Alert.alert('输入框里已有草稿', '撤销的消息没有放回去。', [
-          { text: '复制消息', onPress: () => void copyText(text) },
-          { text: '好', style: 'cancel' },
-        ])
-      }
-    } catch (error) {
-      Alert.alert('没能撤销', hostErrorText(error))
-    } finally {
-      setReverting(false)
-    }
-  }, [revertStart, view.store, link, id])
   // Huli: back to any of the user's messages, from its menu, after the dialog's preview.
   const [rewinding, setRewinding] = useState<{
     entryId: string
@@ -782,16 +738,6 @@ function Session() {
       ])
     }
   }
-  const undoEnd = canRevert ? lastTurn.end : null
-  const undoBlocked = reverting || (status !== 'ready' && status !== 'closed')
-  const undo = useMemo(
-    () =>
-      undoEnd === null
-        ? null
-        : { end: undoEnd, blocked: undoBlocked, busy: reverting, run: () => void revert() },
-    [undoEnd, undoBlocked, reverting, revert],
-  )
-
   // New session opens under this one, in its project, as the desktop's 新建子会话 does.
   const newChild = () => router.push({ pathname: '/new', params: { parent: id } })
   const openSession = (sessionId: string) => openSessionScreen(sessionId, { pane })
@@ -834,7 +780,6 @@ function Session() {
       root: filesFolder,
       fork: canFork ? fork : null,
       forkAtMessage,
-      undo,
       retryNotice,
       cutNotice,
       carryOn,
@@ -849,7 +794,6 @@ function Session() {
       canFork,
       fork,
       forkAtMessage,
-      undo,
       retryNotice,
       cutNotice,
       carryOn,
@@ -1499,7 +1443,6 @@ function Session() {
               onOpenParent={openSession}
             />
           )}
-          {summary?.manager && managerBanner && <ManagerBanner summary={summary} />}
           <Composer
             key={id}
             hidden={summary?.origin === 'subagent'}

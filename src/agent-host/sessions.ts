@@ -2,15 +2,6 @@
 // session lifecycle, sub-sessions, and the session index.
 
 import { CANNOT_LIST } from '@shared/agent-history'
-import {
-  canManage,
-  DEFAULT_MANAGER_SETTINGS,
-  effectiveManager,
-  newManager,
-  readOnlyDecision,
-  type ManagerChoices,
-  type ManagerSettings,
-} from '@shared/manager'
 import type { AgentResetBusy } from '@shared/agent-reset'
 import type { DeviceAccessAnswer, DeviceAccessDecision } from '@shared/device-agent'
 import type {
@@ -357,7 +348,6 @@ import { handoffMessage, handoffPrompt, handoffReply, handoffTitle } from './han
 import {
   allowOnceOption,
   changedFiles,
-  changedPaths,
   notificationQuestion,
   extractExitCode,
   replySummary,
@@ -445,7 +435,6 @@ import {
   type ProjectHooksGate,
   type PromptBlock,
   type ListedSession,
-  type RevertPoint,
   type OpenedSession,
   type SessionMemory,
   type SessionOptions,
@@ -464,7 +453,7 @@ import type { McpTransports } from './marketplace/servers'
 import type { SessionSkill } from './marketplace/skill-tools'
 import { questionsResult } from './question-answers'
 import { HostError, invalidParams, notFound } from './errors'
-import { currentLocale, listOf, t, type HostKey } from './i18n'
+import { listOf, t, type HostKey } from './i18n'
 import type { CommandNeeds } from './commands/format'
 import type { CommandExpansion } from './commands/service'
 import { roleBlock } from './roles/format'
@@ -495,7 +484,7 @@ import {
   type WorktreeFailure,
   type WorktreeKeptRepository,
 } from '@shared/git'
-import type { PrFlowState, SessionIssue, SessionPrFlow } from '@shared/github-flow'
+import type { SessionIssue } from '@shared/github-flow'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from '@shared/turn-undo'
 import { applyTurnUndo, previewTurnUndo } from './turn-undo'
 import type { GitEventDraft, GitServiceApi } from './git/api'
@@ -634,8 +623,6 @@ import {
   type SessionRecord,
   type SessionRole,
   type SessionsFile,
-  type StoredGroup,
-  type StoredPrFlow,
   type WorktreeRecord,
   MAX_SESSION_REFS,
 } from './storage'
@@ -755,8 +742,6 @@ import { isSubscriptionAccount, type TurnUsage } from '@shared/turn-usage'
 import { originOf, originText, restoredOrigins, type StoredOrigin } from './threads/origins'
 import { ThreadStoreError, type ThreadStore } from './threads/store'
 import { normalizeModel, priceFor, type UsageRow } from './usage/model'
-import { ManagerError, ManagerHub, type ManagerPort, type WorkerSpec } from './manager/hub'
-import { managerOffBlock, readOnlyRefusal } from './manager/texts'
 import { buildTurnUsage, recordRows } from './usage/record'
 
 /** Harnesses whose every tool call Kettu answers inside a Bot's level; others ask the user. */
@@ -1137,8 +1122,6 @@ export interface SessionManagerDeps {
   reportsDir: string
   diagnostics: Diagnostics
   git(): GitServiceApi | null
-  /** Huli: a session's pull request automation was turned on or off, or its session went. */
-  prFlowChanged?(): void
   events: SessionEvents
   /** Each agent's options for New session, kept from its new sessions and the user's choices. */
   options?: AgentOptionsStore
@@ -1269,14 +1252,6 @@ export interface SessionManagerDeps {
   timings?: Partial<SessionTimings>
   /** Huli: whether nothing listens on a port, for a worktree's block; the system's by default. */
   portFree?: (port: number) => Promise<boolean>
-  /** Huli: what manager mode reads of a folder's Git: its HEAD and its changes since a commit. */
-  managerGit?: {
-    head(folder: string): Promise<string | null>
-    changesSince(
-      folder: string,
-      base: string,
-    ): Promise<{ path: string; added: number | null; removed: number | null }[] | null>
-  }
   now?: () => number
 }
 
@@ -1446,8 +1421,6 @@ interface StartedModeHold {
   wanted: string | null
   scope: StartedScope
   ceiling: ModeRank | null
-  /** Huli: a manager's worker, whose mode the user chose in its roster entry. */
-  roster?: true
 }
 
 interface Live {
@@ -1640,8 +1613,6 @@ interface Live {
   routineScope: PermissionScope | null
   routineTurnStarted: boolean
   routineTurnEnded: boolean
-  /** Huli: its next turn is Kite's own going on after a plan limit, which nobody typed. */
-  goesOn: boolean
   /** Set while a Bot's message runs in this user session under `routineScope`, cleared at its end. */
   botTurn: boolean
   /** A session another session's agent or a workflow started: what its mode is held to. */
@@ -2515,14 +2486,11 @@ export class SessionManager {
   private readonly records = new Map<string, SessionRecord>()
   /** Huli: the sessions in the recycle bin, by id; stored with the index, kept out of `records`. */
   private readonly binned = new Map<string, SessionRecord>()
-  /** Huli: manager mode's coordinator. */
-  readonly manager: ManagerHub
   /** Huli: snoozed and settled sessions (会话整理), on one timer for the next one due. */
   private readonly tidy: SessionTidy<SessionRecord>
   /** Huli: the sessions whose agent runs in a container of their own now. */
   private readonly containerLives = new Set<string>()
   /** Huli: what each session's pull request automation saw last; in memory, read again at start. */
-  private readonly prFlowStates = new Map<string, PrFlowState>()
   /** 按会话 ID 缓存单条记录的紧凑 JSON，避免大索引每次落盘对数千条记录重复 JSON.stringify。 */
   private readonly serializedRecords = new Map<string, string>()
   /** 自上次落盘序列化以来发生变更的会话 ID。 */
@@ -2772,7 +2740,6 @@ export class SessionManager {
     this.hostId = deps.hostId ?? 'local'
     this.timings = { ...SESSION_TIMINGS, ...deps.timings }
     this.now = deps.now ?? Date.now
-    this.manager = new ManagerHub(this.managerPort())
     this.stalls = new StallWatch({
       now: () => this.now(),
       thresholdMs: () => this.supervisor().stallMinutes * 60_000,
@@ -2864,20 +2831,6 @@ export class SessionManager {
     this.tidy.start(this.timings.limitResume.startupMs)
     this.previousRunning = this.deps.runningSessions ? await this.deps.runningSessions.load() : null
     this.returned = (await this.deps.returned.load()).messages
-    this.manager.load()
-    // Huli: workers a quit cut go on once the host has settled, which is no startup work.
-    if (
-      [...this.records.values()].some(
-        (record) => record.worker?.owed !== undefined || record.manager?.digest,
-      )
-    ) {
-      setTimeout(() => {
-        // Huli: with manager mode off in Settings > Features, the owed stay owed until it is on.
-        if (!this.stopped && featureOn(this.deps.settings().features, 'manager')) {
-          this.manager.recover()
-        }
-      }, this.timings.limitResume.startupMs)
-    }
     await this.deps.projectMcp?.load()
     await this.deps.projectHooks?.load()
     await this.deps.deleted?.load()
@@ -3321,19 +3274,8 @@ export class SessionManager {
       autoResume: this.autoResumes(record),
       stall: this.stalls.stallOf(record.id),
       ...(live?.progress ? { progress: live.progress } : {}),
-      group: record.group
-        ? {
-            id: record.group.id,
-            title: record.group.title,
-            size: record.group.size,
-            kept: record.group.kept ?? null,
-          }
-        : null,
       issue: record.issue ? sessionIssue(record.issue) : null,
-      prFlow: record.prFlow ? this.prFlowSummary(record.id, record.prFlow) : null,
       board: this.boardOf(record),
-      ...(record.manager ? { manager: this.manager.managerSummary(record) } : {}),
-      ...(record.worker ? { worker: this.manager.workerSummary(record) } : {}),
       ...(record.movedTo ? { movedTo: { ...record.movedTo } } : {}),
       ...(record.handedOffTo ? { handedOffTo: record.handedOffTo } : {}),
       ...(record.handedOffFrom ? { handedOffFrom: record.handedOffFrom } : {}),
@@ -3734,8 +3676,6 @@ export class SessionManager {
         const rev = this.recordSummaryRevision(summary)
         this.deps.events.summary(summary, undefined, rev)
       }
-      const managerId = (live?.record ?? this.records.get(sessionId))?.worker?.managerId
-      if (managerId && managerId !== sessionId) this.touch(managerId)
     }
     this.propagateBusy(sessionId)
   }
@@ -9976,7 +9916,6 @@ export class SessionManager {
           : null,
       routineTurnStarted: false,
       routineTurnEnded: false,
-      goesOn: false,
       botTurn: false,
       startedMode: null,
       taskPermission: null,
@@ -10101,7 +10040,6 @@ export class SessionManager {
         )
       : null
     const provider = this.providerOf(record)
-    const readOnly = this.manager.readOnly(sessionId) !== null
     const sandbox = this.sessionSandbox(record)
     // Huli: a container reaches none of the computer's programs, so neither MCP servers, skills
     // nor plugins from the computer go in.
@@ -10117,7 +10055,6 @@ export class SessionManager {
     return {
       mcpServers,
       ...(provider ? { provider } : {}),
-      ...(readOnly ? { readOnly: true } : {}),
       ...(sandbox ? { sandbox } : {}),
       ...(contained ? {} : skills),
       ...(project.trusted ? { projectTrusted: true } : {}),
@@ -10280,10 +10217,6 @@ export class SessionManager {
     }
     const next = choice.tier === 'off' ? undefined : choice
     if (next) this.assertSandbox(record.agentId, next)
-    // Huli: a manager's agent dispatches through Kite's tools, which a container's never gets.
-    if (record.manager && next?.tier === 'container') {
-      throw new HostError('restricted', t('manager.contained'))
-    }
     const before = record.sandbox
     if (!record.sandboxUnknown && (before && next ? sameSandbox(before, next) : before === next)) {
       return
@@ -11049,14 +10982,6 @@ export class SessionManager {
     }
     if (!live.replaying && live.foldersNamed !== null) {
       if (output.patches.some((patch) => compacted(live.thread, patch))) live.foldersNamed = null
-    }
-    if (
-      !live.replaying &&
-      (live.record.manager?.sentTo !== undefined || live.record.worker?.sentTo !== undefined) &&
-      output.patches.some((patch) => compacted(live.thread, patch))
-    ) {
-      this.manager.forget(live.id)
-      this.persist(live)
     }
     for (const effect of output.effects) this.applyEffect(live, effect)
     if (!live.replaying && this.hasQueuedWake(live) && this.canWakeInterruptible(live)) {
@@ -12026,12 +11951,8 @@ export class SessionManager {
       profileId?: string | null
       /** Huli: the sandbox it runs in; absent for its project's or the default. */
       sandbox?: SandboxChoice
-      /** Huli: the best-of-N group it is a run of. */
-      group?: StoredGroup
       /** Huli: the GitHub issue it is started for, by its canonical URL. */
       issue?: string
-      /** Huli: a manager session (总管模式) with these choices. */
-      manager?: ManagerChoices
       /** A role to start as, by its reference. */
       role?: string
       /**
@@ -12086,9 +12007,7 @@ export class SessionManager {
     // has answered the window, adopt the matching in-flight prepared session for this port instead
     // of launching a duplicate cold session concurrently.
     const preparedCandidate =
-      !params.manager && !commandTools && !role
-        ? this.preparedCandidateForCreate(params, portId)
-        : null
+      !commandTools && !role ? this.preparedCandidateForCreate(params, portId) : null
     if (preparedCandidate) {
       const adopted = await this.adopt({
         agentId: params.agentId,
@@ -12204,7 +12123,6 @@ export class SessionManager {
       branch: worktree?.branch ?? null,
       ...(profileId !== undefined ? { profileId } : {}),
       ...(sandbox ? { sandbox } : {}),
-      ...(params.group ? { group: { ...params.group } } : {}),
       ...(params.issue && GITHUB_ISSUE_URL.test(params.issue) ? { issue: params.issue } : {}),
       ...(params.parentId === undefined ? { board: { status: NEW_BOARD_STATUS, at: now } } : {}),
       ...(ports ? { ports: { ...ports } } : {}),
@@ -12216,16 +12134,6 @@ export class SessionManager {
     if (kept) record.commandTools = kept
     if (role) record.role = sessionRole(role)
     const options = { ...params.options }
-    if (params.manager) {
-      const readOnly = readOnlyModeOf(params.agentId)
-      if (params.parentId !== undefined || !readOnly) {
-        throw invalidParams(t('manager.unsupported'))
-      }
-      // Huli: a container's agent gets none of Kite's tools, so it could dispatch nothing.
-      if (sandbox?.tier === 'container') throw invalidParams(t('manager.contained'))
-      record.manager = newManager(params.manager, now)
-      options[readOnly.option] = readOnly.mode
-    }
     await agents.syncExternalConfig?.(params.agentId, projectPath)
     const live = this.makeLive(record, false, 'starting')
     live.unread = false
@@ -14178,10 +14086,7 @@ export class SessionManager {
           (typeof own === 'string' ? own : defaultMode(harness)))
         : configuredOrDefault
     const allowFullAccess = this.allowsAgentFullAccess(agentId)
-    hold.ceiling =
-      hold.roster && hold.wanted !== null
-        ? (Math.min(modeRank(harness, hold.wanted) ?? 1, STARTED_MAX) as ModeRank)
-        : startedCeiling(hold.starter, harness, agentMode, hold.scope)
+    hold.ceiling = startedCeiling(hold.starter, harness, agentMode, hold.scope)
     const inherits = hold.scope === 'same-scope' && hold.starter !== null
     const fallback = inherits
       ? inheritedMode(harness, hold.ceiling, { allowFullAccess })
@@ -18623,16 +18528,6 @@ export class SessionManager {
     // Whatever started this turn, a message of the user's or the plan's reset, takes over.
     if (live.record.limitPause) this.setLimitPause(live.record, null)
     this.stalls.turnStarted(live.id)
-    const goesOn = live.goesOn
-    live.goesOn = false
-    if (live.record.manager || live.record.worker) {
-      const entry = entryId === null ? undefined : live.thread.byId[entryId]
-      const typed =
-        entry?.kind === 'user' && !entry.from && !goesOn
-          ? entry.content.flatMap((item) => (item.type === 'text' ? [item.text] : [])).join(' ')
-          : null
-      this.manager.turnStarted(live.id, typed)
-    }
     // Starting a new turn supersedes any unseen completion/error notice from the previous turn.
     live.unread = false
     live.errorSeen = true
@@ -19390,55 +19285,6 @@ export class SessionManager {
     this.touch(live.id)
   }
 
-  /**
-   * Undoes the latest turn, which the user's message `entryId` starts: the agent takes it out of
-   * the session's history, then the thread drops its entries. Files it changed stay as they are.
-   */
-  async revert(sessionId: string, entryId: string): Promise<void> {
-    if (this.recordOf(sessionId).origin === 'subagent') {
-      throw new HostError('restricted', t('session.subagent.noRevert'))
-    }
-    const live = await this.revive(sessionId)
-    const ready = (): void => {
-      const { status } = live.thread.session
-      if (status !== 'ready' && status !== 'closed') throw busyError(status)
-      if (waitingCount(live) > 0) throw busyError('awaiting_permission')
-    }
-    ready()
-    revertCut(live.thread, entryId)
-    // A turn an agent that had the session before ran is not in this agent's history.
-    if (writerOf(live.thread, entryId, this.firstAgentOf(live.record)) !== live.record.agentId) {
-      throw new HostError('restricted', t('session.revertEarlierAgent'))
-    }
-    try {
-      await this.attachClosed(live)
-    } catch (error) {
-      throw agentError(error)
-    }
-    const runtime = await this.deps.agents.ensureReady(live.record.agentId)
-    const { connection } = runtime
-    if (!runtime.init.capabilities.revertTurns || !connection.revertTurns) {
-      throw new HostError(
-        'agent_unavailable',
-        t('session.cannotRevert', { agent: this.deps.agents.name(live.record.agentId) }),
-      )
-    }
-    // A message sent while the session attached starts a turn after the one to undo.
-    ready()
-    const cut = revertCut(live.thread, entryId)
-    try {
-      await connection.revertTurns(live.record.acpSessionId, cut.point)
-    } catch (error) {
-      throw agentError(error)
-    }
-    if (this.live.get(live.id) !== live) return
-    this.emit(live, [{ op: 'entry.remove', ids: cut.ids }])
-    // The totals keep what the turn spent; the context is read again where the agent reports it.
-    live.contextRevision++
-    this.refreshContext(live)
-    this.touch(live.id)
-  }
-
   // Huli: what Edit from here and Rewind to here would do to the files, and the files put back.
 
   /** A session the files of which a rewind may put back: not a subagent, between turns. */
@@ -19831,8 +19677,6 @@ export class SessionManager {
       const command = opensWithCommand(resolved.wire)
       const ahead = command ? null : await this.aheadText(live, connection)
       if (turn.ended) return
-      // Huli: manager mode's block, the manager's or a worker's persona, after Kettu's own.
-      const role = command ? null : this.roleAhead(live)
       let wire = carried
       // A Bot's refreshed context goes ahead of a later message when nothing else of Kettu's does.
       let botContext: string | null = null
@@ -19855,13 +19699,10 @@ export class SessionManager {
         if (turn.ended) return
         this.dirtyBotContextSessions.delete(live.id)
       }
-      const parts = [ahead ?? botContext, role?.text ?? null].filter(
-        (part): part is string => part !== null,
-      )
-      if (role) role.sent()
-      if (parts.length > 0) {
+      const before = ahead ?? botContext
+      if (before !== null) {
         this.persist(live)
-        wire = [{ type: 'text', text: `${parts.join('\n\n')}\n\n` }, ...carried]
+        wire = [{ type: 'text', text: `${before}\n\n` }, ...carried]
       }
       const named = opensWithCommand(resolved.wire) ? null : this.foldersNote(live, connection)
       if (named) wire = [{ type: 'text', text: `${named}\n\n` }, ...wire]
@@ -20579,7 +20420,6 @@ export class SessionManager {
     this.deps.mcp?.turnEnded(live.id)
     this.deps.diagnostics.turnEnded(live.record.agentId, [live.id, live.record.acpSessionId])
     this.reportTurn(live, turn, stopReason)
-    this.manager.turnEnded(live.id, stopReason)
     // A turn ended by an error has no stop reason; its failure sets the ending.
     if (stopReason) {
       const endedAt = this.now()
@@ -20928,13 +20768,6 @@ export class SessionManager {
         ...(cache ? { cache } : {}),
         ...(pending ? { pending: true } : {}),
       }
-    }
-    if (turnTokens && (live.record.manager || live.record.worker)) {
-      this.manager.used(
-        live.id,
-        turnTokens.total,
-        turnCost(modelOf(live.thread.session.config), turnTokens),
-      )
     }
     const recordedTurnId = turnEntryId ?? waitingTurnEndId
     if (this.deps.usage && (recordedTurnId || (turnTokens && turnTokens.total > 0))) {
@@ -21623,8 +21456,6 @@ export class SessionManager {
       !turn.cancelRequested &&
       agentAddedNothing(live.thread, turn.entryId)
     if (givenBack) turn.attachments = []
-    // Huli: a worker stopped at its limit for good is no failure to its manager.
-    if (planLimit && !pauses && !turn.cancelRequested) this.manager.limitStopped(live.id)
     this.finishTurn(live, turn, null)
     const now = this.now()
     const agentName = this.deps.agents.name(live.record.agentId)
@@ -22095,8 +21926,6 @@ export class SessionManager {
       this.touch(live.id)
       return
     }
-    // Huli: a manager or worker hears of this turn as Kite's, never as one the user typed.
-    live.goesOn = true
     if (kind === 'resend' && message) {
       this.startTurn(live, message.content, this.now(), message.entryId)
       return
@@ -22180,227 +22009,6 @@ export class SessionManager {
     record.autoResume = on
     if (!on && record.limitPause) this.setLimitPause(record, null)
     else this.saveRecord(sessionId)
-  }
-
-  // Huli: the GitHub flow. A session's pull request merged once its checks pass, then the session
-  // archived, and its agent told of new failures, conflicts and reviews.
-
-  private prFlowSummary(sessionId: string, flow: StoredPrFlow): SessionPrFlow {
-    const ref = githubReferenceOf(flow.url)
-    return {
-      url: flow.url,
-      number: ref?.number ?? 0,
-      autoMerge: flow.autoMerge,
-      watch: flow.watch,
-      state: flow.ended?.state ?? this.prFlowStates.get(sessionId) ?? null,
-      ...(flow.ended?.message ? { message: flow.ended.message } : {}),
-    }
-  }
-
-  /** The pull requests a session may automate: those it opened, and its branch's or folder's. */
-  private async prUrlsOf(record: SessionRecord): Promise<string[]> {
-    const git = this.deps.git()
-    const branch =
-      record.branch && git
-        ? (git.branchPullRequests(workDir(record)).get(record.branch) ??
-          git.branchPullRequests(record.projectPath).get(record.branch) ??
-          null)
-        : null
-    const urls = sessionPullRequests(record, branch?.url ?? null, git).map((pr) => pr.url)
-    if (git) {
-      const current = await git.currentPullRequest(workDir(record)).catch(() => null)
-      if (current && !urls.includes(current.url)) urls.push(current.url)
-    }
-    return urls
-  }
-
-  /**
-   * Turns the session's pull request automation on or off, each switch only when named. Watching
-   * anew takes the reviews and comments already there as seen; both off forgets it.
-   */
-  async setPrFlow(
-    sessionId: string,
-    url: string,
-    change: { autoMerge?: boolean; watch?: boolean },
-  ): Promise<SessionSummary> {
-    const record = this.recordOf(sessionId)
-    if (record.origin === 'subagent') throw new HostError('restricted', t('supervisor.notHere'))
-    if (this.isArchived(record)) throw invalidParams('An archived session automates nothing')
-    if (!(await this.prUrlsOf(record)).includes(url)) {
-      throw invalidParams(t('githubFlow.notThisSession'))
-    }
-    const kept = record.prFlow
-    const current: StoredPrFlow =
-      kept && kept.url === url && !kept.ended
-        ? kept
-        : { url, autoMerge: false, watch: false, seen: kept?.url === url ? kept.seen : [] }
-    const next: StoredPrFlow = {
-      ...current,
-      ...(change.autoMerge === undefined ? {} : { autoMerge: change.autoMerge }),
-      ...(change.watch === undefined ? {} : { watch: change.watch }),
-    }
-    if (next.watch && !current.watch) delete next.baselined
-    this.prFlowStates.delete(sessionId)
-    if (next.autoMerge || next.watch) record.prFlow = next
-    else delete record.prFlow
-    this.saveRecord(sessionId)
-    this.deps.prFlowChanged?.()
-    return this.summary(sessionId)
-  }
-
-  /** The sessions whose pull request automation runs, for the GitHub flow. */
-  prFlows(): {
-    sessionId: string
-    flow: StoredPrFlow
-    folder: string
-    busy: boolean
-    worktree: boolean
-  }[] {
-    // Each session once: a live one's record is also in the index.
-    const ids = new Set([...this.records.keys(), ...this.live.keys()])
-    return [...ids].flatMap((id) => {
-      const record = this.live.get(id)?.record ?? this.records.get(id)
-      const flow = record?.prFlow
-      if (!record) return []
-      if (!flow || flow.ended || (!flow.autoMerge && !flow.watch)) return []
-      if (record.origin === 'subagent' || this.isArchived(record)) return []
-      const view = this.live.get(record.id)?.thread.session
-      const busy =
-        !!view &&
-        (view.status === 'running' ||
-          view.status === 'awaiting_permission' ||
-          view.status === 'starting' ||
-          view.queue.length > 0)
-      return [
-        {
-          sessionId: record.id,
-          flow: { ...flow, seen: [...flow.seen] },
-          folder: workDir(record),
-          busy,
-          worktree: !!record.worktree && record.worktree.path !== '',
-        },
-      ]
-    })
-  }
-
-  /** Changes the stored automation of a session, while it is still that pull request's. */
-  updatePrFlow(sessionId: string, url: string, change: (flow: StoredPrFlow) => StoredPrFlow): void {
-    if (!this.has(sessionId)) return
-    const record = this.recordOf(sessionId)
-    if (!record.prFlow || record.prFlow.url !== url) return
-    const next = change(record.prFlow)
-    if (JSON.stringify(next) === JSON.stringify(record.prFlow)) return
-    record.prFlow = next
-    this.saveRecord(sessionId)
-  }
-
-  /** What the automation saw last, for the session's chip; in memory only. */
-  setPrFlowState(sessionId: string, state: PrFlowState | null): void {
-    if (state === null) {
-      if (!this.prFlowStates.delete(sessionId)) return
-    } else {
-      if (this.prFlowStates.get(sessionId) === state) return
-      this.prFlowStates.set(sessionId, state)
-    }
-    if (this.has(sessionId)) this.touch(sessionId)
-  }
-
-  /** An info, warning or error note in the session's thread from the GitHub flow. */
-  async flowNote(
-    sessionId: string,
-    severity: 'info' | 'warning' | 'error',
-    title: string,
-    description?: string,
-  ): Promise<void> {
-    if (!this.has(sessionId) || this.stopped) return
-    const live = await this.revive(sessionId)
-    this.emit(live, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id: this.nextId(live),
-          severity,
-          title,
-          ...(description ? { description } : {}),
-          after: agentEntryBefore(live.thread),
-        },
-      },
-    ])
-    this.persist(live)
-    this.touch(live.id)
-  }
-
-  /**
-   * Sends the agent a message from the GitHub flow: at once when the session is idle, else at the
-   * end of its queue. An archived session gets none, and false.
-   */
-  async tellFromHost(sessionId: string, text: string): Promise<boolean> {
-    if (!this.has(sessionId) || this.stopped) return false
-    if (this.isArchived(this.recordOf(sessionId))) return false
-    const live = await this.revive(sessionId)
-    const content: UserContent[] = [{ type: 'text', text }]
-    const { status, queue } = live.thread.session
-    if (canSend(status) && queue.length === 0 && !this.waitsForWorktree(live)) {
-      this.sendPrompt(live, content)
-      return true
-    }
-    this.update(live, { queue: [...queue, { id: randomUUID(), content, at: this.now() }] })
-    this.persist(live)
-    this.touch(live.id)
-    return true
-  }
-
-  /**
-   * After its pull request merged at `headOid`: whether the session's worktree goes, which it does
-   * only when nothing in it is left out of the merge, or why it stays; `finish` then removes it,
-   * keeping its branch, and archives the session.
-   */
-  async closeMerged(
-    sessionId: string,
-    headOid: string,
-  ): Promise<{
-    removing: { branch: string } | null
-    kept: string | null
-    finish: () => Promise<void>
-  }> {
-    const record = this.recordOf(sessionId)
-    const worktree = record.worktree
-    let removing: { branch: string } | null = null
-    let kept: string | null = null
-    let inspection: (WorktreeInspection & { others: string[] }) | null = null
-    if (worktree && worktree.path !== '' && worktree.removed === undefined) {
-      try {
-        const found = await this.inspectWorktree(sessionId)
-        if (!found.exists) {
-          // Gone already: nothing to remove.
-        } else if (found.others.length > 0) {
-          kept = t('githubFlow.note.keptShared')
-        } else if (found.uncommitted > 0) {
-          kept = t('githubFlow.note.keptUncommitted', { count: found.uncommitted })
-        } else if (found.head !== headOid && found.unpushed > 0 && !found.merged) {
-          kept = t('githubFlow.note.keptAhead')
-        } else {
-          inspection = found
-          removing = { branch: worktree.branch }
-        }
-      } catch (error) {
-        kept = t('githubFlow.note.keptFailed', { error: (error as Error).message })
-      }
-    }
-    const finish = async (): Promise<void> => {
-      if (inspection) {
-        await this.removeWorktree(sessionId, 'keep', inspection).catch((error: unknown) => {
-          this.deps.diagnostics.log(
-            'warn',
-            `Could not remove the worktree of a merged session: ${(error as Error).message}`,
-          )
-        })
-      }
-      await this.archive(sessionId)
-      this.deps.prFlowChanged?.()
-    }
-    return { removing, kept, finish }
   }
 
   /**
@@ -24326,48 +23934,6 @@ export class SessionManager {
   }
 
   /**
-   * Huli: manager mode's guard, before anything else answers: a manager, a reviewer or planner
-   * worker, and their subagents run what only reads without asking and are refused what changes
-   * things, with the reason their agent reads; the rest asks the user as before.
-   */
-  private readOnlyAnswer(
-    live: Live,
-    request: PermissionRequest,
-    risk: PermissionRisk | null,
-  ): PermissionAnswer | null {
-    const root = live.record.origin === 'subagent' ? (this.rootOf(live) ?? live) : live
-    const role = this.manager.readOnly(root.id)
-    if (!role) return null
-    if (request.plan !== undefined || request.elicitation || request.questions) return null
-    if (request.nonBlocking) return null
-    const entry = live.thread.byId[request.toolEntryId]
-    if (entry?.kind === 'tool' && entry.question !== undefined) return null
-    const decision = readOnlyDecision(risk, entry?.kind === 'tool' ? entry.toolKind : null)
-    if (decision === 'ask') return null
-    const kind = decision === 'allow' ? 'allow_once' : 'reject_once'
-    const option = request.options.find((candidate) => candidate.kind === kind)
-    if (!option) return null
-    this.emit(live, [
-      {
-        op: 'entry.update',
-        id: request.toolEntryId,
-        changes: {
-          permission: null,
-          permissionResult: {
-            optionId: option.id,
-            kind: option.kind,
-            by: 'readonly',
-            ...(risk ? { risk } : {}),
-          },
-        },
-      },
-    ])
-    this.touch(live.id)
-    if (decision === 'allow') return { optionId: option.id }
-    return { optionId: option.id, note: readOnlyRefusal(this.managerLang(), role === 'manager') }
-  }
-
-  /**
    * Huli: the `allow_once` option the user's setting has the host answer with, or null to ask: a
    * low request, or with the edits level an edit inside the project, never in plan mode and never
    * for a routine's run, whose own scope says what it may do. An `allow_always` option is never
@@ -24616,8 +24182,6 @@ export class SessionManager {
       this.touch(live.id)
       return Promise.resolve(deny ? { optionId: deny.id } : 'cancelled')
     }
-    const guarded = this.readOnlyAnswer(live, request, risk)
-    if (guarded) return Promise.resolve(guarded)
     // Huli: what the agent itself holds risky is never allowed by the host alone.
     const auto =
       request.risk && request.risk !== 'safe' ? null : this.autoAnswer(live, request, assessed)
@@ -24791,14 +24355,6 @@ export class SessionManager {
         const first = queue[0]
         const inLine = queue.some((entry) => entry.permission.requestId === requestId)
         const behind = inLine && first && first.permission.requestId !== requestId ? first : null
-        if (live.record.worker && !request.questions && request.plan === undefined && !behind) {
-          this.manager.requested(
-            live.id,
-            requestId,
-            risk?.level ?? null,
-            requestText(tool, workDir(live.record)),
-          )
-        }
         const optionId = allowOnceOption(tool, options)
         const allow = options.find((option) => option.id === optionId)
         const deny = options.find((option) => option.kind === 'reject_once')
@@ -24856,24 +24412,6 @@ export class SessionManager {
     }
   }
 
-  /**
-   * Huli: a worker's oldest request was settled, so the next in its queue is the one its manager
-   * may answer now. Told once the settling is done, as a turn's end clears them all at once.
-   */
-  private workerQueueMoved(live: Live): void {
-    queueMicrotask(() => {
-      if (this.live.get(live.id) !== live) return
-      const head = this.permissionQueue(live)[0]
-      if (!head || head.permission.questions || head.permission.plan) return
-      this.manager.requested(
-        live.id,
-        head.permission.requestId,
-        head.permission.risk?.level ?? null,
-        requestText(head, workDir(live.record)),
-      )
-    })
-  }
-
   /** Clears one request with its result and settles the session's status. */
   private settlePermission(
     live: Live,
@@ -24882,8 +24420,6 @@ export class SessionManager {
   ): void {
     const pending = live.permissions.get(requestId)
     if (!pending) return
-    const wasFirst =
-      !!live.record.worker && this.permissionQueue(live)[0]?.permission.requestId === requestId
     live.permissions.delete(requestId)
     if (live.thread.byId[pending.toolEntryId]) {
       this.emit(live, [
@@ -24895,7 +24431,6 @@ export class SessionManager {
       ])
     }
     this.stopWaiting(live)
-    if (wasFirst && live.permissions.size > 0) this.workerQueueMoved(live)
     if (live.permissions.size === 0 && live.record.origin === 'routine') {
       this.deps.routine?.current?.waiting(live.id, false)
     }
@@ -25418,9 +24953,6 @@ export class SessionManager {
       }
       const option = live.thread.session.config.find((o) => o.id === optionId)
       if (!option) throw invalidParams(t('session.noConfigOption', { option: optionId }))
-      if (this.manager.readOnly(sessionId) && !readOnlyMode(live.record.agentId, option, value)) {
-        throw new HostError('restricted', t('manager.modeLocked'))
-      }
       // A model named otherwise than the session lists it, as a pick from New session's kept list.
       const listed = configValueFor(option, value, this.knownChoices(live.record, optionId))
       if (listed === null) {
@@ -26015,7 +25547,6 @@ export class SessionManager {
     this.saveRecord(sessionId)
     if (clearedAnyInterrupted) this.writeIndexNow()
     this.deps.events.ended(all.map((item) => item.id))
-    if (record.prFlow) this.deps.prFlowChanged?.()
   }
 
   /**
@@ -26067,7 +25598,6 @@ export class SessionManager {
       projectPath: record.projectPath,
       board: this.boardOf(record)?.status ?? null,
       ports: this.portsOf(record),
-      ...(record.manager ? { manager: true } : {}),
       ...(record.projectOwner ? { projectOwner: record.projectOwner } : {}),
       ...(this.deps.scratch.contains(record.projectPath) ? { scratch: true } : {}),
       origin: record.origin,
@@ -26492,7 +26022,6 @@ export class SessionManager {
     record.archivedAt = this.now()
     this.saveRecord(sessionId)
     this.deps.events.ended(all.map((item) => item.id))
-    if (record.prFlow) this.deps.prFlowChanged?.()
   }
 
   /**
@@ -28079,6 +27608,7 @@ export class SessionManager {
    * session closes, which the user or the host chose.
    */
   private reportTurn(live: Live, turn: Turn, stopReason: StopReason | null): void {
+    // Huli: a retired manager-mode worker reported to its manager alone, never this way.
     if (live.record.worker) return
     if (turn.suppressReport) return
     const entryId = turn.reportEntryId ?? turn.entryId
@@ -28601,536 +28131,6 @@ export class SessionManager {
 
   // Worktrees.
 
-  // Huli: manager mode (总管模式).
-
-  /** The language manager mode writes to agents in, the user's. */
-  private managerLang(): 'zh' | 'en' {
-    return currentLocale().startsWith('zh') ? 'zh' : 'en'
-  }
-
-  /** A project's manager settings: its own over the settings'. */
-  managerSettings(projectPath: string): ManagerSettings {
-    return effectiveManager(
-      this.deps.settings().manager ?? DEFAULT_MANAGER_SETTINGS,
-      this.deps.projects.manager(projectPath),
-    )
-  }
-
-  /** The block the next prompt carries ahead of it: the manager's, a worker's, or the switch off. */
-  private roleAhead(live: Live): { text: string; sent(): void } | null {
-    const { record } = live
-    if (record.managerOff) {
-      return {
-        text: managerOffBlock(this.managerLang()),
-        sent: () => {
-          delete record.managerOff
-        },
-      }
-    }
-    const block = this.manager.aheadFor(live.id, record.acpSessionId)
-    return block
-      ? { text: block.text, sent: () => this.manager.markSent(live.id, block.mark) }
-      : null
-  }
-
-  /**
-   * A worker of a manager: a sub-session started from a roster entry with its agent, model,
-   * level, profile and mode, in the manager's folder, a new worktree or the folder of the session
-   * it reviews. Its first message is the task; its persona goes ahead of it on the wire.
-   */
-  async createWorker(managerId: string, spec: WorkerSpec): Promise<string> {
-    const manager = this.recordOf(managerId)
-    const { entry } = spec
-    const { agents } = this.deps
-    if (!agents.has(entry.agentId)) throw invalidParams(`Unknown agent ${entry.agentId}`)
-    agents.assertEnabled(entry.agentId)
-    const harness = harnessOf(entry.agentId)
-    const profileId = this.profileFor(
-      entry.agentId,
-      takesProfiles(entry.agentId) ? (entry.profileId ?? undefined) : undefined,
-    )
-    // Held as any session another one starts: in the manager's sandbox, else its entry's, else the
-    // project's or the default; one its agent cannot run in fails the start, before any worktree.
-    const sandbox = this.sandboxFor(entry.agentId, manager.projectPath, entry.sandbox, managerId)
-    const known = this.deps.options?.get(entry.agentId) ?? null
-    const options: Record<string, string | boolean> = {
-      ...(this.deps.options?.rememberedOf(entry.agentId, profileId) ?? {}),
-    }
-    const modelOption = known?.config.find((option) => option.category === 'model')
-    if (entry.model && modelOption) options[modelOption.id] = entry.model
-    if (entry.effort) {
-      const level =
-        (entry.model ? known?.levels[entry.model] : undefined) ??
-        known?.config.find((option) => option.category === 'thought_level')
-      if (level) options[level.id] = entry.effort
-    }
-    Object.assign(options, startedStartMode(harness, this.startModeOf(entry.agentId)))
-    const modeId =
-      modeOptionId(entry.agentId) ??
-      known?.config.find((option) => option.category === 'mode' && option.type === 'select')?.id ??
-      null
-    const wanted = spec.readOnlyMode ?? entry.mode
-    if (modeId && wanted) options[modeId] = wanted
-    let worktree: WorktreeRecord | undefined
-    let ports: PortBlock | null = null
-    let newWorktree = false
-    if (spec.shareWith) {
-      const shared = this.recordOf(spec.shareWith).worktree
-      if (shared) worktree = { ...shared }
-    } else if (
-      spec.ownWorktree &&
-      this.deps.worktrees &&
-      !this.deps.scratch.contains(manager.projectPath)
-    ) {
-      const base = this.deps.git()?.currentBranch(workDir(manager)) ?? 'HEAD'
-      const worktrees = this.deps.worktrees
-      worktree = await this.oneWorktreeAtATime(manager.projectPath, () =>
-        worktrees.create(manager.projectPath, { base, text: spec.title }),
-      )
-      newWorktree = true
-      ports = await this.takePorts()
-    } else if (manager.worktree) {
-      worktree = { ...manager.worktree }
-    }
-    const now = this.now()
-    const record: SessionRecord = {
-      id: randomUUID(),
-      agentId: entry.agentId,
-      acpSessionId: '',
-      projectPath: manager.projectPath,
-      ...(worktree ? { worktree } : {}),
-      title: spec.title,
-      titleSource: 'agent',
-      createdAt: now,
-      updatedAt: now,
-      lastViewedAt: now,
-      parentId: managerId,
-      origin: 'user',
-      description: null,
-      branch: null,
-      startedBy: managerId,
-      ...(profileId !== undefined ? { profileId } : {}),
-      ...(sandbox ? { sandbox } : {}),
-      ...(ports ? { ports: { ...ports } } : {}),
-      worker: {
-        ...spec.worker,
-        ...(newWorktree && worktree && spec.kind === 'implement' ? { base: worktree.baseOid } : {}),
-      },
-    }
-    const live = this.makeLive(record, false, 'starting')
-    live.unread = false
-    live.used = true
-    live.startedMode = {
-      starter: null,
-      wanted: wanted ?? null,
-      scope: 'cross-scope',
-      ceiling: null,
-      roster: true,
-    }
-    this.manager.added(record)
-    const content: UserContent[] = [{ type: 'text', text: spec.prompt }]
-    const from: FromSession = { sessionId: managerId, title: this.toolName(managerId) }
-    live.first = { content, entryId: this.addPrompt(live, content, now, from), from }
-    this.touch(live.id)
-    if (newWorktree && worktree) this.prepareWorktree(manager.projectPath, worktree)
-    const parent = this.live.get(managerId)
-    if (parent) {
-      this.emit(parent, [startedPatch(parent.thread, live.id, () => this.nextId(parent))])
-      parent.used = true
-    }
-    try {
-      live.startValues = options
-      await this.startNew(live)
-    } catch (error) {
-      if (this.live.get(live.id) === live) {
-        this.dropLive(live)
-        this.forget(live.id)
-      }
-      if (newWorktree && worktree) {
-        this.deps.worktrees?.stop(worktree.path)
-        void this.discardWorktree(manager.projectPath, worktree)
-        if (ports) this.pendingPorts.delete(ports.first)
-      }
-      throw error
-    }
-    return live.id
-  }
-
-  /**
-   * Switches manager mode on or off between turns, or changes its choices at any time. On, the
-   * agent goes to its read-only mode and attaches again, so it lists the manager's tools and
-   * loses its edit tools; off is refused while a worker works.
-   */
-  async setManager(sessionId: string, on: boolean, choices?: ManagerChoices): Promise<void> {
-    this.assertRegistered(sessionId)
-    const record = this.recordOf(sessionId)
-    if (record.origin !== 'user' || record.parentId !== null || record.worker) {
-      throw new HostError('restricted', t('manager.notTopLevel'))
-    }
-    if (on && record.manager && choices) {
-      record.manager.autoReview = choices.autoReview
-      record.manager.approvals = choices.approvals
-      delete record.manager.sentTo
-      const live = this.live.get(sessionId)
-      if (live) this.persist(live)
-      else this.saveIndex()
-      this.touch(sessionId)
-      return
-    }
-    if (on === (record.manager !== undefined)) return
-    const readOnly = readOnlyModeOf(record.agentId)
-    if (on && !readOnly) throw new HostError('restricted', t('manager.unsupported'))
-    if (on && record.sandbox?.tier === 'container') {
-      throw new HostError('restricted', t('manager.contained'))
-    }
-    const live = this.live.get(sessionId)
-    if (live) {
-      const status = live.thread.session.status
-      if (live.turn || !SWITCHABLE.has(status) || (live.connection && this.holdReason(live))) {
-        throw new HostError('busy', t('manager.betweenTurns'))
-      }
-    }
-    if (!on) {
-      const working = this.manager.workerIds(sessionId).some((id) => {
-        const worker = this.live.get(id)
-        return worker !== undefined && (worker.turn !== null || waitingCount(worker) > 0)
-      })
-      if (working) throw new HostError('busy', t('manager.workersWorking'))
-    }
-    const settings = this.managerSettings(record.projectPath)
-    if (on) {
-      record.manager = newManager(
-        choices ?? { autoReview: settings.autoReview, approvals: settings.approvals },
-        this.now(),
-      )
-      delete record.managerOff
-    } else {
-      delete record.manager
-      record.managerOff = true
-    }
-    if (live) this.persist(live)
-    else this.saveIndex()
-    const shown = live ?? (await this.revive(sessionId))
-    this.emit(shown, [
-      {
-        op: 'entry.add',
-        entry: {
-          kind: 'notice',
-          id: this.nextId(shown),
-          severity: 'info',
-          title: t(on ? 'manager.switchedOn' : 'manager.switchedOff'),
-          after: agentEntryBefore(shown.thread),
-        },
-      },
-    ])
-    this.touch(sessionId)
-    const connected = this.live.get(sessionId)?.connection != null
-    try {
-      if (on && readOnly) await this.setConfigOption(sessionId, readOnly.option, readOnly.mode)
-      const again = this.live.get(sessionId)
-      if (connected && again?.connection) await this.attachAgain(again)
-    } catch (error) {
-      throw agentError(error)
-    }
-  }
-
-  /** Runs a manager-mode action of the user's, its refusal as the host's. */
-  private async managerAction<T>(sessionId: string, run: () => Promise<T> | T): Promise<T> {
-    this.assertRegistered(sessionId)
-    try {
-      return await run()
-    } catch (error) {
-      if (error instanceof ManagerError) {
-        throw new HostError(error.code === 'busy' ? 'busy' : 'restricted', error.message)
-      }
-      throw error
-    }
-  }
-
-  stopAllWorkers(sessionId: string): Promise<void> {
-    return this.managerAction(sessionId, () => this.manager.stopAll(sessionId))
-  }
-
-  pauseManager(sessionId: string, paused: boolean): Promise<void> {
-    return this.managerAction(sessionId, () => this.manager.setPaused(sessionId, paused))
-  }
-
-  detachWorker(sessionId: string, detached: boolean): Promise<void> {
-    return this.managerAction(sessionId, () => this.manager.setDetached(sessionId, detached))
-  }
-
-  moreManagerTurns(sessionId: string): Promise<void> {
-    return this.managerAction(sessionId, () => this.manager.moreTurns(sessionId))
-  }
-
-  /** What manager mode reaches of the sessions, for its coordinator. */
-  private managerPort(): ManagerPort {
-    const recordOf = (id: string): SessionRecord | null =>
-      this.live.get(id)?.record ?? this.records.get(id) ?? null
-    const notice = (
-      live: Live,
-      severity: 'info' | 'warning',
-      title: string,
-      description?: string,
-    ) =>
-      this.emit(live, [
-        {
-          op: 'entry.add',
-          entry: {
-            kind: 'notice',
-            id: this.nextId(live),
-            severity,
-            title,
-            ...(description ? { description } : {}),
-            after: agentEntryBefore(live.thread),
-          },
-        },
-      ])
-    return {
-      now: () => this.now(),
-      lang: () => this.managerLang(),
-      log: (level, message) => this.deps.diagnostics.log(level, message),
-      settings: (projectPath) => this.managerSettings(projectPath),
-      record: recordOf,
-      records: () => {
-        const all = new Map<string, SessionRecord>(this.records)
-        for (const live of this.live.values()) if (!live.prepared) all.set(live.id, live.record)
-        return all.values()
-      },
-      save: (id) => {
-        const live = this.live.get(id)
-        if (live) this.persist(live)
-        else if (this.records.has(id)) this.saveIndex()
-      },
-      touch: (id) => this.touch(id),
-      state: (id) => {
-        const live = this.live.get(id)
-        if (!live) return null
-        const { status, queue, queuePaused, turnStartedAt } = live.thread.session
-        return {
-          status,
-          turn: (live.turn !== null && !live.turn.ended) || status === 'starting',
-          waiting: waitingCount(live),
-          queued: queue.length,
-          queuePaused,
-          limitPaused: live.record.limitPause !== undefined,
-          turnStartedAt,
-        }
-      },
-      folder: (id) => {
-        const record = recordOf(id)
-        return record ? workDir(record) : ''
-      },
-      folderKey: (folder) => pathKey(folder, this.deps.platform),
-      branch: (id) => {
-        const record = recordOf(id)
-        if (!record) return null
-        return record.worktree?.branch ?? this.deps.git()?.currentBranch(workDir(record)) ?? null
-      },
-      lastReply: (id) => this.lastReply(id),
-      lastError: (id) => this.live.get(id)?.thread.session.error?.message ?? null,
-      turnFiles: (id) => {
-        const live = this.live.get(id)
-        if (!live) return []
-        const root = workDir(live.record)
-        return changedPaths(live.thread).map((file) => {
-          const relative = path.relative(root, file)
-          return relative.startsWith('..') || path.isAbsolute(relative) ? file : relative
-        })
-      },
-      head: async (folder) => (await this.deps.managerGit?.head(folder)) ?? null,
-      numstat: async (folder, base) =>
-        (await this.deps.managerGit?.changesSince(folder, base)) ?? null,
-      agent: (agentId) => {
-        if (!this.deps.agents.has(agentId) || this.deps.agents.isDisabled(agentId)) {
-          return { name: agentId, ready: false, reason: 'its agent is not on this computer' }
-        }
-        const status = toolAgentStatus(this.deps.agents.status(agentId))
-        const name = this.deps.agents.name(agentId)
-        return {
-          name,
-          ready: status === 'ready',
-          reason:
-            status === 'needs_sign_in'
-              ? `${name} needs the user to sign in`
-              : status === 'ready'
-                ? null
-                : `${name} is ${status ?? 'turned off'}`,
-        }
-      },
-      runs: (entry) => {
-        const name = this.deps.agents.has(entry.agentId)
-          ? this.deps.agents.name(entry.agentId)
-          : entry.agentId
-        if (!entry.model) return name
-        const model = this.deps.options
-          ?.get(entry.agentId)
-          ?.config.find((option) => option.category === 'model')
-          ?.choices?.find((choice) => choice.value === entry.model)?.name
-        return `${name} · ${model ?? entry.model}`
-      },
-      readOnlyMode: (agentId) => readOnlyModeOf(agentId)?.mode ?? null,
-      tools: (id) => {
-        const live = this.live.get(id)
-        return live ? !this.contained(live) : recordOf(id)?.sandbox?.tier !== 'container'
-      },
-      toolsFor: (managerId, entry) => {
-        const manager = recordOf(managerId)
-        if (!manager) return true
-        try {
-          const sandbox = this.sandboxFor(
-            entry.agentId,
-            manager.projectPath,
-            entry.sandbox,
-            managerId,
-          )
-          return sandbox?.tier !== 'container'
-        } catch {
-          // Its start fails and says why, so no prompt reaches it.
-          return true
-        }
-      },
-      createWorker: (managerId, spec) => this.createWorker(managerId, spec),
-      send: async (id, text, from) => {
-        await this.sendFromTool(id, text, from, false)
-      },
-      deliver: (managerId, itemId, text, from) => this.deliverDigest(managerId, itemId, text, from),
-      waitingDigest: (managerId, itemId) => {
-        const queue = this.live.get(managerId)?.thread.session.queue ?? recordOf(managerId)?.queue
-        return queue?.find((item) => item.id === itemId)?.from?.digest ?? null
-      },
-      cancel: (id) => this.cancel(id),
-      pauseQueue: (id) => {
-        const live = this.live.get(id)
-        if (live) this.pauseQueue(live)
-      },
-      resumeQueue: async (id) => {
-        if (!this.has(id) || this.isArchived(this.recordOf(id))) return
-        await this.resumeQueue(id)
-      },
-      notice: (id, severity, title, description) => {
-        const live = this.live.get(id)
-        if (live) {
-          notice(live, severity, title, description)
-          return
-        }
-        if (!this.has(id)) return
-        void this.revive(id)
-          .then((revived) => notice(revived, severity, title, description))
-          .catch(() => {})
-      },
-      attention: (id, title, body) => this.attention(id, 'turn-ended', title, body),
-      pending: (id) => {
-        const live = this.live.get(id)
-        if (!live) return []
-        // Huli: what waits behind the oldest request in the queue is answered after it.
-        const queue = this.permissionQueue(live)
-        const first = queue[0]?.permission.requestId
-        const inLine = new Set(queue.map((entry) => entry.permission.requestId))
-        return [...live.permissions.values()].flatMap((pending) => {
-          if (pending.questions || pending.plan || pending.elicitation) return []
-          const entry = live.thread.byId[pending.toolEntryId]
-          const tool = entry?.kind === 'tool' ? entry : undefined
-          const queued = inLine.has(pending.requestId) && pending.requestId !== first
-          return [
-            {
-              requestId: pending.requestId,
-              what: requestText(tool, workDir(live.record)),
-              level: tool?.permission?.risk?.level ?? null,
-              ...(queued ? { queued: true as const } : {}),
-            },
-          ]
-        })
-      },
-      assess: (id, requestId) => {
-        const live = this.live.get(id)
-        const pending = live?.permissions.get(requestId)
-        const entry = pending ? live?.thread.byId[pending.toolEntryId] : undefined
-        if (!live || entry?.kind !== 'tool') return null
-        const cwd = workDir(live.record)
-        const now = assessRisk(entrySubject(entry), {
-          platform: this.deps.platform,
-          cwd,
-          roots: [...new Set([cwd, live.record.projectPath])],
-        }).level
-        const then = entry.permission?.risk?.level ?? null
-        // The stricter of what Kite judged when it asked and what it judges now.
-        if (then === 'high' || now === 'high') return 'high'
-        if (then === 'medium' || now === 'medium') return 'medium'
-        return now
-      },
-      respond: (id, requestId, allow) => {
-        const live = this.live.get(id)
-        const pending = live?.permissions.get(requestId)
-        if (!live || !pending) return false
-        const option = pending.options.find(
-          (candidate) => candidate.kind === (allow ? 'allow_once' : 'reject_once'),
-        )
-        if (!option) return false
-        this.respond(id, requestId, { optionId: option.id })
-        const entry = live.thread.byId[pending.toolEntryId]
-        if (
-          entry?.kind === 'tool' &&
-          typeof entry.permissionResult === 'object' &&
-          entry.permissionResult
-        ) {
-          this.emit(live, [
-            {
-              op: 'entry.update',
-              id: entry.id,
-              changes: { permissionResult: { ...entry.permissionResult, by: 'manager' } },
-            },
-          ])
-        }
-        return true
-      },
-      text: (key, params) =>
-        (t as (key: string, params?: Record<string, string | number>) => string)(key, params),
-    }
-  }
-
-  /**
-   * A manager's digest, in place of the one still waiting in its queue, else sent at once while it
-   * is free and not paused, else queued, paused with its queue while the manager is.
-   */
-  private async deliverDigest(
-    managerId: string,
-    itemId: string | null,
-    text: string,
-    from: FromSession,
-  ): Promise<{ itemId: string | null; merged: boolean }> {
-    if (!this.has(managerId) || this.isArchived(this.recordOf(managerId))) {
-      return { itemId: null, merged: false }
-    }
-    const live = await this.revive(managerId)
-    const content: UserContent[] = [{ type: 'text', text }]
-    const { status, queue } = live.thread.session
-    if (itemId !== null) {
-      const index = queue.findIndex((item) => item.id === itemId)
-      if (index >= 0) {
-        const next = [...queue]
-        next[index] = { ...queue[index]!, content, from }
-        this.update(live, { queue: next })
-        this.persist(live)
-        this.touch(live.id)
-        return { itemId, merged: true }
-      }
-    }
-    const paused = live.record.manager?.paused === true
-    if (!paused && canSend(status) && queue.length === 0 && !this.waitsForWorktree(live)) {
-      this.sendPrompt(live, content, from)
-      return { itemId: null, merged: false }
-    }
-    const id = randomUUID()
-    this.update(live, {
-      queue: [...queue, { id, content, at: this.now(), from }],
-      ...(paused ? { queuePaused: true } : {}),
-    })
-    this.persist(live)
-    this.touch(live.id)
-    return { itemId: id, merged: false }
-  }
-
   // Huli: sessions the user referenced in a message (@ in the composer).
 
   /** Keeps the sessions the user referenced in a message here, which its agent may then read. */
@@ -29168,7 +28168,6 @@ export class SessionManager {
   private tidyFacts(record: SessionRecord): TidyFacts {
     const live = this.live.get(record.id)
     const status = live?.thread.session.status ?? 'closed'
-    const flow = record.prFlow
     return {
       listed:
         record.parentId === null &&
@@ -29181,10 +28180,7 @@ export class SessionManager {
         status === 'running' ||
         status === 'awaiting_permission' ||
         (live !== undefined && waitingCount(live) > 0) ||
-        record.limitPause !== undefined ||
-        (flow !== undefined && flow.ended === undefined) ||
-        record.manager !== undefined ||
-        record.worker !== undefined,
+        record.limitPause !== undefined,
       updatedAt: live?.thread.session.updatedAt ?? record.updatedAt,
       merged: this.mergedPullRequest(record),
     }
@@ -29587,37 +28583,6 @@ export class SessionManager {
       if (this.worktreesMaking.get(key) === settled) this.worktreesMaking.delete(key)
     })
     return run
-  }
-
-  /** Huli: the records of a best-of-N group's runs, live or indexed, oldest first. */
-  groupRecords(groupId: string): SessionRecord[] {
-    const byId = new Map<string, SessionRecord>()
-    for (const record of this.records.values()) {
-      if (record.group?.id === groupId) byId.set(record.id, record)
-    }
-    for (const live of this.live.values()) {
-      if (live.record.group?.id === groupId && !live.prepared) byId.set(live.id, live.record)
-    }
-    return [...byId.values()].sort((a, b) => a.createdAt - b.createdAt)
-  }
-
-  /** Huli: a best-of-N run's record; `not_found` for a session that is no run. */
-  groupRun(sessionId: string): SessionRecord & { group: StoredGroup } {
-    const record = this.recordOf(sessionId)
-    if (!record.group) throw notFound('This session is not a run of a group')
-    return record as SessionRecord & { group: StoredGroup }
-  }
-
-  /** Huli: marks the group's run the user kept on every run, then saves and announces them. */
-  markGroupKept(groupId: string, sessionId: string): void {
-    for (const record of this.groupRecords(groupId)) {
-      if (!record.group) continue
-      record.group = { ...record.group, kept: sessionId }
-      const live = this.live.get(record.id)
-      if (live) this.persist(live)
-      else this.saveIndex()
-      this.touch(record.id)
-    }
   }
 
   /** Changes every session record that names the worktree, then saves and announces them. */
@@ -30294,7 +29259,6 @@ export class SessionManager {
     }
     await this.closeAll(all, true)
     this.deps.events.ended(all.map((item) => item.id))
-    if (record.prFlow) queueMicrotask(() => this.deps.prFlowChanged?.())
     const at = this.now()
     const own = binKey('session', record.id)
     for (const item of all) this.toBin(item, at, item === record ? group : (group ?? own), false)
@@ -30520,8 +29484,6 @@ export class SessionManager {
     for (const record of back) {
       if (record.limitPause) this.armLimit(record.id, record.limitPause.resumeAt)
     }
-    // A manager and its workers find each other again, as at launch.
-    if (back.some((record) => record.manager || record.worker)) this.manager.load()
     this.saveIndex()
     for (const record of back) this.touch(record.id)
     this.deps.binChanged?.()
@@ -30576,7 +29538,6 @@ export class SessionManager {
     if (!binned && record?.origin === 'routine') this.deps.routine?.current?.sessionGone(sessionId)
     if (!binned && record?.origin === 'task') this.deps.task?.current?.sessionGone(sessionId)
     this.resolveAutoFixTurn(sessionId, { ok: false, error: 'Session closed' })
-    this.manager.removed(sessionId)
     let rev: number | undefined
     if (known && !portIds && this.isListedOrigin(record?.origin)) {
       const projectKey = record?.projectPath
@@ -31086,10 +30047,7 @@ export class SessionManager {
     const record = this.recordOf(sessionId)
     const live = this.live.get(sessionId)
     const problems: MoveProblem[] = []
-    // Huli: a manager's workers run here, and an attached worker reports to its manager here.
-    if (record.manager) problems.push('manager')
-    else if (record.worker && !record.worker.detached) problems.push('worker')
-    else if (record.origin === 'subagent' || (record.parentId !== null && !record.worker)) {
+    if (record.origin === 'subagent' || record.parentId !== null) {
       problems.push('subagent')
     }
     if (live?.prepared) problems.push('prepared')
@@ -32108,34 +31066,6 @@ export function forkCut(
   return { entries, point: { messageId, text: entry.markdown, occurrence } }
 }
 
-/**
- * The latest turn, which the user's message `entryId` starts, as a revert takes it out: its
- * entries, and the point that tells the agent where its history is cut.
- */
-export function revertCut(
-  thread: Pick<ThreadState, 'order' | 'byId'>,
-  entryId: string,
-): { ids: string[]; point: RevertPoint } {
-  const entry = thread.byId[entryId]
-  if (entry?.kind !== 'user' || entry.steered) {
-    throw new HostError('invalid_params', t('session.noRevertPoint'))
-  }
-  const at = thread.order.indexOf(entryId)
-  const ids = thread.order.slice(at)
-  const later = ids.slice(1).some((id) => {
-    const next = thread.byId[id]
-    return next?.kind === 'user' && !next.steered
-  })
-  if (later) throw new HostError('conflict', t('session.revertNotLatest'))
-  return {
-    ids,
-    point: {
-      removed: agentItemIds(ids),
-      kept: agentItemIds(thread.order.slice(0, at)).reverse(),
-    },
-  }
-}
-
 /** Huli: where a rewind to one of the user's messages cuts the thread. */
 export interface RewindCut {
   /** The first entry it takes out: a user's message that starts a turn. */
@@ -32169,15 +31099,6 @@ export function rewindCut(thread: Pick<ThreadState, 'order' | 'byId'>, entryId: 
     messages: ids.filter(startsTurn).length,
     keepsAny: before.some(startsTurn),
   }
-}
-
-/** The ids the agent gave the messages and tool calls of these entries, in their order. */
-function agentItemIds(ids: readonly string[]): string[] {
-  return ids.flatMap((id) => {
-    const messageId = entryMessageId(id)
-    if (messageId !== null) return [messageId]
-    return id.startsWith('t:') ? [id.slice(2)] : []
-  })
 }
 
 /** The plan limit that stopped a session's last turn, and when it carries on; null for none. */
@@ -32452,56 +31373,6 @@ function replacedNotice(
     wanted: nameOf(option, wanted, cached),
     actual: nameOf(now, now.value, cached),
   }
-}
-
-/**
- * Huli: the mode a session that only reads runs in, by harness: one that asks before any change,
- * which manager mode's guard answers. Null for an agent manager mode cannot hold to reading.
- */
-function readOnlyModeOf(agentId: AgentId): { option: string; mode: string } | null {
-  if (!canManage(agentId)) return null
-  switch (harnessOf(agentId)) {
-    case 'claude-code':
-      return { option: CLAUDE_OPTION_IDS.mode, mode: 'default' }
-    case 'codex':
-      return { option: CODEX_MODE_ID, mode: 'read-only' }
-    case 'deepseek':
-      return { option: DSH_CONFIG.mode, mode: 'read-only' }
-    case 'antigravity':
-      return { option: AGY_MODE_OPTION, mode: 'default' }
-    case 'fake-agent':
-      return { option: 'mode', mode: 'ask' }
-    default:
-      return null
-  }
-}
-
-/**
- * Huli: whether a value of an option leaves a read-only session reading: anything but its mode,
- * and of its mode the read-only one or another that asks before every change.
- */
-function readOnlyMode(agentId: AgentId, option: ConfigOption, value: string | boolean): boolean {
-  const readOnly = readOnlyModeOf(agentId)
-  const isMode =
-    option.id === (modeOptionId(agentId) ?? readOnly?.option) || option.category === 'mode'
-  if (!isMode) return true
-  if (typeof value !== 'string') return false
-  if (value === readOnly?.mode) return true
-  const harness = harnessOf(agentId)
-  return isRanked(harness) && modeRank(harness, value) === 1
-}
-
-/** Huli: what a turn's tokens cost in USD at its model's price; null for a model without one. */
-function turnCost(model: string | null, tokens: TokenTotals): number | null {
-  if (!model) return null
-  const price = priceFor(normalizeModel(model))
-  if (!price) return null
-  return (
-    tokens.input * price.input +
-    tokens.output * price.output +
-    (tokens.cacheRead ?? 0) * price.cacheRead +
-    (tokens.cacheWrite ?? 0) * price.cacheWrite
-  )
 }
 
 /** The id of the permission mode option of a Claude Code or Codex agent; null for any other. */

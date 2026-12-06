@@ -1958,29 +1958,6 @@ describe('routine requests', () => {
     rejects(() => posix['routines.webhookSecret']({ routineId, secret: 'mine' }))
   })
 
-  it("sets a session's pull request automation only for a pull request URL and a switch", () => {
-    const url = 'https://github.com/octo-org/hello-world/pull/7'
-    expect(posix['sessions.setPrFlow']({ sessionId: 's', url, autoMerge: true })).toEqual({
-      sessionId: 's',
-      url,
-      autoMerge: true,
-    })
-    expect(posix['sessions.setPrFlow']({ sessionId: 's', url, watch: false })).toEqual({
-      sessionId: 's',
-      url,
-      watch: false,
-    })
-    rejects(() => posix['sessions.setPrFlow']({ sessionId: 's', url }))
-    rejects(() => posix['sessions.setPrFlow']({ sessionId: 's', url, autoMerge: 'yes' }))
-    for (const bad of [
-      'https://github.com/octo-org/hello-world/issues/7',
-      'https://example.com/octo-org/hello-world/pull/7',
-      'https://github.com/octo-org/hello-world/pull/7/files',
-    ]) {
-      rejects(() => posix['sessions.setPrFlow']({ sessionId: 's', url: bad, watch: true }))
-    }
-  })
-
   // Huli: a session's mute and how far a device saw it, from a window or a paired phone.
   it('takes a mute only as a flag, and a seen mark only as a time and an entry or null', () => {
     expect(posix['sessions.setMuted']({ sessionId: 's', muted: true })).toEqual({
@@ -2020,66 +1997,6 @@ describe('routine requests', () => {
       rejects(() => posix['sessions.setBoardStatus']({ sessionId: 's', status }))
     }
     rejects(() => posix['sessions.setBoardStatus']({ status: 'done' }))
-  })
-
-  it("takes manager mode's choices, switches and a project's own roster only as they are", () => {
-    const choices = { autoReview: true, approvals: 'low' }
-    expect(
-      posix['sessions.create']({ agentId: 'codex', projectPath: '/repo', manager: choices }),
-    ).toEqual({ agentId: 'codex', projectPath: '/repo', manager: choices })
-    for (const manager of [
-      { autoReview: true },
-      { autoReview: 'yes', approvals: 'user' },
-      { autoReview: true, approvals: 'all' },
-      { ...choices, extra: 1 },
-      true,
-    ]) {
-      rejects(() => posix['sessions.create']({ agentId: 'codex', projectPath: '/repo', manager }))
-    }
-    expect(posix['manager.set']({ sessionId: 's', on: true, choices })).toEqual({
-      sessionId: 's',
-      on: true,
-      choices,
-    })
-    expect(posix['manager.set']({ sessionId: 's', on: false })).toEqual({
-      sessionId: 's',
-      on: false,
-    })
-    rejects(() => posix['manager.set']({ sessionId: 's', on: 'yes' }))
-    expect(posix['manager.pause']({ sessionId: 's', paused: true })).toEqual({
-      sessionId: 's',
-      paused: true,
-    })
-    rejects(() => posix['manager.detach']({ sessionId: 's' }))
-    rejects(() => posix['manager.stopAll']({}))
-    const writer = {
-      id: 'w-0a1b2c3d',
-      name: '写手',
-      role: 'implement',
-      agentId: 'codex',
-      model: null,
-      effort: null,
-      profileId: null,
-      mode: null,
-      worktree: false,
-      persona: '',
-    }
-    const manager = { workers: [writer], reviewerId: null }
-    expect(posix['projects.setManager']({ path: '/repo', manager })).toEqual({
-      path: '/repo',
-      manager,
-    })
-    expect(posix['projects.setManager']({ path: '/repo', manager: null })).toEqual({
-      path: '/repo',
-      manager: null,
-    })
-    rejects(() =>
-      posix['projects.setManager']({
-        path: '/repo',
-        manager: { workers: [writer, writer], reviewerId: null },
-      }),
-    )
-    rejects(() => posix['projects.setManager']({ path: '/repo', manager: { workers: [] } }))
   })
 
   it("reads a project's issues and starts a session only for an issue of a project", () => {
@@ -3301,16 +3218,6 @@ describe('worktree requests', () => {
     rejects(() => posix['sessions.fork']({ sessionId: 's', worktree: 'other' }))
   })
 
-  it('undoes a turn only at the message that starts it', () => {
-    expect(posix['sessions.revert']({ sessionId: 's', entryId: 'e:4', extra: 1 })).toEqual({
-      sessionId: 's',
-      entryId: 'e:4',
-    })
-    rejects(() => posix['sessions.revert']({ sessionId: 's' }))
-    rejects(() => posix['sessions.revert']({ sessionId: 's', entryId: 4 }))
-    rejects(() => posix['sessions.revert']({ sessionId: 's', entryId: 'x'.repeat(1_025) }))
-  })
-
   it('previews a rewind, and restores files only with a preview token', () => {
     const token = 'a'.repeat(64)
     expect(posix['sessions.rewindPreview']({ sessionId: 's', entryId: 'e:4', x: 1 })).toEqual({
@@ -3382,45 +3289,6 @@ describe('worktree requests', () => {
         expected: { ...expected, head: '--all' },
       }),
     )
-  })
-
-  it('starts a best-of-N group of 2 to 4 runs from one base and refuses the rest', () => {
-    const prompt = [{ type: 'text', text: 'Fix the clock' }]
-    const run = { agentId: 'codex', options: { model: 'gpt-5' } }
-    const start = (params: Record<string, unknown>) =>
-      posix['groups.start']({
-        projectPath: '/repo',
-        base: 'main',
-        prompt,
-        runs: [run, run],
-        ...params,
-      })
-    expect(start({})).toEqual({ projectPath: '/repo', base: 'main', prompt, runs: [run, run] })
-    expect(start({ runs: [{ agentId: 'codex' }, run, run, run] }).runs).toHaveLength(4)
-    for (const runs of [[run], [run, run, run, run, run], 'codex', [run, { agentId: 'nope' }]]) {
-      rejects(() => start({ runs }))
-    }
-    rejects(() => start({ runs: [run, { agentId: 'codex', options: { model: {} } }] }))
-    for (const base of ['-x', '--all', 'main~1', 'HEAD:path', '']) rejects(() => start({ base }))
-    rejects(() => start({ prompt: [] }))
-    rejects(() => start({ projectPath: 'repo' }))
-  })
-
-  it("reads a run's file diff and sets runs aside only by path and session", () => {
-    expect(posix['groups.fileDiff']({ sessionId: 's', path: 'src/a.ts', oldPath: null })).toEqual({
-      sessionId: 's',
-      path: 'src/a.ts',
-      oldPath: null,
-    })
-    for (const path of ['/etc/passwd', '../x', 'a\0b']) {
-      rejects(() => posix['groups.fileDiff']({ sessionId: 's', path, oldPath: null }))
-    }
-    expect(posix['groups.discard']({ sessionIds: ['a', 'b', 'a'] })).toEqual({
-      sessionIds: ['a', 'b'],
-    })
-    rejects(() => posix['groups.discard']({ sessionIds: [] }))
-    rejects(() => posix['groups.discard']({ sessionIds: ['a', 'b', 'c', 'd', 'e'] }))
-    rejects(() => posix['groups.keep']({}))
   })
 
   it('reads the setup output whole or from an offset', () => {

@@ -4,8 +4,7 @@
     "files": "Files",
     "closePane": "Close pane",
     "leaveSession": "Leave session",
-    "sideChatNews": "New answer",
-    "workers": "Workers"
+    "sideChatNews": "New answer"
   },
   "hostBanner": {
     "restarting": "Restarting the agent host. Your sessions come back by themselves.",
@@ -96,7 +95,6 @@
       "marketplaceItem": "Marketplace › {{item}}",
       "settings": "Settings › {{section}}",
       "settingsItem": "Settings › {{section}} › {{item}}",
-      "group": "Several agents",
       "issues": "Issues"
     }
   },
@@ -137,7 +135,6 @@
       "sideChat": "Side chat",
       "requests": "Requests",
       "computer": "Computer",
-      "workers": "Workers",
       "artifact": "Artifact",
       "plugins": "Plugins",
       "artifacts": "Artifacts",
