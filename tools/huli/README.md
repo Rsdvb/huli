@@ -2435,6 +2435,66 @@ What kept the phone's sessions from going stale or doubled, from the 12-05 audit
   names no `client-ids`: the phone then never sends again what may have gone. An older phone sends
   no id and is served as before; `pace` and the shown list are messages every host takes.
 
+### Connection stability (连接稳定性)
+
+From the 12-07 study of nine days of `remote-host.log` (`产品优化/连接稳定性.md`): 64% of the
+iPhone's drops came in bursts of a connection every 60–120 s, each living tens of seconds and
+taking up to a minute to come back; the log could not say which route dropped, or whether the
+phone had only gone to the background; the relay had one way in, a name whose DNS lives abroad.
+
+- **What the logs say.** The host logs each device connection's route (`lan`, `tailscale`,
+  `direct`, `relay`, `loopback`, from the address of this computer it came in on), lifetime, end
+  (`silent` after a ping, `closed`, or the host's reason), bytes unsent, front or background, how
+  long the session waits, and on its return how long it was away and whether it resumed
+  (`server.ts`). The desktop logs its own links to other hosts the same way (`Host <id>: up over
+relay ash after 41s, 2 failed tries, resumed`, `client.ts`). The phone and the web client's
+  `HostLink` report each event (`onEvent`, worded by `shared/remote/link-log.ts`, never an address
+  or key); the phone keeps the last 200 lines (`mobile/src/linkLog.ts`) and sends what its computer
+  has not heard once connected to one whose welcome names `link-log`, logged there as `Device <id>
+link: …` (40 lines a message, 200 an hour, printable ASCII cut to 200 characters).
+- **The relay at its address.** A relay named by an sslip.io name is also dialed at the address
+  the name spells (`relayIpAlias`: `https://132.145.200.0`), 0.5 s after the name, and the first to
+  join wins; a join still names the relay by its name, so routes, regions and drains are unchanged
+  (`shared/remote/relay-device.ts`). The token goes nowhere new: the name only ever points there.
+  The desktop checks that address by the signed list's `ipPin` for the region when it has one,
+  else (and the phone always) by the system's trust store, so it needs an IP certificate; the
+  relay takes the address as a WebSocket `Origin`, which iOS sends. A host whose sign-in by the
+  name fails tries the address next, signing the relay's own origin (`relay-host.ts`). The hosted
+  web client keeps to the name its page policy allows. Deploy steps: `cloud/README.md` (中转的 IP
+  入口这一版).
+- **A second socket beside a slow one.** A relay socket that has not joined in 2.5 s gets a fresh
+  one beside it, two at most a try, rather than waiting the try's 15 s out on a socket a lossy
+  route stalled; each relay counts once in the day's report.
+- **A new network.** The phone tells networks apart by kind, whether they are up, and its own
+  address (read again on coming to the front), so another Wi-Fi or a new cellular address counts
+  too. A change gives up the tries under way, whose sockets went out on the interface that went
+  (dials take an abort signal), and dials again at once; a connection is pinged and given up within
+  3 s unless it answers, and resumes on the new network (`HostLink.networkChanged`). The desktop
+  does the same when its interfaces' addresses change (`HostLink.networkChanged` in `client.ts`).
+- **Backoff.** It starts over only once a connection lasted 30 s (`STABLE_MS`), on the phone and
+  the desktop, so a route that drops at once is redialed after a growing wait. Coming to the front
+  and a new network still start it over at once.
+- **Keeping the session.** The host keeps a dropped session three minutes (`RESUME_MS`, was one),
+  five for a phone in the background as before; the phone's link keeps its token for the time
+  its pace asked for, so a phone back after two minutes in the background resumes.
+- **Lists not read again.** A connection the host resumed reads nothing again (`linkSession`, the
+  thread screens' host session, above). `files.list` takes `known`, the hash of the list held, and
+  answers `{ unchanged, hash }` while the list still has it; the phone names it, so a project's
+  up to 3 MB list goes again only once it changed.
+- **Kept as they were.** Pings every 10 s from a quiet device, 15 s from the host and 30 s from the
+  relay, well within NAT and firewall idle cuts; the seq/ack resume, the outbox and `clientId`
+  sends were there already. Tighter pings while a request waits (Kettu's 2 s + 3 s) were left out:
+  on the owner's proxy at peak hours they would drop live connections.
+- **Compatibility.** Everything is negotiated or ignored: an older host drops `link.log` and
+  `known` (it sends the list), and keeps a session one minute (a later resume gets a new session,
+  as before); an older phone sends neither. An older relay refuses the address's `Origin` with 403,
+  which only loses that race. Older clients ignore `ipPin`.
+- **Checks.** `relay-device.test.ts` (the address and the second socket), `relay-host.test.ts`
+  (signing in at the address), `relay-regions.test.ts` (`ipPin`), `link-recovery.test.ts` (a new
+  network, the backoff, the events, the host's lines and a device's `link.log`),
+  `keepalive.test.ts` (the shorter wait), `files-known.test.ts`, and `cloud/test/relay.test.ts`
+  (the address as `Origin`).
+
 ### Kite's artwork
 
 `tools/huli/brand/` holds the masters, SVG on a 1024 grid: `kite-light.svg` (the icon, white kite
