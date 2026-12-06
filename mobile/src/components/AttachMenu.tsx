@@ -6,7 +6,7 @@
 import { useEffect, useState, type RefObject } from 'react'
 import { StyleSheet, TextInput, View } from 'react-native'
 import type { HostLink } from '@shared/remote/link'
-import type { SlashCommand } from '@shared/thread'
+import type { SlashCommand, ThreadState } from '@shared/thread'
 import { ATTACHMENT_LIMIT } from '../attachments'
 import { matchFiles, useProjectFiles } from '../files'
 import { FileMark, G, Icon, TOOL_ICONS } from '../ui/session/icons'
@@ -18,6 +18,32 @@ export interface AttachPages {
   attach: MenuPage
   mention: MenuPage
   slash: MenuPage
+  history: MenuPage
+}
+
+/** How many sent messages 发过的消息 lists. */
+const HISTORY_SHOWN = 20
+
+/**
+ * The user's own messages in the thread the phone holds, newest first and each text once, for
+ * 发过的消息: a phone has no up arrow to bring the last one back.
+ */
+export function sentMessages(thread: ThreadState | null): string[] {
+  if (!thread) return []
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (let i = thread.order.length - 1; i >= 0 && out.length < HISTORY_SHOWN; i--) {
+    const entry = thread.byId[thread.order[i]!]
+    if (entry?.kind !== 'user' || entry.approval || entry.kettu || entry.from) continue
+    const text = entry.content
+      .map((part) => (part.type === 'text' ? part.text : ''))
+      .join('\n')
+      .trim()
+    if (!text || seen.has(text)) continue
+    seen.add(text)
+    out.push(text)
+  }
+  return out
 }
 
 export function useAttachPages(props: {
@@ -32,6 +58,11 @@ export function useAttachPages(props: {
   touched: readonly string[]
   /** The attachments the box holds, against the limit of one message. */
   count: number
+  /**
+   * The messages 发过的消息 lists, read only while that page is open; absent where there is no
+   * session yet, which leaves the row out.
+   */
+  sent?: readonly string[]
 }): AttachPages {
   const { c } = useSessionTokens()
   const [query, setQuery] = useState('')
@@ -89,6 +120,9 @@ export function useAttachPages(props: {
       // An agent that reports no commands gets no row for them.
       ...(props.commands.length > 0
         ? [{ key: 'slash', label: '命令', icon: G.slash, page: 'slash' }]
+        : []),
+      ...(props.sent
+        ? [{ key: 'history', label: '发过的消息', icon: G.history, page: 'history' }]
         : []),
     ],
   }
@@ -159,7 +193,19 @@ export function useAttachPages(props: {
     empty: '这个 Agent 没有报告命令',
   }
 
-  return { attach, mention, slash }
+  const history: MenuPage = {
+    title: '发过的消息',
+    entries: (props.sent ?? []).map((text, index) => ({
+      key: `${index}`,
+      label: text.split('\n')[0]!.slice(0, 120),
+      ...(text.includes('\n') ? { subtitle: text.split('\n')[1]!.slice(0, 120) } : {}),
+      onPress: () => props.composer.current?.restore([{ type: 'text', text }]),
+    })),
+    empty: '这个会话里还没有发过消息',
+    footer: '点一条，填回输入框。',
+  }
+
+  return { attach, mention, slash, history }
 }
 
 const styles = StyleSheet.create({

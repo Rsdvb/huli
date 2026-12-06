@@ -34,6 +34,7 @@ import {
   GitPullRequest,
   Globe,
   Hand,
+  History,
   Images,
   Info,
   Layers,
@@ -183,6 +184,7 @@ export const G = {
   globe: { sf: 'globe', lucide: Globe },
   handoff: { sf: 'arrow.triangle.2.circlepath', lucide: Repeat },
   search: { sf: 'magnifyingglass', lucide: Search },
+  history: { sf: 'clock.arrow.circlepath', lucide: History },
 } satisfies Record<string, IconSpec>
 
 export const TOOL_ICONS: Record<ToolKind, IconSpec> = {

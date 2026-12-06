@@ -46,7 +46,7 @@ import {
   updatePendingSwitch,
   usePendingSwitch,
 } from '../../agentSwitch'
-import { AttachPages, useAttachPages } from '../../components/AttachMenu'
+import { AttachPages, sentMessages, useAttachPages } from '../../components/AttachMenu'
 import { useSessionChanges } from '../../components/ChangesButton'
 import {
   Composer,
@@ -1012,6 +1012,7 @@ function Session() {
     commands: session?.commands ?? [],
     touched,
     count: attachCount,
+    sent: menu.page === 'history' ? sentMessages(view.store.get()) : NO_SENT,
   })
 
   const others = usableAgents(agents)
@@ -1245,6 +1246,8 @@ function Session() {
         return attachPages.mention
       case 'slash':
         return attachPages.slash
+      case 'history':
+        return attachPages.history
       case 'mode':
         return modePage(control)
       case 'model': {
@@ -1851,6 +1854,8 @@ function PinnedPlans(props: { entries: ToolEntry[]; sessionId: string }) {
     </View>
   ))
 }
+
+const NO_SENT: readonly string[] = []
 
 const styles = StyleSheet.create({
   root: { flex: 1 },
