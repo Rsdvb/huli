@@ -2,6 +2,10 @@
 // next one starting when the one before has not joined in a moment, and keeps the first that
 // does. It asks each to say when its region drains, which it may later do on the joined socket.
 // Runs on the standard WebSocket API alone, so the desktop app and the web client share it.
+// Huli: a relay named by an sslip.io name is also dialed at the address the name spells, a moment
+// after the name (happy eyeballs), so a name whose DNS fails abroad at peak hours still joins; and
+// a relay that has not joined after a couple of seconds is asked again on a fresh socket beside the
+// first, rather than waiting the whole try out on a socket a lossy route stalled.
 
 import {
   CONNECT_TIMEOUT_MS,
@@ -9,6 +13,7 @@ import {
   connectSocketPath,
   isDrain,
   isJoined,
+  relayIpAlias,
   relayRefusal,
   relaySocketUrl,
   type RelayRefusal,
@@ -17,8 +22,25 @@ import {
 /** How long a relay has to join before the next one is asked too. */
 export const RELAY_STAGGER_MS = 2000
 
+/** How long after a relay's name its address is dialed too, when the name spells one. */
+export const RELAY_ALIAS_MS = 500
+
+/** How long a relay's socket has to join before a second socket to it is opened beside it. */
+export const RELAY_HEDGE_MS = 2500
+
+/** Fresh sockets opened beside slow ones in one try, at most. */
+const MAX_HEDGES = 2
+
 export type RelayDialResult =
-  | { kind: 'joined'; socket: WebSocket; relay: string }
+  | {
+      kind: 'joined'
+      socket: WebSocket
+      relay: string
+      /** Huli: how the relay was reached: by its name, or at the address the name spells. */
+      entry?: 'name' | 'address'
+      /** Huli: whether a second socket, opened beside a slow one, joined. */
+      hedged?: boolean
+    }
   /** Every relay that answered said the host is not signed in to it. */
   | { kind: 'offline' }
   /** A relay refused this device's account: it is not the host's, or the sign-in is not valid. */
@@ -55,10 +77,29 @@ export interface RelayDialOptions {
   attempted?(relay: string, outcome: RelayAttempt): void
   /** The relay that joined says its region drains; the session should move. */
   drained?(relay: string): void
+  /**
+   * Huli: the certificate pin of the address a relay's sslip.io name spells, as a verified signed
+   * list gives it; without one that address is checked by the system's trust store as any name.
+   * Null turns the address off, as for tests that count sockets.
+   */
+  addressPin?: ((relay: string) => string | undefined) | null
   /** How long the whole try has. */
   timeoutMs: number
   staggerMs?: number
+  /** How long after a name its address is dialed; RELAY_ALIAS_MS by default. */
+  aliasMs?: number
+  /** How long a socket waits to join before a fresh one is opened beside it; 0 never. */
+  hedgeMs?: number
   signal?: AbortSignal
+}
+
+/** One way into a relay: the relay it is, the URL dialed, and how it came to be dialed. */
+interface Entry {
+  endpoint: RelayEndpoint
+  /** The relay as the caller named it, which a join reports whichever way it went. */
+  relay: string
+  entry: 'name' | 'address'
+  hedge: boolean
 }
 
 /** Joins the host through the first relay that can, or says why none did. */
@@ -66,19 +107,44 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
   const { id, token, openSocket, timeoutMs, signal } = options
   const relays = options.relays.map((relay) => (typeof relay === 'string' ? { url: relay } : relay))
   const stagger = options.staggerMs ?? RELAY_STAGGER_MS
+  const aliasMs = options.aliasMs ?? RELAY_ALIAS_MS
+  const hedgeMs = options.hedgeMs ?? RELAY_HEDGE_MS
+  const addressOf = (endpoint: RelayEndpoint): RelayEndpoint | null => {
+    // An own relay takes no token and an IP region is one already.
+    if (options.addressPin === null || endpoint.token === null || endpoint.pin) return null
+    const url = relayIpAlias(endpoint.url)
+    if (!url) return null
+    const pin = options.addressPin?.(endpoint.url)
+    return { ...endpoint, url, ...(pin ? { pin } : {}) }
+  }
   return new Promise((resolve) => {
     const sockets = new Set<WebSocket>()
+    const timers = new Set<ReturnType<typeof setTimeout>>()
     const refusals: RelayRefusal[] = []
     let next = 0
+    // Each relay's ways in still open or still to open; it settles once none is left, or at once
+    // when one is refused, which the others would be too.
+    const ways = new Map<string, { left: number; settled: boolean; startAddress?: () => void }>()
     let unsettled = relays.length
+    let hedges = 0
     let done = false
     let staggerTimer: ReturnType<typeof setTimeout> | null = null
 
+    const later = (ms: number, run: () => void): ReturnType<typeof setTimeout> => {
+      const timer = setTimeout(() => {
+        timers.delete(timer)
+        if (!done) run()
+      }, ms)
+      timers.add(timer)
+      return timer
+    }
     const finish = (result: RelayDialResult): void => {
       if (done) return
       done = true
       clearTimeout(timer)
       if (staggerTimer) clearTimeout(staggerTimer)
+      for (const pending of timers) clearTimeout(pending)
+      timers.clear()
       signal?.removeEventListener('abort', abort)
       for (const socket of sockets) {
         if (result.kind !== 'joined' || socket !== result.socket) close(socket)
@@ -92,27 +158,44 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
       if (refusals.every((reason) => reason === 'offline')) return { kind: 'offline' }
       return { kind: 'refused', reason: refusals.find((reason) => reason !== 'offline')! }
     }
-    const settled = (): void => {
+    const settle = (relay: string): void => {
+      const state = ways.get(relay)
+      if (!state || state.settled || done) return
+      state.settled = true
       unsettled--
-      if (done) return
       if (unsettled === 0) return finish(verdict())
       // One that failed makes way for the next at once.
       startNext()
     }
+    /** One way into `relay` ended without a join; the relay settles once all of its have. */
+    const wayEnded = (relay: string): void => {
+      const state = ways.get(relay)
+      if (!state || state.settled) return
+      state.left--
+      if (state.left > 0) {
+        // The name failed before its address was dialed: the address goes now.
+        state.startAddress?.()
+        return
+      }
+      settle(relay)
+    }
     const abort = (): void => finish({ kind: 'aborted' })
     const timer = setTimeout(() => finish(verdict()), timeoutMs)
 
-    const attempt = (endpoint: RelayEndpoint): void => {
-      const relay = endpoint.url
+    const attempt = (way: Entry): void => {
+      const { endpoint, relay } = way
+      // Only the name's own first socket counts in the day's report, once per relay.
+      const reports = way.entry === 'name' && !way.hedge
       let socket: WebSocket
       try {
-        socket = openSocket(relaySocketUrl(relay, connectSocketPath(id)), endpoint.pin)
+        socket = openSocket(relaySocketUrl(endpoint.url, connectSocketPath(id)), endpoint.pin)
       } catch {
-        options.attempted?.(relay, 'unreachable')
-        return settled()
+        if (reports) options.attempted?.(relay, 'unreachable')
+        return wayEnded(relay)
       }
       sockets.add(socket)
       let opened = false
+      let settled = false
       const connectTimer = setTimeout(() => close(socket), CONNECT_TIMEOUT_MS + timeoutMs)
       const onMessage = (event: MessageEvent): void => {
         if (done || !isJoined(event.data)) return
@@ -127,7 +210,7 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
           }
           socket.addEventListener('message', onDrain)
         }
-        finish({ kind: 'joined', socket, relay })
+        finish({ kind: 'joined', socket, relay, entry: way.entry, hedged: way.hedge })
       }
       const onOpen = (): void => {
         opened = true
@@ -139,13 +222,17 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
         sockets.delete(socket)
         if (opened) {
           const reason = relayRefusal(event.code)
-          // A relay that closed without a reason answered, but said nothing of the host.
+          // A relay that closed without a reason answered, but said nothing of the host. A refusal
+          // ends the relay's other ways too: they would hear the same.
           refusals.push(reason ?? 'offline')
+          if (!done && reports) options.attempted?.(relay, 'answered')
+          return reason ? settle(relay) : wayEnded(relay)
         }
-        if (!done) options.attempted?.(relay, opened ? 'answered' : 'unreachable')
-        settled()
+        if (!done && reports) options.attempted?.(relay, 'unreachable')
+        wayEnded(relay)
       }
       const cleanup = (): void => {
+        settled = true
         clearTimeout(connectTimer)
         socket.removeEventListener('open', onOpen)
         socket.removeEventListener('message', onMessage)
@@ -154,12 +241,43 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
       socket.addEventListener('open', onOpen)
       socket.addEventListener('message', onMessage)
       socket.addEventListener('close', onClose)
+      // A socket a lossy route stalled may yet join, but a fresh one often joins first.
+      if (hedgeMs > 0 && !way.hedge) {
+        later(hedgeMs, () => {
+          const state = ways.get(relay)
+          if (settled || !state || state.settled || hedges >= MAX_HEDGES) return
+          hedges++
+          state.left++
+          attempt({ ...way, hedge: true })
+        })
+      }
     }
     const startNext = (): void => {
       if (staggerTimer) clearTimeout(staggerTimer)
       staggerTimer = null
       if (done || next >= relays.length) return
-      attempt(relays[next++]!)
+      const endpoint = relays[next++]!
+      const relay = endpoint.url
+      const address = addressOf(endpoint)
+      const state: { left: number; settled: boolean; startAddress?: () => void } = {
+        left: address ? 2 : 1,
+        settled: false,
+      }
+      ways.set(relay, state)
+      if (address) {
+        let pending: ReturnType<typeof setTimeout> | null = null
+        const start = (): void => {
+          if (state.startAddress !== start) return
+          delete state.startAddress
+          if (pending) clearTimeout(pending)
+          timers.delete(pending!)
+          if (state.settled || done) return
+          attempt({ endpoint: address, relay, entry: 'address', hedge: false })
+        }
+        state.startAddress = start
+        pending = later(aliasMs, start)
+      }
+      attempt({ endpoint, relay, entry: 'name', hedge: false })
       if (next < relays.length) staggerTimer = setTimeout(startNext, stagger)
     }
 

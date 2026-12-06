@@ -854,6 +854,14 @@ export class RemoteRegions {
     return url === this.options.main ? 'main' : null
   }
 
+  /**
+   * Huli: the pin of the certificate the region at `url` shows at the IP address its sslip.io
+   * name spells, as the verified signed list gives it.
+   */
+  addressPin(url: string): string | undefined {
+    return this.source.list?.regions.find((region) => region.url === url)?.ipPin
+  }
+
   /** The name the signed list gives the region at `url`, or null. */
   regionName(url: string): string | null {
     return this.source.list?.regions.find((region) => region.url === url)?.name ?? null

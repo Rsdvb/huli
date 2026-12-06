@@ -129,12 +129,12 @@ $H totp                      # 重新绑定机主的两步验证并换恢复码
 - 接上之后中转只原样转发二进制消息（Noise 加密过的通道消息，中转看不到明文）；文本消息只认 `ping`，其他一律断开。设备能不能连，主机还会在加密通道里自己判断（配对密钥）。
 - 每个账号有自己的名额：最多 64 台主机同时在线、160 个已登录的连接（主机控制连接、设备连接和接上的接受连接），一个账号占满了也不影响别的账号；全局最多 256 台主机。
 - 限制：单条消息 64 KiB（超了 1009 断开两边）、每台主机 16 个设备、登录/连接/接受各 10 秒、全局 512 个连接、单个 IP 64 个连接、还没登录的连接（主机签名前、设备交令牌前、未配上的接受连接）另有上限：总共 128 个、单个 IP 16 个、每分钟 120 次新连接、同一主机每分钟 10 次登录、15 分钟内 20 次令牌被拒就暂时拒绝该 IP；主机控制连接 90 秒无消息、接通的一对 5 分钟无消息就断；每 30 秒 WebSocket ping，到下一次既没回 pong 也没发来任何消息就断；转发积压 1 MiB 暂停读取发送方（降到 256 KiB 再读），暂停期间它的 pong 读不到，所以只要接收方还在回应就不断它，接收方断了它跟着断。
-- 浏览器的 `Origin` 只认 `HULI_ORIGIN` 和 `HULI_WEB_ORIGIN`。
+- 浏览器的 `Origin` 只认 `HULI_ORIGIN`、`HULI_WEB_ORIGIN`，以及 `HULI_ORIGIN` 的 sslip.io 名字拼出的那个 IP（`https://132.145.200.0`，手机拨 IP 时 iOS 会把它当 Origin 发出来）。
 - 主机和设备的令牌每分钟复查一次，踢出设备、停用/删除/重设账号时立刻复查：主机所属登录被踢出、或令牌过期超过 5 分钟没续，就以 4401 断开；设备（手机、网页、别的电脑）所属登录被踢出，它的连接也以 4401 断开（接通的那一头一起断）。设备只查登录还在不在，不查令牌过期，因为接通后它没法续令牌。
 
 区域列表：只有一个区域 Ashburn（就是主站）。签名私钥只在机主电脑 `%USERPROFILE%\.huli-keys\region-list-{current,next}.pem`，公钥写在 `src/shared/remote/relay-regions.ts` 的 `REGION_KEYS`（r1 现用、r2 备用）。改列表：编辑 `cloud/deploy/regions.json`，运行 `node tools/huli/region-list.mjs sign`（序号自动加 1），提交 `regions.signed.json` 再部署。
 
-客户端（桌面端、手机、网页版）只把账号令牌和中转令牌发给主中转本身（`RELAY_URL`）和签名区域列表里的区域；配对码、welcome 或保存的主机里写的其他地址，哪怕在同一个域名下也不认：sslip.io 的任何 `a-b-c-d.132-145-200-0.sslip.io` 都解析到 a.b.c.d，谁都能起一个指向自己服务器的名字。要加区域，就加进签名列表。
+客户端（桌面端、手机、网页版）只把账号令牌和中转令牌发给主中转本身（`RELAY_URL`）和签名区域列表里的区域；配对码、welcome 或保存的主机里写的其他地址，哪怕在同一个域名下也不认：sslip.io 的任何 `a-b-c-d.132-145-200-0.sslip.io` 都解析到 a.b.c.d，谁都能起一个指向自己服务器的名字。要加区域，就加进签名列表。唯一的例外是主中转名字本身拼出的 IP（`relayIpAlias`）：名字只会解析到它，发过去不比发给名字多信任任何人。
 
 ## 账号、电脑登记表和免扫码配对
 
@@ -233,6 +233,38 @@ sudo sed -i '/^HULI_WEB_ORIGIN=/d;/^HULI_REGIONS_FILE=/d' /etc/huli-cloud.env &&
 - 以前：接收方（比如走代理的 Mac）读得慢、转发积压过 1 MiB 时，中转暂停读取发送方（电脑），它的 pong 就读不到，30–60 秒后被当成死连接断开；接收方自己的 ping 排在积压后面，也可能被断。现在：发来的任何消息都算回应；暂停读取的那一头，只要接收方还在回应就保留。真断了的设备（睡眠、断网）照样在两次 ping 内断开，另一头跟着断。
 - 部署后检查：`sudo journalctl -u huli-cloud -n 20` 没有报错；手机、电脑照常连得上。
 - **回滚**：按上面「回滚」换回 `huli-cloud.mjs.prev` 即可，没有别的改动。
+
+### 中转的 IP 入口这一版（feat/conn-stability-1）
+
+手机和电脑除了 `huli.132-145-200-0.sslip.io`，还会在 0.5 秒后同时拨 `https://132.145.200.0`（同一台机器、同一个 huli-cloud 进程，谁先接通用谁），这样 sslip.io 的境外 DNS 在晚高峰解析失败时还能连上。电脑当主机时，按名字连不上就改用 IP 登录，签名里写的仍是 `HULI_ORIGIN`，中转不用改配置。证书没装好之前，拨 IP 只会 TLS 失败、输掉竞速，什么都不影响，所以部署顺序不要紧。
+
+1. **换 `huli-cloud.mjs`**（`tools\huli\deploy-cloud.ps1`）。新程序认手机从 IP 发来的 WebSocket `Origin: https://132.145.200.0`（iOS 的 WebSocket 会把拨的地址当 Origin 发出来，旧程序会回 403）。电脑端不发 Origin，旧程序也能接。
+2. **给 IP 申请证书**（Let's Encrypt 的 IP 证书只有 6 天有效期的 `shortlived` 配置；HTTP-01 校验走 80 端口现有的 default_server 和 `/var/www/acme`）。`certbot --version` 要 5.1 以上（`certbot certonly --help all | grep -- --ip-address` 能看到这个参数），版本不够先 `sudo snap install --classic certbot`。然后：
+
+   ```bash
+   sudo certbot certonly --webroot -w /var/www/acme --cert-name 132.145.200.0 \
+     --ip-address 132.145.200.0 --preferred-profile shortlived --reuse-key \
+     --deploy-hook 'systemctl reload nginx' --non-interactive --agree-tos
+   # 6 天的证书：提前 3 天续，一周续两次左右，不会碰到同名证书每周 5 张的上限
+   echo 'renew_before_expiry = 3 days' | sudo tee -a /etc/letsencrypt/renewal/132.145.200.0.conf
+   sudo certbot renew --cert-name 132.145.200.0 --dry-run
+   ```
+
+   `--reuse-key` 让续期一直用同一把私钥，下面第 4 步的指纹就不会变。
+
+3. **再跑一次 `install.sh`**（重新部署一次，或在服务器上 `sudo bash install.sh <部署目录>`）：它看到 `/etc/letsencrypt/live/132.145.200.0/fullchain.pem` 就加 nginx 站点 `huli-address`（`listen 443 ssl default_server`，只转发 `/v1/hosts/` 和 `/v1/ping`，别的一律 404）。拨 IP 的客户端不发 SNI，所以这个站点必须是 443 的 default_server；如果别的站点已经占了 443 的 default_server，脚本会说「another site is port 443's default_server」并跳过，这时要先看 `grep -R default_server /etc/nginx/sites-enabled/` 决定把哪个让出来。
+4. **（可选，电脑端加钉证书）** 算出证书公钥的指纹：
+
+   ```bash
+   sudo openssl x509 -in /etc/letsencrypt/live/132.145.200.0/cert.pem -pubkey -noout |
+     openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | basenc --base64url | tr -d '='
+   ```
+
+   在本机 `cloud/deploy/regions.json` 的 `ash` 区域里加 `"ipPin": "<上面的 43 个字符>"`，`node tools/huli/region-list.mjs sign`，提交 `regions.signed.json` 再部署。电脑端从签名列表拿到它以后，拨 IP 时只认这把公钥（不管颁发者）；手机的 WebSocket 不能钉证书，照旧按系统信任链校验 IP 证书。旧客户端不认识 `ipPin`，直接忽略。指纹写错或换了私钥，电脑端拨 IP 会失败、自动退回按名字连，修好指纹重签即可。
+
+5. **检查**：本机 `curl -sS -o NUL -w "%{http_code}" https://132.145.200.0/v1/ping` 得到 `204`；`openssl s_client -connect 132.145.200.0:443 </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName` 里有 `IP Address:132.145.200.0`；`sudo tail /var/log/nginx/huli-address.log` 能看到手机、电脑的 `/v1/hosts/…` 升级请求（101）。电脑端的 `remote-host.log` 里，经 IP 接通的设备连接会写「relay (address)」。
+6. **防火墙 / OCI**：不用改，仍只用 443 和 80。
+7. **回滚**：`sudo rm /etc/nginx/sites-enabled/huli-address && sudo nginx -t && sudo systemctl reload nginx`，客户端自动只走域名；证书可以留着，或 `sudo certbot delete --cert-name 132.145.200.0`。`ipPin` 留在签名列表里也无害。
 
 ### 运维记录里要写的
 

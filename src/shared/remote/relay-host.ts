@@ -21,6 +21,7 @@ import {
   relayInfoPath,
   relayList,
   relayOrigin,
+  relayIpAlias,
   relayRefusal,
   relaySocketUrl,
   signInMessage,
@@ -117,6 +118,11 @@ export interface RelayHostOptions {
   key: RelayKey
   /** Opens a socket to a relay, checking its certificate by `pin` when it has one. */
   openSocket(url: string, pin?: string): WebSocket
+  /**
+   * Huli: the certificate pin of the address a relay's sslip.io name spells, from a verified
+   * signed list; without one that address is checked by the system's trust store.
+   */
+  addressPin?(relay: string): string | undefined
   /** Reads JSON from a relay's URL, through its pin when it has one; rejects when it cannot. */
   fetchInfo(url: string, pin?: string): Promise<unknown>
   /** A device's socket, open and joined by the relay, to become a device connection. */
@@ -179,6 +185,11 @@ class Control {
   private resetRttsOnPong = false
   private measureWaiters: (() => void)[] = []
   private measureTimer: ReturnType<typeof setTimeout> | null = null
+  /**
+   * Huli: whether the control socket goes to the address the region's sslip.io name spells,
+   * after a try by the name could not reach it; the next such failure goes back to the name.
+   */
+  private viaAddress = false
   /** Left out of the regions to sign in to: closes once no device is joined through it. */
   leaving = false
   private leaveTimer: ReturnType<typeof setTimeout> | null = null
@@ -325,14 +336,27 @@ class Control {
     if (socket) closeSocket(socket, 1000)
   }
 
+  /**
+   * Where the sockets go: the region's own URL, or the address its name spells. Either way the
+   * sign-in names the region's own origin, which the relay checks it against.
+   */
+  private target(): { url: string; pin?: string } {
+    const address = this.viaAddress && !this.region.pin ? relayIpAlias(this.region.url) : null
+    if (!address)
+      return { url: this.region.url, ...(this.region.pin ? { pin: this.region.pin } : {}) }
+    const pin = this.options.addressPin?.(this.region.url)
+    return { url: address, ...(pin ? { pin } : {}) }
+  }
+
   private open(): void {
-    const url = relaySocketUrl(this.region.url, hostSocketPath(this.options.id))
+    const target = this.target()
+    const url = relaySocketUrl(target.url, hostSocketPath(this.options.id))
     let socket: WebSocket
     this.ready = false
     this.sentToken = null
     this.openedAt = this.host.now()
     try {
-      socket = this.options.openSocket(url, this.region.pin)
+      socket = this.options.openSocket(url, target.pin)
     } catch (error) {
       this.options.log('warn', `Cannot open the relay socket: ${(error as Error).message}`)
       return this.failed('unreachable')
@@ -466,10 +490,11 @@ class Control {
   }
 
   private acceptDevice(token: string): void {
-    const url = relaySocketUrl(this.region.url, acceptSocketPath(this.options.id, token))
+    const target = this.target()
+    const url = relaySocketUrl(target.url, acceptSocketPath(this.options.id, token))
     let socket: WebSocket
     try {
-      socket = this.options.openSocket(url, this.region.pin)
+      socket = this.options.openSocket(url, target.pin)
     } catch {
       return
     }
@@ -543,7 +568,17 @@ class Control {
   private attemptFailed(error: RelayHostError): void {
     if (error === 'replaced') return
     this.options.connected?.(this.region, false)
-    if (error === 'unreachable' || error === 'no_answer') this.options.failed?.(this.region)
+    if (error === 'unreachable' || error === 'no_answer') {
+      this.options.failed?.(this.region)
+      // The other way into the same relay, for the next try.
+      if (!this.region.pin && relayIpAlias(this.region.url)) {
+        this.viaAddress = !this.viaAddress
+        this.options.log(
+          'info',
+          `Relay ${this.region.id} unreachable; trying it ${this.viaAddress ? 'at its address' : 'by its name'} next`,
+        )
+      }
+    }
   }
 
   /** Ends a socket that misbehaved or went quiet; its close event tries again. */

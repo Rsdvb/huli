@@ -233,3 +233,41 @@ describe('RelayHost auth refusal and resume recovery', () => {
     expect(host.status[0]?.connection.state).toBe('retrying')
   })
 })
+
+describe("Huli: a host reaching the relay at its name's address", () => {
+  const NAME = 'https://huli.132-145-200-0.sslip.io'
+  const ADDRESS = 'https://132.145.200.0'
+
+  it('signs in at the address after the name failed, naming the relay by its name', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    const relays = new FakeRelays()
+    relays.accounts.set('token', 'account-1')
+    relays.aliases.set(ADDRESS, NAME)
+    relays.unreachable.add(NAME)
+    const key = await importRelayKey(await newRelaySeed())
+    const id = await relayHostId(key.publicKey)
+    const accepted: string[] = []
+    const host = new RelayHost({
+      main: NAME,
+      id,
+      key,
+      openSocket: relays.openSocket,
+      fetchInfo: relays.fetchInfo,
+      accepted: (_socket, relay) => accepted.push(relay),
+      changed: () => {},
+      log,
+      regions: [{ id: 'main', url: NAME }],
+      timings: { retryMs: 1_000 },
+    })
+    cleanups.push(() => host.stop())
+    host.start()
+    host.setToken('token')
+    await vi.advanceTimersByTimeAsync(0)
+    expect(relays.dialed.at(-1)).toBe(`wss://huli.132-145-200-0.sslip.io/v1/hosts/${id}`)
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(relays.dialed.at(-1)).toBe(`wss://132.145.200.0/v1/hosts/${id}`)
+    // The fake relay at the name checks the sign-in against its own origin: it took this one.
+    await expect.poll(() => host.status[0]?.connection.state).toBe('connected')
+    expect(relays.relay(NAME).hosts.has(id)).toBe(true)
+  })
+})

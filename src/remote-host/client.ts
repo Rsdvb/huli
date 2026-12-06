@@ -268,6 +268,8 @@ export interface ClientRegions {
   listed?(): string[]
   /** The id the signed list gives the region at `url`, or null. */
   regionId?(url: string): string | null
+  /** Huli: the pin of the address the region at `url`'s sslip.io name spells, from the list. */
+  addressPin?(url: string): string | undefined
   /** The name the signed list gives the region at `url`, or null. */
   regionName?(url: string): string | null
   /** Localized name map for the region at `url` from the signed list, or null. */
@@ -3603,6 +3605,7 @@ export class HostClient {
         id,
         token,
         openSocket: client.openSocket,
+        addressPin: (url) => regions?.addressPin?.(url),
         timeoutMs: this.timeoutMs,
         signal,
         attempted: (url, outcome) => {

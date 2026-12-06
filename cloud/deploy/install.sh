@@ -11,6 +11,10 @@ set -euo pipefail
 
 DOMAIN=huli.132-145-200-0.sslip.io
 APP_DOMAIN=app.huli.132-145-200-0.sslip.io
+# The address the domain spells, which clients also dial the relay at (relayIpAlias), skipping
+# sslip.io's DNS abroad. Served only once its certificate is in place (step 8c).
+ADDRESS=132.145.200.0
+ADDRESS_CERT_DIR=/etc/letsencrypt/live/$ADDRESS
 FROM="${1:-/tmp}"
 
 # 1. User and folders.
@@ -235,7 +239,8 @@ chmod 644 /var/www/huli-static/privacy.html
 # files before are kept, and put back when nginx refuses the new ones, so that nginx's next reload
 # or restart does not trip on them.
 nginx_files='sites-available/huli-cloud sites-available/huli-app snippets/huli-app-headers.conf
-  sites-enabled/huli-cloud sites-enabled/huli-app'
+  sites-enabled/huli-cloud sites-enabled/huli-app sites-available/huli-address
+  sites-enabled/huli-address'
 nginx_before=$(mktemp -d)
 for f in $nginx_files; do
   if [ -e "/etc/nginx/$f" ] || [ -L "/etc/nginx/$f" ]; then
@@ -341,6 +346,51 @@ EOF
   ln -sfn /etc/nginx/sites-available/huli-app /etc/nginx/sites-enabled/huli-app
 fi
 ln -sfn /etc/nginx/sites-available/huli-cloud /etc/nginx/sites-enabled/huli-cloud
+
+# 8c. The relay at the address the domain spells: its WebSockets alone, with the address's own
+# certificate (Let's Encrypt issues short-lived ones for an IP address; see cloud/README.md). A
+# client dialing an address sends no SNI, so this site is port 443's default, unless another site
+# already is, in which case it is left out and said so. The certificate's key is reused on
+# renewal, so the pin the signed region list gives (ipPin) stays the same.
+rm -f /etc/nginx/sites-enabled/huli-address
+if [ -s "$ADDRESS_CERT_DIR/fullchain.pem" ]; then
+  if grep -Rqs 'listen[^;]*443[^;]*default_server' /etc/nginx/sites-enabled/; then
+    echo "another site is port 443's default_server; the relay at $ADDRESS is not served" >&2
+  else
+    cat >/etc/nginx/sites-available/huli-address <<EOF
+server {
+    listen 443 ssl default_server;
+    server_name $ADDRESS;
+    server_tokens off;
+    ssl_certificate $ADDRESS_CERT_DIR/fullchain.pem;
+    ssl_certificate_key $ADDRESS_CERT_DIR/privkey.pem;
+    ssl_protocols TLSv1.2 TLSv1.3;
+    access_log /var/log/nginx/huli-address.log;
+    location /v1/hosts/ {
+        proxy_pass http://127.0.0.1:3010;
+        proxy_http_version 1.1;
+        proxy_set_header Upgrade \$http_upgrade;
+        proxy_set_header Connection \$huli_connection_upgrade;
+        proxy_set_header Host \$host;
+        proxy_set_header X-Real-IP \$remote_addr;
+        proxy_set_header X-Forwarded-Proto https;
+        proxy_buffering off;
+        proxy_connect_timeout 10s;
+        proxy_read_timeout 120s;
+        proxy_send_timeout 120s;
+    }
+    location = /v1/ping {
+        proxy_pass http://127.0.0.1:3010;
+        proxy_set_header X-Real-IP \$remote_addr;
+    }
+    location / {
+        return 404;
+    }
+}
+EOF
+    ln -sfn /etc/nginx/sites-available/huli-address /etc/nginx/sites-enabled/huli-address
+  fi
+fi
 if ! nginx -t; then
   restore_nginx
   rm -rf "$nginx_before"
@@ -374,6 +424,9 @@ fail2ban-client reload >/dev/null
 fail2ban-client status huli-cloud | head -3
 
 curl -fsS "https://$DOMAIN/healthz" && echo " <- https://$DOMAIN"
+if [ -L /etc/nginx/sites-enabled/huli-address ]; then
+  curl -fsS -o /dev/null -w '%{http_code}' "https://$ADDRESS/v1/ping" && echo " <- https://$ADDRESS/v1/ping"
+fi
 curl -fsS "https://$DOMAIN/v1" && echo " <- https://$DOMAIN/v1"
 curl -fsS -o /dev/null -w '%{http_code}' "https://$DOMAIN/v1/regions" && echo " <- /v1/regions"
 if [ -n "$app_site" ]; then
