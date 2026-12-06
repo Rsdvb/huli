@@ -42,6 +42,8 @@ export type HomeItem =
   | { kind: 'bestOf'; key: string; bestOf: BestOf }
   | { kind: 'task'; key: string; task: TaskSummary }
   | { kind: 'more'; key: string; group: string; hidden: number; total: number }
+  // Huli: the sessions that wait for the user as one card that answers them in place.
+  | { kind: 'needs'; key: string; items: Placed[] }
 
 /** A best-of-N group in the list: its runs listed here, oldest first, and whether it is open. */
 export interface BestOf {
@@ -80,6 +82,8 @@ export interface HomeInput {
    * (shared/session-order.ts), by `projectKey`; a project without one goes by latest activity.
    */
   projectOrders?: ReadonlyMap<string, readonly string[] | null | undefined>
+  /** Huli: the sessions that wait show as one card (需要你) rather than as rows, as when not selecting. */
+  needsCard?: boolean
 }
 
 export const placedKey = (p: Placed) => `${p.computer}\0${p.session.id}`
@@ -204,7 +208,11 @@ export function homeItems(input: HomeInput): HomeItem[] {
       waiting: true,
     })
     for (const t of input.tasks) out.push({ kind: 'task', key: `task:${t.id}`, task: t })
-    for (const p of needing) out.push(...sessionItems(p))
+    if (input.needsCard && needing.length > 0) {
+      out.push({ kind: 'needs', key: '__needs', items: needing })
+    } else {
+      for (const p of needing) out.push(...sessionItems(p))
+    }
   }
 
   const running = take(

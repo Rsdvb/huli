@@ -27,6 +27,7 @@ import {
 } from '../../components/SessionRow'
 import { TaskRow, taskMenu } from '../../components/tasks/TaskRow'
 import { BestOfRow } from '../../components/BestOfRow'
+import { NeedsYouCard } from '../../components/NeedsYouCard'
 import {
   FilterNote,
   inFilter,
@@ -578,6 +579,8 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
   )
 
   const foldBestOf = useEntryOn('phone.bestOfRow')
+  // Selecting, the sessions that wait are rows again, to be checked as the others are.
+  const needsCard = selection === null
   const items = useMemo<HomeItem[]>(
     () =>
       homeItems({
@@ -595,8 +598,10 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
         openBestOf,
         foldBestOf,
         projectOrders,
+        needsCard,
       }),
     [
+      needsCard,
       foldBestOf,
       projectOrders,
       listed,
@@ -1405,6 +1410,20 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
         <View style={styles.groupPad}>
           <BestOfRow bestOf={item.bestOf} onToggle={() => toggleBestOf(item.key)} />
         </View>
+      )
+    }
+    if (item.kind === 'needs') {
+      return (
+        <NeedsYouCard
+          items={item.items}
+          activeId={activeId}
+          link={connected ? activeLink : null}
+          {...(allComputers ? { computerName: (id: string) => marks.get(id)?.name ?? null } : {})}
+          agentName={(p) =>
+            p.computer === activeId ? agents.get(p.session.agentId)?.name : undefined
+          }
+          onOpen={rowActions.open}
+        />
       )
     }
     if (item.kind === 'task') {
