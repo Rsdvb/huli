@@ -7,6 +7,7 @@ import { Appearance, AppState } from 'react-native'
 import * as SecureStore from 'expo-secure-store'
 import { isToolCallView, type ToolCallView } from '@shared/zen-view'
 import { RESET_AT_LAUNCH } from './dev/launchReset'
+import type { HomeGrouping } from './homeList'
 
 export type ThemePref = 'system' | 'light' | 'dark'
 
@@ -47,7 +48,7 @@ export interface Prefs {
 }
 
 export type HomeScope = 'all' | 'one'
-export type HomeGrouping = 'project' | 'time'
+export type { HomeGrouping }
 
 /** The most closed project groups kept. */
 const COLLAPSED_KEPT = 200

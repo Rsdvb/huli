@@ -1,7 +1,6 @@
 import { isWaitingBackground, type SessionSummary, type StillRunning } from '@shared/agent-host'
 import { hostErrorText } from './hostErrors'
 import { durationText } from './ui/session/format'
-import type { Theme } from './theme'
 
 // The app's times, said one way (ui/session/format.ts).
 export { ago, clockOf, listTime, momentText } from './ui/session/format'
@@ -114,7 +113,8 @@ export function folder(path: string): string {
 
 export function sessionBadge(
   s: SessionSummary,
-  theme: Theme,
+  // The theme's colors this needs, typed here so Node tests can load this file without React Native.
+  theme: { warn: string; danger: string; ok: string; accent: string },
 ): { text: string; color: string } | null {
   if (needsYou(s)) {
     return {

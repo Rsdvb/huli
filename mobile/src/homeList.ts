@@ -8,9 +8,11 @@ import type { SessionSummary } from '@shared/agent-host'
 import { shownFolders, type SessionFolder } from '@shared/session-folders'
 import { rankBy } from '@shared/session-order'
 import type { TaskSummary } from '@shared/workflow'
-import type { HomeGrouping } from './prefs'
 import { folder as folderName, listOrder, needsYou, turnRuns } from './sessions'
 import { parked } from './tidy'
+
+// Here rather than in prefs, so the Node tests that load this file never reach React Native.
+export type HomeGrouping = 'project' | 'time'
 
 /** A session with the computer it is on. */
 export interface Placed {
