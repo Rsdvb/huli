@@ -300,6 +300,14 @@ export default function Settings() {
             chevron
             onPress={() => router.push('/settings/computers')}
           />
+          <ListRow
+            title="电脑负载"
+            icon="chart"
+            plainIcon
+            chevron
+            disabled={!connected}
+            onPress={() => router.push('/settings/load')}
+          />
           {routinesOn ? (
             <ListRow
               title="定时任务"
