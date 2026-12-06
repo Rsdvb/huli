@@ -77,7 +77,7 @@ import { useIdleSessionRows } from './idle-sessions'
 import { useTrafficRows } from './traffic-rows'
 import { useAutoApproveRows } from './auto-approve'
 import { useSandboxRows } from './sandbox'
-import { ResumeAfterLimit, ResumeText, StallMinutesChoice } from './supervisor-rows'
+import { ResumeAfterLimit } from './supervisor-rows'
 import { AutoSettle, SettleDaysChoice, SettleMerged } from './tidy-rows'
 import { ToolCallsChoice } from './zen-rows'
 import { IslandManageRow, IslandSidesSelect } from './island-row'
@@ -158,8 +158,6 @@ import type { GroupDef, RowDef, SectionDef } from './model'
 import {
   AllowedSiteRow,
   AllowedSitesState,
-  AutoCollapseAfterTurn,
-  AutoExpandDepthChoice,
   AutoExpandToolsChoice,
   AutoFixMaxFailures,
   BackgroundFetch,
@@ -191,8 +189,6 @@ import {
   NotificationSwitch,
   OpenAtLogin,
   OpenLinksIn,
-  OutlineSummaries,
-  PromptCacheDropNotice,
   ReduceMotion,
   RememberedSitesList,
   RunningSend,
@@ -201,7 +197,6 @@ import {
   SidebarHover,
   SidebarQuickAllow,
   TerminalCtrlCopyPaste,
-  WebLinkPreviews,
   WebNotificationsNote,
   TextSize,
   ThoughtExpandChoice,
@@ -243,7 +238,6 @@ export function useGeneralSection(): SectionDef {
   })
   const thread = group('thread', t('general.groups.thread'))
   const bin = group('recycleBin', t('general.groups.recycleBin'))
-  const autoExpandTools = useSettingsStore((s) => s.settings.thread.autoExpandTools)
   const startup = group('startup', t('general.groups.startup'))
   const cloud = group('cloud', t('general.groups.cloud'), {
     note: <GroupNote>{t('general.cloud.note')}</GroupNote>,
@@ -313,18 +307,6 @@ export function useGeneralSection(): SectionDef {
         group: sessions,
         render: () => <ResumeAfterLimit label={t('general.resumeAfterLimit.name')} />,
       },
-      {
-        id: 'resume-text',
-        setting: 'general.resume-text',
-        group: sessions,
-        render: () => <ResumeText label={t('general.resumeText.name')} />,
-      },
-      {
-        id: 'stall-minutes',
-        setting: 'general.stall-minutes',
-        group: sessions,
-        render: () => <StallMinutesChoice label={t('general.stallMinutes.name')} />,
-      },
       ...(tidyOn
         ? [
             {
@@ -372,12 +354,6 @@ export function useGeneralSection(): SectionDef {
         group: bin,
         render: () => <BinKeepDays label={t('general.binKeepDays.name')} />,
       },
-      {
-        id: 'outline-summaries',
-        setting: 'general.outline-summaries',
-        group: thread,
-        render: () => <OutlineSummaries label={t('general.outlineSummaries.name')} />,
-      },
       ...(zenOn
         ? [
             {
@@ -389,12 +365,6 @@ export function useGeneralSection(): SectionDef {
           ]
         : []),
       {
-        id: 'prompt-cache-drop-notice',
-        setting: 'general.prompt-cache-drop-notice',
-        group: thread,
-        render: () => <PromptCacheDropNotice label={t('general.promptCacheDropNotice.name')} />,
-      },
-      {
         id: 'thought-expand',
         setting: 'general.thought-expand',
         group: thread,
@@ -405,26 +375,6 @@ export function useGeneralSection(): SectionDef {
         setting: 'general.auto-expand-tools',
         group: thread,
         render: () => <AutoExpandToolsChoice label={t('general.autoExpandTools.name')} />,
-      },
-      {
-        id: 'auto-expand-depth',
-        setting: 'general.auto-expand-depth',
-        description:
-          autoExpandTools === 'none' ? t('general.autoExpandDepth.descriptionDisabled') : undefined,
-        group: thread,
-        render: () => <AutoExpandDepthChoice label={t('general.autoExpandDepth.name')} />,
-      },
-      {
-        id: 'auto-collapse-after-turn',
-        setting: 'general.auto-collapse-after-turn',
-        group: thread,
-        render: () => <AutoCollapseAfterTurn label={t('general.autoCollapseAfterTurn.name')} />,
-      },
-      {
-        id: 'web-link-previews',
-        setting: 'general.web-link-previews',
-        group: thread,
-        render: () => <WebLinkPreviews label={t('general.webLinkPreviews.name')} />,
       },
       // Huli: the import from the agents is a window's alone; a paired device may not list.
       ...(isWeb ? [] : [agentHistory]),

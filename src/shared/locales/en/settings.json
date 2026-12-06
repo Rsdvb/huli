@@ -24,7 +24,7 @@
     "computer-use": "Computer use",
     "agent-network": "Agent network",
     "backup": "Backup",
-    "features": "Features",
+    "features": "More options",
     "shortcuts": "Keyboard shortcuts",
     "ssh-servers": "SSH servers"
   },
@@ -517,8 +517,8 @@
       "keywords": "sidebar page show hide order reorder customize",
       "move": "Move {{name}}",
       "restore": "Restore default",
-      "featureOff": "Turned off in Features, so it is not in the sidebar.",
-      "openFeatures": "Open Features"
+      "featureOff": "Turned off in More options, so it is not in the sidebar.",
+      "openFeatures": "Open More options"
     },
     "groups": {
       "theme": "Theme",
@@ -1022,7 +1022,7 @@
       "unsupported": "Moli has no build for this computer.",
       "missing": "Not downloaded: Moli {{version}}, {{mb}} MB to download.",
       "present": "Moli {{version}}, about {{mb}} MB on disk.",
-      "off": "Agents are not offered it while Background web reading is off in Features.",
+      "off": "Agents are not offered it while Background web reading is off in More options.",
       "turnOn": "Turn on",
       "downloading": "Downloading… {{percent}}%",
       "verifying": "Checking the download…",
@@ -2624,7 +2624,7 @@
     "computer-use_web": "Lets agents read and drive the desktop apps on {{host}}, one app and one session at a time.",
     "agent-network": "Each agent’s traffic through a node of your proxy subscriptions, and never around it.",
     "backup": "A copy of Kettu’s own data each day, kept on this computer, to restore after a loss.",
-    "features": "Turn off what you don't use: its entry points hide, and its code no longer loads or runs.",
+    "features": "Settings few people change, and switches for features you don't use: off, a feature's entry points hide and its code no longer loads or runs.",
     "shortcuts": "Change the keys of the shortcuts on this computer. Keys go by their place on the keyboard, whatever the input method."
   },
   "recycleBin": {
@@ -4448,6 +4448,7 @@
   "features": {
     "keywords": "features switches turn off hide lighter bloat load",
     "groups": {
+      "more": "Sessions and the thread",
       "work": "Ways of working",
       "agents": "What agents may use",
       "connections": "Connections and previews"

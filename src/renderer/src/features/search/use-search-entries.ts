@@ -648,7 +648,7 @@ function useSectionEntries(): SearchEntry[] {
     const shown = SECTIONS.filter(
       (id) =>
         !(noAccount && id === 'account') &&
-        !(isWeb && (id === 'backup' || id === 'features')) &&
+        !(isWeb && id === 'backup') &&
         !(gated[id] && !entryOn(features, gated[id])),
     )
     return shown.map((id): SearchEntry => {

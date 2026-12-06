@@ -2920,9 +2920,14 @@ e-<entry>.json.gz`) names them. Nothing is written into the user's repository or
   host), `session-rewind.test.ts` (the new session for an older Codex thread) and
   `validate.test.ts`.
 
-### Feature switches (功能管理)
+### Feature switches (更多选项, formerly 功能管理)
 
-Settings › 功能管理 lists Kite's big optional features, each with a switch and one line. A feature
+Since the 2026-12-07 consolidation the page is Settings › 更多选项 (More options, section id
+`features`): it opens with General's rows few people change (继续时发的话, 卡住提醒, 大纲摘要, the
+prompt cache notice, auto-expand depth, collapse after a turn, link previews; their catalog entries
+keep their `general.*` ids with `section: 'features'`, group `features.groups.more`), so General keeps
+what most people set, and the web client shows those rows but not the switches (`web-sections.ts`).
+Below them it lists Kite's big optional features, each with a switch and one line. A feature
 turned off has its entry points hidden, in the window and on paired phones, and its code neither
 loaded nor run; agents are not offered its MCP tools and the agent host refuses its methods. Every
 feature is on by default but 后台读网页, which downloads a program and so waits for the user's own

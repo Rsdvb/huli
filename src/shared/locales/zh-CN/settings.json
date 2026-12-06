@@ -24,7 +24,7 @@
     "computer-use": "电脑操控",
     "agent-network": "Agent 网络",
     "backup": "备份",
-    "features": "功能管理",
+    "features": "更多选项",
     "shortcuts": "快捷键",
     "ssh-servers": "SSH 服务器"
   },
@@ -513,8 +513,8 @@
       "keywords": "侧边栏 页面 显示 隐藏 顺序 排序 自定义 sidebar",
       "move": "移动{{name}}",
       "restore": "恢复默认",
-      "featureOff": "已在功能管理里关闭，侧边栏不显示。",
-      "openFeatures": "打开功能管理"
+      "featureOff": "已在更多选项里关闭，侧边栏不显示。",
+      "openFeatures": "打开更多选项"
     },
     "groups": {
       "theme": "主题",
@@ -1017,7 +1017,7 @@
       "unsupported": "Moli 没有适合这台电脑的版本。",
       "missing": "未下载：Moli {{version}}，下载 {{mb}} MB。",
       "present": "Moli {{version}}，占用约 {{mb}} MB 磁盘。",
-      "off": "「功能管理」里的后台读网页是关着的，Agent 现在用不到它。",
+      "off": "「更多选项」里的后台读网页是关着的，Agent 现在用不到它。",
       "turnOn": "打开",
       "downloading": "正在下载… {{percent}}%",
       "verifying": "正在核对下载的文件…",
@@ -2599,7 +2599,7 @@
     "computer-use_web": "让智能体读取并操作 {{host}} 上的桌面应用，同一时间只用一个应用、只给一个会话。",
     "agent-network": "让每个 Agent 的流量经由你的机场订阅里的节点出去，绝不绕开它。",
     "backup": "每天把 Kettu 自己的数据备份一份，存在这台电脑上，丢失后可以恢复。",
-    "features": "关掉不用的功能：它的入口会藏起来，代码也不再加载和运行。",
+    "features": "不常改的设置，和用不上的功能的开关：关掉的功能入口会藏起来，代码也不再加载和运行。",
     "shortcuts": "修改这台电脑上的快捷键。按键以键盘上的实际位置为准，与输入法无关。"
   },
   "recycleBin": {
@@ -4368,6 +4368,7 @@
   "features": {
     "keywords": "功能 开关 精简 关闭 隐藏 臃肿 加载",
     "groups": {
+      "more": "会话和对话",
       "work": "工作方式",
       "agents": "Agent 能用的",
       "connections": "连接和预览"

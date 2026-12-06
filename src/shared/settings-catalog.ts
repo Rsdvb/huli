@@ -82,7 +82,7 @@ export const SETTINGS_SECTIONS = [
   // Huli: the network agents' traffic goes through and the daily backup.
   'agent-network',
   'backup',
-  // Huli: the switches of Kite's optional features.
+  // Huli: More options: the General rows few change, and the switches of Kite's optional features.
   'features',
   // Huli: the keys of Kite's shortcuts, and the global screenshot hotkey.
   'shortcuts',
@@ -708,9 +708,9 @@ const ENTRIES = {
     ...flag('general', 'keepAwake', (file) => file.general.keepAwake),
   },
   'general.outline-summaries': {
-    section: 'general',
+    section: 'features',
     row: 'outline-summaries',
-    group: 'general.groups.thread',
+    group: 'features.groups.more',
     name: 'general.outlineSummaries.name',
     description: 'general.outlineSummaries.description',
     keywords: 'general.outlineSummaries.keywords',
@@ -736,9 +736,9 @@ const ENTRIES = {
     ),
   },
   'general.prompt-cache-drop-notice': {
-    section: 'general',
+    section: 'features',
     row: 'prompt-cache-drop-notice',
-    group: 'general.groups.thread',
+    group: 'features.groups.more',
     name: 'general.promptCacheDropNotice.name',
     description: 'general.promptCacheDropNotice.description',
     keywords: 'general.promptCacheDropNotice.keywords',
@@ -779,9 +779,9 @@ const ENTRIES = {
     ),
   },
   'general.auto-expand-depth': {
-    section: 'general',
+    section: 'features',
     row: 'auto-expand-depth',
-    group: 'general.groups.thread',
+    group: 'features.groups.more',
     name: 'general.autoExpandDepth.name',
     description: 'general.autoExpandDepth.description',
     keywords: 'general.autoExpandDepth.keywords',
@@ -795,9 +795,9 @@ const ENTRIES = {
     ),
   },
   'general.auto-collapse-after-turn': {
-    section: 'general',
+    section: 'features',
     row: 'auto-collapse-after-turn',
-    group: 'general.groups.thread',
+    group: 'features.groups.more',
     name: 'general.autoCollapseAfterTurn.name',
     description: 'general.autoCollapseAfterTurn.description',
     keywords: 'general.autoCollapseAfterTurn.keywords',
@@ -806,9 +806,9 @@ const ENTRIES = {
     ...flag('thread', 'autoCollapseAfterTurn', (file) => file.thread.autoCollapseAfterTurn),
   },
   'general.web-link-previews': {
-    section: 'general',
+    section: 'features',
     row: 'web-link-previews',
-    group: 'general.groups.thread',
+    group: 'features.groups.more',
     name: 'general.webLinkPreviews.name',
     description: 'general.webLinkPreviews.description',
     keywords: 'general.webLinkPreviews.keywords',
@@ -3022,9 +3022,9 @@ const ENTRIES = {
     ...flag('supervisor', 'resumeAfterLimit', (file) => file.supervisor.resumeAfterLimit),
   },
   'general.resume-text': {
-    section: 'general',
+    section: 'features',
     row: 'resume-text',
-    group: 'general.groups.sessions',
+    group: 'features.groups.more',
     name: 'general.resumeText.name',
     description: 'general.resumeText.description',
     keywords: 'general.resumeText.keywords',
@@ -3036,9 +3036,9 @@ const ENTRIES = {
     patch: (value) => ({ supervisor: { resumeText: value === null ? '' : String(value).trim() } }),
   },
   'general.stall-minutes': {
-    section: 'general',
+    section: 'features',
     row: 'stall-minutes',
-    group: 'general.groups.sessions',
+    group: 'features.groups.more',
     name: 'general.stallMinutes.name',
     description: 'general.stallMinutes.description',
     keywords: 'general.stallMinutes.keywords',
