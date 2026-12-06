@@ -17,4 +17,6 @@ export interface Transport {
   pause(): void
   /** Hands over the messages that waited, then reads on. */
   resume(): void
+  /** Huli: how the carrier reached the other side, for the connection log, as `address`. */
+  readonly via?: string
 }

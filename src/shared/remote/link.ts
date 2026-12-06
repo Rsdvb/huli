@@ -26,10 +26,13 @@ import {
   type Ping,
   type Pong,
 } from './keepalive'
+import type { LinkEnd, LinkEvent } from './link-log'
 import type { KeyPair } from './noise'
 import { CompareTimer, PathTimes, PROBE_TIMEOUT_MS, rankPaths, shouldMove } from './paths'
 import { bytesOf, isBinary } from './places'
 import {
+  BACKGROUND_PACE_MS,
+  BACKGROUND_RESUME_MS,
   IMAGE_REFS_FEATURE,
   LEAN_THREADS_FEATURE,
   MIN_PROTOCOL_VERSION,
@@ -79,6 +82,18 @@ const PROMOTE_TIMEOUT_MS = 5_000
 
 /** The longest wait between tries. */
 const MAX_RETRY_MS = 30_000
+
+/**
+ * Huli: how long a connection must last before the backoff starts over, so a route that drops
+ * every few seconds, as a lossy one at peak hours, is not dialed again at once each time.
+ */
+export const STABLE_MS = 30_000
+
+/**
+ * Huli: how long a connection pinged after the network changed under it has to answer before it
+ * counts as gone: one on an interface that went never answers, and a resume is cheap.
+ */
+export const NETWORK_ANSWER_MS = 3_000
 
 /** Deeper than any request or result nests, so nothing below it is looked at. */
 const MAX_DEPTH = 64
@@ -150,8 +165,11 @@ export function retryDelay(failures: number): number {
   return Math.round(base * (0.8 + Math.random() * 0.4))
 }
 
-/** Opens a transport to the host; tests give one of their own. */
-export type Dial = () => Promise<Transport>
+/**
+ * Opens a transport to the host; tests give one of their own. `signal` aborts a dial the link no
+ * longer wants, as when the network changed under it; a dial may ignore it.
+ */
+export type Dial = (signal?: AbortSignal) => Promise<Transport>
 
 /** One way to the host: a key that names it for ranking, whether a relay carries it, its dial. */
 export interface LinkRoute {
@@ -222,6 +240,9 @@ interface Session {
   keepalive: Keepalive | null
   /** When the last ping went, until its pong times the route. */
   pingedAt: number | null
+  /** Huli: when it was welcomed, and why this side ended it, for the connection log. */
+  upAt: number
+  end: LinkEnd | null
 }
 
 /** A connection kept aside of the session, and how it reaches the host. */
@@ -360,6 +381,11 @@ export interface HostLinkOptions {
    * change made offline does not happen minutes later after the user moved on.
    */
   sendDeadline?: (method: string) => number | null
+  /** Huli: what the link did, for a connection log (link-log.ts). */
+  onEvent?: (event: LinkEvent) => void
+  /** How long a connection lasts before the backoff starts over; STABLE_MS unless a test says. */
+  stableMs?: number
+  now?: () => number
 }
 
 /** The host protocol over the channel, kept connected. */
@@ -409,8 +435,31 @@ export class HostLink {
   private readonly compares = new CompareTimer(() => void this.compare())
   /** The connection a move left, until its move is welcomed or it takes the session back. */
   private aside: Aside | null = null
+  /** Huli: gives up the routes a try races, as when the network changed under it. */
+  private racing: AbortController | null = null
+  /** Huli: the connection a try won, while it waits for the welcome. */
+  private awaiting: Opened | null = null
+  /** Huli: starts the backoff over once a connection lasted STABLE_MS. */
+  private stableTimer: ReturnType<typeof setTimeout> | null = null
+  /** Huli: when the last connection went, and the route a move or promotion leaves. */
+  private downAt: number | null = null
+  private movingFrom: string | null = null
+  /** Huli: tries that failed since the last welcome, for the connection log. */
+  private failedTries = 0
 
   constructor(private readonly options: HostLinkOptions) {}
+
+  private now(): number {
+    return (this.options.now ?? Date.now)()
+  }
+
+  private emitEvent(event: LinkEvent): void {
+    try {
+      this.options.onEvent?.(event)
+    } catch (error) {
+      console.error('A connection log listener failed', error)
+    }
+  }
 
   private routes(): LinkRoute[] {
     return this.options.routes?.() ?? [{ key: 'host', relay: false, dial: this.options.dial }]
@@ -476,6 +525,33 @@ export class HostLink {
   }
 
   /**
+   * Huli: the network changed under the link, as another Wi-Fi, cellular after Wi-Fi or a new
+   * address. A try under way is given up and another starts at once, since its sockets went out
+   * on the interface that went and would only time out; a connection is pinged and given up
+   * within NETWORK_ANSWER_MS unless it answers, so the session resumes on the new network rather
+   * than waiting out a dead socket. The backoff starts over.
+   */
+  networkChanged(): void {
+    if (this.stopped && !this.restartable()) return
+    if (this.restartable()) return this.restart()
+    this.failures = 0
+    const session = this.session
+    this.emitEvent({ type: 'network', connected: session !== null })
+    if (session) {
+      session.keepalive?.pingNow(NETWORK_ANSWER_MS)
+      return this.compareSoon(0)
+    }
+    if (this.racing || this.awaiting) {
+      this.hurry = true
+      this.racing?.abort()
+      // A connection that won before the change has no welcome to wait for on the old network.
+      this.awaiting?.channel.close()
+      return
+    }
+    this.wake()
+  }
+
+  /**
    * The routes changed, as when the user picked one: a session on a route no longer offered moves
    * to one that is without a drop showing, or reconnects through them when none opens at once.
    */
@@ -506,9 +582,12 @@ export class HostLink {
     this.acks.pause()
     if (this.keptTimer) clearTimeout(this.keptTimer)
     this.keptTimer = null
+    this.clearStable()
+    this.racing?.abort()
     this.session?.keepalive?.stop()
     this.session?.channel.close()
     if (this.session) {
+      this.logDown(this.session, 'stopped')
       this.session = null
       this.options.onRoute?.(null)
     }
@@ -675,11 +754,22 @@ export class HostLink {
   private async connect(): Promise<void> {
     if (this.stopped || this.session || this.connecting || this.taking) return
     this.connecting = true
+    const startedAt = this.now()
+    const racing = new AbortController()
+    this.racing = racing
     let opened: Opened
     let route: LinkRoute
     const resume = this.resumeToken
       ? { token: this.resumeToken, received: this.acks.received }
       : null
+    const failed = (): void => {
+      this.emitEvent({
+        type: 'failed',
+        ms: this.now() - startedAt,
+        failures: ++this.failedTries,
+        aborted: racing.signal.aborted,
+      })
+    }
     try {
       const routes = this.routes()
       const preferred = this.options.preferredRelay?.() ?? null
@@ -692,13 +782,19 @@ export class HostLink {
           ? routes.filter((entry) => entry.relay && entry.key !== preferred)
           : []
       try {
-        ;({ opened, route } = await this.race(primary.length > 0 ? primary : routes))
+        ;({ opened, route } = await this.race(primary.length > 0 ? primary : routes, racing.signal))
       } catch (primaryError) {
-        if (this.stopped || fallback.length === 0 || primaryError instanceof HandshakeDropped) {
+        if (
+          this.stopped ||
+          racing.signal.aborted ||
+          fallback.length === 0 ||
+          primaryError instanceof HandshakeDropped
+        ) {
           throw primaryError
         }
-        ;({ opened, route } = await this.race(fallback))
+        ;({ opened, route } = await this.race(fallback, racing.signal))
       }
+      if (this.racing === racing) this.racing = null
       // Stopped while the handshake ran: the connection has no owner, so it goes now.
       if (this.stopped) {
         opened.channel.close()
@@ -710,14 +806,18 @@ export class HostLink {
         .send(resume ? { ...this.options.hello, resume } : this.options.hello)
         .catch(() => opened.channel.close())
     } catch {
+      if (this.racing === racing) this.racing = null
       this.connecting = false
+      if (!this.stopped) failed()
       // A dropped handshake proves nothing: a host or a phone too busy to answer in time, a relay
       // or a proxy ends one too, and no one but the host's key can say this device was removed.
       this.expireKept()
       return this.retry()
     }
     this.times.sample(route.key, opened.channel.handshakeMs)
+    this.awaiting = opened
     const answer = await awaitWelcome(opened, WELCOME_TIMEOUT_MS)
+    if (this.awaiting === opened) this.awaiting = null
     this.connecting = false
     if (this.stopped) return opened.channel.close()
     if ('welcome' in answer) {
@@ -727,6 +827,7 @@ export class HostLink {
     if (stops(reason)) {
       return this.end(reason)
     }
+    failed()
     this.expireKept()
     this.retry(reason)
   }
@@ -783,6 +884,8 @@ export class HostLink {
       closing: null,
       keepalive: null,
       pingedAt: null,
+      upAt: this.now(),
+      end: null,
     }
     if (welcome.protocol >= KEEPALIVE_VERSION) {
       session.keepalive = new Keepalive({
@@ -796,6 +899,7 @@ export class HostLink {
         // Ended now as if the network went, so the link reconnects and resumes the session: a
         // stopped host never finishes the close.
         silent: () => {
+          session.end ??= 'silent'
           session.channel.close()
           this.ended(session)
         },
@@ -822,8 +926,33 @@ export class HostLink {
     }
     this.resumeToken = welcome.resume ?? null
     this.session = session
-    this.failures = 0
+    const from = this.movingFrom
+    this.movingFrom = null
+    if (from !== null) {
+      if (from !== route.key) {
+        this.emitEvent({ type: 'moved', from, to: { key: route.key, relay: route.relay } })
+      }
+    } else {
+      this.emitEvent({
+        type: 'up',
+        route: { key: route.key, relay: route.relay },
+        ...(opened.transport.via ? { via: opened.transport.via } : {}),
+        resumed,
+        downMs: this.downAt === null ? null : this.now() - this.downAt,
+        failures: this.failedTries,
+      })
+    }
+    this.failedTries = 0
     this.hurry = false
+    // The backoff starts over only once this connection proves stable, so a route that drops
+    // again at once is tried after a growing wait rather than at once each time.
+    this.clearStable()
+    if (this.failures > 0) {
+      this.stableTimer = setTimeout(() => {
+        this.stableTimer = null
+        if (this.session === session) this.failures = 0
+      }, this.options.stableMs ?? STABLE_MS)
+    }
     this.options.onRoute?.(route)
     for (const message of later.splice(0)) {
       if (message.kind === 'json') this.receive(session, message.value)
@@ -851,10 +980,36 @@ export class HostLink {
     }
   }
 
+  private clearStable(): void {
+    if (this.stableTimer) clearTimeout(this.stableTimer)
+    this.stableTimer = null
+  }
+
+  /** Huli: the session's connection went, for the connection log. */
+  private logDown(session: Session, end: LinkEnd): void {
+    const now = this.now()
+    this.downAt = now
+    let buffered = 0
+    try {
+      buffered = session.transport.buffered()
+    } catch {
+      // A carrier that ended may not tell.
+    }
+    this.emitEvent({
+      type: 'down',
+      route: { key: session.route.key, relay: session.route.relay },
+      upMs: now - session.upAt,
+      end,
+      buffered: Number.isFinite(buffered) && buffered > 0 ? buffered : 0,
+    })
+  }
+
   private ended(session: Session): void {
     session.keepalive?.stop()
     if (this.session !== session) return
     this.session = null
+    this.clearStable()
+    this.logDown(session, session.closing ?? session.end ?? 'closed')
     this.options.onRoute?.(null)
     this.acks.pause()
     const reason = session.closing
@@ -872,11 +1027,13 @@ export class HostLink {
     if (this.resumeToken === null) {
       this.lose(linkError('host_restarted', 'The connection to the host ended'))
     } else if (!this.keptTimer) {
-      this.keptUntil = Date.now() + RESUME_MS
+      // The host keeps the session of a device that asked for the background pace longer.
+      const keptMs = this.paceMs >= BACKGROUND_PACE_MS ? BACKGROUND_RESUME_MS : RESUME_MS
+      this.keptUntil = Date.now() + keptMs
       this.keptTimer = setTimeout(() => {
         this.keptTimer = null
         this.expireKept()
-      }, RESUME_MS)
+      }, keptMs)
     }
     this.retry(reason)
   }
@@ -1001,11 +1158,28 @@ export class HostLink {
     }
   }
 
-  /** Every route at once; the first to finish its handshake wins and the others are closed. */
-  private race(routes: LinkRoute[]): Promise<{ opened: Opened; route: LinkRoute }> {
+  /**
+   * Every route at once; the first to finish its handshake wins and the others are closed. Once
+   * `signal` aborts, every route is given up and the race fails.
+   */
+  private race(
+    routes: LinkRoute[],
+    signal?: AbortSignal,
+  ): Promise<{ opened: Opened; route: LinkRoute }> {
     return new Promise((resolve, reject) => {
       let failed = 0
       let done = false
+      const transports = new Set<Transport>()
+      if (signal) {
+        const abort = (): void => {
+          if (done) return
+          done = true
+          for (const transport of transports) transport.close()
+          reject(aborted())
+        }
+        if (signal.aborted) return abort()
+        signal.addEventListener('abort', abort, { once: true })
+      }
       for (const route of routes) {
         void (async () => {
           let transport: Transport | null = null
@@ -1025,8 +1199,9 @@ export class HostLink {
             fail(new Error('The handshake took too long'))
           }, HANDSHAKE_TIMEOUT_MS)
           try {
-            transport = await route.dial()
+            transport = await route.dial(signal)
             if (done || late) return transport.close()
+            transports.add(transport)
             const { opened } = await startDeviceChannel({
               transport,
               hostKey: this.options.hostKey,
@@ -1034,10 +1209,12 @@ export class HostLink {
               hello: null,
             })
             const channel = await opened
+            transports.delete(transport)
             if (done || late) return channel.close()
             done = true
             resolve({ opened: { channel, transport }, route })
           } catch (error) {
+            if (transport) transports.delete(transport)
             transport?.close()
             fail(error)
           } finally {
@@ -1060,6 +1237,7 @@ export class HostLink {
     const token = this.resumeToken
     if (!from || token === null) return opened.channel.close()
     this.taking = true
+    this.movingFrom = from.route.key
     from.keepalive?.stop()
     this.session = null
     this.acks.pause()
@@ -1075,12 +1253,14 @@ export class HostLink {
     this.taking = false
     if (this.stopped) return opened.channel.close()
     if ('welcome' in answer) return this.welcomed(opened, answer.welcome, answer.later, true, route)
+    this.movingFrom = null
     this.times.failed(route.key)
     this.fallBack(answer.closing)
   }
 
   /** A try to take the session over failed: the connection a move left takes it back, if open. */
   private fallBack(reason: ClosingReason | null): void {
+    this.movingFrom = null
     const aside = this.aside
     this.aside = null
     if (reason === null && aside?.open && this.resumeToken !== null) return void this.promote(aside)
@@ -1094,6 +1274,8 @@ export class HostLink {
   /** Takes the session over on a connection kept aside; nothing shows a drop meanwhile. */
   private async promote(aside: Aside): Promise<void> {
     this.taking = true
+    // Back on the connection it was on: nothing moved, so nothing is logged.
+    this.movingFrom = aside.via.route.key
     const opened: Opened = {
       channel: aside.promote(this.acks.received),
       transport: aside.via.transport,
