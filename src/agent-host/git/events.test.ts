@@ -452,9 +452,14 @@ describe('GitService toolCallEnded pull_request attribution', () => {
         rawInput: 'gh pr create --title "fix"',
         output: `${PR_URL}\n`,
       })
-      await vi.waitFor(() => {
-        expect(received).toEqual([{ kind: 'git', event: 'pull_request', url: PR_URL }])
-      })
+      // Huli: a refresh after a tool call waits out TOOL_REFRESH_MS (1 s) from the last one,
+      // which is waitFor's whole default timeout.
+      await vi.waitFor(
+        () => {
+          expect(received).toEqual([{ kind: 'git', event: 'pull_request', url: PR_URL }])
+        },
+        { timeout: 5000 },
+      )
       await service.dispose()
     } finally {
       await rm(dir, { recursive: true, force: true })

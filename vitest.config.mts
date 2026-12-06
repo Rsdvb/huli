@@ -102,6 +102,8 @@ export default defineConfig({
       // modules and its contract with the host.
       {
         extends: true,
+        // mobile/tsconfig.json extends expo's, which CI's test job does not install.
+        tsconfig: resolve(__dirname, 'tsconfig.node.json'),
         test: {
           name: 'huli',
           include: HULI_TESTS,
