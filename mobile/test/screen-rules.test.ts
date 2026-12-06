@@ -1,8 +1,10 @@
 // The phone's screen rules, apart from React and the device: when a failed thread read is tried
-// again, the order of the home list's running sessions, and the mentions a draft keeps.
+// again, the order of the home list's running sessions, the mentions a draft keeps, and when the
+// composer's lists open.
 
 import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import { caretAfter, editText, mentionAt } from '../src/composerText'
 import { parseDraft, restoredMentions, savedMentions } from '../src/draftFormat'
 import { homeItems, type HomeInput, type Placed } from '../src/homeList'
 import { sessionKey } from '../src/sessionMentions'
@@ -123,5 +125,21 @@ describe('a draft', () => {
       ],
     })
     expect(draft?.mentions).toEqual([])
+  })
+})
+
+describe('the composer', () => {
+  it('opens the @ list on the first @, as iOS reports the caret before the text', () => {
+    // iOS: the selection event saw "看看" without the "@", and left the caret untracked.
+    const edit = editText('看看', '看看@', [])
+    const caret = caretAfter(edit)
+    expect(caret).toBe(3)
+    expect(mentionAt(edit.text, caret, [])?.query).toBe('')
+  })
+
+  it('takes the full-width ＠ Chinese keyboards type, and a / at the start', () => {
+    expect(caretAfter(editText('', '＠', []))).toBe(1)
+    expect(caretAfter(editText('', '/', []))).toBe(1)
+    expect(caretAfter(editText('看', '看看', []))).toBeNull()
   })
 })

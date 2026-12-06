@@ -70,8 +70,10 @@ import {
   type Takes,
 } from '../attachments'
 import {
+  caretAfter,
   editText,
   leadingCommand,
+  mayList,
   mentionAt,
   replaceRange,
   slashAt,
@@ -812,6 +814,7 @@ export function Composer(props: ComposerProps) {
     setBox(edit)
     for (const key of edit.dropped) remove(key, false)
     if (edit.caret !== null) placeCaret(edit.caret)
+    else setCaret(caretAfter(edit))
   }
 
   /** Puts a file of the project in as a mention, in place of `range` or at the caret. */
@@ -1145,8 +1148,7 @@ export function Composer(props: ComposerProps) {
               caretRef.current = end
               // The caret renders the box only where a `/` or `@` list could show, so moving it
               // or typing plain text costs no render of its own.
-              const lists = latestText.current.startsWith('/') || latestText.current.includes('@')
-              setCaret(lists ? end : null)
+              setCaret(mayList(latestText.current) ? end : null)
             }}
             onFocus={() => setFocused(true)}
             onBlur={() => setFocused(false)}
