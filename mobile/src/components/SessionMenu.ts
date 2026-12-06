@@ -38,6 +38,8 @@ export interface SessionMenuContext {
   onNewSubSession(): void
   onShowParent(): void
   onOpenUrl(url: string): void
+  /** 在会话中查找; left out while there is no conversation to search. */
+  onFind?(): void
 }
 
 /** The model as the composer's chip names it: 「Opus 5.5」, not its id or 「Default (recommended)」. */
@@ -193,17 +195,22 @@ export function sessionMenuPages(ctx: SessionMenuContext): (id: string) => MenuP
           ]
         : []
     // Huli: how much of the agent's work the conversation shows (简洁视图), this phone's choice.
-    const view: MenuEntry[] = entryShownOnPhone('phone.zenView')
-      ? [
-          {
-            key: 'zen',
-            label: '工具调用',
-            icon: G.eyeOff,
-            detail: VIEW_LABEL[threadViewOf(summary.id)],
-            page: 'title-zen',
-          },
-        ]
-      : []
+    const view: MenuEntry[] = [
+      ...(ctx.onFind
+        ? [{ key: 'find', label: '在会话中查找', icon: G.search, onPress: () => ctx.onFind?.() }]
+        : []),
+      ...(entryShownOnPhone('phone.zenView')
+        ? [
+            {
+              key: 'zen',
+              label: '工具调用',
+              icon: G.eyeOff,
+              detail: VIEW_LABEL[threadViewOf(summary.id)],
+              page: 'title-zen',
+            },
+          ]
+        : []),
+    ]
     const forks: MenuEntry[] =
       topLevel && ctx.canFork
         ? [

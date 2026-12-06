@@ -44,12 +44,13 @@ import type { ThreadState } from '@shared/thread'
 import { devMode } from '../dev/devMode'
 import { useComputerId } from '../host'
 import { keepResult } from '../dev/FrameMeter'
-import type { WritableStore } from '../select'
+import { createStore, type WritableStore } from '../select'
 import { useThreadSelector, type ThreadView } from '../thread'
 import { countRender } from '../ui/renders'
 import { RevealContext, type AnchorTarget } from '../ui/session/anchors'
 import { haptic } from '../ui/session/feedback'
 import { useSessionTokens } from '../ui/session/palette'
+import { FindMarkContext, type FindJumpStore } from '../ui/session/find'
 import { rowBuilder, type Row } from '../ui/session/turns'
 import { zenRows, type ZenRow } from '../ui/session/zenRows'
 import { useThreadViewOf } from '../threadView'
@@ -100,6 +101,15 @@ function listMemory(sessionId: string): ListMemory {
   return memory
 }
 
+/** The first row that shows the entry, whether alone, as a reply's part or in a run of work. */
+function rowOf(rows: readonly ZenRow[], entryId: string): number {
+  return rows.findIndex((row) =>
+    row.type === 'run'
+      ? row.entries.some((entry) => entry.id === entryId)
+      : (row.type === 'entry' || row.type === 'reply') && row.entry.id === entryId,
+  )
+}
+
 /** How far the conversation is scrolled up from its end, which the dock and keyboard inset. */
 function distanceFromEnd(event: NativeSyntheticEvent<NativeScrollEvent>): number {
   const { contentInset, contentOffset, contentSize, layoutMeasurement } = event.nativeEvent
@@ -133,6 +143,10 @@ export function Conversation(props: {
   dock: SharedValue<number>
   /** How much of the dock's bottom room the keyboard covers once it is up (keyboardOverlap). */
   keyboardOverlap: number
+  /** Find in the session: where to go next, null once the find closes. */
+  find?: FindJumpStore
+  /** The room the find's bar takes under the header while it shows. */
+  findRoom?: number
 }) {
   countRender('Conversation')
   const { c } = useSessionTokens()
@@ -333,74 +347,142 @@ export function Conversation(props: {
     [keep],
   )
 
+  // Find: the message comes to just under the find's bar, after the page holding it is read when
+  // it is not here yet. Once more a moment later, as the rows above it measure themselves on the
+  // way and can move it.
+  const { find } = props
+  const findRoom = useRef(props.findRoom ?? 0)
+  findRoom.current = props.findRoom ?? 0
+  const marked = useMemo(() => createStore<string | null>(null), [])
+  const rowsNow = useRef(rows)
+  rowsNow.current = rows
+  const viewNow = useRef(view)
+  viewNow.current = view
+  const seeking = useRef<string | null>(null)
+  const settleJump = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const jumpTo = useCallback(
+    (entryId: string): boolean => {
+      const index = rowOf(rowsNow.current, entryId)
+      if (index < 0) return false
+      const scroll = (animated: boolean) =>
+        void list.current?.scrollToIndex({
+          index: Math.min(index, rowsNow.current.length - 1),
+          animated,
+          viewOffset: headerRoom.current + findRoom.current,
+        })
+      requestAnimationFrame(() => scroll(true))
+      if (settleJump.current) clearTimeout(settleJump.current)
+      settleJump.current = setTimeout(() => {
+        const again = rowOf(rowsNow.current, entryId)
+        if (again >= 0 && marked.get() === entryId) {
+          void list.current?.scrollToIndex({
+            index: again,
+            animated: false,
+            viewOffset: headerRoom.current + findRoom.current,
+          })
+        }
+      }, 400)
+      return true
+    },
+    [marked],
+  )
+  useEffect(() => {
+    if (!find) return
+    const unsubscribe = find.subscribe(() => {
+      const target = find.get()
+      marked.set(target?.entryId ?? null)
+      seeking.current = null
+      if (!target || jumpTo(target.entryId)) return
+      seeking.current = target.entryId
+      const now = viewNow.current
+      if (target.pos !== undefined && now.loadThrough) void now.loadThrough(target.pos)
+      else now.loadOlder()
+    })
+    return () => {
+      unsubscribe()
+      if (settleJump.current) clearTimeout(settleJump.current)
+    }
+  }, [find, jumpTo, marked])
+  // Read back page by page while the message sought is not in yet.
+  useEffect(() => {
+    const sought = seeking.current
+    if (sought === null) return
+    if (jumpTo(sought)) seeking.current = null
+    else if (view.loadingOlder) return
+    else if (view.hasOlder && !view.olderError) view.loadOlder()
+    else seeking.current = null
+  }, [rows, view, jumpTo])
+
   const contentStyle = useMemo(() => [styles.content, { paddingTop }], [paddingTop])
 
   return (
     <RevealContext value={reveal}>
-      <KeyboardAwareLegendList
-        ref={list}
-        contentInsetEndAdjustment={dock}
-        keyboardOffset={keyboardOverlap}
-        data={rows}
-        keyExtractor={memory.key}
-        renderItem={renderRow}
-        estimatedItemSize={GUESS}
-        estimatedListSize={listSize}
-        drawDistance={DRAW_AHEAD}
-        recycleItems={false}
-        // Opens at the newest row, a short thread sitting at the bottom as a chat does.
-        initialScrollAtEnd
-        alignItemsAtEnd
-        // At the end, it stays there as the reply grows, rows come in and the keyboard opens.
-        maintainScrollAtEnd
-        maintainScrollAtEndThreshold={0.1}
-        // Anywhere else, the rows on screen stay put as pages come in above or rows change.
-        maintainVisibleContentPosition
-        {...(DEV ? { onLoad, onItemSizeChanged } : {})}
-        onStartReached={view.loadOlder}
-        onStartReachedThreshold={0.6}
-        onScroll={onScroll}
-        scrollEventThrottle={64}
-        ListHeaderComponent={
-          view.loadingOlder ? (
-            <View style={styles.older}>
-              <ActivityIndicator size="small" color={c.textTertiary} />
-            </View>
-          ) : view.olderError && view.hasOlder ? (
-            // A page that failed is not asked for again by scrolling, which reached the top
-            // already: it says so, with a way to try again.
-            <Pressable
-              onPress={view.loadOlder}
-              accessibilityRole="button"
-              accessibilityLabel={`${view.olderError}，重试`}
-              style={({ pressed }) => [
-                styles.older,
-                styles.olderFailed,
-                pressed && { opacity: 0.6 },
-              ]}
-            >
-              <Text style={[styles.olderText, { color: c.textSecondary }]} numberOfLines={2}>
-                {view.olderError}
-              </Text>
-              <Text style={[styles.olderText, { color: c.tint, fontWeight: '600' }]}>重试</Text>
-            </Pressable>
-          ) : !view.hasOlder && props.fromParent ? (
-            <SubSessionStart sessionId={id} />
-          ) : (
-            <View style={styles.end} />
-          )
-        }
-        ListFooterComponent={
-          // Scrolled away, the working line is out of sight, and its marks hold still.
-          <MarksShown value={!away}>
-            {props.working}
-            {props.pending}
-          </MarksShown>
-        }
-        contentContainerStyle={contentStyle}
-        keyboardDismissMode="interactive"
-        keyboardShouldPersistTaps="handled"
-      />
+      <FindMarkContext value={marked}>
+        <KeyboardAwareLegendList
+          ref={list}
+          contentInsetEndAdjustment={dock}
+          keyboardOffset={keyboardOverlap}
+          data={rows}
+          keyExtractor={memory.key}
+          renderItem={renderRow}
+          estimatedItemSize={GUESS}
+          estimatedListSize={listSize}
+          drawDistance={DRAW_AHEAD}
+          recycleItems={false}
+          // Opens at the newest row, a short thread sitting at the bottom as a chat does.
+          initialScrollAtEnd
+          alignItemsAtEnd
+          // At the end, it stays there as the reply grows, rows come in and the keyboard opens.
+          maintainScrollAtEnd
+          maintainScrollAtEndThreshold={0.1}
+          // Anywhere else, the rows on screen stay put as pages come in above or rows change.
+          maintainVisibleContentPosition
+          {...(DEV ? { onLoad, onItemSizeChanged } : {})}
+          onStartReached={view.loadOlder}
+          onStartReachedThreshold={0.6}
+          onScroll={onScroll}
+          scrollEventThrottle={64}
+          ListHeaderComponent={
+            view.loadingOlder ? (
+              <View style={styles.older}>
+                <ActivityIndicator size="small" color={c.textTertiary} />
+              </View>
+            ) : view.olderError && view.hasOlder ? (
+              // A page that failed is not asked for again by scrolling, which reached the top
+              // already: it says so, with a way to try again.
+              <Pressable
+                onPress={view.loadOlder}
+                accessibilityRole="button"
+                accessibilityLabel={`${view.olderError}，重试`}
+                style={({ pressed }) => [
+                  styles.older,
+                  styles.olderFailed,
+                  pressed && { opacity: 0.6 },
+                ]}
+              >
+                <Text style={[styles.olderText, { color: c.textSecondary }]} numberOfLines={2}>
+                  {view.olderError}
+                </Text>
+                <Text style={[styles.olderText, { color: c.tint, fontWeight: '600' }]}>重试</Text>
+              </Pressable>
+            ) : !view.hasOlder && props.fromParent ? (
+              <SubSessionStart sessionId={id} />
+            ) : (
+              <View style={styles.end} />
+            )
+          }
+          ListFooterComponent={
+            // Scrolled away, the working line is out of sight, and its marks hold still.
+            <MarksShown value={!away}>
+              {props.working}
+              {props.pending}
+            </MarksShown>
+          }
+          contentContainerStyle={contentStyle}
+          keyboardDismissMode="interactive"
+          keyboardShouldPersistTaps="handled"
+        />
+      </FindMarkContext>
       <Reanimated.View pointerEvents="box-none" style={[styles.overDock, overDock]}>
         <ToBottomButton
           visible={away}

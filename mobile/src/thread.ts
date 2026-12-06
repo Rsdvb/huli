@@ -56,6 +56,11 @@ export interface ThreadView {
   /** Why the last read of an older page failed, until one succeeds. */
   olderError: string | null
   loadOlder(): void
+  /**
+   * Reads back to the turn holding the thread position `pos` in one page, for a jump to a message
+   * not read yet; resolves once it is in (or could not be read).
+   */
+  loadThrough?(pos: number): Promise<void>
   /** What waits for the user, which may lie on a page not read yet. */
   requests: ThreadEntry[]
   reloadRequests(): void
@@ -390,6 +395,33 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
       .finally(() => setLoadingOlder(false))
   }, [link, sessionId, older, loadingOlder, store, setThread, setOlder])
 
+  const loadThrough = useCallback(
+    async (pos: number) => {
+      const before = olderRef.current
+      if (before === null || pos >= before || !store.get()) return
+      setLoadingOlder(true)
+      try {
+        const page = (await link.request('sessions.page', {
+          sessionId,
+          before,
+          from: pos,
+          lean: true,
+        })) as OlderPage
+        if (olderRef.current !== before) return
+        setThread((current) => (current ? prependEntries(current, page.entries) : current))
+        setOlder(page.older)
+        setOlderError(null)
+      } catch (failure) {
+        if (olderRef.current === before) {
+          setOlderError(hostErrorText(failure, '没能读取更早的内容。'))
+        }
+      } finally {
+        setLoadingOlder(false)
+      }
+    },
+    [link, sessionId, store, setThread, setOlder],
+  )
+
   const retry = useCallback(() => {
     failures.current = 0
     void openRef.current()
@@ -406,6 +438,7 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
     loadingOlder,
     olderError,
     loadOlder,
+    loadThrough,
     requests,
     reloadRequests,
     plan,

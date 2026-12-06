@@ -15,6 +15,7 @@ import {
   ChevronDown,
   ChevronLeft,
   ChevronRight,
+  ChevronUp,
   ChevronsUpDown,
   Circle,
   CircleCheck,
@@ -102,6 +103,7 @@ export const G = {
   close: { sf: 'xmark', lucide: X },
   more: { sf: 'ellipsis', lucide: Ellipsis },
   down: { sf: 'chevron.down', lucide: ChevronDown },
+  up: { sf: 'chevron.up', lucide: ChevronUp },
   right: { sf: 'chevron.right', lucide: ChevronRight },
   upDown: { sf: 'chevron.up.chevron.down', lucide: ChevronsUpDown },
   plus: { sf: 'plus', lucide: Plus },
@@ -180,6 +182,7 @@ export const G = {
   plug: { sf: 'powerplug', lucide: Plug },
   globe: { sf: 'globe', lucide: Globe },
   handoff: { sf: 'arrow.triangle.2.circlepath', lucide: Repeat },
+  search: { sf: 'magnifyingglass', lucide: Search },
 } satisfies Record<string, IconSpec>
 
 export const TOOL_ICONS: Record<ToolKind, IconSpec> = {

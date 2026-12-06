@@ -109,6 +109,8 @@ import { useSessionActions } from '../../components/SessionActions'
 import { CHIPS_HEIGHT, hasChips, SessionChips } from '../../components/SessionChips'
 import { NotesStrip, useHasDraftNotes } from '../../components/DiffNotes'
 import { sessionMenuPages } from '../../components/SessionMenu'
+import { FIND_BAR_ROOM, FindBar } from '../../components/FindBar'
+import type { FindTarget } from '../../ui/session/find'
 import { useSessionPane } from '../../components/SessionPane'
 import {
   HeldStrip,
@@ -382,6 +384,10 @@ function Session() {
   const scrolling = useMemo(() => createStore(false), [])
   // The recap of time away the conversation finds, shown in a bar under the header.
   const recapSlot = useMemo(() => createStore<RecapShown | null>(null), [])
+  // Find in the session: the bar under the header, and where it sends the conversation.
+  const [finding, setFinding] = useState(false)
+  const findJump = useMemo(() => createStore<FindTarget | null>(null), [])
+  useEffect(() => setFinding(false), [id])
   const recapShown = useSelector(recapSlot, (shown) => shown !== null)
   const [recapRoom, setRecapRoom] = useState(0)
   const [contextOpen, setContextOpen] = useState(false)
@@ -1129,6 +1135,7 @@ function Session() {
         onNewSubSession: newChild,
         onShowParent: () => summary.parentId && openSession(summary.parentId),
         onOpenUrl: (url) => openUrl(url),
+        ...(hasThread ? { onFind: () => setFinding(true) } : {}),
       })
     : null
 
@@ -1377,6 +1384,8 @@ function Session() {
         phase={turn.phase}
         dock={dock}
         keyboardOverlap={overlap}
+        find={findJump}
+        findRoom={finding ? FIND_BAR_ROOM : 0}
       />
     )
     // The rows' file references open the folder's files.
@@ -1750,6 +1759,16 @@ function Session() {
           slot={recapSlot}
           top={headerHeight + 6 + (chips ? CHIPS_HEIGHT : 0) + bannerRoom + planRoom}
           onRoom={setRecapRoom}
+        />
+      ) : null}
+      {finding && hasThread ? (
+        <FindBar
+          top={headerHeight + 6 + (chips ? CHIPS_HEIGHT : 0)}
+          link={connected ? link : null}
+          sessionId={id}
+          thread={view.store}
+          jump={findJump}
+          onClose={() => setFinding(false)}
         />
       ) : null}
       {hasThread && view.error && !linkDown ? (
