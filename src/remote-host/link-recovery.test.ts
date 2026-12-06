@@ -209,7 +209,7 @@ describe("the host's log of a device's connections", () => {
     const lines = t.logged.filter((line) => /connected over|went away|came back/.test(line))
     expect(lines[0]).toMatch(/^info: Device \w+ connected over loopback, new session$/)
     expect(lines[1]).toMatch(
-      /^info: Device \w+ went away after \d+ms over loopback: closed \(front\); its session waits 1m00s$/,
+      /^info: Device \w+ went away after \d+ms over loopback: closed \(front\); its session waits 3m00s$/,
     )
     expect(lines[2]).toMatch(
       /^info: Device \w+ came back over loopback after \d+ms away; its session resumed$/,
