@@ -1,8 +1,8 @@
 # Huli: find in the session. Two turns, the first naming a word the second does not; the title
 # menu's 在会话中查找 opens the bar under the header, the word finds the first turn's message and
 # the reply that quotes it (the computer's sessions.find), the conversation jumps up to the newest
-# match (counted last, as 2 / 2) and marks it, 上一条 moves to the older one (1 / 2), and closing
-# the bar takes the mark away.
+# match (counted last, as 2 / 2, which VoiceOver reads 第 2 条，共 2 条) and marks it, 上一条 moves
+# to the older one (1 / 2), and closing the bar takes the mark away.
 # Ends: both appearances
 appId: io.github.rsdvb.huli
 ---
@@ -52,7 +52,7 @@ appId: io.github.rsdvb.huli
 - extendedWaitUntil:
     visible:
       id: 'find-count'
-      text: '\d+ / \d+'
+      text: '第 2 条，共 2 条.*'
     timeout: 15000
 - waitForAnimationToEnd
 - takeScreenshot: f02-newest-match
@@ -61,7 +61,7 @@ appId: io.github.rsdvb.huli
 - waitForAnimationToEnd
 - assertVisible:
     id: 'find-count'
-    text: '1 / \d+'
+    text: '第 1 条，共 2 条.*'
 - takeScreenshot: f03-older-match
 - tapOn:
     id: 'find-close'

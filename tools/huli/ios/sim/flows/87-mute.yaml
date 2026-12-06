@@ -2,6 +2,7 @@
 # of what it keeps quiet (a system menu, whose subtitles only the screenshots show, as Maestro
 # reads the titles alone), muting it there makes the session's title menu offer 取消静音 (the
 # computer's flag, which the desktop's menu reads too), and unmuting there brings 静音通知 back.
+# The session is titled by a word of its own, as sessions other flows left share the scenario's.
 # Ends: both appearances
 appId: io.github.rsdvb.huli
 ---
@@ -18,7 +19,7 @@ appId: io.github.rsdvb.huli
 - waitForAnimationToEnd
 - tapOn:
     text: '(想让|给) .*'
-- inputText: '/basic-turn'
+- inputText: '/basic-turn mutecheck'
 - tapOn:
     text: '选一个项目，或者直接说你要什么。'
     optional: true
@@ -32,10 +33,10 @@ appId: io.github.rsdvb.huli
 # Sessions other flows left on the computer can push the row under the tab bar.
 - scrollUntilVisible:
     element:
-      text: '.*Fix the flaky login test.*'
+      text: '.*mutecheck.*'
     centerElement: true
 - longPressOn:
-    text: '.*Fix the flaky login test.*'
+    text: '.*mutecheck.*'
 - waitForAnimationToEnd
 - takeScreenshot: m01-row-menu
 - assertVisible: '静音通知'
@@ -46,10 +47,10 @@ appId: io.github.rsdvb.huli
     timeout: 2500
     optional: true
 - tapOn:
-    text: '.*Fix the flaky login test.*'
+    text: '.*mutecheck.*'
 - waitForAnimationToEnd
 - tapOn:
-    text: 'Fix the flaky login test, .*'
+    text: 'mutecheck, .*'
 - waitForAnimationToEnd
 - takeScreenshot: m02-title-menu-muted
 - assertVisible:
@@ -61,7 +62,7 @@ appId: io.github.rsdvb.huli
     timeout: 2500
     optional: true
 - tapOn:
-    text: 'Fix the flaky login test, .*'
+    text: 'mutecheck, .*'
 - waitForAnimationToEnd
 - takeScreenshot: m03-title-menu-unmuted
 - assertVisible:
