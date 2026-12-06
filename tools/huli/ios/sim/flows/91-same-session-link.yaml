@@ -34,6 +34,13 @@ appId: io.github.rsdvb.huli
 - takeScreenshot: s01-session
 # A link opens search over the session, its words filled in.
 - openLink: huli://search?q=samelink
+# The system's Open in "Kite"? prompt comes from SpringBoard, which on a loaded runner has taken
+# over 20 s to show it; until it is answered the app never gets the link.
+- extendedWaitUntil:
+    visible:
+      text: '(Open|打开)'
+    timeout: 60000
+    optional: true
 - tapOn:
     text: '(Open|打开)'
     optional: true
