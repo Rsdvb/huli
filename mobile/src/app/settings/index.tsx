@@ -194,7 +194,7 @@ export default function Settings() {
             plainIcon
             value={PUSH_TEXT[push]}
             chevron
-            onPress={() => void Linking.openSettings()}
+            onPress={() => router.push('/settings/notifications')}
           />
           <ListRow
             title="额度提醒"
