@@ -88,6 +88,11 @@ export const bestOfKey = (computer: string, groupId: string) => `bestOf:${comput
 
 const byOrder = (a: Placed, b: Placed) => listOrder(a.session, b.session)
 const byTime = (a: Placed, b: Placed) => b.session.updatedAt - a.session.updatedAt
+// A running session's `updatedAt` moves with every streamed step, which reordered the 正在运行
+// rows several times a second, under the finger: they go by when their turn started instead.
+const started = (p: Placed) => p.session.turnStartedAt ?? p.session.createdAt
+const byStart = (a: Placed, b: Placed) =>
+  started(b) - started(a) || (placedKey(a) < placedKey(b) ? -1 : 1)
 
 /**
  * The runs of each best-of-N group with two or more of them listed and not archived, by
@@ -208,7 +213,7 @@ export function homeItems(input: HomeInput): HomeItem[] {
   }
 
   const running = take(
-    live.filter((p) => !taken.has(placedKey(p)) && turnRuns(p.session)).sort(byTime),
+    live.filter((p) => !taken.has(placedKey(p)) && turnRuns(p.session)).sort(byStart),
   )
   if (running.length > 0) {
     out.push({ kind: 'section', key: '__running', title: '正在运行', count: running.length })
