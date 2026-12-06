@@ -1,9 +1,11 @@
 // The phone's screen rules, apart from React and the device: when a failed thread read is tried
-// again, and the order of the home list's running sessions.
+// again, the order of the home list's running sessions, and the mentions a draft keeps.
 
 import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
+import { parseDraft, restoredMentions, savedMentions } from '../src/draftFormat'
 import { homeItems, type HomeInput, type Placed } from '../src/homeList'
+import { sessionKey } from '../src/sessionMentions'
 import { RETRY_FIRST, RETRY_MOST, readRetryWait } from '../src/threadRetry'
 
 function running(id: string, turnStartedAt: number, updatedAt: number): Placed {
@@ -68,5 +70,58 @@ describe('a thread read that failed', () => {
   it('is not tried again for a session the computer does not have', () => {
     expect(readRetryWait({ code: 'not_found', message: 'Unknown session' }, 0)).toBeNull()
     expect(readRetryWait({ code: 'not_found' }, 5)).toBeNull()
+  })
+})
+
+describe('a draft', () => {
+  const attachment = {
+    id: 'att-1',
+    type: 'file',
+    name: 'a.ts',
+    uri: null,
+    mimeType: 'text/plain',
+    size: 3,
+    sent: null,
+    thumb: null,
+    blob: null,
+  }
+
+  it('keeps an @ of another session across leaving the screen', () => {
+    const text = '看看 @修登录 和 @a.ts'
+    const mentions = [
+      { key: sessionKey('s-1'), from: 3, to: 7 },
+      { key: 'k-file', from: 10, to: 15 },
+    ]
+    const saved = savedMentions(
+      mentions,
+      new Map([['k-file', 'att-1']]),
+      new Map([['s-1', '修登录']]),
+    )
+    const stored = JSON.parse(
+      JSON.stringify({
+        text,
+        attachments: [{ attachment, kind: 'project', uri: 'a.ts' }],
+        mentions: saved,
+      }),
+    )
+    const draft = parseDraft(stored)
+    const back = restoredMentions(draft!.mentions, new Map([['att-1', 'k-new']]))
+    expect(back.mentions).toEqual([
+      { key: sessionKey('s-1'), from: 3, to: 7 },
+      { key: 'k-new', from: 10, to: 15 },
+    ])
+    expect(back.titles.get('s-1')).toBe('修登录')
+  })
+
+  it('drops a file mention whose attachment it no longer holds, or one past the text', () => {
+    const draft = parseDraft({
+      text: 'hi @x',
+      attachments: [],
+      mentions: [
+        { from: 3, to: 5, attachmentId: 'gone' },
+        { from: 3, to: 9, sessionId: 's', title: 't' },
+      ],
+    })
+    expect(draft?.mentions).toEqual([])
   })
 })

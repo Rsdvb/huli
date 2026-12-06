@@ -79,6 +79,7 @@ import {
   type MentionQuery,
 } from '../composerText'
 import { readDraft, useDraftsReady, writeDraft, type SavedAttachment } from '../drafts'
+import { restoredMentions, savedMentions } from '../draftFormat'
 import { matchFiles, useProjectFiles } from '../files'
 import { useComputerId, useEntryOn, useHostState, useLink, useLinkDown, useSessions } from '../host'
 import { folder as folderName, sessionTitle } from '../sessions'
@@ -400,12 +401,10 @@ export function Composer(props: ComposerProps) {
       byId.set(saved.attachment.id, item.key)
       return item
     })
-    const restoredMentions = draft.mentions.flatMap((m) => {
-      const key = byId.get(m.attachmentId)
-      return key ? [{ key, from: m.from, to: m.to }] : []
-    })
+    const back = restoredMentions(draft.mentions, byId)
+    for (const [sessionId, title] of back.titles) sessionTitles.current.set(sessionId, title)
     change(() => restoredItems)
-    setBox({ text: draft.text, mentions: restoredMentions })
+    setBox({ text: draft.text, mentions: back.mentions })
     if (byId.size > 0) unchecked.current = byId
   }, [restored, draftKey, computer, draftsReady])
 
@@ -443,10 +442,7 @@ export function Composer(props: ComposerProps) {
         uri: item.source.uri,
         ...(item.source.projectPath ? { projectPath: item.source.projectPath } : {}),
       })),
-      mentions: mentions.flatMap((m) => {
-        const attachmentId = ids.get(m.key)
-        return attachmentId ? [{ from: m.from, to: m.to, attachmentId }] : []
-      }),
+      mentions: savedMentions(mentions, ids, sessionTitles.current),
     })
   }, [restored, draftKey, computer, text, items, mentions])
 
