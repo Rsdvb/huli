@@ -1302,14 +1302,19 @@ function Spans(props: { text: string; mentions: readonly Mention[]; color: strin
   const { text, mentions } = props
   const parts = useMemo(() => {
     const out: { key: string; text: string; chip: boolean }[] = []
+    // Keyed by the chips' order, never by offsets: typing must not remount the pieces under the
+    // caret (iOS drops or doubles the marked text of a Pinyin composition), and two mentions of
+    // one session share a mention key.
     let at = 0
+    let chips = 0
     for (const m of [...mentions].sort((a, b) => a.from - b.from)) {
       if (m.from < at || m.to > text.length) continue
-      if (m.from > at) out.push({ key: `t${at}`, text: text.slice(at, m.from), chip: false })
-      out.push({ key: m.key, text: text.slice(m.from, m.to), chip: true })
+      if (m.from > at) out.push({ key: `t${chips}`, text: text.slice(at, m.from), chip: false })
+      out.push({ key: `c${chips}`, text: text.slice(m.from, m.to), chip: true })
+      chips++
       at = m.to
     }
-    if (at < text.length) out.push({ key: `t${at}`, text: text.slice(at), chip: false })
+    if (at < text.length) out.push({ key: 'end', text: text.slice(at), chip: false })
     return out
   }, [text, mentions])
   return (
