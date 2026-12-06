@@ -9,6 +9,7 @@ import {
   MAX_REGIONS,
   RELAY_URL,
   decodeRelayBytes,
+  relayIpAlias,
   relayOrigin,
   trustedRelay,
   underMainDomain,
@@ -77,6 +78,11 @@ export interface ListedRegion {
   url: string
   /** The pin of a region at an IP address; null for a region under the main relay's domain. */
   pin: string | null
+  /**
+   * Huli: the pin of the certificate the region shows at the IP address its sslip.io name spells,
+   * which clients also dial it at; absent where the list gives none.
+   */
+  ipPin?: string
   state: RegionState
 }
 
@@ -294,7 +300,7 @@ export function regionOrigin(url: string, pin: string | null, main: string): str
 function parseRegion(value: unknown, main: string): ListedRegion | null {
   const fields = record(value)
   if (!fields) return null
-  const { id, name, names, country, url, pin, state } = fields
+  const { id, name, names, country, url, pin, ipPin, state } = fields
   if (typeof id !== 'string' || !REGION_ID.test(id)) return null
   if (!isRegionName(name)) return null
   const parsedNames = parseRegionNames(names)
@@ -305,6 +311,9 @@ function parseRegion(value: unknown, main: string): ListedRegion | null {
   if (typeof url !== 'string') return null
   const origin = regionOrigin(url, pin ?? null, main)
   if (!origin) return null
+  // A pin for an address the region's name does not spell is no pin of its; dropped, as an older
+  // client drops the field, rather than the region.
+  const addressPin = isPin(ipPin) && pin === undefined && relayIpAlias(origin) ? ipPin : undefined
   return {
     id,
     name,
@@ -312,6 +321,7 @@ function parseRegion(value: unknown, main: string): ListedRegion | null {
     country: country ?? null,
     url: origin,
     pin: pin ?? null,
+    ...(addressPin !== undefined ? { ipPin: addressPin } : {}),
     state,
   }
 }

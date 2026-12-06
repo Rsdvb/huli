@@ -38,6 +38,8 @@ import {
   type Ping,
   type Pong,
 } from '@shared/remote/keepalive'
+import { NETWORK_ANSWER_MS, STABLE_MS } from '@shared/remote/link'
+import { addressKind, duration, type RouteKind } from '@shared/remote/link-log'
 import {
   CompareTimer,
   MOVE_RATIO,
@@ -268,6 +270,8 @@ export interface ClientRegions {
   listed?(): string[]
   /** The id the signed list gives the region at `url`, or null. */
   regionId?(url: string): string | null
+  /** Huli: the pin of the address the region at `url`'s sslip.io name spells, from the list. */
+  addressPin?(url: string): string | undefined
   /** The name the signed list gives the region at `url`, or null. */
   regionName?(url: string): string | null
   /** Localized name map for the region at `url` from the signed list, or null. */
@@ -417,6 +421,8 @@ interface SessionHandlers {
 /** One connection to a host past its handshake: its welcome, then the host protocol around it. */
 class HostSession {
   welcome: Welcome | null = null
+  /** Huli: its keepalive gave it up, for the log line of its end. */
+  silent = false
   private handlers: SessionHandlers = IGNORED
   private reason: ClosingReason | null = null
   private readonly waiting: ChannelMessage[] = []
@@ -527,8 +533,8 @@ class HostSession {
   }
 
   /** Pings now, as after the network changed, so a connection that went is noticed soon. */
-  pingNow(): void {
-    this.keepalive?.pingNow()
+  pingNow(answerMs?: number): void {
+    this.keepalive?.pingNow(answerMs)
   }
 
   /**
@@ -582,6 +588,7 @@ class HostSession {
           // Ended now as if the network went, so the link reconnects and resumes the session: a
           // stopped host never finishes the close.
           silent: () => {
+            this.silent = true
             this.log('warn', 'A host stopped answering; connecting again')
             this.channel.close()
             this.end()
@@ -722,6 +729,12 @@ class HostLink {
   private daemonAttachFailures = 0
   private daemonAttachNextAt = 0
   private daemonAttachTimer: ReturnType<typeof setTimeout> | null = null
+  /** Huli: starts the backoff over once a connection lasted STABLE_MS. */
+  private stableTimer: ReturnType<typeof setTimeout> | null = null
+  /** Huli: when the session was welcomed and when the last went, and the tries failed since. */
+  private upAt = 0
+  private downAt: number | null = null
+  private failedTries = 0
 
   constructor(
     private readonly client: HostClient,
@@ -828,6 +841,26 @@ class HostLink {
     }
     session.pingNow()
     this.compareSoon(0)
+  }
+
+  /**
+   * Huli: this computer's network changed. A try under way is given up for a fresh one, since its
+   * sockets went out on an interface that may have gone; a connection is pinged and given up
+   * within NETWORK_ANSWER_MS unless it answers, so the session resumes on the new network; and
+   * the paths are compared again.
+   */
+  networkChanged(): void {
+    if (this.closed) return
+    const session = this.session
+    if (session?.open) {
+      session.pingNow(NETWORK_ANSWER_MS)
+      return this.compareSoon(0)
+    }
+    if (this.stoppedFor('removed', 'update_client', 'other_account')) return
+    if (this.client.asleep) return void (this.due = true)
+    this.failures = 0
+    this.cancel()
+    void this.connect()
   }
 
   /** Tries now, as after the computer woke, unless the host said not to. */
@@ -1154,6 +1187,7 @@ class HostLink {
     this.trying = null
     if (result.kind === 'aborted') return
     if (result.kind !== 'open') {
+      this.failedTries++
       if (route && this.mayAskPort(forward!.problem())) return this.askPort(route)
       const problem = result.kind === 'unreachable' ? result.relay : undefined
       return this.failed(problem ?? (typeof relay === 'string' ? relay : undefined))
@@ -1619,6 +1653,16 @@ class HostLink {
     }
   }
 
+  /** Huli: a path as the log names it, without its address. */
+  private routeWords(via: Via): RouteKind | 'ssh' | `relay ${string}` {
+    if ('relay' in via) {
+      const region = this.client.options.relay?.regions?.regionId?.(via.relay)
+      return region ? `relay ${region}` : 'relay'
+    }
+    if (this.host?.ssh) return 'ssh'
+    return addressKind(via.address.host)
+  }
+
   private welcomed(session: HostSession, welcome: Welcome, askedResume: boolean): void {
     const { hosts, now } = this.client.options
     const resumed = askedResume && welcome.resumed !== undefined
@@ -1654,7 +1698,32 @@ class HostLink {
       this.lose()
       return this.set({ state: 'stopped', reason: 'other_account' })
     }
-    this.failures = 0
+    // Huli: the route, whether the host kept the session, and how long since the last went. A
+    // move or a promotion logs its own line.
+    if (this.taking !== session) {
+      const at = (now ?? Date.now)()
+      const after =
+        this.downAt === null
+          ? ''
+          : ` after ${duration(at - this.downAt)}${this.failedTries > 0 ? `, ${this.failedTries} failed tries` : ''}`
+      this.client.options.log(
+        'info',
+        `Host ${this.id}: up over ${this.routeWords(session.via)}${after}, ${resumed ? 'resumed' : 'new session'}`,
+      )
+    }
+    this.upAt = (now ?? Date.now)()
+    this.failedTries = 0
+    // The backoff starts over only once this connection proves stable, so a route that drops
+    // again at once is tried after a growing wait rather than at once each time.
+    if (this.stableTimer) clearTimeout(this.stableTimer)
+    this.stableTimer = null
+    if (this.failures > 0) {
+      this.stableTimer = setTimeout(() => {
+        this.stableTimer = null
+        if (this.session === session) this.failures = 0
+      }, STABLE_MS)
+      this.stableTimer.unref?.()
+    }
     this.client.clearHealedRelays(this.id)
     this.set(this.online(session.via, welcome.terminal, welcome.features))
     // The host read main's requests up to the one it names; the rest go again.
@@ -1910,7 +1979,17 @@ class HostLink {
 
   private ended(session: HostSession, { welcomed, reason }: SessionEnd): void {
     this.forwards.dropConnections()
+    if (this.stableTimer) clearTimeout(this.stableTimer)
+    this.stableTimer = null
     if (this.closed) return
+    if (welcomed && this.taking !== session) {
+      const now = (this.client.options.now ?? Date.now)()
+      this.downAt = now
+      this.client.options.log(
+        'info',
+        `Host ${this.id}: down over ${this.routeWords(session.via)} after ${duration(now - this.upAt)}: ${reason ?? (session.silent ? 'silent' : 'closed')}`,
+      )
+    }
     this.acks.pause()
     this.requests.detach()
     // A move or a promotion that failed before its welcome leaves the session the host kept.
@@ -1949,10 +2028,11 @@ class HostLink {
       return this.schedule(MAX_RETRY_MS)
     }
     if (!welcomed && !taking) return this.failed()
-    // Reconnecting in place: the host shows as offline only once a try fails.
-    this.failures = 0
+    // Reconnecting in place: the host shows as offline only once a try fails. A connection that
+    // lasted STABLE_MS started the backoff over; one that dropped sooner keeps counting.
+    this.failures++
     this.set({ state: 'connecting' })
-    this.schedule(this.client.retryDelay(1))
+    this.schedule(this.client.retryDelay(this.failures))
   }
 
   /** The host's session is gone, or no longer to be resumed: main's port for it closes. */
@@ -3603,6 +3683,7 @@ export class HostClient {
         id,
         token,
         openSocket: client.openSocket,
+        addressPin: (url) => regions?.addressPin?.(url),
         timeoutMs: this.timeoutMs,
         signal,
         attempted: (url, outcome) => {
@@ -3694,7 +3775,7 @@ export class HostClient {
       if (network === this.network) return
       this.network = network
       this.options.log('info', 'The network changed; comparing the paths to hosts again')
-      for (const link of this.links.values()) link.wake()
+      for (const link of this.links.values()) link.networkChanged()
     }, every)
     this.networkTimer.unref?.()
   }

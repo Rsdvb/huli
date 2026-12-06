@@ -20,6 +20,7 @@ import { BACKGROUND_PACE_MS, type DirectAddress } from '@shared/remote/protocol'
 import { RELAY_URL, type HostRelay } from '@shared/remote/relay'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
+import { LinkLog } from './linkLog'
 import { afterGrace, dialRelayTo, RelayUnavailable } from './relay'
 import {
   computerIdOf,
@@ -120,7 +121,7 @@ function relayRoute(
   return {
     key: 'relay',
     relay: true,
-    dial: afterGrace(() => dialRelayTo(relay).then((t) => tracked(null, t, into)), {
+    dial: afterGrace((signal) => dialRelayTo(relay, signal).then((t) => tracked(null, t, into)), {
       now: only || usableAddresses(addresses).length === 0,
       // Picked as the only way, the relay is dialed even beside a direct connection, to move off it.
       direct: () => !only && directOpen(into),
@@ -183,17 +184,28 @@ function socketUrl(address: DirectAddress): string {
 
 /**
  * A transport to one address, noted `into` the link's sockets. React Native's WebSocket may not
- * count what it has buffered.
+ * count what it has buffered. Closed at once when `signal` aborts, as when the network changed.
  */
-function openSocket(address: DirectAddress, timeoutMs = 8000, into = heard): Promise<Transport> {
+function openSocket(
+  address: DirectAddress,
+  timeoutMs = 8000,
+  into = heard,
+  signal?: AbortSignal,
+): Promise<Transport> {
+  if (signal?.aborted) return Promise.reject(new Error('Given up'))
   const socket = new WebSocket(socketUrl(address))
   if (typeof socket.bufferedAmount !== 'number') {
     Object.defineProperty(socket, 'bufferedAmount', { value: 0 })
   }
   const timer = setTimeout(() => socket.close(), timeoutMs)
+  const abort = () => socket.close()
+  signal?.addEventListener('abort', abort, { once: true })
   return webSocketTransport(socket)
     .then((transport) => tracked(address, transport, into))
-    .finally(() => clearTimeout(timer))
+    .finally(() => {
+      clearTimeout(timer)
+      signal?.removeEventListener('abort', abort)
+    })
 }
 
 /** The first address that opens; the others are closed. */
@@ -373,12 +385,14 @@ export function linkTo(
         : triedAddresses(saved).map((address) => ({
             key: routeKey(address),
             relay: false,
-            dial: () => openSocket(address, undefined, into),
+            dial: (signal?: AbortSignal) => openSocket(address, undefined, into, signal),
           }))
     if (!saved.relay || pick === 'direct') return direct
     return [...direct, relayRoute(saved.relay, saved.addresses, into, pick === 'relay')]
   }
-  return new HostLink({
+  // What the link did, which the computer hears once connected (linkLog.ts).
+  const log = new LinkLog()
+  const link = new HostLink({
     dial: () => dialAny(current().addresses, current().relay, into),
     routes,
     hostKey: fromBase64(host.hostKey),
@@ -387,7 +401,10 @@ export function linkTo(
     ...(adopt ? { adopt } : {}),
     visible: () => AppState.currentState === 'active',
     sendDeadline,
+    onEvent: (event) => log.note(event),
   })
+  log.attach(link)
+  return link
 }
 
 /**

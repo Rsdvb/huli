@@ -518,6 +518,7 @@ export function startRemoteHost(
         id: relayId,
         key: relayKey,
         openSocket: openRelaySocket,
+        addressPin: (url) => regions?.addressPin(url),
         fetchInfo: fetchRelayInfo,
         // Each device the relay joins is a connection like a direct one, which may also ask to be
         // added as a device of the account.

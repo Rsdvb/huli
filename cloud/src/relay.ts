@@ -38,6 +38,7 @@ import {
   parseDeviceToRelay,
   parseHostToRelay,
   relayHostId,
+  relayIpAlias,
   signInText,
   verifyRelaySignature,
   type RelayHostProfile,
@@ -372,6 +373,9 @@ export class Relay {
     if (
       origin !== undefined &&
       origin !== this.options.origin &&
+      // Huli: a phone dialing the address the relay's sslip.io name spells names that address as
+      // its Origin, as iOS's WebSocket does for any URL.
+      origin !== relayIpAlias(this.options.origin) &&
       !this.options.webOrigins.includes(origin)
     ) {
       socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n')

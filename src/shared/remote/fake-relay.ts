@@ -411,6 +411,12 @@ export class FakeRelays {
   readonly clientIds = new Map<string, string>()
   /** The pin each socket was opened with, by its URL, for a region at an IP address. */
   readonly pins = new Map<string, string>()
+  /** Huli: origins that reach the relay at another origin, as an address its name spells. */
+  readonly aliases = new Map<string, string>()
+  /** Huli: origins whose sockets fail before they open, as a name whose DNS fails. */
+  readonly unreachable = new Set<string>()
+  /** Huli: every socket opened, by the URL dialed, in order. */
+  readonly dialed: string[] = []
   private readonly servers = new Map<string, FakeRelayServer>()
 
   relay(url: string): FakeRelayServer {
@@ -429,9 +435,15 @@ export class FakeRelays {
   /** Opens a socket to a relay's path, as `new WebSocket(url)` does. */
   readonly openSocket = (url: string, pin?: string): WebSocket => {
     if (pin) this.pins.set(url, pin)
+    this.dialed.push(url)
     const parsed = new URL(url)
     const origin = `${parsed.protocol === 'wss:' ? 'https:' : 'http:'}//${parsed.host}`
-    return this.relay(origin).open(url) as unknown as WebSocket
+    if (this.unreachable.has(origin)) {
+      const socket = new FakeSocket(url)
+      void Promise.resolve().then(() => socket.closed(1006))
+      return socket as unknown as WebSocket
+    }
+    return this.relay(this.aliases.get(origin) ?? origin).open(url) as unknown as WebSocket
   }
 
   /** Reads `GET /v1` of a relay. */

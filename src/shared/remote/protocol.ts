@@ -25,8 +25,15 @@ export const MIN_PROTOCOL_VERSION = 1
  */
 export const RESUME_VERSION = 2
 
-/** How long the host keeps a device session after its connection drops, for the device to resume. */
-export const RESUME_MS = 60_000
+/**
+ * How long the host keeps a device session after its connection drops, for the device to resume.
+ * Huli: three minutes rather than Kettu's one. Through the relay at peak hours a phone in front
+ * took one to two minutes to get back (243 drops of 2-10 minutes in nine days), and came back to
+ * a session gone, which reads every list and the open thread again. The outbox keeps what it
+ * holds for the device within its limits meanwhile, and a device that resumes too late is simply
+ * given a new session, as before.
+ */
+export const RESUME_MS = 3 * 60_000
 
 /**
  * How long it keeps the session of a device that asked for the background pace: a phone is

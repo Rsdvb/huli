@@ -5975,7 +5975,15 @@ export function createValidators(platform: Platform): Validators {
         }),
       }
     },
-    'files.list': project,
+    'files.list': (params) => {
+      const o = fields(params)
+      const { projectPath } = project(params)
+      if (o.known === undefined) return { projectPath }
+      if (o.known !== null && (typeof o.known !== 'string' || o.known.length > EPOCH_CHARS)) {
+        throw invalidParams('known must be a hash or null')
+      }
+      return { projectPath, known: o.known }
+    },
     'files.watch': project,
     'files.unwatch': project,
     'files.listFolder': (params) => {

@@ -651,3 +651,31 @@ describe('DeviceRegions relay preference', () => {
     expect(browser.prefer()?.regions).toEqual(['hk-1', 'main'])
   })
 })
+
+describe("the pin of a region's address", () => {
+  const PIN = 'P'.repeat(43)
+  const entry = (fields: Record<string, unknown>) =>
+    parseRegionPayload(
+      {
+        v: 1,
+        serial: 1,
+        issuedAt: 1,
+        place: {},
+        regions: [{ id: 'ash', name: 'Ashburn', state: 'active', ...fields }],
+        stun: [],
+      },
+      RELAY_URL,
+    )?.regions[0]
+
+  it('keeps the pin of the address an sslip.io name spells', () => {
+    expect(entry({ url: RELAY_URL, ipPin: PIN })?.ipPin).toBe(PIN)
+  })
+
+  it('drops a pin that is none, or for a region whose name spells no address, keeping the region', () => {
+    expect(entry({ url: RELAY_URL, ipPin: 'short' })).toMatchObject({ url: RELAY_URL })
+    expect(entry({ url: RELAY_URL, ipPin: 'short' })?.ipPin).toBeUndefined()
+    const pinned = entry({ url: 'https://203.0.113.7:7443', pin: PIN, ipPin: PIN })
+    expect(pinned?.pin).toBe(PIN)
+    expect(pinned?.ipPin).toBeUndefined()
+  })
+})

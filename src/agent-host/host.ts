@@ -9174,11 +9174,14 @@ export class AgentHost {
       'attachments.update': ({ id, thumb, scaled }) => this.attachments.update(id, thumb, scaled),
       'attachments.remove': ({ id }) => this.attachments.remove(id),
       'attachments.held': ({ ids }) => this.attachments.held(ids),
-      'files.list': ({ projectPath }) =>
+      'files.list': ({ projectPath, known }) =>
         this.filesCall(projectPath, async (root) => {
           const list = await this.files.list(root)
           this.fileWatches.listed(root, list)
-          return list
+          if (known === undefined) return list
+          // Huli: a caller that holds the list as it is gets its hash alone.
+          const hash = createHash('sha256').update(JSON.stringify(list)).digest('hex').slice(0, 32)
+          return known === hash ? { unchanged: true as const, hash } : { ...list, hash }
         }),
       'files.watch': async ({ projectPath }, { portId }) => {
         const root = await projects.resolveDirectory(projectPath)

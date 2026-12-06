@@ -131,6 +131,8 @@ export function relayDial(
       id: relay.id,
       token: access,
       openSocket: (url) => new WebSocket(url),
+      // The page's policy lets it reach the relay by its name alone.
+      addressPin: null,
       timeoutMs: RELAY_TIMEOUT_MS,
       attempted: (url, outcome) => regions.dialed(url, outcome),
       drained: (url) => regions.drained(url, () => joined?.close()),

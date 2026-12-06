@@ -108,6 +108,8 @@ interface Out {
   goneAt: number
   /** Whether a check that ran late gave it one more look. */
   graced: boolean
+  /** How long its answer is waited for once it left. */
+  answerMs: number
 }
 
 /**
@@ -148,13 +150,25 @@ export class Keepalive implements TrafficWatcher {
 
   /**
    * Pings now unless a ping is out, as after the network changed under the connection; silence
-   * then ends it as after any ping.
+   * then ends it as after any ping, or after `answerMs` when given, as one on an interface that
+   * went never answers.
    */
-  pingNow(): void {
-    if (this.stopped || this.out !== null) return
+  pingNow(answerMs?: number): void {
+    if (this.stopped) return
+    const out = this.out
+    if (out !== null) {
+      // One out already waits no longer than asked now.
+      if (answerMs !== undefined && answerMs < out.answerMs) {
+        out.answerMs = answerMs
+        if (this.timer) clearTimeout(this.timer)
+        this.timer = null
+        this.schedule(0)
+      }
+      return
+    }
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
-    this.sendPing(true)
+    this.sendPing(true, answerMs)
   }
 
   stop(): void {
@@ -185,7 +199,7 @@ export class Keepalive implements TrafficWatcher {
     this.timer = setTimeout(() => this.check(), delay)
   }
 
-  private sendPing(timed: boolean): void {
+  private sendPing(timed: boolean, answerMs = this.options.answerMs): void {
     const at = this.now()
     const out: Out = {
       at,
@@ -195,6 +209,7 @@ export class Keepalive implements TrafficWatcher {
       gone: this.gone(),
       goneAt: at,
       graced: false,
+      answerMs,
     }
     this.out = out
     const sent = this.options.ping(timed) as Promise<unknown> | undefined
@@ -202,7 +217,7 @@ export class Keepalive implements TrafficWatcher {
     const placed = (): void => this.placed(out)
     if (sent) sent.then(placed, placed)
     else placed()
-    this.schedule(this.options.answerMs)
+    this.schedule(answerMs)
   }
 
   /** The ping was handed to the transport: it has left once everything written so far has. */
@@ -231,7 +246,7 @@ export class Keepalive implements TrafficWatcher {
   }
 
   private awaitAnswer(out: Out, now: number, late: boolean): void {
-    const { answerMs } = this.options
+    const { answerMs } = out
     const limit = out.at + this.limitMs
     if (now >= limit) return this.giveUp(out, late)
     if (out.leftAt === null && out.mark !== null && this.gone() >= out.mark) out.leftAt = now

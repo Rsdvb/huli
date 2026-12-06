@@ -23,8 +23,13 @@ function lostAnswer(error: unknown): boolean {
   return (error as { code?: unknown } | null)?.code === 'host_restarted' && !failedUnsent(error)
 }
 
-function connectedWithin(link: HostLink, ms: number): Promise<boolean> {
-  return new Promise((resolve) => {
+/**
+ * Whether the link is connected on a host session after `session` within `ms`. An answer is lost
+ * only with the host session it went on, so the request goes again on a later one, never on the
+ * connection that lost it, whose drop the link may not have noticed yet.
+ */
+function connectedAfter(link: Pick<HostLink, 'onState'>, session: number, ms: number) {
+  return new Promise<boolean>((resolve) => {
     let off: (() => void) | null = null
     let done = false
     const finish = (value: boolean): void => {
@@ -36,7 +41,7 @@ function connectedWithin(link: HostLink, ms: number): Promise<boolean> {
     }
     const timer = setTimeout(() => finish(false), ms)
     off = link.onState((state) => {
-      if (state.kind === 'connected') finish(true)
+      if (state.kind === 'connected' && state.session > session) finish(true)
       else if (state.kind === 'stopped') finish(false)
     })
     if (done) off()
@@ -45,20 +50,26 @@ function connectedWithin(link: HostLink, ms: number): Promise<boolean> {
 
 /** `link.request(method, params)` with a client id, asked again once if its answer was lost. */
 export async function requestOnce<T>(
-  link: HostLink,
+  link: Pick<HostLink, 'request' | 'onState' | 'state'>,
   method: string,
   params: Record<string, unknown>,
 ): Promise<T> {
   const withId = { ...params, clientId: newClientId() }
-  const keepsIds = keepsClientIds(link.state)
+  // The host session the request goes on: the one now, or the first the link connects on.
+  let sentOn: number | null = null
+  const offState = link.onState((state) => {
+    if (sentOn === null && state.kind === 'connected') sentOn = state.session
+  })
   try {
     return (await link.request(method, withId)) as T
   } catch (error) {
-    if (!lostAnswer(error)) throw error
-    if (!keepsIds) throw new MaybeSent()
-    // The link reports the drop before it reconnects; wait for the next connection.
-    await new Promise((resolve) => setTimeout(resolve, 0))
-    if (!(await connectedWithin(link, BACK_WITHIN_MS))) throw new MaybeSent()
+    if (!lostAnswer(error) || sentOn === null) throw error
+    if (!keepsClientIds(link.state) && link.state.kind === 'connected') throw new MaybeSent()
+    if (!(await connectedAfter(link, sentOn, BACK_WITHIN_MS))) throw new MaybeSent()
+    // The computer it reached again may be an older one, which would run it twice.
+    if (!keepsClientIds(link.state)) throw new MaybeSent()
     return (await link.request(method, withId)) as T
+  } finally {
+    offState()
   }
 }

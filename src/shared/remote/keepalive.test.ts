@@ -195,3 +195,41 @@ describe('a keepalive while a long message comes in', () => {
     expect(speaking.silent).toBe(false)
   })
 })
+
+describe('Huli: a ping after the network changed', () => {
+  it('gives up a connection that does not answer within the shorter wait', async () => {
+    const t = watched()
+    await vi.advanceTimersByTimeAsync(1_000)
+    t.keepalive.pingNow(3_000)
+    expect(t.pings).toBe(1)
+    await vi.advanceTimersByTimeAsync(0)
+    t.buffered = 0
+    await vi.advanceTimersByTimeAsync(2_999)
+    expect(t.silent).toBe(false)
+    await vi.advanceTimersByTimeAsync(1)
+    expect(t.silent).toBe(true)
+  })
+
+  it('keeps one that answers', async () => {
+    const t = watched()
+    t.keepalive.pingNow(3_000)
+    await vi.advanceTimersByTimeAsync(0)
+    t.buffered = 0
+    await vi.advanceTimersByTimeAsync(400)
+    t.keepalive.heard()
+    await vi.advanceTimersByTimeAsync(5_000)
+    expect(t.silent).toBe(false)
+  })
+
+  it('shortens the wait of a ping already out', async () => {
+    const t = watched()
+    await vi.advanceTimersByTimeAsync(10_000)
+    expect(t.pings).toBe(1)
+    t.buffered = 0
+    await vi.advanceTimersByTimeAsync(1_000)
+    t.keepalive.pingNow(1_000)
+    expect(t.pings).toBe(1)
+    await vi.advanceTimersByTimeAsync(0)
+    expect(t.silent).toBe(true)
+  })
+})

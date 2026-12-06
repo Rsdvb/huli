@@ -51,6 +51,10 @@ afterEach(async () => {
 
 const DAY = 24 * 60 * 60 * 1000
 
+/** Huli: a device connection's own log line: its route, lifetime and end. */
+const CONNECTION_LINE =
+  /^Device \S+ (connected over|came back over|went away after|stopped answering after|link: )/
+
 async function setup(
   options: {
     agentDown?: boolean
@@ -79,7 +83,10 @@ async function setup(
   const signedIn = { account: options.account ?? null, clientId: options.clientId ?? null }
   agent = await startTestHost()
   const logs: string[] = []
-  const log = (level: string, message: string) => logs.push(`${level}: ${message}`)
+  /** Huli: each device connection's own lines, apart from the warnings the tests look for. */
+  const connectionLogs: string[] = []
+  const log = (level: string, message: string) =>
+    (CONNECTION_LINE.test(message) ? connectionLogs : logs).push(`${level}: ${message}`)
   const devices = await DeviceStore.load(agent.dir, log, options.now)
   const activity = await ActivityLog.load(agent.dir, log, options.now)
   // As the remote host makes it when it starts.
@@ -234,6 +241,7 @@ async function setup(
     phone,
     phoneKey,
     logs,
+    connectionLogs,
     forwarded,
     agentPorts,
     relayKey,
@@ -268,6 +276,7 @@ describe('a paired device', () => {
         'response-stream',
         'remove-self-only',
         'client-ids',
+        'link-log',
       ],
       role: 'owner',
       device: { id: t.phone.id, name: 'Phone' },
@@ -639,6 +648,7 @@ describe("a device's notifications", () => {
         'response-stream',
         'remove-self-only',
         'client-ids',
+        'link-log',
         'push',
         'web-push',
         'standby',
@@ -683,6 +693,7 @@ describe("a device's notifications", () => {
         'response-stream',
         'remove-self-only',
         'client-ids',
+        'link-log',
         'standby',
       ],
     })
@@ -704,6 +715,7 @@ describe("a device's notifications", () => {
         'response-stream',
         'remove-self-only',
         'client-ids',
+        'link-log',
         'standby',
       ],
     })

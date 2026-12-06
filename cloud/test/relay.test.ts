@@ -457,3 +457,39 @@ describe('hosted clients', () => {
     expect(regions.headers.get('access-control-expose-headers')).toBe('etag')
   })
 })
+
+describe('Huli: the relay at the address its name spells', () => {
+  it("takes a socket whose Origin is that address, and still refuses another page's", async () => {
+    const aliasDir = mkdtempSync(path.join(tmpdir(), 'huli-relay-alias-'))
+    const port = await freePort()
+    // A relay whose public origin is the project's sslip.io name, reached here on loopback.
+    const named = makeServer({ origin: RELAY_URL, dataDir: aliasDir, trustProxy: false }, null, {
+      log: () => {},
+    })
+    await new Promise<void>((resolve) => named.server.listen(port, '127.0.0.1', resolve))
+    try {
+      const { WebSocket: Ws } = await import('ws')
+      const url = relaySocketUrl(`http://127.0.0.1:${port}`, connectSocketPath('a'.repeat(26)))
+      const status = (origin: string) =>
+        new Promise<number>((resolve) => {
+          const socket = new Ws(url, { origin })
+          socket.on('open', () => {
+            socket.close()
+            resolve(101)
+          })
+          socket.on('unexpected-response', (_request, response) =>
+            resolve(response.statusCode ?? 0),
+          )
+          socket.on('error', () => resolve(-1))
+        })
+      expect(await status('https://132.145.200.0')).toBe(101)
+      expect(await status(RELAY_URL)).toBe(101)
+      expect(await status('https://132.145.200.1')).toBe(403)
+      expect(await status('https://evil.example')).toBe(403)
+    } finally {
+      named.relay.close()
+      named.server.close()
+      rmSync(aliasDir, { recursive: true, force: true })
+    }
+  })
+})

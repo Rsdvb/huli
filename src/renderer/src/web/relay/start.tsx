@@ -83,6 +83,8 @@ function dialHere(relay: HostRelay, signal?: AbortSignal): Dial {
       id: relay.id,
       token: null,
       openSocket: (url) => new WebSocket(url),
+      // The page's policy lets it reach its own origin alone.
+      addressPin: null,
       timeoutMs: RELAY_TIMEOUT_MS,
       ...(signal ? { signal } : {}),
     })

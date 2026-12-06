@@ -16,6 +16,20 @@ export interface FileList {
   ignoredFolders?: string[]
   /** The project holds more files than FILE_LIST_LIMIT; the list stops there. */
   truncated: boolean
+  /**
+   * Huli: the list's hash, which `files.list` gives a caller that named `known`, and which it
+   * names again to be told `unchanged` rather than sent the same list.
+   */
+  hash?: string
+}
+
+/**
+ * Huli: what `files.list` answers a caller whose `known` is the list's hash still. A project lists
+ * up to 50,000 paths, about 3 MB the phone read again on every visit through the relay.
+ */
+export interface FilesUnchanged {
+  unchanged: true
+  hash: string
 }
 
 /** A folder's own files and folders, by their paths from the project's root. */

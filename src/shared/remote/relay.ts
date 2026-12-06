@@ -304,6 +304,24 @@ export function relayOrigin(url: string): string | null {
   return parsed.origin
 }
 
+/**
+ * Huli: the relay's own IPv4 address as an origin, for an https relay whose name is the address
+ * spelled as an sslip.io name (`huli.132-145-200-0.sslip.io` is 132.145.200.0): the same server
+ * reached without the name's DNS, which lives abroad and fails at peak hours. Sending the token
+ * there trusts nothing more than the name already does, since the name only ever points at it.
+ * Null for any other relay.
+ */
+export function relayIpAlias(origin: string): string | null {
+  const parsed = URL.parse(origin)
+  if (!parsed || parsed.protocol !== 'https:' || parsed.username || parsed.password) return null
+  const match = /(?:^|\.)(\d{1,3})-(\d{1,3})-(\d{1,3})-(\d{1,3})\.sslip\.io$/.exec(parsed.hostname)
+  if (!match) return null
+  const octets = match.slice(1, 5).map(Number)
+  if (octets.some((octet, at) => octet > 255 || String(octet) !== match[at + 1])) return null
+  const port = parsed.port ? `:${parsed.port}` : ''
+  return `https://${octets.join('.')}${port}`
+}
+
 /** The WebSocket URL of a path on a relay, given by its origin. */
 export function relaySocketUrl(origin: string, path: string): string {
   return `${origin.replace(/^http/, 'ws')}${path}`
