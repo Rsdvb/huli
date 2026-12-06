@@ -988,6 +988,10 @@ export function Composer(props: ComposerProps) {
 
   const send = async (now = false) => {
     if (!canSend) return
+    // `canSend` is this render's: a second tap before the next render finds the box emptied by
+    // the first, and must not send an empty message.
+    const left = latestText.current.trim().length > 0 || latest.current.length > 0
+    if (!allowEmpty && !left) return
     haptic.tap()
     const taken = {
       text: latestText.current,
