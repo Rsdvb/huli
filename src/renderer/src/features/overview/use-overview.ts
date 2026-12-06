@@ -66,7 +66,8 @@ interface Prefs {
 }
 
 const KEY = 'kettu:overview'
-const DEFAULTS: Prefs = { view: 'flow', groupBy: 'state', boardProject: null }
+// Huli: the inbox first, the one place for what needs the user, runs and waits to be checked.
+const DEFAULTS: Prefs = { view: 'inbox', groupBy: 'state', boardProject: null }
 const listeners = new Set<() => void>()
 let prefs: Prefs = { ...DEFAULTS, ...readJson<Partial<Prefs>>(KEY, {}) }
 
