@@ -90,6 +90,13 @@ describe('parseAttention', () => {
     expect(attention).not.toHaveProperty('question')
   })
 
+  it("Huli: marks a sub-session's or sub-agent's turn, which no phone hears of", () => {
+    const sub = parseAttention({ ...base, kind: 'turn-ended', soundScenario: 'subtask' })
+    expect(sub).toMatchObject({ kind: 'turn-ended', subtask: true })
+    const own = parseAttention({ ...base, kind: 'turn-ended', soundScenario: 'bot' })
+    expect(own).not.toHaveProperty('subtask')
+  })
+
   it('takes a plan limit by its agent and window, without a session', () => {
     const limit = { kind: 'plan-limit', title: 'Claude Code · 5-hour limit 92% used', body: 'Soon' }
     expect(parseAttention({ ...limit, agentId: 'claude-code', window: 'five_hour' })).toEqual({

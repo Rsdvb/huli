@@ -16,6 +16,13 @@
 //
 // Devices joining the host are notices of their own: a device of the account that asks to be
 // added, until it is answered, and a device that joined, to every device that is not in front.
+//
+// Huli: what keeps a busy host from flooding a phone. A sub-session's or sub-agent's turn is not a
+// turn of the user's (its parent's end tells them). A subject the device heard of a moment ago
+// waits out a cooldown before it hears of it again, and a device hears at most so many notices a
+// minute; what comes meanwhile merges into one that goes once it may. Requests that wait are never
+// held back. A turn the device itself started a moment ago, while the app is still open, ends
+// without a notification: the user is looking.
 
 import type { SessionProgress } from '@shared/host-control'
 import type {
@@ -64,6 +71,8 @@ export interface Attention {
   inFront: boolean
   /** The devices that had it in front then. */
   devices: string[]
+  /** Huli: a sub-session's, sub-agent's or workflow step's turn, not one the user started. */
+  subtask?: boolean
 }
 
 /** A push for the sender to seal, sign and send. */
@@ -149,8 +158,31 @@ export interface NotifierOptions {
   /** How long a device's notifications of one subject wait to merge into one. */
   mergeMs?: number
   progressTiming?: Partial<ProgressTiming>
+  /** Huli: how much a device's notices are spaced; tests shorten it. */
+  pacing?: Partial<Pacing>
   now?: () => number
 }
+
+/** Huli: how a device's notices that need no answer are spaced, so a busy host cannot flood it. */
+export interface Pacing {
+  /** The least time between two notices of one subject (a session's turn ends, its notes). */
+  cooldownMs: number
+  /** The most notices a device hears in `windowMs`; what comes past it waits for room. */
+  perWindow: number
+  windowMs: number
+  /** A turn the device started this recently, and that ends while its app is open, is not told. */
+  quietTurnMs: number
+}
+
+const PACING: Pacing = {
+  cooldownMs: 60_000,
+  perWindow: 6,
+  windowMs: 60_000,
+  quietTurnMs: 90_000,
+}
+
+/** The device sessions it started a turn in lately, at most this many kept. */
+const MAX_PROMPTED = 200
 
 /** The subject of the Live Activity's tag. */
 export const ACTIVITY_SUBJECT = 'activity'
@@ -217,7 +249,12 @@ const turnOf = (sessionId: string, progress: SessionProgress): string =>
 interface Told {
   kind: AttentionKind
   requestId: string | undefined
+  /** When it was sent. */
+  at?: number
 }
+
+/** Kinds that never wait for room: what needs an answer, and the notices about devices. */
+const urgent = (kind: AttentionKind): boolean => kind === 'permission'
 
 /** A device's activity of what waits, as the host keeps it. */
 interface Activity {
@@ -351,12 +388,17 @@ export class Notifier {
   /** Per device, when it last left the front; a turn started before then is not started by push. */
   private readonly awaySince = new Map<string, number>()
   private readonly timing: ProgressTiming
+  /** Huli: per device, when its last notices went, the oldest first; and the turns it started. */
+  private readonly sentAt = new Map<string, number[]>()
+  private readonly prompted = new Map<string, number>()
+  private readonly pacing: Pacing
   private readonly now: () => number
   private stopped = false
 
   constructor(private readonly options: NotifierOptions) {
     this.mergeMs = options.mergeMs ?? MERGE_MS
     this.timing = { ...PROGRESS_TIMING, ...options.progressTiming }
+    this.pacing = { ...PACING, ...options.pacing }
     this.now = options.now ?? Date.now
   }
 
@@ -366,6 +408,8 @@ export class Notifier {
     if (attention.kind === 'plan-limit' && !attention.window) return
     // A turn that ended in front of someone was seen there.
     if (attention.kind === 'turn-ended' && attention.inFront) return
+    // Huli: one notice per turn of the user's: a sub-session's or sub-agent's end reports to it.
+    if (attention.kind === 'turn-ended' && attention.subtask) return
     const subject = subjectOf(attention)
     const now = this.now()
     this.pruneStaleOpen(now)
@@ -381,6 +425,20 @@ export class Notifier {
     }
     for (const device of this.options.devices()) this.consider(device, subject, attention, now)
     if (attention.kind === 'permission') this.activitiesChanged()
+  }
+
+  /**
+   * Huli: the device sent a message to the session, which starts or steers its turn: a turn that
+   * ends soon after, while the app is still open, is not told.
+   */
+  promptedBy(deviceId: string, sessionId: string): void {
+    const key = `${deviceId}\n${sessionId}`
+    this.prompted.delete(key)
+    this.prompted.set(key, this.now())
+    for (const old of this.prompted.keys()) {
+      if (this.prompted.size <= MAX_PROMPTED) break
+      this.prompted.delete(old)
+    }
   }
 
   /** What waits for an answer now, by session; requests answered or withdrawn are gone from it. */
@@ -608,6 +666,10 @@ export class Notifier {
     this.progressStarted.delete(deviceId)
     this.spentTokens.delete(deviceId)
     this.awaySince.delete(deviceId)
+    this.sentAt.delete(deviceId)
+    for (const key of this.prompted.keys()) {
+      if (key.startsWith(`${deviceId}\n`)) this.prompted.delete(key)
+    }
   }
 
   stop(): void {
@@ -654,14 +716,18 @@ export class Notifier {
       if (choices.muted.includes(sessionId)) return
       if (attention.devices.includes(device.id)) return
       if (this.options.showing(device.id, sessionId)) return
+      if (this.quietTurn(device.id, sessionId, attention.kind)) return
     }
     const key = `${device.id}\n${subject}`
     const queued = this.queued.get(key)
     if (queued) clearTimeout(queued.timer)
-    const timer = setTimeout(() => {
-      this.queued.delete(key)
-      this.deliver(device.id, subject, attention, occurredAt)
-    }, this.mergeMs)
+    const timer = setTimeout(
+      () => {
+        this.queued.delete(key)
+        this.deliver(device.id, subject, attention, occurredAt)
+      },
+      Math.max(this.mergeMs, this.roomIn(device.id, subject, attention.kind)),
+    )
     timer.unref?.()
     this.queued.set(key, { attention, occurredAt, timer })
   }
@@ -679,12 +745,28 @@ export class Notifier {
       return
     }
     if (!this.applies(subject, attention)) return
+    // Huli: others that went meanwhile may have filled the device's window: it waits for room.
+    const wait = this.roomIn(deviceId, subject, attention.kind)
+    if (wait > 0) {
+      const key = `${deviceId}\n${subject}`
+      const timer = setTimeout(() => {
+        this.queued.delete(key)
+        this.deliver(deviceId, subject, attention, occurredAt)
+      }, wait)
+      timer.unref?.()
+      this.queued.set(key, { attention, occurredAt, timer })
+      return
+    }
     let told = this.told.get(deviceId)
     if (!told) {
       told = new Map()
       this.told.set(deviceId, told)
     }
-    told.set(subject, { kind: attention.kind, requestId: attention.requestId })
+    const now = this.now()
+    told.set(subject, { kind: attention.kind, requestId: attention.requestId, at: now })
+    const sent = (this.sentAt.get(deviceId) ?? []).filter((at) => now - at < this.pacing.windowMs)
+    sent.push(now)
+    this.sentAt.set(deviceId, sent)
     this.options.send({
       deviceId,
       subject,
@@ -694,6 +776,31 @@ export class Notifier {
       body: attention.body,
       occurredAt,
     })
+  }
+
+  /**
+   * Huli: how long a notice of `kind` about `subject` waits before the device may hear it: the
+   * rest of the subject's cooldown, or until the device's window has room. Requests never wait.
+   */
+  private roomIn(deviceId: string, subject: string, kind: AttentionKind): number {
+    if (urgent(kind)) return 0
+    const now = this.now()
+    const last = this.told.get(deviceId)?.get(subject)?.at
+    const cooldown = last === undefined ? 0 : last + this.pacing.cooldownMs - now
+    const sent = (this.sentAt.get(deviceId) ?? []).filter((at) => now - at < this.pacing.windowMs)
+    const full =
+      sent.length >= this.pacing.perWindow
+        ? sent[sent.length - this.pacing.perWindow]! + this.pacing.windowMs - now
+        : 0
+    return Math.max(0, cooldown, full)
+  }
+
+  /** Huli: a turn the device started lately ends while its app is open, where the user looks. */
+  private quietTurn(deviceId: string, sessionId: string, kind: AttentionKind): boolean {
+    if (kind !== 'turn-ended' && kind !== 'note') return false
+    const at = this.prompted.get(`${deviceId}\n${sessionId}`)
+    if (at === undefined || this.now() - at > this.pacing.quietTurnMs) return false
+    return this.options.foreground?.(deviceId) === true
   }
 
   /** Whether the attention still needs the user: its request waits, or its turn was not seen. */

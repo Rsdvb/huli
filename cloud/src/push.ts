@@ -141,8 +141,12 @@ export class PushGateway {
     this.perAddress = new Limiter(60_000, 300, this.now)
   }
 
-  private refuse(response: ServerResponse, reason: PushRefusal): void {
-    sendJson(response, this.options.origin.startsWith('https:'), STATUS[reason], { error: reason })
+  /** `apns`: Apple's reason for a refused push, which the host logs (BadDeviceToken, ...). */
+  private refuse(response: ServerResponse, reason: PushRefusal, apns?: string): void {
+    sendJson(response, this.options.origin.startsWith('https:'), STATUS[reason], {
+      error: reason,
+      ...(apns && /^[A-Za-z]{1,40}$/.test(apns) ? { apns } : {}),
+    })
   }
 
   /** Whether a signature was seen within the clock window; remembers it either way. */
@@ -226,6 +230,6 @@ export class PushGateway {
         `(${message.headers['apns-push-type']}, ${parsed.environment})`,
     )
     if (result.gone) store.dropPush(target, family.account)
-    this.refuse(response, result.gone ? 'unregistered' : 'apns')
+    this.refuse(response, result.gone ? 'unregistered' : 'apns', result.reason)
   }
 }

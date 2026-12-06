@@ -107,6 +107,9 @@ interface Entry {
   abort: AbortController
 }
 
+/** Huli: the tokens Apple refused that are remembered, so none of them is pushed to again. */
+const MAX_REFUSED = 256
+
 const activityEndKey = (type: 'activity' | 'progress', token: string): string =>
   `${type}-end:${token}`
 
@@ -138,6 +141,12 @@ export class PushSender {
   private readonly fetch: typeof fetch
   private signedOutLogged = false
   private stopped = false
+  /**
+   * Huli: tokens Apple said it no longer takes. A device that hands one over again (its app keeps
+   * the token it had, or reports an activity that ended) is pushed nothing on it, so a refused
+   * token costs one request, not one per change or per connection.
+   */
+  private readonly refused = new Set<string>()
   private readonly timers = new Set<NodeJS.Timeout>()
 
   constructor(private readonly options: PushSenderOptions) {
@@ -159,7 +168,7 @@ export class PushSender {
     }
     const device = this.options.device(job.deviceId)
     const token = device && tokenOf(device.push, job)
-    if (!device || !token) {
+    if (!device || !token || this.refused.has(token.token)) {
       notifyStartNotSent()
       return
     }
@@ -205,6 +214,20 @@ export class PushSender {
     })
     this.queues.set(job.deviceId, queue)
     void this.run(job.deviceId)
+  }
+
+  /** Huli: whether Apple refused the token, which is then pushed to no more. */
+  isRefused(token: string): boolean {
+    return this.refused.has(token)
+  }
+
+  private refuse(token: string): void {
+    this.refused.delete(token)
+    this.refused.add(token)
+    for (const old of this.refused) {
+      if (this.refused.size <= MAX_REFUSED) break
+      this.refused.delete(old)
+    }
   }
 
   /** Immediately cancels queued and in-flight entries matching `key` for a device. */
@@ -391,9 +414,15 @@ export class PushSender {
       return null
     }
     entry.uncertainDelivery = false
-    const refusal = await refusalOf(response)
+    const { refusal, apns } = await refusalOf(response)
     if (response.status === 410 || refusal === 'unregistered') {
-      this.options.log('info', `Apple no longer takes a push token of device ${deviceId}`)
+      // Which token and why, from a gateway that says Apple's reason: BadDeviceToken is a token of
+      // the other APNs environment, Unregistered one the app or the activity gave up.
+      this.options.log(
+        'info',
+        `Apple no longer takes the ${entry.token.kind} token (${entry.token.environment}) of device ${deviceId}${apns ? `: ${apns}` : ''}`,
+      )
+      this.refuse(entry.token.token)
       this.options.unregistered(deviceId, entry.token.kind, entry.token.token)
       return { retry: false }
     }
@@ -569,12 +598,21 @@ function tokenOf(push: DevicePush, job: PushJob): Entry['token'] | null {
   return { kind, token, environment }
 }
 
-async function refusalOf(response: Response): Promise<PushRefusal | null> {
+/** Apple's reasons a gateway may pass on, which the log names. */
+const APNS_REASON = /^[A-Za-z]{1,40}$/
+
+async function refusalOf(
+  response: Response,
+): Promise<{ refusal: PushRefusal | null; apns: string | null }> {
   try {
-    const { error } = (await response.json()) as { error?: unknown }
-    return typeof error === 'string' && REFUSALS.includes(error) ? (error as PushRefusal) : null
+    const { error, apns } = (await response.json()) as { error?: unknown; apns?: unknown }
+    return {
+      refusal:
+        typeof error === 'string' && REFUSALS.includes(error) ? (error as PushRefusal) : null,
+      apns: typeof apns === 'string' && APNS_REASON.test(apns) ? apns : null,
+    }
   } catch {
-    return null
+    return { refusal: null, apns: null }
   }
 }
 
