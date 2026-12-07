@@ -245,22 +245,27 @@ sudo sed -i '/^HULI_WEB_ORIGIN=/d;/^HULI_REGIONS_FILE=/d' /etc/huli-cloud.env &&
    sudo certbot certonly --webroot -w /var/www/acme --cert-name 132.145.200.0 \
      --ip-address 132.145.200.0 --preferred-profile shortlived --reuse-key \
      --deploy-hook 'systemctl reload nginx' --non-interactive --agree-tos
-   # 6 天的证书：提前 3 天续，一周续两次左右，不会碰到同名证书每周 5 张的上限
-   echo 'renew_before_expiry = 3 days' | sudo tee -a /etc/letsencrypt/renewal/132.145.200.0.conf
-   sudo certbot renew --cert-name 132.145.200.0 --dry-run
+   # 6 天的证书：提前 3 天续，一周续两次左右，不会碰到同名证书每周 5 张的上限。
+   # 这一行必须放在 [renewalparams] 之前：追加到文件末尾会落进 [[webroot_map]]，续期会失败。
+   sudo sed -i '0,/^\[renewalparams\]/s//renew_before_expiry = 3 days
    ```
 
-   `--reuse-key` 让续期一直用同一把私钥，下面第 4 步的指纹就不会变。
+[renewalparams]/' /etc/letsencrypt/renewal/132.145.200.0.conf
+sudo certbot renew --cert-name 132.145.200.0 --dry-run --no-random-sleep-on-renew
+
+````
+
+`--reuse-key` 让续期一直用同一把私钥，下面第 4 步的指纹就不会变。
 
 3. **再跑一次 `install.sh`**（重新部署一次，或在服务器上 `sudo bash install.sh <部署目录>`）：它看到 `/etc/letsencrypt/live/132.145.200.0/fullchain.pem` 就加 nginx 站点 `huli-address`（`listen 443 ssl default_server`，只转发 `/v1/hosts/` 和 `/v1/ping`，别的一律 404）。拨 IP 的客户端不发 SNI，所以这个站点必须是 443 的 default_server；如果别的站点已经占了 443 的 default_server，脚本会说「another site is port 443's default_server」并跳过，这时要先看 `grep -R default_server /etc/nginx/sites-enabled/` 决定把哪个让出来。
 4. **（可选，电脑端加钉证书）** 算出证书公钥的指纹：
 
-   ```bash
-   sudo openssl x509 -in /etc/letsencrypt/live/132.145.200.0/cert.pem -pubkey -noout |
-     openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | basenc --base64url | tr -d '='
-   ```
+```bash
+sudo openssl x509 -in /etc/letsencrypt/live/132.145.200.0/cert.pem -pubkey -noout |
+  openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | basenc --base64url | tr -d '='
+````
 
-   在本机 `cloud/deploy/regions.json` 的 `ash` 区域里加 `"ipPin": "<上面的 43 个字符>"`，`node tools/huli/region-list.mjs sign`，提交 `regions.signed.json` 再部署。电脑端从签名列表拿到它以后，拨 IP 时只认这把公钥（不管颁发者）；手机的 WebSocket 不能钉证书，照旧按系统信任链校验 IP 证书。旧客户端不认识 `ipPin`，直接忽略。指纹写错或换了私钥，电脑端拨 IP 会失败、自动退回按名字连，修好指纹重签即可。
+在本机 `cloud/deploy/regions.json` 的 `ash` 区域里加 `"ipPin": "<上面的 43 个字符>"`，`node tools/huli/region-list.mjs sign`，提交 `regions.signed.json` 再部署。电脑端从签名列表拿到它以后，拨 IP 时只认这把公钥（不管颁发者）；手机的 WebSocket 不能钉证书，照旧按系统信任链校验 IP 证书。旧客户端不认识 `ipPin`，直接忽略。指纹写错或换了私钥，电脑端拨 IP 会失败、自动退回按名字连，修好指纹重签即可。
 
 5. **检查**：本机 `curl -sS -o NUL -w "%{http_code}" https://132.145.200.0/v1/ping` 得到 `204`；`openssl s_client -connect 132.145.200.0:443 </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName` 里有 `IP Address:132.145.200.0`；`sudo tail /var/log/nginx/huli-address.log` 能看到手机、电脑的 `/v1/hosts/…` 升级请求（101）。电脑端的 `remote-host.log` 里，经 IP 接通的设备连接会写「relay (address)」。
 6. **防火墙 / OCI**：不用改，仍只用 443 和 80。
