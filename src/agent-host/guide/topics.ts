@@ -227,7 +227,7 @@ After you took a session over from another agent, \`read_session_history\` also 
 
 ## Limits
 
-- Maximum dispatch depth is 1: a session started by another session cannot start further sessions (preventing cross-host loops).
+- Maximum dispatch depth is 1: a session started by another session cannot start further sessions (preventing cross-host loops), and its list has no \`start_session\`. If you are such a sub-session and the user asks for a new session, tell them this reason plainly, never that the tool is unavailable or broken: the user can make you independent from your session's menu (Make independent; 单独拉出来 in Chinese), which gives you \`start_session\` from your next turn, or your parent session can start it, as your reply reaches it when your turn ends.
 - At most ${DEFAULT_UNARCHIVED_CHILD_LIMIT} unarchived child sessions may stay open per parent session. When this cap is reached, \`start_session\` refuses and returns summaries of the current idle child sessions (ID, title, agent, and context usage) so you can reuse one with \`send_message\` or archive finished ones with \`archive_session\` before starting a new session.
 - By default, at most ${DEFAULT_STARTED_LIMITS.working} of the sessions you started work at once, and you start at most ${DEFAULT_STARTED_LIMITS.daily} in a local day (local + remote combined); the user can change both in Settings.
 - By default, after ${DEFAULT_STARTED_LIMITS.reports} reports since the user last wrote in your session, further reports no longer reach you.

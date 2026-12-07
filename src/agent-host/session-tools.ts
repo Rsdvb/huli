@@ -89,6 +89,16 @@ const HISTORY_DEFAULT = 5
 /** One turn, and one page, of the history tool at most; its offset reads the rest of a turn. */
 export const HISTORY_TURN_BYTES = 24 * 1024
 const HISTORY_PAGE_BYTES = 64 * 1024
+/**
+ * Huli: why a started session may not start one, worded for the user it should tell, with the
+ * ways out, so no agent reports the tool as broken or unavailable.
+ */
+export const SUB_SESSION_START_REFUSAL =
+  'You are a sub-session another session started, and a started session cannot start sessions ' +
+  '(max depth is 1). Tell the user exactly this, not that a tool is unavailable: they can make ' +
+  "you independent from your session's menu (Make independent; in Chinese 单独拉出来), after " +
+  'which you can start sessions, or ask your parent session to start it; your reply reaches the ' +
+  'parent when your turn ends.'
 /** Caps idle child summaries returned when hitting the unarchived child limit. */
 const MAX_IDLE_CHILD_SUMMARIES = 20
 
@@ -2811,10 +2821,7 @@ export class SessionTools {
         )
       }
     } else if (callerInfo.startedBy !== null) {
-      throw new SessionToolError(
-        'not_allowed',
-        'A session started by another session cannot start sessions (max depth is 1). Only a top-level user session can.',
-      )
+      throw new SessionToolError('not_allowed', SUB_SESSION_START_REFUSAL)
     }
 
     // Enforce concurrency, daily, and per-parent unarchived child limits.
