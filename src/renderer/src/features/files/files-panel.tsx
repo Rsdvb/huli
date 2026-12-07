@@ -265,10 +265,16 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
     return () => observer.disconnect()
   }, [])
 
-  const railOpen = wide ? (railPref ?? !hasOpenFiles) : drawerOpen
+  // Huli: a narrow pane with no file open shows the list in its whole width, rather than an empty
+  // stage with the list folded into a drawer, until the user folds it away.
+  const listOnly = !wide && !hasOpenFiles && railPref !== false
+  const railOpen = wide ? (railPref ?? !hasOpenFiles) : drawerOpen || listOnly
 
   const toggleRail = () => {
-    if (wide) {
+    if (listOnly) {
+      setRailPref(false)
+      saveColumn(columnKey, { railOpen: false })
+    } else if (wide) {
       const next = !railOpen
       setRailPref(next)
       saveColumn(columnKey, { railOpen: next })
@@ -468,8 +474,14 @@ function FilesWorkspace({ projectPath, panel }: FilesPanelProps) {
             </ResizablePanelGroup>
           ) : (
             <>
-              {stage}
-              {drawerOpen && (
+              {listOnly ? (
+                <aside className="kp-rail flex-1" aria-label={t('panel.title')}>
+                  {rail}
+                </aside>
+              ) : (
+                stage
+              )}
+              {drawerOpen && !listOnly && (
                 <aside
                   className="kp-rail kp-rail--drawer"
                   aria-label={t('panel.title')}
