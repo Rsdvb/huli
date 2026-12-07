@@ -29,6 +29,7 @@
     "openProject": "Open project",
     "settings": "Settings",
     "toggleSidebar": "Toggle sidebar",
+    "toggleSidePanel": "Show or hide the side panel",
     "back": "Back",
     "forward": "Forward",
     "history": "Show all history",
@@ -134,7 +135,7 @@
       "board": "Board",
       "sideChat": "Side chat",
       "requests": "Requests",
-      "computer": "Computer",
+      "computer": "Computer use",
       "artifact": "Artifact",
       "plugins": "Plugins",
       "artifacts": "Artifacts",
@@ -142,17 +143,7 @@
       "botMemory": "Memory",
       "botWorkspace": "Workspace",
       "open": "Opened",
-      "live": "In use",
-      "off": {
-        "terminal": "Off on this computer",
-        "firstMessage": "After the first message",
-        "webBrowser": "Desktop app only",
-        "webComputer": "Desktop app only",
-        "noDevices": "Needs Xcode or Android SDK",
-        "otherHost": "This computer's projects only",
-        "noRequests": "Not given by this agent",
-        "computer": "While an agent uses it"
-      }
+      "live": "In use"
     },
     "reference": "Reference in conversation",
     "keep": "Keep",

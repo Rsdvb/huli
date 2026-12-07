@@ -10,7 +10,9 @@ import {
   DropdownMenuContent,
   DropdownMenuTrigger,
 } from '@renderer/components/ui/dropdown-menu'
+import { Kbd } from '@renderer/components/ui/kbd'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { useShortcutLabel } from '@renderer/lib/shortcut-keys'
 import { summaryParts } from '@renderer/features/board/board-model'
 import { useBoardActivity, useBoardNews } from '@renderer/features/board/use-board-activity'
 import { usePane } from '@renderer/features/split/pane-context'
@@ -228,12 +230,14 @@ export function ClosePaneButton() {
 /** 顶栏 28px 图标按钮，悬停展示提示。 */
 function BarButton({
   label,
+  shortcut,
   notices,
   pressed,
   onClick,
   children,
 }: {
   label: string
+  shortcut?: string
   notices?: readonly string[]
   pressed?: boolean
   onClick: () => void
@@ -256,7 +260,10 @@ function BarButton({
         {children}
       </TooltipTrigger>
       <TooltipContent className={cn(hasNotices && 'flex-col items-start gap-0.5')}>
-        <span>{label}</span>
+        <span>
+          {label}
+          {shortcut && <Kbd className="ml-1.5">{shortcut}</Kbd>}
+        </span>
         {notices?.map((notice) => (
           <span key={notice} className="opacity-60">
             {notice}
@@ -288,6 +295,7 @@ export function SidePanelButton({
   const pageNews = useBrowserStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const deviceNews = useDevicesStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const chatNews = useSideChatNews(sessionId)
+  const shortcut = useShortcutLabel('toggleSidePanel')
   if (shown) return null
   const hiddenDot = hiddenTools.some((tool) => tool.dot === 'needs')
     ? 'needs'
@@ -313,6 +321,7 @@ export function SidePanelButton({
   return (
     <BarButton
       label={t('common:pane.open')}
+      shortcut={shortcut}
       notices={notices}
       onClick={() => {
         if (context && !context.focused) focusPane(context.paneId)

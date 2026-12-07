@@ -110,18 +110,6 @@ const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
 const LISTED_ARTIFACTS = 6
 const NO_ARTIFACTS: BoardArtifact[] = []
 
-const OFF_TEXT = {
-  terminal: 'surfaces.list.off.terminal',
-  firstMessage: 'surfaces.list.off.firstMessage',
-  webBrowser: 'surfaces.list.off.webBrowser',
-  webComputer: 'surfaces.list.off.webComputer',
-  noDevices: 'surfaces.list.off.noDevices',
-  otherHost: 'surfaces.list.off.otherHost',
-  noRequests: 'surfaces.list.off.noRequests',
-  computer: 'surfaces.list.off.computer',
-} as const
-type OffReason = keyof typeof OFF_TEXT
-
 export interface SurfaceRow {
   id: SurfaceRowId
   icon: IconSvgElement
@@ -133,13 +121,14 @@ export interface SurfaceRow {
   group: 0 | 1
   /** A one-per-session tab the row already holds, which picking the row selects. */
   open: boolean
-  /** Why the row does not apply now; it is dimmed and cannot be picked. */
-  off: string | null
   /** An agent uses it at this moment. */
   live: boolean
 }
 
-/** What the side panel can show here, and what it cannot yet and why. */
+/**
+ * What the side panel can show here. A kind that does not apply now, such as a mobile device
+ * without Xcode or the Android SDK, or the computer while no agent uses it, is left out.
+ */
 export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[] {
   const { t } = useTranslation('shell')
   const sessionId = panelSession(panel)
@@ -168,35 +157,26 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
   // Bot 主对话禁用悬浮看板，因此在侧边面板列表里始终允许作为标签打开。
   const boardFloating = useViewStore((s) => !bot && isBoardFloatingNow(s, panel, phone))
 
-  const reasons: Record<SurfaceRowId, OffReason | null> = {
-    terminal: terminal ? null : 'terminal',
-    browser: isWeb ? 'webBrowser' : sessionId ? null : 'firstMessage',
-    devices: !sessionId
-      ? 'firstMessage'
-      : remote
-        ? 'otherHost'
-        : noDevices && !held
-          ? 'noDevices'
-          : null,
-    files: null,
-    git: null,
-    board: sessionId ? null : 'firstMessage',
-    artifacts: null,
-    sideChat: sessionId ? null : 'firstMessage',
-    requests: !sessionId
-      ? 'firstMessage'
-      : readsModelRequests(summary?.agentId)
-        ? null
-        : 'noRequests',
-    computer: computer ? null : isWeb ? 'webComputer' : 'computer',
-    botTasks: null,
-    botMemory: null,
-    botWorkspace: null,
+  const applies: Record<SurfaceRowId, boolean> = {
+    terminal,
+    browser: !isWeb && !!sessionId,
+    devices: !!sessionId && !remote && !(noDevices && !held),
+    files: true,
+    git: true,
+    board: !!sessionId,
+    artifacts: true,
+    sideChat: !!sessionId,
+    requests: !!sessionId && readsModelRequests(summary?.agentId),
+    computer,
+    botTasks: true,
+    botMemory: true,
+    botWorkspace: true,
   }
   const isBotTab = (id: SurfaceRowId) =>
     id === 'botTasks' || id === 'botMemory' || id === 'botWorkspace'
   return ROWS.filter(
     (row) =>
+      applies[row.id] &&
       // Bot 专属三标签仅在 Bot 主对话面板显示；且在 Bot 面板下用工作区替代重复的 files 行。
       (bot ? row.id !== 'files' : !isBotTab(row.id)) &&
       (!subagent || (row.id !== 'board' && row.id !== 'sideChat')) &&
@@ -212,7 +192,6 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
     icon: SURFACE_ICON[row.id],
     label: t(`surfaces.list.${row.id}`),
     shortcut: row.id === 'sideChat' ? formatShortcut(sideChatKeys) : null,
-    off: reasons[row.id] ? t(OFF_TEXT[reasons[row.id]!]) : null,
     live: row.id === 'computer' && computer,
     open: !!tabs?.some((tab) => tab === row.id),
   }))

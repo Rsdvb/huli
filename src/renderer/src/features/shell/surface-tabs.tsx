@@ -1,4 +1,6 @@
 import {
+  isValidElement,
+  memo,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -101,6 +103,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { runningFor } from '@renderer/lib/format'
 import { cn } from '@renderer/lib/utils'
+import { useShortcutLabel } from '@renderer/lib/shortcut-keys'
 import { agentName } from '@renderer/stores/agents'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -188,7 +191,7 @@ import {
   useSurfaceRows,
   type SurfaceRowId,
 } from './surface-rows'
-import { PaneBody, PaneEmpty, PaneIcon, PaneSpinner, PanelButton } from './panel-button'
+import { PaneBody, PaneIcon, PaneSpinner, PanelButton } from './panel-button'
 import { revealTab, useStripScroll } from './strip-scroll'
 import { TabMark } from './tab-mark'
 import { CornerControlsSpace } from './top-bar'
@@ -1228,6 +1231,32 @@ export function SurfaceTabs({
     if (item && event.nativeEvent?.type.startsWith('pointer')) selectSurface(panel, item)
   }
 
+  // The tabs' handlers read the row as it is when they run, so a tab that did not change keeps its
+  // render from before.
+  const live = useRef({ items, requestClose, closeMany })
+  useLayoutEffect(() => {
+    live.current = { items, requestClose, closeMany }
+  })
+  const closeByKey = useCallback((key: string) => {
+    const item = live.current.items.find((other) => other.key === key)
+    if (item) live.current.requestClose(item)
+  }, [])
+  const closeOthersOf = useCallback((key: string) => {
+    const { items: now, closeMany: many } = live.current
+    const item = now.find((other) => other.key === key)
+    if (item)
+      many(
+        now.filter((other) => other.key !== key),
+        item,
+      )
+  }, [])
+  const closeRightOf = useCallback((key: string) => {
+    const { items: now, closeMany: many } = live.current
+    const index = now.findIndex((other) => other.key === key)
+    if (index >= 0) many(now.slice(index + 1), now[index]!)
+  }, [])
+
+  const sidePanelKeys = useShortcutLabel('toggleSidePanel')
   const asked = closing[0] ?? null
   return (
     <div className={cn('kp-head kp-head--tabs app-region-drag', cornered && 'kp-head--cornered')}>
@@ -1256,21 +1285,17 @@ export function SurfaceTabs({
                   readOnly={readOnly}
                   tip={tip}
                   onSelect={() => selectSurface(panel, item)}
-                  onClose={() => requestClose(item)}
+                  onClose={() => closeByKey(item.key)}
                   onCloseOthers={
                     items.some(
                       (other) => other.key !== item.key && !(readOnly && isSurfaceKind(other.kind)),
                     )
-                      ? () =>
-                          closeMany(
-                            items.filter((other) => other.key !== item.key),
-                            item,
-                          )
+                      ? () => closeOthersOf(item.key)
                       : null
                   }
                   onCloseRight={
                     items.slice(index + 1).some((other) => !(readOnly && isSurfaceKind(other.kind)))
-                      ? () => closeMany(items.slice(index + 1), item)
+                      ? () => closeRightOf(item.key)
                       : null
                   }
                   onCloseAllTerminals={
@@ -1384,6 +1409,7 @@ export function SurfaceTabs({
         )}
         <PanelButton
           label={t('common:pane.collapse')}
+          shortcut={sidePanelKeys}
           pressed
           className="kp-head__toggle"
           onClick={() => closeSidePanel(panel)}
@@ -1414,25 +1440,61 @@ export function SurfaceTabs({
   )
 }
 
+/** Whether two renders of a tab's icon draw the same: one element type with the same props. */
+function sameIcon(a: ReactNode, b: ReactNode): boolean {
+  if (a === b) return true
+  if (!isValidElement(a) || !isValidElement(b) || a.type !== b.type || a.key !== b.key) return false
+  const pa = a.props as Record<string, unknown>
+  const pb = b.props as Record<string, unknown>
+  const keys = Object.keys(pa)
+  return keys.length === Object.keys(pb).length && keys.every((key) => pa[key] === pb[key])
+}
+
+function sameItem(a: SurfaceItem, b: SurfaceItem): boolean {
+  return (
+    a === b ||
+    (a.key === b.key &&
+      a.kind === b.kind &&
+      a.id === b.id &&
+      a.name === b.name &&
+      a.note === b.note &&
+      a.preview === b.preview &&
+      a.doc === b.doc &&
+      a.detail === b.detail &&
+      a.selected === b.selected &&
+      a.control === b.control &&
+      a.dot?.tone === b.dot?.tone &&
+      a.dot?.label === b.dot?.label &&
+      a.code === b.code &&
+      a.needs === b.needs &&
+      a.dim === b.dim &&
+      a.terminal === b.terminal &&
+      a.agent === b.agent &&
+      a.shared === b.shared &&
+      sameIcon(a.icon, b.icon))
+  )
+}
+
 /**
- * One tab: its kind's icon on the left, the name, a status mark or exit code, a hover-revealed
- * close button on the right, and who uses it drawn on the whole tab. A terminal's is renamed in
- * place.
+ * A tab renders again only when what it shows changes. Its handlers look the tab up in the row
+ * when they run, so only whether each one is offered counts.
  */
-function SurfaceTab({
-  panel,
-  projectPath,
-  item,
-  index,
-  tip,
-  readOnly,
-  onSelect,
-  onClose,
-  onCloseOthers,
-  onCloseRight,
-  onCloseAllTerminals,
-  onMoveTerminalToBottom,
-}: {
+function sameTab(a: SurfaceTabProps, b: SurfaceTabProps): boolean {
+  return (
+    a.panel === b.panel &&
+    a.projectPath === b.projectPath &&
+    a.index === b.index &&
+    a.tip === b.tip &&
+    a.readOnly === b.readOnly &&
+    !a.onCloseOthers === !b.onCloseOthers &&
+    !a.onCloseRight === !b.onCloseRight &&
+    !a.onCloseAllTerminals === !b.onCloseAllTerminals &&
+    !a.onMoveTerminalToBottom === !b.onMoveTerminalToBottom &&
+    sameItem(a.item, b.item)
+  )
+}
+
+interface SurfaceTabProps {
   panel: string
   projectPath: string
   item: SurfaceItem
@@ -1449,7 +1511,27 @@ function SurfaceTab({
   onCloseAllTerminals: (() => void) | null
   /** Present on terminal tabs on non-phone viewports to move terminals to the bottom dock. */
   onMoveTerminalToBottom: (() => void) | null
-}) {
+}
+
+/**
+ * One tab: its kind's icon on the left, the name, a status mark or exit code, a hover-revealed
+ * close button on the right, and who uses it drawn on the whole tab. A terminal's is renamed in
+ * place.
+ */
+const SurfaceTab = memo(function SurfaceTab({
+  panel,
+  projectPath,
+  item,
+  index,
+  tip,
+  readOnly,
+  onSelect,
+  onClose,
+  onCloseOthers,
+  onCloseRight,
+  onCloseAllTerminals,
+  onMoveTerminalToBottom,
+}: SurfaceTabProps) {
   const { t } = useTranslation(['terminal', 'browser', 'devices', 'common', 'shell'])
   const [editing, setEditing] = useState(false)
   const button = useRef<HTMLButtonElement | null>(null)
@@ -1685,7 +1767,7 @@ function SurfaceTab({
       </ContextMenuContent>
     </ContextMenu>
   )
-}
+}, sameTab)
 
 /** A terminal tab's label as a text field over the tab. Enter or a blur accepts; Esc cancels. */
 function TabNameInput({
@@ -1748,7 +1830,7 @@ function SurfaceMenu({
   const panes = usePluginPaneChoices(panel, projectPath)
   const open = useDevicesStore((s) => devicesOf(s.devices, sessionId).length)
   const full = open >= SESSION_DEVICE_LIMIT
-  const devicesOn = rows.some((row) => row.id === 'devices' && !row.off)
+  const devicesOn = rows.some((row) => row.id === 'devices')
   // 菜单打开并展示移动设备入口时按需开启设备轮询，菜单关闭即停止。
   useDevicePolling(devicesOn)
   return (
@@ -2084,21 +2166,19 @@ function EndTerminal({
   )
 }
 
-/** The side panel's list in the panel itself, while its row has no tab selected. */
+/**
+ * The side panel's list in the panel itself, while its row has no tab selected: a short list at
+ * the top of the panel rather than a card in its middle.
+ */
 export function SurfacesPane({ panel, projectPath }: { panel: string; projectPath: string }) {
   const { t } = useTranslation(['shell'])
   return (
     <PaneBody>
-      <div className="kp-body">
-        <PaneEmpty
-          icon={<PaneIcon icon={SidebarRightIcon} size={20} />}
-          title={t('shell:surfaces.empty.title')}
-          text={t('shell:surfaces.empty.text')}
-        >
-          <div className="mt-4">
-            <SurfaceList panel={panel} projectPath={projectPath} />
-          </div>
-        </PaneEmpty>
+      <div className="kp-body overflow-y-auto px-3 pt-3 pb-4">
+        <p className="px-2.25 pb-1.5 text-hint text-(--text-tertiary)">
+          {t('shell:surfaces.empty.text')}
+        </p>
+        <SurfaceList panel={panel} projectPath={projectPath} flat />
       </div>
     </PaneBody>
   )

@@ -1,5 +1,7 @@
 import {
+  Activity,
   lazy,
+  memo,
   Suspense,
   useCallback,
   useEffect,
@@ -10,12 +12,12 @@ import {
   type ReactNode,
 } from 'react'
 import {
-  useDefaultLayout,
   useGroupRef,
   usePanelRef,
   type Layout,
   type LayoutChangedMeta,
 } from 'react-resizable-panels'
+import { useShallow } from 'zustand/react/shallow'
 import { useEntry } from '@renderer/lib/features'
 import { onAppEvent } from '@renderer/app/events'
 import {
@@ -33,6 +35,7 @@ import { layoutStorage } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { notePanel } from '@renderer/stores/files'
 import { useProjectsStore } from '@renderer/stores/projects'
+import { kindOfKey } from '@renderer/stores/surface-tabs'
 import {
   PreviewFloatingChatContext,
   resolvePreviewChatSession,
@@ -101,7 +104,70 @@ const BrowserPane = lazy(() =>
 // The content and the panel share one minimum width.
 const MIN_WIDTH = 360
 // The panel keeps one width whatever tab it shows.
-const PANEL = { id: 'side-panel', defaultSize: '480px', minSize: MIN_WIDTH } as const
+const PANEL = { id: 'side-panel', defaultSize: '440px', minSize: MIN_WIDTH } as const
+// The width the user last dragged the panel to, in pixels, for every session and window size.
+const WIDTH_KEY = 'side-panel:width'
+
+function savedWidth(): number | null {
+  const width = Number(layoutStorage.getItem(WIDTH_KEY))
+  return Number.isFinite(width) && width >= MIN_WIDTH ? Math.round(width) : null
+}
+
+// How many panes a panel keeps mounted while another tab shows, the shown one included. Switching
+// back to one of them shows its page as it was instead of building it again.
+const KEPT_PANES = 6
+const NO_SLOTS: string[] = []
+
+/** The slot a pane renders in: one per kind, and one per artifact. */
+function paneSlot(pane: SidePane | undefined, artifactId: string | undefined): string | null {
+  if (!pane || pane === 'surfaces') return null
+  if (pane === 'file') return 'files'
+  if (pane === 'artifact') return artifactId ? `artifact:${artifactId}` : null
+  return pane
+}
+
+/** The slots the panel's row still has a tab for. */
+function openSlots(s: ReturnType<typeof useViewStore.getState>, panel: string): string[] {
+  const slots = new Set<string>()
+  for (const tab of s.sideTabs[panel] ?? []) slots.add(tab)
+  for (const key of s.sideOrder[panel] ?? []) {
+    const kind = kindOfKey(key)
+    if (kind === 'terminal' || kind === 'browser' || kind === 'devices') slots.add(kind)
+  }
+  for (const doc of s.sideDocs[panel] ?? []) {
+    slots.add(
+      doc.kind === 'artifact' ? `artifact:${doc.id}` : doc.kind === 'file' ? 'files' : doc.kind,
+    )
+  }
+  return [...slots].sort()
+}
+
+/**
+ * The panes the panel keeps mounted, the shown one first: the ones shown last whose tab is still
+ * in the row. The others stay hidden in an Activity, which keeps their page and state and runs
+ * their effects again when they show, as a mount would.
+ */
+function useKeptSlots(panel: string | null, slot: string | null): string[] {
+  const open = useViewStore(useShallow((s) => (panel ? openSlots(s, panel) : NO_SLOTS)))
+  const [kept, setKept] = useState<{ panel: string | null; slots: string[] }>(() => ({
+    panel,
+    slots: slot ? [slot] : [],
+  }))
+  // A closed panel lets its panes go, so opening it again builds only the one it shows.
+  const before = kept.panel === panel && slot ? kept.slots : NO_SLOTS
+  const ordered = slot ? [slot, ...before.filter((other) => other !== slot)] : before
+  const slots = ordered
+    .filter((other) => other === slot || open.includes(other))
+    .slice(0, KEPT_PANES)
+  if (
+    kept.panel !== panel ||
+    slots.length !== kept.slots.length ||
+    slots.some((other, index) => other !== kept.slots[index])
+  ) {
+    setKept({ panel, slots })
+  }
+  return slots
+}
 // An artifact opens the panel at the width tier its kind reads at: the middle one for a canvas, a
 // deck or a web page, whose page list, slides and laid-out pages want the room; a document reads
 // narrow. Only while the content beside it keeps room to read.
@@ -274,24 +340,26 @@ export function SidePanelArea({
   const renderProjectPath = heldProjectPath
   const doc = useViewStore((s) => shownDoc(s, renderPanel))
   const artifactId = doc?.kind === 'artifact' ? doc.id : undefined
+  const shownSlot = paneSlot(held, artifactId)
+  const kept = useKeptSlots(renderPanel, shownSlot)
   const [areaWidth, setAreaWidth] = useState(0)
   const artifactWidth = useArtifactsStore((s) => {
     const shown = artifactId ? s.list?.find((a) => a.id === artifactId) : undefined
     return shown ? ARTIFACT_PANEL[artifactKind(shown)] : null
   })
   const fits = artifactWidth !== null && areaWidth - artifactWidth >= CONTENT_ROOM
-  const openSize = fits ? `${artifactWidth}px` : PANEL.defaultSize
+  // The remembered width, kept clear of the content's room in a window too small for it.
+  const remembered = savedWidth()
+  const roomy =
+    remembered === null || areaWidth === 0
+      ? remembered
+      : Math.max(MIN_WIDTH, Math.min(remembered, areaWidth - CONTENT_ROOM))
+  const openSize = fits ? `${artifactWidth}px` : roomy !== null ? `${roomy}px` : PANEL.defaultSize
   // Taken once as the panel opens; what it shows next keeps the width it has.
   const [opensAt, setOpensAt] = useState({ open: !!held, size: openSize })
   if (opensAt.open !== !!held) {
     setOpensAt({ open: !!held, size: held ? openSize : opensAt.size })
   }
-  const layout = useDefaultLayout({
-    id: 'side-panel',
-    panelIds: held ? ['content', PANEL.id] : ['content'],
-    storage: layoutStorage,
-    onlySaveAfterUserInteractions: true,
-  })
   const groupRef = useGroupRef()
   const areaRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -372,7 +440,10 @@ export function SidePanelArea({
   const onLayoutChanged = (next: Layout, meta: LayoutChangedMeta) => {
     if (!contentRef.current?.isCollapsed()) {
       settled.current = next
-      layout.onLayoutChanged(next, meta)
+      const width = paneRef.current?.getSize().inPixels
+      if (meta.isUserInteraction && width && width >= MIN_WIDTH) {
+        layoutStorage.setItem(WIDTH_KEY, String(Math.round(width)))
+      }
       return
     }
     if (meta.isUserInteraction) {
@@ -510,7 +581,6 @@ export function SidePanelArea({
       orientation="horizontal"
       groupRef={groupRef}
       elementRef={areaRef}
-      defaultLayout={layout.defaultLayout}
       onLayoutChanged={onLayoutChanged}
       className="kettu-pane-area relative"
       data-glide={glide ?? undefined}
@@ -588,53 +658,18 @@ export function SidePanelArea({
                       projectPath={renderProjectPath}
                       maximized={maximized}
                     />
-                    {held === 'terminal' ? (
-                      <TerminalPanel projectPath={renderProjectPath} panel={renderPanel} />
-                    ) : (
-                      <Suspense fallback={<div className="min-h-0 flex-1" />}>
-                        {held === 'files' || held === 'file' ? (
-                          <FilesPanel projectPath={renderProjectPath} panel={renderPanel} />
-                        ) : held === 'diff' ? (
-                          <DocPane projectPath={renderProjectPath} panel={renderPanel} />
-                        ) : held === 'git' ? (
-                          <GitPane panel={renderPanel} projectPath={renderProjectPath} />
-                        ) : held === 'gitGraph' ? (
-                          <BranchGraphPane panel={renderPanel} projectPath={renderProjectPath} />
-                        ) : held === 'browser' ? (
-                          <BrowserPane panel={renderPanel} maximized={maximized} />
-                        ) : held === 'devices' ? (
-                          <DevicesPane panel={renderPanel} />
-                        ) : held === 'surfaces' ? (
-                          <SurfacesPane panel={renderPanel} projectPath={renderProjectPath} />
-                        ) : held === 'computer' ? (
-                          <ComputerPane panel={renderPanel} />
-                        ) : held === 'requests' ? (
-                          <RequestsPane key={renderPanel} panel={renderPanel} />
-                        ) : held === 'board' ? (
-                          <BoardPane sessionId={renderPanel} />
-                        ) : held === 'sideChat' ? (
-                          <SideChatPane key={renderPanel} sessionId={renderPanel} />
-                        ) : held === 'artifacts' ? (
-                          <ArtifactsListPane panel={renderPanel} projectPath={renderProjectPath} />
-                        ) : held === 'botTasks' ||
-                          held === 'botMemory' ||
-                          held === 'botWorkspace' ? (
-                          <BotSidePane kind={held} panel={renderPanel} />
-                        ) : held === 'plugin' ? (
-                          <PluginPane panel={renderPanel} projectPath={renderProjectPath} />
-                        ) : (
-                          artifactId && (
-                            <ArtifactViewer
-                              key={artifactId}
-                              where="panel"
-                              projectPath={renderProjectPath}
-                              panel={renderPanel}
-                              id={artifactId}
-                              maximized={maximized}
-                            />
-                          )
-                        )}
-                      </Suspense>
+                    {kept.map((slot) => (
+                      <Activity key={slot} mode={slot === shownSlot ? 'visible' : 'hidden'}>
+                        <SidePaneContent
+                          slot={slot}
+                          panel={renderPanel}
+                          projectPath={renderProjectPath}
+                          maximized={maximized}
+                        />
+                      </Activity>
+                    ))}
+                    {held === 'surfaces' && (
+                      <SurfacesPane panel={renderPanel} projectPath={renderProjectPath} />
                     )}
                     {floatingChatActive && floatingChatSessionId && (
                       <Suspense fallback={null}>
@@ -655,3 +690,58 @@ export function SidePanelArea({
     </ResizablePanelGroup>
   )
 }
+
+/** One kept pane of the side panel, by its slot; a hidden one renders again only once it shows. */
+const SidePaneContent = memo(function SidePaneContent({
+  slot,
+  panel,
+  projectPath,
+  maximized,
+}: {
+  slot: string
+  panel: string
+  projectPath: string
+  maximized: boolean
+}) {
+  if (slot === 'terminal') return <TerminalPanel projectPath={projectPath} panel={panel} />
+  return (
+    <Suspense fallback={<div className="min-h-0 flex-1" />}>
+      {slot === 'files' ? (
+        <FilesPanel projectPath={projectPath} panel={panel} />
+      ) : slot === 'diff' ? (
+        <DocPane projectPath={projectPath} panel={panel} />
+      ) : slot === 'git' ? (
+        <GitPane panel={panel} projectPath={projectPath} />
+      ) : slot === 'gitGraph' ? (
+        <BranchGraphPane panel={panel} projectPath={projectPath} />
+      ) : slot === 'browser' ? (
+        <BrowserPane panel={panel} maximized={maximized} />
+      ) : slot === 'devices' ? (
+        <DevicesPane panel={panel} />
+      ) : slot === 'computer' ? (
+        <ComputerPane panel={panel} />
+      ) : slot === 'requests' ? (
+        <RequestsPane key={panel} panel={panel} />
+      ) : slot === 'board' ? (
+        <BoardPane sessionId={panel} />
+      ) : slot === 'sideChat' ? (
+        <SideChatPane key={panel} sessionId={panel} />
+      ) : slot === 'artifacts' ? (
+        <ArtifactsListPane panel={panel} projectPath={projectPath} />
+      ) : slot === 'botTasks' || slot === 'botMemory' || slot === 'botWorkspace' ? (
+        <BotSidePane kind={slot} panel={panel} />
+      ) : slot === 'plugin' ? (
+        <PluginPane panel={panel} projectPath={projectPath} />
+      ) : slot.startsWith('artifact:') ? (
+        <ArtifactViewer
+          key={slot}
+          where="panel"
+          projectPath={projectPath}
+          panel={panel}
+          id={slot.slice('artifact:'.length)}
+          maximized={maximized}
+        />
+      ) : null}
+    </Suspense>
+  )
+})

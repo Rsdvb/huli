@@ -149,6 +149,8 @@ export interface SettingsFile {
   agentRegistrationVersion?: 1
   /** Set once direct connections were turned on for a host that already had remote access on. */
   remoteDirectVersion?: 1
+  /** Huli: set once closing the side panel's last tab was turned on, the new default. */
+  sidePanelCloseVersion?: 1
   initialSetup: InitialSetup
   general: {
     language: LanguageSetting
@@ -673,6 +675,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   version: 1,
   agentRegistrationVersion: 1,
   remoteDirectVersion: 1,
+  sidePanelCloseVersion: 1,
   initialSetup: { done: false },
   general: {
     language: 'system',
@@ -733,7 +736,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     reduceMotion: 'system',
     zoom: 1.1,
     sidebarHover: true,
-    closeSidePanelWithLastTab: false,
+    closeSidePanelWithLastTab: true,
     sidebarQuickAllow: true,
     sidebarOrder: [...SIDEBAR_PAGES],
     sidebarHidden: [],

@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useState, type RefObject } from 'react'
+import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
 
 /** Visual density tiers for the session top bar as horizontal room shrinks. */
 export type HeaderTier = 'wide' | 'mid' | 'narrow' | 'xs'
@@ -205,6 +205,10 @@ export function useSessionHeaderLayout(
   },
 ): SessionHeaderLayout {
   const [contentWidth, setContentWidth] = useState<number | null>(null)
+  // A width that lays the bar out as the kept one does is not kept, so dragging a divider beside
+  // the session does not render the bar again for every pixel.
+  const inputs = useRef({ hasCrumb, hasRoundBadge, chips })
+  const remeasure = useRef<() => void>(() => {})
 
   useLayoutEffect(() => {
     const group = groupRef.current
@@ -223,8 +227,16 @@ export function useSessionHeaderLayout(
         0,
         Math.floor(bar.clientWidth - padLeft - padRight - cornerSpace - toolsWidth - chromeGap),
       )
-      setContentWidth((prev) => (prev === next ? prev : next))
+      setContentWidth((prev) => {
+        if (prev === next) return prev
+        if (prev === null) return next
+        const same =
+          layoutKey(computeSessionHeaderLayout({ contentWidth: prev, ...inputs.current })) ===
+          layoutKey(computeSessionHeaderLayout({ contentWidth: next, ...inputs.current }))
+        return same ? prev : next
+      })
     }
+    remeasure.current = measure
 
     measure()
     if (typeof ResizeObserver === 'undefined') return
@@ -234,6 +246,12 @@ export function useSessionHeaderLayout(
     if (tools) observer.observe(tools)
     return () => observer.disconnect()
   }, [groupRef])
+
+  // New chips are laid out against the bar's width as it is now.
+  useLayoutEffect(() => {
+    inputs.current = { hasCrumb, hasRoundBadge, chips }
+    remeasure.current()
+  }, [hasCrumb, hasRoundBadge, chips])
 
   return useMemo(
     () =>
@@ -245,4 +263,8 @@ export function useSessionHeaderLayout(
       }),
     [contentWidth, hasCrumb, hasRoundBadge, chips],
   )
+}
+
+function layoutKey(layout: SessionHeaderLayout): string {
+  return `${layout.tier}|${layout.visibleIds.join(',')}|${layout.hiddenIds.join(',')}`
 }

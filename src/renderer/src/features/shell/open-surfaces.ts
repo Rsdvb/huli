@@ -6,6 +6,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { isSurfaceKind, kindOfKey, type SurfaceKind } from '@renderer/stores/surface-tabs'
 import { showTerminal, terminalsOf, useTerminalsStore } from '@renderer/stores/terminals'
 import {
+  botOfPanel,
   docKey,
   isBoardFloatingNow,
   isDocKind,
@@ -25,7 +26,8 @@ import {
 
 /**
  * Opens a closed side panel on the tab it showed last when the row still has it, else on any tab
- * the row has, else on the side panel's list. True when it opened on the list.
+ * the row has, else on Files, which every project has; a Bot's panel, which has no Files, on the
+ * side panel's list. True when it opened on the list.
  */
 export function reopenSidePanel(panel: string, projectPath: string): boolean {
   const view = useViewStore.getState()
@@ -70,7 +72,8 @@ export function reopenSidePanel(panel: string, projectPath: string): boolean {
       ? lastKey
       : ((view.sideOrder[panel] ?? []).find(held) ??
         (visibleTabs[0] ? `${visibleTabs[0]}:` : docs[0]))
-  const pane = key ? kindOfKey(key) : 'surfaces'
+  const botPanel = isBotMain || botOfPanel(panel) !== null
+  const pane = key ? kindOfKey(key) : botPanel ? 'surfaces' : 'files'
   // A file, diff or artifact tab is shown by its key, since its kind has several.
   if (key && isDocKind(pane)) selectDoc(panel, key)
   else toggleSidePane(panel, pane, true)

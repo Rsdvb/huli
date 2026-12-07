@@ -2362,6 +2362,9 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   if (raw.remoteDirectVersion !== undefined && raw.remoteDirectVersion !== 1) {
     problems.push('"remoteDirectVersion" must be 1')
   }
+  if (raw.sidePanelCloseVersion !== undefined && raw.sidePanelCloseVersion !== 1) {
+    problems.push('"sidePanelCloseVersion" must be 1')
+  }
   for (const section of FIELD_SECTIONS) {
     const value = raw[section]
     if (value === undefined) continue
@@ -2861,6 +2864,7 @@ const SETTINGS_MARKERS: ReadonlySet<string> = new Set([
   'version',
   'agentRegistrationVersion',
   'remoteDirectVersion',
+  'sidePanelCloseVersion',
 ])
 
 function isSection(key: keyof SettingsFile): key is SettingsSection {
@@ -2869,7 +2873,7 @@ function isSection(key: keyof SettingsFile): key is SettingsSection {
 
 export type SettingsSection = Exclude<
   keyof SettingsFile,
-  'version' | 'agentRegistrationVersion' | 'remoteDirectVersion'
+  'version' | 'agentRegistrationVersion' | 'remoteDirectVersion' | 'sidePanelCloseVersion'
 >
 
 /** The sections whose values differ, so each consumer is told only about what it uses. */

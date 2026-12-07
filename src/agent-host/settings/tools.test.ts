@@ -126,7 +126,7 @@ describe('find_settings', () => {
     const { tools, file } = harness({ fullAccess: true })
     const en = await tools.call(CALLER, FIND_SETTINGS, { query: 'last tab' })
     expect(text(en)).toContain('appearance.close-side-panel-with-last-tab')
-    expect(text(en)).toContain('value: Off')
+    expect(text(en)).toContain('value: On')
 
     setLocale('zh-CN')
     const zh = await tools.call(CALLER, FIND_SETTINGS, { query: '收起侧边栏' })
@@ -134,10 +134,10 @@ describe('find_settings', () => {
     expect(text(zh)).toContain('关闭最后一个标签页时收起侧边栏')
 
     const toggled = await change(tools, [
-      { id: 'appearance.close-side-panel-with-last-tab', value: true },
+      { id: 'appearance.close-side-panel-with-last-tab', value: false },
     ])
     expect(toggled.isError).toBeUndefined()
-    expect(file().appearance.closeSidePanelWithLastTab).toBe(true)
+    expect(file().appearance.closeSidePanelWithLastTab).toBe(false)
   })
 
   it('finds and toggles terminal.ctrl-copy-paste on Windows and Linux and hides it on macOS', async () => {
