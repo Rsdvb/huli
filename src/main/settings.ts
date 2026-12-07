@@ -154,6 +154,17 @@ export class SettingsStore {
       }
       loaded.settings.remoteDirectVersion = 1
     }
+    // Huli: closing the side panel's last tab now closes the panel by default. Every file saved
+    // before holds the old default, so it takes the new one once; the user may turn it off again.
+    const needsSidePanelClose = !(
+      read.kind === 'ok' &&
+      isRecord(read.value) &&
+      read.value.sidePanelCloseVersion === 1
+    )
+    if (needsSidePanelClose) {
+      loaded.settings.appearance.closeSidePanelWithLastTab = true
+      loaded.settings.sidePanelCloseVersion = 1
+    }
     // A file that turns direct connections on by hand gets its port as a change would.
     const settings = withDirectPort(loaded.settings, randomDirectPort)
     if (loaded.readOnly) {

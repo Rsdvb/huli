@@ -25,6 +25,7 @@ import {
   effectiveDirect,
   hostSettings,
   mergeSettings,
+  parseSettingsFile,
   reachesHost,
   terminalSettings,
   validateSettingsPatch,
@@ -2345,16 +2346,32 @@ describe('sending while a turn is running', () => {
 })
 
 describe('closing the side panel with its last tab', () => {
-  it('defaults to false and keeps a stored boolean on load', async () => {
-    expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
-    await save({ version: 1, appearance: { closeSidePanelWithLastTab: true } })
+  it('defaults to true and keeps a stored boolean on load', async () => {
     expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(true)
-    await save({ version: 1, appearance: { closeSidePanelWithLastTab: false } })
+    const marked = { version: 1, sidePanelCloseVersion: 1 }
+    await save({ ...marked, appearance: { closeSidePanelWithLastTab: true } })
+    expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(true)
+    await save({ ...marked, appearance: { closeSidePanelWithLastTab: false } })
     expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
     for (const bad of ['yes', 1, null, {}]) {
-      await save({ version: 1, appearance: { closeSidePanelWithLastTab: bad } })
-      expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
+      await save({ ...marked, appearance: { closeSidePanelWithLastTab: bad } })
+      expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(true)
     }
+  })
+
+  it('turns the old default on once for a file saved before, then keeps the choice', async () => {
+    await save({ version: 1, appearance: { closeSidePanelWithLastTab: false } })
+    const store = await SettingsStore.load(dir)
+    expect(store.get().appearance.closeSidePanelWithLastTab).toBe(true)
+    expect(store.get().sidePanelCloseVersion).toBe(1)
+    await save({
+      ...store.get(),
+      appearance: { ...store.get().appearance, closeSidePanelWithLastTab: false },
+    })
+    expect((await SettingsStore.load(dir)).get().appearance.closeSidePanelWithLastTab).toBe(false)
+    expect(parseSettingsFile({ version: 1, sidePanelCloseVersion: 2 }).problems).toContain(
+      '"sidePanelCloseVersion" must be 1',
+    )
   })
 
   it('validates, merges, persists and keeps the setting on the client', async () => {
