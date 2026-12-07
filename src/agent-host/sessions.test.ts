@@ -24,7 +24,7 @@ import type { LastRequest, OutsideReader } from './outside-sessions'
 import { preparedFile, PreparedRecords, type PreparedFile } from './prepared'
 import { Projects } from './projects'
 import { ScratchFolders } from './scratch'
-import { SessionTools } from './session-tools'
+import { SessionTools, sessionToolsForRole } from './session-tools'
 import { SYNTHETIC_MODE_ID } from './session-updates'
 import {
   fallbackTitle,
@@ -1116,6 +1116,123 @@ describe('archiving a session without its sub-sessions', () => {
     expect(
       (await index())?.sessions.find((item) => item.id === 'p')?.leftSubSessions,
     ).toBeUndefined()
+  })
+})
+
+describe('Huli: taking a sub-session out of its tree (单独拉出来)', () => {
+  const record = (id: string, parentId: string | null, extra: Partial<SessionRecord> = {}) =>
+    ({
+      id,
+      agentId: 'claude-code',
+      acpSessionId: `acp-${id}`,
+      projectPath: '/repo',
+      title: id,
+      createdAt: 1,
+      updatedAt: 2,
+      lastViewedAt: null,
+      parentId,
+      origin: 'user',
+      description: null,
+      branch: null,
+      ...extra,
+    }) satisfies SessionRecord
+
+  async function loaded(records: SessionRecord[], threads?: Partial<ThreadStore>) {
+    const store = sessionsFile(dir, log)
+    store.save({ version: 1, sessions: records })
+    await store.flush()
+    const { sessions } = manager({}, threads ? { threads } : {})
+    await sessions.load()
+    return sessions
+  }
+
+  const canStart = (sessions: SessionManager, id: string) => {
+    const info = sessions.sessionInfo(id)!
+    return sessionToolsForRole({
+      origin: info.origin ?? 'user',
+      isDerived: info.startedBy !== null,
+    })
+      .map((tool) => tool.name)
+      .includes('start_session')
+  }
+
+  it('makes it top-level and no longer started, so its agent may start sessions', async () => {
+    const sessions = await loaded([
+      record('p', null),
+      record('c', 'p', { startedBy: 'p' }),
+      record('x', null, { startedBy: 'p' }),
+    ])
+    expect(sessions.summary('c')).toMatchObject({ parentId: 'p', derived: true, board: null })
+    expect(canStart(sessions, 'c')).toBe(false)
+    await sessions.detach('c')
+    await sessions.detach('x')
+    expect(sessions.summary('c')).toMatchObject({
+      parentId: null,
+      derived: false,
+      board: { status: 'in_progress' },
+    })
+    expect(canStart(sessions, 'c')).toBe(true)
+    expect(canStart(sessions, 'x')).toBe(true)
+    // The parent still reads it, now as a session it did not start.
+    expect(sessions.sessionInfo('c')).toMatchObject({ parentId: null, startedBy: null })
+    expect(sessions.startedBy('p')).toEqual([])
+    await sessions.flush()
+    const stored = (await index())?.sessions.find((item) => item.id === 'c')
+    expect(stored?.parentId).toBeNull()
+    expect(stored).not.toHaveProperty('startedBy')
+    const { sessions: again } = manager()
+    await again.load()
+    expect(again.summary('c')).toMatchObject({ parentId: null, derived: false })
+    expect(canStart(again, 'c')).toBe(true)
+  })
+
+  it('stays out when the parent archived alone is restored', async () => {
+    const sessions = await loaded([record('p', null), record('c', 'p', { startedBy: 'p' })])
+    await sessions.archive('p', false)
+    await sessions.detach('c')
+    await sessions.unarchive('p')
+    expect(sessions.summary('c').parentId).toBeNull()
+    await sessions.flush()
+    const parent = (await index())?.sessions.find((item) => item.id === 'p')
+    expect(parent).not.toHaveProperty('leftSubSessions')
+  })
+
+  it('clears a remote starter and keeps a notice of where it came from', async () => {
+    const stored: StoredThread = {
+      head: { agentId: 'claude-code', acpSessionId: 'acp-c' },
+      session: EMPTY_SESSION,
+      entries: [],
+      setAside: [],
+    }
+    const sessions = await loaded(
+      [
+        record('p', null, { customTitle: 'Parent work' }),
+        record('c', 'p', {
+          startedBy: 'p',
+          remoteStartedBy: { hostId: 'h', sessionId: 'r' },
+        }),
+      ],
+      { load: async () => stored, write: async () => undefined },
+    )
+    await sessions.detach('c')
+    expect(sessions.summary('c').derived).toBe(false)
+    const snapshot = await sessions.snapshot('c')
+    expect(snapshot.session.parentId).toBeNull()
+    expect(snapshot.entries.at(-1)).toMatchObject({ kind: 'notice', severity: 'info' })
+    expect(JSON.stringify(snapshot.entries.at(-1))).toContain('Parent work')
+  })
+
+  it('refuses a Bot’s work and a subagent, and leaves a top-level session as it is', async () => {
+    const sessions = await loaded([
+      record('b', null, { origin: 'bot_work', bot: { botId: 'bot-1', role: 'work' } }),
+      record('bc', 'b', { startedBy: 'b' }),
+      record('p', null),
+      record('a', 'p', { origin: 'subagent' }),
+    ])
+    await expect(sessions.detach('bc')).rejects.toMatchObject({ code: 'restricted' })
+    await expect(sessions.detach('a')).rejects.toMatchObject({ code: 'restricted' })
+    await sessions.detach('p')
+    expect(sessions.summary('p').board).toMatchObject({ status: 'in_progress', at: 1 })
   })
 })
 

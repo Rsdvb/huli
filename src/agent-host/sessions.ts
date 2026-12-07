@@ -3244,6 +3244,7 @@ export class SessionManager {
       createdAt: record.createdAt,
       updatedAt: session?.updatedAt ?? record.updatedAt,
       parentId: record.parentId,
+      derived: record.startedBy !== undefined || record.remoteStartedBy !== undefined,
       origin: record.origin,
       routine: record.routine ?? null,
       task: record.task ?? null,
@@ -25575,6 +25576,66 @@ export class SessionManager {
       delete child.pinnedAt
       this.saveRecord(id)
     }
+  }
+
+  /**
+   * Huli: takes a sub-session out of its parent's tree (单独拉出来): it becomes a top-level session
+   * of the user's own, no longer started by another session, so its agent gets every session tool
+   * from its next turn and its turns report to no one. Its thread keeps a notice of where it came
+   * from; its worktree, and the ports that go with it, stay as they are.
+   */
+  async detach(sessionId: string): Promise<void> {
+    const record = this.recordOf(sessionId)
+    if (this.live.get(sessionId)?.prepared) throw notFound(t('session.notFound'))
+    if (record.parentId === null && !record.startedBy && !record.remoteStartedBy) return
+    // A Bot's work stays with its Bot.
+    if (record.origin !== 'user' || this.underBot(sessionId)) {
+      throw new HostError('restricted', t('session.detachNotAllowed'))
+    }
+    const starter = record.startedBy && !isPluginStarter(record.startedBy) ? record.startedBy : null
+    const fromId = record.parentId ?? starter
+    const from = fromId ? (this.live.get(fromId)?.record ?? this.records.get(fromId)) : undefined
+    const fromTitle = from
+      ? (from.customTitle ??
+        sanitizedTitle(this.live.get(from.id)?.thread.session.title ?? from.title))
+      : null
+    // A closed session gets its stored thread back, without its agent, so the notice stays with it.
+    let live = this.live.get(sessionId)
+    if (!live && this.deps.threads) {
+      const stored = await this.readThread(record).catch(() => null)
+      if (stored) live = await this.revive(sessionId).catch(() => undefined)
+    }
+    record.parentId = null
+    delete record.startedBy
+    delete record.remoteStartedBy
+    record.board = { status: NEW_BOARD_STATUS, at: this.now() }
+    // A parent archived alone would otherwise take it back under itself when restored.
+    for (const other of this.allRecords()) {
+      if (!other.leftSubSessions?.includes(sessionId)) continue
+      const left = other.leftSubSessions.filter((id) => id !== sessionId)
+      if (left.length > 0) other.leftSubSessions = left
+      else delete other.leftSubSessions
+      this.saveRecord(other.id)
+    }
+    if (live) {
+      this.update(live, { parentId: null })
+      this.emit(live, [
+        {
+          op: 'entry.add',
+          entry: {
+            kind: 'notice',
+            id: this.nextId(live),
+            severity: 'info',
+            title: fromTitle
+              ? t('notice.detached', { title: fromTitle })
+              : t('notice.detachedUntitled'),
+            after: agentEntryBefore(live.thread),
+          },
+        },
+      ])
+      this.checkpoint(live)
+    }
+    this.saveRecord(sessionId)
   }
 
   // The session tools: what the artifacts service calls, under the caller's id.

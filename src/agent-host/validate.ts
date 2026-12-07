@@ -4718,6 +4718,7 @@ export function createValidators(platform: Platform): Validators {
       return { sessionId: sessionId(o), ...(subSessions === undefined ? {} : { subSessions }) }
     },
     'sessions.unarchive': session,
+    'sessions.detach': session,
     'sessions.markUnread': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), unread: flag(o, 'unread') }

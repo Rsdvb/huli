@@ -68,6 +68,7 @@
     "attachmentDenied": "Kettu 没有读取 {{name}} 的权限。",
     "otherConfigFolder": "这个会话是在配置目录 {{path}} 下开始的，它的智能体已不再使用这个目录，所以无法在这里继续。",
     "topLevelOnly": "只有顶层会话可以置顶或归档",
+    "detachNotAllowed": "只有你自己的子会话能单独拉出来；Bot 的工作会话归 Bot 管",
     "archived": "这个会话已归档",
     "projectArchived": "这个会话所属的项目已归档",
     "worktreeGone": "这个会话的工作树和分支都已删除，不能再继续对话。",
@@ -266,6 +267,8 @@
       "codex": "Codex 和 ChatGPT 共用套餐的额度，这份额度用完了。可在 ChatGPT 设置 › 用量 查看何时恢复或购买额度，或改用 API key。"
     },
     "archivedByAgent": "{{agent}} 已归档此会话",
+    "detached": "从「{{title}}」拉出来的",
+    "detachedUntitled": "从开出它的会话拉出来的",
     "notArchivedByAgent": {
       "title": "{{agent}} 没有归档此会话",
       "description": "它要求这一轮结束后归档，但这一轮留下了仍在运行的工作：{{work}}。"

@@ -307,6 +307,15 @@ describe('createValidators', () => {
     rejects(() => archive({ sessionId: 's', subSessions: 'false' }))
   })
 
+  // Huli: 单独拉出来 names the session alone; where it goes is the host's to decide.
+  it('takes only a session id to make a sub-session independent', () => {
+    const detach = posix['sessions.detach']
+    expect(detach({ sessionId: 's', parentId: 'q', startedBy: 'q' })).toEqual({ sessionId: 's' })
+    rejects(() => detach({}))
+    rejects(() => detach({ sessionId: 7 }))
+    rejects(() => detach({ sessionId: '' }))
+  })
+
   it('takes only a session and whether to run for its resume in a terminal, never a command', () => {
     const resume = posix['sessions.terminalCommand']
     expect(resume({ sessionId: 's' })).toEqual({ sessionId: 's' })

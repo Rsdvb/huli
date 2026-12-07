@@ -1558,6 +1558,9 @@ export interface SessionSummary {
   createdAt: number
   updatedAt: number
   parentId: string | null
+  // Huli: started by another session, here or on another computer, or by a plugin, so its agent
+  // may not start sessions until the user takes it out (`sessions.detach`); absent from older hosts
+  derived?: boolean
   origin: 'user' | 'subagent' | 'routine' | 'task' | 'bot_main' | 'bot_work'
   routine: RoutineRef | null // a routine's run, listed under its routine rather than its project
   task?: SessionTaskRef | null // a workflow step's session, listed under its task; absent from older hosts
@@ -3591,6 +3594,11 @@ export interface HostContract {
    */
   'sessions.archive': { params: { sessionId: string; subSessions?: boolean }; result: void }
   'sessions.unarchive': { params: { sessionId: string }; result: void }
+  /**
+   * Huli: takes a sub-session out of its parent's tree as a top-level session of its own, whose
+   * agent may start sessions from its next turn (单独拉出来).
+   */
+  'sessions.detach': { params: { sessionId: string }; result: void }
   // unread false: seen, as showing it would mark it.
   'sessions.markUnread': { params: { sessionId: string; unread: boolean }; result: void }
   // Detaches a GitHub PR, issue or stack URL from the session's board and sidebar references.
@@ -4776,6 +4784,7 @@ export const HOST_METHODS = [
   'sessions.setSeen',
   'sessions.archive',
   'sessions.unarchive',
+  'sessions.detach',
   'sessions.markUnread',
   'sessions.dismissReference',
   'sessions.delete',
