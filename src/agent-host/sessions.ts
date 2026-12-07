@@ -13249,6 +13249,9 @@ export class SessionManager {
     else delete live.record.projectOwner
     const now = this.now()
     Object.assign(live.record, { createdAt: now, updatedAt: now, lastViewedAt: now })
+    // The view still holds the time it was prepared, which can be days ago after the computer
+    // slept on New session; the list, the tidy rules and the next save read the view's.
+    this.update(live, { createdAt: now, updatedAt: now })
     live.used = true
     live.hiddenSince = this.inFront(live.id) ? null : now
     const { prompt } = params
