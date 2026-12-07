@@ -786,6 +786,11 @@ export async function unarchiveSession(sessionId: string): Promise<void> {
   await host('sessions.unarchive', { sessionId })
 }
 
+/** Huli: 单独拉出来: the sub-session becomes a top-level session that may start sessions. */
+export async function detachSession(sessionId: string): Promise<void> {
+  await host('sessions.detach', { sessionId })
+}
+
 /**
  * Archives a project so it leaves the sidebar while keeping its sessions and history.
  * Closes split panes showing its active sessions and moves a single pane off them.

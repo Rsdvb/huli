@@ -68,6 +68,7 @@ describe('the methods the phone asks for', () => {
     expect(called.size).toBeGreaterThan(150)
     expect(called.has('sessions.queue')).toBe(true)
     expect(called.has('remote.removeDevice')).toBe(true)
+    expect(called.has('sessions.detach')).toBe(true)
   })
 
   it('are each served to a device', () => {

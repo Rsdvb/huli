@@ -323,6 +323,8 @@
     "regenerateTitle": "Regenerate title with AI",
     "regeneratingTitle": "Regenerating title…",
     "newSubSession": "New sub-session",
+    "detach": "Make independent",
+    "detached": "Made independent: it can start sessions from its next turn",
     "subagents": "Sub-agents",
     "delete": "Delete",
     "deleteMenu": "Delete…",

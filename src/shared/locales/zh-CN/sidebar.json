@@ -311,6 +311,8 @@
     "regenerateTitle": "用 AI 重新生成标题",
     "regeneratingTitle": "正在重新生成标题…",
     "newSubSession": "新建子会话",
+    "detach": "单独拉出来",
+    "detached": "已单独拉出来，它下一轮起就能开新会话",
     "subagents": "子智能体",
     "delete": "删除",
     "deleteMenu": "删除…",

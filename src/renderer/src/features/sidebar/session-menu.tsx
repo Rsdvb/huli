@@ -2,6 +2,7 @@ import { type CSSProperties, Fragment, useEffect, useRef, useState } from 'react
 import {
   Archive01Icon,
   ArrowMoveDownRightIcon,
+  ArrowMoveUpLeftIcon,
   Clock01Icon,
   Cancel01Icon,
   CancelCircleIcon,
@@ -40,6 +41,7 @@ import {
   archiveSession,
   deleteSession,
   descendantCount,
+  detachSession,
   forkSession,
   leaveSession,
   markSessionUnread,
@@ -746,6 +748,22 @@ export function SessionMenuItems({
           >
             <MenuGlyph icon={ArrowMoveDownRightIcon} />
             {t('row.showInParent')}
+          </DropdownMenuItem>
+        )
+      case 'detach':
+        return (
+          <DropdownMenuItem
+            key={name}
+            {...props}
+            onClick={() =>
+              void detachSession(id).then(
+                () => toast(t('row.detached')),
+                (error: unknown) => toast(errorMessage(error)),
+              )
+            }
+          >
+            <MenuGlyph icon={ArrowMoveUpLeftIcon} />
+            {t('row.detach')}
           </DropdownMenuItem>
         )
       case 'leave':
