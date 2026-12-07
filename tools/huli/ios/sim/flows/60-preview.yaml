@@ -56,6 +56,15 @@ appId: io.github.rsdvb.huli
 - tapOn:
     text: '(Done|完成|Close)'
 - waitForAnimationToEnd
+# A tap on Quick Look's close button while it still settles can leave it open; tap it again then.
+- runFlow:
+    when:
+      visible:
+        text: '.*, Actions Menu'
+    commands:
+      - tapOn:
+          text: '(Done|完成|Close|close)'
+      - waitForAnimationToEnd
 # The large one: the sheet shows how its download goes, then Quick Look.
 - tapOn: '文件 kite-large.pdf'
 - extendedWaitUntil:
@@ -73,6 +82,15 @@ appId: io.github.rsdvb.huli
 - tapOn:
     text: '(Done|完成|Close)'
 - waitForAnimationToEnd
+# A tap on Quick Look's close button while it still settles can leave it open; tap it again then.
+- runFlow:
+    when:
+      visible:
+        text: '.*, Actions Menu'
+    commands:
+      - tapOn:
+          text: '(Done|完成|Close|close)'
+      - waitForAnimationToEnd
 # A long press offers the Word document to other apps; the share sheet fills in slowly here.
 - longPressOn: '文件 kite-notes.docx'
 - tapOn: '用其他 App 打开 / 分享'
