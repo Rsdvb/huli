@@ -33,18 +33,38 @@ appId: io.github.rsdvb.huli
     timeout: 120000
 - takeScreenshot: s01-session
 # A link opens search over the session, its words filled in.
+# On a loaded runner the system's Open in "Kite"? prompt has come over 20 s late, and once
+# launchservices never handed the link on after Open was tapped (no UIOpenURLAction reached the
+# app), so the link is opened once more when search has not shown.
 - openLink: huli://search?q=samelink
-# The system's Open in "Kite"? prompt comes from SpringBoard, which on a loaded runner has taken
-# over 20 s to show it; until it is answered the app never gets the link.
 - extendedWaitUntil:
     visible:
       text: '(Open|打开)'
-    timeout: 60000
+    timeout: 30000
     optional: true
 - tapOn:
     text: '(Open|打开)'
     optional: true
 # Search's own heading, which the session's screen has none of.
+- extendedWaitUntil:
+    visible:
+      text: '对话内容.*'
+    timeout: 15000
+    optional: true
+- runFlow:
+    when:
+      notVisible:
+        text: '对话内容.*'
+    commands:
+      - openLink: huli://search?q=samelink
+      - extendedWaitUntil:
+          visible:
+            text: '(Open|打开)'
+          timeout: 30000
+          optional: true
+      - tapOn:
+          text: '(Open|打开)'
+          optional: true
 - extendedWaitUntil:
     visible:
       text: '对话内容.*'
