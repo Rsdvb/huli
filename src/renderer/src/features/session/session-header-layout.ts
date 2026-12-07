@@ -247,11 +247,21 @@ export function useSessionHeaderLayout(
     return () => observer.disconnect()
   }, [groupRef])
 
-  // New chips are laid out against the bar's width as it is now.
+  // New chips are laid out against the bar's width as it is now. Keyed by what the chips say, not
+  // the array: the header builds a new one at each streamed update, and measuring forced a layout
+  // of the whole window at every commit while a reply streamed.
+  const chipsKey = chips
+    .map(
+      (c) =>
+        `${c.id}:${c.priority}:${c.fullWidth}:${c.compactWidth}:${c.iconWidth ?? ''}:${c.iconAtNarrow ? 1 : 0}`,
+    )
+    .join('|')
   useLayoutEffect(() => {
     inputs.current = { hasCrumb, hasRoundBadge, chips }
+  })
+  useLayoutEffect(() => {
     remeasure.current()
-  }, [hasCrumb, hasRoundBadge, chips])
+  }, [hasCrumb, hasRoundBadge, chipsKey])
 
   return useMemo(
     () =>
