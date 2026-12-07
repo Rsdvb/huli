@@ -89,6 +89,18 @@ export async function stopTree(control: ProcessControl, pid: number): Promise<vo
   }
 }
 
+// Starting a process blocks the host's thread for the whole of CreateProcess, about 17 ms on
+// Windows. A batch started together (a project's file list is five git commands, a refresh
+// several) held every request behind it for 80 ms or more, so each start waits for the event loop
+// to come round once after the one before, and requests in between are answered.
+let spawnTurn: Promise<void> = Promise.resolve()
+
+function nextSpawnTurn(): Promise<void> {
+  const turn = spawnTurn.then(() => new Promise<void>((resolve) => setImmediate(resolve)))
+  spawnTurn = turn
+  return turn
+}
+
 export function createExec(
   getEnv: () => NodeJS.ProcessEnv,
   {
@@ -238,6 +250,7 @@ export function createExec(
     if (!slot.granted) return slot.result
 
     try {
+      await nextSpawnTurn()
       if (stopped) return failed('killed', 'The git service was disposed')
       if (options.signal?.aborted) return failed('killed', 'The command was aborted')
       const remainingMs = deadline - Date.now()
