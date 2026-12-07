@@ -247,13 +247,10 @@ sudo sed -i '/^HULI_WEB_ORIGIN=/d;/^HULI_REGIONS_FILE=/d' /etc/huli-cloud.env &&
      --deploy-hook 'systemctl reload nginx' --non-interactive --agree-tos
    # 6 天的证书：提前 3 天续，一周续两次左右，不会碰到同名证书每周 5 张的上限。
    # 这一行必须放在 [renewalparams] 之前：追加到文件末尾会落进 [[webroot_map]]，续期会失败。
-   sudo sed -i '0,/^\[renewalparams\]/s//renew_before_expiry = 3 days
+   sudo sed -i '/^\[renewalparams\]/i renew_before_expiry = 3 days' \
+     /etc/letsencrypt/renewal/132.145.200.0.conf
+   sudo certbot renew --cert-name 132.145.200.0 --dry-run --no-random-sleep-on-renew
    ```
-
-[renewalparams]/' /etc/letsencrypt/renewal/132.145.200.0.conf
-sudo certbot renew --cert-name 132.145.200.0 --dry-run --no-random-sleep-on-renew
-
-````
 
 `--reuse-key` 让续期一直用同一把私钥，下面第 4 步的指纹就不会变。
 
@@ -263,7 +260,7 @@ sudo certbot renew --cert-name 132.145.200.0 --dry-run --no-random-sleep-on-rene
 ```bash
 sudo openssl x509 -in /etc/letsencrypt/live/132.145.200.0/cert.pem -pubkey -noout |
   openssl pkey -pubin -outform der | openssl dgst -sha256 -binary | basenc --base64url | tr -d '='
-````
+```
 
 在本机 `cloud/deploy/regions.json` 的 `ash` 区域里加 `"ipPin": "<上面的 43 个字符>"`，`node tools/huli/region-list.mjs sign`，提交 `regions.signed.json` 再部署。电脑端从签名列表拿到它以后，拨 IP 时只认这把公钥（不管颁发者）；手机的 WebSocket 不能钉证书，照旧按系统信任链校验 IP 证书。旧客户端不认识 `ipPin`，直接忽略。指纹写错或换了私钥，电脑端拨 IP 会失败、自动退回按名字连，修好指纹重签即可。
 
