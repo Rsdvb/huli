@@ -245,10 +245,25 @@ function withControl(
 
 /**
  * An agent's new terminal: in a session on screen the pane opens on its tab, without taking the
- * keyboard; elsewhere it only joins the tabs.
+ * keyboard; elsewhere it only joins the tabs. Huli: a side panel showing another tab keeps it, as
+ * the user may be reading or typing there; the terminal's tab joins the row marked as new.
  */
 function agentTerminalArrived(panel: string, id: string, sessionId: string): void {
-  if (!shownLayoutSessions(useViewStore.getState()).includes(sessionId)) return
+  const view = useViewStore.getState()
+  if (!shownLayoutSessions(view).includes(sessionId)) return
+  const shown = view.sidePane[panel]
+  if (
+    view.terminalPlacement === 'side' &&
+    shown !== undefined &&
+    shown !== 'surfaces' &&
+    shown !== 'terminal'
+  ) {
+    useTerminalsStore.setState((s) => {
+      const t = s.byId[id]
+      return t && !t.activity ? { byId: { ...s.byId, [id]: { ...t, activity: true } } } : s
+    })
+    return
+  }
   useTerminalsStore.setState((s) =>
     s.split[panel] === id ? s : { active: { ...s.active, [panel]: id } },
   )

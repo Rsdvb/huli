@@ -10,11 +10,13 @@ import { toggleSideChatFocus } from '@renderer/stores/side-chat'
 import { useTasksStore } from '@renderer/stores/tasks'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
+  closeSidePanel,
   focusPaneAt,
   openSession,
   openSettings,
   openTask,
   panelOf,
+  paneProjectPath,
   sessionsShown,
   shownPanel,
   taskPanel,
@@ -25,6 +27,8 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import { focusedPane, paneOrder } from '@renderer/features/split/layout'
+import { reopenSidePanel } from '@renderer/features/shell/open-surfaces'
+import { requestSurfaceListFocus } from '@renderer/features/shell/surface-rows'
 import { ownUndo, undoLatest, undoOffered } from '@renderer/features/sidebar/undo'
 import { newSession, openProjectDialog } from './actions'
 import { closeCurrent } from './close'
@@ -349,6 +353,8 @@ function runBound(event: KeyboardEvent, id: ShortcutId, inTerminal: boolean): bo
       return pageHandlesMenuKeys(platform, client) && go(() => openSettings())
     case 'toggleSidebar':
       return pageHandlesMenuKeys(platform, client) && go(toggleSidebar)
+    case 'toggleSidePanel':
+      return sessionsShown(view.main) && !view.settings.open && !layerOpen() && go(toggleSidePanel)
     // The Files pane's editor keeps Mod+U and Mod+Shift+[ and ], as it does Mod+/ above.
     case 'addFiles':
       return (
@@ -396,6 +402,25 @@ function runBound(event: KeyboardEvent, id: ShortcutId, inTerminal: boolean): bo
     case 'newTerminal':
       return false
   }
+}
+
+/**
+ * Huli: closes the side panel on screen, or opens the focused pane's on what it showed last, as
+ * the bar's button does.
+ */
+function toggleSidePanel(): void {
+  const view = useViewStore.getState()
+  const projects = useProjectsStore.getState().projects
+  const shown = shownPanel(view, projects)
+  if (shown && view.sidePane[shown]) {
+    closeSidePanel(shown)
+    return
+  }
+  const pane = focusedPane(view.layout).view
+  const panel = panelOf(pane, view.projectPath, projects)
+  const projectPath = paneProjectPath(pane, view.projectPath, projects)
+  if (!panel || !projectPath) return
+  if (reopenSidePanel(panel, projectPath)) requestSurfaceListFocus(panel)
 }
 
 function run(event: KeyboardEvent, action: () => void): void {

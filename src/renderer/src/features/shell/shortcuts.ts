@@ -13,6 +13,7 @@ export type ShortcutAction =
   | 'openProject'
   | 'settings'
   | 'toggleSidebar'
+  | 'toggleSidePanel'
   | 'back'
   | 'forward'
   | 'history'
@@ -62,6 +63,7 @@ export function shortcutList(
     { group: 'general', action: 'openProject', keys: 'Mod+O' },
     { group: 'general', action: 'settings', keys: 'Mod+,' },
     { group: 'general', action: 'toggleSidebar', keys: 'Mod+B' },
+    { group: 'general', action: 'toggleSidePanel', keys: 'Mod+Alt+B' },
     { group: 'general', action: 'back', keys: HISTORY_SHORTCUTS.back },
     { group: 'general', action: 'forward', keys: HISTORY_SHORTCUTS.forward },
     { group: 'general', action: 'history', keys: HISTORY_SHORTCUTS.all },

@@ -103,6 +103,7 @@ import { i18n } from '@renderer/lib/i18n'
 import { isMac, isWeb } from '@renderer/lib/platform'
 import { runningFor } from '@renderer/lib/format'
 import { cn } from '@renderer/lib/utils'
+import { useShortcutLabel } from '@renderer/lib/shortcut-keys'
 import { agentName } from '@renderer/stores/agents'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
@@ -190,7 +191,7 @@ import {
   useSurfaceRows,
   type SurfaceRowId,
 } from './surface-rows'
-import { PaneBody, PaneEmpty, PaneIcon, PaneSpinner, PanelButton } from './panel-button'
+import { PaneBody, PaneIcon, PaneSpinner, PanelButton } from './panel-button'
 import { revealTab, useStripScroll } from './strip-scroll'
 import { TabMark } from './tab-mark'
 import { CornerControlsSpace } from './top-bar'
@@ -1255,6 +1256,7 @@ export function SurfaceTabs({
     if (index >= 0) many(now.slice(index + 1), now[index]!)
   }, [])
 
+  const sidePanelKeys = useShortcutLabel('toggleSidePanel')
   const asked = closing[0] ?? null
   return (
     <div className={cn('kp-head kp-head--tabs app-region-drag', cornered && 'kp-head--cornered')}>
@@ -1407,6 +1409,7 @@ export function SurfaceTabs({
         )}
         <PanelButton
           label={t('common:pane.collapse')}
+          shortcut={sidePanelKeys}
           pressed
           className="kp-head__toggle"
           onClick={() => closeSidePanel(panel)}
@@ -1827,7 +1830,7 @@ function SurfaceMenu({
   const panes = usePluginPaneChoices(panel, projectPath)
   const open = useDevicesStore((s) => devicesOf(s.devices, sessionId).length)
   const full = open >= SESSION_DEVICE_LIMIT
-  const devicesOn = rows.some((row) => row.id === 'devices' && !row.off)
+  const devicesOn = rows.some((row) => row.id === 'devices')
   // 菜单打开并展示移动设备入口时按需开启设备轮询，菜单关闭即停止。
   useDevicePolling(devicesOn)
   return (
@@ -2163,21 +2166,19 @@ function EndTerminal({
   )
 }
 
-/** The side panel's list in the panel itself, while its row has no tab selected. */
+/**
+ * The side panel's list in the panel itself, while its row has no tab selected: a short list at
+ * the top of the panel rather than a card in its middle.
+ */
 export function SurfacesPane({ panel, projectPath }: { panel: string; projectPath: string }) {
   const { t } = useTranslation(['shell'])
   return (
     <PaneBody>
-      <div className="kp-body">
-        <PaneEmpty
-          icon={<PaneIcon icon={SidebarRightIcon} size={20} />}
-          title={t('shell:surfaces.empty.title')}
-          text={t('shell:surfaces.empty.text')}
-        >
-          <div className="mt-4">
-            <SurfaceList panel={panel} projectPath={projectPath} />
-          </div>
-        </PaneEmpty>
+      <div className="kp-body overflow-y-auto px-3 pt-3 pb-4">
+        <p className="px-2.25 pb-1.5 text-hint text-(--text-tertiary)">
+          {t('shell:surfaces.empty.text')}
+        </p>
+        <SurfaceList panel={panel} projectPath={projectPath} flat />
       </div>
     </PaneBody>
   )

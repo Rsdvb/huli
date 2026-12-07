@@ -41,7 +41,16 @@ const GROUP = 'mt-1.25 border-t border-(--border-default) pt-1.25'
  * row that does not apply says why in the letter's place, and a tab the row already holds says it
  * is open.
  */
-export function SurfaceList({ panel, projectPath }: { panel: string; projectPath: string }) {
+export function SurfaceList({
+  panel,
+  projectPath,
+  flat = false,
+}: {
+  panel: string
+  projectPath: string
+  /** Laid in the panel itself, as wide as the panel lets it, instead of as a menu card. */
+  flat?: boolean
+}) {
   const { t } = useTranslation('shell')
   const rows = useSurfaceRows(panel, projectPath)
   const artifacts = useArtifactChoices(panel)
@@ -61,7 +70,7 @@ export function SurfaceList({ panel, projectPath }: { panel: string; projectPath
       return
     }
     const row = rows.find((other) => other.key?.toLowerCase() === event.key.toLowerCase())
-    if (row && !row.off) {
+    if (row) {
       event.preventDefault()
       onPick(row.id)
     }
@@ -74,7 +83,10 @@ export function SurfaceList({ panel, projectPath }: { panel: string; projectPath
       aria-label={t('surfaces.empty.title')}
       data-surface-list={panel}
       onKeyDown={onKeyDown}
-      className="w-75 rounded-xl bg-popover p-1.25 text-menu shadow-menu"
+      className={cn(
+        'text-menu',
+        flat ? 'w-full max-w-80' : 'w-75 rounded-xl bg-popover p-1.25 shadow-menu',
+      )}
     >
       {grouped(rows).map((group, index) => (
         <div key={index} role="group" className={cn(index > 0 && GROUP)}>
@@ -83,41 +95,26 @@ export function SurfaceList({ panel, projectPath }: { panel: string; projectPath
               key={row.id}
               type="button"
               role="menuitem"
-              aria-disabled={row.off ? true : undefined}
-              tabIndex={row.off ? -1 : 0}
-              onClick={row.off ? undefined : () => onPick(row.id)}
-              className={cn(ROW, row.off ? 'cursor-default' : ROW_ON)}
+              onClick={() => onPick(row.id)}
+              className={cn(ROW, ROW_ON)}
             >
-              <span className={cn('grid shrink-0 text-(--icon-default)', row.off && 'opacity-45')}>
+              <span className="grid shrink-0 text-(--icon-default)">
                 <PaneIcon icon={row.icon} size={16} />
               </span>
-              <span className={cn('flex-1 truncate', row.off && 'shrink-0 flex-none opacity-45')}>
-                {row.label}
-              </span>
-              {row.off ? (
-                <span
-                  title={row.off}
-                  className="min-w-0 flex-1 truncate text-right text-small text-(--text-disabled)"
-                >
-                  {row.off}
+              <span className="flex-1 truncate">{row.label}</span>
+              {row.live && (
+                <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--attention-dot)_14%,transparent)] px-1.75 text-small text-(--attention)">
+                  {t('surfaces.list.live')}
+                </span>
+              )}
+              {row.open ? (
+                <span className="shrink-0 text-small text-(--text-disabled)">
+                  {t('surfaces.list.open')}
                 </span>
               ) : (
-                <>
-                  {row.live && (
-                    <span className="shrink-0 rounded-full bg-[color-mix(in_srgb,var(--attention-dot)_14%,transparent)] px-1.75 text-small text-(--attention)">
-                      {t('surfaces.list.live')}
-                    </span>
-                  )}
-                  {row.open ? (
-                    <span className="shrink-0 text-small text-(--text-disabled)">
-                      {t('surfaces.list.open')}
-                    </span>
-                  ) : (
-                    <kbd className="grid h-4.75 min-w-4.75 shrink-0 place-items-center rounded-[5px] bg-(--bg-selected) px-1.25 text-hint text-secondary">
-                      {row.key ?? row.shortcut}
-                    </kbd>
-                  )}
-                </>
+                <kbd className="grid h-4.75 min-w-4.75 shrink-0 place-items-center rounded-[5px] bg-(--bg-selected) px-1.25 text-hint text-secondary">
+                  {row.key ?? row.shortcut}
+                </kbd>
               )}
             </button>
           ))}
@@ -210,11 +207,7 @@ export function SurfaceMenuItems({
                 <>
                   <PaneIcon icon={row.icon} size={16} />
                   {row.label}
-                  {row.off ? (
-                    <span className="ml-auto pl-3 text-small text-(--text-disabled)">
-                      {row.off}
-                    </span>
-                  ) : row.open ? (
+                  {row.open ? (
                     <span className="ml-auto pl-3 text-small text-(--text-disabled)">
                       {t('surfaces.list.open')}
                     </span>
@@ -223,17 +216,16 @@ export function SurfaceMenuItems({
                   )}
                 </>
               )
-              if (row.id === 'devices' && !row.off && devices) return devices(row, item)
+              if (row.id === 'devices' && devices) return devices(row, item)
               return (
                 <Fragment key={row.id}>
                   <DropdownMenuItem
-                    disabled={!!row.off}
                     data-accelerator={row.key ?? undefined}
                     onClick={() => onPick(row.id)}
                   >
                     {item}
                   </DropdownMenuItem>
-                  {row.id === 'terminal' && !row.off && afterTerminal}
+                  {row.id === 'terminal' && afterTerminal}
                 </Fragment>
               )
             })}
