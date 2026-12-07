@@ -65,6 +65,18 @@ import { PaneTools, PaneTop, SyncStrip, type PaneTopRepoContext } from './pane-t
 import { PullRequestPage } from './pr-page'
 import { formatDeepScanProgress, notifyDeepScanResult } from './repo-discovery'
 
+// Switching tabs back and forth shows the pane each time; within this long of the last read, the
+// watch events have kept it current and the host is not asked again (git and gh run for each ask).
+const REFRESH_AFTER_MS = 5000
+const refreshedAt = new Map<string, number>()
+
+function refreshShownRepo(root: string): void {
+  const now = Date.now()
+  if (now - (refreshedAt.get(root) ?? 0) < REFRESH_AFTER_MS) return
+  refreshedAt.set(root, now)
+  refreshGitProject(root)
+}
+
 /**
  * The side panel's Git pane: the repository & branch switcher, where the branch stands against its
  * remote, and three pages: working tree changes with commit box, commits and pull request.
@@ -286,7 +298,7 @@ export default function GitPane({ panel, projectPath }: { panel: string; project
 
   // Opening the pane shows the active repository as it is now, not as the last watch event left it.
   useEffect(() => {
-    if (activeRepoRoot) refreshGitProject(activeRepoRoot)
+    if (activeRepoRoot) refreshShownRepo(activeRepoRoot)
   }, [activeRepoRoot])
 
   const handOff = (text: string): void => {
