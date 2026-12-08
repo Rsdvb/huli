@@ -2391,6 +2391,17 @@ relay ash after 41s, 2 failed tries, resumed`, `client.ts`). The phone and the w
   or key); the phone keeps the last 200 lines (`mobile/src/linkLog.ts`) and sends what its computer
   has not heard once connected to one whose welcome names `link-log`, logged there as `Device <id>
 link: …` (40 lines a message, 200 an hour, printable ASCII cut to 200 characters).
+- **Why a route failed (连接诊断).** The phone notes each route's try with its cause
+  (`mobile/src/routeDiag.ts`): `none known` (the computer never named a relay), not signed in to
+  Kite Cloud or no relay token (the relay dial gives up before any socket, so the server sees
+  nothing), DNS, TLS, an HTTP status such as 403, the relay's refusal, timeout; iOS says the cause
+  only in the close reason. The relay's name and its IP entry are reported apart. Each failure goes
+  into the link log once a disconnection (`relay: DNS failed (name), TLS failed (address)`),
+  standing ones once a run. Settings › a computer › 连接诊断 shows the routes, whether a relay is
+  known and the phone signed in, each route's last try, and 测试中转 (`testRelay` in
+  `mobile/src/relay.ts`), which dials the relay once by name and once at its IP and closes what
+  joined. A welcome without a relay never drops the one known (`mobile/src/hostRecord.ts`).
+  Checks: `mobile/test/relay-routes.test.ts`.
 - **The relay at its address.** A relay named by an sslip.io name is also dialed at the address
   the name spells (`relayIpAlias`: `https://132.145.200.0`), 0.5 s after the name, and the first to
   join wins; a join still names the relay by its name, so routes, regions and drains are unchanged
