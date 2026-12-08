@@ -44,6 +44,7 @@ import { admin } from './admin'
 import { clearComputer, dropThread, readLists, writeLists } from './cache'
 import { currentAddress, deviceKey, followAppPace, linkTo } from './connection'
 import { dropDrafts } from './drafts'
+import { welcomePatch } from './hostRecord'
 import { dropSeen } from './seen'
 import { liftMuted } from './push/muted'
 import { dropOutbox } from './outbox'
@@ -958,19 +959,7 @@ export function HostProvider(props: { children: ReactNode }) {
         const { welcome } = next
         takeFeatures(welcome.featuresOff ?? [])
         const saved = getHost().computers.hosts.find((h) => h.id === id)
-        if (saved) {
-          const addresses = welcome.addresses.length > 0 ? welcome.addresses : saved.addresses
-          const reached = currentAddress()
-          patchHost(id, {
-            name: welcome.host.name,
-            deviceName: welcome.device.name,
-            platform: welcome.host.platform,
-            addresses,
-            ...(welcome.relay ? { relay: welcome.relay } : {}),
-            lastSeen: Date.now(),
-            ...(reached ? { lastAddress: reached } : {}),
-          })
-        }
+        if (saved) patchHost(id, welcomePatch(saved, welcome, currentAddress(), Date.now()))
         const woke = reconnecting.current
         reconnecting.current = null
         if (__DEV__ && woke) {

@@ -20,6 +20,7 @@ import { BACKGROUND_PACE_MS, type DirectAddress } from '@shared/remote/protocol'
 import { RELAY_URL, type HostRelay } from '@shared/remote/relay'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
+import { pairedHost } from './hostRecord'
 import { LinkLog } from './linkLog'
 import { afterGrace, dialRelayTo, RelayUnavailable } from './relay'
 import {
@@ -265,21 +266,18 @@ export async function pairWith(
     progress,
   )
   if (!paired) return null
-  const { welcome } = paired
   const hostKey = toBase64(payload.hostKey)
   return {
     paired,
     key,
-    host: {
+    host: pairedHost({
       id: computerIdOf(hostKey),
       hostKey,
-      name: welcome.host.name,
-      deviceName: welcome.device.name,
-      addresses: welcome.addresses.length > 0 ? welcome.addresses : payload.addresses,
-      platform: welcome.host.platform,
-      lastSeen: Date.now(),
-      ...((welcome.relay ?? payload.relay) ? { relay: welcome.relay ?? payload.relay } : {}),
-    },
+      welcome: paired.welcome,
+      addresses: payload.addresses,
+      ...(payload.relay ? { relay: payload.relay } : {}),
+      now: Date.now(),
+    }),
   }
 }
 
@@ -325,18 +323,15 @@ export async function pairWithAccount(
   )
   const finished = pairing.result.then((paired) => {
     if (!paired) return null
-    const { welcome } = paired
     const saved = toBase64(hostKey)
-    const host: SavedHost = {
+    const host = pairedHost({
       id: computerIdOf(saved),
       hostKey: saved,
-      name: welcome.host.name,
-      deviceName: welcome.device.name,
-      addresses: welcome.addresses,
-      platform: welcome.host.platform,
-      lastSeen: Date.now(),
-      relay: welcome.relay ?? listed,
-    }
+      welcome: paired.welcome,
+      addresses: [],
+      relay: listed,
+      now: Date.now(),
+    })
     return { paired, host, key }
   })
   return { pairing, finished }
