@@ -1009,9 +1009,15 @@ export interface ExternalBrowserSessionState {
 }
 
 /**
- * Huli: where the browser extension is downloaded and its guide; Kite publishes no extension of
- * its own and sends no one to Kettu's site, so there is none, and the pages offer no link.
+ * Huli: Kite's own browser extension (Kettu's rebuilt with Kite's host name and ID), released on
+ * GitHub; its README holds the install steps.
  */
-export const browserExtensionDownloadUrl: (language: string) => string | null = () => null
+export const BROWSER_EXTENSION_REPO_URL = 'https://github.com/Rsdvb/kite-browser-extension'
 
-export const browserExtensionDocsUrl: (language: string) => string | null = () => null
+export const browserExtensionDownloadUrl: (language: string) => string = () =>
+  `${BROWSER_EXTENSION_REPO_URL}/releases/latest`
+
+export function browserExtensionDocsUrl(language: string): string {
+  const readme = language.startsWith('zh') ? 'README.zh-CN.md' : 'README.md'
+  return `${BROWSER_EXTENSION_REPO_URL}/blob/main/${readme}#install`
+}

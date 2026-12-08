@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  BROWSER_EXTENSION_REPO_URL,
   browserExtensionDocsUrl,
   browserExtensionDownloadUrl,
   canonicalBrowserUrl,
@@ -359,11 +360,16 @@ describe('session browser tab projection and validation (#2260)', () => {
 })
 
 describe('browserExtensionDownloadUrl & browserExtensionDocsUrl', () => {
-  // Huli: Kite publishes no extension of its own and sends no one to Kettu's site.
-  it('give no page in any language', () => {
+  // Huli: Kite's own extension on GitHub, never Kettu's site.
+  it("point at Kite's extension repository in every language", () => {
     for (const language of ['zh-CN', 'en', 'en-US']) {
-      expect(browserExtensionDownloadUrl(language)).toBeNull()
-      expect(browserExtensionDocsUrl(language)).toBeNull()
+      expect(browserExtensionDownloadUrl(language)).toBe(
+        `${BROWSER_EXTENSION_REPO_URL}/releases/latest`,
+      )
+      expect(browserExtensionDocsUrl(language).startsWith(`${BROWSER_EXTENSION_REPO_URL}/`)).toBe(
+        true,
+      )
     }
+    expect(browserExtensionDocsUrl('zh-CN')).toContain('README.zh-CN.md')
   })
 })
