@@ -1,8 +1,9 @@
 // The cards that wait for the user above the composer, in a scroll of their own. With the keyboard
 // up they take only part of the room left above it, so some of the conversation stays in view and
 // can be dragged to put the keyboard away; dragging the cards puts it away too, as does a tap
-// beside a field. As the keyboard comes up for a field in a card, that field is scrolled into view
-// once; nothing moves the cards again while it keeps the focus.
+// beside a field. As the keyboard comes up for a field in a card, that field is scrolled to the top
+// of the room once, with what follows it below; nothing moves the cards again while it keeps the
+// focus.
 
 import { useCallback, useEffect, useRef, type ComponentRef, type ReactNode } from 'react'
 import {
@@ -55,8 +56,9 @@ export function WaitingScroll(props: {
         const start = y - REVEAL_PAD
         const end = y + height + REVEAL_PAD
         if (start >= offset && end <= offset + room) return
-        const next = end > offset + room ? end - room : start
-        shown.current.offset = Math.max(0, next)
+        // The field goes to the top, so what follows it in its card, its buttons among them, shows
+        // under it as far as the room goes.
+        shown.current.offset = Math.max(0, Math.min(start, size - room))
         scroll.current?.scrollTo({ y: shown.current.offset, animated: true })
       },
       () => {},

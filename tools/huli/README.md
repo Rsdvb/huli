@@ -2384,7 +2384,8 @@ went away before it was.
   no conversation was left to drag, and dragging the cards did nothing. Their scroll
   (`mobile/src/components/WaitingScroll.tsx`) now takes its share of the room left above the
   keyboard (as the pinned plan cards did), dismisses the keyboard on drag, and scrolls the field
-  in focus into view once as the keyboard comes up. Single-line card fields (a secret, a form's
+  in focus to the top of that room once as the keyboard comes up, so its card's buttons show
+  under it. Single-line card fields (a secret, a form's
   text, a publisher's name, a secret answer) have a Done key that blurs.
 - **The card outlives the turn.** request_secrets returns within 45 s while the card waits, saying
   to call it again; Claude Code sometimes ends its turn instead, and the turn's end closed the card
