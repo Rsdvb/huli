@@ -28,7 +28,11 @@ export function CloudSignedOutBanner() {
         containerStyle={styles.flex}
         style={styles.text}
       >
-        <View style={[styles.badge, { backgroundColor: c.fill }]}>
+        <View
+          style={[styles.badge, { backgroundColor: c.fill }]}
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+        >
           <Icon name="person" size={16} color={c.warning} />
         </View>
         <View style={styles.flex}>

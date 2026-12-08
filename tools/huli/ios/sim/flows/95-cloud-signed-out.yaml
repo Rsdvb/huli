@@ -14,7 +14,7 @@ appId: io.github.rsdvb.huli
     optional: true
 - tapOn: '会话'
 - extendedWaitUntil:
-    visible: '纸鸢云已退出，请重新登录.*'
+    visible: '.*纸鸢云已退出，请重新登录.*'
     timeout: 8000
 - takeScreenshot: cso01-banner
 # Relaunched without the seed: only the Keychain says it now.
@@ -24,21 +24,21 @@ appId: io.github.rsdvb.huli
       huliNoAsk: 'YES'
 - tapOn: '会话'
 - extendedWaitUntil:
-    visible: '纸鸢云已退出，请重新登录.*'
+    visible: '.*纸鸢云已退出，请重新登录.*'
     timeout: 8000
 - takeScreenshot: cso02-after-relaunch
-- tapOn: '纸鸢云已退出，请重新登录.*'
+- tapOn: '.*纸鸢云已退出，请重新登录.*'
 - waitForAnimationToEnd
 - assertVisible: '登录 Kite Cloud'
 - takeScreenshot: cso03-account
 - tapOn: '返回'
 - waitForAnimationToEnd
 - tapOn: '关闭退出登录提示'
-- assertNotVisible: '纸鸢云已退出，请重新登录.*'
+- assertNotVisible: '.*纸鸢云已退出，请重新登录.*'
 - launchApp:
     stopApp: true
     arguments:
       huliNoAsk: 'YES'
 - tapOn: '会话'
-- assertNotVisible: '纸鸢云已退出，请重新登录.*'
+- assertNotVisible: '.*纸鸢云已退出，请重新登录.*'
 - takeScreenshot: cso04-closed
