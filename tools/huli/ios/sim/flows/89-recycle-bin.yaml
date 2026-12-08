@@ -35,10 +35,16 @@ appId: io.github.rsdvb.huli
 - longPressOn:
     text: '.*Fix the flaky login test.*'
 - waitForAnimationToEnd
-# 删除… is the menu's last item, below the fold on a phone.
-- scrollUntilVisible:
-    element: '删除…'
-    direction: DOWN
+# 删除… is the menu's last item. Under a row low on the screen (Home holds what other flows left
+# waiting) the menu stands above it and scrolls, with 删除… past its bottom while the system still
+# reports it on screen, so scrollUntilVisible tapped outside the menu and closed it. A swipe up
+# inside the menu brings 删除… into sight; the finger lifts above the menu, picking nothing.
+- swipe:
+    from:
+      text: '收起'
+    direction: UP
+    duration: 600
+- waitForAnimationToEnd
 - tapOn: '删除…'
 # The dialog's 删除 stays disabled until the computer says what the session has at stake.
 - extendedWaitUntil:
@@ -62,10 +68,16 @@ appId: io.github.rsdvb.huli
 - longPressOn:
     text: '.*Fix the flaky login test.*'
 - waitForAnimationToEnd
-# 删除… is the menu's last item, below the fold on a phone.
-- scrollUntilVisible:
-    element: '删除…'
-    direction: DOWN
+# 删除… is the menu's last item. Under a row low on the screen (Home holds what other flows left
+# waiting) the menu stands above it and scrolls, with 删除… past its bottom while the system still
+# reports it on screen, so scrollUntilVisible tapped outside the menu and closed it. A swipe up
+# inside the menu brings 删除… into sight; the finger lifts above the menu, picking nothing.
+- swipe:
+    from:
+      text: '收起'
+    direction: UP
+    duration: 600
+- waitForAnimationToEnd
 - tapOn: '删除…'
 - extendedWaitUntil:
     visible:
@@ -103,10 +115,16 @@ appId: io.github.rsdvb.huli
 - longPressOn:
     text: '.*Fix the flaky login test.*'
 - waitForAnimationToEnd
-# 删除… is the menu's last item, below the fold on a phone.
-- scrollUntilVisible:
-    element: '删除…'
-    direction: DOWN
+# 删除… is the menu's last item. Under a row low on the screen (Home holds what other flows left
+# waiting) the menu stands above it and scrolls, with 删除… past its bottom while the system still
+# reports it on screen, so scrollUntilVisible tapped outside the menu and closed it. A swipe up
+# inside the menu brings 删除… into sight; the finger lifts above the menu, picking nothing.
+- swipe:
+    from:
+      text: '收起'
+    direction: UP
+    duration: 600
+- waitForAnimationToEnd
 - tapOn: '删除…'
 - extendedWaitUntil:
     visible:
