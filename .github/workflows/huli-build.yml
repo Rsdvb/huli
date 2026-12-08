@@ -556,6 +556,21 @@ jobs:
           } > notes.md
           gh release create "v$VERSION" --prerelease --target "$GITHUB_SHA" \
             --title "Kite $VERSION" --notes-file notes.md
+      # The installers themselves go to the private Rsdvb/kite-releases, where only the owner can
+      # download them; the public repository keeps notes only. Skipped until the token is set.
+      - name: Publish the installers privately
+        env:
+          GH_TOKEN: ${{ secrets.HULI_RELEASES_TOKEN }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          if [ -z "$GH_TOKEN" ]; then
+            echo 'HULI_RELEASES_TOKEN is not set; skipping the private release.'
+            exit 0
+          fi
+          shopt -s nullglob
+          files=(release/*-setup.exe release/*.dmg release/*-mac.zip release/*.AppImage release/*.apk SHA256SUMS.txt)
+          gh release create "v$VERSION" -R Rsdvb/kite-releases --prerelease \
+            --title "Kite $VERSION" --notes-file notes.md "${files[@]}"
 
   # Deletes every artifact of this run once the jobs that upload and download them are done, even
   # when one failed, so the public repository never offers a build for download.
