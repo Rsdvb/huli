@@ -9,6 +9,7 @@ import {
   AccountNetworkError,
   AccountServiceError,
   clientInfo,
+  isRevokedRefreshError,
   type AccountApi,
   type TokenSet,
 } from './account-api'
@@ -56,32 +57,50 @@ interface Stored {
   account: CloudAccount
 }
 
+/** What the vault keeps once the cloud ended the sign-in, so a relaunch still says so. */
+interface Revoked {
+  v: 1
+  revoked: true
+  account: CloudAccount
+}
+
 /** A relay token is replaced this long before it lapses. */
 const RELAY_MARGIN_MS = 5 * 60_000
 
-function parseStored(text: string | null): Stored | null {
+function parseAccount(value: unknown): CloudAccount | null {
+  const account = value as Partial<CloudAccount> | null | undefined
+  if (
+    typeof account?.id !== 'string' ||
+    typeof account.email !== 'string' ||
+    (account.name !== null && typeof account.name !== 'string')
+  ) {
+    return null
+  }
+  return { id: account.id, email: account.email, name: account.name }
+}
+
+type VaultRecord =
+  | { kind: 'signed-in'; stored: Stored }
+  | { kind: 'revoked'; account: CloudAccount }
+  /** Written by a later version of the app: left as it is. */
+  | { kind: 'later' }
+
+/** The vault's text as a record; null for none, or for one no version of the app could read. */
+function parseRecord(text: string | null): VaultRecord | null {
   if (!text) return null
+  let value: (Partial<Stored> & { revoked?: unknown }) | null
   try {
-    const value = JSON.parse(text) as Partial<Stored> | null
-    const account = value?.account
-    if (
-      value?.v !== 1 ||
-      typeof value.refreshToken !== 'string' ||
-      !value.refreshToken ||
-      typeof account?.id !== 'string' ||
-      typeof account.email !== 'string' ||
-      (account.name !== null && typeof account.name !== 'string')
-    ) {
-      return null
-    }
-    return {
-      v: 1,
-      refreshToken: value.refreshToken,
-      account: { id: account.id, email: account.email, name: account.name },
-    }
+    value = JSON.parse(text) as typeof value
   } catch {
     return null
   }
+  if (typeof value?.v === 'number' && value.v > 1) return { kind: 'later' }
+  if (value?.v !== 1) return null
+  const account = parseAccount(value.account)
+  if (!account) return null
+  if (value.revoked === true) return { kind: 'revoked', account }
+  if (typeof value.refreshToken !== 'string' || !value.refreshToken) return null
+  return { kind: 'signed-in', stored: { v: 1, refreshToken: value.refreshToken, account } }
 }
 
 /** The query of a URL as the redirect gives it, without relying on a URL parser for its scheme. */
@@ -113,6 +132,11 @@ export class CloudSession {
   private refreshing: Promise<string | null> | null = null
   private signingIn = false
   private reason: 'revoked' | null = null
+  /** The vault could not be read, as before the first unlock: read again when next asked. */
+  private unread = false
+  private loading: Promise<CloudStatus> | null = null
+  /** A rotated refresh token the vault did not take yet; the old one no longer works. */
+  private unsaved = false
   /** Changes whenever the sign-in is replaced or forgotten, so late answers are dropped. */
   private generation = 0
   private readonly listeners = new Set<(status: CloudStatus) => void>()
@@ -122,13 +146,49 @@ export class CloudSession {
     this.now = env.now ?? Date.now
   }
 
-  /** Reads what the vault keeps; a record it cannot read is cleared. */
-  async load(): Promise<CloudStatus> {
-    const text = await this.env.vault.read().catch(() => null)
-    this.stored = parseStored(text)
-    if (text && !this.stored) await this.env.vault.clear().catch(() => {})
+  /**
+   * Reads what the vault keeps; a record no version could read is cleared. A vault that cannot be
+   * read now (the Keychain before the first unlock) is read again on the next `accessToken` or
+   * `retryLoad`, and never taken for no sign-in.
+   */
+  load(): Promise<CloudStatus> {
+    this.loading ??= this.read().finally(() => {
+      this.loading = null
+    })
+    return this.loading
+  }
+
+  /** Reads the vault again when it could not be read before; else the status as it is. */
+  async retryLoad(): Promise<CloudStatus> {
+    return this.unread ? this.load() : this.status()
+  }
+
+  private async read(): Promise<CloudStatus> {
+    const generation = this.generation
+    let text: string | null
+    try {
+      text = await this.env.vault.read()
+    } catch {
+      this.unread = true
+      return this.status()
+    }
+    // A sign-in or sign-out meanwhile is newer than what was read.
+    if (generation !== this.generation) return this.status()
+    this.unread = false
+    const record = parseRecord(text)
+    this.stored = record?.kind === 'signed-in' ? record.stored : null
+    this.reason = record?.kind === 'revoked' ? 'revoked' : null
+    if (text && !record) await this.env.vault.clear().catch(() => {})
     this.emit()
     return this.status()
+  }
+
+  /** Puts the notice that the cloud ended the sign-in away, as the user closed it. */
+  async dismissRevoked(): Promise<void> {
+    if (this.stored || this.reason !== 'revoked') return
+    this.reason = null
+    this.emit()
+    await this.env.vault.clear().catch(() => {})
   }
 
   status(): CloudStatus {
@@ -193,6 +253,8 @@ export class CloudSession {
         await env.vault.write(JSON.stringify(stored))
         this.generation++
         this.stored = stored
+        this.unsaved = false
+        this.unread = false
         this.reason = null
         this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
         this.relay = null
@@ -213,7 +275,9 @@ export class CloudSession {
    * as without the network. A sign-in the cloud ended signs out here.
    */
   async accessToken(refused: string | null = null): Promise<string | null> {
+    if (!this.stored && this.unread) await this.load()
     if (!this.stored) return null
+    if (this.unsaved) await this.save(this.stored)
     const access = this.access
     if (access && access.token !== refused && access.expiresAt > this.now()) return access.token
     // One refresh at a time: each use of the refresh token replaces it, and a second use of the
@@ -268,9 +332,9 @@ export class CloudSession {
       tokens = await this.env.api.refresh(MOBILE_CLIENT, stored.refreshToken)
     } catch (error) {
       if (generation !== this.generation) return null
-      if (error instanceof AccountServiceError && error.code === 'invalid_grant') {
-        await this.forget('revoked')
-      }
+      // Only the cloud's own answer that the sign-in ended signs out; a network failure, a
+      // timeout or a server error keeps it for the next try.
+      if (isRevokedRefreshError(error)) await this.forget('revoked')
       return null
     }
     if (generation !== this.generation) {
@@ -282,18 +346,37 @@ export class CloudSession {
     const next: Stored = { ...stored, refreshToken: tokens.refreshToken }
     this.stored = next
     this.access = { token: tokens.accessToken, expiresAt: tokens.accessExpiresAt }
-    await this.env.vault.write(JSON.stringify(next))
+    this.unsaved = true
+    await this.save(next)
     return tokens.accessToken
   }
 
+  /** Writes a rotated refresh token, kept to write again when the vault refuses it now. */
+  private async save(stored: Stored): Promise<void> {
+    try {
+      await this.env.vault.write(JSON.stringify(stored))
+      if (this.stored === stored) this.unsaved = false
+    } catch {
+      // Kept in memory meanwhile; the next accessToken writes it again.
+    }
+  }
+
   private async forget(reason: 'revoked' | null): Promise<void> {
+    const account = this.stored?.account
     this.generation++
     this.stored = null
     this.access = null
     this.relay = null
+    this.unsaved = false
+    this.unread = false
     this.reason = reason
-    await this.env.vault.clear().catch(() => {})
     this.emit()
+    if (reason === 'revoked' && account) {
+      const kept: Revoked = { v: 1, revoked: true, account }
+      await this.env.vault.write(JSON.stringify(kept)).catch(() => {})
+    } else {
+      await this.env.vault.clear().catch(() => {})
+    }
   }
 
   private emit(): void {
