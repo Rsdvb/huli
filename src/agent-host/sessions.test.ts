@@ -1556,6 +1556,20 @@ describe('Huli: snoozed and settled sessions', () => {
     sessions.shutdown()
   })
 
+  it('brings a settled or snoozed session back as the message is sent, before its agent starts', async () => {
+    const sessions = await loaded([
+      record('settled', { tidy: { settled: { at: NOW, by: 'user' } } }),
+      record('snoozed', { tidy: { snooze: { until: NOW + 3_600_000 } } }),
+    ])
+    expect(sessions.summary('settled').settled?.by).toBe('user')
+    const text = [{ type: 'text' as const, text: 'hi' }]
+    const sent = [sessions.queue('settled', text), sessions.prompt('snoozed', text)]
+    expect(sessions.summary('settled').settled).toBeUndefined()
+    expect(sessions.summary('snoozed').snooze).toBeUndefined()
+    await Promise.allSettled(sent)
+    sessions.shutdown()
+  })
+
   it('shows nothing of it while the feature is off', async () => {
     const sessions = await loaded(
       [record('a', { tidy: { snooze: { until: NOW + 60_000 }, never: true } })],

@@ -1,7 +1,7 @@
 // The sidebar with other hosts added: Needs you across the hosts, and each host's heading over
 // its projects, which says whether it is online.
 
-import { useMemo } from 'react'
+import { useEffect, useMemo } from 'react'
 import { Alert02Icon, ArrowRight01Icon, ComputerIcon, LaptopIcon } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -13,6 +13,8 @@ import { connectionText, routeName } from '@renderer/features/settings/host-text
 import { Glyph } from '@renderer/features/shell/glyph'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
+import { useConnectionStore } from '@renderer/stores/connection'
+import { switchHost } from '@renderer/stores/host-switch'
 import { useHostsStore, useOtherHost, type OtherHost } from '@renderer/stores/hosts'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import {
@@ -25,6 +27,7 @@ import {
   byActivity,
   hostGroup,
   hostOfSession,
+  listedOrigin,
   needsYouSummaries,
   needsYouTree,
   sidebarRows,
@@ -141,7 +144,7 @@ export function HostHeading({
   const name = useHostLabel(hostId)
   const model = useHostsStore((s) => s.status?.self.model ?? '')
   const laptop = deviceShape({ kind: 'desktop', model }) === 'laptop'
-  const state = host ? <HostStateText host={host} /> : null
+  const state = host ? <HostStateText host={host} /> : hostId === null ? <LocalStateText /> : null
   return (
     <button
       ref={handleRef}
@@ -208,8 +211,123 @@ function HostStateText({ host }: { host: OtherHost }) {
   )
 }
 
-/** In place of a host's projects while it lists no session. */
-export function HostEmpty() {
+/** In place of a host's projects while it lists no session, or why this computer lists none. */
+export function HostEmpty({ hostId = null }: { hostId?: string | null }) {
   const { t } = useTranslation('sidebar')
+  const trouble = useLocalTrouble()
+  if (hostId === null && trouble) {
+    return <span className="ui-as-side__empty">{trouble.reason}</span>
+  }
   return <span className="ui-as-side__empty">{t('hosts.empty')}</span>
+}
+
+interface LocalTrouble {
+  waiting: boolean
+  label: string
+  reason: string
+}
+
+/**
+ * Why this computer's sessions may be missing: its agent host restarting or stopped, or its
+ * session list failing; null while it answers.
+ */
+function useLocalTrouble(): LocalTrouble | null {
+  const { t } = useTranslation(['sidebar', 'shell'])
+  const state = useConnectionStore((s) => s.agentHost)
+  const error = useSessionsStore((s) => s.error)
+  if (state === 'reconnecting' || state === 'resuming') {
+    return {
+      waiting: true,
+      label: t('hosts.local.restarting'),
+      reason: t(
+        state === 'resuming' ? 'shell:hostBanner.reconnecting' : 'shell:hostBanner.restarting',
+      ),
+    }
+  }
+  if (state === 'failed') {
+    return {
+      waiting: false,
+      label: t('hosts.local.stopped'),
+      reason: t('shell:hostBanner.stopped'),
+    }
+  }
+  if (state === 'revoked') {
+    return {
+      waiting: false,
+      label: t('hosts.local.stopped'),
+      reason: t('shell:hostBanner.windowRevoked'),
+    }
+  }
+  if (error) {
+    return {
+      waiting: false,
+      label: t('hosts.local.listFailed'),
+      reason: t('hosts.local.listFailedReason', { error }),
+    }
+  }
+  return null
+}
+
+/** This computer's heading says nothing while it answers, and why not otherwise. */
+function LocalStateText() {
+  const trouble = useLocalTrouble()
+  if (!trouble) return null
+  return (
+    <span
+      title={trouble.reason}
+      className={cn(
+        'inline-flex min-w-0 shrink items-center gap-[5px]',
+        !trouble.waiting && 'text-warning',
+      )}
+    >
+      {trouble.waiting ? (
+        <Spinner className="size-3 shrink-0" />
+      ) : (
+        <Glyph icon={Alert02Icon} size={14} className="shrink-0" />
+      )}
+      <span className="truncate">{trouble.label}</span>
+    </span>
+  )
+}
+
+/**
+ * While the window shows another computer alone, which hides this computer's sessions: says so,
+ * with how many it hides, and shows every computer again.
+ */
+export function HostFilterBar({ hosts }: { hosts: readonly (string | null)[] }) {
+  const { t } = useTranslation('sidebar')
+  const only = hosts.length === 1 ? hosts[0] : undefined
+  const name = useHostLabel(only ?? null)
+  const hidden = useSessionsStore((s) =>
+    only === undefined || only === null
+      ? 0
+      : Object.values(s.byId).filter(
+          (x) => !x.archivedAt && !x.parentId && listedOrigin(x) && hostOfSession(x) === null,
+        ).length,
+  )
+  const filtered = only !== undefined && only !== null
+  useEffect(() => {
+    if (filtered) {
+      console.warn(
+        `[sidebar] the window shows only computer ${only}, which hides this computer's ${hidden} sessions`,
+      )
+    }
+  }, [filtered, only, hidden])
+  if (!filtered) return null
+  return (
+    <div role="status" className="kettu-host-filter">
+      <span className="min-w-0 flex-1">
+        {hidden > 0
+          ? t('hosts.filter.hiding', { host: name, count: hidden })
+          : t('hosts.filter.only', { host: name })}
+      </span>
+      <button
+        type="button"
+        onClick={() => switchHost(null, false)}
+        className="kettu-host-filter__all"
+      >
+        {t('hosts.filter.showAll')}
+      </button>
+    </div>
+  )
 }

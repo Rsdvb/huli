@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { TIDY_DAY_MS } from '@shared/session-tidy'
 import type { StopReason } from '@shared/thread'
 import type { AgentManager } from '../agents'
 import type { AgentConnection } from '../connection'
@@ -69,7 +70,7 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true })
 })
 
-function setup() {
+function setup(clock?: { now: number }) {
   const fake = createFakeConnection()
   const runtime = {
     agentId: 'codex' as const,
@@ -120,8 +121,10 @@ function setup() {
       ({
         startModes: {},
         startedSessions: { working: 10, daily: 100, reports: 20 },
+        tidy: { autoSettle: true, idleDays: 1, merged: true },
       }) as never,
     onUserPrompt: (sessionId) => userPrompts.push(sessionId),
+    ...(clock ? { now: () => clock.now } : {}),
   })
   managers.push(sessions)
   return { sessions, fake, userPrompts }
@@ -222,6 +225,35 @@ describe('a new session first message', () => {
 
     expect(sessions.isUserMessageTurn(id)).toBe(false)
     expect(userPrompts).toEqual([])
+    fake.prompts[0]!.done({ stopReason: 'end_turn' })
+  })
+})
+
+// Huli: a window keeps its prepared session while New session is in front, which across a sleep of
+// the computer can be days; the message that takes it over is new activity all the same.
+describe('a prepared session taken over by its first message', () => {
+  it('starts as active now, not settled as idle since it was prepared', async () => {
+    const clock = { now: Date.UTC(2026, 11, 1) }
+    const { sessions, fake } = setup(clock)
+    await sessions.load()
+
+    const prepared = await sessions.prepare({ agentId: 'codex', projectPath: '/repo' }, 'win-1')
+    clock.now += 2 * TIDY_DAY_MS
+    const created = await sessions.create(
+      {
+        agentId: 'codex',
+        projectPath: '/repo',
+        preparedId: prepared.id,
+        prompt: [{ type: 'text', text: 'Hello' }],
+      },
+      'win-1',
+    )
+    await vi.waitFor(() => expect(fake.prompts).toHaveLength(1))
+
+    expect(created.id).toBe(prepared.id)
+    const listed = sessions.list().find((s) => s.id === created.id)
+    expect(listed?.settled).toBeUndefined()
+    expect(listed?.updatedAt).toBe(clock.now)
     fake.prompts[0]!.done({ stopReason: 'end_turn' })
   })
 })

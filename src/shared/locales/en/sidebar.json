@@ -732,7 +732,19 @@
     "thisComputer": "This computer",
     "unknown": "Another host",
     "empty": "No sessions on this host yet.",
-    "addOn": "Add on {{host}}"
+    "addOn": "Add on {{host}}",
+    "local": {
+      "restarting": "Restarting",
+      "stopped": "Stopped",
+      "listFailed": "Couldn't list sessions",
+      "listFailedReason": "Couldn't read this computer's sessions: {{error}}"
+    },
+    "filter": {
+      "only": "Showing {{host}} only.",
+      "hiding_one": "Showing {{host}} only. This computer's session is hidden.",
+      "hiding_other": "Showing {{host}} only. This computer's {{count}} sessions are hidden.",
+      "showAll": "Show all"
+    }
   },
   "account": {
     "menuLabel": "Account and hosts",

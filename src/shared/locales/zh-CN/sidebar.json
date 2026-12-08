@@ -659,7 +659,18 @@
     "thisComputer": "本机",
     "unknown": "另一台电脑",
     "empty": "这台电脑上还没有会话。",
-    "addOn": "在 {{host}} 上添加"
+    "addOn": "在 {{host}} 上添加",
+    "local": {
+      "restarting": "正在重启",
+      "stopped": "已停止",
+      "listFailed": "会话读取失败",
+      "listFailedReason": "读取本机会话失败：{{error}}"
+    },
+    "filter": {
+      "only": "只显示 {{host}}。",
+      "hiding_other": "只显示 {{host}}，本机的 {{count}} 个会话已隐藏。",
+      "showAll": "显示全部"
+    }
   },
   "account": {
     "menuLabel": "账号与电脑",

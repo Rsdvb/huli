@@ -13250,6 +13250,9 @@ export class SessionManager {
     else delete live.record.projectOwner
     const now = this.now()
     Object.assign(live.record, { createdAt: now, updatedAt: now, lastViewedAt: now })
+    // The view still holds the time it was prepared, which can be days ago after the computer
+    // slept on New session; the list, the tidy rules and the next save read the view's.
+    this.update(live, { createdAt: now, updatedAt: now })
     live.used = true
     live.hiddenSince = this.inFront(live.id) ? null : now
     const { prompt } = params
@@ -16959,12 +16962,13 @@ export class SessionManager {
     }
     this.refuseIfCannotSend(sessionId)
     this.reportsSent.delete(sessionId)
+    // Huli: before the revive, which can take seconds, so a settled session leaves at once.
+    this.tidyActivity(sessionId, true)
     const revived = await this.revive(sessionId)
     const { live, content: hydrated } = await this.withCommand(revived, this.hydrate(content))
     if (!canSend(live.thread.session.status) || this.waitsForWorktree(live)) {
       throw busyError(live.thread.session.status)
     }
-    this.tidyActivity(sessionId, true)
     this.sendPrompt(
       live,
       hydrated,
@@ -17891,8 +17895,9 @@ export class SessionManager {
     if (!kettu && !from) {
       this.reportsSent.delete(sessionId)
     }
-    const revived = await this.revive(sessionId)
+    // Huli: before the revive, which can take seconds, so a settled session leaves at once.
     this.tidyActivity(sessionId, true)
+    const revived = await this.revive(sessionId)
     const { live, content } = kettu
       ? { live: revived, content: this.hydrate(input) }
       : await this.withCommand(revived, this.hydrate(input))
