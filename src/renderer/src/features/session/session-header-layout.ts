@@ -227,14 +227,7 @@ export function useSessionHeaderLayout(
         0,
         Math.floor(bar.clientWidth - padLeft - padRight - cornerSpace - toolsWidth - chromeGap),
       )
-      setContentWidth((prev) => {
-        if (prev === next) return prev
-        if (prev === null) return next
-        const same =
-          layoutKey(computeSessionHeaderLayout({ contentWidth: prev, ...inputs.current })) ===
-          layoutKey(computeSessionHeaderLayout({ contentWidth: next, ...inputs.current }))
-        return same ? prev : next
-      })
+      setContentWidth((prev) => keptHeaderWidth(prev, next, inputs.current))
     }
     remeasure.current = measure
 
@@ -277,4 +270,31 @@ export function useSessionHeaderLayout(
 
 function layoutKey(layout: SessionHeaderLayout): string {
   return `${layout.tier}|${layout.visibleIds.join(',')}|${layout.hiddenIds.join(',')}`
+}
+
+/**
+ * How much more room a measured width must give before the bar takes a roomier layout. A compact
+ * bar has tighter padding, which hands back a few pixels the next measure reads: without this
+ * margin a bar a pixel either side of a tier's edge switched tiers on every frame, a render loop
+ * that can end in React's "Maximum update depth exceeded".
+ */
+const GROW_SLACK = 16
+
+/**
+ * The width the header keeps after measuring `next`: the kept one while it lays the bar out the
+ * same, so dragging a divider beside the session does not render the bar for every pixel; a
+ * narrower layout at once; a roomier one only once it would hold `GROW_SLACK` pixels narrower.
+ */
+function keptHeaderWidth(
+  prev: number | null,
+  next: number,
+  inputs: Omit<SessionHeaderLayoutInput, 'contentWidth'>,
+): number {
+  if (prev === null || prev === next) return next
+  const layoutAt = (contentWidth: number) =>
+    layoutKey(computeSessionHeaderLayout({ contentWidth, ...inputs }))
+  const after = layoutAt(next)
+  if (after === layoutAt(prev)) return prev
+  if (next > prev && layoutAt(Math.max(1, next - GROW_SLACK)) !== after) return prev
+  return next
 }
