@@ -627,9 +627,7 @@ export class Store {
     let family = this.state.families.find((f) => f.refresh === hash)
     let replayed = false
     if (!family) {
-      const lost = this.state.families.find(
-        (f) => f.confirmed === false && f.previous[0] === hash,
-      )
+      const lost = this.state.families.find((f) => f.confirmed === false && f.previous[0] === hash)
       const stolen = lost ? null : this.state.families.find((f) => f.previous.includes(hash))
       if (stolen) {
         this.revokeFamily(stolen.id)
