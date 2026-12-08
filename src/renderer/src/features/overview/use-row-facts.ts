@@ -25,6 +25,7 @@ import {
   type OverviewRow,
   type OverviewStep,
 } from './model'
+import { revealSession } from '@renderer/features/sidebar/reveal'
 
 export type RowOutput =
   | { kind: 'artifact'; id: string; title: string }
@@ -151,6 +152,7 @@ export function useRowFacts(row: OverviewRow): RowFacts {
           return
         }
         openSession(summary.id, summary.projectPath)
+        revealSession(summary.id)
       },
     }
   }, [row, view, read, namesHosts, hostName, t, tt, ts])

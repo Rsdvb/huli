@@ -16961,12 +16961,13 @@ export class SessionManager {
     }
     this.refuseIfCannotSend(sessionId)
     this.reportsSent.delete(sessionId)
+    // Huli: before the revive, which can take seconds, so a settled session leaves at once.
+    this.tidyActivity(sessionId, true)
     const revived = await this.revive(sessionId)
     const { live, content: hydrated } = await this.withCommand(revived, this.hydrate(content))
     if (!canSend(live.thread.session.status) || this.waitsForWorktree(live)) {
       throw busyError(live.thread.session.status)
     }
-    this.tidyActivity(sessionId, true)
     this.sendPrompt(
       live,
       hydrated,
@@ -17893,8 +17894,9 @@ export class SessionManager {
     if (!kettu && !from) {
       this.reportsSent.delete(sessionId)
     }
-    const revived = await this.revive(sessionId)
+    // Huli: before the revive, which can take seconds, so a settled session leaves at once.
     this.tidyActivity(sessionId, true)
+    const revived = await this.revive(sessionId)
     const { live, content } = kettu
       ? { live: revived, content: this.hydrate(input) }
       : await this.withCommand(revived, this.hydrate(input))

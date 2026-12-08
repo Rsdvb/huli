@@ -119,6 +119,7 @@ import { create } from 'zustand'
 import { emitAppEvent } from './events'
 import { goneHosts, hostListed } from './host-sessions'
 import { writeSlug } from '@renderer/stores/worktree-choice'
+import { revealSession } from '@renderer/features/sidebar/reveal'
 
 /** Identifies the New session draft that originated a session's first prompt. */
 export interface SubmittedNewSessionDraft {
@@ -413,6 +414,7 @@ export async function createSession(
       } else {
         openSession(summary.id, summary.projectPath, { created: summary.origin !== 'subagent' })
       }
+      revealSession(summary.id, { created: true })
     }
   } catch (error) {
     // Back to New session's draft, above what was written there meanwhile, and stored at once,
@@ -703,6 +705,7 @@ export async function forkSession(
   }
   useSessionsStore.getState().upsert(summary)
   openSession(summary.id, summary.projectPath, { created: summary.origin !== 'subagent' })
+  revealSession(summary.id, { created: true })
 }
 
 export function cancelPendingSession(): void {

@@ -1205,6 +1205,37 @@ li[data-row-exit='dust'] > * {
 .kettu-host-head > .kettu-add-project {
   margin-right: 4px;
 }
+/* Huli: the window narrowed to another computer, which hides this computer's sessions. */
+.kettu-host-filter {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 4px 0 6px;
+  padding: 6px 6px 6px 10px;
+  border-radius: var(--radius-md);
+  background: var(--shell-card);
+  box-shadow: var(--shell-card-shadow);
+  font-size: var(--text-small);
+  line-height: 1.35;
+  color: var(--muted);
+}
+.kettu-host-filter__all {
+  flex: none;
+  padding: 2px 8px;
+  border-radius: var(--radius-sm);
+  font-weight: 500;
+  color: var(--accent);
+  outline: none;
+}
+.kettu-host-filter__all:hover {
+  background: var(--accent-soft);
+}
+.kettu-host-filter__all:focus-visible {
+  box-shadow: 0 0 0 2px var(--accent);
+}
+.ui-as-app[data-collapsed] .kettu-host-filter {
+  display: none;
+}
 /* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
 .ui-as-app[data-collapsed] .kettu-add-project,
 .ui-as-app[data-collapsed] .kettu-bot-density-btn,
