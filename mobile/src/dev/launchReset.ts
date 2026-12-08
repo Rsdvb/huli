@@ -6,3 +6,9 @@
 import { Platform, Settings } from 'react-native'
 
 export const RESET_AT_LAUNCH = Platform.OS === 'ios' && !!Settings.get('huliReset')
+
+/**
+ * For the simulator's flows: launched with `-huliCloudRevoked YES`, the Keychain holds what a
+ * sign-in Kite Cloud ended leaves, so a flow can see that a relaunch still says so.
+ */
+export const CLOUD_REVOKED_AT_LAUNCH = Platform.OS === 'ios' && !!Settings.get('huliCloudRevoked')

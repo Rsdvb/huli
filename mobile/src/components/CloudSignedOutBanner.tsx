@@ -44,7 +44,7 @@ export function CloudSignedOutBanner() {
         size={32}
         iconSize={14}
         color={c.textTertiary}
-        label="关闭提示"
+        label="关闭退出登录提示"
         onPress={() => void dismissSignedOut()}
       />
     </View>
