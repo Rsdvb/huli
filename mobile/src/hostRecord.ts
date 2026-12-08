@@ -6,7 +6,7 @@
 
 import type { DirectAddress, Welcome } from '@shared/remote/protocol'
 import type { HostRelay } from '@shared/remote/relay'
-import type { SavedHost } from './store'
+import type { SavedHost } from './savedHost'
 
 /** A computer just paired by its code: the welcome's addresses and relay, else the code's. */
 export function pairedHost(input: {

@@ -19,7 +19,7 @@ import {
   watchSocket,
   type RouteAttempt,
 } from '../src/routeDiag'
-import type { SavedHost } from '../src/store'
+import type { SavedHost } from '../src/savedHost'
 
 const RELAY: HostRelay = { id: 'b2ydzmmtqcr7m66ylx5ohdilui', urls: [RELAY_URL] }
 const ADDRESS_URL = 'https://132.145.200.0'

@@ -2,8 +2,9 @@
 // and the computers it is paired with, one of them active.
 
 import * as SecureStore from 'expo-secure-store'
-import type { DirectAddress } from '@shared/remote/protocol'
-import type { HostRelay } from '@shared/remote/relay'
+import type { SavedComputers, SavedHost } from './savedHost'
+
+export type { RoutePick, SavedComputers, SavedHost } from './savedHost'
 
 const OPTIONS: SecureStore.SecureStoreOptions = {
   keychainAccessible: SecureStore.AFTER_FIRST_UNLOCK_THIS_DEVICE_ONLY,
@@ -12,40 +13,6 @@ const KEY_ITEM = 'huli.device.key'
 /** Before several computers: the one computer, as a bare SavedHost. Read once to migrate. */
 const LEGACY_HOST_ITEM = 'huli.host'
 const HOSTS_ITEM = 'huli.hosts'
-
-export interface SavedHost {
-  /** Short and stable, from the computer's key: links (`?host=`) and the cache name it by. */
-  id: string
-  /** The computer's X25519 public key, in base64. */
-  hostKey: string
-  name: string
-  /** This phone's name there. */
-  deviceName: string
-  addresses: DirectAddress[]
-  /** The computer's OS as Node.js names it ('win32', 'darwin', 'linux'), once a welcome said. */
-  platform?: string
-  /** The name the user gave it on this phone, shown over the computer's own. */
-  label?: string
-  /** When the phone last heard from it. */
-  lastSeen?: number
-  /** The address the link last connected on, tried first the next time. */
-  lastAddress?: DirectAddress
-  /** The id its notifications carry (its relay host id), once it said. */
-  pushId?: string
-  /** The APNs token it was last given, so a new token reaches it while another computer shows. */
-  pushToken?: string
-  /** Its id on Huli Cloud's relay and the relays it signs in to, once a code or a welcome said. */
-  relay?: HostRelay
-  /** The way the user picked to reach it: its addresses alone or the relay alone; else both. */
-  route?: RoutePick
-}
-
-export type RoutePick = 'direct' | 'relay'
-
-export interface SavedComputers {
-  active: string | null
-  hosts: SavedHost[]
-}
 
 export function toBase64(bytes: Uint8Array): string {
   let text = ''
