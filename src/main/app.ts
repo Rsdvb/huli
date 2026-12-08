@@ -645,9 +645,12 @@ async function start(): Promise<void> {
     onSessionState: (state) => broadcast('browser:external-state', state),
     log: (level, message) => log[level](`external-browser: ${message}`),
   })
-  // Huli: the Native Messaging manifests and registry keys name Kettu's extension host, so Kite writes
-  // them only on Settings' Register, never by itself; an agent's test copy starts no host at all.
-  if (!testInBackground()) void externalBrowser.startExtensionHost({ register: false })
+  // Huli: Kite writes the Native Messaging manifests and registry keys (its own host's) only on
+  // Settings' Register. An agent's test copy starts no host, whose connect file would replace the
+  // installed Kite's, unless it asks with KITE_TEST_EXTENSION_HOST=1 and a LOCALAPPDATA of its own.
+  if (!testInBackground() || process.env.KITE_TEST_EXTENSION_HOST === '1') {
+    void externalBrowser.startExtensionHost({ register: false })
+  }
   browserTools = new BrowserTools({
     views: browserViews,
     external: externalBrowser,

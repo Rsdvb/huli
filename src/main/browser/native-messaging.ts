@@ -13,6 +13,8 @@ import {
   browserHostFile,
 } from '@shared/browser-host'
 import type { Platform } from '@shared/platform'
+import { KETTU_HOME_FOLDER } from '@shared/storage'
+import { PACKAGED_DATA_FOLDER } from '../user-data'
 
 const execFileAsync = promisify(execFile)
 const EXTENSION_ID_RE = /^[a-p]{32}$/
@@ -35,20 +37,24 @@ export function currentNativeHostEnv(): NativeHostEnv {
   }
 }
 
-/** Stable user-local directory where Kettu copies kettu-browser-host so updates never break manifests. */
+/**
+ * Stable user-local directory where Kettu copies kettu-browser-host so updates never break manifests.
+ * Huli: Kite's own (`Huli`), apart from an installed Kettu's, whose host and connect file it would
+ * otherwise overwrite; the host finds the connect file beside itself first.
+ */
 export function stableNativeHostDir(env: NativeHostEnv): string {
   if (env.platform === 'darwin') {
-    return join(env.home, 'Library', 'Application Support', 'Kettu', 'native-host')
+    return join(env.home, 'Library', 'Application Support', PACKAGED_DATA_FOLDER, 'native-host')
   }
   if (env.platform === 'win32') {
     const base = env.localAppData ?? join(env.home, 'AppData', 'Local')
-    return join(base, 'Kettu', 'native-host')
+    return join(base, PACKAGED_DATA_FOLDER, 'native-host')
   }
   const data =
     env.xdgDataHome && env.xdgDataHome.startsWith('/')
       ? env.xdgDataHome
       : join(env.home, '.local', 'share')
-  return join(data, 'kettu', 'native-host')
+  return join(data, PACKAGED_DATA_FOLDER.toLowerCase(), 'native-host')
 }
 
 export function stableNativeHostBinaryPath(env: NativeHostEnv): string {
@@ -60,7 +66,7 @@ export function connectDescriptorPath(env: NativeHostEnv): string {
 }
 
 export function defaultUnixSocketPath(env: NativeHostEnv): string {
-  return join(env.home, '.kettu', 'browser.sock')
+  return join(env.home, KETTU_HOME_FOLDER, 'browser.sock')
 }
 
 export interface BrowserManifestTarget {
@@ -172,7 +178,7 @@ export function buildNativeMessagingManifest(
   const ids = sanitizeExtensionIds(extensionIds)
   const manifest = {
     name: NATIVE_MESSAGING_HOST_NAME,
-    description: 'Kettu desktop browser connector',
+    description: 'Kite desktop browser connector',
     path: hostBinaryPath,
     type: 'stdio',
     allowed_origins: ids.map((id) => `chrome-extension://${id}/`),

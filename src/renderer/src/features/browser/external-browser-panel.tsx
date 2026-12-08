@@ -312,9 +312,9 @@ export function ExternalBrowserPanel({
                   t('external.testNow')
                 )}
               </Button>
-              {state.engine === 'extension' && browserExtensionDownloadUrl(i18n.language) && (
+              {state.engine === 'extension' && (
                 <a
-                  href={browserExtensionDownloadUrl(i18n.language) ?? undefined}
+                  href={browserExtensionDownloadUrl(i18n.language)}
                   target="_blank"
                   rel="noreferrer"
                   className={buttonVariants({ variant: 'secondary', size: 'sm' })}

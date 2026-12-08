@@ -205,6 +205,18 @@ const COPY = [
   ['on an iPhone or iPad', 'on an iPhone, iPad or Android phone'],
   ['iOS 应用', '手机应用'],
   ['iOS app', 'Phone app'],
+  // Kite's browser extension is released on GitHub (BROWSER_EXTENSION_REPO_URL), not a website.
+  ['前往官网下载 Chrome / Edge 官方扩展包', '从 GitHub 下载 Chrome / Edge 扩展包'],
+  ['前往官网获取最新扩展包', '从 GitHub 获取最新扩展包'],
+  ['前往官网下载官方扩展包', '从 GitHub 下载扩展包'],
+  ['安装 官网 直连', '安装 github 直连'],
+  [
+    'Download the official Chrome & Edge package with setup steps.',
+    'Download the Chrome & Edge package from GitHub, with setup steps.',
+  ],
+  ['Download the official extension.', 'Download the extension from GitHub.'],
+  ['the official Kite browser extension', 'the Kite browser extension'],
+  ['官方纸鸢桌面浏览器扩展', '纸鸢浏览器扩展'],
 ]
 
 const HAN = '[\\u3400-\\u9FFF\\uF900-\\uFAFF]'

@@ -69,6 +69,7 @@ Code (kept small so upstream merges stay clean):
 | `src/main/island/{bridge,notices,view}.ts`, `src/shared/plan-readings.ts`, `lib/plan-readings.ts`, `app.ts`                                            | the island's plan limits are each account's newest reading, without turned-off agents, and follow a reset with no word from a host (see Plan limits on the island)                                                                                                                                                                                                                                                                                                                                          |
 | `src/agent-host/{agents,host,validate}.ts`, `src/shared/{agent-host,host-request-limits}.ts`, `agents-section.tsx`, `app/bootstrap.ts`                 | an agent's Remove… also offers to uninstall its program from the computer and to delete its own data there (see Removing an agent from the computer)                                                                                                                                                                                                                                                                                                                                                        |
 | `src/agent-host/{agents,sessions,started-mode}.ts`, `agents-section.tsx`, `agent-sign-in.ts`, `sign-in-actions.tsx`, `new-session.tsx`                 | a signed-out agent's status leaves out the account, plan and balances an earlier sign-in read, which go once it names another account; a changed key or a reset reads the sign-in again (`readingSignIn`); a sign-in stops after 5 minutes; a session's sign-in notice leaves once it no longer waits (`signed-out-readings.test.ts`); New session and a waiting session offer the sign-in in place                                                                                                         |
+| `src/shared/browser-host.ts`, `src/main/browser/native-messaging.ts`, `src/shared/browser.ts`                                                          | the desktop browser extension is Kite's own (`Rsdvb/kite-browser-extension`, see The browser extension): Native Messaging host `io.github.rsdvb.kite`, extension ID `mbbblhjfgcijakchiflmbiehekacgogl`, the host's folder `Huli/native-host` and socket `~/.huli/browser.sock`, so an installed Kettu's registration and connect file are never touched; the download and guide links point at its GitHub releases and README                                                                               |
 
 ### Import from agents
 
@@ -3791,10 +3792,11 @@ And as the 2026-12-06 merge (Kettu v0.1.50 to v0.1.53) settled it:
   others). The tray has one image in every state (#4072): the artwork now holds only
   `tray-menubar(@2x).png` (the template) and `tray-black`/`tray-white`, and `render.mjs` draws
   those. Kite's retry while the image is missing stays.
-- The desktop browser engines (#4170, #4171): Chrome direct connects locally. The extension is
-  Kettu's, so Kite links to no download or guide page (`browserExtensionDownloadUrl` is null and
-  the rows hide), writes the Native Messaging manifests and registry keys only on Settings'
-  Register (`startExtensionHost({ register: false })`), and a test copy starts no extension host.
+- The desktop browser engines (#4170, #4171): Chrome direct connects locally. Kite writes the
+  Native Messaging manifests and registry keys only on Settings' Register
+  (`startExtensionHost({ register: false })`), and a test copy starts no extension host unless
+  `KITE_TEST_EXTENSION_HOST=1` (with a scratch `LOCALAPPDATA`). Since
+  2026-12-08 the extension is Kite's own (see The browser extension) and the download rows show.
   Kite's browser extensions of `cdp.ts` (frame targets, routes, uploads) run over Kettu's
   `CdpTarget`, which takes a child session; a PDF of a desktop browser's tab prints over the
   protocol.
@@ -3823,6 +3825,32 @@ And as the 2026-12-06 merge (Kettu v0.1.50 to v0.1.53) settled it:
   search for Kettu is gone.
 - Kettu's CNB mirror runs in `KettuAI/Kettu` only; the README's sponsor block is left out.
 - No database migrations (thread database 17, usage database 6) and no new dependencies.
+
+### The browser extension (浏览器扩展)
+
+Kite's desktop browser engine talks to Kite's own extension, `Rsdvb/kite-browser-extension`
+(public, AGPL-3.0, cloned at `Kite\kite-browser-extension`): Kettu's extension rebuilt by a
+build-time brand layer (its `KITE.md` has the hook points, the key and the merge steps).
+
+- Host name `io.github.rsdvb.kite` and extension ID `mbbblhjfgcijakchiflmbiehekacgogl` are
+  `NATIVE_MESSAGING_HOST_NAME` and `DEV_BROWSER_EXTENSION_ID` in `src/shared/browser-host.ts`, set
+  in the source rather than by the rebrand: tests, the daemon and an unrebranded build must never
+  register Kettu's `sh.kettu.browser` (`KETTU_NATIVE_MESSAGING_HOST_NAME`, kept only for the test
+  that says so). The manifest allows only Kite's ID.
+- Register (Settings › Browser) copies `kettu-browser-host` to `%LOCALAPPDATA%\Huli\native-host`
+  (`~/Library/Application Support/Huli/native-host`, `~/.local/share/huli/native-host`), writes
+  `io.github.rsdvb.kite.json` there and the
+  `HKCU\Software\<browser>\NativeMessagingHosts\io.github.rsdvb.kite` keys. The connect file
+  `browser-host.txt` sits beside the host, which reads it there first. An installed Kettu keeps
+  its own `Kettu\native-host`, keys and extension.
+- The download link is the extension's `releases/latest`, the guide its README's Install section
+  (`BROWSER_EXTENSION_REPO_URL` in `src/shared/browser.ts`); the copy says GitHub (`COPY` in
+  `brand-text.mjs`).
+- The extension's private key is in neither repository: it is in the owner's `Kite\Kite证书\` and
+  the extension repository's `CRX_PRIVATE_KEY` secret. The ID comes from the public key in its
+  `kite/brand.mjs`; change it there and in `browser-host.ts` together.
+- The stable host copy is refreshed only on Register, so after an update that changes
+  `native/browser-host`, Register again.
 
 ## Tests
 

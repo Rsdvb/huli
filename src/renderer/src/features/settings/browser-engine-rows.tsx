@@ -204,8 +204,6 @@ function ExtensionDownloadRow({ variant }: { variant: ExtensionDownloadVariant }
   const { t, i18n } = useTranslation('settings')
   const downloadUrl = browserExtensionDownloadUrl(i18n.language)
   const docsUrl = browserExtensionDocsUrl(i18n.language)
-  // Huli: no page to send anyone to (browserExtensionDownloadUrl).
-  if (downloadUrl === null || docsUrl === null) return null
   const hint =
     variant === 'connected'
       ? t('browser.engine.extensionDownloadConnectedHint')
