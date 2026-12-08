@@ -110,6 +110,7 @@ export default function Layout() {
                 <Stack.Screen name="settings/account" options={{ headerShown: false }} />
                 <Stack.Screen name="settings/computers" options={{ headerShown: false }} />
                 <Stack.Screen name="settings/computer" options={{ headerShown: false }} />
+                <Stack.Screen name="settings/connection" options={{ headerShown: false }} />
                 <Stack.Screen name="settings/lock" options={{ headerShown: false }} />
                 <Stack.Screen name="settings/notifications" options={{ headerShown: false }} />
                 <Stack.Screen name="settings/load" options={{ headerShown: false }} />

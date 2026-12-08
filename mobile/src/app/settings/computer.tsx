@@ -188,7 +188,7 @@ export default function Computer() {
             <ListRow
               key="relay"
               title="中转"
-              subtitle="Kite Cloud"
+              subtitle={signedIn ? 'Kite Cloud' : 'Kite Cloud · 手机没登录，不会走中转'}
               trailing={
                 connected && route?.kind === 'relay' ? (
                   <Text style={[typeScale.footnote, { color: c.success }]}>当前线路</Text>
@@ -196,6 +196,17 @@ export default function Computer() {
               }
             />
           ) : null}
+        </ListGroup>
+
+        <ListGroup footer="各条线路上次连得怎么样、为什么没走中转，以及测试中转。">
+          <ListRow
+            title="连接诊断"
+            icon="network"
+            chevron
+            onPress={() =>
+              router.push({ pathname: '/settings/connection', params: { id: computer.id } })
+            }
+          />
         </ListGroup>
 
         <ListGroup>
