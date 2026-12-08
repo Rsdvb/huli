@@ -64,6 +64,8 @@ export const SCENARIOS = [
   'manager-demo',
   'work',
   'review',
+  // Huli: a request for secrets that waits while the agent writes on and asks again.
+  'secret-wait',
   // Huli: sessions started through Kite's tools, whose reports reach a long turn.
   'delegate',
   // Huli: the review demo computer's scripted turn, which FAKE_AGENT_DEMO=1 plays for every prompt.
@@ -80,6 +82,9 @@ export const SCENARIO_DESCRIPTIONS: Record<ScenarioName, { description: string; 
   work: {
     description: 'A worker: may ask first, may fail once, edits a file and calls report_work',
     hint: '--ask --fail-once --file <path> --read',
+  },
+  'secret-wait': {
+    description: 'Asks for a key with request_secrets and writes new messages while the card waits',
   },
   review: {
     description: 'A reviewer: asks for changes in round 1, approves from FAKE_AGENT_APPROVE_ON',

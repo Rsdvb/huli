@@ -223,6 +223,9 @@ function Node(props: {
             placeholder={node.type === 'date_picker' ? 'YYYY-MM-DD' : node.placeholder}
             placeholderTextColor={c.textTertiary}
             multiline={node.type === 'text_input' && node.multiline === true}
+            {...(node.type === 'text_input' && node.multiline === true
+              ? {}
+              : { returnKeyType: 'done', submitBehavior: 'blurAndSubmit' })}
             style={input}
           />
         </Field>

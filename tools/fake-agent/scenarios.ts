@@ -47,7 +47,7 @@ import { browser, browserValues, deviceTool, openSite } from './browser.ts'
 import { computer } from './computer.ts'
 import { documents } from './documents.ts'
 import { write } from './write.ts'
-import { managerDemo, review, work } from './manager.ts'
+import { managerDemo, review, secretWait, work } from './manager.ts'
 import { delegate } from './delegate.ts'
 import { demoTurn } from './demo.ts'
 import { processes } from './processes.ts'
@@ -2001,6 +2001,7 @@ export const SCENARIO_RUNNERS: Record<ScenarioName, Scenario> = {
   'manager-demo': managerDemo,
   work,
   review,
+  'secret-wait': secretWait,
   delegate,
   'demo-turn': demoTurn,
 }

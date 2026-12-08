@@ -179,6 +179,9 @@ function SecretCard(props: { entry: Entry; sessionId: string }) {
                 spellCheck={false}
                 textContentType="none"
                 importantForAutofill="no"
+                returnKeyType="done"
+                submitBehavior="blurAndSubmit"
+                testID={`secret-field-${field.name}`}
                 {...(saved.has(field.name) ? { placeholder: '已保存' } : {})}
                 placeholderTextColor={c.textTertiary}
                 selectionColor={c.accent}

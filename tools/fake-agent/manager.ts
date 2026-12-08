@@ -281,3 +281,48 @@ export const review: Scenario = async (turn) => {
   await say(turn, `${summary}\nVERDICT: ${approve ? 'APPROVE' : 'CHANGES'}`)
   return 'end_turn'
 }
+
+/**
+ * `/secret-wait`: asks for a key through request_secrets and, while the card waits, writes a new
+ * message every few seconds; once the call says the user has not answered yet it writes again and
+ * asks again with the same arguments, as Claude Code does, until the card is answered. `--end`
+ * ends the turn with the card still waiting, as Claude Code may too.
+ */
+export const secretWait: Scenario = async (turn) => {
+  const call = await kiteTools(turn)
+  if (!call) {
+    await say(turn, '这个会话没有 Kite 的工具，没法用卡片要密钥。')
+    return 'end_turn'
+  }
+  await say(turn, '要继续得先有一个 API key，我用卡片问你要。')
+  const ask = {
+    title: 'Demo API key',
+    reason: '假装的重试服务需要一个 key：在它的设置页新建一个，生成后粘到这里。',
+    url: 'https://example.com/keys',
+    fields: [{ name: 'DEMO_API_KEY', label: 'API key', hint: '以 demo_ 开头' }],
+  }
+  let pending = call('request_secrets', ask)
+  pending.catch(() => {})
+  if (flag(promptOf(turn).text, 'end') !== null) {
+    // As Claude Code may: the turn ends with the card still waiting. Not scaled, so the card is
+    // up before the turn ends.
+    await new Promise((resolve) => setTimeout(resolve, 500))
+    await say(turn, '我在卡片里问你要了，填好告诉我。')
+    return 'end_turn'
+  }
+  for (let i = 1; i <= 6 && !turn.signal.aborted; i++) {
+    await turn.sleep(4000)
+    await say(turn, `还在等你填写卡片（第 ${i} 条）。`)
+  }
+  for (let tries = 0; tries < 15 && !turn.signal.aborted; tries++) {
+    const result = await pending
+    if (!/has not answered/i.test(result.text)) {
+      await say(turn, result.isError ? `没拿到 key：${result.text}` : `卡片答完了：${result.text}`)
+      return 'end_turn'
+    }
+    await say(turn, '你还没填，我接着等这张卡片。')
+    pending = call('request_secrets', ask)
+    pending.catch(() => {})
+  }
+  return turn.signal.aborted ? 'cancelled' : 'end_turn'
+}

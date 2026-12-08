@@ -194,6 +194,8 @@ function FieldControl(props: {
             field.format === 'email' ? 'email-address' : field.format === 'uri' ? 'url' : 'default'
           }
           autoCapitalize={field.format ? 'none' : 'sentences'}
+          returnKeyType="done"
+          submitBehavior="blurAndSubmit"
           {...(field.format === 'date' ? { placeholder: 'YYYY-MM-DD' } : {})}
           placeholderTextColor={c.textTertiary}
           {...(field.maxLength !== undefined ? { maxLength: field.maxLength } : {})}

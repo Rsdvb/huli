@@ -421,6 +421,8 @@ function PublishCard(props: { entry: Entry; sessionId: string }) {
               autoCapitalize="none"
               autoCorrect={false}
               maxLength={32}
+              returnKeyType="done"
+              submitBehavior="blurAndSubmit"
               selectionColor={c.accent}
               style={[styles.handleInput, { color: c.text }]}
             />

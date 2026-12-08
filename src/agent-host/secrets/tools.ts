@@ -323,11 +323,6 @@ export class SecretTools {
 
   constructor(private readonly deps: SecretToolsDeps) {}
 
-  /** The session's turn ended: a later turn's call asks again. */
-  turnEnded(sessionId: string): void {
-    this.jobs.delete(sessionId)
-  }
-
   /** Serves a call; a refusal becomes a tool error whose text says why. */
   async call(caller: Caller, name: string, input: unknown): Promise<CallToolResult> {
     const deadline = Date.now() + CONTROL_WAIT_MS
@@ -368,8 +363,12 @@ export class SecretTools {
     card.entryId = opened.entryId
     this.cards.set(opened.entryId, card)
     const job: Job = { key, title: ask.title, result: null! }
+    // A card outlives the turn that asked, which an agent may end once a call says the user has
+    // not answered yet: a later turn's call with the same arguments takes its answer. One the
+    // session's end closed is gone, and a call after that asks afresh.
     job.result = opened.answer.then((answer) => {
       this.cards.delete(opened.entryId)
+      if (answer.decision === 'ended') this.done(caller.sessionId, job)
       return this.result(card, answer)
     })
     job.result.catch(() => {})
@@ -442,7 +441,7 @@ export class SecretTools {
           'The user declined. Do not ask for these values in the chat or another way; say what is blocked and go on without them.',
         expired:
           'The user did not answer within 10 minutes. Do not ask in the chat; call request_secrets again only if the values are still needed.',
-        ended: 'The turn ended before the user answered, so no value was given.',
+        ended: 'The session closed before the user answered, so no value was given.',
       }[answer.decision]
       return reply(text, { status: answer.decision })
     }
@@ -495,7 +494,7 @@ export class SecretTools {
       const result = await Promise.race([job.result, late])
       if (result === null) {
         return reply(
-          `The user has not answered the card for ${job.title} yet. Call request_secrets again with the same arguments to keep waiting on the same card; it shows no second one.`,
+          `The user has not answered the card for ${job.title} yet. Call request_secrets again with the same arguments to keep waiting on the same card; it shows no second one. If you end your turn instead, the card stays open for the user until it expires, and the same call in a later turn tells you what they gave.`,
           { status: 'waiting' },
         )
       }
