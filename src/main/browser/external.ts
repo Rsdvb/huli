@@ -16,6 +16,7 @@ import {
   type PageSize,
   type SessionBrowserEngine,
 } from '@shared/browser'
+import { NATIVE_MESSAGING_HOST_NAME } from '@shared/browser-host'
 import type { ControlOutcome, SurfaceControl } from '@shared/control'
 import type { SettingsFile } from '@shared/settings'
 import {
@@ -987,7 +988,7 @@ export class ExternalBrowserManager {
     } else if (res.registeredBrowsers.length > 0) {
       this.deps.log(
         'info',
-        `Registered sh.kettu.browser Native Messaging host for: ${res.registeredBrowsers.join(', ')}`,
+        `Registered ${NATIVE_MESSAGING_HOST_NAME} Native Messaging host for: ${res.registeredBrowsers.join(', ')}`,
       )
     }
   }
