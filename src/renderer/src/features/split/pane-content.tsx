@@ -1,3 +1,4 @@
+import { Activity, useState } from 'react'
 import { usePendingSession } from '@renderer/app/actions'
 import { NewSessionView } from '@renderer/features/session/new-session'
 import { PendingSessionView } from '@renderer/features/session/pending-session'
@@ -23,26 +24,85 @@ export function PaneContent({ paneId }: { paneId: string }) {
   const projects = useProjectsStore((s) => s.projects)
   const selected = useViewStore((s) => s.projectPath)
   const listed = useSessionsStore((s) => view?.kind === 'session' && !!s.byId[view.sessionId])
+  const hostId = view?.kind === 'session' ? hostOfPath(view.projectPath) : null
+  const shown =
+    view?.kind === 'session' && !pending && (listed || hostId === null) ? view.sessionId : null
+  const kept = useKeptSessions(shown)
   if (!view) return null
-  if (pending) return <PendingSessionView key={`${paneId}:pending`} pending={pending} />
+  // The sessions shown last stay mounted, hidden, so switching back to one only shows it again.
+  const sessions = kept.map((sessionId) => (
+    <Activity key={sessionId} mode={sessionId === shown ? 'visible' : 'hidden'}>
+      <SessionView key={`${paneId}:${sessionId}`} sessionId={sessionId} />
+    </Activity>
+  ))
+  if (pending) {
+    return (
+      <>
+        {sessions}
+        <PendingSessionView key={`${paneId}:pending`} pending={pending} />
+      </>
+    )
+  }
   if (view.kind === 'session') {
-    const hostId = hostOfPath(view.projectPath)
-    if (!listed && hostId !== null) return <WaitingForHost hostId={hostId} />
-    return <SessionView key={`${paneId}:${view.sessionId}`} sessionId={view.sessionId} />
+    if (shown === null) {
+      return (
+        <>
+          {sessions}
+          <WaitingForHost hostId={hostId!} />
+        </>
+      )
+    }
+    return sessions
   }
   const project = newSessionProject(view, selected, projects)
   const folder = newSessionFolder(view, selected, project)
   return (
-    <NewSessionView
-      key={`${paneId}:new`}
-      paneId={paneId}
-      project={project}
-      folder={folder}
-      noProject={view.noProject}
-      hostId={view.hostId ?? null}
-      parentId={view.parentId ?? null}
-    />
+    <>
+      {sessions}
+      <NewSessionView
+        key={`${paneId}:new`}
+        paneId={paneId}
+        project={project}
+        folder={folder}
+        noProject={view.noProject}
+        hostId={view.hostId ?? null}
+        parentId={view.parentId ?? null}
+      />
+    </>
   )
+}
+
+/** How many sessions a pane keeps mounted: the shown one and the two shown before it. */
+const KEPT_SESSIONS = 3
+
+/**
+ * The sessions the pane keeps mounted, in the order they were first kept so that none moves in
+ * the page: the shown one and the last ones shown before it that are still listed and not archived.
+ */
+function useKeptSessions(shown: string | null): string[] {
+  const [kept, setKept] = useState<{ recent: string[]; order: string[] }>(() => ({
+    recent: shown ? [shown] : [],
+    order: shown ? [shown] : [],
+  }))
+  const gone = useSessionsStore((s) =>
+    kept.order.filter((id) => !s.byId[id] || s.byId[id].archivedAt).join(' '),
+  )
+  const dropped = gone ? gone.split(' ') : []
+  const live = (id: string) => !dropped.includes(id)
+  const recent = (shown ? [shown, ...kept.recent.filter((id) => id !== shown)] : kept.recent)
+    .filter((id) => id === shown || live(id))
+    .slice(0, KEPT_SESSIONS)
+  const order = [...kept.order.filter((id) => recent.includes(id))]
+  for (const id of recent) if (!order.includes(id)) order.push(id)
+  if (
+    recent.length !== kept.recent.length ||
+    recent.some((id, i) => id !== kept.recent[i]) ||
+    order.length !== kept.order.length ||
+    order.some((id, i) => id !== kept.order[i])
+  ) {
+    setKept({ recent, order })
+  }
+  return order
 }
 
 /** A pane kept from the last run for a session its host has not listed since: it waits for it. */

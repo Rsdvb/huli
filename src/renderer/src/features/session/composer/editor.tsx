@@ -272,6 +272,10 @@ export function ComposerEditor({
   const composeStarted = useEffectEvent(onCompositionStart)
   const composeEnded = useEffectEvent(onCompositionEnd)
 
+  // The state a hidden composer had (its session kept mounted in an Activity, whose hiding ends
+  // the effect below): showing it again goes on with its text, caret and undo history.
+  const left = useRef<EditorState | null>(null)
+
   useLayoutEffect(() => {
     const first = initial.current
     const { doc, selection } = composerInitialStateConfig(first.initialText)
@@ -356,8 +360,10 @@ export function ComposerEditor({
         ],
       }),
     })
+    if (left.current) editor.setState(left.current)
     view.current = editor
     return () => {
+      left.current = editor.state
       editor.destroy()
       view.current = null
     }
