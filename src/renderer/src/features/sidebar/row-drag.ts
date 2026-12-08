@@ -271,9 +271,19 @@ function measure(row: Element, ids: readonly string[]): Sorting | null {
     const box = (el as HTMLElement).getBoundingClientRect()
     return [{ id, el: el as HTMLElement, top: box.top - origin, height: box.height, shift: 0 }]
   })
-  const source = items.find((item) => item.el === li)
-  if (!source || items.length < 2) return null
-  return { group, list, items, source, moving: new Set(ids), target: null }
+  // A long group draws only the rows near the view (row-window.ts): the rows sorted are the drawn
+  // run around the source, whose slides add up their heights.
+  const at = items.findIndex((item) => item.el === li)
+  if (at < 0) return null
+  let from = at
+  let to = at + 1
+  const touches = (a: Item, b: Item) => Math.abs(a.top + a.height - b.top) < 1
+  while (from > 0 && touches(items[from - 1]!, items[from]!)) from--
+  while (to < items.length && touches(items[to - 1]!, items[to]!)) to++
+  const run = items.slice(from, to)
+  const source = items[at]!
+  if (run.length < 2) return null
+  return { group, list, items: run, source, moving: new Set(ids), target: null }
 }
 
 /** A drag of a session began, from its sidebar row `element` or a pane's title. */
