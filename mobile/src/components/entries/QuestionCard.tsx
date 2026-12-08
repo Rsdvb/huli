@@ -231,6 +231,7 @@ export function QuestionCard(props: { entry: ToolEntry; sessionId: string; link:
                 }}
                 autoFocus={q.options.length > 0}
                 multiline={!q.secret}
+                {...(q.secret ? { returnKeyType: 'done', submitBehavior: 'blurAndSubmit' } : {})}
                 placeholder={q.options.length === 0 ? '写下你的回答' : '其他'}
                 placeholderTextColor={c.textTertiary}
                 selectionColor={c.accent}

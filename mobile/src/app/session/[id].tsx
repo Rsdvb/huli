@@ -77,6 +77,7 @@ import {
 import { ContextSheet } from '../../components/ContextSheet'
 import { Conversation } from '../../components/Conversation'
 import { RecapBar, type RecapShown } from '../../components/RecapLine'
+import { WaitingScroll } from '../../components/WaitingScroll'
 import { RequestQueue } from '../../components/entries/RequestQueue'
 import {
   PLAN_PILL_ROOM,
@@ -317,7 +318,6 @@ function Session() {
   const { c } = useSessionTokens()
   const insets = useSafeAreaInsets()
   const headerHeight = useHeaderHeight()
-  const window = useWindowDimensions()
   const overlap = keyboardOverlap(insets.bottom)
   // The dock's height: the conversation's end inset, and room under what shows without one.
   const dock = useSharedValue(0)
@@ -1371,13 +1371,11 @@ function Session() {
             childWaiting ||
             worktreeWaits ||
             (session?.queue.length ?? 0) > 0) && (
-            <ScrollView
-              style={[
-                styles.waiting,
-                { maxHeight: window.height * (plansWaiting.length > 0 ? 0.2 : 0.55) },
-              ]}
+            <WaitingScroll
+              share={plansWaiting.length > 0 ? 0.2 : 0.55}
+              top={headerHeight}
+              style={styles.waiting}
               contentContainerStyle={styles.waitingContent}
-              keyboardShouldPersistTaps="handled"
             >
               {worktreeWaits && summary?.worktree ? (
                 <WorktreeLine sessionId={id} worktree={summary.worktree} />
@@ -1416,7 +1414,7 @@ function Session() {
                 session={session}
                 onEdit={(content) => composer.current?.restore(content)}
               />
-            </ScrollView>
+            </WaitingScroll>
           )}
 
           {plansWaiting.length > 0 && <PinnedPlans entries={plansWaiting} sessionId={id} />}
