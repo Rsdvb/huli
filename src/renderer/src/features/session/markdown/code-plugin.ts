@@ -322,6 +322,24 @@ let worker: Worker | null = null
 let workerFailed = false
 let nextJob = 1
 let sending = Promise.resolve()
+// The worker goes a while after its last block, with its grammars and compiled patterns: a few
+// replies' languages hold more than 10 MB of it. The next block starts it again.
+const WORKER_IDLE_MS = 60_000
+let idleTimer: ReturnType<typeof setTimeout> | null = null
+
+function stopWorkerWhenIdle(): void {
+  if (idleTimer) clearTimeout(idleTimer)
+  idleTimer = null
+  if (jobs.size > 0 || !worker) return
+  idleTimer = setTimeout(() => {
+    idleTimer = null
+    if (jobs.size > 0 || !worker) return
+    worker.terminate()
+    worker = null
+    sentLangs.clear()
+    sentThemes.clear()
+  }, WORKER_IDLE_MS)
+}
 
 function startWorker(): Worker {
   const started = new CodeWorker()
@@ -371,6 +389,8 @@ function offload(job: Omit<Job, 'done'>, done?: (result: HighlightResult) => voi
     if (done) jobs.get(waiting)?.done.push(done)
     return
   }
+  if (idleTimer) clearTimeout(idleTimer)
+  idleTimer = null
   const id = nextJob++
   jobs.set(id, { ...job, done: done ? [done] : [] })
   jobByKey.set(job.key, id)
@@ -395,9 +415,11 @@ function settle(message: CodeJobResult): void {
   if ('error' in message) {
     console.warn(`[CodePlugin] The worker could not highlight a block: ${message.error}`)
     runHere(message.id)
+    stopWorkerWhenIdle()
     return
   }
   const job = finish(message.id)
+  stopWorkerWhenIdle()
   if (!job) return
   setCached(job.key, job.code, message.result)
   for (const done of job.done) done(message.result)
