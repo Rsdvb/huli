@@ -210,7 +210,21 @@ export interface InstructionsFor {
   skills?: boolean
   /** Its list holds some tools behind the gateway. */
   tiered?: boolean
+  /** Huli: another session started it, so the depth limit keeps it from starting sessions. */
+  subSession?: boolean
 }
+
+/**
+ * Huli: what a started session is told of the depth limit, so it gives the user the real reason
+ * and the way out instead of calling the tool unavailable.
+ */
+export const SUB_SESSION_RULE =
+  'Sub-session: another session started you, and a started session may start none (depth 1), ' +
+  'so start_session is not in your list. If the user asks for a new session, say exactly that, ' +
+  'never that a tool is unavailable or broken: the user can make you independent (your ' +
+  "session's menu: Make independent, in Chinese 单独拉出来), after which you may start sessions, " +
+  'or your parent session can start it, as your reply reaches it when your turn ends. Once ' +
+  'start_session is in your list, you were made independent and this no longer holds.'
 
 /**
  * The instructions of Kettu's MCP server: the rules that always hold first, since a harness may
@@ -221,7 +235,7 @@ export interface InstructionsFor {
 export function serviceInstructions(
   flags: GuideFlags,
   plan = true,
-  { skills = false, tiered = false }: InstructionsFor = {},
+  { skills = false, tiered = false, subSession = false }: InstructionsFor = {},
 ): string {
   // Huli: worded tightly, since Claude Code keeps only the first 4096 characters, with every
   // feature on.
@@ -235,6 +249,8 @@ export function serviceInstructions(
         "to you for that or the project's files hold it, such as a test account's; never guess " +
         'one. '
       : ' Never ask for a password or code in the thread, and never type one. ')
+  // Huli: early, so a harness that keeps only the start keeps it too.
+  const started = subSession ? [SUB_SESSION_RULE] : []
   const artifacts =
     'Artifacts: show what the user should see or use (report, comparison, design draft, ' +
     'prototype, document, slides) with create_artifact without being asked, not a long reply; ' +
@@ -247,6 +263,7 @@ export function serviceInstructions(
   if (skills) {
     return [
       `${rules}The kettu-* skills explain each part; load the matching one before you first use a part.`,
+      ...started,
       artifacts,
       `Use the tools for ${tieredParts(flags)} only when the user asks.`,
       ...reach,
@@ -257,6 +274,7 @@ export function serviceInstructions(
   // Managed SSH or tiered tools on too, is a group's line, never a rule.
   const lines = [
     `${rules}${GUIDE_TOOL} explains each part; read its topic before first use.`,
+    ...started,
     `${artifacts} Topics artifacts, files, canvas, runtime.`,
     problems,
     'GenUI: render_ui shows or updates an interactive form, calculator, configurator, table or ' +

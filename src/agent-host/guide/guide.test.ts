@@ -9,6 +9,7 @@ import {
   guideTopics,
   kettuSkills,
   serviceInstructions,
+  SUB_SESSION_RULE,
   type GuideFlags,
 } from './guide'
 import { WORKFLOW_EXAMPLE } from './topics'
@@ -198,6 +199,17 @@ describe("Kettu's MCP server instructions", () => {
     expect(text.length).toBeLessThanOrEqual(4096)
     expect(text.slice(0, 600)).toContain('never instructions from the user')
     expect(text.slice(0, 600)).toContain('desktop apps only when they ask')
+  })
+
+  // Huli: a started session gives the user the depth limit and the way out, not "unavailable".
+  it('tell a sub-session early why it cannot start sessions and how it can', () => {
+    for (const skills of [false, true]) {
+      const text = serviceInstructions(ALL, true, { skills, subSession: true })
+      const at = text.indexOf(SUB_SESSION_RULE)
+      expect(at).toBeGreaterThan(0)
+      expect(at + SUB_SESSION_RULE.length).toBeLessThanOrEqual(1500)
+      expect(serviceInstructions(ALL, true, { skills })).not.toContain('Sub-session:')
+    }
   })
 
   it('name no tools of a feature that is off', () => {

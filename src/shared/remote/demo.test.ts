@@ -32,6 +32,7 @@ describe('Huli: what a device of the review demo computer may ask', () => {
       'sessions.reloadPlugins',
       'sessions.restoreFiles',
       'sessions.handoff',
+      'sessions.detach',
       'sessions.import',
       'files.write',
       'files.create',

@@ -38,6 +38,7 @@ export type SessionMenuItem =
   | 'mcp'
   | 'move'
   | 'showInParent'
+  | 'detach'
   | 'removeWorktree'
   | 'leave'
   | 'archive'
@@ -139,7 +140,7 @@ export interface SessionMenuContext {
 export function sessionMenuGroups(
   summary: Pick<
     SessionSummary,
-    'status' | 'parentId' | 'origin' | 'pr' | 'prs' | 'archivedAt' | 'muted'
+    'status' | 'parentId' | 'origin' | 'pr' | 'prs' | 'archivedAt' | 'muted' | 'derived'
   >,
   {
     canFork,
@@ -205,6 +206,15 @@ export function sessionMenuGroups(
   }
   const topLevel = summary.parentId === null && summary.origin !== 'task'
   const { status } = summary
+  // Huli: 单独拉出来, for the user's own session that sits under another or was started by one;
+  // `derived` is absent from hosts that cannot do it.
+  const detach: SessionMenuItem[] =
+    summary.origin === 'user' &&
+    summary.derived !== undefined &&
+    summary.archivedAt === null &&
+    (summary.parentId !== null || summary.derived)
+      ? ['detach']
+      : []
   // Huli: 接力到新会话, between turns, for a session its agent can still go on in.
   const forks: SessionMenuItem[] =
     topLevel && canFork
@@ -248,7 +258,14 @@ export function sessionMenuGroups(
     place === 'more'
       ? [
           recovery,
-          ['rename', 'regenerateTitle', ...(topLevel ? (['pin'] as const) : []), ...mute, ...forks],
+          [
+            'rename',
+            'regenerateTitle',
+            ...(topLevel ? (['pin'] as const) : []),
+            ...mute,
+            ...forks,
+            ...detach,
+          ],
           // Huli: how much of the agent's work the thread shows (简洁视图), the agent's own
           // options of the menu (such as Claude Code's output style), and its MCP servers.
           [
@@ -276,7 +293,7 @@ export function sessionMenuGroups(
             : ['unread', ...mute, 'rename', 'regenerateTitle'],
           tidy,
           own,
-          [...forks, 'newSubSession', ...(subagents ? (['subagents'] as const) : [])],
+          [...forks, ...detach, 'newSubSession', ...(subagents ? (['subagents'] as const) : [])],
           [
             ...(shown ? [] : (['openInSplit'] as const)),
             'mini',

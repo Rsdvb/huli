@@ -8486,6 +8486,12 @@ export class AgentHost {
         sessions.assertUserWritable(sessionId)
         return sessions.unarchive(sessionId)
       },
+      'sessions.detach': async ({ sessionId }) => {
+        sessions.assertUserWritable(sessionId)
+        await sessions.detach(sessionId)
+        // Its agent lists start_session again without waiting for a new MCP connection.
+        void this.artifactService.notifyToolsChangedFor(sessionId)
+      },
       'sessions.markUnread': ({ sessionId, unread }) => {
         sessions.assertUserWritable(sessionId)
         return sessions.markUnread(sessionId, unread)

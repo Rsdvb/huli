@@ -770,6 +770,18 @@ export class ArtifactService {
     )
   }
 
+  /** Huli: notifies the MCP sessions the session's agent holds that its tool list changed. */
+  async notifyToolsChangedFor(sessionId: string): Promise<void> {
+    const keys = new Set<string>()
+    for (const [key, grant] of this.grants) {
+      if ('sessionId' in grant ? grant.sessionId === sessionId : grant.sessions.has(sessionId)) {
+        keys.add(key)
+      }
+    }
+    const live = [...this.mcpSessions.values()].filter((session) => keys.has(session.grantKey))
+    await Promise.allSettled(live.map((session) => session.server.sendToolListChanged()))
+  }
+
   get url(): string | null {
     return this.port === null ? null : `http://127.0.0.1:${this.port}${SERVICE_PATH}`
   }
@@ -882,6 +894,14 @@ export class ArtifactService {
         ? { routineAllowSubsessions: info.routineAllowSubsessions === true }
         : {}),
     }
+  }
+
+  /** Huli: a session another started, which the depth limit keeps from starting sessions. */
+  private isLeafSubSession(sessionId: string): boolean {
+    const role = this.sessionRoleOf(sessionId)
+    return (
+      role.isDerived && !sessionToolsForRole(role).some((tool) => tool.name === 'start_session')
+    )
   }
 
   /** Every tool the session may use now; a step's session alone gets the step's tools. */
@@ -1428,6 +1448,7 @@ export class ArtifactService {
     const instructions = serviceInstructions(this.guideFlags, grant.plan, {
       skills: grant.skills,
       tiered: grant.tiered,
+      subSession: 'sessionId' in grant && this.isLeafSubSession(grant.sessionId),
     })
     const server = new sdk.Server(
       { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },

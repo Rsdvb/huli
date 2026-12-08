@@ -359,6 +359,14 @@ export function useSessionActions(
       run(s, '没能重试', (link) => link.request('sessions.retry', { sessionId: s.id })),
     stop: (s: SessionSummary) =>
       run(s, '没能停止', (link) => link.request('sessions.cancel', { sessionId: s.id })),
+    // Huli: 单独拉出来: a sub-session becomes a top-level session that may start sessions.
+    detach: (s: SessionSummary) =>
+      run(
+        s,
+        '没能拉出来',
+        (link) => link.request('sessions.detach', { sessionId: s.id }),
+        () => showNotice({ text: '已单独拉出来，它下一轮起就能开新会话', tone: 'success' }),
+      ),
     setBoard: (s: SessionSummary, status: BoardStatus) =>
       run(s, '没能移动', (link) =>
         link.request('sessions.setBoardStatus', { sessionId: s.id, status }),
@@ -485,6 +493,20 @@ export function useSessionActions(
         : []),
       ...(topLevel && extras.folders
         ? [{ key: 'move', label: '移到文件夹', icon: 'folder' as const, items: extras.folders }]
+        : []),
+      // `derived` is absent from computers that cannot take a sub-session out.
+      ...(s.origin === 'user' &&
+      s.derived !== undefined &&
+      s.archivedAt === null &&
+      (s.parentId !== null || s.derived)
+        ? [
+            {
+              key: 'detach',
+              label: '单独拉出来',
+              icon: 'arrow.up.left.square' as const,
+              onPress: () => actions.detach(s),
+            },
+          ]
         : []),
       ...(extras.fork && here
         ? [
