@@ -119,6 +119,7 @@ import { limitRows, rowInSight, ROWS_SHOWN, sightIds } from './row-limit'
 import { hasSessionIndicator } from './row-status'
 import { RowEnd, SessionIndicator } from './session-indicator'
 import { SessionRow } from './session-row'
+import { rowHolds, useRowWindow } from './row-window'
 import { sidePointer } from './side-pointer'
 import { SortableGroup, SortableList } from './sortable-list'
 import { TaskRow } from './task-row'
@@ -660,11 +661,15 @@ function ProjectGroup({
       s.main.kind === 'session' ? s.main.sessionId : s.main.kind === 'task' ? s.main.taskId : null
     return id !== null && ownIds.has(id) ? id : null
   })
-  if (!project && tree.length === 0) return null
   const limited = limitRows(rows, allRowsDrawn, (row) => rowInSight(row, shownId))
+  const tabStopId = stop?.kind === 'session' ? stop.id : null
+  const { parts, attach, onFocus, onBlur } = useRowWindow(
+    limited.rows,
+    (row) => rowHolds(row, tabStopId) || rowHolds(row, shownId),
+  )
+  if (!project && tree.length === 0) return null
   const toggle = () => toggleGroup(key)
   const groupStop = stop?.kind === 'group' && stop.key === key
-  const tabStopId = stop?.kind === 'session' ? stop.id : null
   const newLabel = project ? t('project.newSessionIn', { name }) : t('project.newSessionNoProject')
   const canStart = !project?.missing && !away
   const hasEndContent =
@@ -908,12 +913,31 @@ function ProjectGroup({
         </span>
       </div>
       {open && rows.length > 0 && (
-        <ul className="ui-as-chat-folder__chats" data-row-group={key}>
+        <ul
+          ref={attach}
+          className="ui-as-chat-folder__chats"
+          data-row-group={key}
+          onFocus={onFocus}
+          onBlur={onBlur}
+        >
           <RenameScope value={key}>
             <AnimatePresence initial={false}>
-              {limited.rows.map((row) => (
-                <GroupRow key={row.id} row={row} tabStopId={tabStopId} indent />
-              ))}
+              {parts
+                ? parts.map((part) =>
+                    part.kind === 'row' ? (
+                      <GroupRow key={part.row.id} row={part.row} tabStopId={tabStopId} indent />
+                    ) : (
+                      <li
+                        key={part.key}
+                        aria-hidden
+                        data-hidden-rows={part.ids.join(' ')}
+                        style={{ height: part.height }}
+                      />
+                    ),
+                  )
+                : limited.rows.map((row) => (
+                    <GroupRow key={row.id} row={row} tabStopId={tabStopId} indent />
+                  ))}
             </AnimatePresence>
           </RenameScope>
           {(limited.hidden > 0 || allShown) && rows.length > ROWS_SHOWN && (
@@ -1173,6 +1197,23 @@ function moveRowFocus(event: KeyboardEvent<HTMLDivElement>): void {
   if (event.key === 'Home') next = 0
   if (event.key === 'End') next = rows.length - 1
   event.preventDefault()
+  const list = event.currentTarget
+  const nav = list.closest('.ui-as-side__nav')
+  // A long group draws only the rows near the view (row-window.ts): the list's first or last row
+  // is drawn once the list has scrolled to its end.
+  if (nav && (event.key === 'Home' || event.key === 'End')) {
+    const end = event.key === 'Home' ? 0 : nav.scrollHeight
+    if (nav.scrollTop !== end) {
+      nav.scrollTop = end
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => {
+          const now = list.querySelectorAll<HTMLElement>('[data-sidebar-row]')
+          now[event.key === 'Home' ? 0 : now.length - 1]?.focus()
+        }),
+      )
+      return
+    }
+  }
   rows[next]?.focus()
 }
 

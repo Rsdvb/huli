@@ -1,15 +1,15 @@
 import {
   bundledLanguages,
   bundledLanguagesInfo,
+  bundledThemes,
   createHighlighter,
   type BundledLanguage,
   type BundledTheme,
   type GrammarState,
   type Highlighter,
-  type SpecialLanguage,
+  type LanguageRegistration,
   type ThemedToken,
   type ThemeRegistrationAny,
-  type ThemeRegistrationResolved,
 } from 'shiki'
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
 import type {
@@ -19,18 +19,15 @@ import type {
   HighlightResult,
   ThemeInput,
 } from '@streamdown/code'
+import { resetEquivalentThemes, tokenize, type Tokenizer } from './code-tokens'
+import type { CodeJob, CodeJobResult } from './code-worker'
+import CodeWorker from './code-worker?worker'
 
 const CHARS_PER_COST = 64
 // 跳过超大粘贴块的 TextMate 正则分词，避免阻塞主线程与堆内存膨胀。
 const MAX_HIGHLIGHT_CHARS = 60_000
 const MAX_HIGHLIGHT_LINES = 1_500
 const MAX_STREAM_PREFIXES = 8
-
-// 与 @shikijs/vscode-textmate FontStyle 位掩码保持一致。
-const FONT_ITALIC = 1
-const FONT_BOLD = 2
-const FONT_UNDERLINE = 4
-const FONT_STRIKETHROUGH = 8
 
 const isWebClient = (): boolean =>
   typeof window !== 'undefined' &&
@@ -90,8 +87,6 @@ const loadingLangs = new Map<string, Promise<void>>()
 const tokenCache = new Map<string, CacheEntry>()
 let totalCost = 0
 const streamPrefixes: StreamPrefix[] = []
-// 按 (highlighter, light, dark) 缓存同构主题判定：等价时存 darkThemeName，不等价时存 null。
-let equivalentThemesCache = new WeakMap<Highlighter, Map<string, string | null>>()
 
 function cacheLimits(): { maxEntries: number; maxCost: number } {
   return isWebClient() ? { maxEntries: 120, maxCost: 24_000 } : { maxEntries: 240, maxCost: 60_000 }
@@ -198,182 +193,6 @@ async function ensureLanguage(highlighter: Highlighter, language: string): Promi
   await pending
 }
 
-function sameStringRecord(
-  a: Record<string, string> | undefined,
-  b: Record<string, string> | undefined,
-): boolean {
-  if (a === b) return true
-  const keysA = a ? Object.keys(a) : []
-  const keysB = b ? Object.keys(b) : []
-  if (keysA.length !== keysB.length) return false
-  for (const key of keysA) {
-    if (!b || !Object.prototype.hasOwnProperty.call(b, key) || a![key] !== b[key]) return false
-  }
-  return true
-}
-
-function sameScope(a: string | string[] | undefined, b: string | string[] | undefined): boolean {
-  if (a === b) return true
-  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    if (a[i] !== b[i]) return false
-  }
-  return true
-}
-
-function sameThemeSettings(
-  a: ThemeRegistrationResolved['settings'],
-  b: ThemeRegistrationResolved['settings'],
-): boolean {
-  if (a === b) return true
-  if (a.length !== b.length) return false
-  for (let i = 0; i < a.length; i++) {
-    const ruleA = a[i]!
-    const ruleB = b[i]!
-    if (!sameScope(ruleA.scope, ruleB.scope)) return false
-    const styleA = ruleA.settings
-    const styleB = ruleB.settings
-    if (styleA === styleB) continue
-    if (!styleA || !styleB) return false
-    if (
-      styleA.foreground !== styleB.foreground ||
-      styleA.background !== styleB.background ||
-      styleA.fontStyle !== styleB.fontStyle
-    ) {
-      return false
-    }
-  }
-  return true
-}
-
-function sameAnsiColors(
-  a: Record<string, string> | undefined,
-  b: Record<string, string> | undefined,
-): boolean {
-  if (a === b) return true
-  if (a) {
-    for (const key of Object.keys(a)) {
-      if (key.startsWith('terminal.ansi') && b?.[key] !== a[key]) return false
-    }
-  }
-  if (b) {
-    for (const key of Object.keys(b)) {
-      if (key.startsWith('terminal.ansi') && a?.[key] !== b[key]) return false
-    }
-  }
-  return true
-}
-
-function getEquivalentDarkThemeName(
-  highlighter: Highlighter,
-  light: string,
-  dark: string,
-): string | null {
-  if (!light || !dark) return null
-  if (light === dark) return light
-  if (light === 'none' || dark === 'none') return null
-
-  let cache = equivalentThemesCache.get(highlighter)
-  if (!cache) {
-    cache = new Map()
-    equivalentThemesCache.set(highlighter, cache)
-  }
-  const key = `${light}\0${dark}`
-  const cached = cache.get(key)
-  if (cached !== undefined) return cached
-
-  const lightTheme = highlighter.getTheme(light)
-  const darkTheme = highlighter.getTheme(dark)
-  const equivalent =
-    lightTheme === darkTheme ||
-    (lightTheme.fg === darkTheme.fg &&
-      lightTheme.bg === darkTheme.bg &&
-      sameStringRecord(lightTheme.colorReplacements, darkTheme.colorReplacements) &&
-      sameThemeSettings(lightTheme.settings, darkTheme.settings) &&
-      sameAnsiColors(lightTheme.colors, darkTheme.colors))
-  const result = equivalent ? darkTheme.name : null
-  cache.set(key, result)
-  return result
-}
-
-function toDualToken(token: ThemedToken): ThemedToken {
-  const htmlStyle: Record<string, string> = {}
-  const { color, bgColor, fontStyle } = token
-  const italic = fontStyle ? (fontStyle & FONT_ITALIC) !== 0 : false
-  const bold = fontStyle ? (fontStyle & FONT_BOLD) !== 0 : false
-  const underline = fontStyle ? (fontStyle & FONT_UNDERLINE) !== 0 : false
-  const strike = fontStyle ? (fontStyle & FONT_STRIKETHROUGH) !== 0 : false
-  const decoration =
-    underline && strike
-      ? 'underline line-through'
-      : underline
-        ? 'underline'
-        : strike
-          ? 'line-through'
-          : undefined
-
-  // 对齐 Shiki 4.5 flatTokenVariants 默认输出（defaultColor='light'，cssVariablePrefix='--shiki-'）。
-  if (color) htmlStyle.color = color
-  if (bgColor) htmlStyle['background-color'] = bgColor
-  if (italic) htmlStyle['--shiki-light-font-style'] = 'italic'
-  if (bold) htmlStyle['--shiki-light-font-weight'] = 'bold'
-  if (decoration) htmlStyle['--shiki-light-text-decoration'] = decoration
-
-  if (color) htmlStyle['--shiki-dark'] = color
-  if (bgColor) htmlStyle['--shiki-dark-bg'] = bgColor
-  if (italic) htmlStyle['--shiki-dark-font-style'] = 'italic'
-  if (bold) htmlStyle['--shiki-dark-font-weight'] = 'bold'
-  if (decoration) htmlStyle['--shiki-dark-text-decoration'] = decoration
-
-  return {
-    content: token.content,
-    explanation: token.explanation,
-    offset: token.offset,
-    htmlStyle,
-  }
-}
-
-function mirrorGrammarState(
-  grammarState: GrammarState | undefined,
-  lightName: string,
-  darkName: string,
-): GrammarState | undefined {
-  if (!grammarState || lightName === darkName) return grammarState
-  const internal = grammarState as GrammarState & { _stacks?: Record<string, unknown> }
-  if (internal._stacks && !(darkName in internal._stacks)) {
-    internal._stacks[darkName] = grammarState.getInternalStack(lightName)
-  }
-  return grammarState
-}
-
-function tokenize(
-  highlighter: Highlighter,
-  code: string,
-  lang: BundledLanguage | SpecialLanguage,
-  light: string,
-  dark: string,
-  grammarState?: GrammarState,
-): HighlightResult {
-  const equivalentDarkName = getEquivalentDarkThemeName(highlighter, light, dark)
-  if (equivalentDarkName === null) {
-    return highlighter.codeToTokens(code, { lang, themes: { light, dark }, grammarState })
-  }
-  // 同构双主题仅对 light 执行单遍分词，再映射为与原生双主题逐字段等价的结果。
-  const single = highlighter.codeToTokens(code, { lang, theme: light, grammarState })
-  const fgVal = single.fg || 'inherit'
-  const bgVal = single.bg || 'inherit'
-  const lightThemeName = single.themeName ?? light
-  const darkThemeName = light === dark ? lightThemeName : equivalentDarkName
-  return {
-    tokens: single.tokens.map((line) => line.map(toDualToken)),
-    fg: `${fgVal};--shiki-dark:${fgVal}`,
-    bg: `${bgVal};--shiki-dark-bg:${bgVal}`,
-    themeName: `shiki-themes ${lightThemeName} ${darkThemeName}`,
-    rootStyle: undefined,
-    grammarState: mirrorGrammarState(single.grammarState, lightThemeName, darkThemeName),
-  }
-}
-
 function putStreamPrefix(entry: StreamPrefix): void {
   streamPrefixes.push(entry)
   if (streamPrefixes.length > MAX_STREAM_PREFIXES) {
@@ -414,15 +233,14 @@ function takeMatchingStreamPrefix(
 }
 
 function highlightWith(
-  highlighter: Highlighter,
+  highlighter: Tokenizer,
   code: string,
   language: string,
   light: string,
   dark: string,
   isIncomplete: boolean,
 ): HighlightResult {
-  const lang = (loadedLangs.has(language) || language === 'ansi' ? language : 'text') as
-    BundledLanguage | SpecialLanguage
+  const lang = loadedLangs.has(language) || language === 'ansi' ? language : 'text'
   // ANSI 依赖跨行转义状态且无 grammarState，跳过流式前缀复用，走整段分词。
   if (lang === 'ansi') {
     return tokenize(highlighter, code, lang, light, dark)
@@ -485,6 +303,160 @@ function highlightWith(
   return result
 }
 
+// Closed blocks are tokenized in a worker (code-worker.ts); one still being written, which takes
+// the prefix it was tokenized with before, and every block once the worker failed, here.
+interface Job {
+  key: string
+  code: string
+  lang: string
+  themes: [ThemeInput, ThemeInput]
+  light: string
+  dark: string
+  done: ((result: HighlightResult) => void)[]
+}
+const jobs = new Map<number, Job>()
+const jobByKey = new Map<string, number>()
+const sentLangs = new Set<string>()
+const sentThemes = new Set<string>()
+let worker: Worker | null = null
+let workerFailed = false
+let nextJob = 1
+let sending = Promise.resolve()
+// The worker goes a while after its last block, with its grammars and compiled patterns: a few
+// replies' languages hold more than 10 MB of it. The next block starts it again.
+const WORKER_IDLE_MS = 60_000
+let idleTimer: ReturnType<typeof setTimeout> | null = null
+
+function stopWorkerWhenIdle(): void {
+  if (idleTimer) clearTimeout(idleTimer)
+  idleTimer = null
+  if (jobs.size > 0 || !worker) return
+  idleTimer = setTimeout(() => {
+    idleTimer = null
+    if (jobs.size > 0 || !worker) return
+    worker.terminate()
+    worker = null
+    sentLangs.clear()
+    sentThemes.clear()
+  }, WORKER_IDLE_MS)
+}
+
+function startWorker(): Worker {
+  const started = new CodeWorker()
+  started.onmessage = (event: MessageEvent<CodeJobResult>) => settle(event.data)
+  started.onerror = (event) => {
+    console.warn(`[CodePlugin] The highlighting worker failed: ${event.message}`)
+    workerFailed = true
+    worker = null
+    started.terminate()
+    for (const id of [...jobs.keys()]) runHere(id)
+  }
+  return started
+}
+
+async function grammarsOf(lang: string): Promise<LanguageRegistration[] | undefined> {
+  const load = bundledLanguages[lang as BundledLanguage]
+  if (!load) return undefined
+  return (await load()).default as LanguageRegistration[]
+}
+
+async function themeOf(theme: ThemeInput): Promise<ThemeRegistrationAny> {
+  if (typeof theme !== 'string') return theme as ThemeRegistrationAny
+  return (await bundledThemes[theme as BundledTheme]()).default
+}
+
+async function send(id: number): Promise<void> {
+  const job = jobs.get(id)
+  if (!job) return
+  const langs = sentLangs.has(job.lang) ? undefined : await grammarsOf(job.lang)
+  const themes: ThemeRegistrationAny[] = []
+  if (!sentThemes.has(job.light)) themes.push(await themeOf(job.themes[0]))
+  if (job.dark !== job.light && !sentThemes.has(job.dark)) themes.push(await themeOf(job.themes[1]))
+  if (workerFailed) return runHere(id)
+  worker ??= startWorker()
+  const message: CodeJob = { id, code: job.code, lang: job.lang, light: job.light, dark: job.dark }
+  if (langs) message.langs = langs
+  if (themes.length > 0) message.themes = themes
+  worker.postMessage(message)
+  sentLangs.add(job.lang)
+  sentThemes.add(job.light)
+  sentThemes.add(job.dark)
+}
+
+function offload(job: Omit<Job, 'done'>, done?: (result: HighlightResult) => void): void {
+  const waiting = jobByKey.get(job.key)
+  if (waiting !== undefined) {
+    if (done) jobs.get(waiting)?.done.push(done)
+    return
+  }
+  if (idleTimer) clearTimeout(idleTimer)
+  idleTimer = null
+  const id = nextJob++
+  jobs.set(id, { ...job, done: done ? [done] : [] })
+  jobByKey.set(job.key, id)
+  // In order, so a grammar goes with the first job that needs it.
+  sending = sending.then(() =>
+    send(id).catch((error: unknown) => {
+      console.warn('[CodePlugin] Could not send a block to the worker:', error)
+      runHere(id)
+    }),
+  )
+}
+
+function finish(id: number): Job | undefined {
+  const job = jobs.get(id)
+  if (!job) return undefined
+  jobs.delete(id)
+  if (jobByKey.get(job.key) === id) jobByKey.delete(job.key)
+  return job
+}
+
+function settle(message: CodeJobResult): void {
+  if ('error' in message) {
+    console.warn(`[CodePlugin] The worker could not highlight a block: ${message.error}`)
+    runHere(message.id)
+    stopWorkerWhenIdle()
+    return
+  }
+  const job = finish(message.id)
+  stopWorkerWhenIdle()
+  if (!job) return
+  setCached(job.key, job.code, message.result)
+  for (const done of job.done) done(message.result)
+}
+
+/** Highlights a job on the page's thread, as every block was before the worker. */
+function runHere(id: number): void {
+  const job = finish(id)
+  if (!job) return
+  void getSharedHighlighter()
+    .then(async (highlighter) => {
+      await Promise.all([
+        ensureTheme(highlighter, job.themes[0]),
+        ensureTheme(highlighter, job.themes[1]),
+        ensureLanguage(highlighter, job.lang),
+      ])
+      let result = getCached(job.key)
+      if (!result) {
+        result = highlightWith(
+          asTokenizer(highlighter),
+          job.code,
+          job.lang,
+          job.light,
+          job.dark,
+          false,
+        )
+        setCached(job.key, job.code, result)
+      }
+      for (const done of job.done) done(result)
+    })
+    .catch((error: unknown) => {
+      console.error('[CodePlugin] Failed to highlight code:', error)
+    })
+}
+
+const asTokenizer = (highlighter: Highlighter): Tokenizer => highlighter as unknown as Tokenizer
+
 /**
  * Shared single-instance Shiki code plugin for Streamdown.
  * Unlike `@streamdown/code`, which creates one Shiki highlighter per language/theme pair and keeps
@@ -518,13 +490,25 @@ export function createCodePlugin(options: CodePluginOptions = {}): CodeHighlight
       const cached = getCached(key)
       if (cached) return cached
 
+      if (!isIncomplete && !workerFailed && typeof Worker !== 'undefined') {
+        offload({ key, code, lang, themes: [themes[0], themes[1]], light, dark }, callback)
+        return null
+      }
+
       if (
         sharedHighlighter &&
         loadedThemes.has(light) &&
         loadedThemes.has(dark) &&
         loadedLangs.has(lang)
       ) {
-        const result = highlightWith(sharedHighlighter, code, lang, light, dark, isIncomplete)
+        const result = highlightWith(
+          asTokenizer(sharedHighlighter),
+          code,
+          lang,
+          light,
+          dark,
+          isIncomplete,
+        )
         if (!isIncomplete) setCached(key, code, result)
         return result
       }
@@ -538,7 +522,7 @@ export function createCodePlugin(options: CodePluginOptions = {}): CodeHighlight
           ])
           let result = getCached(key)
           if (!result) {
-            result = highlightWith(highlighter, code, lang, light, dark, isIncomplete)
+            result = highlightWith(asTokenizer(highlighter), code, lang, light, dark, isIncomplete)
             if (!isIncomplete) setCached(key, code, result)
           }
           callback?.(result)
@@ -562,6 +546,6 @@ export const _codePluginCacheForTests = {
     tokenCache.clear()
     totalCost = 0
     streamPrefixes.length = 0
-    equivalentThemesCache = new WeakMap()
+    resetEquivalentThemes()
   },
 }

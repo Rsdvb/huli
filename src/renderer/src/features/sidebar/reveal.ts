@@ -28,6 +28,7 @@ import {
   useViewStore,
 } from '@renderer/stores/view'
 import type { SessionSummary } from '@shared/agent-host'
+import { wantRow } from './row-window'
 
 /** How many frames the row may take to mount once its groups open. */
 const SCROLL_FRAMES = 12
@@ -129,6 +130,8 @@ function unpark(root: SessionSummary, kind: 'settled' | 'snoozed'): void {
 
 /** Scrolls the sidebar to the row once it has mounted, for a few frames at most. */
 function scrollToRow(sessionId: string): void {
+  // A long group draws its rows near the view only; this one is drawn wherever it is.
+  wantRow(sessionId)
   let frames = 0
   const step = () => {
     const row = document.querySelector<HTMLElement>(

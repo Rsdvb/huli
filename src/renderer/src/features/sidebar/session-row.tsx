@@ -281,7 +281,12 @@ export const SessionRow = memo(function SessionRow({
   }
   const row = useRef<HTMLDivElement>(null)
   const rename = useRenaming(() => row.current?.querySelector<HTMLElement>('[data-sidebar-row]'))
-  const drag = useSessionDragSource(summary.id, rename.renaming)
+  // The row becomes a drag source once the pointer or the focus first reaches it: every draggable
+  // dnd-kit registers makes its plugins walk all the others, so a long list registered whole
+  // cost more than the rest of its rows together.
+  const [buttonEl, setButtonEl] = useState<HTMLButtonElement | null>(null)
+  const [armed, setArmed] = useState(false)
+  const arm = armed ? undefined : () => setArmed(true)
   const ownHints = useRenameHints(rename.renaming)
   const base = indent ? INDENT_PAD : ROW_PAD
   const pad = branch ? base + NESTED_STEP : base
@@ -492,7 +497,7 @@ export const SessionRow = memo(function SessionRow({
 
   const button = (
     <button
-      ref={drag.ref}
+      ref={setButtonEl}
       type="button"
       aria-description={inSplit ? t('row.inSplitView') : undefined}
       // The other panes' rows take the current row's fill.
@@ -640,8 +645,13 @@ export const SessionRow = memo(function SessionRow({
       animate="shown"
       exit="exit"
     >
+      {armed && (
+        <RowDragSource sessionId={summary.id} element={buttonEl} disabled={rename.renaming} />
+      )}
       <div
         ref={row}
+        onPointerEnter={arm}
+        onFocus={arm}
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || (allowing && allowOpen) || undefined}
@@ -825,6 +835,20 @@ export const SessionRow = memo(function SessionRow({
     </motion.li>
   )
 }, sameRow)
+
+/** Makes the row's button a drag source; mounted once the row is first reached. */
+function RowDragSource({
+  sessionId,
+  element,
+  disabled,
+}: {
+  sessionId: string
+  element: HTMLButtonElement | null
+  disabled: boolean
+}) {
+  useSessionDragSource(sessionId, disabled, element)
+  return null
+}
 
 /**
  * The line from a parent down along its sub-sessions, with a tick to each; on the last it turns

@@ -108,12 +108,16 @@ export function dropIntoFolder(source: unknown, target: unknown): boolean {
  */
 export function withFolderOrder(order: readonly string[]): string[] {
   if (!anyFoldered()) return [...order]
+  // A long group's rows away from the view are not drawn; its gaps name them (row-window.ts).
   const shown = Array.from(
     document.querySelectorAll<HTMLElement>(
-      '.kettu-side-list :is([data-session-id], [data-task-id])',
+      '.kettu-side-list :is([data-session-id], [data-task-id], [data-hidden-rows])',
     ),
-    (row) => row.dataset.sessionId ?? row.dataset.taskId ?? '',
-  ).filter((id) => id !== '')
+    (row) =>
+      row.dataset.hiddenRows?.split(' ') ?? [row.dataset.sessionId ?? row.dataset.taskId ?? ''],
+  )
+    .flat()
+    .filter((id) => id !== '')
   if (shown.length === 0) return [...order]
   const seen = new Set(shown)
   return [...seen, ...order.filter((id) => !seen.has(id))]

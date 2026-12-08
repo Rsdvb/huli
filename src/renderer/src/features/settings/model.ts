@@ -83,8 +83,43 @@ export function entryText(setting: SettingId, params?: Record<string, unknown>) 
   return rowText({ id: '', setting, params, render: () => null })
 }
 
+// A row's words by what decides them, so typing in the search translates no row again: the
+// sections build their rows anew on every render, which leaves the row itself no key.
+const texts = new Map<string, RowText>()
+const MAX_TEXTS = 4000
+const searchable = new WeakMap<RowText, string>()
+
+function textKey(row: RowDef): string | null {
+  let params: string
+  try {
+    params = row.params ? JSON.stringify(row.params) : ''
+  } catch {
+    return null
+  }
+  const { item, description } = row
+  return [
+    i18n.language,
+    row.setting,
+    params,
+    description === undefined ? '\u0001' : (description ?? '\u0002'),
+    item ? `${item.name}\u0003${item.description ?? ''}\u0003${item.keywords ?? ''}` : '',
+  ].join('\u0000')
+}
+
 /** A row's words in the interface's language, from its catalog entry or its item. */
 export function rowText(row: RowDef): RowText {
+  const key = textKey(row)
+  const known = key === null ? undefined : texts.get(key)
+  if (known) return known
+  const text = readRowText(row)
+  if (key !== null) {
+    if (texts.size >= MAX_TEXTS) texts.clear()
+    texts.set(key, text)
+  }
+  return text
+}
+
+function readRowText(row: RowDef): RowText {
   const entry = CATALOG[row.setting]
   const t = i18n.getFixedT(null, 'settings') as unknown as Words
   const en = i18n.getFixedT('en', 'settings') as unknown as Words
@@ -126,8 +161,13 @@ export interface SectionDef {
 /** Whether every word of the query starts a word of the row's name, description or keywords. */
 export function matches(row: RowDef, query: string): boolean {
   if (!query) return true
-  const { name, description, keywords, english } = rowText(row)
-  const text = `${name} ${description ?? ''} ${keywords ?? ''} ${english}`.toLowerCase()
+  const found = rowText(row)
+  let text = searchable.get(found)
+  if (text === undefined) {
+    const { name, description, keywords, english } = found
+    text = `${name} ${description ?? ''} ${keywords ?? ''} ${english}`.toLowerCase()
+    searchable.set(found, text)
+  }
   return words(query).every((word) => wordStarts(text, word).length > 0)
 }
 
