@@ -72,6 +72,8 @@ export function PaneContent({ paneId }: { paneId: string }) {
   )
 }
 
+const BUSY = new Set(['starting', 'running', 'awaiting_permission'])
+
 /** How many sessions a pane keeps mounted: the shown one and the one shown before it. */
 const KEPT_SESSIONS = 2
 
@@ -84,8 +86,15 @@ function useKeptSessions(shown: string | null): string[] {
     recent: shown ? [shown] : [],
     order: shown ? [shown] : [],
   }))
+  // A hidden session that works would keep rendering what it streams, in the background, so it
+  // is let go and built again if shown.
   const gone = useSessionsStore((s) =>
-    kept.order.filter((id) => !s.byId[id] || s.byId[id].archivedAt).join(' '),
+    kept.order
+      .filter((id) => {
+        const summary = s.byId[id]
+        return !summary || summary.archivedAt || (id !== shown && BUSY.has(summary.status))
+      })
+      .join(' '),
   )
   const dropped = gone ? gone.split(' ') : []
   const live = (id: string) => !dropped.includes(id)
