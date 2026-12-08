@@ -2398,7 +2398,7 @@ went away before it was.
   is not in `WINDOW_ONLY`); the review demo computer refuses it, as everything outside its list.
 - **Checks.** `secrets/tools.test.ts` (a later call takes a late answer) and
   `integration/secret-card.test.ts` (the fake agent's `/secret-wait --end` leaves a card waiting
-  past its turn, a phone answers it), both failing first; the simulator's `94-secret-card` flow
+  past its turn, a phone answers it), both failing first; the simulator's `95-secret-card` flow
   types into the card with the keyboard up while `/secret-wait` writes new messages, drags the
   keyboard away, and keeps the card through the 45 s return and the agent's next message.
 
