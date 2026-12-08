@@ -36,6 +36,7 @@ import {
   useScrollTopOnTabPress,
   useShell,
 } from '../../components/shell'
+import { CloudSignedOutBanner } from '../../components/CloudSignedOutBanner'
 import { HostVersionBanner } from '../../components/HostVersionBanner'
 import { SyncNote } from '../../components/SyncNote'
 import { UpdateBanner } from '../../components/UpdateBanner'
@@ -1217,6 +1218,7 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
         {host.loaded ? <SyncNote /> : null}
       </View>
       <UpdateBanner />
+      <CloudSignedOutBanner />
       <HostVersionBanner />
       <FilterNote what="会话" />
     </View>
