@@ -179,6 +179,23 @@ describe('request_secrets', () => {
     expect(text(await call)).toMatch(/declined.*Do not ask/)
   })
 
+  it('keeps a card the turn left waiting, and gives a later call its answer', async () => {
+    // Claude Code may end its turn once a call says the user has not answered yet; the user then
+    // still fills the card, on the computer or the phone. The call that asked is never followed.
+    const { tools, asked, caller } = harness({ loads: true })
+    void tools.call(caller, REQUEST_SECRETS, request())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    await tools.answer('s1', 'e1', { decision: 'provide', values: { OPENAI_API_KEY: SECRET } })
+    const later = await tools.call(caller, REQUEST_SECRETS, request())
+    expect(asked).toHaveLength(1)
+    expect(text(later)).toContain('$OPENAI_API_KEY')
+    expect(JSON.stringify(later)).not.toContain(SECRET)
+    // Taken once: a call after that asks afresh.
+    void tools.call(caller, REQUEST_SECRETS, request())
+    await new Promise((resolve) => setTimeout(resolve, 0))
+    expect(asked).toHaveLength(2)
+  })
+
   it('refuses a subagent', async () => {
     const { tools, caller } = harness()
     const result = await tools.call({ ...caller, subagent: true }, REQUEST_SECRETS, request())

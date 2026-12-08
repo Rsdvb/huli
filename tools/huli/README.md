@@ -2374,6 +2374,34 @@ What kept the phone's sessions from going stale or doubled, from the 12-05 audit
   names no `client-ids`: the phone then never sends again what may have gone. An older phone sends
   no id and is served as before; `pace` and the shown list are messages every host takes.
 
+### Secret cards on the phone (手机上的密钥卡片)
+
+From the owner's iPhone on build .91 (12-08): a `request_secrets` card could not be filled in, and
+went away before it was.
+
+- **The keyboard goes away.** The cards above the composer kept 55% of the screen's height with the
+  keyboard up, so they and the composer covered everything between the header and the keyboard:
+  no conversation was left to drag, and dragging the cards did nothing. Their scroll
+  (`mobile/src/components/WaitingScroll.tsx`) now takes its share of the room left above the
+  keyboard (as the pinned plan cards did), dismisses the keyboard on drag, and scrolls the field
+  in focus into view once as the keyboard comes up. Single-line card fields (a secret, a form's
+  text, a publisher's name, a secret answer) have a Done key that blurs.
+- **The card outlives the turn.** request_secrets returns within 45 s while the card waits, saying
+  to call it again; Claude Code sometimes ends its turn instead, and the turn's end closed the card
+  (`ended`), on the computer and the phone alike. A secret card now waits past the turn as a late
+  card (`lateCards`, as a Bot target card does), counted as waiting but not holding the session,
+  until it is answered, its 10 minutes run out, or the session is closed or stopped. A later
+  turn's call with the same arguments takes its answer, once.
+- **Where values go.** The phone sends a value only in `secrets.answer` over the encrypted channel
+  to the computer's `SecretTools`, which writes it to its target; the thread, the result, logs
+  (`summarizeParams`) and notifications hold the names alone. Devices may answer (`secrets.answer`
+  is not in `WINDOW_ONLY`); the review demo computer refuses it, as everything outside its list.
+- **Checks.** `secrets/tools.test.ts` (a later call takes a late answer) and
+  `integration/secret-card.test.ts` (the fake agent's `/secret-wait --end` leaves a card waiting
+  past its turn, a phone answers it), both failing first; the simulator's `94-secret-card` flow
+  types into the card with the keyboard up while `/secret-wait` writes new messages, drags the
+  keyboard away, and keeps the card through the 45 s return and the agent's next message.
+
 ### Connection stability (连接稳定性)
 
 From the 12-07 study of nine days of `remote-host.log` (`产品优化/连接稳定性.md`): 64% of the

@@ -5853,6 +5853,7 @@ export class SessionManager {
     const live = this.live.get(sessionId)
     if (live) {
       live.origins.delete(`secret:${entryId}`)
+      live.lateCards.delete(entryId)
       const entry = live.thread.byId[entryId]
       if (entry?.kind === 'secret_request' && entry.outcome === null) {
         const outcome: SecretRequestOutcome =
@@ -24490,9 +24491,12 @@ export class SessionManager {
         this.settleSettings(live.id, entryId, { decision: 'ended' })
         continue
       }
-      // So does a secret card, and no value goes anywhere.
+      // A secret card waits its own time past the turn: an agent may end its turn once
+      // request_secrets says the user has not answered yet, and the user still fills it in. Closing
+      // or stopping the session ends it, and no value goes anywhere.
       if (requestId.startsWith('secret:')) {
-        this.settleSecret(live.id, entryId, { decision: 'ended' })
+        if (keepNonBlocking) live.lateCards.add(entryId)
+        else this.settleSecret(live.id, entryId, { decision: 'ended' })
         continue
       }
       // And a theme card, changing nothing.
