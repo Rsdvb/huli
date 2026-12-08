@@ -885,6 +885,7 @@ export const useSessionsStore = create<SessionsStore>()((set, get) => ({
     try {
       summaries = await host('sessions.list', {})
     } catch (error) {
+      console.warn(`[sessions] this computer's session list failed: ${errorMessage(error)}`)
       set({ error: errorMessage(error) })
       throw error
     }
