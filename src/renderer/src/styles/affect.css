@@ -646,6 +646,13 @@
 .ui-as.ui-as .ui-as-side__item svg {
   color: inherit;
 }
+/* Huli: the sidebar's rows take their hover fill and ink at once. App Shell's 140 ms fade of both
+   ran a style, paint and full compositing update at every frame of the display for each row the
+   pointer entered or left: a pointer passing down the list kept the renderer near 90% busy on a
+   180 Hz display. */
+.ui-as.ui-as .ui-as-side .ui-as-side__item {
+  transition: none;
+}
 /* The menu at the sidebar's top: its rows stand 2 px apart, so a hovered row's fill never runs into
    the current row's, and New session, an action, a little further from the pages under it. */
 .ui-as-side__nav > .ui-as-side__group:first-child {
@@ -877,7 +884,6 @@
     .kettu-row-end {
       min-width: 16px;
       margin-left: 0;
-      transition: opacity var(--duration-fast) ease;
     }
     .kettu-row-end[data-empty] {
       width: 0;

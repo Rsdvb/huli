@@ -147,7 +147,7 @@ export function RowEnd({ children, empty = false }: { children: ReactNode; empty
   return (
     <span
       data-empty={empty ? '' : undefined}
-      className="kettu-row-end ml-auto flex shrink-0 items-center justify-end gap-2 transition-opacity duration-(--duration-fast)"
+      className="kettu-row-end ml-auto flex shrink-0 items-center justify-end gap-2"
     >
       {children}
     </span>

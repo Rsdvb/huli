@@ -38,3 +38,26 @@ export function rowInSight(row: SidebarRow, shownId: string | null): boolean {
     task.steps.some((step) => step.sessionId !== null && step.sessionId === shownId)
   )
 }
+
+/**
+ * Every id `rowInSight` compares the shown one with, so a group can ask the view store for the
+ * shown id only when it is one of its own: switching sessions then renders the two groups it
+ * concerns instead of every project's.
+ */
+export function sightIds(rows: readonly SidebarRow[]): Set<string> {
+  const ids = new Set<string>()
+  const node = (n: SessionNode): void => {
+    ids.add(n.summary.id)
+    for (const child of n.children) ids.add(child.summary.id)
+  }
+  for (const row of rows) {
+    if (row.kind === 'session') {
+      node(row.node)
+      continue
+    }
+    ids.add(row.task.id)
+    if (row.origin) node(row.origin)
+    for (const step of row.task.steps) if (step.sessionId !== null) ids.add(step.sessionId)
+  }
+  return ids
+}

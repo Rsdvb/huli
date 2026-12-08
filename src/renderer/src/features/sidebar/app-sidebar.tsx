@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState, type KeyboardEvent } from 'react'
+import { useCallback, useDeferredValue, useMemo, useState, type KeyboardEvent } from 'react'
 import { Add01Icon, ArrowRight01Icon, MoreHorizontalIcon } from '@hugeicons/core-free-icons'
 import { AnimatePresence } from 'motion/react'
 import { useTranslation } from 'react-i18next'
@@ -115,7 +115,7 @@ import { RemoveProjectDialog } from './remove-project'
 import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
 import { collapsedFolderStatus, folderStatusText } from './folder-status'
-import { limitRows, rowInSight, ROWS_SHOWN } from './row-limit'
+import { limitRows, rowInSight, ROWS_SHOWN, sightIds } from './row-limit'
 import { hasSessionIndicator } from './row-status'
 import { RowEnd, SessionIndicator } from './session-indicator'
 import { SessionRow } from './session-row'
@@ -556,9 +556,8 @@ function ProjectGroup({
   const hostName = useHostLabel(hostId)
   const open = useViewStore((s) => !s.collapsedProjects[key])
   const allShown = useViewStore((s) => !!s.allRowsShown[key])
-  const shownId = useViewStore((s) =>
-    s.main.kind === 'session' ? s.main.sessionId : s.main.kind === 'task' ? s.main.taskId : null,
-  )
+  // Show more renders up to every row of the group: drawn after the click's frame, in pieces.
+  const allRowsDrawn = useDeferredValue(allShown)
   const [moreOpen, setMoreOpen] = useState(false)
   const [moreMounted, setMoreMounted] = useState(false)
   if (moreOpen && !moreMounted) setMoreMounted(true)
@@ -655,8 +654,14 @@ function ProjectGroup({
     [tree, open, away, tasks],
   )
   const folderLabel = folderSummary ? folderStatusText(t, folderSummary.counts) : undefined
+  const ownIds = useMemo(() => sightIds(rows), [rows])
+  const shownId = useViewStore((s) => {
+    const id =
+      s.main.kind === 'session' ? s.main.sessionId : s.main.kind === 'task' ? s.main.taskId : null
+    return id !== null && ownIds.has(id) ? id : null
+  })
   if (!project && tree.length === 0) return null
-  const limited = limitRows(rows, allShown, (row) => rowInSight(row, shownId))
+  const limited = limitRows(rows, allRowsDrawn, (row) => rowInSight(row, shownId))
   const toggle = () => toggleGroup(key)
   const groupStop = stop?.kind === 'group' && stop.key === key
   const tabStopId = stop?.kind === 'session' ? stop.id : null
