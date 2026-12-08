@@ -789,9 +789,32 @@ export async function unarchiveSession(sessionId: string): Promise<void> {
   await host('sessions.unarchive', { sessionId })
 }
 
-/** Huli: 单独拉出来: the sub-session becomes a top-level session that may start sessions. */
+/** How long a detached session's row may take to arrive as top-level before it is shown anyway. */
+const DETACH_SHOW_MS = 2_000
+
+/**
+ * Huli: 单独拉出来: the sub-session becomes a top-level session that may start sessions, and the
+ * sidebar shows it, open, where top-level sessions sit once its new summary arrives.
+ */
 export async function detachSession(sessionId: string): Promise<void> {
   await host('sessions.detach', { sessionId })
+  await new Promise<void>((resolve) => {
+    const moved = () => useSessionsStore.getState().byId[sessionId]?.parentId === null
+    if (moved()) return resolve()
+    const timer = setTimeout(done, DETACH_SHOW_MS)
+    const unsubscribe = useSessionsStore.subscribe(() => {
+      if (moved()) done()
+    })
+    function done(): void {
+      clearTimeout(timer)
+      unsubscribe()
+      resolve()
+    }
+  })
+  const summary = useSessionsStore.getState().byId[sessionId]
+  if (!summary) return
+  openSession(summary.id, summary.projectPath)
+  revealSession(summary.id)
 }
 
 /**
