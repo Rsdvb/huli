@@ -12,6 +12,7 @@ import { openSession } from '@renderer/stores/view'
 import { doneOf, frontStep, type OverviewRow, type OverviewState } from './model'
 import { OutputChip, RowMark, RowSub, RowTime, StepMark } from './parts'
 import { useRowFacts } from './use-row-facts'
+import { revealSession } from '@renderer/features/sidebar/reveal'
 
 const FOR_YOU: readonly OverviewState[] = ['ready', 'you']
 const REST: readonly OverviewState[] = ['running', 'waiting', 'stopped']
@@ -193,7 +194,10 @@ function Detail({ row }: { row: OverviewRow }) {
                   <AgentMark agent={kid.summary.agentId} size={13} hostId={row.hostId} />
                   <button
                     type="button"
-                    onClick={() => openSession(kid.summary.id, kid.summary.projectPath)}
+                    onClick={() => {
+                      openSession(kid.summary.id, kid.summary.projectPath)
+                      revealSession(kid.summary.id)
+                    }}
                   >
                     {sessionTitle(kid.summary)}
                   </button>
