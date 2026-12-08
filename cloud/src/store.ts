@@ -96,6 +96,12 @@ export interface Family {
   refresh: string
   refreshExpiresAt: number
   previous: string[]
+  /**
+   * False from a rotation until an access token of it is used: the client may never have got
+   * that answer, so the refresh token before it may still come back once (see `refresh`).
+   * Missing in families of older files, which count as confirmed.
+   */
+  confirmed?: boolean
 }
 
 interface AccessToken {
@@ -194,7 +200,7 @@ export interface IssuedTokens {
 }
 
 export type RefreshResult =
-  | { ok: true; tokens: IssuedTokens }
+  | { ok: true; tokens: IssuedTokens; replayed?: true }
   | { ok: false; reason: 'unknown' | 'reused' | 'expired' | 'client' }
 
 /** What an account signs in with; what a new or reset account sets as it redeems its invite. */
@@ -609,17 +615,29 @@ export class Store {
     }
   }
 
-  /** Rotates a refresh token. Replaying an old one revokes its whole family (RFC 9700 4.14.2). */
+  /**
+   * Rotates a refresh token. Replaying an old one revokes its whole family (RFC 9700 4.14.2),
+   * except the one just before the current token while no access token of the latest rotation
+   * was used: then the client lost that answer (a dropped connection, or the app killed while it
+   * was on the way, as by an update) and still holds the token it sent. It is rotated again, and
+   * the token it never got is ended.
+   */
   refresh(clientId: string, refreshToken: string): RefreshResult {
     const hash = sha256Hex(refreshToken)
-    const family = this.state.families.find((f) => f.refresh === hash)
+    let family = this.state.families.find((f) => f.refresh === hash)
+    let replayed = false
     if (!family) {
-      const stolen = this.state.families.find((f) => f.previous.includes(hash))
+      const lost = this.state.families.find(
+        (f) => f.confirmed === false && f.previous[0] === hash,
+      )
+      const stolen = lost ? null : this.state.families.find((f) => f.previous.includes(hash))
       if (stolen) {
         this.revokeFamily(stolen.id)
         return { ok: false, reason: 'reused' }
       }
-      return { ok: false, reason: 'unknown' }
+      if (!lost) return { ok: false, reason: 'unknown' }
+      family = lost
+      replayed = true
     }
     if (!this.activeAccount(family.account)) return { ok: false, reason: 'unknown' }
     if (family.clientId !== clientId) return { ok: false, reason: 'client' }
@@ -629,13 +647,20 @@ export class Store {
       return { ok: false, reason: 'expired' }
     }
     const next = randomToken()
-    family.previous = [family.refresh, ...family.previous].slice(0, KEEP_PREVIOUS)
+    // A replayed token stays first, so an answer lost again can be asked for again.
+    family.previous = (
+      replayed
+        ? [hash, family.refresh, ...family.previous.slice(1)]
+        : [family.refresh, ...family.previous]
+    ).slice(0, KEEP_PREVIOUS)
     family.refresh = sha256Hex(next)
     family.refreshExpiresAt = now + REFRESH_TTL_MS
     family.lastUsedAt = now
+    family.confirmed = false
     // The family's older access tokens end with the rotation.
     this.state.access = this.state.access.filter((token) => token.family !== family.id)
-    return { ok: true, tokens: this.tokens(family, next) }
+    const tokens = this.tokens(family, next)
+    return replayed ? { ok: true, tokens, replayed: true } : { ok: true, tokens }
   }
 
   /** The family an access token belongs to, while it is live. */
@@ -650,7 +675,13 @@ export class Store {
     const token = this.state.access.find((t) => t.hash === hash && t.expiresAt > now)
     if (!token) return null
     const family = this.family(token.family)
-    return family ? { family, expiresAt: token.expiresAt } : null
+    if (!family) return null
+    if (family.confirmed === false) {
+      // The client got the latest rotation's answer: its earlier token is plain reuse from now.
+      family.confirmed = true
+      this.write()
+    }
+    return { family, expiresAt: token.expiresAt }
   }
 
   /** Whether a client is still signed in to an active account. */
