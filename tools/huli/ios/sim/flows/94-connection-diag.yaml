@@ -20,7 +20,7 @@ appId: io.github.rsdvb.huli
 - waitForAnimationToEnd
 - scrollUntilVisible:
     element: '连接诊断'
-    centerElement: true
+    visibilityPercentage: 50
 - takeScreenshot: cd01-computer
 - tapOn: '连接诊断'
 - waitForAnimationToEnd
@@ -50,7 +50,7 @@ appId: io.github.rsdvb.huli
 - waitForAnimationToEnd
 - scrollUntilVisible:
     element: '连接诊断'
-    centerElement: true
+    visibilityPercentage: 50
 - tapOn: '连接诊断'
 - waitForAnimationToEnd
 - takeScreenshot: cd04-diagnostics-dark
