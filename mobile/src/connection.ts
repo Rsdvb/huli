@@ -8,6 +8,7 @@ import Constants from 'expo-constants'
 import * as Device from 'expo-device'
 import { generateKeyPair, importKeyPair, type KeyPair } from '@shared/remote/noise'
 import { hello, HostLink, type LinkRoute } from '@shared/remote/link'
+import { addressKind } from '@shared/remote/link-log'
 import { pair, type Paired, type PairProgress } from '@shared/remote/pair'
 import {
   pairWithAccountHost,
@@ -22,7 +23,8 @@ import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
 import { pairedHost } from './hostRecord'
 import { LinkLog } from './linkLog'
-import { afterGrace, dialRelayTo, RelayUnavailable } from './relay'
+import { afterGrace, dialRelayTo, RelayUnavailable, testRelay, type RelayTest } from './relay'
+import { classifySocketError, RouteDiagnostics, type RouteAttempt } from './routeDiag'
 import {
   computerIdOf,
   fromBase64,
@@ -103,6 +105,12 @@ function tracked(address: DirectAddress | null, transport: Transport, into: Hear
   }
 }
 
+/** Each computer's last try per route, which the 连接诊断 view shows. */
+export const routeDiagnostics = new RouteDiagnostics()
+
+/** Notes how a try of a route went. */
+type NoteAttempt = (attempt: RouteAttempt) => void
+
 /** Whether a direct connection is open now, which the relay then leaves alone. */
 function directOpen(into: Heard): boolean {
   for (const entry of into.values()) if (entry.address) return true
@@ -118,15 +126,19 @@ function relayRoute(
   addresses: DirectAddress[],
   into: Heard,
   only = false,
+  note?: NoteAttempt,
 ): LinkRoute {
   return {
     key: 'relay',
     relay: true,
-    dial: afterGrace((signal) => dialRelayTo(relay, signal).then((t) => tracked(null, t, into)), {
-      now: only || usableAddresses(addresses).length === 0,
-      // Picked as the only way, the relay is dialed even beside a direct connection, to move off it.
-      direct: () => !only && directOpen(into),
-    }),
+    dial: afterGrace(
+      (signal) => dialRelayTo(relay, signal, note).then((t) => tracked(null, t, into)),
+      {
+        now: only || usableAddresses(addresses).length === 0,
+        // Picked as the only way, the relay is dialed even beside a direct connection, to move off it.
+        direct: () => !only && directOpen(into),
+      },
+    ),
   }
 }
 
@@ -186,23 +198,64 @@ function socketUrl(address: DirectAddress): string {
 /**
  * A transport to one address, noted `into` the link's sockets. React Native's WebSocket may not
  * count what it has buffered. Closed at once when `signal` aborts, as when the network changed.
+ * `note` hears how it went, with iOS's reason when it failed, unless it was given up.
  */
 function openSocket(
   address: DirectAddress,
   timeoutMs = 8000,
   into = heard,
   signal?: AbortSignal,
+  note?: NoteAttempt,
 ): Promise<Transport> {
   if (signal?.aborted) return Promise.reject(new Error('Given up'))
+  const startedAt = Date.now()
   const socket = new WebSocket(socketUrl(address))
   if (typeof socket.bufferedAmount !== 'number') {
     Object.defineProperty(socket, 'bufferedAmount', { value: 0 })
   }
-  const timer = setTimeout(() => socket.close(), timeoutMs)
-  const abort = () => socket.close()
+  let ended: 'timeout' | 'aborted' | null = null
+  let reason = ''
+  socket.addEventListener('close', (event) => {
+    reason ||= event.reason ?? ''
+  })
+  const timer = setTimeout(() => {
+    ended ??= 'timeout'
+    socket.close()
+  }, timeoutMs)
+  const abort = () => {
+    ended ??= 'aborted'
+    socket.close()
+  }
   signal?.addEventListener('abort', abort, { once: true })
+  const attempt = (ok: boolean): RouteAttempt => {
+    const base = {
+      key: routeKey(address),
+      kind: addressKind(address.host),
+      at: startedAt,
+      ms: Date.now() - startedAt,
+    }
+    if (ok) return { ...base, ok }
+    if (ended === 'timeout') return { ...base, ok, failure: 'timeout' }
+    const { failure, status } = classifySocketError(reason)
+    return {
+      ...base,
+      ok,
+      failure,
+      ...(status !== undefined ? { status } : {}),
+      ...(reason ? { detail: reason.slice(0, 200) } : {}),
+    }
+  }
   return webSocketTransport(socket)
-    .then((transport) => tracked(address, transport, into))
+    .then(
+      (transport) => {
+        note?.(attempt(true))
+        return tracked(address, transport, into)
+      },
+      (error: unknown) => {
+        if (ended !== 'aborted') note?.(attempt(false))
+        throw error
+      },
+    )
     .finally(() => {
       clearTimeout(timer)
       signal?.removeEventListener('abort', abort)
@@ -370,6 +423,13 @@ export function linkTo(
   side = false,
 ): HostLink {
   const into: Heard = side ? new Map() : heard
+  // What the link did, which the computer hears once connected (linkLog.ts).
+  const log = new LinkLog()
+  // Each route's tries, for the 连接诊断 view; a failure for a new reason goes in the log too.
+  const note: NoteAttempt = (attempt) => {
+    const words = routeDiagnostics.record(host.id, attempt)
+    if (words) log.note({ type: 'route', route: attempt.kind, words })
+  }
   // The ways the user picked, read at each try, so a new pick holds from the next one on.
   const routes = (): LinkRoute[] => {
     const saved = current()
@@ -380,13 +440,15 @@ export function linkTo(
         : triedAddresses(saved).map((address) => ({
             key: routeKey(address),
             relay: false,
-            dial: (signal?: AbortSignal) => openSocket(address, undefined, into, signal),
+            dial: (signal?: AbortSignal) => openSocket(address, undefined, into, signal, note),
           }))
-    if (!saved.relay || pick === 'direct') return direct
-    return [...direct, relayRoute(saved.relay, saved.addresses, into, pick === 'relay')]
+    if (pick === 'direct') return direct
+    if (!saved.relay) {
+      note({ key: 'relay', kind: 'relay', at: Date.now(), ms: 0, ok: false, failure: 'none_known' })
+      return direct
+    }
+    return [...direct, relayRoute(saved.relay, saved.addresses, into, pick === 'relay', note)]
   }
-  // What the link did, which the computer hears once connected (linkLog.ts).
-  const log = new LinkLog()
   const link = new HostLink({
     dial: () => dialAny(current().addresses, current().relay, into),
     routes,
@@ -396,7 +458,10 @@ export function linkTo(
     ...(adopt ? { adopt } : {}),
     visible: () => AppState.currentState === 'active',
     sendDeadline,
-    onEvent: (event) => log.note(event),
+    onEvent: (event) => {
+      if (event.type === 'up') routeDiagnostics.reached(host.id)
+      log.note(event)
+    },
   })
   log.attach(link)
   return link
@@ -414,4 +479,12 @@ export function followAppPace(link: HostLink): () => void {
   pace(AppState.currentState)
   const subscription = AppState.addEventListener('change', pace)
   return () => subscription.remove()
+}
+
+/**
+ * Dials a computer's relay once, by its name and at its address each alone, for the 连接诊断
+ * view's 测试中转; null for a computer that never named one.
+ */
+export function testRelayOf(host: SavedHost): Promise<RelayTest> | null {
+  return host.relay ? testRelay(host.relay) : null
 }

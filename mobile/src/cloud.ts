@@ -85,7 +85,10 @@ session.onChanged((next) => {
 export function startCloud(): void {
   if (loaded) return
   loaded = true
-  relayTokens(() => session.relayToken())
+  relayTokens(
+    () => session.relayToken(),
+    () => session.status().state === 'signed-in',
+  )
   void session.load()
 }
 
