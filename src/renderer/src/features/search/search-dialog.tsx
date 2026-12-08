@@ -80,6 +80,7 @@ import {
 } from './search-model'
 import { useConversationHits } from './use-conversation-hits'
 import { useConversationEntries, useSearchEntries } from './use-search-entries'
+import { revealSession } from '@renderer/features/sidebar/reveal'
 
 /**
  * Search over the window, from the sidebar's field or Mod+K: sessions, artifacts, routines,
@@ -153,6 +154,7 @@ function openEntry(entry: SearchEntry): void {
   switch (entry.kind) {
     case 'session':
       openSession(entry.sessionId, entry.projectPath)
+      revealSession(entry.sessionId)
       break
     case 'task':
       openTask(entry.taskId, { flow: true })
@@ -170,6 +172,7 @@ function openEntry(entry: SearchEntry): void {
     case 'conversation':
       revealMessage({ sessionId: entry.sessionId, entryId: entry.entryId, pos: entry.pos })
       openSession(entry.sessionId, entry.projectPath)
+      revealSession(entry.sessionId)
       break
     case 'artifact':
       openArtifact(entry.artifactId)

@@ -37,7 +37,7 @@ import {
 import type { AgentId, HarnessId } from '@shared/thread'
 import type { UsageStatus } from '@shared/usage'
 import { copyPath } from '@renderer/lib/copy-path'
-import { host, hostAt, type HostRequest } from '@renderer/lib/host'
+import { errorMessage, host, hostAt, type HostRequest } from '@renderer/lib/host'
 import { folderOf, homeStart } from '@renderer/web/host-path'
 import { askHostPath, type HostPathPurpose } from '@renderer/web/host-path-request'
 import { createAgentsStore, useAgentsStore, type AgentsStoreHook } from './agents'
@@ -390,49 +390,70 @@ function adminEvent(other: OtherScope, event: HostAdminEvent): void {
 async function load(other: OtherScope): Promise<void> {
   const { scope } = other
   const admin = adminCall(scope.hostId!)
-  const reads: Promise<unknown>[] = [
-    admin('settings.get').then(
-      (part) => other.part.setState({ part }),
-      (error: unknown) => {
-        // Settings shows the defaults, as before it waited, rather than wait for good.
-        scope.useSettingsStore.setState({ loaded: true })
-        throw error
-      },
-    ),
-    admin('host.info').then(async (info) => {
-      other.info.setState({ info })
-      const extra: Promise<unknown>[] = []
-      if (info.sharing) {
-        extra.push(
-          admin('sharing.status').then((status) => {
-            scope.sharing.useSharingStore.setState({ status })
-          }),
-        )
-      }
-      if (info.diagnostics) {
-        extra.push(
-          admin('diagnostics.status').then((status) => {
-            other.diagnostics.setState({ status })
-          }),
-        )
-      } else {
-        other.diagnostics.setState({ status: null })
-      }
-      if (extra.length > 0) {
-        for (const result of await Promise.allSettled(extra)) {
-          if (result.status === 'rejected') console.warn('Could not read a host', result.reason)
+  const reads: [string, Promise<unknown>][] = [
+    [
+      'settings.get',
+      admin('settings.get').then(
+        (part) => other.part.setState({ part }),
+        (error: unknown) => {
+          // Settings shows the defaults, as before it waited, rather than wait for good.
+          scope.useSettingsStore.setState({ loaded: true })
+          throw error
+        },
+      ),
+    ],
+    [
+      'host.info',
+      admin('host.info').then(async (info) => {
+        other.info.setState({ info })
+        const extra: Promise<unknown>[] = []
+        if (info.sharing) {
+          extra.push(
+            admin('sharing.status').then((status) => {
+              scope.sharing.useSharingStore.setState({ status })
+            }),
+          )
         }
-      }
-    }),
-    scope.useAgentsStore.getState().refresh(),
-    admin('remote.status').then((status) => other.remote.setState({ status })),
-    scope.request('usage.status', undefined).then((status) => other.usage.setState({ status })),
-    scope.loadGitTools(),
+        if (info.diagnostics) {
+          extra.push(
+            admin('diagnostics.status').then((status) => {
+              other.diagnostics.setState({ status })
+            }),
+          )
+        } else {
+          other.diagnostics.setState({ status: null })
+        }
+        if (extra.length > 0) {
+          for (const result of await Promise.allSettled(extra)) {
+            if (result.status === 'rejected') readFailed(scope.hostId, 'host.info', result.reason)
+          }
+        }
+      }),
+    ],
+    ['agents', scope.useAgentsStore.getState().refresh()],
+    ['remote.status', admin('remote.status').then((status) => other.remote.setState({ status }))],
+    [
+      'usage.status',
+      scope.request('usage.status', undefined).then((status) => other.usage.setState({ status })),
+    ],
+    ['git tools', scope.loadGitTools()],
   ]
   marketPluginsChanged(scope.useMarketplaceStore)
-  for (const result of await Promise.allSettled(reads)) {
-    if (result.status === 'rejected') console.warn('Could not read a host', result.reason)
-  }
+  const results = await Promise.allSettled(reads.map(([, read]) => read))
+  results.forEach((result, index) => {
+    if (result.status === 'rejected') readFailed(scope.hostId, reads[index]![0], result.reason)
+  })
+}
+
+/** One read of another host failed; the others stand. Says which, and why, in the log. */
+function readFailed(hostId: string | null, what: string, reason: unknown): void {
+  const code =
+    typeof reason === 'object' && reason !== null && 'code' in reason
+      ? ` [${String(reason.code)}]`
+      : ''
+  console.warn(
+    `Could not read ${what} of host ${hostId ?? 'this computer'}: ${errorMessage(reason)}${code}`,
+  )
 }
 
 type AdminCall = <M extends HostAdminMethod>(

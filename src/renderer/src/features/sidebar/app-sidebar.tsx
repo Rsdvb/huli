@@ -100,7 +100,7 @@ import { AddProjectButton, HostAddButton } from './add-project'
 import { ArchiveProjectDialog } from './archive-project'
 import { EditProjectDialog } from './edit-project'
 import { BotsGroup, HostBots } from './bot-group'
-import { HostEmpty, HostHeading, NeedsYouGroup } from './host-groups'
+import { HostEmpty, HostFilterBar, HostHeading, NeedsYouGroup } from './host-groups'
 import { useHostLabel } from './host-label'
 import { ImportSessionsDialog } from './import-sessions'
 import { InsecureCard } from './insecure-card'
@@ -222,6 +222,7 @@ export function SidebarList() {
           <ActivityView />
         ) : hosts ? (
           <>
+            <HostFilterBar hosts={hosts} />
             <NeedsYouGroup hosts={hosts} away={away} />
             {/* With one host shown its Bots have a group of their own; with several, each host
                 lists its own. */}
@@ -504,7 +505,7 @@ function HostSection({
                 hostId={hostId}
                 away={away}
               />
-              {own.length === 0 && !scratch && !hasBots && <HostEmpty />}
+              {own.length === 0 && !scratch && !hasBots && <HostEmpty hostId={hostId} />}
               <FolderSection hostId={hostId} at="below" stop={stop} />
             </>
           )}
