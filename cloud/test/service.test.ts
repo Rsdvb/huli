@@ -280,6 +280,36 @@ describe('tokens', () => {
     expect(await failure(api.refresh('kettu-desktop', next.refreshToken))).toBe('invalid_grant')
   })
 
+  it('rotates again when a refresh answer never reached the client', async () => {
+    const { refresh } = await signIn()
+    // Two answers lost in a row, as on a dropped connection or an app killed by its update.
+    const lost = await api.refresh('kettu-desktop', refresh)
+    const lostAgain = await api.refresh('kettu-desktop', refresh)
+    const kept = await api.refresh('kettu-desktop', refresh)
+    expect(await failure(api.me(lost.accessToken))).toBe('unauthorized')
+    expect(await failure(api.me(lostAgain.accessToken))).toBe('unauthorized')
+    await api.me(kept.accessToken)
+    // Once an access token of the answer was used, the old refresh token is plain reuse.
+    expect(await failure(api.refresh('kettu-desktop', refresh))).toBe('invalid_grant')
+    expect(await failure(api.me(kept.accessToken))).toBe('unauthorized')
+  })
+
+  it('takes back only the token just before, and revokes on a token never handed out', async () => {
+    const { refresh } = await signIn()
+    const second = await api.refresh('kettu-desktop', refresh)
+    const third = await api.refresh('kettu-desktop', second.refreshToken)
+    // Two rotations back is reuse even though the latest answer was not used yet.
+    expect(await failure(api.refresh('kettu-desktop', refresh))).toBe('invalid_grant')
+    expect(await failure(api.refresh('kettu-desktop', third.refreshToken))).toBe('invalid_grant')
+
+    const other = await signIn()
+    const lost = await api.refresh('kettu-desktop', other.refresh)
+    const again = await api.refresh('kettu-desktop', other.refresh)
+    // The answer that was lost turns up after all: it was ended, and showing it signs out.
+    expect(await failure(api.refresh('kettu-desktop', lost.refreshToken))).toBe('invalid_grant')
+    expect(await failure(api.me(again.accessToken))).toBe('unauthorized')
+  })
+
   it('refuses another client id', async () => {
     const { refresh } = await signIn()
     expect(await failure(api.refresh('kettu-daemon', refresh))).toBe('invalid_grant')

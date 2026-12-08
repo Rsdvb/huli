@@ -941,6 +941,8 @@ export class Auth {
           this.log('huli-cloud: an old refresh token came back; signed that client out')
         return fail(400, 'invalid_grant', 'The refresh token is not valid.')
       }
+      if (result.replayed)
+        this.log('huli-cloud: a refresh answer did not reach its client; rotated it again')
       return sendJson(response, this.secure, 200, result.tokens)
     }
 

@@ -94,6 +94,11 @@ export type LinkEvent =
   | { type: 'moved'; from: string; to: { key: string; relay: boolean } }
   /** The network changed: tries under way were given up, or the connection was pinged. */
   | { type: 'network'; connected: boolean }
+  /**
+   * Huli: one route of a try did not get through, and why, in the device's words (`none known`,
+   * `DNS failed`, `refused 403`); a device says each once a disconnection, not each try.
+   */
+  | { type: 'route'; route: RouteKind; words: string }
 
 /** The route a link's route key names: the relay, or a direct `host:port`. */
 export function routeKindOf(route: { key: string; relay: boolean }): RouteKind {
@@ -129,6 +134,8 @@ export function linkLine(event: LinkEvent, front: boolean): string {
       return `moved from ${routeWords({ key: event.from, relay: event.from === 'relay' })} to ${routeWords(event.to)} (${where})`
     case 'network':
       return `network changed while ${event.connected ? 'connected' : 'connecting'} (${where})`
+    case 'route':
+      return `${event.route}: ${event.words} (${where})`
   }
 }
 

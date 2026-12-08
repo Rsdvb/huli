@@ -194,7 +194,12 @@ describe("the phone's Huli Cloud sign-in", () => {
     t.api.refresh.mockRejectedValueOnce(new AccountServiceError('invalid_grant', 'no', 400))
     expect(await t.session.accessToken()).toBeNull()
     expect(t.session.status()).toEqual({ state: 'signed-out', reason: 'revoked' })
-    expect(t.vault()).toBeNull()
+    // The refresh token is gone; only that the cloud ended it is kept, for the next launch.
+    expect(JSON.parse(t.vault()!)).toEqual({
+      v: 1,
+      revoked: true,
+      account: { id: 'acct', email: 'me@example.com', name: 'Me' },
+    })
   })
 
   it('refreshes once more when the cloud refuses an access token', async () => {

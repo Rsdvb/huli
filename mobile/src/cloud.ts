@@ -4,6 +4,7 @@
 // the computer sheet list, and signing devices out.
 
 import { useEffect, useSyncExternalStore } from 'react'
+import { AppState } from 'react-native'
 import * as Device from 'expo-device'
 import * as SecureStore from 'expo-secure-store'
 import * as WebBrowser from 'expo-web-browser'
@@ -17,6 +18,7 @@ import {
 import { CloudSession, type CloudStatus, type SignInResult } from '@shared/huli-signin'
 import { currentPrimitives } from '@shared/remote/primitives'
 import { APP_VERSION } from './connection'
+import { CLOUD_REVOKED_AT_LAUNCH } from './dev/launchReset'
 import { relayTokens } from './relay'
 import { createStore, useSelector } from './select'
 import { DEVICE, DEVICE_NAME, SYSTEM_VERSION } from './system/device'
@@ -85,8 +87,27 @@ session.onChanged((next) => {
 export function startCloud(): void {
   if (loaded) return
   loaded = true
-  relayTokens(() => session.relayToken())
-  void session.load()
+  relayTokens(
+    () => session.relayToken(),
+    () => session.status().state === 'signed-in',
+  )
+  const seeded = CLOUD_REVOKED_AT_LAUNCH
+    ? SecureStore.setItemAsync(
+        VAULT_ITEM,
+        JSON.stringify({
+          v: 1,
+          revoked: true,
+          account: { id: 'sim', email: 'sim@example.test', name: null },
+        }),
+        VAULT_OPTIONS,
+      ).catch(() => {})
+    : Promise.resolve()
+  void seeded.then(() => session.load())
+  // A Keychain that could not be read at launch, as before the first unlock, is read again once
+  // the app comes to the front.
+  AppState.addEventListener('change', (next) => {
+    if (next === 'active') void session.retryLoad()
+  })
 }
 
 function subscribe(listener: () => void): () => void {
@@ -107,6 +128,11 @@ export function signIn(mode?: 'register'): Promise<SignInResult> {
 
 export function signOut(): Promise<void> {
   return session.signOut()
+}
+
+/** Closes the notice that Kite Cloud ended this phone's sign-in. */
+export function dismissSignedOut(): Promise<void> {
+  return session.dismissRevoked()
 }
 
 /** The account's web page, where devices are managed and how passwords are changed is said. */

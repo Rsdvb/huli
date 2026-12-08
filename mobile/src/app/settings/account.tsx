@@ -84,7 +84,7 @@ export default function AccountSettings() {
             <Text style={[typeScale.headline, { color: c.text }]}>Kite Cloud 账号</Text>
             <Text style={[typeScale.footnote, { color: c.textSecondary }]}>
               {cloud.state === 'signed-out' && cloud.reason === 'revoked'
-                ? '这台手机已在别处退出登录。重新登录后，才能经中转连接电脑、看到账号里的电脑。'
+                ? '纸鸢云已退出这台手机的登录。重新登录后，才能经中转连接电脑、看到账号里的电脑。'
                 : '登录后，不在同一个网络也能经中转连上电脑，还能直接添加账号里的电脑，不用扫码。'}
             </Text>
           </View>
