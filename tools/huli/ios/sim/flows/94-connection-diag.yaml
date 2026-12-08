@@ -1,0 +1,68 @@
+# 连接诊断: the computer's page opens a view of its routes, whether the phone knows a relay and is
+# signed in to Kite Cloud, each route's last try and 测试中转, which stays off here since the
+# simulator's computer names no relay; in light, then in dark. Leaves the light theme picked.
+appId: io.github.rsdvb.huli
+---
+- launchApp:
+    stopApp: true
+    arguments:
+      huliNoAsk: 'YES'
+      huliReset: 'YES'
+- tapOn:
+    text: '允许'
+    optional: true
+- tapOn: '会话'
+- tapOn: '账户与设置'
+- scrollUntilVisible:
+    element: '线路'
+    centerElement: true
+- tapOn: '线路'
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: '连接诊断'
+    centerElement: true
+- takeScreenshot: cd01-computer
+- tapOn: '连接诊断'
+- waitForAnimationToEnd
+- takeScreenshot: cd02-diagnostics
+- scrollUntilVisible:
+    element: '测试中转'
+- takeScreenshot: cd03-test
+- tapOn: '返回'
+- tapOn: '返回'
+- scrollUntilVisible:
+    element: '主题'
+    direction: UP
+- tapOn: '主题'
+- tapOn:
+    id: 'theme-dark'
+- waitForAnimationToEnd
+- tapOn:
+    text: '(返回|关闭)'
+    optional: true
+- waitForAnimationToEnd
+- tapOn: '会话'
+- tapOn: '账户与设置'
+- scrollUntilVisible:
+    element: '线路'
+    centerElement: true
+- tapOn: '线路'
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: '连接诊断'
+    centerElement: true
+- tapOn: '连接诊断'
+- waitForAnimationToEnd
+- takeScreenshot: cd04-diagnostics-dark
+- tapOn: '返回'
+- tapOn: '返回'
+- scrollUntilVisible:
+    element: '主题'
+    direction: UP
+- tapOn: '主题'
+- tapOn:
+    id: 'theme-light'
+- waitForAnimationToEnd
+- tapOn:
+    text: '(返回|关闭)'
+    optional: true
