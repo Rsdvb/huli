@@ -72,8 +72,8 @@ export function PaneContent({ paneId }: { paneId: string }) {
   )
 }
 
-/** How many sessions a pane keeps mounted: the shown one and the two shown before it. */
-const KEPT_SESSIONS = 3
+/** How many sessions a pane keeps mounted: the shown one and the one shown before it. */
+const KEPT_SESSIONS = 2
 
 /**
  * The sessions the pane keeps mounted, in the order they were first kept so that none moves in
