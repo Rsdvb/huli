@@ -52,17 +52,19 @@ appId: io.github.rsdvb.huli
     index: 1
 - waitForAnimationToEnd
 - extendedWaitUntil:
-    visible: '允许一次'
+    visible:
+      text: '允许一次'
+      enabled: true
     timeout: 20000
 - takeScreenshot: n02-other-open
 - tapOn: '允许一次'
+# The answered card keeps its 允许一次, disabled under a spinner, until the computer says that
+# session no longer waits; only then does the card move on to the other one's, enabled again.
 - extendedWaitUntil:
-    visible: 'PAUSE_NEVER'
-    timeout: 2500
-    optional: true
-- extendedWaitUntil:
-    visible: '允许一次'
-    timeout: 20000
+    visible:
+      text: '允许一次'
+      enabled: true
+    timeout: 30000
 - takeScreenshot: n03-moved-on
 - tapOn: '允许一次'
 - extendedWaitUntil:
