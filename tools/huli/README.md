@@ -3938,7 +3938,7 @@ account of the user's own, signed in apart from Kite Cloud, which is the owner's
   (`notes.browseOnly`).
 - Main and the daemon answer the agent host's Marketplace calls with `runPublicMarketCall`
   (`src/main/market-api.ts`): only the public kinds (`directory`, `listing`, `standings`,
-  `version`, `file`, `icon`) go to `KETTU_MARKET_URL`, `https://www.kettu.sh/api/v1/marketplace`,
+  `version`, `file`, `icon`) go to `KETTU_MARKET_URL` (Kettu's website, `/api/v1/marketplace` on it),
   through `publicMarketFetch`, which reaches nothing else and strips `authorization` and `cookie`
   (main uses a session of its own, `kite-kettu-market`, with the app's proxy). Every other kind
   (`publisher`, `mine`, `publish`, `install` counts, `report`, …) is refused without a request, and
