@@ -105,7 +105,7 @@ export function useComputerActions() {
     const last = host.computers.length === 1
     Alert.alert(
       `解除与「${computerName(h)}」的配对？`,
-      `电脑连得上时会移除这台手机；连不上时，可以之后在电脑的「设置 › 远程访问」里移除它。这台手机上存的会话缓存也会删掉。${
+      `电脑连得上时会移除这台手机；连不上时，可以之后在电脑的「设置 › 远程与电脑」里移除它。这台手机上存的会话缓存也会删掉。${
         last ? '这是最后一台电脑，之后要重新扫码配对。' : ''
       }`,
       [

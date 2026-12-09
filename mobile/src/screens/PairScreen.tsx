@@ -23,6 +23,8 @@ import type { PairingPayload } from '@shared/remote/pairing'
 import { SIGN_IN_FAILURES, signIn, useCloudStatus } from '../cloud'
 import { AccountComputers } from '../components/AccountComputers'
 import { pairWith, parseScanned } from '../connection'
+import { ROUTE_NAMES } from '../linkInfo'
+import { failureText, type RouteAttempt } from '../routeDiag'
 import { offerPairing, onPairing, takePairing } from '../pairLink'
 import type { SavedHost } from '../store'
 import { GlassBackdrop } from '../ui/Glass'
@@ -35,7 +37,8 @@ import { radius, size as sizes, space, type as typeScale, useTokens } from '../u
 const FAILURES: Record<PairFailure, string> = {
   void: '这个配对码已经失效或用过了，请在电脑上重新显示二维码。',
   rejected: '电脑上拒绝了这台手机。',
-  unreachable: '连不上电脑。确认手机和电脑在同一个网络，或者都开着 Tailscale。',
+  unreachable:
+    '连不上电脑。下面是每条路线的结果；确认电脑开着远程访问，手机和电脑在同一个网络、都开着 Tailscale，或都登录了 Kite Cloud。',
   update_client: '这个 App 版本太旧，电脑上的纸鸢不支持，请更新 App。',
   update_host: '电脑上的纸鸢版本太旧，请先更新电脑端。',
   relay_off: '这个配对码需要中继，而纸鸢不使用中继。请在电脑上用直连的二维码。',
@@ -47,7 +50,7 @@ const FAILURES: Record<PairFailure, string> = {
 }
 
 const STEPS = [
-  '在电脑上的纸鸢里打开「设置 › 远程访问」并开启。',
+  '在电脑上的纸鸢里打开「设置 › 远程与电脑」并开启。',
   '手机和电脑连同一个网络，或者都开着 Tailscale。',
   '扫描电脑上显示的二维码，再在电脑上点「允许」。',
 ]
@@ -67,6 +70,8 @@ export function PairScreen(props: {
   const [step, setStep] = useState<Step>({ kind: 'start', error: props.notice })
   const [pasting, setPasting] = useState(false)
   const [link, setLink] = useState('')
+  // Each route the code names and how its last try went, shown while pairing and after it failed.
+  const [routes, setRoutes] = useState<RouteAttempt[]>([])
   const scanned = useRef(false)
 
   const run = async (payload: PairingPayload | null) => {
@@ -75,20 +80,27 @@ export function PairScreen(props: {
       setStep({ kind: 'start', error: '这不是纸鸢的配对码。' })
       return
     }
-    setStep({ kind: 'working', text: '正在连接电脑…' })
+    setStep({ kind: 'working', text: '正在同时试局域网、Tailscale 和中转…' })
+    setRoutes([])
     let failure: PairFailure | null = null
+    const note = (attempt: RouteAttempt) =>
+      setRoutes((now) => [...now.filter((known) => known.key !== attempt.key), attempt])
     try {
-      const result = await pairWith(payload, (progress) => {
-        if (progress.state === 'connecting') setStep({ kind: 'working', text: '正在连接电脑…' })
-        if (progress.state === 'waiting') {
-          // Both sides derive the code from the handshake; only a newer computer shows it.
-          const code = progress.code
-            ? `\n电脑上若显示验证码，应为 ${progress.code.slice(0, 3)} ${progress.code.slice(3)}。`
-            : ''
-          setStep({ kind: 'working', text: `请在电脑上点「允许」，让这台手机连接。${code}` })
-        }
-        if (progress.state === 'failed') failure = progress.reason
-      })
+      const result = await pairWith(
+        payload,
+        (progress) => {
+          if (progress.state === 'connecting') setStep({ kind: 'working', text: '正在连接电脑…' })
+          if (progress.state === 'waiting') {
+            // Both sides derive the code from the handshake; only a newer computer shows it.
+            const code = progress.code
+              ? `\n电脑上若显示验证码，应为 ${progress.code.slice(0, 3)} ${progress.code.slice(3)}。`
+              : ''
+            setStep({ kind: 'working', text: `请在电脑上点「允许」，让这台手机连接。${code}` })
+          }
+          if (progress.state === 'failed') failure = progress.reason
+        },
+        note,
+      )
       if (result) {
         haptic.success()
         return props.onPaired(result.host, result.key, result.paired)
@@ -150,7 +162,7 @@ export function PairScreen(props: {
         </View>
         <View style={[styles.scanBar, { paddingBottom: insets.bottom + space.xl }]}>
           <Text style={[typeScale.callout, styles.center, { color: c.onAccent }]}>
-            对准电脑上「设置 › 远程访问」里的二维码
+            对准电脑上「设置 › 远程与电脑 › 添加设备」里的二维码
           </Text>
           <Press
             onPress={() => setStep({ kind: 'start', error: null })}
@@ -208,6 +220,8 @@ export function PairScreen(props: {
               </View>
             ))}
           </View>
+
+          {routes.length > 0 ? <RouteLines routes={routes} /> : null}
 
           {step.kind === 'working' ? (
             <View style={[styles.working, { backgroundColor: c.fill }]}>
@@ -333,6 +347,44 @@ function AccountOption() {
   )
 }
 
+/** A route in the phone's words: its kind, its address, and how its last try went. */
+function routeLine(attempt: RouteAttempt): string {
+  const name =
+    attempt.kind === 'relay'
+      ? '中转'
+      : ROUTE_NAMES[
+          attempt.kind === 'direct' ? 'other' : attempt.kind === 'tailscale' ? 'tailscale' : 'lan'
+        ]
+  const where = attempt.kind === 'relay' ? '' : ` ${attempt.key}`
+  if (attempt.ok) return `${name}${where}：成功`
+  // A school or lab network that keeps devices apart lets the address time out.
+  const why =
+    attempt.kind === 'lan' && (attempt.failure === 'timeout' || attempt.failure === 'network')
+      ? '连不上（可能校园网禁止设备互连）'
+      : failureText(attempt.failure ?? 'error', attempt.status, attempt.reason)
+  return `${name}${where}：${why}`
+}
+
+function RouteLines({ routes }: { routes: RouteAttempt[] }) {
+  const { c } = useTokens()
+  return (
+    <View style={[styles.routes, { backgroundColor: c.surface, borderColor: c.border }]}>
+      {routes.map((attempt) => (
+        <View key={attempt.key} style={styles.row}>
+          <Icon
+            name={attempt.ok ? 'check' : 'warning'}
+            size={14}
+            color={attempt.ok ? c.success : c.danger}
+          />
+          <Text style={[typeScale.footnote, styles.flex, { color: c.text }]}>
+            {routeLine(attempt)}
+          </Text>
+        </View>
+      ))}
+    </View>
+  )
+}
+
 const styles = StyleSheet.create({
   flex: { flex: 1 },
   row: { flexDirection: 'row', gap: space.sm },
@@ -361,6 +413,12 @@ const styles = StyleSheet.create({
     gap: space.md,
     padding: space.lg,
     borderRadius: radius.lg,
+  },
+  routes: {
+    gap: space.xs + 2,
+    padding: space.md,
+    borderRadius: radius.md,
+    borderWidth: StyleSheet.hairlineWidth,
   },
   error: {
     flexDirection: 'row',

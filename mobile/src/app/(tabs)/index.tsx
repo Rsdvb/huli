@@ -1581,7 +1581,7 @@ function BarButton(props: {
 const REASONS = [
   '电脑上的纸鸢没开，或者电脑睡着了',
   '手机和电脑不在同一个网络，或者 Tailscale 没连上',
-  '电脑上的「设置 › 远程访问」被关掉了',
+  '电脑上的远程访问被关掉了（设置 › 远程与电脑）',
 ]
 
 /** Nothing cached and no link for a while: why that may be, and a way to try again. */
