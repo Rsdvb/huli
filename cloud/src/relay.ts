@@ -20,6 +20,11 @@
 // of an account, of a host, of one sign-in to a host), a smaller backlog, a share of a backlog all
 // data lanes split, and a pace of its account's; the control pairs are never held back for them.
 // Only a computer's sign-in gets one, and never one to a host of a demo account.
+//
+// Huli: a computer its account shared with another account (see the store's shares) is reached by
+// that account's devices too, for control connections alone, and the host is told in `incoming`
+// which account each device's token is, so the computer decides what such a guest sees. A guest's
+// devices leave the moment the computer stops being shared with it.
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
@@ -68,6 +73,10 @@ export interface RelayRegistry {
   seen(id: string, left: boolean): void
   /** The account and sign-in a computer is registered under, while that sign-in is live. */
   owner(id: string): { account: string; family: string } | null
+  /** Huli: whether the computer is shared with `account` now, whose devices may reach it then. */
+  shared?(id: string, account: string): boolean
+  /** Huli: an account's username, which the host is told a device's account by. */
+  accountName?(account: string): string | null
 }
 
 export interface RelayLimits {
@@ -254,6 +263,8 @@ export class Relay {
   private readonly unsigned = new Map<WebSocket, string>()
   /** What each device waiting for or joined to a host connected with. */
   private readonly deviceGrants = new Map<WebSocket, RelayGrant>()
+  /** The host each device waiting or joined connected to. */
+  private readonly deviceHosts = new Map<WebSocket, string>()
   /** The account each signed-in socket counts against, and how many each account has. */
   private readonly socketAccounts = new Map<WebSocket, string>()
   private readonly perAccount = new Map<string, number>()
@@ -402,11 +413,13 @@ export class Relay {
         const hosts: RelayListedHost[] = []
         for (const [id, host] of this.hosts) {
           const profile = host.profile
-          if (host.grant.account !== grant.account || !profile || profile.pairable === false) {
-            continue
-          }
-          if (this.options.registry.owner(id)?.account !== grant.account) continue
-          hosts.push({ id, ...profile })
+          if (!profile) continue
+          const guest = host.grant.account !== grant.account
+          if (guest ? !this.shared(id, grant.account) : profile.pairable === false) continue
+          if (this.options.registry.owner(id)?.account !== host.grant.account) continue
+          // A guest's request to be added is taken whatever the owner's devices may.
+          const { key, name, platform } = profile
+          hosts.push(guest ? { id, key, name, platform } : { id, ...profile })
         }
         send(200, { hosts: hosts.slice(0, MAX_LISTED_HOSTS) })
         return true
@@ -631,17 +644,21 @@ export class Relay {
       }
       const host = this.hosts.get(id)
       if (!host) return this.refuse(ws, RELAY_CLOSE.offline)
-      if (host.grant.account !== grant.account) return this.refuse(ws, RELAY_CLOSE.forbidden)
+      // Huli: a guest reaches a computer its account shared with it, and nothing else of that
+      // account.
+      const guest = host.grant.account !== grant.account
+      if (guest && !this.shared(id, grant.account)) return this.refuse(ws, RELAY_CLOSE.forbidden)
       // The host is the account's computer only under the sign-in it registered with, while that
       // sign-in lasts; one signed out is offline here before the token check closes its socket.
       const owner = this.options.registry.owner(id)
-      if (owner?.account !== grant.account || owner.family !== host.grant.family) {
+      if (owner?.account !== host.grant.account || owner.family !== host.grant.family) {
         return this.refuse(ws, RELAY_CLOSE.offline)
       }
       const role = message.role === 'data' ? 'data' : 'control'
       if (role === 'data') {
-        // Port tunnels, the inbox and sync are computers' alone, and never a review demo's.
-        if (!HOST_CLIENTS.includes(grant.client) || this.options.demo?.(grant.account)) {
+        // Port tunnels, the inbox and sync are computers' alone, and never a review demo's or a
+        // guest's.
+        if (!HOST_CLIENTS.includes(grant.client) || this.options.demo?.(grant.account) || guest) {
           this.log(`huli-cloud: relay data lane to ${short(id)} refused`)
           return this.refuse(ws, RELAY_CLOSE.forbidden)
         }
@@ -654,6 +671,7 @@ export class Relay {
       }
       this.unsigned.delete(ws)
       this.deviceGrants.set(ws, grant)
+      this.deviceHosts.set(ws, id)
       const token = newRelayToken()
       this.waiting.set(token, {
         device: ws,
@@ -665,7 +683,14 @@ export class Relay {
           if (this.waiting.delete(token)) this.refuse(ws, RELAY_CLOSE.offline)
         }, ACCEPT_TIMEOUT_MS),
       })
-      this.sendJson(host.socket, { type: 'incoming', token })
+      // Huli: which account the device's token is, so the computer tells its owner's devices from a
+      // guest's; the host trusts it from this relay alone, over its own signed-in socket.
+      const name = this.options.registry.accountName?.(grant.account) ?? null
+      this.sendJson(host.socket, {
+        type: 'incoming',
+        token,
+        ...(name ? { account: { id: grant.account, name } } : {}),
+      })
     })
   }
 
@@ -863,10 +888,30 @@ export class Relay {
       }
     }
     for (const [device, grant] of this.deviceGrants) {
-      if (this.options.tokens.signedIn(grant)) continue
+      if (this.options.tokens.signedIn(grant)) {
+        // Huli: a guest's device goes once the computer is no longer shared with its account.
+        const id = this.deviceHosts.get(device)
+        const host = id === undefined ? undefined : this.hosts.get(id)
+        if (
+          !id ||
+          !host ||
+          host.grant.account === grant.account ||
+          this.shared(id, grant.account)
+        ) {
+          continue
+        }
+        this.log(`huli-cloud: relay guest left ${short(id)}: no longer shared`)
+        this.refuse(device, RELAY_CLOSE.forbidden)
+        continue
+      }
       this.log('huli-cloud: relay device is no longer signed in')
       this.refuse(device, RELAY_CLOSE.unauthorized)
     }
+  }
+
+  /** Huli: whether the host is shared with `account`, whose devices may reach it then. */
+  private shared(id: string, account: string): boolean {
+    return this.options.registry.shared?.(id, account) === true
   }
 
   /**
@@ -904,6 +949,7 @@ export class Relay {
   private ended(ws: WebSocket, code: number): void {
     this.unsigned.delete(ws)
     this.deviceGrants.delete(ws)
+    this.deviceHosts.delete(ws)
     this.leaveLane(ws)
     const account = this.socketAccounts.get(ws)
     if (account !== undefined) {

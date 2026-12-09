@@ -631,6 +631,11 @@ export type PushRequest = {
   token: string
   environment: ApnsEnvironment
   push: GatewayPush
+  /**
+   * Huli: the guest account the target's device signed in to, for a device of an account the
+   * computer is shared with; the gateway then counts the target as that account's.
+   */
+  account?: string
 }
 
 /** Allowed APNs alert expiration TTL bounds (seconds) accepted by the push gateway. */
@@ -745,12 +750,21 @@ export function parsePushRequest(text: unknown): PushRequest | null {
     return null
   }
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
-  const { time, token, environment, push } = value as Record<string, unknown>
+  const { time, token, environment, push, account } = value as Record<string, unknown>
   if (typeof time !== 'number' || !Number.isSafeInteger(time) || time < 0) return null
   if (!isApnsToken(token)) return null
   if (environment !== 'production' && environment !== 'sandbox') return null
+  if (
+    account !== undefined &&
+    (typeof account !== 'string' || !/^[A-Za-z0-9_-]{1,64}$/.test(account))
+  ) {
+    return null
+  }
   const parsed = parseGatewayPush(push)
-  return parsed ? { time, token, environment, push: parsed } : null
+  if (!parsed) return null
+  return account === undefined
+    ? { time, token, environment, push: parsed }
+    : { time, token, environment, push: parsed, account }
 }
 
 /**
