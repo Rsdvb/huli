@@ -3407,7 +3407,7 @@ conflict, someone on a branch:
   `harnesses`.
 - `git grep` for Kettu's domain (`kettu` dot `sh`) must find no more lines than
   before: 185 after the 2026-11-23 merge and again after the 2026-11-24 and 2026-11-25 ones, 184
-  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones (186 with an unescaped dot, as `kettu.sh`), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
+  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones (186 when the pattern leaves its dot unescaped), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
   Kettu's services points at Kite Cloud or stays off; a test that spells out its download service
   as a place of its own takes one of its own (`downloads.example`); Kettu's own Android download
   lines stay out of the READMEs.
