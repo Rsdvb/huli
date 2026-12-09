@@ -175,6 +175,8 @@ export interface RelayListedHost extends RelayHostProfile {
    * knows it; absent from older relays or hosts signed in without one.
    */
   clientId?: string
+  /** Huli: another account's computer shared with the asker, by that account's username. */
+  sharedBy?: string
 }
 
 /** The feature of a relay that takes hosts' profiles and lists them on `GET /v1/hosts`. */
@@ -509,12 +511,17 @@ export function parseRelayHosts(value: unknown): RelayListedHost[] | null {
   const listed: RelayListedHost[] = []
   for (const entry of hosts) {
     const profile = parseProfile(entry)
-    const { id, clientId } = entry as { id?: unknown; clientId?: unknown }
+    const { id, clientId, sharedBy } = entry as {
+      id?: unknown
+      clientId?: unknown
+      sharedBy?: unknown
+    }
     if (!profile || typeof id !== 'string' || !RELAY_HOST_ID.test(id)) return null
     listed.push({
       id,
       ...profile,
       ...(typeof clientId === 'string' && TOKEN_FAMILY_ID.test(clientId) ? { clientId } : {}),
+      ...(typeof sharedBy === 'string' && ACCOUNT_NAME.test(sharedBy) ? { sharedBy } : {}),
     })
   }
   return listed

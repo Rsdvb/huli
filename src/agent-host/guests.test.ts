@@ -154,8 +154,11 @@ describe('Huli: guest sessions', () => {
   it('notes a session a guest starts as the guest’s', async () => {
     const t = await setup()
     const created = t.guests.viewResult('sessions.create', summary('new'), guestPhone)
-    expect((created as SessionSummary).guest).toEqual(LABMATE)
+    // All a guest sees is its own, so nothing of it is marked.
+    expect((created as SessionSummary).guest).toBeUndefined()
     expect(t.guests.guestOf('new')).toEqual(LABMATE)
+    const listed = t.guests.viewResult('sessions.list', [summary('new')], null) as SessionSummary[]
+    expect(listed[0]!.guest).toEqual(LABMATE)
     // The owner's own start notes nothing.
     t.guests.viewResult('sessions.create', summary('owners-new'), ownerPhone)
     expect(t.guests.guestOf('owners-new')).toBeNull()

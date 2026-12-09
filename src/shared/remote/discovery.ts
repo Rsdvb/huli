@@ -104,6 +104,8 @@ export interface DiscoveredHost {
   kind?: 'desktop' | 'daemon'
   /** 若主机经自建中继发现，记录该自建中继的 origin（如 `https://relay.example.com`）。 */
   ownRelay?: string
+  /** Huli: another account's computer shared with this one, by that account's username. */
+  sharedBy?: string
 }
 
 /**
@@ -636,10 +638,8 @@ export function parseDiscoveredHosts(value: unknown): DiscoveredHosts | null {
   const kept: DiscoveredHost[] = []
   for (const entry of hosts) {
     if (typeof entry !== 'object' || entry === null) return null
-    const { relayId, publicKey, name, platform, clientId, kind, ownRelay } = entry as Record<
-      string,
-      unknown
-    >
+    const { relayId, publicKey, name, platform, clientId, kind, ownRelay, sharedBy } =
+      entry as Record<string, unknown>
     if (!isRelayHostId(relayId) || !isText(publicKey, 64) || !isText(name, MAX_PROFILE_NAME)) {
       return null
     }
@@ -653,6 +653,7 @@ export function parseDiscoveredHosts(value: unknown): DiscoveredHosts | null {
       ...(isClientId(clientId) ? { clientId } : {}),
       ...(kind === 'desktop' || kind === 'daemon' ? { kind } : {}),
       ...(ownOrigin ? { ownRelay: ownOrigin } : {}),
+      ...(isText(sharedBy, 32) ? { sharedBy } : {}),
     })
   }
   if (computers === undefined) return { state, hosts: kept }

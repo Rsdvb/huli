@@ -117,7 +117,14 @@ function ComputerRow({ computer }: { computer: AccountComputer }) {
     <div className="ui-sg-row">
       <Thing
         mark={<DeviceTile icon={<HostIcon platform={computer.platform ?? ''} />} />}
-        name={<span className="k-name">{computer.name ?? t('computers.unnamed')}</span>}
+        name={
+          <>
+            <span className="k-name">{computer.name ?? t('computers.unnamed')}</span>
+            {computer.sharedBy && (
+              <Pill tone="primary">{t('computers.sharedBy', { owner: computer.sharedBy })}</Pill>
+            )}
+          </>
+        }
       >
         <ItemLine>
           {computer.online

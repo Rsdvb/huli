@@ -139,15 +139,15 @@ export class GuestSessions {
   }
 
   /**
-   * An event as `device` gets it: a guest's only of its own sessions (null drops it), everyone
-   * else's with a guest's session marked.
+   * An event as `device` gets it: a guest's only of its own sessions (null drops it), unmarked,
+   * since all it sees is its own; everyone else's with a guest's session marked.
    */
   viewEvent(event: HostEvent, device: PortDevice | null): HostEvent | null {
     const guest = device?.guest
     if (!guest && !this.any) return event
     const sessionId = eventSession(event as HostEvent & Record<string, unknown>)
     if (sessionId === null) return event
-    if (guest && !this.owns(guest, sessionId)) return null
+    if (guest) return this.owns(guest, sessionId) ? event : null
     if (event.type === 'session.summary') return { ...event, summary: this.marked(event.summary) }
     return event
   }
@@ -169,7 +169,7 @@ export class GuestSessions {
       case 'sessions.create':
       case 'sessions.prepare':
       case 'sessions.fork':
-        return this.summaries(result, keep)
+        return this.summaries(result, keep, !guest)
       case 'sessions.search': {
         if (!guest) return result
         const answer = result as { hits?: { sessionId: string }[] } | null
@@ -181,21 +181,22 @@ export class GuestSessions {
     }
   }
 
-  private summaries(result: unknown, keep: (id: string) => boolean): unknown {
+  private summaries(result: unknown, keep: (id: string) => boolean, mark: boolean): unknown {
+    const marked = (s: SessionSummary): SessionSummary => (mark ? this.marked(s) : s)
     if (Array.isArray(result)) {
-      return (result as SessionSummary[]).filter((s) => keep(s.id)).map((s) => this.marked(s))
+      return (result as SessionSummary[]).filter((s) => keep(s.id)).map(marked)
     }
     if (typeof result !== 'object' || result === null) return result
     if ('changed' in result && Array.isArray((result as SessionListDelta).changed)) {
       const delta = result as SessionListDelta
       return {
         ...delta,
-        changed: delta.changed.filter((s) => keep(s.id)).map((s) => this.marked(s)),
+        changed: delta.changed.filter((s) => keep(s.id)).map(marked),
         removed: delta.removed.filter((id) => !this.sessions.has(id) || keep(id)),
       }
     }
     const summary = result as SessionSummary
-    return typeof summary.id === 'string' ? this.marked(summary) : result
+    return typeof summary.id === 'string' ? marked(summary) : result
   }
 
   private marked(summary: SessionSummary): SessionSummary {

@@ -322,7 +322,7 @@ describe('Huli: a guest’s sessions, through the agent host', () => {
       agentId: 'fake-agent',
       projectPath: project,
     })) as { id: string; guest?: unknown }
-    expect(mine.guest).toEqual({ id: LABMATE.id, name: 'labmate' })
+    expect(mine.guest).toBeUndefined()
 
     const listed = (await guest.port.request('sessions.list', {})) as { id: string }[]
     expect(listed.map((s) => s.id)).toEqual([mine.id])

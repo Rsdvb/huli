@@ -46,7 +46,11 @@ export function AccountHostRow({ host }: { host: DiscoveredHost }) {
         name={
           <>
             <span className="k-name">{host.name}</span>
-            <Pill tone="success">{t('hosts.account.available')}</Pill>
+            {host.sharedBy ? (
+              <Pill tone="primary">{t('hosts.account.sharedBy', { owner: host.sharedBy })}</Pill>
+            ) : (
+              <Pill tone="success">{t('hosts.account.available')}</Pill>
+            )}
           </>
         }
       >

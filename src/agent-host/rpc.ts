@@ -368,14 +368,17 @@ export class PortHub {
     if (!event) return
     for (const portId of portIds) {
       if (!this.takesEvent(portId, event)) continue
-      // Huli: a guest's device gets only what is its own.
-      if (this.devices.get(portId)?.guest && !this.viewFor(portId, original, event)) continue
       const device = this.devices.get(portId)
+      // Huli: a guest's device gets only what is its own, as it sees it.
+      const guestView = device?.guest ? this.viewFor(portId, original, event) : event
+      if (!guestView) continue
       const sent = !this.readsImageRefs(portId)
-        ? (bytesOnly ??= withoutImageRefs(event))
+        ? guestView === event
+          ? (bytesOnly ??= withoutImageRefs(event))
+          : withoutImageRefs(guestView)
         : device && hashed
           ? (byHash ??= hashed())
-          : event
+          : guestView
       const pacer = this.pacers.get(portId)
       if (pacer) pacer.enqueue(sent)
       else this.ports.get(portId)?.send({ type: 'event', event: sent })

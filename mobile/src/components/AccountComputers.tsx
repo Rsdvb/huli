@@ -13,8 +13,10 @@ import { ListGroup, ListRow } from '../ui/ListRow'
 import { OsIcon } from '../ui/OsIcon'
 
 export function computerLine(computer: AccountComputer): string {
-  if (!computer.online) return `最近在线 ${ago(computer.lastSeen)}`
-  return computer.pairable ? '在线' : '在线 · 没开「让账号下的设备找到这台电脑」'
+  // Huli: another account's computer shared with this one.
+  const shared = computer.sharedBy ? `共享自 ${computer.sharedBy} · ` : ''
+  if (!computer.online) return `${shared}最近在线 ${ago(computer.lastSeen)}`
+  return computer.pairable ? `${shared}在线` : '在线 · 没开「让账号下的设备找到这台电脑」'
 }
 
 /** Opens the request to pair with a computer of the account. */

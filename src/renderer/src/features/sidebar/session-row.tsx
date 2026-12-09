@@ -452,6 +452,16 @@ export const SessionRow = memo(function SessionRow({
           {title}
         </span>
       )}
+      {/* Huli: a guest of this computer started it. */}
+      {summary.guest && (
+        <span
+          data-guest-mark=""
+          title={t('row.guestTitle', { name: summary.guest.name })}
+          className="max-w-24 shrink-0 truncate rounded-sm bg-(--bg-subtle) px-1 text-caption text-tertiary"
+        >
+          {t('row.guest', { name: summary.guest.name })}
+        </span>
+      )}
       {summary.worktree && (
         <WorktreeRowMark
           worktree={summary.worktree}

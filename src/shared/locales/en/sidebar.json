@@ -432,7 +432,9 @@
     "issue": "Issue #{{number}}",
     "suggestTitle": "Regenerate the title from the conversation",
     "suggestingTitle": "Writing a title…",
-    "mini": "Open in mini window"
+    "mini": "Open in mini window",
+    "guest": "Guest {{name}}",
+    "guestTitle": "Started by {{name}}, a guest"
   },
   "export": {
     "menu": "Export conversation…",

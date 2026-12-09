@@ -65,9 +65,12 @@ export interface ConfirmHandle {
 export function PairDialog({
   open,
   onOpenChange,
+  guestName,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  /** Huli: the code pairs a LAN guest of this name, who sees only the sessions it starts. */
+  guestName?: string
 }) {
   // Each opening, and each new code, starts afresh.
   const [opened, setOpened] = useState(open)
@@ -93,6 +96,7 @@ export function PairDialog({
         confirmRef={confirmRef}
         onNewCode={() => setRound((n) => n + 1)}
         onDone={() => onOpenChange(false)}
+        {...(guestName ? { guestName } : {})}
       />
     </Dialog>
   )
@@ -104,11 +108,13 @@ export function PairFlow({
   confirmRef,
   onNewCode,
   onDone,
+  guestName,
 }: {
   open: boolean
   confirmRef: RefObject<ConfirmHandle | null>
   onNewCode: () => void
   onDone: () => void
+  guestName?: string
 }) {
   const { api } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
@@ -136,8 +142,7 @@ export function PairFlow({
       if (codeId === code.current) take(pairing)
       else if (code.current === null) early.set(codeId, pairing)
     })
-    api.remote
-      .pair()
+    ;(guestName ? api.remote.pairGuest(guestName) : api.remote.pair())
       .then((codeId) => {
         if (!live) {
           if (codeId !== null) void api.remote.closePairing(codeId)
@@ -177,7 +182,7 @@ export function PairFlow({
         <Confirm ref={confirmRef} pairing={confirm} onAnswer={answer} />
       ) : (
         <>
-          <PairHeader />
+          <PairHeader guestName={guestName} />
           <CodeBody shown={shown} link={link} />
           <SettingsDialogFooter>
             {ended ? (
@@ -204,10 +209,17 @@ export function PairFlow({
   )
 }
 
-function PairHeader() {
+function PairHeader({ guestName }: { guestName?: string | undefined }) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
   const onHost = useHostContext()
+  if (guestName) {
+    return (
+      <SettingsDialogHeader title={t('remote.guests.pairTitle', { name: guestName })}>
+        {t('remote.guests.pairDescription', { name: guestName })}
+      </SettingsDialogHeader>
+    )
+  }
   const title =
     hostId !== null && onHost.host
       ? t('remote.pair.titleFor', { host: onHost.host })

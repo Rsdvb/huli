@@ -419,7 +419,12 @@ export class Relay {
           if (this.options.registry.owner(id)?.account !== host.grant.account) continue
           // A guest's request to be added is taken whatever the owner's devices may.
           const { key, name, platform } = profile
-          hosts.push(guest ? { id, key, name, platform } : { id, ...profile })
+          const sharedBy = guest ? this.options.registry.accountName?.(host.grant.account) : null
+          hosts.push(
+            guest
+              ? { id, key, name, platform, ...(sharedBy ? { sharedBy } : {}) }
+              : { id, ...profile },
+          )
         }
         send(200, { hosts: hosts.slice(0, MAX_LISTED_HOSTS) })
         return true

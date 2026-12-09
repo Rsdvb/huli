@@ -4271,6 +4271,7 @@ export class HostClient {
           platform: entry.platform as DiscoveredHost['platform'],
           ...(entry.clientId ? { clientId: entry.clientId } : {}),
           ...(target.own ? { ownRelay: target.url } : {}),
+          ...(entry.sharedBy && !target.own ? { sharedBy: entry.sharedBy } : {}),
           relays: [target],
         })
       }

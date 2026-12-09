@@ -3451,7 +3451,8 @@
           "unreachable": "连不上它",
           "other": "无法通过中继连上它"
         }
-      }
+      },
+      "sharedBy": "共享自 {{owner}}"
     },
     "load": {
       "group": "负载",
@@ -4044,6 +4045,44 @@
     "joined": {
       "toast": "{{name}} 已加入 {{host}}",
       "remove": "移除"
+    },
+    "guests": {
+      "group": "允许其他账号使用",
+      "keywords": "访客 共享 实验室 同学 其他账号 guest share",
+      "description": "实验室的同学可以用他们自己的 Kite 连到这台电脑处理问题。他们用这台电脑上你的 Agent、文件和终端，但只看得到自己开的会话，也改不了这台电脑的设置、账号和配对。",
+      "username": "Kite Cloud 用户名",
+      "add": "添加",
+      "addLan": "添加局域网访客…",
+      "lanTitle": "添加局域网访客",
+      "lanDescription": "不用 Kite Cloud 账号：给访客起个名字，再让他用自己的 Kite 在同一个局域网里扫码。",
+      "lanName": "访客名字",
+      "lanPlaceholder": "比如：张三",
+      "next": "生成配对码",
+      "pairTitle": "添加访客 {{name}}",
+      "pairDescription": "让 {{name}} 用自己的 Kite 扫这个码。配对后他是这台电脑的访客，只看得到自己开的会话。",
+      "none": "还没有其他人可以使用这台电脑。",
+      "loading": "正在读取…",
+      "cloud": "Kite Cloud",
+      "lan": "局域网",
+      "devices": "{{count}} 台设备",
+      "noDevices": "还没有设备连上",
+      "remove": "移除",
+      "removeTitle": "不再让 {{name}} 使用这台电脑？",
+      "removeBody": "{{name}} 的设备会立刻断开，正在运行的回合会停止。他开过的会话会留下，你仍能看到和删除。",
+      "removeConfirm": "移除",
+      "removed": "已移除 {{name}}",
+      "added": "已允许 {{name}} 使用这台电脑",
+      "errors": {
+        "no_account": "Kite Cloud 上没有这个账号。",
+        "own_account": "这是你自己的账号。",
+        "too_many": "访客已经太多了。"
+      },
+      "cloudState": {
+        "signed_out": "登录 Kite Cloud 后才能按账号添加；局域网访客不受影响。",
+        "unavailable": "现在连不上 Kite Cloud，列表以这台电脑为准。",
+        "no_relay": "这台电脑还没登记到 Kite Cloud：打开远程访问和 Kite 中转后再试。"
+      },
+      "sessions": "{{count}} 个会话"
     }
   },
   "usage": {
