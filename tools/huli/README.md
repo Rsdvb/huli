@@ -1424,7 +1424,7 @@ host is forwarded to this computer and opens in the session's browser.
   port of a host; a session's forward goes with the session, every forward with the host's session.
 - Where: the browser pane of a session on another host has Ports (forwarded ports, and those
   listening there, read when it opens and on Refresh); its address field and a remote terminal's
-  link open the host's `localhost` through a forward; Settings › Computers › the host has Ports.
+  link open the host's `localhost` through a forward; Settings › 远程与电脑 › the host has Ports.
   Its switch forwards on their own the dev servers a session's terminals print on that host,
   watching the terminals only while some host has it on (`stores/forwards.ts`).
 
@@ -2431,6 +2431,54 @@ went away before it was.
   past its turn, a phone answers it), both failing first; the simulator's `95-secret-card` flow
   types into the card with the keyboard up while `/secret-wait` writes new messages, drags the
   keyboard away, and keeps the card through the 45 s return and the agent's next message.
+
+### Remote and computers in one place (远程与电脑)
+
+The owner could not tell where pairing, guests and other computers lived: Settings had both
+远程访问 and 电脑, and the add-computer link, the phone's QR code and the LAN guest's code looked like
+three things. Since 12-09 they are one section, `remote` (`remote-section-def.tsx`; the old `hosts`
+section is gone, its catalog entries keep their ids under `remote`):
+
+- **这台电脑可以被谁连接**: the switch, each way in with a dot and a plain reason (局域网直连,
+  Tailscale, Kite Cloud 中转, 自建中转; `remote-reach.tsx`, read from the remote host's report), this
+  computer's row (rename, version, load), prevent sleep.
+- **我的设备**: devices paired as the owner (`PairedDevice.guest` unset), and 添加设备.
+- **访客**: Kite Cloud and pairing-code guests in one list; 添加访客 picks 配对码 (the same code,
+  pairing the device as the named guest) or Kite Cloud 账号.
+- **我连接的其他电脑**: the computers this one connects to, the account's computers it may add, and
+  添加电脑…, whose one field takes a code, a link or an SSH address (`sshDraftOf`).
+- **高级 · …**: relay, the client's relay nodes, direct connections and port, discovery, port
+  tunnels, the file inbox, SSH daemons' updates, then the danger zone.
+
+**One code.** The pairing link is the same whatever pairs with it; the side showing it decides what
+it grants (an owner's device from 添加设备, a named guest from 添加访客), and the copy says so.
+
+**Item ids.** A computer's page is `host:<id>` under `remote` (`remote-places.ts`), since a computer
+can be both a paired device and a host by the same key; a device keeps its plain id. Links from
+elsewhere (account menu, fleet update, file preview, errors) call `openRemote(part)` or
+`openHostPage(id)`, which land on this computer's scope at the part's group (`data-setting-group`).
+Another host chosen in the picker shows its own remote access alone, with a way back.
+
+**Routes, live and kept.** `dial` reports each route as it starts and ends (`onRoute`, causes in
+`shared/remote/route-diag.ts`, shared with the phone's `routeDiag.ts`), and waits up to 30 s in all
+while a pairing route still tries (`graceMs`). Add computer lists the routes live (`RouteList`) and,
+once failed, copies diagnostics (`diagnosticsText`: kinds, addresses, causes, never the link, a key or
+a token). A link with addresses that fails everywhere is `unreachable` with its routes; the relay's
+`signed_out` or `wrong_account` alone is the reason only for a relay-only link. The client keeps
+each host's last try per route (`HostClient.routeDiag`); `hosts:routes` reads them and, with `test`,
+probes all, the direct or the relay routes once to a finished handshake without a hello and closes
+them. A computer's page shows them under 连接诊断. Nothing polls: the page reads on open, on a
+connection change and after a test.
+
+**Route names.** The sidebar's host group and the composer's host chip name the route (内网,
+Tailscale, 直连, 中转, 自建中转, SSH; `routeName`, `routeTip` in `host-text.ts`); Tailscale addresses
+were shown as 内网 before.
+
+**Phone.** The pairing screen lists each route's try as it ends (`pairWith`'s `note`) with the same
+causes, and its copy points to 设置 › 远程与电脑.
+
+Checks: `src/remote-host/dial.test.ts` (routes and the grace), `src/shared/remote/route-diag.test.ts`
+(diagnostics hold nothing else, route reports and pairing states parse strictly).
 
 ### Connection stability (连接稳定性)
 
@@ -4105,7 +4153,7 @@ except what changes the computer as a whole.
 `remote/devices.json` (`PairedDevice.guest`) at pairing, so a later connection, direct over the LAN
 or through the relay, carries the same identity and no hello can make a guest the owner:
 
-- A **Kite Cloud account** the owner added in Settings › Remote access › 允许其他账号使用. Main keeps
+- A **Kite Cloud account** the owner added in Settings › 远程与电脑 › 访客 › 添加访客. Main keeps
   the list in `remote/guests.json` (the one the computer goes by, so Kite Cloud cannot add a guest
   of its own) and mirrors it to Kite Cloud (`/api/v1/account/computers/guests`), which lists the
   computer to the guest (`sharedBy`), admits the guest's devices on its relay for control
@@ -4114,9 +4162,10 @@ or through the relay, carries the same identity and no hello can make a guest th
   to be added as a device of the account does (`pair-account`), and the host adds it without asking
   the owner, even with discovery off, since the owner already said yes by adding the account. The
   device's user still compares the code.
-- A **LAN guest** without any cloud account: 添加局域网访客 names the guest and opens a pairing code
-  that pairs the scanning device as `lan-<24 hex>` under that name, asked of the owner as any code.
-  It needs the direct listener (Settings › Remote access › direct connections) like any LAN pairing.
+- A **pairing-code guest** without any cloud account: 添加访客 › 配对码 names the guest and opens
+  the same kind of pairing code as the owner's devices get, which pairs the scanning device as
+  `lan-<24 hex>` under that name, asked of the owner as any code. It reaches the computer by any
+  route the code names (LAN, Tailscale, or the relay when signed in).
 
 The owner's own devices (QR code, the owner's account) have no `guest`. Over the relay a device must
 also be of the account it was paired under (`identityHolds` in `src/remote-host/server.ts`); a guest
