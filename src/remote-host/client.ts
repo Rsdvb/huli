@@ -4359,14 +4359,17 @@ export class HostClient {
     if (listed.state !== 'ok') return listed
     return {
       state: 'ok',
-      hosts: listed.hosts.map(({ relayId, publicKey, name, platform, clientId, ownRelay }) => ({
-        relayId,
-        publicKey,
-        name,
-        platform,
-        ...(clientId ? { clientId } : {}),
-        ...(ownRelay ? { ownRelay } : {}),
-      })),
+      hosts: listed.hosts.map(
+        ({ relayId, publicKey, name, platform, clientId, ownRelay, sharedBy }) => ({
+          relayId,
+          publicKey,
+          name,
+          platform,
+          ...(clientId ? { clientId } : {}),
+          ...(ownRelay ? { ownRelay } : {}),
+          ...(sharedBy ? { sharedBy } : {}),
+        }),
+      ),
     }
   }
 

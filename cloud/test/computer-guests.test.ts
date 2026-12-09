@@ -219,6 +219,10 @@ describe('computers shared with guests', () => {
       sharedBy: 'owner',
     })
     expect(await relayList(guestPhone)).toEqual([pc.id])
+    const listed = await fetch(`${base}/v1/hosts`, {
+      headers: { authorization: `Bearer ${guestPhone}` },
+    })
+    expect(parseRelayHosts(await listed.json())?.[0]?.sharedBy).toBe('owner')
     expect((await cloud.devices(strangerPhone)).computers).toEqual([])
     expect(await relayList(strangerPhone)).toEqual([])
     // The owner's own list is unmarked.
