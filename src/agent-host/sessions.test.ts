@@ -1839,7 +1839,7 @@ describe('a long thread, of which memory holds the recent turns', () => {
   })
 
   it('puts an entry it left in the store back in its place when added again', async () => {
-    const { internals } = await stored()
+    const { db, internals } = await stored()
     const live = await internals.revive('s1')
     internals.emit(live, [{ op: 'entry.add', entry: answer('e:8', 'answer 1 again') }])
     expect(live.thread.order.slice(0, 4)).toEqual(['e:1', 'e:5', 'e:8', 'e:9'])
@@ -1849,16 +1849,19 @@ describe('a long thread, of which memory holds the recent turns', () => {
       id: 'e:8',
       changes: { markdown: 'answer 1 again', attachments: [], streaming: false },
     })
+    // Huli: Windows keeps an open database's files, which the test's folder removal needs gone.
+    db.close()
   })
 
   it('reads the whole thread back for what needs it, keeping what memory added', async () => {
-    const { entries, reads, internals } = await stored()
+    const { db, entries, reads, internals } = await stored()
     const live = await internals.revive('s1')
     internals.emit(live, [{ op: 'entry.add', entry: answer('e:601', 'later') }])
     await Promise.all([internals.ensureWhole(live), internals.ensureWhole(live)])
     expect(reads).toEqual(['window', 'load'])
     expect(live.windowFrom).toBe(0)
     expect(live.thread.order).toEqual([...entries.map(({ entry }) => entry.id), 'e:601'])
+    db.close()
   })
 
   it('lets the earlier agent entries go once they are stored', async () => {
@@ -7621,7 +7624,8 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
     expect(rootPending).toHaveLength(1)
     expect(rootPending?.[0]).toMatchObject({
       id: 'root-destructive',
-      permission: { risk: 'destructive' },
+      // Huli: the wire carries Kite's level; the agent's destructive tier is high.
+      permission: { risk: { level: 'high' } },
       permissionResult: null,
     })
 
@@ -7634,7 +7638,8 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
     expect(subPending).toHaveLength(1)
     expect(subPending?.[0]).toMatchObject({
       id: 'sub-destructive',
-      permission: { risk: 'destructive' },
+      // Huli: the wire carries Kite's level; the agent's destructive tier is high.
+      permission: { risk: { level: 'high' } },
       permissionResult: null,
     })
 
@@ -7928,7 +7933,7 @@ describe('Bot main session history, scratch detach, delete, and safe unarchive (
   })
 
   it('syncBotIdentity updates and persists botName/botHandle across local Bot sessions without touching remote-home sessions', async () => {
-    const scratch = new ScratchFolders(path.join(dir, 'scratch'), 'darwin')
+    const scratch = new ScratchFolders(path.join(dir, 'scratch'), process.platform)
     await scratch.ready()
     const botWorkspace = path.join(dir, 'bots', 'bot-rename', 'workspace')
     const workRepo = path.join(dir, 'repo-rename')
@@ -12643,7 +12648,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
           (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
             e.kind === 'tool' && e.permission !== null,
         )
-        expect(entry?.permission?.risk).toBe('destructive')
+        expect(entry?.permission?.risk?.level).toBe('high')
       })
 
       // 存在 destructive 高危待审批卡片时，进入完全访问不得静默放行，应以 busy 拒绝并保留卡片待手动确认。
@@ -12660,7 +12665,7 @@ describe('Antigravity full-access switching under prompts, background work, and 
         (e): e is Extract<ThreadEntry, { kind: 'tool' }> =>
           e.kind === 'tool' && e.permission !== null,
       )!
-      expect(destructiveEntry.permission?.risk).toBe('destructive')
+      expect(destructiveEntry.permission?.risk?.level).toBe('high')
 
       // 用户手动拒绝该高危卡片并结束回合后，可正常切入完全访问。
       fx.sessions.respond(fx.sessionId, destructiveEntry.permission!.requestId, {
@@ -16253,7 +16258,7 @@ describe('OpenCode 项目级 skill 授权与实例切换', () => {
         projectHooks,
         folderDeclared: async (cwd) => ({
           servers: [],
-          settings: await folderSettings('opencode', cwd, 'darwin', dir),
+          settings: await folderSettings('opencode', cwd, process.platform, dir),
           harnessServers: [],
           harnessDigests: [],
           turnsOff: false,

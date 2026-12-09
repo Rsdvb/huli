@@ -198,11 +198,10 @@ describe('后台轻量任务的隐藏会话无痕清理筛选与回退', () => {
 
     expect(result.target.agentId).toBe('claude-code')
     expect(result.value).toBe('feat: drafted by claude-code')
-    expect(ensureReady).toHaveBeenCalledTimes(2)
-    expect(ensureReady).toHaveBeenNthCalledWith(1, 'antigravity')
-    expect(ensureReady).toHaveBeenNthCalledWith(2, 'claude-code')
+    // Huli: agy removes no hidden session but a side question's, so it is skipped before it starts.
+    expect(ensureReady).toHaveBeenCalledTimes(1)
+    expect(ensureReady).toHaveBeenCalledWith('claude-code')
     expect(run).toHaveBeenCalledTimes(1)
-    expect(logs[0]).toContain('Google Antigravity')
   })
 
   it('执行阶段遇到 light.noRemoval 错误时同样自动回退到下一个支持智能体', async () => {

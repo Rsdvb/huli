@@ -1,4 +1,5 @@
 import { spawn } from 'node:child_process'
+import { needsShell } from '../find-command'
 import { StringDecoder } from 'node:string_decoder'
 import type { AgentAccount, PlanLimit } from '@shared/agent-host'
 import { t } from '../i18n'
@@ -111,7 +112,13 @@ async function requestQoderControlUsage(
   timeoutMs: number,
   handshakeTimeoutMs: number,
 ): Promise<unknown> {
-  const child = spawn(command, args, { env, stdio: ['pipe', 'pipe', 'ignore'], windowsHide: true })
+  // Huli: Qoder's npm install is a `.cmd` shim on Windows, which only cmd.exe starts.
+  const child = spawn(command, args, {
+    env,
+    stdio: ['pipe', 'pipe', 'ignore'],
+    windowsHide: true,
+    ...(needsShell(command, process.platform) ? { shell: true } : {}),
+  })
   const decoder = new StringDecoder('utf8')
   const deadline = Date.now() + timeoutMs
 
@@ -549,6 +556,7 @@ function defaultRunStatusCommand(
       env,
       stdio: ['ignore', 'pipe', 'pipe'],
       windowsHide: true,
+      ...(needsShell(command, process.platform) ? { shell: true } : {}),
     })
     let stdout = ''
     let stderr = ''

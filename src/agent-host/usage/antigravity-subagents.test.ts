@@ -1117,6 +1117,8 @@ describe('Antigravity invoke_subagent usage collection & deduplication (#4310)',
       list: () => [{ path: repo, name: 'repo' }],
       resolveDirectory: async (folder: string) => folder,
       add: async () => {},
+      sandbox: () => null,
+      presentFolders: () => [],
     } as unknown as Projects
 
     const scratch = {

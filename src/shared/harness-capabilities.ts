@@ -320,7 +320,12 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     mcp: SUPPORTED,
     contextBreakdown: SUPPORTED,
     usageHistory: SUPPORTED,
-    sideChat: SUPPORTED,
+    // Huli: agy 1.5.21 neither forks nor deletes; Kite removes the hidden session's files itself.
+    sideChat: {
+      status: 'partial',
+      gapReason: 'upstream',
+      note: 'agySideCopyWiped',
+    },
   }),
   'fake-agent': acpProfile(SUPPORTED, {
     fork: SUPPORTED,

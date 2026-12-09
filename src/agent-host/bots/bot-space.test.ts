@@ -155,7 +155,7 @@ describe('BotStorage space', () => {
       BOT,
       '图片 1',
       new Uint8Array([1, 2, 3]),
-      'darwin',
+      process.platform,
       'IMAGE/PNG; charset=binary',
     )
     expect(first.name).toBe('图片 1.png')
@@ -166,7 +166,7 @@ describe('BotStorage space', () => {
       BOT,
       '图片 1',
       new Uint8Array([1, 2, 3]),
-      'darwin',
+      process.platform,
       'image/png',
     )
     expect(duplicate.name).toBe('图片 1.png')
@@ -176,7 +176,7 @@ describe('BotStorage space', () => {
       BOT,
       '图片 1',
       new Uint8Array([4, 5, 6, 7]),
-      'darwin',
+      process.platform,
       'image/png',
     )
     expect(second.name).toBe('图片 1 (2).png')
@@ -185,7 +185,7 @@ describe('BotStorage space', () => {
       BOT,
       'image',
       new Uint8Array([10, 20]),
-      'darwin',
+      process.platform,
       'image/jpeg',
     )
     expect(jpeg.name).toBe('image.jpg')
@@ -213,39 +213,48 @@ describe('BotStorage space', () => {
     const mp3FrameBytes = new Uint8Array([0xff, 0xfb, 0x90, 0x00])
     const pdfBytes = new TextEncoder().encode('%PDF-1.7\n1 0 obj\n')
 
-    expect((await storage.addToSpace(BOT, 'clip-png', pngBytes, 'darwin')).name).toBe(
+    expect((await storage.addToSpace(BOT, 'clip-png', pngBytes, process.platform)).name).toBe(
       'clip-png.png',
     )
     expect(
-      (await storage.addToSpace(BOT, 'clip-jpg', jpegBytes, 'darwin', 'application/octet-stream'))
-        .name,
+      (
+        await storage.addToSpace(
+          BOT,
+          'clip-jpg',
+          jpegBytes,
+          process.platform,
+          'application/octet-stream',
+        )
+      ).name,
     ).toBe('clip-jpg.jpg')
-    expect((await storage.addToSpace(BOT, 'clip-gif', gifBytes, 'darwin')).name).toBe(
+    expect((await storage.addToSpace(BOT, 'clip-gif', gifBytes, process.platform)).name).toBe(
       'clip-gif.gif',
     )
-    expect((await storage.addToSpace(BOT, 'clip-webp', webpBytes, 'darwin')).name).toBe(
+    expect((await storage.addToSpace(BOT, 'clip-webp', webpBytes, process.platform)).name).toBe(
       'clip-webp.webp',
     )
-    expect((await storage.addToSpace(BOT, 'clip-bmp', bmpBytes, 'darwin')).name).toBe(
+    expect((await storage.addToSpace(BOT, 'clip-bmp', bmpBytes, process.platform)).name).toBe(
       'clip-bmp.bmp',
     )
-    expect((await storage.addToSpace(BOT, 'clip-svg', svgBytes, 'darwin')).name).toBe(
+    expect((await storage.addToSpace(BOT, 'clip-svg', svgBytes, process.platform)).name).toBe(
       'clip-svg.svg',
     )
-    expect((await storage.addToSpace(BOT, 'clip-wav', wavBytes, 'darwin')).name).toBe(
+    expect((await storage.addToSpace(BOT, 'clip-wav', wavBytes, process.platform)).name).toBe(
       'clip-wav.wav',
     )
-    expect((await storage.addToSpace(BOT, 'clip-mp3', mp3Id3Bytes, 'darwin')).name).toBe(
+    expect((await storage.addToSpace(BOT, 'clip-mp3', mp3Id3Bytes, process.platform)).name).toBe(
       'clip-mp3.mp3',
     )
     expect(sniffSpaceFileExtension(mp3FrameBytes)).toBe('.mp3')
-    expect((await storage.addToSpace(BOT, 'clip-pdf', pdfBytes, 'darwin')).name).toBe(
+    expect((await storage.addToSpace(BOT, 'clip-pdf', pdfBytes, process.platform)).name).toBe(
       'clip-pdf.pdf',
     )
 
     // 普通以 BM 开头的文本不满足 BMP 文件头结构，不应误判为 .bmp。
     const plainBmText = new TextEncoder().encode('BM benchmark summary text')
-    expect((await storage.addToSpace(BOT, 'NOTES', plainBmText, 'darwin')).name).toBe('NOTES')
+    expect((await storage.addToSpace(BOT, 'NOTES', plainBmText, process.platform)).name).toBe(
+      'NOTES',
+    )
   })
 
   it('does not double-append extensions and preserves safe filename boundaries', async () => {

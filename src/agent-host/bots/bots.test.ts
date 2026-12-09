@@ -2720,7 +2720,7 @@ describe('BotManager & BotTools', () => {
 
     const upgradeMgr = new BotManager({
       userDataPath: path.join(base, 'upgrade-data'),
-      platform: 'darwin',
+      platform: process.platform,
       hostName: () => 'MacBook Pro',
       settings: () => settings,
       projects: () => projects,

@@ -93,29 +93,29 @@ it('keeps the plan of the same account when it names its address only later', as
 })
 
 it('reads the sign-in again after its key changes, never showing it unknown meanwhile', async () => {
-  const config = await tempFolder('kite-claude-config-')
+  // Huli: Claude Code's and Codex's keys go through Model providers now; GLM Agent still takes one.
   const host = await startTestHost({
-    fakeAs: ['claude-code'],
-    agentEnv: { FAKE_AGENT_AUTH: 'required', CLAUDE_CONFIG_DIR: config },
+    fakeAs: ['glm'],
+    agentEnv: { FAKE_AGENT_AUTH: 'required' },
   })
   hosts.push(host)
   const window = host.connect()
-  await window.request('agents.readSignIn', { agentId: 'claude-code' })
-  await window.until(() => statusOf(window, 'claude-code')?.signIn === 'required')
+  await window.request('agents.readSignIn', { agentId: 'glm' })
+  await window.until(() => statusOf(window, 'glm')?.signIn === 'required')
 
   const before = window.events.length
-  await window.request('agents.setApiKey', { agentId: 'claude-code', key: 'sk-test-key' })
-  // The key in Claude Code's settings is its account now (`syncClaudeConfiguredAccount`), though
-  // the fake agent takes none.
+  await window.request('agents.setApiKey', { agentId: 'glm', key: 'sk-test-key' })
+  // The key in GLM Agent's credentials is its sign-in now (`readGlmSignIn`), though the fake
+  // agent takes none.
   await window.until(() => {
-    const status = statusOf(window, 'claude-code')
+    const status = statusOf(window, 'glm')
     return status?.signIn === 'signed-in' && status.readingSignIn !== true
   }, 15_000)
   const after = window.events
     .slice(before)
     .filter(
       (event): event is Extract<typeof event, { type: 'agent.status' }> =>
-        event.type === 'agent.status' && event.status.id === 'claude-code',
+        event.type === 'agent.status' && event.status.id === 'glm',
     )
   expect(after.length).toBeGreaterThan(0)
   for (const { status } of after) {

@@ -171,6 +171,8 @@ function createHarness(opts: { decisionUndoGraceMs?: number; threads?: ThreadDb 
       list: () => [],
       resolveDirectory: async (folder: string) => folder,
       add: async () => {},
+      sandbox: () => null,
+      presentFolders: () => [],
     } as unknown as Projects,
     scratch: { contains: () => false } as unknown as ScratchFolders,
     file: sessionsFile(dir, log),

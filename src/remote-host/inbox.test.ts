@@ -25,6 +25,7 @@ import {
 } from './inbox'
 import { PairingCodes } from './pairing'
 import { RemoteServer } from './server'
+import { FILE_LINKS } from '../agent-host/testing/links'
 import { memoryPorts, memoryTransports } from './testing/memory'
 
 const base64 = (bytes: Uint8Array): string => Buffer.from(bytes).toString('base64')
@@ -356,31 +357,34 @@ describe('主机内置流式文件收件箱原语 (core:inbox)', () => {
     await writeFile(okSeed, 'seed')
     await sendFileToInbox(env.openDataStream, env.knownHost.id, okSeed)
 
-    const evilTransferId = 'symlink-part-attack'
-    const evilPartLink = path.join(
-      env.inboxDir,
-      `${INBOX_PART_PREFIX}${evilTransferId}${INBOX_PART_SUFFIX}`,
-    )
-    await symlink(outsideSecret, evilPartLink)
+    // Huli: Windows makes a file link only with a right; the link attacks need one.
+    if (FILE_LINKS) {
+      const evilTransferId = 'symlink-part-attack'
+      const evilPartLink = path.join(
+        env.inboxDir,
+        `${INBOX_PART_PREFIX}${evilTransferId}${INBOX_PART_SUFFIX}`,
+      )
+      await symlink(outsideSecret, evilPartLink)
 
-    await expect(
-      sendFileToInbox(env.openDataStream, env.knownHost.id, srcFile, {
-        transferId: evilTransferId,
-        filename: 'innocent.txt',
-      }),
-    ).rejects.toMatchObject({ name: 'InboxTransferError', code: 'io_error' })
-    expect(await readFile(outsideSecret, 'utf8')).toBe('ORIGINAL-SAFE-CONTENT')
+      await expect(
+        sendFileToInbox(env.openDataStream, env.knownHost.id, srcFile, {
+          transferId: evilTransferId,
+          filename: 'innocent.txt',
+        }),
+      ).rejects.toMatchObject({ name: 'InboxTransferError', code: 'io_error' })
+      expect(await readFile(outsideSecret, 'utf8')).toBe('ORIGINAL-SAFE-CONTENT')
 
-    // 3) 收件箱内存在指向外部文件的同名目标 symlink 时，绝不跟随覆盖，自动避让重命名
-    await symlink(outsideSecret, path.join(env.inboxDir, 'report.txt'))
-    const saved = await sendFileToInbox(env.openDataStream, env.knownHost.id, srcFile, {
-      filename: 'report.txt',
-    })
-    expect(saved.savedName).toBe('report (1).txt')
-    expect(await readFile(outsideSecret, 'utf8')).toBe('ORIGINAL-SAFE-CONTENT')
-    expect(await readFile(path.join(env.inboxDir, 'report (1).txt'), 'utf8')).toBe(
-      'attacker-content',
-    )
+      // 3) 收件箱内存在指向外部文件的同名目标 symlink 时，绝不跟随覆盖，自动避让重命名
+      await symlink(outsideSecret, path.join(env.inboxDir, 'report.txt'))
+      const saved = await sendFileToInbox(env.openDataStream, env.knownHost.id, srcFile, {
+        filename: 'report.txt',
+      })
+      expect(saved.savedName).toBe('report (1).txt')
+      expect(await readFile(outsideSecret, 'utf8')).toBe('ORIGINAL-SAFE-CONTENT')
+      expect(await readFile(path.join(env.inboxDir, 'report (1).txt'), 'utf8')).toBe(
+        'attacker-content',
+      )
+    }
   })
 
   it('同名文件连续投递时自动递增编号，绝不覆盖收件箱中已有文件', async () => {

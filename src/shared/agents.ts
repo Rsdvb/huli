@@ -169,6 +169,7 @@ export const OWN_INTERFACE_HARNESSES: readonly HarnessId[] = [
   'pi',
   'opencode',
   'cline',
+  'zcode',
 ]
 
 /**

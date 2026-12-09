@@ -790,6 +790,8 @@ describe('Claude Code 模型缓存自动失效与刷新 (#4438)', () => {
       list: () => [],
       resolveDirectory: async (folder: string) => folder,
       add: async () => {},
+      sandbox: () => null,
+      presentFolders: () => [],
     } as unknown as Projects
     const scratch = { contains: () => false } as unknown as ScratchFolders
     const events = new Proxy({} as Partial<SessionEvents>, {

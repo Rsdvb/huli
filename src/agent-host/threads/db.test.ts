@@ -3319,6 +3319,8 @@ describe('window', () => {
       setAside: aside,
       from,
       left: left(thread, from),
+      // Huli: the stored sizes of its pictures, which the window reads too.
+      imageSizes: {},
     })
     expect(await windowOf(db, 'missing')).toBeNull()
     db.close()

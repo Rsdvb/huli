@@ -31,14 +31,18 @@ describe('looking for device tools without running one', () => {
     expect(await hasDeviceTools({ PATH: path.join(root, 'bin') }, 'linux')).toBe(false)
   })
 
-  it("finds the Android SDK's adb or an emulator on PATH", async () => {
-    await tool('sdk', 'platform-tools', 'adb')
-    expect(await hasDeviceTools({ ANDROID_HOME: path.join(root, 'sdk'), PATH: '' }, 'linux')).toBe(
-      true,
-    )
-    await tool('bin', 'emulator')
-    expect(await hasDeviceTools({ PATH: path.join(root, 'bin') }, 'linux')).toBe(true)
-  })
+  // Huli: Linux's rules need a mode bit and a PATH split at colons, neither of which Windows has.
+  it.skipIf(process.platform === 'win32')(
+    "finds the Android SDK's adb or an emulator on PATH",
+    async () => {
+      await tool('sdk', 'platform-tools', 'adb')
+      expect(
+        await hasDeviceTools({ ANDROID_HOME: path.join(root, 'sdk'), PATH: '' }, 'linux'),
+      ).toBe(true)
+      await tool('bin', 'emulator')
+      expect(await hasDeviceTools({ PATH: path.join(root, 'bin') }, 'linux')).toBe(true)
+    },
+  )
 
   it('finds the simctl of the Xcode that DEVELOPER_DIR selects, as an app or its Developer folder', async () => {
     await tool('Xcode.app', 'Contents', 'Developer', 'usr', 'bin', 'simctl')

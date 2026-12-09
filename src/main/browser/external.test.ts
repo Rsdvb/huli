@@ -151,7 +151,21 @@ class MockChromeCdpServer {
           case 'DOM.resolveNode':
             return reply({ object: { objectId: 'obj-42' } })
           case 'Runtime.callFunctionOn':
-            return reply({ result: { value: { x: 120, y: 80, covered: null, inside: true } } })
+            // Huli: Kite's actionability probe reads the element's state too.
+            return reply({
+              result: {
+                value: {
+                  connected: true,
+                  visible: true,
+                  enabled: true,
+                  editable: true,
+                  x: 120,
+                  y: 80,
+                  covered: null,
+                  inside: true,
+                },
+              },
+            })
           case 'Runtime.evaluate':
             return reply({ result: { type: 'string', value: 'ok' } })
           default:

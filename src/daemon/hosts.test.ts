@@ -412,9 +412,10 @@ describe('Daemon Hosts.runBotRemoteCall', () => {
     })
 
     const accountRes = await hosts.runBotRemoteCall(allCalls.account_context)
+    // Huli: Kettu's connector service would get Kite Cloud's token, so none is handed out.
     expect(accountRes).toEqual({
       ok: true,
-      data: { hostId: 'wsl-daemon', accessToken: 'daemon-access-token' },
+      data: { hostId: 'wsl-daemon', accessToken: null },
     })
 
     // 离线主机调用返回 code: 'offline'

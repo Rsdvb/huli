@@ -14,6 +14,9 @@ import {
   writeTerminalProviderConfig,
 } from './adapters'
 
+// Huli: these tests touch real folders, so Windows paths need Windows' path rules.
+const FS_PLATFORM = process.platform === 'win32' ? ('win32' as const) : ('darwin' as const)
+
 const tempDirs: string[] = []
 
 async function makeTempDir(): Promise<string> {
@@ -256,7 +259,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       agentId: 'claude-code',
       harnessId: 'claude-code',
       env: {},
-      platform: 'darwin',
+      platform: FS_PLATFORM,
       home: root,
       presets: [],
       existingProviders: [],
@@ -287,7 +290,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       agentId: 'claude-code',
       harnessId: 'claude-code',
       env: {},
-      platform: 'darwin',
+      platform: FS_PLATFORM,
       home: root,
       provider: makeProvider({
         id: 'magpie',
@@ -318,7 +321,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       agentId: 'claude-code',
       harnessId: 'claude-code',
       env: {},
-      platform: 'darwin',
+      platform: FS_PLATFORM,
       home: root,
       providerId: 'magpie',
       backups,
@@ -333,7 +336,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       buildOfficialClaudeIsolationEnv(
         { env: { ANTHROPIC_BASE_URL: 'https://api.anthropic.com', ANTHROPIC_API_KEY: 'sk-ant' } },
         {},
-        'darwin',
+        FS_PLATFORM,
       ),
     ).toEqual({})
 
@@ -347,7 +350,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
           },
         },
         {},
-        'darwin',
+        FS_PLATFORM,
       ),
     ).toEqual({
       ANTHROPIC_BASE_URL: '',

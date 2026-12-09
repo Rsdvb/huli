@@ -35,6 +35,9 @@ import { parseRegistry } from '../registry'
 import { EnvironmentService } from '../shell-env'
 import { tempFolder } from '../testing/temp'
 
+// Huli: the host makes real folders, so Windows paths need Windows' path rules.
+const FS_PLATFORM = process.platform === 'win32' ? ('win32' as const) : ('darwin' as const)
+
 const BASE_CAPS: AgentInit['capabilities'] = {
   loadSession: true,
   listSessions: true,
@@ -289,7 +292,8 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
     // 先启动空转进程，模拟登录前处于 required 且 account 为 none。
     await agents.ensureReady('mistral-vibe')
     expect(agents.status('mistral-vibe').signIn).toBe('required')
-    expect(agents.status('mistral-vibe').account?.kind).toBe('none')
+    // Huli: a signed-out agent shows no account (`signedOut` in the status).
+    expect(agents.status('mistral-vibe').account).toBeNull()
 
     // 终端登录完成触发 afterSignIn 刷新：应重启空转进程，经 applyVendorUsage 翻转状态并清理 none。
     signedIn = true
@@ -634,7 +638,8 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
     })
 
     await agents.ensureReady('mistral-vibe')
-    expect(agents.status('mistral-vibe').account?.kind).toBe('none')
+    // Huli: a signed-out agent shows no account (`signedOut` in the status).
+    expect(agents.status('mistral-vibe').account).toBeNull()
 
     await agents.authenticate('mistral-vibe', 'browser-auth-delegated', {
       device: false,
@@ -942,6 +947,7 @@ describe('Cross-harness sign-in callback and refresh flows', () => {
       `
 import { readFileSync } from 'node:fs'
 
+
 if (!process.argv.includes('--headless') || !process.argv.includes('--stdio')) {
   process.stderr.write('expected --headless --stdio\\n')
   setInterval(() => {}, 10000)
@@ -1150,8 +1156,8 @@ process.stdin.on('data', (chunk) => {
     expect(authCommands().some((cmd) => cmd.includes('login zai'))).toBe(true)
 
     // 独立隔离目录应自动初始化 0600 受管密钥文件。
-    const workCreds = zcodeCredentialsFile({ ZCODE_DATA_BASE_DIR: workDir }, homeDir, 'darwin')
-    expect((await stat(zcodeManagedSecretFile(workCreds, 'darwin'))).isFile()).toBe(true)
+    const workCreds = zcodeCredentialsFile({ ZCODE_DATA_BASE_DIR: workDir }, homeDir, FS_PLATFORM)
+    expect((await stat(zcodeManagedSecretFile(workCreds, FS_PLATFORM))).isFile()).toBe(true)
 
     // 模拟在隔离目录完成终端登录后触发回调刷新，应自动翻转 signed-in 且不影响默认实例。
     await mkdir(path.dirname(workCreds), { recursive: true })

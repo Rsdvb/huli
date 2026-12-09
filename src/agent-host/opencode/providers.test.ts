@@ -315,6 +315,12 @@ describe('OpenCode provider refresh on Windows', () => {
 
   it('外部 provider 列表顺序、未连接项、显示名与 active 缺失波动不误判为 accountChanged，真实凭证切换时才触发 (#4378)', async () => {
     const root = await tempFolder('kettu-opencode-providers-stable-')
+    // Huli: a forced read asks OpenCode again only 10 s after the last (PROVIDERS_FORCED_MS).
+    vi.useFakeTimers({ toFake: ['Date'], now: Date.now() })
+    onTestFinished(() => {
+      vi.useRealTimers()
+    })
+    const later = () => vi.setSystemTime(Date.now() + 11_000)
     const nodeRuntime = { command: process.execPath, env: {} }
     type Phase =
       | 'initial-native'
@@ -529,12 +535,14 @@ describe('OpenCode provider refresh on Windows', () => {
 
     // 外部未连接/待登录 provider 增删、列表顺序与显示名微调均不触发 accountChanged。
     phase = 'reordered-with-unconnected'
+    later()
     await agents.refreshLimits('opencode', { force: true })
     expect(accountChangedCalls).toBe(0)
 
     // 某次刷新加载了 `/api/credential` 补齐 `active: true`，随后一次走 native 接口省略 `active`：
     // 不得因 `active: undefined <-> true` 抖动误报 accountChanged，且保留已知的 `active: true`。
     phase = 'credentials-loaded'
+    later()
     await agents.refreshLimits('opencode', { force: true })
     expect(accountChangedCalls).toBe(0)
     expect(
@@ -543,6 +551,7 @@ describe('OpenCode provider refresh on Windows', () => {
     ).toBe(true)
 
     phase = 'native-again-omits-active'
+    later()
     await agents.refreshLimits('opencode', { force: true })
     expect(accountChangedCalls).toBe(0)
     expect(
@@ -552,11 +561,13 @@ describe('OpenCode provider refresh on Windows', () => {
 
     // 凭证真实切换为新 ID 时触发 accountChanged。
     phase = 'credential-switched'
+    later()
     await agents.refreshLimits('opencode', { force: true })
     expect(accountChangedCalls).toBe(1)
 
     // 已连接凭证失效变为 needsAuth 时触发 accountChanged。
     phase = 'signed-out'
+    later()
     await agents.refreshLimits('opencode', { force: true })
     expect(accountChangedCalls).toBe(2)
   })

@@ -1853,22 +1853,18 @@ export class TerminalManager {
     if (terminal.agentCommand || isAuthRun) {
       terminal.commandTypedAt = this.now()
       terminal.commandCompleted = false
-      pty.write(`${command.text}\r`)
+      // Huli: an allowed sign-in line runs in the shell it was written for (forWindowsShell).
+      const line =
+        isAuthRun && this.options.platform === 'win32'
+          ? forWindowsShell(command.text, terminal.shell.name)
+          : command.text
+      pty.write(`${line}\r`)
       typed?.(true)
       if (isAuthRun && this.options.platform === 'win32' && this.options.windowsProcesses) {
         terminal.watchWindowsBusy = true
         terminal.windowsBusyStartedAt = this.now()
         this.scheduleWindowsBusyPoll(true)
       }
-      return
-    }
-    if (command.run && this.authCommands.has(command.text)) {
-      const line =
-        this.options.platform === 'win32'
-          ? forWindowsShell(command.text, terminal.shell.name)
-          : command.text
-      pty.write(`${line}\r`)
-      typed?.(true)
       return
     }
     if (!command.text.includes('\n')) {

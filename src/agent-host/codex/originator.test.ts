@@ -1049,7 +1049,8 @@ describe('Codex model_catalog_json 指纹检测与 app-server 重启刷新 (#405
       expect(rateLimitReads).toBe(0)
       expect(agents.status('codex~new')).toMatchObject({
         signIn: 'required',
-        account: { kind: 'none', email: null },
+        // Huli: a signed-out agent shows no account (`signedOut` in the status).
+        account: null,
       })
       expect(agents.status('codex~new').limitsError).toBeUndefined()
 

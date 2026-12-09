@@ -130,6 +130,8 @@ class MockBrowserWindow extends EventEmitter {
 }
 
 vi.mock('electron', () => ({
+  // Huli: test-window.ts reads it; a packaged app is never a background test copy.
+  app: { isPackaged: true, on: vi.fn(), isHidden: () => false },
   BaseWindow: class {},
   BrowserWindow: MockBrowserWindow,
   nativeTheme: {

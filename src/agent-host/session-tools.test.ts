@@ -635,10 +635,13 @@ describe('read_session_history long turns', () => {
     const sessions = [session('starter', null), session('started', 'starter')]
     const deps = {
       info: (id: string) => sessions.find((item) => item.id === id) ?? null,
-      history: async () => [
-        { number: 1, agentId: 'codex', user: 'review it', assistant: 'ok' },
-        { number: 2, agentId: 'codex', user: 'and the figures', assistant },
-      ],
+      history: async (_id: string, before: number | undefined, limit: number) => {
+        const turns: RenderedTurn[] = [
+          { number: 1, agentId: 'codex', user: 'review it', assistant: 'ok' },
+          { number: 2, agentId: 'codex', user: 'and the figures', assistant },
+        ]
+        return { turns: historyPage(turns, before, limit), total: turns.length }
+      },
       agentLabel: () => 'Codex',
     } as unknown as SessionToolsDeps
     return new SessionTools(deps)

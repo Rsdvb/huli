@@ -47,6 +47,7 @@ import { SshVault, sshVaultFile } from '../ssh-vault'
 import { InMemorySyncKeyStore } from './crypto'
 import { DesktopLocalSyncAdapter } from './local-adapter'
 import { ConfigSyncService } from './service'
+import { FILE_LINKS } from '../../agent-host/testing/links'
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
 const MCP_SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json'
@@ -818,7 +819,8 @@ describe('DesktopLocalSyncAdapter + ConfigSyncService 全部 11 域端到端测�
       await writeFile(path.join(skillDirA, 'bad.wasm'), Buffer.from([0x00, 0x61, 0x73, 0x6d]))
       const outside = path.join(devA.userDataPath, 'outside-secret.txt')
       await writeFile(outside, 'DO_NOT_SYNC_OUTSIDE')
-      await symlink(outside, path.join(skillDirA, 'link.md'))
+      // Huli: Windows makes a file link only with a right; without it the link is left out.
+      if (FILE_LINKS) await symlink(outside, path.join(skillDirA, 'link.md'))
       devA.settings.update({
         marketplace: {
           skills: [

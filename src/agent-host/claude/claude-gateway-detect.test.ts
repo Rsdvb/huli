@@ -478,7 +478,8 @@ describe('Claude Code custom model gateway detection (#3456)', () => {
     // 先通过设置页强制刷新进入 signIn = 'required'。
     await agents.refreshAccount('claude-code', { force: true })
     expect(agents.status('claude-code').signIn).toBe('required')
-    expect(agents.status('claude-code').account?.kind).toBe('none')
+    // Huli: a signed-out agent shows no account (`signedOut` in the status).
+    expect(agents.status('claude-code').account).toBeNull()
 
     // 随后外部工具（如 Magpie）往 settings.json 写入第三方 API 配置。
     await writeFile(
@@ -517,7 +518,8 @@ describe('Claude Code custom model gateway detection (#3456)', () => {
     await agents.list()
     await agents.refreshAccount('claude-code', { force: true })
     expect(agents.status('claude-code').signIn).toBe('required')
-    expect(agents.status('claude-code').account?.kind).toBe('none')
+    // Huli: a signed-out agent shows no account (`signedOut` in the status).
+    expect(agents.status('claude-code').account).toBeNull()
 
     await writeFile(
       settingsFile,

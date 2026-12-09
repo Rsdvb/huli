@@ -111,7 +111,10 @@ describe('ClaudeConnection 单会话服务商隔离（不变量 #1 / #4）', () 
       claudeSettingsDir: path.join(dir, 'claude-settings'),
       spawn: () => new FakeChild() as never,
     }
-    const connection = claudeSdkDriver(async () => sdk).connect(context)
+    // Huli: a driver's connection code loads lazily, before its first connect.
+    const driver = claudeSdkDriver(async () => sdk)
+    await driver.load?.()
+    const connection = driver.connect(context)
     await connection.initialize('1.0.0')
 
     // 1) 带 providerLaunch 启动：应跳过 reportAccount，并注入服务商环境变量。
@@ -264,6 +267,8 @@ describe('SessionManager 纯静态服务商硬不变量（#1 / #2 / #4 / #5）',
         find: () => null,
         resolveDirectory: async (folder: string) => folder,
         add: async () => {},
+        sandbox: () => null,
+        presentFolders: () => [],
       } as unknown as Projects,
       scratch: { contains: () => false, create: async () => dir } as unknown as ScratchFolders,
       file: sessionsFile(dir, () => {}),

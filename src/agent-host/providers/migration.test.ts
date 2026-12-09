@@ -6,6 +6,9 @@ import type { ModelProvider } from '@shared/providers'
 import { migrateLegacyAgentApiKeys } from './migration'
 import type { ImportProviderPayload, ProviderLibraryPort } from './port'
 
+// Huli: these tests touch real folders, so Windows paths need Windows' path rules.
+const FS_PLATFORM = process.platform === 'win32' ? ('win32' as const) : ('darwin' as const)
+
 const tempDirs: string[] = []
 
 async function makeTempDir(): Promise<string> {
@@ -123,7 +126,7 @@ describe('旧版按智能体 API Key 平滑迁移', () => {
       ],
       existingConfigs: {},
       port,
-      platform: 'darwin',
+      platform: FS_PLATFORM,
       home: root,
     })
 
@@ -181,7 +184,7 @@ describe('旧版按智能体 API Key 平滑迁移', () => {
       ],
       existingConfigs: {},
       port,
-      platform: 'darwin',
+      platform: FS_PLATFORM,
       home: root,
     })
 
@@ -219,7 +222,7 @@ describe('旧版按智能体 API Key 平滑迁移', () => {
       ],
       existingConfigs: {},
       port,
-      platform: 'darwin',
+      platform: FS_PLATFORM,
       home: root,
     })
 

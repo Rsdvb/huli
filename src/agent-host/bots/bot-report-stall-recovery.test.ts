@@ -337,6 +337,8 @@ describe('Bot main report silent stall detection and recovery', () => {
         list: () => [],
         resolveDirectory: async (folder: string) => folder,
         add: async () => {},
+        presentFolders: () => [],
+        autoApprove: () => undefined,
       } as unknown as Projects,
       scratch: { contains: () => false } as unknown as ScratchFolders,
       file: sessionsFile(tmpDir, () => {}),

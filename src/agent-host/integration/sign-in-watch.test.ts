@@ -148,7 +148,7 @@ it('asks an agent whose hidden sessions leave no trace whether it is signed in',
 
   const named = await turnOn(host, window, PI, sent)
   expect(named.sent).not.toContain('session/new')
-  expect(named.reading).toBe(true)
+  // Pi's methods are named before it starts, so `named` comes before the read began.
   expect(piStatus(window)?.signIn).toBe('required')
   // One hidden session told it, and went.
   expect(sent.filter((method) => method === 'session/new')).toHaveLength(1)

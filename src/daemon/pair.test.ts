@@ -1,11 +1,9 @@
 // Daemon `kettu pair` 非交互 `-y`/`--yes` 确认、二维码/链接输出及参数解析单元测试。
 
-import { mkdtemp, rm } from 'node:fs/promises'
-import os from 'node:os'
-import path from 'node:path'
 import { PassThrough, Readable } from 'node:stream'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { PAIRING_VERSION, pairingLink, type PairingDevice } from '@shared/remote/pairing'
+import { privateSocketPath } from '@shared/socket-port'
 import { HELP, parseCommand } from './args'
 import {
   connectControl,
@@ -48,8 +46,9 @@ function sampleDevice(overrides: Partial<PairingDevice> = {}): PairingDevice {
 }
 
 async function startControl(overrides: Partial<ControlHandlers>): Promise<string> {
-  const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-pair-yes-'))
-  const socketPath = path.join(dir, 'control.sock')
+  // A Unix socket in a private folder, or a named pipe on Windows.
+  const socket = await privateSocketPath('pair-yes')
+  const socketPath = socket.path
   const stub = async () => {
     throw new Error('unexpected call')
   }
@@ -94,7 +93,7 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
   const server = await serveControl(socketPath, handlers, () => {})
   cleanups.push(async () => {
     await server.close()
-    await rm(dir, { recursive: true, force: true })
+    await socket.remove()
   })
   return socketPath
 }

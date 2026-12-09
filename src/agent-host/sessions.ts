@@ -23372,6 +23372,8 @@ export class SessionManager {
             onStall: triggerStall,
           }
         }
+        // Huli: from here the turn's own prompt is with the agent, so reports may steer in.
+        turn.prompted = true
         const sending = (
           turn.interSession
             ? connection.prompt(live.record.acpSessionId, wire, sent, { interSession: true })
@@ -27364,7 +27366,10 @@ export class SessionManager {
     if (route === 'hidden' || route === 'fork') {
       const runtime = this.deps.agents.runtime(agentId)
       // 已初始化但当前版本不支持无痕清理隐藏会话（如旧版 agy < 1.5.19）时回退为 none。
-      if (runtime && !runtime.connection.hiddenSessions) return 'none'
+      // Huli: agy 1.5.21 on removes no hidden session but a side question's (`sideSessions`).
+      if (runtime && !(runtime.connection.sideSessions ?? runtime.connection.hiddenSessions)) {
+        return 'none'
+      }
     }
     return route
   }
@@ -29354,12 +29359,8 @@ export class SessionManager {
     }
     const entry = target.thread.byId[pending.toolEntryId]
     if (entry?.kind === 'tool' && entry.question !== undefined) return null
-    if (
-      entry?.kind === 'tool' &&
-      (entry.permission?.risk?.level === 'high' || entry.permission?.risky === true)
-    ) {
-      return null
-    }
+    // Huli: the wire's `risk` is Kite's level, so the agent's own destructive tier is kept here.
+    if (pending.destructive) return null
     return pending.options.find((o) => o.kind === 'allow_once') ?? null
   }
 

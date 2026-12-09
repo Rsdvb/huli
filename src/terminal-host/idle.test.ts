@@ -70,16 +70,20 @@ function idleHost(platform: Platform = 'darwin') {
       return [...shells, ...state.children]
     },
     idleClosed: (sessionId, terminals) => closed.push([sessionId, terminals]),
+    // Kettu's caps on agent terminals evict their own; these tests watch Kite's idle close alone.
+    maxSessionAgentTerminals: 100,
+    maxTotalAgentTerminals: 100,
   })
 
   /** An agent's terminal that ran `command`, which printed its output and the next prompt. */
-  async function agentTerminal(sessionId = 's1', command = 'pnpm test') {
+  async function agentTerminal(sessionId = 's1', command = 'pnpm test', name?: string) {
     const answer = await manager.agentCall({
       kind: 'run',
       sessionId,
       agentId: 'claude-code',
       folder: root,
       command,
+      ...(name !== undefined ? { name } : {}),
     })
     if (!('result' in answer) || answer.result.kind !== 'terminal') throw new Error('no terminal')
     const pty = ptys.at(-1)!
@@ -220,7 +224,8 @@ describe('idle agent terminals', () => {
   it('checks every session once a host holds more agent terminals than the cap', async () => {
     const { manager, agentTerminal, ids } = idleHost()
     manager.setIdleMinutes(30)
-    for (let i = 0; i < 20; i++) await agentTerminal('s1')
+    // Named apart, so Kettu's reuse of an idle terminal opens a new one each time.
+    for (let i = 0; i < 20; i++) await agentTerminal('s1', 'pnpm test', `t${i}`)
     await vi.advanceTimersByTimeAsync(25 * MINUTE)
     manager.turnEnded('s1')
     await vi.advanceTimersByTimeAsync(6 * MINUTE)

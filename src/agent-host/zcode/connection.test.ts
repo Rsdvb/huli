@@ -17,6 +17,9 @@ import { ZCODE_OAUTH_ZAI } from './auth'
 import { ZCodeConnection } from './connection'
 import { ZCODE_CREDENTIAL_KEYS, zcodeCredentialsFile } from './credentials'
 
+// Huli: these tests touch real folders, so Windows paths need Windows' path rules.
+const FS_PLATFORM = process.platform === 'win32' ? ('win32' as const) : ('darwin' as const)
+
 const tempDirs: string[] = []
 
 async function makeTempDir(): Promise<string> {
@@ -116,7 +119,7 @@ describe('ZCodeConnection', () => {
     await mkdir(home, { recursive: true })
     await mkdir(isolated, { recursive: true })
 
-    const credsFile = zcodeCredentialsFile({ ZCODE_DATA_BASE_DIR: isolated }, home, 'darwin')
+    const credsFile = zcodeCredentialsFile({ ZCODE_DATA_BASE_DIR: isolated }, home, FS_PLATFORM)
     const accounts: AgentAccount[] = []
     const authStates: string[] = []
     const hooks: ConnectionHooks = {
@@ -204,7 +207,7 @@ describe('ZCodeConnection', () => {
       },
       env: { ZCODE_DATA_BASE_DIR: isolated, HTTPS_PROXY: 'http://127.0.0.1:7890' },
       home,
-      platform: 'darwin',
+      platform: FS_PLATFORM,
       kettuDir,
       cliVersion: '4.0.0',
       spawn,

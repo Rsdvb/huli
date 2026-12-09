@@ -18,6 +18,9 @@ import {
   zcodeSourceMarkerFile,
 } from './credentials'
 
+// Huli: these tests touch real folders, so Windows paths need Windows' path rules.
+const FS_PLATFORM = process.platform === 'win32' ? ('win32' as const) : ('darwin' as const)
+
 const tempDirs: string[] = []
 
 async function makeTempDir(): Promise<string> {
@@ -61,15 +64,15 @@ describe('ZCode 路径解析与环境变量兼容', () => {
   })
 
   it('准确区分默认主目录与独立隔离目录', () => {
-    expect(isZCodeIsolatedDir({}, '/home/alice', 'darwin')).toBe(false)
+    expect(isZCodeIsolatedDir({}, '/home/alice', FS_PLATFORM)).toBe(false)
     expect(
-      isZCodeIsolatedDir({ ZCODE_DATA_BASE_DIR: '/home/alice' }, '/home/alice', 'darwin'),
+      isZCodeIsolatedDir({ ZCODE_DATA_BASE_DIR: '/home/alice' }, '/home/alice', FS_PLATFORM),
     ).toBe(false)
     expect(
       isZCodeIsolatedDir(
         { ZCODE_DATA_BASE_DIR: '/home/alice/.kettu/agents/zcode~work' },
         '/home/alice',
-        'darwin',
+        FS_PLATFORM,
       ),
     ).toBe(true)
   })
@@ -83,7 +86,7 @@ describe('ZCode 路径解析与环境变量兼容', () => {
         ZCODE_CREDENTIAL_SECRET: 'inline-secret-value-000000000000000000',
         ZCODE_CREDENTIAL_SECRET_FILE: '/secure/zcode-secret',
       },
-      'darwin',
+      FS_PLATFORM,
     )
     expect(compat.ZCODE_HTTP_PROXY).toBe('http://127.0.0.1:7890')
     expect(compat.ZCODE_NO_PROXY).toBe('.corp.local,localhost,127.0.0.1,::1')
@@ -151,11 +154,11 @@ describe('ZCode 多账号受管密钥排他初始化', () => {
     const home = path.join(root, 'home')
     const isolatedA = path.join(root, 'isolated-a')
     const isolatedB = path.join(root, 'isolated-b')
-    const credsA = zcodeCredentialsFile({ ZCODE_DATA_BASE_DIR: isolatedA }, home, 'darwin')
-    const credsB = zcodeCredentialsFile({ ZCODE_DATA_BASE_DIR: isolatedB }, home, 'darwin')
+    const credsA = zcodeCredentialsFile({ ZCODE_DATA_BASE_DIR: isolatedA }, home, FS_PLATFORM)
+    const credsB = zcodeCredentialsFile({ ZCODE_DATA_BASE_DIR: isolatedB }, home, FS_PLATFORM)
     await mkdir(path.dirname(credsA), { recursive: true })
     await mkdir(path.dirname(credsB), { recursive: true })
-    await writeFile(zcodeSourceMarkerFile(credsA, 'darwin'), 'os\n', 'utf8')
+    await writeFile(zcodeSourceMarkerFile(credsA, FS_PLATFORM), 'os\n', 'utf8')
     await writeFile(
       credsB,
       JSON.stringify({ [ZCODE_CREDENTIAL_KEYS.zaiAccessToken]: 'enc:v2:os:abc:1.2.3' }),
@@ -166,18 +169,18 @@ describe('ZCode 多账号受管密钥排他初始化', () => {
       await ensureZCodeIsolatedSecret({
         env: { ZCODE_DATA_BASE_DIR: isolatedA },
         home,
-        platform: 'darwin',
+        platform: FS_PLATFORM,
       }),
     ).toBeNull()
     expect(
       await ensureZCodeIsolatedSecret({
         env: { ZCODE_DATA_BASE_DIR: isolatedB },
         home,
-        platform: 'darwin',
+        platform: FS_PLATFORM,
       }),
     ).toBeNull()
-    expect(await stat(zcodeManagedSecretFile(credsA, 'darwin')).catch(() => null)).toBeNull()
-    expect(await stat(zcodeManagedSecretFile(credsB, 'darwin')).catch(() => null)).toBeNull()
+    expect(await stat(zcodeManagedSecretFile(credsA, FS_PLATFORM)).catch(() => null)).toBeNull()
+    expect(await stat(zcodeManagedSecretFile(credsB, FS_PLATFORM)).catch(() => null)).toBeNull()
   })
 })
 
@@ -186,12 +189,12 @@ describe('ZCode 零解密登录态探测与修订号缓存失效', () => {
     const root = await makeTempDir()
     const home = path.join(root, 'home')
     const kettuDir = path.join(root, 'kettu-ext')
-    const credsFile = zcodeCredentialsFile({}, home, 'darwin')
-    const cacheFile = zcodeAccountCacheFile(kettuDir, credsFile, 'darwin')
+    const credsFile = zcodeCredentialsFile({}, home, FS_PLATFORM)
+    const cacheFile = zcodeAccountCacheFile(kettuDir, credsFile, FS_PLATFORM)
     await mkdir(path.dirname(credsFile), { recursive: true })
 
     // 1. 初始未登录。
-    const empty = await inspectZCodeSignIn({ env: {}, home, platform: 'darwin', cacheFile })
+    const empty = await inspectZCodeSignIn({ env: {}, home, platform: FS_PLATFORM, cacheFile })
     expect(empty.signedIn).toBe(false)
     expect(empty.account).toBeNull()
 
@@ -205,7 +208,7 @@ describe('ZCode 零解密登录态探测与修订号缓存失效', () => {
       }),
       'utf8',
     )
-    const firstRead = await inspectZCodeSignIn({ env: {}, home, platform: 'darwin', cacheFile })
+    const firstRead = await inspectZCodeSignIn({ env: {}, home, platform: FS_PLATFORM, cacheFile })
     expect(firstRead.signedIn).toBe(true)
     expect(firstRead.provider).toBe('zai')
     expect(firstRead.encryptionSource).toBe('os')
@@ -222,7 +225,7 @@ describe('ZCode 零解密登录态探测与修订号缓存失效', () => {
       updatedAt: Date.now(),
     })
 
-    const withCache = await inspectZCodeSignIn({ env: {}, home, platform: 'darwin', cacheFile })
+    const withCache = await inspectZCodeSignIn({ env: {}, home, platform: FS_PLATFORM, cacheFile })
     expect(withCache.account).toEqual({
       kind: 'account',
       label: 'Z.AI Coding Plan',
@@ -239,7 +242,7 @@ describe('ZCode 零解密登录态探测与修订号缓存失效', () => {
       }),
       'utf8',
     )
-    const switched = await inspectZCodeSignIn({ env: {}, home, platform: 'darwin', cacheFile })
+    const switched = await inspectZCodeSignIn({ env: {}, home, platform: FS_PLATFORM, cacheFile })
     expect(switched.provider).toBe('bigmodel')
     expect(switched.encryptionSource).toBe('env')
     expect(switched.account).toEqual({
@@ -257,7 +260,12 @@ describe('ZCode 零解密登录态探测与修订号缓存失效', () => {
       }),
       'utf8',
     )
-    const chinaDesktop = await inspectZCodeSignIn({ env: {}, home, platform: 'darwin', cacheFile })
+    const chinaDesktop = await inspectZCodeSignIn({
+      env: {},
+      home,
+      platform: FS_PLATFORM,
+      cacheFile,
+    })
     expect(chinaDesktop.signedIn).toBe(true)
     expect(chinaDesktop.provider).toBe('zai_cn')
     expect(chinaDesktop.hasDesktopChinaSession).toBe(true)
@@ -293,7 +301,7 @@ describe('ZCode 零解密登录态探测与修订号缓存失效', () => {
       }),
       'utf8',
     )
-    const personal = await inspectZCodeSignIn({ env: {}, home, platform: 'darwin', cacheFile })
+    const personal = await inspectZCodeSignIn({ env: {}, home, platform: FS_PLATFORM, cacheFile })
     expect(personal.signedIn).toBe(true)
     expect(personal.provider).toBe('personal')
     expect(personal.account).toEqual({
@@ -302,7 +310,7 @@ describe('ZCode 零解密登录态探测与修订号缓存失效', () => {
       email: null,
     })
 
-    const catalog = await readZCodeModelCatalog({ env: {}, home, platform: 'darwin' })
+    const catalog = await readZCodeModelCatalog({ env: {}, home, platform: FS_PLATFORM })
     expect(catalog.defaultModelId).toBe('glm-5.4-custom')
     expect(catalog.models.map((m) => m.id)).toContain('glm-5.4-custom')
     expect(catalog.models.map((m) => m.id)).toContain('GLM-5.4')

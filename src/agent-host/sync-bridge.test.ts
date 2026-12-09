@@ -29,6 +29,7 @@ import { RoutinesManager } from './routines/manager'
 import { routinesFile } from './storage'
 import { AgentHostSyncBridge } from './sync-bridge'
 import { emptyWorkflowsFile, WorkflowLibrary } from './workflow/library'
+import { FILE_LINKS } from './testing/links'
 
 const SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/plugin.schema.json'
 const MCP_SCHEMA = 'https://agent-plugins.org/schemas/1.0.0/mcp.schema.json'
@@ -585,7 +586,8 @@ describe('AgentHostSyncBridge', () => {
       await writeFile(path.join(managedDir, 'binary.wasm'), Buffer.from([0x00, 0x61, 0x73, 0x6d]))
       const outsideFile = path.join(h.userDataPath, 'secret.txt')
       await writeFile(outsideFile, 'TOP_SECRET')
-      await symlink(outsideFile, path.join(managedDir, 'leak-link.md'))
+      // Huli: Windows makes a file link only with a right; without it the link is left out.
+      if (FILE_LINKS) await symlink(outsideFile, path.join(managedDir, 'leak-link.md'))
 
       h.settings.skills = [
         {

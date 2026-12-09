@@ -242,34 +242,38 @@ describe('the settings a folder declares for one harness', () => {
     expect(await folderSettings('opencode', fakeHome, platform, fakeHome)).toBeNull()
   })
 
-  it('支持符号链接技能目录与 SKILL.md，并安全跳过损坏软链与软链环', async () => {
-    const external = path.join(dir, 'shared-skill')
-    await mkdir(external, { recursive: true })
-    await writeFile(path.join(external, 'SKILL.md'), '# linked v1\n')
-    const externalFile = path.join(dir, 'standalone.md')
-    await writeFile(externalFile, '# standalone v1\n')
-    const skillsRoot = path.join(repo, '.agents', 'skills')
-    await mkdir(skillsRoot, { recursive: true })
-    await symlink(external, path.join(skillsRoot, 'shared'))
-    await mkdir(path.join(skillsRoot, 'file-link'), { recursive: true })
-    await symlink(externalFile, path.join(skillsRoot, 'file-link', 'SKILL.md'))
-    await symlink(path.join(dir, 'does-not-exist'), path.join(skillsRoot, 'broken'))
-    await symlink(skillsRoot, path.join(skillsRoot, 'loop'))
+  // Huli: Windows lets only an administrator or developer mode make file symlinks.
+  it.skipIf(process.platform === 'win32')(
+    '支持符号链接技能目录与 SKILL.md，并安全跳过损坏软链与软链环',
+    async () => {
+      const external = path.join(dir, 'shared-skill')
+      await mkdir(external, { recursive: true })
+      await writeFile(path.join(external, 'SKILL.md'), '# linked v1\n')
+      const externalFile = path.join(dir, 'standalone.md')
+      await writeFile(externalFile, '# standalone v1\n')
+      const skillsRoot = path.join(repo, '.agents', 'skills')
+      await mkdir(skillsRoot, { recursive: true })
+      await symlink(external, path.join(skillsRoot, 'shared'))
+      await mkdir(path.join(skillsRoot, 'file-link'), { recursive: true })
+      await symlink(externalFile, path.join(skillsRoot, 'file-link', 'SKILL.md'))
+      await symlink(path.join(dir, 'does-not-exist'), path.join(skillsRoot, 'broken'))
+      await symlink(skillsRoot, path.join(skillsRoot, 'loop'))
 
-    const before = await folderSettings('opencode', repo, platform, dir)
-    expect(before?.files).toEqual([
-      path.join('.agents', 'skills', 'file-link', 'SKILL.md'),
-      path.join('.agents', 'skills', 'shared', 'SKILL.md'),
-    ])
+      const before = await folderSettings('opencode', repo, platform, dir)
+      expect(before?.files).toEqual([
+        path.join('.agents', 'skills', 'file-link', 'SKILL.md'),
+        path.join('.agents', 'skills', 'shared', 'SKILL.md'),
+      ])
 
-    await writeFile(path.join(external, 'SKILL.md'), '# linked v2\n')
-    const afterDir = await folderSettings('opencode', repo, platform, dir)
-    expect(afterDir?.digest).not.toBe(before?.digest)
+      await writeFile(path.join(external, 'SKILL.md'), '# linked v2\n')
+      const afterDir = await folderSettings('opencode', repo, platform, dir)
+      expect(afterDir?.digest).not.toBe(before?.digest)
 
-    await writeFile(externalFile, '# standalone v2\n')
-    const afterFile = await folderSettings('opencode', repo, platform, dir)
-    expect(afterFile?.digest).not.toBe(afterDir?.digest)
-  })
+      await writeFile(externalFile, '# standalone v2\n')
+      const afterFile = await folderSettings('opencode', repo, platform, dir)
+      expect(afterFile?.digest).not.toBe(afterDir?.digest)
+    },
+  )
 
   it('opencode.json 仅声明 mcp 且项目含技能时，仍会要求授权并在全部允许后信任项目', async () => {
     await put('opencode.json', JSON.stringify({ mcp: { db: { type: 'local', command: ['x'] } } }))

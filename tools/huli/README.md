@@ -3407,7 +3407,7 @@ conflict, someone on a branch:
   `harnesses`.
 - `git grep` for Kettu's domain (`kettu` dot `sh`) must find no more lines than
   before: 185 after the 2026-11-23 merge and again after the 2026-11-24 and 2026-11-25 ones, 184
-  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 one, its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
+  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones (186 with an unescaped dot, as `kettu.sh`), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
   Kettu's services points at Kite Cloud or stays off; a test that spells out its download service
   as a place of its own takes one of its own (`downloads.example`); Kettu's own Android download
   lines stay out of the READMEs.
@@ -3425,9 +3425,10 @@ conflict, someone on a branch:
   has run.
 - The usage database: Kite's schema 4 is the image columns (`addImageColumns`), so a usage migration
   of Kettu's takes the next number up, and `SCHEMA_VERSION` with it (Kettu's 4, the cost column, is
-  Kite's 5, `UPGRADE_4`, and its 5, Antigravity's placeholder models, Kite's 6); `addImageColumns`
-  and the cost upgrade each add only what is missing, so a Kite 3, 4 or 5 file and a Kettu 4 or 5
-  file all upgrade.
+  Kite's 5, `UPGRADE_4`, its 5, Antigravity's placeholder models, Kite's 6, and its 6,
+  Antigravity's accounts, Kite's 7; Kettu's 7, the local gateway, was never Kite's, and its 8,
+  which removes it, is Kite's 8); `addImageColumns` and the cost upgrade each add only what is
+  missing, so a Kite 3 to 7 file and a Kettu 4 to 8 file all upgrade.
 - Code of Kettu's that lists the kinds of a union Kite extended drops Kite's: `coalescePatches`
   dropped Kite's `entry.remove` until it got its case. Read such switches in a merge's diff.
 
@@ -3825,6 +3826,63 @@ And as the 2026-12-06 merge (Kettu v0.1.50 to v0.1.53) settled it:
   search for Kettu is gone.
 - Kettu's CNB mirror runs in `KettuAI/Kettu` only; the README's sponsor block is left out.
 - No database migrations (thread database 17, usage database 6) and no new dependencies.
+
+And as the 2026-12-09 merge (Kettu v0.1.54 to v0.1.59) settled it:
+
+- Kettu's services stay unreached. Model providers (#4617 and on) are the static library with
+  Kettu's bundled presets: `PROVIDERS_MANIFEST_URL` is null, so the signed providers manifest is
+  never fetched. Cloud Sync (#4637 and on) runs with `officialBackend: false` in `app.ts`, so its
+  Kettu Cloud backend is never offered, and Settings has no Cloud Sync section; the daemon's native
+  plugin runtime gets a fetcher that refuses, as main's does. `COMMUNITY_MARKETPLACE` stays false:
+  the rebuilt Marketplace (#4505 and on) keeps Kite's GitHub plugin directory, and Published, Your
+  Page, publisher pages and Publish stay hidden. The `account_context`/Bot remote calls hand out no
+  token (`accessToken: null`).
+- New host methods (`agentProviders.*`, `providers.*`, `decisions.*`, `market.connect`,
+  `market.openConnect`, `market.setSkillTerminal`, `mcp.rotateExternalToken`, `sessions.setProvider`,
+  `sessions.toolMarkRead`) are not on the review demo allow-list, so a demo device is refused them;
+  a demo device also gets no data lane, and its user port tunnels stay off. Port tunnels, the file
+  inbox and peer sync ride the data lane over Kite Cloud's relay, which may not serve that role;
+  they then fail to connect, and nothing reaches Kettu.
+- The external MCP bridge (#4485) listens on 127.0.0.1 only.
+- API keys: the agent page's key dialog takes the key alone; a provider's address and model go
+  through Model providers (upstream's `migrateLegacyApiKeys` moves a stored key), so Kite's
+  base-URL and model fields and their presets (DeepSeek, GLM, Doubao Ark Coding Plan) went from that
+  dialog. Kite's API profiles (`provider-profiles.ts`) stay, beside Kettu's per-session provider:
+  `preparedKey` holds both.
+- Permission risk: Kettu's three tiers (`safe`, `risky`, `destructive`) are drawn from Kite's level
+  (`riskTier` in `overview/inbox-model.ts`: high is destructive, medium risky), since the wire's
+  `PendingPermission.risk` stays Kite's `{ level, reason }`, which phones read. The Inbox's batch
+  approval and the cards' missing Always allow follow it. Full access's auto-answer skips what
+  the agent marks `destructive`, as Kettu's does.
+- Visual decisions (`request_decision`, a `decision` thread entry): the phone shows such a card as
+  computer-only (方案选择), waiting while it blocks.
+- Markdown (#4626): Kite's chunked engine and Shiki worker stay; Kettu's footnote fix is ported
+  (`hasFootnoteDefinition`, `parseMarkdownBlocks`), its smooth stream, word reveal and worker are
+  left out (`code-highlight-*`, `smooth-stream.ts` and their tests). `lib/chunks.test.ts` is
+  adapted to Kite's settled chunks and tail.
+- Sidebar: Kite's `sortable-list.tsx` (the shared drag manager, chips, light plugins) stays over
+  Kettu's registry rewrite; it gains Kettu's `onPreview` and one-way `disabled` for the toolbar's
+  settings (#4673). Kettu's single-host projects, OS pills and inline child toggle come in with
+  Kite's folders, parked groups, filter bar, local-group state and row marks.
+- The title bar toolbar (#4673) shows Kite's rebound keys in its tooltips; Always on Top (#4284)
+  and Mod+Shift+N come in beside Kite's Ctrl/Cmd+Alt+B. Concurrent pending sessions (#4363) carry
+  Kite's profile and sandbox. The Bot column (#4658) replaces the Bot tabs of the side panel, which
+  otherwise keeps Kite's kept-mounted panes.
+- The workflow launch redesign (#4292) removes the auto/manual model policy, so Kite's
+  `WorkflowModelPicker` went.
+- Agents: Antigravity's `/btw` side chat (#4339) is Kettu's fork for 1.5.19 to 1.5.20 and Kite's
+  close-and-wipe from 1.5.21; ZCode (#4349) comes in; Kite's DeepSeek Harness balance stays.
+- Terminals: Kettu's per-session cap and reuse (#4646) come in over Kite's idle close, so Kite's
+  own 20-terminal cap no longer bites; Kite's process listing stays the busy check, so Kettu's
+  Windows process reader is unused. A sign-in terminal's line is wrapped for the Windows shell
+  again.
+- Push: Kite's sender stays (Kettu's tiered Live Activity is left out).
+- Routines travel through sync with their GitHub or webhook triggers and `onLimit`.
+- `tools/lint/css-vars.mjs` came in and caught a Kite `var(--focus-ring)`; Kettu's new workflow
+  rows use `hover-node` and a new `hover-wfrow` variant instead of group-hover.
+- Kettu's issue-in-dev workflow runs in `KettuAI/Kettu` only.
+- Thread database 17, usage database 8 (above). New dev dependency, Kettu's:
+  `@typescript/native-preview` (`typecheck:fast`).
 
 ### The browser extension (浏览器扩展)
 

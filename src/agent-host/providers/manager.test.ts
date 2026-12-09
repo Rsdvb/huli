@@ -10,6 +10,9 @@ import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
 import { AgentProviderManager } from './manager'
 import type { ImportProviderPayload, ProviderLibraryPort } from './port'
 
+// Huli: these tests touch real folders, so Windows paths need Windows' path rules.
+const FS_PLATFORM = process.platform === 'win32' ? ('win32' as const) : ('darwin' as const)
+
 const tempDirs: string[] = []
 
 async function makeTempDir(): Promise<string> {
@@ -84,7 +87,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
         },
         readAll: () => ({ ...persisted }),
       },
-      platform: 'darwin',
+      platform: FS_PLATFORM,
       home: root,
       port: {
         listProviders: async () => [provider],
@@ -159,7 +162,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
         },
         readAll: () => ({ ...persisted }),
       },
-      platform: 'darwin',
+      platform: FS_PLATFORM,
       home: root,
       port: {
         listProviders: async () => [provider],
@@ -265,7 +268,7 @@ describe('AgentProviderManager 纯静态直连与 OpenCode 进程注入', () => 
         },
         readAll: () => ({ ...persisted }),
       },
-      platform: 'darwin',
+      platform: FS_PLATFORM,
       home: root,
       port,
       backups: new SealedConfigBackups({

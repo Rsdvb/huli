@@ -222,7 +222,21 @@ class MockExtensionClient {
           type: 'reply',
           id,
           ok: true,
-          result: { result: { value: { x: 100, y: 60, covered: null, inside: true } } },
+          // Huli: Kite's actionability probe reads the element's state too.
+          result: {
+            result: {
+              value: {
+                connected: true,
+                visible: true,
+                enabled: true,
+                editable: true,
+                x: 100,
+                y: 60,
+                covered: null,
+                inside: true,
+              },
+            },
+          },
         })
         return
       }
