@@ -405,7 +405,15 @@ jobs:
       - run: CI=1 npx expo prebuild --platform android --no-install
       - name: Build
         working-directory: mobile/android
-        run: ./gradlew --no-daemon assembleRelease -PreactNativeArchitectures=arm64-v8a
+        # The Gradle plugin portal sometimes fails to resolve a settings plugin for one try; a
+        # failed release then ships without the APK, so the build is tried up to three times.
+        run: |
+          for attempt in 1 2 3; do
+            ./gradlew --no-daemon assembleRelease -PreactNativeArchitectures=arm64-v8a && exit 0
+            echo "::warning::Gradle failed (attempt $attempt); retrying in 30 s."
+            sleep 30
+          done
+          exit 1
       - name: Sign
         env:
           KEYSTORE: ${{ secrets.ANDROID_KEYSTORE_B64 }}
