@@ -4,7 +4,6 @@
 
 import { useEffect, useState } from 'react'
 import { Copy01Icon, RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
-import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import {
   diagnosticsText,
@@ -23,8 +22,9 @@ import { useNow } from '@renderer/lib/use-now'
 import { ControlError, SetButton } from './controls'
 import { routeFailureText, routeKindText } from './route-text'
 import { GroupLabel, GroupNote, RowGroup } from './rows'
+import { useRemoteT, type RemoteT } from './remote-words'
 
-type T = TFunction<'settings'>
+type T = RemoteT
 
 function stateOf(route: RouteTry | RouteAttempt): RouteTry['state'] {
   return 'state' in route ? route.state : route.ok ? 'ok' : 'failed'
@@ -33,10 +33,8 @@ function stateOf(route: RouteTry | RouteAttempt): RouteTry['state'] {
 /** The line after a route's name: trying, succeeded in how long, or why it failed. */
 function outcomeText(t: T, route: RouteTry | RouteAttempt): string {
   const state = stateOf(route)
-  if (state === 'trying') return t('remote.routes.trying')
-  if (state === 'ok') {
-    return route.ms ? t('remote.routes.okIn', { ms: Math.round(route.ms) }) : t('remote.routes.ok')
-  }
+  if (state === 'trying') return t('routes.trying')
+  if (state === 'ok') return t('routes.okIn', { ms: Math.round(route.ms ?? 0) })
   return routeFailureText(t, route.kind, route.failure ?? 'error')
 }
 
@@ -44,7 +42,8 @@ const TONE = { trying: 'warn', ok: 'ok', failed: 'bad' } as const
 
 /** One route: a dot, its kind and address, and how it went. */
 function RouteLine({ route, extra }: { route: RouteTry | RouteAttempt; extra?: string }) {
-  const { t } = useTranslation('settings')
+  const t = useRemoteT()
+  const { t: ts } = useTranslation('settings')
   const state = stateOf(route)
   const own = 'own' in route && route.own === true
   return (
@@ -55,7 +54,7 @@ function RouteLine({ route, extra }: { route: RouteTry | RouteAttempt; extra?: s
         <span aria-hidden className="k-dot" data-tone={TONE[state]} />
       )}
       <span className="k-route__name">
-        <b>{routeKindText(t, route.kind, own)}</b>
+        <b>{routeKindText(ts, route.kind, own)}</b>
         {route.label && <span className="k-mono">{route.label}</span>}
       </span>
       <span className="k-route__state">
@@ -68,10 +67,9 @@ function RouteLine({ route, extra }: { route: RouteTry | RouteAttempt; extra?: s
 
 /** The routes a pairing tries, live: each with its state and, once it failed, why. */
 export function RouteList({ routes }: { routes: readonly RouteTry[] }) {
-  const { t } = useTranslation('settings')
   if (routes.length === 0) return null
   return (
-    <ul className="k-routes" aria-label={t('remote.routes.label')} aria-live="polite">
+    <ul className="k-routes" aria-live="polite">
       {routes.map((route) => (
         <RouteLine key={route.key} route={route} />
       ))}
@@ -81,7 +79,8 @@ export function RouteList({ routes }: { routes: readonly RouteTry[] }) {
 
 /** Copies the diagnostics `build` makes, and says so for a moment. */
 export function CopyDiagnostics({ build }: { build: (version: string) => string }) {
-  const { t } = useTranslation('settings')
+  const t = useRemoteT()
+  const { t: tc } = useTranslation('common')
   const info = useAppInfo()
   const [copied, setCopied] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -105,7 +104,7 @@ export function CopyDiagnostics({ build }: { build: (version: string) => string 
           )
         }}
       >
-        {t(copied ? 'remote.routes.copied' : 'remote.routes.copy')}
+        {copied ? tc('actions.copied') : t('routes.copy')}
       </SetButton>
     </>
   )
@@ -119,7 +118,8 @@ type Test = 'all' | 'direct' | 'relay'
  * after each test; nothing runs while it shows.
  */
 export function HostDiagnosticsGroup({ host }: { host: HostStatus }) {
-  const { t } = useTranslation('settings')
+  const t = useRemoteT()
+  const { t: ts } = useTranslation('settings')
   const now = useNow()
   const [report, setReport] = useState<HostRouteReport | null>(null)
   const [testing, setTesting] = useState<Test | null>(null)
@@ -154,11 +154,11 @@ export function HostDiagnosticsGroup({ host }: { host: HostStatus }) {
     ...(report?.relayFailure ? [`relay not tried: ${report.relayFailure}`] : []),
   ]
   return (
-    <section aria-label={t('remote.diag.title')} className="k-group">
+    <section aria-label={t('diag.title')} className="k-group">
       <GroupLabel
         group={{
           id: 'diagnostics',
-          label: t('remote.diag.title'),
+          label: t('diag.title'),
           actions: (
             <CopyDiagnostics
               build={(version) =>
@@ -184,7 +184,7 @@ export function HostDiagnosticsGroup({ host }: { host: HostStatus }) {
       <RowGroup>
         <div className="ui-sg-row k-route-block">
           {report === null ? (
-            <p className="ui-sg-hint">{t('remote.diag.loading')}</p>
+            <p className="ui-sg-hint">{ts('remote.guests.loading')}</p>
           ) : (
             <ul className="k-routes">
               {routes.map((route) => {
@@ -199,13 +199,13 @@ export function HostDiagnosticsGroup({ host }: { host: HostStatus }) {
                   <li key={route.key} className="k-route" data-state="none">
                     <span aria-hidden className="k-dot" />
                     <span className="k-route__name">
-                      <b>{routeKindText(t, route.kind)}</b>
+                      <b>{routeKindText(ts, route.kind)}</b>
                       {route.label && <span className="k-mono">{route.label}</span>}
                     </span>
                     <span className="k-route__state">
                       {route.kind === 'relay' && report.relayFailure
                         ? routeFailureText(t, 'relay', report.relayFailure)
-                        : t('remote.diag.untried')}
+                        : t('diag.untried')}
                     </span>
                   </li>
                 )
@@ -222,26 +222,26 @@ export function HostDiagnosticsGroup({ host }: { host: HostStatus }) {
               icon={<Icon icon={RefreshIcon} size={14} />}
               onClick={() => test('all')}
             >
-              {t('remote.diag.testAll')}
+              {t('diag.testAll')}
             </SetButton>
             <SetButton
               disabled={testing !== null}
               loading={testing === 'direct'}
               onClick={() => test('direct')}
             >
-              {t('remote.diag.testDirect')}
+              {t('diag.testDirect')}
             </SetButton>
             <SetButton
               disabled={testing !== null}
               loading={testing === 'relay'}
               onClick={() => test('relay')}
             >
-              {t('remote.diag.testRelay')}
+              {t('diag.testRelay')}
             </SetButton>
           </div>
         )}
       </RowGroup>
-      <GroupNote>{t('remote.diag.note')}</GroupNote>
+      <GroupNote>{t('diag.note')}</GroupNote>
     </section>
   )
 }

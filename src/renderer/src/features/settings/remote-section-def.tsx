@@ -99,7 +99,7 @@ export function useRemoteSection(): SectionDef {
   const routesRow: RowDef = {
     id: 'reach-routes',
     setting: 'remote.direct-own',
-    item: { name: t('remote.reach.label') },
+    item: { name: t('remote.groups.reach') },
     group: reach,
     layout: 'custom',
     render: () => <ReachRoutes />,

@@ -3005,7 +3005,6 @@
   },
   "hosts": {
     "keywords": "主机 电脑 连接 配对 链接 远程 别的电脑 开发机 hosts host computer connect pair link ssh",
-    "connectedGroup": "已连接电脑",
     "connectPhone": {
       "button": "添加设备…",
       "title": "连接手机",
@@ -3234,8 +3233,7 @@
       "busy": "那台电脑正在确认另一台设备，稍后再试。",
       "cooling_down": "那台电脑拒绝了好几次请求，10 分钟内不再接受。",
       "host_offline": "那台电脑已不在中继上，或不再让同一个账号的设备找到它。",
-      "unreachableRoutes": "每条路线都没连上那台电脑，原因见下面。",
-      "connectingRoutes": "正在同时试每条路线…"
+      "unreachableRoutes": "每条路线都没连上那台电脑，原因见下面。"
     },
     "page": {
       "added": "{{date}} 添加",
@@ -4079,9 +4077,6 @@
       "description": "借给别人用：访客用同一种配对码（或按 Kite Cloud 账号）添加，用这台电脑上你的 Agent、文件和终端，但只看得到自己开的会话，也改不了这台电脑的设置、账号和配对。",
       "username": "Kite Cloud 用户名",
       "add": "添加",
-      "addLan": "添加局域网访客…",
-      "lanTitle": "添加局域网访客",
-      "lanDescription": "不用 Kite Cloud 账号：给访客起个名字，再让他用自己的 Kite 在同一个局域网里扫码。",
       "lanName": "访客名字",
       "lanPlaceholder": "比如：张三",
       "next": "生成配对码",
@@ -4111,90 +4106,12 @@
       },
       "sessions": "{{count}} 个会话",
       "addButton": "添加访客",
-      "addTitle": "添加访客",
       "addDescription": "访客用他们自己的 Kite 连到这台电脑，只看得到自己开的会话。",
-      "wayLabel": "怎么添加",
-      "wayCode": "配对码",
-      "wayAccount": "Kite Cloud 账号",
       "wayCodeHint": "和添加你自己设备的配对码是同一种，区别只在这里：用它配对的设备记成这位访客。对方用自己的 Kite 扫码，或在「添加电脑」里粘贴链接。局域网、Tailscale、中转都能用。",
       "wayAccountHint": "对方登录了 Kite Cloud 时按用户名添加：他的设备经 Kite Cloud 中转连过来，不用扫码。",
-      "showCode": "生成配对码",
       "codeNeedsRemote": "先打开上面的远程访问，才能生成配对码。"
     },
-    "advanced": "高级 · {{name}}",
-    "reach": {
-      "label": "连接方式",
-      "allOff": "远程访问关着",
-      "starting": "正在启动…",
-      "directOff": "直连关着（见下面 高级 · 直连）",
-      "noLan": "没找到局域网地址",
-      "noTailscale": "这台电脑不在 Tailscale 上；装好并登录 Tailscale 后会自动出现",
-      "at": "{{addresses}}",
-      "cloudOff": "这台电脑关了 Kite Cloud",
-      "relayOff": "没开（见下面 高级 · 中继）",
-      "signedOut": "没登录 Kite Cloud，中转用不了",
-      "relayOn": "已连上 {{regions}}",
-      "relayFailing": "连不上中转，原因见上面的状态",
-      "ownFailing": "连不上你的中转，见下面 高级 · 中继",
-      "way": {
-        "lan": "局域网直连",
-        "tailscale": "Tailscale",
-        "relay": "Kite Cloud 中转",
-        "own": "自建中转"
-      },
-      "tip": {
-        "lan": "同一个 Wi-Fi 或有线网里的设备直接连这台电脑，最快。学校或公司网络可能禁止设备互连，这时用 Tailscale 或中转。",
-        "tailscale": "两边都登录同一个 Tailscale 账号，在哪个网络都能直连。",
-        "relay": "经 Kite Cloud 的服务器转发，任何网络都能连；手机和电脑要登录同一个 Kite Cloud 账号。内容端到端加密，服务器看不到。",
-        "own": "经你自己部署的中转服务器转发。"
-      }
-    },
-    "routes": {
-      "label": "试过的路线",
-      "trying": "正在试…",
-      "ok": "成功",
-      "okIn": "成功 · {{ms}} ms",
-      "copy": "复制诊断信息",
-      "copied": "已复制",
-      "lanBlocked": "连不上（可能校园网或公司网禁止设备互连）",
-      "tailscaleDown": "连不上（两边的 Tailscale 都开着、登录同一个账号吗）",
-      "kind": {
-        "lan": "局域网",
-        "tailscale": "Tailscale",
-        "direct": "公网地址",
-        "relay": "Kite Cloud 中转",
-        "ownRelay": "自建中转",
-        "ssh": "SSH"
-      },
-      "failure": {
-        "none_known": "那台电脑没开中转（它没登录 Kite Cloud）",
-        "signed_out": "这台电脑没登录 Kite Cloud",
-        "no_token": "连不上 Kite Cloud，拿不到中转令牌",
-        "unavailable": "这台电脑关了 Kite Cloud 中转",
-        "dns": "域名解析失败",
-        "tls": "加密握手失败（证书不对，或被代理拦了）",
-        "http": "服务器拒绝了",
-        "forbidden": "被拒绝：两台电脑登录的不是同一个 Kite Cloud 账号",
-        "offline": "中转上找不到那台电脑（它没开远程访问或没登录）",
-        "refused": "中转拒绝了",
-        "handshake": "接通了又被断开（可能是代理或 VPN 接管了这个地址，或那台电脑不认这台设备、这个码）",
-        "not_host": "那个地址上回应的不是 Kite",
-        "timeout": "超时，没有回应",
-        "conn_refused": "那台电脑拒绝连接（远程访问没开，或端口不对）",
-        "network": "网络不通",
-        "unreachable": "连不上",
-        "error": "失败"
-      }
-    },
-    "diag": {
-      "title": "连接诊断",
-      "loading": "正在读取…",
-      "untried": "还没试过",
-      "testAll": "测试全部路线",
-      "testDirect": "只测直连",
-      "testRelay": "只测中转",
-      "note": "每条路线最近一次尝试的结果。测试会在每条路线上握手一次再断开，不影响正在用的连接。复制的诊断信息里只有路线和原因，没有配对码或密钥。"
-    }
+    "advanced": "高级 · {{name}}"
   },
   "usage": {
     "cleared": "已清除 Kettu 的记录"

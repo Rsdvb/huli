@@ -461,13 +461,7 @@ export function AddHostBody({
           step.kind === 'connecting' || step.kind === 'confirm' ? (
             <span role="status" className="kettu-sd__status">
               <TurnDots phase="working" className="size-3" />
-              {t(
-                step.kind === 'confirm'
-                  ? 'hosts.add.waiting'
-                  : routes.length > 1
-                    ? 'hosts.add.connectingRoutes'
-                    : 'hosts.add.connecting',
-              )}
+              {t(step.kind === 'confirm' ? 'hosts.add.waiting' : 'hosts.add.connecting')}
             </span>
           ) : (
             failure &&

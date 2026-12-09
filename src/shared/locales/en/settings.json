@@ -3051,7 +3051,6 @@
   },
   "hosts": {
     "keywords": "hosts host computer computers connect pair pairing link remote other machine ssh",
-    "connectedGroup": "Connected computers",
     "connectPhone": {
       "button": "Add device…",
       "title": "Connect phone",
@@ -3282,8 +3281,7 @@
       "busy": "That computer is asking about another device. Try again in a moment.",
       "cooling_down": "That computer turned down several requests and takes none for 10 minutes.",
       "host_offline": "That computer is no longer on the relay, or no longer lets devices of the account find it.",
-      "unreachableRoutes": "No route reached that computer; each one’s cause is below.",
-      "connectingRoutes": "Trying every route at once…"
+      "unreachableRoutes": "No route reached that computer; each one’s cause is below."
     },
     "page": {
       "added": "Added {{date}}",
@@ -4147,9 +4145,6 @@
       "description": "Lend this computer: a guest pairs with the same kind of code (or is added by Kite Cloud account) and uses your agents, files and terminals here, but sees only the sessions they started and cannot change this computer’s settings, account or pairing.",
       "username": "Kite Cloud username",
       "add": "Add",
-      "addLan": "Add a LAN guest…",
-      "lanTitle": "Add a LAN guest",
-      "lanDescription": "No Kite Cloud account needed: name the guest, then have them scan the code with their own Kite on the same network.",
       "lanName": "Guest's name",
       "lanPlaceholder": "For example: Alex",
       "next": "Make a pairing code",
@@ -4181,90 +4176,12 @@
       "sessions_one": "{{count}} session",
       "sessions_other": "{{count}} sessions",
       "addButton": "Add guest",
-      "addTitle": "Add a guest",
       "addDescription": "Guests connect from their own Kite and see only the sessions they start.",
-      "wayLabel": "How to add",
-      "wayCode": "Pairing code",
-      "wayAccount": "Kite Cloud account",
       "wayCodeHint": "The same kind of code as for your own devices; the only difference is that the device it pairs is recorded as this guest. They scan it with their Kite or paste the link into Add computer. Works over the local network, Tailscale or the relay.",
       "wayAccountHint": "When they use Kite Cloud, add them by username: their devices connect through Kite Cloud’s relay without scanning.",
-      "showCode": "Show pairing code",
       "codeNeedsRemote": "Turn on remote access above to make a pairing code."
     },
-    "advanced": "Advanced · {{name}}",
-    "reach": {
-      "label": "Ways in",
-      "allOff": "Remote access is off",
-      "starting": "Starting…",
-      "directOff": "Direct connections are off (Advanced · Direct connections below)",
-      "noLan": "No local network address found",
-      "noTailscale": "This computer is not on Tailscale; it shows once Tailscale is installed and signed in",
-      "at": "{{addresses}}",
-      "cloudOff": "Kite Cloud is off on this computer",
-      "relayOff": "Off (Advanced · Relay below)",
-      "signedOut": "Not signed in to Kite Cloud, so the relay cannot be used",
-      "relayOn": "Connected to {{regions}}",
-      "relayFailing": "Cannot reach the relay; the status above says why",
-      "ownFailing": "Cannot reach your relay; see Advanced · Relay below",
-      "way": {
-        "lan": "Local network",
-        "tailscale": "Tailscale",
-        "relay": "Kite Cloud relay",
-        "own": "Own relay"
-      },
-      "tip": {
-        "lan": "Devices on the same Wi-Fi or wired network connect straight to this computer, the fastest way. School and office networks may keep devices apart; then use Tailscale or the relay.",
-        "tailscale": "With both sides signed in to the same Tailscale account, they connect directly from any network.",
-        "relay": "Forwarded by Kite Cloud’s servers, from any network; the phone and the computer sign in to the same Kite Cloud account. End-to-end encrypted, so the server sees nothing.",
-        "own": "Forwarded by a relay server you run yourself."
-      }
-    },
-    "routes": {
-      "label": "Routes tried",
-      "trying": "Trying…",
-      "ok": "Connected",
-      "okIn": "Connected · {{ms}} ms",
-      "copy": "Copy diagnostics",
-      "copied": "Copied",
-      "lanBlocked": "No answer (the school or office network may keep devices apart)",
-      "tailscaleDown": "No answer (is Tailscale on and signed in to the same account on both?)",
-      "kind": {
-        "lan": "Local network",
-        "tailscale": "Tailscale",
-        "direct": "Public address",
-        "relay": "Kite Cloud relay",
-        "ownRelay": "Own relay",
-        "ssh": "SSH"
-      },
-      "failure": {
-        "none_known": "That computer offers no relay (it is not signed in to Kite Cloud)",
-        "signed_out": "This computer is not signed in to Kite Cloud",
-        "no_token": "Cannot reach Kite Cloud for a relay token",
-        "unavailable": "Kite Cloud’s relay is off on this computer",
-        "dns": "Name lookup failed",
-        "tls": "Encrypted handshake failed (wrong certificate, or a proxy in the way)",
-        "http": "The server refused",
-        "forbidden": "Refused: the two computers are signed in to different Kite Cloud accounts",
-        "offline": "That computer is not on the relay (remote access off, or not signed in)",
-        "refused": "The relay refused",
-        "handshake": "Connected, then dropped (a proxy or VPN may have taken the address, or that computer did not take this device or code)",
-        "not_host": "What answered at that address is not Kite",
-        "timeout": "Timed out, no answer",
-        "conn_refused": "Connection refused (remote access off, or the wrong port)",
-        "network": "Network unreachable",
-        "unreachable": "Unreachable",
-        "error": "Failed"
-      }
-    },
-    "diag": {
-      "title": "Connection diagnostics",
-      "loading": "Reading…",
-      "untried": "Not tried yet",
-      "testAll": "Test all routes",
-      "testDirect": "Direct only",
-      "testRelay": "Relay only",
-      "note": "The last try of each route. A test shakes hands once on each route and closes it, leaving the connection in use alone. The copied diagnostics hold only the routes and their causes, never a pairing code or a key."
-    }
+    "advanced": "Advanced · {{name}}"
   },
   "usage": {
     "cleared": "Kettu’s record is cleared"

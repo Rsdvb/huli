@@ -243,20 +243,20 @@ function AddGuestDialog({
     <Dialog open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent className="sm:max-w-115">
         <form onSubmit={submit}>
-          <SettingsDialogHeader title={t('remote.guests.addTitle')}>
+          <SettingsDialogHeader title={t('remote.guests.addButton')}>
             {t('remote.guests.addDescription')}
           </SettingsDialogHeader>
           <SettingsDialogBody>
             <Segmented
-              label={t('remote.guests.wayLabel')}
+              label={t('remote.guests.addButton')}
               value={way}
               onChange={(next) => {
                 setWay(next)
                 setProblem(null)
               }}
               options={[
-                { value: 'code', label: t('remote.guests.wayCode') },
-                { value: 'account', label: t('remote.guests.wayAccount') },
+                { value: 'code', label: t('remote.guests.lan') },
+                { value: 'account', label: t('remote.guests.cloud') },
               ]}
             />
             <p className="kettu-sd__text">
@@ -300,7 +300,7 @@ function AddGuestDialog({
               loading={busy}
               disabled={!trimmed || busy || (way === 'code' && !codeReady)}
             >
-              {t(way === 'code' ? 'remote.guests.showCode' : 'remote.guests.add')}
+              {t(way === 'code' ? 'remote.guests.next' : 'remote.guests.add')}
             </SetButton>
           </SettingsDialogFooter>
         </form>

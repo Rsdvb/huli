@@ -1,0 +1,39 @@
+{
+  "routes": {
+    "trying": "Trying…",
+    "okIn": "Connected · {{ms}} ms",
+    "copy": "Copy diagnostics",
+    "lanBlocked": "No answer (the school or office network may keep devices apart)",
+    "tailscaleDown": "No answer (is Tailscale on and signed in to the same account on both?)",
+    "failure": {
+      "noneKnown": "That computer offers no relay (it is not signed in to Kite Cloud)",
+      "signedOut": "This computer is not signed in to Kite Cloud",
+      "unavailable": "Kite Cloud’s relay is off on this computer",
+      "blocked": "Name lookup or encrypted handshake failed (a proxy may be in the way)",
+      "refused": "Refused by the relay: the computers use different Kite Cloud accounts, or a sign-in expired",
+      "offline": "That computer is not on the relay (remote access off, or not signed in)",
+      "handshake": "Connected, then dropped (a proxy or VPN may have taken the address, or that computer did not take this device or code)",
+      "timeout": "Timed out, no answer",
+      "connRefused": "Connection refused (remote access off, or the wrong port)",
+      "unreachable": "Unreachable"
+    }
+  },
+  "reach": {
+    "allOff": "Remote access is off",
+    "directOff": "Direct connections are off (Advanced · Direct connections below)",
+    "noLan": "No local network address found",
+    "noTailscale": "This computer is not on Tailscale; it shows once Tailscale is installed and signed in",
+    "cloudOff": "Kite Cloud is off on this computer",
+    "relayOff": "Off (Advanced · Relay below)",
+    "relayOn": "Connected to {{regions}}",
+    "failing": "Cannot connect; the status above says why"
+  },
+  "diag": {
+    "title": "Connection diagnostics",
+    "untried": "Not tried yet",
+    "testAll": "Test all routes",
+    "testDirect": "Direct only",
+    "testRelay": "Relay only",
+    "note": "The last try of each route. A test shakes hands once on each route and closes it, leaving the connection in use alone. The copied diagnostics hold only the routes and their causes, never a pairing code or a key."
+  }
+}
