@@ -53,7 +53,12 @@ export function SectionBody({ section }: { section: SectionDef }) {
   return (
     <div className="k-groups">
       {groups.map(({ group, rows }, i) => (
-        <section key={group?.id ?? i} aria-label={group?.label} className="k-group">
+        <section
+          key={group?.id ?? i}
+          aria-label={group?.label}
+          data-setting-group={group?.id}
+          className="k-group"
+        >
           {group && !group.unlabeled && <GroupLabel group={group} />}
           {group?.card ? (
             group.card(rows)

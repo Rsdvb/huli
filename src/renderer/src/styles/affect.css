@@ -16582,3 +16582,77 @@ button.kettu-wf-node.is-selected {
   backdrop-filter: blur(10px);
   box-shadow: var(--thread-float-shadow);
 }
+
+/* Huli: routes to a computer, as 这台电脑可以被谁连接, Add computer and 连接诊断 list them: a dot,
+   the route's kind and address, and how it went, which wraps under the name in a narrow window. */
+:is(.kettu-settings, .kettu-sd) .k-routes {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-route {
+  display: grid;
+  grid-template-columns: 12px minmax(0, max-content) minmax(0, 1fr);
+  align-items: baseline;
+  column-gap: 8px;
+  font-size: 12.5px;
+  line-height: 18px;
+}
+:is(.kettu-settings, .kettu-sd) .k-route > .k-dot,
+:is(.kettu-settings, .kettu-sd) .k-route > svg {
+  align-self: center;
+  justify-self: center;
+}
+:is(.kettu-settings, .kettu-sd) .k-route__name {
+  display: inline-flex;
+  min-width: 0;
+  gap: 6px;
+  align-items: baseline;
+  color: var(--text-primary);
+}
+:is(.kettu-settings, .kettu-sd) .k-route__name b {
+  font-weight: 550;
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-route__name .k-mono {
+  overflow: hidden;
+  color: var(--text-tertiary);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-route__state {
+  min-width: 0;
+  color: var(--text-secondary);
+  overflow-wrap: anywhere;
+}
+:is(.kettu-settings, .kettu-sd) .k-route[data-state='failed'] .k-route__state {
+  color: var(--danger);
+}
+:is(.kettu-settings, .kettu-sd) .k-route__when {
+  color: var(--text-tertiary);
+}
+:is(.kettu-settings, .kettu-sd) .k-route-block {
+  display: block;
+  padding-block: 10px;
+}
+:is(.kettu-settings, .kettu-sd) .k-route-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 8px;
+}
+.kettu-sd .kettu-sd__routes {
+  padding: 10px 12px;
+  border: 1px solid var(--border-subtle);
+  border-radius: 8px;
+}
+@container ui-as (max-width: 520px) {
+  :is(.kettu-settings, .kettu-sd) .k-route {
+    grid-template-columns: 12px minmax(0, 1fr);
+  }
+  :is(.kettu-settings, .kettu-sd) .k-route__state {
+    grid-column: 2;
+  }
+}

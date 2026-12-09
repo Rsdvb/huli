@@ -5,7 +5,9 @@ import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useRemoteDataServicesStore } from '@renderer/stores/remote-data-services'
 import { openSettingsItem } from '@renderer/stores/view'
+import { HostPage } from './host-page'
 import type { GroupDef, RowDef, SectionDef } from './model'
+import { useComputerRows, useWebHostRows } from './remote-computers'
 import { DevicePage } from './remote-device'
 import { GuestsPanel } from './remote-guests'
 import { DirectPortField, FoundAddresses, OwnAddresses } from './remote-direct'
@@ -19,6 +21,8 @@ import {
   RemoteDataReadOnlyNote,
   UserForwardsToggleRow,
 } from './remote-data-section'
+import { hostOfItem } from './remote-places'
+import { ReachRoutes } from './remote-reach'
 import { DirectSwitch, DirectWebSwitch, DiscoverableSwitch } from './remote-relay'
 import { RelayCard, RelayNote } from './remote-relay-choice'
 import { relayInUse } from './relay-text'
@@ -27,6 +31,7 @@ import {
   DeviceRow,
   HostNameField,
   NoDevices,
+  OtherHostNote,
   PlainKeyNote,
   PreventSleepChoice,
   RemoteDevicesReadOnlyNote,
@@ -43,12 +48,18 @@ function group(id: string, label: string, extra?: Omit<GroupDef, 'id' | 'label'>
   return { id, label, ...extra }
 }
 
-/** Settings › Remote access: local controls on this computer, read-only host security settings on paired devices. */
+/**
+ * Settings › 远程与电脑, once two sections: who can reach this computer and how, the owner's own
+ * devices, guests, the computers this one connects to, then the advanced groups. Another host's
+ * page (the picker) shows that host's remote access alone, read-only beyond pairing; a browser
+ * shows the computer it reaches first.
+ */
 export function useRemoteSection(): SectionDef {
   const { t } = useTranslation('settings')
   const onHost = useHostContext()
   const { hostId, useSettingsStore, useRemoteStore } = useHostScope()
   const readOnly = isWeb || hostId !== null
+  const local = !isWeb && hostId === null
   const enabled = useSettingsStore((s) => s.settings.remote.enabled)
   const allowUserForwards = useSettingsStore((s) => s.settings.remote.allowUserForwards)
   const officialRelay = useSettingsStore((s) => s.settings.remote.relay)
@@ -61,12 +72,16 @@ export function useRemoteSection(): SectionDef {
   const resettable = useHostHas('remoteReset')
   // Finding this computer and the relay are the account's, so self-hosted it shows neither.
   const cloudOff = useCloudOffHere()
-  const state = group('status', t('remote.switch'), {
-    unlabeled: true,
+  const computers = useComputerRows()
+  const webHost = useWebHostRows()
+  const advanced = (name: string): string => t('remote.advanced', { name })
+
+  const reach = group('reach', t('remote.groups.reach'), {
     note: (
       <>
         {readOnly && <RemoteReadOnlyNote />}
         {enabled && <PlainKeyNote />}
+        {hostId !== null && !isWeb && <OtherHostNote host={onHost.host ?? ''} />}
       </>
     ),
   })
@@ -74,22 +89,37 @@ export function useRemoteSection(): SectionDef {
     id: 'remote',
     setting: 'remote.remote',
     params: onHost,
-    group: state,
+    group: reach,
     layout: 'custom',
     render: () => <RemoteSwitchRow />,
+  }
+  // Only this computer's own page renames it from its row, which shows its version and load too.
+  const selfRow: RowDef | null =
+    local && computers.self ? { ...computers.self, group: reach } : null
+  const routesRow: RowDef = {
+    id: 'reach-routes',
+    setting: 'remote.direct-own',
+    item: { name: t('remote.reach.label') },
+    group: reach,
+    layout: 'custom',
+    render: () => <ReachRoutes />,
   }
   const base = {
     id: 'remote' as const,
     title: t('sections.remote'),
     description: t('pages.remote', onHost),
     icon: Wifi01Icon,
-    itemPage: (id: string) => <DevicePage id={id} />,
+    itemPage: (item: string) => {
+      const host = hostOfItem(item)
+      return host ? <HostPage id={host} /> : <DevicePage id={item} />
+    },
   }
-  const devices = status?.devices ?? []
+  const owners = (status?.devices ?? []).filter((device) => !device.guest)
   const online = status?.online ?? []
   const list = group('devices', t('remote.devices.group'), {
-    count: devices.length > 0 ? devices.length : undefined,
-    actions: canPair && devices.length > 0 && <AddDeviceButton disabled={!enabled} />,
+    count: owners.length > 0 ? owners.length : undefined,
+    description: canPair ? t('remote.devices.description') : undefined,
+    actions: canPair && owners.length > 0 && <AddDeviceButton disabled={!enabled} />,
     note: readOnly ? (
       <>
         <StaleNote />
@@ -105,7 +135,7 @@ export function useRemoteSection(): SectionDef {
     ),
   })
   const deviceRows: RowDef[] = [
-    ...devices.map((device): RowDef => ({
+    ...owners.map((device): RowDef => ({
       id: device.id,
       setting: 'remote.devices',
       item: { name: device.name, description: deviceLine(t, device) },
@@ -114,23 +144,22 @@ export function useRemoteSection(): SectionDef {
       render: () => <DeviceRow device={device} online={online.includes(device.id)} />,
       open: () => openSettingsItem('remote', device.id),
     })),
-    ...(canPair || devices.length === 0
+    ...(canPair || owners.length === 0
       ? [
           {
             id: 'add-device',
             setting: 'remote.add-device',
             group: list,
-            layout: devices.length === 0 ? ('custom' as const) : undefined,
-            searchOnly: devices.length > 0,
-            render: () => (devices.length === 0 ? <NoDevices /> : null),
+            layout: owners.length === 0 ? ('custom' as const) : undefined,
+            searchOnly: owners.length > 0,
+            render: () => (owners.length === 0 ? <NoDevices /> : null),
           } satisfies RowDef,
         ]
       : []),
   ]
   // Huli: who else may use this computer, managed here on the computer alone.
-  const guestRows: RowDef[] = readOnly
-    ? []
-    : [
+  const guestRows: RowDef[] = local
+    ? [
         {
           id: 'guests',
           setting: 'remote.guests',
@@ -139,49 +168,93 @@ export function useRemoteSection(): SectionDef {
           render: () => <GuestsPanel enabled={enabled} />,
         },
       ]
-  // Off, the devices are still listed to rename and remove; only adding one waits.
-  if (!enabled)
+    : []
+  // The computers this one connects to are this computer's own, whichever host the picker chose.
+  const computerRows = local ? computers.computers : []
+  const clientAdvanced = local ? computers.advanced : []
+  const head: RowDef[] = [
+    ...(isWeb ? webHost : []),
+    switchRow,
+    ...(enabled || local ? [routesRow] : []),
+    ...(selfRow ? [selfRow] : []),
+  ]
+  const danger: RowDef[] =
+    !readOnly && resettable !== false
+      ? [
+          {
+            id: 'reset',
+            setting: 'remote.reset',
+            params: onHost,
+            group: group('danger', t('remote.groups.danger')),
+            render: () => <ResetRemote />,
+          },
+        ]
+      : []
+  // Off, the devices are still listed to rename and remove; only adding one waits. Connecting to
+  // other computers needs no remote access, so their part stays.
+  if (!enabled) {
     return {
       ...base,
-      rows:
-        devices.length > 0 ? [switchRow, ...deviceRows, ...guestRows] : [switchRow, ...guestRows],
+      rows: [
+        ...head,
+        ...(owners.length > 0 || canPair ? deviceRows : []),
+        ...guestRows,
+        ...computerRows,
+        ...clientAdvanced,
+      ],
     }
-  const direct = group('direct', t('remote.direct.group'))
+  }
+  const direct = group('direct', advanced(t('remote.direct.group')))
   // The card draws its rows itself, since the choice decides which rows follow it.
-  const relayGroup = group('relay', t('remote.relay.group'), {
+  const relayGroup = group('relay', advanced(t('remote.relay.group')), {
     note: <RelayNote />,
     card: () => <RelayCard />,
   })
-  const tunnelsGroup = group('tunnels', t('remote.tunnels.group'), {
+  const tunnelsGroup = group('tunnels', advanced(t('remote.tunnels.group')), {
     description: t('remote.tunnels.description'),
   })
-  const inboxGroup = group('inbox', t('remote.inbox.group'), {
+  const inboxGroup = group('inbox', advanced(t('remote.inbox.group')), {
     description: t('remote.inbox.description'),
     note: readOnly ? <RemoteDataReadOnlyNote /> : undefined,
   })
-  const permissions = group('permissions', t('remote.groups.permissions'))
+  const permissions = group('advanced', advanced(t('remote.groups.permissions')))
   const rows: RowDef[] = [
-    switchRow,
-    {
-      id: 'host-name',
-      setting: 'remote.host-name',
-      params: onHost,
-      group: state,
-      render: () => <HostNameField label={t('remote.hostName.name', onHost)} />,
-    },
+    ...head,
+    // Another host's page, or a browser, renames the host here; this computer from its own row.
+    ...(selfRow
+      ? [
+          {
+            id: 'host-name',
+            setting: 'remote.host-name',
+            params: onHost,
+            group: reach,
+            searchOnly: true,
+            render: () => null,
+          } satisfies RowDef,
+        ]
+      : [
+          {
+            id: 'host-name',
+            setting: 'remote.host-name',
+            params: onHost,
+            group: reach,
+            render: () => <HostNameField label={t('remote.hostName.name', onHost)} />,
+          } satisfies RowDef,
+        ]),
     ...(!isDaemon
       ? [
           {
             id: 'prevent-sleep',
             setting: 'remote.prevent-sleep',
             params: onHost,
-            group: state,
+            group: reach,
             render: () => <PreventSleepChoice label={t('remote.preventSleep.name')} />,
           } satisfies RowDef,
         ]
       : []),
     ...deviceRows,
     ...guestRows,
+    ...computerRows,
     {
       id: 'relay',
       setting: 'remote.relay',
@@ -209,6 +282,7 @@ export function useRemoteSection(): SectionDef {
           } satisfies RowDef,
         ]
       : []),
+    ...clientAdvanced,
     {
       id: 'direct',
       setting: 'remote.direct',
@@ -247,6 +321,20 @@ export function useRemoteSection(): SectionDef {
       layout: 'block',
       render: (text) => <OwnAddresses text={text} />,
     },
+    {
+      id: 'discoverable',
+      setting: 'remote.discoverable',
+      params: onHost,
+      // Either relay finds this computer for the account's devices; with neither on, it cannot.
+      description:
+        (!cloudOff && officialRelay) || ownRelayEnabled
+          ? !cloudOff && officialRelay
+            ? undefined
+            : t('remote.discoverable.ownDescription', onHost)
+          : t('remote.relay.needAnyRelay'),
+      group: permissions,
+      render: () => <DiscoverableSwitch label={t('remote.discoverable.name')} />,
+    } satisfies RowDef,
     {
       id: 'user-forwards',
       setting: 'remote.user-forwards',
@@ -308,29 +396,7 @@ export function useRemoteSection(): SectionDef {
           } satisfies RowDef,
         ]
       : []),
-    {
-      id: 'discoverable',
-      setting: 'remote.discoverable',
-      params: onHost,
-      // 官方中继（云服务开启时）或自建中继任一开启时均可被发现；全关时禁用并提示。
-      description:
-        (!cloudOff && officialRelay) || ownRelayEnabled
-          ? !cloudOff && officialRelay
-            ? undefined
-            : t('remote.discoverable.ownDescription', onHost)
-          : t('remote.relay.needAnyRelay'),
-      group: permissions,
-      render: () => <DiscoverableSwitch label={t('remote.discoverable.name')} />,
-    } satisfies RowDef,
+    ...danger,
   ]
-  if (!readOnly && resettable !== false) {
-    rows.push({
-      id: 'reset',
-      setting: 'remote.reset',
-      params: onHost,
-      group: group('danger', t('remote.groups.danger')),
-      render: () => <ResetRemote />,
-    })
-  }
   return { ...base, rows }
 }

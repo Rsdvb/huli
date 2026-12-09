@@ -272,7 +272,7 @@
     "reviewSection": "KETTU 客户端 · {{count}} 台",
     "aboutCrossHost_one": "另有 1 台已连接电脑可更新至 {{version}}",
     "aboutCrossHost_other": "另有 {{count}} 台已连接电脑可更新至 {{version}}",
-    "aboutCrossHostNote": "可在「设置 › 电脑」中一键同步更新本机和全部在线电脑。",
+    "aboutCrossHostNote": "可在「设置 › 远程与电脑」中一键同步更新本机和全部在线电脑。",
     "aboutOpenHosts": "统一管理",
     "rowBadgeAvailable": "→ {{version}}",
     "rowBadgeDownloading": "{{percent}}%",

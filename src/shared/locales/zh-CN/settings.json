@@ -15,7 +15,7 @@
     "recycle-bin": "回收站",
     "artifacts": "产物",
     "sharing": "分享",
-    "remote": "远程访问",
+    "remote": "远程与电脑",
     "marketplace": "市场",
     "browser": "浏览器",
     "harnesses": "Harness",
@@ -2735,8 +2735,8 @@
     "recycle-bin": "删除的东西先放在这里，可以恢复，也可以彻底删除。",
     "artifacts": "页面要读取项目文件或向你的智能体提问时会先问你。只保存自己数据的页面不会问。",
     "sharing": "把产物发布为链接，发布到 Kettu 或你自己的 Cloudflare 账号；发布到 Kettu 的可以选择谁能打开。",
-    "remote": "在 iPhone、iPad、Android 手机或另一台电脑上的 Kettu 里使用这台电脑的会话。",
-    "remote_web": "在 iPhone、iPad、Android 手机或另一台电脑上的 Kettu 里使用 {{host}} 的会话。",
+    "remote": "谁能连到这台电脑、你自己的手机和电脑、访客，以及这台电脑连到的其他电脑，都在这里。",
+    "remote_web": "谁能连到 {{host}}、已配对的设备和访客，以及这个浏览器连的电脑。",
     "browser": "内置浏览器与桌面浏览器连接、登录状态、链接打开方式与站点权限。",
     "browserWeb": "智能体回复中的链接会在新标签页中打开。",
     "harnesses": "智能体跑在上面的程序：Claude Code、Codex 等。Kettu 先用你电脑上装好的，没有时再替你装一份。",
@@ -3007,7 +3007,7 @@
     "keywords": "主机 电脑 连接 配对 链接 远程 别的电脑 开发机 hosts host computer connect pair link ssh",
     "connectedGroup": "已连接电脑",
     "connectPhone": {
-      "button": "连接手机…",
+      "button": "添加设备…",
       "title": "连接手机",
       "description": "开启这台电脑的远程访问后，即可直接生成二维码供手机端 Kettu 扫码连接。",
       "enableAction": "开启并显示二维码",
@@ -3048,7 +3048,23 @@
       "bothRelays": "Kettu 中继与自建中继",
       "bothRelaysAt": "Kettu 中继与 {{host}}",
       "dualRelayBadge": "双中继",
-      "noRelay": "无中继 · 仅直连"
+      "noRelay": "无中继 · 仅直连",
+      "short": {
+        "lan": "内网",
+        "tailscale": "Tailscale",
+        "direct": "直连",
+        "relay": "中转",
+        "own": "自建中转",
+        "ssh": "SSH"
+      },
+      "tip": {
+        "lan": "经局域网直连 {{where}}：最快，只在同一个网络里能用。",
+        "tailscale": "经 Tailscale 直连 {{where}}：两边登录同一个 Tailscale 账号，在哪个网络都能用。",
+        "direct": "直连 {{where}}。",
+        "relay": "经 Kite Cloud 中转（{{where}}）：任何网络都能用，比直连慢一些；内容端到端加密。",
+        "own": "经你自己的中转（{{where}}）。",
+        "ssh": "经 SSH 连到 {{where}}。"
+      }
     },
     "relayNodes": {
       "group": "官方中继路由",
@@ -3102,7 +3118,6 @@
         "signed_out": "离线 · 登录后在哪都连得上"
       }
     },
-    "note": "要从手机或其他电脑连接这台电脑，请点击上方「连接手机…」或前往<link>远程访问</link>。「添加电脑…」仅用于粘贴配对链接或 SSH 添加。",
     "plainTextKey": "这台电脑连别的电脑用的密钥存在只有当前用户能读的文件里，因为系统没有钥匙串。",
     "otherAccount": {
       "title_other": "另一个账号的 {{count}} 台电脑",
@@ -3112,9 +3127,9 @@
     "add": {
       "button": "添加电脑…",
       "title": "添加电脑",
-      "hint": "在那台电脑的 Kettu 里打开 设置 › 远程访问 › 添加设备，或在 Linux 服务器上运行 <code>kettu pair</code>，把显示的 8 位配对码或链接填到这里。",
+      "hint": "粘贴另一台电脑「添加设备」给的链接、输入 8 位码，或者填 SSH 地址（如 <code>user@192.168.1.5</code>）。Linux 服务器上可以运行 <code>kettu pair</code> 拿链接。",
       "label": "配对链接或 8 位配对码",
-      "placeholder": "K7M9-P4X2 或 https://kettu.sh/pair#…",
+      "placeholder": "配对链接、8 位码或 user@host",
       "add": "添加",
       "connecting": "正在连接…",
       "waiting": "等那台电脑确认…",
@@ -3126,7 +3141,7 @@
       "code_rate_limited": "配对码尝试次数过多，请稍后再试。",
       "void": "这个配对码已经失效：过期了、用过了，或者那台电脑换了新码。在那台电脑上点添加设备，换一个新码再粘贴。",
       "rejected": "那台电脑没有添加这台电脑。",
-      "unreachable": "15 秒内没连上那台电脑。确认两台电脑在同一网络或同一个 VPN 里、那台电脑开着远程访问；用的是你给它加的地址时，确认端口转发还在。",
+      "unreachable": "没连上那台电脑。确认它开着远程访问，两台电脑在同一网络、同一个 Tailscale，或都登录了 Kite Cloud。",
       "wrong_account": "Kettu 中继只把登录着同一个账号的电脑接到那台电脑上。在这里登录那台电脑所用的账号后再试。",
       "other_account": "这台电脑属于另一个 Kettu 账号，用那个账号登录后才能用。",
       "signed_out": "这个配对码要经 Kettu 中继连那台电脑，需要 Kettu 账号。先在设置 › 账号里登录，再试一次。",
@@ -3144,12 +3159,12 @@
       "updated": "已更新 {{name}}",
       "updatedBody": "{{name}} 之前已经配对过，已更新它的中继和地址并重新连接。",
       "nameLabel": "这台电脑在 {{name}} 上显示的名称",
-      "nameHint": "将显示在 {{name}} 的「远程访问 › 已配对设备」列表中。",
+      "nameHint": "将显示在 {{name}} 的「远程与电脑 › 我的设备」列表中。",
       "done": "完成",
       "tabs": {
         "label": "怎么连",
-        "link": "配对链接",
-        "ssh": "SSH"
+        "link": "配对码或链接",
+        "ssh": "SSH 配置"
       },
       "ssh": {
         "label": "SSH 地址",
@@ -3193,7 +3208,7 @@
           "via": "经 {{jump}}",
           "pick": "添加 {{alias}}",
           "added": "已添加",
-          "openHost": "在 设置 › 电脑 里打开 {{alias}}",
+          "openHost": "在 设置 › 远程与电脑 里打开 {{alias}}",
           "waiting": "等待中",
           "addCount": "添加 {{count}} 台"
         },
@@ -3218,7 +3233,9 @@
       },
       "busy": "那台电脑正在确认另一台设备，稍后再试。",
       "cooling_down": "那台电脑拒绝了好几次请求，10 分钟内不再接受。",
-      "host_offline": "那台电脑已不在中继上，或不再让同一个账号的设备找到它。"
+      "host_offline": "那台电脑已不在中继上，或不再让同一个账号的设备找到它。",
+      "unreachableRoutes": "每条路线都没连上那台电脑，原因见下面。",
+      "connectingRoutes": "正在同时试每条路线…"
     },
     "page": {
       "added": "{{date}} 添加",
@@ -3248,7 +3265,7 @@
       "updateRelay": {
         "button": "更新中继…",
         "title": "更新 {{name}} 的中继",
-        "hint": "在 {{name}} 的 Kettu 里打开 设置 › 远程访问 › 添加设备，或在上面运行 <code>kettu pair</code>，把显示的链接粘贴到这里。这会更新 {{name}} 的中继和地址，不用先移除。",
+        "hint": "在 {{name}} 的 Kettu 里打开 设置 › 远程与电脑 › 添加设备，或在上面运行 <code>kettu pair</code>，把显示的链接粘贴到这里。这会更新 {{name}} 的中继和地址，不用先移除。",
         "submit": "更新"
       },
       "sshTarget": "SSH 地址",
@@ -3388,7 +3405,7 @@
       "computer": {
         "added": "已添加",
         "remoteOff": "未开启远程访问",
-        "remoteOffHint": "这台电脑可能未打开远程访问、未开启账号发现，或仅使用了自建中继。请在那台电脑的设置 › 远程访问里检查。",
+        "remoteOffHint": "这台电脑可能未打开远程访问、未开启账号发现，或仅使用了自建中继。请在那台电脑的设置 › 远程与电脑里检查。",
         "lastSeen": "上次在线 {{ago}}"
       },
       "refresh": "刷新",
@@ -3428,7 +3445,7 @@
       "connectAllLabel": "连接全部 {{count}} 台电脑",
       "reverse": "也让 {{name}} 用这台电脑",
       "reverseAdded": "{{name}} 也能用这台电脑了。",
-      "reverseFailed": "没能让 {{name}} 用这台电脑。还想这样的话，在设置 › 远程访问里添加它。",
+      "reverseFailed": "没能让 {{name}} 用这台电脑。还想这样的话，在设置 › 远程与电脑里添加它。",
       "reverseUnsupported": "{{name}} 上的 Kettu 没有窗口，用不了别的电脑。",
       "pairAll": {
         "title": "连接 {{count}} 台电脑",
@@ -3496,6 +3513,10 @@
       "batteryPowerIdle": "电池功率 {{watts}}",
       "old": "更新 {{name}} 上的 Kettu 后，这里才能显示它的负载。",
       "note": "只读这几项总数：CPU、内存、磁盘、网络、功耗和电池，而且只在你看着时读。它们只在 {{name}} 和你自己的设备之间端到端加密地传，不留存，Kettu 的服务器也收不到。"
+    },
+    "none": {
+      "title": "还没有连接其他电脑",
+      "hint": "在那台电脑上打开 设置 › 远程与电脑 › 添加设备，把链接或 8 位码粘贴到上面的「添加电脑…」；服务器也可以用 SSH 添加。"
     }
   },
   "remote": {
@@ -3565,8 +3586,8 @@
       "noteDaemonGeneric": "远程访问设置、设备配对和设备管理只能在该主机上操作（例如运行 kettu pair）。",
       "noteDaemonPairable": "你可以直接在这里为 {{host}} 添加新设备；其他远程访问设置和移除其他设备仍需在 {{host}} 上操作。",
       "noteDaemonPairableGeneric": "你可以直接在这里为该服务器添加新设备；其他远程访问设置和移除其他设备仍需在该主机上操作。",
-      "devicesNote": "要添加或移除其他设备，请在 {{host}} 上打开 设置 › 远程访问。",
-      "devicesNoteGeneric": "要添加或移除其他设备，请在那台电脑上打开 设置 › 远程访问。",
+      "devicesNote": "要添加或移除其他设备，请在 {{host}} 上打开 设置 › 远程与电脑。",
+      "devicesNoteGeneric": "要添加或移除其他设备，请在那台电脑上打开 设置 › 远程与电脑。",
       "devicesNoteDaemon": "要添加或移除其他设备，请在 {{host}} 上运行 kettu pair 或直接管理设备。",
       "devicesNoteDaemonGeneric": "要添加或移除其他设备，请在该主机上运行 kettu pair 或直接管理设备。",
       "devicesNoteDaemonPairable": "你可以直接在这里为 {{host}} 配对新设备；要移除其他设备，请在 {{host}} 上使用 kettu 命令行。",
@@ -3613,9 +3634,9 @@
       "description": "你的设备上显示的这台电脑的名字。"
     },
     "devices": {
-      "group": "设备",
+      "group": "我的设备",
       "emptyTitle": "还没有设备",
-      "emptyHint": "用 iPhone、iPad 或 Android 手机上的 Kettu 扫码，或者在另一台电脑的 Kettu 里打开 设置 › 电脑 › 添加电脑…，粘贴链接。",
+      "emptyHint": "点「添加设备」出一个配对码：手机用 Kite 扫码；另一台电脑在 设置 › 远程与电脑 › 添加电脑 里粘贴链接或输入 8 位码。",
       "add": "添加设备…",
       "addOff": "打开远程访问后才能添加设备。",
       "online": "在线",
@@ -3627,7 +3648,8 @@
       "removedIn_other": "{{count}} 天后自动移除",
       "staleOne_other": "90 天没连过的设备会自动移除。“{{name}}”已经 {{days}} 天没连了，{{count}} 天内连上一次就会留下。",
       "staleMany": "90 天没连过的设备会自动移除。有 {{count}} 台设备快满 90 天了，连上一次就会留下。",
-      "removalNote": "90 天没有连接的设备会被移除。"
+      "removalNote": "90 天没有连接的设备会被移除。",
+      "description": "手机、平板、另一台电脑都用同一个配对码添加。用它配对的设备算你自己的，能看到这台电脑上的全部会话。"
     },
     "direct": {
       "group": "直连",
@@ -3698,7 +3720,7 @@
       "title": "添加设备",
       "titleFor": "为 {{host}} 添加设备",
       "scan": "用 iPhone、iPad、Android 手机或鸿蒙设备上的 Kettu 扫这个码。",
-      "otherComputer": "也可以在手机 App 或另一台电脑的 设置 › 电脑 › 添加电脑 中输入 8 位配对码或粘贴链接。",
+      "otherComputer": "另一台电脑：在它的 设置 › 远程与电脑 › 添加电脑 里粘贴链接或输入 8 位码，它会显示每条路线（局域网、Tailscale、中转）连没连上。",
       "shortCodeLabel": "8 位短配对码 {{code}}",
       "copyCode": "复制短码",
       "target": "打开方式",
@@ -3757,12 +3779,12 @@
         "add": "添加"
       },
       "added": "已添加“{{name}}”",
-      "description": "只添加一台设备。码过期前，任何看到它的人都能用它。",
-      "description_web": "只添加一台设备。码过期前，任何看到它的人都能用它。",
+      "description": "手机、平板、另一台电脑都用这个码。配对后算你自己的设备，能看到全部会话；要借给别人用，到「访客」里添加。码过期前看到它的人都能用，所以连上时还要你在这里点添加。",
+      "description_web": "手机、平板、另一台电脑都用这个码。配对后算你自己的设备，能看到全部会话；要借给别人用，到「访客」里添加。码过期前看到它的人都能用，所以连上时还要你在这里点添加。",
       "expiresIn": "{{time}} 后过期",
       "ownRelay": "经 {{host}} 连接：配对码里带着你的中继，设备不用登录账号，也不用设置什么。",
       "browserHintOwnRelay": "也可以在任何网络的浏览器里打开链接：网页版由你的中继提供。",
-      "browserUnavailable": "默认关闭明文局域网 HTTP 浏览器配对。建议开启中继以通过加密的 HTTPS 使用网页端，或在可信局域网/VPN 下前往 设置 › 远程访问 › 直连 开启“局域网 HTTP 网页端”。"
+      "browserUnavailable": "默认关闭明文局域网 HTTP 浏览器配对。建议开启中继以通过加密的 HTTPS 使用网页端，或在可信局域网/VPN 下前往 设置 › 远程与电脑 › 高级 · 直连 开启“局域网 HTTP 网页端”。"
     },
     "device": {
       "rename": "改名",
@@ -3844,12 +3866,17 @@
     "other": {
       "offBody": "所有设备马上断开，这台电脑也一样。要等 {{host}} 上再打开远程访问才会重新连上。",
       "resetBody": "这台电脑也是其中之一，之后要重新添加到 {{host}}。",
-      "portBody": "这台电脑也用旧端口连 {{host}}，可能会断开；没再连上的话，到 设置 › 电脑 里 {{host}} 的页上改地址。"
+      "portBody": "这台电脑也用旧端口连 {{host}}，可能会断开；没再连上的话，到 设置 › 远程与电脑 里 {{host}} 的页上改地址。"
     },
     "groups": {
       "permissions": "权限",
       "danger": "危险区",
-      "relay": "中继"
+      "relay": "中继",
+      "reach": "这台电脑可以被谁连接",
+      "computers": "我连接的其他电脑",
+      "computersNote": "这台电脑连到的其他电脑，它们的会话显示在侧栏。",
+      "otherHost": "这里是 {{host}} 的远程设置。这台电脑连接的其他电脑在切回本机后显示。",
+      "backToSelf": "切回这台电脑"
     },
     "relay": {
       "keywords": "中继 云 远程 任何地方 区域 节点 延迟 测速 账号 自建 自己的中继 服务器 访问密钥 relay",
@@ -4047,9 +4074,9 @@
       "remove": "移除"
     },
     "guests": {
-      "group": "允许其他账号使用",
+      "group": "访客",
       "keywords": "访客 共享 实验室 同学 其他账号 guest share",
-      "description": "实验室的同学可以用他们自己的 Kite 连到这台电脑处理问题。他们用这台电脑上你的 Agent、文件和终端，但只看得到自己开的会话，也改不了这台电脑的设置、账号和配对。",
+      "description": "借给别人用：访客用同一种配对码（或按 Kite Cloud 账号）添加，用这台电脑上你的 Agent、文件和终端，但只看得到自己开的会话，也改不了这台电脑的设置、账号和配对。",
       "username": "Kite Cloud 用户名",
       "add": "添加",
       "addLan": "添加局域网访客…",
@@ -4059,11 +4086,11 @@
       "lanPlaceholder": "比如：张三",
       "next": "生成配对码",
       "pairTitle": "添加访客 {{name}}",
-      "pairDescription": "让 {{name}} 用自己的 Kite 扫这个码。配对后他是这台电脑的访客，只看得到自己开的会话。",
+      "pairDescription": "让 {{name}} 用自己的 Kite 扫这个码，或在「添加电脑」里粘贴链接。这和添加你自己设备的码是同一种；配对后他是访客，只看得到自己开的会话。",
       "none": "还没有其他人可以使用这台电脑。",
       "loading": "正在读取…",
       "cloud": "Kite Cloud",
-      "lan": "局域网",
+      "lan": "配对码",
       "devices": "{{count}} 台设备",
       "noDevices": "还没有设备连上",
       "remove": "移除",
@@ -4078,11 +4105,95 @@
         "too_many": "访客已经太多了。"
       },
       "cloudState": {
-        "signed_out": "登录 Kite Cloud 后才能按账号添加；局域网访客不受影响。",
+        "signed_out": "登录 Kite Cloud 后才能按账号添加；用配对码添加不受影响。",
         "unavailable": "现在连不上 Kite Cloud，列表以这台电脑为准。",
         "no_relay": "这台电脑还没登记到 Kite Cloud：打开远程访问和 Kite 中转后再试。"
       },
-      "sessions": "{{count}} 个会话"
+      "sessions": "{{count}} 个会话",
+      "addButton": "添加访客",
+      "addTitle": "添加访客",
+      "addDescription": "访客用他们自己的 Kite 连到这台电脑，只看得到自己开的会话。",
+      "wayLabel": "怎么添加",
+      "wayCode": "配对码",
+      "wayAccount": "Kite Cloud 账号",
+      "wayCodeHint": "和添加你自己设备的配对码是同一种，区别只在这里：用它配对的设备记成这位访客。对方用自己的 Kite 扫码，或在「添加电脑」里粘贴链接。局域网、Tailscale、中转都能用。",
+      "wayAccountHint": "对方登录了 Kite Cloud 时按用户名添加：他的设备经 Kite Cloud 中转连过来，不用扫码。",
+      "showCode": "生成配对码",
+      "codeNeedsRemote": "先打开上面的远程访问，才能生成配对码。"
+    },
+    "advanced": "高级 · {{name}}",
+    "reach": {
+      "label": "连接方式",
+      "allOff": "远程访问关着",
+      "starting": "正在启动…",
+      "directOff": "直连关着（见下面 高级 · 直连）",
+      "noLan": "没找到局域网地址",
+      "noTailscale": "这台电脑不在 Tailscale 上；装好并登录 Tailscale 后会自动出现",
+      "at": "{{addresses}}",
+      "cloudOff": "这台电脑关了 Kite Cloud",
+      "relayOff": "没开（见下面 高级 · 中继）",
+      "signedOut": "没登录 Kite Cloud，中转用不了",
+      "relayOn": "已连上 {{regions}}",
+      "relayFailing": "连不上中转，原因见上面的状态",
+      "ownFailing": "连不上你的中转，见下面 高级 · 中继",
+      "way": {
+        "lan": "局域网直连",
+        "tailscale": "Tailscale",
+        "relay": "Kite Cloud 中转",
+        "own": "自建中转"
+      },
+      "tip": {
+        "lan": "同一个 Wi-Fi 或有线网里的设备直接连这台电脑，最快。学校或公司网络可能禁止设备互连，这时用 Tailscale 或中转。",
+        "tailscale": "两边都登录同一个 Tailscale 账号，在哪个网络都能直连。",
+        "relay": "经 Kite Cloud 的服务器转发，任何网络都能连；手机和电脑要登录同一个 Kite Cloud 账号。内容端到端加密，服务器看不到。",
+        "own": "经你自己部署的中转服务器转发。"
+      }
+    },
+    "routes": {
+      "label": "试过的路线",
+      "trying": "正在试…",
+      "ok": "成功",
+      "okIn": "成功 · {{ms}} ms",
+      "copy": "复制诊断信息",
+      "copied": "已复制",
+      "lanBlocked": "连不上（可能校园网或公司网禁止设备互连）",
+      "tailscaleDown": "连不上（两边的 Tailscale 都开着、登录同一个账号吗）",
+      "kind": {
+        "lan": "局域网",
+        "tailscale": "Tailscale",
+        "direct": "公网地址",
+        "relay": "Kite Cloud 中转",
+        "ownRelay": "自建中转",
+        "ssh": "SSH"
+      },
+      "failure": {
+        "none_known": "那台电脑没开中转（它没登录 Kite Cloud）",
+        "signed_out": "这台电脑没登录 Kite Cloud",
+        "no_token": "连不上 Kite Cloud，拿不到中转令牌",
+        "unavailable": "这台电脑关了 Kite Cloud 中转",
+        "dns": "域名解析失败",
+        "tls": "加密握手失败（证书不对，或被代理拦了）",
+        "http": "服务器拒绝了",
+        "forbidden": "被拒绝：两台电脑登录的不是同一个 Kite Cloud 账号",
+        "offline": "中转上找不到那台电脑（它没开远程访问或没登录）",
+        "refused": "中转拒绝了",
+        "handshake": "接通了又被断开（可能是代理或 VPN 接管了这个地址，或那台电脑不认这台设备、这个码）",
+        "not_host": "那个地址上回应的不是 Kite",
+        "timeout": "超时，没有回应",
+        "conn_refused": "那台电脑拒绝连接（远程访问没开，或端口不对）",
+        "network": "网络不通",
+        "unreachable": "连不上",
+        "error": "失败"
+      }
+    },
+    "diag": {
+      "title": "连接诊断",
+      "loading": "正在读取…",
+      "untried": "还没试过",
+      "testAll": "测试全部路线",
+      "testDirect": "只测直连",
+      "testRelay": "只测中转",
+      "note": "每条路线最近一次尝试的结果。测试会在每条路线上握手一次再断开，不影响正在用的连接。复制的诊断信息里只有路线和原因，没有配对码或密钥。"
     }
   },
   "usage": {

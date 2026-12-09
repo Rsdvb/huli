@@ -2,6 +2,7 @@ import type { TFunction } from 'i18next'
 import { compareVersions } from '@shared/market-publish'
 import { platformName } from '@shared/platform'
 import { addressText, isLocalHost } from '@shared/remote/address'
+import { addressKind } from '@shared/remote/link-log'
 import {
   hostDisplayName,
   normalizeHostDisplayName,
@@ -98,16 +99,41 @@ export function routeText(
   return region ? t('hosts.via.relayAt', { region }) : t('hosts.via.relay')
 }
 
-/** The route alone, as the sidebar names it beside a host online. */
+/** Which way a host online is reached: 内网, Tailscale, 直连, 中转, 自建中转 or SSH. */
+export type RouteWay = 'lan' | 'tailscale' | 'direct' | 'relay' | 'own' | 'ssh'
+
+export function routeWay(host: Pick<HostStatus, 'ssh' | 'connection'>): RouteWay {
+  if (host.ssh) return 'ssh'
+  const { connection } = host
+  if (connection.state !== 'online') return 'direct'
+  if ('relay' in connection) return connection.own ? 'own' : 'relay'
+  return addressKind(connection.address.host)
+}
+
+/** The route alone, as the sidebar and the composer's host name it beside a host online. */
 export function routeName(
   t: TFunction<'settings'>,
   host: Pick<HostStatus, 'ssh' | 'connection'>,
 ): string {
-  if (host.ssh) return t('hosts.via.ssh')
+  return t(`hosts.via.short.${routeWay(host)}`)
+}
+
+/** The route in a sentence, for a tooltip: which way, where to, and what it means. */
+export function routeTip(
+  t: TFunction<'settings'>,
+  host: Pick<HostStatus, 'ssh' | 'connection'>,
+): string {
   const { connection } = host
-  if (connection.state !== 'online') return t('hosts.via.direct')
-  if ('relay' in connection) return t(connection.own ? 'hosts.via.ownRelay' : 'hosts.via.relay')
-  return isLocalHost(connection.address.host) ? t('hosts.via.lan') : t('hosts.via.direct')
+  const way = routeWay(host)
+  const where =
+    host.ssh?.target ??
+    (connection.state === 'online'
+      ? 'address' in connection
+        ? addressText(connection.address)
+        : (localizedRegionName(connection.region, connection.regionNames, currentLocale()) ??
+          relayHostName(connection.relay))
+      : '')
+  return t(`hosts.via.tip.${way}`, { where })
 }
 
 export interface HostRouteBadgeInfo {
@@ -130,9 +156,12 @@ export function hostRouteBadge(
   if (host.ssh) return { label: t('hosts.via.ssh'), tone: 'success', rtt: null }
   if (!('relay' in connection)) {
     return {
-      label: isLocalHost(connection.address.host)
-        ? t('hosts.via.lanDirect')
-        : t('hosts.via.direct'),
+      label:
+        addressKind(connection.address.host) === 'tailscale'
+          ? t('hosts.via.short.tailscale')
+          : isLocalHost(connection.address.host)
+            ? t('hosts.via.lanDirect')
+            : t('hosts.via.direct'),
       tone: 'success',
       rtt: null,
     }

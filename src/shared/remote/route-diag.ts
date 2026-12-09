@@ -242,7 +242,7 @@ export function failureWords(failure: RouteFailure, status?: number, reason?: st
     case 'refused':
       return `refused (${reason ?? 'other'})`
     case 'handshake':
-      return 'handshake ended (code used or wrong)'
+      return 'connected, then dropped (proxy, or device or code refused)'
     case 'not_host':
       return 'answered, not the computer'
     case 'timeout':
@@ -481,7 +481,7 @@ export function diagnosticsText(input: DiagnosticsInput): string {
       state === 'failed'
         ? failureWords(failure ?? 'error', 'status' in route ? route.status : undefined)
         : state
-    const ms = route.ms !== undefined && state !== 'trying' ? ` ${Math.round(route.ms)}ms` : ''
+    const ms = route.ms && state !== 'trying' ? ` ${Math.round(route.ms)}ms` : ''
     lines.push(`- ${route.kind}${own}${label}: ${words}${ms}`)
   }
   return lines.join('\n')

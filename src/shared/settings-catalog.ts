@@ -77,8 +77,8 @@ export const SETTINGS_SECTIONS = [
   'recycle-bin',
   'artifacts',
   'sharing',
+  // Huli: remote access and the computers this one connects to, once two sections (远程与电脑).
   'remote',
-  'hosts',
   'browser',
   'devices',
   'computer-use',
@@ -1614,7 +1614,7 @@ const ENTRIES = {
 
   // ---- Hosts
   'hosts.hosts': {
-    section: 'hosts',
+    section: 'remote',
     row: 'hosts',
     name: 'sections.hosts',
     description: 'pages.hosts',
@@ -1623,7 +1623,7 @@ const ENTRIES = {
     kind: 'list',
   },
   'hosts.add-host': {
-    section: 'hosts',
+    section: 'remote',
     row: 'add-host',
     name: 'hosts.add.button',
     keywords: 'hosts.keywords',
@@ -1631,14 +1631,14 @@ const ENTRIES = {
     kind: 'action',
   },
   'hosts.this-computer': {
-    section: 'hosts',
+    section: 'remote',
     row: 'this-computer',
     name: 'hosts.self.label',
     part: 'desktop',
     kind: 'info',
   },
   'hosts.auto-update-ssh-daemons': {
-    section: 'hosts',
+    section: 'remote',
     row: 'auto-update-ssh-daemons',
     group: 'hosts.sshUpdates.group',
     name: 'hosts.sshUpdates.autoUpdate.name',
@@ -1649,7 +1649,7 @@ const ENTRIES = {
     ...flag('remote', 'autoUpdateSshDaemons', (file) => file.remote.autoUpdateSshDaemons),
   },
   'hosts.account-hosts': {
-    section: 'hosts',
+    section: 'remote',
     row: 'account-hosts',
     group: 'hosts.account.group',
     name: 'hosts.account.group',
@@ -1660,7 +1660,7 @@ const ENTRIES = {
     on: (ctx) => ctx.desktop && ctx.cloud,
   },
   'hosts.relay-nodes': {
-    section: 'hosts',
+    section: 'remote',
     row: 'relay-nodes',
     group: 'hosts.relayNodes.group',
     name: 'hosts.relayNodes.group',
@@ -1671,7 +1671,7 @@ const ENTRIES = {
   },
   // The web client's own page: the host that served it, and this browser's name there.
   'hosts.web-host': {
-    section: 'hosts',
+    section: 'remote',
     row: 'host',
     name: 'sections.hosts',
     description: 'pages.hostsWeb',
@@ -1681,7 +1681,7 @@ const ENTRIES = {
     on: () => false,
   },
   'hosts.device-name': {
-    section: 'hosts',
+    section: 'remote',
     row: 'device-name',
     name: 'hosts.page.name',
     part: 'desktop',
@@ -1689,7 +1689,7 @@ const ENTRIES = {
     on: () => false,
   },
   'hosts.forget': {
-    section: 'hosts',
+    section: 'remote',
     row: 'forget',
     name: 'hosts.web.forget.name',
     description: 'hosts.web.forget.description',
@@ -1699,7 +1699,7 @@ const ENTRIES = {
     on: () => false,
   },
   'hosts.others': {
-    section: 'hosts',
+    section: 'remote',
     row: 'others',
     group: 'hosts.web.others.name',
     name: 'hosts.web.others.name',

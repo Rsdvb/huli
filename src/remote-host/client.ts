@@ -2446,7 +2446,11 @@ class Pairing {
     if (result.kind === 'dropped') return this.fail('void')
     if (result.kind === 'unreachable') {
       const problem = result.relay ?? (typeof relay === 'string' ? relay : null)
-      if (problem === 'wrong_account' || problem === 'signed_out') return this.fail(problem)
+      // A link with addresses of its own failed on every route, which its list of routes says;
+      // the relay's answer alone is the reason only for a link through the relay alone.
+      if ((problem === 'wrong_account' || problem === 'signed_out') && !payload.addresses.length) {
+        return this.fail(problem)
+      }
       return this.fail('unreachable')
     }
     const code = await pairingCode(result.channel.handshakeHash)

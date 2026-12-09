@@ -12,6 +12,7 @@ import {
 import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
 import { Trans, useTranslation } from 'react-i18next'
 import type { HostPairingState, HostStatus, SshAddFailure, SshAddress } from '@shared/remote/hosts'
+import type { RouteTry } from '@shared/remote/route-diag'
 import {
   isShortPairingCode,
   normalizeShortPairingCode,
@@ -21,7 +22,7 @@ import { Icon } from '@renderer/components/affect/app-shell'
 import { Dialog, DialogClose } from '@renderer/components/ui/dialog'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { useAccountStore } from '@renderer/stores/account'
-import { openSettingsItem } from '@renderer/stores/view'
+import { openHostPage } from './remote-places'
 import { LinkButton, Segmented, SetButton } from './controls'
 import { PairCode } from './host-account'
 import { Added } from './host-added'
@@ -34,7 +35,9 @@ import {
   SettingsDialogFooter,
   SettingsDialogHeader,
 } from './settings-dialog'
-import { useSshAdding, type AddHostFailure } from './ssh-adding'
+import { CopyDiagnostics, RouteList } from './route-list'
+import { pairingDiagnostics } from './route-text'
+import { sshDraftOf, useSshAdding, type AddHostFailure } from './ssh-adding'
 
 export type { AddHostFailure } from './ssh-adding'
 
@@ -43,9 +46,10 @@ type LinkFailure = Exclude<AddHostFailure, SshAddFailure> | 'code_not_found' | '
 
 export type AddHostStep =
   | { kind: 'paste'; invalid: boolean }
-  | { kind: 'connecting' }
+  /** `routes`: each way the link names, tried at once, and how each went so far. */
+  | { kind: 'connecting'; routes?: RouteTry[] }
   | { kind: 'confirm'; code?: string }
-  | { kind: 'failed'; reason: LinkFailure }
+  | { kind: 'failed'; reason: LinkFailure; routes?: RouteTry[] }
   | { kind: 'added'; host: HostStatus; updated?: boolean }
 
 /** How the machine is reached: a pairing link pasted, or over SSH. */
@@ -140,9 +144,13 @@ function AddHostFlow({
     } else if (state.state === 'failed') {
       // Only adding over SSH fails for ssh.
       const reason = state.reason.startsWith('ssh_') ? 'unreachable' : state.reason
-      setStep({ kind: 'failed', reason: reason as LinkFailure })
+      setStep({
+        kind: 'failed',
+        reason: reason as LinkFailure,
+        ...(state.routes ? { routes: state.routes } : {}),
+      })
     } else if (state.state === 'connecting') {
-      setStep({ kind: 'connecting' })
+      setStep({ kind: 'connecting', ...(state.routes ? { routes: state.routes } : {}) })
     } else if (state.state === 'confirm') {
       setStep({ kind: 'confirm', ...(state.code ? { code: state.code } : {}) })
     }
@@ -190,6 +198,14 @@ function AddHostFlow({
     const directLink = parsePairingLink(trimmed) ? trimmed : null
     const shortCode = directLink ? null : normalizeShortPairingCode(trimmed)
     if (!directLink && !shortCode) {
+      // One field takes an SSH address too: the SSH form opens with it filled in.
+      const sshDraft = sshDraftOf(trimmed)
+      if (sshDraft) {
+        ssh.setDraft(sshDraft)
+        ssh.setView('manual')
+        setTab('ssh')
+        return
+      }
       setStep({ kind: 'paste', invalid: true })
       return
     }
@@ -270,7 +286,7 @@ function AddHostFlow({
           tabs={tabs}
           onOpenHost={(id) => {
             onDone(null)
-            openSettingsItem('hosts', id)
+            openHostPage(id)
           }}
         />
       ) : (
@@ -359,6 +375,7 @@ export function AddHostBody({
   }
   const pasting = step.kind === 'paste'
   const invalid = pasting && step.invalid
+  const routes = step.kind === 'connecting' || step.kind === 'failed' ? (step.routes ?? []) : []
   const failure = step.kind === 'failed' ? step.reason : null
   const problem = invalid ? 'invalid' : failure
   const onPaste = (event: ClipboardEvent<HTMLInputElement>): void => {
@@ -409,7 +426,9 @@ export function AddHostBody({
             <p className="kettu-sd__error">
               {problem === 'unavailable'
                 ? t('hosts.keyFailed')
-                : t(`hosts.add.${problem}`, targetName ? { name: targetName } : undefined)}
+                : problem === 'unreachable' && routes.length > 0
+                  ? t('hosts.add.unreachableRoutes')
+                  : t(`hosts.add.${problem}`, targetName ? { name: targetName } : undefined)}
             </p>
             {problem === 'device_limit' && devicesUrl && (
               <div>
@@ -418,6 +437,11 @@ export function AddHostBody({
                 </LinkButton>
               </div>
             )}
+          </div>
+        )}
+        {routes.length > 0 && (step.kind === 'connecting' || step.kind === 'failed') && (
+          <div className="kettu-sd__routes">
+            <RouteList routes={routes} />
           </div>
         )}
         {step.kind === 'confirm' && (
@@ -434,11 +458,24 @@ export function AddHostBody({
       </SettingsDialogBody>
       <SettingsDialogFooter
         start={
-          (step.kind === 'connecting' || step.kind === 'confirm') && (
+          step.kind === 'connecting' || step.kind === 'confirm' ? (
             <span role="status" className="kettu-sd__status">
               <TurnDots phase="working" className="size-3" />
-              {t(step.kind === 'connecting' ? 'hosts.add.connecting' : 'hosts.add.waiting')}
+              {t(
+                step.kind === 'confirm'
+                  ? 'hosts.add.waiting'
+                  : routes.length > 1
+                    ? 'hosts.add.connectingRoutes'
+                    : 'hosts.add.connecting',
+              )}
             </span>
+          ) : (
+            failure &&
+            routes.length > 0 && (
+              <CopyDiagnostics
+                build={(version) => pairingDiagnostics(version, `failed (${failure})`, routes)}
+              />
+            )
           )
         }
       >
@@ -468,7 +505,11 @@ export function AddHostBody({
               <SetButton
                 size="md"
                 variant="primary"
-                disabled={!parsePairingLink(draft.trim()) && !isShortPairingCode(draft.trim())}
+                disabled={
+                  !parsePairingLink(draft.trim()) &&
+                  !isShortPairingCode(draft.trim()) &&
+                  !sshDraftOf(draft.trim())
+                }
                 onClick={() => onSubmit(draft)}
               >
                 {submitLabel ?? t('hosts.add.add')}

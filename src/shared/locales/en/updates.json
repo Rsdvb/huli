@@ -278,7 +278,7 @@
     "reviewSection": "KETTU CLIENTS · {{count}}",
     "aboutCrossHost_one": "1 other online computer can update to {{version}}",
     "aboutCrossHost_other": "{{count}} other online computers can update to {{version}}",
-    "aboutCrossHostNote": "Update this computer and all online computers in one click from Settings › Computers.",
+    "aboutCrossHostNote": "Update this computer and all online computers in one click from Settings › Remote & computers.",
     "aboutOpenHosts": "Manage all",
     "rowBadgeAvailable": "→ {{version}}",
     "rowBadgeDownloading": "{{percent}}%",

@@ -13,6 +13,7 @@ import {
   Sun03Icon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
+import { openRemote } from '@renderer/features/settings/remote-places'
 import { useTranslation } from 'react-i18next'
 import { RELEASES_URL } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -96,7 +97,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
           label: t('account.addHost'),
           icon: <MenuIcon icon={Add01Icon} />,
           tone: 'quiet',
-          onSelect: then(() => openSettings('hosts')),
+          onSelect: then(() => openRemote('computers')),
         },
       ]
 

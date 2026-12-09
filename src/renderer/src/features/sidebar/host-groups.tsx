@@ -8,7 +8,7 @@ import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { HostIcon, OnlineDot } from '@renderer/features/settings/remote-parts'
-import { connectionText, routeName } from '@renderer/features/settings/host-text'
+import { connectionText, routeName, routeTip } from '@renderer/features/settings/host-text'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { hostPlatform } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
@@ -190,7 +190,7 @@ export function HostStateText({ host }: { host: OtherHost }) {
   const { connection } = host
   if (connection.state === 'online') {
     return (
-      <span className="inline-flex shrink-0 items-center gap-[5px]">
+      <span className="inline-flex shrink-0 items-center gap-[5px]" title={routeTip(t, host)}>
         <OnlineDot />
         <span>{routeName(t, host)}</span>
         <span className="sr-only">{t('hosts.state.online')}</span>

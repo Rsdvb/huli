@@ -2845,7 +2845,7 @@
   "move": {
     "title": "Move to another computer",
     "to": "Computer to move it to",
-    "noComputers": "No other computer is connected yet. Add one in Settings › Computers first.",
+    "noComputers": "No other computer is connected yet. Add one in Settings › Remote & computers first.",
     "offline": "Not connected",
     "start": "Move",
     "starting": "Starting…",

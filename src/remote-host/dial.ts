@@ -248,7 +248,7 @@ export function probe(
       resolve(
         candidates.map((candidate) => {
           const opened = results.get(candidate)
-          const ms = times.get(candidate)
+          const ms = times.get(candidate) ?? Date.now() - startedAt
           const timing = ms !== undefined ? { ms } : {}
           return opened
             ? { key: candidate.key, ...opened, ...timing }

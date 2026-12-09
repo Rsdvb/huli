@@ -1,4 +1,5 @@
 import { useCallback, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { openRemote } from '@renderer/features/settings/remote-places'
 import { Add01Icon, Layers01Icon, UnfoldMoreIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
@@ -14,7 +15,7 @@ import { switchHost } from '@renderer/stores/host-switch'
 import { isAway, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
-import { openSettings, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
+import { THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
 import { chosenHost } from './model'
 import { useThisComputerName } from './use-account'
 
@@ -179,7 +180,7 @@ function HostMenu({
       label: t('account.addHost'),
       icon: Add01Icon,
       divider: true,
-      onSelect: () => openSettings('hosts'),
+      onSelect: () => openRemote('computers'),
     },
   ]
   return (

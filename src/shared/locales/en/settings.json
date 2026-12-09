@@ -15,7 +15,7 @@
     "recycle-bin": "Recycle bin",
     "artifacts": "Artifacts",
     "sharing": "Sharing",
-    "remote": "Remote access",
+    "remote": "Remote & computers",
     "marketplace": "Marketplace",
     "browser": "Browser",
     "harnesses": "Harnesses",
@@ -2761,8 +2761,8 @@
     "recycle-bin": "What you delete waits here first. Restore it, or delete it for good.",
     "artifacts": "Pages ask before they read project files or ask your agent. Pages that only keep their own data don’t ask.",
     "sharing": "Publish artifacts to links, on Kettu or through your own Cloudflare account; choose who can open a page on Kettu.",
-    "remote": "Use this computer’s sessions from Kettu on an iPhone, an iPad, an Android phone or another computer.",
-    "remote_web": "Use {{host}}’s sessions from Kettu on an iPhone, an iPad, an Android phone or another computer.",
+    "remote": "Who can reach this computer, your own phones and computers, guests, and the other computers this one connects to.",
+    "remote_web": "Who can reach {{host}}, its paired devices and guests, and the computer this browser connects to.",
     "browser": "Built-in browser, desktop browser extension, sign-ins, and site access.",
     "browserWeb": "Links in agents’ replies open in a new tab.",
     "harnesses": "The programs agents run on: Claude Code, Codex and the rest. Kettu uses what is already on your computer, and installs a copy only when there is none.",
@@ -3053,7 +3053,7 @@
     "keywords": "hosts host computer computers connect pair pairing link remote other machine ssh",
     "connectedGroup": "Connected computers",
     "connectPhone": {
-      "button": "Connect phone…",
+      "button": "Add device…",
       "title": "Connect phone",
       "description": "Enable Remote access on this computer to show a QR code you can scan with Kettu on your phone.",
       "enableAction": "Enable & show QR code",
@@ -3094,7 +3094,23 @@
       "bothRelays": "Kettu relay & own relay",
       "bothRelaysAt": "Kettu relay & {{host}}",
       "dualRelayBadge": "Dual relay",
-      "noRelay": "No relay · direct only"
+      "noRelay": "No relay · direct only",
+      "short": {
+        "lan": "LAN",
+        "tailscale": "Tailscale",
+        "direct": "Direct",
+        "relay": "Relay",
+        "own": "Own relay",
+        "ssh": "SSH"
+      },
+      "tip": {
+        "lan": "Direct over the local network to {{where}}: the fastest, on the same network only.",
+        "tailscale": "Direct over Tailscale to {{where}}: works from any network with both signed in to the same Tailscale account.",
+        "direct": "Direct to {{where}}.",
+        "relay": "Through Kite Cloud’s relay ({{where}}): works from any network, a little slower than direct; end-to-end encrypted.",
+        "own": "Through your own relay ({{where}}).",
+        "ssh": "Over SSH to {{where}}."
+      }
     },
     "relayNodes": {
       "group": "Official relay routing",
@@ -3148,7 +3164,6 @@
         "signed_out": "Offline · sign in to reach it from anywhere"
       }
     },
-    "note": "To reach this computer from a phone or another computer, click “Connect phone…” above or open <link>Remote access</link>. “Add computer…” is for pairing links and SSH.",
     "plainTextKey": "The key this computer connects to other hosts with is kept in a file only you can read, because the system has no keyring.",
     "otherAccount": {
       "title_one": "{{count}} computer of another account",
@@ -3160,9 +3175,9 @@
     "add": {
       "button": "Add computer…",
       "title": "Add computer",
-      "hint": "In Kettu on that host, open Settings › Remote access › Add device, or run <code>kettu pair</code> on a Linux server, and enter the 8-character code or paste the link it shows here.",
+      "hint": "Paste the link another computer’s Add device shows, enter its 8-character code, or type an SSH address (such as <code>user@192.168.1.5</code>). On a Linux server, <code>kettu pair</code> prints a link.",
       "label": "Pairing link or 8-character code",
-      "placeholder": "K7M9-P4X2 or https://kettu.sh/pair#…",
+      "placeholder": "Pairing link, 8-character code or user@host",
       "add": "Add",
       "connecting": "Connecting…",
       "waiting": "Waiting for the host…",
@@ -3174,7 +3189,7 @@
       "code_rate_limited": "Too many pairing code attempts. Wait a moment and try again.",
       "void": "This pairing code no longer works: it expired, was used, or the host made a new one. Click Add device on the host for a new code and paste that.",
       "rejected": "The host did not add this computer.",
-      "unreachable": "Could not reach the host within 15 seconds. Check that both computers are on the same network or VPN and that remote access is on there; for an address you added for the host, check that the port forwarding still works.",
+      "unreachable": "Could not reach that computer. Check that remote access is on there and that both computers share a network or a Tailscale account, or are signed in to Kite Cloud.",
       "wrong_account": "The Kettu relay joins only computers signed in to the host’s account. Sign in here with the account the host is signed in to, then try again.",
       "other_account": "This computer belongs to another Kettu account. Sign in with that account to use it.",
       "signed_out": "This code reaches its host through the Kettu relay, which needs a Kettu account. Sign in here in Settings › Account, then try again.",
@@ -3192,12 +3207,12 @@
       "updated": "Updated {{name}}",
       "updatedBody": "{{name}} was already paired. Its relay and addresses have been updated and it is connected again.",
       "nameLabel": "Name shown on {{name}}",
-      "nameHint": "Shown in {{name}}’s Settings › Remote access › Devices.",
+      "nameHint": "Shown in {{name}}’s Settings › Remote & computers › My devices.",
       "done": "Done",
       "tabs": {
         "label": "How to connect",
-        "link": "Pairing link",
-        "ssh": "SSH"
+        "link": "Code or link",
+        "ssh": "SSH config"
       },
       "ssh": {
         "label": "SSH address",
@@ -3241,7 +3256,7 @@
           "via": "via {{jump}}",
           "pick": "Add {{alias}}",
           "added": "Added",
-          "openHost": "Open {{alias}} in Settings › Hosts",
+          "openHost": "Open {{alias}} in Settings › Remote & computers",
           "waiting": "Waiting",
           "addCount": "Add {{count}}"
         },
@@ -3266,7 +3281,9 @@
       },
       "busy": "That computer is asking about another device. Try again in a moment.",
       "cooling_down": "That computer turned down several requests and takes none for 10 minutes.",
-      "host_offline": "That computer is no longer on the relay, or no longer lets devices of the account find it."
+      "host_offline": "That computer is no longer on the relay, or no longer lets devices of the account find it.",
+      "unreachableRoutes": "No route reached that computer; each one’s cause is below.",
+      "connectingRoutes": "Trying every route at once…"
     },
     "page": {
       "added": "Added {{date}}",
@@ -3296,7 +3313,7 @@
       "updateRelay": {
         "button": "Update relay…",
         "title": "Update {{name}}’s relay",
-        "hint": "In Kettu on {{name}}, open Settings › Remote access › Add device, or run <code>kettu pair</code> on it, and paste the link here. This updates {{name}}’s relay and addresses without removing it.",
+        "hint": "In Kettu on {{name}}, open Settings › Remote & computers › Add device, or run <code>kettu pair</code> on it, and paste the link here. This updates {{name}}’s relay and addresses without removing it.",
         "submit": "Update"
       },
       "sshTarget": "SSH address",
@@ -3436,7 +3453,7 @@
       "computer": {
         "added": "Added",
         "remoteOff": "Remote access off",
-        "remoteOffHint": "Remote access is off on it, it is hidden from this account’s devices, or it uses only a self-hosted relay. Check its Settings › Remote access.",
+        "remoteOffHint": "Remote access is off on it, it is hidden from this account’s devices, or it uses only a self-hosted relay. Check its Settings › Remote & computers.",
         "lastSeen": "Last seen {{ago}}"
       },
       "refresh": "Refresh",
@@ -3476,7 +3493,7 @@
       "connectAllLabel": "Connect to all {{count}} computers",
       "reverse": "Also let {{name}} use this computer",
       "reverseAdded": "{{name}} can use this computer too.",
-      "reverseFailed": "Could not let {{name}} use this computer. You can still add it in Settings › Remote access.",
+      "reverseFailed": "Could not let {{name}} use this computer. You can still add it in Settings › Remote & computers.",
       "reverseUnsupported": "{{name}} runs Kettu without a window, so it cannot use other computers.",
       "pairAll": {
         "title": "Connect to {{count}} computers",
@@ -3547,6 +3564,10 @@
       "batteryPowerIdle": "Battery {{watts}}",
       "old": "Update Kettu on {{name}} to see its load here.",
       "note": "Only these totals are read: CPU, memory, disk, network, power and battery, and only while you look. They travel only between {{name}} and your own devices, end-to-end encrypted; nothing is kept, and Kettu’s servers never receive them."
+    },
+    "none": {
+      "title": "Not connected to another computer yet",
+      "hint": "On that computer, open Settings › Remote & computers › Add device and paste its link or 8-character code into Add computer… above; a server can also be added over SSH."
     }
   },
   "remote": {
@@ -3616,8 +3637,8 @@
       "noteDaemonGeneric": "Remote access settings, device pairing, and device management can only be changed on that host (for example with kettu pair).",
       "noteDaemonPairable": "You can add new devices to {{host}} right from here. Other remote access settings and removing other devices can only be changed on {{host}}.",
       "noteDaemonPairableGeneric": "You can add new devices to this server right from here. Other remote access settings and removing other devices can only be changed on that host.",
-      "devicesNote": "To add or remove other devices, open Settings › Remote access on {{host}}.",
-      "devicesNoteGeneric": "To add or remove other devices, open Settings › Remote access on that computer.",
+      "devicesNote": "To add or remove other devices, open Settings › Remote & computers on {{host}}.",
+      "devicesNoteGeneric": "To add or remove other devices, open Settings › Remote & computers on that computer.",
       "devicesNoteDaemon": "To add or remove other devices, run kettu pair or manage devices on {{host}}.",
       "devicesNoteDaemonGeneric": "To add or remove other devices, run kettu pair or manage devices on that host.",
       "devicesNoteDaemonPairable": "You can pair new devices to {{host}} here. To remove other devices, use the kettu CLI on {{host}}.",
@@ -3665,9 +3686,9 @@
       "description": "What your devices show for it."
     },
     "devices": {
-      "group": "Devices",
+      "group": "My devices",
       "emptyTitle": "No devices yet",
-      "emptyHint": "Scan the code with Kettu on an iPhone, an iPad or an Android phone, or paste the link in Settings › Hosts › Add host… in Kettu on another computer.",
+      "emptyHint": "Click Add device for a pairing code: scan it with Kite on a phone, or paste the link or enter the 8-character code in Settings › Remote & computers › Add computer on another computer.",
       "add": "Add device…",
       "addOff": "Turn on remote access to add a device.",
       "online": "Online",
@@ -3682,7 +3703,8 @@
       "staleOne_one": "Devices not connected for 90 days are removed. “{{name}}” has not connected for {{days}} days; connecting once within a day keeps it.",
       "staleOne_other": "Devices not connected for 90 days are removed. “{{name}}” has not connected for {{days}} days; connecting once in the next {{count}} days keeps it.",
       "staleMany": "Devices not connected for 90 days are removed. {{count}} devices are close to it; connecting once keeps each of them.",
-      "removalNote": "A device that doesn’t connect for 90 days is removed."
+      "removalNote": "A device that doesn’t connect for 90 days is removed.",
+      "description": "Phones, tablets and other computers all pair with the same code. A device paired with it is yours and sees every session on this computer."
     },
     "direct": {
       "group": "Direct connections",
@@ -3756,7 +3778,7 @@
       "title": "Add device",
       "titleFor": "Add device to {{host}}",
       "scan": "Scan this code with Kettu on an iPhone, iPad, Android phone, or HarmonyOS device.",
-      "otherComputer": "Or enter the 8-character code or paste the link in the app or Settings › Computers › Add computer.",
+      "otherComputer": "On another computer, paste the link or enter the 8-character code in Settings › Remote & computers › Add computer; it shows whether each route (local network, Tailscale, relay) got through.",
       "shortCodeLabel": "8-character pairing code {{code}}",
       "copyCode": "Copy code",
       "target": "Open with",
@@ -3815,12 +3837,12 @@
         "add": "Add"
       },
       "added": "“{{name}}” is added",
-      "description": "It adds one device. Anyone who sees the code before then could use it.",
-      "description_web": "It adds one device. Anyone who sees the code before then could use it.",
+      "description": "Phones, tablets and other computers all use this code. A device paired with it is yours and sees every session; to lend this computer, add a guest instead. Anyone who sees the code can use it before it expires, so you still confirm the device here.",
+      "description_web": "Phones, tablets and other computers all use this code. A device paired with it is yours and sees every session; to lend this computer, add a guest instead. Anyone who sees the code can use it before it expires, so you still confirm the device here.",
       "expiresIn": "Expires in {{time}}",
       "ownRelay": "It goes through {{host}}: the code carries your relay, so the device needs no account and nothing set up.",
       "browserHintOwnRelay": "Or open the link in a browser on any network: your relay serves the web client.",
-      "browserUnavailable": "Browser pairing over cleartext LAN HTTP is off by default. Enable a relay for encrypted HTTPS browser access, or turn on “LAN HTTP web client” under Settings › Remote access › Direct connections on a trusted private network or VPN."
+      "browserUnavailable": "Browser pairing over cleartext LAN HTTP is off by default. Enable a relay for encrypted HTTPS browser access, or turn on “LAN HTTP web client” under Settings › Remote & computers › Advanced · Direct connections on a trusted private network or VPN."
     },
     "device": {
       "rename": "Rename",
@@ -3907,7 +3929,12 @@
     "groups": {
       "permissions": "Permissions",
       "danger": "Danger zone",
-      "relay": "Relay"
+      "relay": "Relay",
+      "reach": "Who can reach this computer",
+      "computers": "Other computers I connect to",
+      "computersNote": "The computers this one connects to; their sessions show in the sidebar.",
+      "otherHost": "These are {{host}}’s remote settings. The computers this computer connects to show once you switch back to it.",
+      "backToSelf": "Switch back to this computer"
     },
     "relay": {
       "keywords": "relay cloud anywhere internet region node latency speed account kettu self-hosted own server access key",
@@ -4115,9 +4142,9 @@
       "remove": "Remove"
     },
     "guests": {
-      "group": "Let other accounts use this computer",
+      "group": "Guests",
       "keywords": "guest share lab other account",
-      "description": "Lab members can reach this computer from their own Kite to fix things. They use your agents, files and terminals here, but see only the sessions they start and cannot change this computer's settings, accounts or pairing.",
+      "description": "Lend this computer: a guest pairs with the same kind of code (or is added by Kite Cloud account) and uses your agents, files and terminals here, but sees only the sessions they started and cannot change this computer’s settings, account or pairing.",
       "username": "Kite Cloud username",
       "add": "Add",
       "addLan": "Add a LAN guest…",
@@ -4127,11 +4154,11 @@
       "lanPlaceholder": "For example: Alex",
       "next": "Make a pairing code",
       "pairTitle": "Add guest {{name}}",
-      "pairDescription": "Have {{name}} scan this code with their own Kite. Once paired they are a guest of this computer and see only the sessions they start.",
+      "pairDescription": "Have {{name}} scan this code with their Kite, or paste the link into Add computer. It is the same kind of code as for your own devices; once paired they are a guest and see only the sessions they start.",
       "none": "Nobody else can use this computer yet.",
       "loading": "Loading…",
       "cloud": "Kite Cloud",
-      "lan": "LAN",
+      "lan": "Pairing code",
       "devices_one": "{{count}} device",
       "devices_other": "{{count}} devices",
       "noDevices": "No device connected yet",
@@ -4147,12 +4174,96 @@
         "too_many": "This computer has too many guests."
       },
       "cloudState": {
-        "signed_out": "Sign in to Kite Cloud to add accounts; LAN guests work without it.",
+        "signed_out": "Sign in to Kite Cloud to add guests by account; adding by pairing code works without it.",
         "unavailable": "Kite Cloud cannot be reached now; this computer's list applies.",
         "no_relay": "This computer is not on Kite Cloud yet: turn on remote access and the Kite relay, then try again."
       },
       "sessions_one": "{{count}} session",
-      "sessions_other": "{{count}} sessions"
+      "sessions_other": "{{count}} sessions",
+      "addButton": "Add guest",
+      "addTitle": "Add a guest",
+      "addDescription": "Guests connect from their own Kite and see only the sessions they start.",
+      "wayLabel": "How to add",
+      "wayCode": "Pairing code",
+      "wayAccount": "Kite Cloud account",
+      "wayCodeHint": "The same kind of code as for your own devices; the only difference is that the device it pairs is recorded as this guest. They scan it with their Kite or paste the link into Add computer. Works over the local network, Tailscale or the relay.",
+      "wayAccountHint": "When they use Kite Cloud, add them by username: their devices connect through Kite Cloud’s relay without scanning.",
+      "showCode": "Show pairing code",
+      "codeNeedsRemote": "Turn on remote access above to make a pairing code."
+    },
+    "advanced": "Advanced · {{name}}",
+    "reach": {
+      "label": "Ways in",
+      "allOff": "Remote access is off",
+      "starting": "Starting…",
+      "directOff": "Direct connections are off (Advanced · Direct connections below)",
+      "noLan": "No local network address found",
+      "noTailscale": "This computer is not on Tailscale; it shows once Tailscale is installed and signed in",
+      "at": "{{addresses}}",
+      "cloudOff": "Kite Cloud is off on this computer",
+      "relayOff": "Off (Advanced · Relay below)",
+      "signedOut": "Not signed in to Kite Cloud, so the relay cannot be used",
+      "relayOn": "Connected to {{regions}}",
+      "relayFailing": "Cannot reach the relay; the status above says why",
+      "ownFailing": "Cannot reach your relay; see Advanced · Relay below",
+      "way": {
+        "lan": "Local network",
+        "tailscale": "Tailscale",
+        "relay": "Kite Cloud relay",
+        "own": "Own relay"
+      },
+      "tip": {
+        "lan": "Devices on the same Wi-Fi or wired network connect straight to this computer, the fastest way. School and office networks may keep devices apart; then use Tailscale or the relay.",
+        "tailscale": "With both sides signed in to the same Tailscale account, they connect directly from any network.",
+        "relay": "Forwarded by Kite Cloud’s servers, from any network; the phone and the computer sign in to the same Kite Cloud account. End-to-end encrypted, so the server sees nothing.",
+        "own": "Forwarded by a relay server you run yourself."
+      }
+    },
+    "routes": {
+      "label": "Routes tried",
+      "trying": "Trying…",
+      "ok": "Connected",
+      "okIn": "Connected · {{ms}} ms",
+      "copy": "Copy diagnostics",
+      "copied": "Copied",
+      "lanBlocked": "No answer (the school or office network may keep devices apart)",
+      "tailscaleDown": "No answer (is Tailscale on and signed in to the same account on both?)",
+      "kind": {
+        "lan": "Local network",
+        "tailscale": "Tailscale",
+        "direct": "Public address",
+        "relay": "Kite Cloud relay",
+        "ownRelay": "Own relay",
+        "ssh": "SSH"
+      },
+      "failure": {
+        "none_known": "That computer offers no relay (it is not signed in to Kite Cloud)",
+        "signed_out": "This computer is not signed in to Kite Cloud",
+        "no_token": "Cannot reach Kite Cloud for a relay token",
+        "unavailable": "Kite Cloud’s relay is off on this computer",
+        "dns": "Name lookup failed",
+        "tls": "Encrypted handshake failed (wrong certificate, or a proxy in the way)",
+        "http": "The server refused",
+        "forbidden": "Refused: the two computers are signed in to different Kite Cloud accounts",
+        "offline": "That computer is not on the relay (remote access off, or not signed in)",
+        "refused": "The relay refused",
+        "handshake": "Connected, then dropped (a proxy or VPN may have taken the address, or that computer did not take this device or code)",
+        "not_host": "What answered at that address is not Kite",
+        "timeout": "Timed out, no answer",
+        "conn_refused": "Connection refused (remote access off, or the wrong port)",
+        "network": "Network unreachable",
+        "unreachable": "Unreachable",
+        "error": "Failed"
+      }
+    },
+    "diag": {
+      "title": "Connection diagnostics",
+      "loading": "Reading…",
+      "untried": "Not tried yet",
+      "testAll": "Test all routes",
+      "testDirect": "Direct only",
+      "testRelay": "Relay only",
+      "note": "The last try of each route. A test shakes hands once on each route and closes it, leaving the connection in use alone. The copied diagnostics hold only the routes and their causes, never a pairing code or a key."
     }
   },
   "usage": {
