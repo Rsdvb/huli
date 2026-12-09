@@ -25,6 +25,7 @@ import {
   relayRefusal,
   relaySocketUrl,
   signInMessage,
+  type RelayDeviceAccount,
   type RelayHostProfile,
   type RelayKey,
   type RelayRefusal,
@@ -125,8 +126,11 @@ export interface RelayHostOptions {
   addressPin?(relay: string): string | undefined
   /** Reads JSON from a relay's URL, through its pin when it has one; rejects when it cannot. */
   fetchInfo(url: string, pin?: string): Promise<unknown>
-  /** A device's socket, open and joined by the relay, to become a device connection. */
-  accepted(socket: WebSocket, relay: string): void
+  /**
+   * A device's socket, open and joined by the relay, to become a device connection; Huli: with the
+   * account the relay named for it, never from a relay the owner runs.
+   */
+  accepted(socket: WebSocket, relay: string, account?: RelayDeviceAccount): void
   /**
    * How the host is listed to its account's devices, null for not at all; sent to each relay
    * that has HOSTS_FEATURE once signed in. Without it the host sends no profile.
@@ -397,7 +401,9 @@ class Control {
           this.schedulePing()
           return void this.sendProfile()
         case 'incoming':
-          if (this.ready && !this.leaving) this.acceptDevice(message.token)
+          if (this.ready && !this.leaving) {
+            this.acceptDevice(message.token, this.options.own ? undefined : message.account)
+          }
           return
         case 'drain':
           if (this.ready) this.host.drained(this)
@@ -493,7 +499,7 @@ class Control {
     }
   }
 
-  private acceptDevice(token: string): void {
+  private acceptDevice(token: string, account: RelayDeviceAccount | undefined): void {
     const target = this.target()
     const url = relaySocketUrl(target.url, acceptSocketPath(this.options.id, token))
     let socket: WebSocket
@@ -516,7 +522,7 @@ class Control {
         this.accepted.delete(socket)
         if (this.leaving && this.accepted.size === 0) this.host.left(this)
       })
-      this.options.accepted(socket, this.region.url)
+      this.options.accepted(socket, this.region.url, account)
     }
     socket.addEventListener('open', opened, { once: true })
     socket.addEventListener('close', failed, { once: true })

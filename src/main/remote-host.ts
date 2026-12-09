@@ -40,6 +40,7 @@ import {
 } from '@shared/remote/discovery'
 import {
   parsePortDevice,
+  type DeviceGuest,
   type NewDevice,
   type PairedDevice,
   type PortDevice,
@@ -99,6 +100,8 @@ const PLUGIN_REMOTE_TIMEOUT_MS = 30_000
 const PLUGIN_REMOTE_INBOX_SEND_TIMEOUT_MS = 120_000
 
 export interface RemoteHostDeps {
+  /** Huli: the Kite Cloud accounts the owner lets use this computer. */
+  guests?(): DeviceGuest[]
   userDataPath: string
   appVersion: string
   /** The identity, made on first use; it rejects when the system cannot decrypt the key. */
@@ -304,6 +307,7 @@ export class RemoteHost {
   private stored: StoredDevices | null = null
   /** The paired devices as last read, from the remote host's reports or the files. */
   private paired: PairedDevice[] = []
+  private guestSessions: Record<string, string> = {}
   /** What waits for the user and whether they are at the computer, for each process to start with. */
   private waiting: Record<string, string[]> = {}
   private progress: Record<string, SessionProgress> = {}
@@ -614,6 +618,17 @@ export class RemoteHost {
     if (this.host?.post({ type: 'remote-host:relay-preference', preference })) {
       this.relayPreferenceOn = preference
     }
+  }
+
+  /** Huli: tells the process the Kite Cloud accounts the owner lets use the computer now. */
+  guestsChanged(): void {
+    this.host?.post({ type: 'remote-host:guests', guests: this.deps.guests?.() ?? [] })
+  }
+
+  /** Huli: which sessions guests started, for their notifications; each start reads it. */
+  setGuestSessions(sessions: Record<string, string>): void {
+    this.guestSessions = sessions
+    this.host?.post({ type: 'remote-host:guest-sessions', sessions })
   }
 
   /** Tells the process when the account this computer is signed in to changed; each start reads it. */
@@ -947,9 +962,11 @@ export class RemoteHost {
    * Opens a pairing code, voiding any other; `listener` hears its progress until it is added or
    * void. The code's id, or null while the host does not serve devices.
    */
-  pair(listener: PairingListener): number | null {
+  pair(listener: PairingListener, guest?: DeviceGuest): number | null {
     const codeId = this.nextCode++
-    if (!this.toServer({ type: 'remote-host:pair', codeId })) return null
+    if (!this.toServer({ type: 'remote-host:pair', codeId, ...(guest ? { guest } : {}) })) {
+      return null
+    }
     this.askers.set(codeId, listener)
     return codeId
   }
@@ -1361,6 +1378,8 @@ export class RemoteHost {
       ...(this.asleep ? { asleep: true } : {}),
       discoverable: this.initDiscoverable(),
       account: this.initAccount(),
+      guests: this.deps.guests?.() ?? [],
+      guestSessions: this.guestSessions,
       reverseHosts: true,
       directWindowEvents: true,
       ...(this.clientPaceMs > 0 ? { clientPaceMs: this.clientPaceMs } : {}),

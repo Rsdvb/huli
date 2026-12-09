@@ -45,7 +45,7 @@ export class DemoPairing {
 
   private static codeOf(secret: Uint8Array): PairingCode {
     if (secret.length !== PAIRING_SECRET_BYTES) throw new RangeError('A demo code is 32 bytes')
-    return { codeId: DEMO_CODE_ID, secret: secret.slice() }
+    return { codeId: DEMO_CODE_ID, secret: secret.slice(), guest: null }
   }
 
   get maxDevices(): number {

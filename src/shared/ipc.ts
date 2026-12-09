@@ -1,4 +1,5 @@
 import type { AccountStatus } from './account'
+import type { ComputerGuestsResult } from './computer-guests'
 import type { CaptureImage, CaptureRegion, CaptureShot } from './capture'
 import type { MiniTarget } from './mini-window'
 import type { AccountDevicesResult, RevokeTarget } from './huli-cloud'
@@ -632,6 +633,12 @@ export interface IpcInvokeContract {
   // A pairing code for this page, voiding any other; null while remote access is not on. Its
   // progress comes as `remote:pairing` under the id.
   'remote:pair': { args: []; result: number | null }
+  // Huli: who the owner lets use this computer (src/main/computer-guests.ts); a guest pairing code
+  // for a LAN guest of that name, whose progress comes as `remote:pairing` like `remote:pair`'s.
+  'guests:list': { args: []; result: ComputerGuestsResult }
+  'guests:add': { args: [username: string]; result: ComputerGuestsResult }
+  'guests:remove': { args: [id: string]; result: ComputerGuestsResult }
+  'guests:pair': { args: [name: string]; result: number | null }
   'remote:pair-close': { args: [codeId: number]; result: void }
   'remote:pair-answer': { args: [codeId: number, add: boolean, name: string]; result: void }
   // Short-lived 8-character alias for a pairing link backed by the Kettu account service.
@@ -1354,6 +1361,12 @@ export interface KettuApi {
     status(): Promise<RemoteStatus>
     /** Opens a pairing code for this page; null while remote access is not on. */
     pair(): Promise<number | null>
+    /** Huli: opens a pairing code that pairs a LAN guest named `name`; as `pair` otherwise. */
+    pairGuest(name: string): Promise<number | null>
+    /** Huli: who the owner lets use this computer. */
+    guests(): Promise<ComputerGuestsResult>
+    addGuest(username: string): Promise<ComputerGuestsResult>
+    removeGuest(id: string): Promise<ComputerGuestsResult>
     /** Add device closed, which voids its code. */
     closePairing(codeId: number): Promise<void>
     /** Adds the device the code paired, under `name`, or rejects it. */

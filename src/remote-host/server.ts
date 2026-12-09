@@ -22,6 +22,7 @@ import { isPortError, type PortError } from '@shared/port-rpc'
 import type { ActivityActor, NewActivity } from '@shared/remote/activity'
 import { forbiddenToDevices, namesUploadFile } from '@shared/remote/allow-list'
 import { demoAllows, demoAllowsAdmin, demoAllowsEvent, demoAllowsRemote } from '@shared/remote/demo'
+import { guestAllowsAdmin, guestAllowsEvent, guestRefusesMethod } from '@shared/remote/guest'
 import { isPort, parsePortFolders, type ListeningPort } from '@shared/port-forwards'
 import {
   isPreviewPort,
@@ -34,8 +35,10 @@ import {
 import { Channel, MAX_MESSAGE, type ChannelMessage } from '@shared/remote/channel'
 import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import {
+  isLanGuest,
   normalizeDeviceName,
   otherAccount,
+  type DeviceGuest,
   type NewDevice,
   type PairedDevice,
   type PortDevice,
@@ -130,7 +133,12 @@ import {
   type StreamCancel,
   type StreamRef,
 } from '@shared/remote/streams'
-import { decodeRelayBytes, encodeRelayBytes, type HostRelay } from '@shared/remote/relay'
+import {
+  decodeRelayBytes,
+  encodeRelayBytes,
+  type HostRelay,
+  type RelayDeviceAccount,
+} from '@shared/remote/relay'
 import {
   addressKind,
   bytes,
@@ -291,6 +299,13 @@ export interface RemoteServerOptions {
   daemon?(): WelcomeDaemon | null
   /** A device that was not paired was added, by any path. */
   joined?(device: PairedDevice, via: JoinedVia): void
+  /**
+   * Huli: the Kite Cloud accounts the owner lets use this computer now. A device of one, as the
+   * official relay names it, may be added without asking, as that guest's; a device added as a
+   * guest of one no longer listed is turned away. Guests paired on the LAN with a guest code
+   * (`lan-…`) are allowed while their device stays paired. Absent: no Kite Cloud guest.
+   */
+  guests?(): readonly DeviceGuest[]
   /** The relay regions, which devices that read them hear of; none without the relay. */
   regions?: ServerRegions
   /** The devices' notifications, which a host without its signing key has none of. */
@@ -377,10 +392,45 @@ export class RemoteServer {
     transport: Transport,
     via: 'direct' | 'relay' = 'direct',
     local: string | null = null,
+    account: RelayDeviceAccount | null = null,
   ): void {
     if (this.stopped) return transport.close()
     const bind = via === 'relay' ? null : local
-    this.connections.add(new DeviceConnection(transport, this, via === 'relay', bind))
+    const named = via === 'relay' ? account : null
+    this.connections.add(new DeviceConnection(transport, this, via === 'relay', bind, named))
+  }
+
+  /**
+   * Huli: the guest a Kite Cloud account is while the owner lets it use this computer, by the name
+   * the owner's list gives it; null for the host's own account and for one not let in.
+   */
+  cloudGuest(account: RelayDeviceAccount | null): DeviceGuest | null {
+    if (!account || isLanGuest(account.id) || account.id === this.account) return null
+    return this.options.guests?.().find((guest) => guest.id === account.id) ?? null
+  }
+
+  /** Huli: whether a device paired as `guest` may still use this computer. */
+  guestAllowed(guest: DeviceGuest): boolean {
+    if (isLanGuest(guest.id)) return true
+    return this.options.guests?.().some((g) => g.id === guest.id) === true
+  }
+
+  /**
+   * Huli: the owner stopped letting a guest use the computer: its devices are forgotten and their
+   * sessions closed at once. The devices that were removed.
+   */
+  async removeGuest(id: string): Promise<string[]> {
+    const devices = this.options.devices.list().filter((device) => device.guest?.id === id)
+    await Promise.all(devices.map((device) => this.removeDevice(device.id, 'owner')))
+    return devices.map((device) => device.id)
+  }
+
+  /** Huli: the guests let in changed: devices of one no longer listed go. */
+  guestsChanged(): void {
+    for (const device of this.options.devices.list()) {
+      if (device.guest && !this.guestAllowed(device.guest))
+        void this.removeDevice(device.id, 'owner')
+    }
   }
 
   /** Huli: direct connections stopped, so the previews on their addresses go too. */
@@ -565,6 +615,8 @@ export class RemoteServer {
     if (this.options.demo && !demoAllowsEvent(event.type)) return
     for (const session of this.sessions) {
       if (except !== undefined && session.device.id === except) continue
+      // Huli: nor does a guest's.
+      if (session.device.guest && !guestAllowsEvent(event.type)) continue
       if (deviceId === null || session.device.id === deviceId) session.adminEvent(event)
     }
   }
@@ -906,6 +958,8 @@ class DeviceConnection {
     readonly viaRelay: boolean,
     /** The address of this computer a direct connection came in on, or null. */
     readonly local: string | null = null,
+    /** Huli: the account the official relay named for a connection it joined, or null. */
+    readonly relayAccount: RelayDeviceAccount | null = null,
   ) {
     const { options } = server
     // A direct connection names the address of this computer it came in on, which tells the
@@ -1016,7 +1070,9 @@ class DeviceConnection {
       return publicKey ? 'refused' : null
     }
     const requests = options.discovery
-    if (!publicKey || !this.viaRelay || !requests?.on || this.state !== 'handshake') {
+    // Huli: a guest's device may ask whether or not the owner's own devices may.
+    const asking = requests?.on === true || this.server.cloudGuest(this.relayAccount) !== null
+    if (!publicKey || !this.viaRelay || !requests || !asking || this.state !== 'handshake') {
       return 'refused'
     }
     const claim = requests.claim()
@@ -1210,7 +1266,22 @@ class DeviceConnection {
     const known = this.device ?? this.removed
     const account = hello.account ?? null
     const hostAccount = this.server.account
-    if (account !== null && hostAccount !== null && account !== hostAccount) {
+    // Huli: who the device is, as only the host can tell: the guest the relay vouched for or the
+    // owner's guest code named while it joins, else the guest its key was paired as.
+    const guest = this.discovery
+      ? this.server.cloudGuest(this.relayAccount)
+      : this.pairing
+        ? this.pairing.code.guest
+        : (this.device?.guest ?? null)
+    if (!joining && this.device && !this.identityHolds(this.device)) {
+      this.server.options.log(
+        'info',
+        `Turned away device ${this.device.id}: not who it was paired as`,
+      )
+      return void this.close('other_account')
+    }
+    if (guest && hello.role === 'data') return this.failPairing('invalid')
+    if (!guest && account !== null && hostAccount !== null && account !== hostAccount) {
       // Neither a failed try at the code nor a request the owner hears of: the code stays open.
       if (this.device) this.server.options.devices.noteAccount(this.device.id, account)
       this.server.options.log(
@@ -1292,6 +1363,7 @@ class DeviceConnection {
     const port = await this.server.options.openAgentPort({
       id: device.id,
       name: device.name,
+      ...(device.guest ? { guest: { ...device.guest } } : {}),
       ...(hello.features?.includes(BROWSER_FEATURE) ? { browser: true as const } : {}),
       ...(hello.features?.includes(IMAGE_REFS_FEATURE) ? { imageRefs: true as const } : {}),
       // Huli: a phone from before lean threads named digests it could not draw.
@@ -1366,6 +1438,7 @@ class DeviceConnection {
       kind,
       platform,
       account: hello.account ?? null,
+      ...(code.guest ? { guest: code.guest } : {}),
     })
     if (!added || this.state !== 'confirming') return null
     options.pairing.added(code, added)
@@ -1416,12 +1489,15 @@ class DeviceConnection {
     this.state = 'confirming'
     const { name, model } = hello.device
     const { kind, platform } = hello.client
+    // Huli: the owner let the guest's account in by sharing the computer: nobody is asked.
+    const guest = this.server.cloudGuest(this.relayAccount)
     const outcome = await requests.ask(
       slot,
       { name, model, kind, platform, known: options.devices.withKey(publicKey) !== null },
       code,
       transcript,
       group,
+      guest?.name ?? null,
     )
     if (this.state !== 'confirming') return null
     if (!outcome.add) {
@@ -1438,6 +1514,7 @@ class DeviceConnection {
         kind,
         platform,
         account: hello.account ?? null,
+        ...(guest ? { guest } : {}),
       },
       'account',
     )
@@ -1445,6 +1522,19 @@ class DeviceConnection {
     requests.added(slot)
     this.discovery = null
     return added
+  }
+
+  /**
+   * Huli: whether a paired device is still who it was paired as: a guest still let in, and over the
+   * official relay, of the account it was paired under (the owner's for the owner's own devices).
+   */
+  private identityHolds(device: PairedDevice): boolean {
+    if (device.guest && !this.server.guestAllowed(device.guest)) return false
+    const named = this.relayAccount
+    if (!named) return true
+    if (device.guest) return named.id === device.guest.id
+    const host = this.server.account
+    return host === null || named.id === host
   }
 
   /** Closes the connection; a pairing one also spends one of its code's attempts. */
@@ -2165,7 +2255,8 @@ class DeviceSession {
         // A project's worktree setup is a command the host runs, so it needs the terminal's leave,
         // which devices have unless the parent turned it off.
         (method === 'projects.setWorktreeSettings' && !this.server.terminal) ||
-        this.demoRefuses(method, params))
+        this.demoRefuses(method, params) ||
+        this.guestRefuses(method))
     if (refused) {
       this.server.options.log(
         'warn',
@@ -2227,6 +2318,17 @@ class DeviceSession {
       return !demoAllowsRemote(method)
     }
     return !demoAllows(method, params, demo.project)
+  }
+
+  /**
+   * Huli: whether a guest's device is refused this request before it leaves: the owner's calls past
+   * the reads, and the agent host's methods that are the owner's alone. Which sessions it may name
+   * the agent host checks, which knows who started each.
+   */
+  private guestRefuses(method: string): boolean {
+    if (!this.device.guest) return false
+    if (isHostAdminMethod(method)) return !guestAllowsAdmin(method)
+    return guestRefusesMethod(method)
   }
 
   /**

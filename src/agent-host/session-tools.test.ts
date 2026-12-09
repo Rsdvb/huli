@@ -4136,3 +4136,65 @@ describe('get_session and send_message failure reason surfacing (#4623)', () => 
     expect(rollback).not.toHaveBeenCalled()
   })
 })
+
+describe('Huli: a guest’s sessions and the owner’s', () => {
+  function guestTools() {
+    const sessions = [
+      { ...session('owner-1', null), status: 'idle' as const },
+      { ...session('guest-1', null), status: 'idle' as const },
+      { ...session('guest-2', null), status: 'idle' as const },
+    ]
+    const guests: Record<string, string> = { 'guest-1': 'labmate', 'guest-2': 'labmate' }
+    const send = vi.fn<SessionToolsDeps['send']>(async () => ({ delivered: 'queued' }))
+    const deps = {
+      info: (id: string) => sessions.find((item) => item.id === id) ?? null,
+      list: () => sessions,
+      listAll: () => sessions,
+      guestOf: (id: string) => guests[id] ?? null,
+      lastReply: async () => null,
+      name: () => 'Agent',
+      send,
+    } as unknown as SessionToolsDeps
+    return { tools: new SessionTools(deps), send }
+  }
+  const listed = (result: CallToolResult): string =>
+    result.content.map((part) => ('text' in part ? part.text : '')).join('\n')
+
+  it('lists only the caller’s own side', async () => {
+    const t = guestTools()
+    const asGuest = listed(
+      await t.tools.call({ sessionId: 'guest-1', project: '/repo' }, 'list_sessions', {}),
+    )
+    expect(asGuest).toContain('guest-2')
+    expect(asGuest).not.toContain('owner-1')
+    const asOwner = listed(
+      await t.tools.call({ sessionId: 'owner-1', project: '/repo' }, 'list_sessions', {}),
+    )
+    expect(asOwner).not.toContain('guest-1')
+  })
+
+  it('reaches no session of the other side', async () => {
+    const t = guestTools()
+    for (const [from, to] of [
+      ['guest-1', 'owner-1'],
+      ['owner-1', 'guest-2'],
+    ] as const) {
+      const sent = await t.tools.call({ sessionId: from, project: '/repo' }, 'send_message', {
+        id: to,
+        text: 'hello',
+      })
+      expect(sent.isError).toBe(true)
+      const got = await t.tools.call({ sessionId: from, project: '/repo' }, 'get_session', {
+        id: to,
+      })
+      expect(got.isError).toBe(true)
+    }
+    expect(t.send).not.toHaveBeenCalled()
+    const own = await t.tools.call({ sessionId: 'guest-1', project: '/repo' }, 'send_message', {
+      id: 'guest-2',
+      text: 'hello',
+    })
+    expect(own.isError).not.toBe(true)
+    expect(t.send).toHaveBeenCalledTimes(1)
+  })
+})

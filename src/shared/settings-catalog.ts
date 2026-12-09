@@ -2919,6 +2919,15 @@ const ENTRIES = {
     part: 'host',
     kind: 'action',
   },
+  'remote.guests': {
+    section: 'remote',
+    row: 'guests',
+    group: 'remote.guests.group',
+    name: 'remote.guests.group',
+    keywords: 'remote.guests.keywords',
+    part: 'host',
+    kind: 'list',
+  },
   'remote.direct': {
     section: 'remote',
     row: 'direct',

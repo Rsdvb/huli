@@ -51,6 +51,15 @@ export interface PortHubDeps {
    * host's own requests on the device's port.
    */
   deviceRefuses?(method: string, params: unknown, id: number): boolean
+  /**
+   * Huli: what a port sees of the sessions (src/agent-host/guests.ts): whether a guest's device is
+   * refused a request, an event as a port gets it (null drops it), and an answer as it gets it.
+   */
+  guests?: {
+    refuses(device: PortDevice, method: string, params: unknown): boolean
+    viewEvent(event: HostEvent, device: PortDevice | null): HostEvent | null
+    viewResult(method: string, result: unknown, device: PortDevice | null): unknown
+  }
 }
 
 const METHODS: ReadonlySet<string> = new Set(HOST_METHODS)
@@ -322,9 +331,19 @@ export class PortHub {
 
   broadcast(event: HostEvent): void {
     let bytesOnly: HostEvent | null = null
+    const owners = this.ownersView(event)
     for (const [portId, channel] of this.ports) {
       if (!this.takesEvent(portId, event)) continue
-      const sent = this.readsImageRefs(portId) ? event : (bytesOnly ??= withoutImageRefs(event))
+      const viewed = this.viewFor(portId, event, owners)
+      if (!viewed) continue
+      const sent =
+        viewed !== owners
+          ? this.readsImageRefs(portId)
+            ? viewed
+            : withoutImageRefs(viewed)
+          : this.readsImageRefs(portId)
+            ? owners
+            : (bytesOnly ??= withoutImageRefs(owners))
       const pacer = this.pacers.get(portId)
       if (pacer) pacer.enqueue(sent)
       else channel.send({ type: 'event', event: sent })
@@ -342,21 +361,40 @@ export class PortHub {
    * Huli: `hashed` makes the event a device that reads stored images by hash gets, made once for
    * them all; windows get `event` as it is.
    */
-  send(portIds: Iterable<string>, event: HostEvent, hashed?: () => HostEvent): void {
+  send(portIds: Iterable<string>, original: HostEvent, hashed?: () => HostEvent): void {
     let bytesOnly: HostEvent | null = null
     let byHash: HostEvent | null = null
+    const event = this.ownersView(original)
+    if (!event) return
     for (const portId of portIds) {
       if (!this.takesEvent(portId, event)) continue
       const device = this.devices.get(portId)
+      // Huli: a guest's device gets only what is its own, as it sees it.
+      const guestView = device?.guest ? this.viewFor(portId, original, event) : event
+      if (!guestView) continue
       const sent = !this.readsImageRefs(portId)
-        ? (bytesOnly ??= withoutImageRefs(event))
+        ? guestView === event
+          ? (bytesOnly ??= withoutImageRefs(event))
+          : withoutImageRefs(guestView)
         : device && hashed
           ? (byHash ??= hashed())
-          : event
+          : guestView
       const pacer = this.pacers.get(portId)
       if (pacer) pacer.enqueue(sent)
       else this.ports.get(portId)?.send({ type: 'event', event: sent })
     }
+  }
+
+  /** Huli: the event as the owner's windows and devices see it. */
+  private ownersView(event: HostEvent): HostEvent {
+    return this.deps.guests?.viewEvent(event, null) ?? event
+  }
+
+  /** Huli: the event as a port sees it: `owners` for the owner's, a guest's own view, or null. */
+  private viewFor(portId: string, event: HostEvent, owners: HostEvent): HostEvent | null {
+    const device = this.devices.get(portId)
+    if (!device?.guest || !this.deps.guests) return owners
+    return this.deps.guests.viewEvent(event, device)
   }
 
   private takesEvent(portId: string, event: HostEvent): boolean {
@@ -475,7 +513,8 @@ export class PortHub {
     if (
       device &&
       (forbiddenToDevices(method, message.params) ||
-        this.deps.deviceRefuses?.(method, message.params, id) === true)
+        this.deps.deviceRefuses?.(method, message.params, id) === true ||
+        this.deps.guests?.refuses(device, method, message.params) === true)
     ) {
       this.deps.log('warn', `Device ${device.id} asked for ${method}, which devices may not call`)
       reply({
@@ -525,7 +564,11 @@ export class PortHub {
       return
     }
     if (settled.ok) {
-      answer({ type: 'response', id, result: settled.result })
+      const guests = this.deps.guests
+      const result = guests
+        ? guests.viewResult(method, settled.result, device ?? null)
+        : settled.result
+      answer({ type: 'response', id, result })
       return
     }
     const { error } = settled

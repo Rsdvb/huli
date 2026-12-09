@@ -6,7 +6,7 @@
 import type { SessionProgress } from '@shared/host-control'
 import { t } from '@shared/hosts-text'
 import { addLogSecret } from '@shared/log/process-log'
-import type { PairedDevice } from '@shared/remote/device'
+import { isLanGuest, type PairedDevice } from '@shared/remote/device'
 import type { DiscoveryRequestEvent } from '@shared/remote/discovery'
 import {
   DEFAULT_CHOICES,
@@ -47,6 +47,11 @@ export interface DeviceNotificationsOptions {
   token(): string | null
   /** Whether the device shows the session in front now. */
   showing(deviceId: string, sessionId: string): boolean
+  /**
+   * Huli: whether the device may hear of `subject` (a session's id, `routines:…` or `activity`);
+   * every subject when absent.
+   */
+  mayNotify?(deviceId: string, subject: string): boolean
   /** Whether the device is connected and in the foreground, as a browser's page in view. */
   foreground(deviceId: string): boolean
   /** Sends a message to the device's connected sessions, if it has any. */
@@ -302,7 +307,11 @@ export class DeviceNotifications {
       device: (id) => {
         const device = devices.get(id)
         const push = devices.push(id)
-        return device && push ? { publicKey: device.publicKey, push } : null
+        if (!device || !push) return null
+        const guest = device.guest && !isLanGuest(device.guest.id) ? device.guest.id : null
+        return guest
+          ? { publicKey: device.publicKey, push, guestAccount: guest }
+          : { publicKey: device.publicKey, push }
       },
       unregistered: (deviceId, token, value) => void this.unregistered(deviceId, token, value),
       shouldSend: (job) => this.notifier.isJobValid(job),
@@ -345,6 +354,8 @@ export class DeviceNotifications {
       },
       foreground: options.foreground,
       send: (job) => {
+        // Huli: a guest's device hears only of the sessions it started.
+        if (options.mayNotify && !options.mayNotify(job.deviceId, job.subject)) return
         const activity = devices.push(job.deviceId)?.target?.activity
         const spentToken =
           job.type === 'activity' && job.action === 'end'

@@ -31,7 +31,7 @@ import type { StoredProfile } from './provider-profiles'
 import type { ThemeCall, ThemeCallAnswer } from './theme-palette'
 import type { DeviceActivity, PairedVia } from './remote/activity'
 import type { DemoInit } from './remote/demo'
-import type { NewDevice, PairedDevice, PortDevice } from './remote/device'
+import type { DeviceGuest, NewDevice, PairedDevice, PortDevice } from './remote/device'
 import type {
   DiscoveredHosts,
   DiscoveryRequestEvent,
@@ -298,6 +298,8 @@ export type MainToHost =
   // The active Kettu account id for account-scoped state (such as artifact ownership/isolation),
   // null when signed out or when Kettu's services are off.
   | { type: 'host:account'; accountId: string | null }
+  // Huli: the owner stopped letting a guest use the computer: its sessions' running turns stop.
+  | { type: 'host:stop-guest'; guestId: string }
   // Records Kettu account ownership for an unowned local artifact once published to Kettu.
   | { type: 'host:artifact-claim-owner'; id: string; accountId: string }
   // The answer to a host:market-call.
@@ -619,6 +621,8 @@ export type HostToMain =
   | { type: 'host:badge'; count: number } // pending permission requests across sessions
   // What waits for the user, by session: the ids of the requests, new sites, apps and setups.
   | { type: 'host:waiting'; sessions: Record<string, string[]> }
+  // Huli: which sessions guests started, by session id, the guest's id; for the remote host.
+  | { type: 'host:guest-sessions'; sessions: Record<string, string> }
   // The top-level sessions at work, and those whose turn just ended, for the devices' Live
   // Activities; sent on change, at most about once a second.
   | { type: 'host:progress'; sessions: Record<string, SessionProgress> }
@@ -973,6 +977,10 @@ export type MainToRemoteHost =
        * Local mode: hosts turn away devices of another account, and hellos name it.
        */
       account?: string | null
+      /** Huli: the Kite Cloud accounts the owner lets use this computer, as remote-host:guests. */
+      guests?: DeviceGuest[]
+      /** Huli: which sessions guests started, as remote-host:guest-sessions. */
+      guestSessions?: Record<string, string>
       /**
        * The desktop app's client takes another computer as a host when a device asks, so
        * welcomes offer `remote.addReverseHost`. Absent, as under the daemon, they do not.
@@ -1168,7 +1176,12 @@ export type MainToRemoteHost =
   | { type: 'remote-host:rename-device'; id: string; name: string }
   // Opens a pairing code for the asker `codeId` names, voiding any code still open; its progress
   // comes back as remote-host:pairing under the same id.
-  | { type: 'remote-host:pair'; codeId: number }
+  | { type: 'remote-host:pair'; codeId: number; guest?: DeviceGuest }
+  // Huli: the Kite Cloud accounts the owner lets use this computer now; devices added as guests of
+  // one no longer listed go.
+  | { type: 'remote-host:guests'; guests: DeviceGuest[] }
+  // Huli: which sessions guests started, by session id, the guest's id; for their notifications.
+  | { type: 'remote-host:guest-sessions'; sessions: Record<string, string> }
   // The asker closed Add device, which voids its code.
   | { type: 'remote-host:pair-close'; codeId: number }
   // The asker's answer to a device whose secret checked out, with the name to add it under.

@@ -3266,6 +3266,18 @@ export class SessionManager {
     return this.live.has(sessionId) || this.records.has(sessionId)
   }
 
+  /**
+   * Huli: the session a session was started from: its parent, or the session whose agent started
+   * it through the session tools; null for one the user started.
+   */
+  starterOf(sessionId: string): string | null {
+    const record = this.live.get(sessionId)?.record ?? this.records.get(sessionId)
+    if (!record) return null
+    if (record.parentId) return record.parentId
+    const starter = record.startedBy
+    return starter && !starter.startsWith('plugin:') ? starter : null
+  }
+
   /** The titles of a project's sessions, which a fork's title is chosen to differ from. */
   private titlesIn(projectPath: string): Set<string> {
     const titles = new Set<string>()

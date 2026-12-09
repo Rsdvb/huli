@@ -7,7 +7,12 @@ import type { Server as NetServer } from 'node:net'
 import type { Duplex } from 'node:stream'
 import { parseRegionPayload, parseSignedRegionList } from '@shared/remote/relay-regions'
 import { decodeRelayBytes } from '@shared/remote/relay'
-import { ACCOUNT_DEVICES_PATH, ACCOUNT_REVOKE_PATH } from '@shared/huli-cloud'
+import {
+  ACCOUNT_DEVICES_PATH,
+  ACCOUNT_REVOKE_PATH,
+  COMPUTER_GUESTS_PATH,
+  COMPUTER_GUESTS_REMOVE_PATH,
+} from '@shared/huli-cloud'
 import { AccountDevicesApi } from './account'
 import { adminSocketPath, listenAdmin, runAdmin, type AdminContext } from './admin'
 import type { ApnsSender } from './apns'
@@ -105,6 +110,8 @@ export function makeServer(
         const computer = store.computer(id)
         return computer && { account: computer.account, family: computer.family }
       },
+      shared: (id, account) => store.sharedWith(id, account),
+      accountName: (account) => store.account(account)?.username ?? null,
     },
     demo: (account) => demo.has(store.account(account)?.username ?? ''),
     trustProxy: config.trustProxy,
@@ -118,6 +125,7 @@ export function makeServer(
     auth,
     online: (id) => relay.online(id),
     revoked: () => relay.checkGrants(),
+    unshared: () => relay.checkGrants(),
     now: options.now ?? Date.now,
     secure,
     log,
@@ -198,6 +206,12 @@ export function makeServer(
         return devices.list(request, response)
       case `POST ${ACCOUNT_REVOKE_PATH}`:
         return await devices.revoke(request, response)
+      case `GET ${COMPUTER_GUESTS_PATH}`:
+        return devices.guests(request, response, url)
+      case `POST ${COMPUTER_GUESTS_PATH}`:
+        return await devices.addGuest(request, response)
+      case `POST ${COMPUTER_GUESTS_REMOVE_PATH}`:
+        return await devices.removeGuest(request, response)
       case 'GET /device':
         return auth.devicePage(request, response)
       case 'POST /device':

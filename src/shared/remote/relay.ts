@@ -119,10 +119,31 @@ export function relayRefusal(code: number): RelayRefusal | null {
 export type RelayToHost =
   | { type: 'challenge'; nonce: string }
   | { type: 'ready' }
-  | { type: 'incoming'; token: string }
+  /**
+   * Huli: Kite Cloud's relay also names the account the device's token is (its id and username),
+   * which the host trusts from its official relay alone.
+   */
+  | { type: 'incoming'; token: string; account?: RelayDeviceAccount }
   | { type: 'replaced' }
   /** The region is being emptied: the host signs in elsewhere and leaves it. Only once `ready`. */
   | { type: 'drain' }
+
+/** Huli: the account a device that reached a host through the relay signed in to. */
+export interface RelayDeviceAccount {
+  id: string
+  name: string
+}
+
+const ACCOUNT_ID = /^[A-Za-z0-9_-]{1,64}$/
+const ACCOUNT_NAME = /^[a-z0-9][a-z0-9._-]{1,31}$/
+
+function parseDeviceAccount(value: unknown): RelayDeviceAccount | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { id, name } = value as Record<string, unknown>
+  if (typeof id !== 'string' || !ACCOUNT_ID.test(id)) return null
+  if (typeof name !== 'string' || !ACCOUNT_NAME.test(name)) return null
+  return { id, name }
+}
 
 /** What a host sends on its control socket. */
 export type HostToRelay =
@@ -154,6 +175,8 @@ export interface RelayListedHost extends RelayHostProfile {
    * knows it; absent from older relays or hosts signed in without one.
    */
   clientId?: string
+  /** Huli: another account's computer shared with the asker, by that account's username. */
+  sharedBy?: string
 }
 
 /** The feature of a relay that takes hosts' profiles and lists them on `GET /v1/hosts`. */
@@ -488,12 +511,17 @@ export function parseRelayHosts(value: unknown): RelayListedHost[] | null {
   const listed: RelayListedHost[] = []
   for (const entry of hosts) {
     const profile = parseProfile(entry)
-    const { id, clientId } = entry as { id?: unknown; clientId?: unknown }
+    const { id, clientId, sharedBy } = entry as {
+      id?: unknown
+      clientId?: unknown
+      sharedBy?: unknown
+    }
     if (!profile || typeof id !== 'string' || !RELAY_HOST_ID.test(id)) return null
     listed.push({
       id,
       ...profile,
       ...(typeof clientId === 'string' && TOKEN_FAMILY_ID.test(clientId) ? { clientId } : {}),
+      ...(typeof sharedBy === 'string' && ACCOUNT_NAME.test(sharedBy) ? { sharedBy } : {}),
     })
   }
   return listed
@@ -524,8 +552,14 @@ export function parseRelayToHost(text: unknown): RelayToHost | null {
   switch (message.type) {
     case 'challenge':
       return isRelayToken(message.nonce) ? { type: 'challenge', nonce: message.nonce } : null
-    case 'incoming':
-      return isRelayToken(message.token) ? { type: 'incoming', token: message.token } : null
+    case 'incoming': {
+      if (!isRelayToken(message.token)) return null
+      // An account that does not read is left out, as a relay that names none.
+      const account = parseDeviceAccount(message.account)
+      return account
+        ? { type: 'incoming', token: message.token, account }
+        : { type: 'incoming', token: message.token }
+    }
     case 'ready':
     case 'replaced':
     case 'drain':

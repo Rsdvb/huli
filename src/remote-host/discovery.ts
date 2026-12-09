@@ -41,6 +41,8 @@ interface Request extends DiscoverySlot {
   confirmed: boolean
   timer: ReturnType<typeof setTimeout> | null
   settle: ((outcome: DiscoveryOutcome) => void) | null
+  /** Huli: a guest's request, which the owner said yes to by sharing the computer: never asked. */
+  silent?: boolean
 }
 
 export interface DiscoveryOptions {
@@ -100,17 +102,26 @@ export class DiscoveryRequests {
     return request
   }
 
-  /** Asks the owner about the device; settles once both sides said yes, or the request ended. */
+  /**
+   * Asks the owner about the device; settles once both sides said yes, or the request ended. Huli:
+   * `guestName` is a guest's request, which the owner already allowed by sharing the computer with
+   * its account: nobody is asked, and it is added once the device's user says the codes match.
+   */
   ask(
     slot: DiscoverySlot,
     device: PairingDevice,
     code: string,
     transcript: PairTranscript,
     group: PairGroup | null = null,
+    guestName: string | null = null,
   ): Promise<DiscoveryOutcome> {
     const request = this.request
     if (request !== slot || request.requestId !== null) {
       return Promise.resolve({ add: false, reason: 'stopped' })
+    }
+    if (guestName !== null) {
+      request.silent = true
+      request.owner = { name: device.name, by: null }
     }
     request.requestId = this.nextRequest++
     const startedAt = this.now()
@@ -122,7 +133,7 @@ export class DiscoveryRequests {
     request.asked = { device, code, startedAt, expiresAt, transcript, group }
     return new Promise((resolve) => {
       request.settle = resolve
-      this.options.send(this.event(request))
+      if (!request.silent) this.options.send(this.event(request))
     })
   }
 
@@ -147,7 +158,7 @@ export class DiscoveryRequests {
     const request = this.request
     if (request !== slot || !request.timer || request.confirmed) return
     request.confirmed = true
-    if (!request.owner) this.options.send(this.event(request))
+    if (!request.owner && !request.silent) this.options.send(this.event(request))
     this.decide(request)
   }
 
@@ -206,7 +217,7 @@ export class DiscoveryRequests {
     if (request.timer) clearTimeout(request.timer)
     request.timer = null
     this.request = null
-    if (request.requestId === null) return
+    if (request.requestId === null || request.silent) return
     const answeredOn = by ?? (reason === 'added' ? request.owner?.by : null)
     this.options.send({
       requestId: request.requestId,

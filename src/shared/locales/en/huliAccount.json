@@ -18,7 +18,8 @@
     "lastSeen": "Last online {{when}}",
     "thisOne": "This computer",
     "unnamed": "Unnamed computer",
-    "keywords": "computers hosts relay registry last seen online"
+    "keywords": "computers hosts relay registry last seen online",
+    "sharedBy": "Shared by {{owner}}"
   },
   "devices": {
     "name": "Signed-in devices",

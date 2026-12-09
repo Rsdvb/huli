@@ -6,7 +6,9 @@
 //
 // Each account's pushes stay its own: an APNs target (a phone's or a Live Activity's token) belongs
 // to the first account whose computer pushed to it and Apple took it, and another account's pushes
-// to it are refused; the limits are per computer, per account and per address.
+// to it are refused; the limits are per computer, per account and per address. Huli: a computer
+// shared with another account pushes to that guest's devices as the guest's, when the request
+// names the guest and the computer is shared with it now.
 //
 // The APNs payloads below are Huli's own contract with its iOS app:
 //   alert:        aps.alert (a placeholder the Notification Service Extension replaces after it
@@ -56,7 +58,10 @@ const PLACEHOLDER = { title: '纸鸢', body: '有新动态' }
 export interface PushGatewayOptions {
   auth: Auth
   /** The computer registry the relay keeps, and which account each push target is. */
-  store: Pick<Store, 'computer' | 'computers' | 'pushAccount' | 'bindPush' | 'dropPush'>
+  store: Pick<
+    Store,
+    'computer' | 'computers' | 'pushAccount' | 'bindPush' | 'dropPush' | 'sharedWith'
+  >
   origin: string
   trustProxy: boolean
   /** Null while no APNs key is set up: every push answers `apns`. */
@@ -207,8 +212,13 @@ export class PushGateway {
     if (this.replayed(signatureHeader as string)) return this.refuse(response, 'unauthorized')
     // Another account's phone is not this computer's to reach, whatever token it was given.
     const target = `${parsed.environment}:${parsed.token}`
+    // Huli: a guest's device is reached as the guest's, from a computer shared with it alone.
+    const account = parsed.account ?? family.account
+    if (account !== family.account && (!owner || !store.sharedWith(id, account))) {
+      return this.refuse(response, 'unauthorized')
+    }
     const bound = store.pushAccount(target)
-    if (bound !== null && bound !== family.account) {
+    if (bound !== null && bound !== account) {
       this.log("huli-cloud: a push to another account's device was refused")
       return this.refuse(response, 'unauthorized')
     }
@@ -220,7 +230,7 @@ export class PushGateway {
     const message = apnsMessage(parsed, apns.topic, this.now())
     const result = await apns.send(message)
     if (result.ok) {
-      store.bindPush(target, family.account)
+      store.bindPush(target, account)
       return sendJson(response, this.options.origin.startsWith('https:'), 200, {})
     }
     // Which kind and server, never the token: a refused alert and a refused Live Activity mean
@@ -229,7 +239,7 @@ export class PushGateway {
       `huli-cloud: APNs refused a push: ${result.status} ${result.reason} ` +
         `(${message.headers['apns-push-type']}, ${parsed.environment})`,
     )
-    if (result.gone) store.dropPush(target, family.account)
+    if (result.gone) store.dropPush(target, account)
     this.refuse(response, result.gone ? 'unregistered' : 'apns', result.reason)
   }
 }

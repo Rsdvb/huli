@@ -11,6 +11,7 @@ import {
   isDeviceField,
   isDeviceModel,
   isDeviceName,
+  parseDeviceGuest,
   type NewDevice,
   type PairedDevice,
 } from '@shared/remote/device'
@@ -68,6 +69,7 @@ function parseDevice(value: unknown): StoredDevice | null {
     version,
     push,
     account,
+    guest,
   } = value as Record<string, unknown>
   if (typeof id !== 'string' || publicKeyBytes(publicKey) === null) return null
   if (!isDeviceName(name) || !isDeviceField(kind) || !isDeviceField(platform)) return null
@@ -78,6 +80,9 @@ function parseDevice(value: unknown): StoredDevice | null {
   // Devices kept before accounts were noted have none until their next hello.
   const accountId = account ?? null
   if (accountId !== null && !isAccountId(accountId)) return null
+  // A guest that does not read drops the device: it must never come back as the owner's.
+  const guestOf = guest === undefined ? null : parseDeviceGuest(guest)
+  if (guest !== undefined && !guestOf) return null
   // Notifications that do not read are dropped, not the device: it sets them again.
   const notifications = push === undefined ? null : parseDevicePush(push)
   return {
@@ -92,6 +97,7 @@ function parseDevice(value: unknown): StoredDevice | null {
     // Absent from files written before versions were kept; one that does not read is dropped alone.
     ...(isDeviceField(version) ? { version } : {}),
     account: accountId,
+    ...(guestOf ? { guest: guestOf } : {}),
     ...(notifications ? { push: notifications } : {}),
   }
 }
@@ -203,6 +209,8 @@ export class DeviceStore {
     if (!isDeviceModel(device.model)) return null
     const account = device.account ?? null
     if (account !== null && !isAccountId(account)) return null
+    const guest = device.guest === undefined ? null : parseDeviceGuest(device.guest)
+    if (device.guest !== undefined && !guest) return null
     const id = await deviceId(key)
     if (!this.byId.has(id) && this.byId.size >= MAX_DEVICES) return null
     const added: PairedDevice = {
@@ -215,6 +223,7 @@ export class DeviceStore {
       addedAt: this.now(),
       lastConnectedAt: null,
       account,
+      ...(guest ? { guest } : {}),
     }
     this.put(added)
     // Paired again, it starts over and sets its notifications anew.

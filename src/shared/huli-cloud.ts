@@ -38,6 +38,13 @@ export const ACCOUNT_DEVICES_PATH = '/api/v1/account/devices'
 export const ACCOUNT_REVOKE_PATH = '/api/v1/account/devices/revoke'
 /** The account's web page: its signed-in devices and computers, and how its password is reset. */
 export const ACCOUNT_PAGE_PATH = '/account/devices/'
+/**
+ * The accounts a computer of the account is shared with: GET with `?computer=<id>` lists them,
+ * POST `computer` and `username` adds one, POST to `/remove` with `computer` and `account` takes
+ * one off. Bearer access tokens of the computer's own account only.
+ */
+export const COMPUTER_GUESTS_PATH = '/api/v1/account/computers/guests'
+export const COMPUTER_GUESTS_REMOVE_PATH = '/api/v1/account/computers/guests/remove'
 
 export type DeviceKind = 'desktop' | 'daemon' | 'web' | 'mobile' | 'other'
 
@@ -77,6 +84,19 @@ export interface AccountComputer {
   pairable: boolean
   /** Registered by the sign-in that asked: the asking computer itself. */
   current: boolean
+  /**
+   * Huli: another account's computer shared with this account, by that account's username; absent
+   * for the account's own.
+   */
+  sharedBy?: string
+}
+
+/** An account a computer is shared with, as its owner lists it. */
+export interface ComputerGuestEntry {
+  /** The account's id, which the relay names the account's devices by. */
+  id: string
+  username: string
+  createdAt: number
 }
 
 export interface AccountDevices {
@@ -168,6 +188,10 @@ function parseComputer(value: unknown): AccountComputer | null {
   for (const flag of ['online', 'pairable', 'current'] as const) {
     if (typeof entry[flag] !== 'boolean') return null
   }
+  const sharedBy = entry.sharedBy
+  if (sharedBy !== undefined && (typeof sharedBy !== 'string' || !USERNAME.test(sharedBy))) {
+    return null
+  }
   return {
     id: entry.id,
     name,
@@ -180,7 +204,31 @@ function parseComputer(value: unknown): AccountComputer | null {
     online: entry.online as boolean,
     pairable: entry.pairable as boolean,
     current: entry.current as boolean,
+    ...(typeof sharedBy === 'string' ? { sharedBy } : {}),
   }
+}
+
+/** A Huli Cloud username: 2 to 32 lowercase letters, digits, `.`, `_` or `-`. */
+const USERNAME = /^[a-z0-9][a-z0-9._-]{1,31}$/
+
+/** Whether `text` is a username as Huli Cloud makes them, for checking one typed in. */
+export function isCloudUsername(text: unknown): text is string {
+  return typeof text === 'string' && USERNAME.test(text)
+}
+
+function parseGuest(value: unknown): ComputerGuestEntry | null {
+  const entry = record(value)
+  if (!entry || typeof entry.id !== 'string' || !ID.test(entry.id)) return null
+  if (!isCloudUsername(entry.username) || !isTime(entry.createdAt)) return null
+  return { id: entry.id, username: entry.username, createdAt: entry.createdAt }
+}
+
+/** What COMPUTER_GUESTS_PATH listed; null when it is not what the service lists. */
+export function parseComputerGuests(value: unknown): ComputerGuestEntry[] | null {
+  const list = record(value)?.guests
+  if (!Array.isArray(list) || list.length > MAX_LISTED_HOSTS) return null
+  const guests = list.map(parseGuest)
+  return guests.includes(null) ? null : (guests as ComputerGuestEntry[])
 }
 
 /** What ACCOUNT_DEVICES_PATH answered; null when any of it is not what the service lists. */
@@ -223,6 +271,40 @@ export class HuliCloudApi {
     const revoked = record(body)?.revoked
     if (!isTime(revoked)) throw unexpected(ACCOUNT_REVOKE_PATH)
     return revoked
+  }
+
+  /** The accounts the computer `computer` (a relay host id) is shared with. */
+  async guests(accessToken: string, computer: string): Promise<ComputerGuestEntry[]> {
+    const path = `${COMPUTER_GUESTS_PATH}?${new URLSearchParams({ computer })}`
+    const parsed = parseComputerGuests(await this.request(path, { method: 'GET' }, accessToken))
+    if (!parsed) throw unexpected(COMPUTER_GUESTS_PATH)
+    return parsed
+  }
+
+  /** Shares the computer with the account named `username`; that account as listed. */
+  async addGuest(
+    accessToken: string,
+    computer: string,
+    username: string,
+  ): Promise<ComputerGuestEntry> {
+    const body = await this.request(
+      COMPUTER_GUESTS_PATH,
+      { method: 'POST', body: new URLSearchParams({ computer, username }) },
+      accessToken,
+    )
+    const guest = parseGuest(record(body)?.guest)
+    if (!guest) throw unexpected(COMPUTER_GUESTS_PATH)
+    return guest
+  }
+
+  /** Stops sharing the computer with the account `account` (its id); whether it was shared. */
+  async removeGuest(accessToken: string, computer: string, account: string): Promise<boolean> {
+    const body = await this.request(
+      COMPUTER_GUESTS_REMOVE_PATH,
+      { method: 'POST', body: new URLSearchParams({ computer, account }) },
+      accessToken,
+    )
+    return record(body)?.removed === true
   }
 
   private async request(path: string, init: RequestInit, token: string): Promise<unknown> {

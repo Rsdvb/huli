@@ -47,6 +47,8 @@ export const MAX_PUSH_TARGETS = 512
 const PUSH_TARGET_MS = 90 * 24 * 60 * 60 * 1000
 /** A push target's last use is written down at most this often. */
 const PUSH_WRITE_MS = 24 * 60 * 60 * 1000
+/** Accounts one computer may be shared with. */
+export const MAX_GUESTS = 32
 /** The owner's name as the single-account file becomes v2. */
 export const OWNER_USERNAME = 'owner'
 
@@ -173,6 +175,33 @@ interface PushTarget {
   usedAt: number
 }
 
+/**
+ * A computer its account lets another account use: that account's devices may reach it on the
+ * relay and see it in their computer list. It holds while both accounts are there and the computer
+ * is still registered to the account that shared it; the computer itself decides, by the account the
+ * relay names, what such a device sees there (cloud/README.md, Computers shared with guests).
+ */
+export interface Share {
+  /** The computer's relay host id. */
+  computer: string
+  /** The account the computer is registered to, which shared it. */
+  owner: string
+  /** The account it is shared with. */
+  guest: string
+  createdAt: number
+}
+
+/** A guest of a computer as its owner's clients list it. */
+export interface ComputerGuest {
+  id: string
+  username: string
+  createdAt: number
+}
+
+export type ShareResult =
+  | { ok: true; guest: ComputerGuest }
+  | { ok: false; reason: 'computer' | 'account' | 'self' | 'full' }
+
 interface State {
   v: 2
   accounts: Account[]
@@ -181,6 +210,8 @@ interface State {
   computers: Computer[]
   invites: Invite[]
   push: PushTarget[]
+  /** Absent from files written before computers could be shared. */
+  shares?: Share[]
 }
 
 /** The single-account file before v2, as far as it is read. */
@@ -271,6 +302,7 @@ export class Store {
           computers: [],
           invites: [],
           push: [],
+          shares: [],
         }
       }
       throw error
@@ -319,6 +351,9 @@ export class Store {
     )
     this.state.push = this.state.push.filter(
       (target) => accounts.has(target.account) && target.usedAt > now - PUSH_TARGET_MS,
+    )
+    this.state.shares = this.shareList().filter(
+      (share) => accounts.has(share.owner) && accounts.has(share.guest),
     )
     const temp = `${this.file}.${process.pid}.tmp`
     writeFileSync(temp, JSON.stringify(this.state, null, 2), { mode: 0o600 })
@@ -802,6 +837,93 @@ export class Store {
     return true
   }
 
+  // ---- Computers shared with other accounts ----------------------------------------------------
+
+  private shareList(): Share[] {
+    return Array.isArray(this.state.shares) ? this.state.shares : []
+  }
+
+  /** Whether `account` registered the computer under a sign-in still live. */
+  private ownsComputer(id: string, account: string): boolean {
+    return this.computer(id)?.account === account
+  }
+
+  /** The guests of a computer of `owner`, the first added first; none for another's computer. */
+  computerGuests(id: string, owner: string): ComputerGuest[] {
+    if (!this.ownsComputer(id, owner)) return []
+    return this.shareList()
+      .filter((share) => share.computer === id && share.owner === owner)
+      .sort((a, b) => a.createdAt - b.createdAt)
+      .flatMap((share) => {
+        const guest = this.account(share.guest)
+        return guest ? [{ id: guest.id, username: guest.username, createdAt: share.createdAt }] : []
+      })
+  }
+
+  /**
+   * Lets the account named `username` use a computer `owner` registered. Only an account by its
+   * exact username, never by an address or left empty, and never the owner's own.
+   */
+  shareComputer(id: string, owner: string, username: string): ShareResult {
+    if (!this.ownsComputer(id, owner)) return { ok: false, reason: 'computer' }
+    const name = normalizeUsername(username)
+    const guest = name ? this.state.accounts.find((a) => a.username === name) : undefined
+    if (!guest || !this.activeAccount(guest.id)) return { ok: false, reason: 'account' }
+    if (guest.id === owner) return { ok: false, reason: 'self' }
+    const list = this.shareList()
+    const kept = list.find((s) => s.computer === id && s.owner === owner && s.guest === guest.id)
+    if (kept) {
+      return {
+        ok: true,
+        guest: { id: guest.id, username: guest.username, createdAt: kept.createdAt },
+      }
+    }
+    if (list.filter((s) => s.computer === id && s.owner === owner).length >= MAX_GUESTS) {
+      return { ok: false, reason: 'full' }
+    }
+    // A computer that changed hands keeps none of its former account's guests.
+    const share: Share = { computer: id, owner, guest: guest.id, createdAt: this.now() }
+    this.state.shares = [...list.filter((s) => s.computer !== id || s.owner === owner), share]
+    this.write()
+    return {
+      ok: true,
+      guest: { id: guest.id, username: guest.username, createdAt: share.createdAt },
+    }
+  }
+
+  /** Stops letting `guest` use the computer; false when it could not. */
+  unshareComputer(id: string, owner: string, guest: string): boolean {
+    const list = this.shareList()
+    const next = list.filter((s) => !(s.computer === id && s.owner === owner && s.guest === guest))
+    if (next.length === list.length) return false
+    this.state.shares = next
+    this.write()
+    return true
+  }
+
+  /**
+   * Whether `guest`'s devices may reach the computer: it is shared with that active account by the
+   * account it is registered to now, under a sign-in still live.
+   */
+  sharedWith(id: string, guest: string): boolean {
+    const computer = this.computer(id)
+    if (!computer || !this.activeAccount(guest)) return false
+    return this.shareList().some(
+      (s) => s.computer === id && s.owner === computer.account && s.guest === guest,
+    )
+  }
+
+  /** The computers shared with `guest` now, each with the username of the account sharing it. */
+  sharedComputers(guest: string): { computer: Computer; ownerName: string }[] {
+    if (!this.activeAccount(guest)) return []
+    return this.shareList().flatMap((share) => {
+      if (share.guest !== guest) return []
+      const computer = this.computer(share.computer)
+      const owner = computer && computer.account === share.owner && this.account(share.owner)
+      return owner ? [{ computer, ownerName: owner.username }] : []
+    })
+  }
+
   // ---- Push targets -----------------------------------------------------------------------------
 
   /** The account an APNs target belongs to; null for one no account pushed to yet. */
@@ -889,5 +1011,6 @@ function migrate(old: StateV1, now: number): State {
     computers: old.computers ?? [],
     invites: [],
     push: [],
+    shares: [],
   }
 }

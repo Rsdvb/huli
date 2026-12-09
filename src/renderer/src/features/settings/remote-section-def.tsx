@@ -7,6 +7,7 @@ import { useRemoteDataServicesStore } from '@renderer/stores/remote-data-service
 import { openSettingsItem } from '@renderer/stores/view'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { DevicePage } from './remote-device'
+import { GuestsPanel } from './remote-guests'
 import { DirectPortField, FoundAddresses, OwnAddresses } from './remote-direct'
 import {
   ActiveUserForwardsRow,
@@ -126,9 +127,25 @@ export function useRemoteSection(): SectionDef {
         ]
       : []),
   ]
+  // Huli: who else may use this computer, managed here on the computer alone.
+  const guestRows: RowDef[] = readOnly
+    ? []
+    : [
+        {
+          id: 'guests',
+          setting: 'remote.guests',
+          group: group('guests', t('remote.guests.group')),
+          layout: 'custom',
+          render: () => <GuestsPanel enabled={enabled} />,
+        },
+      ]
   // Off, the devices are still listed to rename and remove; only adding one waits.
   if (!enabled)
-    return { ...base, rows: devices.length > 0 ? [switchRow, ...deviceRows] : [switchRow] }
+    return {
+      ...base,
+      rows:
+        devices.length > 0 ? [switchRow, ...deviceRows, ...guestRows] : [switchRow, ...guestRows],
+    }
   const direct = group('direct', t('remote.direct.group'))
   // The card draws its rows itself, since the choice decides which rows follow it.
   const relayGroup = group('relay', t('remote.relay.group'), {
@@ -164,6 +181,7 @@ export function useRemoteSection(): SectionDef {
         ]
       : []),
     ...deviceRows,
+    ...guestRows,
     {
       id: 'relay',
       setting: 'remote.relay',

@@ -18,7 +18,8 @@
     "lastSeen": "最近在线 {{when}}",
     "thisOne": "这台电脑",
     "unnamed": "未命名的电脑",
-    "keywords": "电脑 主机 中转 登记 最近在线"
+    "keywords": "电脑 主机 中转 登记 最近在线",
+    "sharedBy": "共享自 {{owner}}"
   },
   "devices": {
     "name": "已登录的设备",

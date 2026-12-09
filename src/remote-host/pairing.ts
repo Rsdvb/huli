@@ -1,7 +1,7 @@
 // The pairing code: one at a time, made for whoever opened Add device, valid for five minutes and
 // one device. A handshake that fails as Noise IK is tried with its secret; five failures void it.
 
-import type { PairedDevice } from '@shared/remote/device'
+import type { DeviceGuest, PairedDevice } from '@shared/remote/device'
 import {
   PAIRING_ATTEMPTS,
   PAIRING_SECRET_BYTES,
@@ -29,6 +29,8 @@ type CodeState = 'open' | 'claimed' | 'asking'
 export interface PairingCode {
   readonly codeId: number
   readonly secret: Uint8Array
+  /** Huli: the guest the device is paired as, which the owner named opening the code. */
+  readonly guest: DeviceGuest | null
 }
 
 interface Code extends PairingCode {
@@ -59,13 +61,17 @@ export class PairingCodes {
     this.now = options.now ?? Date.now
   }
 
-  /** A new code for the asker `codeId`; the code still open, if any, is void. */
-  open(codeId: number): void {
+  /**
+   * A new code for the asker `codeId`; the code still open, if any, is void. Huli: with `guest`,
+   * the device it pairs is that guest's.
+   */
+  open(codeId: number, guest: DeviceGuest | null = null): void {
     if (this.code) this.end(this.code, 'replaced')
     const ttl = this.options.ttlMs ?? PAIRING_TTL_MS
     const code: Code = {
       codeId,
       secret: crypto.getRandomValues(new Uint8Array(PAIRING_SECRET_BYTES)),
+      guest,
       expiresAt: this.now() + ttl,
       attempts: 0,
       state: 'open',

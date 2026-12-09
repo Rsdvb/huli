@@ -4271,6 +4271,7 @@ export class HostClient {
           platform: entry.platform as DiscoveredHost['platform'],
           ...(entry.clientId ? { clientId: entry.clientId } : {}),
           ...(target.own ? { ownRelay: target.url } : {}),
+          ...(entry.sharedBy && !target.own ? { sharedBy: entry.sharedBy } : {}),
           relays: [target],
         })
       }
@@ -4358,14 +4359,17 @@ export class HostClient {
     if (listed.state !== 'ok') return listed
     return {
       state: 'ok',
-      hosts: listed.hosts.map(({ relayId, publicKey, name, platform, clientId, ownRelay }) => ({
-        relayId,
-        publicKey,
-        name,
-        platform,
-        ...(clientId ? { clientId } : {}),
-        ...(ownRelay ? { ownRelay } : {}),
-      })),
+      hosts: listed.hosts.map(
+        ({ relayId, publicKey, name, platform, clientId, ownRelay, sharedBy }) => ({
+          relayId,
+          publicKey,
+          name,
+          platform,
+          ...(clientId ? { clientId } : {}),
+          ...(ownRelay ? { ownRelay } : {}),
+          ...(sharedBy ? { sharedBy } : {}),
+        }),
+      ),
     }
   }
 

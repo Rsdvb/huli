@@ -3500,7 +3500,8 @@
           "unreachable": "Could not reach it",
           "other": "It could not be reached through the relay"
         }
-      }
+      },
+      "sharedBy": "Shared by {{owner}}"
     },
     "load": {
       "group": "Load",
@@ -4112,6 +4113,46 @@
     "joined": {
       "toast": "{{name}} joined {{host}}",
       "remove": "Remove"
+    },
+    "guests": {
+      "group": "Let other accounts use this computer",
+      "keywords": "guest share lab other account",
+      "description": "Lab members can reach this computer from their own Kite to fix things. They use your agents, files and terminals here, but see only the sessions they start and cannot change this computer's settings, accounts or pairing.",
+      "username": "Kite Cloud username",
+      "add": "Add",
+      "addLan": "Add a LAN guest…",
+      "lanTitle": "Add a LAN guest",
+      "lanDescription": "No Kite Cloud account needed: name the guest, then have them scan the code with their own Kite on the same network.",
+      "lanName": "Guest's name",
+      "lanPlaceholder": "For example: Alex",
+      "next": "Make a pairing code",
+      "pairTitle": "Add guest {{name}}",
+      "pairDescription": "Have {{name}} scan this code with their own Kite. Once paired they are a guest of this computer and see only the sessions they start.",
+      "none": "Nobody else can use this computer yet.",
+      "loading": "Loading…",
+      "cloud": "Kite Cloud",
+      "lan": "LAN",
+      "devices_one": "{{count}} device",
+      "devices_other": "{{count}} devices",
+      "noDevices": "No device connected yet",
+      "remove": "Remove",
+      "removeTitle": "Stop letting {{name}} use this computer?",
+      "removeBody": "{{name}}'s devices are disconnected at once and their running turns stop. The sessions they started stay, for you to see and delete.",
+      "removeConfirm": "Remove",
+      "removed": "Removed {{name}}",
+      "added": "{{name}} may use this computer now",
+      "errors": {
+        "no_account": "There is no such Kite Cloud account.",
+        "own_account": "That is your own account.",
+        "too_many": "This computer has too many guests."
+      },
+      "cloudState": {
+        "signed_out": "Sign in to Kite Cloud to add accounts; LAN guests work without it.",
+        "unavailable": "Kite Cloud cannot be reached now; this computer's list applies.",
+        "no_relay": "This computer is not on Kite Cloud yet: turn on remote access and the Kite relay, then try again."
+      },
+      "sessions_one": "{{count}} session",
+      "sessions_other": "{{count}} sessions"
     }
   },
   "usage": {

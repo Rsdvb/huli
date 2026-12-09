@@ -358,6 +358,17 @@ export const SessionRow = memo(function SessionRow(props: {
               </Text>
             </View>
           ) : null}
+          {/* Huli: a guest of the computer started it, as the desktop's sidebar marks it. */}
+          {s.guest ? (
+            <View style={styles.mark} accessibilityLabel={`访客 ${s.guest.name}`}>
+              <Text
+                style={[typeScale.footnote, styles.markName, { color: c.textTertiary }]}
+                numberOfLines={1}
+              >
+                访客 {s.guest.name}
+              </Text>
+            </View>
+          ) : null}
           {/* Huli: its column on the user's task board, quiet beside what Kite marks itself. */}
           {board ? (
             <View style={styles.mark} accessibilityLabel={`看板：${BOARD_LABEL[board]}`}>

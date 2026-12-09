@@ -1,4 +1,5 @@
 import type { KettuBuiltinGroup } from './kettu-builtin'
+import type { DeviceGuest } from './remote/device'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
   McpTerminalBackup,
@@ -1611,6 +1612,9 @@ export interface SessionSummary {
   sandboxUnknown?: boolean
   /** 会话选用的第三方模型服务商；为 null 或缺省表示走默认透传或官方登录。 */
   provider?: SessionProviderView | null
+  // Huli: the guest of the computer who started it, or the session it came from; absent for the
+  // owner's.
+  guest?: DeviceGuest
   pinnedAt: number | null // when the user pinned it; a top-level session only
   archivedAt: number | null // when the user archived it; off the sidebar while set
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
