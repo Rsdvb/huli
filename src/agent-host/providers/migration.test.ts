@@ -3,6 +3,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
 import type { ModelProvider } from '@shared/providers'
+import { loadBundledProviderManifest } from './manifest'
 import { migrateLegacyAgentApiKeys } from './migration'
 import type { ImportProviderPayload, ProviderLibraryPort } from './port'
 
@@ -233,5 +234,59 @@ describe('旧版按智能体 API Key 平滑迁移', () => {
       key: 'sk-openai-123',
       authKind: 'bearer',
     })
+  })
+
+  // Huli: what Kite's old key dialog wrote (`writeClaudeKey`), with its Doubao Ark Coding Plan
+  // preset, moves into the library under the bundled Ark Coding Plan preset.
+  it('moves a key Kite’s old dialog wrote, with its address and model', async () => {
+    const root = await makeTempDir()
+    const dir = path.join(root, 'claude-ark')
+    await mkdir(dir, { recursive: true })
+    const raw = JSON.stringify({
+      permissions: { allow: [] },
+      env: {
+        ANTHROPIC_BASE_URL: 'https://ark.cn-beijing.volces.com/api/coding',
+        ANTHROPIC_AUTH_TOKEN: 'ark-test-key',
+        ANTHROPIC_MODEL: 'ark-code-latest',
+      },
+    })
+    await writeFile(path.join(dir, 'settings.json'), raw)
+    const { port, imported } = makeFakePort()
+    const presets = loadBundledProviderManifest().presets
+    port.listPresets = async () => presets
+
+    const result = await migrateLegacyAgentApiKeys({
+      agents: [
+        {
+          agentId: 'claude-code',
+          harnessId: 'claude-code',
+          hasLegacyApiKey: true,
+          configDir: dir,
+          env: {},
+        },
+      ],
+      existingConfigs: {},
+      port,
+      platform: FS_PLATFORM,
+      home: root,
+    })
+
+    expect(result.errors).toEqual([])
+    expect(imported).toHaveLength(1)
+    expect(imported[0]).toMatchObject({
+      presetId: 'ark-coding',
+      endpoints: { anthropic: 'https://ark.cn-beijing.volces.com/api/coding' },
+      key: 'ark-test-key',
+      authKind: 'bearer',
+      models: [{ id: 'ark-code-latest' }],
+    })
+    expect(result.migrated).toEqual([
+      expect.objectContaining({
+        agentId: 'claude-code',
+        defaultModel: 'ark-code-latest',
+        binding: expect.objectContaining({ mainModel: 'ark-code-latest' }),
+      }),
+    ])
+    expect(await readFile(path.join(dir, 'settings.json'), 'utf8')).toBe(raw)
   })
 })

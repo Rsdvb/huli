@@ -3876,7 +3876,12 @@ And as the 2026-12-09 merge (Kettu v0.1.54 to v0.1.59) settled it:
 - API keys: the agent page's key dialog takes the key alone; a provider's address and model go
   through Model providers (upstream's `migrateLegacyApiKeys` moves a stored key), so Kite's
   base-URL and model fields and their presets (DeepSeek, GLM, Doubao Ark Coding Plan) went from that
-  dialog. Kite's API profiles (`provider-profiles.ts`) stay, beside Kettu's per-session provider:
+  dialog. Kite's old dialog wrote Claude Code's `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and
+  `ANTHROPIC_MODEL` (and Codex's key through `codex login`, read back from `auth.json`), which is
+  what the migration reads, so such a key moves with its address and model (checked in
+  `providers/migration.test.ts`). The bundled presets gained `ark-coding` (Volcengine Ark Coding
+  Plan, `https://ark.cn-beijing.volces.com/api/coding`) and `byteplus-coding` (its BytePlus twin),
+  `ark-code-latest`, so a migrated Coding Plan key lands on its preset. Kite's API profiles (`provider-profiles.ts`) stay, beside Kettu's per-session provider:
   `preparedKey` holds both.
 - Permission risk: Kettu's three tiers (`safe`, `risky`, `destructive`) are drawn from Kite's level
   (`riskTier` in `overview/inbox-model.ts`: high is destructive, medium risky), since the wire's

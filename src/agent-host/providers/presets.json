@@ -331,6 +331,49 @@
       ]
     },
     {
+      "id": "ark-coding",
+      "name": "Volcengine Ark Coding Plan",
+      "icon": "ark",
+      "category": "coding_plan",
+      "currency": "CNY",
+      "keyUrl": "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
+      "isCodingPlan": true,
+      "endpoints": {
+        "anthropic": "https://ark.cn-beijing.volces.com/api/coding"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "models": [
+        {
+          "id": "ark-code-latest",
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
+      "id": "byteplus-coding",
+      "name": "BytePlus ModelArk Coding Plan",
+      "icon": "ark",
+      "category": "coding_plan",
+      "currency": "USD",
+      "isCodingPlan": true,
+      "endpoints": {
+        "anthropic": "https://ark.ap-southeast.bytepluses.com/api/coding"
+      },
+      "authKind": "bearer",
+      "balance": null,
+      "models": [
+        {
+          "id": "ark-code-latest",
+          "reasoning": true,
+          "recommended": true,
+          "price": null
+        }
+      ]
+    },
+    {
       "id": "openrouter",
       "name": "OpenRouter",
       "icon": "openrouter",
