@@ -19,6 +19,7 @@ import {
   type TerminalCallErrorCode,
 } from '@shared/terminal-agent'
 import type { ClosedTerminal } from '@shared/terminal-idle'
+import { GuestSessions } from './guests'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
@@ -959,6 +960,8 @@ export class AgentHost {
   private readonly deviceTurns = new Set<string>()
   private nextDeviceCall = 1
   private readonly deviceAccess: DeviceAccessStore
+  /** Huli: which sessions guests of the computer started, and what each port sees of them. */
+  readonly guestSessions: GuestSessions
   /** Where each of the owner's devices last left each artifact. */
   private readonly artifactPositions: ArtifactPositionStore
   private readonly artifactProjectFiles: ArtifactProjectFiles
@@ -1454,6 +1457,25 @@ export class AgentHost {
         this.filesCall(folder, (root) => this.files.read(root, relative, true)),
     })
     this.deviceAccess = new DeviceAccessStore(options.userDataPath, log)
+    this.guestSessions = new GuestSessions({
+      userDataPath: options.userDataPath,
+      log,
+      starterOf: (sessionId) => this.sessions.starterOf(sessionId),
+      changed: (sessions) => options.send({ type: 'host:guest-sessions', sessions }),
+      // The summaries sent while the session was nobody's yet reached no guest.
+      marked: (sessionId) =>
+        queueMicrotask(() => {
+          if (!this.sessions.has(sessionId)) return
+          try {
+            this.hub.broadcast({
+              type: 'session.summary',
+              summary: this.sessions.summary(sessionId),
+            })
+          } catch {
+            // A prepared session has no summary until its first message, which sends one.
+          }
+        }),
+    })
     this.artifactPositions = new ArtifactPositionStore(options.userDataPath, log)
     this.publishDrafts = new PublishDrafts(options.userDataPath, log)
     this.pluginConverter = new PluginConverter({
@@ -2468,6 +2490,7 @@ export class AgentHost {
         info: (sessionId) => this.sessions.sessionInfo(sessionId),
         list: (projectPath) => this.sessions.toolSessions(projectPath),
         listAll: () => this.sessions.allToolSessions(),
+        guestOf: (sessionId) => this.guestSessions.guestOf(sessionId)?.id ?? null,
         lastReply: (sessionId) => this.sessions.lastReply(sessionId),
         rename: (sessionId, title) => this.sessions.renameByAgent(sessionId, title),
         setBoard: (sessionId, status) => this.sessions.setBoardStatus(sessionId, status),
@@ -4190,6 +4213,7 @@ export class AgentHost {
       closed: (portId) => this.portClosed(portId),
       log,
       ...(demo ? { deviceRefuses: demoRefuses(demo.project) } : {}),
+      guests: this.guestSessions,
     })
     this.projects.onChange((projects, noProject) => {
       this.broadcast({ type: 'projects.changed', projects, noProject })
@@ -5041,6 +5065,18 @@ export class AgentHost {
   }
 
   /** `host:account`: updates the active Kettu account scoping artifact ownership and isolation. */
+  /**
+   * Huli: the owner stopped letting a guest use the computer: the running turns of its sessions
+   * stop. Its sessions stay, the owner's to see and delete.
+   */
+  async stopGuest(guestId: string): Promise<number> {
+    const running = this.sessions
+      .list()
+      .filter((s) => s.status === 'running' && this.guestSessions.guestOf(s.id)?.id === guestId)
+    await Promise.all(running.map((s) => this.sessions.cancel(s.id).catch(() => undefined)))
+    return running.length
+  }
+
   setAccount(accountId: string | null): void {
     this.artifacts.setAccount(accountId)
     if (accountId === this.accountId) return

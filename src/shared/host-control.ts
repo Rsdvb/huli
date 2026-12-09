@@ -298,6 +298,8 @@ export type MainToHost =
   // The active Kettu account id for account-scoped state (such as artifact ownership/isolation),
   // null when signed out or when Kettu's services are off.
   | { type: 'host:account'; accountId: string | null }
+  // Huli: the owner stopped letting a guest use the computer: its sessions' running turns stop.
+  | { type: 'host:stop-guest'; guestId: string }
   // Records Kettu account ownership for an unowned local artifact once published to Kettu.
   | { type: 'host:artifact-claim-owner'; id: string; accountId: string }
   // The answer to a host:market-call.
@@ -619,6 +621,8 @@ export type HostToMain =
   | { type: 'host:badge'; count: number } // pending permission requests across sessions
   // What waits for the user, by session: the ids of the requests, new sites, apps and setups.
   | { type: 'host:waiting'; sessions: Record<string, string[]> }
+  // Huli: which sessions guests started, by session id, the guest's id; for the remote host.
+  | { type: 'host:guest-sessions'; sessions: Record<string, string> }
   // The top-level sessions at work, and those whose turn just ended, for the devices' Live
   // Activities; sent on change, at most about once a second.
   | { type: 'host:progress'; sessions: Record<string, SessionProgress> }
@@ -973,6 +977,10 @@ export type MainToRemoteHost =
        * Local mode: hosts turn away devices of another account, and hellos name it.
        */
       account?: string | null
+      /** Huli: the Kite Cloud accounts the owner lets use this computer, as remote-host:guests. */
+      guests?: DeviceGuest[]
+      /** Huli: which sessions guests started, as remote-host:guest-sessions. */
+      guestSessions?: Record<string, string>
       /**
        * The desktop app's client takes another computer as a host when a device asks, so
        * welcomes offer `remote.addReverseHost`. Absent, as under the daemon, they do not.

@@ -252,7 +252,9 @@ describe('Huli: what a guest may call', () => {
       'account.attach',
       'profiles.save',
     ]) {
-      await expect(phone.port.request(method, {})).rejects.toMatchObject({ code: 'forbidden' })
+      await expect(phone.port.request(method as never, {} as never)).rejects.toMatchObject({
+        code: 'forbidden',
+      })
     }
     for (const method of [
       'settings.setDefaultAgent',
@@ -260,10 +262,12 @@ describe('Huli: what a guest may call', () => {
       'bin.list',
       'market.addMcp',
     ]) {
-      await expect(phone.port.request(method, {})).rejects.toMatchObject({ code: 'forbidden' })
+      await expect(phone.port.request(method as never, {} as never)).rejects.toMatchObject({
+        code: 'forbidden',
+      })
     }
     expect(t.admin).toEqual([])
-    await phone.port.request('settings.get', {})
+    await phone.port.request('settings.get' as never, {} as never)
     expect(t.admin).toEqual(['settings.get'])
     phone.close()
   })
@@ -298,5 +302,55 @@ describe('Huli: removing a guest', () => {
     lan.close()
     t.setGuests([])
     await expect.poll(() => t.devices.list().map((d) => d.guest?.name)).toEqual(['Bob'])
+  })
+})
+
+describe('Huli: a guest’s sessions, through the agent host', () => {
+  it('lists, opens and hears of its own sessions alone; the owner sees all, marked', async () => {
+    const t = await setup()
+    const project = agent!.project
+    const guestKey = await generateKeyPair()
+    expect(await t.ask(guestKey, LABMATE)).toBe(true)
+    const guest = await t.connect(guestKey, LABMATE)
+    await guest.first
+    const window = agent!.connect()
+    const owners = (await window.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: project,
+    })) as { id: string }
+    const mine = (await guest.port.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: project,
+    })) as { id: string; guest?: unknown }
+    expect(mine.guest).toEqual({ id: LABMATE.id, name: 'labmate' })
+
+    const listed = (await guest.port.request('sessions.list', {})) as { id: string }[]
+    expect(listed.map((s) => s.id)).toEqual([mine.id])
+    const all = (await window.request('sessions.list', {})) as {
+      id: string
+      guest?: { name: string }
+    }[]
+    expect(all.find((s) => s.id === mine.id)?.guest?.name).toBe('labmate')
+    expect(all.find((s) => s.id === owners.id)?.guest).toBeUndefined()
+
+    for (const method of ['sessions.open', 'sessions.cancel', 'sessions.rename']) {
+      await expect(
+        guest.port.request(method as never, { sessionId: owners.id, title: 'x' } as never),
+      ).rejects.toMatchObject({ code: 'forbidden' })
+    }
+    await guest.port.request('sessions.open', { sessionId: mine.id })
+    await window.request('sessions.open', { sessionId: mine.id })
+
+    // A change to the owner's session reaches the owner's window, never the guest.
+    await window.request('sessions.rename', { sessionId: owners.id, title: 'Owner only' })
+    await expect
+      .poll(() =>
+        window.events.some((e) => e.type === 'session.summary' && e.summary.title === 'Owner only'),
+      )
+      .toBe(true)
+    const heard = JSON.stringify(guest.port.events)
+    expect(heard).not.toContain(owners.id)
+    expect(heard).toContain(mine.id)
+    guest.close()
   })
 })

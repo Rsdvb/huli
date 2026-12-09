@@ -1230,6 +1230,11 @@ export function startRemoteHost(
     }
     if (typeof message.push === 'string') pushUrl = message.push
     waiting = parseWaiting(message.waiting) ?? {}
+    guests = (Array.isArray(message.guests) ? message.guests : []).flatMap((guest) => {
+      const parsed = parseDeviceGuest(guest)
+      return parsed && !isLanGuest(parsed.id) ? [parsed] : []
+    })
+    guestSessions = guestSessionMap(message.guestSessions)
     progress = parseProgress(message.progress) ?? {}
     if (typeof message.present === 'boolean') present = message.present
     if (typeof message.clientPaceMs === 'number' && Number.isFinite(message.clientPaceMs)) {
@@ -1534,16 +1539,9 @@ export function startRemoteHost(
         })
         break
       }
-      case 'remote-host:guest-sessions': {
-        const next = new Map<string, string>()
-        if (typeof message.sessions === 'object' && message.sessions !== null) {
-          for (const [sessionId, guest] of Object.entries(message.sessions)) {
-            if (typeof guest === 'string') next.set(sessionId, guest)
-          }
-        }
-        guestSessions = next
+      case 'remote-host:guest-sessions':
+        guestSessions = guestSessionMap(message.sessions)
         break
-      }
       case 'remote-host:account': {
         const next = isAccountId(message.account) ? message.account : null
         if (next === account) break
@@ -2171,4 +2169,14 @@ function within(promise: Promise<unknown>, ms: number): Promise<void> {
     timer = setTimeout(resolve, ms)
   })
   return Promise.race([promise.then(() => {}), timeout]).finally(() => clearTimeout(timer))
+}
+
+/** Huli: which sessions guests started, as main sends it, by session id. */
+function guestSessionMap(value: unknown): Map<string, string> {
+  const map = new Map<string, string>()
+  if (typeof value !== 'object' || value === null) return map
+  for (const [sessionId, guest] of Object.entries(value)) {
+    if (typeof guest === 'string') map.set(sessionId, guest)
+  }
+  return map
 }

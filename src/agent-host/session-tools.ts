@@ -175,6 +175,11 @@ export interface SessionToolsDeps {
   list(projectPath: string): ToolSession[]
   /** Ordinary sessions of every local project, for list_sessions across projects. */
   listAll?(): ToolSession[]
+  /**
+   * Huli: the guest of the computer whose session it is, by id, or null for the owner's. A session
+   * lists and reaches only the local sessions of its own guest, or the owner's of the owner's.
+   */
+  guestOf?(sessionId: string): string | null
   /** The latest agent message, whole, from memory or the stored thread. */
   lastReply(sessionId: string): Promise<string | null>
   /** `limit` of the session's turns ending before turn `before`, numbered from its first. */
@@ -1930,8 +1935,15 @@ export class SessionTools {
     }
     const id = sessionId ?? caller.sessionId
     const session = this.deps.info(id)
-    if (!session) throw notFound(id)
+    if (!session || !this.sameGuest(caller, id)) throw notFound(id)
     return session
+  }
+
+  /** Huli: whether the caller and the session are the same guest's, or both the owner's. */
+  private sameGuest(caller: Caller, sessionId: string): boolean {
+    const guestOf = this.deps.guestOf
+    if (!guestOf || caller.external) return true
+    return guestOf(sessionId) === guestOf(caller.sessionId)
   }
 
   /** The Bot the caller belongs to, whose reach the tools limit; null for any other session. */
@@ -2608,6 +2620,7 @@ export class SessionTools {
     }
     const localBot = remoteMeta ? null : this.callerBot(caller)
     if (localBot) source = source.filter((s) => this.listedForBot(caller, localBot, s, null))
+    if (!remoteMeta) source = source.filter((s) => this.sameGuest(caller, s.id))
 
     const all = source
       .filter((session) => archived || !session.archived)
