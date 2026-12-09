@@ -509,6 +509,15 @@ describe('runPublicMarketCall', () => {
     expect(sent[0]!.init.credentials).toBe('omit')
   })
 
+  it('answers a version the service keeps for signed-in accounts as unavailable', async () => {
+    const { fetch } = fake(() => json(401, { error: 'unauthorized', message: 'Token missing' }))
+    const answer = await runPublicMarketCall(
+      { kind: 'version', id: 'abcdefgh23', version: '1.0.0' },
+      fetch,
+    )
+    expect(answer).toEqual({ error: expect.objectContaining({ code: 'unavailable', status: 401 }) })
+  })
+
   it('refuses every call that needs an account without a request', async () => {
     const { fetch, sent } = fake(() => json(200, {}))
     const calls = [

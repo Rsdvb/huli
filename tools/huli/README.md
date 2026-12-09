@@ -3925,12 +3925,15 @@ And as the 2026-12-09 merge (Kettu v0.1.54 to v0.1.59) settled it:
 ### Kettu's public Marketplace (社区市场)
 
 The owner decided on 2026-12-06 that the community marketplace is Kettu's public one, not one of
-Kite's own. Kite browses and installs from it with no account; the reads are intentionally
-allowed:
+Kite's own. Kite browses it with no account; the reads are intentionally allowed. Installing does
+not work yet: Kettu's service serves a version's files (`/listings/<id>/versions/<v>` and its
+`files/…`) only to a signed-in Kettu account (401 otherwise, checked 2026-12-09), so an install
+answers `market.kettuAccountInstall` and the browse note says so. Installs would need a Kettu
+account of the user's own, signed in apart from Kite Cloud, which is the owner's call.
 
 - `COMMUNITY_MARKETPLACE` is true (`stores/marketplace.ts`): Discover shows its workflows, skills,
-  MCP servers and plugins beside Kite's catalogs, and a Marketplace workflow can be picked on the
-  new-session page. `COMMUNITY_PUBLISHING` is false: Your page, its account chip, Publish here,
+  MCP servers and plugins beside Kite's catalogs, with their listing pages and publishers' pages,
+  and a Marketplace workflow shows in the new-session page's picker. `COMMUNITY_PUBLISHING` is false: Your page, its account chip, Publish here,
   reports and the 发布 card's sign-in note stay hidden, and Discover › All says why
   (`notes.browseOnly`).
 - Main and the daemon answer the agent host's Marketplace calls with `runPublicMarketCall`
@@ -3938,7 +3941,8 @@ allowed:
   `version`, `file`, `icon`) go to `KETTU_MARKET_URL`, `https://www.kettu.sh/api/v1/marketplace`,
   through `publicMarketFetch`, which reaches nothing else and strips `authorization` and `cookie`
   (main uses a session of its own, `kite-kettu-market`, with the app's proxy). Every other kind
-  (`publisher`, `mine`, `publish`, `install` counts, `report`, …) is refused without a request.
+  (`publisher`, `mine`, `publish`, `install` counts, `report`, …) is refused without a request, and
+  a 401 is answered as `kettuAccountInstall`.
   Kite Cloud's token is never handed to it: `marketAccount()` is null in main and the daemon, so
   the host never thinks it is signed in to the Marketplace and its publish tools refuse.
 - The reads don't follow Settings › Kite Cloud's switch, which is about Kite Cloud; like the

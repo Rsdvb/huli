@@ -938,6 +938,12 @@ export async function runPublicMarketCall(
     })
     return { result: await perform(api, call) }
   } catch (error) {
+    // The service serves a version's files only to a signed-in Kettu account.
+    if (error instanceof MarketUnauthorized) {
+      return {
+        error: { code: 'unavailable', status: 401, message: t('market.kettuAccountInstall') },
+      }
+    }
     if (error instanceof MarketApiError) return { error: error.failure }
     return { error: { code: 'failed', status: null, message: (error as Error).message } }
   }
