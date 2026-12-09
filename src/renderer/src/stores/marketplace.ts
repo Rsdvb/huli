@@ -32,7 +32,7 @@ import { errorCode, errorMessage, host, type HostRequest } from '@renderer/lib/h
  * Huli: Kettu's public Marketplace, browsed and installed from with no account (the owner's call
  * of 2026-12-06); main reads it anonymously.
  */
-export const COMMUNITY_MARKETPLACE = true
+export const COMMUNITY_MARKETPLACE = false
 /**
  * Huli: publishing, Your page, publisher pages and reports need a Kettu account, which Kite does
  * not use: its sign-in is Kite Cloud's.

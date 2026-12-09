@@ -3926,6 +3926,11 @@ And as the 2026-12-09 merge (Kettu v0.1.54 to v0.1.59) settled it:
 
 ### Kettu's public Marketplace (社区市场)
 
+**Off since 2026-12-09.** The owner chose to turn it off again because installs need a Kettu
+account: `COMMUNITY_MARKETPLACE` is false and main's `KETTU_MARKET_READS` is false, so
+`runPublicMarketCall` refuses every kind without a request. The code below stays, so turning both
+on brings it back. Kite's GitHub plugin directory is the marketplace.
+
 The owner decided on 2026-12-06 that the community marketplace is Kettu's public one, not one of
 Kite's own. Kite browses it with no account; the reads are intentionally allowed. Installing does
 not work yet: Kettu's service serves a version's files (`/listings/<id>/versions/<v>` and its

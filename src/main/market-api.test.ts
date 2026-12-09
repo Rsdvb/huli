@@ -499,7 +499,11 @@ describe('runMarketCall', () => {
 describe('runPublicMarketCall', () => {
   it('reads the directory from Kettu anonymously, with no credentials', async () => {
     const { fetch, sent } = fake(() => json(200, { items: [], next: null }))
-    const answer = await runPublicMarketCall({ kind: 'directory', listingKind: 'workflow' }, fetch)
+    const answer = await runPublicMarketCall(
+      { kind: 'directory', listingKind: 'workflow' },
+      fetch,
+      true,
+    )
     expect('result' in answer).toBe(true)
     expect(sent).toHaveLength(1)
     expect(sent[0]!.url.startsWith(`${KETTU_MARKET_URL}/api/v1/marketplace/directory`)).toBe(true)
@@ -514,8 +518,16 @@ describe('runPublicMarketCall', () => {
     const answer = await runPublicMarketCall(
       { kind: 'version', id: 'abcdefgh23', version: '1.0.0' },
       fetch,
+      true,
     )
     expect(answer).toEqual({ error: expect.objectContaining({ code: 'unavailable', status: 401 }) })
+  })
+
+  it('sends nothing at all while the reads are off, as they are by default', async () => {
+    const { fetch, sent } = fake(() => json(200, { items: [], next: null }))
+    const answer = await runPublicMarketCall({ kind: 'directory', listingKind: 'workflow' }, fetch)
+    expect(answer).toEqual({ error: expect.objectContaining({ code: 'unavailable' }) })
+    expect(sent).toEqual([])
   })
 
   it('refuses every call that needs an account without a request', async () => {
@@ -533,7 +545,7 @@ describe('runPublicMarketCall', () => {
       },
     ] satisfies MarketCall[]
     for (const call of calls) {
-      expect(await runPublicMarketCall(call, fetch)).toEqual({
+      expect(await runPublicMarketCall(call, fetch, true)).toEqual({
         error: expect.objectContaining({ code: 'unavailable' }),
       })
     }

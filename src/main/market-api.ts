@@ -906,6 +906,8 @@ export async function runMarketCall(
  * Cloud's, so it never goes here, and what needs a Kettu account (publishing, Your page, reports,
  * install counts) is refused without a request.
  */
+/** Whether Kite reads Kettu's public community marketplace at all; see tools/huli/README.md. */
+export const KETTU_MARKET_READS = false
 export const KETTU_MARKET_URL = 'https://www.kettu.sh'
 
 /** Huli: `fetch` limited to Kettu's public Marketplace API, with no credentials of any kind. */
@@ -926,8 +928,11 @@ export function publicMarketFetch(fetch: Fetch): Fetch {
 export async function runPublicMarketCall(
   call: MarketCall,
   fetch: Fetch,
+  reads = KETTU_MARKET_READS,
 ): Promise<MarketCallAnswer> {
-  if (!PUBLIC_MARKET_CALLS.has(call.kind)) {
+  // Huli: the owner turned Kettu's community marketplace off again on 2026-12-09 (browse-only,
+  // since installs need a Kettu account), so nothing goes to Kettu's service.
+  if (!reads || !PUBLIC_MARKET_CALLS.has(call.kind)) {
     return { error: { code: 'unavailable', status: null, message: t('market.kettuAccountOnly') } }
   }
   try {
