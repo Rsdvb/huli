@@ -130,6 +130,18 @@ import {
 } from '@shared/remote/protocol'
 import { AsideConnection } from '@shared/remote/standby'
 import { BYTES_FEATURE } from '@shared/remote/streams'
+import {
+  attemptOf,
+  MAX_ROUTES,
+  relayLabel,
+  relayProblemFailure,
+  RouteDiagnostics,
+  routeKeyOf,
+  type HostRouteReport,
+  type KnownRoute,
+  type RouteFailure,
+  type RouteTry,
+} from '@shared/remote/route-diag'
 import { addressRoute, type UploadRoute } from '@shared/remote/upload-progress'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import type { LogFn } from '../agent-host/storage'
@@ -181,6 +193,17 @@ import {
 
 /** How long a known host has from the handshake to its welcome. */
 const WELCOME_TIMEOUT_MS = 15_000
+/** How long a pairing waits in all while a route of the link is still trying. */
+const PAIR_GRACE_MS = 30_000
+/** The failures of a pairing link whose routes say why. */
+const ROUTE_FAILURES_SAID: ReadonlySet<string> = new Set([
+  'unreachable',
+  'void',
+  'signed_out',
+  'wrong_account',
+])
+/** How long 连接诊断's test waits for every route. */
+const TEST_ROUTES_MS = 15_000
 
 /** How long a standby has to answer the promotion with a welcome. */
 const PROMOTE_TIMEOUT_MS = 5_000
@@ -800,6 +823,94 @@ class HostLink {
     return this.client.options.hosts.get(this.id)
   }
 
+  /** Notes how a route of a try went, for 连接诊断. */
+  private readonly noteRoute = (route: RouteTry): void => {
+    if (route.state === 'trying') return
+    const ssh = this.host?.ssh
+    const noted = ssh ? { ...route, kind: 'ssh' as const, label: 'SSH' } : route
+    this.client.routeDiag.record(this.id, attemptOf(noted, this.client.now()))
+  }
+
+  /** Why the relay is not tried for this host, or null when it is. */
+  relayFailure(host: KnownHost): RouteFailure | null {
+    const relay = this.relayRoute(host)
+    if (typeof relay === 'function') return null
+    if (typeof relay === 'string') return relayProblemFailure(relay)
+    return host.relay ? 'unavailable' : 'none_known'
+  }
+
+  /** Notes why the relay was not tried, as a try of its own. */
+  private noteRelayAbsent(host: KnownHost): void {
+    const failure = this.relayFailure(host)
+    if (!failure) return
+    this.client.routeDiag.record(this.id, {
+      key: 'relay',
+      kind: 'relay',
+      at: this.client.now(),
+      ms: 0,
+      ok: false,
+      failure,
+    })
+  }
+
+  /**
+   * 连接诊断's test: every route at once, each to a finished handshake without a hello, as a
+   * comparison of paths does; each one's outcome is noted and every channel closed.
+   */
+  async testRoutes(only?: 'direct' | 'relay'): Promise<void> {
+    const host = this.host
+    if (this.closed || !host || host.ssh) return
+    const { options } = this.client
+    const hostKey = publicKeyBytes(host.publicKey)
+    if (!hostKey) return
+    const candidates: Candidate[] =
+      only === 'relay'
+        ? []
+        : host.addresses.map((address) => ({
+            key: routeKeyOf(address),
+            open: async (signal) => ({
+              transport: await this.client.connect(address, signal),
+              via: { address },
+            }),
+          }))
+    if (only !== 'direct') {
+      const relay = this.relayRoute(host)
+      if (typeof relay === 'function') {
+        candidates.push({
+          key: 'relay',
+          open: async (signal) => {
+            const joined = await relay(signal)
+            return { transport: joined.transport, via: relayViaOf(joined) }
+          },
+        })
+      } else this.noteRelayAbsent(host)
+    }
+    const at = this.client.now()
+    const probed = await probe(
+      candidates,
+      (transport) => startDeviceChannel({ transport, hostKey, key: options.key, hello: null }),
+      TEST_ROUTES_MS,
+    )
+    for (const result of probed) {
+      result.channel?.close()
+      const address = host.addresses.find((known) => routeKeyOf(known) === result.key)
+      const label = address
+        ? routeKeyOf(address)
+        : result.via && 'relay' in result.via
+          ? relayLabel(result.via.relay)
+          : ''
+      this.client.routeDiag.record(this.id, {
+        key: result.key,
+        kind: address ? addressKind(address.host) : 'relay',
+        at,
+        ms: result.ms ?? 0,
+        ok: result.channel !== null,
+        ...(result.failure && !result.channel ? { failure: result.failure } : {}),
+        ...(label ? { label } : {}),
+      })
+    }
+  }
+
   private nextStream(): number {
     const stream = this.streams
     this.streams += 2
@@ -1204,6 +1315,7 @@ class HostLink {
     const route = host.ssh ?? null
     const forward = route ? new SshForward(this.client.ssh, route) : null
     const relay = route ? null : this.relayRoute(host)
+    if (!route && typeof relay !== 'function') this.noteRelayAbsent(host)
     const result = await dial({
       addresses: route ? [{ host: SSH_LOOPBACK, port: route.port }] : host.addresses,
       connect: forward?.connect ?? this.client.connect,
@@ -1212,6 +1324,7 @@ class HostLink {
         startDeviceChannel({ transport, hostKey, key: options.key, hello: null }),
       hello,
       timeoutMs: route ? this.client.sshTimeoutMs : this.client.timeoutMs,
+      onRoute: this.noteRoute,
       signal: trying.signal,
     })
     if (this.trying !== trying) {
@@ -2267,6 +2380,8 @@ class Pairing {
   private readonly aborting = new AbortController()
   private session: HostSession | null = null
   private done = false
+  /** Each way the link names and how it went, which Add computer lists live. */
+  private readonly routes = new Map<string, RouteTry>()
 
   constructor(
     private readonly client: HostClient,
@@ -2289,6 +2404,21 @@ class Pairing {
     const relay = this.client.relayRoute(payload.relay, null, undefined, undefined, {
       includeFastRegions: true,
     })
+    // The relay said why it is not tried at all, so the list never leaves it out unexplained.
+    if (typeof relay !== 'function') {
+      this.noteRoute({
+        key: 'relay',
+        kind: 'relay',
+        label: relayLabel(payload.relay?.urls[0]),
+        state: 'failed',
+        failure:
+          typeof relay === 'string'
+            ? relayProblemFailure(relay)
+            : payload.relay
+              ? 'unavailable'
+              : 'none_known',
+      })
+    }
     // For an already-paired host, try the known-device Noise IK handshake over the link's relay
     // and addresses first so the host welcomes immediately without needing owner re-approval.
     const known =
@@ -2311,6 +2441,8 @@ class Pairing {
         }),
       hello: this.client.hello(model),
       timeoutMs: this.client.timeoutMs,
+      graceMs: PAIR_GRACE_MS,
+      onRoute: this.noteRoute,
       signal: this.aborting.signal,
     })
     if (result.kind === 'aborted') return
@@ -2321,7 +2453,11 @@ class Pairing {
     if (result.kind === 'dropped') return this.fail('void')
     if (result.kind === 'unreachable') {
       const problem = result.relay ?? (typeof relay === 'string' ? relay : null)
-      if (problem === 'wrong_account' || problem === 'signed_out') return this.fail(problem)
+      // A link with addresses of its own failed on every route, which its list of routes says;
+      // the relay's answer alone is the reason only for a link through the relay alone.
+      if ((problem === 'wrong_account' || problem === 'signed_out') && !payload.addresses.length) {
+        return this.fail(problem)
+      }
       return this.fail('unreachable')
     }
     const code = await pairingCode(result.channel.handshakeHash)
@@ -2376,6 +2512,8 @@ class Pairing {
         }),
       hello: this.client.hello(),
       timeoutMs: this.client.timeoutMs,
+      graceMs: PAIR_GRACE_MS,
+      onRoute: this.noteRoute,
       signal: this.aborting.signal,
     })
     if (result.kind === 'aborted') return 'done'
@@ -2513,7 +2651,20 @@ class Pairing {
     this.done = true
     this.session?.close()
     this.client.ended(this)
-    this.say({ state: 'failed', reason, ...(detail ? { detail } : {}) })
+    // The routes tell why nothing answered; a host's own answer, as a device limit, needs none.
+    const routes = ROUTE_FAILURES_SAID.has(reason) ? [...this.routes.values()] : []
+    this.say({
+      state: 'failed',
+      reason,
+      ...(detail ? { detail } : {}),
+      ...(routes.length > 0 ? { routes } : {}),
+    })
+  }
+
+  private readonly noteRoute = (route: RouteTry): void => {
+    if (this.done || (this.routes.size >= MAX_ROUTES && !this.routes.has(route.key))) return
+    this.routes.set(route.key, route)
+    this.say({ state: 'connecting', routes: [...this.routes.values()] })
   }
 
   private say(state: HostPairingState): void {
@@ -3223,6 +3374,8 @@ export class HostClient {
   readonly retryDelay: (failures: number) => number
   readonly now: () => number
   private readonly links = new Map<string, HostLink>()
+  /** Each known host's last try per route, for 连接诊断. */
+  readonly routeDiag = new RouteDiagnostics()
   /** 各主机按需复用、支持排空切路与 60 秒空闲回收的独立数据面连接池。 */
   private readonly dataLanes: ClientDataLanePool
   private readonly pairings = new Map<number, Pairing | SshAdding | DiscoveryPairing>()
@@ -4498,6 +4651,40 @@ export class HostClient {
 
   online(id: string): boolean {
     return this.links.get(id)?.connection.state === 'online'
+  }
+
+  /** 连接诊断 for a known host: its routes and each one's last try; null when it is not known. */
+  routeReport(id: string): HostRouteReport | null {
+    const host = this.options.hosts.get(id)
+    const link = this.links.get(id)
+    if (!host || host.removed || !link) return null
+    if (host.ssh) {
+      const attempts = [...this.routeDiag.get(id).attempts.values()]
+      return {
+        hostId: id,
+        routes: [{ key: 'ssh', kind: 'ssh', label: 'SSH' }],
+        attempts: attempts.slice(-MAX_ROUTES),
+        ssh: true,
+      }
+    }
+    const routes: KnownRoute[] = host.addresses.slice(0, MAX_ROUTES - 1).map((address) => ({
+      key: routeKeyOf(address),
+      kind: addressKind(address.host),
+      label: routeKeyOf(address),
+    }))
+    routes.push({ key: 'relay', kind: 'relay', label: relayLabel(host.relay?.urls[0]) })
+    const keys = new Set(routes.map((route) => route.key))
+    const attempts = [...this.routeDiag.get(id).attempts.values()].filter((attempt) =>
+      keys.has(attempt.key),
+    )
+    const relayFailure = link.relayFailure(host)
+    return { hostId: id, routes, attempts, ...(relayFailure ? { relayFailure } : {}) }
+  }
+
+  /** Tests a known host's routes now, all or the direct or relay ones, and reports them. */
+  async testRoutes(id: string, only?: 'direct' | 'relay'): Promise<HostRouteReport | null> {
+    await this.links.get(id)?.testRoutes(only)
+    return this.routeReport(id)
   }
 
   /** Renames this computer on a host it is connected to; false when it is not. */

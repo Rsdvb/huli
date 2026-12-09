@@ -12,7 +12,6 @@ import {
   PackageIcon,
   PaintBoardIcon,
   PieChartIcon,
-  ServerStack02Icon,
   Settings02Icon,
   Share08Icon,
   StackStarIcon,
@@ -23,24 +22,15 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
-import { hostDisplayName } from '@shared/remote/hosts'
-import { USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { ALWAYS_ON_TOP_SHORTCUT } from '@renderer/app/always-on-top'
 import { programHere } from '@renderer/features/agents/harness-problem'
-import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { useHostPlatform } from '@renderer/lib/host-platform'
-import {
-  formatShortcut,
-  isHosted,
-  isMac,
-  isRelayPage,
-  isWeb,
-  platform,
-} from '@renderer/lib/platform'
+import { USER_FONT_ROLES } from '@shared/settings'
+import { formatShortcut, isMac, isWeb, platform } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { useEntry, useFeature } from '@renderer/lib/features'
 import { agentName, awaitsPackage, harnessStatuses, usableAgents } from '@renderer/stores/agents'
@@ -54,21 +44,10 @@ import { useAccountStore } from '@renderer/stores/account'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { loadHosts, useHostsStore } from '@renderer/stores/hosts'
-import { useWebHostStore } from '@renderer/stores/web-host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useUpdatesStore } from '@renderer/stores/updates'
-import {
-  openAgentSettings,
-  openHarnessSettings,
-  openSettingsItem,
-  useViewStore,
-} from '@renderer/stores/view'
+import { openAgentSettings, openHarnessSettings, useViewStore } from '@renderer/stores/view'
 import { useAgentHistoryRow } from '@renderer/features/agent-history/settings-row'
-import {
-  CheckAllUpdatesButton,
-  FleetUpdateCard,
-} from '@renderer/features/updates/fleet-update-card'
 import { canCustomizeToolbarPin, toolbarRow } from '@renderer/features/shell/toolbar-model'
 import { pageRow } from '@renderer/features/sidebar/sidebar-pages'
 import {
@@ -113,30 +92,10 @@ import { CloudSwitchRow, OtherConnections } from './cloud-section'
 import { useCloudOffHere } from './use-cloud-off-here'
 import { FontFamily, FontsCard } from './font-family'
 import { ConsentRow, ConsentsState } from './artifacts-section'
-import { GroupNote, PageHeader } from './rows'
+import { GroupNote } from './rows'
 import { BROUGHT_SHOWN, useBroughtSites } from './brought-sites'
 import { BringSignInsRow, BroughtMoreRow, BroughtSiteRow } from './sign-ins-rows'
 import { WebReaderRow } from './web-reader-rows'
-import { HostPage } from './host-page'
-import { hostLine, mainRelayOrigin, platformName, webHostLine } from './host-text'
-import {
-  AccountComputerRow,
-  AccountHostRow,
-  AccountHostsActions,
-  AccountHostsState,
-} from './host-account'
-import { useDiscoveredHosts } from './use-discovered'
-import {
-  AddHostButton,
-  AutoUpdateSshDaemonsSwitch,
-  ConnectPhoneButton,
-  HostRow,
-  HostsLoading,
-  HostsNote,
-  OtherAccountHosts,
-  SelfRow,
-} from './hosts-section'
-import { ClientRelayNodesSummary } from './client-relay-nodes'
 import {
   AutoPublishSwitch,
   KettuSharingAccount,
@@ -226,7 +185,6 @@ import {
   SyncLogs,
   TokenUnitChoice,
 } from './usage-section'
-import { BrowserNameField, ForgetHost, OtherWebHosts, WebHostRow } from './web-host-section'
 
 // The sections of the Settings page as data, so search and the match counts read the same rows
 // the page draws.
@@ -1557,292 +1515,6 @@ export function useRecycleBinSection(): SectionDef {
  * Settings > Hosts in the web client, which reaches only the host that served its page: that host,
  * this browser's name on it, and forgetting it here.
  */
-function useWebHostsSection(): SectionDef {
-  const { t } = useTranslation('settings')
-  const host = useWebHostStore((s) => s.host)
-  const relayNodes = useWebHostStore((s) => s.relayNodes)
-  const setRelayPreference = useWebHostStore((s) => s.setRelayPreference)
-  const measureRelays = useWebHostStore((s) => s.measureRelays)
-  const name = host?.name ?? ''
-  const online = host?.connection.state === 'online'
-  const showRelayNodes = isHosted && relayNodes !== null && relayNodes.official.length > 0
-  const relayNodesGroup = showRelayNodes
-    ? group('relay-nodes', t('hosts.relayNodes.group'), {
-        note: <GroupNote>{t('hosts.relayNodes.note')}</GroupNote>,
-      })
-    : null
-  return {
-    id: 'hosts',
-    title: t('sections.hosts'),
-    description: t('pages.hostsWeb'),
-    icon: ServerStack02Icon,
-    rows: [
-      {
-        id: 'hosts',
-        setting: 'hosts.hosts',
-        description: t('pages.hostsWeb'),
-        searchOnly: true,
-        render: () => null,
-      },
-      {
-        id: 'host',
-        setting: 'hosts.web-host',
-        item: {
-          name: name || t('sections.hosts'),
-          ...(host ? { description: webHostLine(t, host) } : {}),
-        },
-        group: group('host', t('sections.hosts'), { unlabeled: true }),
-        layout: 'custom',
-        render: () => (host ? <WebHostRow host={host} /> : <HostsLoading />),
-      },
-      ...(showRelayNodes && relayNodesGroup
-        ? ([
-            {
-              id: 'relay-nodes',
-              setting: 'hosts.relay-nodes',
-              group: relayNodesGroup,
-              layout: 'custom' as const,
-              render: () => (
-                <ClientRelayNodesSummary
-                  nodes={relayNodes}
-                  onSelect={(next) => {
-                    setRelayPreference?.(next)
-                  }}
-                  onMeasure={measureRelays ?? undefined}
-                />
-              ),
-            },
-          ] satisfies RowDef[])
-        : []),
-      {
-        id: 'device-name',
-        setting: 'hosts.device-name',
-        description: online
-          ? t('hosts.web.nameDescription', { name })
-          : t('hosts.web.nameOffline', { name }),
-        group: group('self', t('hosts.web.self', { name })),
-        render: () => <BrowserNameField />,
-      },
-      {
-        id: 'forget',
-        setting: 'hosts.forget',
-        params: { name },
-        group: group('forget', t('hosts.web.forget.name', { name }), { unlabeled: true }),
-        render: () => <ForgetHost />,
-      },
-      ...(isHosted || isRelayPage
-        ? ([
-            {
-              id: 'others',
-              setting: 'hosts.others',
-              description: t(
-                isRelayPage ? 'hosts.web.others.descriptionRelay' : 'hosts.web.others.description',
-                { name },
-              ),
-              group: group('others', t('hosts.web.others.name')),
-              layout: 'custom' as const,
-              render: () => <OtherWebHosts />,
-            },
-          ] satisfies RowDef[])
-        : []),
-    ],
-  }
-}
-
-/** Settings > Hosts: the hosts this computer connects to, or in a browser the one it does. */
-export function useHostsSection(): SectionDef {
-  const desktop = useDesktopHostsSection()
-  const web = useWebHostsSection()
-  return isWeb ? web : desktop
-}
-
-function useDesktopHostsSection(): SectionDef {
-  const { t } = useTranslation('settings')
-  const active = useViewStore((s) => s.settings.open && s.settings.section === 'hosts')
-  const status = useHostsStore((s) => s.status)
-  const relayPreference = useSettingsStore((s) => s.settings.remote.relayPreference)
-  const discovered = useDiscoveredHosts(active)
-  const cloudOff = useCloudOff()
-  const ownRelayActive = useSettingsStore(
-    (s) => s.settings.remote.ownRelayEnabled && s.settings.remote.ownRelay !== null,
-  )
-  // 仅在切到电脑设置页时读取主机列表与发现列表，避免打开设置即触发系统硬件探测。
-  useEffect(() => {
-    if (!active) return
-    void loadHosts()
-  }, [active])
-  const hosts = status?.hosts
-  const hasRemoteHosts = (hosts?.length ?? 0) > 0
-  const hasSshHosts = (hosts ?? []).some((host) => Boolean(host.ssh))
-  const list = group('hosts', t('hosts.connectedGroup'), {
-    count: status ? 1 + (hosts?.length ?? 0) : undefined,
-    actions: (
-      <>
-        {hasRemoteHosts && <CheckAllUpdatesButton />}
-        <ConnectPhoneButton />
-        <AddHostButton />
-      </>
-    ),
-    note: <HostsNote />,
-  })
-  const rows: RowDef[] = [
-    {
-      id: 'hosts',
-      setting: 'hosts.hosts',
-      searchOnly: true,
-      render: () => null,
-    },
-    {
-      id: 'add-host',
-      setting: 'hosts.add-host',
-      searchOnly: true,
-      render: () => null,
-    },
-    {
-      id: 'this-computer',
-      setting: 'hosts.this-computer',
-      item: {
-        name: status?.self.name ?? t('hosts.self.label'),
-        description: [
-          t('hosts.self.label'),
-          status?.self.systemName && status.self.systemName !== status.self.name
-            ? status.self.systemName
-            : null,
-          status?.self.version ? t('hosts.version', { version: status.self.version }) : null,
-        ]
-          .filter((part): part is string => !!part)
-          .join(' \u00b7 '),
-      },
-      group: list,
-      layout: 'custom',
-      render: () => (status ? <SelfRow self={status.self} /> : <HostsLoading />),
-    },
-    ...(hosts ?? []).map((host): RowDef => ({
-      id: host.id,
-      setting: 'hosts.hosts',
-      item: {
-        name: hostDisplayName(host),
-        description: hostLine(t, host, mainRelayOrigin(status?.relayNodes)),
-      },
-      group: list,
-      layout: 'custom',
-      render: () => <HostRow host={host} />,
-      open: () => openSettingsItem('hosts', host.id),
-    })),
-  ]
-  const folded = status?.otherAccount ?? 0
-  if (folded > 0) {
-    rows.push({
-      id: 'hosts-other-account',
-      setting: 'hosts.hosts',
-      group: list,
-      layout: 'custom',
-      render: () => <OtherAccountHosts count={folded} />,
-    })
-  }
-  if (status && hosts === null) {
-    rows.push({
-      id: 'hosts-loading',
-      setting: 'hosts.hosts',
-      group: list,
-      layout: 'custom',
-      render: () => <HostsLoading />,
-    })
-  }
-  const found = discovered?.state === 'ok' ? discovered.hosts : []
-  const computers = discovered?.state === 'ok' ? (discovered.computers ?? []) : []
-  const accountTotal = found.length + computers.length
-  const account = group('account-hosts', t('hosts.account.group'), {
-    count: accountTotal > 0 ? accountTotal : undefined,
-    actions: <AccountHostsActions signedOut={discovered?.state === 'signed_out'} />,
-    note: <GroupNote>{t('hosts.account.note')}</GroupNote>,
-  })
-  // Placed directly below connected computers so 1-click discovery (account or own relay) is never buried.
-  if (!cloudOff || ownRelayActive) {
-    rows.push(
-      {
-        id: 'account-hosts',
-        setting: 'hosts.account-hosts',
-        group: account,
-        layout: 'custom',
-        searchOnly: accountTotal > 0,
-        render: () => <AccountHostsState discovered={discovered} />,
-      },
-      ...found.map((host): RowDef => ({
-        id: `account-${host.relayId}`,
-        setting: 'hosts.account-hosts',
-        item: { name: host.name, description: platformName(host.platform) },
-        group: account,
-        layout: 'custom',
-        render: () => <AccountHostRow host={host} />,
-      })),
-      ...computers.map((computer): RowDef => ({
-        id: `account-${computer.state}-${computer.name}`,
-        setting: 'hosts.account-hosts',
-        item: {
-          name: computer.name,
-          description: t(
-            computer.state === 'added'
-              ? 'hosts.account.computer.added'
-              : computer.state === 'remote_off'
-                ? 'hosts.account.computer.remoteOff'
-                : 'hosts.state.offline',
-          ),
-        },
-        group: account,
-        layout: 'custom',
-        render: () => <AccountComputerRow computer={computer} />,
-      })),
-    )
-  }
-  const relayNodes = status?.relayNodes
-  if (!cloudOff && relayNodes && relayNodes.official.length > 0) {
-    const relayNodesGroup = group('relay-nodes', t('hosts.relayNodes.group'))
-    rows.push({
-      id: 'relay-nodes',
-      setting: 'hosts.relay-nodes',
-      group: relayNodesGroup,
-      layout: 'custom',
-      render: () => (
-        <ClientRelayNodesSummary
-          nodes={relayNodes}
-          preference={relayPreference}
-          onSelect={async (next) => {
-            await window.kettu.settings.update({ remote: { relayPreference: next } })
-          }}
-          onMeasure={() => window.kettu.hosts.measureRelays()}
-        />
-      ),
-    })
-  }
-  // Only render the SSH daemon auto-update switch when at least one SSH host exists.
-  if (hasSshHosts) {
-    const sshUpdates = group('ssh-updates', t('hosts.sshUpdates.group'))
-    rows.push({
-      id: 'auto-update-ssh-daemons',
-      setting: 'hosts.auto-update-ssh-daemons',
-      group: sshUpdates,
-      render: () => <AutoUpdateSshDaemonsSwitch label={t('hosts.sshUpdates.autoUpdate.name')} />,
-    })
-  }
-  return {
-    id: 'hosts',
-    title: t('sections.hosts'),
-    description: t('pages.hosts'),
-    icon: ServerStack02Icon,
-    hero: (
-      <>
-        <PageHeader id="settings-hosts" title={t('sections.hosts')}>
-          {t('pages.hosts')}
-        </PageHeader>
-        <FleetUpdateCard />
-      </>
-    ),
-    rows,
-    itemPage: (id: string) => <HostPage id={id} />,
-  }
-}
-
 export { useRemoteSection } from './remote-section-def'
 
 /** Each published artifact's title, read while there are published pages to name. */

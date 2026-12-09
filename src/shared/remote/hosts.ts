@@ -15,6 +15,7 @@ import {
   serializeRelayPreference,
 } from './relay-regions'
 import { parseTranscript, type PairTranscript } from './discovery'
+import { parseRouteTries, type RouteTry } from './route-diag'
 
 /** How long pairing waits for a finished handshake before the host counts as unreachable. */
 export const PAIR_HOST_TIMEOUT_MS = 15_000
@@ -394,7 +395,8 @@ export type SshStep =
 
 /** How pairing with a host goes, for the Add host that pasted its link or typed its SSH address. */
 export type HostPairingState =
-  | { state: 'connecting' }
+  /** `routes`: each way being tried and how it went so far, as the link names them. */
+  | { state: 'connecting'; routes?: RouteTry[] }
   /** The secret checked out; the host's owner decides. `code` is the 6-digit verification code. */
   | { state: 'confirm'; code?: string }
   /**
@@ -410,8 +412,11 @@ export type HostPairingState =
    * `updated` is true when the pairing link updated an already-paired host in place.
    */
   | { state: 'added'; host: HostStatus; reverse?: ReverseOutcome; updated?: true }
-  /** `detail`: output to show beside the reason, as the end of a failed install's. */
-  | { state: 'failed'; reason: HostPairingFailure; detail?: string }
+  /**
+   * `detail`: output to show beside the reason, as the end of a failed install's; `routes`: how
+   * each way the link names went, for a link that reached nothing.
+   */
+  | { state: 'failed'; reason: HostPairingFailure; detail?: string; routes?: RouteTry[] }
 
 export type ReverseOutcome = 'added' | 'failed' | 'unsupported'
 
@@ -765,7 +770,11 @@ export function parseHostPairingState(value: unknown): HostPairingState | null {
   if (typeof value !== 'object' || value === null) return null
   const fields = value as Record<string, unknown>
   const { state, host, reason, detail } = fields
-  if (state === 'connecting') return { state }
+  if (state === 'connecting') {
+    if (fields.routes === undefined) return { state }
+    const routes = parseRouteTries(fields.routes)
+    return routes ? { state, routes } : null
+  }
   if (state === 'confirm') {
     const { code } = fields
     if (code !== undefined && (typeof code !== 'string' || !/^\d{6}$/.test(code))) return null
@@ -798,7 +807,13 @@ export function parseHostPairingState(value: unknown): HostPairingState | null {
     }
   }
   if (state === 'failed' && FAILURES.includes(reason as string)) {
-    const failed = { state, reason: reason as HostPairingFailure } as const
+    const routes = fields.routes === undefined ? undefined : parseRouteTries(fields.routes)
+    if (routes === null) return null
+    const failed = {
+      state,
+      reason: reason as HostPairingFailure,
+      ...(routes ? { routes } : {}),
+    } as const
     return typeof detail === 'string' && detail.length > 0
       ? { ...failed, detail: detail.slice(-MAX_FAILURE_DETAIL) }
       : failed

@@ -2,6 +2,7 @@
 // Follows Kettu's neutral surface styling, light-blue primary controls, smooth grid-row folds,
 // and 3x3 TurnDots / BackgroundDots activity indicators (never circular spinners).
 
+import { openRemote } from '@renderer/features/settings/remote-places'
 import { useState, type ReactNode } from 'react'
 import {
   Alert02Icon,
@@ -46,7 +47,6 @@ import {
   useFleetUpdatesStore,
 } from '@renderer/stores/fleet-updates'
 import { openReleaseNotes } from '@renderer/stores/updates'
-import { openSettings } from '@renderer/stores/view'
 
 const STRATEGIES: readonly {
   value: FleetUpdateStrategy
@@ -804,7 +804,7 @@ export function AboutCrossHostBanner() {
         <small>{t('fleet.aboutCrossHostNote')}</small>
       </span>
       <span className="ui-sg-control">
-        <SetButton onClick={() => openSettings('hosts')}>{t('fleet.aboutOpenHosts')}</SetButton>
+        <SetButton onClick={() => openRemote('computers')}>{t('fleet.aboutOpenHosts')}</SetButton>
         <SetButton variant="primary" onClick={() => void startFleetUpdateAll()}>
           {t('fleet.updateAll', { count: summary.counts.triggerable })}
         </SetButton>

@@ -147,16 +147,17 @@ function dialAny(
   addresses: DirectAddress[],
   relay: HostRelay | undefined,
   into: Heard = heard,
+  note?: NoteAttempt,
 ): Promise<Transport> {
-  if (!relay) return dialFirst(addresses, undefined, into)
-  const viaRelay = relayRoute(relay, addresses, into).dial
+  if (!relay) return dialFirst(addresses, undefined, into, note)
+  const viaRelay = relayRoute(relay, addresses, into, false, note).dial
   return new Promise((resolve, reject) => {
     let left = 2
     let won = false
     const fail = (error: unknown) => {
       if (--left === 0 && !won) reject(error)
     }
-    for (const dial of [() => dialFirst(addresses, undefined, into), viaRelay]) {
+    for (const dial of [() => dialFirst(addresses, undefined, into, note), viaRelay]) {
       dial().then((transport) => {
         if (won) return transport.close()
         won = true
@@ -267,6 +268,7 @@ function dialFirst(
   addresses: DirectAddress[],
   timeoutMs?: number,
   into = heard,
+  note?: NoteAttempt,
 ): Promise<Transport> {
   const list = usableAddresses(addresses)
   if (list.length === 0) return Promise.reject(new Error('The computer named no address'))
@@ -274,7 +276,7 @@ function dialFirst(
     let left = list.length
     let won = false
     for (const address of list) {
-      openSocket(address, timeoutMs, into).then(
+      openSocket(address, timeoutMs, into, undefined, note).then(
         (transport) => {
           if (won) return transport.close()
           won = true
@@ -306,11 +308,13 @@ export function probe(addresses: DirectAddress[]): Promise<boolean> {
 export async function pairWith(
   payload: PairingPayload,
   progress: (state: PairProgress) => void,
+  /** Each route's try as it ends, for the pairing screen's list of routes. */
+  note?: (attempt: RouteAttempt) => void,
 ): Promise<{ paired: Paired; host: SavedHost; key: KeyPair } | null> {
   const key = await deviceKey()
   const paired = await pair(
     {
-      dial: () => dialAny(payload.addresses, payload.relay),
+      dial: () => dialAny(payload.addresses, payload.relay, heard, note),
       payload,
       key,
       client: CLIENT,

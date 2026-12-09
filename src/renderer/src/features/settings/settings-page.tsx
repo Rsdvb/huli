@@ -71,7 +71,6 @@ import {
   useConversationSection,
   useGeneralSection,
   useGitSection,
-  useHostsSection,
   useNotificationsSection,
   useRemoteSection,
   useSharingSection,
@@ -139,7 +138,7 @@ export function SettingsContent({ titleId }: { titleId?: string }) {
     useNotificationsSection(),
     ...(cloudOff ? [] : [account]),
     // Huli: Cloud Sync stores on Kettu's cloud, which Kite uses none of, so it has no section.
-    useHostsSection(),
+    // The computers this one connects to are part of 远程与电脑, below with remote access.
     useBrowserSection(),
     ...(devicesOn ? [devices] : []),
     useAgentNetworkSection(),
@@ -281,7 +280,11 @@ function SettingsLayout({
     const moved = shown.active !== active || shown.item !== item || shown.searching !== searching
     lastShown.current = { active, item, searching }
     if (!view) return
-    const row = jump ? view.querySelector<HTMLElement>(`[data-setting-row="${jump}"]`) : null
+    // A link to a part of a page names its group rather than a row.
+    const row = jump
+      ? (view.querySelector<HTMLElement>(`[data-setting-row="${jump}"]`) ??
+        view.querySelector<HTMLElement>(`[data-setting-group="${jump}"]`))
+      : null
     const found =
       left && !item && !searching
         ? view.querySelector<HTMLElement>(`[data-item-row="${left}"]`)

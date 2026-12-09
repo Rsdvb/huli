@@ -4,7 +4,8 @@
 import { describe, expect, it } from 'vitest'
 import type { DeviceChannel } from '@shared/remote/device-channel'
 import type { Transport } from '@shared/remote/transport'
-import { dial } from './dial'
+import type { RouteTry } from '@shared/remote/route-diag'
+import { dial, RelayMissed } from './dial'
 
 interface Route {
   transport: Transport
@@ -78,5 +79,65 @@ describe('dial', () => {
     expect(routes.a.closed).toBe(false)
     expect(routes.b.sent).toEqual([])
     expect(routes.b.closed).toBe(true)
+  })
+})
+
+describe('dial routes', () => {
+  const never = (): Promise<Transport> => new Promise(() => {})
+
+  it('says how each route ended, with its cause', async () => {
+    const seen = new Map<string, RouteTry>()
+    const result = await dial({
+      addresses: [
+        { host: '192.168.1.5', port: 4567 },
+        { host: '100.64.1.2', port: 4567 },
+      ],
+      connect: (address) =>
+        address.host === '192.168.1.5'
+          ? Promise.reject(Object.assign(new Error('refused'), { code: 'ECONNREFUSED' }))
+          : never(),
+      relay: () => Promise.reject(new RelayMissed('signed_out')),
+      start: async () => ({ opened: new Promise<DeviceChannel>(() => {}) }),
+      timeoutMs: 30,
+      onRoute: (route) => seen.set(route.key, route),
+    })
+    expect(result).toEqual({ kind: 'unreachable', relay: 'signed_out' })
+    expect(seen.get('192.168.1.5:4567')).toMatchObject({
+      kind: 'lan',
+      state: 'failed',
+      failure: 'conn_refused',
+    })
+    expect(seen.get('100.64.1.2:4567')).toMatchObject({
+      kind: 'tailscale',
+      state: 'failed',
+      failure: 'timeout',
+    })
+    expect(seen.get('relay')).toMatchObject({
+      kind: 'relay',
+      state: 'failed',
+      failure: 'signed_out',
+    })
+  })
+
+  it('waits past the timeout, up to the grace, while a route still tries', async () => {
+    const kept = route()
+    const dialing = dial({
+      addresses: [{ host: '100.64.1.2', port: 1 }],
+      connect: () => new Promise((resolve) => setTimeout(() => resolve(kept.transport), 60)),
+      start: async () => ({ opened: Promise.resolve(channelOf(kept)) }),
+      timeoutMs: 20,
+      graceMs: 1_000,
+    })
+    await expect(dialing).resolves.toMatchObject({ kind: 'open' })
+  })
+
+  it('gives up at the timeout without a grace', async () => {
+    const result = await dial({
+      addresses: [{ host: '100.64.1.2', port: 1 }],
+      connect: never,
+      start: async () => ({ opened: new Promise<DeviceChannel>(() => {}) }),
+      timeoutMs: 20,
+    })
+    expect(result).toEqual({ kind: 'unreachable' })
   })
 })

@@ -36,6 +36,7 @@ import {
   SetInput,
   SettingSwitch,
 } from './controls'
+import { ConnectPhoneButton } from './hosts-section'
 import { PairDialog } from './remote-pairing'
 import { DeviceIcon, DeviceTile, RemoteBooleanPill, ThisBrowserBadge } from './remote-parts'
 import { RelaySignIn, RetryRelay } from './remote-relay'
@@ -50,6 +51,7 @@ import {
 } from './remote-text'
 import { EmptyRow, GroupNote, ItemLine, ItemRow } from './rows'
 import { useApply } from './use-apply'
+import { openHostSettings } from './host-sections'
 
 export { ThisBrowserBadge }
 
@@ -437,13 +439,18 @@ export function NoDevices() {
         title={t('remote.devices.emptyTitle')}
         hint={t('remote.devices.emptyHint')}
         action={
-          <SetButton
-            variant="primary"
-            icon={<Icon icon={Add01Icon} size={14} />}
-            onClick={() => setOpen(true)}
-          >
-            {t('remote.devices.add')}
-          </SetButton>
+          // This computer's own code turns remote access on first when it is off.
+          hostId === null && !isWeb ? (
+            <ConnectPhoneButton />
+          ) : (
+            <SetButton
+              variant="primary"
+              icon={<Icon icon={Add01Icon} size={14} />}
+              onClick={() => setOpen(true)}
+            >
+              {t('remote.devices.add')}
+            </SetButton>
+          )
         }
       />
       <PairDialog open={open} onOpenChange={setOpen} />
@@ -544,5 +551,18 @@ export function ResetRemote() {
         </AlertDialogContent>
       </AlertDialog>
     </>
+  )
+}
+
+/** On another host's page: whose settings these are, and the way back to this computer's. */
+export function OtherHostNote({ host }: { host: string }) {
+  const { t } = useTranslation('settings')
+  return (
+    <GroupNote>
+      {t('remote.groups.otherHost', { host })}{' '}
+      <SetButton size="sm" variant="ghost" onClick={() => openHostSettings(null)}>
+        {t('remote.groups.backToSelf')}
+      </SetButton>
+    </GroupNote>
   )
 }

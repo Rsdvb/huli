@@ -77,7 +77,7 @@ export default function TerminalsScreen() {
   if (!allowed) {
     body = (
       <StateView
-        text="电脑没有允许手机使用终端。可以在电脑上的 设置 › 远程访问 里打开。"
+        text="电脑没有允许手机使用终端。可以在电脑上的 设置 › 远程与电脑 里打开。"
         icon={G.terminal}
       />
     )

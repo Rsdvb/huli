@@ -305,6 +305,7 @@ const api: KettuApi = {
     remove: (id) => invoke('hosts:remove', id),
     retry: () => invoke('hosts:retry'),
     measureRelays: () => invoke('hosts:measure-relays'),
+    routes: (id, test) => invoke('hosts:routes', id, test ?? null),
     updateSsh: (id) => invoke('hosts:update-ssh', id),
     changeSsh: (id, address) => invoke('hosts:change-ssh', id, address),
     reconnect: (id) => invoke('hosts:reconnect', id),

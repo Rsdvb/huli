@@ -1,4 +1,5 @@
 import { useTranslation } from 'react-i18next'
+import { hostOfItem } from '@renderer/features/settings/remote-places'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { shortAgo } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
@@ -118,10 +119,14 @@ function itemName({ section, item }: SettingsPlace): string | null {
       return AGENT_NAMES[item as HarnessId] ?? null
     case 'providers':
       return providerName(item)
-    case 'hosts':
-      return otherHosts(useHostsStore.getState()).find((host) => host.id === item)?.name ?? null
-    case 'remote':
+    case 'remote': {
+      // A computer's page, or a paired device's.
+      const hostId = hostOfItem(item)
+      if (hostId !== null) {
+        return otherHosts(useHostsStore.getState()).find((host) => host.id === hostId)?.name ?? null
+      }
       return useRemoteStore.getState().status?.devices.find((d) => d.id === item)?.name ?? null
+    }
     default:
       return null
   }

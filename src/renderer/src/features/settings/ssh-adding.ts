@@ -79,6 +79,33 @@ export const draftOf = (address?: SshAddress): SshDraft => ({
   keyFile: address?.identityFile ?? '',
 })
 
+/**
+ * An SSH address typed where a pairing code goes, as `user@host`, `user@host:2222` or a whole
+ * `ssh -p 2222 user@host` command; null for anything else, which a pairing code never looks like.
+ */
+export function sshDraftOf(text: string): SshDraft | null {
+  const words = text.trim().split(/\s+/)
+  if (words[0] === 'ssh') words.shift()
+  let port = ''
+  const rest: string[] = []
+  for (let i = 0; i < words.length; i++) {
+    if (words[i] === '-p' && i + 1 < words.length) port = words[++i]!
+    else rest.push(words[i]!)
+  }
+  if (rest.length !== 1) return null
+  let target = rest[0]!
+  if (!target.includes('@') && !text.trim().startsWith('ssh ')) return null
+  // `user@host:port`, but not an IPv6 address's colons.
+  const withPort = /^([^@\s]+@[^:\s[\]]+):(\d{1,5})$/.exec(target)
+  if (withPort) {
+    target = withPort[1]!
+    port = withPort[2]!
+  }
+  if (!parseSshTarget(target)) return null
+  if (port && (!/^\d+$/.test(port) || parseSshPort(Number(port)) === null)) return null
+  return { address: target, port, signIn: 'agent', keyFile: '' }
+}
+
 /** What is wrong with each field of the form, apart from being left empty. */
 export function draftProblems(draft: SshDraft): { address: boolean; port: boolean; key: boolean } {
   const port = draft.port.trim()

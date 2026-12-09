@@ -1,0 +1,39 @@
+{
+  "routes": {
+    "trying": "正在试…",
+    "okIn": "成功 · {{ms}} ms",
+    "copy": "复制诊断信息",
+    "lanBlocked": "连不上（可能校园网或公司网禁止设备互连）",
+    "tailscaleDown": "连不上（两边的 Tailscale 都开着、登录同一个账号吗）",
+    "failure": {
+      "noneKnown": "那台电脑没开中转（它没登录 Kite Cloud）",
+      "signedOut": "这台电脑没登录 Kite Cloud",
+      "unavailable": "这台电脑关了 Kite Cloud 中转",
+      "blocked": "域名解析或加密握手失败（可能被代理拦了）",
+      "refused": "被中转拒绝：两台电脑登录的不是同一个 Kite Cloud 账号，或登录已失效",
+      "offline": "中转上找不到那台电脑（它没开远程访问或没登录）",
+      "handshake": "接通了又被断开（可能是代理或 VPN 接管了这个地址，或那台电脑不认这台设备、这个码）",
+      "timeout": "超时，没有回应",
+      "connRefused": "那台电脑拒绝连接（远程访问没开，或端口不对）",
+      "unreachable": "连不上"
+    }
+  },
+  "reach": {
+    "allOff": "远程访问关着",
+    "directOff": "直连关着（见下面 高级 · 直连）",
+    "noLan": "没找到局域网地址",
+    "noTailscale": "这台电脑不在 Tailscale 上；装好并登录 Tailscale 后会自动出现",
+    "cloudOff": "这台电脑关了 Kite Cloud",
+    "relayOff": "没开（见下面 高级 · 中继）",
+    "relayOn": "已连上 {{regions}}",
+    "failing": "连不上，原因见上面的状态"
+  },
+  "diag": {
+    "title": "连接诊断",
+    "untried": "还没试过",
+    "testAll": "测试全部路线",
+    "testDirect": "只测直连",
+    "testRelay": "只测中转",
+    "note": "每条路线最近一次尝试的结果。测试会在每条路线上握手一次再断开，不影响正在用的连接。复制的诊断信息里只有路线和原因，没有配对码或密钥。"
+  }
+}

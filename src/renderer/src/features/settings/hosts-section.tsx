@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
+import { openHostPage, openRemote } from './remote-places'
 import {
   Add01Icon,
   ComputerIcon,
@@ -7,7 +8,7 @@ import {
   QrCodeIcon,
   UserSwitchIcon,
 } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
 import { hostDisplayName, type HostStatus, type HostsStatus } from '@shared/remote/hosts'
 import { DEFAULT_SETTINGS } from '@shared/settings'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -20,7 +21,6 @@ import { HostScopeContext, LOCAL_SCOPE } from '@renderer/stores/host-scope'
 import { nextLocalHostName, useHostsStore } from '@renderer/stores/hosts'
 import { useRemoteStore } from '@renderer/stores/remote'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { openSettings, openSettingsItem } from '@renderer/stores/view'
 import { HostFleetUpdatePill } from '@renderer/features/updates/fleet-update-card'
 import { AddHostDialog } from './host-add'
 import {
@@ -42,7 +42,7 @@ import { PairFlow, type ConfirmHandle } from './remote-pairing'
 import { DeviceTile, HostIcon } from './remote-parts'
 import { deviceShape } from './remote-text'
 import { ControlError, IconAction, Pill, SetButton, SettingSwitch } from './controls'
-import { GroupNote, ItemLine, ItemRow, PendingItemRow, Thing } from './rows'
+import { EmptyRow, GroupNote, ItemLine, ItemRow, PendingItemRow, Thing } from './rows'
 import {
   SettingsDialogBody,
   SettingsDialogContent,
@@ -202,8 +202,8 @@ export function InlineHostName({
 }
 
 /**
- * Secondary header action in Settings › Computers: directly opens the local Remote Access
- * add-device QR modal, or guides enabling Remote Access first in a single seamless flow.
+ * 添加设备 for this computer: opens its pairing code, or turns remote access on first in the same
+ * dialog when it is off.
  */
 export function ConnectPhoneButton() {
   const { t } = useTranslation(['settings', 'common'])
@@ -242,7 +242,7 @@ export function ConnectPhoneButton() {
     <>
       <SetButton
         ref={trigger}
-        variant="secondary"
+        variant="primary"
         icon={<Icon icon={QrCodeIcon} size={14} />}
         onClick={handleOpen}
       >
@@ -293,7 +293,7 @@ export function ConnectPhoneButton() {
                     variant="primary"
                     onClick={() => {
                       setOpen(false)
-                      openSettings('remote')
+                      openRemote('reach')
                     }}
                   >
                     {t('hosts.connectPhone.openRemote')}
@@ -505,7 +505,7 @@ export function HostRow({ host }: { host: HostStatus }) {
     <ItemRow
       item={host.id}
       label={displayName}
-      onOpen={() => openSettingsItem('hosts', host.id)}
+      onOpen={() => openHostPage(host.id)}
       tile={<DeviceTile icon={<HostIcon platform={host.platform} />} />}
       name={
         <InlineHostName
@@ -548,6 +548,12 @@ export function OtherAccountHosts({ count }: { count: number }) {
   )
 }
 
+/** The list before any other computer is added: how to add one. */
+export function NoComputers() {
+  const { t } = useTranslation('settings')
+  return <EmptyRow title={t('hosts.none.title')} hint={t('hosts.none.hint')} />
+}
+
 /** In place of the hosts while the remote host has not reported them. */
 export function HostsLoading() {
   return <PendingItemRow nameWidth={148} detailWidth={96} />
@@ -585,17 +591,6 @@ export function HostsNote() {
           <span className="k-danger">{t('hosts.keyFailed')}</span>
         </GroupNote>
       )}
-      <GroupNote>
-        <Trans
-          t={t}
-          i18nKey="hosts.note"
-          components={{
-            link: (
-              <button type="button" onClick={() => openSettings('remote')} className="k-link" />
-            ),
-          }}
-        />
-      </GroupNote>
       {plain && <GroupNote>{t('hosts.plainTextKey')}</GroupNote>}
     </>
   )

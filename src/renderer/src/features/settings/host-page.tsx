@@ -36,7 +36,8 @@ import {
   subscribeHostInfo,
 } from '@renderer/stores/host-scope'
 import { isAway, useHostsStore } from '@renderer/stores/hosts'
-import { openSettingsItem } from '@renderer/stores/view'
+import { openHostPage, openRemote } from './remote-places'
+import { HostDiagnosticsGroup } from './route-list'
 import { PortsPanel } from '@renderer/features/ports/ports-panel'
 import { Fact } from './agent-parts'
 import {
@@ -93,7 +94,7 @@ import {
   SettingsDialogHeader,
 } from './settings-dialog'
 
-const back = () => openSettingsItem('hosts', null)
+const back = () => openRemote('computers')
 
 const isComposing = (event: KeyboardEvent<HTMLInputElement>): boolean =>
   event.nativeEvent.isComposing || event.keyCode === 229
@@ -114,7 +115,7 @@ export function HostPage({ id }: { id: string }) {
       ) : (
         <>
           <ItemPageHeader
-            back={t('sections.hosts')}
+            back={t('sections.remote')}
             onBack={back}
             item={id}
             icon={null}
@@ -129,7 +130,7 @@ export function HostPage({ id }: { id: string }) {
           if (!open) setAgain(null)
         }}
         ssh={again?.ssh}
-        onAdded={(added) => openSettingsItem('hosts', added.id)}
+        onAdded={(added) => openHostPage(added.id)}
       />
     </>
   )
@@ -154,7 +155,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   return (
     <>
       <ItemPageHeader
-        back={t('sections.hosts')}
+        back={t('sections.remote')}
         onBack={back}
         item={host.id}
         icon={<DeviceTile large icon={<HostIcon platform={host.platform} />} />}
@@ -281,6 +282,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                 : t('hosts.page.addressesNote', { name })}
           </GroupNote>
         </section>
+        <HostDiagnosticsGroup host={host} />
         {host.connection.state === 'online' && portsOn && (
           <section aria-label={t('hosts.page.ports.label')} className="k-group">
             <GroupLabel group={{ id: 'ports', label: t('hosts.page.ports.label') }} />

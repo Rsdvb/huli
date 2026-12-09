@@ -2,6 +2,7 @@
 // Replaces the single-host UpdateCard whenever remote clients participate so the sidebar never
 // stacks a second update card. Uses 3x3 TurnDots / BackgroundDots for all active states.
 
+import { openRemote } from '@renderer/features/settings/remote-places'
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Cancel01Icon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -33,7 +34,6 @@ import {
   updateFleetNode,
 } from '@renderer/stores/fleet-updates'
 import { openReleaseNotes } from '@renderer/stores/updates'
-import { openSettings } from '@renderer/stores/view'
 import type { BatchItem, UpdateItem } from './card-model'
 import { CARD_BUTTON } from './update-actions'
 import { UpdateReview } from './update-review'
@@ -143,7 +143,7 @@ export function FleetSidebarCard({
           variant="outline"
           onClick={(event) => {
             event.stopPropagation()
-            openSettings('hosts')
+            openRemote('computers')
           }}
           className={CARD_BUTTON}
         >
@@ -299,7 +299,7 @@ function FleetReviewPopover({
             type="button"
             onClick={() => {
               onClose()
-              openSettings('hosts')
+              openRemote('computers')
             }}
             className="cursor-pointer border-0 bg-transparent p-0 text-small text-tertiary hover:text-secondary"
           >
@@ -446,7 +446,7 @@ function FleetPopoverRow({ node, onClose }: { node: FleetNodeSnapshot; onClose: 
           variant="outline"
           onClick={() => {
             onClose()
-            openSettings('hosts')
+            openRemote('computers')
           }}
           className={CARD_BUTTON}
         >

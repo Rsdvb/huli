@@ -28,7 +28,7 @@ const FAILURES: Record<AccountPairFailure, string> = {
   update_host: '电脑上的纸鸢版本太旧，请先更新电脑端。',
   refused:
     '电脑没有接受请求：它可能关了「让账号下的设备找到这台电脑」，或者账号里记的不是它的密钥。',
-  host_offline: '电脑现在不在线。打开电脑上的纸鸢，并在「设置 › 远程访问」里开着中转。',
+  host_offline: '电脑现在不在线。打开电脑上的纸鸢，并在「设置 › 远程与电脑」里开着中转。',
   wrong_account: '这台电脑不在你的 Kite Cloud 账号下，或者这台手机已退出登录。',
   unreachable: '连不上 Kite Cloud 的中转，检查网络后再试。',
   cancelled: '已取消。',

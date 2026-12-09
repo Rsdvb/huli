@@ -1,4 +1,5 @@
 import { BoundedMap } from '@renderer/lib/bounded-map'
+import { openHostPage, openRemote } from '@renderer/features/settings/remote-places'
 import {
   lazy,
   Suspense,
@@ -58,7 +59,7 @@ import {
   PanelButton,
 } from '@renderer/features/shell/panel-button'
 import { useHostsStore } from '@renderer/stores/hosts'
-import { openSettings, openSettingsItem, panelSession } from '@renderer/stores/view'
+import { panelSession } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { bytes, clock } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
@@ -1017,9 +1018,7 @@ function BinaryFile({
         <button
           type="button"
           className="kp-btn"
-          onClick={() =>
-            hostId === null ? openSettings('hosts') : openSettingsItem('hosts', hostId)
-          }
+          onClick={() => (hostId === null ? openRemote('computers') : openHostPage(hostId))}
         >
           {t('preview.oldHostOpen', { name: host.name })}
         </button>

@@ -57,7 +57,6 @@ const SECTIONS: readonly SettingsSection[] = [
   'appearance',
   'notifications',
   'account',
-  'hosts',
   'browser',
   'backup',
   'features',
