@@ -3279,12 +3279,16 @@ the listener), `validate.test.ts`, `allow-list.test.ts`, `market-keys.test.ts`.
 
 Settings › 快捷键 (`features/settings/shortcuts-section.tsx`, controls in `shortcut-rows.tsx`)
 lists the shortcuts in `src/shared/shortcuts.ts` that may be rebound, the global screenshot
-hotkey, and the keys that stay (back and forward, the panes, close, zoom). A recorder takes the
+hotkey, and the keys that stay (New session without project, Always on top, the message outline,
+back and forward, the panes, close, zoom). A recorder takes the
 next keys pressed, ignoring a key while an input method composes; keys are written as the menus
 write them (`Mod+Shift+K`) and follow the physical key (`event.code`), so a layout or an input
 method changes nothing. Keys without Ctrl, Alt or Command (but function keys), keys the app or
 the system keeps (`reserved`) and keys another shortcut has are refused, and main's settings check
-refuses them too (`bindingsProblem`). Reset goes back to the default. `keyboard.shortcuts` holds
+refuses them too (`bindingsProblem`). The recorder and the screenshot hotkey also refuse the fixed
+keys of `FIXED_SHORTCUTS` (Kettu's Mod+Shift+N and Mod+Shift+P from the 2026-12-09 merge, and
+Mod+Shift+J), naming the action; main's check leaves them be, so a binding made before that merge
+still loads (the rebound shortcut then runs instead of the fixed one). Reset goes back to the default. `keyboard.shortcuts` holds
 only the rebound ones. `app/shortcuts.ts` runs the rebindable ones by their keys
 (`lib/shortcut-keys.ts`), the macOS menu bar carries them (`menu.ts`), the shortcuts dialog, the
 palette, tooltips and menu hints show them, a terminal keeps passing on the terminal's keys, and

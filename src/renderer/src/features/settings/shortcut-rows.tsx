@@ -7,6 +7,8 @@ import { useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   DEFAULT_SHORTCUTS,
+  FIXED_SHORTCUTS,
+  fixedShortcutConflict,
   keysOfEvent,
   keysProblem,
   sameKeys,
@@ -17,7 +19,7 @@ import {
   type ShortcutId,
 } from '@shared/shortcuts'
 import { Kbd } from '@renderer/components/ui/kbd'
-import { isMac } from '@renderer/lib/platform'
+import { isMac, isWeb } from '@renderer/lib/platform'
 import { HISTORY_SHORTCUTS } from '@renderer/app/history'
 import { keyCaps } from '@renderer/features/shell/shortcuts'
 import type { SettingsPatch } from '@shared/settings'
@@ -42,6 +44,11 @@ function useApply(): [(patch: SettingsPatch) => void, string | null] {
 
 /** The keys the app keeps as they are, which the page lists for what they do. */
 const FIXED = [
+  { action: 'newSessionNoProject', keys: FIXED_SHORTCUTS.newSessionNoProject },
+  ...(isWeb
+    ? []
+    : [{ action: 'toggleAlwaysOnTop', keys: FIXED_SHORTCUTS.toggleAlwaysOnTop } as const]),
+  { action: 'jumpToMessage', keys: FIXED_SHORTCUTS.jumpToMessage },
   { action: 'back', keys: HISTORY_SHORTCUTS.back },
   { action: 'forward', keys: HISTORY_SHORTCUTS.forward },
   { action: 'history', keys: HISTORY_SHORTCUTS.all },
@@ -137,7 +144,7 @@ export function ShortcutControl({ id }: { id: ShortcutId }) {
       setProblem(t(PROBLEM_KEYS[refused], MODIFIER_NAMES))
       return
     }
-    const other = shortcutConflict(bindings, id, keys, isMac)
+    const other = shortcutConflict(bindings, id, keys, isMac) ?? fixedShortcutConflict(keys, isMac)
     if (other) {
       setProblem(t('shortcuts.problem.taken', { name: t(`shell:shortcuts.${other}`) }))
       return
@@ -199,7 +206,9 @@ export function ScreenshotControl() {
       )
       return
     }
-    const other = shortcutConflict(shortcutBindings(keyboard.shortcuts), null, keys, isMac)
+    const other =
+      shortcutConflict(shortcutBindings(keyboard.shortcuts), null, keys, isMac) ??
+      fixedShortcutConflict(keys, isMac)
     if (other) {
       setProblem(t('shortcuts.problem.taken', { name: t(`shell:shortcuts.${other}`) }))
       return

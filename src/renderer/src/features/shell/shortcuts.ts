@@ -1,6 +1,6 @@
 // The keyboard shortcuts the dialog lists, and their key caps.
 
-import { isShortcutId, type ShortcutId } from '@shared/shortcuts'
+import { FIXED_SHORTCUTS, isShortcutId, type ShortcutId } from '@shared/shortcuts'
 import type { RunningSend } from '@shared/settings'
 import { ALWAYS_ON_TOP_SHORTCUT } from '@renderer/app/always-on-top'
 import { HISTORY_SHORTCUTS } from '@renderer/app/history'
@@ -63,7 +63,11 @@ export function shortcutList(
 ): Shortcut[] {
   const list: Shortcut[] = [
     { group: 'general', action: 'newSession', keys: 'Mod+N' },
-    { group: 'general', action: 'newSessionNoProject', keys: 'Mod+Shift+N' },
+    {
+      group: 'general',
+      action: 'newSessionNoProject',
+      keys: FIXED_SHORTCUTS.newSessionNoProject,
+    },
     { group: 'general', action: 'searchSessions', keys: 'Mod+K' },
     { group: 'general', action: 'openProject', keys: 'Mod+O' },
     { group: 'general', action: 'settings', keys: 'Mod+,' },
@@ -92,7 +96,7 @@ export function shortcutList(
     { group: 'sessions', action: 'answerPermission', keys: '1-9' },
     { group: 'sessions', action: 'cancelTurn', keys: 'Esc' },
     { group: 'sessions', action: 'findInSession', keys: 'Mod+F' },
-    { group: 'sessions', action: 'jumpToMessage', keys: 'Mod+Shift+J' },
+    { group: 'sessions', action: 'jumpToMessage', keys: FIXED_SHORTCUTS.jumpToMessage },
     { group: 'composer', action: 'send', keys: sendKey === 'enter' ? 'Enter' : 'Mod+Enter' },
     {
       group: 'composer',
