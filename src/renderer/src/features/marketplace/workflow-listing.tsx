@@ -54,6 +54,7 @@ import { AgentMenu } from '@renderer/features/session/new-session/agent-menu'
 import { basename, fullTime, mediumAgo } from '@renderer/lib/format'
 import { errorCode, errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
+import { COMMUNITY_PUBLISHING } from '@renderer/stores/marketplace'
 import { optionsOn, picksOf, useAgentOptionsStore } from '@renderer/stores/agent-options'
 import { agentName } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
@@ -313,7 +314,8 @@ function WorkflowMenu({
   if (entry.source === LEGACY_OFFICIAL) return null
   // A plugin's workflow leaves with the plugin; the host refuses to remove it alone.
   if (entry.origin?.kind === 'plugin') return <FromPluginOrigin origin={entry.origin} />
-  const canPublish = !isWeb && Boolean(entry.file) && entry.origin?.kind !== 'community'
+  const canPublish =
+    COMMUNITY_PUBLISHING && !isWeb && Boolean(entry.file) && entry.origin?.kind !== 'community'
   const check = async () => {
     setChecking(true)
     try {
@@ -1553,7 +1555,7 @@ function Side({ entry, workflow }: { entry: WireWorkflowEntry; workflow: Workflo
           </>
         )}
       </dl>
-      {origin?.kind === 'community' && (
+      {COMMUNITY_PUBLISHING && origin?.kind === 'community' && (
         <>
           <button type="button" className="k-mkt-report" onClick={() => setReporting(true)}>
             <Icon icon={Flag02Icon} size={13} />

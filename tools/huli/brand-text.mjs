@@ -14,10 +14,18 @@ const WORD = /( ?)(?<!KettuAI\/)\bKettu\b(?!AI)( ?)/g
 const CJK = /[\u3000-\u303F\u3400-\u9FFF\uF900-\uFAFF\uFF00-\uFFEF]/
 
 /**
- * Phrases that name Kettu itself and stay as written: About's attribution of the fork, and the
- * menu item that stars Kettu's repository.
+ * Phrases that name Kettu itself and stay as written: About's attribution of the fork, the menu
+ * item that stars Kettu's repository, and Kettu's public Marketplace, which Kite browses and
+ * installs from (COMMUNITY_MARKETPLACE).
  */
-const KEEP = ['Based on Kettu', 'based on Kettu', '基于 Kettu', 'Star Kettu']
+const KEEP = [
+  'Based on Kettu',
+  'based on Kettu',
+  '基于 Kettu',
+  'Star Kettu',
+  'Kettu Marketplace',
+  'Kettu 市场',
+]
 
 /** Locale files about Kettu itself, left whole: the prompts to star its repository on GitHub. */
 const KEEP_FILES = new Set(['star.json'])

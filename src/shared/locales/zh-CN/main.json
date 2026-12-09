@@ -181,6 +181,8 @@
     "answeredStatus": "Kettu 返回了状态 {{status}}",
     "unreachable": "连不上 Kettu 市场：{{reason}}",
     "signedOut": "没有登录 Kettu 账号，或者 Kettu 的服务已关闭。",
+    "kettuAccountOnly": "发布、我的主页和举报要用 Kettu 市场的账号，纸鸢不用它，只从 Kettu 市场浏览和安装。",
+    "kettuAccountInstall": "安装它要用 Kettu 市场的账号，纸鸢不用它，所以只能浏览 Kettu 市场。",
     "failure": {
       "notFound": "Kettu 市场里没有这一项。",
       "takenDown": "这个条目已被 Kettu 下架。",

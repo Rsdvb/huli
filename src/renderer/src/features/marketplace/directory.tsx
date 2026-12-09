@@ -1,9 +1,9 @@
 // Marketplace directory shell: two spaces (Discover / Installed), top-right @handle chip for
 // Your page, one 3-column card everywhere, Discover organized by purpose with search counts and
 // Workflows intro.
-// Huli: Kite reads no Kettu community service (COMMUNITY_MARKETPLACE): no Your page, the Plugins
-// tab lists plugin repositories on GitHub, and Agent sync is a space of its own while Settings >
-// Features has it on.
+// Huli: Kettu's public Marketplace is browsed with no account (COMMUNITY_MARKETPLACE), so there
+// is no Your page (COMMUNITY_PUBLISHING); the Plugins tab also lists plugin repositories on GitHub,
+// and Agent sync is a space of its own while Settings > Features has it on.
 
 import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
 import {
@@ -38,6 +38,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { isAway, useOtherHosts } from '@renderer/stores/hosts'
 import {
   COMMUNITY_MARKETPLACE,
+  COMMUNITY_PUBLISHING,
   SEARCH_MAX,
   SEARCH_MIN,
   communityScopeKey,
@@ -235,7 +236,7 @@ export function Directory({
   // community service.
   const syncOn = useEntry('marketplace.sync')
   const tab: MarketplaceTab =
-    (asked === 'sync' && !syncOn) || (asked === 'published' && !COMMUNITY_MARKETPLACE)
+    (asked === 'sync' && !syncOn) || (asked === 'published' && !COMMUNITY_PUBLISHING)
       ? 'all'
       : asked
   const scope = useHostScope()
@@ -308,7 +309,6 @@ export function Directory({
     void store.find(registry)
   }, [registry, useMarketplaceStore])
 
-  // Huli: Kettu's community marketplace stays off (COMMUNITY_MARKETPLACE), so nothing is read.
   const communityKey =
     COMMUNITY_MARKETPLACE && space === 'discover'
       ? communityScopeKey(communityScopeFor(tab, filter))
@@ -321,11 +321,12 @@ export function Directory({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [communityKey, useMarketplaceStore])
 
-  // Refresh community pages when account sign-in or cloud toggle changes.
+  // Refresh community pages when account sign-in or cloud toggle changes. Huli: reads carry no
+  // account, so neither changes them.
   const accountState = useAccountStore((s) => s.status?.state ?? null)
   const cloudOff = useCloudOffHere()
   useEffect(() => {
-    if (!COMMUNITY_MARKETPLACE || scope.hostId !== null || accountState === null) return
+    if (!COMMUNITY_PUBLISHING || scope.hostId !== null || accountState === null) return
     const expected = accountState === 'signed-in' && !cloudOff
     const store = useMarketplaceStore.getState()
     const stale = Object.values(store.communityPages).some(
@@ -344,7 +345,7 @@ export function Directory({
   // Huli: the directory is read each time the Plugins tab opens, and let go when it closes; the
   // host checks GitHub at most once in a while, and Refresh checks at once.
   useEffect(() => {
-    if (tab !== 'plugins' || COMMUNITY_MARKETPLACE) return
+    if (tab !== 'plugins') return
     const store = useMarketplaceStore.getState()
     void store.loadPluginCatalog()
     return () => store.dropPluginCatalog()
@@ -932,8 +933,11 @@ function DiscoverNotes({
       </QuietNote>,
     )
   }
-  if (kind === 'plugins' && !COMMUNITY_MARKETPLACE && !query) {
+  if (kind === 'plugins' && !query) {
     notes.push(<DirectoryNote key="directory" />)
+  }
+  if (COMMUNITY_MARKETPLACE && !COMMUNITY_PUBLISHING && kind === 'all' && !query) {
+    notes.push(<QuietNote key="browse-only">{t('notes.browseOnly')}</QuietNote>)
   }
   const community = communityScopeFor(kind, query)
   const communityFailure = COMMUNITY_MARKETPLACE

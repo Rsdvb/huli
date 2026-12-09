@@ -28,8 +28,16 @@ import type { MarketDirectorySort, MarketRuntimeTier, PublishKind } from '@share
 import { errorCode, errorMessage, host, type HostRequest } from '@renderer/lib/host'
 
 /** How long the directory's Community and the installed items' standings are shown before a visit reads them again. */
-/** Huli: Kettu's community marketplace lives on Kettu's own service, which Huli does not use. */
-export const COMMUNITY_MARKETPLACE = false
+/**
+ * Huli: Kettu's public Marketplace, browsed and installed from with no account (the owner's call
+ * of 2026-12-06); main reads it anonymously.
+ */
+export const COMMUNITY_MARKETPLACE = true
+/**
+ * Huli: publishing, Your page, publisher pages and reports need a Kettu account, which Kite does
+ * not use: its sign-in is Kite Cloud's.
+ */
+export const COMMUNITY_PUBLISHING = false
 
 const COMMUNITY_MS = 5 * 60_000
 

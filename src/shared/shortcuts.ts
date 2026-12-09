@@ -218,6 +218,28 @@ export function shortcutConflict(
   return null
 }
 
+/**
+ * Keys the app keeps for shortcuts the user cannot rebind, by the action the shortcuts list names
+ * them for: Kettu's New session without project and Always on top, and the message outline.
+ */
+export const FIXED_SHORTCUTS = {
+  newSessionNoProject: 'Mod+Shift+N',
+  toggleAlwaysOnTop: 'Mod+Shift+P',
+  jumpToMessage: 'Mod+Shift+J',
+} as const
+
+export type FixedShortcut = keyof typeof FIXED_SHORTCUTS
+
+/** The fixed shortcut that has these keys; null for none. */
+export function fixedShortcutConflict(keys: string, mac: boolean): FixedShortcut | null {
+  const wanted = canonicalKeys(keys, mac)
+  if (!wanted) return null
+  for (const [action, fixed] of Object.entries(FIXED_SHORTCUTS)) {
+    if (canonicalKeys(fixed, mac) === wanted) return action as FixedShortcut
+  }
+  return null
+}
+
 /** Whether two bindings press the same keys. */
 export function sameKeys(a: string, b: string, mac: boolean): boolean {
   const left = canonicalKeys(a, mac)

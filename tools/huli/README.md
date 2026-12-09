@@ -3279,12 +3279,16 @@ the listener), `validate.test.ts`, `allow-list.test.ts`, `market-keys.test.ts`.
 
 Settings › 快捷键 (`features/settings/shortcuts-section.tsx`, controls in `shortcut-rows.tsx`)
 lists the shortcuts in `src/shared/shortcuts.ts` that may be rebound, the global screenshot
-hotkey, and the keys that stay (back and forward, the panes, close, zoom). A recorder takes the
+hotkey, and the keys that stay (New session without project, Always on top, the message outline,
+back and forward, the panes, close, zoom). A recorder takes the
 next keys pressed, ignoring a key while an input method composes; keys are written as the menus
 write them (`Mod+Shift+K`) and follow the physical key (`event.code`), so a layout or an input
 method changes nothing. Keys without Ctrl, Alt or Command (but function keys), keys the app or
 the system keeps (`reserved`) and keys another shortcut has are refused, and main's settings check
-refuses them too (`bindingsProblem`). Reset goes back to the default. `keyboard.shortcuts` holds
+refuses them too (`bindingsProblem`). The recorder and the screenshot hotkey also refuse the fixed
+keys of `FIXED_SHORTCUTS` (Kettu's Mod+Shift+N and Mod+Shift+P from the 2026-12-09 merge, and
+Mod+Shift+J), naming the action; main's check leaves them be, so a binding made before that merge
+still loads (the rebound shortcut then runs instead of the fixed one). Reset goes back to the default. `keyboard.shortcuts` holds
 only the rebound ones. `app/shortcuts.ts` runs the rebindable ones by their keys
 (`lib/shortcut-keys.ts`), the macOS menu bar carries them (`menu.ts`), the shortcuts dialog, the
 palette, tooltips and menu hints show them, a terminal keeps passing on the terminal's keys, and
@@ -3318,9 +3322,10 @@ then follows `session.summary` events. Tests: `ipc.test.ts`, `capture.test.ts`.
 
 ### The Plugins tab's directory (插件页的社区插件)
 
-Kite reads no Kettu community service (`COMMUNITY_MARKETPLACE` is false), so the Plugins tab lists
-plugin repositories on GitHub instead, a section each with its trust label (官方 / 社区) and
-repository, searchable together; what is installed shows its check.
+The Plugins tab lists plugin repositories on GitHub, a section each with its trust label (官方 /
+社区) and repository, searchable together; what is installed shows its check. Since 2026-12-09 the
+Kettu Marketplace's own plugins follow them (see Kettu's public Marketplace below), after the ones
+that install; its official ones may also be in KettuAI/plugins, and the two are listed apart.
 
 - Sources: `src/agent-host/marketplace/plugin-sources.ts`, a list the owner may edit, each checked
   to exist, be maintained and be licensed for listing. On 2026-11-26: KettuAI/plugins (MIT,
@@ -3435,8 +3440,8 @@ conflict, someone on a branch:
   `harnesses`.
 - `git grep` for Kettu's domain (`kettu` dot `sh`) must find no more lines than
   before: 185 after the 2026-11-23 merge and again after the 2026-11-24 and 2026-11-25 ones, 184
-  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones (186 when the pattern leaves its dot unescaped), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
-  Kettu's services points at Kite Cloud or stays off; a test that spells out its download service
+  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones, and 181 since Kettu's public Marketplace is read (`KETTU_MARKET_URL`) (187 when the pattern leaves its dot unescaped), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
+  Kettu's services points at Kite Cloud or stays off, except the public Marketplace reads below; a test that spells out its download service
   as a place of its own takes one of its own (`downloads.example`); Kettu's own Android download
   lines stay out of the READMEs.
 - `node tools/huli/rebrand.mjs --no-update-path`, then the tree put back: a `no longer holds …`
@@ -3861,9 +3866,9 @@ And as the 2026-12-09 merge (Kettu v0.1.54 to v0.1.59) settled it:
   Kettu's bundled presets: `PROVIDERS_MANIFEST_URL` is null, so the signed providers manifest is
   never fetched. Cloud Sync (#4637 and on) runs with `officialBackend: false` in `app.ts`, so its
   Kettu Cloud backend is never offered, and Settings has no Cloud Sync section; the daemon's native
-  plugin runtime gets a fetcher that refuses, as main's does. `COMMUNITY_MARKETPLACE` stays false:
-  the rebuilt Marketplace (#4505 and on) keeps Kite's GitHub plugin directory, and Published, Your
-  Page, publisher pages and Publish stay hidden. The `account_context`/Bot remote calls hand out no
+  plugin runtime gets a fetcher that refuses, as main's does. The rebuilt Marketplace (#4505 and on)
+  keeps Kite's GitHub plugin directory; its community reads were turned on afterwards (Kettu's
+  public Marketplace, below). The `account_context`/Bot remote calls hand out no
   token (`accessToken: null`).
 - New host methods (`agentProviders.*`, `providers.*`, `decisions.*`, `market.connect`,
   `market.openConnect`, `market.setSkillTerminal`, `mcp.rotateExternalToken`, `sessions.setProvider`,
@@ -3877,7 +3882,12 @@ And as the 2026-12-09 merge (Kettu v0.1.54 to v0.1.59) settled it:
 - API keys: the agent page's key dialog takes the key alone; a provider's address and model go
   through Model providers (upstream's `migrateLegacyApiKeys` moves a stored key), so Kite's
   base-URL and model fields and their presets (DeepSeek, GLM, Doubao Ark Coding Plan) went from that
-  dialog. Kite's API profiles (`provider-profiles.ts`) stay, beside Kettu's per-session provider:
+  dialog. Kite's old dialog wrote Claude Code's `ANTHROPIC_BASE_URL`, `ANTHROPIC_AUTH_TOKEN` and
+  `ANTHROPIC_MODEL` (and Codex's key through `codex login`, read back from `auth.json`), which is
+  what the migration reads, so such a key moves with its address and model (checked in
+  `providers/migration.test.ts`). The bundled presets gained `ark-coding` (Volcengine Ark Coding
+  Plan, `https://ark.cn-beijing.volces.com/api/coding`) and `byteplus-coding` (its BytePlus twin),
+  `ark-code-latest`, so a migrated Coding Plan key lands on its preset. Kite's API profiles (`provider-profiles.ts`) stay, beside Kettu's per-session provider:
   `preparedKey` holds both.
 - Permission risk: Kettu's three tiers (`safe`, `risky`, `destructive`) are drawn from Kite's level
   (`riskTier` in `overview/inbox-model.ts`: high is destructive, medium risky), since the wire's
@@ -3913,6 +3923,35 @@ And as the 2026-12-09 merge (Kettu v0.1.54 to v0.1.59) settled it:
 - Kettu's issue-in-dev workflow runs in `KettuAI/Kettu` only.
 - Thread database 17, usage database 8 (above). New dev dependency, Kettu's:
   `@typescript/native-preview` (`typecheck:fast`).
+
+### Kettu's public Marketplace (社区市场)
+
+The owner decided on 2026-12-06 that the community marketplace is Kettu's public one, not one of
+Kite's own. Kite browses it with no account; the reads are intentionally allowed. Installing does
+not work yet: Kettu's service serves a version's files (`/listings/<id>/versions/<v>` and its
+`files/…`) only to a signed-in Kettu account (401 otherwise, checked 2026-12-09), so an install
+answers `market.kettuAccountInstall` and the browse note says so. Installs would need a Kettu
+account of the user's own, signed in apart from Kite Cloud, which is the owner's call.
+
+- `COMMUNITY_MARKETPLACE` is true (`stores/marketplace.ts`): Discover shows its workflows, skills,
+  MCP servers and plugins beside Kite's catalogs, with their listing pages and publishers' pages,
+  and a Marketplace workflow shows in the new-session page's picker. `COMMUNITY_PUBLISHING` is false: Your page, its account chip, Publish here,
+  reports and the 发布 card's sign-in note stay hidden, and Discover › All says why
+  (`notes.browseOnly`).
+- Main and the daemon answer the agent host's Marketplace calls with `runPublicMarketCall`
+  (`src/main/market-api.ts`): only the public kinds (`directory`, `listing`, `standings`,
+  `version`, `file`, `icon`) go to `KETTU_MARKET_URL` (Kettu's website, `/api/v1/marketplace` on it),
+  through `publicMarketFetch`, which reaches nothing else and strips `authorization` and `cookie`
+  (main uses a session of its own, `kite-kettu-market`, with the app's proxy). Every other kind
+  (`publisher`, `mine`, `publish`, `install` counts, `report`, …) is refused without a request, and
+  a 401 is answered as `kettuAccountInstall`.
+  Kite Cloud's token is never handed to it: `marketAccount()` is null in main and the daemon, so
+  the host never thinks it is signed in to the Marketplace and its publish tools refuse.
+- The reads don't follow Settings › Kite Cloud's switch, which is about Kite Cloud; like the
+  GitHub catalogs, they happen only when the Marketplace page or the workflow picker asks.
+- The rebrand keeps `Kettu Marketplace` and `Kettu 市场` as written (`KEEP` in `brand-text.mjs`),
+  so copy about the community names Kettu's service rather than Kite.
+- Tests: `market-api.test.ts` (`runPublicMarketCall`).
 
 ### The browser extension (浏览器扩展)
 

@@ -14,7 +14,7 @@ import { Skeleton } from '@renderer/components/ui/skeleton'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { cn } from '@renderer/lib/utils'
 import { hostScope, LOCAL_SCOPE } from '@renderer/stores/host-scope'
-import { communityScopeKey } from '@renderer/stores/marketplace'
+import { COMMUNITY_PUBLISHING, communityScopeKey } from '@renderer/stores/marketplace'
 import { openMarketplace, openWorkflowEditor } from '@renderer/stores/view'
 import { useHostWorkflows } from '@renderer/stores/workflows'
 import {
@@ -307,7 +307,7 @@ export function WorkflowSwitcher({
             })
           ) : (
             <p className="px-2.5 py-1.5 text-small text-tertiary">
-              {marketPages && !marketPages.signedIn
+              {COMMUNITY_PUBLISHING && marketPages && !marketPages.signedIn
                 ? t('newSession.workflow.marketSignedOut')
                 : t('newSession.workflow.marketEmpty')}
             </p>

@@ -27,7 +27,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { busyKey } from '@renderer/stores/marketplace'
+import { COMMUNITY_PUBLISHING, busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useBusy } from './hooks'
 import { itemKey, parentPath } from './model'
@@ -245,6 +245,7 @@ function InstalledWorkflowRow({
   const open = () =>
     openMarketplace({ item: itemKey({ kind: 'workflow', id: entry.id }), tab: 'installed' })
   const canPublish =
+    COMMUNITY_PUBLISHING &&
     !isWeb &&
     Boolean(entry.file) &&
     entry.origin?.kind !== 'community' &&

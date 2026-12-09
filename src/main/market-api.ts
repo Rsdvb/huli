@@ -901,6 +901,54 @@ export async function runMarketCall(
   }
 }
 
+/**
+ * Huli: Kettu's public Marketplace, which Kite reads with no account. Kite's own sign-in is Kite
+ * Cloud's, so it never goes here, and what needs a Kettu account (publishing, Your page, reports,
+ * install counts) is refused without a request.
+ */
+export const KETTU_MARKET_URL = 'https://www.kettu.sh'
+
+/** Huli: `fetch` limited to Kettu's public Marketplace API, with no credentials of any kind. */
+export function publicMarketFetch(fetch: Fetch): Fetch {
+  const prefix = `${KETTU_MARKET_URL}${API}/`
+  return (url, init) => {
+    if (!url.startsWith(prefix)) {
+      return Promise.reject(new Error('Only the Kettu Marketplace’s public API is reachable here'))
+    }
+    const headers = new Headers(init.headers)
+    headers.delete('authorization')
+    headers.delete('cookie')
+    return fetch(url, { ...init, headers: Object.fromEntries(headers), credentials: 'omit' })
+  }
+}
+
+/** Huli: a public call made anonymously to Kettu's Marketplace; any other is refused. */
+export async function runPublicMarketCall(
+  call: MarketCall,
+  fetch: Fetch,
+): Promise<MarketCallAnswer> {
+  if (!PUBLIC_MARKET_CALLS.has(call.kind)) {
+    return { error: { code: 'unavailable', status: null, message: t('market.kettuAccountOnly') } }
+  }
+  try {
+    const api = new MarketApi({
+      base: KETTU_MARKET_URL,
+      token: null,
+      fetch: publicMarketFetch(fetch),
+    })
+    return { result: await perform(api, call) }
+  } catch (error) {
+    // The service serves a version's files only to a signed-in Kettu account.
+    if (error instanceof MarketUnauthorized) {
+      return {
+        error: { code: 'unavailable', status: 401, message: t('market.kettuAccountInstall') },
+      }
+    }
+    if (error instanceof MarketApiError) return { error: error.failure }
+    return { error: { code: 'failed', status: null, message: (error as Error).message } }
+  }
+}
+
 async function perform(api: MarketApi, call: MarketCall): Promise<unknown> {
   switch (call.kind) {
     case 'publisher':
