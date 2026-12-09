@@ -3869,8 +3869,10 @@ And as the 2026-12-09 merge (Kettu v0.1.54 to v0.1.59) settled it:
   `market.openConnect`, `market.setSkillTerminal`, `mcp.rotateExternalToken`, `sessions.setProvider`,
   `sessions.toolMarkRead`) are not on the review demo allow-list, so a demo device is refused them;
   a demo device also gets no data lane, and its user port tunnels stay off. Port tunnels, the file
-  inbox and peer sync ride the data lane over Kite Cloud's relay, which may not serve that role;
-  they then fail to connect, and nothing reaches Kettu.
+  inbox and peer sync ride the data lane, which Kite Cloud's relay carries as pairs of their own
+  (`role: 'data'` on the device's `connect`, the `data-lane` feature on `GET /v1`; see
+  `cloud/README.md`, 数据通道); the desktop opens one through the official relay only once it
+  says `data-lane`, so an older Kite Cloud hides them, and nothing reaches Kettu.
 - The external MCP bridge (#4485) listens on 127.0.0.1 only.
 - API keys: the agent page's key dialog takes the key alone; a provider's address and model go
   through Model providers (upstream's `migrateLegacyApiKeys` moves a stored key), so Kite's

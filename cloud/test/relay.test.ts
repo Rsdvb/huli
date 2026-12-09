@@ -151,7 +151,7 @@ function closed(socket: WebSocket): Promise<number> {
 describe('relay info and region list', () => {
   it('names itself, its region and what it offers', async () => {
     const info = parseRelayInfo(await fetchInfo(`${base}/v1`))
-    expect(info?.features).toEqual(['hosts', 'regions', RELAY_TOKENS_FEATURE])
+    expect(info?.features).toEqual(['hosts', 'regions', RELAY_TOKENS_FEATURE, 'data-lane'])
     expect(info?.regions).toEqual([{ id: 'main', url: base }])
     expect((await fetch(`${base}/v1/ping`)).status).toBe(204)
     expect((await fetch(`${base}/v1/reports`, { method: 'POST' })).status).toBe(404)

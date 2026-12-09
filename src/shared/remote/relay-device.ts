@@ -83,6 +83,8 @@ export interface RelayDialOptions {
    * Null turns the address off, as for tests that count sockets.
    */
   addressPin?: ((relay: string) => string | undefined) | null
+  /** Huli: `data` for a data lane's connection, which the relay keeps apart from the others. */
+  role?: 'data'
   /** How long the whole try has. */
   timeoutMs: number
   staggerMs?: number
@@ -215,7 +217,7 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
       const onOpen = (): void => {
         opened = true
         const endpointToken = endpoint.token !== undefined ? endpoint.token : token
-        socket.send(JSON.stringify(connectMessage(endpointToken)))
+        socket.send(JSON.stringify(connectMessage(endpointToken, options.role)))
       }
       const onClose = (event: CloseEvent): void => {
         cleanup()

@@ -26,6 +26,23 @@ export interface Config {
   webOrigin: string | null
   /** The signed region list the relay serves, as its file holds it; null for none. */
   regions: string | null
+  /**
+   * Usernames of the review demo's accounts, whose hosts the relay gives no data lane:
+   * `HULI_DEMO_ACCOUNTS`, comma-separated, `kite-demo` when unset, none when empty.
+   */
+  demoAccounts: string[]
+}
+
+/** The demo account the review demo computer signs in to (tools/huli/README.md). */
+export const DEMO_ACCOUNT = 'kite-demo'
+
+/** `HULI_DEMO_ACCOUNTS` as usernames; DEMO_ACCOUNT when unset. */
+export function demoAccounts(value: string | undefined): string[] {
+  if (value === undefined) return [DEMO_ACCOUNT]
+  return value
+    .split(',')
+    .map((name) => name.trim().toLowerCase())
+    .filter((name) => name.length > 0)
 }
 
 function required(env: NodeJS.ProcessEnv, name: string): string {
@@ -66,6 +83,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
   return {
     webOrigin: web ? publicOrigin(web) : null,
     regions: readRegions(env.HULI_REGIONS_FILE),
+    demoAccounts: demoAccounts(env.HULI_DEMO_ACCOUNTS),
     origin: publicOrigin(required(env, 'HULI_ORIGIN')),
     host: env.HULI_HOST?.trim() || '127.0.0.1',
     port,

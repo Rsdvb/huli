@@ -14,6 +14,7 @@ import {
   importRelayKey,
   isJoined,
   newRelaySeed,
+  connectMessage,
   parseDeviceToRelay,
   parseHostToRelay,
   parseRelayHosts,
@@ -93,6 +94,25 @@ describe('the relay protocol', () => {
     for (const text of vectors.deviceMessages.invalid) expect(parseDeviceToRelay(text)).toBeNull()
     expect(isJoined('{"type":"joined"}')).toBe(true)
     expect(isJoined('pong')).toBe(false)
+  })
+
+  it("Huli: keeps a data lane's role on its connect, and only that role", () => {
+    expect(connectMessage('tok', 'data')).toEqual({
+      type: 'connect',
+      token: 'tok',
+      features: ['drain'],
+      role: 'data',
+    })
+    expect(connectMessage(null, 'data')).toEqual({
+      type: 'connect',
+      features: ['drain'],
+      role: 'data',
+    })
+    expect('role' in connectMessage('tok')).toBe(false)
+    expect(parseDeviceToRelay(JSON.stringify(connectMessage('tok', 'data')))?.role).toBe('data')
+    // Another role is one a relay does not know: the connection is a control one.
+    const other = parseDeviceToRelay('{"type":"connect","token":"tok","role":"admin"}')
+    expect(other).toEqual({ type: 'connect', token: 'tok' })
   })
 
   it("reads the account's hosts as a relay lists them, and nothing of a list with one wrong", () => {
