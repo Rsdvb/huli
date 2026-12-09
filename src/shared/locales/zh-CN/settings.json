@@ -3007,12 +3007,12 @@
     "keywords": "主机 电脑 连接 配对 链接 远程 别的电脑 开发机 hosts host computer connect pair link ssh",
     "connectPhone": {
       "button": "添加设备…",
-      "title": "连接手机",
-      "description": "开启这台电脑的远程访问后，即可直接生成二维码供手机端 Kettu 扫码连接。",
-      "enableAction": "开启并显示二维码",
+      "title": "添加设备",
+      "description": "先打开这台电脑的远程访问，才能出配对码。手机、平板、另一台电脑都用这一个码。",
+      "enableAction": "打开并显示配对码",
       "starting": "正在开启远程访问…",
-      "failed": "未能启动远程访问，请前往「远程访问」设置检查或重试。",
-      "openRemote": "前往远程访问"
+      "failed": "没能打开远程访问，原因见 设置 › 远程与电脑 最上面的状态。",
+      "openRemote": "查看远程访问"
     },
     "away": {
       "reconnect": "重新连接",

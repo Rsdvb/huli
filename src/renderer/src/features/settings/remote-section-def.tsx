@@ -6,6 +6,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { useRemoteDataServicesStore } from '@renderer/stores/remote-data-services'
 import { openSettingsItem } from '@renderer/stores/view'
 import { HostPage } from './host-page'
+import { ConnectPhoneButton } from './hosts-section'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import { useComputerRows, useWebHostRows } from './remote-computers'
 import { DevicePage } from './remote-device'
@@ -119,7 +120,9 @@ export function useRemoteSection(): SectionDef {
   const list = group('devices', t('remote.devices.group'), {
     count: owners.length > 0 ? owners.length : undefined,
     description: canPair ? t('remote.devices.description') : undefined,
-    actions: canPair && owners.length > 0 && <AddDeviceButton disabled={!enabled} />,
+    actions:
+      owners.length > 0 &&
+      (local ? <ConnectPhoneButton /> : canPair && <AddDeviceButton disabled={!enabled} />),
     note: readOnly ? (
       <>
         <StaleNote />

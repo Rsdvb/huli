@@ -202,8 +202,8 @@ export function InlineHostName({
 }
 
 /**
- * Secondary header action in Settings › Computers: directly opens the local Remote Access
- * add-device QR modal, or guides enabling Remote Access first in a single seamless flow.
+ * 添加设备 for this computer: opens its pairing code, or turns remote access on first in the same
+ * dialog when it is off.
  */
 export function ConnectPhoneButton() {
   const { t } = useTranslation(['settings', 'common'])
@@ -242,7 +242,7 @@ export function ConnectPhoneButton() {
     <>
       <SetButton
         ref={trigger}
-        variant="secondary"
+        variant="primary"
         icon={<Icon icon={QrCodeIcon} size={14} />}
         onClick={handleOpen}
       >

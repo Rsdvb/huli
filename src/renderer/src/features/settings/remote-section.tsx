@@ -36,6 +36,7 @@ import {
   SetInput,
   SettingSwitch,
 } from './controls'
+import { ConnectPhoneButton } from './hosts-section'
 import { PairDialog } from './remote-pairing'
 import { DeviceIcon, DeviceTile, RemoteBooleanPill, ThisBrowserBadge } from './remote-parts'
 import { RelaySignIn, RetryRelay } from './remote-relay'
@@ -438,13 +439,18 @@ export function NoDevices() {
         title={t('remote.devices.emptyTitle')}
         hint={t('remote.devices.emptyHint')}
         action={
-          <SetButton
-            variant="primary"
-            icon={<Icon icon={Add01Icon} size={14} />}
-            onClick={() => setOpen(true)}
-          >
-            {t('remote.devices.add')}
-          </SetButton>
+          // This computer's own code turns remote access on first when it is off.
+          hostId === null && !isWeb ? (
+            <ConnectPhoneButton />
+          ) : (
+            <SetButton
+              variant="primary"
+              icon={<Icon icon={Add01Icon} size={14} />}
+              onClick={() => setOpen(true)}
+            >
+              {t('remote.devices.add')}
+            </SetButton>
+          )
         }
       />
       <PairDialog open={open} onOpenChange={setOpen} />

@@ -3053,12 +3053,12 @@
     "keywords": "hosts host computer computers connect pair pairing link remote other machine ssh",
     "connectPhone": {
       "button": "Add device…",
-      "title": "Connect phone",
-      "description": "Enable Remote access on this computer to show a QR code you can scan with Kettu on your phone.",
-      "enableAction": "Enable & show QR code",
+      "title": "Add device",
+      "description": "Turn on remote access on this computer for a pairing code. Phones, tablets and other computers all use the one code.",
+      "enableAction": "Turn on and show the code",
       "starting": "Starting Remote access…",
-      "failed": "Could not start Remote access. Open Remote access settings to inspect or retry.",
-      "openRemote": "Open Remote access"
+      "failed": "Could not turn on remote access; the status at the top of Settings › Remote & computers says why.",
+      "openRemote": "View remote access"
     },
     "away": {
       "reconnect": "Reconnect",
