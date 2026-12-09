@@ -1,0 +1,35 @@
+# 添加电脑 with a link none of whose routes answers: the pairing screen lists each route as its try
+# ends (LAN refused or timed out, Tailscale timed out, the relay with the phone signed out) and then
+# says it could not reach the computer. The link's key and secret are random and lead nowhere.
+appId: io.github.rsdvb.huli
+---
+- launchApp:
+    stopApp: true
+    arguments:
+      huliNoAsk: 'YES'
+      huliReset: 'YES'
+- tapOn:
+    text: '允许'
+    optional: true
+- tapOn: '会话'
+- tapOn: '账户与设置'
+- scrollUntilVisible:
+    element: '已配对的电脑'
+    centerElement: true
+- tapOn: '已配对的电脑'
+- waitForAnimationToEnd
+- scrollUntilVisible:
+    element: '添加电脑'
+- tapOn: '添加电脑'
+- waitForAnimationToEnd
+- tapOn: '改用配对链接'
+- inputText: 'https://huli.invalid/pair#AtoCWyI-UfSrtfinXxIMzzy4CPlOs9Yq_PaE8c68Ff1qYoeGAD5vJ7EV73CZMxCw_sJhweTiEI5RinU6ec2gOebOAGER8l_GWnv_wXsinJFXASNodHRwczovL2h1bGkuMTMyLTE0NS0yMDAtMC5zc2xpcC5pbwwxMC4yNTUuMjU1LjER1w8xMDAuMTAwLjEwMC4yMDAR1wkxMjcuMC4wLjEAAQ'
+- tapOn: '用链接配对'
+- extendedWaitUntil:
+    visible: '.*：.*'
+    timeout: 20000
+- takeScreenshot: pr01-trying
+- extendedWaitUntil:
+    visible: '.*连不上电脑.*'
+    timeout: 90000
+- takeScreenshot: pr02-failed
