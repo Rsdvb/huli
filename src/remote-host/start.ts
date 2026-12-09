@@ -29,7 +29,14 @@ import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import { DirectWindowEvents } from './window-events'
 import { isPortError, PortRequestError } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
-import { DEVICE_ID, type PairedDevice, type PortDevice } from '@shared/remote/device'
+import {
+  DEVICE_ID,
+  isLanGuest,
+  parseDeviceGuest,
+  type DeviceGuest,
+  type PairedDevice,
+  type PortDevice,
+} from '@shared/remote/device'
 import type { InboxOffer } from '@shared/remote/inbox'
 import type { MuxStream } from '@shared/remote/stream-mux'
 import { isHostAdminEvent, type HostAdminMethod } from '@shared/remote/host-admin'
@@ -335,6 +342,10 @@ export function startRemoteHost(
   let discoverable = false
   // The Kettu account this computer is signed in to, as a host and as a device alike.
   let account: string | null = null
+  // Huli: the Kite Cloud accounts the owner lets use this computer, and which sessions guests
+  // started (by session id, the guest's id), as main last said.
+  let guests: DeviceGuest[] = []
+  let guestSessions = new Map<string, string>()
   // 仅 daemon 主机在 init 中传入的静态系统与用户元数据。
   let daemonInfo: DaemonClientMeta | null = null
   const adminCalls = new Map<number, (answer: AdminAnswer) => void>()
@@ -779,6 +790,7 @@ export function startRemoteHost(
         if (!demo) notifications?.deviceJoined(device)
       },
       account: () => account,
+      guests: () => guests,
       clientId: hostClientId,
       regions: {
         offered: () => (relayEnabled ? (regions?.offered ?? false) : false),
@@ -812,6 +824,10 @@ export function startRemoteHost(
             hostName: () => server.options.host.name,
             token: () => relayToken,
             showing: (deviceId, sessionId) => server.showing(deviceId, sessionId),
+            mayNotify: (deviceId, subject) => {
+              const guest = devices.get(deviceId)?.guest
+              return !guest || guestSessions.get(subject) === guest.id
+            },
             foreground: (deviceId) => server.foreground(deviceId),
             tell: (deviceId, message) => server.withdrawn(deviceId, message),
             storeKey: webPushStoreKey(Buffer.from(options.privateKey, 'base64')),
@@ -832,9 +848,11 @@ export function startRemoteHost(
         fetchInfo: fetchRelayInfo,
         // Each device the relay joins is a connection like a direct one, which may also ask to be
         // added as a device of the account.
-        accepted: (socket) =>
+        // Huli: the official relay names each device's account, which tells a guest's device from
+        // the owner's.
+        accepted: (socket, _relay, deviceAccount) =>
           void webSocketTransport(socket, true).then(
-            (transport) => server.accept(transport, 'relay'),
+            (transport) => server.accept(transport, 'relay', null, deviceAccount ?? null),
             () => {},
           ),
         // Huli: signed in, the host is always its account's computer; whether devices of the
@@ -1497,6 +1515,35 @@ export function startRemoteHost(
         if (had && !now) withRunning(() => client?.leaveRelay())
         break
       }
+      case 'remote-host:guests': {
+        const list = Array.isArray(message.guests) ? message.guests : []
+        guests = list.flatMap((guest) => {
+          const parsed = parseDeviceGuest(guest)
+          return parsed && !isLanGuest(parsed.id) ? [parsed] : []
+        })
+        withServing(({ server: s }) => s.guestsChanged())
+        break
+      }
+      case 'remote-host:remove-guest': {
+        const { requestId, id } = message
+        if (typeof id !== 'string') break
+        guests = guests.filter((guest) => guest.id !== id)
+        withServing(async ({ server: s }) => {
+          const removed = await s.removeGuest(id)
+          send({ type: 'remote-host:guest-removed', requestId, devices: removed.length })
+        })
+        break
+      }
+      case 'remote-host:guest-sessions': {
+        const next = new Map<string, string>()
+        if (typeof message.sessions === 'object' && message.sessions !== null) {
+          for (const [sessionId, guest] of Object.entries(message.sessions)) {
+            if (typeof guest === 'string') next.set(sessionId, guest)
+          }
+        }
+        guestSessions = next
+        break
+      }
       case 'remote-host:account': {
         const next = isAccountId(message.account) ? message.account : null
         if (next === account) break
@@ -1727,7 +1774,8 @@ export function startRemoteHost(
         break
       case 'remote-host:pair':
         if (Number.isSafeInteger(message.codeId)) {
-          withServing(({ server: s }) => s.options.pairing.open(message.codeId))
+          const guest = message.guest === undefined ? null : parseDeviceGuest(message.guest)
+          withServing(({ server: s }) => s.options.pairing.open(message.codeId, guest))
         }
         break
       case 'remote-host:pair-close':

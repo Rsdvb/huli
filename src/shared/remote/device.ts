@@ -41,14 +41,58 @@ export interface PairedDevice {
    * set and differs from the host's own cannot connect until the host signs in to it again.
    */
   account: string | null
+  /**
+   * Huli: set when the device was paired as a guest of the computer's owner, by the account the
+   * relay vouched for or the guest pairing code the owner opened; bound to the device's key, so a
+   * direct connection carries it as a relay one does. Absent for the owner's own devices.
+   */
+  guest?: DeviceGuest
+}
+
+/**
+ * Huli: someone the computer's owner lets use it: a Kite Cloud account by its id and username, or
+ * a guest paired on the local network with a code, by an id the host made (`lan-…`) and the name
+ * the owner gave.
+ */
+export interface DeviceGuest {
+  id: string
+  name: string
+}
+
+/** A guest's id: a Kite Cloud account's, or `lan-` and 24 hex digits for one paired on the LAN. */
+export const GUEST_ID = /^[A-Za-z0-9_-]{1,64}$/
+
+/** The prefix of a LAN guest's id, which no Kite Cloud account id has. */
+export const LAN_GUEST_PREFIX = 'lan-'
+
+/** The longest name a guest may be shown by. */
+export const GUEST_NAME_CHARS = 64
+
+export function isLanGuest(id: string): boolean {
+  return id.startsWith(LAN_GUEST_PREFIX)
+}
+
+/** A guest as it was stored or sent, or null when it is none. */
+export function parseDeviceGuest(value: unknown): DeviceGuest | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return null
+  const { id, name } = value as Record<string, unknown>
+  if (typeof id !== 'string' || !GUEST_ID.test(id)) return null
+  if (typeof name !== 'string' || name.trim() !== name || name.length === 0) return null
+  if ([...name].length > GUEST_NAME_CHARS || [...name].some((char) => char < ' ')) return null
+  return { id, name }
 }
 
 /** What pairing learns of a device; the host derives its id and the times. */
 export type NewDevice = Pick<PairedDevice, 'publicKey' | 'name' | 'kind' | 'platform' | 'model'> &
-  Partial<Pick<PairedDevice, 'account'>>
+  Partial<Pick<PairedDevice, 'account' | 'guest'>>
 
 /** Whether a device belongs to another account than the host's: both set, and not the same. */
-export function otherAccount(device: Pick<PairedDevice, 'account'>, host: string | null): boolean {
+export function otherAccount(
+  device: Pick<PairedDevice, 'account' | 'guest'>,
+  host: string | null,
+): boolean {
+  // Huli: a guest's device is another account's by design.
+  if (device.guest) return false
   return device.account !== null && host !== null && device.account !== host
 }
 
@@ -102,6 +146,8 @@ export interface PortDevice {
   toolDigests?: true
   /** 设备支持增量命令输出补丁（`TOOL_OUTPUT_APPEND_FEATURE`）。 */
   toolOutputAppend?: true
+  /** Huli: the device is a guest's, who sees and drives only the sessions it started. */
+  guest?: DeviceGuest
 }
 
 export async function deviceId(publicKey: Uint8Array): Promise<string> {

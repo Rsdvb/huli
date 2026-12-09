@@ -72,7 +72,7 @@ export interface PushSenderOptions {
   /** The account's access token, or null while the host is not signed in. */
   token(): string | null
   /** A device's key and notifications, or null when it is gone. */
-  device(id: string): { publicKey: string; push: DevicePush } | null
+  device(id: string): { publicKey: string; push: DevicePush; guestAccount?: string } | null
   /** Apple no longer takes one of the device's tokens. */
   unregistered(deviceId: string, token: PushTokenKind, tokenValue?: string): void
   /** Re-validates a job right before sending or retrying; returning false drops it. */
@@ -389,6 +389,8 @@ export class PushSender {
       token: entry.token.token,
       environment: entry.token.environment,
       push,
+      // Huli: a Kite Cloud guest's phone is reached as the guest's.
+      ...(device.guestAccount ? { account: device.guestAccount } : {}),
     })
     const headers = await pushRequestHeaders(key, url, hostId, body, accessToken)
     if (entry.cancelled || this.stopped) return { retry: false }

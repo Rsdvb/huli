@@ -31,7 +31,7 @@ import type { StoredProfile } from './provider-profiles'
 import type { ThemeCall, ThemeCallAnswer } from './theme-palette'
 import type { DeviceActivity, PairedVia } from './remote/activity'
 import type { DemoInit } from './remote/demo'
-import type { NewDevice, PairedDevice, PortDevice } from './remote/device'
+import type { DeviceGuest, NewDevice, PairedDevice, PortDevice } from './remote/device'
 import type {
   DiscoveredHosts,
   DiscoveryRequestEvent,
@@ -1168,7 +1168,15 @@ export type MainToRemoteHost =
   | { type: 'remote-host:rename-device'; id: string; name: string }
   // Opens a pairing code for the asker `codeId` names, voiding any code still open; its progress
   // comes back as remote-host:pairing under the same id.
-  | { type: 'remote-host:pair'; codeId: number }
+  | { type: 'remote-host:pair'; codeId: number; guest?: DeviceGuest }
+  // Huli: the Kite Cloud accounts the owner lets use this computer now; devices added as guests of
+  // one no longer listed go.
+  | { type: 'remote-host:guests'; guests: DeviceGuest[] }
+  // Huli: the owner stopped letting a guest (a Kite Cloud account's id, or a LAN guest's `lan-…`)
+  // use the computer: its devices are forgotten at once; answered by remote-host:guest-removed.
+  | { type: 'remote-host:remove-guest'; requestId: number; id: string }
+  // Huli: which sessions guests started, by session id, the guest's id; for their notifications.
+  | { type: 'remote-host:guest-sessions'; sessions: Record<string, string> }
   // The asker closed Add device, which voids its code.
   | { type: 'remote-host:pair-close'; codeId: number }
   // The asker's answer to a device whose secret checked out, with the name to add it under.
@@ -1386,6 +1394,8 @@ export type RemoteHostToMain =
   | { type: 'remote-host:discovery-answer'; requestId: number; counted: boolean }
   // A device was added, by any path.
   | { type: 'remote-host:device-joined'; device: JoinedDevice; via: JoinedVia }
+  // Huli: a guest's devices were forgotten, as remote-host:remove-guest asked.
+  | { type: 'remote-host:guest-removed'; requestId: number; devices: number }
   // The answer to remote-host:add-reverse-host: this computer's device, or null when it could not.
   | { type: 'remote-host:reverse-host'; requestId: number; grant: ReverseGrant | null }
   // The known hosts, their connections, and client relay node snapshots, whenever they change.
