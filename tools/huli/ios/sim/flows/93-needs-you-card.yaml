@@ -1,7 +1,9 @@
 # Huli: 需要你 on Home as one card. Two sessions each wait on a command's permission; back on Home
 # the card shows the first one's request with its buttons and the second as a folded row, a tap on
 # which opens that one's request in its place. 允许一次 answers it from Home, the card moves on to
-# the other, and once that is answered too the card goes.
+# the other, and once that is answered too its rows go, and the card with them unless another
+# session still waits: the flows share one computer, and 40-cards and 86-request-queue end on
+# requests left open, which stay in the card below this flow's two.
 # Ends: both appearances
 appId: io.github.rsdvb.huli
 ---
@@ -48,7 +50,7 @@ appId: io.github.rsdvb.huli
 # The folded row opens its own request in the card.
 # Each row reads as its title and its line together.
 - tapOn:
-    text: '.*在等你处理'
+    text: 'Run the login tests，在等你处理'
     index: 1
 - waitForAnimationToEnd
 - extendedWaitUntil:
@@ -69,6 +71,15 @@ appId: io.github.rsdvb.huli
 - tapOn: '允许一次'
 - extendedWaitUntil:
     notVisible:
-      id: 'needs-you-card'
+      text: 'Run the login tests，.*在等你.*'
     timeout: 30000
-- takeScreenshot: n04-card-gone
+- runFlow:
+    when:
+      notVisible:
+        text: '.+，(在等你处理|\d+ 个请求在等你)( · .*)?'
+    commands:
+      - extendedWaitUntil:
+          notVisible:
+            id: 'needs-you-card'
+          timeout: 30000
+- takeScreenshot: n04-both-answered
