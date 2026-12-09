@@ -34,7 +34,7 @@ import { bytes } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { busyKey } from '@renderer/stores/marketplace'
+import { COMMUNITY_PUBLISHING, busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import {
   installSkill,
@@ -679,7 +679,12 @@ export function KeptSkillControls({
   const [publishChoice, setPublishChoice] = useState<FolderChoice | null>(null)
   const fromPlugin = isPluginItem(skill.id)
   const pluginOff = usePluginItemOff(skill.id)
-  const canPublish = !isWeb && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
+  const canPublish =
+    COMMUNITY_PUBLISHING &&
+    !isWeb &&
+    !fromPlugin &&
+    skill.source === 'local' &&
+    Boolean(skill.origin)
   return (
     <>
       {!compact && (

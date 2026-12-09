@@ -32,7 +32,7 @@ import { SettingSwitch } from '@renderer/features/settings/controls'
 import { errorMessage } from '@renderer/lib/host'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { busyKey } from '@renderer/stores/marketplace'
+import { COMMUNITY_PUBLISHING, busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, setMarketplaceSubtab } from '@renderer/stores/view'
 import {
   importExternalSkillAction,
@@ -100,7 +100,12 @@ function ManagedSkillRow({
   const busy = useBusy(busyKey('skill', skill.id))
   const fromPlugin = isPluginItem(skill.id)
   const pluginOff = usePluginItemOff(skill.id)
-  const canPublish = !isWeb && !fromPlugin && skill.source === 'local' && Boolean(skill.origin)
+  const canPublish =
+    COMMUNITY_PUBLISHING &&
+    !isWeb &&
+    !fromPlugin &&
+    skill.source === 'local' &&
+    Boolean(skill.origin)
   const agents = skill.agents === 'all' ? allAgents.map((a) => a.id) : skill.agents
   const open = () => openMarketplace({ item: keptItemKey('skill', skill.id), tab: 'installed' })
   const sourceLabel =

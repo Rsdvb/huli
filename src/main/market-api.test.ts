@@ -1,11 +1,14 @@
 import { describe, expect, it } from 'vitest'
-import type { PublishManifest } from '@shared/market-publish'
+import type { MarketCall, PublishManifest } from '@shared/market-publish'
 import {
+  KETTU_MARKET_URL,
   MarketApi,
   MarketUnauthorized,
   iconPath,
   marketCallOf,
+  publicMarketFetch,
   runMarketCall,
+  runPublicMarketCall,
   type Fetch,
 } from './market-api'
 
@@ -489,6 +492,58 @@ describe('runMarketCall', () => {
       },
     })
     expect(sent[0]!.url).toBe(`${BASE}/api/v1/marketplace/listings/standings`)
+  })
+})
+
+// Huli: Kite reads Kettu's public Marketplace with no account; Kite Cloud's token never goes there.
+describe('runPublicMarketCall', () => {
+  it('reads the directory from Kettu anonymously, with no credentials', async () => {
+    const { fetch, sent } = fake(() => json(200, { items: [], next: null }))
+    const answer = await runPublicMarketCall({ kind: 'directory', listingKind: 'workflow' }, fetch)
+    expect('result' in answer).toBe(true)
+    expect(sent).toHaveLength(1)
+    expect(sent[0]!.url.startsWith(`${KETTU_MARKET_URL}/api/v1/marketplace/directory`)).toBe(true)
+    const headers = new Headers(sent[0]!.init.headers)
+    expect(headers.has('authorization')).toBe(false)
+    expect(headers.has('cookie')).toBe(false)
+    expect(sent[0]!.init.credentials).toBe('omit')
+  })
+
+  it('refuses every call that needs an account without a request', async () => {
+    const { fetch, sent } = fake(() => json(200, {}))
+    const calls = [
+      { kind: 'publisher' },
+      { kind: 'mine' },
+      { kind: 'set-publisher', handle: 'someone' },
+      { kind: 'install', id: 'abcdefgh23', version: '1.0.0', reason: 'install' },
+      { kind: 'report', id: 'abcdefgh23', message: 'spam' },
+      {
+        kind: 'publish',
+        manifest: { slug: 's', name: 'S', kind: 'skill', description: 'd', version: '1.0.0' },
+        files: [],
+      },
+    ] satisfies MarketCall[]
+    for (const call of calls) {
+      expect(await runPublicMarketCall(call, fetch)).toEqual({
+        error: expect.objectContaining({ code: 'unavailable' }),
+      })
+    }
+    expect(sent).toEqual([])
+  })
+
+  it('reaches nothing but the public API, and strips any credential', async () => {
+    const { fetch, sent } = fake(() => json(200, {}))
+    const guarded = publicMarketFetch(fetch)
+    await expect(guarded('https://example.com/api/v1/marketplace/directory', {})).rejects.toThrow()
+    await expect(guarded(`${KETTU_MARKET_URL}/api/v1/me`, {})).rejects.toThrow()
+    expect(sent).toEqual([])
+    await guarded(`${KETTU_MARKET_URL}/api/v1/marketplace/listings/abcdefgh23`, {
+      headers: { authorization: 'Bearer secret', cookie: 'a=b', accept: 'application/json' },
+    })
+    const headers = new Headers(sent[0]!.init.headers)
+    expect(headers.has('authorization')).toBe(false)
+    expect(headers.has('cookie')).toBe(false)
+    expect(headers.get('accept')).toBe('application/json')
   })
 })
 

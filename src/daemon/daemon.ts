@@ -37,7 +37,7 @@ import { useOwnRelay } from '../main/own-relay'
 import { loadAccessKey, saveAccessKey } from '../main/remote-identity'
 import { checkRelayHere } from '../remote-host/relay-net'
 import type { HostAdmin } from '../main/host-admin'
-import { Account, NotSignedIn } from '../main/account'
+import { Account } from '../main/account'
 import { accountBaseUrl, AccountApi, clientInfo, DAEMON_CLIENT } from '../main/account/service'
 import { accountFile, loadAccountDeviceId } from '../main/account/store'
 import { DemoSignIn } from './demo-account'
@@ -54,7 +54,7 @@ import {
   writeDemoProject,
 } from './demo'
 import { seedDemoOnce } from './demo-seeding'
-import { MarketUnauthorized, runMarketCall } from '../main/market-api'
+import { runPublicMarketCall } from '../main/market-api'
 import { locale as currentLocale, setLocale, t } from '../main/i18n'
 import { createLogger } from '../main/log'
 import { MarketKeys, marketKeysFile } from '../main/market-keys'
@@ -625,12 +625,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     })
   }
   const signedIn = (): boolean => account?.status().state === 'signed-in'
-  const marketAccount = (): MarketAccount | null => {
-    const status = account?.status()
-    return status?.state === 'signed-in'
-      ? { name: status.account.name, email: status.account.email }
-      : null
-  }
+  // Huli: none; publishing needs a Kettu account, and Kite's sign-in is Kite Cloud's.
+  const marketAccount = (): MarketAccount | null => null
 
   let admin: HostAdmin | null = null
   const daemonDiagnosticsStatus = (
@@ -807,22 +803,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
           error: { code: 'unavailable', status: null, message: 'Not on the review demo.' },
         })
       }
-      const signed = account
-      if (!accountBase) {
-        return Promise.resolve({
-          error: { code: 'signed_out', status: null, message: t('daemon.noAccount') },
-        })
-      }
-      return runMarketCall(call, {
-        base: accountBase,
-        fetch: proxiedFetch(() => settings.get().proxy, options.env),
-        withToken: (run) =>
-          signed
-            ? signed.withAccessToken(run, (error) => error instanceof MarketUnauthorized)
-            : Promise.reject(new NotSignedIn()),
-        signedOut: (error) => error instanceof NotSignedIn,
-        allowAnonymous: () => settings.get().cloud.enabled,
-      })
+      // Huli: Kettu's public Marketplace, read with no account; Kite Cloud's token never goes there.
+      return runPublicMarketCall(
+        call,
+        proxiedFetch(() => settings.get().proxy, options.env),
+      )
     },
     hostName: os.hostname(),
     env: hostEnv,

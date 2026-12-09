@@ -328,6 +328,7 @@
     "workflow": "工作流"
   },
   "notes": {
+    "browseOnly": "社区条目来自公开的 Kettu 市场，可以浏览和安装。发布要用 Kettu 市场的账号，纸鸢不用它，所以没有发布入口。",
     "agentPlugins": "无法读取 {{agent}} 的插件：{{error}}",
     "skills": "无法读取技能目录，内容可能不是最新的：{{error}}",
     "catalog": "无法连接 MCP Registry：{{error}}",

@@ -7,7 +7,7 @@ import { reviewVersions } from '@shared/market-publish'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { identityOf } from '@renderer/features/account/model'
 import { useAccountStore } from '@renderer/stores/account'
-import { COMMUNITY_MARKETPLACE } from '@renderer/stores/marketplace'
+import { COMMUNITY_PUBLISHING } from '@renderer/stores/marketplace'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { setMarketplaceTab } from '@renderer/stores/view'
 import { useAttentionSummary } from './hooks'
@@ -118,8 +118,8 @@ export function MarketShellHeader({
     <>
       <div className="mx-head">
         <h1 className="ui-as-page-title">{t('page.title')}</h1>
-        {/* Huli: Your page needs Kettu's community service, which Kite reads none of. */}
-        {COMMUNITY_MARKETPLACE && <AccountChip active={space === 'you'} />}
+        {/* Huli: Your page needs a Kettu account, which Kite does not use. */}
+        {COMMUNITY_PUBLISHING && <AccountChip active={space === 'you'} />}
       </div>
       <div className="mx-bar">
         <div className="mx-seg" role="tablist" aria-label={t('page.title')}>

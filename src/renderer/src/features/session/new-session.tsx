@@ -596,7 +596,6 @@ ${parent?.projectPath ?? project?.path ?? ''}`
             entry.id === selection.workflowId && usableWorkflow(entry),
         )
       : undefined
-  // Huli: a Marketplace workflow is added from Kettu's community service, which Kite never reads.
   const marketTarget = COMMUNITY_MARKETPLACE && selection?.kind === 'market' ? selection : null
   // 态①画廊态（selection === null）下若用户直接输入需求发送，平滑走 AI 规划流程图分支。
   const aiGenerateMode = workflowMode && (selection === null || selection.kind === 'ai')

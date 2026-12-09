@@ -39,7 +39,7 @@ import { isWeb } from '@renderer/lib/platform'
 import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { cancelSignIn, signIn, useAccountStore } from '@renderer/stores/account'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { busyKey, communityScopeKey } from '@renderer/stores/marketplace'
+import { COMMUNITY_PUBLISHING, busyKey, communityScopeKey } from '@renderer/stores/marketplace'
 import {
   openMarketplace,
   openSettings,
@@ -675,7 +675,8 @@ function Listed({
           },
         ]
       : []),
-    ...(preview || !listing.mine
+    // Huli: a report goes with a Kettu account, which Kite does not use.
+    ...(COMMUNITY_PUBLISHING && (preview || !listing.mine)
       ? [
           {
             label: t('redesign.item.reportProblem'),
@@ -781,7 +782,11 @@ function Listed({
                 ? undefined
                 : () => openMarketplace({ item: publisherItem(listing.handle), tab })
             }
-            onReport={preview || !listing.mine ? () => setReporting(true) : undefined}
+            onReport={
+              COMMUNITY_PUBLISHING && (preview || !listing.mine)
+                ? () => setReporting(true)
+                : undefined
+            }
             reportDisabled={preview}
           />
         </aside>

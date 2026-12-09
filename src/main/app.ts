@@ -56,7 +56,7 @@ import {
   type ZoomStep,
 } from '@shared/settings'
 import { AGENTS_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
-import { Account, NotSignedIn } from './account'
+import { Account } from './account'
 import { ACCOUNT_URL, AccountApi, accountBaseUrl, clientInfo } from './account/service'
 import { HuliCloudApi } from '@shared/huli-cloud'
 import { HuliAccountDevices } from './huli-account'
@@ -185,7 +185,7 @@ import { SshVault, sshVaultFile } from './ssh-vault'
 import { formatDisplayInboxDir } from '../remote-host/plugin-remote'
 import { ConfigSyncService, DesktopLocalSyncAdapter, PluginSyncStorageBackend } from './sync'
 import { installDiscoveredMcp } from './mcp-install'
-import { MarketUnauthorized, runMarketCall } from './market-api'
+import { runPublicMarketCall } from './market-api'
 import { computerModelForRun } from './system-model'
 import { caretBlinkForRun } from './caret'
 import { ComputerOverlay } from './computer-overlay'
@@ -407,6 +407,13 @@ async function start(): Promise<void> {
     cloudOn,
     [accountBase],
   )
+  // Huli: Kettu's public Marketplace, on a session of its own so no cookie of Kite's rides along.
+  const kettuMarketSession = session.fromPartition('kite-kettu-market', { cache: false })
+  let kettuMarketProxy = kettuMarketSession.setProxy(sessionProxy(settings.get().proxy))
+  const kettuMarketFetch = async (url: string, init: RequestInit): Promise<Response> => {
+    await kettuMarketProxy
+    return kettuMarketSession.fetch(url, init) as unknown as Promise<Response>
+  }
   const accountAvatars = new Avatars(accountFetch, (url) =>
     accountAvatarRequestUrl(url, accountBase),
   )
@@ -1209,15 +1216,8 @@ async function start(): Promise<void> {
     },
     marketAccount: () => marketAccount(),
     accountId: () => activeAccountId(),
-    market: (call) =>
-      runMarketCall(call, {
-        base: accountBase,
-        fetch: accountFetch,
-        withToken: (run) =>
-          account.withAccessToken(run, (error) => error instanceof MarketUnauthorized),
-        signedOut: (error) => error instanceof NotSignedIn,
-        allowAnonymous: () => cloudOn(),
-      }),
+    // Huli: Kettu's public Marketplace, read with no account; Kite Cloud's token never goes there.
+    market: (call) => runPublicMarketCall(call, kettuMarketFetch),
     pluginHost: (run) => pluginHost.setWanted(run),
     device: (call) =>
       deviceHost.call(call).then((answer) => {
@@ -1314,12 +1314,12 @@ async function start(): Promise<void> {
   function activeAccountId(): string | null {
     return cloudOn() ? (account.signedIn()?.id ?? null) : null
   }
-  /** The account the Marketplace tools publish with: a sign-in with Kettu's services on. */
+  /**
+   * Huli: none. The Marketplace tools publish with a Kettu account, and Kite's sign-in is Kite
+   * Cloud's, so Kite only browses and installs from Kettu's public Marketplace.
+   */
   function marketAccount(): MarketAccount | null {
-    const status = account.status()
-    return cloudOn() && status.state === 'signed-in'
-      ? { name: status.account.name, email: status.account.email }
-      : null
+    return null
   }
   // What the relay, push and the account's hosts go by: a sign-in with Kettu's services on.
   const accountInUse = (): boolean => cloudOn() && signedIn()
@@ -2306,6 +2306,7 @@ async function start(): Promise<void> {
       avatarsProxy = applySessionProxy(avatarsSession)
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
       accountProxy = applySessionProxy(accountSession)
+      kettuMarketProxy = applySessionProxy(kettuMarketSession)
       // 代理切换后清空旧 miss 缓存并中止挂起请求，立即重试此前失败的账号头像。
       avatars.resetRetryState()
       accountAvatars.resetRetryState()

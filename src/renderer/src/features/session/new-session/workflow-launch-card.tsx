@@ -83,7 +83,6 @@ export function WorkflowLaunchCard({
     error: string | null
   } | null>(null)
   useEffect(() => {
-    // Huli: Kettu's community marketplace stays off (COMMUNITY_MARKETPLACE), so nothing is read.
     if (!marketListingId || !COMMUNITY_MARKETPLACE) return
     let active = true
     hostAt(hostId, 'market.communityWorkflow', { id: marketListingId })

@@ -188,6 +188,7 @@
     "answeredStatus": "Kettu answered {{status}}",
     "unreachable": "Could not reach the Kettu Marketplace: {{reason}}",
     "signedOut": "Not signed in to a Kettu account, or Kettu’s services are off.",
+    "kettuAccountOnly": "Publishing, Your page and reports need a Kettu Marketplace account, which Kite doesn’t use: Kite only browses and installs from the Kettu Marketplace.",
     "failure": {
       "notFound": "It is not in the Kettu Marketplace.",
       "takenDown": "Kettu took this listing down.",

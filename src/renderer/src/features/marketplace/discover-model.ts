@@ -457,7 +457,6 @@ export function buildDiscoverAllSections(
   const allCommunityItems = (allCommunityPage?.items ?? []).map((item) =>
     withInstalledWorkflowLocales(item, installedWorkflows.get(item.id)),
   )
-  // Huli: Kettu's community marketplace stays off (COMMUNITY_MARKETPLACE): nothing is on its way.
   const communityPending =
     COMMUNITY_MARKETPLACE &&
     (!allCommunityPage || (allCommunityPage.at === 0 && allCommunityPage.loading))
@@ -689,8 +688,8 @@ export function buildKindDiscoverSections(
     const scope = { kind: 'agent-plugin' as const }
     const pages = src.communityPages[communityScopeKey(scope)]
     const nativeEntries = src.nativePlugins.map((plugin) => nativePluginEntry(plugin, locale))
-    // Huli: Kite reads no Kettu community service; the tab lists the plugins on GitHub instead,
-    // after the desktop's own native plugins.
+    // Huli: the tab lists the plugins on GitHub too, after the Marketplace's (none while the
+    // community is off).
     if (!COMMUNITY_MARKETPLACE) {
       return [
         ...(nativeEntries.length > 0
@@ -716,6 +715,7 @@ export function buildKindDiscoverSections(
           entries: [],
           pending: 6,
         },
+        ...directorySections(src, locale),
       ]
     }
     const official: DiscoverEntry[] = [...nativeEntries]
@@ -754,7 +754,7 @@ export function buildKindDiscoverSections(
         pending: 0,
       })
     }
-    return sections
+    return [...sections, ...directorySections(src, locale)]
   }
 
   if (kind === 'skills') {
@@ -878,16 +878,14 @@ export function buildSearchBuckets(
       plugins.push(entry)
     }
   }
-  // Huli: with the community off, the Plugins tab's directory, while it is read.
-  if (!COMMUNITY_MARKETPLACE) {
-    for (const source of src.pluginCatalog?.sources ?? []) {
-      for (const plugin of src.pluginCatalog?.plugins ?? []) {
-        if (plugin.source !== source.id || !listedMatches(plugin, query, locale)) continue
-        const entry = listedEntry(plugin, source, locale)
-        if (seenPlugin.has(entry.key)) continue
-        seenPlugin.add(entry.key)
-        plugins.push(entry)
-      }
+  // Huli: the Plugins tab's directory, while it is read.
+  for (const source of src.pluginCatalog?.sources ?? []) {
+    for (const plugin of src.pluginCatalog?.plugins ?? []) {
+      if (plugin.source !== source.id || !listedMatches(plugin, query, locale)) continue
+      const entry = listedEntry(plugin, source, locale)
+      if (seenPlugin.has(entry.key)) continue
+      seenPlugin.add(entry.key)
+      plugins.push(entry)
     }
   }
   for (const item of allCommunityItems) {

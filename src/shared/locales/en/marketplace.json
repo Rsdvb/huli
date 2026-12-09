@@ -329,6 +329,7 @@
     "workflow": "Workflow"
   },
   "notes": {
+    "browseOnly": "Community items come from the public Kettu Marketplace, to browse and install. Publishing needs a Kettu Marketplace account, which Kite doesn’t use.",
     "agentPlugins": "Couldn’t read {{agent}}’s plugins: {{error}}",
     "skills": "Couldn’t read the skills catalog, so it may be out of date: {{error}}",
     "catalog": "Couldn’t reach the MCP Registry: {{error}}",
