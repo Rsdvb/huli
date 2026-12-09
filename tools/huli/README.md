@@ -4093,6 +4093,68 @@ describes it, the pairing without a code and its threat model.
   `mobile/src/components/AccountComputers.tsx`. Hosted web client:
   `src/renderer/src/web/hosted/account-pairing.tsx`.
 
+## Guests on the owner's computer
+
+People in the owner's lab sometimes use the owner's computer, which reaches the lab servers, from
+their own Kite (desktop or phone). The owner asked for UI isolation alone: no sandbox, no folder
+confinement, the owner's agents as they are. A guest sees and drives only the sessions it started;
+everything else (projects, files, terminals, git, the agents) works as on the owner's own devices,
+except what changes the computer as a whole.
+
+**Who is a guest, and how the host knows.** Two kinds, both bound to the device's Noise key in
+`remote/devices.json` (`PairedDevice.guest`) at pairing, so a later connection, direct over the LAN
+or through the relay, carries the same identity and no hello can make a guest the owner:
+
+- A **Kite Cloud account** the owner added in Settings › Remote access › 允许其他账号使用. Main keeps
+  the list in `remote/guests.json` (the one the computer goes by, so Kite Cloud cannot add a guest
+  of its own) and mirrors it to Kite Cloud (`/api/v1/account/computers/guests`), which lists the
+  computer to the guest (`sharedBy`), admits the guest's devices on its relay for control
+  connections (no data lanes) and names each device's account in `incoming`. The host trusts that
+  name from its official relay alone (`RelayHost` drops it for an own relay). A guest's device asks
+  to be added as a device of the account does (`pair-account`), and the host adds it without asking
+  the owner, even with discovery off, since the owner already said yes by adding the account. The
+  device's user still compares the code.
+- A **LAN guest** without any cloud account: 添加局域网访客 names the guest and opens a pairing code
+  that pairs the scanning device as `lan-<24 hex>` under that name, asked of the owner as any code.
+  It needs the direct listener (Settings › Remote access › direct connections) like any LAN pairing.
+
+The owner's own devices (QR code, the owner's account) have no `guest`. Over the relay a device must
+also be of the account it was paired under (`identityHolds` in `src/remote-host/server.ts`); a guest
+whose Kite Cloud account was removed from the list is turned away and its devices forgotten.
+
+**What a guest sees** (`src/agent-host/guests.ts`, `state/guest-sessions.json`): a session a guest's
+device starts (`sessions.create`, `prepare`, `fork`) is that guest's, and so is every session
+started from it (subagents, sessions its agent starts). A guest's port gets only its own sessions
+in `sessions.list` (full and delta), `sessions.search`, `session.*` events (so Overview and Inbox),
+and is refused any request that names another session (`sessionId`, `sessionIds`, `parentId`, one
+level down too). The owner's windows and devices get every session; a guest's carries
+`SessionSummary.guest`, shown as 访客 <name> in the sidebar and on the phone. Pushes and
+notifications reach a guest's device only for its own sessions (`mayNotify`), and Kite Cloud reaches
+a Kite Cloud guest's phone as the guest's (`account` in the push request, checked against the share).
+Kite's session tools keep agents of a guest's session and of the owner's apart: each lists and
+reaches only its own side's local sessions.
+
+**What a guest may not do** (`src/shared/remote/guest.ts`, checked by the remote host and again by
+the agent host): the owner's calls beyond sessions past a few reads (settings, pairing, devices,
+sharing, the Kite Cloud sign-in, profiles, updates), and the agent host's settings, themes, sync,
+Marketplace, Bots, routines, recycle bin, environment and memory, the agents' sign-ins, keys,
+installs and computer-wide settings, plugins beyond reading them, importing the agents' own
+sessions, and starting sessions it could not be told it started (handoff, delegate, remote
+dispatch). It hears no `remote.*` admin events.
+
+**Removing a guest** takes it off this computer's list first, forgets its devices (their
+connections end at once), stops its sessions' running turns (`host:stop-guest`) and then tells Kite
+Cloud, whose relay cuts any device still joined. Its sessions stay, the owner's to see and delete.
+
+**Known limits**: an agent in a guest's session still has the owner's Kite tools beyond the session
+tools; a settings change it asks for waits for the owner. Kite Cloud vouches for a Kite Cloud
+guest's devices, so whoever controls Kite Cloud could pair as one of the listed guests (never as a
+guest the owner did not add, never as the owner). Live Activity aggregates are not sent to guests.
+
+Tests: `cloud/test/computer-guests.test.ts`, `src/remote-host/guests.test.ts`,
+`src/agent-host/guests.test.ts`, `src/main/computer-guests.test.ts`,
+`src/shared/remote/guest.test.ts`, and the guest cases in `src/agent-host/session-tools.test.ts`.
+
 ## Review demo computer
 
 App Review has no computer to pair the phone app with, so oracle-relay runs one for it: the daemon

@@ -176,6 +176,22 @@ $H totp                      # 重新绑定机主的两步验证并换恢复码
 
 不在防护范围：电脑主人不核对数字就点「添加」（那样加进来的可能是云端冒充的「手机」，它就成了这台电脑的已配对设备。所以弹窗出现时先看数字；不是自己正在配对时冒出来的请求一律点「不添加」）；电脑本机或手机本机已经被攻破。
 
+## 共享给其他账号的电脑（访客）
+
+电脑的主人可以把自己的一台电脑共享给别的账号（实验室同学），在电脑上的纸鸢「设置 › 远程访问 › 允许其他账号使用」里按用户名添加、移除。云端记下哪台电脑（中转 id）由哪个账号共享给了哪个账号（`state.json` 的 `shares`，没有这个字段的旧文件当作空），只在这台电脑仍登记在共享它的账号名下、两个账号都在且访客没被停用时有效；电脑换了账号，原来的访客一律作废。
+
+- 接口：`GET /api/v1/account/computers/guests?computer=<id>`、`POST /api/v1/account/computers/guests`（`computer`、`username`）、`POST /api/v1/account/computers/guests/remove`（`computer`、`account`），只认电脑所属账号的访问令牌。用户名必须是准确的用户名（不认邮箱、不认空），不能是自己；每台电脑最多 32 个访客。
+- 访客的账号设备列表（`GET /api/v1/account/devices`）和中转 `GET /v1/hosts` 会多出这台电脑，标着 `sharedBy`（共享者用户名），总是可配对。
+- 中转：访客的设备可以连这台电脑的控制连接（数据通道一律 4403）；`incoming` 带上设备令牌所属账号的 `{id, name}`，电脑据此分辨访客和自己的设备。移除访客时立刻复查，已接通的访客设备以 4403 断开。
+- 推送：电脑推给访客手机时在请求里带 `account`（访客账号 id），云端确认这台电脑现在共享给了它，才按访客的账号绑定、核对推送目标。
+- 访客能看到什么由电脑自己决定（只看到自己开的会话），见 `tools/huli/README.md`「Guests on the owner's computer」。
+
+### 访客这一版（feat/computer-guests）
+
+- 只换 `huli-cloud.mjs`：不用改环境变量、nginx（新接口都在 `/api/` 下，已有的 `location /` 覆盖）、端口、防火墙；`state.json` 不迁移（`shares` 第一次写入时加上）。
+- 部署后检查：`sudo journalctl -u huli-cloud -n 20` 没有报错；在电脑上添加一个访客后日志有 `a computer was shared with another account`；访客的手机在「全部电脑」里看到这台电脑，标着「共享自 owner」。
+- **回滚**：按上面「回滚」换回 `huli-cloud.mjs.prev`。旧程序原样保留 `shares` 字段但不认它：访客看不到电脑、连不上中转（局域网直连的访客不受影响，电脑端照旧只让他们看自己的会话）。
+
 ## 部署（oracle-relay）
 
 一步完成（在本机仓库根目录，已 `npx -y pnpm@10.11.1 install`，`ssh oracle-relay` 能连上）：
