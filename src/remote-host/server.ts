@@ -22,7 +22,7 @@ import { isPortError, type PortError } from '@shared/port-rpc'
 import type { ActivityActor, NewActivity } from '@shared/remote/activity'
 import { forbiddenToDevices, namesUploadFile } from '@shared/remote/allow-list'
 import { demoAllows, demoAllowsAdmin, demoAllowsEvent, demoAllowsRemote } from '@shared/remote/demo'
-import { guestAllowsAdmin, guestAllowsEvent, guestRefusesMethod } from '@shared/remote/guest'
+import { guestAllowsAdmin, guestAllowsEvent, guestRefusesRequest } from '@shared/remote/guest'
 import { isPort, parsePortFolders, type ListeningPort } from '@shared/port-forwards'
 import {
   isPreviewPort,
@@ -2355,7 +2355,7 @@ class DeviceSession {
       const sessionId = (params as { sessionId?: unknown } | null)?.sessionId
       return typeof sessionId === 'string' && !this.guestOwns(sessionId)
     }
-    return guestRefusesMethod(method)
+    return guestRefusesRequest(method, params)
   }
 
   /**

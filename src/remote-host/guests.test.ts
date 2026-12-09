@@ -428,6 +428,19 @@ describe('Huli: a guest’s usage page', () => {
         code: 'forbidden',
       })
     }
+    // Nor the computer's providers, folders or workflow tasks, before the agent host is asked.
+    for (const [method, params] of [
+      ['providers.setKey', { providerId: 'p', apiKey: 'k' }],
+      ['agentProviders.setDefault', { agentId: 'fake-agent', choice: null }],
+      ['folders.rename', { folderId: 'f', name: 'x' }],
+      ['workflows.answerSuggestion', { id: 's', answer: 'start' }],
+    ] as const) {
+      await expect(
+        phone.port.request(method as never, params as never),
+        method,
+      ).rejects.toMatchObject({ code: 'forbidden' })
+    }
+    await phone.port.request('providers.list' as never, undefined as never)
     phone.close()
   })
 })

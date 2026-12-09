@@ -10,10 +10,11 @@
 import path from 'node:path'
 import type { AgentStatus, HostEvent, SessionListDelta, SessionSummary } from '@shared/agent-host'
 import type { ArtifactSummary } from '@shared/artifacts'
+import type { ModelProvider } from '@shared/providers'
 import type { SessionFolder } from '@shared/session-folders'
 import type { SshAccessLease } from '@shared/ssh-vault'
 import { parseDeviceGuest, type DeviceGuest, type PortDevice } from '@shared/remote/device'
-import { eventSession, guestRefusesMethod, sessionsNamed } from '@shared/remote/guest'
+import { eventSession, guestRefusesRequest, sessionsNamed } from '@shared/remote/guest'
 import { JsonFile, type LogFn } from './storage'
 
 interface GuestSessionsFile {
@@ -76,8 +77,24 @@ const AGENT_LISTS: ReadonlySet<string> = new Set([
  * guest uses the owner's agents and may see how much is left, but never the account's email.
  */
 export function guestAgentStatus(status: AgentStatus): AgentStatus {
-  if (!status.account?.email) return status
-  return { ...status, account: { ...status.account, email: null } }
+  const shown = { ...status }
+  if (status.account?.email) shown.account = { ...status.account, email: null }
+  // Its provider profiles without even the end of their keys.
+  if (status.profiles) {
+    shown.profiles = {
+      ...status.profiles,
+      items: status.profiles.items.map((item) => ({ ...item, keyEnd: null })),
+    }
+  }
+  return shown
+}
+
+/**
+ * A model provider as a guest gets it: its endpoints and models to pick from, never the key's last
+ * characters or the request headers, which may carry a token of their own.
+ */
+export function guestProvider(provider: ModelProvider): ModelProvider {
+  return { ...provider, headers: {}, key: { ...provider.key, last4: null } }
 }
 
 export interface GuestSessionsOptions {
@@ -161,7 +178,7 @@ export class GuestSessions {
   refuses(device: PortDevice | null, method: string, params: unknown): boolean {
     const guest = device?.guest
     if (!guest) return false
-    if (guestRefusesMethod(method) || STARTS_UNMARKED.has(method)) return true
+    if (guestRefusesRequest(method, params) || STARTS_UNMARKED.has(method)) return true
     return sessionsNamed(params).some((id) => !this.owns(guest, id))
   }
 
@@ -233,8 +250,13 @@ export class GuestSessions {
     if (AGENT_LISTS.has(method) && Array.isArray(result)) {
       return (result as AgentStatus[]).map(guestAgentStatus)
     }
+    if (method === 'providers.get' && result !== null && typeof result === 'object') {
+      return guestProvider(result as ModelProvider)
+    }
     if (!Array.isArray(result)) return result
     switch (method) {
+      case 'providers.list':
+        return (result as ModelProvider[]).map(guestProvider)
       case 'artifacts.list':
         return (result as ArtifactSummary[]).filter((artifact) => keep(artifact.sessionId))
       case 'ssh.listLeases':

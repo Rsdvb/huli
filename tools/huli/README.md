@@ -4152,8 +4152,12 @@ sharing, the Kite Cloud sign-in, profiles, updates), and the agent host's settin
 Marketplace, Bots, routines, recycle bin, environment and memory, the agents' sign-ins, keys,
 installs and computer-wide settings, plugins beyond reading them, importing the agents' own
 sessions, and starting sessions it could not be told it started (handoff, delegate, remote
-dispatch), tasks, the usage record's scan, re-import and clearing, Storage, and the mobile devices
-agents may use without asking. It hears no `remote.*` admin events, nor the agent host's of tasks,
+dispatch), tasks and a workflow card's Start or Save, the workflow library, the usage record's
+scan, re-import and clearing, Storage, the mobile devices agents may use without asking, any change
+to the sidebar folders, and any change to the model providers and the agents' bindings to them
+(`providers.list`, `providers.get`, `providers.presets`, `agentProviders.listAll` and
+`agentProviders.get` stay, to pick a model for its own session, with no key's end, no profile's
+key end and no provider's request headers). It hears no `remote.*` admin events, nor the agent host's of tasks,
 routines, Bots or the agents' sign-in links.
 
 **Removing a guest** takes it off this computer's list first, forgets its devices (their
