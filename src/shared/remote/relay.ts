@@ -180,6 +180,14 @@ export const ACCESS_KEY_FEATURE = 'access-key'
 /** The relay serves the web client on its own origin, its pairing page at `/pair`. */
 export const WEB_FEATURE = 'web'
 
+/**
+ * Huli: the relay carries data lanes (port tunnels, the file inbox, peer sync) as pairs of their
+ * own, which a device asks for with `role: 'data'` on its `connect`: they get slots, buffers and a
+ * pace of their own, so they cannot crowd out or slow the control connections. A device opens a
+ * data lane through an official relay only when it says this.
+ */
+export const RELAY_DATA_LANE_FEATURE = 'data-lane'
+
 /** The longest name a profile carries. */
 export const MAX_PROFILE_NAME = 64
 
@@ -199,7 +207,16 @@ const MAX_FEATURE = 32
  * among its features, the relay may later send `drain` on the joined socket as text. A device
  * sends no token to a relay with ACCESS_KEY_FEATURE, which joins any device to the host.
  */
-export type DeviceToRelay = { type: 'connect'; token?: string; features?: string[] }
+export type DeviceToRelay = {
+  type: 'connect'
+  token?: string
+  features?: string[]
+  /**
+   * Huli: `data` for a data lane's connection, which a relay with RELAY_DATA_LANE_FEATURE keeps
+   * apart from the control connections; absent for a control connection. Other relays ignore it.
+   */
+  role?: 'data'
+}
 export type RelayToDevice = { type: 'joined' } | { type: 'drain' }
 
 /** A region `GET /v1` lists, or one of the signed list with the pin of its certificate. */
@@ -556,6 +573,8 @@ export function parseDeviceToRelay(text: unknown): DeviceToRelay | null {
     type: 'connect',
     ...(token === undefined ? {} : { token }),
     ...(kept.length > 0 ? { features: kept } : {}),
+    // Any other role is one this relay does not know, and the connection a control one.
+    ...(message.role === 'data' ? { role: 'data' as const } : {}),
   }
 }
 
@@ -563,10 +582,12 @@ export function parseDeviceToRelay(text: unknown): DeviceToRelay | null {
  * A device's `connect`, asking the relay to say when the region drains; with no token for a relay
  * the host's owner runs, which must never get the account's.
  */
-export function connectMessage(token: string | null): DeviceToRelay {
-  return token === null
-    ? { type: 'connect', features: [DRAIN_FEATURE] }
-    : { type: 'connect', token, features: [DRAIN_FEATURE] }
+export function connectMessage(token: string | null, role?: 'data'): DeviceToRelay {
+  const message: DeviceToRelay =
+    token === null
+      ? { type: 'connect', features: [DRAIN_FEATURE] }
+      : { type: 'connect', token, features: [DRAIN_FEATURE] }
+  return role ? { ...message, role } : message
 }
 
 /** Whether a text message from the relay on a device's socket is `joined`. */

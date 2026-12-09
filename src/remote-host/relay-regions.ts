@@ -11,6 +11,7 @@ import {
   RELAY_PROTOCOL,
   RELAY_TOKENS_FEATURE,
   REGIONS_FEATURE,
+  RELAY_DATA_LANE_FEATURE,
   REPORTS_FEATURE,
   parseRelayInfo,
   relayInfoPath,
@@ -783,6 +784,15 @@ export class RemoteRegions {
   rankedForData(hostId: string): { regions: RankedRegion[]; fallbackRateLimited: boolean } | null {
     if (this.options.relayToken() === null) return null
     return this.devices.rankedForData(hostId)
+  }
+
+  /**
+   * Huli: whether the main relay says it carries data lanes, reading what it offers first when
+   * that is not known yet; false while it cannot be read.
+   */
+  async carriesDataLanes(): Promise<boolean> {
+    if (this.features === null) await this.readFeatures()
+    return this.features?.includes(RELAY_DATA_LANE_FEATURE) === true
   }
 
   /** 判断指定官方中继 origin 在已验签区域清单中是否具备 `bulk: true` 大流量能力标记。 */

@@ -1124,6 +1124,7 @@ export function startRemoteHost(
               openSocket: openRelaySocket,
               fetchJson: fetchRelayJson,
               unauthorized: reportRelayUnauthorized,
+              carriesDataLanes: async () => (await regions?.carriesDataLanes()) === true,
               ...(regions ? { regions } : {}),
             },
           }

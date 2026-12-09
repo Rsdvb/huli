@@ -339,6 +339,11 @@ export interface RelayClient {
   fetchJson?(url: string, token?: string, pin?: string): Promise<{ status: number; body: unknown }>
   /** 本机当前启用的自建中继配置（含访问密钥与可选证书指纹），用于免账号发现同中继在线电脑。 */
   ownRelay?(): { url: string; pin: string | null; key: string } | null
+  /**
+   * Huli: whether the official relays carry data lanes (RELAY_DATA_LANE_FEATURE on `GET /v1`);
+   * a data lane goes through them only then. Without it, they are taken to.
+   */
+  carriesDataLanes?(): Promise<boolean>
 }
 
 /** 经 `GET /v1/hosts` 列出主机的中继端点；`own: true` 表示来自自建中继。 */
@@ -3823,6 +3828,7 @@ export class HostClient {
     token: string | null,
     relays: RelayEndpoint[],
     drained: RegionDrained = (_url, leave) => leave(),
+    role?: 'data',
   ): RelayRoute {
     const client = this.options.relay!
     const regions = client.regions
@@ -3840,6 +3846,7 @@ export class HostClient {
         token,
         openSocket: client.openSocket,
         addressPin: (url) => regions?.addressPin?.(url),
+        ...(role ? { role } : {}),
         timeoutMs: this.timeoutMs,
         signal,
         attempted: (url, outcome) => {
@@ -4670,6 +4677,7 @@ export class HostClient {
     relay: HostRelay | undefined,
     hostId: string,
     drained: RegionDrained,
+    officialCarries: boolean,
   ): RelayRoute | RelayProblem | null {
     const client = this.options.relay
     if (!relay || !client) return null
@@ -4678,7 +4686,8 @@ export class HostClient {
     const hasOfficial = relay.urls.some((url) => trustedRelay(url, client.main))
     const officialEndpoints: { endpoint: RelayEndpoint; rtt: number | null; bulk: boolean }[] = []
 
-    if (token && hasOfficial) {
+    // Huli: an official relay that does not say it carries data lanes gets none.
+    if (token && hasOfficial && officialCarries) {
       const seen = new Set<string>()
       const addOfficial = (region: {
         url: string
@@ -4723,7 +4732,7 @@ export class HostClient {
       ? { url: own.url, ...(own.pin ? { pin: own.pin } : {}), token: null }
       : null
     if (!ownEndpoint && officialEndpoints.length === 0) {
-      return !token && hasOfficial ? 'signed_out' : null
+      return !token && hasOfficial && officialCarries ? 'signed_out' : null
     }
 
     const hostRoute = this.hostRelayRoutePreference(hostId)
@@ -4748,7 +4757,7 @@ export class HostClient {
       endpoints = officialList
     }
 
-    return this.relayVia(relay.id, token, endpoints, drained)
+    return this.relayVia(relay.id, token, endpoints, drained, 'data')
   }
 
   /** 判断官方中继 origin 是否属于 `bulk: true` 大流量节点。 */
@@ -4798,8 +4807,18 @@ export class HostClient {
     const hello: Hello = { ...this.hello(), role: 'data' }
     const route = host.ssh ?? null
     const forward = route ? new SshForward(this.ssh, route) : null
-    const rawRelay = route ? null : this.dataRelayRoute(host.relay, hostId, onRelayDrained)
+    const carries = this.options.relay?.carriesDataLanes
+    const officialCarries = route || !carries ? true : await carries()
+    const rawRelay = route
+      ? null
+      : this.dataRelayRoute(host.relay, hostId, onRelayDrained, officialCarries)
     const addresses = route ? [{ host: SSH_LOOPBACK, port: route.port }] : host.addresses
+    if (!route && addresses.length === 0 && rawRelay === null && !officialCarries) {
+      throw new PortRequestError({
+        code: 'unavailable',
+        message: `The relay does not carry data lanes to host ${hostId}`,
+      })
+    }
 
     let connectFn: Connect = forward?.connect ?? this.connect
     let relayFn: RelayRoute | null = typeof rawRelay === 'function' ? rawRelay : null
