@@ -8,9 +8,13 @@
 // agent host's own check of them and the only check of the sessions, which only it knows.
 
 import path from 'node:path'
-import type { HostEvent, SessionListDelta, SessionSummary } from '@shared/agent-host'
+import type { AgentStatus, HostEvent, SessionListDelta, SessionSummary } from '@shared/agent-host'
+import type { ArtifactSummary } from '@shared/artifacts'
+import type { ModelProvider } from '@shared/providers'
+import type { SessionFolder } from '@shared/session-folders'
+import type { SshAccessLease } from '@shared/ssh-vault'
 import { parseDeviceGuest, type DeviceGuest, type PortDevice } from '@shared/remote/device'
-import { eventSession, guestRefusesMethod, sessionsNamed } from '@shared/remote/guest'
+import { eventSession, guestRefusesRequest, sessionsNamed } from '@shared/remote/guest'
 import { JsonFile, type LogFn } from './storage'
 
 interface GuestSessionsFile {
@@ -52,6 +56,46 @@ const STARTS_UNMARKED: ReadonlySet<string> = new Set([
   'sessions.copyBotWork',
   'tasks.start',
 ])
+
+/**
+ * Events of what is the owner's alone that a guest never hears: its tasks, routines and Bots, and
+ * the links and codes an agent's sign-in shows, which a guest may not start.
+ */
+const OWNER_EVENT_GROUPS: readonly string[] = ['task.', 'routine.', 'bot.']
+const OWNER_EVENTS: ReadonlySet<string> = new Set(['agents.signInLink', 'agents.signInImage'])
+
+/** Methods whose answer is a list of agents' statuses. */
+const AGENT_LISTS: ReadonlySet<string> = new Set([
+  'agents.list',
+  'agents.check',
+  'agents.reloadEnvironment',
+  'agents.checkUpdates',
+])
+
+/**
+ * An agent's status as a guest gets it: the plan's limits and the account's label stay, since a
+ * guest uses the owner's agents and may see how much is left, but never the account's email.
+ */
+export function guestAgentStatus(status: AgentStatus): AgentStatus {
+  const shown = { ...status }
+  if (status.account?.email) shown.account = { ...status.account, email: null }
+  // Its provider profiles without even the end of their keys.
+  if (status.profiles) {
+    shown.profiles = {
+      ...status.profiles,
+      items: status.profiles.items.map((item) => ({ ...item, keyEnd: null })),
+    }
+  }
+  return shown
+}
+
+/**
+ * A model provider as a guest gets it: its endpoints and models to pick from, never the key's last
+ * characters or the request headers, which may carry a token of their own.
+ */
+export function guestProvider(provider: ModelProvider): ModelProvider {
+  return { ...provider, headers: {}, key: { ...provider.key, last4: null } }
+}
 
 export interface GuestSessionsOptions {
   userDataPath: string
@@ -134,7 +178,7 @@ export class GuestSessions {
   refuses(device: PortDevice | null, method: string, params: unknown): boolean {
     const guest = device?.guest
     if (!guest) return false
-    if (guestRefusesMethod(method) || STARTS_UNMARKED.has(method)) return true
+    if (guestRefusesRequest(method, params) || STARTS_UNMARKED.has(method)) return true
     return sessionsNamed(params).some((id) => !this.owns(guest, id))
   }
 
@@ -145,6 +189,23 @@ export class GuestSessions {
   viewEvent(event: HostEvent, device: PortDevice | null): HostEvent | null {
     const guest = device?.guest
     if (!guest && !this.any) return event
+    if (guest) {
+      if (
+        OWNER_EVENTS.has(event.type) ||
+        OWNER_EVENT_GROUPS.some((g) => event.type.startsWith(g))
+      ) {
+        return null
+      }
+      const keep = (id: string): boolean => this.owns(guest, id)
+      switch (event.type) {
+        case 'agent.status':
+          return { ...event, status: guestAgentStatus(event.status) }
+        case 'ssh.leases':
+          return { ...event, leases: event.leases.filter((lease) => keep(lease.sessionId)) }
+        case 'folders.changed':
+          return { ...event, folders: ownFolders(event.folders, keep) }
+      }
+    }
     const sessionId = eventSession(event as HostEvent & Record<string, unknown>)
     if (sessionId === null) return event
     if (guest) return this.owns(guest, sessionId) ? event : null
@@ -177,6 +238,32 @@ export class GuestSessions {
         return { ...answer, hits: answer.hits.filter((hit) => keep(hit.sessionId)) }
       }
       default:
+        return guest ? this.guestResult(method, result, keep) : result
+    }
+  }
+
+  /**
+   * The answers beyond the session lists that hold every session's: a guest gets those of its own
+   * sessions alone, and the agents' statuses without the owner's account email.
+   */
+  private guestResult(method: string, result: unknown, keep: (id: string) => boolean): unknown {
+    if (AGENT_LISTS.has(method) && Array.isArray(result)) {
+      return (result as AgentStatus[]).map(guestAgentStatus)
+    }
+    if (method === 'providers.get' && result !== null && typeof result === 'object') {
+      return guestProvider(result as ModelProvider)
+    }
+    if (!Array.isArray(result)) return result
+    switch (method) {
+      case 'providers.list':
+        return (result as ModelProvider[]).map(guestProvider)
+      case 'artifacts.list':
+        return (result as ArtifactSummary[]).filter((artifact) => keep(artifact.sessionId))
+      case 'ssh.listLeases':
+        return (result as SshAccessLease[]).filter((lease) => keep(lease.sessionId))
+      case 'folders.list':
+        return ownFolders(result as SessionFolder[], keep)
+      default:
         return result
     }
   }
@@ -204,6 +291,31 @@ export class GuestSessions {
     return guest ? { ...summary, guest: { ...guest } } : summary
   }
 
+  /**
+   * The agents' own ids of a guest's sessions, now and as each earlier agent of a session knew it,
+   * as `agentId` and the agent's session id: the rows of the usage record that are the guest's.
+   */
+  usageKeys(
+    guestId: string,
+    records: Iterable<{
+      id: string
+      agentId: string
+      acpSessionId: string
+      earlier?: readonly { agentId: string; acpSessionId: string }[]
+    }>,
+  ): { agentId: string; agentSessionId: string }[] {
+    const keys = new Map<string, { agentId: string; agentSessionId: string }>()
+    const add = (agentId: string, agentSessionId: string): void => {
+      if (agentSessionId) keys.set(`${agentId}\n${agentSessionId}`, { agentId, agentSessionId })
+    }
+    for (const record of records) {
+      if (this.guestOf(record.id)?.id !== guestId) continue
+      add(record.agentId, record.acpSessionId)
+      for (const item of record.earlier ?? []) add(item.agentId, item.acpSessionId)
+    }
+    return [...keys.values()]
+  }
+
   /** Settles once what was noted is on disk. */
   flush(): Promise<void> {
     return this.file.flush()
@@ -222,4 +334,9 @@ export class GuestSessions {
     this.told = next
     this.options.changed?.(Object.fromEntries(next))
   }
+}
+
+/** The folders with only the sessions `keep` lets through; their names are the sidebar's. */
+function ownFolders(folders: SessionFolder[], keep: (id: string) => boolean): SessionFolder[] {
+  return folders.map((folder) => ({ ...folder, sessionIds: folder.sessionIds.filter(keep) }))
 }

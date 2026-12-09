@@ -22,7 +22,7 @@ import { isPortError, type PortError } from '@shared/port-rpc'
 import type { ActivityActor, NewActivity } from '@shared/remote/activity'
 import { forbiddenToDevices, namesUploadFile } from '@shared/remote/allow-list'
 import { demoAllows, demoAllowsAdmin, demoAllowsEvent, demoAllowsRemote } from '@shared/remote/demo'
-import { guestAllowsAdmin, guestAllowsEvent, guestRefusesMethod } from '@shared/remote/guest'
+import { guestAllowsAdmin, guestAllowsEvent, guestRefusesRequest } from '@shared/remote/guest'
 import { isPort, parsePortFolders, type ListeningPort } from '@shared/port-forwards'
 import {
   isPreviewPort,
@@ -306,6 +306,12 @@ export interface RemoteServerOptions {
    * (`lan-…`) are allowed while their device stays paired. Absent: no Kite Cloud guest.
    */
   guests?(): readonly DeviceGuest[]
+  /**
+   * Huli: the guest that started a session, as the agent host told of the sessions guests started;
+   * null for the owner's or one it never told of. A guest's terminals and mobile devices are those
+   * of its sessions alone.
+   */
+  guestSessionOf?(sessionId: string): string | null
   /** The relay regions, which devices that read them hear of; none without the relay. */
   regions?: ServerRegions
   /** The devices' notifications, which a host without its signing key has none of. */
@@ -1770,6 +1776,7 @@ class DeviceSession {
       device: { id: this.device.id, name: this.device.name },
       open: (portDevice) => server.options.openDevicePort?.(portDevice) ?? Promise.resolve(null),
       send: (value) => this.send(value),
+      ...(this.device.guest ? { owns: (sessionId) => this.guestOwns(sessionId) } : {}),
       log: server.options.log,
     })
     port.onMessage((data) => {
@@ -2233,8 +2240,22 @@ class DeviceSession {
         server.options.activity.terminalOpened(device.id, terminalId, projectPath),
       closed: (terminalId, projectPath, left) =>
         server.options.activity.terminalClosed(device.id, terminalId, projectPath, left),
+      ...(device.guest ? { owns: (sessionId: string) => this.guestOwns(sessionId) } : {}),
       log: server.options.log,
     })
+  }
+
+  /**
+   * Huli: whether a session is this guest device's: one the agent host told it of, which shows a
+   * guest its own sessions alone, or one the agent host told this host its guest started.
+   */
+  private guestOwns(sessionId: string): boolean {
+    const guest = this.device.guest
+    if (!guest) return true
+    return (
+      this.titles.get(sessionId) !== undefined ||
+      this.server.options.guestSessionOf?.(sessionId) === guest.id
+    )
   }
 
   /** A request from the device, unless it is one a device may not make. */
@@ -2256,7 +2277,7 @@ class DeviceSession {
         // which devices have unless the parent turned it off.
         (method === 'projects.setWorktreeSettings' && !this.server.terminal) ||
         this.demoRefuses(method, params) ||
-        this.guestRefuses(method))
+        this.guestRefuses(method, params))
     if (refused) {
       this.server.options.log(
         'warn',
@@ -2325,10 +2346,16 @@ class DeviceSession {
    * the reads, and the agent host's methods that are the owner's alone. Which sessions it may name
    * the agent host checks, which knows who started each.
    */
-  private guestRefuses(method: string): boolean {
+  private guestRefuses(method: string, params: unknown): boolean {
     if (!this.device.guest) return false
     if (isHostAdminMethod(method)) return !guestAllowsAdmin(method)
-    return guestRefusesMethod(method)
+    // The terminals and mobile devices of its own sessions alone; their hosts know no guests.
+    if (isTerminalMethod(method) || isDeviceMethod(method)) {
+      if (method === 'terminals.assign') return true
+      const sessionId = (params as { sessionId?: unknown } | null)?.sessionId
+      return typeof sessionId === 'string' && !this.guestOwns(sessionId)
+    }
+    return guestRefusesRequest(method, params)
   }
 
   /**

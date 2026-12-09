@@ -22,7 +22,13 @@ import {
   AntigravitySubagentUsageCollector,
   type AntigravitySubagentUsageTarget,
 } from './antigravity-subagents'
-import type { DbSummaryFilter, SourceMap, SourceStats, UsageDbStatus } from './db'
+import {
+  usageSessionKey,
+  type DbSummaryFilter,
+  type SourceMap,
+  type SourceStats,
+  type UsageDbStatus,
+} from './db'
 import { PRICES, type LogReader, type UsageRow } from './model'
 import type { ScanResult } from './protocol'
 import type { UsageStore } from './store'
@@ -36,6 +42,12 @@ export interface UsageTimings {
 const TIMINGS: UsageTimings = { firstScanMs: 8_000, intervalMs: 10 * 60_000 }
 
 const unusable = (status: UsageDbStatus) => status === 'unavailable' || status === 'newer'
+
+/** Huli: an agent's own session, the rows of which a guest's usage page counts alone. */
+export interface UsageSessionKey {
+  agentId: AgentId
+  agentSessionId: string
+}
 
 export interface UsageManagerDeps {
   store: UsageStore | null
@@ -386,13 +398,24 @@ export class UsageManager {
     scope: UsageScope,
     clock?: ClockRequest,
     filter?: UsageSummaryFilter,
+    only?: readonly UsageSessionKey[],
   ): Promise<UsageSummary> {
     const sources = this.sources(scope)
     const { store } = this.deps
-    const first = this.stats
-      .filter((s) => sources[s.agentId] === s.source)
-      .reduce<number | null>((min, s) => (min === null || s.first < min ? s.first : min), null)
-    const agents = this.agentsWithUsage()
+    // Huli: a guest's page counts its own sessions alone, and offers their agents alone.
+    const first =
+      only !== undefined
+        ? null
+        : this.stats
+            .filter((s) => sources[s.agentId] === s.source)
+            .reduce<number | null>(
+              (min, s) => (min === null || s.first < min ? s.first : min),
+              null,
+            )
+    const agents =
+      only !== undefined
+        ? this.agentsWithUsage().filter((id) => only.some((key) => key.agentId === id))
+        : this.agentsWithUsage()
     const empty: UsageSummary = {
       days: [],
       clock: [],
@@ -408,8 +431,11 @@ export class UsageManager {
       return empty
     }
     let dbFilter: DbSummaryFilter | undefined
+    if (only !== undefined) {
+      dbFilter = { sessions: only.map((key) => usageSessionKey(key.agentId, key.agentSessionId)) }
+    }
     if (filter && (filter.model !== undefined || filter.project !== undefined)) {
-      dbFilter = {}
+      dbFilter ??= {}
       if (filter.model !== undefined) dbFilter.model = filter.model
       if (filter.project !== undefined) {
         const stored = await store.projects()
@@ -447,7 +473,7 @@ export class UsageManager {
         scratch: s.project !== null && this.deps.isScratch(s.project),
       }
     })
-    return { ...summary, projects, sessions, sources, first, agents }
+    return { ...summary, projects, sessions, sources, first: summary.first ?? first, agents }
   }
 
   private agentsWithUsage(): AgentId[] {
@@ -459,7 +485,7 @@ export class UsageManager {
     )
   }
 
-  async total(from: number, to: number): Promise<UsageTotal> {
+  async total(from: number, to: number, only?: readonly UsageSessionKey[]): Promise<UsageTotal> {
     const { store } = this.deps
     if (!store || this.unavailable) {
       return {
@@ -472,7 +498,12 @@ export class UsageManager {
         cacheSaved: 0,
       }
     }
-    const rows = await store.totals(from, to, this.sources('computer'))
+    const rows = await store.totals(
+      from,
+      to,
+      this.sources('computer'),
+      only?.map((key) => usageSessionKey(key.agentId, key.agentSessionId)),
+    )
     const byAgent: UsageTotal['byAgent'] = {}
     const sum: UsageTotal = {
       total: 0,

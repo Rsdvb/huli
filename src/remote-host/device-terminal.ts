@@ -46,6 +46,11 @@ export interface DeviceTerminalOptions {
    * because its session ended, which a reconnect may undo.
    */
   closed(terminalId: string, projectPath: string, left: boolean): void
+  /**
+   * Huli: for a guest's device, whether a session is its own. It then sees and reaches only its
+   * own sessions' terminals, and those of a New session it opened itself on this port.
+   */
+  owns?(sessionId: string): boolean
   log: LogFn
 }
 
@@ -74,6 +79,10 @@ export class DeviceTerminal {
   private readonly projects = new Map<string, string>()
   /** The terminals the device opened on this port, with their projects. */
   private readonly opened = new Map<string, string>()
+  /** Huli: each terminal's session, as the terminal host reported it; null for a New session's. */
+  private readonly sessions = new Map<string, string | null>()
+  /** Huli: the terminals the device created on this port. */
+  private readonly created = new Set<string>()
 
   constructor(private readonly options: DeviceTerminalOptions) {}
 
@@ -133,8 +142,12 @@ export class DeviceTerminal {
 
   private forward(request: Request): void {
     const { id, method, params } = request
+    const named = (params as { id?: unknown } | null)?.id
+    // Huli: a guest reaches no terminal of a session not its own, nor one it was never told of.
+    if (this.options.owns && typeof named === 'string' && !this.shows(named)) {
+      return this.refuse(id, portError('forbidden', 'remote.deviceMayNotCall', { method }))
+    }
     if (typeof id === 'number' && Number.isSafeInteger(id)) {
-      const named = (params as { id?: unknown } | null)?.id
       const terminalId = typeof named === 'string' ? named : null
       const projectPath =
         method === 'terminals.kill' && terminalId
@@ -152,11 +165,37 @@ export class DeviceTerminal {
       if (this.state === 'opening' && id === LIST_ID) return this.listed(result)
       const request = this.waiting.get(id)
       this.waiting.delete(id)
-      if (request && type === 'response') this.answered(request, result)
+      if (request && type === 'response') {
+        this.answered(request, result)
+        if (request.method === 'terminals.list' && this.options.owns && Array.isArray(result)) {
+          const shown = result.filter((info: { id?: unknown }) => this.shows(info?.id))
+          return this.options.send({ ...(data as object), result: shown })
+        }
+      }
     } else if (type === 'event') {
+      // Before `event` forgets a removed terminal's session.
+      const about = (event as { id?: unknown; info?: { id?: unknown } } | null) ?? null
+      const terminalId = about?.info?.id ?? about?.id
+      const hidden = this.options.owns !== undefined && !this.shows(terminalId, event)
       this.event(event)
+      if (hidden) return
     }
     this.options.send(data)
+  }
+
+  /**
+   * Huli: whether a guest's device sees a terminal: one of its own sessions, or one of a New
+   * session it created itself. `event` is a `terminal.info` that tells of it anew.
+   */
+  private shows(terminalId: unknown, event?: unknown): boolean {
+    const owns = this.options.owns
+    if (!owns) return true
+    if (typeof terminalId !== 'string') return false
+    const info = (event as { type?: unknown; info?: { sessionId?: unknown } } | undefined)?.info
+    const told = (event as { type?: unknown } | undefined)?.type === 'terminal.info'
+    const sessionId = told ? info?.sessionId : this.sessions.get(terminalId)
+    if (typeof sessionId === 'string') return owns(sessionId)
+    return (sessionId === null || told) && this.created.has(terminalId)
   }
 
   /** The terminals as the port opened, after which the device's requests go. */
@@ -170,7 +209,12 @@ export class DeviceTerminal {
     const { method, terminalId, projectPath } = request
     if (method === 'terminals.create') {
       const id = this.learn(result)
+      if (id) this.created.add(id)
       if (id) this.opening(id)
+    } else if (method === 'terminals.list' && Array.isArray(result)) {
+      for (const info of result) this.learn(info)
+    } else if (method === 'terminals.restart' || method === 'terminals.rename') {
+      this.learn(result)
     } else if (method === 'terminals.attach' && terminalId) {
       this.opening(terminalId)
     } else if (method === 'terminals.kill' && terminalId) {
@@ -187,15 +231,18 @@ export class DeviceTerminal {
     else if (type === 'terminal.removed' && typeof id === 'string') {
       this.projects.delete(id)
       this.opened.delete(id)
+      this.sessions.delete(id)
+      this.created.delete(id)
     }
   }
 
-  /** Keeps a terminal's project from its info; its id, or null when the value is none. */
+  /** Keeps a terminal's project and session from its info; its id, or null when it is none. */
   private learn(info: unknown): string | null {
     if (typeof info !== 'object' || info === null) return null
-    const { id, projectPath } = info as Record<string, unknown>
+    const { id, projectPath, sessionId } = info as Record<string, unknown>
     if (typeof id !== 'string' || typeof projectPath !== 'string') return null
     this.projects.set(id, projectPath)
+    this.sessions.set(id, typeof sessionId === 'string' ? sessionId : null)
     return id
   }
 
@@ -212,6 +259,7 @@ export class DeviceTerminal {
     for (const [id, projectPath] of this.opened) this.options.closed(id, projectPath, !error)
     this.opened.clear()
     this.projects.clear()
+    this.sessions.clear()
     const ids = [...this.queued.map((request) => request.id), ...this.waiting.keys()]
     this.queued.length = 0
     this.waiting.clear()

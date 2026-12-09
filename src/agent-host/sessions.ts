@@ -3151,6 +3151,11 @@ export class SessionManager {
     }
   }
 
+  /** Huli: every session's record, for the agents' own ids of a guest's sessions in Usage. */
+  usageRecords(): Iterable<SessionRecord> {
+    return this.allRecords()
+  }
+
   /** Whether a session lists the agent's own session as an earlier agent's, which it may take back. */
   private takenEarlier(agentId: AgentId, acpSessionId: string): boolean {
     const holds = (record: SessionRecord): boolean =>

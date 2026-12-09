@@ -14,11 +14,14 @@ import { generateKeyPair, type KeyPair } from '@shared/remote/noise'
 import { pairWithAccountHost } from '@shared/remote/pair-account'
 import { parsePairingLink, type PairingState } from '@shared/remote/pairing'
 import type { RelayDeviceAccount } from '@shared/remote/relay'
+import { partsTotal } from '@shared/usage'
 import { startTestHost, type TestHost } from '../agent-host/testing/harness'
 import { ActivityLog } from './activity'
 import { DeviceStore } from './devices'
 import { DiscoveryRequests } from './discovery'
 import { PairingCodes } from './pairing'
+import { DeviceDevices } from './device-devices'
+import { DeviceTerminal } from './device-terminal'
 import { RemoteServer } from './server'
 import { connectDevice } from './testing/device'
 import { memoryPorts, memoryTransports } from './testing/memory'
@@ -352,5 +355,272 @@ describe('Huli: a guest’s sessions, through the agent host', () => {
     expect(heard).not.toContain(owners.id)
     expect(heard).toContain(mine.id)
     guest.close()
+  })
+})
+
+const QUARTER = 900_000
+
+describe('Huli: a guest’s usage page', () => {
+  it('counts the guest’s own sessions alone, and refuses it the owner’s record', async () => {
+    const t = await setup()
+    const host = agent!
+    const window = host.connect()
+    const guest = host.connect({ id: 'd'.repeat(32), name: 'Lab laptop', guest: LABMATE })
+    const run = async (port: typeof window): Promise<string> => {
+      const { id } = await port.request('sessions.create', {
+        agentId: 'fake-agent',
+        projectPath: host.project,
+      })
+      await port.open(id)
+      await port.untilStatus(id, 'ready')
+      await port.request('sessions.prompt', {
+        sessionId: id,
+        content: [{ type: 'text', text: 'hi' }],
+      })
+      await port.untilEntry(id, (entry) => entry.kind === 'turn_end')
+      await port.untilStatus(id, 'ready')
+      return id
+    }
+    const owners = await run(window)
+    const mine = await run(guest)
+
+    const from = Math.floor((Date.now() - 3_600_000) / QUARTER) * QUARTER
+    const to = from + 4 * 3_600_000
+    const params = { dayStarts: [from, to], from, to, scope: 'kettu' as const }
+    let all = await window.request('usage.summary', params)
+    for (let i = 0; i < 200 && (all.sessions ?? []).length < 2; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 50))
+      all = await window.request('usage.summary', params)
+    }
+    expect((all.sessions ?? []).map((s) => s.sessionId).sort()).toEqual([owners, mine].sort())
+
+    const seen = await guest.request('usage.summary', params)
+    const own = all.sessions!.find((s) => s.sessionId === mine)!
+    expect(seen.sessions!.map((s) => s.sessionId)).toEqual([mine])
+    const tokens = (rows: readonly { input: number; output: number }[]) =>
+      rows.reduce((sum, row) => sum + row.input + row.output, 0)
+    // The days, models and projects sum the guest's session alone.
+    for (const rows of [seen.days, seen.models, seen.projects]) {
+      expect(tokens(rows)).toBe(own.input + own.output)
+    }
+    expect(tokens(all.days)).toBeGreaterThan(tokens(seen.days))
+    expect(seen.agents).toEqual(['fake-agent'])
+    const total = await guest.request('usage.total', { from, to })
+    expect(total.total).toBe(seen.days.reduce((sum, day) => sum + partsTotal(day), 0))
+    expect((await window.request('usage.total', { from, to })).total).toBeGreaterThan(total.total)
+
+    // Another guest has no session, so nothing to count.
+    const other = host.connect({ id: 'e'.repeat(32), name: 'Pixel', guest: { id: 'x', name: 'x' } })
+    expect((await other.request('usage.summary', params)).days).toEqual([])
+    expect((await other.request('usage.total', { from, to })).total).toBe(0)
+
+    // The record is the owner's to scan, re-import and clear, at the agent host and before it.
+    for (const method of ['usage.sync', 'usage.reimport', 'usage.clearRecord'] as const) {
+      const params = (method === 'usage.reimport' ? { agentId: 'fake-agent' } : undefined) as never
+      await expect(guest.request(method, params)).rejects.toMatchObject({ code: 'forbidden' })
+    }
+    const key = await generateKeyPair()
+    expect(await t.ask(key, LABMATE)).toBe(true)
+    const phone = await t.connect(key, LABMATE)
+    await phone.first
+    for (const method of ['usage.sync', 'usage.clearRecord', 'storage.clearImages', 'tasks.list']) {
+      await expect(phone.port.request(method as never, {} as never)).rejects.toMatchObject({
+        code: 'forbidden',
+      })
+    }
+    // Nor the computer's providers, folders or workflow tasks, before the agent host is asked.
+    for (const [method, params] of [
+      ['providers.setKey', { providerId: 'p', apiKey: 'k' }],
+      ['agentProviders.setDefault', { agentId: 'fake-agent', choice: null }],
+      ['folders.rename', { folderId: 'f', name: 'x' }],
+      ['workflows.answerSuggestion', { id: 's', answer: 'start' }],
+    ] as const) {
+      await expect(
+        phone.port.request(method as never, params as never),
+        method,
+      ).rejects.toMatchObject({ code: 'forbidden' })
+    }
+    await phone.port.request('providers.list' as never, undefined as never)
+    phone.close()
+  })
+})
+
+describe('Huli: a guest’s terminals and mobile devices', () => {
+  /** A terminal host's end that answers each request with `answer`. */
+  function terminalHost(answer: (method: string, params: Record<string, unknown>) => unknown) {
+    const [remoteEnd, hostEnd] = memoryPorts()
+    const asked: string[] = []
+    hostEnd.onMessage((data) => {
+      const { id, method, params } = data as {
+        id: number
+        method: string
+        params: Record<string, unknown>
+      }
+      asked.push(method)
+      hostEnd.send({ type: 'response', id, result: answer(method, params ?? {}) })
+    })
+    return { remoteEnd, hostEnd, asked }
+  }
+
+  const info = (id: string, sessionId: string | null) => ({
+    id,
+    projectPath: '/repo',
+    sessionId,
+    title: 'npm run dev',
+  })
+
+  it('shows and reaches only the guest’s own sessions’ terminals', async () => {
+    const list = [info('t-owner', 'owners'), info('t-mine', 'mine'), info('t-new', null)]
+    const host = terminalHost((method, params) =>
+      method === 'terminals.list'
+        ? list
+        : method === 'terminals.create'
+          ? info('t-made', null)
+          : method === 'terminals.attach'
+            ? { replay: `screen of ${String(params.id)}` }
+            : null,
+    )
+    const sent: Record<string, unknown>[] = []
+    const terminal = new DeviceTerminal({
+      device: { id: 'a'.repeat(32), name: 'iPhone', guest: LABMATE },
+      allowed: () => true,
+      open: async () => host.remoteEnd,
+      send: (value) => sent.push(value as Record<string, unknown>),
+      opened: () => {},
+      closed: () => {},
+      owns: (sessionId) => sessionId === 'mine',
+      log: () => {},
+    })
+    const answer = async (id: number) => {
+      await expect.poll(() => sent.some((m) => m.id === id)).toBe(true)
+      return sent.find((m) => m.id === id)!
+    }
+    terminal.request({ type: 'request', id: 1, method: 'terminals.list', params: {} })
+    expect(((await answer(1)).result as { id: string }[]).map((t) => t.id)).toEqual(['t-mine'])
+
+    terminal.request({
+      type: 'request',
+      id: 2,
+      method: 'terminals.attach',
+      params: { id: 't-owner' },
+    })
+    expect(await answer(2)).toMatchObject({ type: 'error', error: { code: 'forbidden' } })
+    terminal.request({
+      type: 'request',
+      id: 3,
+      method: 'terminals.input',
+      params: { id: 't-new', data: 'x' },
+    })
+    expect(await answer(3)).toMatchObject({ type: 'error', error: { code: 'forbidden' } })
+    terminal.request({
+      type: 'request',
+      id: 4,
+      method: 'terminals.attach',
+      params: { id: 't-mine' },
+    })
+    expect(await answer(4)).toMatchObject({
+      type: 'response',
+      result: { replay: 'screen of t-mine' },
+    })
+    expect(host.asked).not.toContain('terminals.input')
+
+    // A New session terminal the guest made itself is its own.
+    terminal.request({ type: 'request', id: 5, method: 'terminals.create', params: {} })
+    await answer(5)
+    terminal.request({
+      type: 'request',
+      id: 6,
+      method: 'terminals.attach',
+      params: { id: 't-made' },
+    })
+    expect(await answer(6)).toMatchObject({ type: 'response' })
+
+    // The host's news of others' terminals never reaches it.
+    const before = sent.length
+    host.hostEnd.send({
+      type: 'event',
+      event: { type: 'terminal.info', info: info('t-2', 'owners') },
+    })
+    host.hostEnd.send({
+      type: 'event',
+      event: { type: 'terminal.data', id: 't-owner', data: 'pw' },
+    })
+    host.hostEnd.send({ type: 'event', event: { type: 'terminal.removed', id: 't-owner' } })
+    host.hostEnd.send({
+      type: 'event',
+      event: { type: 'terminal.info', info: info('t-3', 'mine') },
+    })
+    await expect.poll(() => sent.length).toBe(before + 1)
+    expect(sent.at(-1)).toMatchObject({ event: { type: 'terminal.info', info: { id: 't-3' } } })
+    terminal.close(null)
+  })
+
+  it('tells a guest of no mobile device another session holds', async () => {
+    const devices = [
+      { id: 'emulator-1', sessionId: 'owners' },
+      { id: 'emulator-2', sessionId: 'mine' },
+      { id: 'emulator-3', sessionId: null },
+    ]
+    const host = terminalHost(() => devices)
+    const sent: Record<string, unknown>[] = []
+    const phone = new DeviceDevices({
+      device: { id: 'a'.repeat(32), name: 'iPhone', guest: LABMATE },
+      open: async () => host.remoteEnd,
+      send: (value) => sent.push(value as Record<string, unknown>),
+      owns: (sessionId) => sessionId === 'mine',
+      log: () => {},
+    })
+    phone.request({ type: 'request', id: 1, method: 'devices.list', params: {} })
+    await expect.poll(() => sent.length).toBe(1)
+    expect((sent[0]!.result as { id: string }[]).map((d) => d.id)).toEqual([
+      'emulator-2',
+      'emulator-3',
+    ])
+    host.hostEnd.send({ type: 'event', event: { type: 'devices.changed', devices } })
+    await expect.poll(() => sent.length).toBe(2)
+    expect((sent[1]!.event as { devices: { id: string }[] }).devices.map((d) => d.id)).toEqual([
+      'emulator-2',
+      'emulator-3',
+    ])
+    phone.close(null)
+  })
+
+  it('refuses a guest the terminals and mobile devices of sessions not its own', async () => {
+    const t = await setup()
+    const window = agent!.connect()
+    const owners = (await window.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: agent!.project,
+    })) as { id: string }
+    const key = await generateKeyPair()
+    expect(await t.ask(key, LABMATE)).toBe(true)
+    const phone = await t.connect(key, LABMATE)
+    await phone.first
+    const mine = (await phone.port.request('sessions.create', {
+      agentId: 'fake-agent',
+      projectPath: agent!.project,
+    })) as { id: string }
+    await phone.port.request('sessions.list', {})
+    for (const [method, params] of [
+      [
+        'terminals.create',
+        { projectPath: agent!.project, sessionId: owners.id, cols: 80, rows: 24 },
+      ],
+      ['terminals.activity', { sessionId: owners.id }],
+      ['terminals.closeIdle', { sessionId: owners.id }],
+      ['terminals.assign', { projectPath: agent!.project, sessionId: mine.id }],
+      ['devices.open', { deviceId: 'emulator-5554', sessionId: owners.id }],
+      ['devices.input', { deviceId: 'emulator-5554', sessionId: owners.id, input: {} }],
+    ] as const) {
+      await expect(
+        phone.port.request(method as never, params as never),
+        method,
+      ).rejects.toMatchObject({ code: 'forbidden' })
+    }
+    // Its own session's go on to their hosts, which this test has none of.
+    await expect(
+      phone.port.request('terminals.activity' as never, { sessionId: mine.id } as never),
+    ).rejects.not.toMatchObject({ code: 'forbidden' })
+    phone.close()
   })
 })

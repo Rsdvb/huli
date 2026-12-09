@@ -26,6 +26,11 @@ export interface DeviceDevicesOptions {
   /** A port to the device host for the device, or null while it cannot have one. */
   open(device: PortDevice): Promise<PortChannel | null>
   send(value: unknown): void
+  /**
+   * Huli: for a guest's device, whether a session is its own. It then hears of no mobile device
+   * another session holds; what it asks names its own session, which the remote host checks.
+   */
+  owns?(sessionId: string): boolean
   log: LogFn
 }
 
@@ -75,7 +80,8 @@ export class DeviceDevices {
   private port: PortChannel | null = null
   private generation = 0
   private readonly queued: Request[] = []
-  private readonly waiting = new Set<number>()
+  /** The requests waiting for an answer, by id, with their methods. */
+  private readonly waiting = new Map<number, string>()
 
   constructor(private readonly options: DeviceDevicesOptions) {}
 
@@ -113,9 +119,12 @@ export class DeviceDevices {
     port.onMessage((data) => {
       if (this.port !== port) return
       const { type, id } = (data ?? {}) as Record<string, unknown>
-      if ((type === 'response' || type === 'error') && typeof id === 'number')
+      let method: string | undefined
+      if ((type === 'response' || type === 'error') && typeof id === 'number') {
+        method = this.waiting.get(id)
         this.waiting.delete(id)
-      this.options.send(forChannel(data))
+      }
+      this.options.send(forChannel(this.forGuest(data, method)))
     })
     port.onClose(() => {
       if (this.port !== port) return
@@ -130,14 +139,36 @@ export class DeviceDevices {
 
   private forward(request: Request): void {
     if (typeof request.id === 'number' && Number.isSafeInteger(request.id)) {
-      this.waiting.add(request.id)
+      this.waiting.set(request.id, request.method)
     }
     this.port?.send(request)
   }
 
+  /** Huli: a message as a guest's device gets it: without the devices others' sessions hold. */
+  private forGuest(data: unknown, method: string | undefined): unknown {
+    const owns = this.options.owns
+    if (!owns || typeof data !== 'object' || data === null) return data
+    const shown = (list: unknown): unknown =>
+      Array.isArray(list)
+        ? list.filter((info: { sessionId?: unknown }) => {
+            const holder = info?.sessionId
+            return typeof holder !== 'string' || owns(holder)
+          })
+        : list
+    const message = data as Record<string, unknown>
+    if (message.type === 'response' && method === 'devices.list') {
+      return { ...message, result: shown(message.result) }
+    }
+    const event = message.event as { type?: unknown; devices?: unknown } | undefined
+    if (message.type === 'event' && event?.type === 'devices.changed') {
+      return { ...message, event: { ...event, devices: shown(event.devices) } }
+    }
+    return data
+  }
+
   private reset(error: PortError): void {
     for (const request of this.queued.splice(0)) this.refuse(request.id, error)
-    for (const id of this.waiting) this.refuse(id, error)
+    for (const id of this.waiting.keys()) this.refuse(id, error)
     this.waiting.clear()
   }
 

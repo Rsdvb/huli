@@ -6,9 +6,13 @@ import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { afterEach, describe, expect, it } from 'vitest'
-import type { HostEvent, SessionListDelta, SessionSummary } from '@shared/agent-host'
+import type { AgentStatus, HostEvent, SessionListDelta, SessionSummary } from '@shared/agent-host'
+import type { ArtifactSummary } from '@shared/artifacts'
+import type { ModelProvider } from '@shared/providers'
 import type { PortDevice } from '@shared/remote/device'
-import { GuestSessions } from './guests'
+import type { SessionFolder } from '@shared/session-folders'
+import type { SshAccessLease } from '@shared/ssh-vault'
+import { GuestSessions, guestAgentStatus } from './guests'
 
 const dirs: string[] = []
 afterEach(() => {
@@ -162,5 +166,291 @@ describe('Huli: guest sessions', () => {
     // The owner's own start notes nothing.
     t.guests.viewResult('sessions.create', summary('owners-new'), ownerPhone)
     expect(t.guests.guestOf('owners-new')).toBeNull()
+  })
+})
+
+describe('Huli: what else a guest sees and may do', () => {
+  const agent = (email: string | null): AgentStatus =>
+    ({
+      id: 'claude-code',
+      account: { kind: 'account', label: 'Claude Max', email, tier: '5x' },
+      limits: [
+        {
+          window: 'five_hour',
+          label: '5-hour',
+          usedPercent: 40,
+          resetsAt: 1,
+          state: 'ok',
+          observedAt: 1,
+        },
+      ],
+    }) as AgentStatus
+
+  it('refuses a guest the owner’s usage record, storage, tasks and device allows', async () => {
+    const t = await setup()
+    t.guests.mark('mine', LABMATE)
+    for (const [method, params] of [
+      ['usage.sync', undefined],
+      ['usage.reimport', { agentId: 'claude-code' }],
+      ['usage.clearRecord', undefined],
+      ['storage.usage', undefined],
+      ['storage.clearImages', { scope: 'archived', days: 0, dryRun: true }],
+      ['tasks.list', undefined],
+      ['tasks.get', { taskId: 't' }],
+      ['tasks.sessions', { taskId: 't' }],
+      ['devices.allowed', {}],
+      ['devices.forget', { deviceId: 'emulator-5554' }],
+      // Another's session, by any of the methods that read what it runs or shows.
+      ['sessions.stats', { sessionIds: ['owners'] }],
+      ['sessions.usages', { sessionIds: ['owners'] }],
+      ['sessions.runningWork', { sessionIds: ['owners'] }],
+      ['sessions.processes', { sessionId: 'owners' }],
+      ['sessions.taskOutput', { sessionId: 'owners', taskId: 'x' }],
+      ['sessions.taskLog', { sessionId: 'owners', taskId: 'x' }],
+      ['browser.tabs', { sessionId: 'owners' }],
+      ['ssh.listLeases', { sessionId: 'owners' }],
+      ['terminals.revokeAccess', { sessionId: 'owners', terminalId: 'x' }],
+      ['devices.revokeAccess', { sessionId: 'owners', deviceId: 'x' }],
+      ['sessions.rewindPreview', { sessionId: 'owners' }],
+      ['workflows.suggestions', { sessionId: 'owners' }],
+    ] as const) {
+      expect(t.guests.refuses(guestPhone, method, params), method).toBe(true)
+      expect(t.guests.refuses(ownerPhone, method, params), method).toBe(false)
+    }
+    for (const [method, params] of [
+      ['usage.summary', { dayStarts: [], from: 0, to: 1, scope: 'kettu' }],
+      ['usage.total', { from: 0, to: 1 }],
+      ['usage.status', undefined],
+      ['agents.list', undefined],
+      ['artifacts.list', {}],
+      ['ssh.listLeases', undefined],
+      ['folders.list', undefined],
+      ['sessions.stats', { sessionIds: ['mine', 'sub'] }],
+      ['sessions.processes', { sessionId: 'mine' }],
+      ['browser.tabs', { sessionId: 'sub' }],
+    ] as const) {
+      expect(t.guests.refuses(guestPhone, method, params), method).toBe(false)
+    }
+  })
+
+  it('lists a guest its own sessions’ artifacts, leases and folder rows alone', async () => {
+    const t = await setup()
+    t.guests.mark('mine', LABMATE)
+    const artifacts = [
+      { id: 'a1', sessionId: 'owners' },
+      { id: 'a2', sessionId: 'sub' },
+    ] as ArtifactSummary[]
+    const ids = (value: unknown) => (value as { id: string }[]).map((item) => item.id)
+    expect(ids(t.guests.viewResult('artifacts.list', artifacts, guestPhone))).toEqual(['a2'])
+    expect(ids(t.guests.viewResult('artifacts.list', artifacts, otherPhone))).toEqual([])
+    expect(t.guests.viewResult('artifacts.list', artifacts, ownerPhone)).toEqual(artifacts)
+
+    const leases = [
+      { id: 'l1', sessionId: 'owners' },
+      { id: 'l2', sessionId: 'mine' },
+    ] as SshAccessLease[]
+    expect(ids(t.guests.viewResult('ssh.listLeases', leases, guestPhone))).toEqual(['l2'])
+    expect(t.guests.viewResult('ssh.listLeases', leases, ownerPhone)).toEqual(leases)
+
+    const folders = [{ id: 'f', sessionIds: ['owners', 'mine', 'theirs'] }] as SessionFolder[]
+    expect(t.guests.viewResult('folders.list', folders, guestPhone)).toEqual([
+      { id: 'f', sessionIds: ['mine'] },
+    ])
+    expect(t.guests.viewResult('folders.list', folders, ownerPhone)).toEqual(folders)
+  })
+
+  it('shows a guest the plan’s limits of the owner’s agents, never the account’s email', async () => {
+    const t = await setup()
+    const owners = agent('owner@example.com')
+    const seen = guestAgentStatus(owners)
+    expect(seen.account).toEqual({ kind: 'account', label: 'Claude Max', email: null, tier: '5x' })
+    expect(seen.limits).toEqual(owners.limits)
+    for (const method of ['agents.list', 'agents.check', 'agents.reloadEnvironment']) {
+      expect(t.guests.viewResult(method, [owners], guestPhone)).toEqual([seen])
+      expect(t.guests.viewResult(method, [owners], ownerPhone)).toEqual([owners])
+    }
+    const event: HostEvent = { type: 'agent.status', status: owners }
+    expect(t.guests.viewEvent(event, guestPhone)).toEqual({ type: 'agent.status', status: seen })
+    expect(t.guests.viewEvent(event, ownerPhone)).toBe(event)
+  })
+
+  it('tells a guest nothing of the owner’s tasks, routines, Bots, sign-ins or others’ leases', async () => {
+    const t = await setup()
+    t.guests.mark('mine', LABMATE)
+    const dropped = [
+      { type: 'task.changed', task: {} },
+      { type: 'task.removed', taskId: 't' },
+      { type: 'routine.changed', routine: {} },
+      { type: 'routine.run', run: {} },
+      { type: 'bot.changed', bot: {} },
+      { type: 'bot.request', request: {} },
+      { type: 'agents.signInLink', agentId: 'claude-code', url: 'https://example.com/x' },
+      { type: 'agents.signInImage', agentId: 'claude-code' },
+    ] as unknown as HostEvent[]
+    for (const event of dropped) {
+      expect(t.guests.viewEvent(event, guestPhone), event.type).toBeNull()
+      expect(t.guests.viewEvent(event, ownerPhone), event.type).toBe(event)
+    }
+    const leases = {
+      type: 'ssh.leases',
+      leases: [
+        { id: 'l1', sessionId: 'owners' },
+        { id: 'l2', sessionId: 'sub' },
+      ],
+    } as HostEvent
+    expect(t.guests.viewEvent(leases, guestPhone)).toEqual({
+      type: 'ssh.leases',
+      leases: [{ id: 'l2', sessionId: 'sub' }],
+    })
+    const folders = {
+      type: 'folders.changed',
+      folders: [{ id: 'f', sessionIds: ['owners', 'started'] }],
+    } as HostEvent
+    expect(t.guests.viewEvent(folders, guestPhone)).toEqual({
+      type: 'folders.changed',
+      folders: [{ id: 'f', sessionIds: ['started'] }],
+    })
+    expect(t.guests.viewEvent(folders, ownerPhone)).toBe(folders)
+  })
+
+  it('names the agents’ own sessions of a guest’s sessions for its usage page', async () => {
+    const t = await setup()
+    t.guests.mark('mine', LABMATE)
+    t.guests.mark('theirs', OTHER)
+    const records = [
+      { id: 'owners', agentId: 'codex', acpSessionId: 'o-1' },
+      {
+        id: 'mine',
+        agentId: 'claude-code',
+        acpSessionId: 'm-2',
+        earlier: [{ agentId: 'codex', acpSessionId: 'm-1' }],
+      },
+      { id: 'sub', agentId: 'claude-code', acpSessionId: 's-1' },
+      // Not started yet: the agent has no session of its own to count.
+      { id: 'started', agentId: 'claude-code', acpSessionId: '' },
+      { id: 'theirs', agentId: 'codex', acpSessionId: 't-1' },
+    ]
+    expect(t.guests.usageKeys(LABMATE.id, records)).toEqual([
+      { agentId: 'claude-code', agentSessionId: 'm-2' },
+      { agentId: 'codex', agentSessionId: 'm-1' },
+      { agentId: 'claude-code', agentSessionId: 's-1' },
+    ])
+    expect(t.guests.usageKeys(OTHER.id, records)).toEqual([
+      { agentId: 'codex', agentSessionId: 't-1' },
+    ])
+  })
+})
+
+describe('Huli: what a guest may not change of the computer', () => {
+  it('refuses a guest every change to the model providers, and keeps the reads it picks from', async () => {
+    const t = await setup()
+    for (const method of [
+      'providers.create',
+      'providers.update',
+      'providers.setKey',
+      'providers.clearKey',
+      'providers.remove',
+      'providers.test',
+      'providers.refreshBalance',
+      'providers.syncModels',
+      'providers.applyModelSync',
+      'providers.discover',
+      'providers.import',
+      'agentProviders.setSelected',
+      'agentProviders.updateBinding',
+      'agentProviders.disconnect',
+      'agentProviders.setDefault',
+      'agentProviders.discover',
+      'agentProviders.import',
+    ]) {
+      expect(t.guests.refuses(guestPhone, method, { providerId: 'p' }), method).toBe(true)
+      expect(t.guests.refuses(ownerPhone, method, { providerId: 'p' }), method).toBe(false)
+    }
+    for (const method of [
+      'providers.list',
+      'providers.get',
+      'providers.presets',
+      'agentProviders.listAll',
+      'agentProviders.get',
+    ]) {
+      expect(t.guests.refuses(guestPhone, method, {}), method).toBe(false)
+    }
+  })
+
+  it('gives a guest the providers and profiles without any of their key material', async () => {
+    const t = await setup()
+    const provider = {
+      id: 'p',
+      name: 'Proxy',
+      headers: { 'X-Token': 'secret' },
+      key: { set: true, last4: 'abcd' },
+      models: [{ id: 'm' }],
+    } as unknown as ModelProvider
+    const shown = { ...provider, headers: {}, key: { set: true, last4: null } }
+    expect(t.guests.viewResult('providers.list', [provider], guestPhone)).toEqual([shown])
+    expect(t.guests.viewResult('providers.get', provider, guestPhone)).toEqual(shown)
+    expect(t.guests.viewResult('providers.list', [provider], ownerPhone)).toEqual([provider])
+    const status = {
+      id: 'claude-code',
+      account: null,
+      limits: [],
+      profiles: {
+        defaultId: 'x',
+        items: [{ id: 'x', name: 'X', baseUrl: 'https://x', keyEnd: 'wxyz' }],
+      },
+    } as unknown as AgentStatus
+    expect(guestAgentStatus(status).profiles?.items[0]?.keyEnd).toBeNull()
+    expect(guestAgentStatus(status).profiles?.defaultId).toBe('x')
+  })
+
+  it('refuses a guest any change to the sidebar folders, and keeps their list', async () => {
+    const t = await setup()
+    t.guests.mark('mine', LABMATE)
+    for (const [method, params] of [
+      ['folders.create', { name: 'Mine', sessionIds: ['mine'] }],
+      ['folders.rename', { folderId: 'f', name: 'x' }],
+      ['folders.update', { folderId: 'f', pinned: true }],
+      ['folders.delete', { folderId: 'f' }],
+      ['folders.reorder', { folderIds: ['f'] }],
+      ['folders.move', { sessionIds: ['mine'], folderId: 'f' }],
+      ['folders.order', { folderId: 'f', sessionIds: ['mine'] }],
+    ] as const) {
+      expect(t.guests.refuses(guestPhone, method, params), method).toBe(true)
+      expect(t.guests.refuses(ownerPhone, method, params), method).toBe(false)
+    }
+    expect(t.guests.refuses(guestPhone, 'folders.list', undefined)).toBe(false)
+  })
+
+  it('refuses a guest starting a workflow’s task and changing the workflow library', async () => {
+    const t = await setup()
+    const answer = (value: string) => ({ id: 's', answer: value })
+    for (const [method, params] of [
+      ['workflows.answerSuggestion', answer('start')],
+      ['workflows.answerSuggestion', answer('save')],
+      ['workflows.answerSuggestion', {}],
+      ['workflows.add', {}],
+      ['workflows.save', {}],
+      ['workflows.update', { workflowId: 'w' }],
+      ['workflows.approve', { workflowId: 'w', hash: 'h' }],
+      ['workflows.remove', { workflowId: 'w' }],
+      ['workflows.pin', { workflowId: 'w' }],
+      ['workflows.setEnabled', { workflowId: 'w', enabled: true }],
+      ['workflows.setSettings', {}],
+      ['tasks.start', {}],
+      ['tasks.retry', { taskId: 't' }],
+      ['tasks.runLocal', { taskId: 't' }],
+    ] as const) {
+      expect(t.guests.refuses(guestPhone, method, params), method).toBe(true)
+    }
+    expect(t.guests.refuses(ownerPhone, 'workflows.answerSuggestion', answer('start'))).toBe(false)
+    for (const [method, params] of [
+      ['workflows.answerSuggestion', answer('decline')],
+      ['workflows.answerSuggestion', answer('another')],
+      ['workflows.answerSuggestion', answer('not_save')],
+      ['workflows.list', undefined],
+      ['workflows.read', { workflowId: 'w' }],
+    ] as const) {
+      expect(t.guests.refuses(guestPhone, method, params), method).toBe(false)
+    }
   })
 })

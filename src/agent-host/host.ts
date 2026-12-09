@@ -19,7 +19,7 @@ import {
   type TerminalCallErrorCode,
 } from '@shared/terminal-agent'
 import type { ClosedTerminal } from '@shared/terminal-idle'
-import { GuestSessions } from './guests'
+import { GuestSessions, guestAgentStatus } from './guests'
 import { DeviceAccessStore } from './devices/access'
 import { ArtifactPositionStore, LOCAL_DEVICE } from './artifacts/positions'
 import { ArtifactProjectFiles, csvShapeOf } from './artifacts/project-files'
@@ -475,7 +475,7 @@ import { digestEntries, leanEntries } from './threads/digest'
 import { hashedBatch } from './threads/live-images'
 import { ThreadStore, type ThreadWorkerFactory } from './threads/store'
 import { watchMigration } from './migration-watch'
-import { UsageManager, type UsageTimings } from './usage/manager'
+import { UsageManager, type UsageSessionKey, type UsageTimings } from './usage/manager'
 import type { LogReader } from './usage/model'
 import { consumeUpdateResume } from './update-resume'
 import { LimitNotices, limitNoticeText, type LimitNotice } from './limit-notices'
@@ -5046,6 +5046,18 @@ export class AgentHost {
     return gated as unknown as Handlers
   }
 
+  /**
+   * Huli: the agents' own sessions of a guest's sessions, which its usage page counts alone;
+   * undefined for the owner's windows and devices, which count every session.
+   */
+  private guestUsageKeys(device: PortDevice | null): UsageSessionKey[] | undefined {
+    const guest = device?.guest
+    if (!guest) return undefined
+    return this.guestSessions
+      .usageKeys(guest.id, this.sessions.usageRecords())
+      .map((key) => ({ agentId: key.agentId as AgentId, agentSessionId: key.agentSessionId }))
+  }
+
   /** `host:market-account`: the Kettu account the Marketplace tools publish with, or none. */
   setMarketAccount(account: unknown): void {
     const value = account as Record<string, unknown> | null
@@ -8462,8 +8474,10 @@ export class AgentHost {
   private handlers(): Handlers {
     const { agents, sessions, projects, artifacts, routines, memory } = this
     return {
-      'agents.list': async (params) => {
-        const list = await agents.list()
+      'agents.list': async (params, { device }) => {
+        const all = await agents.list()
+        // Huli: a guest sees the plan's limits of the owner's agents, never the account's email.
+        const list = device?.guest ? all.map(guestAgentStatus) : all
         return params?.known === undefined ? list : knownItems(list, params.known)
       },
       'agents.check': ({ agentId }) => agents.check(agentId),
@@ -10087,7 +10101,7 @@ export class AgentHost {
         await this.assertOpenFolder(root)
         return this.media.authorize(root, path, sessionId ?? null)
       },
-      'usage.summary': ({ dayStarts, from, to, scope, clock, model, project }) =>
+      'usage.summary': ({ dayStarts, from, to, scope, clock, model, project }, { device }) =>
         this.usage.summary(
           dayStarts,
           from,
@@ -10095,8 +10109,10 @@ export class AgentHost {
           scope,
           clock,
           model === undefined && project === undefined ? undefined : { model, project },
+          this.guestUsageKeys(device),
         ),
-      'usage.total': ({ from, to }) => this.usage.total(from, to),
+      'usage.total': ({ from, to }, { device }) =>
+        this.usage.total(from, to, this.guestUsageKeys(device)),
       'usage.status': () => this.usage.status(),
       'usage.sync': () => this.usage.sync(),
       'usage.reimport': ({ agentId }) => this.usage.reimport(agentId),
@@ -10399,7 +10415,17 @@ export class AgentHost {
       'sessions.answerSshRollout': ({ sessionId, entryId, decision }, { device }) =>
         sessions.answerSshRollout(sessionId, entryId, decision, fromDevice(device)),
       'ssh.listLeases': (params) => this.sshTools.leases.listActive(params?.sessionId),
-      'ssh.revokeLease': ({ leaseId, all }) => {
+      'ssh.revokeLease': ({ leaseId, all }, { device }) => {
+        const guest = device?.guest
+        if (guest) {
+          // Huli: a guest takes back its own sessions' leases alone.
+          const own = this.sshTools.leases
+            .listActive()
+            .filter((lease) => this.guestSessions.owns(guest, lease.sessionId))
+            .map((lease) => lease.id)
+          const chosen = all ? own : own.filter((id) => id === leaseId)
+          return { revoked: chosen.filter((id) => this.sshTools.leases.revoke(id)).length }
+        }
         if (all) return { revoked: this.sshTools.leases.revokeAll().length }
         if (!leaseId) return { revoked: 0 }
         return { revoked: this.sshTools.leases.revoke(leaseId) ? 1 : 0 }

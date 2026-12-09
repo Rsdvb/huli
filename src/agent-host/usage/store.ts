@@ -258,8 +258,15 @@ export class UsageStore {
     from: number,
     to: number,
     sources: SourceMap,
+    sessions?: readonly string[],
   ): Promise<(TokenParts & { agentId: AgentId })[]> {
-    return this.request({ op: 'totals', from, to, sources })
+    return this.request({
+      op: 'totals',
+      from,
+      to,
+      sources,
+      ...(sessions ? { sessions: [...sessions] } : {}),
+    })
   }
 
   sessionTurnUsage(

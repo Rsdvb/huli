@@ -35,7 +35,15 @@ export type UsageRequest =
       filter?: DbSummaryFilter
     }
   | { id: number; op: 'projects' }
-  | { id: number; op: 'totals'; from: number; to: number; sources: SourceMap }
+  | {
+      id: number
+      op: 'totals'
+      from: number
+      to: number
+      sources: SourceMap
+      /** Huli: only these sessions' rows, as `usageSessionKey` names them. */
+      sessions?: string[]
+    }
   | { id: number; op: 'sessionTurnUsage'; sessionId: string; turnEntryIds?: string[] }
   | { id: number; op: 'stats' }
   | ({ id: number; op: 'scan' } & ScanRequest)

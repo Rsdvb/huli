@@ -50,7 +50,29 @@ const OWNER_GROUPS: readonly string[] = [
   'environment.',
   'memory.',
   'mcp.rotateExternalToken',
+  // Tasks a guest cannot start (`tasks.start` is refused), so every one is the owner's.
+  'tasks.',
+  // The host's data folder and clearing the pictures of every session's thread.
+  'storage.',
+  // The model providers, their keys and the agents' bindings to them, the reads below aside.
+  'providers.',
+  'agentProviders.',
+  // The sidebar's folders hold the owner's sessions; a guest reads its own rows of them alone.
+  'folders.',
 ]
+
+/**
+ * The reads of an owner's group a guest needs: the providers and bindings to pick a model for a
+ * session of its own (without their key material), and the folders, its own rows of them.
+ */
+const GROUP_READS: ReadonlySet<string> = new Set([
+  'providers.list',
+  'providers.get',
+  'providers.presets',
+  'agentProviders.listAll',
+  'agentProviders.get',
+  'folders.list',
+])
 
 /** Methods of a group a guest otherwise uses that read or change the owner's own. */
 const OWNER_METHODS: ReadonlySet<string> = new Set([
@@ -94,6 +116,13 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   // Every session at once.
   'sessions.removeAll',
   'sessions.removeEmpty',
+  // The usage record of every session: scanning, re-importing or clearing it.
+  'usage.sync',
+  'usage.reimport',
+  'usage.clearRecord',
+  // The mobile devices agents may use on this computer without asking.
+  'devices.allowed',
+  'devices.forget',
   // Plugins beyond reading them.
   'plugins.install',
   'plugins.discard',
@@ -107,11 +136,37 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   'plugins.applyUpdate',
   'plugins.declineUpdate',
   'plugins.rollBack',
+  // The workflow library and its settings, which every session's suggestions and tasks use.
+  'workflows.add',
+  'workflows.save',
+  'workflows.update',
+  'workflows.approve',
+  'workflows.remove',
+  'workflows.pin',
+  'workflows.setEnabled',
+  'workflows.setSettings',
 ])
+
+/**
+ * Answers of `workflows.answerSuggestion` a guest may not give: Start runs a task, whose step
+ * sessions it could not be told it started, and Save adds to the owner's workflow library.
+ */
+const OWNER_SUGGESTION_ANSWERS: ReadonlySet<string> = new Set(['start', 'save'])
 
 /** Whether a guest is refused an agent host method outright, whatever its params. */
 export function guestRefusesMethod(method: string): boolean {
-  return OWNER_METHODS.has(method) || OWNER_GROUPS.some((group) => method.startsWith(group))
+  if (OWNER_METHODS.has(method)) return true
+  return !GROUP_READS.has(method) && OWNER_GROUPS.some((group) => method.startsWith(group))
+}
+
+/** Whether a guest is refused an agent host request: the method, or what its params ask. */
+export function guestRefusesRequest(method: string, params: unknown): boolean {
+  if (guestRefusesMethod(method)) return true
+  if (method === 'workflows.answerSuggestion') {
+    const answer = (params as { answer?: unknown } | null)?.answer
+    return typeof answer !== 'string' || OWNER_SUGGESTION_ANSWERS.has(answer)
+  }
+  return false
 }
 
 /** The keys of a request's params that name a session the guest must own. */

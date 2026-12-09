@@ -4132,7 +4132,19 @@ level down too). The owner's windows and devices get every session; a guest's ca
 notifications reach a guest's device only for its own sessions (`mayNotify`), and Kite Cloud reaches
 a Kite Cloud guest's phone as the guest's (`account` in the push request, checked against the share).
 Kite's session tools keep agents of a guest's session and of the owner's apart: each lists and
-reaches only its own side's local sessions.
+reaches only its own side's local sessions. Beyond the session lists the same holds for what
+gathers every session's: Usage (`usage.summary` and `usage.total` sum the rows of the guest's own
+sessions alone, by the agents' own session ids, its earlier agents' too, read from the record's
+rows since the buckets hold everyone's), Artifacts (`artifacts.list`), the SSH leases
+(`ssh.listLeases`, `ssh.leases`, and `ssh.revokeLease` takes back its own alone) and the sidebar
+folders (`folders.list`, `folders.changed` hold its own sessions alone). The agents' statuses keep
+the plan's limits and the account's label, since a guest uses the owner's agents and may see how
+much is left, but never the account's email (`guestAgentStatus`). Its terminals and mobile devices
+are its own sessions' alone: the remote host, which the terminal and device hosts leave this to,
+refuses a request that names another session or another's terminal, refuses `terminals.assign`
+(it would hand over every New session terminal of the project, the owner's too), and drops others'
+terminals and held devices from lists and events; a session counts as the guest's when the agent
+host told the device of it or told this host a guest started it.
 
 **What a guest may not do** (`src/shared/remote/guest.ts`, checked by the remote host and again by
 the agent host): the owner's calls beyond sessions past a few reads (settings, pairing, devices,
@@ -4140,7 +4152,13 @@ sharing, the Kite Cloud sign-in, profiles, updates), and the agent host's settin
 Marketplace, Bots, routines, recycle bin, environment and memory, the agents' sign-ins, keys,
 installs and computer-wide settings, plugins beyond reading them, importing the agents' own
 sessions, and starting sessions it could not be told it started (handoff, delegate, remote
-dispatch). It hears no `remote.*` admin events.
+dispatch), tasks and a workflow card's Start or Save, the workflow library, the usage record's
+scan, re-import and clearing, Storage, the mobile devices agents may use without asking, any change
+to the sidebar folders, and any change to the model providers and the agents' bindings to them
+(`providers.list`, `providers.get`, `providers.presets`, `agentProviders.listAll` and
+`agentProviders.get` stay, to pick a model for its own session, with no key's end, no profile's
+key end and no provider's request headers). It hears no `remote.*` admin events, nor the agent host's of tasks,
+routines, Bots or the agents' sign-in links.
 
 **Removing a guest** takes it off this computer's list first, forgets its devices (their
 connections end at once), stops its sessions' running turns (`host:stop-guest`) and then tells Kite
