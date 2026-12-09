@@ -22,9 +22,9 @@ appId: io.github.rsdvb.huli
     element: '添加电脑'
 - tapOn: '添加电脑'
 - waitForAnimationToEnd
-- tapOn: '改用配对链接'
+- tapOn: '.*改用配对链接.*'
 - inputText: 'https://huli.invalid/pair#AtoCWyI-UfSrtfinXxIMzzy4CPlOs9Yq_PaE8c68Ff1qYoeGAD5vJ7EV73CZMxCw_sJhweTiEI5RinU6ec2gOebOAGER8l_GWnv_wXsinJFXASNodHRwczovL2h1bGkuMTMyLTE0NS0yMDAtMC5zc2xpcC5pbwwxMC4yNTUuMjU1LjER1w8xMDAuMTAwLjEwMC4yMDAR1wkxMjcuMC4wLjEAAQ'
-- tapOn: '用链接配对'
+- tapOn: '.*用链接配对.*'
 - extendedWaitUntil:
     visible: '.*：.*'
     timeout: 20000
