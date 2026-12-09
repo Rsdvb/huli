@@ -29,6 +29,7 @@ node huli-cloud.mjs serve
 | `HULI_TRUST_PROXY`                                              | `1` 时从 nginx 的 `X-Real-IP` 取客户端地址（只信任来自本机的连接）                                                   |
 | `HULI_WEB_ORIGIN`                                               | 网页版的地址：只有它能以 `kettu-web` 登录、跨域调用 API、从浏览器连中转；不设时网页版不能用                          |
 | `HULI_REGIONS_FILE`                                             | 签好名的中转区域列表（`cloud/deploy/regions.signed.json`），`GET /v1/regions` 原样返回；不设时不提供列表             |
+| `HULI_DEMO_ACCOUNTS`                                            | 演示账号的用户名（逗号分隔），它们的主机不给数据通道；不设时是 `kite-demo`，设成空就没有                             |
 | `APNS_KEY_FILE` / `APNS_KEY_ID` / `APNS_TEAM_ID` / `APNS_TOPIC` | 苹果推送密钥；不设时推送一律拒绝                                                                                     |
 
 ## 账号
@@ -131,6 +132,21 @@ $H totp                      # 重新绑定机主的两步验证并换恢复码
 - 限制：单条消息 64 KiB（超了 1009 断开两边）、每台主机 16 个设备、登录/连接/接受各 10 秒、全局 512 个连接、单个 IP 64 个连接、还没登录的连接（主机签名前、设备交令牌前、未配上的接受连接）另有上限：总共 128 个、单个 IP 16 个、每分钟 120 次新连接、同一主机每分钟 10 次登录、15 分钟内 20 次令牌被拒就暂时拒绝该 IP；主机控制连接 90 秒无消息、接通的一对 5 分钟无消息就断；每 30 秒 WebSocket ping，到下一次既没回 pong 也没发来任何消息就断；转发积压 1 MiB 暂停读取发送方（降到 256 KiB 再读），暂停期间它的 pong 读不到，所以只要接收方还在回应就不断它，接收方断了它跟着断。
 - 浏览器的 `Origin` 只认 `HULI_ORIGIN`、`HULI_WEB_ORIGIN`，以及 `HULI_ORIGIN` 的 sslip.io 名字拼出的那个 IP（`https://132.145.200.0`，手机拨 IP 时 iOS 会把它当 Origin 发出来）。
 - 主机和设备的令牌每分钟复查一次，踢出设备、停用/删除/重设账号时立刻复查：主机所属登录被踢出、或令牌过期超过 5 分钟没续，就以 4401 断开；设备（手机、网页、别的电脑）所属登录被踢出，它的连接也以 4401 断开（接通的那一头一起断）。设备只查登录还在不在，不查令牌过期，因为接通后它没法续令牌。
+
+### 数据通道（data lane）
+
+端口隧道、文件收件箱和电脑之间的同步走一条单独的「数据通道」：电脑端（`HostClient.openDataStream`）对同一台主机另开一条 Noise IK 连接，加密通道里的 hello 写 `role: 'data'`，主机把它交给数据通道路由（`DataLaneRouter`），不建会话。中转看不到 hello，所以对中转来说它本来就是一个普通的设备连接：Kettu 自己的中转（`KettuAI/relay` 0.1.5，`PROTOCOL.md`）没为它改协议，只把每台主机的设备名额从 16 提到 32。Kite Cloud 的中转在这之上把数据通道和控制连接分开管：
+
+- **能力**：`GET /v1` 的 `features` 多一个 `data-lane`。电脑端只在主中转说了 `data-lane` 时才经官方中转开数据通道（`RemoteRegions.carriesDataLanes`，读 `/v1` 时顺带拿到，10 分钟复查）；没说的中转（这一版之前的 Kite Cloud）一律不经它开，直连、SSH、自建中转照常；只剩官方中转一条路时直接报 `unavailable`（「中转不支持数据通道」），不去连。
+- **怎么认**：设备的 `connect` 多一个字段：`{"type":"connect","token":"…","features":["drain"],"role":"data"}`。别的值或不写就是控制连接（Kettu 的中转不认识这个字段，照常忽略）。路径不变：`/v1/hosts/<id>/connect`、主机收到的仍是 `incoming`、开 `/v1/hosts/<id>/accept/<token>`，所以 **nginx 不用加 location**，域名站点和 IP 入口 `huli-address`（只转 `/v1/hosts/` 和 `/v1/ping`）都已经放行。
+- **准入**（按顺序，和控制连接一样先查）：令牌有效（否则 4403，计入被拒次数）；主机在线（4404）；同一账号（4403）；主机在登记表里、登记它的登录还有效（4404）。数据通道另外要求：令牌是**电脑的登录**（`kettu-desktop`、`kettu-daemon`，手机和网页版只能开控制连接，4403），主机的账号**不是演示账号**（`HULI_DEMO_ACCOUNTS`，默认 `kite-demo`，4403，日志记 `relay data lane to <id前8位> refused`；演示电脑那头本来也拒绝，两边一致）。不要求这台设备同时有控制连接：控制连接可能走直连、数据通道走中转。
+- **配对**：数据通道只接到它点名的主机 id 的 `accept` 上，和控制连接用同一套一次性令牌；「哪台设备」按设备的登录（token family）算。主机在加密通道里再按配对密钥认设备。
+- **转发**：只转二进制消息（Noise 密文），单条 64 KiB（超了 1009 断开两边），文本只认 `ping`（回 `pong`），别的文本 4400 断开两边；中转不解析内容，日志只记事件（加入、离开和关闭码），不记令牌和内容。
+- **名额**（`RelayLimits`）：同时最多 64 条数据通道、每个账号 16 条、每台主机 8 条、同一个登录对同一台主机 2 条（正在用的一条加一条正在排空换节点的），满了 4429。数据通道**不占**主机的 16 个设备名额，控制连接也不占数据通道的名额；两头的 socket 仍计入账号的 160 个和全局的 512 个（数据通道最多占其中 32 个和 128 个）。
+- **背压**：数据通道每一头积压 256 KiB 暂停读取对面（降到 64 KiB 再读，控制连接仍是 1 MiB / 256 KiB）；所有数据通道合计积压超过 8 MiB 时，再发数据的数据通道一律暂停，降到一半再读；每个账号的数据通道合计每秒 4 MiB（两个方向加起来，突发 1 MiB），超了暂停读取发送方一会儿。暂停都只靠不读 socket（TCP 把压力传回发送方），**控制连接从不因为数据通道暂停**，也不和它们共用积压额度；被暂停的一头照旧按「接收方还在回应就不断」处理。电脑端经非 `bulk` 的官方中转本来就自限 2 MiB/s。
+- **拆除**：任一头关闭，另一头跟着关（1000，或中转关它时的关闭码）；设备的登录被踢出、账号停用/删除时 4401；主机的登录失效时，它的控制连接**和它的所有数据通道**一起 4401（控制连接接通的一对照旧不动）；关闭时释放名额、积压计数和暂停的计时器。主机被另一份顶替（4409）时数据通道不断，和控制连接一样。
+
+测试：`cloud/test/relay-data-lane.test.ts`（准入、配对、转发、名额、拆除、慢设备和限速下控制连接不受影响），`src/remote-host/cloud-data-lane.test.ts`（同一进程里的 Huli Cloud、主机和另一台电脑：端口隧道和收件箱只经中转；中转没说 `data-lane` 时不开）。
 
 区域列表：只有一个区域 Ashburn（就是主站）。签名私钥只在机主电脑 `%USERPROFILE%\.huli-keys\region-list-{current,next}.pem`，公钥写在 `src/shared/remote/relay-regions.ts` 的 `REGION_KEYS`（r1 现用、r2 备用）。改列表：编辑 `cloud/deploy/regions.json`，运行 `node tools/huli/region-list.mjs sign`（序号自动加 1），提交 `regions.signed.json` 再部署。
 
@@ -267,6 +283,13 @@ sudo openssl x509 -in /etc/letsencrypt/live/132.145.200.0/cert.pem -pubkey -noou
 5. **检查**：本机 `curl -sS -o NUL -w "%{http_code}" https://132.145.200.0/v1/ping` 得到 `204`；`openssl s_client -connect 132.145.200.0:443 </dev/null 2>/dev/null | openssl x509 -noout -ext subjectAltName` 里有 `IP Address:132.145.200.0`；`sudo tail /var/log/nginx/huli-address.log` 能看到手机、电脑的 `/v1/hosts/…` 升级请求（101）。电脑端的 `remote-host.log` 里，经 IP 接通的设备连接会写「relay (address)」。
 6. **防火墙 / OCI**：不用改，仍只用 443 和 80。
 7. **回滚**：`sudo rm /etc/nginx/sites-enabled/huli-address && sudo nginx -t && sudo systemctl reload nginx`，客户端自动只走域名；证书可以留着，或 `sudo certbot delete --cert-name 132.145.200.0`。`ipPin` 留在签名列表里也无害。
+
+### 数据通道这一版（feat/cloud-data-lane）
+
+- 只换 `huli-cloud.mjs`：不用改环境变量（`HULI_DEMO_ACCOUNTS` 不设就是 `kite-demo`）、nginx、端口、防火墙，`state.json` 不迁移。数据通道用的还是 `/v1/hosts/<id>/connect` 和 `/accept/<token>`，两个站点（域名和 `huli-address`）现有的 `location /v1/hosts` 已经覆盖。
+- 部署后检查：`curl -s https://huli.132-145-200-0.sslip.io/v1` 的 `features` 里有 `data-lane`；`sudo journalctl -u huli-cloud -n 20` 没有报错；电脑端用插件开一个端口隧道或往另一台电脑的收件箱发文件，日志出现 `relay data lane to <id> joined`（走直连时不会出现）。
+- 客户端：这一版之前的电脑端照常能经新中转开数据通道（只是不带 `role`，算控制连接，占设备名额）；这一版的电脑端只在中转说了 `data-lane` 后才经官方中转开，部署前它不经中转开、只走直连或 SSH。手机不用更新。
+- **回滚**：按上面「回滚」换回 `huli-cloud.mjs.prev`。旧程序不说 `data-lane`，新电脑端最多 10 分钟内重新读到后就不再经中转开数据通道（已开的那条断了以后）；旧电脑端照旧能开（当控制连接）。
 
 ### 运维记录里要写的
 

@@ -13,6 +13,13 @@
 // a device reaches only a host registered to its own account under a sign-in still live. Each
 // account has room of its own (hosts and signed-in sockets), so one account cannot crowd out
 // another's.
+//
+// Huli: a device asks for a data lane (port tunnels, the file inbox, peer sync) with `role: 'data'`
+// on its `connect`, and the pair it gets is joined as any other and passes ciphertext alone, but
+// apart from the control pairs: it takes no device slot of the host, has slots of its own (in all,
+// of an account, of a host, of one sign-in to a host), a smaller backlog, a share of a backlog all
+// data lanes split, and a pace of its account's; the control pairs are never held back for them.
+// Only a computer's sign-in gets one, and never one to a host of a demo account.
 
 import type { IncomingMessage, ServerResponse } from 'node:http'
 import type { Duplex } from 'node:stream'
@@ -28,6 +35,7 @@ import {
   PONG,
   REGIONS_FEATURE,
   RELAY_CLOSE,
+  RELAY_DATA_LANE_FEATURE,
   RELAY_PROTOCOL,
   RELAY_TOKENS_FEATURE,
   SIGN_IN_TIMEOUT_MS,
@@ -102,6 +110,23 @@ export interface RelayLimits {
   /** Bytes queued toward one side before the other is paused, and resumed below the low mark. */
   highWater: number
   lowWater: number
+  /** Data lanes joined or waiting at once: in all, of one account, to one host. */
+  maxDataLanes: number
+  maxDataLanesPerAccount: number
+  maxDataLanesPerHost: number
+  /** Data lanes of one sign-in to one host at once: the one in use and one being left. */
+  maxDataLanesPerDevice: number
+  /** As `highWater` and `lowWater`, for one side of a data lane. */
+  dataHighWater: number
+  dataLowWater: number
+  /**
+   * Bytes queued toward all data lanes' sides together before every data lane sending more is
+   * paused, until they are down to half.
+   */
+  dataBacklog: number
+  /** Bytes a second all data lanes of one account carry, both ways together, and the burst. */
+  dataBytesPerSecond: number
+  dataBurst: number
 }
 
 export const RELAY_LIMITS: RelayLimits = {
@@ -121,6 +146,15 @@ export const RELAY_LIMITS: RelayLimits = {
   tokenCheckMs: 60_000,
   highWater: 1024 * 1024,
   lowWater: 256 * 1024,
+  maxDataLanes: 64,
+  maxDataLanesPerAccount: 16,
+  maxDataLanesPerHost: 8,
+  maxDataLanesPerDevice: 2,
+  dataHighWater: 256 * 1024,
+  dataLowWater: 64 * 1024,
+  dataBacklog: 8 * 1024 * 1024,
+  dataBytesPerSecond: 4 * 1024 * 1024,
+  dataBurst: 1024 * 1024,
 }
 
 export interface RelayOptions {
@@ -134,6 +168,8 @@ export interface RelayOptions {
   regions: string | null
   tokens: Pick<RelayTokens, 'check' | 'holds' | 'signedIn'>
   registry: RelayRegistry
+  /** Huli: whether an account is a review demo's, whose hosts get no data lane. */
+  demo?: (account: string) => boolean
   trustProxy: boolean
   limits?: Partial<RelayLimits>
   now?: () => number
@@ -153,8 +189,21 @@ interface Waiting {
   host: string
   /** The account of the device and the host. */
   account: string
+  /** The device's sign-in. */
+  family: string
+  role: 'control' | 'data'
   timer: ReturnType<typeof setTimeout>
 }
+
+/** A data lane waiting for its host or joined, and what it counts against. */
+interface Lane {
+  host: string
+  account: string
+  family: string
+}
+
+/** Why the relay stopped reading a socket: its joined side's backlog, all data lanes', its pace. */
+type Hold = 'backlog' | 'shared' | 'pace'
 
 /** What the relay keeps of each socket. */
 interface Peer {
@@ -163,8 +212,8 @@ interface Peer {
   alive: boolean
   /** Bytes sent to it not yet written out. */
   queued: number
-  /** Whether it is not read until its joined side takes what waits for it. */
-  paused: boolean
+  /** Why it is not read now; read again once none is left. */
+  holds: Set<Hold>
 }
 
 const PATH = /^\/v1\/hosts\/([a-z2-7]{26})(?:\/(connect)|\/accept\/([A-Za-z0-9_-]{16,128}))?$/
@@ -186,8 +235,19 @@ export class Relay {
   private readonly hosts = new Map<string, Host>()
   private readonly waiting = new Map<string, Waiting>()
   private readonly joined = new Map<WebSocket, WebSocket>()
-  /** The host each joined pair is for, by the pair's accept side. */
+  /** The host each joined control pair is for, by the pair's accept side. */
   private readonly joinedHosts = new Map<WebSocket, string>()
+  /** Data lanes waiting or joined, by their device side. */
+  private readonly lanes = new Map<WebSocket, Lane>()
+  /** Both sides of every joined data lane. */
+  private readonly dataSockets = new Set<WebSocket>()
+  /** Bytes queued toward data lanes' sides, all together. */
+  private dataQueued = 0
+  /** Data lanes' sides not read while all data lanes' backlog is high. */
+  private readonly sharedHeld = new Set<WebSocket>()
+  /** Each account's data lanes' allowance, in bytes, as of `at`. */
+  private readonly paces = new Map<string, { bytes: number; at: number }>()
+  private readonly paceTimers = new Map<WebSocket, ReturnType<typeof setTimeout>>()
   private readonly peers = new Map<WebSocket, Peer>()
   private readonly perAddress = new Map<string, number>()
   /** Sockets not signed in yet, with their address. */
@@ -226,7 +286,7 @@ export class Relay {
 
   /** What GET /v1 answers. */
   info(): RelayInfo {
-    const features = [HOSTS_FEATURE, RELAY_TOKENS_FEATURE]
+    const features = [HOSTS_FEATURE, RELAY_TOKENS_FEATURE, RELAY_DATA_LANE_FEATURE]
     if (this.options.regions) features.splice(1, 0, REGIONS_FEATURE)
     return {
       relay: 'kettu',
@@ -239,12 +299,21 @@ export class Relay {
   }
 
   /** Hosts signed in now, and devices waiting or joined; for the health check and tests. */
-  counts(): { hosts: number; waiting: number; joined: number; sockets: number } {
+  counts(): {
+    hosts: number
+    waiting: number
+    joined: number
+    sockets: number
+    lanes: number
+    dataQueued: number
+  } {
     return {
       hosts: this.hosts.size,
       waiting: this.waiting.size,
       joined: this.joined.size / 2,
       sockets: this.peers.size,
+      lanes: this.dataSockets.size / 2,
+      dataQueued: this.dataQueued,
     }
   }
 
@@ -387,7 +456,7 @@ export class Relay {
   }
 
   private opened(ws: WebSocket, address: string, pathname: string): void {
-    const peer: Peer = { address, alive: true, queued: 0, paused: false }
+    const peer: Peer = { address, alive: true, queued: 0, holds: new Set() }
     this.peers.set(ws, peer)
     this.perAddress.set(address, (this.perAddress.get(address) ?? 0) + 1)
     ws.on('pong', () => (peer.alive = true))
@@ -569,7 +638,18 @@ export class Relay {
       if (owner?.account !== grant.account || owner.family !== host.grant.family) {
         return this.refuse(ws, RELAY_CLOSE.offline)
       }
-      if (this.devices(id) >= MAX_DEVICE_CONNECTIONS || !this.claim(ws, grant.account)) {
+      const role = message.role === 'data' ? 'data' : 'control'
+      if (role === 'data') {
+        // Port tunnels, the inbox and sync are computers' alone, and never a review demo's.
+        if (!HOST_CLIENTS.includes(grant.client) || this.options.demo?.(grant.account)) {
+          this.log(`huli-cloud: relay data lane to ${short(id)} refused`)
+          return this.refuse(ws, RELAY_CLOSE.forbidden)
+        }
+        if (!this.laneRoom(id, grant) || !this.claim(ws, grant.account)) {
+          return this.refuse(ws, RELAY_CLOSE.tooMany)
+        }
+        this.lanes.set(ws, { host: id, account: grant.account, family: grant.family })
+      } else if (this.devices(id) >= MAX_DEVICE_CONNECTIONS || !this.claim(ws, grant.account)) {
         return this.refuse(ws, RELAY_CLOSE.tooMany)
       }
       this.unsigned.delete(ws)
@@ -579,6 +659,8 @@ export class Relay {
         device: ws,
         host: id,
         account: grant.account,
+        family: grant.family,
+        role,
         timer: setTimeout(() => {
           if (this.waiting.delete(token)) this.refuse(ws, RELAY_CLOSE.offline)
         }, ACCEPT_TIMEOUT_MS),
@@ -602,7 +684,13 @@ export class Relay {
     this.unsigned.delete(ws)
     this.joined.set(device, ws)
     this.joined.set(ws, device)
-    this.joinedHosts.set(ws, id)
+    if (waiting.role === 'data') {
+      this.dataSockets.add(ws)
+      this.dataSockets.add(device)
+      this.log(`huli-cloud: relay data lane to ${short(id)} joined`)
+    } else {
+      this.joinedHosts.set(ws, id)
+    }
     let idle: ReturnType<typeof setTimeout> | null = null
     const touch = (): void => {
       if (idle) clearTimeout(idle)
@@ -635,19 +723,104 @@ export class Relay {
       : Buffer.isBuffer(data)
         ? data
         : Buffer.from(data)
-    const source = this.peers.get(from)
+    // A data lane's side is held back by its own backlog, all data lanes' and its account's
+    // pace; a control pair's by its own backlog alone, whatever the data lanes carry.
+    const lane = this.dataSockets.has(from)
+    const high = lane ? this.limits.dataHighWater : this.limits.highWater
+    const low = lane ? this.limits.dataLowWater : this.limits.lowWater
     target.queued += bytes.length
-    if (target.queued > this.limits.highWater) {
-      from.pause()
-      if (source) source.paused = true
+    if (target.queued > high) this.hold(from, 'backlog')
+    if (lane) {
+      this.dataQueued += bytes.length
+      if (this.dataQueued > this.limits.dataBacklog) this.hold(from, 'shared')
+      this.pace(from, bytes.length)
     }
     to.send(bytes, { binary: true }, () => {
       target.queued -= bytes.length
-      if (target.queued <= this.limits.lowWater && from.readyState === from.OPEN) {
-        from.resume()
-        if (source) source.paused = false
-      }
+      if (target.queued <= low) this.release(from, 'backlog')
+      if (!lane || !this.dataSockets.has(to)) return
+      this.dataQueued -= bytes.length
+      this.releaseShared()
     })
+  }
+
+  /** Stops reading a socket for `why`, until that is released and nothing else holds it. */
+  private hold(ws: WebSocket, why: Hold): void {
+    const peer = this.peers.get(ws)
+    if (!peer || peer.holds.has(why)) return
+    if (peer.holds.size === 0) ws.pause()
+    peer.holds.add(why)
+    if (why === 'shared') this.sharedHeld.add(ws)
+  }
+
+  private release(ws: WebSocket, why: Hold): void {
+    const peer = this.peers.get(ws)
+    if (why === 'shared') this.sharedHeld.delete(ws)
+    if (!peer?.holds.delete(why) || peer.holds.size > 0) return
+    if (ws.readyState === ws.OPEN) ws.resume()
+  }
+
+  /** All data lanes' backlog went down to half: those it held are read again. */
+  private releaseShared(): void {
+    if (this.dataQueued > this.limits.dataBacklog / 2) return
+    for (const held of [...this.sharedHeld]) this.release(held, 'shared')
+  }
+
+  /** Takes `bytes` from the allowance of a data lane's account; past it, holds the side a while. */
+  private pace(from: WebSocket, bytes: number): void {
+    const account = this.socketAccounts.get(from)
+    if (account === undefined) return
+    const { dataBytesPerSecond: rate, dataBurst: burst } = this.limits
+    const now = this.now()
+    const pace = this.paces.get(account) ?? { bytes: burst, at: now }
+    pace.bytes = Math.min(burst, pace.bytes + ((now - pace.at) * rate) / 1000) - bytes
+    pace.at = now
+    this.paces.set(account, pace)
+    if (pace.bytes >= 0 || this.paceTimers.has(from)) return
+    this.hold(from, 'pace')
+    const timer = setTimeout(
+      () => {
+        this.paceTimers.delete(from)
+        this.release(from, 'pace')
+      },
+      Math.ceil((-pace.bytes * 1000) / rate),
+    )
+    this.paceTimers.set(from, timer)
+  }
+
+  /**
+   * Whether the host and the device's sign-in have room for another data lane: of all, of the
+   * account, of the host, and of this sign-in to the host.
+   */
+  private laneRoom(id: string, grant: RelayGrant): boolean {
+    let account = 0
+    let host = 0
+    let device = 0
+    for (const lane of this.lanes.values()) {
+      if (lane.account === grant.account) account++
+      if (lane.host !== id) continue
+      host++
+      if (lane.family === grant.family) device++
+    }
+    const limits = this.limits
+    return (
+      this.lanes.size < limits.maxDataLanes &&
+      account < limits.maxDataLanesPerAccount &&
+      host < limits.maxDataLanesPerHost &&
+      device < limits.maxDataLanesPerDevice
+    )
+  }
+
+  /** A data lane's side leaves: its slot, its share of the backlog and its holds go with it. */
+  private leaveLane(ws: WebSocket): void {
+    this.lanes.delete(ws)
+    const timer = this.paceTimers.get(ws)
+    if (timer) clearTimeout(timer)
+    this.paceTimers.delete(ws)
+    this.sharedHeld.delete(ws)
+    if (!this.dataSockets.delete(ws)) return
+    this.dataQueued -= this.peers.get(ws)?.queued ?? 0
+    this.releaseShared()
   }
 
   /** Counts a socket that signed in against its account; false when the account has no room. */
@@ -665,10 +838,12 @@ export class Relay {
     return this.perAccount.get(account) ?? 0
   }
 
-  /** Devices waiting for or joined to the host. */
+  /** Devices waiting for or joined to the host, but for data lanes, which have slots of their own. */
   private devices(id: string): number {
     let count = 0
-    for (const waiting of this.waiting.values()) if (waiting.host === id) count++
+    for (const waiting of this.waiting.values()) {
+      if (waiting.host === id && waiting.role === 'control') count++
+    }
     for (const host of this.joinedHosts.values()) if (host === id) count++
     return count
   }
@@ -682,6 +857,10 @@ export class Relay {
       if (this.options.tokens.holds(host.grant, TOKEN_GRACE_MS)) continue
       this.log(`huli-cloud: relay host ${short(id)} is no longer signed in`)
       this.refuse(host.socket, RELAY_CLOSE.unauthorized)
+      // Its data lanes go with it, the host side too.
+      for (const [device, lane] of [...this.lanes]) {
+        if (lane.host === id) this.refuse(device, RELAY_CLOSE.unauthorized)
+      }
     }
     for (const [device, grant] of this.deviceGrants) {
       if (this.options.tokens.signedIn(grant)) continue
@@ -701,7 +880,7 @@ export class Relay {
     for (const [socket, peer] of this.peers) {
       if (peer.alive) continue
       const other = this.joined.get(socket)
-      if (peer.paused && other && this.peers.get(other)?.alive) continue
+      if (peer.holds.size > 0 && other && this.peers.get(other)?.alive) continue
       cut.add(socket)
     }
     for (const [socket, peer] of this.peers) {
@@ -725,6 +904,7 @@ export class Relay {
   private ended(ws: WebSocket, code: number): void {
     this.unsigned.delete(ws)
     this.deviceGrants.delete(ws)
+    this.leaveLane(ws)
     const account = this.socketAccounts.get(ws)
     if (account !== undefined) {
       this.socketAccounts.delete(ws)
@@ -741,6 +921,10 @@ export class Relay {
     }
     const other = this.joined.get(ws)
     if (other) {
+      if (this.dataSockets.has(other)) {
+        this.log(`huli-cloud: relay data lane left (${code})`)
+        this.leaveLane(other)
+      }
       this.joined.delete(ws)
       this.joined.delete(other)
       this.joinedHosts.delete(ws)

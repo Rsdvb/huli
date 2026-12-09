@@ -12,7 +12,7 @@ import { AccountDevicesApi } from './account'
 import { adminSocketPath, listenAdmin, runAdmin, type AdminContext } from './admin'
 import type { ApnsSender } from './apns'
 import { Auth } from './auth'
-import type { Config } from './config'
+import { DEMO_ACCOUNT, type Config } from './config'
 import { errorTrace, sendError, sendHtml, sendJson, TooBig } from './http'
 import { OwnerPage } from './owner'
 import { messagePage, SERVICE_NAME, STYLE } from './pages'
@@ -57,7 +57,7 @@ export function regionIdOf(regions: string | null, origin: string): string {
 
 export function makeServer(
   config: Pick<Config, 'origin' | 'dataDir' | 'trustProxy'> &
-    Partial<Pick<Config, 'webOrigin' | 'regions'>>,
+    Partial<Pick<Config, 'webOrigin' | 'regions' | 'demoAccounts'>>,
   apns: { send: ApnsSender; topic: string } | null,
   options: {
     now?: () => number
@@ -90,6 +90,7 @@ export function makeServer(
     ...options,
   })
   const tokens = new RelayTokens(store, loadRelayTokenKey(config.dataDir), options.now)
+  const demo = new Set(config.demoAccounts ?? [DEMO_ACCOUNT])
   const relay = new Relay({
     origin: config.origin,
     webOrigins: webOrigin ? [webOrigin] : [],
@@ -105,6 +106,7 @@ export function makeServer(
         return computer && { account: computer.account, family: computer.family }
       },
     },
+    demo: (account) => demo.has(store.account(account)?.username ?? ''),
     trustProxy: config.trustProxy,
     ...(options.relayLimits ? { limits: options.relayLimits } : {}),
     ...(options.now ? { now: options.now } : {}),
