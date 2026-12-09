@@ -151,7 +151,23 @@ export const PROBE = `function (action) {
   probe.inside = framed && x >= 0 && y >= 0 && x <= width && y <= height
   if (action !== 'click' || !probe.visible) return probe
   const root = el.getRootNode()
-  const at = (typeof root.elementFromPoint === 'function' ? root : document).elementFromPoint(localX, localY)
+  const hits = typeof root.elementFromPoint === 'function' ? root : document
+  // The browser extension's own overlay covers nothing of the page's.
+  const overlay = (node) =>
+    Boolean(node && (node.id === '__kettu-ext-overlay-root' || node.id === '__kettu_ext_overlay_host__' ||
+      (node.dataset && node.dataset.kettuOverlay === '1')))
+  let at = null
+  if (typeof hits.elementsFromPoint === 'function') {
+    for (const item of hits.elementsFromPoint(localX, localY) || []) {
+      if (!overlay(item)) {
+        at = item
+        break
+      }
+    }
+  } else {
+    at = hits.elementFromPoint(localX, localY)
+    if (overlay(at)) at = null
+  }
   if (at && at !== el && !el.contains(at)) {
     const label = typeof at.closest === 'function' ? at.closest('label') : null
     const labels = (label && label.control === el) || (el.tagName === 'LABEL' && el.control === at)

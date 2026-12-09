@@ -157,8 +157,20 @@ const PAGE = {
   },
 }
 
-function output(properties: Record<string, Schema>): Tool['outputSchema'] {
-  return { type: 'object', anyOf: [object(properties, Object.keys(properties)), ERROR] }
+// `browser_navigate` 额外返回主文档 HTTP 状态码，需显式声明以通过严格 MCP outputSchema 校验（#4273）。
+const NAVIGATE_PAGE = {
+  ...PAGE,
+  status: {
+    type: ['integer', 'null'],
+    description: 'The HTTP status of the main document, when known.',
+  },
+}
+
+function output(
+  properties: Record<string, Schema>,
+  required: string[] = Object.keys(properties),
+): Tool['outputSchema'] {
+  return { type: 'object', anyOf: [object(properties, required), ERROR] }
 }
 
 const READ_ONLY = { readOnlyHint: true } as const
@@ -235,7 +247,7 @@ export const BROWSER_TOOLS: Tool[] = [
       },
       ['url'],
     ),
-    outputSchema: output(PAGE),
+    outputSchema: output(NAVIGATE_PAGE),
     // Claude Code defers MCP tools behind a search; checking a changed page should not need one.
     _meta: { 'anthropic/alwaysLoad': true },
   },
@@ -624,12 +636,16 @@ export const BROWSER_TOOLS: Tool[] = [
       },
       ['step', 'reason'],
     ),
-    outputSchema: output({
-      outcome: { type: 'string', enum: ['done', 'skipped'] },
-      url: PAGE.url,
-      title: PAGE.title,
-      snapshot: PAGE.snapshot,
-    }),
+    // 用户跳过（skipped）时不返回页面快照，因此仅将 outcome/url/title 标记为必填。
+    outputSchema: output(
+      {
+        outcome: { type: 'string', enum: ['done', 'skipped'] },
+        url: PAGE.url,
+        title: PAGE.title,
+        snapshot: PAGE.snapshot,
+      },
+      ['outcome', 'url', 'title'],
+    ),
     annotations: { openWorldHint: false },
   },
   {
@@ -1330,7 +1346,7 @@ function checked(name: BrowserToolName, value: unknown): BrowserCall {
   return { tool: name, args }
 }
 
-/** How long a call may take, by the tool and its arguments. */
+/** 按工具类型与参数计算单次调用在 agent-host 侧的兜底超时时长。 */
 export function timeoutFor(tool: BrowserToolName, args: Args): number {
   // It returns once the user answers, or to be called again before the harness's own limit.
   if (tool === 'browser_ask_user' || tool === 'browser_upload_file') {
@@ -1590,6 +1606,15 @@ export class BrowserTools {
     const timeout = new Promise<BrowserCallAnswer>((done) => (resolve = done))
     settle()
     const waiting = (on: boolean): void => {
+      if (request.tool === 'browser_ask_user') {
+        // `browser_ask_user` 自身超时已覆盖 CONTROL_WAIT_MS 分片，不再放大到 ORIGIN_WAIT_MS，避免异常无响应时突破 30 s MCP 传输超时。
+        if (!on) {
+          // 用户点击 Done 后主进程会紧接着截取页面快照，等待结束时切回常规动作超时预算。
+          limit = ACTION_TIMEOUT_MS
+          settle()
+        }
+        return
+      }
       limit = on ? Math.max(ms, ORIGIN_WAIT_MS + WAIT_EXTRA_MS) : ms
       settle()
     }

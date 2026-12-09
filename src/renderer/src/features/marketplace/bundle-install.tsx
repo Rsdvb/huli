@@ -12,6 +12,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import {
+  communityName,
   kettuId,
   type BundleInput,
   type BundlePlan,
@@ -35,6 +36,9 @@ import { AgentPicker, InputLabel } from './install'
 import { McpConfirmation } from './mcp-confirmation'
 
 const tm = i18n.getFixedT(null, 'marketplace')
+
+// 避免未保存插件密钥时 selector 每次返回新数组引用，触发 React #185 无限更新循环。
+const EMPTY_BUNDLE_KEYS: string[] = []
 
 function warn(message: string): void {
   toast(message, undefined, { tone: 'warning' })
@@ -331,7 +335,8 @@ function Blocked({ plan }: { plan: BundlePlan }) {
 
 /** A bundle listing's Install: staged on the host for review before installing. */
 export function BundleInstallButton({ listing }: { listing: MarketListing }) {
-  const { t } = useTranslation('marketplace')
+  const { t, i18n } = useTranslation('marketplace')
+  const name = communityName(listing, i18n.language)
   const scope = useHostScope()
   const installing = useInstalling(kettuId(listing.id))
   const [preparing, setPreparing] = useState(false)
@@ -350,7 +355,7 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
       const staged = await scope.request('market.bundlePrepare', { id: listing.id })
       setPlan(staged)
     } catch (e) {
-      warn(t('toast.installFailed', { name: listing.name, error: errorMessage(e) }))
+      warn(t('toast.installFailed', { name, error: errorMessage(e) }))
     } finally {
       setPreparing(false)
     }
@@ -372,7 +377,7 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
           cancel(scope, plan)
           setPlan(null)
         }}
-        title={t('install.title', { name: listing.name })}
+        title={t('install.title', { name })}
       >
         {plan && (
           <div className="kettu-sd__body">
@@ -401,7 +406,7 @@ export function BundleInstallButton({ listing }: { listing: MarketListing }) {
 export function BundleUpdateButton({ kept, version }: { kept: MarketServer; version: string }) {
   const { t } = useTranslation('marketplace')
   const scope = useHostScope()
-  const keys = scope.useMarketplaceStore((s) => s.keys?.[kept.id] ?? [])
+  const keys = scope.useMarketplaceStore((s) => s.keys?.[kept.id] ?? EMPTY_BUNDLE_KEYS)
   const listingId = kept.id.slice('kettu:'.length)
   const [busy, setBusy] = useState(false)
   const [plan, setPlan] = useState<BundlePlan | null>(null)

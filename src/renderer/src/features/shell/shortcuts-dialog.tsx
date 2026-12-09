@@ -5,6 +5,7 @@ import { Button } from '@renderer/components/ui/button'
 import { Dialog, DialogClose, DialogContent, DialogTitle } from '@renderer/components/ui/dialog'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { shortcutBindings } from '@shared/shortcuts'
+import { isWeb } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { showShortcuts, useViewStore } from '@renderer/stores/view'
 import { keyCaps, shortcutList, type Shortcut, type ShortcutGroupName } from './shortcuts'
@@ -21,7 +22,7 @@ export function ShortcutsDialog() {
   const rows = useMemo(() => {
     const needle = query.trim().toLowerCase()
     const keys = shortcutBindings(bound)
-    return shortcutList(sendKey, runningSend, (id) => keys[id]).filter(
+    return shortcutList(sendKey, runningSend, !isWeb, (id) => keys[id]).filter(
       (row) =>
         needle === '' ||
         t(`shortcuts.${row.action}`).toLowerCase().includes(needle) ||

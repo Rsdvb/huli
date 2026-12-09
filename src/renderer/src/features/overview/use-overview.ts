@@ -1,9 +1,13 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
+import { create } from 'zustand'
+import { createConcurrencyQueue, type QueueTask } from '@renderer/lib/async-queue'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { useBotsStore } from '@renderer/stores/bots'
 import { activeOverviewTree, useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
-import { countByState, overviewRows, type OverviewRow, type OverviewState } from './model'
+import { openOverview } from '@renderer/stores/view'
+import { overviewBadgeCounts, type InboxFilterKind, type OverviewBadgeCounts } from './inbox-model'
+import { overviewRows, type OverviewRow, type OverviewState } from './model'
 
 function escalatedWorkSet(
   requestsById: ReturnType<typeof useBotsStore.getState>['requestsById'],
@@ -28,30 +32,56 @@ export function useOverviewRows(): OverviewRow[] {
   )
 }
 
-let counted: { tasks: object; byId: object; requestsById: object; count: number } | null = null
+let cachedBadge: {
+  tasks: object
+  byId: object
+  requestsById: object
+  counts: OverviewBadgeCounts
+} | null = null
 
-function overviewCount(
+function computeBadge(
   tasks: Parameters<typeof overviewRows>[0],
   byId: Parameters<typeof activeOverviewTree>[0],
   requestsById: ReturnType<typeof useBotsStore.getState>['requestsById'],
-): number {
-  if (counted?.tasks !== tasks || counted.byId !== byId || counted.requestsById !== requestsById) {
-    const counts = countByState(
-      overviewRows(tasks, activeOverviewTree(byId), escalatedWorkSet(requestsById)),
+): OverviewBadgeCounts {
+  if (
+    cachedBadge?.tasks !== tasks ||
+    cachedBadge.byId !== byId ||
+    cachedBadge.requestsById !== requestsById
+  ) {
+    const counts = overviewBadgeCounts(
+      tasks,
+      byId,
+      activeOverviewTree(byId),
+      escalatedWorkSet(requestsById),
     )
-    counted = { tasks, byId, requestsById, count: counts.ready + counts.you }
+    if (
+      cachedBadge &&
+      cachedBadge.counts.waiting === counts.waiting &&
+      cachedBadge.counts.ready === counts.ready
+    ) {
+      cachedBadge = { tasks, byId, requestsById, counts: cachedBadge.counts }
+    } else {
+      cachedBadge = { tasks, byId, requestsById, counts }
+    }
   }
-  return counted.count
+  return cachedBadge.counts
 }
 
 /**
- * What is for the user: ready to take, or waiting for an answer. The sidebar's frame shows it, so
- * it is worked out in the selector and the frame renders only when the number changes.
+ * Sidebar Overview badge counts: `waiting` counts individual pending requests across every host,
+ * and `ready` counts ready-to-deliver items as the fallback when nothing waits.
  */
-export function useOverviewCount(): number {
+export function useOverviewBadge(): OverviewBadgeCounts {
   const tasks = useTasksStore((s) => s.summaries)
   const requestsById = useBotsStore((s) => s.requestsById)
-  return useSessionsStore((s) => overviewCount(tasks, s.byId, requestsById))
+  return useSessionsStore((s) => computeBadge(tasks, s.byId, requestsById))
+}
+
+/** Total waiting + ready items (kept for callers expecting a single count). */
+export function useOverviewCount(): number {
+  const { waiting, ready } = useOverviewBadge()
+  return waiting > 0 ? waiting : ready
 }
 
 // Huli: `board`, the user's task board (features/task-board).
@@ -71,6 +101,12 @@ const DEFAULTS: Prefs = { view: 'inbox', groupBy: 'state', boardProject: null }
 const listeners = new Set<() => void>()
 let prefs: Prefs = { ...DEFAULTS, ...readJson<Partial<Prefs>>(KEY, {}) }
 
+export function setOverviewPrefs(change: Partial<Prefs>): void {
+  prefs = { ...prefs, ...change }
+  writeJson(KEY, prefs)
+  listeners.forEach((listener) => listener())
+}
+
 /** How the page was last looked at, kept across launches. */
 export function useOverviewPrefs(): [Prefs, (change: Partial<Prefs>) => void] {
   const current = useSyncExternalStore(
@@ -80,15 +116,11 @@ export function useOverviewPrefs(): [Prefs, (change: Partial<Prefs>) => void] {
     },
     () => prefs,
   )
-  return [
-    current,
-    (change) => {
-      prefs = { ...prefs, ...change }
-      writeJson(KEY, prefs)
-      listeners.forEach((listener) => listener())
-    },
-  ]
+  return [current, setOverviewPrefs]
 }
+
+// Cap concurrent task detail fetches so opening Overview with many tasks avoids IPC bursts.
+const taskViewQueue = createConcurrencyQueue(4)
 
 /** Reads the full view of each listed task once, for its documents and its workflow's names. */
 export function useTaskViews(rows: readonly OverviewRow[]): void {
@@ -96,8 +128,74 @@ export function useTaskViews(rows: readonly OverviewRow[]): void {
   useEffect(() => {
     if (!ids) return
     const { views, read } = useTasksStore.getState()
-    for (const id of ids.split('\n')) if (!views[id]) void read(id).catch(() => undefined)
+    const queued: QueueTask<void>[] = []
+    for (const id of ids.split('\n')) {
+      if (views[id]) continue
+      queued.push(
+        taskViewQueue.enqueue(
+          () =>
+            read(id).then(
+              () => undefined,
+              () => undefined,
+            ),
+          { hasFallback: true, fallback: undefined },
+        ),
+      )
+    }
+    return () => {
+      for (const task of queued) task.cancelIfQueued()
+    }
   }, [ids])
 }
 
 export type StateFilter = OverviewState | 'all'
+
+/** Ephemeral Overview UI state kept while switching tabs and cleared on sidebar re-click. */
+interface OverviewUiStore {
+  filter: StateFilter
+  inboxKindFilter: InboxFilterKind
+  inboxPicked: string | null
+  inboxEnlargedKey: string | null
+  inboxUnfolded: Record<string, boolean>
+  scrollTop: number
+  setFilter(filter: StateFilter): void
+  setInboxKindFilter(filter: InboxFilterKind): void
+  setInboxPicked(picked: string | null): void
+  setInboxEnlargedKey(key: string | null): void
+  toggleInboxUnfolded(state: string): void
+  setScrollTop(scrollTop: number): void
+  resetSessionView(): void
+}
+
+export const useOverviewUiStore = create<OverviewUiStore>()((set) => ({
+  filter: 'all',
+  inboxKindFilter: 'all',
+  inboxPicked: null,
+  inboxEnlargedKey: null,
+  inboxUnfolded: {},
+  scrollTop: 0,
+  setFilter: (filter) => set({ filter }),
+  setInboxKindFilter: (inboxKindFilter) => set({ inboxKindFilter }),
+  setInboxPicked: (inboxPicked) => set({ inboxPicked }),
+  setInboxEnlargedKey: (inboxEnlargedKey) => set({ inboxEnlargedKey }),
+  toggleInboxUnfolded: (state) =>
+    set((s) => ({
+      inboxUnfolded: { ...s.inboxUnfolded, [state]: !s.inboxUnfolded[state] },
+    })),
+  setScrollTop: (scrollTop) => set((s) => (s.scrollTop === scrollTop ? s : { scrollTop })),
+  resetSessionView: () =>
+    set({ filter: 'all', inboxKindFilter: 'all', inboxEnlargedKey: null, scrollTop: 0 }),
+}))
+
+/** Opens Overview's Inbox with a specific request selected (and optionally enlarged for comparison). */
+export function openOverviewDecision(sessionId: string, entryId: string, enlarge = false): void {
+  const key = `${sessionId}:${entryId}`
+  setOverviewPrefs({ view: 'inbox' })
+  useOverviewUiStore.setState({
+    inboxKindFilter: 'all',
+    inboxPicked: key,
+    inboxEnlargedKey: enlarge ? key : null,
+    scrollTop: 0,
+  })
+  openOverview()
+}

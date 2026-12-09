@@ -39,6 +39,7 @@ import {
   TOKEN_UNITS,
   ZOOM_LEVELS,
   type SidebarPage,
+  type ToolbarHideableItem,
   type SettingsFile,
   type SettingsPatch,
 } from './settings'
@@ -62,12 +63,14 @@ export const SETTINGS_SECTIONS = [
   'appearance',
   'agents',
   'harnesses',
+  'providers',
   'memory',
   'terminal',
   'ssh-servers',
   'git',
   'notifications',
   'account',
+  'sync',
   'usage',
   'archived',
   // Huli: the recycle bin (回收站).
@@ -209,6 +212,8 @@ export interface CatalogEntry {
   /** A number's bounds and the unit it reads in. */
   min?: number
   max?: number
+  /** 对数值型设置项，允许设为 null 表示无限制。 */
+  nullable?: true
   /** A text's length at most. */
   chars?: number
   check?(value: string): boolean
@@ -356,6 +361,28 @@ function sidebarPage(page: SidebarPage): CatalogEntry {
     patch: (value, file) => {
       const others = file.appearance.sidebarHidden.filter((hidden) => hidden !== page)
       return { appearance: { sidebarHidden: value === true ? others : [...others, page] } }
+    },
+  }
+}
+
+/** Whether the title bar toolbar shows a button; order and side are changed in Settings. */
+function toolbarButton(item: ToolbarHideableItem): CatalogEntry {
+  return {
+    section: 'appearance',
+    row: `toolbar-${item}`,
+    group: 'appearance.groups.toolbar',
+    name: `appearance.toolbar.items.${item}`,
+    description: 'appearance.toolbar.rowDescription',
+    keywords: 'appearance.toolbar.keywords',
+    part: 'desktop',
+    access: 'change',
+    kind: 'switch',
+    options: ON_OFF,
+    ...(item === 'pin' ? { on: (ctx) => ctx.desktop && ctx.platform === 'darwin' } : {}),
+    get: (file) => !file.appearance.toolbarHidden.includes(item),
+    patch: (value, file) => {
+      const others = file.appearance.toolbarHidden.filter((hidden) => hidden !== item)
+      return { appearance: { toolbarHidden: value === true ? others : [...others, item] } }
     },
   }
 }
@@ -1004,6 +1031,37 @@ const ENTRIES = {
     access: 'change',
     ...flag('appearance', 'codeBlockExpand', (file) => file.appearance.codeBlockExpand),
   },
+  'appearance.always-on-top': {
+    section: 'appearance',
+    row: 'always-on-top',
+    group: 'appearance.groups.window',
+    name: 'appearance.alwaysOnTop.name',
+    description: 'appearance.alwaysOnTop.description',
+    params: (platform) => ({ shortcut: platform === 'darwin' ? '⇧⌘P' : 'Ctrl+Shift+P' }),
+    keywords: 'appearance.alwaysOnTop.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'alwaysOnTop', (file) => file.appearance.alwaysOnTop),
+  },
+  'appearance.toolbar-toggle': {
+    section: 'appearance',
+    row: 'toolbar-toggle',
+    group: 'appearance.groups.toolbar',
+    name: 'appearance.toolbar.items.toggle',
+    description: 'appearance.toolbar.alwaysShownDescription',
+    keywords: 'appearance.toolbar.keywords',
+    part: 'desktop',
+    kind: 'info',
+  },
+  'appearance.toolbar-history': toolbarButton('history'),
+  'appearance.toolbar-pin': toolbarButton('pin'),
+  'appearance.toolbar-search': toolbarButton('search'),
+  'appearance.toolbar-activity': toolbarButton('activity'),
+  'appearance.toolbar-new-session': toolbarButton('new-session'),
+  'appearance.toolbar-overview': toolbarButton('overview'),
+  'appearance.toolbar-all-history': toolbarButton('all-history'),
+  'appearance.toolbar-terminal': toolbarButton('terminal'),
+  'appearance.toolbar-settings': toolbarButton('settings'),
   'appearance.sidebar-hover': {
     section: 'appearance',
     row: 'sidebar-hover',
@@ -1321,6 +1379,239 @@ const ENTRIES = {
     on: (ctx) => ctx.desktop && ctx.cloud,
   },
 
+  // ---- Cloud Sync
+  'sync.master': {
+    section: 'sync',
+    row: 'sync-master',
+    group: 'sync.status.group',
+    name: 'sync.status.masterName',
+    description: 'pages.sync',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.quota': {
+    section: 'sync',
+    row: 'sync-quota',
+    group: 'sync.status.group',
+    name: 'sync.status.quotaName',
+    description: 'sync.status.quotaCatalogDesc',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'info',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.pending-gate': {
+    section: 'sync',
+    row: 'pending-gate',
+    group: 'sync.pending.group',
+    name: 'sync.pending.gateCatalogName',
+    description: 'sync.pending.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.pending-conflicts': {
+    section: 'sync',
+    row: 'pending-conflicts',
+    group: 'sync.pending.group',
+    name: 'sync.pending.conflictCatalogName',
+    description: 'sync.dialogs.conflict.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.domain-settings': {
+    section: 'sync',
+    row: 'domain-settings',
+    group: 'sync.core.group',
+    name: 'sync.core.settings.name',
+    description: 'sync.core.settings.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.domain-themes': {
+    section: 'sync',
+    row: 'domain-themes',
+    group: 'sync.core.group',
+    name: 'sync.core.themes.name',
+    description: 'sync.core.themes.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.domain-skills': {
+    section: 'sync',
+    row: 'domain-skills',
+    group: 'sync.core.group',
+    name: 'sync.core.skills.name',
+    description: 'sync.core.skills.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.domain-mcp': {
+    section: 'sync',
+    row: 'domain-mcp',
+    group: 'sync.core.group',
+    name: 'sync.core.mcp.name',
+    description: 'sync.core.mcp.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.domain-workflows': {
+    section: 'sync',
+    row: 'domain-workflows',
+    group: 'sync.core.group',
+    name: 'sync.core.workflows.name',
+    description: 'sync.core.workflows.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.domain-commands-roles': {
+    section: 'sync',
+    row: 'domain-commands-roles',
+    group: 'sync.core.group',
+    name: 'sync.core.commandsRoles.name',
+    description: 'sync.core.commandsRoles.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.domain-plugins': {
+    section: 'sync',
+    row: 'domain-plugins',
+    group: 'sync.core.group',
+    name: 'sync.core.plugins.name',
+    description: 'sync.core.plugins.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.opt-bot-personas': {
+    section: 'sync',
+    row: 'opt-bot-personas',
+    group: 'sync.optional.group',
+    name: 'sync.optional.botPersonas.name',
+    description: 'sync.optional.botPersonas.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.opt-routines': {
+    section: 'sync',
+    row: 'opt-routines',
+    group: 'sync.optional.group',
+    name: 'sync.optional.routines.name',
+    description: 'sync.optional.routines.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.opt-ssh-bookmarks': {
+    section: 'sync',
+    row: 'opt-ssh-bookmarks',
+    group: 'sync.optional.group',
+    name: 'sync.optional.sshBookmarks.name',
+    description: 'sync.optional.sshBookmarks.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.opt-model-providers': {
+    section: 'sync',
+    row: 'opt-model-providers',
+    group: 'sync.optional.group',
+    name: 'sync.optional.modelProviders.name',
+    description: 'sync.optional.modelProviders.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.master-key': {
+    section: 'sync',
+    row: 'master-key',
+    group: 'sync.crypto.group',
+    name: 'sync.crypto.keyName',
+    description: 'sync.crypto.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.recovery-key': {
+    section: 'sync',
+    row: 'recovery-key',
+    group: 'sync.onboarding.howKeyGroup',
+    name: 'sync.onboarding.way2Title',
+    description: 'sync.onboarding.way2Desc',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'info',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.snapshots': {
+    section: 'sync',
+    row: 'snapshots',
+    group: 'sync.crypto.group',
+    name: 'sync.crypto.snapshotsName',
+    description: 'sync.crypto.snapshotsCatalogDesc',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.backend': {
+    section: 'sync',
+    row: 'backend',
+    group: 'sync.backend.group',
+    name: 'sync.backend.storageName',
+    description: 'sync.backend.storageDesc',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.relay-push': {
+    section: 'sync',
+    row: 'relay-push',
+    group: 'sync.backend.group',
+    name: 'sync.backend.relayPushName',
+    description: 'sync.backend.relayPushDesc',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.reset-vault': {
+    section: 'sync',
+    row: 'reset-vault',
+    group: 'sync.danger.group',
+    name: 'sync.danger.resetName',
+    description: 'sync.danger.resetDesc',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+
   // ---- Hosts
   'hosts.hosts': {
     section: 'hosts',
@@ -1457,17 +1748,6 @@ const ENTRIES = {
     access: 'ask',
     warning: 'browser.externalSafety.isolateTabs.warning',
     ...flag('browser', 'isolateTabs', (file) => file.browser.isolateTabs),
-  },
-  'browser.auto-takeover': {
-    section: 'browser',
-    row: 'auto-takeover',
-    group: 'browser.groups.externalSafety',
-    name: 'browser.externalSafety.autoTakeOver.name',
-    description: 'browser.externalSafety.autoTakeOver.description',
-    keywords: 'browser.externalSafety.autoTakeOver.keywords',
-    part: 'desktop',
-    access: 'change',
-    ...flag('browser', 'autoTakeOverOnInteract', (file) => file.browser.autoTakeOverOnInteract),
   },
   'browser.idle-detach': {
     section: 'browser',
@@ -1747,6 +2027,26 @@ const ENTRIES = {
     keywords: 'agents.add.keywords',
     part: 'host',
     kind: 'action',
+  },
+  'agents.user-commands': {
+    section: 'agents',
+    row: 'user-commands',
+    group: 'agents.groups.commandsAndRoles',
+    name: 'agents.commandsAndRoles.commandsName',
+    description: 'agents.commandsAndRoles.commandsDescription',
+    keywords: 'agents.commandsAndRoles.keywords',
+    part: 'host',
+    kind: 'info',
+  },
+  'agents.user-roles': {
+    section: 'agents',
+    row: 'user-roles',
+    group: 'agents.groups.commandsAndRoles',
+    name: 'agents.commandsAndRoles.rolesName',
+    description: 'agents.commandsAndRoles.rolesDescription',
+    keywords: 'agents.commandsAndRoles.keywords',
+    part: 'host',
+    kind: 'info',
   },
   'agents.account': {
     section: 'agents',
@@ -2034,16 +2334,6 @@ const ENTRIES = {
     part: 'host',
     ...startedLimit('working'),
   },
-  'agents.started-daily': {
-    section: 'agents',
-    row: 'started-daily',
-    group: 'agents.started.group',
-    name: 'agents.started.daily.name',
-    description: 'agents.started.daily.description',
-    keywords: 'agents.started.keywords',
-    part: 'host',
-    ...startedLimit('daily'),
-  },
   'agents.started-reports': {
     section: 'agents',
     row: 'started-reports',
@@ -2144,8 +2434,9 @@ const ENTRIES = {
     kind: 'number',
     min: 1,
     max: 50,
+    nullable: true,
     get: (file) => file.bots.maxConcurrent,
-    patch: (value) => ({ bots: { maxConcurrent: Number(value) } }),
+    patch: (value) => ({ bots: { maxConcurrent: value === null ? null : Number(value) } }),
   },
   'agents.bots-allow-handoff': {
     section: 'agents',
@@ -2212,6 +2503,28 @@ const ENTRIES = {
     kind: 'action',
     item: 'harness',
     on: isHarness,
+  },
+
+  // ---- Model providers
+  'providers.list': {
+    section: 'providers',
+    row: 'providers-list',
+    group: 'providers.list.group',
+    name: 'sections.providers',
+    description: 'pages.providers',
+    keywords: 'providers.keywords',
+    part: 'host',
+    kind: 'list',
+  },
+  'providers.discovered': {
+    section: 'providers',
+    row: 'providers-discovered',
+    group: 'providers.discovered.group',
+    name: 'providers.discovered.group',
+    description: 'providers.discovered.description',
+    keywords: 'providers.discovered.keywords',
+    part: 'host',
+    kind: 'list',
   },
 
   // ---- Memory
@@ -2672,6 +2985,80 @@ const ENTRIES = {
     part: 'host',
     kind: 'list',
     get: (file) => file.remote.direct.addresses.length,
+  },
+  'remote.user-forwards': {
+    section: 'remote',
+    row: 'user-forwards',
+    group: 'remote.tunnels.group',
+    name: 'remote.tunnels.toggle.name',
+    description: 'remote.tunnels.toggle.description',
+    keywords: 'remote.tunnels.keywords',
+    part: 'host',
+    kind: 'switch',
+    get: (file) => file.remote.allowUserForwards,
+  },
+  'remote.user-forwards-active': {
+    section: 'remote',
+    row: 'user-forwards-active',
+    group: 'remote.tunnels.group',
+    name: 'remote.tunnels.active.name',
+    description: 'remote.tunnels.active.empty',
+    keywords: 'remote.tunnels.keywords',
+    part: 'host',
+    kind: 'info',
+  },
+  'remote.user-forwards-discovery': {
+    section: 'remote',
+    row: 'user-forwards-discovery',
+    group: 'remote.tunnels.group',
+    name: 'remote.tunnels.discovery.name',
+    description: 'remote.tunnels.discovery.description',
+    keywords: 'remote.tunnels.keywords',
+    part: 'host',
+    kind: 'info',
+  },
+  'remote.inbox-dir': {
+    section: 'remote',
+    row: 'inbox-dir',
+    group: 'remote.inbox.group',
+    name: 'remote.inbox.dir.name',
+    description: 'remote.inbox.description',
+    keywords: 'remote.inbox.keywords',
+    part: 'host',
+    kind: 'path',
+    get: (file) => file.remote.inbox.dir,
+  },
+  'remote.inbox-confirm': {
+    section: 'remote',
+    row: 'inbox-confirm',
+    group: 'remote.inbox.group',
+    name: 'remote.inbox.confirm.name',
+    description: 'remote.inbox.confirm.description',
+    keywords: 'remote.inbox.keywords',
+    part: 'host',
+    kind: 'switch',
+    get: (file) => file.remote.inbox.requireConfirm,
+  },
+  'remote.inbox-min-free': {
+    section: 'remote',
+    row: 'inbox-min-free',
+    group: 'remote.inbox.group',
+    name: 'remote.inbox.minFree.name',
+    description: 'remote.inbox.minFree.description',
+    keywords: 'remote.inbox.keywords',
+    part: 'host',
+    kind: 'number',
+    get: (file) => file.remote.inbox.minFreeBytes,
+  },
+  'remote.inbox-recent': {
+    section: 'remote',
+    row: 'inbox-recent',
+    group: 'remote.inbox.group',
+    name: 'remote.inbox.recent.name',
+    description: 'remote.inbox.description',
+    keywords: 'remote.inbox.keywords',
+    part: 'host',
+    kind: 'info',
   },
   'remote.discoverable': {
     section: 'remote',
@@ -3389,6 +3776,11 @@ export function changeable(entry: CatalogEntry): boolean {
 export function asksAlways(entry: CatalogEntry, from: SettingScalar, to: SettingScalar): boolean {
   if (entry.access === 'ask') return true
   if (entry.access !== 'raise') return false
+  // 对支持 null 表示无限制的限额项：收紧（null -> 数字）不强弹窗，放宽或解除上限（数字 -> null）始终询问。
+  if (entry.nullable) {
+    if (to === null) return from !== null
+    if (from === null) return false
+  }
   return typeof to === 'number' && (typeof from !== 'number' || to > from)
 }
 
@@ -3526,6 +3918,12 @@ export function coerce(
       }
     }
     case 'number': {
+      if (
+        entry.nullable &&
+        (value === null || value === '' || value === 'null' || value === 'unlimited')
+      ) {
+        return { value: null }
+      }
       const number = typeof value === 'string' && value.trim() !== '' ? Number(value) : value
       if (
         typeof number !== 'number' ||
@@ -3533,7 +3931,11 @@ export function coerce(
         (entry.min !== undefined && number < entry.min) ||
         (entry.max !== undefined && number > entry.max)
       ) {
-        return { error: `takes a whole number from ${entry.min} to ${entry.max}` }
+        return {
+          error: entry.nullable
+            ? `takes a whole number from ${entry.min} to ${entry.max}, or null for unlimited`
+            : `takes a whole number from ${entry.min} to ${entry.max}`,
+        }
       }
       return { value: number }
     }

@@ -36,6 +36,7 @@ import {
   projectFolders,
   useProjectsStore,
 } from '@renderer/stores/projects'
+import { isProjectRepository } from '@renderer/stores/project-repos'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
   hostOfSession,
@@ -62,6 +63,7 @@ const SECTIONS: readonly SettingsSection[] = [
   'features',
   'agents',
   'harnesses',
+  'providers',
   'memory',
   'usage',
   'git',
@@ -452,6 +454,7 @@ function useProjectEntries(): SearchEntry[] {
           at: project.lastOpenedAt,
           path: project.path,
           ...(project.icon ? { icon: project.icon } : {}),
+          ...(isProjectRepository(project) ? { repo: true } : {}),
         }
       })
   }, [projects, byId, others, unknown, t, only])
@@ -473,7 +476,7 @@ function useActionEntries(): SearchEntry[] {
   return useMemo(() => {
     const english = i18n.getFixedT('en', 'sidebar')
     const keys = new Map(
-      shortcutList('enter', 'queue', shortcutKeysOf).map((shortcut) => [
+      shortcutList('enter', 'queue', !isWeb, shortcutKeysOf).map((shortcut) => [
         shortcut.action,
         shortcut.keys,
       ]),
@@ -643,7 +646,8 @@ function useSectionEntries(): SearchEntry[] {
   return useMemo(() => {
     const english = i18n.getFixedT('en', ['settings', 'usage'])
     const noAccount = isWeb || cloudOff
-    // Huli: a section whose feature is off, as the page leaves it out.
+    // Huli: a section whose feature is off, as the page leaves it out. Cloud Sync is left out of
+    // SECTIONS: it stores on Kettu's cloud, so Kite's Settings has no such section.
     const gated: Partial<Record<SettingsSection, FeatureEntry>> = {}
     const shown = SECTIONS.filter(
       (id) =>

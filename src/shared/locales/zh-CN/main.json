@@ -11,6 +11,7 @@
     "file": "文件",
     "openProject": "打开项目…",
     "newSession": "新建会话",
+    "newSessionNoProject": "新建无项目会话",
     "close": "关闭",
     "edit": "编辑",
     "undo": "撤销",
@@ -40,6 +41,7 @@
     "window": "窗口",
     "minimize": "最小化",
     "zoom": "缩放",
+    "alwaysOnTop": "窗口置顶",
     "bringAllToFront": "前置全部窗口",
     "help": "帮助",
     "reportProblem": "报告问题…"
@@ -76,7 +78,8 @@
       "zip": "Zip 压缩包",
       "pdf": "PDF",
       "html": "网页"
-    }
+    },
+    "chooseInboxDir": "选择文件收件箱接收目录"
   },
   "backup": {
     "restoreFailed": "没能从备份恢复",

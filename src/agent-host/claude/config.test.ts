@@ -78,6 +78,15 @@ describe('the model choices of a Claude Code session', () => {
     expect(listed.find((c) => c.value === 'default')?.shownAs).toBe('opus')
     expect(listed.find((c) => c.value === 'opus')?.shownAs).toBeUndefined()
   })
+
+  it('attaches modelId to unlisted custom models so slash-delimited names stay intact', () => {
+    const listed = modelChoices(MODELS, 'group/pro')
+    expect(listed.find((c) => c.value === 'group/pro')).toEqual({
+      value: 'group/pro',
+      name: 'group/pro',
+      modelId: 'group/pro',
+    })
+  })
 })
 
 // As Claude Code lists them in a session it resumed on Fable 5.2: the alias's row under the full id.

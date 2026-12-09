@@ -96,6 +96,8 @@ describe('DeviceBrowserCalls forwards', () => {
 describe('browserTarget', () => {
   const viewer = { id: 'b'.repeat(32), name: 'DESKTOP-N120658', browser: true as const }
   const sender = { portId: 'port-b', device: viewer }
+  const desktopDevice = { id: 'dev-mac-a', name: 'Mac A', browser: true as const }
+  const phoneDevice = { id: 'dev-iphone', name: 'iPhone' }
   const ports = (open: boolean): BrowserPorts => ({
     deviceOf: (portId) => (open && portId === 'port-b' ? viewer : null),
     browserPort: () => null,
@@ -115,5 +117,23 @@ describe('browserTarget', () => {
     expect(
       browserTarget({ portId: 'phone', device: { id: 'p', name: 'Phone' } }, ports(true), false),
     ).toEqual({ kind: 'main' })
+  })
+
+  it('returns gone on a headless daemon when the remote desktop client disconnects', () => {
+    const disconnectedPorts = {
+      deviceOf: () => null,
+      browserPort: () => null,
+    }
+    expect(
+      browserTarget({ portId: 'port-a', device: desktopDevice }, disconnectedPorts, false),
+    ).toEqual({ kind: 'gone' })
+  })
+
+  it('routes mobile devices and turns without a sender directly to main', () => {
+    const emptyPorts = { deviceOf: () => null, browserPort: () => null }
+    expect(browserTarget({ portId: 'port-phone', device: phoneDevice }, emptyPorts, false)).toEqual(
+      { kind: 'main' },
+    )
+    expect(browserTarget(null, emptyPorts, false)).toEqual({ kind: 'main' })
   })
 })

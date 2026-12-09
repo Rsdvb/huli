@@ -4,7 +4,7 @@
 
 import { harnessOf } from '@shared/agents'
 import type { AgentId, SideChatEntry, SideChatRoute, SideChatSaw } from '@shared/thread'
-import { asksSideInHidden, removesHiddenSessions } from './acp/hidden-sessions'
+import { asksSideInHidden, removesHiddenSessionsForVersion } from './acp/hidden-sessions'
 import type { CarriedContext } from './carried-context'
 import {
   SideQuestionUnsupported,
@@ -50,13 +50,14 @@ export function sideRouteWith(
 }
 
 /**
- * Whether an agent can answer side questions for another agent's session. Huli: one whose hidden
- * sessions only its own side questions may prompt (agy's) answers for none, since side questions
- * for others take the agents of lightweight tasks.
+ * Whether an agent can answer side questions for another agent's session, as far as its version
+ * is known. Huli: one whose hidden sessions only its own side questions may prompt answers for
+ * none, since side questions for others take the agents of lightweight tasks.
  */
-export function answersForOthers(agentId: AgentId): boolean {
-  const route = sideRoute(agentId)
-  return route === 'hidden' ? removesHiddenSessions(harnessOf(agentId)) : route !== 'none'
+export function answersForOthers(agentId: AgentId, version: string | null = null): boolean {
+  const harness = harnessOf(agentId)
+  if (harness === 'claude-code' || harness === 'codex') return true
+  return removesHiddenSessionsForVersion(harness, version)
 }
 
 /** Whether the connection may answer side questions in hidden sessions it removes without a trace. */

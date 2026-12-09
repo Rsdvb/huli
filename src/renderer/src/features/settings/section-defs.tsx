@@ -26,6 +26,7 @@ import { originLabel } from '@shared/browser'
 import { hostDisplayName } from '@shared/remote/hosts'
 import { USER_FONT_ROLES } from '@shared/settings'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { ALWAYS_ON_TOP_SHORTCUT } from '@renderer/app/always-on-top'
 import { programHere } from '@renderer/features/agents/harness-problem'
 import { useCloudOff } from '@renderer/lib/cloud'
 import { basename, mediumAgo } from '@renderer/lib/format'
@@ -44,7 +45,6 @@ import { useAppInfo } from '@renderer/lib/use-app-info'
 import { useEntry, useFeature } from '@renderer/lib/features'
 import { agentName, awaitsPackage, harnessStatuses, usableAgents } from '@renderer/stores/agents'
 import {
-  BrowserAutoTakeOver,
   BrowserDefaultEngine,
   BrowserExternalConnectionRow,
   BrowserIdleDetach,
@@ -58,12 +58,18 @@ import { loadHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { useHostScope } from '@renderer/stores/host-scope'
 import { useUpdatesStore } from '@renderer/stores/updates'
-import { openAgentSettings, openHarnessSettings, openSettingsItem } from '@renderer/stores/view'
+import {
+  openAgentSettings,
+  openHarnessSettings,
+  openSettingsItem,
+  useViewStore,
+} from '@renderer/stores/view'
 import { useAgentHistoryRow } from '@renderer/features/agent-history/settings-row'
 import {
   CheckAllUpdatesButton,
   FleetUpdateCard,
 } from '@renderer/features/updates/fleet-update-card'
+import { canCustomizeToolbarPin, toolbarRow } from '@renderer/features/shell/toolbar-model'
 import { pageRow } from '@renderer/features/sidebar/sidebar-pages'
 import {
   AboutHero,
@@ -85,6 +91,7 @@ import { NotificationSoundRow } from './notification-sound-row'
 import { usePluginChannelRows } from './plugin-channels'
 import { useIslandDescription } from './island-state'
 import { useStartedSessionRows } from './started-sessions'
+import { useUserCommandsRolesRows } from './user-commands-roles'
 import { useWorkflowRows } from './workflow-settings'
 import { useBotSettingsRows } from './bot-settings'
 import {
@@ -158,6 +165,7 @@ import type { GroupDef, RowDef, SectionDef } from './model'
 import {
   AllowedSiteRow,
   AllowedSitesState,
+  AlwaysOnTop,
   AutoExpandToolsChoice,
   AutoFixMaxFailures,
   BackgroundFetch,
@@ -208,6 +216,7 @@ import { BrowserProfiles, SavedStateRow, SavedStatesEmpty } from './browser-data
 import { useSavedStates } from '@renderer/features/browser/saved-states'
 import { useAllowedSites } from './allowed-sites'
 import { SidebarCard } from './sidebar-pages'
+import { ToolbarCard } from './toolbar-settings'
 import { ThemeTiles } from './theme-section'
 import {
   ClearRecord,
@@ -443,14 +452,26 @@ export function useAppearanceSection(): SectionDef {
     card: () => <FontsCard />,
   })
   const conversation = group('conversation', t('appearance.groups.conversation'))
+  const windowGroup = group('window', t('appearance.groups.window'))
+  const toolbar = group('toolbar', t('appearance.groups.toolbar'), {
+    description: t(
+      isMac && !isWeb ? 'appearance.toolbar.description' : 'appearance.toolbar.descriptionBand',
+    ),
+    card: (rows) => <ToolbarCard rows={rows} />,
+  })
   const sidebar = group('sidebar', t('appearance.groups.sidebar'), {
     card: (rows) => <SidebarCard rows={rows} />,
   })
   const sidebarOrder = useHostScope().useSettingsStore((s) => s.settings.appearance.sidebarOrder)
+  const toolbarLeft = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarLeft)
+  const toolbarRight = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarRight)
   const zoomKeys = [formatShortcut('Mod+='), formatShortcut('Mod+-')] as const
   const zoomDescription = t('appearance.zoom.description', {
     zoomIn: zoomKeys[0],
     zoomOut: zoomKeys[1],
+  })
+  const alwaysOnTopDescription = t('appearance.alwaysOnTop.description', {
+    shortcut: formatShortcut(ALWAYS_ON_TOP_SHORTCUT),
   })
   return {
     id: 'appearance',
@@ -527,6 +548,34 @@ export function useAppearanceSection(): SectionDef {
         group: conversation,
         render: () => <CodeBlockExpand label={t('appearance.codeBlockExpand.name')} />,
       },
+      {
+        id: 'always-on-top',
+        setting: 'appearance.always-on-top',
+        description: alwaysOnTopDescription,
+        group: windowGroup,
+        render: () => <AlwaysOnTop label={t('appearance.alwaysOnTop.name')} />,
+      },
+      // Drawn by the Toolbar card, which splits them into Left and Right sections.
+      {
+        id: toolbarRow('toggle'),
+        setting: 'appearance.toolbar-toggle',
+        group: toolbar,
+        render: () => null,
+      },
+      {
+        id: toolbarRow('history'),
+        setting: 'appearance.toolbar-history',
+        group: toolbar,
+        render: () => null,
+      },
+      ...[...toolbarLeft, ...toolbarRight]
+        .filter((item) => canCustomizeToolbarPin || item !== 'pin')
+        .map((item) => ({
+          id: toolbarRow(item),
+          setting: `appearance.toolbar-${item}` as const,
+          group: toolbar,
+          render: () => null,
+        })),
       {
         id: 'sidebar-hover',
         setting: 'appearance.sidebar-hover',
@@ -967,6 +1016,7 @@ export function useAgentsSection(): SectionDef {
   const startedRows = useStartedSessionRows()
   const workflowRows = useWorkflowRows()
   const botRows = useBotSettingsRows()
+  const userCommandsRolesRows = useUserCommandsRolesRows()
   // The footer goes under the list, so the workflow groups after it keep their own notes.
   const list: GroupDef =
     agents.length === 0
@@ -1044,6 +1094,7 @@ export function useAgentsSection(): SectionDef {
       ...startedRows,
       ...workflowRows,
       ...botRows,
+      ...userCommandsRolesRows,
     ],
     itemPage: (agentId) => <AgentPage agentId={agentId as AgentId} />,
   }
@@ -1244,14 +1295,6 @@ export function useBrowserSection(): SectionDef {
           setting: 'browser.isolate-tabs',
           group: externalSafetyGroup,
           render: () => <BrowserIsolateTabs label={t('browser.externalSafety.isolateTabs.name')} />,
-        },
-        {
-          id: 'auto-takeover',
-          setting: 'browser.auto-takeover',
-          group: externalSafetyGroup,
-          render: () => (
-            <BrowserAutoTakeOver label={t('browser.externalSafety.autoTakeOver.name')} />
-          ),
         },
         {
           id: 'idle-detach',
@@ -1615,14 +1658,19 @@ export function useHostsSection(): SectionDef {
 
 function useDesktopHostsSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'hosts')
   const status = useHostsStore((s) => s.status)
   const relayPreference = useSettingsStore((s) => s.settings.remote.relayPreference)
-  const discovered = useDiscoveredHosts()
+  const discovered = useDiscoveredHosts(active)
   const cloudOff = useCloudOff()
-  // Read when Settings opens: the computer's model is read only then.
+  const ownRelayActive = useSettingsStore(
+    (s) => s.settings.remote.ownRelayEnabled && s.settings.remote.ownRelay !== null,
+  )
+  // 仅在切到电脑设置页时读取主机列表与发现列表，避免打开设置即触发系统硬件探测。
   useEffect(() => {
+    if (!active) return
     void loadHosts()
-  }, [])
+  }, [active])
   const hosts = status?.hosts
   const hasRemoteHosts = (hosts?.length ?? 0) > 0
   const hasSshHosts = (hosts ?? []).some((host) => Boolean(host.ssh))
@@ -1709,8 +1757,8 @@ function useDesktopHostsSection(): SectionDef {
     actions: <AccountHostsActions signedOut={discovered?.state === 'signed_out'} />,
     note: <GroupNote>{t('hosts.account.note')}</GroupNote>,
   })
-  // Placed directly below connected computers so 1-click account discovery is never buried.
-  if (!cloudOff) {
+  // Placed directly below connected computers so 1-click discovery (account or own relay) is never buried.
+  if (!cloudOff || ownRelayActive) {
     rows.push(
       {
         id: 'account-hosts',
@@ -1814,14 +1862,15 @@ function usePublishedTitles(some: boolean): ReadonlyMap<string, string> {
 
 export function useSharingSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'sharing')
   const { hostId, sharing } = useHostScope()
   const { useSharingStore } = sharing
   const account = useSharingStore((s) => s.status?.cloudflare ?? null)
   const kettu = useSharingStore((s) => s.status?.kettu.account ?? null)
   const pages = useSharingStore(useShallow((s) => s.status?.published ?? []))
   const blocked = useSharingStore(useShallow((s) => s.status?.auto.blocked ?? []))
-  // Another host's artifacts are not listed here, so its pages go by their addresses.
-  const titles = usePublishedTitles(hostId === null && pages.length > 0)
+  // 仅在分享设置页激活时请求产物标题列表。
+  const titles = usePublishedTitles(active && hostId === null && pages.length > 0)
   const shares = useHostHas('sharing')
   const cloudOff = useCloudOffHere()
   const base = {
@@ -1934,10 +1983,12 @@ export function useSharingSection(): SectionDef {
 /** What the user allowed the artifacts' pages on the host, read again whenever it changes. */
 function useConsents() {
   const { request } = useHostScope()
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'artifacts')
   const [rows, setRows] = useState<ArtifactConsentRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
+    if (!active) return
     let live = true
     const load = (): void => {
       request('artifacts.consents', undefined).then(
@@ -1959,7 +2010,7 @@ function useConsents() {
       live = false
       off()
     }
-  }, [request, attempt])
+  }, [active, request, attempt])
   return { rows, error, retry: () => setAttempt((n) => n + 1) }
 }
 

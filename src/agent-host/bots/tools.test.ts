@@ -252,16 +252,31 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
     expect(resultText(removed)).toContain('Unknown argument(s) for update_bot')
 
     const invalidCases: Array<{ args: Record<string, unknown>; expected: string }> = [
-      { args: { bot: '@dev', maxConcurrent: '4' }, expected: 'maxConcurrent must be an integer' },
-      { args: { bot: '@dev', maxConcurrent: 1.5 }, expected: 'maxConcurrent must be an integer' },
-      { args: { bot: '@dev', maxConcurrent: 0 }, expected: 'maxConcurrent must be an integer' },
-      { args: { bot: '@dev', maxConcurrent: 25 }, expected: 'maxConcurrent must be an integer' },
-      { args: { bot: '@dev', maxDaily: '100' }, expected: 'maxDaily must be an integer' },
-      { args: { bot: '@dev', maxDaily: 999 }, expected: 'maxDaily must be an integer' },
-      { args: { bot: '@dev', timeLimitMinutes: 45 }, expected: 'timeLimitMinutes must be one of' },
+      {
+        args: { bot: '@dev', maxConcurrent: '4' },
+        expected: 'maxConcurrent must be null or an integer',
+      },
+      {
+        args: { bot: '@dev', maxConcurrent: 1.5 },
+        expected: 'maxConcurrent must be null or an integer',
+      },
+      {
+        args: { bot: '@dev', maxConcurrent: 0 },
+        expected: 'maxConcurrent must be null or an integer',
+      },
+      {
+        args: { bot: '@dev', maxConcurrent: 25 },
+        expected: 'maxConcurrent must be null or an integer',
+      },
+      { args: { bot: '@dev', maxDaily: '100' }, expected: 'maxDaily must be null or an integer' },
+      { args: { bot: '@dev', maxDaily: 999 }, expected: 'maxDaily must be null or an integer' },
+      {
+        args: { bot: '@dev', timeLimitMinutes: 45 },
+        expected: 'timeLimitMinutes must be null or one of',
+      },
       {
         args: { bot: '@dev', timeLimitMinutes: '120' },
-        expected: 'timeLimitMinutes must be one of',
+        expected: 'timeLimitMinutes must be null or one of',
       },
       { args: { bot: '@dev', name: 123 }, expected: 'name must be a non-empty string' },
       { args: { bot: '@dev', name: '   ' }, expected: 'name must be a non-empty string' },
@@ -448,6 +463,31 @@ describe('BotTools argument validation and no-op refusal (#3628)', () => {
       grants: [{ kind: 'computer', hostId: null, level: 'write' }],
       limits: { maxConcurrent: 2, maxDaily: 40, timeLimitMinutes: 30 },
       avatar: { kind: 'preset', preset: 'penguin', palette: 'amber' },
+    })
+
+    // update_bot 支持传 null 将限额清空为无限制。
+    const clearPromise = h.tools.call(h.caller, UPDATE_BOT, {
+      bot: '@ci',
+      maxConcurrent: null,
+      maxDaily: null,
+      timeLimitMinutes: null,
+    })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.asks).toHaveLength(4)
+    expect(h.asks[3]?.bot.limits).toEqual({
+      maxConcurrent: null,
+      maxDaily: null,
+      timeLimitMinutes: null,
+      maxUnattendedRounds: null,
+    })
+    h.resolveCard({ decision: 'confirm' })
+    const clearRes = await clearPromise
+    expect(clearRes.isError).toBeUndefined()
+    expect(h.getBot().limits).toEqual({
+      maxConcurrent: null,
+      maxDaily: null,
+      timeLimitMinutes: null,
+      maxUnattendedRounds: null,
     })
   })
 })
@@ -811,5 +851,198 @@ describe('Bot peer handoff and on-request Bot creation (#3905)', () => {
         outcome: { kind: 'done', botId: editedBot.id, botName: 'Docs Edited' },
       },
     ])
+  })
+})
+
+describe('request_bot_target_access 权限等级比对与升级流程 (#4272)', () => {
+  function createUpgradeHarness(options: {
+    botGrants?: BotView['grants']
+    inspectedLevel?: 'read' | 'write' | 'commands' | 'full'
+  }) {
+    const bot = makeBotView({
+      mainSessionId: 'main-1',
+      grants: options.botGrants ?? [],
+    })
+    const host = {
+      hostId: null as string | null,
+      name: 'win11',
+      platform: 'win32' as const,
+      online: true,
+      self: true,
+      projects: [
+        { path: 'C:\\repo\\app', name: 'app' },
+        { path: 'C:\\repo\\api', name: 'api' },
+      ],
+      agents: [],
+      load: null,
+    }
+    const asks: BotTargetAccessAsk[] = []
+    const applied: Array<{
+      decision: 'allow_once' | 'allow_permanent'
+      projectMode: string
+      projectPaths: string[]
+      level?: string
+    }> = []
+    let nextAnswer: BotTargetAccessAnswer = { decision: 'decline' }
+
+    const tools = new BotTools({
+      list: async () => ({ bots: [bot], requests: [], channels: [] }),
+      get: async () => bot,
+      findByHandle: () => bot,
+      create: async () => bot,
+      update: async () => bot,
+      delete: async () => undefined,
+      inspectTargetAccess: async () => ({
+        kind: 'already_authorized',
+        host,
+        projects: host.projects,
+        ...(options.inspectedLevel ? { level: options.inspectedLevel } : {}),
+      }),
+      applyTargetAccessGrant: async (params) => {
+        applied.push({
+          decision: params.decision,
+          projectMode: params.projectMode,
+          projectPaths: params.projectPaths,
+          level: params.level,
+        })
+        return {
+          host,
+          projectMode: params.projectMode,
+          unlockedProjects:
+            params.projectMode === 'all_projects'
+              ? host.projects
+              : host.projects.filter((p) => params.projectPaths.includes(p.path)),
+          level: params.level ?? 'read',
+        }
+      },
+      workOf: async () => [],
+      handoff: async () => ({ botSessionId: 'main-1', entryId: 'e1' }),
+      countSessions: () => 0,
+      allowAgentHandoff: () => true,
+      botIdOfSession: (sid) => (sid === 'main-1' ? bot.id : null),
+      sessionAgent: () => 'codex',
+      agents: () => [makeAgent('codex')],
+      ask: () => null,
+      settle: () => {},
+      askTargetAccess: (_sessionId, ask) => {
+        asks.push(ask)
+        return { entryId: `upgrade-${asks.length}`, answer: Promise.resolve(nextAnswer) }
+      },
+    })
+
+    return {
+      tools,
+      asks,
+      applied,
+      caller: { sessionId: 'main-1', project: 'C:\\bots\\dev' },
+      setAnswer: (answer: BotTargetAccessAnswer) => {
+        nextAnswer = answer
+      },
+    }
+  }
+
+  it('当已有授权等级低于请求等级时（read -> full 与 commands -> full），应弹出升级卡片并在批准后升级保存', async () => {
+    for (const currentLevel of ['read', 'commands'] as const) {
+      const h = createUpgradeHarness({
+        botGrants: [{ kind: 'computer', hostId: null, hostName: 'win11', level: currentLevel }],
+        inspectedLevel: currentLevel,
+      })
+      h.setAnswer({
+        decision: 'allow_permanent',
+        projectMode: 'all_projects',
+        projectPaths: [],
+        level: 'full',
+      })
+
+      const res = await h.tools.call(h.caller, REQUEST_BOT_TARGET_ACCESS, {
+        hostId: null,
+        level: 'full',
+        reason: '需要完整权限执行构建和派活',
+      })
+
+      expect(res.isError).toBeUndefined()
+      expect(h.asks).toHaveLength(1)
+      expect(h.asks[0]).toMatchObject({
+        hostId: null,
+        alreadyAuthorizedHost: true,
+        level: 'full',
+        existingProjects: [],
+      })
+      expect(h.applied).toEqual([
+        {
+          decision: 'allow_permanent',
+          projectMode: 'all_projects',
+          projectPaths: [],
+          level: 'full',
+        },
+      ])
+      expect(res.structuredContent).toMatchObject({
+        outcome: 'allow_permanent',
+        level: 'full',
+      })
+    }
+  })
+
+  it('当 inspectTargetAccess 返回 already_authorized 但省略 level 字段且 Bot 仅持有低等级永久授权时，仍会兜底触发升级卡片', async () => {
+    const h = createUpgradeHarness({
+      botGrants: [
+        { kind: 'project', hostId: null, path: 'C:\\repo\\app', name: 'app', level: 'read' },
+      ],
+    })
+    h.setAnswer({
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: ['C:\\repo\\app'],
+      level: 'full',
+    })
+
+    const res = await h.tools.call(h.caller, REQUEST_BOT_TARGET_ACCESS, {
+      hostId: null,
+      projectPath: 'C:\\repo\\app',
+      level: 'full',
+      reason: '需要将项目授权从只读升级为完整权限',
+    })
+
+    expect(res.isError).toBeUndefined()
+    expect(h.asks).toHaveLength(1)
+    expect(h.asks[0]).toMatchObject({
+      requestedProjectPath: 'C:\\repo\\app',
+      requestedProjectName: 'app',
+      level: 'full',
+      existingProjects: [],
+    })
+    expect(h.applied).toHaveLength(1)
+    expect(h.applied[0]).toMatchObject({
+      decision: 'allow_permanent',
+      projectPaths: ['C:\\repo\\app'],
+      level: 'full',
+    })
+    expect(res.structuredContent).toMatchObject({
+      outcome: 'allow_permanent',
+      level: 'full',
+    })
+  })
+
+  it('当已有授权等级已满足请求等级时，直接返回 already_authorized 且不弹出授权卡片', async () => {
+    const h = createUpgradeHarness({
+      botGrants: [{ kind: 'computer', hostId: null, hostName: 'win11', level: 'full' }],
+      inspectedLevel: 'full',
+    })
+
+    const res = await h.tools.call(h.caller, REQUEST_BOT_TARGET_ACCESS, {
+      hostId: null,
+      level: 'commands',
+      reason: '确认是否具备命令执行权限',
+    })
+
+    expect(res.isError).toBeUndefined()
+    expect(h.asks).toHaveLength(0)
+    expect(h.applied).toHaveLength(0)
+    expect(res.structuredContent).toMatchObject({
+      outcome: 'already_authorized',
+      hostId: null,
+      level: 'full',
+    })
+    expect(resultText(res)).toContain('at level full')
   })
 })

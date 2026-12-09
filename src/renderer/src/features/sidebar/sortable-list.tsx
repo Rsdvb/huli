@@ -9,7 +9,12 @@ import {
   useState,
   type ReactNode,
 } from 'react'
-import { DragDropProvider, useDragDropManager, type DragEndEvent } from '@dnd-kit/react'
+import {
+  DragDropProvider,
+  useDragDropManager,
+  type DragEndEvent,
+  type DragOverEvent,
+} from '@dnd-kit/react'
 import { isSortable, useSortable } from '@dnd-kit/react/sortable'
 import { DragFeedback, lightPlugins } from '@renderer/components/drag-feedback'
 import { tabSensors } from '@renderer/components/tab-sensors'
@@ -34,6 +39,7 @@ const ListType = createContext('')
 export function SortableList({
   onMove,
   onPress,
+  onPreview,
   className,
   children,
 }: {
@@ -41,14 +47,23 @@ export function SortableList({
   onMove: (from: number, to: number) => void
   /** A press held long enough to pick a group up and let go where it began, as a click. */
   onPress?: (id: string) => void
+  /** Live drag position while dragging over the list; cleared on drag end. */
+  onPreview?: (preview: { from: number; to: number } | null) => void
   children: ReactNode
 }) {
   const type = useId()
   const shared = useContext(InSessionDrag)
   const list = useRef<HTMLDivElement>(null)
   const [drawn, setDrawn] = useState(0)
+  const dragOver = (event: DragOverEvent) => {
+    if (!onPreview) return
+    const source = event.operation.source ?? null
+    if (!isSortable(source) || source.type !== type) return
+    onPreview({ from: source.initialIndex, to: source.index })
+  }
   const dragEnded = (event: DragEndEvent) => {
     const source = event.operation.source ?? null
+    if (isSortable(source) && source.type === type) onPreview?.(null)
     if (event.canceled || !isSortable(source) || source.type !== type) return
     const { initial, current } = event.operation.position
     if (source.index === source.initialIndex) {
@@ -81,11 +96,16 @@ export function SortableList({
   )
   return shared ? (
     <>
-      <ListEnd onDragEnd={dragEnded} />
+      <ListEnd onDragEnd={dragEnded} onDragOver={onPreview ? dragOver : undefined} />
       {body}
     </>
   ) : (
-    <DragDropProvider sensors={tabSensors} plugins={lightPlugins} onDragEnd={dragEnded}>
+    <DragDropProvider
+      sensors={tabSensors}
+      plugins={lightPlugins}
+      onDragOver={onPreview ? dragOver : undefined}
+      onDragEnd={dragEnded}
+    >
       <DragFeedback />
       {body}
     </DragDropProvider>
@@ -93,10 +113,22 @@ export function SortableList({
 }
 
 /** Hears the end of every drag of the enclosing manager, with the latest handler. */
-function ListEnd({ onDragEnd }: { onDragEnd: (event: DragEndEvent) => void }) {
+function ListEnd({
+  onDragEnd,
+  onDragOver,
+}: {
+  onDragEnd: (event: DragEndEvent) => void
+  onDragOver?: (event: DragOverEvent) => void
+}) {
   const manager = useDragDropManager()
   const ended = useEffectEvent(onDragEnd)
+  const over = useEffectEvent((event: DragOverEvent) => onDragOver?.(event))
+  const hearsOver = onDragOver !== undefined
   useEffect(() => manager?.monitor.addEventListener('dragend', (event) => ended(event)), [manager])
+  useEffect(() => {
+    if (!hearsOver) return
+    return manager?.monitor.addEventListener('dragover', (event) => over(event))
+  }, [manager, hearsOver])
   return null
 }
 
@@ -113,7 +145,8 @@ export function SortableGroup({
 }: {
   id: string
   index: number
-  disabled: boolean
+  /** Both ways, or one: a group that stays put may still take others beside it. */
+  disabled: boolean | { draggable?: boolean; droppable?: boolean }
   as?: 'div' | 'section'
   label?: string
   /** Huli: the name the drag's chip shows under the pointer, where one shows; `label` else. */

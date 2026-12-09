@@ -3,6 +3,7 @@ import { Alert02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { formatBadgeCount } from '@renderer/features/overview/inbox-model'
 import { strongestSignal } from '@renderer/features/routines/model'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { Glyph } from '@renderer/features/shell/glyph'
@@ -22,6 +23,34 @@ import { inlineReset } from './plan-usage'
 import { costText } from './usage-row'
 
 // What the sidebar menu's rows end with: New session's shortcut, and the Routines and Usage marks.
+
+/**
+ * Overview nav row end: solid attention pill while requests wait for the user, falling back to
+ * the muted ready-to-deliver count; the collapsed rail swaps the pill for a quiet dot.
+ */
+export function OverviewBadge({ waiting, ready }: { waiting: number; ready: number }) {
+  const { t } = useTranslation('overview')
+  if (waiting > 0) {
+    const label = t('badge.waiting', { count: waiting })
+    return (
+      <>
+        <span className="kettu-overview-badge__pill" title={label}>
+          {formatBadgeCount(waiting)}
+        </span>
+        <span aria-hidden className="kettu-overview-badge__dot" />
+      </>
+    )
+  }
+  if (ready > 0) {
+    const label = t('badge.ready', { count: ready })
+    return (
+      <span className="ui-as-side__count" title={label}>
+        {formatBadgeCount(ready)}
+      </span>
+    )
+  }
+  return null
+}
 
 /** The routines' strongest signal, as a session row draws its own; runs waiting are counted. */
 export function RoutineSignalMark({

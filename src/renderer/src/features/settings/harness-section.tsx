@@ -418,8 +418,6 @@ export function HarnessListItem({ status }: { status: AgentStatus }) {
       <span className="k-danger">{taskError.message}</span>
     ) : uninstallError ? (
       <span className="k-danger">{uninstallError}</span>
-    ) : status.uninstalled ? (
-      t('harnesses.removedLine')
     ) : problem?.reason.kind === 'too-old' ? (
       [version, problem.label].filter(Boolean).join(' · ')
     ) : awaitsPackage(status) && status.package?.isSdk ? (
@@ -612,11 +610,8 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
             </span>
           </Notice>
         )}
-        {status.uninstalled && <UninstalledNotice status={status} />}
-        {/* Huli: an uninstalled harness's own notice installs it again. */}
-        {notice && !ownNotice && !status.uninstalled && !uninstalling && (
-          <InstallNotice status={status} kind={notice} />
-        )}
+        {/* Huli: no install notice while the harness uninstalls. */}
+        {notice && !ownNotice && !uninstalling && <InstallNotice status={status} kind={notice} />}
 
         {onMachine && <VersionGroup status={status} />}
         <ProgramGroup status={status} />
@@ -1277,31 +1272,6 @@ function ProblemNotice({ status, problem }: { status: AgentStatus; problem: Harn
       <span data-selectable="">
         <WithCode text={status.detail ?? problem.text} />
       </span>
-    </Notice>
-  )
-}
-
-/** A harness that was uninstalled: Install brings it back with its configuration. */
-function UninstalledNotice({ status }: { status: AgentStatus }) {
-  const { hostId, useAgentsStore } = useHostScope()
-  const { t } = useTranslation('settings')
-  const pending = useAgentsStore((s) => !!s.pending[status.id])
-  return (
-    <Notice
-      variant="info"
-      icon={<Icon icon={Download04Icon} size={16} />}
-      title={t('harnesses.removedLine')}
-      action={
-        <SetButton
-          variant="primary"
-          loading={pending}
-          onClick={() => void openInstall(status.harnessId, hostId)}
-        >
-          {t('agents.install.button')}
-        </SetButton>
-      }
-    >
-      {t('harnesses.uninstall.installAgain')}
     </Notice>
   )
 }

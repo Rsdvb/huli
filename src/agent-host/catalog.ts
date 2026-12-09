@@ -66,6 +66,7 @@ import { QWEN } from './agents/qwen'
 import { SIGIT } from './agents/sigit'
 import { STAKPAK } from './agents/stakpak'
 import { VTCODE } from './agents/vtcode'
+import { ZCODE } from './agents/zcode'
 import { listArchiveInstalls, programPath, type InstalledArchive } from './archive-install'
 import type { BinaryInstalls } from './binary-install'
 import type { AdapterLookup } from './codex-binary'
@@ -157,6 +158,7 @@ export type AgentProtocol =
   | 'dsh-sdk'
   | 'opencode-server'
   | 'pi-rpc'
+  | 'zcode-cli'
 
 /**
  * An interface of the harness's own that an agent runs on in place of the definition's protocol
@@ -381,6 +383,7 @@ export {
   SIGIT,
   STAKPAK,
   VTCODE,
+  ZCODE,
 }
 
 /**
@@ -441,6 +444,7 @@ export function buildCatalog(fakeAgentPath: string | null, demo = false): AgentD
     DOUBAO,
     KIRO,
     FX,
+    ZCODE,
   ]
   if (fakeAgentPath) catalog.push(fakeAgent(fakeAgentPath))
   return catalog

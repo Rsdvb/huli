@@ -45,6 +45,7 @@ describe('terminal request validators', () => {
     expect(validators['terminals.ack']({ id: 't', chars: 5000 })).toEqual({ id: 't', chars: 5000 })
     expect(validators['terminals.activity']({ sessionId: 's1' })).toEqual({ sessionId: 's1' })
     expect(validators['terminals.closeIdle']({ sessionId: 's1' })).toEqual({ sessionId: 's1' })
+    expect(validators['terminals.detach']({ id: 't' })).toEqual({ id: 't' })
   })
 
   it.each([
@@ -85,6 +86,8 @@ describe('terminal request validators', () => {
     ['terminals.kill', { id: '' }],
     ['terminals.kill', { id: 'x'.repeat(200) }],
     ['terminals.attach', 'id'],
+    ['terminals.detach', 'id'],
+    ['terminals.detach', { id: '' }],
     ['terminals.rename', { id: 't' }],
     ['terminals.rename', { id: 't', name: 7 }],
     ['terminals.rename', { id: 't', name: 'x'.repeat(257) }],

@@ -30,6 +30,12 @@ import {
   type SavedWindowState,
 } from './window-bounds'
 import { titleBarHeight, trafficLightPosition } from './window-controls'
+import {
+  attachAppVisibilityListeners,
+  WindowVisibilityTracker,
+  type AppVisibilitySource,
+  type MacLocalNotificationSource,
+} from './window-visibility'
 
 const log = createLogger('window')
 
@@ -51,6 +57,7 @@ const DEFAULT_SIZE = DEFAULT_WINDOW_SIZE
 const MIN_SIZE = MIN_WINDOW_SIZE
 
 let zoom: ZoomLevel = DEFAULT_SETTINGS.appearance.zoom
+let alwaysOnTop: boolean = DEFAULT_SETTINGS.appearance.alwaysOnTop
 
 // The menu bar panel's window: never the one to talk to, transparent over the system's material,
 // and sized for the menu bar rather than the app's zoom.
@@ -246,6 +253,22 @@ export function applyZoom(factor: ZoomLevel): void {
   }
 }
 
+/** 将指定主窗口的置顶状态同步到系统层级（开启时使用 floating 级，避免压盖托盘面板与系统弹窗）。 */
+function applyAlwaysOnTopToWindow(window: BrowserWindow, enabled: boolean): void {
+  if (window.isDestroyed()) return
+  if (enabled) window.setAlwaysOnTop(true, 'floating')
+  else window.setAlwaysOnTop(false)
+}
+
+/** 切换所有主窗口的置顶状态，并保留供新建或重新显示的主窗口复用。 */
+export function applyAlwaysOnTop(enabled: boolean): void {
+  if (enabled === alwaysOnTop) return
+  alwaysOnTop = enabled
+  for (const window of appWindows()) {
+    applyAlwaysOnTopToWindow(window, enabled)
+  }
+}
+
 export function applyTheme(theme: SettingsFile['appearance']['theme']): void {
   if (nativeTheme.themeSource !== theme) nativeTheme.themeSource = theme
 }
@@ -342,6 +365,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
     minWidth: MIN_SIZE.width,
     minHeight: MIN_SIZE.height,
     show: false,
+    alwaysOnTop,
     backgroundColor: backgroundColor(),
     autoHideMenuBar: true,
     ...(icon ? { icon } : {}),
@@ -363,7 +387,50 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
   })
 
   // Huli: no applyWindowAppIcon here. Kite has no app icon picker, and Kettu's Windows taskbar
-  // details would name Kettu's app user model id.
+  // details would name Kettu's app user model id. Nor vibrancy: Kite's window is opaque.
+  if (alwaysOnTop) applyAlwaysOnTopToWindow(window, true)
+  // 窗口从隐藏、最小化或全屏恢复显示时重申置顶层级，避免部分系统恢复后丢失置顶状态。
+  const reapplyAlwaysOnTop = (): void => {
+    if (alwaysOnTop) applyAlwaysOnTopToWindow(window, true)
+  }
+  window.on('show', reapplyAlwaysOnTop)
+  window.on('restore', reapplyAlwaysOnTop)
+  window.on('leave-full-screen', reapplyAlwaysOnTop)
+  if (isMac) {
+    // 同步 macOS 原生全屏态至渲染进程，系统隐藏交通灯时收回顶栏左侧占位。
+    const syncFullScreen = (fullScreen: boolean): void => {
+      if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+        window.webContents.send('window:fullscreen', fullScreen)
+      }
+    }
+    window.on('enter-full-screen', () => syncFullScreen(true))
+    window.on('leave-full-screen', () => syncFullScreen(false))
+    window.webContents.on('did-finish-load', () => syncFullScreen(window.isFullScreen()))
+  }
+  // 统一同步主窗口的隐藏/最小化/恢复态到渲染进程，确保 ⌘+M、⌘+H 与红叉关闭隐藏行为一致。
+  visibilityTracker.registerWindow(window, { awaitingFirstShow: start !== 'hidden' })
+  window.on('hide', () => visibilityTracker.onWindowHide(window))
+  window.on('minimize', () => visibilityTracker.onWindowMinimize(window))
+  window.on('show', () => {
+    hiddenOnClose.delete(window)
+    visibilityTracker.onWindowShow(window)
+  })
+  window.on('restore', () => visibilityTracker.onWindowRestore(window))
+  window.on('focus', () => visibilityTracker.onWindowFocus(window))
+  // The page holds its looping animations while another app has the focus.
+  const syncFocus = (focused: boolean): void => {
+    if (!window.isDestroyed() && !window.webContents.isDestroyed()) {
+      window.webContents.send('window:focus', focused)
+    }
+  }
+  window.on('focus', () => syncFocus(true))
+  window.on('blur', () => syncFocus(false))
+  window.webContents.on('did-finish-load', () => syncFocus(window.isFocused()))
+  window.on('closed', () => {
+    hiddenOnClose.delete(window)
+    visibilityTracker.onWindowClosed(window)
+  })
+  window.webContents.on('did-finish-load', () => visibilityTracker.onWindowLoaded(window))
   if (background) keepInBackground(window)
   else options.state.track(window)
   watchPage(window, start !== 'hidden')
@@ -446,16 +513,16 @@ export function isHiddenOnClose(window: BrowserWindow): boolean {
 }
 
 /**
- * Hides a window that is being closed, out of full screen first, since macOS would leave its
- * space behind. Its page hears it, and hears again when the window shows.
+ * 关闭隐藏主窗口（全屏时先退出全屏再隐藏，避免 macOS 遗留空白空间），
+ * 并通过统一可见性追踪器同步 `window-hidden` / `window-shown` 防止与窗口事件重复发送。
  */
 export function hideOnClose(window: BrowserWindow): void {
   if (hiddenOnClose.has(window)) return
   hiddenOnClose.add(window)
-  tell(window, { kind: 'window-hidden' })
+  visibilityTracker.onWindowHideOnClose(window)
   window.once('show', () => {
     hiddenOnClose.delete(window)
-    tell(window, { kind: 'window-shown' })
+    visibilityTracker.onWindowShow(window)
   })
   if (window.isFullScreen()) {
     window.once('leave-full-screen', () => {
@@ -470,6 +537,61 @@ export function hideOnClose(window: BrowserWindow): void {
 // events.ts's sendEvent, which imports this module.
 function tell(window: BrowserWindow, command: AppCommand): void {
   if (!window.webContents.isDestroyed()) window.webContents.send('app:command', command)
+}
+
+let appHiddenReader: () => boolean = () => false
+let visibilityChangedListener: (() => void) | null = null
+
+const visibilityTracker = new WindowVisibilityTracker<BrowserWindow>({
+  getWindows: appWindows,
+  isHiddenOnClose,
+  isAppHidden: () => appHiddenReader(),
+  sendCommand: (window, kind) => tell(window, { kind }),
+  onVisibilityChanged: () => visibilityChangedListener?.(),
+})
+
+/** 当前应用是否处于整体隐藏态（例如 macOS ⌘+H 或「隐藏其他」）。 */
+export function isAppHidden(): boolean {
+  return visibilityTracker.isAppHidden()
+}
+
+/** 聚合判断当前是否存在至少一个可见主窗口。 */
+export function hasVisibleAppWindow(): boolean {
+  return visibilityTracker.hasVisibleWindow()
+}
+
+export interface WatchWindowVisibilityOptions {
+  app: AppVisibilitySource
+  systemPreferences?: MacLocalNotificationSource
+  onChange?: () => void
+  platform?: NodeJS.Platform
+}
+
+/**
+ * 挂载应用级隐藏/恢复监听（macOS ⌘+H / Hide Others / Show All），
+ * 同步主窗口 `window-hidden` / `window-shown` 状态并触发外部可见性回调。
+ */
+export function watchWindowVisibility({
+  app,
+  systemPreferences,
+  onChange,
+  platform = process.platform,
+}: WatchWindowVisibilityOptions): () => void {
+  const reader = (): boolean => platform === 'darwin' && app.isHidden?.() === true
+  appHiddenReader = reader
+  visibilityChangedListener = onChange ?? null
+  const detach = attachAppVisibilityListeners({
+    platform,
+    app,
+    systemPreferences,
+    tracker: visibilityTracker,
+  })
+  return () => {
+    detach()
+    if (appHiddenReader === reader) appHiddenReader = () => false
+    if (visibilityChangedListener === (onChange ?? null)) visibilityChangedListener = null
+    visibilityTracker.resetAppHidden()
+  }
 }
 
 let beforeShowWindowListener: ((window: BrowserWindow) => void) | null = null

@@ -151,10 +151,7 @@ describe('side questions', () => {
     expect(sideRoute('pi')).toBe('hidden')
     expect(sideRoute('deepseek')).toBe('none')
     expect(sideRoute('auggie')).toBe('none')
-    // Huli: agy's own side questions go to a hidden session Kite wipes after (1.5.21), but no
-    // other session's, which lightweight tasks' agents answer.
     expect(sideRoute('antigravity')).toBe('hidden')
-    expect(answersForOthers('antigravity')).toBe(false)
     expect(answersForOthers('opencode')).toBe(true)
     expect(answersForOthers('claude-code')).toBe(true)
     expect(answersForOthers('deepseek')).toBe(false)
@@ -166,6 +163,8 @@ describe('side questions', () => {
     expect(sideRouteWith('opencode', { forkSession: false })).toBe('hidden')
     expect(sideRouteWith('opencode', null)).toBe('hidden')
     expect(sideRouteWith('pi', { forkSession: false })).toBe('hidden')
+    expect(sideRouteWith('antigravity', forks)).toBe('fork')
+    expect(sideRouteWith('antigravity', { forkSession: false })).toBe('hidden')
     expect(sideRouteWith('claude-code', forks)).toBe('claude')
     expect(sideRouteWith('codex', forks)).toBe('codex')
     // A fork of a session whose hidden sessions leave a trace would leave one too.

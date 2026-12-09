@@ -19,6 +19,8 @@ const agents = new PortClient<HostEvent>({
   limitMs: hostRequestLimit,
 })
 
+const requestHost = agents.request.bind(agents) as AgentsApi['request']
+
 const otherHosts = new HostsClient({
   requestPort: () => ipcRenderer.send('host-sessions:connect'),
   onPort: (listener) => {
@@ -77,6 +79,22 @@ ipcRenderer.on('app:command', (_, command: AppCommand) => {
   for (const listener of commandListeners) listener(command)
 })
 
+// 缓存最近一次主窗口原生全屏态，避免 did-finish-load 早于页面订阅时丢失初始状态。
+const fullScreenListeners = new Set<(fullScreen: boolean) => void>()
+let lastFullScreen: boolean | null = null
+ipcRenderer.on('window:fullscreen', (_, fullScreen: boolean) => {
+  lastFullScreen = Boolean(fullScreen)
+  for (const listener of fullScreenListeners) listener(lastFullScreen)
+})
+
+// Kept for a listener that subscribes after the load's first report.
+const focusListeners = new Set<(focused: boolean) => void>()
+let lastFocused: boolean | null = null
+ipcRenderer.on('window:focus', (_, focused: boolean) => {
+  lastFocused = Boolean(focused)
+  for (const listener of focusListeners) listener(lastFocused)
+})
+
 const onSettingsChanged = subscribe('settings:changed')
 const onThemesChanged = subscribe('themes:changed')
 
@@ -101,6 +119,9 @@ const onAccountChanged = subscribe('account:changed')
 const onSharingChanged = subscribe('sharing:changed')
 const onSshVaultChanged = subscribe('ssh-vault:changed')
 const onRemoteChanged = subscribe('remote:changed')
+const onRemoteUserForwardsChanged = subscribe('remote:user-forwards-changed')
+const onRemoteInboxChanged = subscribe('remote:inbox-changed')
+const onConfigSyncChanged = subscribe('config-sync:changed')
 const onIslandChanged = subscribe('island:changed')
 const onNativePluginsChanged = subscribe('native-plugins:changed')
 const onRemotePairing = subscribe('remote:pairing')
@@ -112,6 +133,7 @@ const onBrowserState = subscribe('browser:state')
 const onSavedStates = subscribe('browser:saved-states')
 const onHostForwards = subscribe('hosts:forwards')
 const onBrowserExternalState = subscribe('browser:external-state')
+const onBrowserExternalNotice = subscribe('browser:external-notice')
 const onBrowserOpened = subscribe('browser:opened')
 const onBrowserAnnotated = subscribe('browser:annotated')
 const onBrowserFindResult = subscribe('browser:find-result')
@@ -158,6 +180,20 @@ const api: KettuApi = {
       for (const command of held) listener(command)
       return () => {
         commandListeners.delete(listener)
+      }
+    },
+    onFullScreen: (listener) => {
+      fullScreenListeners.add(listener)
+      if (lastFullScreen !== null) listener(lastFullScreen)
+      return () => {
+        fullScreenListeners.delete(listener)
+      }
+    },
+    onWindowFocus: (listener) => {
+      focusListeners.add(listener)
+      if (lastFocused !== null) listener(lastFocused)
+      return () => {
+        focusListeners.delete(listener)
       }
     },
     onAttention,
@@ -216,8 +252,36 @@ const api: KettuApi = {
     retryRelay: () => invoke('remote:retry-relay'),
     measureRelays: () => invoke('remote:measure-relays'),
     useOwnRelay: (input) => invoke('remote:use-own-relay', input),
+    userForwardsStatus: () => invoke('remote:user-forwards-status'),
+    disconnectAllUserForwards: () => invoke('remote:user-forwards-disconnect-all'),
+    inboxStatus: () => invoke('remote:inbox-status'),
+    chooseInboxDir: () => invoke('remote:inbox-choose-dir'),
+    openInboxDir: () => invoke('remote:inbox-open-dir'),
     onChanged: onRemoteChanged,
+    onUserForwardsChanged: onRemoteUserForwardsChanged,
+    onInboxChanged: onRemoteInboxChanged,
     onPairing: onRemotePairing,
+  },
+  configSync: {
+    getState: () => invoke('config-sync:get-state'),
+    enableFresh: () => invoke('config-sync:enable-fresh'),
+    restoreWithRecoveryCode: (code) => invoke('config-sync:restore-recovery-code', code),
+    requestKeyHandoff: (targetHostId) =>
+      invoke('config-sync:request-key-handoff', targetHostId ?? null),
+    approveKeyHandoff: (requestId) => invoke('config-sync:approve-key-handoff', requestId),
+    rejectKeyHandoff: (requestId) => invoke('config-sync:reject-key-handoff', requestId),
+    getRecoveryCode: () => invoke('config-sync:get-recovery-code'),
+    setEnabled: (enabled) => invoke('config-sync:set-enabled', enabled),
+    setDomainEnabled: (domain, enabled) =>
+      invoke('config-sync:set-domain-enabled', domain, enabled),
+    setRelayPushEnabled: (enabled) => invoke('config-sync:set-relay-push-enabled', enabled),
+    setBackend: (backendId) => invoke('config-sync:set-backend', backendId),
+    syncNow: () => invoke('config-sync:sync-now'),
+    resolveGateItems: (input) => invoke('config-sync:resolve-gate-items', input),
+    resolveConflict: (input) => invoke('config-sync:resolve-conflict', input),
+    restoreSnapshot: (snapshotId) => invoke('config-sync:restore-snapshot', snapshotId),
+    resetCloudVault: () => invoke('config-sync:reset-cloud-vault'),
+    onChange: onConfigSyncChanged,
   },
   hosts: {
     status: () => invoke('hosts:status'),
@@ -483,7 +547,9 @@ const api: KettuApi = {
     externalSetDefaultInstance: (instanceId) =>
       invoke('browser:external-set-default-instance', instanceId),
     externalPingInstance: (instanceId) => invoke('browser:external-ping-instance', instanceId),
+    setActiveSession: (active) => send('browser:active-session', active),
     onExternalState: onBrowserExternalState,
+    onExternalNotice: onBrowserExternalNotice,
   },
   signIns: {
     sources: () => invoke('sign-ins:sources'),
@@ -529,6 +595,43 @@ const api: KettuApi = {
     onConnection: (listener) => agents.onConnection(listener),
     restart: () => invoke('agent-host:restart'),
   } as AgentsApi,
+  providers: {
+    list: () => requestHost('providers.list', undefined),
+    get: (providerId) => requestHost('providers.get', { providerId }),
+    presets: (options) => requestHost('providers.presets', options),
+    create: (input) => requestHost('providers.create', input),
+    update: (providerId, patch) => requestHost('providers.update', { providerId, patch }),
+    setKey: (providerId, apiKey) => requestHost('providers.setKey', { providerId, apiKey }),
+    clearKey: (providerId) => requestHost('providers.clearKey', { providerId }),
+    remove: (providerId) => requestHost('providers.remove', { providerId }),
+    test: (input) => requestHost('providers.test', input),
+    refreshBalance: (providerId) => requestHost('providers.refreshBalance', { providerId }),
+    syncModels: (providerId) => requestHost('providers.syncModels', { providerId }),
+    applyModelSync: (input) => requestHost('providers.applyModelSync', input),
+    discover: (input) => requestHost('providers.discover', input),
+    import: (input) => requestHost('providers.import', input),
+    onChanged: (listener) =>
+      agents.onEvent((event) => {
+        if (event.type === 'providers.changed') listener()
+      }),
+  },
+  agentProviders: {
+    listAll: () => requestHost('agentProviders.listAll', undefined),
+    get: (agentId) => requestHost('agentProviders.get', { agentId }),
+    setSelected: (agentId, selections) =>
+      requestHost('agentProviders.setSelected', { agentId, selections }),
+    updateBinding: (agentId, binding) =>
+      requestHost('agentProviders.updateBinding', { agentId, binding }),
+    disconnect: (agentId, providerId) =>
+      requestHost('agentProviders.disconnect', { agentId, providerId }),
+    setDefault: (agentId, choice) => requestHost('agentProviders.setDefault', { agentId, choice }),
+    discover: (agentId) => requestHost('agentProviders.discover', { agentId }),
+    importDiscovered: (input) => requestHost('agentProviders.import', input),
+    onChanged: (listener) =>
+      agents.onEvent((event) => {
+        if (event.type === 'agentProviders.changed') listener(event.agentId)
+      }),
+  },
   terminals: {
     request: (method, params) => terminals.request(method, params),
     notify: (method, params) => terminals.notify(method, params),

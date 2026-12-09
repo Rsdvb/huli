@@ -2,7 +2,7 @@
 // stopped, over one set of rows in three views to switch between.
 
 import type { ReactNode } from 'react'
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef } from 'react'
 import {
   Calendar03Icon,
   InboxIcon,
@@ -18,17 +18,19 @@ import { useEntry } from '@renderer/lib/features'
 import { basename } from '@renderer/lib/format'
 import { hostPath } from '@renderer/lib/host-paths'
 import { useSessionsStore } from '@renderer/stores/sessions'
+import { returnedTo, useViewStore } from '@renderer/stores/view'
 import { FlowRow, FlowTable } from './flow-view'
 import { InboxView } from './inbox-view'
 import { countByState, STATES, type OverviewRow, type OverviewState } from './model'
 import { TimelineRow, TimelineTable } from './timeline-view'
 import {
+  useOverviewBadge,
   useOverviewPrefs,
   useOverviewRows,
+  useOverviewUiStore,
   useTaskViews,
   type GroupBy,
   type OverviewView,
-  type StateFilter,
 } from './use-overview'
 import './overview.css'
 
@@ -54,8 +56,13 @@ export default function OverviewPage() {
   const { t } = useTranslation('overview')
   const loaded = useSessionsStore((s) => s.loaded)
   const rows = useOverviewRows()
+  const badge = useOverviewBadge()
   const [prefs, setPrefs] = useOverviewPrefs()
-  const [filter, setFilter] = useState<StateFilter>('all')
+  const filter = useOverviewUiStore((s) => s.filter)
+  const setFilter = useOverviewUiStore((s) => s.setFilter)
+  const resetSeq = useViewStore((s) => s.sidebarResetSeq.overview)
+  const scroller = useRef<HTMLDivElement>(null)
+  const prevResetSeqRef = useRef(resetSeq)
   useTaskViews(rows)
   const counts = countByState(rows)
   const shown = filter === 'all' ? rows : rows.filter((row) => row.state === filter)
@@ -66,21 +73,51 @@ export default function OverviewPage() {
   const board = view === 'board'
   const table = view !== 'inbox' && !board
   const boardCards = useSessionsStore((s) => board && anyOnBoard(s.byId))
+  const hasContent = rows.length > 0 || badge.waiting > 0
+  const subtitle = board
+    ? t('board.description')
+    : view === 'inbox'
+      ? badge.waiting > 0 && badge.ready > 0
+        ? t('inbox.subBoth', { waiting: badge.waiting, ready: badge.ready })
+        : badge.waiting > 0
+          ? t('inbox.subWaiting', { count: badge.waiting })
+          : badge.ready > 0
+            ? t('inbox.subReady', { count: badge.ready })
+            : t('description', { count: rows.length })
+      : t('description', { count: rows.length })
+
+  // 从其他会话或页面切回概览页时恢复滚动位置。
+  useLayoutEffect(() => {
+    const box = scroller.current
+    if (!box || !loaded) return
+    if (returnedTo({ kind: 'overview' })) {
+      box.scrollTo({ top: useOverviewUiStore.getState().scrollTop })
+    }
+  }, [loaded])
+
+  // 在概览页内再次点击侧边栏「概览」时，重置临时状态筛选并回到顶部。
+  useEffect(() => {
+    if (resetSeq === prevResetSeqRef.current) return
+    prevResetSeqRef.current = resetSeq
+    useOverviewUiStore.getState().resetSessionView()
+    scroller.current?.scrollTo({ top: 0 })
+  }, [resetSeq])
 
   return (
-    <div className="k-scroll">
+    <div
+      ref={scroller}
+      className="k-scroll"
+      onScroll={(event) => {
+        useOverviewUiStore.getState().setScrollTop(event.currentTarget.scrollTop)
+      }}
+    >
       <SettingsStyles />
       <div aria-hidden className="k-drag app-region-drag" />
       <div className="ui-as-page k-ov" data-view={view}>
         <header className="k-ov__head">
           <span>
             <h1 className="ui-as-page-title">{t('title')}</h1>
-            {/* Huli: what is for you, as the sidebar counts it; running rows are not. */}
-            <p className="ui-as-page-sub">
-              {board
-                ? t('board.description')
-                : t('description', { count: counts.ready + counts.you })}
-            </p>
+            <p className="ui-as-page-sub">{subtitle}</p>
           </span>
           <span className="k-ov__tools app-region-no-drag">
             {board && (
@@ -129,7 +166,7 @@ export default function OverviewPage() {
               <EmptyState bare tall title={t('board.none.title')} text={t('board.none.text')} />
             </div>
           )
-        ) : rows.length === 0 ? (
+        ) : !hasContent ? (
           <div className="k-ov-empty">
             <EmptyState bare tall title={t('empty.title')} text={t('empty.text')} />
           </div>

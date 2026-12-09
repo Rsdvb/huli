@@ -301,17 +301,26 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
     sideChat: NO_SILENT_DELETE,
     workflowsAndRoutines: SUPPORTED,
   },
+  zcode: {
+    steering: UPSTREAM_UNAVAILABLE,
+    rewind: UPSTREAM_UNAVAILABLE,
+    fileRewind: UPSTREAM_UNAVAILABLE,
+    fork: UPSTREAM_UNAVAILABLE,
+    imageInput: SUPPORTED,
+    mcp: UPSTREAM_UNAVAILABLE,
+    additionalDirectories: UPSTREAM_UNAVAILABLE,
+    contextBreakdown: UNAVAILABLE,
+    usageHistory: UNAVAILABLE,
+    planLimits: LIMITS_NOT_YET_SUPPORTED,
+    sideChat: NO_SILENT_DELETE,
+    workflowsAndRoutines: SUPPORTED,
+  },
   antigravity: acpProfile(SUPPORTED, {
     steering: SUPPORTED,
     mcp: SUPPORTED,
     contextBreakdown: SUPPORTED,
     usageHistory: SUPPORTED,
-    // Huli: agy 1.5.21 neither forks nor deletes; Kite removes the hidden session's files itself.
-    sideChat: {
-      status: 'partial',
-      gapReason: 'upstream',
-      note: 'agySideCopyWiped',
-    },
+    sideChat: SUPPORTED,
   }),
   'fake-agent': acpProfile(SUPPORTED, {
     fork: SUPPORTED,
@@ -325,7 +334,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
   cursor: acpProfile(SUPPORTED),
   devin: acpProfile(SUPPORTED),
   droid: acpProfile(SUPPORTED),
-  grok: acpProfile(SUPPORTED),
+  grok: acpProfile(SUPPORTED, { usageHistory: SUPPORTED }),
   junie: acpProfile(SUPPORTED, {
     sideChat: {
       status: 'partial',
@@ -341,7 +350,7 @@ export const HARNESS_CAPABILITIES: Readonly<Record<HarnessId, HarnessCapabilityM
 
   // ACP harnesses with verified upstream plan-limits constraints.
   gemini: acpProfile(LIMITS_VENDOR_DISALLOWS),
-  codebuddy: acpProfile(LIMITS_HARNESS_NO_OFFER),
+  codebuddy: acpProfile(LIMITS_HARNESS_NO_OFFER, { contextBreakdown: SUPPORTED }),
   muse: acpProfile(LIMITS_HARNESS_NO_OFFER),
   poolside: acpProfile(LIMITS_HARNESS_NO_OFFER),
   qwen: acpProfile(LIMITS_HARNESS_NO_OFFER),

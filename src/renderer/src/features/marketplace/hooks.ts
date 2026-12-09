@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import {
@@ -14,6 +14,7 @@ import { useHostScope, type HostScope } from '@renderer/stores/host-scope'
 import { busyKey } from '@renderer/stores/marketplace'
 import { count } from '@renderer/lib/format'
 import { listingIdOf } from '@shared/market-community'
+import { missingSettings, pluginState } from '@shared/plugins'
 import { errorMessage } from '@renderer/lib/host'
 import {
   catalogEntry,
@@ -69,6 +70,8 @@ export function useMatchedServer(
  */
 export interface AttentionSummary {
   total: number
+  /** Count of actionable problems shown on the Installed segment badge. */
+  needsAttention: number
   mcpSignIn: number
   mcpError: number
   mcpToolChanges: number
@@ -77,6 +80,8 @@ export interface AttentionSummary {
   skillsUpdates: number
   skillsExternal: number
   pluginsUpdates: number
+  pluginsNeedsSetup: number
+  pluginsError: number
 }
 
 export function useAttentionSummary(): AttentionSummary {
@@ -92,56 +97,86 @@ export function useAttentionSummary(): AttentionSummary {
   const skillUpdates = scope.useMarketplaceStore((s) => s.skillUpdates)
   const plugins = scope.useMarketplaceStore((s) => s.plugins)
 
-  let mcpSignIn = 0
-  let mcpError = 0
-  for (const server of servers) {
-    if (!server.on) continue
-    const check = mcpChecks[server.id]
-    const conn = connections?.[server.id]
-    if (check?.state === 'error') {
-      mcpError++
-    } else if (
-      check?.state === 'needs-sign-in' ||
-      (oauthFlow(server.spec) && conn && conn.state !== 'connected')
-    ) {
-      mcpSignIn++
+  return useMemo(() => {
+    let mcpSignIn = 0
+    let mcpError = 0
+    for (const server of servers) {
+      if (!server.on) continue
+      const check = mcpChecks[server.id]
+      const conn = connections?.[server.id]
+      if (check?.state === 'error') {
+        mcpError++
+      } else if (
+        check?.state === 'needs-sign-in' ||
+        (oauthFlow(server.spec) && conn && conn.state !== 'connected')
+      ) {
+        mcpSignIn++
+      }
     }
-  }
-  const mcpToolChanges = Object.keys(toolChanges).length
-  const mcpDiscovered = (discovery?.servers ?? []).filter(
-    (row) =>
-      row.existing.length === 0 ||
-      (row.differentKeys.length > 0 && row.sources.some((source) => !source.imported)),
-  ).length
-  const mcpDrift = (terminal ?? []).filter((row) => row.on && row.changed > 0).length
-  const skillsUpdates = Object.values(skillUpdates).filter((u) => u.hasUpdate).length
-  const keptSkillNames = new Set(keptSkills.map((s) => s.name))
-  // 对外部 Agent 目录中的技能按路径去重，统计尚未托管的条目数量。
-  const externalPaths = new Set(
-    (skills?.own ?? []).filter((item) => !keptSkillNames.has(item.name)).map((item) => item.path),
-  )
-  const skillsExternal = externalPaths.size
-  const pluginsUpdates = (plugins ?? []).filter((p) => p.held !== null).length
-  const total =
-    mcpSignIn +
-    mcpError +
-    mcpToolChanges +
-    mcpDiscovered +
-    mcpDrift +
-    skillsUpdates +
-    pluginsUpdates
+    const mcpToolChanges = Object.keys(toolChanges).length
+    const mcpDiscovered = (discovery?.servers ?? []).filter(
+      (row) =>
+        row.existing.length === 0 ||
+        (row.differentKeys.length > 0 && row.sources.some((source) => !source.imported)),
+    ).length
+    const mcpDrift = (terminal ?? []).filter((row) => row.on && row.changed > 0).length
+    const skillsUpdates = Object.values(skillUpdates).filter((u) => u.hasUpdate).length
+    const keptSkillNames = new Set(keptSkills.map((s) => s.name))
+    // 对外部 Agent 目录中的技能按路径去重，统计尚未托管的条目数量。
+    const externalPaths = new Set(
+      (skills?.own ?? []).filter((item) => !keptSkillNames.has(item.name)).map((item) => item.path),
+    )
+    const skillsExternal = externalPaths.size
+    const pluginsUpdates = (plugins ?? []).filter((p) => p.held !== null).length
+    const pluginsNeedsSetup = (plugins ?? []).filter(
+      (p) => p.enabled && missingSettings(p).length > 0,
+    ).length
+    const pluginsError = (plugins ?? []).filter((p) => pluginState(p) === 'error').length
+    const needsAttention =
+      mcpSignIn +
+      mcpError +
+      mcpToolChanges +
+      mcpDrift +
+      pluginsNeedsSetup +
+      pluginsUpdates +
+      pluginsError
+    const total =
+      mcpSignIn +
+      mcpError +
+      mcpToolChanges +
+      mcpDiscovered +
+      mcpDrift +
+      skillsUpdates +
+      pluginsUpdates +
+      pluginsNeedsSetup +
+      pluginsError
 
-  return {
-    total,
-    mcpSignIn,
-    mcpError,
-    mcpToolChanges,
-    mcpDiscovered,
-    mcpDrift,
-    skillsUpdates,
-    skillsExternal,
-    pluginsUpdates,
-  }
+    return {
+      total,
+      needsAttention,
+      mcpSignIn,
+      mcpError,
+      mcpToolChanges,
+      mcpDiscovered,
+      mcpDrift,
+      skillsUpdates,
+      skillsExternal,
+      pluginsUpdates,
+      pluginsNeedsSetup,
+      pluginsError,
+    }
+  }, [
+    servers,
+    keptSkills,
+    mcpChecks,
+    connections,
+    toolChanges,
+    discovery,
+    terminal,
+    skills,
+    skillUpdates,
+    plugins,
+  ])
 }
 
 /** Whether Kettu keeps the skill with this id. */

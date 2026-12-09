@@ -9,14 +9,22 @@ import { JUNIE_USAGE_VERSION } from '../vendor-usage/junie'
 
 /**
  * How a hidden session is removed so that none of the agent's history keeps it: `session/delete`,
- * once more after a while as claude-agent-acp needs (DELETE_AGAIN_MS), or `session/close`.
+ * once more after a while as claude-agent-acp needs (DELETE_AGAIN_MS), `session/close`, or
+ * `close-and-clean`（先等待 worker 退出再由外部清理命令删除磁盘记录，如 agy 1.5.19+ 的
+ * `agy conversations clean --yes`）。
  * `close-unprompted` is a close that leaves no trace only for a session never prompted, so such a
  * session may only be opened and read, as the agent menu's options are. Huli: `close-wipe` is a
  * close after which Kite removes what the agent keeps of the session on disk (agent-copies.ts);
  * only a side question prompts such a session, since each one starts a process of the agent's own
  * and background tasks would start one for every reply.
  */
-export type Removal = 'delete' | 'delete-again' | 'close' | 'close-unprompted' | 'close-wipe'
+export type Removal =
+  'delete' | 'delete-again' | 'close' | 'close-unprompted' | 'close-and-clean' | 'close-wipe'
+
+/** agy 引入 `agy conversations clean --yes <id>` 支持静默清理隐藏会话的起始版本。 */
+export const AGY_CLEAN_MIN_VERSION = '1.5.19'
+/** agy 关闭未提问隐藏会话不留历史记录的起始版本。 */
+const AGY_CLOSE_UNPROMPTED_MIN_VERSION = '1.5.9'
 
 // Each agent's removal, as checked against its own history. An agent not listed opens no hidden
 // session, so Kettu leaves nothing in a history nobody checked.
@@ -26,8 +34,9 @@ const REMOVALS: Partial<Record<AgentId, Removal>> = {
   pi: 'delete',
   // Closes the session, then drops it from its session index and deletes its folder.
   junie: 'delete',
-  // agy lists a prompted session after its close, and one only opened not at all (1.5.9).
-  antigravity: 'close-unprompted',
+  // agy 1.5.19+ 在 close 退出 worker 后调用 `agy conversations clean --yes <id>` 静默清理；
+  // 1.5.9–1.5.18 在运行时自动降级为 `close-unprompted`（仅允许打开未提问会话）。
+  antigravity: 'close-and-clean',
   // The fake agent removes a session as claude-agent-acp 0.94 did, which its tests keep.
   'fake-agent': 'delete-again',
 }
@@ -63,6 +72,18 @@ export function asksSideInHidden(harness: HarnessId): boolean {
   return promptsHidden(knownRemoval(harness), 'side')
 }
 
+/**
+ * 判断该 harness 在已知版本下是否支持可无痕删除的隐藏会话；
+ * 当 version 为 null 时按静态最高能力判定（运行时再以 initialize 能力为准）。
+ */
+export function removesHiddenSessionsForVersion(
+  harness: HarnessId,
+  version: string | null,
+): boolean {
+  if (version === null) return removesHiddenSessions(harness)
+  return promptsHidden(hiddenRemoval(harness, { closeSession: true, deleteSession: true }, version))
+}
+
 // The removals checked on one version alone, as the agent names it in `initialize`.
 const REMOVAL_VERSIONS: Partial<Record<AgentId, string>> = {
   junie: JUNIE_USAGE_VERSION,
@@ -70,7 +91,7 @@ const REMOVAL_VERSIONS: Partial<Record<AgentId, string>> = {
 
 // The removals checked on a version that later ones keep.
 const REMOVALS_SINCE: Partial<Record<AgentId, string>> = {
-  antigravity: '1.5.9',
+  antigravity: AGY_CLOSE_UNPROMPTED_MIN_VERSION,
 }
 
 /**
@@ -94,8 +115,20 @@ export function hiddenRemoval(
   const removal =
     later && version !== null && compareVersions(version, later.since) >= 0 ? later.removal : base
   const { closeSession, deleteSession } = capabilities
-  const closes = removal === 'close' || removal === 'close-unprompted' || removal === 'close-wipe'
-  return (closes ? closeSession : deleteSession) ? removal : null
+  const closes =
+    removal === 'close' ||
+    removal === 'close-unprompted' ||
+    removal === 'close-and-clean' ||
+    removal === 'close-wipe'
+  if (!(closes ? closeSession : deleteSession)) return null
+  if (
+    agentId === 'antigravity' &&
+    removal === 'close-and-clean' &&
+    (version === null || compareVersions(version, AGY_CLEAN_MIN_VERSION) < 0)
+  ) {
+    return 'close-unprompted'
+  }
+  return removal
 }
 
 /**

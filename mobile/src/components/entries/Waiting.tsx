@@ -91,6 +91,7 @@ export function waitsForUser(entry: ThreadEntry, now = Date.now()): boolean {
     case 'remote_delegation':
     case 'ssh_access':
     case 'ssh_exec':
+    case 'decision':
       return computerOnlyWaits(entry, now)
     default:
       return false

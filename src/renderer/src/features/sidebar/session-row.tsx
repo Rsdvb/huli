@@ -22,9 +22,9 @@ import type { SessionSummary } from '@shared/agent-host'
 import { botSessionTitle } from '@shared/bots'
 import { subagentRunning } from '@shared/session-groups'
 import { pinSession } from '@renderer/app/actions'
-import { emitAppEvent } from '@renderer/app/events'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
+import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import {
   ContextMenu,
   ContextMenuContent,
@@ -41,13 +41,7 @@ import { backTime } from '@renderer/lib/format'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { isMac, isMod } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import {
-  awayHosts,
-  isAway,
-  sidebarHosts,
-  useLocalHostLabel,
-  useOtherHost,
-} from '@renderer/stores/hosts'
+import { awayHosts, isAway, sidebarHosts, useOtherHost } from '@renderer/stores/hosts'
 import { sessionDirectoryTag } from '@renderer/stores/project-repos'
 import { findProjectForSession, useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -71,13 +65,16 @@ import {
 } from '@renderer/features/split/session-drag-model'
 import { allPanes, paneWithSession } from '@renderer/features/split/layout'
 import { useBotsStore } from '@renderer/stores/bots'
-import { openBot, openSession, useViewStore } from '@renderer/stores/view'
+import { openSession, useViewStore } from '@renderer/stores/view'
 import { firstWaiting } from '@renderer/features/session/waiting-card'
+import { shownBotChatSessionId } from './activity-sessions'
+import { RemoteHostPill } from './host-pill'
+import { resolveRemoteHostPill } from './host-pill-model'
 import { RenameHints } from './rename-hints'
 import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
 import { badgeInUse } from './row-badges'
-import { hasSessionIndicator, rowStatus } from './row-status'
+import { hasSessionIndicator, rowStatus, type RowStatus } from './row-status'
 import { cacheGone, useGoneLabel, useSessionCache } from './session-cache'
 import { SessionCard } from './session-card'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
@@ -134,8 +131,12 @@ interface SessionRowProps {
   tabStopId: string | null
   /** The row ends with its host's name, as in a list across the hosts. */
   showHost?: boolean
-  /** Secondary context line under the title (such as project and host in the Activity view). */
+  /** 标题下方的次要上下文行（如活动视图中的项目、Bot 来源与主机信息）。 */
   context?: string
+  /** 次要上下文行前置的小图标或 12px 迷你 Bot 头像。 */
+  contextIcon?: ReactNode
+  /** 活动视图中用于覆盖默认行尾状态（如 bot_work 内部审批展示为运行中）。 */
+  statusOverride?: RowStatus
   /** Optional sibling controls rendered below the row button inside the list item (never nested inside the button). */
   footer?: ReactNode
   /** Optional hook run after opening a session from this row or one of its nested sub-sessions. */
@@ -160,6 +161,8 @@ const sameRow = (a: SessionRowProps, b: SessionRowProps): boolean =>
   a.node === b.node &&
   a.showHost === b.showHost &&
   a.context === b.context &&
+  a.contextIcon === b.contextIcon &&
+  a.statusOverride === b.statusOverride &&
   a.footer === b.footer &&
   a.onOpen === b.onOpen &&
   a.indent === b.indent &&
@@ -173,6 +176,8 @@ export const SessionRow = memo(function SessionRow({
   tabStopId,
   showHost = false,
   context,
+  contextIcon,
+  statusOverride,
   footer,
   onOpen,
   indent = false,
@@ -185,19 +190,32 @@ export const SessionRow = memo(function SessionRow({
   const otherHost = useOtherHost(hostId)
   // What an offline host's session last said is not known to hold, so it shows no state.
   const away = isAway(otherHost?.connection ?? null)
-  const localHostName = useLocalHostLabel(t('hosts.thisComputer'))
-  const hostName = hostId === null ? localHostName : (otherHost?.name ?? '')
+  // 多机视图采用方案 A：本机免标零噪音，仅远端会话行尾展示 OS 图标轻胶囊。
+  const remoteHostPill = resolveRemoteHostPill({
+    showHost,
+    hostId,
+    remoteHost: otherHost,
+    away,
+  })
   // A sub-agent has no row, so its parent's stands for it while it shows. Selecting a boolean
   // directly avoids re-rendering every sidebar row whenever the active session changes.
-  const current = useViewStore((s) => {
+  const botMainId = summary.origin === 'bot_main' ? (summary.bot?.botId ?? null) : null
+  const viewingBot = useViewStore((s) => {
     if (s.settings.open) return false
-    if (summary.origin === 'bot_main' && summary.bot?.botId) {
-      return s.main.kind === 'bot' && s.main.botId === summary.bot.botId
-    }
-    if (s.main.kind !== 'session') return false
+    if (botMainId) return s.main.kind === 'bot' && s.main.botId === botMainId
+    return false
+  })
+  const shownBotSession = useBotsStore((s) =>
+    viewingBot && botMainId ? shownBotChatSessionId(s.byId[botMainId], s.chatShown) : null,
+  )
+  const currentSession = useViewStore((s) => {
+    if (s.settings.open || botMainId || s.main.kind !== 'session') return false
     const shownId = s.main.sessionId
     return shownId === summary.id || node.subagents.some((agent) => agent.id === shownId)
   })
+  const current = botMainId
+    ? viewingBot && (shownBotSession === null || shownBotSession === summary.id)
+    : currentSession
   // The rows of the other panes in view take the current row's fill as well.
   const inSplit = useViewStore(
     (s) =>
@@ -294,7 +312,17 @@ export const SessionRow = memo(function SessionRow({
   const gone = useGoneLabel(cache)
   const expiring = cache?.state === 'ending' ? cache.cache : null
   // Collapsed, a parent speaks for its sub-sessions: their count and the loudest status.
-  const status = rowStatus(node, hasChildren && !expanded)
+  const computedStatus = rowStatus(node, hasChildren && !expanded)
+  const status =
+    statusOverride && (!hasChildren || !expanded)
+      ? statusOverride
+      : summary.origin === 'bot_work' && statusOverride && statusOverride.waiting === 0
+        ? {
+            ...computedStatus,
+            waiting: 0,
+            running: computedStatus.running || computedStatus.waiting > 0,
+          }
+        : computedStatus
   // What waits gets a button of its own in the row's tools, over the status slot.
   const waiting = !away && status.waiting > 0
   // Huli: 一键允许 (quick-allow.tsx) for what waits here or, on a parent, in its sub-sessions.
@@ -338,7 +366,7 @@ export const SessionRow = memo(function SessionRow({
   const hasEndContent =
     Boolean(summary.snooze) ||
     Boolean(dirTag) ||
-    Boolean(showHost && hostName) ||
+    Boolean(remoteHostPill) ||
     (!away && hasSessionIndicator(status, expiring))
 
   // Mod-click and Shift-click pick rows for a menu that acts on all of them; a plain click opens
@@ -366,7 +394,10 @@ export const SessionRow = memo(function SessionRow({
     return false
   }
 
-  const caret = hasChildren && (
+  // 活动视图顶层行无项目文件夹缩进（paddingLeft 仅 6px），左伸的折角箭头会被侧栏滚动盒裁切，
+  // 因此在活动视图中将子会话折叠入口改为标题右侧的轻折叠标（N ⌄ / N ›），保持左侧图标槽垂直对齐。
+  const inlineChildToggle = Boolean(context) && hasChildren
+  const caret = hasChildren && !inlineChildToggle && (
     <span
       role="button"
       tabIndex={-1}
@@ -382,7 +413,13 @@ export const SessionRow = memo(function SessionRow({
   )
   const mark = owner ? (
     <span className="ui-as-chat-row__logo relative">
-      <BotAvatar avatar={owner.avatar} name={owner.name} botId={owner.id} size={14} />
+      <BotAvatar
+        avatar={owner.avatar}
+        name={owner.name}
+        botId={owner.id}
+        size={14}
+        surface="sidebar"
+      />
     </span>
   ) : (
     <span className="ui-as-chat-row__logo relative">
@@ -444,13 +481,30 @@ export const SessionRow = memo(function SessionRow({
           <Glyph icon={NotificationOff03Icon} size={12} />
         </span>
       )}
-      {hasChildren && !expanded && (
+      {inlineChildToggle ? (
         <span
-          aria-label={t('row.subSessions', { count: children.length })}
-          className="shrink-0 text-[12px] font-normal text-(--faint) tabular-nums"
+          role="button"
+          tabIndex={-1}
+          aria-label={expanded ? t('row.collapse') : t('row.expand')}
+          onClick={(event) => {
+            event.stopPropagation()
+            setExpanded(!expanded)
+          }}
+          className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-[11.5px] font-normal text-(--faint) tabular-nums hover:bg-(--hover) hover:text-(--ink)"
         >
-          {children.length}
+          <span>{children.length}</span>
+          <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={11} />
         </span>
+      ) : (
+        hasChildren &&
+        !expanded && (
+          <span
+            aria-label={t('row.subSessions', { count: children.length })}
+            className="shrink-0 text-[12px] font-normal text-(--faint) tabular-nums"
+          >
+            {children.length}
+          </span>
+        )
       )}
       {gone && <span className="sr-only">{gone}</span>}
       {hasSubagentBadge && (
@@ -485,12 +539,15 @@ export const SessionRow = memo(function SessionRow({
             <span className="truncate">{dirTag.label}</span>
           </span>
         )}
-        {showHost && hostName && (
-          <span className="max-w-24 truncate text-[12px] font-normal text-(--faint)">
-            {hostName}
-          </span>
+        {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
+        {!away && (
+          <SessionIndicator
+            status={status}
+            expiring={expiring}
+            collapseEmpty={Boolean(remoteHostPill) || Boolean(dirTag)}
+            waitingApart={waiting}
+          />
         )}
-        {!away && <SessionIndicator status={status} expiring={expiring} waitingApart={waiting} />}
       </RowEnd>
     </RowBody>
   )
@@ -545,19 +602,16 @@ export const SessionRow = memo(function SessionRow({
         setMoreOpen(false)
         setCardOpen(false)
         if (summary.origin === 'bot_main' && summary.bot?.botId) {
-          openBot(summary.bot.botId)
-          const waitingId = firstWaiting(summary.id)
-          if (waitingId) {
-            requestAnimationFrame(() =>
-              emitAppEvent({ kind: 'reveal-entry', sessionId: summary.id, entryId: waitingId }),
-            )
-          }
+          openBotChat(summary.bot.botId, summary.id, firstWaiting(summary.id) ?? null)
         } else {
           openSession(summary.id, summary.projectPath)
         }
         onOpen?.(summary)
       }}
-      onDoubleClick={(event) => fromRow(event) && rename.start()}
+      onDoubleClick={(event) => {
+        if (summary.origin === 'bot_work' || summary.origin === 'bot_main') return
+        if (fromRow(event)) rename.start()
+      }}
       onKeyDown={(event) => {
         if (!fromRow(event)) return
         if (event.key === 'Escape') {
@@ -572,6 +626,7 @@ export const SessionRow = memo(function SessionRow({
           return
         }
         if (event.key === 'F2') {
+          if (summary.origin === 'bot_work' || summary.origin === 'bot_main') return
           event.preventDefault()
           rename.start()
           return
@@ -606,10 +661,22 @@ export const SessionRow = memo(function SessionRow({
             {rowBody}
           </span>
           <span
-            className="kettu-activity-row__context truncate pl-6 text-[11.5px] leading-4 text-(--faint)"
+            className={cn(
+              'kettu-activity-row__context pl-6 text-[11.5px] leading-4 text-(--faint)',
+              contextIcon ? 'kettu-activity-row__context--rich' : 'truncate',
+            )}
             title={context}
           >
-            {context}
+            {contextIcon ? (
+              <>
+                <span className="kettu-activity-row__context-icon" aria-hidden>
+                  {contextIcon}
+                </span>
+                <span className="truncate">{context}</span>
+              </>
+            ) : (
+              context
+            )}
           </span>
         </span>
       ) : (
@@ -637,6 +704,11 @@ export const SessionRow = memo(function SessionRow({
     ) : null
 
   const pinned = !!summary.pinnedAt
+  const canPin =
+    summary.parentId === null &&
+    summary.origin !== 'subagent' &&
+    summary.origin !== 'bot_work' &&
+    summary.origin !== 'bot_main'
   return (
     <motion.li
       className="flex flex-col"
@@ -788,7 +860,7 @@ export const SessionRow = memo(function SessionRow({
                   does a parent's 全部允许 for its sub-sessions. */}
               {waiting ? (
                 <WaitingMark rootId={summary.id} count={status.waiting} />
-              ) : allowing && allowRoom === 'all' ? null : (
+              ) : (allowing && allowRoom === 'all') || !canPin ? null : (
                 <button
                   type="button"
                   // One stop per row for the keyboard: pinning is also in the More menu.

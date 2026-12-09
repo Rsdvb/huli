@@ -35,6 +35,7 @@ import {
   addEntry,
   commandDescription,
   firstUserMessage,
+  isPreambleSummaryTitle,
   lastEntry,
   mergeConfig,
   messageEntryId,
@@ -50,7 +51,7 @@ import {
   type MapperOutput,
   type SubagentState,
 } from '../../session-updates'
-import { CARRIED_DATA_LIMIT, cachedInInput } from '../mapper'
+import { CARRIED_DATA_LIMIT, cachedInInput, normalizeUsageCost } from '../mapper'
 import type { V2TerminalTracker } from './terminals'
 
 class Output implements MapperOutput {
@@ -740,10 +741,14 @@ const CONFIG_CATEGORIES: ReadonlySet<string> = new Set([
 ])
 
 function mapV2ConfigOption(option: acp.SessionConfigOption): ConfigOption | null {
-  const category =
+  // ACP 上下文窗口选项归入 `model_config`，与模型和思考强度保持同一层级管理。
+  const category: ConfigOption['category'] =
     option.category && CONFIG_CATEGORIES.has(option.category)
       ? (option.category as ConfigOption['category'])
-      : 'other'
+      : option.category === 'context_window' ||
+          (option.configId === 'context_window' && acp.SessionConfigOption.isSelect(option))
+        ? 'model_config'
+        : 'other'
   const base = {
     id: option.configId,
     name: option.name,
@@ -1121,10 +1126,12 @@ export function mapV2SessionUpdate(
       updatedAt: parseTime(update.updatedAt, ctx.now),
     }
     const title = typeof update.title === 'string' ? titleWithoutAhead(update.title) : update.title
+    const firstMessage = firstUserMessage(ctx.thread)
     if (
       title !== undefined &&
       title !== '' &&
-      (title === null || !repeatsFirstMessage(title, firstUserMessage(ctx.thread)))
+      (title === null ||
+        (!repeatsFirstMessage(title, firstMessage) && !isPreambleSummaryTitle(title, firstMessage)))
     ) {
       changes.title = title
       out.effects.push({ kind: 'title', title })
@@ -1142,13 +1149,8 @@ export function mapV2SessionUpdate(
       : request
         ? { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null }
         : previous?.cache
-    // In v2, `cost` has three-state patch semantics: omitted leaves previous cost unchanged.
-    const cost =
-      update.cost === undefined
-        ? (previous?.cost ?? null)
-        : update.cost === null
-          ? null
-          : { amount: update.cost.amount, currency: update.cost.currency }
+    // ACP v2 中 `cost` 具备三态语义：省略沿用旧值、null 显式清空、无效空货币码忽略并保留旧值。
+    const cost = normalizeUsageCost(update.cost, previous?.cost)
     out.patches.push({
       op: 'session.update',
       changes: {

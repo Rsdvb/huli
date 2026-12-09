@@ -48,6 +48,8 @@ import { isRelayHostId } from '@shared/remote/relay'
 import { parseOwnRelayInput } from './own-relay'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RemoteStatus } from '@shared/remote/status'
+import type { HostInboxStatus } from '@shared/remote/inbox'
+import type { UserForwardsStatus } from '@shared/remote/user-forwards'
 import {
   BROWSER_FIND_TEXT_MAX_CHARS,
   isBrowserDevToolsMode,
@@ -116,6 +118,7 @@ import { grantedPath, type MediaGrants } from './media'
 import { copyImage, onHostText, revealMedia, saveMediaAs } from './media-actions'
 import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
+import { registerConfigSyncIpc, type ConfigSyncIpcHost } from './sync/ipc'
 import { notifyTest, previewNotificationSound } from './notifications'
 import { openLocalFile } from './open-file'
 import type { QuitFlow } from './quit'
@@ -192,6 +195,18 @@ export interface IpcDeps {
   /** Huli: the ports of other hosts forwarded to this computer. */
   portForwards: PortForwards
   remoteStatus(): RemoteStatus
+  /** 查询本机受控回环端口转发活跃状态。 */
+  userForwardsStatus(): UserForwardsStatus
+  /** 断开本机全部活跃的受控回环端口转发隧道。 */
+  disconnectAllUserForwards(): UserForwardsStatus
+  /** 查询本机流式文件收件箱状态与可用磁盘空间。 */
+  inboxStatus(): Promise<HostInboxStatus>
+  /** 打开系统目录选择对话框修改本机文件收件箱目录。 */
+  chooseInboxDir(window: BrowserWindow | null): Promise<HostInboxStatus | null>
+  /** 在系统文件管理器中打开当前本机文件收件箱目录。 */
+  openInboxDir(): Promise<void>
+  /** 配置 E2EE 云同步主进程编排服务。 */
+  configSync: ConfigSyncIpcHost
   /** Settings › Hosts; it reads the computer's model the first time, then says it changed. */
   hostsStatus(): HostsStatus
   /** The computer's model, read once per run. */
@@ -696,6 +711,12 @@ export function registerIpcHandlers({
   hostMedia,
   portForwards,
   remoteStatus,
+  userForwardsStatus,
+  disconnectAllUserForwards,
+  inboxStatus,
+  chooseInboxDir,
+  openInboxDir,
+  configSync,
   hostsStatus,
   computerModel,
   updater,
@@ -1300,6 +1321,12 @@ export function registerIpcHandlers({
     if (!parsed) throw new Error('"remote:use-own-relay" takes an address, a key and a pin')
     return remoteHost.useOwnRelay(parsed)
   })
+  handle('remote:user-forwards-status', 0, () => userForwardsStatus())
+  handle('remote:user-forwards-disconnect-all', 0, () => disconnectAllUserForwards())
+  handle('remote:inbox-status', 0, () => inboxStatus())
+  handle('remote:inbox-choose-dir', 0, ({ window }) => chooseInboxDir(window))
+  handle('remote:inbox-open-dir', 0, () => openInboxDir())
+  registerConfigSyncIpc(handle, configSync)
 
   handle('hosts:status', 0, () => hostsStatus())
   // Each pairing belongs to the page that pasted its link or typed the SSH address, which alone
@@ -1359,17 +1386,16 @@ export function registerIpcHandlers({
       : await dialog.showOpenDialog(options)
     return result.canceled ? null : parseIdentityFile(result.filePaths[0])
   })
-  // With Kettu's services off there is no relay to list the account's hosts. The account
-  // service's clients tell why one the relay does not list cannot be connected.
+  // 同时支持官方中继（需开启云服务并登录）与自建中继（本地模式或未登录也可免账号发现）。
   handle('hosts:discover', 0, async (): Promise<DiscoveredHosts> => {
-    if (!settings.get().cloud.enabled) return { state: 'signed_out' }
+    const cloudEnabled = settings.get().cloud.enabled
+    const status = cloudEnabled ? account.status() : null
     const [discovered, clients] = await Promise.all([
       remoteHost.discover(),
-      account.clients().catch(() => null),
+      cloudEnabled && status?.state === 'signed-in' ? account.clients().catch(() => null) : null,
     ])
-    const status = account.status()
-    if (clients && status.state === 'signed-in') void account.syncClientName()
-    if (discovered.state !== 'ok' || !clients || status.state !== 'signed-in') return discovered
+    if (clients && status?.state === 'signed-in') void account.syncClientName()
+    if (discovered.state !== 'ok' || !clients || status?.state !== 'signed-in') return discovered
     const computers = accountComputers({
       listed: discovered.hosts,
       // Folded hosts too: one of this account that turned this computer away is still added.
@@ -1611,7 +1637,7 @@ export function registerIpcHandlers({
   handle('browser:external-share-tab', 2, (_, id, targetId) => {
     const page = sessionId(id)
     if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
-    return externalBrowser.shareTab(page, externalTargetId(targetId))
+    return externalBrowser.shareTab(page, externalTargetId(targetId), { makeActive: true })
   })
   handle('browser:external-revoke-tab', 2, (_, id, targetId) => {
     const page = sessionId(id)
@@ -1671,6 +1697,35 @@ export function registerIpcHandlers({
     }
     browserViews.setSessions(ids as string[])
     portForwards.keepSessions(ids as string[])
+  })
+
+  on('browser:active-session', (_event, active) => {
+    if (active === null) {
+      externalBrowser.setActiveSession(null)
+      return
+    }
+    if (typeof active !== 'object' || Array.isArray(active)) {
+      log.warn('Rejected "browser:active-session" with malformed payload')
+      return
+    }
+    const rec = active as Record<string, unknown>
+    if (
+      typeof rec.sessionId !== 'string' ||
+      rec.sessionId.length === 0 ||
+      rec.sessionId.length > SESSION_ID_MAX_CHARS ||
+      (rec.title !== null && typeof rec.title !== 'string') ||
+      (rec.agentName !== null && typeof rec.agentName !== 'string') ||
+      typeof rec.readOnly !== 'boolean'
+    ) {
+      log.warn('Rejected "browser:active-session" with invalid fields')
+      return
+    }
+    externalBrowser.setActiveSession({
+      sessionId: rec.sessionId,
+      title: rec.title === null ? null : rec.title.slice(0, 200),
+      agentName: rec.agentName === null ? null : rec.agentName.slice(0, 100),
+      readOnly: rec.readOnly,
+    })
   })
 
   on('diagnostics:actions', (event, actions) => {

@@ -31,6 +31,8 @@ import { DEFAULT_SETTINGS } from '@shared/settings'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { loadOlder, loadThrough, useThreadsStore } from '@renderer/stores/threads'
+import { useViewStore } from '@renderer/stores/view'
+import { allPanes } from '@renderer/features/split/layout'
 import { Entry } from './entries/entry'
 import { ReplyFooter } from './entries/message-actions'
 import { RunGroup } from './entries/run-group'
@@ -76,11 +78,12 @@ import {
   type TurnStepChild,
 } from './thread-items'
 import {
+  advanceGapForViewport,
   computeIdleWindow,
-  DESKTOP_WINDOW_CONFIG,
+  computeInitialShownFrom,
   expandWindowForScroll,
   findVisibleIndexRange,
-  WEB_WINDOW_CONFIG,
+  windowConfigForPanes,
 } from './thread-window'
 
 // A thread renders near its viewport, so opening one costs its first screen however long it is.
@@ -92,6 +95,7 @@ import {
 // measured height so DOM and heap usage stay bounded without shifting scroll position. Huli: once
 // it rests at its end, all but the newest go again (TrimAtEnd).
 const FIRST_ITEMS = 12
+const MAX_INITIAL_ITEMS = 32
 const MORE_ITEMS = 16
 /** Rendered items past which a thread resting at its end lets the older ones go. */
 const KEEP_ITEMS = 3 * FIRST_ITEMS
@@ -167,11 +171,7 @@ function sameItem(a: Item, b: Item): boolean {
     }
     case 'turn_steps': {
       const o = b as Extract<Item, { type: 'turn_steps' }>
-      return (
-        a.endId === o.endId &&
-        sameStringArray(a.ids, o.ids) &&
-        sameTurnStepChildren(a.items, o.items)
-      )
+      return sameStringArray(a.ids, o.ids) && sameTurnStepChildren(a.items, o.items)
     }
     case 'group': {
       const o = b as Extract<Item, { type: 'group' }>
@@ -314,7 +314,6 @@ const ThreadItem = memo(function ThreadItem({
           itemKey={item.key}
           entryIds={item.ids}
           childrenItems={item.items}
-          endId={item.endId}
           projectPath={projectPath}
           agentName={agentName}
         />
@@ -395,12 +394,11 @@ function useShownFrom(
   items: readonly Item[],
   order: readonly string[],
   first: number,
+  defaultStart: number,
 ): { shownFrom: number; showFrom: (index: number) => void } {
   const positions = useMemo(() => new Map(order.map((id, i) => [id, i])), [order])
-  const [from, setFrom] = useState(() =>
-    entryFrom(items, Math.min(first, items.length - FIRST_ITEMS)),
-  )
-  let shownFrom = Math.max(0, items.length - FIRST_ITEMS)
+  const [from, setFrom] = useState(() => entryFrom(items, Math.min(first, defaultStart)))
+  let shownFrom = defaultStart
   const start = from === null ? undefined : positions.get(from)
   if (start !== undefined) {
     shownFrom = items.findIndex((item) => {
@@ -613,9 +611,13 @@ const isSent = (item: Item): boolean =>
 
 const isText = (item: Item): boolean => item.type === 'entry' && item.char === 'a'
 
-/** A folded line of work: a run, a group of lookups, an answered request or hidden steps. */
+/**
+ * A folded line of work: a run, a finished turn's folded work, a group of lookups, an answered
+ * request or hidden steps.
+ */
 const isRow = (item: Item): boolean =>
   item.type === 'run' ||
+  item.type === 'turn_steps' ||
   item.type === 'group' ||
   item.type === 'hidden' ||
   (item.type === 'entry' && item.char === 'r')
@@ -704,10 +706,22 @@ export const Thread = memo(function Thread({
   const detachedRef = useRef(returning !== null)
   const userScrolledRef = useRef(false)
   const returnAt = useMemo(() => (returnTo ? itemOf(items, returnTo) : -1), [items, returnTo])
+  const defaultBottomStart = useMemo(() => {
+    const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
+    const viewportHeight = typeof window !== 'undefined' ? window.innerHeight : 900
+    return computeInitialShownFrom(
+      items,
+      (item) => estimateOf(item, byId),
+      viewportHeight,
+      FIRST_ITEMS,
+      MAX_INITIAL_ITEMS,
+    )
+  }, [items, sessionId])
   const { shownFrom, showFrom } = useShownFrom(
     items,
     order,
     returnTo && returnAt >= 0 ? returnStart(items, returnTo, returnAt) : items.length,
+    defaultBottomStart,
   )
   const revealing = useRef<{ key: string; resolve: (itemKey?: string) => void } | null>(null)
   const [revealTick, setRevealTick] = useState(0)
@@ -764,19 +778,21 @@ export const Thread = memo(function Thread({
   const gapEnd = gap ? items.findIndex((item) => item.key === gap.end) : -1
   const gapOpen = gapStart >= 0 && gapStart < gapEnd
   const gapOpenRef = useRef(false)
+  const gapBoundsRef = useRef<{
+    gap: { start: string; end: string } | null
+    start: number
+    end: number
+  }>({ gap: null, start: -1, end: -1 })
   const returnToRef = useRef(returnTo)
   const followBottomRef = useRef(followBottom)
   useLayoutEffect(() => {
     gapOpenRef.current = gapOpen
+    gapBoundsRef.current = { gap, start: gapStart, end: gapEnd }
     returnToRef.current = returnTo
     followBottomRef.current = followBottom
-  }, [gapOpen, returnTo, followBottom])
-  useEffect(() => {
-    if (!gap || !gapOpen || !returnPositioned) return
-    const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
-    const next = windowEnd(items, gapStart, gapEnd, byId)
-    startTransition(() => setGap(next < gapEnd ? { start: items[next]!.key, end: gap.end } : null))
-  }, [sessionId, gap, gapOpen, gapStart, gapEnd, items, returnPositioned])
+  }, [gap, gapOpen, gapStart, gapEnd, returnTo, followBottom])
+  // 不再在后台无条件连续展开整个离屏 gap：仅当用户滚动接近 gap 时按需展开，
+  // 避免切回长会话或大纲跳转后在视口外一口气挂载数百条消息导致 CPU 暴涨。
   const jumps = useMemo<ThreadJumps>(
     () => ({
       reveal: (key) =>
@@ -830,7 +846,8 @@ export const Thread = memo(function Thread({
   const returnShown = returnTo !== null && returnAt >= shownFrom
   const returnLost = returnTo !== null && returnAt < 0 && !needsPages
   const returnPending = returnTo !== null
-  const isGapSettling = useCallback(() => gapOpenRef.current, [])
+  // gap 已改为按滚动按需展开，不再拖延锚定守卫的静默释放。
+  const isGapSettling = useCallback(() => false, [])
   const markReturnPositioned = useCallback(() => setReturnPositioned(true), [])
   const finishReturn = useCallback(() => {
     returnToRef.current = null
@@ -849,7 +866,9 @@ export const Thread = memo(function Thread({
   const content = useRef<HTMLDivElement | null>(null)
   const selected = useSelectedText(viewport)
   useSidewaysWheel(viewport)
-  const windowConfig = isWebClient() ? WEB_WINDOW_CONFIG : DESKTOP_WINDOW_CONFIG
+  // 仅订阅分屏总数（标量），分屏拖拽或焦点切换不会触发重渲染；多屏时自动收紧离屏挂载阈值。
+  const paneCount = useViewStore((s) => allPanes(s.layout).length)
+  const windowConfig = windowConfigForPanes(paneCount, isWebClient())
   const keyToIndex = useMemo(() => {
     const map = new Map<string, number>()
     for (let i = shownFrom; i < items.length; i++) map.set(items[i]!.key, i)
@@ -872,22 +891,40 @@ export const Thread = memo(function Thread({
   const idleHandle = useRef<number | null>(null)
 
   const measureBeforeEvict = useCallback(
-    (column: HTMLElement, keepStart: number, keepEnd: number) => {
+    (
+      column: HTMLElement,
+      keepStart: number,
+      keepEnd: number,
+      previousWindow: { start: number; end: number } | null,
+    ) => {
       const tailFrom = items.length - windowConfig.pinTail
       const toMeasure = new Set<string>()
-      for (let i = shownFrom; i < tailFrom; i++) {
+      // 若之前已处于虚拟化状态，仅测量刚离开旧窗口边界的项，避免全表扫描与离屏重排。
+      const scanStart = previousWindow ? Math.max(shownFrom, previousWindow.start) : shownFrom
+      const scanEnd = previousWindow ? Math.min(tailFrom, previousWindow.end + 1) : tailFrom
+      const { start: gStart, end: gEnd } = gapBoundsRef.current
+      for (let i = scanStart; i < scanEnd; i++) {
         if (i >= keepStart && i <= keepEnd) continue
+        if (gStart >= 0 && i >= gStart && i < gEnd) continue
         const key = items[i]!.key
         if (key === pinnedKey) continue
+        // 首次建窗时跳过尚未被访问过且已有缓存高度的项，减少强制布局数量。
+        if (!previousWindow && measuredHeights.current.has(key)) continue
         toMeasure.add(key)
       }
       if (toMeasure.size === 0) return
-      for (let child = column.firstElementChild; child; child = child.nextElementSibling) {
+      let remaining = toMeasure.size
+      for (
+        let child = column.firstElementChild;
+        child && remaining > 0;
+        child = child.nextElementSibling
+      ) {
         if (!(child instanceof HTMLElement) || child.childElementCount === 0) continue
         const key = child.dataset.messageId
         if (!key || !toMeasure.has(key)) continue
         const height = child.offsetHeight
         if (height > 0) measuredHeights.current.set(key, height)
+        remaining--
       }
     },
     [items, shownFrom, pinnedKey, windowConfig.pinTail],
@@ -901,7 +938,7 @@ export const Thread = memo(function Thread({
       if (windowStateRef.current !== null) setWindowState(null)
       return
     }
-    if (selected || returnPending || held || gapOpen || revealing.current !== null) return
+    if (selected || returnPending || held || revealing.current !== null) return
     const view = viewport.current
     const column = content.current
     if (!view || !column || view.clientHeight <= 0) return
@@ -925,7 +962,20 @@ export const Thread = memo(function Thread({
       return
     }
 
-    measureBeforeEvict(column, next.start, next.end)
+    // 当 gap 仍打开且滚动已离开旧区域时，交由双向虚拟化窗口接管占位，释放离屏项。
+    if (gapOpenRef.current) {
+      const mountedAboveGap = Math.max(0, gapBoundsRef.current.start - shownFrom)
+      if (mountedAboveGap <= windowConfig.windowThreshold) return
+      measureBeforeEvict(column, next.start, next.end, windowStateRef.current)
+      const heights = new Map(measuredHeights.current)
+      startTransition(() => {
+        setGap(null)
+        setWindowState({ start: next.start, end: next.end, heights })
+      })
+      return
+    }
+
+    measureBeforeEvict(column, next.start, next.end, windowStateRef.current)
     const heights = new Map(measuredHeights.current)
     startTransition(() => setWindowState({ start: next.start, end: next.end, heights }))
   }, [
@@ -934,7 +984,6 @@ export const Thread = memo(function Thread({
     selected,
     returnPending,
     held,
-    gapOpen,
     keyToIndex,
     windowConfig,
     measureBeforeEvict,
@@ -962,15 +1011,51 @@ export const Thread = memo(function Thread({
 
   const syncWindowActive = useCallback(() => {
     windowFrame.current = 0
+    const view = viewport.current
+    const column = content.current
+    if (!view || !column || view.clientHeight <= 0) return
+
+    // 滚动靠近或跨入离屏占位区间（gap）时按视口按需展开，不再无条件后台全量挂载。
+    if (gapOpenRef.current && returnPositioned && !held && revealing.current === null) {
+      const { gap: curGap, start: gStart, end: gEnd } = gapBoundsRef.current
+      if (curGap && gStart >= 0 && gStart < gEnd) {
+        const visible = findVisibleIndexRange(view, column, keyToIndex, shownFrom, items.length)
+        if (visible) {
+          const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
+          const decision = advanceGapForViewport(
+            gStart,
+            gEnd,
+            visible,
+            shownFrom,
+            items.length,
+            windowConfig,
+            windowEnd(items, gStart, gEnd, byId),
+          )
+          if (decision.kind === 'advance') {
+            startTransition(() =>
+              setGap({ start: items[decision.nextStart]!.key, end: curGap.end }),
+            )
+          } else if (decision.kind === 'clear') {
+            startTransition(() => setGap(null))
+          } else if (decision.kind === 'window') {
+            const heights = new Map(measuredHeights.current)
+            startTransition(() => {
+              setGap(null)
+              setWindowState({ start: decision.start, end: decision.end, heights })
+            })
+            scheduleIdleEvict()
+            return
+          }
+        }
+      }
+    }
+
     const renderedCount = items.length - shownFrom
     if (renderedCount <= windowConfig.windowThreshold) {
       if (windowStateRef.current !== null) setWindowState(null)
       return
     }
-    if (selected || returnPending || held || gapOpen || revealing.current !== null) return
-    const view = viewport.current
-    const column = content.current
-    if (!view || !column || view.clientHeight <= 0) return
+    if (selected || returnPending || held || revealing.current !== null) return
 
     const prev = windowStateRef.current
     if (prev !== null) {
@@ -978,9 +1063,9 @@ export const Thread = memo(function Thread({
       if (visible) {
         const next = expandWindowForScroll(prev, visible, shownFrom, items.length, windowConfig)
         if (next) {
-          // Only measure when the hard safety cap actually trims the far side during a massive scrub.
+          // 仅当安全上限确实裁剪了远端时才测量即将离开的项。
           if (next.start > prev.start || next.end < prev.end) {
-            measureBeforeEvict(column, next.start, next.end)
+            measureBeforeEvict(column, next.start, next.end, prev)
           }
           const heights = new Map(measuredHeights.current)
           startTransition(() => setWindowState({ start: next.start, end: next.end, heights }))
@@ -989,12 +1074,13 @@ export const Thread = memo(function Thread({
     }
     scheduleIdleEvict()
   }, [
-    items.length,
+    sessionId,
+    items,
     shownFrom,
+    returnPositioned,
     selected,
     returnPending,
     held,
-    gapOpen,
     keyToIndex,
     windowConfig,
     measureBeforeEvict,
@@ -1004,15 +1090,18 @@ export const Thread = memo(function Thread({
   const hasMoreHistory = shownFrom > 0 || hasOlder
   const canCheckNearStart = hasMoreHistory && !held && !returnPending
   const needsWindowSync =
-    items.length - shownFrom > windowConfig.windowThreshold || windowState !== null
+    gapOpen || items.length - shownFrom > windowConfig.windowThreshold || windowState !== null
   const pendingCheckStart = useRef(false)
 
   const checkNearStart = useCallback(() => {
+    const restingAtBottom =
+      followBottomRef.current && !detachedRef.current && !userScrolledRef.current
     const action = nearStartAction(viewport.current, {
       held,
       returnPending,
       shownFrom,
       hasOlder,
+      restingAtBottom,
     })
     if (action === 'show-more') startTransition(() => showFrom(shownFrom - MORE_ITEMS))
     else if (action === 'load-older') loadOlder(sessionId)
@@ -1206,11 +1295,10 @@ export const Thread = memo(function Thread({
                 const virtualizedHeight =
                   !gapPlaceholder &&
                   canVirtualize &&
-                  measured !== undefined &&
                   index < tailCutoff &&
                   item.key !== pinnedKey &&
                   (index < windowState.start || index > windowState.end)
-                    ? measured
+                    ? (measured ?? estimate)
                     : null
                 const isTail =
                   index === items.length - 1 || (statusLast && index === items.length - 2)

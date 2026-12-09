@@ -17,11 +17,14 @@ import type { AgentNetworkChoice, DefaultRoute } from '../agent-network'
 import type { MarketKeysPatch, MarketKeyState } from '../marketplace'
 import type { ProfileDraft } from '../provider-profiles'
 import {
+  DEFAULT_REMOTE_INBOX_SETTINGS,
   DEFAULT_SETTINGS,
   isEffortControl,
   isRemotePreventSleep,
+  isValidInboxMinFreeBytes,
   type AgentColor,
   type RelayChoice,
+  type RemoteInboxSettings,
   type SettingsFile,
   type SettingsPatch,
 } from '../settings'
@@ -118,6 +121,8 @@ export const READ_ONLY_HOST_SETTING_KEYS = {
     'ownRelay',
     'discoverable',
     'preventSleep',
+    'allowUserForwards',
+    'inbox',
   ],
   // Huli: the elevated helper and taking the foreground are the owner's choices on the computer.
   computerUse: ['elevated', 'allowForeground'],
@@ -189,6 +194,8 @@ export interface HostSettingsPart {
     | 'ownRelay'
     | 'ownRelayEnabled'
     | 'preventSleep'
+    | 'allowUserForwards'
+    | 'inbox'
   > & {
     relay: boolean
     relayRegions?: SettingsFile['remote']['relayRegions']
@@ -197,6 +204,10 @@ export interface HostSettingsPart {
     ownRelay?: SettingsFile['remote']['ownRelay']
     /** Idle sleep policy on the host; absent from older hosts, which default to off. */
     preventSleep?: SettingsFile['remote']['preventSleep']
+    /** 是否开启受控回环端口转发；旧版主机缺省时按默认关闭处理。 */
+    allowUserForwards?: SettingsFile['remote']['allowUserForwards']
+    /** 主机流式文件收件箱配置；旧版主机缺省时使用默认配置。 */
+    inbox?: SettingsFile['remote']['inbox']
   }
   /**
    * Whether Kettu's cloud services are on for the host; absent from older hosts, which are treated
@@ -263,8 +274,17 @@ function remoteOf(
       autoUpdateSshDaemons: localAutoUpdateSshDaemons,
     }
   }
-  const { relayChoice, relay, relayRegions, ownRelay, ownRelayEnabled, preventSleep, ...rest } =
-    part
+  const {
+    relayChoice,
+    relay,
+    relayRegions,
+    ownRelay,
+    ownRelayEnabled,
+    preventSleep,
+    allowUserForwards,
+    inbox,
+    ...rest
+  } = part
   const hasDual = ownRelayEnabled !== undefined
   const official = hasDual
     ? Boolean(relay)
@@ -284,6 +304,22 @@ function remoteOf(
   const direct = rest.direct
     ? { ...structuredClone(rest.direct), web: rest.direct.web === true }
     : structuredClone(DEFAULT_SETTINGS.remote.direct)
+  const resolvedInbox: RemoteInboxSettings =
+    inbox && typeof inbox === 'object' && !Array.isArray(inbox)
+      ? {
+          dir:
+            typeof inbox.dir === 'string' && inbox.dir.length > 0 && !inbox.dir.includes('\0')
+              ? inbox.dir
+              : null,
+          requireConfirm:
+            typeof inbox.requireConfirm === 'boolean'
+              ? inbox.requireConfirm
+              : DEFAULT_REMOTE_INBOX_SETTINGS.requireConfirm,
+          minFreeBytes: isValidInboxMinFreeBytes(inbox.minFreeBytes)
+            ? inbox.minFreeBytes
+            : DEFAULT_REMOTE_INBOX_SETTINGS.minFreeBytes,
+        }
+      : { ...DEFAULT_REMOTE_INBOX_SETTINGS }
   return {
     ...structuredClone(rest),
     direct,
@@ -296,6 +332,8 @@ function remoteOf(
     preventSleep: isRemotePreventSleep(preventSleep)
       ? preventSleep
       : DEFAULT_SETTINGS.remote.preventSleep,
+    allowUserForwards: allowUserForwards === true,
+    inbox: resolvedInbox,
   }
 }
 

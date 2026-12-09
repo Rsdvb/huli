@@ -9,10 +9,8 @@ import {
   Folder01Icon,
   GitBranchIcon,
   GitForkIcon,
-  Idea01Icon,
   ShapesIcon,
   StackStarIcon,
-  Task01Icon,
 } from '@hugeicons/core-free-icons'
 import { useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
@@ -64,9 +62,6 @@ export type SurfaceRowId =
   | 'sideChat'
   | 'requests'
   | 'computer'
-  | 'botTasks'
-  | 'botMemory'
-  | 'botWorkspace'
 
 /** The icon of each kind, on its tab, in the list and on the bar. */
 export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
@@ -81,9 +76,6 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   sideChat: BubbleChatQuestionIcon,
   requests: REQUESTS_ICON,
   computer: ComputerIcon,
-  botTasks: Task01Icon,
-  botMemory: Idea01Icon,
-  botWorkspace: Folder01Icon,
 }
 
 /**
@@ -94,9 +86,6 @@ const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
   { id: 'terminal', key: 'T', group: 0 },
   { id: 'browser', key: 'P', group: 0 },
   { id: 'devices', key: 'D', group: 0 },
-  { id: 'botTasks', key: 'K', group: 1 },
-  { id: 'botMemory', key: 'M', group: 1 },
-  { id: 'botWorkspace', key: 'F', group: 1 },
   { id: 'files', key: 'F', group: 1 },
   { id: 'git', key: 'G', group: 1 },
   { id: 'board', key: 'B', group: 1 },
@@ -168,17 +157,10 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
     sideChat: !!sessionId,
     requests: !!sessionId && readsModelRequests(summary?.agentId),
     computer,
-    botTasks: true,
-    botMemory: true,
-    botWorkspace: true,
   }
-  const isBotTab = (id: SurfaceRowId) =>
-    id === 'botTasks' || id === 'botMemory' || id === 'botWorkspace'
   return ROWS.filter(
     (row) =>
       applies[row.id] &&
-      // Bot 专属三标签仅在 Bot 主对话面板显示；且在 Bot 面板下用工作区替代重复的 files 行。
-      (bot ? row.id !== 'files' : !isBotTab(row.id)) &&
       (!subagent || (row.id !== 'board' && row.id !== 'sideChat')) &&
       (!botWork ||
         (row.id !== 'terminal' &&

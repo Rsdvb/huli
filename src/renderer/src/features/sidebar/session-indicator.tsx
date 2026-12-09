@@ -25,6 +25,7 @@ export function SessionIndicator({
   expiring,
   waitingApart = false,
   label,
+  collapseEmpty = false,
   className,
 }: {
   status: RowStatus
@@ -34,6 +35,8 @@ export function SessionIndicator({
   waitingApart?: boolean
   /** Custom aria-label and hover title, used for aggregated folder status. */
   label?: string
+  /** 为真且无状态图标时直接折叠占位槽，避免行尾远端胶囊或目录标签右侧出现 24px 错位留白。 */
+  collapseEmpty?: boolean
   className?: string
 }) {
   const { t } = useTranslation('sidebar')
@@ -113,6 +116,8 @@ export function SessionIndicator({
     )
   }
 
+  if (mark === null && collapseEmpty) return null
+
   return (
     <span
       data-empty={mark === null ? '' : undefined}
@@ -147,7 +152,7 @@ export function RowEnd({ children, empty = false }: { children: ReactNode; empty
   return (
     <span
       data-empty={empty ? '' : undefined}
-      className="kettu-row-end ml-auto flex shrink-0 items-center justify-end gap-2"
+      className="kettu-row-end ml-auto flex shrink-0 items-center justify-end gap-1.5"
     >
       {children}
     </span>

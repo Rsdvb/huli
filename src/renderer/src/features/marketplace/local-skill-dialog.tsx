@@ -144,11 +144,12 @@ function LocalSkillPreviewBody({
               </span>
               <div className="k-v2-preview-files">
                 {preview.files.map((file) => (
-                  <div key={file.path}>
-                    <code className="k-mkt-mono">
-                      <Icon icon={File01Icon} size={12} /> {file.path}
-                    </code>
-                    <span>{bytes(file.size)}</span>
+                  <div key={file.path} className="k-v2-preview-files__row">
+                    <span className="k-v2-skill-tree__file" title={file.path}>
+                      <Icon icon={File01Icon} size={12} />
+                      <code className="k-mkt-mono">{file.path}</code>
+                    </span>
+                    <span className="k-v2-skill-tree__size">{bytes(file.size)}</span>
                   </div>
                 ))}
               </div>

@@ -53,8 +53,9 @@ const JPEG_QUALITY = 82
 const CDP_JPEG_TIMEOUT_MS = 5_000
 /** 模块级缓存：当前 Electron/Chromium 版本的 `Page.captureScreenshot` clip.scale 是否会再乘以设备 DPR。 */
 let cdpClipMultipliesDpr: boolean | null = null
-/** The thumbnails kept on disk, frames and slides among them; older ones render again when asked for. */
+/** 磁盘上保留的缩略图数量上限；超过滞回高水位后一次性批量清理回该上限，避免单张写入就触发全目录 stat。 */
 export const KEPT_THUMBNAILS = 1500
+const PRUNE_HIGH_WATER = KEPT_THUMBNAILS + 100
 /** Thumbnails rendering at once, each in its own offscreen window. */
 const THUMBNAILS_AT_ONCE = 3
 
@@ -245,6 +246,7 @@ export class Thumbnails {
   private running = 0
   private readonly waiting: (() => void)[] = []
   private readonly making = new Map<string, Promise<string | null>>()
+  private pruning: Promise<void> | null = null
   private session: Session | null = null
 
   constructor(private readonly deps: ThumbnailDeps) {}
@@ -367,6 +369,48 @@ export class Thumbnails {
       const document = pageDocument(this.deps.serve(id), version, page, size)
       const captured = await this.capture(document, size, false, 1)
       return captured ? await encodeNativeImageToPng(captured) : null
+    })
+    this.exports = run.catch(() => {})
+    return run
+  }
+
+  /** Renders one canvas frame of an artifact version as a PNG for a decision card preview. */
+  framePng(
+    id: string,
+    version: number,
+    frameId: string,
+  ): Promise<{ png: Buffer; width: number; height: number } | null> {
+    const run = this.exports.then(async () => {
+      const found = await this.deps.content(id, version)
+      if (found.kind !== 'found' || !HASH.test(found.key)) return null
+      if (!found.files.every((file) => isStored(this.deps.source, id, file.file))) return null
+      const ready = this.deps.source.ready
+        ? (paths: readonly string[]) =>
+            withTimeout(
+              this.deps.source.ready!(id, found.version, paths),
+              REMOTE_CONTENT_WAIT_MS,
+              `Host did not send files of ${id} version ${found.version} within ${REMOTE_CONTENT_WAIT_MS} ms`,
+            )
+        : undefined
+      const plan = await partPlan(found, { frame: frameId }, app.getVersion(), ready).catch(
+        () => null,
+      )
+      if (!plan || plan.kind !== 'frame') return null
+      const size: Size = {
+        width: Math.min(plan.size.width, 1_600),
+        height: Math.min(plan.size.height, plan.size.width * FRAME_ASPECT, 2_400),
+      }
+      const document = pageDocument(
+        this.deps.serve(id),
+        version,
+        { group: 0, index: 1, file: plan.file },
+        size,
+      )
+      const captured = await this.capture(document, size, false, 1)
+      if (!captured) return null
+      const png = await encodeNativeImageToPng(captured)
+      const out = captured.getSize()
+      return { png, width: out.width, height: out.height }
     })
     this.exports = run.catch(() => {})
     return run
@@ -554,8 +598,21 @@ export class Thumbnails {
     const temporary = `${file}.${process.pid}.tmp`
     await writeFile(temporary, image)
     await rename(temporary, file)
+    // 后台合流清理超限缩略图，避免阻塞当次缩略图返回，也防止并发写入重复全目录 stat。
+    if (!this.pruning) {
+      this.pruning = this.pruneIfNeeded()
+        .catch((error: unknown) => {
+          log.warn(`Could not prune old thumbnails: ${String(error)}`)
+        })
+        .finally(() => {
+          this.pruning = null
+        })
+    }
+  }
+
+  private async pruneIfNeeded(): Promise<void> {
     const names = (await readdir(this.deps.dir)).filter((name) => /\.(png|jpg)$/.test(name))
-    if (names.length <= KEPT_THUMBNAILS) return
+    if (names.length <= PRUNE_HIGH_WATER) return
     const files = await Promise.all(
       names.map(async (name) => {
         const stats = await stat(path.join(this.deps.dir, name)).catch(() => null)

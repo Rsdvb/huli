@@ -4,6 +4,7 @@
 // title is cut, so a step costs about what its folded row shows. Inputs keep the digests' limit:
 // cards such as a workflow suggestion's draw what a shorter input says.
 
+import { diffHunkStats, hunksOfDiff } from '@shared/diff-hunks'
 import { workflowToolOfTitle } from '@shared/mcp-call'
 import type {
   DigestedThreadEntry,
@@ -42,10 +43,25 @@ export const LEAN_TITLE_CHARS = 240
 export const PREVIEW_LINES = 5
 export const PREVIEW_BYTES = 384
 
+/** 标记某个快照/分页对象已经在 worker 侧完成工具摘要，宿主线程直接 O(1) 跳过二次遍历。 */
+const alreadyDigestedPages = new WeakSet<object>()
+
+export function markPageDigested<T extends object>(page: T): T {
+  alreadyDigestedPages.add(page)
+  return page
+}
+
+export function isPageDigested(page: object): boolean {
+  return alreadyDigestedPages.has(page)
+}
+
 /** The entries with each long tool output and input as a digest; the same entries otherwise. */
 export function digestEntries<T extends { entries: ThreadEntry[] }>(
   page: T,
 ): Omit<T, 'entries'> & { entries: DigestedThreadEntry[] } {
+  if (alreadyDigestedPages.has(page)) {
+    return page as unknown as Omit<T, 'entries'> & { entries: DigestedThreadEntry[] }
+  }
   return { ...page, entries: page.entries.map(digestEntry) }
 }
 
@@ -95,7 +111,11 @@ function digested(entry: ThreadEntry, lean: boolean): DigestedThreadEntry {
   return out
 }
 
-function digestContent(item: ToolContent, lean: boolean): ToolContentDigest | null {
+function digestContent(
+  item: ToolContent | ToolContentDigest,
+  lean: boolean,
+): ToolContentDigest | null {
+  if (item.type === 'digest') return null
   if (item.type === 'markdown') {
     const size = Buffer.byteLength(item.markdown)
     if (size <= DIGEST_OUTPUT_BYTES) return null
@@ -108,6 +128,24 @@ function digestContent(item: ToolContent, lean: boolean): ToolContentDigest | nu
     return lean ? { ...digest, ...preview(item.markdown) } : digest
   }
   if (item.type === 'diff') {
+    const hunks = hunksOfDiff(item)
+    if (hunks) {
+      let size = 0
+      for (const hunk of hunks) {
+        size += Buffer.byteLength(hunk.oldText) + Buffer.byteLength(hunk.newText)
+      }
+      if (size <= DIGEST_DIFF_BYTES) return null
+      // 结构化 Diff 按 O(H) 逐块精确汇总增删行，彻底避免大文件整文对比超时返回 null。
+      const stats = diffHunkStats(item)
+      return {
+        type: 'digest',
+        of: 'diff',
+        path: item.path,
+        size,
+        added: stats ? stats.additions : null,
+        removed: stats ? stats.deletions : null,
+      }
+    }
     const size = Buffer.byteLength(item.oldText ?? '') + Buffer.byteLength(item.newText)
     if (size <= DIGEST_DIFF_BYTES) return null
     const { added, removed } = diffCounts(item.oldText, item.newText)

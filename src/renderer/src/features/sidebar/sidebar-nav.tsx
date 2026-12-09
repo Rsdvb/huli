@@ -5,14 +5,22 @@ import { useShallow } from 'zustand/react/shallow'
 import type { SidebarPage } from '@shared/settings'
 import { newSession } from '@renderer/app/actions'
 import type { AppShellProps, ShellNavItem } from '@renderer/components/affect/app-shell'
-import { useOverviewCount } from '@renderer/features/overview/use-overview'
+import { useOverviewBadge } from '@renderer/features/overview/use-overview'
 import { strongestSignal, signalText } from '@renderer/features/routines/model'
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
 import { useEntry } from '@renderer/lib/features'
+import { usePendingSession } from '@renderer/stores/pending-sessions'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useViewStore } from '@renderer/stores/view'
-import { NavShortcut, RoutineSignalMark, TightestLimit, TodayCost, TodayTokens } from './nav-ends'
+import {
+  NavShortcut,
+  OverviewBadge,
+  RoutineSignalMark,
+  TightestLimit,
+  TodayCost,
+  TodayTokens,
+} from './nav-ends'
 import { NavMenu } from './nav-menu'
 import { OPEN_PAGE, PAGE_ICON } from './sidebar-pages'
 
@@ -34,7 +42,9 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   }
   const routines = useRoutinesRow()
   const usageEnd = useUsageEnd()
-  const forYou = useOverviewCount()
+  const overviewBadge = useOverviewBadge()
+  const focusedPaneId = useViewStore((s) => s.layout.focus)
+  const focusedPending = usePendingSession((s) => Boolean(s.byPane[focusedPaneId]))
   const current = useViewStore((s) => {
     if (s.settings.open) return null
     const main = s.main
@@ -48,10 +58,12 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
     return null
   })
   const routineRun = useRoutineRunShown()
+  // 当聚焦 pane 正展示「正在启动会话」视图时，取消「新建会话」的高亮，提示可随时点击再开新会话。
+  const resolvedCurrent = current === 'newSession' && focusedPending ? null : current
   // Huli: a page whose feature Settings > Features turned off is left out, even when not hidden;
   // a hidden page stays on, out of the sidebar only.
   const routinesOn = useEntry('sidebar.routines')
-  const active = current ?? (routineRun && routinesOn ? 'routines' : null)
+  const active = resolvedCurrent ?? (routineRun && routinesOn ? 'routines' : null)
   const { order, hidden } = useSettingsStore(
     useShallow((s) => ({
       order: s.settings.appearance.sidebarOrder,
@@ -60,7 +72,12 @@ export function useSidebarNav(): Pick<AppShellProps, 'nav' | 'active' | 'onNavig
   )
   const featureOff = (page: SidebarPage) => page === 'routines' && !routinesOn
   const ends: Record<SidebarPage, Partial<ShellNavItem>> = {
-    overview: { count: forYou || undefined },
+    overview: {
+      end:
+        overviewBadge.waiting > 0 || overviewBadge.ready > 0 ? (
+          <OverviewBadge waiting={overviewBadge.waiting} ready={overviewBadge.ready} />
+        ) : undefined,
+    },
     artifacts: {},
     routines: { end: routines.end, ariaLabel: routines.name },
     marketplace: {},

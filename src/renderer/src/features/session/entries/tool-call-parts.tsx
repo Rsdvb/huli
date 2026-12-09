@@ -270,6 +270,7 @@ export const ThoughtBody = memo(function ThoughtBody({
       defaultOpen={fullThought}
       resetKey={expandPrefsKey(prefs)}
       forceOpenNonce={revealNonce}
+      controlsPlacement="external"
     />
   )
 })

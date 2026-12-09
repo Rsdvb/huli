@@ -106,7 +106,6 @@ import { cn } from '@renderer/lib/utils'
 import { useShortcutLabel } from '@renderer/lib/shortcut-keys'
 import { agentName } from '@renderer/stores/agents'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
-import { useBotsStore } from '@renderer/stores/bots'
 import {
   markTakenOverBrowserTabClosing,
   restorePages,
@@ -156,11 +155,9 @@ import {
   type TerminalState,
 } from '@renderer/stores/terminals'
 import {
-  botOfPanel,
   closeDoc,
   closeSidePanel,
   docKey,
-  isBotSingleTab,
   isDocKind,
   keepDoc,
   leaveEmptySidePanel,
@@ -407,37 +404,22 @@ function useSingleItems(
   hostId: string | null,
   includeBoard: boolean,
 ): SurfaceItem[] {
-  const { t } = useTranslation(['shell', 'board', 'browser', 'bots'])
+  const { t } = useTranslation(['shell', 'board', 'browser'])
   const { t: tb } = useTranslation('browser')
   const sessionId = panelSession(panel)
   const shown = useViewStore((s) => s.sidePane[panel])
   const tabs = useViewStore((s) => s.sideTabs[panel])
-  const botPagePanel = useViewStore((s) => s.botPagePanel)
   const activity = useBoardActivity(sessionId ?? '')
   const boardNews = useBoardNews(sessionId)
   const chatNews = useSideChatNews(sessionId)
   const computer = useSessionView(sessionId ?? '')?.computer?.control
   const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
   const sessionAgent = summary?.agentId ?? null
-  const botId =
-    botOfPanel(panel) ??
-    (botPagePanel?.panel === panel ? botPagePanel.botId : null) ??
-    (summary?.origin === 'bot_main' ? (summary.bot?.botId ?? null) : null)
-  const botTaskNeeds = useBotsStore((s) => {
-    if (!botId) return 0
-    const bot = s.byId[botId]
-    const reqNeeds = Object.values(s.requestsById).filter(
-      (req) => req.botId === botId && req.archivedAt === null && req.status === 'waiting_user',
-    ).length
-    const replyNeeds = bot?.channelReplies?.length ?? 0
-    return reqNeeds + replyNeeds
-  })
-  const botMemoryNeeds = useBotsStore((s) => (botId ? (s.memoryProposals[botId]?.length ?? 0) : 0))
 
   return useMemo(() => {
     const agent = sessionAgent ? agentName(sessionAgent, hostId) : ''
     return (tabs ?? [])
-      .filter((kind) => (includeBoard || kind !== 'board') && (!!botId || !isBotSingleTab(kind)))
+      .filter((kind) => includeBoard || kind !== 'board')
       .map((kind): SurfaceItem => {
         const selected = shown === kind
         const name = t(`shell:surfaces.list.${kind}`)
@@ -446,19 +428,10 @@ function useSingleItems(
             ? { tone: 'fox', label: t('shell:surfaces.news') }
             : kind === 'sideChat' && chatNews
               ? { tone: 'fox', label: t('shell:headerTools.sideChatNews') }
-              : kind === 'botMemory' && botMemoryNeeds > 0
-                ? { tone: 'fox', label: t('bots:panel.memoryWaiting', { count: botMemoryNeeds }) }
-                : kind === 'botTasks' && botTaskNeeds > 0 && selected
-                  ? { tone: 'fox', label: t('bots:panel.tasksWaiting', { count: botTaskNeeds }) }
-                  : null
+              : null
         const control: SurfaceItem['control'] =
           kind === 'computer' && computer ? (computer === 'you' ? 'you' : 'agent') : null
-        const needs =
-          kind === 'board' && !selected
-            ? activity.needs
-            : kind === 'botTasks' && !selected
-              ? botTaskNeeds
-              : 0
+        const needs = kind === 'board' && !selected ? activity.needs : 0
         return {
           key: surfaceKey(kind),
           kind,
@@ -467,11 +440,7 @@ function useSingleItems(
           ...NOT_A_DOC,
           detail: [
             control ? tb(CONTROL_NOTE[control], { agent }) : dot?.label,
-            needs > 0
-              ? kind === 'botTasks'
-                ? t('bots:panel.tasksWaiting', { count: needs })
-                : t('board:summary.needs', { count: needs })
-              : null,
+            needs > 0 ? t('board:summary.needs', { count: needs }) : null,
           ]
             .filter(Boolean)
             .join(' \u00b7 '),
@@ -492,9 +461,6 @@ function useSingleItems(
     tb,
     tabs,
     includeBoard,
-    botId,
-    botTaskNeeds,
-    botMemoryNeeds,
     shown,
     activity.needs,
     boardNews,
@@ -1664,7 +1630,7 @@ const SurfaceTab = memo(function SurfaceTab({
             }}
             className="kp-stab__x"
           >
-            <PaneIcon icon={Cancel01Icon} size={12} />
+            <PaneIcon icon={Cancel01Icon} size={11} />
           </button>
         ) : null}
       </ContextMenuTrigger>

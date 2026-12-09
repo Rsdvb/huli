@@ -489,6 +489,8 @@ export interface RateLimitSnapshot {
   limitName: string | null
   /** The model whose name describes this pool, such as `gpt-6.2-sol`; absent from an older Codex. */
   normalModelSlug?: string | null
+  /** ChatGPT 后端实时返回的订阅套餐标识，可能缺失或为 null。 */
+  planType?: PlanType | null
   primary: RateLimitWindow | null
   secondary: RateLimitWindow | null
   /** The credits that pay once the plan's windows run out; absent from an older Codex. */

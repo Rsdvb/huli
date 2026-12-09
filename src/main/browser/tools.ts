@@ -120,6 +120,19 @@ export class BrowserTools {
       acted: (sessionId, at, click) => {
         if (!useExternal(sessionId)) deps.acted?.(sessionId, at, click)
       },
+      prepareTab: async (sessionId) => {
+        const generation = this.closeGeneration.get(sessionId) ?? 0
+        if (useExternal(sessionId) && deps.external) {
+          await deps.external.readyAgentTab(sessionId)
+        } else {
+          await deps.views.readyAgentTab(sessionId)
+        }
+        if ((this.closeGeneration.get(sessionId) ?? 0) !== generation) {
+          throw waitFailure(new ControlWait('gone'))
+        }
+      },
+      setInjecting: (tabId, active) =>
+        deps.external?.setInputInjecting(tabId, active) ?? Promise.resolve(),
       log: (level, message) => deps.log(level, message),
       uploadFiles: (paths) => uploadFiles(paths),
       askUpload: async (sessionId, ask, wait) => {
@@ -182,6 +195,11 @@ export class BrowserTools {
   /** Whether an input event a tab's page reports right now is the agent's own. */
   isInjecting(tabId: string): boolean {
     return this.cdp.isInjecting(tabId)
+  }
+
+  /** 在外部浏览器异步导航/标签操作的关键步骤前二次核验控制权，用户接管后立即等待。 */
+  gateControl(sessionId: string): Promise<void> {
+    return this.cdp.waitForControl(sessionId)
   }
 
   /** A tab's page opened a dialog, which views.ts answered at once. */
@@ -249,8 +267,17 @@ export class BrowserTools {
     allowTab?: string,
     place?: SessionPlace | null,
   ): Promise<BrowserCallAnswer> {
+    const startedAt = Date.now()
     if (!isName(tool)) {
       return error('invalid', `Unknown browser tool ${tool}.`)
+    }
+    // 若用户在进入新会话前已在扩展里暂存了共享标签，普通会话首次调用浏览器工具时自动认领并切至桌面扩展引擎。
+    if (
+      this.deps.external &&
+      !this.deps.views.isReadOnly(sessionId) &&
+      this.deps.external.hasPendingSharedTabs()
+    ) {
+      await this.deps.external.claimPendingSharedTabs(sessionId)
     }
     const external =
       this.deps.external && this.deps.external.engineOf(sessionId) !== 'builtin'
@@ -312,9 +339,9 @@ export class BrowserTools {
     this.deps.views.setOriginWait(sessionId, callId, wait)
     const generation = this.closeGeneration.get(sessionId) ?? 0
     try {
-      // The agent's tab keeps the agent's size, and a released one loads again, before the call
-      // reads or acts on it.
-      if (tool !== 'browser_navigate' && tool !== 'browser_tabs') {
+      // `browser_ask_user` 需要读取当前页面网址交由用户完成步骤；其余操作统一在 `controls.begin()` 拿到控制权后
+      // 再执行 `prepareTab`，避免用户接管期间偷偷重新附加外部调试器或抢占焦点。
+      if (tool === 'browser_ask_user') {
         if (external) await external.readyAgentTab(sessionId)
         else await this.deps.views.readyAgentTab(sessionId)
         if ((this.closeGeneration.get(sessionId) ?? 0) !== generation) {
@@ -326,8 +353,8 @@ export class BrowserTools {
         tool,
         args,
         {
-          // Before the harness's own limit for one tool call, from when it reached main.
-          deadline: Date.now() + CONTROL_WAIT_MS,
+          // 以调用进入主进程的时刻起算等待截止时间，确保前置准备与分片等待总耗时控制在 CONTROL_WAIT_MS 安全预算内。
+          deadline: startedAt + CONTROL_WAIT_MS,
           waiting: wait,
         },
         {

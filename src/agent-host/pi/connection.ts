@@ -57,6 +57,7 @@ import {
   PERMISSION_GATE_VARIABLE,
   PERMISSION_NONCE_VARIABLE,
   PERMISSION_TITLE,
+  PROVIDERS_VARIABLE,
   piAutoAllowTools,
   piExtension,
   piServers,
@@ -118,7 +119,7 @@ const CHANGELOG_CHARS = 20_000
 const BEFORE_BYTES = 1024 * 1024
 const RESOURCE_NOT_FOUND = -32002
 const MAX_TIMER_MS = 2 ** 31 - 1
-const SIGN_IN_METHOD = 'pi_terminal_login'
+export const PI_SIGN_IN_METHOD = 'pi_terminal_login'
 /** The first pi with `clear_queue`, without which a queued message cannot be taken back. */
 const STEERING_SINCE = '0.84.4'
 /** Pi's words when its model has no credentials, which a sign-in settles. */
@@ -416,7 +417,7 @@ export class PiConnection implements AgentConnection {
       // Pi signs in to its model providers in its own terminal UI, with `/login`.
       authMethods: [
         {
-          id: SIGN_IN_METHOD,
+          id: PI_SIGN_IN_METHOD,
           name: t('pi.auth.terminal'),
           description: t('pi.auth.terminalDescription'),
           type: 'terminal',
@@ -1087,6 +1088,9 @@ export class PiConnection implements AgentConnection {
       extra[NAVIGATE_VARIABLE] = '1'
       const servers = piServers(session.options.mcpServers ?? [])
       if (servers.length > 0) extra[SERVERS_VARIABLE] = JSON.stringify(servers)
+      if (session.options.providerLaunch?.piProvider) {
+        extra[PROVIDERS_VARIABLE] = JSON.stringify([session.options.providerLaunch.piProvider])
+      }
     } else {
       session.permissionNonce = null
       if (this.extension && session.options.hidden !== 'side') {
@@ -1095,6 +1099,9 @@ export class PiConnection implements AgentConnection {
         extra[NAVIGATE_VARIABLE] = '1'
         const servers = piServers(session.options.mcpServers ?? [])
         if (servers.length > 0) extra[SERVERS_VARIABLE] = JSON.stringify(servers)
+        if (session.options.providerLaunch?.piProvider) {
+          extra[PROVIDERS_VARIABLE] = JSON.stringify([session.options.providerLaunch.piProvider])
+        }
       }
     }
     for (const root of session.options.skillRoots ?? []) args.push('--skill', root)
@@ -1173,8 +1180,30 @@ export class PiConnection implements AgentConnection {
     ])
     session.models = Array.isArray(models?.models) ? models.models : []
     session.levels = Array.isArray(levels?.levels) ? levels.levels : []
-    if (!session.hidden) this.hooks.modelProviders?.(modelProviders(session.models))
+    // 常规会话与专用于读取选项/登录态的 options 隐藏会话均需同步最新模型供应商，侧边分叉等其他隐藏会话保持静默。
+    if (!session.hidden || session.options.hidden === 'options') {
+      this.hooks.modelProviders?.(modelProviders(session.models))
+    }
     this.took(session, state)
+    const piProvider = session.options.providerLaunch?.piProvider
+    const wantedModel = piProvider?.models[0]
+    if (piProvider && wantedModel) {
+      const target = session.models.find(
+        (m) => m.provider === piProvider.providerKey && m.id === wantedModel.id,
+      )
+      if (target) {
+        await proc.rpc
+          .request(
+            { type: 'set_model', provider: target.provider, modelId: target.id },
+            START_TIMEOUT_MS,
+          )
+          .then(() => {
+            session.model = target
+            session.mapper.setContextWindow(target.contextWindow)
+          })
+          .catch(() => {})
+      }
+    }
   }
 
   /** Takes the id and file pi named the session, which a fork changes. */

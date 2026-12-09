@@ -19,6 +19,10 @@ export interface MenuDeps {
   /** Toggles DevTools for a focused built-in browser view; returns true when handled. */
   toggleBrowserDevTools?(): boolean
   zoom(step: ZoomStep): void
+  /** 读取当前主窗口是否处于置顶状态，用于渲染窗口菜单勾选态。 */
+  alwaysOnTop(): boolean
+  /** 切换主窗口置顶状态。 */
+  toggleAlwaysOnTop(): void
   reportProblem(): void
   /** Huli: the shortcuts as the user bound them, which the menu bar's items carry. */
   shortcuts(): ShortcutBindings
@@ -141,6 +145,11 @@ export function installMenu(deps: MenuDeps): void {
           accelerator: keysOf(deps, 'newSession'),
           click: () => sendCommand({ kind: 'new-session' }),
         },
+        {
+          label: t('menu.newSessionNoProject'),
+          accelerator: 'CmdOrCtrl+Shift+N',
+          click: () => sendCommand({ kind: 'new-session-no-project' }),
+        },
         { type: 'separator' },
         {
           label: t('menu.close'),
@@ -240,6 +249,15 @@ export function installMenu(deps: MenuDeps): void {
         { role: 'minimize', label: t('menu.minimize') },
         { role: 'zoom', label: t('menu.zoom') },
         { type: 'separator' },
+        {
+          id: 'window.alwaysOnTop',
+          label: t('menu.alwaysOnTop'),
+          type: 'checkbox',
+          checked: deps.alwaysOnTop(),
+          accelerator: 'Shift+Cmd+P',
+          click: () => deps.toggleAlwaysOnTop(),
+        },
+        { type: 'separator' },
         { role: 'front', label: t('menu.bringAllToFront') },
       ],
     },
@@ -251,4 +269,11 @@ export function installMenu(deps: MenuDeps): void {
     },
   ]
   Menu.setApplicationMenu(Menu.buildFromTemplate(template))
+}
+
+/** 同步更新 macOS 窗口菜单中「窗口置顶」复选框的勾选状态。 */
+export function syncAlwaysOnTopMenu(enabled: boolean): void {
+  if (process.platform !== 'darwin') return
+  const item = Menu.getApplicationMenu()?.getMenuItemById('window.alwaysOnTop')
+  if (item) item.checked = enabled
 }

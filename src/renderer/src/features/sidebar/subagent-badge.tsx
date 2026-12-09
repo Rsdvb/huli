@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode, type RefObject } from 'react'
-import { ArrowDown01Icon, ArrowRight01Icon, GitBranchIcon } from '@hugeicons/core-free-icons'
+import { ArrowDown01Icon, ArrowRight01Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import {
@@ -11,6 +11,7 @@ import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/compone
 import { RingSpinner } from '@renderer/components/ui/spinner'
 import { Switch } from '@renderer/components/ui/switch'
 import { revealSubagent } from '@renderer/features/session/reveal-subagent'
+import { SUBAGENT_ICON } from '@renderer/features/session/subagent/icon'
 import { subagentRunning, useSubagentProgress } from '@renderer/features/session/subagent/progress'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { duration } from '@renderer/lib/format'
@@ -168,7 +169,7 @@ function BadgeCard({
           />
         }
       >
-        <Glyph icon={GitBranchIcon} size={11} className="size-[11px]! text-tertiary" />
+        <Glyph icon={SUBAGENT_ICON} size={11} className="size-[11px]! text-tertiary" />
         {count}
         {waiting ? (
           <span aria-hidden className="mx-px size-1.5 rounded-full bg-attention-dot" />
@@ -341,7 +342,7 @@ function SubagentItem({
         }
       >
         <span className="grid size-[22px] shrink-0 place-items-center rounded-tile bg-subtle text-secondary">
-          <Glyph icon={GitBranchIcon} size={13} />
+          <Glyph icon={SUBAGENT_ICON} size={13} />
         </span>
         <span className="flex min-w-0 flex-1 flex-col leading-[1.3]">
           <span className="truncate text-[13px] text-primary">

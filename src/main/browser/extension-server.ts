@@ -7,6 +7,12 @@ import { chmod, mkdir, unlink, writeFile } from 'node:fs/promises'
 import { createServer, type Server, type Socket } from 'node:net'
 import { dirname } from 'node:path'
 import {
+  normalizeExternalExtensionBrowserId,
+  resolveExtensionBrowserIdentity,
+  type ExternalActionFeedback,
+  type ExternalExtensionBrowserId,
+} from '@shared/browser'
+import {
   ExtensionChunkReassembler,
   NativeFrameDecoder,
   encodeExtensionFrames,
@@ -44,11 +50,16 @@ export interface ExtensionDesktopStatePayload {
   isolateTabs: boolean
   autoTakeOverOnInteract: boolean
   idleDetachMs: number | null
+  /** 当桌面端尚无聚焦普通会话、共享标签暂存等待绑定下一个会话时为 true。 */
+  pendingShare?: boolean
+  /** 最近一次扩展端操作的执行结果与错误提示（供弹窗展示，旧版扩展可忽略）。 */
+  actionFeedback?: ExternalActionFeedback | null
 }
 
 export interface ExtensionHello {
   instanceId: string
   profileName: string
+  browserId: ExternalExtensionBrowserId | null
   browserName: string
   browserVersion: string
   extensionVersion: string
@@ -89,6 +100,7 @@ interface PendingReq {
 export class ExtensionConnection {
   readonly instanceId: string
   profileName: string
+  readonly browserId: ExternalExtensionBrowserId | null
   readonly browserName: string
   readonly browserVersion: string
   readonly extensionVersion: string
@@ -103,6 +115,7 @@ export class ExtensionConnection {
     this.socket = socket
     this.instanceId = hello.instanceId
     this.profileName = hello.profileName
+    this.browserId = hello.browserId
     this.browserName = hello.browserName
     this.browserVersion = hello.browserVersion
     this.extensionVersion = hello.extensionVersion
@@ -379,6 +392,8 @@ export class ExtensionServer {
     const decoder = new NativeFrameDecoder()
     const reassembler = new ExtensionChunkReassembler()
     let authenticated = this.mode === 'unix'
+    let hostInfoReceived = false
+    let hostBrowserId: ExternalExtensionBrowserId | null = null
     let conn: ExtensionConnection | null = null
 
     socket.on('data', (chunk: Buffer) => {
@@ -412,15 +427,28 @@ export class ExtensionServer {
         }
 
         if (!conn) {
+          // 接收 kettu-browser-host 在转发 hello 之前主动上报的规范宿主浏览器标识（仅采信首个 hostInfo）。
+          if (rec.type === 'hostInfo') {
+            if (!hostInfoReceived) {
+              hostInfoReceived = true
+              hostBrowserId = normalizeExternalExtensionBrowserId(rec.hostBrowserId)
+            }
+            continue
+          }
           if (rec.type !== 'hello' || typeof rec.instanceId !== 'string' || !rec.instanceId) {
             continue
           }
+          const resolvedBrowser = resolveExtensionBrowserIdentity({
+            hostBrowserId,
+            reportedBrowserId: rec.browserId,
+            reportedBrowserName: rec.browserName,
+          })
           const hello: ExtensionHello = {
             instanceId: rec.instanceId,
             profileName:
               typeof rec.profileName === 'string' && rec.profileName ? rec.profileName : 'Default',
-            browserName:
-              typeof rec.browserName === 'string' && rec.browserName ? rec.browserName : 'Chrome',
+            browserId: resolvedBrowser.browserId,
+            browserName: resolvedBrowser.browserName,
             browserVersion: typeof rec.browserVersion === 'string' ? rec.browserVersion : '0',
             extensionVersion:
               typeof rec.extensionVersion === 'string' ? rec.extensionVersion : '0.0.0',
@@ -445,7 +473,7 @@ export class ExtensionServer {
             ownedTabIds: [],
             sharedTabIds: [],
             isolateTabs: true,
-            autoTakeOverOnInteract: true,
+            autoTakeOverOnInteract: false,
             idleDetachMs: 60_000,
           }
           conn.sendMessage({

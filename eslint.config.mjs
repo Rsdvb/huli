@@ -88,10 +88,15 @@ export default defineConfig([
   },
   {
     // Colors live in src/renderer/src/styles/tokens.css; tools/lint/css-colors.mjs covers the CSS.
+    // Unstable store selectors (returning fresh objects/arrays without useShallow) trigger React #185.
     files: ['src/renderer/**/*.{ts,tsx}'],
     ignores: ['**/*.test.ts', '**/*.test.tsx'],
     plugins: { kettu },
-    rules: { 'kettu/no-color-literals': 'error', 'kettu/no-group-state-variant': 'error' },
+    rules: {
+      'kettu/no-color-literals': 'error',
+      'kettu/no-group-state-variant': 'error',
+      'kettu/no-unstable-store-selector': 'error',
+    },
   },
   {
     // Huli's phone app, React Native under Expo: the hooks rules hold as in the renderer, Metro

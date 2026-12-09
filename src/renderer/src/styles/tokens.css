@@ -155,6 +155,9 @@
   --project-icon-purple: #7a56c4;
   --project-icon-pink: #c44474;
   --project-icon-slate: #626d7c;
+  /* 默认项目文件夹图标的双蓝色值（与 iOS / Android ProjectFolderMark 保持一致）。 */
+  --project-folder-tab: #1a8cf0;
+  --project-folder-body: #45b6ff;
   /* Soft two-tone palette tokens for Bot avatars (kept distinct from vendor logos). */
   --bot-avatar-fox-bg: #fff0e8;
   --bot-avatar-fox-fg: #c2410c;
@@ -677,7 +680,7 @@
   --pane-tab-icon-active: var(--text-primary);
   --pane-tab-card: var(--bg-app);
   --pane-tab-card-shadow:
-    0 0 0 1px var(--border-default), 0 1px 2px rgb(0 0 0 / 5%), 0 2px 6px -2px rgb(0 0 0 / 7%);
+    0 0 0 1px var(--border-default), 0 1px 2px rgb(0 0 0 / 4%), 0 2px 4px -2px rgb(0 0 0 / 6%);
   --pane-tab-tool-hover: rgb(0 0 0 / 6.5%);
   --pane-tab-x-hover: rgb(0 0 0 / 9%);
   --pane-tab-drag-shadow: 0 4px 12px -2px rgb(0 0 0 / 16%), 0 0 0 1px var(--border-default);
@@ -882,6 +885,13 @@
   --control-light-blend: normal;
   --control-light-glow: 0.62;
   --control-light-core: 0.42;
+
+  /* 未内置厂商图标的模型服务商首字母方块背景色。 */
+  --provider-tile-openai: #0d0d0d;
+  --provider-tile-openrouter: #6467f2;
+  --provider-tile-siliconflow: #7c3aed;
+  --provider-tile-ark: #1664ff;
+  --provider-tile-mimo: #ff6900;
 }
 
 @media (prefers-color-scheme: dark) {
@@ -1434,6 +1444,13 @@
     --control-light-blend: plus-lighter;
     --control-light-glow: 0.82;
     --control-light-core: 0.62;
+
+    /* 未内置厂商图标的模型服务商首字母方块背景色。 */
+    --provider-tile-openai: #2b2b30;
+    --provider-tile-openrouter: #6467f2;
+    --provider-tile-siliconflow: #7c3aed;
+    --provider-tile-ark: #2570ff;
+    --provider-tile-mimo: #ff6900;
   }
 }
 
@@ -1985,6 +2002,13 @@
   --control-light-blend: plus-lighter;
   --control-light-glow: 0.82;
   --control-light-core: 0.62;
+
+  /* 未内置厂商图标的模型服务商首字母方块背景色。 */
+  --provider-tile-openai: #2b2b30;
+  --provider-tile-openrouter: #6467f2;
+  --provider-tile-siliconflow: #7c3aed;
+  --provider-tile-ark: #2570ff;
+  --provider-tile-mimo: #ff6900;
 }
 
 /* themes: an installed theme sets only the tokens a theme file may hold (THEME_TOKENS in
@@ -2034,8 +2058,8 @@
   );
   --pane-tab-card-shadow:
     0 0 0 1px light-dark(var(--border-default), var(--border-strong)),
-    0 1px 2px light-dark(rgb(0 0 0 / 5%), rgb(0 0 0 / 45%)),
-    0 2px 6px -2px light-dark(rgb(0 0 0 / 7%), rgb(0 0 0 / 40%));
+    0 1px 2px light-dark(rgb(0 0 0 / 4%), rgb(0 0 0 / 45%)),
+    0 2px 4px -2px light-dark(rgb(0 0 0 / 6%), rgb(0 0 0 / 40%));
   --pane-tab-tool-hover: var(--bg-hover);
   --pane-tab-x-hover: var(--bg-selected);
   --pane-tab-drag-shadow: var(--elevation-float);
@@ -2283,12 +2307,12 @@
   --heat-hue: var(--attention-dot);
   /* Folded "other" slice in the usage breakdown, kept neutral so it does not compete with series hues. */
   --share-rest: var(--agent-other);
-  /* The kinds of tokens: the cache's in the first chart color, the rest in grays of the text. */
-  --part-cache-read: var(--context-1);
-  --part-cache-write: color-mix(in srgb, var(--context-1) 55%, var(--bg-surface));
-  --part-input: color-mix(in oklab, var(--fill-ink) 32%, var(--bg-surface));
-  --part-output: color-mix(in oklab, var(--fill-ink) 66%, var(--bg-surface));
-  --part-reasoning: color-mix(in oklab, var(--fill-ink) 48%, var(--bg-surface));
+  /* Token 构成五类配色：缓存读/写为深浅蓝，输入、输出、推理分别为翡翠绿、狐狸橙与紫罗兰。 */
+  --part-cache-read: light-dark(#2a78d6, #3987e5);
+  --part-cache-write: light-dark(#7cb6f4, #7bb6f8);
+  --part-input: light-dark(#1baf7a, #22b57f);
+  --part-output: light-dark(#eb6834, #ee7444);
+  --part-reasoning: light-dark(#8b5cf6, #a17dff);
   /* The Usage page: its wells, a figure's earlier bars, the weekends behind a chart of days, the
      busiest hours behind the time of day, and its other hours. */
   --usage-well: light-dark(

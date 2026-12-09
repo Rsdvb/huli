@@ -98,6 +98,7 @@ const ENTRY_KINDS = {
   bot_dispatch: true,
   bot_event: true,
   bot_handoff: true,
+  decision: true,
   bot_notice: true,
   bot_receipt: true,
   bot_ssh_access: true,

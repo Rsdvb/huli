@@ -28,8 +28,11 @@ import {
   DrawerDragHole,
   PeekDragHole,
   TitleBand,
+  TitleBandActions,
 } from '@renderer/features/shell/top-bar'
 import { NARROW_WINDOW_MAX_WIDTH } from '@renderer/features/shell/narrow'
+import { SIDEBAR_WIDTH_STORAGE_KEY, useToolbarStore } from '@renderer/features/shell/toolbar-model'
+import { useToolbarLayout } from '@renderer/features/shell/use-toolbar-layout'
 import { useSidebarPeek } from '@renderer/features/shell/sidebar-peek'
 import { useMobileHistory } from '@renderer/features/shell/use-mobile-history'
 import { useMobilePanelSwipe } from '@renderer/features/shell/use-mobile-swipe'
@@ -39,6 +42,7 @@ import { useInstallWindow } from '@renderer/features/settings/harness-install'
 import { ReleaseNotesDialog } from '@renderer/features/updates/release-notes-dialog'
 import { UpdateDialog } from '@renderer/features/updates/update-dialog'
 import { useAccountShell } from '@renderer/features/account/account-row'
+import { HostSwitcher } from '@renderer/features/account/host-switcher'
 import { SidebarList, SidebarNotices } from '@renderer/features/sidebar/app-sidebar'
 import { SidebarHeadActions } from '@renderer/features/sidebar/sidebar-head-actions'
 import { useSidebarNav } from '@renderer/features/sidebar/sidebar-nav'
@@ -54,6 +58,12 @@ import { DiscoveryRequestDialog } from '@renderer/features/settings/discovery-re
 import { useReportNotices } from '@renderer/features/report/report-notices'
 import { hasBand, isWeb } from '@renderer/lib/platform'
 import { useShortcutLabel } from '@renderer/lib/shortcut-keys'
+import {
+  SIDEBAR_WIDTH_DEFAULT,
+  SIDEBAR_WIDTH_MAX,
+  SIDEBAR_WIDTH_MIN,
+  clampSidebarWidth,
+} from '@renderer/lib/toolbar-fold'
 import { readJson, writeJson } from '@renderer/lib/storage'
 import { cn } from '@renderer/lib/utils'
 import { useOverlayPresence } from '@renderer/stores/overlays'
@@ -196,8 +206,8 @@ export function App() {
         <ReportDialog />
         {/* Kettu's browser, which sign-ins are brought into, runs in the desktop app alone. */}
         {!isWeb && <SignInsDialog />}
-        {/* Devices of the account ask every window of the hosts it uses, a browser's too. */}
-        {(isWeb || cloud) && <DiscoveryRequestDialog />}
+        {/* Mount unconditionally so local-mode own-relay account-free discovery prompts work too. */}
+        <DiscoveryRequestDialog />
         {pathPicker && (
           <Suspense fallback={null}>
             <HostPathDialog />
@@ -237,10 +247,11 @@ export function App() {
 }
 
 // The sidebar's width as last set, kept across launches.
-const SIDEBAR_WIDTH = 'sidebar-width'
+const SIDEBAR_WIDTH = SIDEBAR_WIDTH_STORAGE_KEY
 
 // Made once, so the frame's renders for its own props pass over them; each follows its stores.
 const SIDEBAR_HEAD_ACTIONS = <SidebarHeadActions />
+const HOST_SWITCHER = <HostSwitcher />
 const SIDEBAR_LIST = <SidebarList />
 const SIDEBAR_NOTICES = <SidebarNotices />
 const CORNER = <CornerControls />
@@ -259,10 +270,11 @@ function Workbench() {
   const peek = useViewStore((s) => s.sidebarPeek)
   const frame = useRef<HTMLDivElement>(null)
   useSidebarPeek(frame)
+  useToolbarLayout(frame)
   useMobilePanelSwipe(frame)
   // Desktop narrow drawer suspends window drag regions and freezes native browser views under it.
   useOverlayPresence(!isWeb && drawer, { dismissible: true })
-  const [initial] = useState(() => readJson(SIDEBAR_WIDTH, 0) || undefined)
+  const [initial] = useState(() => clampSidebarWidth(readJson(SIDEBAR_WIDTH, 0)))
   const save = useRef<ReturnType<typeof setTimeout>>(undefined)
   useEffect(() => () => clearTimeout(save.current), [])
   // Opening a place, Settings or Search from the drawer puts the drawer away, as App Shell's own
@@ -299,14 +311,21 @@ function Workbench() {
         list={SIDEBAR_LIST}
         footCards={SIDEBAR_NOTICES}
         sidebarActions={SIDEBAR_HEAD_ACTIONS}
+        switcher={HOST_SWITCHER}
         onSearch={() => showSearch(true)}
         collapsed={collapsed}
         onCollapsedChange={(next) => useViewStore.setState({ sidebarCollapsed: next })}
         drawer={drawer}
         onDrawerChange={(open) => useViewStore.setState({ sidebarDrawer: open })}
         peek={peek !== null}
-        sidebarWidth={{ default: 272, min: 200, max: 400, initial }}
+        sidebarWidth={{
+          default: SIDEBAR_WIDTH_DEFAULT,
+          min: SIDEBAR_WIDTH_MIN,
+          max: SIDEBAR_WIDTH_MAX,
+          initial,
+        }}
         onSidebarWidthChange={(width) => {
+          useToolbarStore.setState({ sidebarWidth: Math.round(width) })
           clearTimeout(save.current)
           save.current = setTimeout(() => writeJson(SIDEBAR_WIDTH, width), 300)
         }}
@@ -323,6 +342,7 @@ function Workbench() {
         {MAIN_FRAME}
       </AppShell>
       <CornerDragHole />
+      <TitleBandActions />
       {!isWeb && drawer && <DrawerDragHole />}
       {peek && <PeekDragHole />}
     </div>

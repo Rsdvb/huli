@@ -185,6 +185,13 @@
     }
   }
 }
+@custom-variant hover-wfrow {
+  @media (hover: hover) {
+    :where(.group\/wfrow):hover & {
+      @slot;
+    }
+  }
+}
 @custom-variant focus-within-archived-row (:where(.group\/archived-row):focus-within &);
 @custom-variant focus-within-chat-row (:where(.group\/chat-row):focus-within &);
 @custom-variant focus-within-card (:where(.group\/card):focus-within &);
@@ -554,17 +561,16 @@
   /* Windows and Linux: the band across the window's top, where the window controls sit;
      main's title bar overlay has the same height. */
   --title-bar: 40px;
-  /* The page zoom, from settings; the macOS traffic lights keep their size under it. */
+  /* 页面缩放倍率（来自外观设置）；macOS 交通灯尺寸不随页面缩放变化，按 macOS 26+ 60pt 物理灯宽预留占位。 */
   --zoom: 1;
-  --traffic-lights: calc(52px / var(--zoom));
-  /* The space between the traffic lights and the corner's controls. */
-  --corner-gap: 16px;
+  --traffic-lights: calc(60px / var(--zoom));
+  /* 交通灯（或 Web 桌面端左起占位）与左上角控件之间的默认间距。 */
+  --corner-gap: 12px;
   /* A top bar in the window's top left corner starts where the corner's controls do, from the
      edge of its sheet. */
   --corner-inset: calc(20px + var(--corner-gap) - var(--sheet-gap) + var(--traffic-lights));
-  /* What such a bar keeps clear for the controls: the sidebar toggle, 8 px, Back and Forward 2 px
-     apart, 28 px each, then 16 px before its own content. */
-  --corner-controls: calc(3 * 28px + 8px + 2px + 16px);
+  /* 侧栏收起时主区顶栏为左上角控件预留的宽度：侧栏开关 28px + 间距 2px + 后退/前进各 24px + 16px 尾留白。 */
+  --corner-controls: calc(28px + 2px + 2 * 24px + 16px);
   /* The corners of a layer over a sheet's whole inside (features/shell/sheet.ts). */
   --sheet-inside-radius: calc(var(--radius-card) - 1px);
   --scroll-fade-size: 28px;
@@ -602,7 +608,7 @@
 
   /* Type. */
   --prose-size: 15px;
-  /* The thread's prose, a pixel under the composer's; Text size moves both. */
+  /* 会话正文与主输入框共用字号（默认 14px，随外观「文字大小」档位联动）；根级 --prose-size 保留作会话列宽基数。 */
   --thread-prose-size: calc(var(--prose-size) - 1px);
   /* Code size adjustment: 0 px at default so existing textSize presets keep their exact rendering. */
   --code-size-offset: 0px;
@@ -667,9 +673,22 @@
   --diffs-header-font-family: var(--font-sans);
 }
 
-/* A debug run's mark follows Forward, 8 px after it. */
+/* macOS 桌面端：为红绿灯右侧保留 14px 清晰呼吸间距，并在前进按钮后增加 2px 间距与 24px 窗口置顶按钮。 */
+:root[data-client='desktop'][data-platform='darwin'] {
+  --corner-gap: 14px;
+  --corner-controls: calc(28px + 2px + 2 * 24px + 2px + 24px + 16px);
+}
+/* macOS 原生全屏时系统隐藏交通灯，收回左侧红绿灯占位与呼吸间距，避免顶栏及收起态主区留白过宽。 */
+:root[data-client='desktop'][data-platform='darwin'][data-fullscreen] {
+  --traffic-lights: 0px;
+  --corner-gap: 0px;
+}
+/* 调试模式在前进按钮后增加 2px 间距与 24px 调试标记按钮。 */
 :root[data-debug] {
-  --corner-controls: calc(4 * 28px + 8px + 2px + 8px + 16px);
+  --corner-controls: calc(28px + 2px + 2 * 24px + 2px + 24px + 16px);
+}
+:root[data-client='desktop'][data-platform='darwin'][data-debug] {
+  --corner-controls: calc(28px + 2px + 2 * 24px + 2 * (2px + 24px) + 16px);
 }
 :root[data-font-ui='system'] {
   --theme-ui-face: var(--face-system);

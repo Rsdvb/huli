@@ -277,6 +277,7 @@ describe('a paired device', () => {
         'remove-self-only',
         'client-ids',
         'link-log',
+        'data-lane',
       ],
       role: 'owner',
       device: { id: t.phone.id, name: 'Phone' },
@@ -649,6 +650,7 @@ describe("a device's notifications", () => {
         'remove-self-only',
         'client-ids',
         'link-log',
+        'data-lane',
         'push',
         'web-push',
         'standby',
@@ -694,6 +696,7 @@ describe("a device's notifications", () => {
         'remove-self-only',
         'client-ids',
         'link-log',
+        'data-lane',
         'standby',
       ],
     })
@@ -716,6 +719,7 @@ describe("a device's notifications", () => {
         'remove-self-only',
         'client-ids',
         'link-log',
+        'data-lane',
         'standby',
       ],
     })

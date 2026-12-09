@@ -2,6 +2,7 @@
 
 import { isShortcutId, type ShortcutId } from '@shared/shortcuts'
 import type { RunningSend } from '@shared/settings'
+import { ALWAYS_ON_TOP_SHORTCUT } from '@renderer/app/always-on-top'
 import { HISTORY_SHORTCUTS } from '@renderer/app/history'
 import { formatShortcut, shortcutKeys } from '@renderer/lib/platform'
 
@@ -9,11 +10,13 @@ export type ShortcutGroupName = 'general' | 'sessions' | 'composer' | 'terminal'
 
 export type ShortcutAction =
   | 'newSession'
+  | 'newSessionNoProject'
   | 'searchSessions'
   | 'openProject'
   | 'settings'
   | 'toggleSidebar'
   | 'toggleSidePanel'
+  | 'toggleAlwaysOnTop'
   | 'back'
   | 'forward'
   | 'history'
@@ -55,15 +58,26 @@ export interface Shortcut {
 export function shortcutList(
   sendKey: 'enter' | 'mod-enter',
   runningSend: RunningSend = 'queue',
+  desktop = true,
   keysOf?: (id: ShortcutId) => string,
 ): Shortcut[] {
   const list: Shortcut[] = [
     { group: 'general', action: 'newSession', keys: 'Mod+N' },
+    { group: 'general', action: 'newSessionNoProject', keys: 'Mod+Shift+N' },
     { group: 'general', action: 'searchSessions', keys: 'Mod+K' },
     { group: 'general', action: 'openProject', keys: 'Mod+O' },
     { group: 'general', action: 'settings', keys: 'Mod+,' },
     { group: 'general', action: 'toggleSidebar', keys: 'Mod+B' },
     { group: 'general', action: 'toggleSidePanel', keys: 'Mod+Alt+B' },
+    ...(desktop
+      ? [
+          {
+            group: 'general' as const,
+            action: 'toggleAlwaysOnTop' as const,
+            keys: ALWAYS_ON_TOP_SHORTCUT,
+          },
+        ]
+      : []),
     { group: 'general', action: 'back', keys: HISTORY_SHORTCUTS.back },
     { group: 'general', action: 'forward', keys: HISTORY_SHORTCUTS.forward },
     { group: 'general', action: 'history', keys: HISTORY_SHORTCUTS.all },

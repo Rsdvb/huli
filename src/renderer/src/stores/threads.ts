@@ -25,6 +25,7 @@ import { invalidateMediaForSession } from '@renderer/features/session/media/gran
 import { forgetOutline, invalidateOutlines } from '@renderer/features/session/outline/outline-cache'
 import { forgetReadingPosition } from '@renderer/features/session/reading-position'
 import { shareSignatureSlot } from '@renderer/features/session/thread-items'
+import { isPageHidden } from '@renderer/lib/page-visibility'
 import { flushFrame, registerThreadFrameFlush, scheduleFrameFlush } from './frame-batch'
 
 // The renderer's replicas of the sessions it shows. Each starts from a snapshot of the latest
@@ -76,9 +77,12 @@ interface ThreadsStore {
 
 export const useThreadsStore = create<ThreadsStore>()(() => ({ replicas: {} }))
 
-/** How many recently viewed sessions stay watched, so switching back to them is instant. */
-const KEEP_WATCHED_DESKTOP = 4
+/** 最近查看并保持观察的会话数：桌面端提升至 8 以覆盖多并发切换，并额外豁免运行中会话（硬上限 12）。 */
+const KEEP_WATCHED_DESKTOP = 8
+const MAX_KEEP_WATCHED_DESKTOP = 12
 const KEEP_WATCHED_WEB = 1
+/** 非置顶且非运行中的后台缓存会话若已向上加载过多历史页，超出该条目数时主动释放以控制渲染端内存。 */
+const MAX_BACKGROUND_REPLICA_ENTRIES = 280
 const isWebClient = (): boolean =>
   typeof window !== 'undefined' &&
   (window as { kettu?: { client?: string } }).kettu?.client === 'web'
@@ -92,6 +96,15 @@ export function readsLean(sessionId: string): boolean {
 const watched: string[] = [] // most recent last
 // The sessions the split shows, folded panes included; they stay watched however many there are.
 let pinned: string[] = []
+// Until the layout reports its sessions, every replica counts as shown.
+let layoutKnown = false
+/**
+ * 未在任何分屏展示的后台会话补丁走低频定时器合批提交，而非每 16ms 刷新全局 Store，
+ * 避免后台多个 Agent 同时输出时以 60Hz 触发全量 Zustand selector 重算与主线程抖动。
+ * 状态跃迁、权限请求或用户切回该会话时会立刻转入帧通道冲刷，保证交互零延迟。
+ */
+export const BACKGROUND_FLUSH_MS = 300
+let backgroundTimer: ReturnType<typeof setTimeout> | null = null
 const pending = new Map<string, PatchBatch[]>() // batches that arrived before their snapshot
 const pendingOverflow = new Set<string>()
 const snapshotsInFlight = new Map<string, Promise<void>>()
@@ -288,7 +301,15 @@ function preservesSignature(state: ThreadState, patches: readonly Patch[]): bool
   return true
 }
 
+function clearBackgroundTimer(): void {
+  if (backgroundTimer !== null) {
+    clearTimeout(backgroundTimer)
+    backgroundTimer = null
+  }
+}
+
 function flush(): void {
+  clearBackgroundTimer()
   if (queue.length === 0 && resync.size === 0) return
   const batches = queue
   queue = []
@@ -412,6 +433,57 @@ function mayHaveMutatedMedia(
   return false
 }
 
+/** 判断后台批次是否包含需要立即感知的状态跃迁或待用户交互请求。 */
+function isUrgentBackgroundPatch(patch: Patch): boolean {
+  if (patch.op === 'session.update') {
+    return patch.changes.status !== undefined
+  }
+  if (patch.op === 'entry.add') {
+    const { entry } = patch
+    if ('permission' in entry && entry.permission !== null) return true
+    if ('decision' in entry && entry.decision === null) return true
+    if ('outcome' in entry && entry.outcome === null) return true
+    if ((entry.kind === 'decision' || entry.kind === 'genui') && entry.status === 'waiting') {
+      return true
+    }
+    return false
+  }
+  if (patch.op === 'entry.update') {
+    const { changes } = patch
+    return (
+      'permission' in changes ||
+      'permissionResult' in changes ||
+      'decision' in changes ||
+      'outcome' in changes
+    )
+  }
+  return false
+}
+
+function isUrgentBackgroundBatch(batch: PatchBatch): boolean {
+  return batch.patches.some(isUrgentBackgroundPatch)
+}
+
+function scheduleFlushFor(sessionId: string, urgent = false): void {
+  // 隐藏窗口保持帧通道（浏览器暂停 rAF），待窗口恢复可见时由 visibility 监听统一冲刷。
+  if (
+    !layoutKnown ||
+    pinned.includes(sessionId) ||
+    urgent ||
+    isPageHidden() ||
+    typeof requestAnimationFrame !== 'function'
+  ) {
+    clearBackgroundTimer()
+    scheduleFrameFlush()
+    return
+  }
+  if (backgroundTimer !== null) return
+  backgroundTimer = setTimeout(() => {
+    backgroundTimer = null
+    flushFrame()
+  }, BACKGROUND_FLUSH_MS)
+}
+
 function dropQueuedFor(sessionId: string): void {
   if (queuedLast.delete(sessionId)) {
     queue = queue.filter((queued) => queued.sessionId !== sessionId)
@@ -438,7 +510,7 @@ function markFresh(batch: PatchBatch, echoes: ReadonlySet<UserEntry>): void {
  */
 export function receiveBatch(batch: PatchBatch): void {
   const { sessionId } = batch
-  scheduleFrameFlush()
+  scheduleFlushFor(sessionId, isUrgentBackgroundBatch(batch))
   // The snapshot read at the next frame holds what this batch changes.
   if (resync.has(sessionId)) return
   const last = queuedLast.get(sessionId)
@@ -559,10 +631,22 @@ function receivePage(sessionId: string, before: number, page: OlderPage): void {
 
 /** The sessions the split holds, which stay watched besides the few recent others. */
 export function keepWatched(sessionIds: readonly string[]): void {
+  layoutKnown = true
   const next = [...sessionIds]
   if (next.length === pinned.length && next.every((id, i) => id === pinned[i])) return
+  const prevPinned = new Set(pinned)
   pinned = next
-  for (const sessionId of next) if (!watched.includes(sessionId)) void focusSession(sessionId)
+  let hasQueuedShown = false
+  for (const sessionId of next) {
+    if (!prevPinned.has(sessionId) && (queuedLast.has(sessionId) || resync.has(sessionId))) {
+      hasQueuedShown = true
+    }
+    if (!watched.includes(sessionId)) void focusSession(sessionId)
+  }
+  if (hasQueuedShown) {
+    clearBackgroundTimer()
+    scheduleFrameFlush()
+  }
   dropUnwatched()
 }
 
@@ -610,22 +694,80 @@ export function loadFullEntry(sessionId: string, entryId: string): Promise<void>
   return run
 }
 
-/** Drops the sessions watched only as recent ones past the last few; the layout's stay. */
+function isActiveReplica(replica: Replica | undefined): boolean {
+  const status = replica?.state?.session.status
+  return status === 'running' || status === 'awaiting_permission' || status === 'starting'
+}
+
+/**
+ * 淘汰超出窗口数量的最近观察会话（分屏内置顶会话始终保留）：
+ * - 桌面端优先释放已切至后台、加载了大量历史分页的超长静止会话；
+ * - 其次按 LRU 淘汰静止会话，尽量保留运行中会话（不超过硬上限 MAX_KEEP_WATCHED_DESKTOP）。
+ */
 function dropUnwatched(): void {
+  const web = isWebClient()
+  const replicas = useThreadsStore.getState().replicas
+  const limit = keepWatchedLimit()
   const recent = watched.filter((sessionId) => !pinned.includes(sessionId))
-  const dropped = new Set(recent.slice(0, Math.max(0, recent.length - keepWatchedLimit())))
+  const dropped = new Set<string>()
+
+  if (web) {
+    for (const id of recent.slice(0, Math.max(0, recent.length - limit))) dropped.add(id)
+  } else {
+    const mostRecent = recent.at(-1)
+    // 先释放已经切走（非最新一条）且加载了大量历史页的静止长会话，防止后台多长会话堆内存暴涨。
+    for (const id of recent) {
+      if (id === mostRecent) continue
+      const replica = replicas[id]
+      if (
+        replica?.state &&
+        !isActiveReplica(replica) &&
+        replica.state.order.length > MAX_BACKGROUND_REPLICA_ENTRIES
+      ) {
+        dropped.add(id)
+      }
+    }
+
+    const remaining = recent.filter((id) => !dropped.has(id))
+    let excess = remaining.length - limit
+    if (excess > 0) {
+      // 优先按 LRU 淘汰非运行中的静止会话。
+      for (const id of remaining) {
+        if (excess <= 0) break
+        if (isActiveReplica(replicas[id])) continue
+        dropped.add(id)
+        excess--
+      }
+      // 若仅运行中会话也超出硬上限，再按 LRU 回收最老的会话。
+      const afterIdle = remaining.filter((id) => !dropped.has(id))
+      let hardExcess = afterIdle.length - MAX_KEEP_WATCHED_DESKTOP
+      for (const id of afterIdle) {
+        if (hardExcess <= 0) break
+        dropped.add(id)
+        hardExcess--
+      }
+    }
+  }
+
+  if (dropped.size === 0) return
   for (let i = watched.length - 1; i >= 0; i--) {
     const sessionId = watched[i]!
     if (!dropped.has(sessionId)) continue
     watched.splice(i, 1)
     void host('sessions.unwatch', { sessionId }).catch(() => {})
     clearSessionBuffers(sessionId)
-    useThreadsStore.setState((s) => {
-      const replicas = { ...s.replicas }
-      delete replicas[sessionId]
-      return { replicas }
-    })
   }
+  useThreadsStore.setState((s) => {
+    let changed = false
+    const next = { ...s.replicas }
+    for (const sessionId of dropped) {
+      if (sessionId in next) {
+        delete next[sessionId]
+        changed = true
+      }
+    }
+    return changed ? { replicas: next } : s
+  })
 }
 
 /** Shows a session: watches it, loads its replica if needed, and keeps a few recent ones live. */
@@ -637,6 +779,10 @@ export function focusSession(sessionId: string): Promise<void> {
 
   const replica = useThreadsStore.getState().replicas[sessionId]
   if (replica?.status === 'ready') {
+    if (queuedLast.has(sessionId) || resync.has(sessionId)) {
+      clearBackgroundTimer()
+      scheduleFrameFlush()
+    }
     void host('sessions.watch', { sessionId }).catch(() => {})
     return Promise.resolve()
   }

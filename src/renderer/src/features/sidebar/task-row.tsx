@@ -62,10 +62,12 @@ import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
-import { isAway, useLocalHostLabel, useOtherHost } from '@renderer/stores/hosts'
+import { isAway, useOtherHost } from '@renderer/stores/hosts'
 import { sessionTitle, useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
 import { startedSteps, type StepRow } from '@renderer/stores/tasks'
 import { openSession, openTask, useViewStore } from '@renderer/stores/view'
+import { RemoteHostPill } from './host-pill'
+import { resolveRemoteHostPill } from './host-pill-model'
 import { RenameHints } from './rename-hints'
 import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
@@ -169,8 +171,13 @@ export const TaskRow = memo(function TaskRow({
   const hostId = hostOfPath(task.projectPath)
   const otherHost = useOtherHost(hostId)
   const away = isAway(otherHost?.connection ?? null)
-  const localHostName = useLocalHostLabel(t('sidebar:hosts.thisComputer'))
-  const hostName = hostId === null ? localHostName : (otherHost?.name ?? '')
+  // 多机视图采用方案 A：本机任务免标，仅远端任务行尾展示 OS 图标轻胶囊。
+  const remoteHostPill = resolveRemoteHostPill({
+    showHost,
+    hostId,
+    remoteHost: otherHost,
+    away,
+  })
   const current = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'task' && s.main.taskId === task.id,
   )
@@ -219,8 +226,7 @@ export const TaskRow = memo(function TaskRow({
   const { prs, sessionByUrl } = useMemo(() => pullRequestsOf(sessions), [sessions])
   const hasBadges = prs.length > 0
   const activeBadgeOpen = hasBadges && badgeOpen
-  const hasEndContent =
-    Boolean(showHost && hostName) || (!away && hasSessionIndicator(status, null))
+  const hasEndContent = Boolean(remoteHostPill) || (!away && hasSessionIndicator(status, null))
   const folded = hasSteps && !expanded
   const progress =
     folded && task.status === 'running' && task.at !== null
@@ -275,12 +281,14 @@ export const TaskRow = memo(function TaskRow({
         </span>
       )}
       <RowEnd empty={!hasEndContent}>
-        {showHost && hostName && (
-          <span className="max-w-24 truncate text-[12px] font-normal text-(--faint)">
-            {hostName}
-          </span>
+        {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
+        {!away && (
+          <SessionIndicator
+            status={status}
+            expiring={null}
+            collapseEmpty={Boolean(remoteHostPill)}
+          />
         )}
-        {!away && <SessionIndicator status={status} expiring={null} />}
       </RowEnd>
     </RowBody>
   )

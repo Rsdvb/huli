@@ -71,6 +71,8 @@ const UNDO_VERSION = 1
 const UNDO_KEPT = 500
 const UNDO_DAYS = 30
 const DAY_MS = 24 * 60 * 60 * 1000
+/** overview() 全盘扫描（含 Claude 导入扫描）的短期缓存有效期（毫秒），写入后立即失效。 */
+const OVERVIEW_CACHE_MS = 15_000
 /** `<time in base 36>-<8 hex>`, so names sort by when they were made. */
 const UNDO_ID = /^[0-9a-z]{9}-[0-9a-f]{8}$/
 const PLATFORM = process.platform as Platform
@@ -146,6 +148,10 @@ export class MemoryService {
   private tail: Promise<unknown> = Promise.resolve()
   /** Files already logged as unreadable, so a read of the layer logs each once. */
   private readonly warned = new Set<string>()
+  /** 缓存最近一次 overview() 扫描结果，避免打开或切换设置页反复扫描全部项目目录。 */
+  private overviewCache: { at: number; key: string; value: MemoryOverview } | null = null
+  private overviewInFlight: { key: string; promise: Promise<MemoryOverview> } | null = null
+  private overviewVersion = 0
 
   constructor(private readonly deps: MemoryServiceDeps) {}
 
@@ -160,6 +166,8 @@ export class MemoryService {
   }
 
   private changed(scope?: MemoryScope): void {
+    this.overviewVersion++
+    this.overviewCache = null
     for (const listener of this.listeners) {
       try {
         listener(scope)
@@ -425,17 +433,52 @@ export class MemoryService {
 
   // Reading.
 
+  private overviewKey(): string {
+    const projects = this.deps
+      .projects()
+      .map((p) => `${p.path}\0${p.name}`)
+      .join('\n')
+    const agents = this.deps
+      .claudeAgents()
+      .map((a) => `${a.agentId}\0${a.configDir}`)
+      .join('\n')
+    return `${this.on ? '1' : '0'}\u0001${projects}\u0001${agents}`
+  }
+
   async overview(): Promise<MemoryOverview> {
-    const projects = await Promise.all(
-      this.deps.projects().map(async (project) => ({
-        path: project.path,
-        name: project.name,
-        count: (await this.ids(this.projectLayer(project))).length,
-      })),
-    )
-    const [global, scan] = await Promise.all([this.list({ layer: 'global' }), this.importScan()])
-    const importable = scan.sources.reduce((sum, source) => sum + source.entries.length, 0)
-    return { enabled: this.on, global, projects, importable }
+    const key = this.overviewKey()
+    const now = this.now()
+    if (
+      this.overviewCache &&
+      this.overviewCache.key === key &&
+      now - this.overviewCache.at < OVERVIEW_CACHE_MS
+    ) {
+      return this.overviewCache.value
+    }
+    if (this.overviewInFlight && this.overviewInFlight.key === key) {
+      return this.overviewInFlight.promise
+    }
+    const startVersion = this.overviewVersion
+    const promise = (async (): Promise<MemoryOverview> => {
+      const projects = await Promise.all(
+        this.deps.projects().map(async (project) => ({
+          path: project.path,
+          name: project.name,
+          count: (await this.ids(this.projectLayer(project))).length,
+        })),
+      )
+      const [global, scan] = await Promise.all([this.list({ layer: 'global' }), this.importScan()])
+      const importable = scan.sources.reduce((sum, source) => sum + source.entries.length, 0)
+      const value: MemoryOverview = { enabled: this.on, global, projects, importable }
+      if (this.overviewVersion === startVersion) {
+        this.overviewCache = { at: this.now(), key, value }
+      }
+      return value
+    })().finally(() => {
+      if (this.overviewInFlight?.promise === promise) this.overviewInFlight = null
+    })
+    this.overviewInFlight = { key, promise }
+    return promise
   }
 
   /** The scope's entries, newest updated first. */
@@ -763,17 +806,29 @@ export class MemoryService {
    * The text a session starts with; project null for a session without one. tools=false when the
    * agent has no Kettu MCP service, so the text does not point at tools it lacks. It does not look
    * at the switch: a session of memory that is off is given none.
+   * botMemory：会话在本文本之外还能看到 Bot 的记忆，此时即使索引为空也保留读取与维护说明。
    */
-  async index(project: string | null, tools: boolean): Promise<string> {
+  async index(project: string | null, tools: boolean, botMemory = false): Promise<string> {
     const global = await this.list({ layer: 'global' })
-    if (project === null) return indexText({ project: null, global, tools })
+    if (project === null) return indexText({ project: null, global, tools, botMemory })
     const known = this.knownProject(project)
     if (!known) {
       this.deps.log('warn', `Memory has no project at ${project}; the session gets global memory`)
-      return indexText({ project: null, global, tools })
+      return indexText({ project: null, global, tools, botMemory })
     }
     const entries = await this.readLayer(this.projectLayer(known))
-    return indexText({ project: { name: known.name, entries }, global, tools })
+    return indexText({ project: { name: known.name, entries }, global, tools, botMemory })
+  }
+
+  /**
+   * index 会列出的项目层（已知项目时）与全局层是否都没有条目；读取的层与 index 一致，
+   * 供服务端决定空索引时哪些记忆工具无需预先加载。
+   */
+  async listsNothing(project: string | null): Promise<boolean> {
+    if ((await this.list({ layer: 'global' })).length > 0) return false
+    const known = project === null ? null : this.knownProject(project)
+    if (!known) return true
+    return (await this.readLayer(this.projectLayer(known))).length === 0
   }
 
   /** Builds the Layer 3 Bot memory index injected into the Bot's main conversation. */

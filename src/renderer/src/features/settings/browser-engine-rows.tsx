@@ -17,10 +17,10 @@ import { useTranslation } from 'react-i18next'
 import {
   browserExtensionDocsUrl,
   browserExtensionDownloadUrl,
+  filterRemainingInstalledBrowsers,
   type BrowserEngineMode,
   type BrowserIdleDetachMode,
   type ExternalBrowserStatus,
-  type ExternalDesktopBrowserId,
   type ExternalExtensionInstance,
   type ExternalExtensionPingResult,
 } from '@shared/browser'
@@ -53,19 +53,9 @@ function toSignInBrowserId(idOrName: string): SignInBrowserId | null {
   const lower = idOrName.toLowerCase()
   if (lower.includes('edge')) return 'edge'
   if (lower.includes('brave')) return 'brave'
-  if (lower.includes('arc')) return 'arc'
+  if (/\barc\b/.test(lower)) return 'arc'
   if (lower.includes('chrome') || lower.includes('chromium')) return 'chrome'
   return null
-}
-
-function browserIdMatches(name: string, id: ExternalDesktopBrowserId): boolean {
-  const lower = name.toLowerCase()
-  if (id === 'chrome') return lower.includes('chrome') && !lower.includes('chromium')
-  if (id === 'edge') return lower.includes('edge')
-  if (id === 'brave') return lower.includes('brave')
-  if (id === 'arc') return lower.includes('arc')
-  if (id === 'chromium') return lower.includes('chromium')
-  return false
 }
 
 export function BrowserDefaultEngine({ label }: { label: string }) {
@@ -132,7 +122,9 @@ function ExtensionProfileRow({
   return (
     <div className="ui-sg-row">
       <Thing
-        mark={<BrowserMark browser={toSignInBrowserId(inst.browserName)} size={20} />}
+        mark={
+          <BrowserMark browser={toSignInBrowserId(inst.browserId ?? inst.browserName)} size={20} />
+        }
         name={
           <span className="k-ext-row-title">
             <span className="truncate">
@@ -318,17 +310,12 @@ export function BrowserExternalConnectionRow() {
   const extInstances = status?.extensionInstances ?? []
   const showExtension = mode !== 'autoconnect'
 
-  // Only list installed browsers not already represented by a live extension profile row.
-  const remainingInstalledBrowsers = (status?.detectedBrowsers ?? []).filter((browser) => {
-    if (!browser.installed) return false
-    if (
-      showExtension &&
-      extInstances.some((inst) => browserIdMatches(inst.browserName, browser.id))
-    ) {
-      return false
-    }
-    return true
-  })
+  // 仅列出尚未被活跃扩展实例代表的已安装浏览器，优先按结构化 browserId 归并去重。
+  const remainingInstalledBrowsers = filterRemainingInstalledBrowsers(
+    status?.detectedBrowsers ?? [],
+    extInstances,
+    showExtension,
+  )
 
   return (
     <>
@@ -389,8 +376,12 @@ export function BrowserExternalConnectionRow() {
                   <p>{t('browser.engine.step1Body')}</p>
                   <div className="k-ext-url-box">
                     <code>{REMOTE_DEBUGGING_URL}</code>
-                    <SetButton size="sm" variant="secondary" onClick={copyUrl}>
-                      <Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />
+                    <SetButton
+                      size="sm"
+                      variant="secondary"
+                      icon={<Icon icon={copied ? Tick02Icon : Copy01Icon} size={14} />}
+                      onClick={copyUrl}
+                    >
                       {copied ? t('browser.engine.copied') : t('browser.engine.copyUrl')}
                     </SetButton>
                   </div>
@@ -508,21 +499,6 @@ export function BrowserIsolateTabs({ label }: { label: string }) {
         label={label}
         checked={checked}
         onChange={(next) => apply({ browser: { isolateTabs: next } })}
-      />
-    </>
-  )
-}
-
-export function BrowserAutoTakeOver({ label }: { label: string }) {
-  const checked = useBrowserSettings().autoTakeOverOnInteract
-  const [apply, error] = useApply()
-  return (
-    <>
-      <ControlError error={error} />
-      <SettingSwitch
-        label={label}
-        checked={checked}
-        onChange={(next) => apply({ browser: { autoTakeOverOnInteract: next } })}
       />
     </>
   )

@@ -305,6 +305,7 @@ export function buildConfig(
         name: row?.displayName ?? choices.model,
         ...(same ? { modelId: choices.model, shownAs: same.value } : {}),
         ...(named ? { modelId: named.resolvedModel ?? named.value, shownAs: named.value } : {}),
+        ...(!row && choices.model !== DEFAULT_MODEL ? { modelId: choices.model } : {}),
       })
     }
     options.push({

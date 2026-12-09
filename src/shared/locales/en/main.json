@@ -11,6 +11,7 @@
     "file": "File",
     "openProject": "Open Project…",
     "newSession": "New Session",
+    "newSessionNoProject": "New Session Without Project",
     "close": "Close",
     "edit": "Edit",
     "undo": "Undo",
@@ -40,6 +41,7 @@
     "window": "Window",
     "minimize": "Minimize",
     "zoom": "Zoom",
+    "alwaysOnTop": "Always on Top",
     "bringAllToFront": "Bring All to Front",
     "help": "Help",
     "reportProblem": "Report a Problem…"
@@ -76,7 +78,8 @@
       "zip": "Zip archive",
       "pdf": "PDF",
       "html": "Web page"
-    }
+    },
+    "chooseInboxDir": "Choose File Inbox Folder"
   },
   "backup": {
     "restoreFailed": "Could not restore from the backup",

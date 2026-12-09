@@ -30,7 +30,8 @@ import { focusedPane, paneOrder } from '@renderer/features/split/layout'
 import { reopenSidePanel } from '@renderer/features/shell/open-surfaces'
 import { requestSurfaceListFocus } from '@renderer/features/shell/surface-rows'
 import { ownUndo, undoLatest, undoOffered } from '@renderer/features/sidebar/undo'
-import { newSession, openProjectDialog } from './actions'
+import { newSession, newSessionNoProject, openProjectDialog } from './actions'
+import { toggleAlwaysOnTop } from './always-on-top'
 import { closeCurrent } from './close'
 import { emitAppEvent } from './events'
 import { back, forward, historyKey, toggleHistory } from './history'
@@ -38,11 +39,9 @@ import { usedPane } from './used-pane'
 import type { ShortcutId } from '@shared/shortcuts'
 import { pressedShortcut, shortcutKeysOf } from '@renderer/lib/shortcut-keys'
 
-const client = window.kettu.client
-
 /**
- * Whether the page handles Mod+O, Mod+N, Mod+, and Mod+B, and the whole history's key: the desktop
- * app's menu has them on macOS, and a browser has no such menu.
+ * Whether the page handles Mod+O, Mod+N, Mod+Shift+N, Mod+, and Mod+B, and the whole history's
+ * key: the desktop app's menu has them on macOS, and a browser has no such menu.
  */
 export function pageHandlesMenuKeys(platform: string, client: 'desktop' | 'web'): boolean {
   return client === 'web' || platform !== 'darwin'
@@ -53,17 +52,35 @@ export function pageHandlesZoomKeys(platform: string, client: 'desktop' | 'web')
   return client === 'desktop' && platform !== 'darwin'
 }
 
+/** 渲染进程是否接管窗口置顶快捷键（仅 Windows/Linux 桌面端；macOS 由原生窗口菜单接管，Web 端无此能力）。 */
+export function pageHandlesAlwaysOnTopKey(platform: string, client: 'desktop' | 'web'): boolean {
+  return client === 'desktop' && platform !== 'darwin'
+}
+
+/** 判断按键事件是否为窗口置顶切换快捷键（需已满足 Mod 且未按 Alt）。 */
+export function isAlwaysOnTopKey(event: Pick<KeyboardEvent, 'key' | 'code' | 'shiftKey'>): boolean {
+  return event.shiftKey && (event.code === 'KeyP' || event.key.toLowerCase() === 'p')
+}
+
+/** Whether a key event is the new-session-without-project shortcut (Mod already checked, no Alt). */
+export function isNewSessionNoProjectKey(
+  event: Pick<KeyboardEvent, 'key' | 'code' | 'shiftKey'>,
+): boolean {
+  return event.shiftKey && (event.code === 'KeyN' || event.key.toLowerCase() === 'n')
+}
+
 /**
- * App-wide shortcuts. On macOS, Cmd+O, Cmd+N, Cmd+, Cmd+B and Cmd+Y are menu accelerators that
- * arrive as app commands, and the zoom keys are menu items, so they are not handled here; a
- * browser has no menu, so the web client handles the first five and leaves zoom to the browser.
- * Cmd+[ and Cmd+] are menu items too, but the page takes them first, and the menu gets them only
- * when the page leaves them, as under a dialog or menu. While a terminal has focus on Windows
- * and Linux, only the terminal and zoom shortcuts reach the app, since Ctrl+B, Ctrl+H, Ctrl+L and
- * Ctrl+N mean something to the shell.
+ * App-wide shortcuts. On macOS, Cmd+O, Cmd+N, Cmd+Shift+N, Cmd+, Cmd+B and Cmd+Y are menu
+ * accelerators that arrive as app commands, and the zoom keys are menu items, so they are not
+ * handled here; a browser has no menu, so the web client handles the menu shortcuts and leaves zoom
+ * to the browser. Cmd+[ and Cmd+] are menu items too, but the page takes them first, and the menu
+ * gets them only when the page leaves them, as under a dialog or menu. While a terminal has focus
+ * on Windows and Linux, only the terminal, zoom and Shift-qualified app shortcuts reach the app,
+ * since Ctrl+B, Ctrl+H, Ctrl+L and Ctrl+N mean something to the shell.
  */
 export function useKeyboardShortcuts(): void {
   useEffect(() => {
+    const client = window.kettu.client
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return
       if (event.isComposing) {
@@ -96,7 +113,9 @@ export function useKeyboardShortcuts(): void {
               view.projectPath,
               useProjectsStore.getState().projects,
             ))
-          : null
+          : view.main.kind === 'bot'
+            ? shownPanel(view)
+            : null
         if (!panel || view.settings.open) return
         if (bound === 'newTerminal') emitAppEvent({ kind: 'new-terminal', panel })
         else toggleTerminal(panel)
@@ -127,8 +146,22 @@ export function useKeyboardShortcuts(): void {
       if (!isMod(event) || event.altKey) return
       const zoom = pageHandlesZoomKeys(platform, client) ? zoomStep(event.key) : null
       if (zoom !== null) return run(event, () => zoomBy(zoom))
+      if (pageHandlesAlwaysOnTopKey(platform, client) && isAlwaysOnTopKey(event)) {
+        if (event.repeat) {
+          event.preventDefault()
+          return
+        }
+        return run(event, toggleAlwaysOnTop)
+      }
+      if (pageHandlesMenuKeys(platform, client) && isNewSessionNoProjectKey(event)) {
+        if (event.repeat) {
+          event.preventDefault()
+          return
+        }
+        return run(event, newSessionNoProject)
+      }
       // A terminal on Windows and Linux keeps the rest but Ctrl+Shift+F, its find: Ctrl+B, Ctrl+H
-      // and Ctrl+N mean something to the shell.
+      // and Ctrl+N mean something to the shell. Mod+L with a selection ran in `runBound` above.
       if (inTerminal && !isMac && !(event.key.toLowerCase() === 'f' && event.shiftKey)) return
 
       // Mod+1 to Mod+9 focus a pane of the split, unless Settings covers it, no pane is there, or a
@@ -329,6 +362,7 @@ function historyKeys(event: HistoryKeyEvent, platform: string): 'back' | 'forwar
 function runBound(event: KeyboardEvent, id: ShortcutId, inTerminal: boolean): boolean {
   const view = useViewStore.getState()
   const editing = inCodeEditor(event.target)
+  const client = window.kettu.client
   const go = (action: () => void): true => {
     run(event, action)
     return true

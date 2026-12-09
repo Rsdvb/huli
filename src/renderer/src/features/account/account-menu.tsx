@@ -1,12 +1,9 @@
-import { type KeyboardEvent, type ReactNode } from 'react'
 import {
   Add01Icon,
   Book02Icon,
   ComputerIcon,
   HelpCircleIcon,
   KeyboardIcon,
-  LaptopIcon,
-  Layers01Icon,
   Login01Icon,
   Logout01Icon,
   Moon02Icon,
@@ -21,19 +18,15 @@ import { RELEASES_URL } from '@shared/updates'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ProfileMenu, type ProfileMenuItem } from '@renderer/components/affect/profile-menu'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
-import { HostIcon } from '@renderer/features/settings/remote-parts'
-import { deviceShape } from '@renderer/features/settings/remote-text'
 import { useCloudOff } from '@renderer/lib/cloud'
-import { formatShortcut, isHosted, isMod, isWeb } from '@renderer/lib/platform'
+import { formatShortcut, isHosted, isWeb } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { cancelSignIn, signIn, signOut, useAccountStore } from '@renderer/stores/account'
-import { switchHost } from '@renderer/stores/host-switch'
-import { isAway, useHostsStore, useOtherHosts, type OtherHost } from '@renderer/stores/hosts'
 import { useOverlayPresence } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { openReleaseNotes, useUpdatesStore } from '@renderer/stores/updates'
-import { openSettings, showShortcuts, THIS_COMPUTER, useViewStore } from '@renderer/stores/view'
-import { chosenHost, systemName, type Identity } from './model'
+import { openSettings, showShortcuts } from '@renderer/stores/view'
+import { systemName, type Identity } from './model'
 import { useMenuClose } from './menu-close'
 import { useThisComputerName } from './use-account'
 
@@ -46,19 +39,16 @@ function openPage(url: string): void {
 
 /**
  * The account menu on affectUI's Profile Menu, opened from the account row: who you are, which
- * edits the profile, the hosts this window controls (Mod+1 to Mod+9 while open), then color mode,
- * Settings, Help on a second card, and signing in or out. The plan limits are the ring's beside it.
+ * edits the profile, adding a host, then color mode, Settings, Help on a second card, and signing
+ * in or out. The hosts are the switcher's at the sidebar's top; the plan limits the ring's.
  */
 export function AccountMenu({ identity, close }: { identity: Identity; close: () => void }) {
   const { t } = useTranslation('sidebar')
-  const hosts = useOtherHosts()
-  const choices: (string | null)[] = [THIS_COMPUTER, ...hosts.map((h) => h.id)]
   const status = useAccountStore((s) => s.status)
   const hidden = useSettingsStore((s) => s.settings.privacy.hideAccount)
   const cloudOff = useCloudOff()
   const selfName = useThisComputerName()
   const info = useAppInfo()
-  const hostItems = useHostItems(hosts, close)
   const help = useHelpItems(close)
   useOverlayPresence(true, { dismissible: true })
   useMenuClose(close)
@@ -67,18 +57,6 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
     close()
     run()
   }
-  const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    // The web client lists no host to pick, and the browser keeps its own tab keys.
-    if (isWeb || !isMod(event) || event.shiftKey || event.altKey) return
-    const digit = /^Digit([1-9])$/.exec(event.code)?.[1]
-    const choice = digit ? choices[Number(digit) - 1] : undefined
-    if (choice === undefined) return
-    event.preventDefault()
-    event.stopPropagation()
-    choose(choice, hosts)
-    close()
-  }
-
   const manageUrl = status?.state === 'signed-in' ? status.manageUrl : null
   // The header edits the profile; not while signed out, self-hosted or with the account hidden.
   const editProfile =
@@ -109,13 +87,26 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
             },
           ]
 
+  // The web client controls the one host that serves it.
+  const addHost: ProfileMenuItem[] = isWeb
+    ? []
+    : [
+        {
+          id: 'add-host',
+          label: t('account.addHost'),
+          icon: <MenuIcon icon={Add01Icon} />,
+          tone: 'quiet',
+          onSelect: then(() => openSettings('hosts')),
+        },
+      ]
+
   const items: ProfileMenuItem[] = [
-    ...hostItems,
+    ...addHost,
     {
       id: 'mode',
       label: t('account.theme'),
       control: <ColorMode />,
-      divider: hostItems.length > 0,
+      divider: addHost.length > 0,
     },
     {
       id: 'settings',
@@ -148,7 +139,7 @@ export function AccountMenu({ identity, close }: { identity: Identity; close: ()
     : t('account.selfHosted')
 
   return (
-    <div role="presentation" onKeyDown={onKeyDown} className="kettu-account">
+    <div role="presentation" className="kettu-account">
       <ProfileMenu
         className="kettu-account__card"
         name={
@@ -175,21 +166,6 @@ function MenuIcon({ icon }: { icon: Parameters<typeof Icon>[0]['icon'] }) {
   return <Icon icon={icon} size={16} />
 }
 
-/** A host's icon, with a dot at its corner while the host is online or being reached. */
-function HostMark({ icon, state }: { icon: ReactNode; state?: 'online' | 'connecting' }) {
-  return (
-    <span className="kettu-host-mark">
-      {icon}
-      {state && <span aria-hidden className="kettu-host-mark__dot" data-state={state} />}
-    </span>
-  )
-}
-
-function choose(choice: string | null, hosts: readonly OtherHost[]): void {
-  const host = hosts.find((h) => h.id === choice)
-  switchHost(choice, host?.connection.state === 'connecting')
-}
-
 /** The account's picture or initial, or a person while signed out or hidden. */
 function Avatar({ identity, hidden }: { identity: Identity; hidden: boolean }) {
   if (identity.avatar && !hidden) return <img src={identity.avatar} alt="" draggable={false} />
@@ -198,89 +174,6 @@ function Avatar({ identity, hidden }: { identity: Identity; hidden: boolean }) {
       {identity.initial && !hidden ? identity.initial : <Icon icon={UserIcon} size={18} />}
     </span>
   )
-}
-
-/**
- * The hosts this window can control, Mod+1 to Mod+9 in order, each with whether it is reached;
- * every host side by side while there are others; and adding one.
- */
-function useHostItems(hosts: OtherHost[], close: () => void): ProfileMenuItem[] {
-  const { t } = useTranslation('sidebar')
-  const { t: ts } = useTranslation('settings')
-  const filter = useViewStore((s) => s.hostFilter)
-  const model = useHostsStore((s) => s.status?.self.model ?? '')
-  const selfName = useThisComputerName()
-  if (isWeb) return []
-  const value =
-    hosts.length === 0
-      ? THIS_COMPUTER
-      : (chosenHost(
-          filter,
-          hosts.map((h) => h.id),
-        ) ?? 'all')
-  const pick = (choice: string | null) => () => {
-    close()
-    choose(choice, hosts)
-  }
-  const laptop = deviceShape({ kind: 'desktop', model }) === 'laptop'
-  return [
-    { id: 'hosts', label: t('account.hosts'), heading: true },
-    {
-      id: 'host:self',
-      label: selfName,
-      icon: <HostMark icon={<MenuIcon icon={laptop ? LaptopIcon : ComputerIcon} />} />,
-      checked: value === THIS_COMPUTER,
-      shortcut: formatShortcut('Mod+1'),
-      onSelect: pick(THIS_COMPUTER),
-    },
-    ...hosts.map((host, index): ProfileMenuItem => {
-      const state = host.connection.state
-      const away = isAway(host.connection)
-      const connecting = state === 'connecting'
-      return {
-        id: `host:${host.id}`,
-        label: host.name,
-        icon: (
-          <HostMark
-            icon={<HostIcon platform={host.platform} className="size-4" />}
-            state={connecting ? 'connecting' : away ? undefined : 'online'}
-          />
-        ),
-        checked: value === host.id,
-        // Mod+N still picks a host away; the row only stops advertising it.
-        shortcut:
-          index < 8 && !away && !connecting ? formatShortcut(`Mod+${index + 2}`) : undefined,
-        note: connecting
-          ? ts('hosts.state.connecting')
-          : away
-            ? ts('hosts.state.offline')
-            : undefined,
-        tone: away ? 'away' : undefined,
-        onSelect: pick(host.id),
-      }
-    }),
-    ...(hosts.length > 0
-      ? [
-          {
-            id: 'host:all',
-            label: t('hosts.all'),
-            icon: <MenuIcon icon={Layers01Icon} />,
-            checked: value === 'all',
-            onSelect: pick(null),
-          },
-        ]
-      : []),
-    {
-      id: 'add-host',
-      label: t('account.addHost'),
-      icon: <MenuIcon icon={Add01Icon} />,
-      tone: 'quiet',
-      onSelect: () => {
-        close()
-        openSettings('hosts')
-      },
-    },
-  ]
 }
 
 /** Help's card: the keyboard shortcuts, what's new, the docs, and the version and computer. */

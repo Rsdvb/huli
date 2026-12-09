@@ -25,6 +25,7 @@ import { css as prefsCss } from '@renderer/components/affect/settings-preference
 import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
 import { useCloudOff } from '@renderer/lib/cloud'
+import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { useEntry } from '@renderer/lib/features'
 import {
@@ -84,6 +85,7 @@ import { useBackupSection } from './backup-section'
 import { useShortcutsSection } from './shortcuts-section'
 import { useFeaturesSection } from './features-section'
 import { useMemorySection } from './memory-section'
+import { useProvidersSection } from './providers/providers-section'
 import { useSshServersSection } from './ssh-servers/ssh-servers-section'
 
 const FLASH_MS = 1200
@@ -103,27 +105,18 @@ export default function SettingsPage() {
   )
 }
 
-/** The sheets the settings screens are drawn with; React hoists each once. */
+const SETTINGS_MODAL_STYLES: readonly PersistentStyleSheet[] = [
+  { id: 'ui-app-shell', css: shellCss },
+  { id: 'ui-settings-general', css: generalCss },
+  { id: 'ui-settings-security', css: securityCss },
+  { id: 'ui-settings-models', css: modelsCss },
+  { id: 'ui-settings-preferences', css: prefsCss },
+]
+
+/** The sheets the settings screens are drawn with; mounted once persistently in document.head. */
 function SettingsStyles() {
-  return (
-    <>
-      <style href="ui-app-shell" precedence="default">
-        {shellCss}
-      </style>
-      <style href="ui-settings-general" precedence="default">
-        {generalCss}
-      </style>
-      <style href="ui-settings-security" precedence="default">
-        {securityCss}
-      </style>
-      <style href="ui-settings-models" precedence="default">
-        {modelsCss}
-      </style>
-      <style href="ui-settings-preferences" precedence="default">
-        {prefsCss}
-      </style>
-    </>
-  )
+  usePersistentStyles(SETTINGS_MODAL_STYLES)
+  return null
 }
 
 /**
@@ -145,6 +138,7 @@ export function SettingsContent({ titleId }: { titleId?: string }) {
     ...(isWeb ? [] : [shortcuts]),
     useNotificationsSection(),
     ...(cloudOff ? [] : [account]),
+    // Huli: Cloud Sync stores on Kettu's cloud, which Kite uses none of, so it has no section.
     useHostsSection(),
     useBrowserSection(),
     ...(devicesOn ? [devices] : []),
@@ -197,6 +191,7 @@ function SettingsLayout({
     [
       useAgentsSection(),
       useHarnessesSection(),
+      useProvidersSection(),
       useMemorySection(),
       useUsageSection(),
       useGitSection(),
@@ -223,8 +218,11 @@ function SettingsLayout({
   const [query, setQuery] = useState('')
   const needle = query.trim()
   const searching = needle.length > 0
-  const hits = sections.map((s) => ({ ...s, rows: s.rows.filter((r) => matches(r, needle)) }))
-  const hitCount = hits.reduce((sum, s) => sum + s.rows.length, 0)
+  // 非搜索态跳过对全部 22 个设置分组的 filter/map 重建。
+  const hits = searching
+    ? sections.map((s) => ({ ...s, rows: s.rows.filter((r) => matches(r, needle)) }))
+    : []
+  const hitCount = searching ? hits.reduce((sum, s) => sum + s.rows.length, 0) : 0
   const shown = useViewStore((s) => s.settings.section)
   const active = shown ?? 'general'
   const phone = usePhoneWindow()

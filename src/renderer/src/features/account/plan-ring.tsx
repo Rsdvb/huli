@@ -10,7 +10,7 @@ import type { AgentId } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
 import { PlanRings } from '@renderer/components/plan-rings'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
+import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { balanceLabel, planBalance, windowShort } from '@renderer/lib/format'
 import { botHost, errorMessage } from '@renderer/lib/host'
@@ -52,7 +52,7 @@ import {
   type PlanCard,
   type RingCardRef,
 } from './model'
-import { PlanLimitCard } from './plan-limit-card'
+import { PlanLimitCard, PlanLimitCardDetails } from './plan-limit-card'
 
 const PLAN_CARD_ORDER = 'plan-card-order'
 
@@ -251,6 +251,7 @@ export function PlanRing() {
   const hostName = useHostName()
   const view = useLimitView()
   const [open, setOpen] = useState(false)
+  const [hoverOpen, setHoverOpen] = useState(false)
   const [kept, setKept] = useState<RingCardRef | null>(
     () => resolvePlanRingCard(cards, shownKey, null, hasAgent).kept,
   )
@@ -284,6 +285,7 @@ export function PlanRing() {
   const balance = card && windows.length === 0 ? balanceTotal(card.balances) : null
   const shown = card !== null && (windows.length > 0 || balance !== null)
   if (!shown && open) setOpen(false)
+  if (!shown && hoverOpen) setHoverOpen(false)
   if (!shown) return null
 
   const accountLabel =
@@ -331,15 +333,22 @@ export function PlanRing() {
   if (reset) label += ` · ${reset}`
 
   const toggle = () => {
-    if (!open) closeAccountMenu()
+    if (!open) {
+      closeAccountMenu()
+      setHoverOpen(false)
+    }
     setOpen(!open)
   }
 
   return (
     <span className="kettu-plan-ring">
-      <Tooltip>
-        <TooltipTrigger
-          delay={500}
+      <HoverCard
+        open={hoverOpen && !open}
+        onOpenChange={(next) => setHoverOpen(open ? false : next)}
+      >
+        <HoverCardTrigger
+          delay={350}
+          closeDelay={120}
           render={
             <button
               type="button"
@@ -369,9 +378,18 @@ export function PlanRing() {
               className="size-5"
             />
           )}
-        </TooltipTrigger>
-        {!open && <TooltipContent side="top">{label}</TooltipContent>}
-      </Tooltip>
+        </HoverCardTrigger>
+        <HoverCardContent
+          side="top"
+          align="center"
+          alignOffset={0}
+          sideOffset={8}
+          collisionPadding={8}
+          className="w-77 max-w-[calc(100vw-16px)] p-3"
+        >
+          <PlanLimitCardDetails card={card} />
+        </HoverCardContent>
+      </HoverCard>
       <Popover
         open={open}
         onClose={() => setOpen(false)}

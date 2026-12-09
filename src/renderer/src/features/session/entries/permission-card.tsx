@@ -1,3 +1,4 @@
+import { riskTier } from '@renderer/features/overview/inbox-model'
 import { useMemo, useRef, type ReactNode, type Ref } from 'react'
 import {
   Cancel01Icon,
@@ -203,6 +204,7 @@ export function PermissionEntry({
   // Huli: the host's judgment of the request, which a host older than it does not send. Its high
   // level holds every request `risky` marks, so it decides the card where it is given.
   const risk = permission?.risk ?? null
+  const tier = riskTier(risk)
   // A request stored before the host marked it keeps the old rule: every command and deletion.
   const risky = permission?.risky ?? (entry.toolKind === 'execute' || entry.toolKind === 'delete')
   const answers = useMemo(() => answersOf(permission?.options ?? []), [permission])
@@ -230,9 +232,16 @@ export function PermissionEntry({
   }
 
   // Enter takes the allow that lasts shortest; the others follow it as buttons of their own.
+  // Destructive requests never offer "Always allow".
   const first =
     answers.scopes.find((s) => answers.allows[s]?.kind === 'allow_once') ?? answers.scopes[0]
-  const rest = answers.scopes.filter((s) => s !== first)
+  const rest = answers.scopes.filter(
+    (s) => s !== first && (tier !== 'destructive' || answers.allows[s]?.kind !== 'allow_always'),
+  )
+  const others =
+    tier === 'destructive'
+      ? answers.others.filter((option) => option.kind !== 'allow_always')
+      : answers.others
 
   const allowWords = (s: PermissionScope): string => {
     const option = answers.allows[s]
@@ -418,7 +427,7 @@ export function PermissionEntry({
           }}
           revocable={false}
           disabled={busy}
-          actions={answers.others.map((option) => (
+          actions={others.map((option) => (
             <button
               key={option.id}
               type="button"

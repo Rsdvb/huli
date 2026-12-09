@@ -23,6 +23,7 @@ import {
   type PullRequestStack,
   type PullRequestStackState,
   type PullRequestState,
+  type ReferenceErrorKind,
   type StackUnavailableReason,
 } from '@shared/git'
 import { Avatar, AvatarFallback, AvatarImage } from '@renderer/components/ui/avatar'
@@ -186,6 +187,35 @@ function clip(title: string): string {
   return chars.length > TITLE_CHARS ? chars.slice(0, TITLE_CHARS - 1).join('') + '…' : title
 }
 
+// 所有 GitHub 引用共享同一个带 200px 缓冲区的 IntersectionObserver，减少每个链接的 observer 分配与边界抖动。
+const sharedRefCallbacks = new Map<Element, (intersecting: boolean) => void>()
+let sharedRefObserver: IntersectionObserver | null = null
+
+function observeSharedReference(
+  el: Element,
+  callback: (intersecting: boolean) => void,
+): () => void {
+  if (typeof IntersectionObserver === 'undefined') return () => {}
+  sharedRefCallbacks.set(el, callback)
+  sharedRefObserver ??= new IntersectionObserver(
+    (entries) => {
+      for (const entry of entries) {
+        sharedRefCallbacks.get(entry.target)?.(entry.isIntersecting)
+      }
+    },
+    { rootMargin: '200px 0px' },
+  )
+  sharedRefObserver.observe(el)
+  return () => {
+    sharedRefCallbacks.delete(el)
+    sharedRefObserver?.unobserve(el)
+    if (sharedRefCallbacks.size === 0 && sharedRefObserver) {
+      sharedRefObserver.disconnect()
+      sharedRefObserver = null
+    }
+  }
+}
+
 /**
  * Loads a reference's details the first time it scrolls into view, and has the host keep an open
  * one current for as long as it stays in view.
@@ -198,14 +228,10 @@ function useReferenceOnScreen(ref: GitHubReference, hostId: string | null) {
   useEffect(() => {
     const el = target.current
     if (!el) return
-    const observer = new IntersectionObserver((entries) => {
-      const latest = entries.at(-1)
-      if (!latest) return
-      setInView(latest.isIntersecting)
-      if (latest.isIntersecting) setSeen(true)
+    return observeSharedReference(el, (intersecting) => {
+      setInView(intersecting)
+      if (intersecting) setSeen(true)
     })
-    observer.observe(el)
-    return () => observer.disconnect()
   }, [])
   useEffect(() => {
     if (seen) loadReference(ref, false, hostId)
@@ -775,19 +801,23 @@ function Loading() {
 function Missing({
   reference,
   error,
+  errorKind,
   hostId,
 }: {
   reference: GitHubReference
   error: string | null
+  errorKind: ReferenceErrorKind | null
   hostId: string | null
 }) {
   const { t } = useTranslation('git')
   const gh = useGitStore((s) => ghStateOf(s, hostId))
   const [retrying, setRetrying] = useState(false)
+  const ghMissing = gh === 'not-installed' || errorKind === 'gh-missing'
+  const ghSignedOut = !ghMissing && (gh === 'signed-out' || errorKind === 'gh-signed-out')
   return (
     <>
       <Head reference={reference} data={null} pill={null} when={null} />
-      {gh === 'not-installed' ? (
+      {ghMissing ? (
         <p className="text-small text-secondary">
           <Trans
             t={t}
@@ -804,7 +834,7 @@ function Missing({
             }}
           />
         </p>
-      ) : gh === 'signed-out' ? (
+      ) : ghSignedOut ? (
         <div className="flex flex-col items-start gap-2 text-small text-secondary">
           <p>{t('ref.signInGh')}</p>
           <span className="inline-flex items-center gap-1">
@@ -814,9 +844,15 @@ function Missing({
             <CopyButton text="gh auth login" label={t('prPart.copyCommand')} />
           </span>
         </div>
+      ) : errorKind === 'not-found' ? (
+        <p className="text-small text-secondary">
+          {t('ref.notFound', { number: reference.number })}
+        </p>
       ) : (
         <div className="flex flex-col items-start gap-2">
-          <p className="text-small text-secondary">{t('ref.unreadable')}</p>
+          <p className="text-small text-secondary">
+            {errorKind === 'network' ? t('ref.networkFailed') : t('ref.unreadable')}
+          </p>
           {error && <p className="font-mono text-meta text-tertiary wrap-anywhere">{error}</p>}
           <Button
             variant="outline"
@@ -855,7 +891,7 @@ export function ReferenceCard({
   sessionId?: string | null
 }) {
   const hostId = useGitHostId(explicitHostId)
-  const { data, error, stackUnavailable } = useReferenceData(reference, hostId)
+  const { data, error, errorKind, stackUnavailable } = useReferenceData(reference, hostId)
   const gh = useGitStore((s) => ghStateOf(s, hostId))
   // Shown again a while later, a live one is read again behind what it shows.
   useEffect(() => {
@@ -884,7 +920,7 @@ export function ReferenceCard({
     ) : stackReason !== null ? (
       <StackUnavailable reference={reference} reason={stackReason} hostId={hostId} />
     ) : error !== null || gh === 'not-installed' || gh === 'signed-out' ? (
-      <Missing reference={reference} error={error} hostId={hostId} />
+      <Missing reference={reference} error={error} errorKind={errorKind} hostId={hostId} />
     ) : (
       <Loading />
     )

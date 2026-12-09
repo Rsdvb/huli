@@ -53,6 +53,7 @@ const TARGETS = {
   read_session_history: [{ session: 'id' }],
   send_message: [{ session: 'id' }],
   stop_session: [{ session: 'id' }],
+  request_decision: ['title'],
   set_plan: [],
   report_problem: ['title'],
   notify: ['title'],

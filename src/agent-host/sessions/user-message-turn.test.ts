@@ -120,7 +120,7 @@ function setup(clock?: { now: number }) {
     settings: () =>
       ({
         startModes: {},
-        startedSessions: { working: 10, daily: 100, reports: 20 },
+        startedSessions: { working: 10, reports: 20 },
         tidy: { autoSettle: true, idleDays: 1, merged: true },
       }) as never,
     onUserPrompt: (sessionId) => userPrompts.push(sessionId),

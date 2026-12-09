@@ -18,6 +18,7 @@ import type {
   StartNotice,
 } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
+import { checkHarnessProviderCompatibility, supportsModelProviders } from '@shared/agent-providers'
 import {
   effectiveModeOf,
   explicitTaskPermission,
@@ -28,9 +29,14 @@ import {
   WORKFLOW_PERMISSION_MODES,
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
-import type { AgentId, SlashCommand, UserContent } from '@shared/thread'
+import type { AgentId, SessionProviderView, SlashCommand, UserContent } from '@shared/thread'
+import {
+  usableWorkflow,
+  type StepPick,
+  type Workflow,
+  type WireWorkflowEntry,
+} from '@shared/workflow'
 import { resolveSandbox, type SandboxChoice } from '@shared/sandbox'
-import { usableWorkflow, type Workflow, type WireWorkflowEntry } from '@shared/workflow'
 import { limitsForModel } from '@shared/plan-limits'
 import { planQuota } from '@shared/plan-quota'
 import { startNewSession } from '@renderer/app/actions'
@@ -56,7 +62,11 @@ import { isSelect, onCycleKeys } from '@renderer/features/session/composer/optio
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
-import { ModelMenu, ModelMenuLoading } from '@renderer/features/session/composer/model-menu'
+import {
+  ModelMenu,
+  ModelMenuLoading,
+  type ProviderModelSelection,
+} from '@renderer/features/session/composer/model-menu'
 import { SendButton } from '@renderer/features/session/composer/send-button'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
 import { tightestLimit } from '@shared/session-groups'
@@ -82,6 +92,7 @@ import {
   preparedFor,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
+import { useAgentProviderConfig } from '@renderer/stores/agent-providers'
 import {
   agentName,
   agentsOn,
@@ -90,7 +101,11 @@ import {
   usePlanReadings,
 } from '@renderer/stores/agents'
 import { loadProjectRepositories, useGitStore } from '@renderer/stores/git'
-import { needsRepositorySummaries, sameRepoPath } from '@renderer/stores/project-repos'
+import {
+  isProjectRepository,
+  needsRepositorySummaries,
+  sameRepoPath,
+} from '@renderer/stores/project-repos'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { shownHosts, useOtherHosts } from '@renderer/stores/hosts'
 import {
@@ -136,6 +151,7 @@ import {
 } from './composer/drafts'
 import { useAddMenu } from './composer/add-menu'
 import { StartStyles, TrayStyles } from './composer/affect-styles'
+import { COMPOSER_EDITOR_SIZE } from './composer/box-height'
 import { PromptBox, type SlashNote } from './composer/prompt-box'
 import { QuotaStrip } from './composer/quota-strip'
 import { useFallback } from './plan-quota'
@@ -189,8 +205,8 @@ import {
   useWorkflowChoice,
 } from './new-session/workflow-choice'
 import { TaskWorktreeNote, TaskWorktreeTag } from './new-session/workflow-menu'
+import { WorkflowComposerCap } from './new-session/workflow-composer-cap'
 import { WorkflowLaunchCard } from './new-session/workflow-launch-card'
-import { WorkflowModelPicker } from './new-session/workflow-model-picker'
 import { ModeSwitch } from './new-session/mode-switch'
 import { runsSteps, workflowName } from './new-session/workflow-picks'
 import { COMMUNITY_MARKETPLACE } from '@renderer/stores/marketplace'
@@ -360,7 +376,12 @@ function WelcomeHeading() {
   )
   // Self-hosted, there is no account to name.
   const name = cloudOff ? null : account
-  const lastStarted = useSessionsStore((s) => (s.loaded ? lastStartedAt(s.byId) : undefined))
+  // 仅在会话列表首次加载完成时计算一次 lastStartedAt，不跟随每次后台心跳全表扫描数百会话。
+  const loaded = useSessionsStore((s) => s.loaded)
+  const lastStarted = useMemo(
+    () => (loaded ? lastStartedAt(useSessionsStore.getState().byId) : undefined),
+    [loaded],
+  )
   // A primitive, so the heading re-renders only when the period or the moment changes.
   const key = useClock(
     (now) => `${greetingPeriod(new Date(now))}:${greetingMoment(now, lastStarted)}`,
@@ -561,7 +582,6 @@ ${parent?.projectPath ?? project?.path ?? ''}`
   const workflows = useHostWorkflows(hostId)
   const sessionMode = useWorkflowChoice((s) => (taskPath ? (s.modes[taskPath] ?? 'chat') : 'chat'))
   const storedSelection = useWorkflowChoice((s) => (taskPath ? s.selections[taskPath] : undefined))
-  const modelPolicy = useWorkflowChoice((s) => s.modelPolicy)
   const draftStepPins = useWorkflowChoice((s) => s.stepPins)
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
   const workflowMode = workflowEnabled && !!taskPath && sessionMode === 'workflow'
@@ -578,18 +598,12 @@ ${parent?.projectPath ?? project?.path ?? ''}`
       : undefined
   // Huli: a Marketplace workflow is added from Kettu's community service, which Kite never reads.
   const marketTarget = COMMUNITY_MARKETPLACE && selection?.kind === 'market' ? selection : null
-  const aiGenerateMode = selection?.kind === 'ai'
-  const fallbackStepAgent = useMemo(() => {
-    const startable = (onAgents ?? []).filter((a) => canStart(a) && runsSteps(a))
-    if (agentId && startable.some((a) => a.id === agentId)) return agentId
-    return startable[0]?.id ?? agentId
-  }, [onAgents, agentId])
-  const effectiveWorkflowAgentId = modelPolicy === 'auto' ? fallbackStepAgent : agentId
-  const startingTask = workflowMode && !aiGenerateMode
-  // The first step goes to the chosen/auto step agent, which must support workflow steps.
+  // 态①画廊态（selection === null）下若用户直接输入需求发送，平滑走 AI 规划流程图分支。
+  const aiGenerateMode = workflowMode && (selection === null || selection.kind === 'ai')
+  const startingTask = workflowMode && selection !== null && selection.kind !== 'ai'
+  // 首步若为智能体步骤，要求当前所选智能体支持工作流步骤执行。
   const firstOff =
     startingTask &&
-    modelPolicy === 'manual' &&
     (!workflow || workflow.workflow.steps[0]?.by === 'agent') &&
     !!status &&
     !runsSteps(status)
@@ -600,20 +614,19 @@ ${parent?.projectPath ?? project?.path ?? ''}`
   const sandboxOn = useEntry('newSession.sandbox')
   // Huli: a signed-out agent takes no message; its sign-in shows under the box instead. One that
   // tells its sign-in only by refusing a session cannot be asked, so after "I've signed in" the
-  // message may go and find out. A workflow whose agents are picked by themselves is not held.
+  // message may go and find out.
   const [triedAnyway, setTriedAnyway] = useState<AgentId | null>(null)
   // Huli: a session on an API profile signs in with its key, whatever the agent's own sign-in.
   const signedOut = !!status && agentNeed(status) === 'sign-in' && !profileId
-  const holdsForSignIn =
-    signedOut && triedAnyway !== agentId && !(workflowMode && modelPolicy === 'auto')
+  const holdsForSignIn = signedOut && triedAnyway !== agentId
   useSignInRecheck(hostId, agentId)
   const canSend =
     !submitting &&
     !holdsForSignIn &&
     (workflowMode
       ? aiGenerateMode
-        ? !!effectiveWorkflowAgentId && !!taskProject && holdsMessage && !held
-        : !!effectiveWorkflowAgentId &&
+        ? !!agentId && !!taskProject && holdsMessage && !held
+        : !!agentId &&
           !!taskProject &&
           (!!workflow || !!marketTarget) &&
           !libraryPendingApproval &&
@@ -639,6 +652,47 @@ ${parent?.projectPath ?? project?.path ?? ''}`
     [parent, agentId, parentConfig, cachedEntry?.config],
   )
   const config = useStartConfig(agentId, undefined, hostId, inheritedMode)
+  const { providers: hostProviders, config: agentProviderConfig } = useAgentProviderConfig(
+    hostId,
+    agentId,
+  )
+  // 记录用户在当前 (hostId, agentId) 下显式选中的服务商或官方登录；未选时为 undefined。
+  const providerScopeKey = `${hostId ?? ''}:${agentId ?? ''}`
+  const [draftProviderState, setDraftProviderState] = useState<{
+    key: string
+    value: SessionProviderView | null
+  } | null>(null)
+  const draftProvider =
+    draftProviderState?.key === providerScopeKey ? draftProviderState.value : undefined
+  const setDraftProvider = (value: SessionProviderView | null) =>
+    setDraftProviderState({ key: providerScopeKey, value })
+  const defaultProviderView = useMemo<SessionProviderView | null>(() => {
+    if (!agentId) return null
+    const harnessId = harnessOf(agentId)
+    if (!supportsModelProviders(harnessId)) return null
+    const def = agentProviderConfig.defaultSelection
+    if (!def || def.kind !== 'provider') return null
+    const binding = agentProviderConfig.bindings.find((b) => b.providerId === def.providerId)
+    const provider = hostProviders.find((p) => p.id === def.providerId)
+    if (!binding || !provider) return null
+    const compat = checkHarnessProviderCompatibility(harnessId, provider.endpoints)
+    if (!compat.compatible) return null
+    const chosenModel = def.model ?? binding.mainModel
+    if (!chosenModel) return null
+    return {
+      providerId: provider.id,
+      protocol: compat.protocol,
+      model: chosenModel,
+    }
+  }, [agentId, agentProviderConfig, hostProviders])
+  // 用于界面高亮展示的当前来源；提交给后端时，未手选且无默认第三方服务商须传 undefined 而非 null。
+  const displayProvider = draftProvider !== undefined ? draftProvider : defaultProviderView
+  const providerArg: SessionProviderView | null | undefined =
+    draftProvider !== undefined ? draftProvider : (defaultProviderView ?? undefined)
+  const hasBoundProviders =
+    !!agentId &&
+    supportsModelProviders(harnessOf(agentId)) &&
+    agentProviderConfig.bindings.some((b) => hostProviders.some((p) => p.id === b.providerId))
   // The role chosen for the next session, which a workflow's steps replace with their own.
   const roles = useKettuRoles(hostId)
   const roleRef = useRoleChoice((s) => s.ref)
@@ -647,7 +701,25 @@ ${parent?.projectPath ?? project?.path ?? ''}`
   useEffect(() => {
     if (role) applyRole(role, agentId, roleAgents, hostId, config)
   }, [role, agentId, roleAgents, hostId, config])
-  const model = config?.find((o) => o.category === 'model' && isSelect(o))
+  const model = config?.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
+  const effort = agentId
+    ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
+    : undefined
+  // 供 Workflow 执行蓝图实时展示当前所选 Agent、Model 与思考力度（所见即所得）。
+  const sessionPick = useMemo<StepPick | null>(() => {
+    if (!agentId) return null
+    const modelVal =
+      model?.pending?.value ??
+      (typeof model?.value === 'string' && model.value ? model.value : null)
+    const effortVal =
+      effort?.pending?.value ??
+      (typeof effort?.value === 'string' && effort.value ? effort.value : null)
+    return {
+      agentId,
+      model: modelVal ? String(modelVal) : null,
+      effort: effortVal ? String(effortVal) : null,
+    }
+  }, [agentId, model, effort])
   // A used-up window of another model does not hold the picked one back.
   const tightest = limits ? tightestLimit(limitsForModel(limits, model), now) : null
   const reached = tightest?.state === 'reached' ? tightest : null
@@ -744,14 +816,13 @@ ${parent?.projectPath ?? project?.path ?? ''}`
 
   useEffect(() => onInput(holdsMessage), [holdsMessage, onInput])
 
-  // With a workflow the message starts a task, using Auto pool selection or the manual agent.
+  // 选中工作流后，按用户当前所选模型（及单步 Pin 覆盖）直接启动任务，关闭前台自动选模型。
   const startTask = async (
     entry: WireWorkflowEntry,
     options: Record<string, string | boolean>,
     permissionMode?: WorkflowPermissionMode,
   ) => {
-    const startAgentId = effectiveWorkflowAgentId
-    if (!startAgentId || !taskPath) return
+    if (!agentId || !taskPath) return
     const taken = box.take()
     const base = gitStatus ? currentBase(gitStatus) : null
     const pins = Object.keys(draftStepPins).length > 0 ? draftStepPins : undefined
@@ -761,9 +832,9 @@ ${parent?.projectPath ?? project?.path ?? ''}`
           projectPath: taskPath,
           workflowId: entry.id,
           text: formatAttachedArtifactsPrompt(taken.prompt, taken.artifacts),
-          agentId: startAgentId,
-          autoAgent: modelPolicy === 'auto',
-          options: modelPolicy === 'auto' ? {} : options,
+          agentId,
+          autoAgent: false,
+          options,
           ...(pins ? { pins } : {}),
           ...(permissionMode ? { permissionMode } : {}),
           ...(base ? { worktree: { base } } : {}),
@@ -779,7 +850,7 @@ ${parent?.projectPath ?? project?.path ?? ''}`
 
   // The message leaves the draft with the request and comes back to it if the start fails.
   const send = async () => {
-    const activeAgentId = workflowMode ? effectiveWorkflowAgentId : agentId
+    const activeAgentId = agentId
     if (!canSend || !activeAgentId || sending.current) return
     sending.current = true
     setSubmitting(true)
@@ -908,6 +979,7 @@ ${parent?.projectPath ?? project?.path ?? ''}`
         hostId,
         paneId,
         { draft: draftKey, text: baseText },
+        providerArg,
       )
     } finally {
       sending.current = false
@@ -915,7 +987,7 @@ ${parent?.projectPath ?? project?.path ?? ''}`
     }
   }
 
-  const blocked = !(workflowMode ? effectiveWorkflowAgentId : agentId)
+  const blocked = !agentId
     ? t('newSession.chooseAgentFirst')
     : holdsForSignIn
       ? t('newSession.signInFirst', { agent: name })
@@ -1051,10 +1123,6 @@ ${parent?.projectPath ?? project?.path ?? ''}`
           o.category !== 'thought_level',
       )
     : []
-  const effort =
-    agentId && !(workflowMode && modelPolicy === 'auto')
-      ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
-      : undefined
   // Tracks rapid Alt+E presses before React commits the updated effort option.
   const steppedEffort = useRef<{
     optionId: string
@@ -1107,13 +1175,27 @@ ${parent?.projectPath ?? project?.path ?? ''}`
 
   const hasModelMenu =
     !!agentId &&
-    !!config?.some(
-      (o) =>
-        o.type === 'boolean' ||
-        o.category === 'model' ||
-        o.category === 'model_config' ||
-        o.category === 'thought_level',
-    )
+    (hasBoundProviders ||
+      !!config?.some(
+        (o) =>
+          o.type === 'boolean' ||
+          o.category === 'model' ||
+          o.category === 'model_config' ||
+          o.category === 'thought_level',
+      ))
+
+  const handleSelectProvider = (selection: ProviderModelSelection): void => {
+    if (selection.provider && selection.protocol) {
+      setDraftProvider({
+        providerId: selection.provider.id,
+        protocol: selection.protocol,
+        model: selection.modelId,
+      })
+      return
+    }
+    setDraftProvider(null)
+    if (model) void pick(model.id, selection.modelId)
+  }
 
   return (
     <>
@@ -1125,6 +1207,16 @@ ${parent?.projectPath ?? project?.path ?? ''}`
         data-variant="new"
       >
         <ChatComposer
+          top={
+            workflowMode && taskPath && selection ? (
+              <WorkflowComposerCap
+                hostId={hostId}
+                projectPath={taskPath}
+                selection={selection}
+                onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
+              />
+            ) : undefined
+          }
           field={
             <PromptBox
               box={box}
@@ -1142,19 +1234,17 @@ ${parent?.projectPath ?? project?.path ?? ''}`
                       { limit: limitPhrase(reached), time: resetTime(reached.resetsAt) },
                     )
                   : workflowMode
-                    ? aiGenerateMode
-                      ? t('newSession.workflow.aiPromptPlaceholder')
-                      : t('newSession.workflow.promptPlaceholder', {
-                          name: marketTarget?.name ?? (workflow ? workflowName(workflow) : ''),
-                        })
+                    ? selection === null
+                      ? t('newSession.workflow.galleryPromptPlaceholder')
+                      : aiGenerateMode
+                        ? t('newSession.workflow.aiPromptPlaceholder')
+                        : t('newSession.workflow.promptPlaceholder', {
+                            name: marketTarget?.name ?? (workflow ? workflowName(workflow) : ''),
+                          })
                     : t('newSession.describeTask')
               }
               label={name ? t('newSession.messageAgent', { agent: name }) : t('newSession.message')}
-              size={{
-                minHeight: 'calc(2 * var(--prose-size) + 14px)',
-                padding: '0',
-                lineHeight: 'calc(var(--prose-size) + 7px)',
-              }}
+              size={COMPOSER_EDITOR_SIZE}
               onKeyDown={onKeyDown}
               top={
                 <AnimatePresence initial={false}>
@@ -1191,10 +1281,8 @@ ${parent?.projectPath ?? project?.path ?? ''}`
             ))}
           models={[]}
           modelSlot={
-            (workflowMode && modelPolicy === 'auto') || !hasModelMenu || !agentId ? (
-              !(workflowMode && modelPolicy === 'auto') &&
-              config === null &&
-              readingOptions && <ModelMenuLoading />
+            !hasModelMenu || !agentId ? (
+              config === null && readingOptions && <ModelMenuLoading />
             ) : (
               <ModelMenu
                 agentId={agentId}
@@ -1202,6 +1290,9 @@ ${parent?.projectPath ?? project?.path ?? ''}`
                 harness={status?.harnessName ?? name ?? ''}
                 config={config ?? []}
                 onSelect={pick}
+                activeProvider={displayProvider}
+                hasTurns={false}
+                onSelectProvider={handleSelectProvider}
                 onOpenChange={(open) => {
                   if (!open || !status) return
                   // A balance, such as DeepSeek's, is read from its vendor, the agent idle or not.
@@ -1229,12 +1320,7 @@ ${parent?.projectPath ?? project?.path ?? ''}`
                     disabled={!canSend}
                     aria-busy={submitting || undefined}
                     onClick={() => void send()}
-                    className={cn(
-                      'kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full text-meta font-medium transition-colors',
-                      canSend
-                        ? 'bg-(--control-on-tint) text-(--control-on) hover:bg-[color-mix(in_srgb,var(--control-on)_14%,transparent)]'
-                        : 'bg-subtle text-tertiary opacity-60',
-                    )}
+                    className="kettu-workflow-send inline-flex h-7 items-center gap-1.5 rounded-full"
                   >
                     {submitting ? (
                       <TurnDots phase="working" />
@@ -1314,20 +1400,13 @@ ${parent?.projectPath ?? project?.path ?? ''}`
                     )}
                   </>
                 )}
-                {/* Workflow 模式下始终保留统一双栏模型选择器（含自定义模型输入），旁侧附策略胶囊。 */}
+                {/* 无论 Chat 还是 Workflow 模式，托盘均统一使用原生 AgentPicker（配右下角 ModelMenu）。 */}
                 <AgentPicker
                   agentId={agentId}
                   onChoose={choose}
                   onChooseRole={chooseRole}
                   hostId={hostId}
                 />
-                {workflowMode && (
-                  <WorkflowModelPicker
-                    hostId={hostId}
-                    agentId={effectiveWorkflowAgentId}
-                    onChooseManual={choose}
-                  />
-                )}
                 {agentId && profileId !== undefined && !workflowMode && (
                   <ProfileChip
                     agentId={agentId}
@@ -1378,11 +1457,11 @@ ${parent?.projectPath ?? project?.path ?? ''}`
         />
       </div>
       {workflowMode && taskPath && (
-        <div className="w-full max-w-[var(--composer-width,46rem)]">
+        <div className="w-full">
           <WorkflowLaunchCard
             hostId={hostId}
             projectPath={taskPath}
-            firstAgentId={effectiveWorkflowAgentId}
+            sessionPick={sessionPick}
             onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
           />
         </div>
@@ -1421,7 +1500,7 @@ ${parent?.projectPath ?? project?.path ?? ''}`
           !inScratch &&
           project && <FoldersWorktreeNote projectPath={project.path} />
         )}
-        {agentId && signedOut && status && !(workflowMode && modelPolicy === 'auto') && (
+        {agentId && signedOut && status && (
           <StartSignIn
             status={status}
             hostId={hostId}
@@ -1668,7 +1747,12 @@ function ParentProject({ project, scratch }: { project: Project | null; scratch:
         {scratch ? (
           <Glyph icon={NO_PROJECT_ICON} size={14} />
         ) : (
-          <ProjectMark icon={project?.icon} open />
+          <ProjectMark
+            icon={project?.icon}
+            open
+            repo={isProjectRepository(project)}
+            folderSize={17}
+          />
         )}
         <span className="kettu-tray-link__text">
           {scratch ? t('newSession.noProject') : project?.name}
@@ -1724,20 +1808,28 @@ function StartList({ hidden }: { hidden: boolean }) {
  */
 function PickUp({ hidden }: { hidden: boolean }) {
   const { t } = useTranslation('session')
-  const byId = useSessionsStore((s) => s.byId)
+  // 用户开始输入隐藏该区块后停止订阅 s.byId，避免后台并发心跳反复触发 O(N) 过滤排序，同时保留旧节点完成淡出动画。
+  const byId = useSessionsStore((s) => (hidden ? null : s.byId))
   const others = useOtherHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
   const projects = useProjectsStore((s) => s.projects)
-  const sessions = useMemo(
+  const liveSessions = useMemo(
     () =>
-      pickupSessions(
-        byId,
-        others.length > 0 ? shownHosts(others, hostFilter) : null,
-        undefined,
-        projects,
-      ),
+      byId === null
+        ? null
+        : pickupSessions(
+            byId,
+            others.length > 0 ? shownHosts(others, hostFilter) : null,
+            undefined,
+            projects,
+          ),
     [byId, others, hostFilter, projects],
   )
+  const [cachedSessions, setCachedSessions] = useState<SessionSummary[]>([])
+  if (liveSessions !== null && liveSessions !== cachedSessions) {
+    setCachedSessions(liveSessions)
+  }
+  const sessions = liveSessions ?? cachedSessions
   const now = useNow()
   if (sessions.length === 0) return null
   return (

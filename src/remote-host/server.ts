@@ -32,6 +32,7 @@ import {
   type PreviewOpened,
 } from '@shared/dev-preview'
 import { Channel, MAX_MESSAGE, type ChannelMessage } from '@shared/remote/channel'
+import { DATA_LANE_FEATURE } from '@shared/remote/data-lane'
 import {
   normalizeDeviceName,
   otherAccount,
@@ -148,6 +149,7 @@ import type { Transport } from '@shared/remote/transport'
 import type { LogFn } from '../agent-host/storage'
 import type { ActivityLog } from './activity'
 import type { DemoPairing } from './demo-pairing'
+import { DataLaneRouter, HostDataLane } from './data-lane'
 import { DeviceDevices, isDeviceMethod } from './device-devices'
 import type { DiscoveryRequests, DiscoverySlot } from './discovery'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
@@ -321,6 +323,10 @@ export interface RemoteServerOptions {
   backgroundResumeMs?: number
   /** What a device's outbox holds, OUTBOX_LIMITS unless a test lowers them. */
   outboxLimits?: Partial<OutboxLimits>
+  /** 数据面流路由器；缺省时由 RemoteServer 内部自动创建并通过 `server.dataLaneRouter` 暴露。 */
+  dataLaneRouter?: DataLaneRouter
+  /** 数据面连接零活跃流时的空闲回收超时（毫秒），默认 60 秒。 */
+  dataLaneIdleMs?: number
   now?: () => number
 }
 
@@ -329,6 +335,10 @@ export class RemoteServer {
   /** Connections that have no session yet: in their handshake, hello or pairing. */
   private readonly connections = new Set<DeviceConnection>()
   private readonly sessions = new Set<DeviceSession>()
+  /** 已完成认证并运行独立 Data Lane 协议的数据面连接，与控制面会话物理隔离。 */
+  private readonly dataLanes = new Set<HostDataLane>()
+  /** 数据面流路由器，供插件总线、受控端口转发与文件收件箱模块注册流处理器。 */
+  readonly dataLaneRouter: DataLaneRouter
   /** Each session's token for its device's next hello to resume it, used once. */
   private readonly tokens = new Map<string, DeviceSession>()
   private refusedCount = 0
@@ -351,7 +361,8 @@ export class RemoteServer {
     this.now = options.now ?? Date.now
     this.previews = new DevPreviews({ log: options.log, now: this.now })
     this.uploads = new UploadCounts(MAX_UPLOADS, options.maxUnwritten)
-    // Paired devices may use the terminal unless the parent says otherwise (Kettu's #3543).
+    this.dataLaneRouter = options.dataLaneRouter ?? new DataLaneRouter()
+    // 已配对设备默认始终允许使用终端，保留该字段以兼容握手协议与旧版客户端
     this.terminalAllowed = options.terminal ?? true
     this.offFeatures = [...(options.featuresOff ?? [])]
   }
@@ -398,6 +409,9 @@ export class RemoteServer {
     }
     for (const session of this.sessions) {
       if (away(session.device.id)) void session.close('other_account')
+    }
+    for (const lane of this.dataLanes) {
+      if (away(lane.device.id)) void lane.close('other_account')
     }
   }
 
@@ -512,6 +526,9 @@ export class RemoteServer {
       ...[...this.sessions]
         .filter((session) => session.device.id === id)
         .map((session) => session.close('removed')),
+      ...[...this.dataLanes]
+        .filter((lane) => lane.device.id === id)
+        .map((lane) => lane.close('removed')),
     ]
     const removed = await removing
     await Promise.all(closing)
@@ -661,6 +678,7 @@ export class RemoteServer {
     await Promise.all([
       ...[...this.connections].map((connection) => connection.close(reason)),
       ...[...this.sessions].map((session) => session.close(reason)),
+      ...[...this.dataLanes].map((lane) => lane.close(reason)),
     ])
     await Promise.all([this.options.devices.flush(), this.options.activity.flush()])
   }
@@ -750,6 +768,29 @@ export class RemoteServer {
     this.options.changed()
   }
 
+  /** 已认证设备进入独立数据面连接：不创建会话、不触发控制面状态变更。 */
+  startedDataLane(connection: DeviceConnection, lane: HostDataLane): void {
+    this.connections.delete(connection)
+    this.dataLanes.add(lane)
+    this.options.devices.connected(lane.device.id)
+  }
+
+  /** 数据面连接结束：从活跃集合移除并更新设备最近活跃时间。 */
+  dataLaneEnded(lane: HostDataLane): void {
+    if (!this.dataLanes.delete(lane)) return
+    this.options.devices.connected(lane.device.id)
+  }
+
+  /** 当前活跃数据面连接数量（可按设备 ID 过滤），供运维观测与测试使用。 */
+  dataLaneCount(deviceId?: string): number {
+    if (deviceId === undefined) return this.dataLanes.size
+    let count = 0
+    for (const lane of this.dataLanes) {
+      if (lane.device.id === deviceId) count++
+    }
+    return count
+  }
+
   connectionEnded(connection: DeviceConnection): void {
     this.connections.delete(connection)
   }
@@ -803,6 +844,7 @@ type ConnectionState =
   | 'confirming'
   | 'opening'
   | 'session'
+  | 'data'
   | 'closing'
   | 'closed'
 
@@ -834,6 +876,7 @@ class DeviceConnection {
   private state: ConnectionState = 'handshake'
   channel: Channel | null = null
   private session: DeviceSession | null = null
+  private dataLane: HostDataLane | null = null
   private closing: Promise<void> | null = null
   private received = 0
   private readonly timer: ReturnType<typeof setTimeout>
@@ -884,6 +927,7 @@ class DeviceConnection {
   /** Ends the connection, after telling the device why once the channel is up. */
   close(reason: ClosingReason): Promise<void> {
     if (this.session) return this.session.close(reason)
+    if (this.dataLane) return this.dataLane.close(reason)
     return this.sayClosing(reason)
   }
 
@@ -1132,6 +1176,7 @@ class DeviceConnection {
 
   private receive(message: ChannelMessage): void {
     if (this.state === 'closed') return
+    if (this.dataLane) return this.dataLane.receive(message)
     if (this.keepalive && message.kind === 'json') {
       const keepalive = keepaliveMessage(message.value)
       if (keepalive === 'ping') void this.sendNow({ type: 'pong' } satisfies Pong)
@@ -1159,6 +1204,8 @@ class DeviceConnection {
     const version = negotiate(hello.protocol)
     if (typeof version !== 'number') return this.failPairing(version)
     const joining = this.pairing !== null || this.discovery !== null
+    // 仅允许已配对设备建立独立数据面连接，禁止在配对/发现确认前声明 data 角色。
+    if (hello.role === 'data' && joining) return this.failPairing('invalid')
     // The device may have been removed, or paired again, since its handshake.
     const known = this.device ?? this.removed
     const account = hello.account ?? null
@@ -1190,6 +1237,38 @@ class DeviceConnection {
       if (this.server.options.devices.notePlatform(device.id, hello.client.platform)) {
         this.device = this.server.options.devices.get(device.id) ?? device
       }
+    }
+    if (hello.role === 'data') {
+      // Huli: the review demo's devices get no data lane: no port tunnels, inbox or sync.
+      if (this.server.options.demo) return this.close('invalid')
+      const welcome: Welcome = {
+        type: 'welcome',
+        protocol: version,
+        host: this.server.options.host,
+        features: [DATA_LANE_FEATURE],
+        role: 'owner',
+        device: { id: this.device.id, name: this.device.name },
+        terminal: false,
+        addresses: [],
+        ...(this.server.account !== null ? { account: this.server.account } : {}),
+      }
+      this.channel!.send({ kind: 'json', value: welcome }).catch(() => {})
+      const lane = new HostDataLane({
+        device: this.device,
+        via: this.viaRelay ? 'relay' : 'direct',
+        version,
+        channel: this.channel!,
+        transport: this.transport,
+        router: this.server.dataLaneRouter,
+        log: this.server.options.log,
+        idleMs: this.server.options.dataLaneIdleMs,
+        keepalive: this.server.options.keepalive,
+        onEnded: () => this.end(),
+      })
+      this.dataLane = lane
+      this.state = 'data'
+      this.server.startedDataLane(this, lane)
+      return
     }
     if (hello.resume && version >= RESUME_VERSION && !joining) {
       if (hello.standby === 'join') {
@@ -1418,8 +1497,16 @@ class DeviceConnection {
     this.transport.close()
     this.releasePairing()
     if (this.discovery) this.server.options.discovery?.release(this.discovery.slot)
-    if (this.session) this.session.detached(this)
-    else this.server.connectionEnded(this)
+    if (this.dataLane) {
+      const lane = this.dataLane
+      this.dataLane = null
+      lane.end()
+      this.server.dataLaneEnded(lane)
+    } else if (this.session) {
+      this.session.detached(this)
+    } else {
+      this.server.connectionEnded(this)
+    }
   }
 }
 
@@ -1929,6 +2016,7 @@ class DeviceSession {
         REMOVE_SELF_ONLY_FEATURE,
         CLIENT_IDS_FEATURE,
         LINK_LOG_FEATURE,
+        ...(this.server.options.demo ? [] : [DATA_LANE_FEATURE]),
         ...(this.version >= PUSH_VERSION && this.server.options.notifications?.()
           ? [PUSH_FEATURE, WEB_PUSH_FEATURE]
           : []),

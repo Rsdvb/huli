@@ -236,6 +236,11 @@ function isRemotePersistedSummary(summary: SessionSummary, hostId: string | null
   return hostId !== null && listedOrigin(summary) && !summary.prepared
 }
 
+/** 活动视图纳入的会话来源：普通用户/子代理会话、Bot 对话（bot_main）以及由 Bot 启动的工作会话（bot_work）。 */
+function isActivityOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
+  return listedOrigin(summary) || summary.origin === 'bot_main' || summary.origin === 'bot_work'
+}
+
 function isActivityActiveNode(summary: SessionSummary): boolean {
   if (summary.archivedAt != null) return false
   return (
@@ -405,7 +410,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
     if (!archived) {
       activeBrowserIds.push(s.id)
       if (!root.archivedAt) {
-        if (listedOrigin(root) && isActivityActiveNode(s)) {
+        if (isActivityOrigin(root) && isActivityActiveNode(s)) {
           activityRoots.add(root.id)
         }
         if ((listedOrigin(root) || root.origin === 'bot_work') && isOverviewActiveNode(s)) {
@@ -1301,7 +1306,7 @@ export function liveTree(byId: Record<string, SessionSummary>): readonly Session
   return tree
 }
 
-/** 仅针对当前处于活跃/待办/未读状态的非归档会话子树建树，避免每次更新全表扫描。 */
+/** 仅针对当前处于活跃/待办/未读状态的非归档会话子树（含 Bot 对话与 Bot 工作会话）建树，避免每次更新全表扫描。 */
 export function activeActivityTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
   const index = indexOf(byId)
   if (!index.activityTree) {
@@ -1309,7 +1314,7 @@ export function activeActivityTree(byId: Record<string, SessionSummary>): readon
     index.activityTree = buildTree(
       byId,
       candidates,
-      (s) => listedOrigin(s),
+      (s) => isActivityOrigin(s),
       (s) => !s.archivedAt,
     )
   }
@@ -1751,6 +1756,11 @@ export function hostGroup(hostId: string | null): string {
   return `host:${hostId ?? THIS_COMPUTER}`
 }
 
+/** 仅在多机分组视图（展示 2 台及以上主机）时渲染可折叠的主机分组头。 */
+function hasHostHeadings(view: SidebarView): boolean {
+  return (view.hosts?.length ?? 0) > 1
+}
+
 /** The list's one Tab stop: a row by its id, as `visibleOrder` names it, or a group's header. */
 export type SidebarTabStop = { kind: 'session'; id: string } | { kind: 'group'; key: string }
 
@@ -1845,7 +1855,7 @@ export function visibleOrder(
           ),
         ]),
     ...hosts.flatMap((hostId) =>
-      view.collapsedProjects[hostGroup(hostId)]
+      hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]
         ? []
         : [
             ...(noProjectPinned(noProjects, hostId) ? [] : noProjectRows(hostId)),
@@ -1892,14 +1902,14 @@ function isFastVisibleSession(
   if (s.scratch) {
     const pinned = noProjectPinned(noProjects, hostId)
     if (pinned && view.collapsedProjects[PINNED_GROUP]) return false
-    if (!pinned && view.collapsedProjects[hostGroup(hostId)]) return false
+    if (!pinned && hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) return false
     return !view.collapsedProjects[noProjectGroup(hostId)]
   }
   const project = findProjectForSession(projects, s)
   if (!project || isProjectArchived(project)) return false
   if (project.pinnedAt != null) {
     if (view.collapsedProjects[PINNED_GROUP]) return false
-  } else if (view.collapsedProjects[hostGroup(hostId)]) {
+  } else if (hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) {
     return false
   }
   return !view.collapsedProjects[project.path]
@@ -1953,7 +1963,7 @@ export function sidebarTabStop(
   }
   let firstProject: Project | undefined
   for (const hostId of hosts) {
-    if (view.hosts && view.collapsedProjects[hostGroup(hostId)]) {
+    if (hasHostHeadings(view) && view.collapsedProjects[hostGroup(hostId)]) {
       return { kind: 'group', key: hostGroup(hostId) }
     }
     if (!noProjectPinned(noProjects, hostId) && sessionTree(byId, null, hostId).length > 0) {

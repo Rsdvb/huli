@@ -51,6 +51,7 @@ import { TakeoverEntry } from './takeover-entry'
 import { TaskDeliveryEntry } from './task-delivery-entry'
 import { ToolCard } from './tool-card'
 import { GenUiEntry } from '../genui/genui-card'
+import { DecisionThreadCard } from '../decision/decision-card'
 
 /** One thread entry, by its kind. */
 export const Entry = memo(function Entry({
@@ -170,6 +171,8 @@ export const Entry = memo(function Entry({
       return <SshAlertEntry {...props} />
     case 'genui':
       return <GenUiEntry {...props} />
+    case 'decision':
+      return <DecisionThreadCard {...props} agentName={agentName} />
     default:
       return null
   }

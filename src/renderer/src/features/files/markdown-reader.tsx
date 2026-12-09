@@ -3,6 +3,7 @@
 // passage carrying the lines of the blocks it lies in.
 
 import '@renderer/viewers/document/reader.css'
+import { BoundedMap } from '@renderer/lib/bounded-map'
 import 'katex/dist/katex.min.css'
 import './markdown-reader.css'
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react'
@@ -25,6 +26,7 @@ import { kettuCodeTheme } from '@renderer/features/session/markdown/code-themes'
 import { handleSessionLinkClick } from '@renderer/features/session/open-link'
 import { host } from '@renderer/lib/host'
 import {
+  codeBlockHeads,
   codeHighlight,
   pictures,
   redrawPictures,
@@ -41,6 +43,7 @@ import { spanLines, type FilePassage } from './file-quote'
 import {
   buildHtmlImageBlock,
   collectReaderImages,
+  hasHtmlImages,
   isStandaloneHtmlImages,
   replaceInlineHtmlImages,
   syncGrantedHtmlImages,
@@ -178,7 +181,7 @@ function passageOf(editor: Editor, text: string, spans: readonly (readonly [numb
   return { lines, text: words, prose: true } satisfies FilePassage
 }
 
-const readerScroll = new Map<string, number>()
+const readerScroll = new BoundedMap<string, number>(100)
 
 export default function MarkdownReader({
   viewKey,
@@ -211,10 +214,10 @@ export default function MarkdownReader({
   onComment: (passage: FilePassage, note: string) => Promise<void>
   onAsk: (passage: FilePassage) => void
 }) {
-  const { t } = useTranslation('files')
+  const { t } = useTranslation(['files', 'common'])
   const box = useRef<HTMLDivElement>(null)
   const page = useRef<HTMLDivElement>(null)
-  const read = useMemo(() => codec.read(text), [text])
+  const read = useMemo(() => codec.readForView(text, hasHtmlImages), [text])
   const spans = useMemo(() => blockSpans(text), [text])
   const granted = useGrantedImages(
     useMemo(() => collectReaderImages(read.content), [read]),
@@ -225,6 +228,7 @@ export default function MarkdownReader({
   const extensions = useMemo(
     () => [
       ...documentExtensions({
+        rawSelectable: false,
         heads: Object.fromEntries(
           CALLOUT_KINDS.map((kind) => [
             kind,
@@ -249,6 +253,11 @@ export default function MarkdownReader({
         },
       }),
       codeHighlight(highlight),
+      codeBlockHeads({
+        label: t('common:actions.copy'),
+        copiedLabel: t('common:actions.copied'),
+        write: (code) => navigator.clipboard.writeText(code),
+      }),
       pictures(drawDiagram, theme),
     ],
     [t],

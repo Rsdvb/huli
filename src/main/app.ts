@@ -1,16 +1,19 @@
 // Huli: first, so a test copy's start-up crash never opens a dialog on the owner's screen.
 import './test-crash'
+import { mkdir, statfs } from 'node:fs/promises'
 import { homedir, hostname } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import {
   app,
   BrowserWindow,
+  dialog,
   nativeTheme,
   powerMonitor,
   protocol,
   safeStorage,
   session,
   shell,
+  systemPreferences,
   webContents,
 } from 'electron'
 import { ATTENTION_SETTING } from '@shared/attention'
@@ -32,11 +35,22 @@ import { hostDisplayName, HOSTS_FILE, type HostsStatus } from '@shared/remote/ho
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
 import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
+import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
+import type { UserForwardsStatus } from '@shared/remote/user-forwards'
+import type { ConfigSyncBackendOption, ConfigSyncOnlinePeer } from '@shared/config-sync'
+import type {
+  PluginRemoteAnswer,
+  PluginRemoteCall,
+  PluginRemoteHostSummary,
+  PluginRemoteInboxStatus,
+} from '@shared/plugin-remote'
+import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import { featureOn, featuresOff } from '@shared/features'
 import {
   appliesCustomProxyToBrowser,
+  DEFAULT_INBOX_DIR_NAME,
   stepZoom,
   type SettingsFile,
   type ZoomStep,
@@ -53,25 +67,12 @@ import { Artifacts, disableDnsPrefetching } from './artifacts'
 import { artifactScheme } from './artifacts/protocol'
 import { RemoteArtifacts } from './artifacts/remote'
 import { GenUiFrames, genUiScheme, guardGenUiFrames, serveGenUiFrames } from './genui/frames'
+import { renderDecisionHtmlPng } from './genui/render-png'
 import { AppStateStore } from './app-state'
 import { applyAppIcon, initAppIcon } from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
-import {
-  archiveRemoteBotSession,
-  checkRemoteBotFolder,
-  copyRemoteBotWorkSession,
-  deleteRemoteBotSession,
-  detachRemoteBotSession,
-  dispatchRemoteBotSession,
-  listRemoteBotTargets,
-  readRemoteBotSessionState,
-  readRemoteBotWorkRequests,
-  remoteBotWorkDelivery,
-  respondRemoteBotPermission,
-  sendRemoteBotSession,
-  stopRemoteBotSession,
-} from './bot-remote-dispatch'
+import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from './bot-remote-dispatch'
 import { handleHostBridgeCall } from './host-bridge'
 import { RemoteBrowser } from './browser/remote'
 import { BrowserTabsReporter } from './browser/tabs-reporter'
@@ -100,9 +101,8 @@ import { HostMedia } from './host-media'
 import { HostSessions } from './host-sessions'
 import { grantedFiles } from './attachments'
 import { PortForwards } from './port-forwards'
-import { lastTurnError, type BotRemoteAnswer, type BotRemoteCall } from '@shared/bots'
+import type { BotRemoteAnswer, BotRemoteCall } from '@shared/bots'
 import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
-import type { SessionSnapshot } from '@shared/thread'
 import { DYNAMIC_ISLAND_PLUGIN_ID } from '@shared/native-plugins'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
@@ -130,7 +130,7 @@ import { Reports } from './report'
 import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { createLogger } from './log'
 import { SessionMover } from './session-move'
-import { installMenu } from './menu'
+import { installMenu, syncAlwaysOnTopMenu } from './menu'
 import { setReboundShortcuts } from './artifacts/guards'
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import { MiniWindow } from './mini-window'
@@ -182,6 +182,8 @@ import { MarketKeys, marketKeysFile } from './market-keys'
 import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
+import { formatDisplayInboxDir } from '../remote-host/plugin-remote'
+import { ConfigSyncService, DesktopLocalSyncAdapter, PluginSyncStorageBackend } from './sync'
 import { installDiscoveredMcp } from './mcp-install'
 import { MarketUnauthorized, runMarketCall } from './market-api'
 import { computerModelForRun } from './system-model'
@@ -225,6 +227,7 @@ import { flushLogSync, redactLogText } from '@shared/log/process-log'
 import { writeReport } from '@shared/log/report-bundle'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import {
+  applyAlwaysOnTop,
   applyTheme,
   applyWindowTheme,
   applyZoom,
@@ -234,13 +237,16 @@ import {
   createHiddenBrowserHostWindow,
   createMainWindow,
   currentWindow,
+  isAppHidden,
   isDevToolsWindow,
   isHiddenBrowserHostWindow,
+  isHiddenOnClose,
   isOverlayWindow,
   setBeforeShowWindow,
   showMainWindow,
   watchTheme,
   watchWindowsShown,
+  watchWindowVisibility,
   WindowStateStore,
 } from './window'
 
@@ -338,6 +344,7 @@ async function start(): Promise<void> {
   applyAppIcon(settings.get().appearance.appIcon)
   applyTheme(settings.get().appearance.theme)
   applyZoom(settings.get().appearance.zoom)
+  applyAlwaysOnTop(settings.get().appearance.alwaysOnTop)
   let browserSessionForProxyAuth: Electron.Session | null = null
   const proxyAuth = new CustomProxyAuthHandler({
     getProxy: () => settings.get().proxy,
@@ -353,8 +360,9 @@ async function start(): Promise<void> {
   const warnIfUnsupportedSocksProxy = (proxy: SettingsFile['proxy']): void => {
     const socksAuth = detectUnsupportedSocksProxyAuth(proxy)
     if (!socksAuth) return
+    const source = proxy.mode === 'custom' ? 'Custom proxy' : 'Environment proxy'
     log.warn(
-      `Custom proxy ${socksAuth.endpoint} includes SOCKS credentials, which Chromium/Electron sessions do not support; use an HTTP/HTTPS proxy or a local unauthenticated SOCKS bridge instead.`,
+      `${source} ${socksAuth.endpoint} includes SOCKS credentials, which Chromium/Electron sessions do not support; use an HTTP/HTTPS proxy or a local unauthenticated SOCKS bridge instead.`,
     )
   }
   warnIfUnsupportedSocksProxy(settings.get().proxy)
@@ -625,6 +633,7 @@ async function start(): Promise<void> {
     settings: () => settings.get(),
     control: (sessionId) => browserTools?.control(sessionId) ?? IDLE_CONTROL,
     isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
+    gateControl: (sessionId) => browserTools?.gateControl(sessionId) ?? Promise.resolve(),
     checkOrigin: (sessionId, url) => browserViews.checkOrigin(sessionId, url),
     watchTarget: (tabId, target) => browserTools?.watch(tabId, target),
     reattachedTarget: (tabId, target) => browserTools?.reattached(tabId, target),
@@ -643,6 +652,7 @@ async function start(): Promise<void> {
       }
     },
     onSessionState: (state) => broadcast('browser:external-state', state),
+    onExternalNotice: (notice) => broadcast('browser:external-notice', notice),
     log: (level, message) => log[level](`external-browser: ${message}`),
   })
   // Huli: Kite writes the Native Messaging manifests and registry keys (its own host's) only on
@@ -669,8 +679,9 @@ async function start(): Promise<void> {
       list: () => states().list(),
     },
   })
-  // Local artifacts service port; browser forwards never bind directly onto it.
+  // Local artifacts service port (and optional external MCP HTTP port); browser forwards never bind onto them.
   let localServicePort: number | null = null
+  let externalServicePort: number | null = null
   // Other hosts' agents drive the pages of the turns this computer sends them.
   const remoteBrowser = new RemoteBrowser({
     run: (callId, sessionId, tool, args, projectPath, waiting, allowTab) =>
@@ -680,7 +691,12 @@ async function start(): Promise<void> {
         hostId,
         sessionId,
         forward,
-        localServicePort === null ? undefined : [localServicePort],
+        (() => {
+          const blocked = [localServicePort, externalServicePort].filter(
+            (port): port is number => port !== null,
+          )
+          return blocked.length > 0 ? blocked : undefined
+        })(),
       ),
     closeForwards: (hostId, sessionId) => {
       remoteHost.closeForwards(hostId, sessionId)
@@ -712,6 +728,7 @@ async function start(): Promise<void> {
   })
   const terminalHost = new TerminalHost({
     settings: () => terminalSettings(settings.get()),
+    proxy: () => settings.get().proxy,
     onReady: () => broadcast('terminals:ready', null),
     onHandedBack: (sessionId, ms) => hostRef.current?.terminalHandedBack(sessionId, ms),
     onIdleClosed: (sessionId, terminals) =>
@@ -728,6 +745,13 @@ async function start(): Promise<void> {
   // Set once the sharing service exists; the host reports ready only after that, at each start.
   let reconcileSharing: (() => void) | null = null
   let sharingArtifactsChanged: (() => void) | null = null
+  let renderArtifactFrame:
+    | ((
+        id: string,
+        version: number,
+        frame: string,
+      ) => Promise<{ png: Buffer; width: number; height: number } | null>)
+    | null = null
   const identityCipher: IdentityCipher = {
     available: () => safeStorage.isAsyncEncryptionAvailable(),
     encrypt: (text) => safeStorage.encryptStringAsync(text),
@@ -850,6 +874,14 @@ async function start(): Promise<void> {
         sendCommand({ kind: 'open-task', taskId: target.taskId })
         return
       }
+      if (target?.kind === 'overview-request') {
+        sendCommand({
+          kind: 'open-overview-request',
+          sessionId: target.sessionId,
+          entryId: target.entryId,
+        })
+        return
+      }
       openTrayTarget(
         target === null
           ? { kind: 'app' }
@@ -947,6 +979,9 @@ async function start(): Promise<void> {
     code: 'offline',
     message: 'Remote host sessions are still starting.',
   })
+  let remoteHostRef: RemoteHost | null = null
+  let inboxStatusRef: (() => Promise<HostInboxStatus>) | null = null
+  let configSyncRef: ConfigSyncService | null = null
   const agentHost = new AgentHost({
     settings: () => hostSettings(settings.get(), systemLocale),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
@@ -967,6 +1002,7 @@ async function start(): Promise<void> {
       void marketKeys.setWebhookSecret(routineId, secret).catch((error: unknown) => {
         log.warn(`Could not save a webhook's secret: ${(error as Error).message}`)
       }),
+    openBrowser: (url) => shell.openExternal(url),
     installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries),
     mcpBackupKey: () =>
       marketKeys.ensureBackupKey().then(
@@ -988,11 +1024,81 @@ async function start(): Promise<void> {
         () => null,
         (error: unknown) => (error as Error).message,
       ),
+    providerKey: (providerId, value) =>
+      marketKeys.setProviderKey(providerId, value).then(
+        () => null,
+        (error: unknown) => (error as Error).message,
+      ),
     onFirstStart: (harnesses) => settings.firstStart(harnesses),
     onPluginThemes: () =>
       void themes.refresh().catch((error: unknown) => {
         log.error('Could not read the themes plugins bring', error)
       }),
+    onPluginStateChanged: () => {
+      const snapshot = agentHost.pluginPermissionSnapshot()
+      remoteHostRef?.pushPluginPermissions(snapshot.permissions, snapshot.titles)
+      void configSyncRef?.onPluginBackendsChanged()
+    },
+    onPluginTunnelsClose: (pluginId) => {
+      remoteHostRef?.closePluginTunnels(pluginId)
+    },
+    pluginRemote: async (pluginId: string, call: PluginRemoteCall): Promise<PluginRemoteAnswer> => {
+      const requiredPermission =
+        call.kind === 'hosts.list'
+          ? 'remote.hosts'
+          : call.kind.startsWith('forward.')
+            ? 'remote.forward'
+            : 'remote.stream'
+      const granted = agentHost.pluginPermissionSnapshot().permissions[pluginId]
+      if (!granted || !granted.includes(requiredPermission)) {
+        return {
+          ok: false,
+          code: 'forbidden',
+          message: `Plugin ${pluginId} lacks required permission "${requiredPermission}"`,
+        }
+      }
+      if (call.kind === 'inbox.status') {
+        const readInbox = inboxStatusRef
+        if (!readInbox) {
+          return { ok: false, code: 'unavailable', message: 'Inbox status is not ready' }
+        }
+        const status = await readInbox()
+        const result: PluginRemoteInboxStatus = {
+          displayDir: formatDisplayInboxDir(status.resolvedDir),
+          requireConfirm: status.requireConfirm,
+          freeBytes: status.freeBytes,
+          minFreeBytes: status.minFreeBytes,
+          recent: status.recent.map((item) => ({
+            transferId: item.transferId,
+            fileName: item.filename,
+            sizeBytes: item.sizeBytes,
+            fromDeviceId: item.deviceId,
+            fromDeviceName: item.deviceName,
+            receivedAt: item.receivedAt,
+            sha256Verified: item.sha256Verified,
+          })),
+        }
+        return { ok: true, result }
+      }
+      if (call.kind === 'hosts.list') {
+        const known = remoteHostRef?.hosts
+        if (known !== null && known !== undefined) {
+          const hosts: PluginRemoteHostSummary[] = known
+            .filter((host) => !host.removed)
+            .map((host) => ({
+              id: host.id,
+              name: hostDisplayName(host),
+              platform: host.platform,
+              online: host.connection.state === 'online',
+            }))
+          return { ok: true, result: hosts }
+        }
+      }
+      if (!remoteHostRef) {
+        return { ok: false, code: 'unavailable', message: 'Remote host is not initialized' }
+      }
+      return remoteHostRef.pluginRemoteCall(pluginId, call)
+    },
     onAttention: (message) => {
       // While the island runs, it shows what needs the user in place of a notification.
       if (!repeatedNotices.repeated(message)) {
@@ -1056,9 +1162,10 @@ async function start(): Promise<void> {
     onBrowserAskAnswer: (sessionId, outcome) => {
       if (!remoteBrowser.isRemote(sessionId)) browserTools?.answerAsk(sessionId, outcome)
     },
-    onServicePort: (port) => {
+    onServicePort: (port, externalPort) => {
       localServicePort = port
-      browserViews.setServicePort(port)
+      if (externalPort !== undefined) externalServicePort = externalPort
+      browserViews.setServicePort(port, externalPort)
     },
     onOriginDecided: (sessionId, requestId, decision) =>
       browserViews.answerOrigin(sessionId, requestId, decision),
@@ -1094,6 +1201,12 @@ async function start(): Promise<void> {
       await systemProxyReady
       return systemProxySession.resolveProxy(url)
     },
+    renderDecisionPreview: async (target) => {
+      if (target.kind === 'html') {
+        return renderDecisionHtmlPng(target.html, target.width, target.height)
+      }
+      return renderArtifactFrame?.(target.artifactId, target.version, target.frame) ?? null
+    },
     marketAccount: () => marketAccount(),
     accountId: () => activeAccountId(),
     market: (call) =>
@@ -1121,6 +1234,24 @@ async function start(): Promise<void> {
   // Set once the sharing and artifacts services exist, which follow the signed-in account.
   let sharingKettuChanged: (() => void) | null = null
   let artifactsAccountChanged: (() => void) | null = null
+  let recentInboxItems: InboxRecentItem[] = []
+  const defaultInboxDir = join(homedir(), 'Downloads', DEFAULT_INBOX_DIR_NAME)
+  /** 读取目标目录所在卷的可用字节数；目录尚未创建时向上逐级回溯已存在的父目录。 */
+  const readDirFreeBytes = async (targetDir: string): Promise<number | null> => {
+    let probe = targetDir
+    for (let depth = 0; depth < 8; depth += 1) {
+      try {
+        const stats = await statfs(probe)
+        const avail = Number(stats.bavail) * Number(stats.bsize)
+        return Number.isFinite(avail) && avail >= 0 ? Math.floor(avail) : null
+      } catch {
+        const parent = dirname(probe)
+        if (parent === probe) break
+        probe = parent
+      }
+    }
+    return null
+  }
   let relayUrl = RELAY_URL
   try {
     relayUrl = relayUrlFrom(process.env[RELAY_URL_ENV])
@@ -1227,6 +1358,7 @@ async function start(): Promise<void> {
     remoteHost.directChanged()
     remoteChanged()
     void remoteOffers.check()
+    void configSyncRef?.onAccountChanged()
   }
   const remoteStatus = (): RemoteStatus => {
     const status = remoteHost.status
@@ -1375,22 +1507,7 @@ async function start(): Promise<void> {
       if (typed?.type === 'session.summary') {
         const s = typed.summary
         if (wantsBot) {
-          agentHost.pushBotRemoteEvent({
-            kind: 'session_update',
-            hostId,
-            sessionId: s.id,
-            status: s.status,
-            permissionCount: s.permissionCount,
-            error: lastTurnError(s.lastTurn),
-            title: s.title,
-            branch: s.branch,
-            archivedAt: s.archivedAt,
-            workPending: s.workPending === true,
-            lastTurnEndedAt: s.lastTurn?.endedAt ?? null,
-            lastTurnReason: s.lastTurn?.reason ?? null,
-            ...(s.interrupted ? { interrupted: s.interrupted } : {}),
-            ...(s.botDeliveryAt !== undefined ? { deliveryAt: s.botDeliveryAt } : {}),
-          })
+          agentHost.pushBotRemoteEvent(botRemoteSessionUpdateEvent(hostId, s))
         }
         if (wantsBridge) {
           agentHost.pushHostBridgeEvent({
@@ -1445,121 +1562,14 @@ async function start(): Promise<void> {
     changed: (forwards) => broadcast('hosts:forwards', forwards),
   })
   botRemoteHandler = async (call: BotRemoteCall): Promise<BotRemoteAnswer> => {
-    if (call.kind === 'account_context') {
+    return handleBotRemoteCall({
+      call,
+      hosts: remoteHost.hosts ?? [],
+      openHostIds: new Set(hostSessions.openHosts()),
       // Huli: Kite Cloud's token goes to no Bot or plugin; Kettu's connectors would take it.
-      return { ok: true, data: { hostId: hostName() || hostname(), accessToken: null } }
-    }
-    const open = new Set(hostSessions.openHosts())
-    if (call.kind === 'list_targets') {
-      const targets = await listRemoteBotTargets({
-        hosts: remoteHost.hosts ?? [],
-        openHostIds: open,
-        callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-      })
-      return { ok: true, data: targets }
-    }
-    if (!open.has(call.hostId)) {
-      return { ok: false, code: 'offline', message: `Host ${call.hostId} is offline.` }
-    }
-    try {
-      if (call.kind === 'dispatch_session') {
-        const targetHost = remoteHost.hosts?.find((h) => h.id === call.hostId)
-        return await dispatchRemoteBotSession({
-          call,
-          host: targetHost,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'check_folder') {
-        const targetHost = remoteHost.hosts?.find((h) => h.id === call.hostId)
-        return await checkRemoteBotFolder({
-          call,
-          host: targetHost,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'send_session') {
-        return await sendRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'stop_session') {
-        return await stopRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'move_bot') {
-        await hostSessions.call(call.hostId, 'bots.moveIn', call.bundle)
-        return { ok: true, data: null }
-      }
-      if (call.kind === 'session_state') {
-        return await readRemoteBotSessionState({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'read_work_requests') {
-        return await readRemoteBotWorkRequests({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'respond_permission') {
-        return await respondRemoteBotPermission({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'work_delivery') {
-        return await remoteBotWorkDelivery({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'copy_work_session') {
-        return await copyRemoteBotWorkSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'archive_session') {
-        return await archiveRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'delete_session') {
-        return await deleteRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'detach_session') {
-        return await detachRemoteBotSession({
-          call,
-          callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
-        })
-      }
-      if (call.kind === 'read_session_reply') {
-        const snap = (await hostSessions.call(call.hostId, 'sessions.snapshot', {
-          sessionId: call.sessionId,
-        })) as SessionSnapshot
-        const lastAgent = [...(snap.entries ?? [])]
-          .reverse()
-          .find((entry) => entry.kind === 'agent' && entry.markdown.trim().length > 0)
-        return {
-          ok: true,
-          data: lastAgent && lastAgent.kind === 'agent' ? lastAgent.markdown : null,
-        }
-      }
-      return { ok: false, code: 'failed', message: 'Unknown remote Bot call' }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error)
-      const offline = /offline|closed|disconnect|unavailable|not open/i.test(message)
-      return { ok: false, code: offline ? 'offline' : 'failed', message }
-    }
+      getAccountContext: async () => ({ hostId: hostName() || hostname(), accessToken: null }),
+      callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
+    })
   }
   hostBridgeHandler = async (call: HostBridgeCall): Promise<HostBridgeAnswer> => {
     return handleHostBridgeCall({
@@ -1602,6 +1612,7 @@ async function start(): Promise<void> {
     }
     broadcast('hosts:changed', hostsStatus())
     relayToken.update()
+    configSyncRef?.onOnlinePeersChanged()
   }
   const readComputerModel = async (): Promise<string> => {
     const model = await computerModelForRun()
@@ -1675,6 +1686,28 @@ async function start(): Promise<void> {
     // `terminal: true`.
     terminal: () => true,
     featuresOff: () => featuresOff(settings.get().features),
+    allowUserForwards: () => settings.get().remote.allowUserForwards,
+    inbox: () => settings.get().remote.inbox,
+    blockedForwardPorts: () =>
+      [localServicePort, externalServicePort].filter((port): port is number => port !== null),
+    userForwardsChanged: () => broadcastUserForwardsChanged(),
+    inboxReceived: (item) => {
+      recentInboxItems = [
+        item,
+        ...recentInboxItems.filter((existing) => existing.transferId !== item.transferId),
+      ].slice(0, 10)
+      void broadcastInboxChanged()
+    },
+    syncPeerNotified: (notification) => {
+      configSyncRef?.handleIncomingPeerNotification(notification)
+    },
+    syncHandoffConfirm: (prompt) => {
+      configSyncRef?.handleIncomingKeyHandoffConfirm(prompt)
+    },
+    pluginPermissions: () => agentHost.pluginPermissionSnapshot(),
+    onPluginRemoteMessage: (msg) => {
+      agentHost.deliverPluginRemoteMessage(msg.pluginId, msg.fromHostId, msg.channel, msg.payload)
+    },
     openPort: (device) => agentHost.connectDevice(device),
     openTerminalPort: (device) => terminalHost.connectDevice(device),
     openDevicePort: (device) => deviceHost.connectDevice(device),
@@ -1689,6 +1722,125 @@ async function start(): Promise<void> {
     hostsChanged,
     hostOpened: (hostId, port) => hostSessions.opened(hostId, port),
     hostClosed: (hostId, port) => hostSessions.closed(hostId, port),
+  })
+  remoteHostRef = remoteHost
+  const userForwardsStatus = (): UserForwardsStatus => ({
+    enabled: settings.get().remote.allowUserForwards,
+    activeTunnels: remoteHost.activeUserForwards,
+  })
+  const broadcastUserForwardsChanged = (): void => {
+    broadcast('remote:user-forwards-changed', userForwardsStatus())
+  }
+  const disconnectAllUserForwards = (): UserForwardsStatus => {
+    remoteHost.dropUserForwards()
+    const status = userForwardsStatus()
+    broadcast('remote:user-forwards-changed', status)
+    return status
+  }
+  const inboxStatus = async (): Promise<HostInboxStatus> => {
+    const inbox = settings.get().remote.inbox
+    const customDir = inbox.dir?.trim() || null
+    const resolvedDir = customDir ?? defaultInboxDir
+    const freeBytes = await readDirFreeBytes(resolvedDir)
+    return {
+      resolvedDir,
+      defaultDir: defaultInboxDir,
+      isCustomDir: customDir !== null,
+      freeBytes,
+      requireConfirm: inbox.requireConfirm,
+      minFreeBytes: inbox.minFreeBytes,
+      activeTransfers: 0,
+      recent: [...recentInboxItems],
+    }
+  }
+  inboxStatusRef = inboxStatus
+  const broadcastInboxChanged = async (): Promise<void> => {
+    const status = await inboxStatus()
+    broadcast('remote:inbox-changed', status)
+  }
+  const chooseInboxDir = async (window: BrowserWindow | null): Promise<HostInboxStatus | null> => {
+    const current = settings.get().remote.inbox.dir?.trim() || defaultInboxDir
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseInboxDir'),
+      defaultPath: current,
+      properties: ['openDirectory', 'createDirectory'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    if (result.canceled || !result.filePaths[0]) return null
+    settings.setInboxDir(result.filePaths[0])
+    const nextStatus = await inboxStatus()
+    broadcast('remote:inbox-changed', nextStatus)
+    return nextStatus
+  }
+  const openInboxDir = async (): Promise<void> => {
+    const targetDir = settings.get().remote.inbox.dir?.trim() || defaultInboxDir
+    await mkdir(targetDir, { recursive: true })
+    const failed = await shell.openPath(targetDir)
+    if (failed) log.warn(`无法打开文件收件箱目录 ${targetDir}: ${failed}`)
+  }
+  const resolvedAccountDeviceId = (await accountDeviceId()) ?? hostname()
+  const configSyncLog = createLogger('config-sync')
+  // Huli: Kettu Cloud's sync service is the official backend, which Kite Cloud does not serve, so
+  // it is left out and no account token goes to it; a plugin's storage backend still syncs.
+  const configSync = new ConfigSyncService({
+    userDataPath,
+    getDeviceId: () => resolvedAccountDeviceId,
+    getDeviceName: hostName,
+    getAccountStatus: () => account.status(),
+    isCloudEnabled: cloudOn,
+    getAccessToken: async () => null,
+    accountBaseUrl: accountBase,
+    officialBackend: false,
+    identityCipher,
+    adapter: new DesktopLocalSyncAdapter({
+      userDataPath,
+      settings,
+      themes,
+      sshVault,
+      agentHost: {
+        readSnapshot: () => agentHost.readConfigSyncSnapshot(),
+        applyChanges: (request) => agentHost.applyConfigSyncChanges(request),
+      },
+      log: configSyncLog,
+    }),
+    listPluginBackends: (): ConfigSyncBackendOption[] =>
+      agentHost.listPluginSyncBackends().map((backend) => ({
+        id: backend.id,
+        name: backend.name,
+        kind: 'plugin',
+        pluginId: backend.pluginId,
+        ...(backend.description ? { description: backend.description } : {}),
+        requiresPro: false,
+      })),
+    createBackend: (backendId) => {
+      if (parsePluginSyncBackendId(backendId)) {
+        return new PluginSyncStorageBackend({
+          backendId,
+          invoke: (call) => agentHost.invokePluginSyncBackend(call),
+        })
+      }
+      throw new Error(`Unsupported sync storage backend: ${backendId}`)
+    },
+    listOnlinePeers: (): ConfigSyncOnlinePeer[] =>
+      (remoteHost.hosts ?? [])
+        .filter((host) => !host.removed && host.connection.state === 'online')
+        .map((host) => ({
+          hostId: host.id,
+          name: hostDisplayName(host),
+          platform: host.platform,
+        })),
+    sendPeerNotification: (notification) => remoteHost.sendSyncPeerNotification(notification),
+    requestRemoteKeyHandoff: (params) => remoteHost.requestSyncKeyHandoff(params),
+    answerRemoteKeyHandoffConfirm: (confirmId, approved, masterKeyBase64) =>
+      remoteHost.answerSyncKeyHandoffConfirm(confirmId, approved, masterKeyBase64),
+    log: configSyncLog,
+  })
+  configSyncRef = configSync
+  configSync.onChange((state) => broadcast('config-sync:changed', state))
+  void configSync.start().catch((error: unknown) => {
+    configSyncLog.warn(`配置云同步初始化失败: ${String(error)}`)
   })
   const artifacts = new Artifacts({
     content: (ref, version) => {
@@ -1720,6 +1872,7 @@ async function start(): Promise<void> {
     },
   })
   await artifacts.install(session.defaultSession)
+  renderArtifactFrame = (id, version, frame) => artifacts.renderFramePng(id, version, frame)
   const genUiFrames = new GenUiFrames()
   serveGenUiFrames(session.defaultSession, genUiFrames)
   artifactsAccountChanged = () => artifacts.accountChanged()
@@ -1843,6 +1996,7 @@ async function start(): Promise<void> {
       notificationSoundPlayer.dispose()
       browserTabsReporter.dispose()
       clockJump?.stop()
+      configSync.stop()
       account.stop()
       relayToken.stop()
       backup.stop()
@@ -2026,6 +2180,10 @@ async function start(): Promise<void> {
     zoom: (step: ZoomStep) => {
       settings.update({ appearance: { zoom: stepZoom(settings.get().appearance.zoom, step) } })
     },
+    alwaysOnTop: () => settings.get().appearance.alwaysOnTop,
+    toggleAlwaysOnTop: () => {
+      settings.update({ appearance: { alwaysOnTop: !settings.get().appearance.alwaysOnTop } })
+    },
     reportProblem: () => sendCommand({ kind: 'report-problem' }),
     shortcuts: () => settings.get().keyboard.shortcuts,
   }
@@ -2039,6 +2197,7 @@ async function start(): Promise<void> {
   settings.onChange((next, changed) => {
     broadcast('settings:changed', next)
     if (changed.has('appearance') || changed.has('general')) browserViews.lookChanged()
+    if (changed.has('browser')) externalBrowser.settingsChanged()
     if (changed.has('diagnostics')) applyDiagnostics(next.diagnostics.verboseUntil)
     hostAdmin?.settingsChanged(next)
     const localeChanged = localeOf(next) !== currentLocale()
@@ -2090,11 +2249,15 @@ async function start(): Promise<void> {
       remoteHost.relayChanged()
       remoteHost.relayPreferenceChanged()
       remoteHost.discoverableChanged()
+      remoteHost.userForwardsChanged()
+      remoteHost.inboxChanged()
       relayToken.update()
       void remoteHost.setEnabled(next.remote.enabled)
       idleSleepBlocker.setRemote(next.remote.enabled, next.remote.preventSleep)
       remoteHost.setHostName(hostName())
       remoteChanged()
+      broadcastUserForwardsChanged()
+      void broadcastInboxChanged()
       hostsChanged()
     }
     if (changed.has('cloud')) {
@@ -2110,6 +2273,7 @@ async function start(): Promise<void> {
       remoteChanged()
       void remoteOffers.check()
       agentHost.pushMarketAccount(marketAccount())
+      void configSync.onAccountChanged()
     }
     if (changed.has('terminal')) {
       terminalHost.pushSettings(terminalSettings(next))
@@ -2121,6 +2285,8 @@ async function start(): Promise<void> {
       applyAppIcon(next.appearance.appIcon)
       applyTheme(next.appearance.theme)
       applyZoom(next.appearance.zoom)
+      applyAlwaysOnTop(next.appearance.alwaysOnTop)
+      syncAlwaysOnTopMenu(next.appearance.alwaysOnTop)
       themes.choose(next.appearance.colorTheme)
     }
     if (changed.has('notifications')) setBadgeEnabled(next.notifications.badge)
@@ -2129,6 +2295,7 @@ async function start(): Promise<void> {
       idleSleepBlocker.setKeepAwake(next.general.keepAwake)
     }
     if (changed.has('proxy')) {
+      terminalHost.pushProxy(next.proxy)
       proxyAuth.reset()
       warnIfUnsupportedSocksProxy(next.proxy)
       const nextProxy = sessionProxy(next.proxy)
@@ -2139,6 +2306,10 @@ async function start(): Promise<void> {
       avatarsProxy = applySessionProxy(avatarsSession)
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
       accountProxy = applySessionProxy(accountSession)
+      // 代理切换后清空旧 miss 缓存并中止挂起请求，立即重试此前失败的账号头像。
+      avatars.resetRetryState()
+      accountAvatars.resetRetryState()
+      account.retryAvatar()
       void browserProxy.sync(next.proxy)
       if (appliesCustomProxyToBrowser(next.proxy)) {
         void browserSession.clearAuthCache().catch(() => {})
@@ -2176,6 +2347,12 @@ async function start(): Promise<void> {
     hostMedia,
     portForwards,
     remoteStatus,
+    userForwardsStatus,
+    disconnectAllUserForwards,
+    inboxStatus,
+    chooseInboxDir,
+    openInboxDir,
+    configSync,
     hostsStatus: () => {
       void readComputerModel()
       return hostsStatus()
@@ -2242,7 +2419,11 @@ async function start(): Promise<void> {
     onSessionEnd: handleSystemShutdown,
     onSessionEndCancelled: handleSessionEndCancelled,
   })
+  // 延迟绑定退出清理，在应用退出前注销 macOS 应用级隐藏通知订阅。
+  let stopWindowVisibilityWatch: (() => void) | null = null
   app.on('will-quit', () => {
+    stopWindowVisibilityWatch?.()
+    stopWindowVisibilityWatch = null
     idleSleepBlocker.dispose()
     windowsSessionEnd?.stop()
     void externalBrowser.shutdown()
@@ -2254,6 +2435,7 @@ async function start(): Promise<void> {
   const isWindowVisible = (window: BrowserWindow, appHidden: boolean): boolean =>
     !appHidden &&
     !window.isDestroyed() &&
+    !isHiddenOnClose(window) &&
     window.isVisible() &&
     !window.isMinimized() &&
     pageHiddenByWindow.get(window.id) !== true
@@ -2264,7 +2446,7 @@ async function start(): Promise<void> {
     remoteHost.setWindowPace(window.id, pace)
   }
   const syncAllWindowPaces = (): void => {
-    const appHidden = process.platform === 'darwin' && app.isHidden()
+    const appHidden = isAppHidden()
     const windows = appWindows()
     let anyVisible = false
     for (const w of windows) {
@@ -2283,10 +2465,12 @@ async function start(): Promise<void> {
     agentHost.setWindowPace(window.id, 0)
     remoteHost.setWindowPace(window.id, 0)
   })
-  if (process.platform === 'darwin') {
-    app.on('did-resign-active', syncAllWindowPaces)
-    app.on('did-become-active', syncAllWindowPaces)
-  }
+  // 统一挂载应用级隐藏/恢复监听，同时同步渲染进程 window-hidden/window-shown 与推流节拍。
+  stopWindowVisibilityWatch = watchWindowVisibility({
+    app,
+    systemPreferences,
+    onChange: syncAllWindowPaces,
+  })
 
   app.on('browser-window-created', (_, window) => {
     // 跳过离屏缩略图窗口、Computer use 悬浮覆盖层及后台内置浏览器隐藏宿主窗口
@@ -2343,7 +2527,7 @@ async function start(): Promise<void> {
     window.on('minimize', syncAllWindowPaces)
     window.on('restore', wakeWindow)
     // 初始以隐藏或最小化方式启动时立即写入节拍，防止窗口首连期间全速推流。
-    syncWindowPace(window, process.platform === 'darwin' && app.isHidden())
+    syncWindowPace(window, isAppHidden())
     window.on('closed', () => {
       browserViews.setHtmlFullscreen(window, false)
       pageHiddenByWindow.delete(window.id)

@@ -17,7 +17,6 @@ import type { IconSvgElement } from '@hugeicons/react'
 import { Trans, useTranslation } from 'react-i18next'
 import { branchProblem } from '@shared/branch-name'
 import type { BranchList, GitStatus } from '@shared/git'
-import { FolderMark } from '@renderer/components/affect/assistant-home'
 import { SegmentedControl } from '@renderer/components/affect/segmented-control'
 import { Button } from '@renderer/components/ui/button'
 import { Checkbox } from '@renderer/components/ui/checkbox'
@@ -43,7 +42,9 @@ import {
   readDraft,
 } from '@renderer/features/session/composer/drafts'
 import { toast } from '@renderer/components/ui/toast'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { Glyph } from '@renderer/features/shell/glyph'
+import { ProjectFolderMark } from '@renderer/features/shell/project-icon'
 import { shortAgo } from '@renderer/lib/format'
 import { errorMessage, host } from '@renderer/lib/host'
 import { glide } from '@renderer/lib/motion'
@@ -358,7 +359,12 @@ export function WorktreeMenu({
           )}
         </span>
       </PopoverTrigger>
-      <PopoverContent side="top" align="end" sideOffset={8} className="w-85 gap-0 p-0">
+      <PopoverContent
+        side="top"
+        align="end"
+        sideOffset={8}
+        className="w-85 max-w-[calc(100vw-24px)] gap-0 p-0"
+      >
         <Pages page={activePage} into={into}>
           {activePage === 'home' ? (
             <Home
@@ -570,7 +576,7 @@ function Home({
         value={where}
         onChange={onChangeWhere}
         options={[
-          { value: 'local', label: t('worktree.local'), icon: <FolderMark /> },
+          { value: 'local', label: t('worktree.local'), icon: <ProjectFolderMark size={16} /> },
           {
             value: 'worktree',
             label: t('worktree.new'),
@@ -593,9 +599,11 @@ function Home({
                   size={13}
                   className="shrink-0 text-icon"
                 />
-                <span className="min-w-0 truncate font-mono text-code">
-                  {localLabel(currentBase(status))}
-                </span>
+                <TruncatedTooltipText
+                  text={localLabel(currentBase(status))}
+                  mono
+                  className="min-w-0 truncate font-mono text-code"
+                />
                 {switchingBranch !== null ? (
                   <span className="shrink-0 text-hint text-tertiary">
                     {t('worktree.switching')}
@@ -631,9 +639,9 @@ function Home({
               data-slot="worktree-repo-picker"
               className="mt-1.5 overflow-hidden rounded-lg shadow-card"
             >
-              <div className="flex h-7 items-center justify-between border-b border-subtle px-2.5 text-hint font-semibold text-tertiary">
-                <span>{t('worktree.reposHeading')}</span>
-                <span className="flex items-center gap-2 font-normal">
+              <div className="flex h-7 items-center justify-between gap-2 border-b border-subtle px-2.5 text-hint font-semibold text-tertiary">
+                <span className="min-w-0 truncate">{t('worktree.reposHeading')}</span>
+                <span className="flex shrink-0 items-center gap-2 font-normal">
                   {candidates.length > 1 && (
                     <button
                       type="button"
@@ -661,28 +669,19 @@ function Home({
                 {candidates.map((repo) => {
                   const checked = selectedRepos.some((item) => sameRepoPath(item, repo.path))
                   return (
-                    <label
+                    <WorktreeRepoRow
                       key={repo.path}
-                      className="flex h-7.5 cursor-pointer items-center gap-2 rounded-md px-1.75 text-control text-primary select-none hover:bg-hover"
-                    >
-                      <Checkbox
-                        checked={checked}
-                        onCheckedChange={(next) => onToggleRepo(repo.path, Boolean(next))}
-                      />
-                      <span className={cn('min-w-0 truncate', repo.isCwd && 'font-medium')}>
-                        {repo.name}
-                      </span>
-                      <span className="ml-auto shrink-0 font-mono text-hint text-tertiary">
-                        {repo.branch ?? 'HEAD'}
-                        {repo.isCwd ? ` ${t('worktree.cwdSuffix')}` : ''}
-                      </span>
-                    </label>
+                      repo={repo}
+                      checked={checked}
+                      cwdSuffix={t('worktree.cwdSuffix')}
+                      onToggle={(next) => onToggleRepo(repo.path, next)}
+                    />
                   )
                 })}
               </div>
-              <div className="flex items-center justify-between border-t border-subtle px-2.5 py-1.25 text-caption text-tertiary">
-                <span>{t('worktree.defaultLimitHint')}</span>
-                <span>{t('worktree.sameBranch')}</span>
+              <div className="flex items-center justify-between gap-2 border-t border-subtle px-2.5 py-1.25 text-caption text-tertiary">
+                <span className="min-w-0 truncate">{t('worktree.defaultLimitHint')}</span>
+                <span className="shrink-0">{t('worktree.sameBranch')}</span>
               </div>
             </div>
           )}
@@ -694,7 +693,11 @@ function Home({
                 onClick={() => onPage('base')}
               >
                 <Glyph icon={KIND_ICONS[kind]} size={13} className="shrink-0 text-icon" />
-                <span className="min-w-0 truncate font-mono text-code">{baseLabel(base)}</span>
+                <TruncatedTooltipText
+                  text={baseLabel(base)}
+                  mono
+                  className="min-w-0 truncate font-mono text-code"
+                />
                 {showBaseOid && oid && kind !== 'commit' && (
                   <span className="shrink-0 font-mono text-code text-tertiary">
                     {shortOid(oid)}
@@ -750,6 +753,83 @@ function Home({
         </>
       )}
     </>
+  )
+}
+
+/** 仅在单行文本实际发生省略截断时弹出应用内 Tooltip，避免未截断短文本悬停出现多余浮层。 */
+function TruncatedTooltipText({
+  text,
+  className,
+  dataSlot,
+  mono = false,
+}: {
+  text: string
+  className?: string
+  dataSlot?: string
+  mono?: boolean
+}) {
+  const ref = useRef<HTMLSpanElement>(null)
+  const [open, setOpen] = useState(false)
+  return (
+    <Tooltip
+      open={open}
+      onOpenChange={(next) => {
+        const el = ref.current
+        // 留 1px 容差，避免亚像素渲染下未截断文本误弹出浮层。
+        setOpen(next && !!el && el.scrollWidth > el.clientWidth + 1)
+      }}
+    >
+      <TooltipTrigger render={<span ref={ref} data-slot={dataSlot} className={className} />}>
+        {text}
+      </TooltipTrigger>
+      <TooltipContent side="top">
+        <span className={cn('break-all', mono && 'font-mono')}>{text}</span>
+      </TooltipContent>
+    </Tooltip>
+  )
+}
+
+/** 多仓库工作树选择行：保障左侧项目名与当前目录标记优先展示，右侧 HEAD 分支名可控截断并在省略时弹出完整提示。 */
+function WorktreeRepoRow({
+  repo,
+  checked,
+  cwdSuffix,
+  onToggle,
+}: {
+  repo: WorktreeRepoCandidate
+  checked: boolean
+  cwdSuffix: string
+  onToggle: (checked: boolean) => void
+}) {
+  const branchName = repo.branch ?? 'HEAD'
+  return (
+    <label
+      data-slot="worktree-repo-row"
+      className="flex h-7.5 w-full min-w-0 cursor-pointer items-center gap-2 rounded-md px-1.75 text-control text-primary select-none hover:bg-hover"
+    >
+      <Checkbox checked={checked} onCheckedChange={(next) => onToggle(Boolean(next))} />
+      <span data-slot="worktree-repo-identity" className="flex min-w-0 flex-1 items-center gap-1">
+        <TruncatedTooltipText
+          text={repo.name}
+          dataSlot="worktree-repo-name"
+          className={cn('min-w-0 truncate', repo.isCwd && 'font-medium')}
+        />
+        {repo.isCwd && (
+          <span
+            data-slot="worktree-repo-cwd"
+            className="shrink-0 font-mono text-caption text-tertiary"
+          >
+            {cwdSuffix}
+          </span>
+        )}
+      </span>
+      <TruncatedTooltipText
+        text={branchName}
+        dataSlot="worktree-repo-branch"
+        mono
+        className="min-w-0 max-w-[40%] shrink-0 truncate font-mono text-hint text-tertiary"
+      />
+    </label>
   )
 }
 
@@ -984,7 +1064,7 @@ function LocalBranchPage({
                                     branch: name,
                                     folder: branch.worktree,
                                   })
-                                : undefined
+                                : name
                             }
                             className={cn(
                               'h-7.5 gap-2 text-control',
@@ -1152,7 +1232,10 @@ function BasePage({
                             size={14}
                             className="text-icon"
                           />
-                          <span className="min-w-0 truncate font-mono text-code">
+                          <span
+                            className="min-w-0 truncate font-mono text-code"
+                            title={label(name)}
+                          >
                             {label(name)}
                           </span>
                           {name === current && (

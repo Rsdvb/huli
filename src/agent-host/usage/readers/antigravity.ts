@@ -7,6 +7,7 @@ import { existsSync, realpathSync, type Dirent } from 'node:fs'
 import { readdir, realpath, stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { Platform } from '@shared/platform'
+import type { AgentId, TokenTotals } from '@shared/thread'
 import {
   decodeAgyGenMetadata,
   decodeAgyStepMetadata,
@@ -27,6 +28,8 @@ import {
   AGY_APP_DATA_DIRS,
   DEFAULT_AGY_APP_DATA_DIR,
   IDE_AGY_APP_DATA_DIR,
+  isSafeAgyAppDataDir,
+  isSafeAgySessionId,
 } from '../../acp/agy-store'
 import { eachLine, openLog, resumeOffset, tailHash, unchanged } from '../lines'
 import {
@@ -35,7 +38,9 @@ import {
   type LogReader,
   type ScanContext,
   type UsageRow,
+  type UsageSource,
 } from '../model'
+import { keepsNewer } from '../rows'
 
 const AGENT_ID = 'antigravity'
 /**
@@ -52,6 +57,7 @@ const TOKEN_NEEDLE = '_tokens"'
 
 interface PendingDb {
   kind: 'db'
+  agentId: AgentId
   file: string
   sessionId: string
   stat: SqliteWalStat
@@ -60,10 +66,21 @@ interface PendingDb {
 
 interface PendingTranscript {
   kind: 'transcript'
+  agentId: AgentId
   file: string
   sessionId: string
   bytes: number
   cursor: FileCursor | null
+}
+
+interface GeminiBaseEntry {
+  agentId: AgentId
+  base: string
+}
+
+interface ProductRoot {
+  agentId: AgentId
+  root: string
 }
 
 type PendingItem = PendingDb | PendingTranscript
@@ -78,21 +95,33 @@ function geminiBaseDir(env: ScanContext['env'], home: string, platform: Platform
   return pathModule(platform).join(home, '.gemini')
 }
 
-function extraGeminiBaseDirs(env: ScanContext['env'], platform: Platform): string[] {
+function extraGeminiBaseDirs(env: ScanContext['env'], platform: Platform): GeminiBaseEntry[] {
   const raw = env[AGY_EXTRA_HOMES_ENV]
   if (!raw) return []
   try {
     const parsed = JSON.parse(raw) as unknown
     if (!Array.isArray(parsed)) return []
     const p = pathModule(platform)
-    const dirs: string[] = []
+    const entries: GeminiBaseEntry[] = []
     for (const item of parsed) {
-      if (typeof item !== 'string') continue
-      const trimmed = item.trim()
-      if (!trimmed) continue
-      dirs.push(p.join(trimmed, '.gemini'))
+      // 兼容旧版纯路径字符串数组与新版 { agentId, home } 映射对象。
+      if (typeof item === 'string') {
+        const trimmed = item.trim()
+        if (!trimmed) continue
+        entries.push({ agentId: AGENT_ID, base: p.join(trimmed, '.gemini') })
+        continue
+      }
+      if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+      const record = item as { agentId?: unknown; home?: unknown }
+      const homeDir = typeof record.home === 'string' ? record.home.trim() : ''
+      if (!homeDir) continue
+      const agentId =
+        typeof record.agentId === 'string' && record.agentId.trim().length > 0
+          ? (record.agentId.trim() as AgentId)
+          : AGENT_ID
+      entries.push({ agentId, base: p.join(homeDir, '.gemini') })
     }
-    return dirs
+    return entries
   } catch {
     return []
   }
@@ -102,23 +131,30 @@ function dedupeKey(dir: string, platform: Platform): string {
   return platform === 'win32' ? dir.toLowerCase() : dir
 }
 
-function productRootsSync(env: ScanContext['env'], home: string, platform: Platform): string[] {
+function productRootsSync(
+  env: ScanContext['env'],
+  home: string,
+  platform: Platform,
+): ProductRoot[] {
   const p = pathModule(platform)
-  const bases = [geminiBaseDir(env, home, platform), ...extraGeminiBaseDirs(env, platform)]
+  const bases: GeminiBaseEntry[] = [
+    { agentId: AGENT_ID, base: geminiBaseDir(env, home, platform) },
+    ...extraGeminiBaseDirs(env, platform),
+  ]
   const seen = new Set<string>()
-  const roots: string[] = []
-  for (const base of bases) {
+  const roots: ProductRoot[] = []
+  for (const entry of bases) {
     let canonical: string
     try {
-      canonical = realpathSync(base)
+      canonical = realpathSync(entry.base)
     } catch {
-      canonical = p.resolve(base)
+      canonical = p.resolve(entry.base)
     }
     const key = dedupeKey(canonical, platform)
     if (seen.has(key)) continue
     seen.add(key)
     for (const dir of AGY_APP_DATA_DIRS) {
-      roots.push(p.join(base, dir))
+      roots.push({ agentId: entry.agentId, root: p.join(entry.base, dir) })
     }
   }
   return roots
@@ -128,18 +164,21 @@ async function productRoots(
   env: ScanContext['env'],
   home: string,
   platform: Platform,
-): Promise<string[]> {
+): Promise<ProductRoot[]> {
   const p = pathModule(platform)
-  const bases = [geminiBaseDir(env, home, platform), ...extraGeminiBaseDirs(env, platform)]
+  const bases: GeminiBaseEntry[] = [
+    { agentId: AGENT_ID, base: geminiBaseDir(env, home, platform) },
+    ...extraGeminiBaseDirs(env, platform),
+  ]
   const seen = new Set<string>()
-  const roots: string[] = []
-  for (const base of bases) {
-    const canonical = await realpath(base).catch(() => p.resolve(base))
+  const roots: ProductRoot[] = []
+  for (const entry of bases) {
+    const canonical = await realpath(entry.base).catch(() => p.resolve(entry.base))
     const key = dedupeKey(canonical, platform)
     if (seen.has(key)) continue
     seen.add(key)
     for (const dir of AGY_APP_DATA_DIRS) {
-      roots.push(p.join(base, dir))
+      roots.push({ agentId: entry.agentId, root: p.join(entry.base, dir) })
     }
   }
   return roots
@@ -211,7 +250,26 @@ function touchWorkspaceMapCache(key: string, entry: WorkspaceMapCacheEntry): voi
   }
 }
 
-/** 扫描各产品目录的 `conversation_summaries.db`，建立会话 ID 到工作区目录的索引（按文件+WAL 签名缓存）。 */
+/**
+ * 生成 Antigravity 子代理写入 `source = 'kettu'` 的确定性幂等主键。
+ * - 不以 `ob:` 开头，避免干扰 `UsageDb.sessionTurnUsage` 的 `ob:<sessionId>:` 前缀扫描；
+ * - 与 `source = 'log'` 的 `antigravity:<cid>:<stepIndex>` 隔离，避免双源主键互相覆盖；
+ * - 按 `(agentId, sessionId, stepIndex)` 唯一确定，保证多轮唤醒、重复扫描与重启后 100% 幂等去重。
+ */
+export function agySubagentUsageKey(
+  agentId: AgentId,
+  sessionId: string,
+  stepIndex: number,
+): string {
+  return `ob-sub:${agentId}:${sessionId.toLowerCase()}:${stepIndex}`
+}
+
+const defaultLogRowKey = (normCid: string, stepIndex: number): string =>
+  `antigravity:${normCid}:${stepIndex}`
+
+const MAX_WORKSPACE_INHERIT_DEPTH = 16
+
+/** 扫描各产品目录的 `conversation_summaries.db`，建立会话 ID 到工作区目录的索引（按文件+WAL 签名缓存，子代理缺省工作区沿父链继承）。 */
 async function readWorkspaceMap(
   roots: readonly string[],
   platform: Platform,
@@ -249,21 +307,80 @@ async function readWorkspaceMap(
         dbFile,
         (db) => {
           const next = new Map<string, string>()
-          const rows = db
-            .prepare(
-              `SELECT conversation_id, workspace_uris
-               FROM conversation_summaries
-               WHERE workspace_uris IS NOT NULL AND workspace_uris != ''`,
-            )
-            .all()
+          const parents = new Map<string, string>()
+          let rows: Record<string, unknown>[]
+          try {
+            rows = db
+              .prepare(
+                `SELECT conversation_id, workspace_uris, parent_conversation_id
+                 FROM conversation_summaries`,
+              )
+              .all() as Record<string, unknown>[]
+          } catch {
+            // 兼容缺少 parent_conversation_id 列的最小 schema 或旧库。
+            rows = db
+              .prepare(
+                `SELECT conversation_id, workspace_uris
+                 FROM conversation_summaries
+                 WHERE workspace_uris IS NOT NULL AND workspace_uris != ''`,
+              )
+              .all() as Record<string, unknown>[]
+          }
           for (const row of rows) {
             const id =
               typeof row.conversation_id === 'string'
                 ? row.conversation_id.trim().toLowerCase()
                 : ''
-            if (!id || next.has(id)) continue
-            const project = parseWorkspaceUris(row.workspace_uris, platform)
-            if (project) next.set(id, project)
+            if (!id) continue
+            if (!next.has(id)) {
+              const project = parseWorkspaceUris(row.workspace_uris, platform)
+              if (project) next.set(id, project)
+            }
+            const parentId =
+              typeof row.parent_conversation_id === 'string'
+                ? row.parent_conversation_id.trim().toLowerCase()
+                : ''
+            if (parentId && parentId !== id && !parents.has(id)) {
+              parents.set(id, parentId)
+            }
+          }
+          // 补充读取 conversation_parents 表，覆盖仅写入该表的父子关系。
+          try {
+            const linked = db
+              .prepare('SELECT conversation_id, parent_id FROM conversation_parents')
+              .all() as Record<string, unknown>[]
+            for (const row of linked) {
+              const id =
+                typeof row.conversation_id === 'string'
+                  ? row.conversation_id.trim().toLowerCase()
+                  : ''
+              const parentId =
+                typeof row.parent_id === 'string' ? row.parent_id.trim().toLowerCase() : ''
+              if (id && parentId && parentId !== id && !parents.has(id)) {
+                parents.set(id, parentId)
+              }
+            }
+          } catch {
+            // 旧库不含 conversation_parents 表时静默忽略。
+          }
+          // 子代理自身缺少 workspace_uris 时沿父链向上继承工作区（带环路检测）。
+          for (const id of parents.keys()) {
+            if (next.has(id)) continue
+            const visited = new Set<string>([id])
+            let cur = parents.get(id)
+            for (
+              let depth = 0;
+              cur && depth < MAX_WORKSPACE_INHERIT_DEPTH && !visited.has(cur);
+              depth++
+            ) {
+              const inherited = next.get(cur)
+              if (inherited) {
+                next.set(id, inherited)
+                break
+              }
+              visited.add(cur)
+              cur = parents.get(cur)
+            }
           }
           return next
         },
@@ -300,8 +417,15 @@ interface ExtractedStep {
   model: string | null
   input: number
   output: number
+  /** 思考输出 token（已包含在 output 中，仅用于 TokenTotals.thought，不写入 UsageRow.reasoning）。 */
+  thinking: number | null
   cacheRead: number
   cacheWrite: number
+}
+
+interface UsageRowBuildOptions {
+  source?: UsageSource
+  keyOf?: (normCid: string, stepIndex: number) => string
 }
 
 /** 持久化在 `FileCursor.state` 中的 Antigravity 会话库增量游标状态。 */
@@ -425,6 +549,7 @@ function serializePlaceholders(
 
 interface ConversationDbReadResult {
   rows: UsageRow[]
+  steps: ExtractedStep[]
   state: string
 }
 
@@ -435,10 +560,12 @@ interface ConversationDbReadResult {
  */
 async function readConversationDb(
   file: string,
+  agentId: AgentId,
   sessionId: string,
   project: string | null,
   fallbackAt: number,
   prevStateRaw: string | null,
+  buildOptions?: UsageRowBuildOptions,
 ): Promise<ConversationDbReadResult | null> {
   const normCid = sessionId.toLowerCase()
   const prevState = parseConversationCursorState(prevStateRaw)
@@ -497,7 +624,7 @@ async function readConversationDb(
             genCount === prevState.genCount &&
             genMaxIdx === prevState.lastGenIdx
           ) {
-            return { rows: [], state: JSON.stringify(prevState) }
+            return { rows: [], steps: [], state: JSON.stringify(prevState) }
           }
 
           const placeholderMap = new Map<string, string>()
@@ -512,22 +639,24 @@ async function readConversationDb(
           let discoveredNewPlaceholder = false
 
           if (hasGenTable && genCount > prevState.genCount) {
-            const deltaGenRows = db
-              .prepare('SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC')
-              .all(prevState.lastGenIdx)
-            if (deltaGenRows.length !== genCount - prevState.genCount) {
-              fallbackToFull = true
-            } else {
-              for (const row of deltaGenRows) {
-                const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
-                if (!Number.isFinite(idx) || !row.data) continue
-                const decoded = decodeAgyGenMetadata(row.data, { includeContext: false })
-                if (!decoded) continue
-                genMap.set(idx, decoded)
-                if (mergeGenPlaceholder(decoded, placeholderMap, authoritative)) {
-                  discoveredNewPlaceholder = true
-                }
+            let deltaGenCount = 0
+            const genStmt = db.prepare(
+              'SELECT idx, data FROM gen_metadata WHERE idx > ? ORDER BY idx ASC',
+            )
+            // 使用游标流式解码增量 protobuf，避免将所有大 blob 一次性载入内存数组。
+            for (const row of genStmt.iterate(prevState.lastGenIdx)) {
+              deltaGenCount++
+              const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
+              if (!Number.isFinite(idx) || !row.data) continue
+              const decoded = decodeAgyGenMetadata(row.data, { includeContext: false })
+              if (!decoded) continue
+              genMap.set(idx, decoded)
+              if (mergeGenPlaceholder(decoded, placeholderMap, authoritative)) {
+                discoveredNewPlaceholder = true
               }
+            }
+            if (deltaGenCount !== genCount - prevState.genCount) {
+              fallbackToFull = true
             }
           } else if (genMaxIdx !== prevState.lastGenIdx) {
             fallbackToFull = true
@@ -539,23 +668,17 @@ async function readConversationDb(
           }
 
           if (!fallbackToFull) {
-            const deltaStepRows =
-              stepCount > prevState.stepCount
-                ? db
-                    .prepare(
-                      'SELECT idx, step_type, metadata FROM steps WHERE idx > ? AND metadata IS NOT NULL ORDER BY idx ASC',
-                    )
-                    .all(prevState.lastStepIdx)
-                : []
-            const canUseDelta =
-              deltaStepRows.length === stepCount - prevState.stepCount &&
-              (deltaStepRows.length > 0 || stepMaxIdx === prevState.lastStepIdx)
-            if (canUseDelta) {
-              const decodedSteps: ReturnType<typeof decodeAgyStepMetadata>[] = []
-              const missingGenIds = new Set<number>()
-              let hasMissingGen = false
+            const decodedSteps: ReturnType<typeof decodeAgyStepMetadata>[] = []
+            const missingGenIds = new Set<number>()
+            let hasMissingGen = false
+            let deltaStepCount = 0
 
-              for (const row of deltaStepRows) {
+            if (stepCount > prevState.stepCount) {
+              const stepStmt = db.prepare(
+                'SELECT idx, step_type, metadata FROM steps WHERE idx > ? AND metadata IS NOT NULL ORDER BY idx ASC',
+              )
+              for (const row of stepStmt.iterate(prevState.lastStepIdx)) {
+                deltaStepCount++
                 const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
                 if (!Number.isFinite(idx) || !row.metadata) continue
                 const meta = decodeAgyStepMetadata(row.metadata, idx)
@@ -576,15 +699,18 @@ async function readConversationDb(
                   }
                 }
               }
+            }
 
+            const canUseDelta =
+              deltaStepCount === stepCount - prevState.stepCount &&
+              (deltaStepCount > 0 || stepMaxIdx === prevState.lastStepIdx)
+            if (canUseDelta) {
               if (hasGenTable && missingGenIds.size > 0) {
                 const ids = [...missingGenIds]
-                const extraRows = db
-                  .prepare(
-                    `SELECT idx, data FROM gen_metadata WHERE idx IN (${ids.map(() => '?').join(', ')})`,
-                  )
-                  .all(...ids)
-                for (const row of extraRows) {
+                const extraStmt = db.prepare(
+                  `SELECT idx, data FROM gen_metadata WHERE idx IN (${ids.map(() => '?').join(', ')})`,
+                )
+                for (const row of extraStmt.iterate(...ids)) {
                   const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
                   if (!Number.isFinite(idx) || !row.data) continue
                   const decoded = decodeAgyGenMetadata(row.data, { includeContext: false })
@@ -607,12 +733,15 @@ async function readConversationDb(
                   meta.completedAtMs ??
                   meta.createdAtMs ??
                   fallbackAt
+                const thinking =
+                  usage.thinkingOutputTokens ?? gen?.usage?.thinkingOutputTokens ?? null
                 return {
                   stepIndex: meta.stepIndex,
                   at,
                   model: rawModel ? normalizeModel(rawModel) : null,
                   input: Math.max(0, usage.inputTokens),
                   output: Math.max(0, usage.outputTokens),
+                  thinking: thinking !== null && thinking > 0 ? Math.trunc(thinking) : null,
                   cacheRead: Math.max(0, usage.cacheReadTokens),
                   cacheWrite: 0,
                 }
@@ -620,9 +749,11 @@ async function readConversationDb(
 
               const built = toUsageRowsWithStats(
                 extracted,
+                agentId,
                 normCid,
                 project,
                 prevState.lastResolvedModel,
+                buildOptions,
               )
               const nextState: ConversationCursorState = {
                 v: 1,
@@ -636,13 +767,13 @@ async function readConversationDb(
                 hasInferredSteps: prevState.hasInferredSteps || built.hasInferredSteps,
                 project,
               }
-              return { rows: built.rows, state: JSON.stringify(nextState) }
+              return { rows: built.rows, steps: extracted, state: JSON.stringify(nextState) }
             }
           }
         }
       }
 
-      // 全量扫描路径（首次导入，或发生 idx 重置/表截断/待决补齐/工作区变更），顺带统计计数与最大 idx，零冗余探针查询。
+      // 全量扫描路径（首次导入，或发生 idx 重置/表截断/待决补齐/工作区变更），使用游标流式迭代避免全表 blob 堆积内存。
       const genMap = new Map<number, AgyProtoGenMetadata>()
       const placeholderMap = new Map<string, string>()
       const authoritative = new Set<string>()
@@ -650,9 +781,9 @@ async function readConversationDb(
       let fullGenMaxIdx = -1
       if (hasGenTable) {
         try {
-          const genRows = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC').all()
-          fullGenCount = genRows.length
-          for (const row of genRows) {
+          const genStmt = db.prepare('SELECT idx, data FROM gen_metadata ORDER BY idx ASC')
+          for (const row of genStmt.iterate()) {
+            fullGenCount++
             const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
             if (Number.isFinite(idx) && idx > fullGenMaxIdx) fullGenMaxIdx = Math.trunc(idx)
             if (!Number.isFinite(idx) || !row.data) continue
@@ -666,17 +797,16 @@ async function readConversationDb(
         }
       }
 
-      const stepRows = db
-        .prepare(
-          'SELECT idx, step_type, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC',
-        )
-        .all()
-      const fullStepCount = stepRows.length
+      const stepStmt = db.prepare(
+        'SELECT idx, step_type, metadata FROM steps WHERE metadata IS NOT NULL ORDER BY idx ASC',
+      )
+      let fullStepCount = 0
       let fullStepMaxIdx = -1
       const extracted: ExtractedStep[] = []
       let hasMissingGen = false
 
-      for (const row of stepRows) {
+      for (const row of stepStmt.iterate()) {
+        fullStepCount++
         const idx = typeof row.idx === 'number' ? row.idx : Number(row.idx)
         if (Number.isFinite(idx) && idx > fullStepMaxIdx) fullStepMaxIdx = Math.trunc(idx)
         if (!Number.isFinite(idx) || !row.metadata) continue
@@ -708,18 +838,21 @@ async function readConversationDb(
         const at =
           meta.finishedGeneratingAtMs ?? meta.completedAtMs ?? meta.createdAtMs ?? fallbackAt
 
+        const thinking = usage.thinkingOutputTokens ?? gen?.usage?.thinkingOutputTokens ?? null
+
         extracted.push({
           stepIndex: meta.stepIndex,
           at,
           model: rawModel ? normalizeModel(rawModel) : null,
           input,
           output,
+          thinking: thinking !== null && thinking > 0 ? Math.trunc(thinking) : null,
           cacheRead,
           cacheWrite: 0,
         })
       }
 
-      const built = toUsageRowsWithStats(extracted, normCid, project, null)
+      const built = toUsageRowsWithStats(extracted, agentId, normCid, project, null, buildOptions)
       const nextState: ConversationCursorState = {
         v: 1,
         lastStepIdx: fullStepMaxIdx,
@@ -732,7 +865,7 @@ async function readConversationDb(
         hasInferredSteps: built.hasInferredSteps,
         project,
       }
-      return { rows: built.rows, state: JSON.stringify(nextState) }
+      return { rows: built.rows, steps: extracted, state: JSON.stringify(nextState) }
     },
     BACKGROUND_AGY_SQLITE_OPTIONS,
   )
@@ -744,15 +877,19 @@ function isResolvedUsageModel(model: string | null): model is string {
 
 function toUsageRowsWithStats(
   steps: readonly ExtractedStep[],
+  agentId: AgentId,
   normCid: string,
   project: string | null,
   seedPrevModel: string | null,
+  options?: UsageRowBuildOptions,
 ): {
   rows: UsageRow[]
   lastResolvedModel: string | null
   hasUnresolved: boolean
   hasInferredSteps: boolean
 } {
+  const source = options?.source ?? 'log'
+  const keyOf = options?.keyOf ?? defaultLogRowKey
   // 对缺失或未解析的占位符模型（如 CHECKPOINT），优先向左继承（含增量前缀的最后一个已解析模型），再向右推断。
   const models = steps.map((s) => s.model)
   let hasUnresolved = false
@@ -792,9 +929,9 @@ function toUsageRowsWithStats(
   }
 
   const rows = steps.map((step, i): UsageRow => ({
-    key: `antigravity:${normCid}:${step.stepIndex}`,
-    source: 'log',
-    agentId: AGENT_ID,
+    key: keyOf(normCid, step.stepIndex),
+    source,
+    agentId,
     sessionId: normCid,
     project,
     model: models[i] ?? '',
@@ -813,24 +950,92 @@ function toUsageRowsWithStats(
 
 function toUsageRows(
   steps: readonly ExtractedStep[],
+  agentId: AgentId,
   normCid: string,
   project: string | null,
+  options?: UsageRowBuildOptions,
 ): UsageRow[] {
-  return toUsageRowsWithStats(steps, normCid, project, null).rows
+  return toUsageRowsWithStats(steps, agentId, normCid, project, null, options).rows
 }
 
 function nonNegInt(value: unknown): number {
   return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : 0
 }
 
-/** 回退读取 `transcript.jsonl`（用于加密 `.pb` 或尚未建库的会话）。 */
-async function readTranscriptFallback(
-  item: PendingTranscript,
-  project: string | null,
-  signal: AbortSignal,
-): Promise<{ rows: UsageRow[]; cursor: FileCursor }> {
-  const log = await openLog(item.file)
-  const start = await resumeOffset(log.source, item.cursor)
+function nonNegIntOrNull(value: unknown): number | null {
+  return typeof value === 'number' && Number.isFinite(value) && value > 0 ? Math.trunc(value) : null
+}
+
+/** 按主键用 `keepsNewer` 合并同一步骤的重复条目，并汇总出与入库行严格一致的 TokenTotals。 */
+function dedupeRowsAndSummarize(
+  rows: readonly UsageRow[],
+  steps: readonly ExtractedStep[],
+): { rows: UsageRow[]; totals: TokenTotals | null } {
+  const best = new Map<string, { row: UsageRow; thinking: number | null }>()
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i]!
+    const thinking = steps[i]?.thinking ?? null
+    const existing = best.get(row.key)
+    if (!existing) {
+      best.set(row.key, { row, thinking })
+      continue
+    }
+    if (keepsNewer(existing.row, row)) {
+      best.set(row.key, { row, thinking: thinking ?? existing.thinking })
+    } else if (existing.thinking === null && thinking !== null) {
+      existing.thinking = thinking
+    }
+  }
+  const deduped: UsageRow[] = []
+  let input = 0
+  let output = 0
+  let cacheRead = 0
+  let cacheWrite = 0
+  let thought = 0
+  let hasThought = false
+  for (const item of best.values()) {
+    deduped.push(item.row)
+    input += item.row.input
+    output += item.row.output
+    cacheRead += item.row.cacheRead
+    cacheWrite += item.row.cacheWrite
+    if (item.thinking !== null && item.thinking > 0) {
+      thought += item.thinking
+      hasThought = true
+    }
+  }
+  const total = input + output + cacheRead + cacheWrite
+  return {
+    rows: deduped,
+    totals:
+      total > 0
+        ? {
+            total,
+            input,
+            output,
+            thought: hasThought ? thought : null,
+            cacheRead: cacheRead > 0 ? cacheRead : null,
+            cacheWrite: cacheWrite > 0 ? cacheWrite : null,
+          }
+        : null,
+  }
+}
+
+/** 读取单个 `transcript.jsonl` 文件并提取归属本会话的用量步骤。 */
+async function readTranscriptSteps(
+  file: string,
+  normCid: string,
+  cursor: FileCursor | null,
+  signal?: AbortSignal,
+): Promise<{
+  steps: ExtractedStep[]
+  logSize: number
+  mtimeNs: bigint
+  offset: number
+  tail: number | null
+}> {
+  const log = await openLog(file)
+  const start = await resumeOffset(log.source, cursor)
   const fallbackAt = Number(log.mtimeNs / 1_000_000n)
   const extracted: ExtractedStep[] = []
   let lineIndex = 0
@@ -847,6 +1052,13 @@ async function readTranscriptFallback(
       } catch {
         return
       }
+      // 跳过明确归属于其他会话（如父会话分叉）的克隆步骤，防止重复计费。
+      const originCid =
+        typeof record.origin_cascade_id === 'string'
+          ? record.origin_cascade_id.trim().toLowerCase()
+          : ''
+      if (originCid && originCid !== normCid) return
+
       const input = nonNegInt(record.input_tokens)
       const output = nonNegInt(record.output_tokens)
       const cacheRead = nonNegInt(record.cache_read_tokens)
@@ -873,25 +1085,250 @@ async function readTranscriptFallback(
         model: rawModel ? normalizeModel(rawModel) : null,
         input,
         output,
+        thinking: nonNegIntOrNull(record.thinking_tokens),
         cacheRead,
         cacheWrite,
       })
     },
-    { contains: TOKEN_NEEDLE, signal },
+    { contains: TOKEN_NEEDLE, ...(signal ? { signal } : {}) },
   )
 
   return {
-    rows: toUsageRows(extracted, item.sessionId.toLowerCase(), project),
+    steps: extracted,
+    logSize: log.size,
+    mtimeNs: log.mtimeNs,
+    offset,
+    tail: await tailHash(log.source, offset),
+  }
+}
+
+/** 回退读取 `transcript.jsonl`（用于加密 `.pb` 或尚未建库的会话）。 */
+async function readTranscriptFallback(
+  item: PendingTranscript,
+  project: string | null,
+  signal: AbortSignal,
+): Promise<{ rows: UsageRow[]; cursor: FileCursor }> {
+  const normCid = item.sessionId.toLowerCase()
+  const read = await readTranscriptSteps(item.file, normCid, item.cursor, signal)
+
+  return {
+    rows: toUsageRows(read.steps, item.agentId, normCid, project),
     cursor: {
       id: item.file,
-      agentId: AGENT_ID,
-      size: log.size,
-      mtimeNs: log.mtimeNs,
-      offset,
-      tail: await tailHash(log.source, offset),
+      agentId: item.agentId,
+      size: read.logSize,
+      mtimeNs: read.mtimeNs,
+      offset: read.offset,
+      tail: read.tail,
       state: null,
     },
   }
+}
+
+export interface AntigravitySessionUsageSource {
+  kind: 'db' | 'transcript'
+  appDataDir: string
+  file: string
+  statSig: string
+}
+
+export interface ReadAntigravitySessionUsageOptions {
+  agentId: AgentId
+  sessionId: string
+  /** Kettu 已知的项目目录；为 null 时尝试从对应目录的 conversation_summaries.db 兜底。 */
+  project: string | null
+  /** 对应账号的根目录（附加账号为 configDir，主账号为系统/宿主 home）。 */
+  home: string
+  /** 优先探测的 app_data_dir（省略时按 AGY_APP_DATA_DIRS 顺序探测）。 */
+  appDataDir?: string | null
+  platform?: Platform
+  /** 产出行的 source，默认 `'kettu'`。 */
+  source?: UsageSource
+  /** 自定义行主键生成器，默认使用 `agySubagentUsageKey`。 */
+  keyOf?: (normCid: string, stepIndex: number) => string
+  signal?: AbortSignal
+}
+
+export interface AntigravitySessionUsageResult {
+  kind: 'db' | 'transcript'
+  appDataDir: string
+  file: string
+  statSig: string
+  rows: UsageRow[]
+  totals: TokenTotals | null
+}
+
+function candidateAppDataDirs(preferred?: string | null): string[] {
+  const dirs: string[] = []
+  if (preferred && isSafeAgyAppDataDir(preferred)) dirs.push(preferred)
+  for (const dir of AGY_APP_DATA_DIRS) {
+    if (!dirs.includes(dir)) dirs.push(dir)
+  }
+  return dirs
+}
+
+const noopLog: ScanContext['log'] = () => {}
+
+/**
+ * 无锁探测单个 Antigravity 会话当前可用的底层用量源文件及其复合签名，
+ * 供上层按 `(file, statSig)` 跳过未变更子代理的重复 SQLite 读取。
+ */
+export async function probeAntigravitySessionUsageSource(options: {
+  sessionId: string
+  home: string
+  appDataDir?: string | null
+}): Promise<AntigravitySessionUsageSource | null> {
+  if (!isSafeAgySessionId(options.sessionId)) return null
+  const geminiDir = path.join(options.home, '.gemini')
+  for (const appDataDir of candidateAppDataDirs(options.appDataDir)) {
+    const root = path.join(geminiDir, appDataDir)
+    const dbFile = path.join(root, 'conversations', `${options.sessionId}.db`)
+    if (isSqliteReadyForRead(dbFile)) {
+      const info = await statSqliteWithWal(dbFile).catch(() => null)
+      if (info) {
+        return {
+          kind: 'db',
+          appDataDir,
+          file: dbFile,
+          statSig: sqliteWalStatSignature(info),
+        }
+      }
+    }
+    const transcriptFile = path.join(
+      root,
+      'brain',
+      options.sessionId,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    )
+    const trStat = await stat(transcriptFile, { bigint: true }).catch(() => null)
+    if (trStat?.isFile()) {
+      const size = Number(trStat.size)
+      if (size > 0 && size <= MAX_TRANSCRIPT_BYTES) {
+        return {
+          kind: 'transcript',
+          appDataDir,
+          file: transcriptFile,
+          statSig: `${size}:${trStat.mtimeNs.toString()}`,
+        }
+      }
+    }
+  }
+  return null
+}
+
+/**
+ * 读取单个 Antigravity 会话（如 `invoke_subagent` 子代理）归属自身的所有模型请求用量行。
+ * 优先只读解析 `conversations/<id>.db`（含 gen_metadata 权威模型名与 originCascadeId 去重），
+ * 当 `.db` 缺失、未就绪、损坏或无有效用量时自动回退到 `brain/<id>/.system_generated/logs/transcript.jsonl`。
+ */
+export async function readAntigravitySessionUsage(
+  options: ReadAntigravitySessionUsageOptions,
+): Promise<AntigravitySessionUsageResult | null> {
+  if (!isSafeAgySessionId(options.sessionId)) return null
+  if (options.signal?.aborted) return null
+  const platform = options.platform ?? process.platform
+  const source = options.source ?? 'kettu'
+  const keyOf =
+    options.keyOf ??
+    ((normCid: string, stepIndex: number) =>
+      agySubagentUsageKey(options.agentId, normCid, stepIndex))
+  const normCid = options.sessionId.toLowerCase()
+  const geminiDir = path.join(options.home, '.gemini')
+  const buildOptions: UsageRowBuildOptions = { source, keyOf }
+
+  const resolveProject = async (root: string): Promise<string | null> => {
+    if (options.project !== null) return options.project
+    const map = await readWorkspaceMap([root], platform, noopLog).catch(
+      () => new Map<string, string>(),
+    )
+    return map.get(normCid) ?? null
+  }
+
+  for (const appDataDir of candidateAppDataDirs(options.appDataDir)) {
+    if (options.signal?.aborted) return null
+    const root = path.join(geminiDir, appDataDir)
+
+    const dbFile = path.join(root, 'conversations', `${options.sessionId}.db`)
+    if (isSqliteReadyForRead(dbFile)) {
+      const info = await statSqliteWithWal(dbFile).catch(() => null)
+      if (info) {
+        try {
+          const project = await resolveProject(root)
+          const fallbackAt = Number(info.mtimeNs / 1_000_000n)
+          const read = await readConversationDb(
+            dbFile,
+            options.agentId,
+            options.sessionId,
+            project,
+            fallbackAt,
+            null,
+            buildOptions,
+          )
+          if (read && read.rows.length > 0) {
+            const { rows, totals } = dedupeRowsAndSummarize(read.rows, read.steps)
+            if (rows.length > 0) {
+              return {
+                kind: 'db',
+                appDataDir,
+                file: dbFile,
+                statSig: sqliteWalStatSignature(info),
+                rows,
+                totals,
+              }
+            }
+          }
+        } catch {
+          // 单个 .db 损坏、缺表或遇锁时降级尝试 transcript.jsonl。
+        }
+      }
+    }
+
+    const transcriptFile = path.join(
+      root,
+      'brain',
+      options.sessionId,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    )
+    const trStat = await stat(transcriptFile, { bigint: true }).catch(() => null)
+    if (trStat?.isFile()) {
+      const size = Number(trStat.size)
+      if (size > 0 && size <= MAX_TRANSCRIPT_BYTES) {
+        try {
+          const project = await resolveProject(root)
+          const read = await readTranscriptSteps(transcriptFile, normCid, null, options.signal)
+          if (options.signal?.aborted) return null
+          if (read.steps.length > 0) {
+            const builtRows = toUsageRows(
+              read.steps,
+              options.agentId,
+              normCid,
+              project,
+              buildOptions,
+            )
+            const { rows, totals } = dedupeRowsAndSummarize(builtRows, read.steps)
+            if (rows.length > 0) {
+              return {
+                kind: 'transcript',
+                appDataDir,
+                file: transcriptFile,
+                statSig: `${size}:${trStat.mtimeNs.toString()}`,
+                rows,
+                totals,
+              }
+            }
+          }
+        } catch {
+          // transcript 不可读或读取中断时继续尝试下一个目录。
+        }
+      }
+    }
+  }
+
+  return null
 }
 
 export const antigravityReader: LogReader = {
@@ -901,7 +1338,7 @@ export const antigravityReader: LogReader = {
     const p = pathModule(process.platform)
     const roots = productRootsSync(env, home, process.platform)
     const existing = roots
-      .map((root) => p.join(root, 'conversations'))
+      .map((entry) => p.join(entry.root, 'conversations'))
       .filter((dir) => existsSync(dir))
     if (existing.length > 0) return existing
     const base = geminiBaseDir(env, home, process.platform)
@@ -918,7 +1355,7 @@ export const antigravityReader: LogReader = {
     const readyDbSessions = new Set<string>()
 
     // 1. 收集各产品目录下已就绪的 conversations/*.db 文件。
-    for (const root of roots) {
+    for (const { agentId, root } of roots) {
       const convDir = path.join(root, 'conversations')
       const entries = await safeReaddir(convDir, context.log)
       if (entries !== null) foundAnyRoot = true
@@ -936,13 +1373,15 @@ export const antigravityReader: LogReader = {
         const info = await statSqliteWithWal(file)
         if (!info) continue
         const cursor = context.cursor(file)
-        if (unchanged(cursor, info.size, info.mtimeNs)) continue
-        pending.push({ kind: 'db', file, sessionId, stat: info, cursor })
+        // 若目录归属的 agentId 发生变化，忽略旧游标以重新归属历史行。
+        const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
+        if (unchanged(effectiveCursor, info.size, info.mtimeNs)) continue
+        pending.push({ kind: 'db', agentId, file, sessionId, stat: info, cursor: effectiveCursor })
       }
     }
 
     // 2. 对没有可用 `.db` 的会话，检查 brain/<id>/.system_generated/logs/transcript.jsonl 回退源。
-    for (const root of roots) {
+    for (const { agentId, root } of roots) {
       const brainDir = path.join(root, 'brain')
       const entries = await safeReaddir(brainDir, context.log)
       if (entries !== null) foundAnyRoot = true
@@ -971,9 +1410,18 @@ export const antigravityReader: LogReader = {
         const size = Number(info.size)
         if (size <= 0 || size > MAX_TRANSCRIPT_BYTES) continue
         const cursor = context.cursor(file)
-        if (unchanged(cursor, size, info.mtimeNs)) continue
-        const bytes = cursor && cursor.offset <= size ? size - cursor.offset : size
-        pending.push({ kind: 'transcript', file, sessionId, bytes, cursor })
+        const effectiveCursor = cursor && cursor.agentId === agentId ? cursor : null
+        if (unchanged(effectiveCursor, size, info.mtimeNs)) continue
+        const bytes =
+          effectiveCursor && effectiveCursor.offset <= size ? size - effectiveCursor.offset : size
+        pending.push({
+          kind: 'transcript',
+          agentId,
+          file,
+          sessionId,
+          bytes,
+          cursor: effectiveCursor,
+        })
       }
     }
 
@@ -986,7 +1434,11 @@ export const antigravityReader: LogReader = {
     context.plan(pending.length, totalBytes)
     if (pending.length === 0) return true
 
-    const workspaces = await readWorkspaceMap(roots, context.platform, context.log)
+    const workspaces = await readWorkspaceMap(
+      roots.map((entry) => entry.root),
+      context.platform,
+      context.log,
+    )
 
     for (const item of pending) {
       if (context.signal.aborted) break
@@ -997,6 +1449,7 @@ export const antigravityReader: LogReader = {
           const fallbackAt = Number(item.stat.mtimeNs / 1_000_000n)
           const read = await readConversationDb(
             item.file,
+            item.agentId,
             item.sessionId,
             project,
             fallbackAt,
@@ -1005,7 +1458,7 @@ export const antigravityReader: LogReader = {
           if (read !== null) {
             context.commit(read.rows, {
               id: item.file,
-              agentId: AGENT_ID,
+              agentId: item.agentId,
               size: item.stat.size,
               mtimeNs: item.stat.mtimeNs,
               offset: item.stat.size,
@@ -1023,6 +1476,8 @@ export const antigravityReader: LogReader = {
         }
       }
       context.done(accountedBytes)
+      // 每处理完一个会话库让出一次事件循环，防止多账号大库连续同步饿死 usage worker 的实时汇总查询。
+      await new Promise<void>((resolve) => setImmediate(resolve))
     }
 
     return true

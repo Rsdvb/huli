@@ -1,3 +1,4 @@
+import type { KettuBuiltinGroup } from './kettu-builtin'
 import type { McpCheck, McpDiscovery, McpDiscoveryRow, McpImportChoice } from './mcp-discovery'
 import type {
   McpTerminalBackup,
@@ -30,8 +31,33 @@ import type {
   AutoFixWatch,
 } from './autofix'
 import type { DeviceAccessDecision } from './device-agent'
+import type { ExternalMcpStatus } from './external-mcp'
 import type { SshAccessLease, SshLeaseDurationMinutes, SshTestResult } from './ssh-vault'
+import type {
+  AgentDefaultProviderChoice,
+  AgentProviderBindingUpdateInput,
+  AgentProviderImportResult,
+  AgentProviderSelectionInput,
+  AgentProvidersConfig,
+  DiscoveredConfigProvider,
+  SessionProviderSwitchResult,
+} from './agent-providers'
+import type {
+  ModelProvider as ProviderEntry,
+  ProviderBalance as ProviderBalanceReading,
+  ProviderCreateInput,
+  ProviderDiscoverInput,
+  ProviderImportInput,
+  ProviderImportResult,
+  ProviderPresetsState,
+  ProviderSyncApplyInput,
+  ProviderSyncModelsResult,
+  ProviderTestInput,
+  ProviderTestResult,
+  ProviderUpdatePatch,
+} from './providers'
 import type { GenUiState } from './genui'
+import type { DecisionAnswerKind } from './decision'
 import type { ArtifactChanges } from './artifact-changes'
 import type { OfficeSummary } from './artifact-office-file'
 import type { ArtifactConsentAsk, ArtifactConsentRow, RuntimeAnswer } from './artifact-capabilities'
@@ -120,6 +146,7 @@ import type {
   RemoteSessionInspect,
   RemoteStarterRef,
   RemoteToolDelivery,
+  RemoteToolMarkReadResult,
   RemoteToolStopResult,
 } from './host-dispatch'
 import type { HostLoad, HostLoadWatch } from './host-load'
@@ -326,6 +353,7 @@ import type {
   FromSession,
   MarketPublishAsk,
   SessionInterrupted,
+  SessionProviderView,
   SessionSnapshot,
   SessionStatus,
   SessionUsage,
@@ -1160,26 +1188,8 @@ export interface AgentConfigItem {
   chosen: boolean // the agent's own folder, set by Kettu, whose env is then null
 }
 
-/** The groups Kettu's own tools are listed in, on its server's page in the Marketplace. */
-export type McpToolGroup =
-  | 'marketplace'
-  | 'sessions'
-  | 'artifacts'
-  | 'browser'
-  | 'computer'
-  | 'devices'
-  | 'terminal'
-  | 'memory'
-  | 'reports'
-  | 'workflows'
-  | 'settings'
-  | 'secrets'
-  | 'theme'
-  | 'routines'
-  | 'mcp'
-  | 'bots'
-  | 'ssh'
-  | 'plugins'
+/** Kettu 内置 MCP 工具在市场详情页上的能力分组。 */
+export type McpToolGroup = KettuBuiltinGroup | 'plugins'
 
 export interface McpToolSummary {
   name: string
@@ -1187,6 +1197,20 @@ export interface McpToolSummary {
   group: McpToolGroup
   /** It waits for the user's answer in the session before it acts. */
   asks: boolean
+  /** 工具声明序列化为 JSON 后的 UTF-8 字节数（与第三方 MCP 同口径），旧宿主可缺省。 */
+  bytes?: number
+  /** 当前是否被主机全局配置关闭（整组关闭或单工具关闭），旧宿主可缺省。 */
+  off?: boolean
+  /** 是否标记为 Claude Code 首轮预加载（anthropic/alwaysLoad）。 */
+  alwaysLoad?: boolean
+  /** 是否属于 Antigravity 核心直出工具清单（CORE_TOOLS）。 */
+  core?: boolean
+  /** 是否在全量声明型 Agent 中折叠至网关后（TIERED_TOOLS）。 */
+  tiered?: boolean
+  /** 是否带有只读标注（annotations.readOnlyHint）。 */
+  readOnly?: boolean
+  /** 协议基础设施工具（如 read_kettu_guide、list_skills、suggest_next_message），随上层开关自动显隐不可单独关闭。 */
+  locked?: boolean
 }
 
 /**
@@ -1220,6 +1244,8 @@ export interface McpStatus {
     project: string // a project's own file, relative to its folder, such as .mcp.json
     listCommand: string | null // what lists them with their status in a session, /mcp, or null
   }[]
+  /** 对外开放给本机其他 Agent 的 Kettu 内置 MCP 实时状态与连接信息。 */
+  external?: ExternalMcpStatus
 }
 
 /** Where the agent environment came from, for Settings › Agents. */
@@ -1551,6 +1577,8 @@ export interface SessionSummary {
   scratch: boolean // started with No project: projectPath is its own scratch folder
   title: string | null
   status: SessionStatus
+  /** 会话当前或最近一次失败的具体错误信息（仅存在错误时提供，旧版本宿主可能省略）。 */
+  error?: string | null
   attention: SessionAttention
   // What waits for the user in this session alone: its requests, and on newer hosts its workflow
   // suggestions that wait for an answer, until answered or the session's next turn starts
@@ -1581,6 +1609,8 @@ export interface SessionSummary {
   // picked.
   sandbox?: SandboxChoice | null
   sandboxUnknown?: boolean
+  /** 会话选用的第三方模型服务商；为 null 或缺省表示走默认透传或官方登录。 */
+  provider?: SessionProviderView | null
   pinnedAt: number | null // when the user pinned it; a top-level session only
   archivedAt: number | null // when the user archived it; off the sidebar while set
   acpSessionId: string | null // the harness's own id for it, which its CLI resumes; null until known
@@ -2165,6 +2195,8 @@ export interface HostContract {
   'sync.apply': { params: { previewId: string }; result: SyncApplied }
   // Replaces the snippet library, which is Kite's own.
   'sync.saveSnippets': { params: { snippets: SyncSnippet[] }; result: void }
+  // 轮换对外开放 Kettu MCP 本地 HTTP 端点的 Bearer Token，立即踢掉旧令牌会话。
+  'mcp.rotateExternalToken': { params: void; result: McpStatus }
   // The Marketplace's catalog of MCP servers from the registry, cached for a day; refresh skips the
   // cache, and cached answers from it however old, unless there is none.
   'market.catalog': { params: { refresh?: boolean; cached?: boolean }; result: MarketCatalog }
@@ -2199,7 +2231,10 @@ export interface HostContract {
   'market.mcpChecks': { params: void; result: Record<string, McpCheck> }
   // Signs in to a server Kettu keeps that uses OAuth; it must already be in the settings. The window
   // opens the browser page or shows the code; `market.connectionChanged` tells how it ended.
-  'market.connect': { params: { serverId: string }; result: ConnectStart }
+  // 当远程设备或远端桌面传入 `openOnHost: true` 时，由宿主机尝试在本地浏览器打开授权页并返回 `openedOnHost`。
+  'market.connect': { params: { serverId: string; openOnHost?: boolean }; result: ConnectStart }
+  // 重新在宿主机浏览器中打开进行中的 OAuth 浏览器登录页（仅允许按活跃 loginId 查询，不接受外部 URL）。
+  'market.openConnect': { params: { loginId: string }; result: { opened: boolean } }
   // How a URL the user is adding by hand signs in, asked with the headers they typed: an OAuth flow
   // Kettu can do, or null when it needs none or offers none Kettu can do.
   'market.detectSignIn': {
@@ -2508,6 +2543,8 @@ export interface HostContract {
       projectPath: string | null
       parentId?: string
       options?: Record<string, string | boolean>
+      /** 显式指定本次会话使用的模型服务商；传 null 表示显式切回官方账号；省略时沿用默认配置且不强制隔离。 */
+      provider?: SessionProviderView | null
       prompt?: UserContent[]
       preparedId?: string
       // A new worktree, cut from `base`, to work in; `branch` is the user's name for its branch,
@@ -3047,6 +3084,8 @@ export interface HostContract {
       projectPath: string | null
       parentId?: string
       options?: Record<string, string | boolean>
+      /** 显式指定预建会话使用的模型服务商；传 null 表示显式切回官方账号；省略时沿用默认配置。 */
+      provider?: SessionProviderView | null
       replace?: boolean
       // Huli: as for sessions.create.
       profileId?: string | null
@@ -3349,6 +3388,8 @@ export interface HostContract {
       agentId: AgentId
       content: UserContent[]
       options?: Record<string, string | boolean>
+      /** 交接目标使用的模型服务商；传 null 表示显式切回官方账号。 */
+      provider?: SessionProviderView | null
       summarize?: boolean
       language?: string
     }
@@ -3418,6 +3459,11 @@ export interface HostContract {
   'sessions.toolRename': {
     params: { sessionId: string; title: string | null }
     result: void
+  }
+  /** 统一跨机调度 RPC：受控清除目标会话的未读标记（严禁误清除等待审批或错误状态）。 */
+  'sessions.toolMarkRead': {
+    params: { sessionId: string }
+    result: RemoteToolMarkReadResult
   }
   /** Internal Bot RPC forwarding a Bot or escalated user decision back to a remote work session. */
   'sessions.toolRespondPermission': {
@@ -4142,6 +4188,22 @@ export interface HostContract {
     params: { sessionId: string; entryId: string }
     result: { artifactId: string; version: number }
   }
+  // Answers a visual decision card (`pick`, `revise` with required note, or `none`); first answer wins.
+  'decisions.answer': {
+    params: {
+      sessionId: string
+      entryId: string
+      kind: DecisionAnswerKind
+      optionId?: string
+      note?: string
+    }
+    result: { answeredAt: number; undoUntil: number }
+  }
+  // Undoes the latest decision answer: cancels dispatch within 1.2 s, or sends an undo notice after.
+  'decisions.undo': {
+    params: { sessionId: string; entryId: string }
+    result: { dispatched: boolean }
+  }
   // Any window's or device's answer to a new site's card, `entryId`, which goes to the page that
   // asked; the first counts, as for `permissions.respond`.
   'browser.answerOrigin': {
@@ -4458,6 +4520,72 @@ export interface HostContract {
     params: { serverIds: string[] }
     result: SshTestResult[]
   }
+  // 本机静态模型服务商库（不含自建运行时网关）。
+  'providers.list': { params: void; result: ProviderEntry[] }
+  'providers.get': { params: { providerId: string }; result: ProviderEntry | null }
+  'providers.presets': { params: { refresh?: boolean } | void; result: ProviderPresetsState }
+  'providers.create': { params: ProviderCreateInput; result: ProviderEntry }
+  'providers.update': {
+    params: { providerId: string; patch: ProviderUpdatePatch }
+    result: ProviderEntry
+  }
+  'providers.setKey': {
+    params: { providerId: string; apiKey: string }
+    result: ProviderEntry
+  }
+  'providers.clearKey': { params: { providerId: string }; result: ProviderEntry }
+  'providers.remove': { params: { providerId: string }; result: void }
+  'providers.test': { params: ProviderTestInput; result: ProviderTestResult }
+  'providers.refreshBalance': {
+    params: { providerId: string }
+    result: ProviderBalanceReading | null
+  }
+  'providers.syncModels': { params: { providerId: string }; result: ProviderSyncModelsResult }
+  'providers.applyModelSync': { params: ProviderSyncApplyInput; result: ProviderEntry }
+  'providers.discover': {
+    params: ProviderDiscoverInput | undefined
+    result: DiscoveredConfigProvider[]
+  }
+  'providers.import': { params: ProviderImportInput; result: ProviderImportResult }
+  'agentProviders.listAll': { params: void; result: Partial<Record<AgentId, AgentProvidersConfig>> }
+  'agentProviders.get': { params: { agentId: AgentId }; result: AgentProvidersConfig }
+  'agentProviders.setSelected': {
+    params: { agentId: AgentId; selections: AgentProviderSelectionInput[] }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.updateBinding': {
+    params: { agentId: AgentId; binding: AgentProviderBindingUpdateInput }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.disconnect': {
+    params: { agentId: AgentId; providerId: string }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.setDefault': {
+    params: { agentId: AgentId; choice: AgentDefaultProviderChoice | null }
+    result: AgentProvidersConfig
+  }
+  'agentProviders.discover': {
+    params: { agentId: AgentId }
+    result: DiscoveredConfigProvider[]
+  }
+  'agentProviders.import': {
+    params: {
+      agentId: AgentId
+      discoveredId: string
+      name: string
+      bindAgent?: boolean
+    }
+    result: AgentProviderImportResult
+  }
+  'sessions.setProvider': {
+    params: {
+      sessionId: string
+      provider: SessionProviderView | null
+      sameProtocol?: boolean
+    }
+    result: SessionProviderSwitchResult
+  }
 }
 
 export type HostMethod = keyof HostContract
@@ -4549,6 +4677,7 @@ export const HOST_METHODS = [
   'sync.preview',
   'sync.apply',
   'sync.saveSnippets',
+  'mcp.rotateExternalToken',
   'market.catalog',
   'market.search',
   'market.keys',
@@ -4569,6 +4698,7 @@ export const HOST_METHODS = [
   'market.checkMcp',
   'market.mcpChecks',
   'market.connect',
+  'market.openConnect',
   'market.detectSignIn',
   'market.cancelConnect',
   'market.disconnect',
@@ -4740,6 +4870,7 @@ export const HOST_METHODS = [
   'sessions.toolStop',
   'sessions.toolArchive',
   'sessions.toolRename',
+  'sessions.toolMarkRead',
   'sessions.toolRespondPermission',
   'sessions.copyBotWork',
   'sessions.deleteBotWork',
@@ -5048,6 +5179,8 @@ export const HOST_METHODS = [
   'genui.submit',
   'genui.dismiss',
   'genui.promote',
+  'decisions.answer',
+  'decisions.undo',
   'browser.answerOrigin',
   'devices.answerAccess',
   'devices.revokeAccess',
@@ -5129,6 +5262,29 @@ export const HOST_METHODS = [
   'ssh.listLeases',
   'ssh.revokeLease',
   'ssh.probeServers',
+  'providers.list',
+  'providers.get',
+  'providers.presets',
+  'providers.create',
+  'providers.update',
+  'providers.setKey',
+  'providers.clearKey',
+  'providers.remove',
+  'providers.test',
+  'providers.refreshBalance',
+  'providers.syncModels',
+  'providers.applyModelSync',
+  'providers.discover',
+  'providers.import',
+  'agentProviders.listAll',
+  'agentProviders.get',
+  'agentProviders.setSelected',
+  'agentProviders.updateBinding',
+  'agentProviders.disconnect',
+  'agentProviders.setDefault',
+  'agentProviders.discover',
+  'agentProviders.import',
+  'sessions.setProvider',
 ] as const satisfies readonly HostMethod[]
 
 /** Huli: a list asked for with the hashes of the items a device holds (`itemHash`). */
@@ -5293,6 +5449,8 @@ export type HostEvent =
   | { type: 'webReader.changed'; status: WebReaderStatus }
   // To ports watching or showing a session: the session's reported browser tabs changed.
   | { type: 'browser.tabs'; sessionId: string; tabs: SessionBrowserTab[] }
+  | { type: 'providers.changed' }
+  | { type: 'agentProviders.changed'; agentId: AgentId }
 
 /** 后台任务完整运行日志的分段读取结果（供居中日志弹窗按需向前分页加载与实时跟随）。 */
 export interface TaskLogResult {

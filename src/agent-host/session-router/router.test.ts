@@ -33,9 +33,11 @@ createInterface({ input: process.stdin }).on('line', (line) => {
   const result =
     message.method === 'session/new'
       ? { sessionId: 'session-' + process.pid, _meta: seen }
-      : message.method === 'initialize'
-        ? { protocolVersion: 1, agentCapabilities: {}, _meta: seen }
-        : { _meta: seen }
+      : message.method === 'session/fork'
+        ? { sessionId: 'fork-' + process.pid, _meta: seen }
+        : message.method === 'initialize'
+          ? { protocolVersion: 1, agentCapabilities: {}, _meta: seen }
+          : { _meta: seen }
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: message.id, result }) + '\\n')
 })
 `
@@ -987,5 +989,233 @@ createInterface({ input: process.stdin }).on('line', (line) => {
       }
     },
     15_000,
+  )
+
+  it('forks sessions in an isolated worker process and routes subsequent prompts to the fork', async () => {
+    const { dir, request } = await startRouter({
+      folderPerSession: true,
+      sessionFlag: '--dangerously-skip-permissions',
+      sessionArgs: ['--app-data-dir'],
+      help: [
+        '  --dangerously-skip-permissions  Auto-approve',
+        '  --app-data-dir                  Data directory',
+      ].join('\n'),
+    })
+    const mainDir = path.join(dir, 'main-project')
+    await mkdir(mainDir)
+    await request('initialize', { protocolVersion: 1 })
+
+    const main = await request('session/new', { cwd: mainDir, mcpServers: [] })
+    const forked = await request('session/fork', {
+      sessionId: main.sessionId,
+      cwd: mainDir,
+      mcpServers: [],
+      _meta: {
+        'sh.kettu/session-args': { '--app-data-dir': 'antigravity' },
+        keep: true,
+      },
+    })
+    expect(forked.sessionId).toMatch(/^fork-\d+$/)
+    expect(forked._meta.pid).not.toBe(main._meta.pid)
+    expect(forked._meta.cwd).toBe(mainDir)
+    expect(forked._meta.args).toContain('--app-data-dir')
+    expect(forked._meta.args).toContain('antigravity')
+    expect(forked._meta.params._meta).toEqual({ keep: true })
+
+    // 后续对分支与主会话的 prompt 分别路由到各自独立进程，互不干扰。
+    const forkPrompt = await request('session/prompt', { sessionId: forked.sessionId, prompt: [] })
+    const mainPrompt = await request('session/prompt', { sessionId: main.sessionId, prompt: [] })
+    expect(forkPrompt._meta.pid).toBe(forked._meta.pid)
+    expect(mainPrompt._meta.pid).toBe(main._meta.pid)
+
+    // 带 sh.kettu/wait-exit 关闭分支会话时，返回前分支子进程已彻底退出，且主会话仍存活。
+    await request('session/close', {
+      sessionId: forked.sessionId,
+      _meta: { 'sh.kettu/wait-exit': true },
+    })
+    let forkAlive = true
+    try {
+      process.kill(forked._meta.pid, 0)
+    } catch {
+      forkAlive = false
+    }
+    expect(forkAlive).toBe(false)
+
+    const mainStillAlive = await request('session/prompt', {
+      sessionId: main.sessionId,
+      prompt: [],
+    })
+    expect(mainStillAlive._meta.pid).toBe(main._meta.pid)
+  })
+
+  it('reports per-session child process identity in _meta for new, load, resume, fork, and guest sessions', async () => {
+    const { dir, request } = await startRouter()
+    await request('initialize', { protocolVersion: 1 })
+
+    const readProc = (response: unknown) =>
+      ((response as { _meta?: Record<string, unknown> })._meta?.['sh.kettu/session-process'] as
+        { pid: number; startedAt: number } | undefined) ?? null
+
+    const created = await request('session/new', { cwd: dir, mcpServers: [] })
+    const createdProc = readProc(created)
+    expect(createdProc?.pid).toBe(created._meta.pid)
+    expect(createdProc?.startedAt).toBeGreaterThan(0)
+
+    const guest = await request('session/load', {
+      sessionId: 'guest-1',
+      cwd: dir,
+      mcpServers: [],
+      _meta: { 'sh.kettu/parent-session': created.sessionId },
+    })
+    expect(readProc(guest)).toEqual(createdProc)
+
+    const loaded = await request('session/load', {
+      sessionId: 'standalone-load',
+      cwd: dir,
+      mcpServers: [],
+    })
+    expect(readProc(loaded)?.pid).toBe(loaded._meta.pid)
+    expect(readProc(loaded)?.pid).not.toBe(createdProc?.pid)
+
+    const resumed = await request('session/resume', {
+      sessionId: 'standalone-load',
+      cwd: dir,
+      mcpServers: [],
+    })
+    expect(readProc(resumed)?.pid).toBe(resumed._meta.pid)
+    expect(readProc(resumed)?.pid).not.toBe(loaded._meta.pid)
+
+    const forked = await request('session/fork', {
+      sessionId: created.sessionId,
+      cwd: dir,
+      mcpServers: [],
+    })
+    expect(readProc(forked)?.pid).toBe(forked._meta.pid)
+    expect(readProc(forked)?.pid).not.toBe(createdProc?.pid)
+  })
+
+  it('routes set_config_option, set_mode, and full-access resume on a forked session without Unknown session (#4288)', async () => {
+    const { dir, request } = await startRouter({
+      sessionFlag: '--dangerously-skip-permissions',
+      sessionArgs: ['--app-data-dir'],
+      help: [
+        '  --dangerously-skip-permissions  Auto-approve',
+        '  --app-data-dir                  Data directory',
+      ].join('\n'),
+    })
+    await request('initialize', { protocolVersion: 1 })
+
+    const main = await request('session/new', { cwd: dir, mcpServers: [] })
+
+    // 1. 普通分支后立即修改审批配置与模式，均命中分支独立子进程且不报 Unknown session。
+    const forked = await request('session/fork', {
+      sessionId: main.sessionId,
+      cwd: dir,
+      mcpServers: [],
+    })
+    expect(forked.sessionId).toMatch(/^fork-\d+$/)
+    expect(forked._meta.pid).not.toBe(main._meta.pid)
+    expect(forked._meta.args).not.toContain('--dangerously-skip-permissions')
+
+    const setModeOption = await request('session/set_config_option', {
+      sessionId: forked.sessionId,
+      configId: 'mode',
+      value: 'accept-edits',
+    })
+    expect(setModeOption._meta.pid).toBe(forked._meta.pid)
+    expect(setModeOption._meta.params).toMatchObject({
+      sessionId: forked.sessionId,
+      configId: 'mode',
+      value: 'accept-edits',
+    })
+
+    const setModelOption = await request('session/set_config_option', {
+      sessionId: forked.sessionId,
+      configId: 'model',
+      value: 'claude',
+    })
+    expect(setModelOption._meta.pid).toBe(forked._meta.pid)
+
+    const setLegacyMode = await request('session/set_mode', {
+      sessionId: forked.sessionId,
+      modeId: 'plan',
+    })
+    expect(setLegacyMode._meta.pid).toBe(forked._meta.pid)
+
+    // 2. 分支会话经 session/resume 切换完全访问后，路由更新到新子进程且源会话进程不受影响。
+    const resumedFull = await request('session/resume', {
+      sessionId: forked.sessionId,
+      cwd: dir,
+      mcpServers: [],
+      _meta: { 'sh.kettu/session-flag': true },
+    })
+    expect(resumedFull._meta.pid).not.toBe(forked._meta.pid)
+    expect(resumedFull._meta.args).toContain('--dangerously-skip-permissions')
+
+    const afterResumeConfig = await request('session/set_config_option', {
+      sessionId: forked.sessionId,
+      configId: 'thought_level',
+      value: 'high',
+    })
+    expect(afterResumeConfig._meta.pid).toBe(resumedFull._meta.pid)
+
+    // 3. 带 sh.kettu/session-flag 的分支一步以完全访问启动，并剥离内部元信息。
+    const fullFork = await request('session/fork', {
+      sessionId: main.sessionId,
+      cwd: dir,
+      mcpServers: [],
+      _meta: { 'sh.kettu/session-flag': true, keep: 'yes' },
+    })
+    expect(fullFork.sessionId).toMatch(/^fork-\d+$/)
+    expect(fullFork._meta.args).toContain('--dangerously-skip-permissions')
+    expect(fullFork._meta.params._meta).toEqual({ keep: 'yes' })
+
+    const fullForkConfig = await request('session/set_config_option', {
+      sessionId: fullFork.sessionId,
+      configId: 'model',
+      value: 'gemini',
+    })
+    expect(fullForkConfig._meta.pid).toBe(fullFork._meta.pid)
+
+    const mainCheck = await request('session/set_config_option', {
+      sessionId: main.sessionId,
+      configId: 'mode',
+      value: 'default',
+    })
+    expect(mainCheck._meta.pid).toBe(main._meta.pid)
+  })
+
+  it.skipIf(process.platform === 'win32')(
+    'rejects empty sessionId on session/fork and preserves the live child when resume fails folder check',
+    async () => {
+      const { dir, request } = await startRouter({ folderPerSession: true })
+      await request('initialize', { protocolVersion: 1 })
+
+      const emptyFork = await request('session/fork', { sessionId: '', cwd: dir, mcpServers: [] })
+      expect(
+        (emptyFork._meta as { error?: { code: number; message: string } }).error,
+      ).toMatchObject({
+        code: -32602,
+        message: 'session/fork names no session',
+      })
+
+      const live = await request('session/new', { cwd: dir, mcpServers: [] })
+      const failedResume = await request('session/resume', {
+        sessionId: live.sessionId,
+        cwd: path.join(dir, 'missing-folder'),
+        mcpServers: [],
+      })
+      expect(
+        (failedResume._meta as { error?: { data?: { reason?: string } } }).error?.data?.reason,
+      ).toBe('folder_missing')
+
+      // 目录校验失败不应误杀原活进程，后续配置更新仍正常命中原进程。
+      const stillAlive = await request('session/set_config_option', {
+        sessionId: live.sessionId,
+        configId: 'mode',
+        value: 'plan',
+      })
+      expect(stillAlive._meta.pid).toBe(live._meta.pid)
+    },
   )
 })

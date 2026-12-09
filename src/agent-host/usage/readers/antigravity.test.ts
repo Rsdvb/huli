@@ -723,4 +723,203 @@ describe('antigravity usage log reader', () => {
       cacheRead: 2222,
     })
   })
+
+  it('按 AGY_EXTRA_HOMES_ENV 中的 agentId 映射归属附加账号日志，避免混入主账号 antigravity', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-extra-agent-'))
+    dirs.push(root)
+    const primaryHome = path.join(root, 'primary')
+    const extraHome = path.join(root, 'extra-work')
+    const primaryConv = path.join(primaryHome, '.gemini', 'antigravity-cli', 'conversations')
+    const extraConv = path.join(extraHome, '.gemini', 'antigravity-cli', 'conversations')
+    await mkdir(primaryConv, { recursive: true })
+    await mkdir(extraConv, { recursive: true })
+
+    const primaryCid = 'aaaaaaaa-1111-1111-1111-111111111111'
+    const extraCid = 'bbbbbbbb-2222-2222-2222-222222222222'
+    const writeConvDb = (file: string, cid: string, input: number) => {
+      const db = new DatabaseSync(file)
+      try {
+        db.exec(
+          'CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB); CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);',
+        )
+        db.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+          0,
+          makeGenMeta('gemini-4-neon', {
+            model: 1401,
+            requestId: `r-${cid}`,
+            input,
+            output: 100,
+            cacheRead: 200,
+          }),
+        )
+        db.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(
+          1,
+          15,
+          3,
+          makeStepMeta({
+            sec: 1_760_000_000,
+            stepIndex: 1,
+            originCid: cid,
+            model: 1401,
+            requestId: `r-${cid}`,
+            input,
+            output: 100,
+            cacheRead: 200,
+          }),
+        )
+      } finally {
+        db.close()
+      }
+    }
+
+    const primaryDbFile = path.join(primaryConv, `${primaryCid}.db`)
+    const extraDbFile = path.join(extraConv, `${extraCid}.db`)
+    writeConvDb(primaryDbFile, primaryCid, 1_000)
+    writeConvDb(extraDbFile, extraCid, 2_500)
+
+    const harness = createScanHarness(primaryHome)
+    const context: ScanContext = {
+      ...harness.context,
+      env: {
+        [AGY_EXTRA_HOMES_ENV]: JSON.stringify([{ agentId: 'antigravity~work', home: extraHome }]),
+      },
+    }
+
+    expect(await antigravityReader.scan(context)).toBe(true)
+    expect(harness.committed.get(`antigravity:${primaryCid}:1`)).toMatchObject({
+      agentId: 'antigravity',
+      input: 1_000,
+    })
+    expect(harness.committed.get(`antigravity:${extraCid}:1`)).toMatchObject({
+      agentId: 'antigravity~work',
+      input: 2_500,
+    })
+    expect(harness.cursors.get(primaryDbFile)?.agentId).toBe('antigravity')
+    expect(harness.cursors.get(extraDbFile)?.agentId).toBe('antigravity~work')
+  })
+
+  it('子代理缺少 workspace_uris 时沿父链继承工作区，并在 transcript 回退中过滤父会话克隆步骤', async () => {
+    const home = await mkdtemp(path.join(os.tmpdir(), 'kettu-agy-sub-ws-'))
+    dirs.push(home)
+
+    const cliRoot = path.join(home, '.gemini', 'antigravity-cli')
+    const convDir = path.join(cliRoot, 'conversations')
+    await mkdir(convDir, { recursive: true })
+
+    const parentCid = '11111111-aaaa-1111-1111-111111111111'
+    const childCid = '22222222-bbbb-2222-2222-222222222222'
+    const grandChildCid = '33333333-cccc-3333-3333-333333333333'
+    const loopA = '44444444-dddd-4444-4444-444444444444'
+    const loopB = '55555555-eeee-5555-5555-555555555555'
+
+    const sumDb = new DatabaseSync(path.join(cliRoot, 'conversation_summaries.db'))
+    try {
+      sumDb.exec(`
+        CREATE TABLE conversation_summaries (
+          conversation_id TEXT PRIMARY KEY,
+          parent_conversation_id TEXT NOT NULL DEFAULT '',
+          workspace_uris TEXT NOT NULL DEFAULT ''
+        );
+        CREATE TABLE conversation_parents (
+          conversation_id TEXT PRIMARY KEY,
+          parent_id TEXT NOT NULL
+        ) WITHOUT ROWID;
+      `)
+      const ins = sumDb.prepare('INSERT INTO conversation_summaries VALUES (?, ?, ?)')
+      ins.run(parentCid, '', '["file:///Users/me/inherited-repo"]')
+      ins.run(childCid, parentCid, '[]')
+      ins.run(loopA, loopB, '')
+      ins.run(loopB, loopA, '')
+      sumDb.prepare('INSERT INTO conversation_parents VALUES (?, ?)').run(grandChildCid, childCid)
+    } finally {
+      sumDb.close()
+    }
+
+    const childDb = new DatabaseSync(path.join(convDir, `${childCid}.db`))
+    try {
+      childDb.exec(`
+        CREATE TABLE gen_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, metadata BLOB);
+      `)
+      childDb.prepare('INSERT INTO gen_metadata VALUES (?, ?)').run(
+        0,
+        makeGenMeta('gemini-4-neon', {
+          model: 1532,
+          requestId: 'r-child',
+          input: 1_200,
+          output: 300,
+          cacheRead: 4_000,
+        }),
+      )
+      childDb.prepare('INSERT INTO steps VALUES (?, ?, ?, ?)').run(
+        1,
+        15,
+        3,
+        makeStepMeta({
+          sec: 1_760_000_000,
+          stepIndex: 1,
+          originCid: childCid,
+          model: 1532,
+          requestId: 'r-child',
+          input: 1_200,
+          output: 300,
+          cacheRead: 4_000,
+        }),
+      )
+    } finally {
+      childDb.close()
+    }
+
+    const grandLog = path.join(
+      cliRoot,
+      'brain',
+      grandChildCid,
+      '.system_generated',
+      'logs',
+      'transcript.jsonl',
+    )
+    await mkdir(path.dirname(grandLog), { recursive: true })
+    await writeFile(
+      grandLog,
+      [
+        JSON.stringify({
+          step_index: 1,
+          type: 'PLANNER_RESPONSE',
+          origin_cascade_id: childCid,
+          created_at: '2026-12-07T10:00:00Z',
+          model: 'gemini-4-neon',
+          input_tokens: 9_999,
+          output_tokens: 888,
+          cache_read_tokens: 0,
+        }),
+        JSON.stringify({
+          step_index: 2,
+          type: 'PLANNER_RESPONSE',
+          origin_cascade_id: grandChildCid,
+          created_at: '2026-12-07T10:00:10Z',
+          model: 'gemini-3.8-flash',
+          input_tokens: 400,
+          output_tokens: 150,
+          cache_read_tokens: 1_000,
+        }),
+      ].join('\n') + '\n',
+    )
+
+    const harness = createScanHarness(home)
+    expect(await antigravityReader.scan(harness.context)).toBe(true)
+    expect([...harness.committed.keys()].sort()).toEqual([
+      `antigravity:${childCid}:1`,
+      `antigravity:${grandChildCid}:2`,
+    ])
+    expect(harness.committed.get(`antigravity:${childCid}:1`)?.project).toBe(
+      '/Users/me/inherited-repo',
+    )
+    expect(harness.committed.get(`antigravity:${grandChildCid}:2`)).toMatchObject({
+      project: '/Users/me/inherited-repo',
+      model: 'gemini-3.8-flash',
+      input: 400,
+      output: 150,
+      cacheRead: 1_000,
+    })
+  })
 })

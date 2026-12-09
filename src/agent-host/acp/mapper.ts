@@ -4,6 +4,7 @@
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { AgentAccount } from '@shared/agent-host'
+import { WORKFLOW_CARD_TOOLS, workflowToolOfTitle } from '@shared/mcp-call'
 import type {
   ConfigOption,
   ContentRef,
@@ -38,6 +39,7 @@ import {
   commandDescription,
   fenced,
   firstUserMessage,
+  isPreambleSummaryTitle,
   lastEntry,
   mergeConfig,
   messageEntryId,
@@ -54,6 +56,7 @@ import {
   type MapperOutput,
   type SubagentState,
 } from '../session-updates'
+import { workflowToolStructured } from '../workflow/tools'
 
 /** Every `sessionUpdate` the SDK's unstable v1 schema accepts; others never reach the SDK. */
 export const KNOWN_UPDATES: ReadonlySet<string> = new Set([
@@ -518,6 +521,31 @@ function startsBackgroundWork(update: acp.ToolCallUpdate): boolean {
   return meta?.claudeCode?.toolName === 'Monitor'
 }
 
+/** 当 ACP 工具完成帧在 `rawOutput` 中携带工作流结构化结果时，提取为 `ToolEntry.structured`。 */
+function acpWorkflowStructured(
+  title: string | undefined,
+  rawOutput: unknown,
+): Record<string, unknown> | undefined {
+  if (!title || rawOutput == null) return undefined
+  const cardTool = workflowToolOfTitle(title)
+  if (!cardTool) return undefined
+  const toolName = WORKFLOW_CARD_TOOLS[cardTool]
+  const raw =
+    typeof rawOutput === 'object' && rawOutput !== null && !Array.isArray(rawOutput)
+      ? (rawOutput as Record<string, unknown>)
+      : null
+  if (raw && 'structuredContent' in raw && raw.structuredContent !== undefined) {
+    return workflowToolStructured(toolName, raw.structuredContent)
+  }
+  if (
+    raw &&
+    ('suggestion' in raw || 'saved' in raw || 'accepted' in raw || 'checks' in raw || 'code' in raw)
+  ) {
+    return workflowToolStructured(toolName, raw)
+  }
+  return undefined
+}
+
 /**
  * Applies a `tool_call` or `tool_call_update`: only the fields present change, and both
  * add the entry when it is new, since agents may announce a call twice or update it first.
@@ -541,6 +569,16 @@ function mapToolCall(
   const description = commandDescription(update.rawInput)
   if (description !== undefined) changes.description = description
   if (question !== undefined) changes.question = question
+  const effectiveTitle = changes.title ?? (existing?.kind === 'tool' ? existing.title : undefined)
+  const effectiveStatus =
+    changes.status ?? (existing?.kind === 'tool' ? existing.status : undefined)
+  if (
+    (effectiveStatus === 'completed' || effectiveStatus === 'failed') &&
+    update.rawOutput != null
+  ) {
+    const own = acpWorkflowStructured(effectiveTitle, update.rawOutput)
+    if (own) changes.structured = own
+  }
   if (!ctx.replaying && startsBackgroundWork(update)) out.effects.push({ kind: 'background' })
 
   if (existing?.kind === 'tool') {
@@ -563,6 +601,7 @@ function mapToolCall(
     ...(raw !== undefined ? { rawInput: raw } : {}),
     ...(description !== undefined ? { description } : {}),
     ...(question !== undefined ? { question } : {}),
+    ...(changes.structured ? { structured: changes.structured } : {}),
   }
   addEntry(ctx, out, entry)
   toolEffects(out, update.toolCallId, id, null, entry)
@@ -601,10 +640,15 @@ function modelIdOf(choice: { _meta?: Record<string, unknown> | null }): { modelI
 }
 
 function mapConfigOption(option: acp.SessionConfigOption): ConfigOption | null {
-  const category =
+  // ACP 上下文窗口选项（如 CodeBuddy 2.188+ 的 `context_window`）归入 `model_config`，
+  // 使其在模型选择器、新建会话面板与偏好记忆中与模型强联动。
+  const category: ConfigOption['category'] =
     option.category && CONFIG_CATEGORIES.has(option.category)
       ? (option.category as ConfigOption['category'])
-      : 'other'
+      : option.category === 'context_window' ||
+          (option.id === 'context_window' && option.type === 'select')
+        ? 'model_config'
+        : 'other'
   const base = {
     id: option.id,
     name: option.name,
@@ -698,6 +742,26 @@ function parseTime(value: string | null | undefined, fallback: number): number {
 }
 
 /**
+ * 规范化 ACP `usage_update.cost` 字段：
+ * - `undefined` 沿用已有费用，避免上下文帧与结算帧互相覆盖；
+ * - `null` 显式清空费用；
+ * - 对象仅在 `amount` 为有限数值且 `currency` 去除首尾空白后非空时生效，否则忽略脏数据并保留原值。
+ */
+export function normalizeUsageCost(
+  incoming: { amount: number; currency: string } | null | undefined,
+  previous: { amount: number; currency: string } | null | undefined,
+): { amount: number; currency: string } | null {
+  if (incoming === undefined) return previous ?? null
+  if (incoming === null) return null
+  if (typeof incoming.amount !== 'number' || !Number.isFinite(incoming.amount)) {
+    return previous ?? null
+  }
+  const currency = typeof incoming.currency === 'string' ? incoming.currency.trim() : ''
+  if (currency.length === 0) return previous ?? null
+  return { amount: incoming.amount, currency }
+}
+
+/**
  * Whether a `usage_update` reports a request of the session's own thread: each request reports
  * the context it read, so one that repeats the last count asked the model nothing. claude-agent-acp
  * repeats it with each turn's result, which comes after the stopped work on a cancel and after the
@@ -757,14 +821,26 @@ export function mapReportedAuthStatus(params: unknown): {
   const selected = active ?? accounts[0]
   const record =
     typeof selected === 'object' && selected !== null ? (selected as Record<string, unknown>) : null
+  const pickString = (key: string): string | null => {
+    const raw = record?.[key]
+    return typeof raw === 'string' && raw.trim() ? raw.trim() : null
+  }
+  const email = pickString('email')
+  // 兼容部分 ACP 适配器仅返回 name / login / username / email 而不填 label 的情况。
+  const label =
+    pickString('label') ??
+    pickString('name') ??
+    pickString('login') ??
+    pickString('username') ??
+    email
   return {
     state: value.state,
     account:
-      value.state === 'authenticated' && record && typeof record.label === 'string'
+      value.state === 'authenticated' && label
         ? {
             kind: 'account',
-            label: record.label,
-            email: typeof record.email === 'string' ? record.email : null,
+            label,
+            email,
           }
         : null,
   }
@@ -1066,11 +1142,14 @@ export function mapSessionUpdate(
       // An agent that titles a session from its prompt may quote what Kettu sent ahead of it.
       const title =
         typeof update.title === 'string' ? titleWithoutAhead(update.title) : update.title
-      // A repeat of the first message is no title: the cut first line stays until the agent's own.
+      // A repeat of the first message or an LLM summary of Kettu's injected preamble is no title.
+      const firstMessage = firstUserMessage(ctx.thread)
       if (
         title !== undefined &&
         title !== '' &&
-        (title === null || !repeatsFirstMessage(title, firstUserMessage(ctx.thread)))
+        (title === null ||
+          (!repeatsFirstMessage(title, firstMessage) &&
+            !isPreambleSummaryTitle(title, firstMessage)))
       ) {
         changes.title = title
         out.effects.push({ kind: 'title', title })
@@ -1081,23 +1160,36 @@ export function mapSessionUpdate(
     case 'usage_update': {
       const previous = ctx.thread.session.usage
       const rateLimit = update._meta?.['_claude/rateLimit']
-      const request = isRequest(ctx, update.used, rateLimit !== undefined)
+      // 部分智能体（如 CodeBuddy 2.189+ 积分结算帧）会发送只含 `cost`、省略 `used`/`size` 的
+      // `usage_update`，反之常规上下文帧会省略 `cost`；合并保留已有字段避免互相抹零。
+      const hasUsed =
+        update._meta?.['sh.kettu/omittedUsed'] !== true &&
+        typeof update.used === 'number' &&
+        Number.isFinite(update.used)
+      const hasSize =
+        update._meta?.['sh.kettu/omittedSize'] !== true &&
+        typeof update.size === 'number' &&
+        Number.isFinite(update.size)
+      const nextUsed = hasUsed ? update.used : (previous?.used ?? 0)
+      const nextSize = hasSize ? update.size : (previous?.size ?? 0)
+      const request = hasUsed
+        ? isRequest(ctx, nextUsed, rateLimit !== undefined)
+        : rateLimit !== undefined && !ctx.replaying
       // Preserve pending post-compaction state until a real model call reports non-zero usage.
-      const keepPending = Boolean(previous?.pending && update.used === 0 && !request)
+      const keepPending = Boolean(previous?.pending && nextUsed === 0 && !request)
       const cache = keepPending
         ? undefined
         : request
           ? { lastRequestAt: ctx.now, ttl: previous?.cache?.ttl ?? null }
           : previous?.cache
+      const cost = normalizeUsageCost(update.cost, previous?.cost)
       out.patches.push({
         op: 'session.update',
         changes: {
           usage: {
-            used: keepPending ? 0 : update.used,
-            size: update.size,
-            cost: update.cost
-              ? { amount: update.cost.amount, currency: update.cost.currency }
-              : null,
+            used: keepPending ? 0 : nextUsed,
+            size: nextSize,
+            cost,
             tokens: previous?.tokens ?? null,
             ...(cache ? { cache } : {}),
             ...(keepPending ? { pending: true } : {}),

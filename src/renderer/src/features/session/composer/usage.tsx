@@ -229,6 +229,8 @@ export function CacheButton({
   const authoritative = authoritativeExpiry(cache)
   const trayTimed = authoritative ?? (!lastRequest && !turnCache ? timed : null)
   const phase = useCachePhase(trayTimed)
+  // 底栏通过 cacheCountdown 全程展示到秒，必须按秒订阅以保持显示精度与刷新节拍一致；
+  // CacheButton 为独立叶子组件，不会触发父级 Composer 重渲染，且共享秒钟在页面隐藏时自动停表、到期后自动退订。
   const time = useCacheLeft(trayTimed?.expiresAt ?? null, cacheCountdown, true)
   const turnHit = turnCacheHitOf(turnCache)
   const lastHit = cacheHitOf(lastRequest)
@@ -559,6 +561,7 @@ const trayLevel = (limit: PlanLimit): 'muted' | 'high' | 'full' =>
 export function ContextButton({
   sessionId,
   agentId,
+  limitAgentId,
   agentName,
   idle,
   closed,
@@ -577,6 +580,8 @@ export function ContextButton({
 }: {
   sessionId: string
   agentId: AgentId
+  /** 待切换智能体时用于刷新套餐限额的目标智能体 ID；未传时默认跟随 agentId，为 null 时跳过刷新。 */
+  limitAgentId?: AgentId | null
   /** Display name of the current agent, used in context estimate notes. */
   agentName?: string
   /** No turn runs. */
@@ -641,10 +646,13 @@ export function ContextButton({
     setOpen(next)
     if (!next) return
     setCompactError(null)
-    // The user opened the popover: a read they asked for.
-    refreshLimits(agentId, sessionHost(sessionId), true).catch((error: unknown) =>
-      console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
-    )
+    const targetLimitAgentId = limitAgentId === undefined ? agentId : limitAgentId
+    if (targetLimitAgentId) {
+      // The user opened the popover: a read they asked for.
+      refreshLimits(targetLimitAgentId, sessionHost(sessionId), true).catch((error: unknown) =>
+        console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
+      )
+    }
     if (pending) return
     const own = closed ? read : context
     const stale =
@@ -1214,6 +1222,8 @@ function ContextPart({
 }: {
   sessionId: string
   agentId: AgentId
+  /** 待切换智能体时用于刷新套餐限额的目标智能体 ID；未传时默认跟随 agentId，为 null 时跳过刷新。 */
+  limitAgentId?: AgentId | null
   /** Display name of the current agent, used in context estimate notes. */
   agentName?: string
   usage: SessionUsage

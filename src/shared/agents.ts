@@ -53,6 +53,7 @@ export type HarnessId =
   | 'doubao'
   | 'kiro'
   | 'fx'
+  | 'zcode'
   | 'fake-agent'
 
 export const HARNESS_IDS: readonly HarnessId[] = [
@@ -107,6 +108,7 @@ export const HARNESS_IDS: readonly HarnessId[] = [
   'doubao',
   'kiro',
   'fx',
+  'zcode',
   'fake-agent',
 ]
 
@@ -146,6 +148,7 @@ export const MULTI_AGENT_HARNESSES: readonly HarnessId[] = [
   'deepseek',
   'codebuddy',
   'antigravity',
+  'zcode',
 ]
 
 /**
@@ -225,6 +228,7 @@ export const START_MODE_HARNESSES: readonly HarnessId[] = [
   'deepseek',
   'doubao',
   'antigravity',
+  'grok',
 ]
 
 /** Google Antigravity's full access, Kettu's mode for agy's `--dangerously-skip-permissions`. */
@@ -238,6 +242,7 @@ export const FULL_ACCESS_MODES: readonly string[] = [
   ANTIGRAVITY_FULL_ACCESS,
   // Doubao CLI's `--permission-mode always_allow`.
   'always_allow',
+  'yolo',
 ]
 
 export function isFullAccessMode(value: string | undefined): boolean {

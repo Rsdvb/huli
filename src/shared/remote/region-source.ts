@@ -88,6 +88,8 @@ export class RegionSource {
   private lastRead = -Infinity
   /** Whether it reads at all: only while the relay may be used. */
   private running = false
+  /** Official regions from every verified signed list seen (own or peer-forwarded), by origin. */
+  private readonly known = new Map<string, { region: ListedRegion; serial: number }>()
   private readonly now: () => number
 
   constructor(readonly options: RegionSourceOptions) {
@@ -105,6 +107,7 @@ export class RegionSource {
     this.serial.take(saved.serial)
     const list = await verifyRegionList(saved.signed, this.main, this.options.keys)
     if (!list || list.serial < this.serial.current || this.list) return
+    this.recordVerified(list)
     this.list = list
     this.signed = saved.signed
     this.etag = saved.etag
@@ -145,8 +148,33 @@ export class RegionSource {
   async verify(value: unknown): Promise<RegionList | null> {
     const list = await verifyRegionList(value, this.main, this.options.keys)
     if (!list || !this.serial.take(list.serial)) return null
+    this.recordVerified(list)
     if (this.list && list.serial > this.list.serial) this.failed()
     return list
+  }
+
+  /** Records regions from an already-verified official signed list for metadata lookup. */
+  recordVerified(list: RegionList): void {
+    for (const region of list.regions) {
+      const previous = this.known.get(region.url)
+      if (!previous || list.serial >= previous.serial) {
+        this.known.set(region.url, { region, serial: list.serial })
+      }
+    }
+  }
+
+  /**
+   * Looks up a verified official region by origin across the current list and any previously
+   * verified lists (including host-forwarded `relay.regions`), preferring the newest serial.
+   */
+  regionByUrl(url: string): ListedRegion | null {
+    const currentList = this.list
+    const current = currentList?.regions.find((region) => region.url === url) ?? null
+    const cached = this.known.get(url) ?? null
+    if (current && cached) {
+      return cached.serial > currentList!.serial ? cached.region : current
+    }
+    return current ?? cached?.region ?? null
   }
 
   private read(): Promise<void> {
@@ -209,6 +237,7 @@ export class RegionSource {
     }
     const same =
       this.signed?.payload === signed.payload && this.signed.signature === signed.signature
+    this.recordVerified(list)
     this.list = list
     this.signed = signed
     // Keep main's ETag on primary fetches; clear stale ETag when updated from a fallback node.
@@ -396,6 +425,45 @@ export class DeviceRegions {
     return [...active, ...draining]
   }
 
+  /**
+   * 数据面（Data Lane）专用中继区域排序：优先选择未排空的 `bulk: true` 节点；
+   * 若主机当前无健康 `bulk` 节点，则回落至常规活跃节点并标记 `fallbackRateLimited: true`。
+   */
+  rankedForData(host: string): { regions: RankedRegion[]; fallbackRateLimited: boolean } | null {
+    const regions = this.hosts.get(host)
+    if (!regions) return null
+    const now = this.now()
+    const ranked = rankRegions(regions, (region) => this.options.times.rtt(region), {
+      preferBulk: true,
+    })
+    const drained = (region: RelayRegion): boolean => (this.drained.get(region.url) ?? 0) > now
+    const activeBulk = ranked.filter((region) => region.bulk === true && !drained(region))
+    const drainingBulk = ranked.filter((region) => region.bulk === true && drained(region))
+    if (activeBulk.length > 0) {
+      if (this.preference.kind === 'official') {
+        const targetId = this.preference.id
+        const index = activeBulk.findIndex(
+          (region) =>
+            region.id === targetId ||
+            (targetId === 'main' && region.url === this.options.source.main),
+        )
+        if (index > 0) {
+          const chosen = activeBulk[index]!
+          activeBulk.splice(index, 1)
+          activeBulk.unshift(chosen)
+        }
+      }
+      return {
+        regions: [...activeBulk, ...drainingBulk],
+        fallbackRateLimited: false,
+      }
+    }
+    return {
+      regions: this.ranked(host) ?? [],
+      fallbackRateLimited: true,
+    }
+  }
+
   /** A region said it drains: tried last for a while. */
   drain(url: string): void {
     this.drained.set(url, this.now() + (this.options.drainedMs ?? DRAINED_MS))
@@ -441,5 +509,10 @@ export class DeviceRegions {
     return (this.options.source.list?.regions ?? [])
       .filter((region) => this.options.pinned || !region.pin)
       .map(asRelay)
+  }
+
+  /** Looks up a verified official region by origin across own and host-forwarded signed lists. */
+  regionByUrl(url: string): ListedRegion | null {
+    return this.options.source.regionByUrl(url)
   }
 }

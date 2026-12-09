@@ -1,3 +1,4 @@
+import { createPrivateKey, sign } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import vectors from './relay-vectors.json'
 import {
@@ -15,6 +16,7 @@ import {
   rankRegions,
   regionKeys,
   regionOrigin,
+  selectBulkRegions,
   serializeRelayPreference,
   verifyRegionList,
   type ListedRegion,
@@ -29,6 +31,7 @@ import { relayReport } from './status'
 const { regions: v } = vectors
 const KEYS = { ...REGION_KEYS, [v.key.id]: v.key.publicKey }
 const MAIN = v.main
+const underMain = (label: string): string => MAIN.replace('https://', `https://${label}.`)
 
 async function list(): Promise<RegionList> {
   return (await verifyRegionList(v.signed, MAIN, KEYS))!
@@ -649,6 +652,363 @@ describe('DeviceRegions relay preference', () => {
     })
     browser.setPreference({ kind: 'official', id: 'sh-1' })
     expect(browser.prefer()?.regions).toEqual(['hk-1', 'main'])
+  })
+
+  it('resolves verified official bare-IP regions from host-forwarded relay.regions and prefers newer serials', async () => {
+    const GZ = 'https://203.0.113.8:7443'
+    const PIN = v.list.regions[1]!.pin!
+    const t1Key = createPrivateKey({
+      key: Buffer.concat([
+        Buffer.from('302e020100300506032b657004220420', 'hex'),
+        Buffer.from(v.key.seed, 'base64url'),
+      ]),
+      format: 'der',
+      type: 'pkcs8',
+    })
+    const makeSigned = (
+      serial: number,
+      regions: {
+        id: string
+        name: string
+        names?: Record<string, string>
+        url: string
+        pin?: string
+        state: 'active' | 'probe'
+      }[],
+    ) => {
+      const payload = Buffer.from(
+        JSON.stringify({
+          v: 1,
+          serial,
+          issuedAt: 1763300000000,
+          place: { country: 'US', asn: 13335 },
+          regions,
+          stun: [],
+        }),
+      ).toString('base64url')
+      const signature = sign(null, Buffer.from(`${v.context}${payload}`), t1Key).toString(
+        'base64url',
+      )
+      return { key: 't1', payload, signature }
+    }
+
+    const overseasList = makeSigned(50, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      { id: 'hk-1', name: 'Hong Kong', url: HK, state: 'active' },
+    ])
+    const hostList = makeSigned(50, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      {
+        id: 'gz-1',
+        name: 'Guangzhou',
+        names: { en: 'Guangzhou', 'zh-CN': '广州' },
+        url: GZ,
+        pin: PIN,
+        state: 'active',
+      },
+    ])
+    let nextFetch = makeSigned(51, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      {
+        id: 'gz-1',
+        name: 'Guangzhou Telecom',
+        names: { en: 'Guangzhou Telecom', 'zh-CN': '广州电信' },
+        url: GZ,
+        pin: PIN,
+        state: 'active',
+      },
+    ])
+
+    const source = new RegionSource({
+      main: MAIN,
+      keys: KEYS,
+      saved: { signed: overseasList, etag: null, serial: 50 },
+      fetchList: async () => ({ status: 200, etag: '"51"', body: nextFetch }),
+      changed: () => {},
+      log: () => {},
+    })
+    await source.load()
+    const times = new RegionTimes({
+      ping: async () => {},
+      changed: () => {},
+    })
+    const devices = new DeviceRegions({ source, times, pinned: true })
+
+    // Local overseas list omits GZ initially.
+    expect(source.regionByUrl(GZ)).toBeNull()
+    expect(devices.regionByUrl(GZ)).toBeNull()
+
+    // Invalid forwarded signature must be rejected and never pollute regionByUrl.
+    await devices.received('host-1', {
+      type: 'relay.regions',
+      list: v.refused.badSignature,
+      regions: [{ id: 'gz-1', rtt: 20 }],
+    })
+    expect(source.regionByUrl(GZ)).toBeNull()
+
+    // Verified host-forwarded list makes GZ resolvable even while source.list omits it.
+    await devices.received('host-1', {
+      type: 'relay.regions',
+      list: hostList,
+      regions: [{ id: 'gz-1', rtt: 20 }],
+    })
+    expect(source.regionByUrl(GZ)).toMatchObject({
+      id: 'gz-1',
+      name: 'Guangzhou',
+      names: { en: 'Guangzhou', 'zh-CN': '广州' },
+    })
+    expect(devices.regionByUrl(GZ)?.name).toBe('Guangzhou')
+
+    // Refreshing local list with a newer serial updates metadata to the latest name.
+    source.start()
+    await source.refresh()
+    expect(source.regionByUrl(GZ)).toMatchObject({
+      id: 'gz-1',
+      name: 'Guangzhou Telecom',
+      names: { en: 'Guangzhou Telecom', 'zh-CN': '广州电信' },
+    })
+
+    // Switching back to an overseas truncated list (higher serial without GZ) preserves known metadata.
+    nextFetch = makeSigned(52, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      { id: 'hk-1', name: 'Hong Kong', url: HK, state: 'active' },
+    ])
+    await source.refresh()
+    source.stop()
+    expect(source.list?.regions.some((r) => r.url === GZ)).toBe(false)
+    expect(source.regionByUrl(GZ)).toMatchObject({
+      id: 'gz-1',
+      name: 'Guangzhou Telecom',
+      names: { en: 'Guangzhou Telecom', 'zh-CN': '广州电信' },
+    })
+  })
+})
+
+describe('bulk-tagged relay region parsing and selection', () => {
+  const region = (id: string, extra: Partial<ListedRegion> = {}): ListedRegion => ({
+    id,
+    name: id,
+    country: null,
+    url: underMain(id),
+    pin: null,
+    state: 'active',
+    ...extra,
+  })
+
+  it('parses optional bulk flag while keeping false/absent omitted and rejecting non-boolean', () => {
+    const parsed = parseRegionPayload(
+      {
+        v: 1,
+        serial: 10,
+        issuedAt: 1000,
+        place: { country: 'US', asn: null },
+        regions: [
+          {
+            id: 'bulk-1',
+            name: 'Bulk 1',
+            url: underMain('bulk-1'),
+            state: 'active',
+            bulk: true,
+          },
+          {
+            id: 'std-1',
+            name: 'Std 1',
+            url: underMain('std-1'),
+            state: 'active',
+            bulk: false,
+          },
+          { id: 'std-2', name: 'Std 2', url: underMain('std-2'), state: 'active' },
+          {
+            id: 'bad-1',
+            name: 'Bad 1',
+            url: underMain('bad-1'),
+            state: 'active',
+            bulk: 'yes',
+          },
+          {
+            id: 'bad-2',
+            name: 'Bad 2',
+            url: underMain('bad-2'),
+            state: 'active',
+            bulk: 1,
+          },
+        ],
+        stun: [],
+      },
+      MAIN,
+    )
+    expect(parsed?.regions).toEqual([
+      {
+        id: 'bulk-1',
+        name: 'Bulk 1',
+        country: null,
+        url: underMain('bulk-1'),
+        pin: null,
+        state: 'active',
+        bulk: true,
+      },
+      {
+        id: 'std-1',
+        name: 'Std 1',
+        country: null,
+        url: underMain('std-1'),
+        pin: null,
+        state: 'active',
+      },
+      {
+        id: 'std-2',
+        name: 'Std 2',
+        country: null,
+        url: underMain('std-2'),
+        pin: null,
+        state: 'active',
+      },
+    ])
+    expect('bulk' in parsed!.regions[1]!).toBe(false)
+    expect('bulk' in parsed!.regions[2]!).toBe(false)
+  })
+
+  it('prioritizes active bulk regions by preference and RTT, and signals fallback when none exist', () => {
+    const pin = v.list.regions[1]!.pin!
+    const regions: ListedRegion[] = [
+      region('fast-std'),
+      region('probe-bulk', { state: 'probe', bulk: true }),
+      region('bulk-slow', { bulk: true }),
+      region('bulk-fast', { bulk: true }),
+      region('bulk-pinned', { url: 'https://203.0.113.9:7443', pin, bulk: true }),
+    ]
+    const rtts = new Map<string, number>([
+      ['fast-std', 5],
+      ['bulk-slow', 80],
+      ['bulk-fast', 25],
+      ['bulk-pinned', 10],
+    ])
+
+    const selected = selectBulkRegions(regions, null, {
+      rtt: (r) => rtts.get(r.id) ?? null,
+    })
+    expect(selected.fallbackRateLimited).toBe(false)
+    expect(selected.regions.map((r) => r.id)).toEqual(['bulk-pinned', 'bulk-fast', 'bulk-slow'])
+
+    const unpinned = selectBulkRegions(regions, ['bulk-slow'], {
+      rtt: (r) => rtts.get(r.id) ?? null,
+      pinned: false,
+    })
+    expect(unpinned.fallbackRateLimited).toBe(false)
+    expect(unpinned.regions.map((r) => r.id)).toEqual(['bulk-slow', 'bulk-fast'])
+
+    // 当全部 bulk 节点都排空时，回落至健康常规 active 节点并标记限速。
+    const allBulkDraining = selectBulkRegions(regions, null, {
+      rtt: (r) => rtts.get(r.id) ?? null,
+      draining: new Set([
+        underMain('bulk-slow'),
+        underMain('bulk-fast'),
+        'https://203.0.113.9:7443',
+      ]),
+    })
+    expect(allBulkDraining.fallbackRateLimited).toBe(true)
+    expect(allBulkDraining.regions[0]!.id).toBe('fast-std')
+
+    // 当列表内没有 bulk 节点时，回落至常规 active 节点并标记限速。
+    const regularOnly = selectBulkRegions([region('a'), region('b')], null, {
+      rtt: (r) => (r.id === 'b' ? 15 : 40),
+    })
+    expect(regularOnly.fallbackRateLimited).toBe(true)
+    expect(regularOnly.regions.map((r) => r.id)).toEqual(['b', 'a'])
+  })
+
+  it('supports preferBulk option on rankRegions without changing default ranking', () => {
+    const legs = [
+      { id: 'std', url: underMain('std'), hostRtt: 10 },
+      { id: 'bulk-b', url: underMain('bulk-b'), hostRtt: 50, bulk: true },
+      { id: 'bulk-a', url: underMain('bulk-a'), hostRtt: 20, bulk: true },
+    ]
+    const defaultOrder = rankRegions(legs, () => 10)
+    expect(defaultOrder.map((r) => r.id)).toEqual(['std', 'bulk-a', 'bulk-b'])
+    expect(defaultOrder[1]!.bulk).toBe(true)
+
+    const bulkOrder = rankRegions(legs, () => 10, { preferBulk: true })
+    expect(bulkOrder.map((r) => r.id)).toEqual(['bulk-a', 'bulk-b', 'std'])
+  })
+
+  it('ranks data lane regions in DeviceRegions with drain failover and fallback signal', async () => {
+    const t1Key = createPrivateKey({
+      key: Buffer.concat([
+        Buffer.from('302e020100300506032b657004220420', 'hex'),
+        Buffer.from(v.key.seed, 'base64url'),
+      ]),
+      format: 'der',
+      type: 'pkcs8',
+    })
+    const makeSigned = (serial: number, regions: unknown[]) => {
+      const payload = Buffer.from(
+        JSON.stringify({
+          v: 1,
+          serial,
+          issuedAt: 1763300000000,
+          place: { country: 'US', asn: 13335 },
+          regions,
+          stun: [],
+        }),
+      ).toString('base64url')
+      const signature = sign(null, Buffer.from(`${v.context}${payload}`), t1Key).toString(
+        'base64url',
+      )
+      return { key: 't1', payload, signature }
+    }
+
+    const signed = makeSigned(60, [
+      { id: 'main', name: 'Global', url: MAIN, state: 'active' },
+      { id: 'hk-1', name: 'Hong Kong', url: underMain('hk-1'), state: 'active' },
+      {
+        id: 'sg-bulk',
+        name: 'Singapore Bulk',
+        url: underMain('sg-bulk'),
+        state: 'active',
+        bulk: true,
+      },
+    ])
+    let now = 1000
+    const source = new RegionSource({
+      main: MAIN,
+      keys: KEYS,
+      saved: { signed, etag: null, serial: 60 },
+      fetchList: async () => ({ status: 304, etag: null, body: null }),
+      changed: () => {},
+      log: () => {},
+      now: () => now,
+    })
+    await source.load()
+    const times = new RegionTimes({
+      ping: async () => {},
+      changed: () => {},
+      now: () => now,
+    })
+    const devices = new DeviceRegions({ source, times, pinned: true, now: () => now })
+
+    await devices.received('host-bulk', {
+      type: 'relay.regions',
+      list: signed,
+      regions: [
+        { id: 'hk-1', rtt: 10 },
+        { id: 'sg-bulk', rtt: 40 },
+      ],
+    })
+    const first = devices.rankedForData('host-bulk')
+    expect(first?.fallbackRateLimited).toBe(false)
+    expect(first?.regions.map((r) => r.id)).toEqual(['sg-bulk'])
+
+    // 标记唯一的 bulk 节点排空后，自动回落至常规节点并标记限速。
+    devices.drain(underMain('sg-bulk'))
+    const afterDrain = devices.rankedForData('host-bulk')
+    expect(afterDrain?.fallbackRateLimited).toBe(true)
+    expect(afterDrain?.regions[0]!.id).toBe('hk-1')
+
+    // 排空窗口过期后自动恢复优先使用 bulk 节点。
+    now += 3 * 60_000
+    const recovered = devices.rankedForData('host-bulk')
+    expect(recovered?.fallbackRateLimited).toBe(false)
+    expect(recovered?.regions.map((r) => r.id)).toEqual(['sg-bulk'])
   })
 })
 

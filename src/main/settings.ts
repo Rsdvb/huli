@@ -26,6 +26,7 @@ import {
   withAgentNetworkChoice,
   withBackupFolder,
   withDefaultNode,
+  withInboxDir,
   withShellPath,
   withOwnRelay,
 } from './settings-schema'
@@ -311,6 +312,10 @@ export class SettingsStore {
   /** Huli: the backup folder picked in main's dialog. */
   setBackupFolder(folder: string): SettingsFile {
     return this.replace(withBackupFolder(this.current, folder))
+  }
+
+  setInboxDir(dir: string | null): SettingsFile {
+    return this.replace(withInboxDir(this.current, dir))
   }
 
   /** A session's card allowed an app always. */

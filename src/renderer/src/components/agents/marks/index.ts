@@ -51,6 +51,7 @@ import * as qwen from './qwen'
 import * as sigit from './sigit'
 import * as stakpak from './stakpak'
 import * as vtcode from './vtcode'
+import * as zcode from './zcode'
 
 export interface MarkBodyProps {
   mono: boolean
@@ -115,5 +116,6 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   'fast-agent': fastAgent,
   minion,
   doubao,
+  zcode,
   'fake-agent': fakeAgent,
 }

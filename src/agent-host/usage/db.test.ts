@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { DatabaseSync } from 'node:sqlite'
@@ -7,7 +7,8 @@ import type { AgentId } from '@shared/thread'
 import type { TokenParts, UsageSource } from '@shared/usage'
 import { inUsageWorker } from '../testing/usage-worker'
 import { SCHEMA_VERSION, topSessions, UsageDb } from './db'
-import { PRICES, priceFor, type UsageRow } from './model'
+import { UsageManager } from './manager'
+import { PRICES, priceFor, type LogReader, type UsageRow } from './model'
 import { recordRows } from './record'
 import { keepsNewer } from './rows'
 import { UsageStore } from './store'
@@ -1088,6 +1089,373 @@ describe('UsageDb.summary drill-down filters', () => {
       expect(empty.projects).toEqual([])
     } finally {
       db.close()
+    }
+  })
+})
+
+describe('Antigravity 多账号用量去重与 v6 迁移 (#4228)', () => {
+  it('v5 升级到 v6 时原地纠正错归主账号的附加账号 log 行并重建 buckets，且重置游标', () => {
+    const file = tempFile()
+    UsageDb.open(file, () => {}).close()
+    const raw = new DatabaseSync(file)
+    try {
+      const at = Date.UTC(2026, 11, 6, 2, 0, 0)
+      const quarter = Math.floor(at / 900_000)
+      const insertUsage = raw.prepare(
+        `INSERT INTO usage (key, source, agent_id, session_id, project, model, at, input, output,
+          reasoning, cache_read, cache_write, cache_write_1h, turn, cost)
+        VALUES (?, ?, ?, ?, '/repo', 'gemini-4-neon', ?, ?, 100, NULL, 500, 0, 0, ?, NULL)`,
+      )
+      const insertBucket = raw.prepare(
+        `INSERT INTO buckets (quarter, source, agent_id, model, project, reported, rows, input, output,
+          reasoning, cache_read, cache_write, cache_write_1h, turns, cost)
+        VALUES (?, ?, ?, 'gemini-4-neon', '/repo', 0, 1, ?, 100, 0, 500, 0, 0, ?, 0)`,
+      )
+      // 1. 附加账号会话：旧版同时写入主账号 log 与附加账号 kettu。
+      insertUsage.run('antigravity:sess-extra:1', 'log', 'antigravity', 'sess-extra', at, 2_000, 0)
+      insertUsage.run(
+        'ob:k1:e1:gemini-4-neon',
+        'kettu',
+        'antigravity~work',
+        'sess-extra',
+        at,
+        2_000,
+        1,
+      )
+      // 2. 主账号自有会话：仅在主账号 log 中存在，迁移后应完整保留在主账号下。
+      insertUsage.run('antigravity:sess-main:1', 'log', 'antigravity', 'sess-main', at, 1_000, 0)
+      insertBucket.run(quarter, 'log', 'antigravity', 3_000, 0)
+      insertBucket.run(quarter, 'kettu', 'antigravity~work', 2_000, 1)
+      raw
+        .prepare(
+          'INSERT INTO cursors (id, agent_id, size, mtime_ns, offset, tail, state, seen_at) VALUES (?, ?, 10, 10, 10, NULL, NULL, 10)',
+        )
+        .run('/tmp/sess-extra.db', 'antigravity')
+      // Huli: Kettu's version 5 is Kite's 6.
+      raw.exec('PRAGMA user_version = 6')
+    } finally {
+      raw.close()
+    }
+
+    const db = UsageDb.open(file, () => {})
+    try {
+      expect(db.status).toBe('ok')
+      const totals = db.totals(0, Date.UTC(2026, 11, 7), {
+        antigravity: 'log',
+        'antigravity~work': 'log',
+      })
+      const byAgent = Object.fromEntries(totals.map((t) => [t.agentId, t]))
+      expect(byAgent.antigravity?.input).toBe(1_000)
+      expect(byAgent['antigravity~work']?.input).toBe(2_000)
+      expect(db.cursor('/tmp/sess-extra.db')).toBeNull()
+    } finally {
+      db.close()
+    }
+  })
+
+  it('UsageDb.write 在 log 行 agentId 变更时搬迁 buckets，且 UsageManager 对附加账号选用 log 源杜绝双倍统计', async () => {
+    const file = tempFile()
+    const at = Date.UTC(2026, 11, 6, 4, 0, 0)
+    const fakeReader: LogReader = {
+      agentId: 'antigravity',
+      locations: () => [],
+      async scan(context) {
+        context.commit(
+          [
+            {
+              key: 'antigravity:extra-1:1',
+              source: 'log',
+              agentId: 'antigravity~work',
+              sessionId: 'extra-1',
+              project: '/repo',
+              model: 'gemini-4-neon',
+              at,
+              input: 4_000,
+              output: 300,
+              reasoning: null,
+              cacheRead: 1_000,
+              cacheWrite: 0,
+              cacheWrite1h: 0,
+              turn: 0,
+            },
+          ],
+          {
+            id: '/extra/extra-1.db',
+            agentId: 'antigravity~work',
+            size: 100,
+            mtimeNs: 100n,
+            offset: 100,
+            tail: null,
+            state: null,
+          },
+        )
+        return true
+      },
+    }
+
+    // 验证 write() 纠正旧 agentId 时同步迁移 buckets。
+    const directDb = UsageDb.open(file, () => {})
+    try {
+      directDb.write([
+        {
+          key: 'antigravity:extra-1:1',
+          source: 'log',
+          agentId: 'antigravity',
+          sessionId: 'extra-1',
+          project: '/repo',
+          model: 'gemini-4-neon',
+          at,
+          input: 4_000,
+          output: 300,
+          reasoning: null,
+          cacheRead: 1_000,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 0,
+        },
+        {
+          key: 'ob:s1:e1:gemini-4-neon',
+          source: 'kettu',
+          agentId: 'antigravity~work',
+          sessionId: 'extra-1',
+          project: '/repo',
+          model: 'gemini-4-neon',
+          at,
+          input: 4_000,
+          output: 300,
+          reasoning: null,
+          cacheRead: 1_000,
+          cacheWrite: 0,
+          cacheWrite1h: 0,
+          turn: 1,
+        },
+      ])
+    } finally {
+      directDb.close()
+    }
+
+    const store = new UsageStore({
+      file,
+      createWorker: (dbFile) => inUsageWorker(dbFile, [fakeReader]),
+      log: () => {},
+      onChanged: () => {},
+      onProgress: () => {},
+      onStatus: () => {},
+    })
+    const manager = new UsageManager({
+      store,
+      readers: [fakeReader],
+      fromComputer: true,
+      platform: 'darwin',
+      home: '/home/u',
+      env: async () => ({}),
+      isScratch: () => false,
+      log: () => {},
+      changed: () => {},
+      status: () => {},
+    })
+    try {
+      await store.ready
+      await manager.sync()
+      expect(manager.sources('computer')).toMatchObject({
+        antigravity: 'log',
+        'antigravity~work': 'log',
+      })
+      const dayStart = Date.UTC(2026, 11, 6, 0, 0, 0)
+      const dayEnd = Date.UTC(2026, 11, 7, 0, 0, 0)
+      const summary = await manager.summary([dayStart, dayEnd], dayStart, dayEnd, 'computer')
+      // 仅统计附加账号 1 次（4000 input），主账号不重复计入。
+      expect(summary.days).toHaveLength(1)
+      expect(summary.days[0]).toMatchObject({
+        agentId: 'antigravity~work',
+        input: 4_000,
+        output: 300,
+        cacheRead: 1_000,
+      })
+
+      // reimport 主账号应一并清除 antigravity~* 的 log 记录后重扫。
+      await manager.reimport('antigravity')
+      expect(manager.sources('computer')['antigravity~work']).toBe('log')
+    } finally {
+      await manager.close()
+    }
+  })
+
+  it('upgrades a v7 (v0.1.57) gateway schema cleanly to v8 while restoring deduped log/kettu buckets', () => {
+    const file = tempFile()
+    mkdirSync(path.dirname(file), { recursive: true })
+    const at = Date.UTC(2026, 11, 7, 10, 0, 0)
+    const quarter = Math.floor(at / 900_000)
+
+    const raw = new DatabaseSync(file)
+    try {
+      raw.exec(`
+        CREATE TABLE usage (
+          key             TEXT PRIMARY KEY,
+          source          TEXT NOT NULL,
+          agent_id        TEXT NOT NULL,
+          provider        TEXT NOT NULL DEFAULT '',
+          response_id     TEXT,
+          matched_gateway TEXT,
+          session_id      TEXT,
+          project         TEXT,
+          model           TEXT NOT NULL,
+          at              INTEGER NOT NULL,
+          input           INTEGER NOT NULL,
+          output          INTEGER NOT NULL,
+          reasoning       INTEGER,
+          cache_read      INTEGER NOT NULL,
+          cache_write     INTEGER NOT NULL,
+          cache_write_1h  INTEGER NOT NULL,
+          turn            INTEGER NOT NULL,
+          cost            REAL
+        ) STRICT, WITHOUT ROWID;
+        CREATE INDEX usage_by_agent ON usage (source, agent_id);
+        CREATE INDEX usage_by_response_id ON usage (response_id) WHERE response_id IS NOT NULL;
+        CREATE INDEX usage_by_dedup ON usage (source, agent_id, at) WHERE matched_gateway IS NULL;
+        CREATE TABLE buckets (
+          quarter        INTEGER NOT NULL,
+          source         TEXT NOT NULL,
+          agent_id       TEXT NOT NULL,
+          provider       TEXT NOT NULL DEFAULT '',
+          model          TEXT NOT NULL,
+          project        TEXT NOT NULL,
+          reported       INTEGER NOT NULL DEFAULT 0,
+          rows           INTEGER NOT NULL,
+          input          INTEGER NOT NULL,
+          output         INTEGER NOT NULL,
+          reasoning      INTEGER NOT NULL,
+          cache_read     INTEGER NOT NULL,
+          cache_write    INTEGER NOT NULL,
+          cache_write_1h INTEGER NOT NULL,
+          turns          INTEGER NOT NULL,
+          cost           REAL NOT NULL DEFAULT 0,
+          PRIMARY KEY (quarter, source, agent_id, provider, model, project, reported)
+        ) STRICT, WITHOUT ROWID;
+        CREATE TABLE cursors (
+          id        TEXT PRIMARY KEY,
+          agent_id  TEXT NOT NULL,
+          size      INTEGER NOT NULL,
+          mtime_ns  INTEGER NOT NULL,
+          offset    INTEGER NOT NULL,
+          tail      INTEGER,
+          state     TEXT,
+          seen_at   INTEGER NOT NULL
+        ) STRICT;
+        CREATE INDEX cursors_by_agent ON cursors (agent_id);
+        CREATE TABLE gateway_requests (
+          id TEXT PRIMARY KEY,
+          start INTEGER NOT NULL
+        ) STRICT, WITHOUT ROWID;
+      `)
+      raw
+        .prepare(
+          `INSERT INTO usage (key, source, agent_id, provider, response_id, matched_gateway, session_id, project, model, at, input, output, reasoning, cache_read, cache_write, cache_write_1h, turn, cost)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'claude:msg_1',
+          'log',
+          'claude-code',
+          'openrouter',
+          'msg_1',
+          'gw_1',
+          's1',
+          '/repo',
+          'claude-sonnet-4-6',
+          at,
+          1_200,
+          300,
+          null,
+          400,
+          0,
+          0,
+          1,
+          null,
+        )
+      raw
+        .prepare(
+          `INSERT INTO usage (key, source, agent_id, provider, response_id, matched_gateway, session_id, project, model, at, input, output, reasoning, cache_read, cache_write, cache_write_1h, turn, cost)
+           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+        )
+        .run(
+          'gw:gw_1',
+          'gateway',
+          'claude-code',
+          'openrouter',
+          'msg_1',
+          null,
+          's1',
+          '/repo',
+          'claude-sonnet-4-6',
+          at,
+          1_200,
+          300,
+          null,
+          400,
+          0,
+          0,
+          1,
+          null,
+        )
+      // Simulate v7 state where the gateway bucket replaced the deduped log bucket.
+      raw
+        .prepare(
+          `INSERT INTO buckets (quarter, source, agent_id, provider, model, project, reported, rows, input, output, reasoning, cache_read, cache_write, cache_write_1h, turns, cost)
+           VALUES (?, 'gateway', 'claude-code', 'openrouter', 'claude-sonnet-4-6', '/repo', 0, 1, 1200, 300, 0, 400, 0, 0, 1, 0)`,
+        )
+        .run(quarter)
+      raw.prepare('INSERT INTO gateway_requests (id, start) VALUES (?, ?)').run('gw_1', at)
+      raw
+        .prepare(
+          'INSERT INTO cursors (id, agent_id, size, mtime_ns, offset, tail, state, seen_at) VALUES (?, ?, 10, 10, 10, NULL, NULL, 10)',
+        )
+        .run('gateway:2026-12-07.jsonl', 'gateway')
+      raw.exec('PRAGMA user_version = 7')
+    } finally {
+      raw.close()
+    }
+
+    const db = UsageDb.open(file, () => {})
+    try {
+      expect(db.status).toBe('ok')
+      const totals = db.totals(0, Date.UTC(2026, 11, 8), { 'claude-code': 'log' })
+      expect(totals).toHaveLength(1)
+      expect(totals[0]).toMatchObject({
+        agentId: 'claude-code',
+        input: 1_200,
+        output: 300,
+        cacheRead: 400,
+      })
+      expect(db.cursor('gateway:2026-12-07.jsonl')).toBeNull()
+    } finally {
+      db.close()
+    }
+
+    const check = new DatabaseSync(file)
+    try {
+      expect(check.prepare('PRAGMA user_version').get()!.user_version).toBe(SCHEMA_VERSION)
+      expect(
+        check
+          .prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'gateway_requests'")
+          .get(),
+      ).toBeUndefined()
+      const bucketCols = check
+        .prepare('PRAGMA table_info(buckets)')
+        .all()
+        .map((c) => c.name)
+      expect(bucketCols).not.toContain('provider')
+      const usageCols = check
+        .prepare('PRAGMA table_info(usage)')
+        .all()
+        .map((c) => c.name)
+      expect(usageCols).not.toContain('provider')
+      expect(usageCols).not.toContain('matched_gateway')
+      // Huli: the rebuilt tables keep Kite's image columns.
+      expect(usageCols).toContain('images')
+      expect(bucketCols).toContain('image_bytes')
+    } finally {
+      check.close()
     }
   })
 })

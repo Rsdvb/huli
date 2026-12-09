@@ -2,7 +2,7 @@
 // Installed, and adding one from a GitHub file or a .yaml file. They come from the host's workflow
 // library, not the catalogs, but for the Community group's listings not added yet.
 
-import { useId, useState, type CSSProperties, type FormEvent } from 'react'
+import { lazy, Suspense, useId, useState, type CSSProperties, type FormEvent } from 'react'
 import {
   ArrowRight01Icon,
   File02Icon,
@@ -31,8 +31,11 @@ import { busyKey } from '@renderer/stores/marketplace'
 import { openMarketplace, type MarketplaceTab } from '@renderer/stores/view'
 import { useBusy } from './hooks'
 import { itemKey, parentPath } from './model'
-import { PublishFolderDialog } from './publish-dialogs'
 import type { FolderChoice } from './published-hooks'
+
+const PublishFolderDialog = lazy(() =>
+  import('./publish-dialogs').then((module) => ({ default: module.PublishFolderDialog })),
+)
 import {
   addCommunityWorkflow,
   addWorkflowFile,
@@ -365,7 +368,11 @@ export function InstalledWorkflows({ query, index }: { query: string; index: num
           ))}
         </div>
       )}
-      <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
+      {publishChoice !== null && (
+        <Suspense fallback={null}>
+          <PublishFolderDialog choice={publishChoice} onClose={() => setPublishChoice(null)} />
+        </Suspense>
+      )}
     </section>
   )
 }

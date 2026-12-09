@@ -21,9 +21,10 @@ import { normalizeModel, PRICES, type FileCursor, type UsageRow } from './model'
 import { buildTurnUsage, parseTurnEntryId } from './record'
 import { keepsNewer } from './rows'
 
-// Huli: Kite's version 4 is the image columns, so Kettu's 4 (the reported cost) is 5 here and
-// Kettu's 5 (Antigravity's placeholder models) is 6.
-export const SCHEMA_VERSION = 6
+// Huli: Kite's version 4 is the image columns, so Kettu's 4 (the reported cost) is 5 here,
+// Kettu's 5 (Antigravity's placeholder models) is 6 and Kettu's 6 (Antigravity's accounts) is 7.
+// Kettu's 7 (the local gateway) was never Kite's, and Kettu's 8, which removes it, is Kite's 8.
+export const SCHEMA_VERSION = 8
 
 /** Every time zone's offset is a multiple of 15 minutes, so a local day is a range of these. */
 export const QUARTER_MS = 900_000
@@ -308,6 +309,206 @@ function upgradeToV5(db: DatabaseSync): void {
   db.exec("DELETE FROM cursors WHERE agent_id = 'antigravity' OR agent_id LIKE 'antigravity~%'")
 }
 
+/**
+ * Huli: Kettu's version 5 to 6 is Kite's 6 to 7; the rebuilt buckets sum Kite's image columns.
+ * Version 5 曾把附加 Antigravity 账号（`antigravity~*`）的本地日志一律写入主账号 `antigravity`，
+ * 导致 `scope='computer'` 下主账号 `log` 与附加账号 `kettu` 双倍统计。
+ * 升级时先根据同 `session_id` 的 `kettu` 记录原地纠正已入库历史 `log` 行的 `agent_id` 并重建受影响的
+ * `log` buckets，再重置 Antigravity 游标使仍在磁盘上的附加账号日志按准确归属重扫。
+ */
+function upgradeToV6(db: DatabaseSync): void {
+  const misattributed = db
+    .prepare(
+      `SELECT LOWER(k.session_id) AS session_id, MIN(k.agent_id) AS target_agent
+       FROM usage k
+       WHERE k.source = 'kettu'
+         AND k.agent_id LIKE 'antigravity~%'
+         AND k.session_id IS NOT NULL
+         AND k.session_id != ''
+         AND EXISTS (
+           SELECT 1 FROM usage l
+           WHERE l.source = 'log' AND l.agent_id = 'antigravity' AND LOWER(l.session_id) = LOWER(k.session_id)
+         )
+       GROUP BY LOWER(k.session_id)
+       HAVING COUNT(DISTINCT k.agent_id) = 1`,
+    )
+    .all() as { session_id?: unknown; target_agent?: unknown }[]
+
+  const affectedAgents = new Set<string>()
+  if (misattributed.length > 0) {
+    const moveRows = db.prepare(
+      "UPDATE usage SET agent_id = ? WHERE source = 'log' AND agent_id = 'antigravity' AND LOWER(session_id) = ?",
+    )
+    for (const row of misattributed) {
+      const sessionId = typeof row.session_id === 'string' ? row.session_id : ''
+      const targetAgent = typeof row.target_agent === 'string' ? row.target_agent : ''
+      if (!sessionId || !targetAgent) continue
+      moveRows.run(targetAgent, sessionId)
+      affectedAgents.add('antigravity')
+      affectedAgents.add(targetAgent)
+    }
+  }
+
+  if (affectedAgents.size > 0) {
+    const deleteAgentBuckets = db.prepare(
+      "DELETE FROM buckets WHERE source = 'log' AND agent_id = ?",
+    )
+    const rebuildAgentBuckets = db.prepare(`
+      INSERT INTO buckets (quarter, source, agent_id, model, project, reported, rows, input,
+        output, reasoning, cache_read, cache_write, cache_write_1h, turns, images, image_bytes,
+        cost)
+      SELECT
+        CASE WHEN at >= 0 THEN CAST(at / ${QUARTER_MS} AS INTEGER)
+             ELSE CAST((at - ${QUARTER_MS - 1}) / ${QUARTER_MS} AS INTEGER) END,
+        source,
+        agent_id,
+        model,
+        COALESCE(project, ''),
+        CASE WHEN cost IS NULL THEN 0 ELSE 1 END,
+        COUNT(*),
+        SUM(input),
+        SUM(output),
+        COALESCE(SUM(reasoning), 0),
+        SUM(cache_read),
+        SUM(cache_write),
+        SUM(cache_write_1h),
+        SUM(turn),
+        SUM(images),
+        SUM(image_bytes),
+        COALESCE(SUM(cost), 0)
+      FROM usage
+      WHERE source = 'log' AND agent_id = ?
+      GROUP BY
+        CASE WHEN at >= 0 THEN CAST(at / ${QUARTER_MS} AS INTEGER)
+             ELSE CAST((at - ${QUARTER_MS - 1}) / ${QUARTER_MS} AS INTEGER) END,
+        source,
+        agent_id,
+        model,
+        COALESCE(project, ''),
+        CASE WHEN cost IS NULL THEN 0 ELSE 1 END
+    `)
+    for (const agentId of affectedAgents) {
+      deleteAgentBuckets.run(agentId)
+      rebuildAgentBuckets.run(agentId)
+    }
+  }
+
+  db.exec("DELETE FROM cursors WHERE agent_id = 'antigravity' OR agent_id LIKE 'antigravity~%'")
+}
+
+/**
+ * Huli: Kettu's version 7 to 8 is Kite's 7 to 8. Only a Kettu file of version 7 holds the gateway;
+ * the rebuilt tables keep Kite's image columns, which `addImageColumns` added before.
+ * Version 7 (shipped briefly in v0.1.57) added gateway_requests, extra columns on usage
+ * (provider, response_id, matched_gateway), and provider in buckets' primary key.
+ * Version 8 drops gateway tables/rows and restores the clean schema while preserving all
+ * kettu/log rows and rebuilding buckets (including rows previously deduped against gateway).
+ */
+function upgradeToV8(db: DatabaseSync): void {
+  const hasTable = (name: string): boolean =>
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name) !==
+    undefined
+  const hasColumn = (table: string, column: string): boolean =>
+    db
+      .prepare(`PRAGMA table_info(${table})`)
+      .all()
+      .some((info) => info.name === column)
+
+  const needsGatewayCleanup =
+    hasTable('gateway_requests') ||
+    hasColumn('usage', 'provider') ||
+    hasColumn('usage', 'response_id') ||
+    hasColumn('usage', 'matched_gateway') ||
+    hasColumn('buckets', 'provider')
+
+  if (!needsGatewayCleanup) return
+
+  db.exec(`
+    DROP TABLE IF EXISTS gateway_requests;
+    DELETE FROM cursors WHERE agent_id = 'gateway' OR id LIKE 'gateway:%';
+    CREATE TABLE usage_v8 (
+      key         TEXT PRIMARY KEY,
+      source      TEXT NOT NULL,
+      agent_id    TEXT NOT NULL,
+      session_id  TEXT,
+      project     TEXT,
+      model       TEXT NOT NULL,
+      at          INTEGER NOT NULL,
+      input       INTEGER NOT NULL,
+      output      INTEGER NOT NULL,
+      reasoning   INTEGER,
+      cache_read  INTEGER NOT NULL,
+      cache_write INTEGER NOT NULL,
+      cache_write_1h INTEGER NOT NULL,
+      turn        INTEGER NOT NULL,
+      images      INTEGER NOT NULL DEFAULT 0,
+      image_bytes INTEGER NOT NULL DEFAULT 0,
+      cost        REAL
+    ) STRICT, WITHOUT ROWID;
+    INSERT INTO usage_v8 (key, source, agent_id, session_id, project, model, at, input, output,
+      reasoning, cache_read, cache_write, cache_write_1h, turn, images, image_bytes, cost)
+    SELECT key, source, agent_id, session_id, project, model, at, input, output,
+      reasoning, cache_read, cache_write, cache_write_1h, turn, images, image_bytes, cost
+    FROM usage
+    WHERE source IN ('kettu', 'log');
+    DROP TABLE usage;
+    ALTER TABLE usage_v8 RENAME TO usage;
+    CREATE INDEX usage_by_agent ON usage (source, agent_id);
+    CREATE TABLE buckets_v8 (
+      quarter     INTEGER NOT NULL,
+      source      TEXT NOT NULL,
+      agent_id    TEXT NOT NULL,
+      model       TEXT NOT NULL,
+      project     TEXT NOT NULL,
+      reported    INTEGER NOT NULL DEFAULT 0,
+      rows        INTEGER NOT NULL,
+      input       INTEGER NOT NULL,
+      output      INTEGER NOT NULL,
+      reasoning   INTEGER NOT NULL,
+      cache_read  INTEGER NOT NULL,
+      cache_write INTEGER NOT NULL,
+      cache_write_1h INTEGER NOT NULL,
+      turns       INTEGER NOT NULL,
+      images      INTEGER NOT NULL DEFAULT 0,
+      image_bytes INTEGER NOT NULL DEFAULT 0,
+      cost        REAL NOT NULL DEFAULT 0,
+      PRIMARY KEY (quarter, source, agent_id, model, project, reported)
+    ) STRICT, WITHOUT ROWID;
+    INSERT INTO buckets_v8 (quarter, source, agent_id, model, project, reported, rows, input,
+      output, reasoning, cache_read, cache_write, cache_write_1h, turns, images, image_bytes, cost)
+    SELECT
+      CASE WHEN at >= 0 THEN CAST(at / ${QUARTER_MS} AS INTEGER)
+           ELSE CAST((at - ${QUARTER_MS - 1}) / ${QUARTER_MS} AS INTEGER) END,
+      source,
+      agent_id,
+      model,
+      COALESCE(project, ''),
+      CASE WHEN cost IS NULL THEN 0 ELSE 1 END,
+      COUNT(*),
+      SUM(input),
+      SUM(output),
+      COALESCE(SUM(reasoning), 0),
+      SUM(cache_read),
+      SUM(cache_write),
+      SUM(cache_write_1h),
+      SUM(turn),
+      SUM(images),
+      SUM(image_bytes),
+      COALESCE(SUM(cost), 0)
+    FROM usage
+    GROUP BY
+      CASE WHEN at >= 0 THEN CAST(at / ${QUARTER_MS} AS INTEGER)
+           ELSE CAST((at - ${QUARTER_MS - 1}) / ${QUARTER_MS} AS INTEGER) END,
+      source,
+      agent_id,
+      model,
+      COALESCE(project, ''),
+      CASE WHEN cost IS NULL THEN 0 ELSE 1 END;
+    DROP TABLE buckets;
+    ALTER TABLE buckets_v8 RENAME TO buckets;
+  `)
+}
+
 /** The price list the queries join, in a temporary table of this connection. */
 function fillPrices(db: DatabaseSync): void {
   db.exec(`CREATE TEMP TABLE IF NOT EXISTS prices (
@@ -467,9 +668,9 @@ function prepareAll(db: DatabaseSync) {
         reasoning, cache_read, cache_write, cache_write_1h, turn, images, image_bytes, cost)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`),
     updateRow: sql(`
-      UPDATE usage SET session_id = ?, project = ?, model = ?, at = ?, input = ?, output = ?,
-        reasoning = ?, cache_read = ?, cache_write = ?, cache_write_1h = ?, turn = ?, images = ?,
-        image_bytes = ?, cost = ?
+      UPDATE usage SET agent_id = ?, session_id = ?, project = ?, model = ?, at = ?, input = ?,
+        output = ?, reasoning = ?, cache_read = ?, cache_write = ?, cache_write_1h = ?, turn = ?,
+        images = ?, image_bytes = ?, cost = ?
       WHERE key = ?`),
     addBucket: sql(`
       INSERT INTO buckets (quarter, source, agent_id, model, project, reported, rows, input, output,
@@ -587,8 +788,11 @@ function prepareAll(db: DatabaseSync) {
         AND substr(u.key, length(u.key) - length(u.model)) = ':' || u.model
         AND substr(u.key, length(?) + 1, length(u.key) - length(?) - length(u.model) - 1) = t.value`),
     deleteRows: sql('DELETE FROM usage WHERE source = ? AND agent_id = ?'),
+    deleteRowsLike: sql('DELETE FROM usage WHERE source = ? AND agent_id LIKE ?'),
     deleteBuckets: sql('DELETE FROM buckets WHERE source = ? AND agent_id = ?'),
+    deleteBucketsLike: sql('DELETE FROM buckets WHERE source = ? AND agent_id LIKE ?'),
     deleteCursors: sql('DELETE FROM cursors WHERE agent_id = ?'),
+    deleteCursorsLike: sql('DELETE FROM cursors WHERE agent_id LIKE ?'),
     deleteSourceRows: sql('DELETE FROM usage WHERE source = ?'),
     deleteSourceBuckets: sql('DELETE FROM buckets WHERE source = ?'),
   }
@@ -645,6 +849,9 @@ export class UsageDb {
         if (this.status === 'ok') this.status = 'created'
       } else if (version < SCHEMA_VERSION) {
         this.upgrade(db, version)
+      } else {
+        // Huli: a Kettu file of version 8 has no image columns; they are added where missing.
+        addImageColumns(db)
       }
       db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = NORMAL;')
       // The ranking of sessions reads rows by time; an index older apps simply keep up too.
@@ -673,12 +880,16 @@ export class UsageDb {
       if (from === 1) db.exec(UPGRADE_1)
       if (from <= 2) db.exec(UPGRADE_2)
       // Huli: Kite's version 4 is the image columns, so Kettu's version 3 to 4 (the reported cost)
-      // is Kite's 4 to 5 and its 4 to 5 (Antigravity's placeholder models) Kite's 5 to 6. The
-      // image columns go first, as the rebuilt buckets keep them; each adds only what is missing,
-      // so a Kettu file of version 4 or 5 (cost, no images) upgrades too.
-      if (from <= 5) addImageColumns(db)
+      // is Kite's 4 to 5, its 4 to 5 (Antigravity's placeholder models) Kite's 5 to 6, its 5 to 6
+      // (Antigravity's accounts) Kite's 6 to 7 and its 7 to 8 (the gateway's removal) Kite's 7
+      // to 8. The image columns go first, as the rebuilt buckets keep them; each step adds or
+      // rebuilds only what is missing or there, so a Kettu file of version 4 to 7 upgrades too,
+      // the steps it already ran finding nothing left to do.
+      if (from <= 7) addImageColumns(db)
       if (from <= 4 && !hasColumn('usage', 'cost')) db.exec(UPGRADE_4)
       if (from <= 5) upgradeToV5(db)
+      if (from <= 6) upgradeToV6(db)
+      if (from <= 7) upgradeToV8(db)
       db.exec(`PRAGMA user_version = ${SCHEMA_VERSION}`)
     })
   }
@@ -786,8 +997,12 @@ export class UsageDb {
           }
           const previous = fromRow(stored)
           const nextRow = { ...row, cost }
-          if (!keepsNewer(previous, nextRow)) continue
+          const nextAgentId =
+            previous.source === 'log' && nextRow.source === 'log' ? row.agentId : previous.agentId
+          const agentChanged = nextAgentId !== previous.agentId
+          if (!agentChanged && !keepsNewer(previous, nextRow)) continue
           sql.updateRow.run(
+            nextAgentId,
             row.sessionId,
             row.project,
             row.model,
@@ -805,7 +1020,7 @@ export class UsageDb {
             row.key,
           )
           this.bucket(sql, previous, -1)
-          this.bucket(sql, { ...nextRow, source: previous.source, agentId: previous.agentId }, 1)
+          this.bucket(sql, { ...nextRow, source: previous.source, agentId: nextAgentId }, 1)
           changed++
         }
         if (cursor) {
@@ -1095,6 +1310,13 @@ export class UsageDb {
         sql.deleteRows.run('log', agentId)
         sql.deleteBuckets.run('log', agentId)
         sql.deleteCursors.run(agentId)
+        // 主 reader（如 antigravity）一并清理其附加账号（antigravity~*）的日志与游标。
+        if (!agentId.includes('~')) {
+          const prefix = `${agentId}~%`
+          sql.deleteRowsLike.run('log', prefix)
+          sql.deleteBucketsLike.run('log', prefix)
+          sql.deleteCursorsLike.run(prefix)
+        }
       })
     }, undefined)
   }

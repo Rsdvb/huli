@@ -50,14 +50,14 @@ import { HAN } from '@renderer/lib/han'
 import { cn } from '@renderer/lib/utils'
 import { markdownHeight } from '@renderer/features/session/thread-items'
 import { Blockquote } from './alert'
-import { splitIntoChunks } from './chunks'
+import { parseMarkdownBlocks, splitIntoChunks } from './chunks'
 import { codeThemeInput, useCodeThemes, type CodeThemes } from './code-themes'
 import { localImageTarget, parseImageDimension, pictureRun, spacedImages } from './local-images'
 import { ArtifactLink } from './artifact-link'
 import { INCOMPLETE_LINK, localTarget, unopenedTarget } from './local-links'
 import { bareReferenceNumber } from './github-refs'
 import { rehypePlugins } from './rehype'
-import { cjkPlugin, remarkPlugins } from './remark'
+import { cjkPlugin, remarkDocumentPlugins, remarkPlugins } from './remark'
 import { BlockCode } from './code-frame'
 import { MarkdownTable } from './markdown-table'
 import {
@@ -527,7 +527,7 @@ function useLastBlockMark(root: RefObject<HTMLElement | null>, live: boolean): v
   })
 }
 
-type ChunkOptions = Pick<MarkdownProps, 'components' | 'remarkPlugins'>
+type ChunkOptions = Pick<MarkdownProps, 'components' | 'remarkPlugins' | 'hardBreaks'>
 
 /** The chunk at `index`, rendered or holding its place. */
 function chunkElement(
@@ -536,7 +536,7 @@ function chunkElement(
   rendered: boolean,
   view: View,
   live: boolean,
-  { components, remarkPlugins }: ChunkOptions,
+  { components, remarkPlugins, hardBreaks }: ChunkOptions,
 ): ReactElement {
   // By position: when the tail settles, the chunk in its place keeps its rendered blocks.
   return rendered ? (
@@ -546,6 +546,7 @@ function chunkElement(
       live={live}
       components={components}
       remarkPlugins={remarkPlugins}
+      hardBreaks={hardBreaks}
     />
   ) : (
     <ChunkPlaceholder key={index} markdown={markdown} slot={slotOf(view, index, markdown.length)} />
@@ -569,6 +570,7 @@ function MarkdownImpl({
   className,
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
+  hardBreaks = true,
 }: MarkdownProps) {
   // Finishing re-renders every code block and table to enable their controls; deferring it lets
   // React split that work across frames instead of blocking one.
@@ -589,8 +591,12 @@ function MarkdownImpl({
   }, [key, split, count])
   const [named] = useState(() => new NamedMedia())
   const options = useMemo(
-    () => ({ components: customComponents, remarkPlugins: customRemarkPlugins }),
-    [customComponents, customRemarkPlugins],
+    () => ({
+      components: customComponents,
+      remarkPlugins: customRemarkPlugins,
+      hardBreaks,
+    }),
+    [customComponents, customRemarkPlugins, hardBreaks],
   )
   const settledElements = useMemo(
     () =>
@@ -629,7 +635,8 @@ const Chunk = memo(function Chunk({
   live,
   components: customComponents,
   remarkPlugins: customRemarkPlugins,
-}: Pick<MarkdownProps, 'components' | 'remarkPlugins'> & {
+  hardBreaks = true,
+}: Pick<MarkdownProps, 'components' | 'remarkPlugins' | 'hardBreaks'> & {
   markdown: string
   live: boolean
 }) {
@@ -637,9 +644,11 @@ const Chunk = memo(function Chunk({
     () => (customComponents ? { ...components, ...customComponents } : components),
     [customComponents],
   )
+  const baseRemarkPlugins = hardBreaks ? remarkPlugins : remarkDocumentPlugins
   const mergedRemarkPlugins = useMemo(
-    () => (customRemarkPlugins ? [...remarkPlugins, ...customRemarkPlugins] : remarkPlugins),
-    [customRemarkPlugins],
+    () =>
+      customRemarkPlugins ? [...baseRemarkPlugins, ...customRemarkPlugins] : baseRemarkPlugins,
+    [baseRemarkPlugins, customRemarkPlugins],
   )
   const source = useMemo(() => spacedImages(markdown), [markdown])
   const themes = useCodeThemes()
@@ -651,6 +660,7 @@ const Chunk = memo(function Chunk({
         className="markdown-chunk"
         mode="streaming"
         parseIncompleteMarkdown={live}
+        parseMarkdownIntoBlocksFn={parseMarkdownBlocks}
         remend={repair}
         isAnimating={live}
         animated={false}
