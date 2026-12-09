@@ -760,6 +760,7 @@ export function startRemoteHost(
       featuresOff,
       openTerminalPort: (device) => deps.openTerminalPort(device),
       openDevicePort: (device) => deps.openDevicePort?.(device) ?? Promise.resolve(null),
+      guestSessionOf: (sessionId) => guestSessions.get(sessionId) ?? null,
       admin,
       changed,
       log,
