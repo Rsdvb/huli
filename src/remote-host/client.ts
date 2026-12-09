@@ -195,6 +195,13 @@ import {
 const WELCOME_TIMEOUT_MS = 15_000
 /** How long a pairing waits in all while a route of the link is still trying. */
 const PAIR_GRACE_MS = 30_000
+/** The failures of a pairing link whose routes say why. */
+const ROUTE_FAILURES_SAID: ReadonlySet<string> = new Set([
+  'unreachable',
+  'void',
+  'signed_out',
+  'wrong_account',
+])
 /** How long 连接诊断's test waits for every route. */
 const TEST_ROUTES_MS = 15_000
 
@@ -2644,7 +2651,8 @@ class Pairing {
     this.done = true
     this.session?.close()
     this.client.ended(this)
-    const routes = [...this.routes.values()]
+    // The routes tell why nothing answered; a host's own answer, as a device limit, needs none.
+    const routes = ROUTE_FAILURES_SAID.has(reason) ? [...this.routes.values()] : []
     this.say({
       state: 'failed',
       reason,

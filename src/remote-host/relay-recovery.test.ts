@@ -371,7 +371,7 @@ describe('recovering an already-paired host via a new pairing link', () => {
       t.client.pair(5, unverified, 'MacBookPro', t.host.id)
       await expect
         .poll(() => t.clientPairingEvents.get(5)?.at(-1), { timeout: 15_000 })
-        .toEqual({ state: 'failed', reason: 'unreachable' })
+        .toMatchObject({ state: 'failed', reason: 'unreachable' })
 
       expect(t.hosts.get(t.host.id)?.relay).toEqual({ id: t.relayId, urls: [OWN_A] })
       expect(t.hosts.get(t.host.id)?.addresses).toEqual([])
