@@ -32,7 +32,13 @@ import { makeServer, type ServerParts } from '../src/server'
 import type { Account } from '../src/store'
 import { makeMember, makeOwner } from './accounts'
 
-const INFO = { kind: 'desktop', name: 'Test PC', os: 'win32', arch: 'x64', version: '0.1.0' }
+const INFO = {
+  kind: 'desktop' as const,
+  name: 'Test PC',
+  os: 'win32',
+  arch: 'x64',
+  version: '0.1.0',
+}
 
 interface Cloud {
   parts: ServerParts

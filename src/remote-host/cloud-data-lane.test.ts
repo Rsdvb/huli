@@ -39,7 +39,7 @@ import { PairingCodes } from './pairing'
 import { RemoteServer } from './server'
 import { UserForwardsService } from './user-forwards'
 
-const INFO = { kind: 'desktop', name: 'PC', os: 'win32', arch: 'x64', version: '0.1.0' }
+const INFO = { kind: 'desktop' as const, name: 'PC', os: 'win32', arch: 'x64', version: '0.1.0' }
 
 let parts: ServerParts
 let base: string
