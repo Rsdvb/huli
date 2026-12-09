@@ -3,6 +3,7 @@
 // over or taken by the direct listener; in the desktop app it also connects to other hosts as a
 // device. index.ts runs it in Electron's utility process, node-main.ts under Node.js.
 
+import type { HostRouteReport } from '@shared/remote/route-diag'
 import os from 'node:os'
 import path from 'node:path'
 import type { DaemonDelegationMode } from '@shared/account-api'
@@ -2074,6 +2075,26 @@ export function startRemoteHost(
         const started = withRunning(async () =>
           answer(client ? await client.forward(hostId, sessionId, forward, reserved) : null),
         )
+        if (!started) answer(null)
+        break
+      }
+      case 'remote-host:host-routes': {
+        const { requestId, hostId, test } = message
+        if (!Number.isSafeInteger(requestId)) break
+        const answer = (report: HostRouteReport | null): void =>
+          send({ type: 'remote-host:host-routes-report', requestId, report })
+        if (typeof hostId !== 'string') {
+          answer(null)
+          break
+        }
+        const started = withRunning(async () => {
+          if (!client) return answer(null)
+          if (test === 'all') return answer(await client.testRoutes(hostId))
+          if (test === 'direct' || test === 'relay') {
+            return answer(await client.testRoutes(hostId, test))
+          }
+          answer(client.routeReport(hostId))
+        })
         if (!started) answer(null)
         break
       }

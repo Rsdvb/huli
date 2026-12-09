@@ -1,4 +1,5 @@
 import type { AccountStatus } from './account'
+import type { HostRouteReport } from './remote/route-diag'
 import type { ComputerGuestsResult } from './computer-guests'
 import type { CaptureImage, CaptureRegion, CaptureShot } from './capture'
 import type { MiniTarget } from './mini-window'
@@ -759,6 +760,12 @@ export interface IpcInvokeContract {
   'hosts:retry': { args: []; result: void }
   // Measures latency to all official relay regions and known hosts' own relays on demand.
   'hosts:measure-relays': { args: []; result: void }
+  // Huli: 连接诊断 for a known host: its routes and each one's last try, after testing all of
+  // them, or only the direct or relay ones, now with `test`; null when it is not known.
+  'hosts:routes': {
+    args: [id: string, test: 'all' | 'direct' | 'relay' | null]
+    result: HostRouteReport | null
+  }
   // A host added over SSH, from its page, over SSH: installs this computer's version there,
   // moves it to another address of the same machine, tries it now, or uninstalls Kettu there and
   // forgets it here.
@@ -1465,6 +1472,8 @@ export interface KettuApi {
     retry(): Promise<void>
     /** Measures latency to all official relay regions and known hosts' own relays. */
     measureRelays(): Promise<void>
+    /** Huli: 连接诊断 for a host, after testing its routes now with `test`. */
+    routes(id: string, test?: 'all' | 'direct' | 'relay'): Promise<HostRouteReport | null>
     /** Installs this computer's version on a host added over SSH, then connects to it again. */
     updateSsh(id: string): Promise<SshManageResult>
     /** Reaches a host added over SSH at another address, once it reaches the same daemon there. */

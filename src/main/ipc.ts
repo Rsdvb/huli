@@ -1461,6 +1461,12 @@ export function registerIpcHandlers({
   )
   handle('hosts:retry', 0, () => remoteHost.resume())
   handle('hosts:measure-relays', 0, () => remoteHost.measureClientRelays())
+  handle('hosts:routes', 2, (_, id, test) => {
+    if (test !== null && test !== 'all' && test !== 'direct' && test !== 'relay') {
+      throw new Error('"hosts:routes" takes all, direct, relay or null')
+    }
+    return remoteHost.hostRoutes(hostIdArg(id), test ?? undefined)
+  })
   const manageSsh = (id: unknown, action: SshManageAction): Promise<SshManageResult> =>
     remoteHost.manageSshHost(hostIdArg(id), action)
   handle('hosts:update-ssh', 1, (_, id) => manageSsh(id, { kind: 'update' }))

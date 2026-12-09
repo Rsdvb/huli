@@ -5,6 +5,14 @@
 import { HandshakeDropped, type DeviceChannel } from '@shared/remote/device-channel'
 import type { RelayProblem } from '@shared/remote/hosts'
 import type { DirectAddress } from '@shared/remote/protocol'
+import {
+  directRouteTry,
+  classifyNetError,
+  relayLabel,
+  relayProblemFailure,
+  type RouteFailure,
+  type RouteTry,
+} from '@shared/remote/route-diag'
 import type { Transport } from '@shared/remote/transport'
 
 /** Opens a connection to an address; rejects when it cannot, or once `signal` aborts. */
@@ -47,7 +55,19 @@ export interface DialOptions {
   /** The first message on the winning connection alone; none when absent. */
   hello?: unknown
   timeoutMs: number
+  /**
+   * Past `timeoutMs`, waits up to this long in all while a route is still trying, rather than
+   * giving up on a relay or an address that is slow but may yet answer.
+   */
+  graceMs?: number
+  /** Each route as it starts, succeeds or fails, for a live list and the diagnostics. */
+  onRoute?: (route: RouteTry) => void
   signal?: AbortSignal
+}
+
+/** Why a route's handshake failed: the host ended it, or what answered is not the host. */
+function handshakeFailure(error: unknown): RouteFailure {
+  return error instanceof HandshakeDropped ? 'handshake' : 'not_host'
 }
 
 /**
@@ -56,15 +76,26 @@ export interface DialOptions {
  * host's, while the host may still answer at another.
  */
 export function dial(options: DialOptions): Promise<DialResult> {
-  const { addresses, connect, relay, start, hello, timeoutMs, signal } = options
+  const { addresses, connect, relay, start, hello, timeoutMs, graceMs, onRoute, signal } = options
   return new Promise((resolve) => {
     const connecting = new AbortController()
     const waiting = new Set<Transport>()
+    const startedAt = Date.now()
+    const routes = new Map<string, RouteTry>()
     let unsettled = addresses.length + (relay ? 1 : 0)
     let dropped = false
     let problem: RelayProblem | undefined
     let done = false
 
+    const report = (route: RouteTry): void => {
+      routes.set(route.key, route)
+      onRoute?.(route)
+    }
+    const settle = (key: string, outcome: Partial<RouteTry>): void => {
+      const route = routes.get(key)
+      if (!route || route.state !== 'trying') return
+      report({ ...route, ...outcome, ms: Date.now() - startedAt })
+    }
     const finish = (result: DialResult): void => {
       if (done) return
       done = true
@@ -73,6 +104,12 @@ export function dial(options: DialOptions): Promise<DialResult> {
       connecting.abort(new Error('Dialing is over'))
       for (const transport of waiting) transport.close()
       waiting.clear()
+      // A route still trying when time ran out timed out; one another route beat is left unsaid.
+      if (result.kind === 'unreachable' || result.kind === 'dropped') {
+        for (const route of [...routes.values()]) {
+          if (route.state === 'trying') settle(route.key, { state: 'failed', failure: 'timeout' })
+        }
+      }
       resolve(result)
     }
     const missed = (): DialResult =>
@@ -82,18 +119,42 @@ export function dial(options: DialOptions): Promise<DialResult> {
       unsettled--
       if (!done && unsettled === 0) finish(dropped ? { kind: 'dropped' } : missed())
     }
-    const timer = setTimeout(() => finish(missed()), timeoutMs)
+    const expire = (): void => {
+      const left = (graceMs ?? 0) - (Date.now() - startedAt)
+      // Still trying somewhere: wait for it, up to the grace.
+      if (left > 0 && unsettled > 0) timer = setTimeout(() => finish(missed()), left)
+      else finish(missed())
+    }
+    let timer = setTimeout(expire, timeoutMs)
 
-    const attempt = async (open: () => Promise<{ transport: Transport; via: Via }>) => {
+    const attempt = async (
+      key: string,
+      open: () => Promise<{ transport: Transport; via: Via }>,
+    ) => {
       let transport: Transport
       let via: Via
       try {
         ;({ transport, via } = await open())
       } catch (error) {
-        if (error instanceof RelayMissed) problem = error.problem
+        if (error instanceof RelayMissed) {
+          problem = error.problem
+          settle(key, { state: 'failed', failure: relayProblemFailure(error.problem) })
+        } else if (!done) {
+          settle(key, { state: 'failed', failure: classifyNetError(error) })
+        }
         return settled()
       }
       if (done) return transport.close()
+      if ('relay' in via) {
+        const route = routes.get(key)
+        if (route) {
+          routes.set(key, {
+            ...route,
+            label: relayLabel(via.relay),
+            ...(via.own ? { own: true as const } : {}),
+          })
+        }
+      }
       waiting.add(transport)
       try {
         const { opened } = await start(transport)
@@ -102,12 +163,14 @@ export function dial(options: DialOptions): Promise<DialResult> {
         if (done) return channel.close()
         // A failed send ends the connection, which its taker then hears.
         if (hello !== undefined) channel.send(hello).catch(() => channel.close())
+        settle(key, { state: 'ok' })
         finish({ kind: 'open', channel, via })
       } catch (error) {
         waiting.delete(transport)
         transport.close()
         // Anything else, as an answer that does not decrypt, is a route that is not the host.
         if (error instanceof HandshakeDropped) dropped = true
+        if (!done) settle(key, { state: 'failed', failure: handshakeFailure(error) })
         settled()
       }
     }
@@ -116,13 +179,20 @@ export function dial(options: DialOptions): Promise<DialResult> {
     signal?.addEventListener('abort', abort, { once: true })
     if (unsettled === 0) return finish({ kind: 'unreachable' })
     for (const address of addresses) {
-      void attempt(async () => ({
+      const route = directRouteTry(address)
+      if (routes.has(route.key)) {
+        unsettled--
+        continue
+      }
+      report(route)
+      void attempt(route.key, async () => ({
         transport: await connect(address, connecting.signal),
         via: { address },
       }))
     }
     if (relay) {
-      void attempt(async () => {
+      report({ key: 'relay', kind: 'relay', label: '', state: 'trying' })
+      void attempt('relay', async () => {
         const joined = await relay(connecting.signal)
         return {
           transport: joined.transport,
@@ -130,6 +200,7 @@ export function dial(options: DialOptions): Promise<DialResult> {
         }
       })
     }
+    if (unsettled === 0) finish({ kind: 'unreachable' })
   })
 }
 
@@ -144,6 +215,10 @@ export interface Probed {
   key: string
   via: Via | null
   channel: DeviceChannel | null
+  /** Why it failed, when it did. */
+  failure?: RouteFailure
+  /** How long it took to open or fail. */
+  ms?: number
 }
 
 /**
@@ -159,6 +234,9 @@ export function probe(
   return new Promise((resolve) => {
     const aborting = new AbortController()
     const results = new Map<Candidate, { via: Via; channel: DeviceChannel } | null>()
+    const failures = new Map<Candidate, RouteFailure>()
+    const times = new Map<Candidate, number>()
+    const startedAt = Date.now()
     const waiting = new Set<Transport>()
     let done = false
     const finish = (): void => {
@@ -170,15 +248,29 @@ export function probe(
       resolve(
         candidates.map((candidate) => {
           const opened = results.get(candidate)
+          const ms = times.get(candidate)
+          const timing = ms !== undefined ? { ms } : {}
           return opened
-            ? { key: candidate.key, ...opened }
-            : { key: candidate.key, via: null, channel: null }
+            ? { key: candidate.key, ...opened, ...timing }
+            : {
+                key: candidate.key,
+                via: null,
+                channel: null,
+                failure: failures.get(candidate) ?? 'timeout',
+                ...timing,
+              }
         }),
       )
     }
-    const settle = (candidate: Candidate, opened: { via: Via; channel: DeviceChannel } | null) => {
+    const settle = (
+      candidate: Candidate,
+      opened: { via: Via; channel: DeviceChannel } | null,
+      failure?: RouteFailure,
+    ) => {
       if (done) return void opened?.channel.close()
       results.set(candidate, opened)
+      times.set(candidate, Date.now() - startedAt)
+      if (failure) failures.set(candidate, failure)
       if (results.size === candidates.length) finish()
     }
     const timer = setTimeout(finish, timeoutMs)
@@ -189,8 +281,14 @@ export function probe(
         let via: Via
         try {
           ;({ transport, via } = await candidate.open(aborting.signal))
-        } catch {
-          return settle(candidate, null)
+        } catch (error) {
+          return settle(
+            candidate,
+            null,
+            error instanceof RelayMissed
+              ? relayProblemFailure(error.problem)
+              : classifyNetError(error),
+          )
         }
         if (done) return transport.close()
         waiting.add(transport)
@@ -198,10 +296,10 @@ export function probe(
           const channel = await (await start(transport)).opened
           waiting.delete(transport)
           settle(candidate, { via, channel })
-        } catch {
+        } catch (error) {
           waiting.delete(transport)
           transport.close()
-          settle(candidate, null)
+          settle(candidate, null, handshakeFailure(error))
         }
       })()
     }

@@ -3,6 +3,7 @@
 // agent host, takes each other host's session on a port of its own, and relays a pairing's
 // progress to whoever opened Add device or Add host.
 
+import { parseHostRouteReport, type HostRouteReport } from '@shared/remote/route-diag'
 import { hostname } from 'node:os'
 import { join } from 'node:path'
 import { BrowserWindow, MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
@@ -87,6 +88,8 @@ const MAX_HOSTS = 100
 const MAX_ACTIVITY = 500
 /** How long a request to the remote host may take before it answers with nothing. */
 const REQUEST_TIMEOUT_MS = 10_000
+// Testing every route of a host waits up to 15 s for the slowest.
+const TEST_ROUTES_TIMEOUT_MS = 20_000
 /** How long an action on a host added over SSH may take: two logins and an install's download. */
 const MANAGE_SSH_TIMEOUT_MS = 13 * 60_000
 
@@ -1107,6 +1110,29 @@ export class RemoteHost {
     return isUploadRoute(answer.route) ? answer.route : null
   }
 
+  /**
+   * Huli: 连接诊断 for a known host: its routes and each one's last try, after testing them now
+   * with `test`; null when the host is not known or not reached by this process.
+   */
+  async hostRoutes(
+    hostId: string,
+    test?: 'all' | 'direct' | 'relay',
+  ): Promise<HostRouteReport | null> {
+    if (!this.hostList?.some((entry) => entry.id === hostId)) return null
+    const answer = await this.request(
+      (requestId) => ({
+        type: 'remote-host:host-routes',
+        requestId,
+        hostId,
+        ...(test ? { test } : {}),
+      }),
+      test ? TEST_ROUTES_TIMEOUT_MS : REQUEST_TIMEOUT_MS,
+    )
+    if (answer?.type !== 'remote-host:host-routes-report') return null
+    const report = parseHostRouteReport(answer.report)
+    return report?.hostId === hostId ? report : null
+  }
+
   /** Huli: the user stopped one forward. */
   stopForward(hostId: string, sessionId: string, forward: BrowserForward): void {
     this.host?.post({ type: 'remote-host:forward-stop', hostId, sessionId, forward })
@@ -1780,6 +1806,7 @@ export class RemoteHost {
       case 'remote-host:stop-serving':
       case 'remote-host:forwarding':
       case 'remote-host:upload-routed':
+      case 'remote-host:host-routes-report':
       case 'remote-host:ssh-managed':
       case 'remote-host:discovered':
       case 'remote-host:sync-handoff-result':

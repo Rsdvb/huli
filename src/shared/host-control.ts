@@ -2,6 +2,7 @@ import type { McpInstallEntry } from './mcp-discovery'
 // Messages between main and the hosts: over `utilityProcess` messaging in the desktop app, or the
 // IPC of `child_process.fork` when a host runs under Node.js.
 
+import type { HostRouteReport } from './remote/route-diag'
 import type { DeviceCall, DeviceCallAnswer } from './device-agent'
 import type { RuntimeAnswer } from './artifact-capabilities'
 import type { ArtifactImportResult } from './artifacts'
@@ -1162,6 +1163,14 @@ export type MainToRemoteHost =
   // Before a large upload to a host: its session leaves the relay for a direct address that
   // answers within a few seconds; answered by remote-host:upload-routed under the same id.
   | { type: 'remote-host:upload-route'; requestId: number; hostId: string }
+  // Huli: a known host's routes and each one's last try, after testing them now with `test`
+  // (all, or only the direct or relay ones); answered by remote-host:host-routes-report.
+  | {
+      type: 'remote-host:host-routes'
+      requestId: number
+      hostId: string
+      test?: 'all' | 'direct' | 'relay'
+    }
   // Huli: the user stopped one forward.
   | { type: 'remote-host:forward-stop'; hostId: string; sessionId: string; forward: BrowserForward }
   // The computer goes to sleep: devices' connections and those to other hosts close now, and no
@@ -1415,6 +1424,7 @@ export type RemoteHostToMain =
   | { type: 'remote-host:forwarding'; requestId: number; port: number | null }
   // The route the upload goes over then, null when the host is not connected.
   | { type: 'remote-host:upload-routed'; requestId: number; route: UploadRoute | null }
+  | { type: 'remote-host:host-routes-report'; requestId: number; report: HostRouteReport | null }
   | { type: 'remote-host:ssh-managed'; requestId: number; result: SshManageResult }
   // A call an owner's device makes of the host beyond its sessions; answered by
   // remote-host:admin-result.
