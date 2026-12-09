@@ -2170,6 +2170,34 @@ thread 64.1 and 104.7 MB, 723 KB lean; read again with nothing new, 9.8 KB; five
 sub-agents' rows on the phone 33.5 MB, 461 bytes with `sessions.stats`; the Mac's reconnect with
 four watched sessions that did not change 32.6 MB, 39 KB.
 
+### A remote view that fell behind (远程会话画面卡住)
+
+From the owner's Mac on build .94 (12-09): a session on the Windows computer with about 340
+sub-agents kept the message just sent last on the Mac while Windows already showed the reply.
+The Windows `remote-host.log` showed why: every return to that session read each finished
+sub-agent's whole thread for its row, some 200 lean snapshots and 75 MB (`READS_KEPT` of 100
+pushed half of them out each time), so the Mac's outbox held 10-15 MB, its patches waited up to
+200 s and were dropped for a `resync`. The resync's read then joined a snapshot already in
+flight, answered before the drop, and the view stayed there until another patch came.
+
+- **Catching up** (`stores/threads.ts`): a read asked for while a snapshot is in flight (a
+  resync, a reconnect's `rewatchAll`, patches that overflowed, a batch past a gap that waited
+  behind the snapshot) follows that snapshot instead of joining it (`readAgain`, `readAfter`).
+- **Safety net**: a `session.summary` of a watched session on another computer that stays ahead
+  of its replica for 2 s (a later `updatedAt`, or an ended turn the replica has not seen) reads
+  its tail again by `known`, which costs a few bytes when the replica is current (`followSummary`;
+  one timer per session, set by a summary only).
+- **Sub-agents' numbers**: a finished sub-agent on another computer is read by `sessions.stats`, a
+  hundred in a request, which is all its rows show; an older host (`unknown_method`) is read whole
+  as before. Reads of another computer's sub-agents go two at a time (`subagent/progress.ts`).
+- **File lists by hash**: the desktop names `known` on `files.list` for a project on another
+  computer, as the phone does, so its up to 3 MB list goes again only once it changed.
+- **Checks**: `threads.test.ts` (a resync behind an older snapshot, a batch past a gap behind a
+  snapshot, the summary's net), each failing first.
+- **On an older build**: switching to another session and back does not help (the replica stays
+  watched and is not read again), nor does a Reconnect the host resumes; quitting and reopening
+  Kite on the Mac reads the session afresh.
+
 ### Keepalive behind large sends (大消息不再掉线)
 
 A connection's ping (`shared/remote/keepalive.ts`) goes on the channel after everything its side

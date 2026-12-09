@@ -243,6 +243,153 @@ describe('threads store performance and digests', () => {
     expect(reads[3]!.params).toEqual({ sessionId: 's1', from: 0, lean: true })
   })
 
+  // Huli: a Mac viewing a session on a Windows computer kept the user's message last while the
+  // reply never came: the host dropped patches for it behind tens of MB of sub-agent reads and
+  // asked for a resync, and the snapshot that answered it predated the dropped patches.
+  const reply = (id: string, markdown: string): ThreadEntry => ({
+    kind: 'agent',
+    id,
+    markdown,
+    attachments: [],
+    streaming: false,
+  })
+
+  it('reads a remote session again when a resync finds an older snapshot in flight', async () => {
+    remote.add('s1')
+    const reads: Record<string, unknown>[] = []
+    const answers: ((value: SessionSnapshot) => void)[] = []
+    hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
+      if (method === 'sessions.open') {
+        return Promise.resolve({ ...snapshot('s1', [reply('a1', 'hi')], 1), epoch: 'e' })
+      }
+      if (method === 'sessions.snapshot') {
+        reads.push(params)
+        return new Promise<SessionSnapshot>((resolve) => answers.push(resolve))
+      }
+      return Promise.resolve()
+    })
+    const { focusSession, receiveBatch, rewatchAll, useThreadsStore } = await import('./threads')
+    await focusSession('s1')
+
+    // A gap asks for a snapshot; the host answers it at seq 2, then drops the patches after it.
+    receiveBatch({
+      sessionId: 's1',
+      seq: 3,
+      patches: [{ op: 'session.update', changes: { title: 'b' } }],
+    })
+    for (const cb of rafQueue.splice(0)) cb(performance.now())
+    await vi.waitFor(() => expect(reads).toHaveLength(1))
+    // Its resync overtakes the answer, which is still on its way.
+    rewatchAll((sessionId) => sessionId === 's1')
+    await Promise.resolve()
+    answers[0]!({ ...snapshot('s1', [reply('a1', 'hi')], 2), epoch: 'e' })
+
+    // The resync's read follows the answer, naming what it holds, and gets the reply.
+    await vi.waitFor(() => expect(reads).toHaveLength(2))
+    expect(reads[1]).toMatchObject({ known: { epoch: 'e', seq: 2 } })
+    answers[1]!({
+      ...snapshot('s1', [reply('a1', 'hi'), reply('a2', 'about ten minutes')], 9),
+      epoch: 'e',
+    })
+    await vi.waitFor(() => expect(useThreadsStore.getState().replicas.s1?.seq).toBe(9))
+    expect(useThreadsStore.getState().replicas.s1?.state?.order).toEqual(['a1', 'a2'])
+  })
+
+  it('reads again when a batch past a gap waited behind a snapshot', async () => {
+    remote.add('s1')
+    let opened!: (value: SessionSnapshot) => void
+    const reads: Record<string, unknown>[] = []
+    hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
+      if (method === 'sessions.open') {
+        return new Promise<SessionSnapshot>((resolve) => (opened = resolve))
+      }
+      if (method === 'sessions.snapshot') {
+        reads.push(params)
+        return Promise.resolve({
+          ...snapshot('s1', [reply('a1', 'hi'), reply('a2', 'done')], 6),
+          epoch: 'e',
+        })
+      }
+      return Promise.resolve()
+    })
+    const { focusSession, receiveBatch, useThreadsStore } = await import('./threads')
+    const focused = focusSession('s1')
+    await vi.waitFor(() => expect(opened).toBeTypeOf('function'))
+
+    // The turn's last batch arrives while the session opens; the ones before it were lost.
+    receiveBatch({
+      sessionId: 's1',
+      seq: 6,
+      patches: [{ op: 'entry.add', entry: reply('a2', 'done') }],
+    })
+    for (const cb of rafQueue.splice(0)) cb(performance.now())
+    opened({ ...snapshot('s1', [reply('a1', 'hi')], 2), epoch: 'e' })
+    await focused
+
+    await vi.waitFor(() => expect(reads).toHaveLength(1))
+    expect(reads[0]).toMatchObject({ known: { epoch: 'e', seq: 2 } })
+    await vi.waitFor(() => expect(useThreadsStore.getState().replicas.s1?.seq).toBe(6))
+    expect(useThreadsStore.getState().replicas.s1?.state?.order).toEqual(['a1', 'a2'])
+  })
+
+  it('reads a remote replica again once a summary stays ahead of it', async () => {
+    vi.useFakeTimers()
+    try {
+      remote.add('s1')
+      const reads: Record<string, unknown>[] = []
+      hostMock.mockImplementation((method: string, params: Record<string, unknown>) => {
+        if (method === 'sessions.open') {
+          return Promise.resolve({
+            ...snapshot('s1', [reply('a1', 'hi')], 3, { status: 'running', updatedAt: 10 }),
+            epoch: 'e',
+          })
+        }
+        if (method === 'sessions.snapshot') {
+          reads.push(params)
+          return Promise.resolve({
+            ...snapshot('s1', [reply('a1', 'hi'), reply('a2', 'done')], 5, { updatedAt: 20 }),
+            epoch: 'e',
+          })
+        }
+        return Promise.resolve()
+      })
+      const { focusSession, followSummary, replicaBehind, useThreadsStore } =
+        await import('./threads')
+      await focusSession('s1')
+      const summary = (status: 'ready' | 'running', updatedAt: number) =>
+        ({ id: 's1', status, updatedAt }) as Parameters<typeof followSummary>[0]
+
+      expect(replicaBehind({ status: 'running', updatedAt: 10 }, summary('running', 10))).toBe(
+        false,
+      )
+      expect(replicaBehind({ status: 'running', updatedAt: 10 }, summary('ready', 10))).toBe(true)
+      expect(replicaBehind({ status: 'ready', updatedAt: 10 }, summary('ready', 11))).toBe(true)
+
+      // A summary the replica already matches reads nothing.
+      followSummary(summary('running', 10))
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(reads).toHaveLength(0)
+
+      // The turn ended on the host, and no patch said so: after the grace, the tail is read.
+      followSummary(summary('ready', 20))
+      followSummary(summary('ready', 20))
+      await vi.advanceTimersByTimeAsync(1000)
+      expect(reads).toHaveLength(0)
+      await vi.advanceTimersByTimeAsync(1500)
+      expect(reads).toHaveLength(1)
+      expect(reads[0]).toMatchObject({ known: { epoch: 'e', seq: 3 } })
+      await vi.waitFor(() => expect(useThreadsStore.getState().replicas.s1?.seq).toBe(5))
+      expect(useThreadsStore.getState().replicas.s1?.state?.order).toEqual(['a1', 'a2'])
+
+      // This computer's own sessions have no such net.
+      followSummary({ ...summary('ready', 99), id: 'local' })
+      await vi.advanceTimersByTimeAsync(5000)
+      expect(reads).toHaveLength(1)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
   it("reads this computer's sessions whole", async () => {
     const reads: unknown[] = []
     hostMock.mockImplementation((method: string, params: unknown) => {

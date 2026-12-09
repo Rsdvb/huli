@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useSyncExternalStore } from 'react'
 import { useShallow } from 'zustand/react/shallow'
-import type { SessionSummary } from '@shared/agent-host'
+import { MAX_STATS_SESSIONS, type SessionStats, type SessionSummary } from '@shared/agent-host'
 import { subagentRunning } from '@shared/session-groups'
 import type { StopReason, ThreadEntry, ToolEntry } from '@shared/thread'
-import { errorMessage, host } from '@renderer/lib/host'
+import { errorCode, errorMessage, host, hostAt, sessionHost } from '@renderer/lib/host'
 import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
 import { focusSession, readsLean, useThreadsStore } from '@renderer/stores/threads'
 
@@ -89,9 +89,15 @@ export function progressOf(
 interface Read {
   key: string
   digest: SubagentDigest
+  /** Huli: its numbers alone, from `sessions.stats`, with no steps. */
+  light?: true
 }
 
 const READS_KEPT = 100
+// Huli: reads of a sub-agent's numbers alone are a few bytes, so a parent with hundreds of them
+// keeps them all: past 100, the reads kept pushed each other out and every return to the parent
+// read most of them again.
+const LIGHT_READS_KEPT = 2000
 const reads = new Map<string, Read>()
 const reading = new Map<string, Promise<void>>()
 const listeners = new Set<() => void>()
@@ -106,7 +112,26 @@ function subscribeReads(listener: () => void): () => void {
 const readKey = (child: Pick<SessionSummary, 'status' | 'updatedAt'>): string =>
   `${child.status}:${child.updatedAt}`
 
-/** Reads a sub-agent's whole thread once, unless the read kept for its state is current. */
+function keep(childId: string, read: Read): void {
+  reads.delete(childId)
+  reads.set(childId, read)
+  // The oldest read goes first: a Map keeps the order of insertion.
+  let whole = 0
+  for (const kept of reads.values()) if (!kept.light) whole++
+  for (const [id, kept] of reads) {
+    if (whole <= READS_KEPT && reads.size <= LIGHT_READS_KEPT) break
+    if (kept.light && reads.size <= LIGHT_READS_KEPT) continue
+    reads.delete(id)
+    if (!kept.light) whole--
+  }
+  readsVersion++
+  for (const listener of listeners) listener()
+}
+
+/**
+ * Reads a sub-agent's whole thread once, unless the read kept for its state is current. Huli: a
+ * finished one on another computer is read by its numbers alone, which is all its rows show.
+ */
 export function readSubagent(
   child: Pick<SessionSummary, 'id' | 'status' | 'updatedAt'>,
 ): Promise<void> {
@@ -114,33 +139,124 @@ export function readSubagent(
   if (reads.get(child.id)?.key === key) return Promise.resolve()
   const pending = reading.get(child.id)
   if (pending) return pending
-  // Huli: a sub-agent on another computer comes lean, its screenshots by hash.
-  const lean = readsLean(child.id) ? { lean: true } : {}
-  const run = host('sessions.snapshot', { sessionId: child.id, from: 0, ...lean })
-    .then((snapshot) => {
-      reads.delete(child.id)
-      reads.set(child.id, {
-        key,
-        digest: digestOf(
-          snapshot.entries,
-          snapshot.older === null,
-          snapshot.session.subagent?.canCancel ?? false,
-        ),
-      })
-      // The oldest read goes first: a Map keeps the order of insertion.
-      for (const id of reads.keys()) {
-        if (reads.size <= READS_KEPT) break
-        reads.delete(id)
-      }
-      readsVersion++
-      for (const listener of listeners) listener()
-    })
-    .catch((error: unknown) => {
-      console.warn(`Could not read sub-agent ${child.id}: ${errorMessage(error)}`)
-    })
-    .finally(() => reading.delete(child.id))
+  const hostId = sessionHost(child.id)
+  const run = (
+    hostId !== null && !noStats.has(hostId)
+      ? readStats(hostId, child.id, key)
+      : readThread(child.id, key, hostId)
+  ).finally(() => reading.delete(child.id))
   reading.set(child.id, run)
   return run
+}
+
+function readThread(childId: string, key: string, hostId: string | null): Promise<void> {
+  // Huli: a sub-agent on another computer comes lean, its screenshots by hash.
+  const lean = readsLean(childId) ? { lean: true } : {}
+  const read = () =>
+    host('sessions.snapshot', { sessionId: childId, from: 0, ...lean })
+      .then((snapshot) => {
+        keep(childId, {
+          key,
+          digest: digestOf(
+            snapshot.entries,
+            snapshot.older === null,
+            snapshot.session.subagent?.canCancel ?? false,
+          ),
+        })
+      })
+      .catch((error: unknown) => {
+        console.warn(`Could not read sub-agent ${childId}: ${errorMessage(error)}`)
+      })
+  return hostId === null ? read() : inTurn(hostId, read)
+}
+
+// Huli: a parent with hundreds of finished sub-agents read every thread at once when shown, some
+// 75 MB from the Windows computer to the Mac: its patches, the reply among them, waited minutes
+// behind those reads and were dropped. Their numbers come a hundred in one request instead.
+interface StatsAsk {
+  childId: string
+  key: string
+  done: () => void
+}
+const statsAsks = new Map<string, StatsAsk[]>()
+let statsTimer: ReturnType<typeof setTimeout> | null = null
+/** Hosts from before `sessions.stats`, whose sub-agents are read whole. */
+const noStats = new Set<string>()
+
+function readStats(hostId: string, childId: string, key: string): Promise<void> {
+  return new Promise((done) => {
+    const asks = statsAsks.get(hostId) ?? []
+    asks.push({ childId, key, done })
+    statsAsks.set(hostId, asks)
+    // The rows that mount together ask in one request.
+    statsTimer ??= setTimeout(sendStats, 0)
+  })
+}
+
+function sendStats(): void {
+  statsTimer = null
+  const all = [...statsAsks]
+  statsAsks.clear()
+  for (const [hostId, asks] of all) {
+    for (let at = 0; at < asks.length; at += MAX_STATS_SESSIONS) {
+      const some = asks.slice(at, at + MAX_STATS_SESSIONS)
+      void inTurn(hostId, () =>
+        hostAt(hostId, 'sessions.stats', { sessionIds: some.map((ask) => ask.childId) }).then(
+          (stats) => {
+            for (const ask of some) {
+              const found = stats[ask.childId]
+              if (found)
+                keep(ask.childId, { key: ask.key, digest: statsDigest(found), light: true })
+              ask.done()
+            }
+          },
+          (error: unknown) => {
+            if (errorCode(error) === 'unknown_method') {
+              noStats.add(hostId)
+              for (const ask of some) {
+                void readThread(ask.childId, ask.key, hostId).finally(ask.done)
+              }
+              return
+            }
+            console.warn(`Could not read sub-agents' numbers: ${errorMessage(error)}`)
+            for (const ask of some) ask.done()
+          },
+        ),
+      )
+    }
+  }
+}
+
+function statsDigest(stats: SessionStats): SubagentDigest {
+  return {
+    steps: [],
+    tools: stats.tools,
+    durationMs: stats.durationMs,
+    stopReason: stats.stopReason,
+    canCancel: false,
+  }
+}
+
+// Huli: reads of sub-agents on another computer go two at a time, so a patch of the session in
+// view waits behind two of them at most on the way.
+const REMOTE_READS = 2
+const turns = new Map<string, { active: number; waiting: (() => void)[] }>()
+
+function inTurn<T>(hostId: string, read: () => Promise<T>): Promise<T> {
+  let line = turns.get(hostId)
+  if (!line) turns.set(hostId, (line = { active: 0, waiting: [] }))
+  const own = line
+  const go = (): Promise<T> => {
+    own.active++
+    return read().finally(() => {
+      own.active--
+      own.waiting.shift()?.()
+    })
+  }
+  if (own.active < REMOTE_READS) return go()
+  return new Promise<T>((resolve, reject) => {
+    own.waiting.push(() => void go().then(resolve, reject))
+  })
 }
 
 /** The digest of a sub-agent's thread: its replica's when one is loaded, else the read kept. */

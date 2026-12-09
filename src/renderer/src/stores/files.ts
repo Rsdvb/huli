@@ -2,7 +2,13 @@ import { create } from 'zustand'
 import type { EditorState, Text } from '@codemirror/state'
 import type { EditorView } from '@codemirror/view'
 import type { AgentId } from '@shared/agents'
-import { isDirectoryReadError, type FileContent, type FolderList } from '@shared/files'
+import {
+  isDirectoryReadError,
+  type FileContent,
+  type FileList,
+  type FilesUnchanged,
+  type FolderList,
+} from '@shared/files'
 import type { FileDiff } from '@shared/git'
 import { mediaUrlVersion, sameMediaGrant } from '@shared/media'
 import { errorCode, errorMessage, host } from '@renderer/lib/host'
@@ -55,6 +61,8 @@ export interface ProjectFiles {
   knownFolders: ReadonlySet<string>
   truncated: boolean
   error: string | null
+  /** Huli: the list's hash on another computer, which names it there to be told `unchanged`. */
+  hash?: string
 }
 
 /** 面板内请求在文件树中展开并定位的目标文件夹。 */
@@ -286,10 +294,27 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
     return running
   }
   staleLists.delete(projectPath)
-  const request = host('files.list', { projectPath })
-    .then(({ paths, folders = [], ignored = [], ignoredFolders = [], truncated }): ProjectFiles => {
+  // Huli: a list on another computer, up to 3 MB, comes again only once it changed there.
+  const held = useFilesStore.getState().byProject[projectPath]
+  const known =
+    hostOfPath(projectPath) === null
+      ? {}
+      : { known: held && !held.error ? (held.hash ?? null) : null }
+  const request = (
+    host('files.list', { projectPath, ...known }) as Promise<FileList | FilesUnchanged>
+  )
+    .then(async (answer): Promise<ProjectFiles> => {
+      let before = useFilesStore.getState().byProject[projectPath]
+      let list = answer
+      if ('unchanged' in list) {
+        if (before && !before.error) return before
+        // The list it named went meanwhile: read it whole.
+        list = (await host('files.list', { projectPath, known: null })) as FileList
+        before = useFilesStore.getState().byProject[projectPath]
+        if ('unchanged' in list) throw new Error('No file list came')
+      }
+      const { paths, folders = [], ignored = [], ignoredFolders = [], truncated, hash } = list
       // An unchanged list keeps its arrays, so nothing that indexes them works again.
-      const before = useFilesStore.getState().byProject[projectPath]
       if (
         before &&
         !before.error &&
@@ -299,7 +324,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         samePaths(before.ignored, ignored) &&
         samePaths(before.ignoredFolders, ignoredFolders)
       ) {
-        return before
+        return before.hash === hash ? before : { ...before, hash }
       }
       return {
         paths,
@@ -310,6 +335,7 @@ export function loadFiles(projectPath: string, options: { queue?: boolean } = {}
         knownFolders: collectKnownFolders(paths, folders, ignored, ignoredFolders),
         truncated,
         error: null,
+        ...(hash === undefined ? {} : { hash }),
       }
     })
     .catch((error: unknown) => {

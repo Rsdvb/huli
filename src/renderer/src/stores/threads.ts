@@ -1,4 +1,5 @@
 import { create } from 'zustand'
+import type { SessionSummary } from '@shared/agent-host'
 import {
   applyPatches,
   coalescePatches,
@@ -108,6 +109,15 @@ let backgroundTimer: ReturnType<typeof setTimeout> | null = null
 const pending = new Map<string, PatchBatch[]>() // batches that arrived before their snapshot
 const pendingOverflow = new Set<string>()
 const snapshotsInFlight = new Map<string, Promise<void>>()
+/**
+ * Huli: sessions to read again once the snapshot in flight lands, which may predate what made
+ * the replica stale: patches the host dropped, a gap behind it, or a summary ahead of it.
+ */
+const readAfter = new Set<string>()
+// Huli: a summary of another computer's session ahead of its replica waits this long for the
+// patches that say the same before the replica's tail is read again.
+const SUMMARY_GRACE_MS = 2000
+const summaryChecks = new Map<string, ReturnType<typeof setTimeout>>()
 const pagesInFlight = new Map<string, Promise<boolean>>()
 const entriesInFlight = new Map<string, Promise<void>>()
 // Entries added live, with when they arrived; they animate in once, on their first render.
@@ -199,9 +209,25 @@ function fetchSnapshot(
         error: errorMessage(error),
       })
     })
-    .finally(() => snapshotsInFlight.delete(sessionId))
+    .finally(() => {
+      snapshotsInFlight.delete(sessionId)
+      if (readAfter.delete(sessionId) && useThreadsStore.getState().replicas[sessionId]) {
+        void fetchSnapshot(sessionId, 'sessions.snapshot')
+      }
+    })
   snapshotsInFlight.set(sessionId, run)
   return run
+}
+
+/**
+ * Huli: reads the session's thread again, after the snapshot in flight when there is one, since
+ * that one may have been answered before what made the replica stale. Settles once read.
+ */
+function readAgain(sessionId: string): Promise<void> {
+  const inFlight = snapshotsInFlight.get(sessionId)
+  if (!inFlight) return fetchSnapshot(sessionId, 'sessions.snapshot')
+  readAfter.add(sessionId)
+  return inFlight.then(() => snapshotsInFlight.get(sessionId))
 }
 
 /** The first seq a batch covers: its own, or the first of those it merges. */
@@ -214,17 +240,23 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot): void {
   // Huli: the thread is as the replica holds it: it keeps its entries, pages and plan.
   if (snapshot.unchanged) {
     if (current?.state) keepReplica(sessionId, current, snapshot)
+    // The replica it named went meanwhile: the thread is read whole.
+    else if (current) readAfter.add(sessionId)
     return
   }
   let state = threadFromSnapshot(snapshot)
   let seq = snapshot.seq
-  const overflowed = pendingOverflow.delete(sessionId)
+  let stale = pendingOverflow.delete(sessionId)
   const buffered = (pending.get(sessionId) ?? []).sort((a, b) => a.seq - b.seq)
   pending.delete(sessionId)
   const partial = snapshot.older !== null
   for (const batch of buffered) {
     if (batch.seq <= seq) continue
-    if (firstSeq(batch) !== seq + 1) break
+    // Huli: what lies between was dropped on the way; the batches past it need a new snapshot.
+    if (firstSeq(batch) !== seq + 1) {
+      stale = true
+      break
+    }
     state = applyPatches(state, batch.patches, { partial })
     seq = batch.seq
   }
@@ -244,25 +276,23 @@ function receiveSnapshot(sessionId: string, snapshot: SessionSnapshot): void {
     plan: snapshot.plan,
     epoch: snapshot.epoch ?? null,
   })
-  if (overflowed) {
-    queueMicrotask(() => {
-      if (useThreadsStore.getState().replicas[sessionId]?.state) {
-        void fetchSnapshot(sessionId, 'sessions.snapshot')
-      }
-    })
-  }
+  // Read once this snapshot is done: a read asked for while it is in flight would join it.
+  if (stale) readAfter.add(sessionId)
 }
 
 /** Huli: a replica a snapshot found current, with its session's view and what came in since. */
 function keepReplica(sessionId: string, current: Replica, snapshot: SessionSnapshot): void {
   let state: ThreadState = { ...current.state!, session: snapshot.session }
   let seq = snapshot.seq
-  const overflowed = pendingOverflow.delete(sessionId)
+  let stale = pendingOverflow.delete(sessionId)
   const buffered = (pending.get(sessionId) ?? []).sort((a, b) => a.seq - b.seq)
   pending.delete(sessionId)
   for (const batch of buffered) {
     if (batch.seq <= seq) continue
-    if (firstSeq(batch) !== seq + 1) break
+    if (firstSeq(batch) !== seq + 1) {
+      stale = true
+      break
+    }
     state = applyPatches(state, batch.patches, { partial: current.older !== null })
     seq = batch.seq
   }
@@ -276,13 +306,7 @@ function keepReplica(sessionId: string, current: Replica, snapshot: SessionSnaps
     loadingOlder: false,
     epoch: snapshot.epoch ?? current.epoch,
   })
-  if (overflowed) {
-    queueMicrotask(() => {
-      if (useThreadsStore.getState().replicas[sessionId]?.state) {
-        void fetchSnapshot(sessionId, 'sessions.snapshot')
-      }
-    })
-  }
+  if (stale) readAfter.add(sessionId)
 }
 
 /**
@@ -385,16 +409,10 @@ function flush(): void {
 
   if (next) useThreadsStore.setState({ replicas: next })
   for (const sessionId of resynced) {
-    const hasState = () => Boolean(useThreadsStore.getState().replicas[sessionId]?.state)
-    const inFlight = snapshotsInFlight.get(sessionId)
-    if (inFlight) {
-      // That snapshot may predate the dropped patches.
-      void inFlight.then(() => {
-        if (hasState()) void fetchSnapshot(sessionId, 'sessions.snapshot')
-      })
-    } else if (hasState()) {
-      refetch.add(sessionId)
-    }
+    const replica = useThreadsStore.getState().replicas[sessionId]
+    // A snapshot in flight may predate the dropped patches, so the read follows it.
+    if (snapshotsInFlight.has(sessionId)) readAfter.add(sessionId)
+    else if (replica?.state) refetch.add(sessionId)
   }
   for (const sessionId of refetch) void fetchSnapshot(sessionId, 'sessions.snapshot')
 }
@@ -656,6 +674,10 @@ function clearSessionBuffers(sessionId: string): void {
   fresh.delete(sessionId)
   sending.delete(sessionId)
   resync.delete(sessionId)
+  readAfter.delete(sessionId)
+  const check = summaryChecks.get(sessionId)
+  if (check) clearTimeout(check)
+  summaryChecks.delete(sessionId)
   dropQueuedFor(sessionId)
 }
 
@@ -805,8 +827,49 @@ export function rewatchAll(only?: (sessionId: string) => boolean): void {
     if (only && !only(sessionId)) continue
     forgetOutline(sessionId)
     const watching = host('sessions.watch', { sessionId }).catch(() => {})
-    chain = chain.then(() => watching).then(() => fetchSnapshot(sessionId, 'sessions.snapshot'))
+    // Huli: a snapshot in flight may have been answered before what the host lost for this window.
+    chain = chain.then(() => watching).then(() => readAgain(sessionId))
   }
+}
+
+/**
+ * Huli: what a summary of a session on another computer says that its replica does not hold yet.
+ * The summary goes out with the patches that change the same, so `behind` holds only while those
+ * are on their way, or when they were lost on it.
+ */
+export function replicaBehind(
+  view: Pick<ThreadState['session'], 'status' | 'updatedAt'>,
+  summary: Pick<SessionSummary, 'status' | 'updatedAt'>,
+): boolean {
+  if (summary.updatedAt > view.updatedAt) return true
+  // Its turn ended, which the replica has not heard.
+  return isIdleStatus(summary.status) && !isIdleStatus(view.status)
+}
+
+/**
+ * Huli: a safety net for a watched session on another computer. A summary ahead of its replica
+ * gives the patches that say the same a moment to come, then the replica's tail is read again
+ * (by `known`, so a replica that is current costs a few bytes). One timer per session, set only
+ * by a summary, never polling.
+ */
+export function followSummary(summary: SessionSummary): void {
+  const sessionId = summary.id
+  if (sessionHost(sessionId) === null || summaryChecks.has(sessionId)) return
+  const check = (): boolean => {
+    const replica = useThreadsStore.getState().replicas[sessionId]
+    if (!replica?.state || replica.status !== 'ready') return false
+    return replicaBehind(replica.state.session, summary)
+  }
+  if (!check()) return
+  summaryChecks.set(
+    sessionId,
+    setTimeout(() => {
+      summaryChecks.delete(sessionId)
+      // A snapshot in flight or patches waiting for a frame settle it first.
+      if (snapshotsInFlight.has(sessionId) || queuedLast.has(sessionId)) return
+      if (check()) void readAgain(sessionId)
+    }, SUMMARY_GRACE_MS),
+  )
 }
 
 export function forgetSession(sessionId: string): void {

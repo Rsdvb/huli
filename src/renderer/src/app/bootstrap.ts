@@ -156,7 +156,7 @@ import {
   initThemes,
   leaveUninstalledPluginTheme,
 } from '@renderer/stores/themes'
-import { keepWatched, receiveBatch, rewatchAll } from '@renderer/stores/threads'
+import { followSummary, keepWatched, receiveBatch, rewatchAll } from '@renderer/stores/threads'
 import {
   clearHostSessionBrowserTabs,
   forgetSessionBrowserTabs,
@@ -224,6 +224,7 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
         receivePrepared(event.summary, hostId)
         return
       }
+      if (hostId !== null) followSummary(event.summary)
       enqueueSessionSummary(
         event.summary,
         (summary) => {
