@@ -3323,9 +3323,9 @@ then follows `session.summary` events. Tests: `ipc.test.ts`, `capture.test.ts`.
 ### The Plugins tab's directory (插件页的社区插件)
 
 The Plugins tab lists plugin repositories on GitHub, a section each with its trust label (官方 /
-社区) and repository, searchable together; what is installed shows its check. Since 2026-12-09 they
-come after the Kettu Marketplace's own plugins (see Kettu's public Marketplace below), whose official
-ones may also be in KettuAI/plugins: the two are listed apart, not merged.
+社区) and repository, searchable together; what is installed shows its check. Since 2026-12-09 the
+Kettu Marketplace's own plugins follow them (see Kettu's public Marketplace below), after the ones
+that install; its official ones may also be in KettuAI/plugins, and the two are listed apart.
 
 - Sources: `src/agent-host/marketplace/plugin-sources.ts`, a list the owner may edit, each checked
   to exist, be maintained and be licensed for listing. On 2026-11-26: KettuAI/plugins (MIT,

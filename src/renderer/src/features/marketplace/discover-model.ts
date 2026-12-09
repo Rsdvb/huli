@@ -688,37 +688,35 @@ export function buildKindDiscoverSections(
     const scope = { kind: 'agent-plugin' as const }
     const pages = src.communityPages[communityScopeKey(scope)]
     const nativeEntries = src.nativePlugins.map((plugin) => nativePluginEntry(plugin, locale))
-    // Huli: the tab lists the plugins on GitHub too, after the Marketplace's (none while the
-    // community is off).
-    if (!COMMUNITY_MARKETPLACE) {
-      return [
-        ...(nativeEntries.length > 0
-          ? [
-              {
-                id: 'plugins-kettu',
-                titleKey: 'redesign.workflows.fromKettu',
-                showCount: true,
-                entries: nativeEntries,
-                pending: 0,
-              },
-            ]
-          : []),
-        ...directorySections(src, locale),
-      ]
-    }
+    // Huli: the native plugins, then the plugins on GitHub, which install, then the Kettu
+    // Marketplace's, which Kite only browses.
+    const native: DiscoverSectionModel[] =
+      nativeEntries.length > 0
+        ? [
+            {
+              id: 'plugins-native',
+              titleKey: 'redesign.workflows.fromKettu',
+              showCount: true,
+              entries: nativeEntries,
+              pending: 0,
+            },
+          ]
+        : []
+    const head = [...native, ...directorySections(src, locale)]
+    if (!COMMUNITY_MARKETPLACE) return head
     const loading = !pages || (pages.at === 0 && pages.loading)
-    if (loading && nativeEntries.length === 0) {
+    if (loading) {
       return [
+        ...head,
         {
           id: 'plugins-kettu',
           titleKey: 'redesign.workflows.fromKettu',
           entries: [],
           pending: 6,
         },
-        ...directorySections(src, locale),
       ]
     }
-    const official: DiscoverEntry[] = [...nativeEntries]
+    const official: DiscoverEntry[] = []
     const community: DiscoverEntry[] = []
     for (const item of pages?.items ?? []) {
       if (item.official) official.push(communityEntry(item, locale))
@@ -754,7 +752,7 @@ export function buildKindDiscoverSections(
         pending: 0,
       })
     }
-    return [...sections, ...directorySections(src, locale)]
+    return [...head, ...sections]
   }
 
   if (kind === 'skills') {
