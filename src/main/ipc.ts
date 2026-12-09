@@ -17,7 +17,7 @@ import {
 } from 'electron'
 import { ATTACHMENT_LIMIT, type AttachmentGrant } from '@shared/attachments'
 import { addressKey, parseDirectAddress } from '@shared/remote/address'
-import { DEVICE_ID } from '@shared/remote/device'
+import { DEVICE_ID, type DeviceGuest } from '@shared/remote/device'
 import {
   accountComputers,
   attachClientKinds,
@@ -157,6 +157,7 @@ import { exportUsageFile } from './usage-export'
 import { exportBotFile } from './bot-export'
 import type { ThemeStore } from './themes'
 import type { HuliAccountDevices } from './huli-account'
+import { guestIdArg, lanGuestName, type ComputerGuests } from './computer-guests'
 import type { Updater } from './updater'
 import { isComputerOverlay, isDevToolsContents, isOverlay, isPanel, ownPageOf } from './window'
 import { folderArgs, forwardArgs, type PortForwards } from './port-forwards'
@@ -169,6 +170,8 @@ export interface IpcDeps {
   account: Account
   /** Huli: the account's devices and computers on Huli Cloud. */
   accountDevices: HuliAccountDevices
+  /** Huli: who the owner lets use this computer. */
+  computerGuests: ComputerGuests
   /** Short pairing codes' account service; Kite Cloud serves none (`SHORT_PAIRING`). */
   accountBase: string
   accountFetch: ShortPairingFetch
@@ -687,6 +690,7 @@ export function registerIpcHandlers({
   settings,
   account,
   accountDevices,
+  computerGuests,
   accountBase,
   accountFetch,
   agentFolders,
@@ -1226,12 +1230,11 @@ export function registerIpcHandlers({
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.
   const codeOwners = new Map<number, WebContents>()
-  handle('remote:pair', 0, ({ event }) => {
-    const page = event.sender
+  const openCode = (page: WebContents, guest?: DeviceGuest): number | null => {
     const codeId = remoteHost.pair((pairing) => {
       if (pairing.state === 'added' || pairing.state === 'void') codeOwners.delete(codeId!)
       sendEvent(page, 'remote:pairing', { codeId: codeId!, pairing })
-    })
+    }, guest)
     if (codeId === null) return null
     codeOwners.set(codeId, page)
     page.once('destroyed', () => {
@@ -1240,7 +1243,15 @@ export function registerIpcHandlers({
       remoteHost.closePairing(codeId)
     })
     return codeId
-  })
+  }
+  handle('remote:pair', 0, ({ event }) => openCode(event.sender))
+  // Huli: the guest's name is checked in lanGuestName; its id is made here, never the page's.
+  handle('guests:pair', 1, ({ event }, name) =>
+    openCode(event.sender, computerGuests.newLanGuest(lanGuestName(name))),
+  )
+  handle('guests:list', 0, () => computerGuests.list())
+  handle('guests:add', 1, (_, username) => computerGuests.add(username))
+  handle('guests:remove', 1, (_, id) => computerGuests.remove(guestIdArg(id)))
   const ownCode = (sender: WebContents, value: unknown): number | null => {
     const codeId = pairingCode(value)
     return codeOwners.get(codeId) === sender ? codeId : null

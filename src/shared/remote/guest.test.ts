@@ -1,0 +1,69 @@
+// Huli: a guest's identity on the way between the hosts, and what a guest may call.
+
+import { describe, expect, it } from 'vitest'
+import { otherAccount, parseDeviceGuest, parsePortDevice } from './device'
+import { eventSession, guestAllowsAdmin, guestRefusesMethod, sessionsNamed } from './guest'
+
+const ID = '0123456789abcdef0123456789abcdef'
+
+describe('Huli: a guest on the way between the hosts', () => {
+  it('keeps a port’s guest, and takes no port whose guest does not read', () => {
+    const guest = { id: 'labmate-account', name: 'labmate' }
+    expect(parsePortDevice({ id: ID, name: 'iPhone', guest })).toEqual({
+      id: ID,
+      name: 'iPhone',
+      guest,
+    })
+    expect(parsePortDevice({ id: ID, name: 'iPhone' })?.guest).toBeUndefined()
+    for (const bad of [null, 'labmate', { id: 'a b', name: 'x' }, { id: 'x', name: '' }]) {
+      expect(parsePortDevice({ id: ID, name: 'iPhone', guest: bad })).toBeNull()
+    }
+    expect(parseDeviceGuest({ id: 'x', name: 'a\u0007' })).toBeNull()
+  })
+
+  it('never counts a guest’s device as another account’s to turn away', () => {
+    const guest = { id: 'labmate-account', name: 'labmate' }
+    expect(otherAccount({ account: 'labmate-account', guest }, 'owner')).toBe(false)
+    expect(otherAccount({ account: 'labmate-account' }, 'owner')).toBe(true)
+  })
+})
+
+describe('Huli: what a guest may call', () => {
+  it('names every session a request does, one level down too', () => {
+    expect(
+      sessionsNamed({ sessionId: 'a', sessionIds: ['b', 'c'], from: { sessionId: 'd' } }),
+    ).toEqual(['a', 'b', 'c', 'd'])
+    expect(sessionsNamed({ deep: { deeper: { sessionId: 'x' } } })).toEqual([])
+    expect(sessionsNamed(undefined)).toEqual([])
+  })
+
+  it('tells which session an event is about', () => {
+    expect(eventSession({ type: 'session.removed', sessionId: 's' })).toBe('s')
+    expect(eventSession({ type: 'session.summary', summary: { id: 's' } })).toBe('s')
+    expect(eventSession({ type: 'session.patches', batch: { sessionId: 's' } })).toBe('s')
+    expect(eventSession({ type: 'files.changed', projectPath: '/p' })).toBeNull()
+  })
+
+  it('keeps the computer’s settings, sign-ins and sharing the owner’s', () => {
+    for (const method of [
+      'settings.update',
+      'remote.pair',
+      'sharing.setAccess',
+      'account.attach',
+    ]) {
+      expect(guestAllowsAdmin(method)).toBe(false)
+    }
+    expect(guestAllowsAdmin('settings.get')).toBe(true)
+    for (const method of [
+      'settings.answerChange',
+      'agents.logout',
+      'market.connect',
+      'bin.empty',
+    ]) {
+      expect(guestRefusesMethod(method)).toBe(true)
+    }
+    for (const method of ['sessions.prompt', 'files.read', 'git.commit', 'agents.list']) {
+      expect(guestRefusesMethod(method)).toBe(false)
+    }
+  })
+})

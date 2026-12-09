@@ -33,7 +33,14 @@ import {
 import { restartWaitsFor, type UpdateStatus } from '@shared/updates'
 import { hostDisplayName, HOSTS_FILE, type HostsStatus } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
-import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
+import {
+  importRelayKey,
+  RELAY_TOKENS_FEATURE,
+  RELAY_URL,
+  RELAY_URL_ENV,
+  relayHostId,
+  relayUrlFrom,
+} from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
@@ -59,6 +66,7 @@ import { AGENTS_FOLDER, KETTU_HOME_FOLDER } from '@shared/storage'
 import { Account } from './account'
 import { ACCOUNT_URL, AccountApi, accountBaseUrl, clientInfo } from './account/service'
 import { HuliCloudApi } from '@shared/huli-cloud'
+import { ComputerGuests } from './computer-guests'
 import { HuliAccountDevices } from './huli-account'
 import { accountFile, loadAccountDeviceId } from './account/store'
 import { AgentFolders } from './agent-folders'
@@ -1124,6 +1132,7 @@ async function start(): Promise<void> {
     },
     onSound: (scenario) => playScenarioSound(scenario, settings.get()),
     onWaiting: (sessions) => remoteHost.setWaiting(sessions),
+    onGuestSessions: (sessions) => remoteHost.setGuestSessions(sessions),
     onProgress: (sessions) => remoteHost.setProgress(sessions),
     onSeen: (sessionId) => remoteHost.seen(sessionId),
     onBadge: (count) => setBadgeCount(count),
@@ -1623,7 +1632,30 @@ async function start(): Promise<void> {
     return model
   }
   const remoteLog = createLogger('remote-devices')
+  // Huli: who the owner lets use this computer; the remote host goes by its Kite Cloud list.
+  const guestsApi = new HuliCloudApi(accountBase, accountFetch)
+  const computerGuests: ComputerGuests = new ComputerGuests({
+    userDataPath,
+    account,
+    api: guestsApi,
+    relayId: async () => {
+      const identity = await loadRelayKey(userDataPath, identityCipher)
+      const key = await importRelayKey(new Uint8Array(Buffer.from(identity.privateKey, 'base64')))
+      return relayHostId(key.publicKey)
+    },
+    devices: () => remoteHost.devices,
+    removeDevice: (id) => remoteHost.removeDevice(id),
+    changed: () => remoteHost.guestsChanged(),
+    stopTurns: (guestId) => agentHost.stopGuest(guestId),
+    log: remoteLog,
+  })
+  void computerGuests
+    .load()
+    .catch((error: unknown) =>
+      remoteLog.warn(`Could not read the computer's guests: ${(error as Error).message}`),
+    )
   const remoteHost: RemoteHost = new RemoteHost({
+    guests: () => computerGuests.cloudGuests(),
     userDataPath,
     appVersion: app.getVersion(),
     identity: () => loadIdentity(userDataPath, identityCipher),
@@ -2324,6 +2356,7 @@ async function start(): Promise<void> {
     settings,
     account,
     accountDevices: new HuliAccountDevices(account, new HuliCloudApi(accountBase, accountFetch)),
+    computerGuests,
     accountBase,
     accountFetch,
     agentFolders,

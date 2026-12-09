@@ -221,6 +221,8 @@ export interface AgentHostDeps {
   onSound?(scenario: NotificationSoundScenario): void
   /** What waits for the user by session, and a session seen, for the devices' notifications. */
   onWaiting?(sessions: Record<string, string[]>): void
+  /** Huli: which sessions guests started, for their devices' notifications. */
+  onGuestSessions?(sessions: Record<string, string>): void
   /** The sessions at work, for the devices' Live Activities. */
   onProgress?(sessions: Record<string, SessionProgress>): void
   onSeen?(sessionId: string): void
@@ -744,6 +746,11 @@ export class AgentHost {
    * The active Kettu account changed: clears main's artifact content cache immediately so the
    * protocol cannot serve the prior account's files, then updates the agent host.
    */
+  /** Huli: the owner stopped letting a guest use the computer: its running turns stop. */
+  stopGuest(guestId: string): void {
+    this.host.post({ type: 'host:stop-guest', guestId })
+  }
+
   pushAccount(accountId: string | null): void {
     this.contents.clear()
     this.host.post({ type: 'host:account', accountId })
@@ -1608,6 +1615,11 @@ export class AgentHost {
         break
       case 'host:badge':
         if (typeof message.count === 'number') this.deps.onBadge(message.count)
+        break
+      case 'host:guest-sessions':
+        if (typeof message.sessions === 'object' && message.sessions !== null) {
+          this.deps.onGuestSessions?.(message.sessions)
+        }
         break
       case 'host:waiting':
         if (typeof message.sessions === 'object' && message.sessions !== null) {

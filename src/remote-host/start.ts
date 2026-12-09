@@ -1529,16 +1529,6 @@ export function startRemoteHost(
         withServing(({ server: s }) => s.guestsChanged())
         break
       }
-      case 'remote-host:remove-guest': {
-        const { requestId, id } = message
-        if (typeof id !== 'string') break
-        guests = guests.filter((guest) => guest.id !== id)
-        withServing(async ({ server: s }) => {
-          const removed = await s.removeGuest(id)
-          send({ type: 'remote-host:guest-removed', requestId, devices: removed.length })
-        })
-        break
-      }
       case 'remote-host:guest-sessions':
         guestSessions = guestSessionMap(message.sessions)
         break

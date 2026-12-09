@@ -188,11 +188,14 @@ export function normalizeDeviceName(value: unknown): string | null {
 /** The device a port names, or null when the value does not name one. */
 export function parsePortDevice(value: unknown): PortDevice | null {
   if (typeof value !== 'object' || value === null) return null
-  const { id, name, browser, imageRefs, toolDigests, toolOutputAppend } = value as Record<
+  const { id, name, browser, imageRefs, toolDigests, toolOutputAppend, guest } = value as Record<
     string,
     unknown
   >
   if (typeof id !== 'string' || !DEVICE_ID.test(id) || !isDeviceName(name)) return null
+  // Huli: a guest that does not read is no port at all, never the owner's.
+  const guestOf = guest === undefined ? null : parseDeviceGuest(guest)
+  if (guest !== undefined && !guestOf) return null
   return {
     id,
     name,
@@ -200,6 +203,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     ...(imageRefs === true ? { imageRefs } : {}),
     ...(toolDigests === true ? { toolDigests } : {}),
     ...(toolOutputAppend === true ? { toolOutputAppend } : {}),
+    ...(guestOf ? { guest: guestOf } : {}),
   }
 }
 
