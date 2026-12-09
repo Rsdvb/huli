@@ -50,6 +50,10 @@ const OWNER_GROUPS: readonly string[] = [
   'environment.',
   'memory.',
   'mcp.rotateExternalToken',
+  // Tasks a guest cannot start (`tasks.start` is refused), so every one is the owner's.
+  'tasks.',
+  // The host's data folder and clearing the pictures of every session's thread.
+  'storage.',
 ]
 
 /** Methods of a group a guest otherwise uses that read or change the owner's own. */
@@ -94,6 +98,13 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   // Every session at once.
   'sessions.removeAll',
   'sessions.removeEmpty',
+  // The usage record of every session: scanning, re-importing or clearing it.
+  'usage.sync',
+  'usage.reimport',
+  'usage.clearRecord',
+  // The mobile devices agents may use on this computer without asking.
+  'devices.allowed',
+  'devices.forget',
   // Plugins beyond reading them.
   'plugins.install',
   'plugins.discard',

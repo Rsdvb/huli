@@ -550,6 +550,11 @@ export type DbSummary = Omit<
 > & {
   projects: Omit<UsageSummary['projects'][number], 'scratch'>[]
   sessions: DbSession[]
+  /**
+   * Huli: with `sessions` in the filter, the first quarter hour those sessions have usage in under
+   * the counted sources, or null with none; absent otherwise.
+   */
+  first?: number | null
 }
 
 /** A session's sums over a range, before the host names the Kettu session that ran it. */
@@ -567,6 +572,16 @@ export interface DbSummaryFilter {
   model?: string
   /** Raw `buckets.project` values to include ('' stands for no project). */
   projects?: readonly string[]
+  /**
+   * Huli: only these sessions' rows, each as `usageSessionKey` names it: a guest's sessions on the
+   * owner's computer. The buckets hold every session's, so the sums are read from the rows.
+   */
+  sessions?: readonly string[]
+}
+
+/** Huli: a session's key in `DbSummaryFilter.sessions`: its agent and the agent's session id. */
+export function usageSessionKey(agentId: string, agentSessionId: string): string {
+  return `${agentId}\n${agentSessionId}`
 }
 
 /** What one agent's rows from one source hold, for Settings and the page's first day. */
@@ -649,6 +664,20 @@ const SUMS = `
     ELSE b.input + b.output + b.reasoning + b.cache_read + b.cache_write END) AS unpriced_tokens,
   SUM(CASE WHEN ${PRICED} THEN b.cache_read * (${INPUT_PRICE} - ${READ_PRICE}) ELSE 0 END)
     AS cache_saved`
+
+/**
+ * Huli: the rows of the sessions a JSON list of `usageSessionKey`s names, each as a bucket of its
+ * own, so the queries over the buckets read them as they read the buckets.
+ */
+const SESSION_ROWS = `(
+  SELECT CAST(at / ${QUARTER_MS} AS INTEGER) AS quarter, source, agent_id, session_id, model,
+    COALESCE(project, '') AS project, at, cost IS NOT NULL AS reported, 1 AS rows, turn AS turns,
+    input, output, COALESCE(reasoning, 0) AS reasoning, cache_read, cache_write, cache_write_1h,
+    images, image_bytes, COALESCE(cost, 0) AS cost
+  FROM usage
+  WHERE session_id IS NOT NULL AND session_id != ''
+    AND agent_id || char(10) || session_id IN (SELECT value FROM json_each(?))
+) AS b`
 
 const FILTER_WHERE = `
   WHERE b.quarter >= ? AND b.quarter < ?
@@ -768,6 +797,35 @@ function prepareAll(db: DatabaseSync) {
           AND (? IS NULL OR COALESCE(project, '') IN (SELECT value FROM json_each(?)))
       ) AS b ${PRICE_JOIN}
       GROUP BY b.agent_id, b.source, b.session_id`),
+    // Huli: the same sums over the rows of chosen sessions (`SESSION_ROWS`).
+    sessionDayBuckets: sql(`
+      SELECT b.quarter, b.agent_id, b.source, b.model, ${SUMS} FROM ${SESSION_ROWS} ${PRICE_JOIN}
+      ${FILTER_WHERE}
+      GROUP BY b.quarter, b.agent_id, b.source, b.model`),
+    sessionClockBuckets: sql(`
+      SELECT ((b.quarter + CAST(? AS INTEGER)) % ${QUARTERS_A_DAY}) / 4 AS hour, b.agent_id, b.source, ${SUMS}
+      FROM ${SESSION_ROWS} ${PRICE_JOIN}
+      ${FILTER_WHERE}
+      GROUP BY hour, b.agent_id, b.source`),
+    sessionModelBuckets: sql(`
+      SELECT b.agent_id, b.source, b.model, ${SUMS} FROM ${SESSION_ROWS} ${PRICE_JOIN}
+      ${FILTER_WHERE}
+      GROUP BY b.agent_id, b.source, b.model`),
+    sessionProjectBuckets: sql(`
+      SELECT b.agent_id, b.source, b.project, b.model, ${SUMS} FROM ${SESSION_ROWS} ${PRICE_JOIN}
+      ${FILTER_WHERE}
+      GROUP BY b.agent_id, b.source, b.project, b.model`),
+    sessionRankSums: sql(`
+      SELECT b.agent_id, b.source, b.session_id, MAX(b.project) AS project, MAX(b.at) AS last_at,
+        ${SUMS}
+      FROM ${SESSION_ROWS} ${PRICE_JOIN}
+      WHERE b.at >= ? AND b.at < ?
+        AND (? IS NULL OR b.model = ?)
+        AND (? IS NULL OR b.project IN (SELECT value FROM json_each(?)))
+      GROUP BY b.agent_id, b.source, b.session_id`),
+    sessionFirst: sql(`
+      SELECT b.agent_id, b.source, MIN(b.quarter) AS first FROM ${SESSION_ROWS}
+      GROUP BY b.agent_id, b.source`),
     stats: sql(`
       SELECT agent_id, source, SUM(rows) AS rows, MIN(quarter) AS first, MAX(quarter) AS last
       FROM buckets GROUP BY agent_id, source`),
@@ -1076,7 +1134,10 @@ export class UsageDb {
   ): DbSummary {
     return this.guard(
       (sql) => {
-        if (filter?.projects !== undefined && filter.projects.length === 0) {
+        if (
+          (filter?.projects !== undefined && filter.projects.length === 0) ||
+          (filter?.sessions !== undefined && filter.sessions.length === 0)
+        ) {
           return {
             days: [],
             clock: [],
@@ -1084,6 +1145,7 @@ export class UsageDb {
             projects: [],
             sessions: [],
             pricesAsOf: PRICES.asOf,
+            ...(filter?.sessions !== undefined ? { first: null } : {}),
           }
         }
         const filtered =
@@ -1091,37 +1153,55 @@ export class UsageDb {
         const modelParam = filter?.model ?? null
         const projectsFlag = filter?.projects !== undefined ? 1 : null
         const projectsJson = filter?.projects !== undefined ? JSON.stringify(filter.projects) : null
+        // Huli: a guest's sessions alone, read from their rows.
+        const only = filter?.sessions !== undefined ? JSON.stringify(filter.sessions) : null
+        const rest = [modelParam, modelParam, projectsFlag, projectsJson] as const
         const queryDays = (a: number, b: number) =>
-          filtered
-            ? sql.filteredDayBuckets.all(a, b, modelParam, modelParam, projectsFlag, projectsJson)
-            : sql.dayBuckets.all(a, b)
+          only !== null
+            ? sql.sessionDayBuckets.all(only, a, b, ...rest)
+            : filtered
+              ? sql.filteredDayBuckets.all(a, b, modelParam, modelParam, projectsFlag, projectsJson)
+              : sql.dayBuckets.all(a, b)
         const queryModels = (a: number, b: number) =>
-          filtered
-            ? sql.filteredModelBuckets.all(a, b, modelParam, modelParam, projectsFlag, projectsJson)
-            : sql.modelBuckets.all(a, b)
+          only !== null
+            ? sql.sessionModelBuckets.all(only, a, b, ...rest)
+            : filtered
+              ? sql.filteredModelBuckets.all(
+                  a,
+                  b,
+                  modelParam,
+                  modelParam,
+                  projectsFlag,
+                  projectsJson,
+                )
+              : sql.modelBuckets.all(a, b)
         const queryProjects = (a: number, b: number) =>
-          filtered
-            ? sql.filteredProjectBuckets.all(
-                a,
-                b,
-                modelParam,
-                modelParam,
-                projectsFlag,
-                projectsJson,
-              )
-            : sql.projectBuckets.all(a, b)
+          only !== null
+            ? sql.sessionProjectBuckets.all(only, a, b, ...rest)
+            : filtered
+              ? sql.filteredProjectBuckets.all(
+                  a,
+                  b,
+                  modelParam,
+                  modelParam,
+                  projectsFlag,
+                  projectsJson,
+                )
+              : sql.projectBuckets.all(a, b)
         const queryClock = (offsetQuarters: number, a: number, b: number) =>
-          filtered
-            ? sql.filteredClockBuckets.all(
-                offsetQuarters,
-                a,
-                b,
-                modelParam,
-                modelParam,
-                projectsFlag,
-                projectsJson,
-              )
-            : sql.clockBuckets.all(offsetQuarters, a, b)
+          only !== null
+            ? sql.sessionClockBuckets.all(offsetQuarters, only, a, b, ...rest)
+            : filtered
+              ? sql.filteredClockBuckets.all(
+                  offsetQuarters,
+                  a,
+                  b,
+                  modelParam,
+                  modelParam,
+                  projectsFlag,
+                  projectsJson,
+                )
+              : sql.clockBuckets.all(offsetQuarters, a, b)
 
         const counts = (row: Row): boolean =>
           sources[String(row.agent_id) as AgentId] === String(row.source)
@@ -1180,15 +1260,17 @@ export class UsageDb {
         }
         const sessionRange = [quarterOf(from) * QUARTER_MS, quarterOf(to) * QUARTER_MS] as const
         const sessions = (
-          filtered
-            ? sql.filteredSessionSums.all(
-                ...sessionRange,
-                modelParam,
-                modelParam,
-                projectsFlag,
-                projectsJson,
-              )
-            : sql.sessionSums.all(...sessionRange)
+          only !== null
+            ? sql.sessionRankSums.all(only, ...sessionRange, ...rest)
+            : filtered
+              ? sql.filteredSessionSums.all(
+                  ...sessionRange,
+                  modelParam,
+                  modelParam,
+                  projectsFlag,
+                  projectsJson,
+                )
+              : sql.sessionSums.all(...sessionRange)
         )
           .filter(counts)
           .map((row) => ({
@@ -1198,7 +1280,7 @@ export class UsageDb {
             lastAt: num(row.last_at),
             ...parts(row),
           }))
-        return {
+        const summary: DbSummary = {
           days: [...days.values()],
           clock: [...hours.values()],
           models,
@@ -1206,18 +1288,46 @@ export class UsageDb {
           sessions: topSessions(sessions),
           pricesAsOf: PRICES.asOf,
         }
+        if (only !== null) {
+          summary.first = sql.sessionFirst
+            .all(only)
+            .filter(counts)
+            .reduce<number | null>((min, row) => {
+              const at = num(row.first) * QUARTER_MS
+              return min === null || at < min ? at : min
+            }, null)
+        }
+        return summary
       },
       { days: [], clock: [], models: [], projects: [], sessions: [], pricesAsOf: PRICES.asOf },
     )
   }
 
   /** Each agent's sums over [from, to), for the counted sources. */
-  totals(from: number, to: number, sources: SourceMap): (TokenParts & { agentId: AgentId })[] {
+  totals(
+    from: number,
+    to: number,
+    sources: SourceMap,
+    sessions?: readonly string[],
+  ): (TokenParts & { agentId: AgentId })[] {
     return this.guard((sql) => {
       const agents = new Map<AgentId, TokenParts & { agentId: AgentId }>()
-      for (const row of sql.totals
-        .all(quarterOf(from), quarterOf(to))
-        .filter((row) => sources[String(row.agent_id) as AgentId] === String(row.source))) {
+      // Huli: a guest's sessions alone, read from their rows.
+      const rows =
+        sessions === undefined
+          ? sql.totals.all(quarterOf(from), quarterOf(to))
+          : sql.sessionModelBuckets.all(
+              JSON.stringify(sessions),
+              quarterOf(from),
+              quarterOf(to),
+              null,
+              null,
+              null,
+              null,
+            )
+      for (const row of rows.filter(
+        (row) => sources[String(row.agent_id) as AgentId] === String(row.source),
+      )) {
         const agentId = String(row.agent_id) as AgentId
         const sum = agents.get(agentId)
         if (sum) addParts(sum, parts(row))

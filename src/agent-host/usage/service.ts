@@ -186,7 +186,7 @@ export function startUsageService(
         answer(() => store.projects())
         return
       case 'totals':
-        answer(() => store.totals(request.from, request.to, request.sources))
+        answer(() => store.totals(request.from, request.to, request.sources, request.sessions))
         return
       case 'sessionTurnUsage':
         answer(() => store.sessionTurnUsage(request.sessionId, request.turnEntryIds))
