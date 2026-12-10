@@ -9,18 +9,19 @@ import type {
   ArtifactStoppedEvent,
   ForwardedKey,
 } from '@shared/ipc'
+import {
+  CUSTOMIZABLE_SHORTCUTS,
+  isCustomizedShortcut,
+  matchesShortcutEvent,
+  pageHandlesCustomizableShortcut,
+  resolveShortcut,
+  type CustomizableShortcutId,
+  type CustomShortcutOverrides,
+} from '@shared/shortcuts'
 import { ARTIFACT_SCHEME, artifactHost } from './origins'
 import { frameGenUi, genUiHost } from '../genui/frames'
 import { refuseRequests } from '../request-filter'
 import { mayRequest } from './policy'
-import {
-  canonicalKeys,
-  DEFAULT_SHORTCUTS,
-  keysOfEvent,
-  MENU_SHORTCUTS,
-  SHORTCUT_IDS,
-  type ShortcutBindings,
-} from '@shared/shortcuts'
 
 /** How often main looks for an artifact frame whose process stopped; Electron reports none. */
 const STOPPED_POLL_MS = 1_000
@@ -80,28 +81,28 @@ export function mayNavigate(host: string, url: string, branch: boolean): boolean
   return !branch && (url === 'about:blank' || url === 'about:srcdoc')
 }
 
-/** Whether a key in a page's frame is an app shortcut main passes on to the app's page. */
-/** Huli: the keys the user bound the app's shortcuts to, which a page passes on as well. */
-let reboundKeys: ReadonlySet<string> = new Set()
-
 /**
- * Huli: the user's bindings in Settings › Keyboard shortcuts; the ones that differ from their
- * defaults reach the window from a page too, but for those macOS's menu bar carries.
+ * Shortcuts a page passes on only once the user rebinds them, so their default keys stay the
+ * page's own. Huli: Kite's rebindable shortcuts too, as Kite's pages passed on rebound keys alone.
  */
-export function setReboundShortcuts(bindings: ShortcutBindings, platform: NodeJS.Platform): void {
-  const mac = platform === 'darwin'
-  reboundKeys = new Set(
-    SHORTCUT_IDS.flatMap((id) => {
-      const keys = bindings[id]
-      if (keys === undefined || keys === DEFAULT_SHORTCUTS[id]) return []
-      if (mac && MENU_SHORTCUTS.includes(id)) return []
-      const canonical = canonicalKeys(keys, mac)
-      return canonical ? [canonical] : []
-    }),
-  )
-}
+const FORWARDED_WHEN_CUSTOMIZED: ReadonlySet<CustomizableShortcutId> = new Set([
+  'toggleSwarm',
+  'jumpToMessage',
+  'sideChat',
+  'searchSessions',
+  'toggleSidePanel',
+  'findInSession',
+  'addFiles',
+  'addMenu',
+  'newTerminal',
+])
 
-export function forwardedKey(input: Input, platform: NodeJS.Platform): ForwardedKey | null {
+/** Whether a key in a page's frame is an app shortcut main passes on to the app's page. */
+export function forwardedKey(
+  input: Input,
+  platform: NodeJS.Platform,
+  overrides?: CustomShortcutOverrides,
+): ForwardedKey | null {
   if (input.type !== 'keyDown' || input.isComposing) return null
   const key: ForwardedKey = {
     key: input.key,
@@ -110,21 +111,19 @@ export function forwardedKey(input: Input, platform: NodeJS.Platform): Forwarded
     ctrlKey: input.control,
     metaKey: input.meta,
     altKey: input.alt,
+    ...(input.isAutoRepeat ? { repeat: true } : {}),
+  }
+  // 动态匹配当前生效的可自定义快捷键：只要已自定义覆写或由页面接管（非 macOS 原生菜单已注册项），均转发到渲染进程。
+  for (const def of CUSTOMIZABLE_SHORTCUTS) {
+    if (FORWARDED_WHEN_CUSTOMIZED.has(def.id)) {
+      // 这几项仅在自定义覆写或原转发规则放行时转发，避免无故拦截第三方网页默认按键。
+      if (!isCustomizedShortcut(def.id, overrides, platform)) continue
+    }
+    if (!pageHandlesCustomizableShortcut(def.id, overrides, platform, 'desktop')) continue
+    const binding = resolveShortcut(def.id, overrides)
+    if (matchesShortcutEvent(key, binding, platform)) return key
   }
   const mac = platform === 'darwin'
-  if (reboundKeys.size > 0) {
-    const pressed = keysOfEvent(
-      {
-        code: input.code,
-        metaKey: input.meta,
-        ctrlKey: input.control,
-        altKey: input.alt,
-        shiftKey: input.shift,
-      },
-      mac,
-    )
-    if (pressed !== null && reboundKeys.has(pressed)) return key
-  }
   // Back and forward outside macOS, Alt and an arrow; Alt with anything else stays the page's.
   if (input.alt) {
     const arrow = input.code === 'ArrowLeft' || input.code === 'ArrowRight'
@@ -138,23 +137,21 @@ export function forwardedKey(input: Input, platform: NodeJS.Platform): Forwarded
   if (input.code === 'BracketLeft' || input.code === 'BracketRight') {
     return input.shift || mac ? key : null
   }
-  // The shortcuts dialog's key has no menu item, so it passes on macOS too.
-  if (input.key === '/') return key
   // Focus a pane of the split view, which has no menu item either.
   if (/^[1-9]$/.test(input.key)) return key
   // On macOS the app menu's accelerators take the rest.
   if (mac) return null
   if (['=', '+', '-', '_', '0'].includes(input.key)) return key
-  // Ctrl+Shift+P 在 Windows/Linux 下切换主窗口置顶（macOS 由原生菜单直接接管）。
-  if (input.shift && lower === 'p') return key
-  // Ctrl+Shift+N opens a new session with No project on Windows/Linux (macOS menu handles Cmd+Shift+N).
-  if (input.shift && lower === 'n') return key
+  // Ctrl+Q 转发给渲染进程以触发 Windows/Linux 的二次按键退出提示（与 macOS 菜单 Cmd+Q 对齐）。
+  if (matchesShortcutEvent(key, 'Mod+Q', platform)) return key
   // Ctrl+H opens the history dialog, which macOS's History menu opens on Cmd+Y.
-  return !input.shift && ['o', 'n', 'b', ',', 'h'].includes(lower) ? key : null
+  return !input.shift && lower === 'h' ? key : null
 }
 
 export interface ArtifactFrameDeps {
   platform: NodeJS.Platform
+  /** 读取当前自定义快捷键覆写表，用于动态转发改键后的应用快捷键。 */
+  shortcuts?(): CustomShortcutOverrides
   blocked(event: ArtifactBlockedEvent): void
   stopped(event: ArtifactStoppedEvent): void
   failed(event: ArtifactFrameFailedEvent): void
@@ -194,7 +191,7 @@ export function guardArtifactFrames(contents: WebContents, deps: ArtifactFrameDe
 
   contents.on('before-input-event', (event, input) => {
     if (frameArtifact(contents.focusedFrame) === null) return
-    const key = forwardedKey(input, deps.platform)
+    const key = forwardedKey(input, deps.platform, deps.shortcuts?.())
     if (!key) return
     event.preventDefault()
     deps.shortcut(key)

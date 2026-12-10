@@ -115,6 +115,8 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'surfaces.answerAccess',
   'computer.answerApp',
   'computer.declineSetup',
+  'fileAccess.decline',
+  'fileAccess.dismissFallback',
   'workflows.suggestions',
   'genui.saveState',
   'genui.submit',
@@ -126,6 +128,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'sessions.answerSshExec',
   'sessions.answerSshRollout',
   'ssh.revokeLease',
+  'ssh.stopForward',
 ])
 
 /** Reads that tell the host something of the port, which each request must reach. */

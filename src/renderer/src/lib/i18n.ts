@@ -1,4 +1,4 @@
-import i18next, { type Resource } from 'i18next'
+import i18next, { type Resource, type TOptions } from 'i18next'
 import { initReactI18next } from 'react-i18next'
 import { i18nOptions, resolveLocale, type LanguageSetting, type Locale } from '@shared/locale'
 
@@ -24,7 +24,15 @@ export const systemLocale: Locale = globalThis.window?.kettu?.systemLocale ?? 'e
 
 void i18next.use(initReactI18next).init(i18nOptions(systemLocale, resources(), 'common'))
 
-export const i18n = i18next
+/**
+ * `t` outside components, over any namespace (`ns:key`). i18next types it against the union of
+ * every key of every catalog, which tsc rebuilds whenever two such functions are compared and
+ * which alone pushed `typecheck:web` past its heap; the keys here are checked at run time only, as
+ * the components' `useTranslation` keys stay typed.
+ */
+type AnyNamespaceT = (key: string | readonly string[], options?: TOptions) => string
+
+export const i18n = i18next as Omit<typeof i18next, 't'> & { t: AnyNamespaceT }
 
 /** The language the interface shows now. */
 export function currentLocale(): Locale {

@@ -19,6 +19,7 @@ import {
   type SuggestedFolder,
 } from '@shared/agent-host'
 import { validateProjectIcon, type ProjectIcon } from '@shared/project-icon'
+import { validateProjectScripts, type ProjectScript } from '@shared/project-scripts'
 import { DEFAULT_WORKTREE_SETTINGS, type ProjectWorktreeSettings } from '@shared/git'
 import type { Platform } from '@shared/platform'
 import type { AutoApprove } from '@shared/risk'
@@ -91,6 +92,7 @@ export interface ProjectUpdate {
   folders?: string[]
   icon?: ProjectIcon | null
   ignoreRepositories?: string[]
+  scripts?: ProjectScript[]
 }
 
 /** How long a list waits for the projects' first scans before it goes without them. */
@@ -239,6 +241,9 @@ export class Projects {
       })),
       ...sessionSortView(record.sessionSort, record.sessionOrder),
       ...(ignored.length > 0 ? { ignoreRepositories: [...ignored] } : {}),
+      ...(record.scripts && record.scripts.length > 0
+        ? { scripts: record.scripts.map((script) => ({ ...script })) }
+        : {}),
       ...this.repositoryField(record),
     }
   }
@@ -1105,6 +1110,13 @@ export class Projects {
       }
     }
 
+    let nextScripts: ProjectScript[] | undefined
+    if (changes.scripts !== undefined) {
+      const checked = validateProjectScripts(changes.scripts)
+      if (!checked.ok) throw invalidParams(checked.reason)
+      nextScripts = checked.scripts
+    }
+
     if (changes.name !== undefined) {
       const trimmed = changes.name === null ? '' : changes.name.trim()
       if (trimmed.length > PROJECT_NAME_MAX) {
@@ -1152,6 +1164,11 @@ export class Projects {
     if (nextIgnore !== undefined) {
       if (nextIgnore.length > 0) record.ignoreRepositories = nextIgnore
       else delete record.ignoreRepositories
+    }
+
+    if (nextScripts !== undefined) {
+      if (nextScripts.length > 0) record.scripts = nextScripts.map((script) => ({ ...script }))
+      else delete record.scripts
     }
 
     await this.scan([record])
@@ -1477,6 +1494,9 @@ export class Projects {
         // an order with no sort for one of Kite's older hosts, where it was the custom sort.
         ...(record.sessionOrder && record.sessionSort === undefined
           ? { sessionSort: 'activity' as const }
+          : {}),
+        ...(record.scripts && record.scripts.length > 0
+          ? { scripts: record.scripts.map((script) => ({ ...script })) }
           : {}),
       })),
       ...(this.noProjectPinnedAt === undefined

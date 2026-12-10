@@ -66,6 +66,7 @@ export interface NewRoutineFormDraft {
   timeLimit: TimeLimitMinutes
   kept: KeptRunSessions
   scope: PermissionScope
+  readRoots: string[]
   permissionMode: WorkflowPermissionMode | null
   allowSubsessions: boolean
   botId: string | null

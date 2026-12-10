@@ -1,46 +1,133 @@
-// Huli: Settings › Keyboard shortcuts: the shortcuts the user may rebind, the global screenshot
-// hotkey, and the keys that stay as they are. The controls are in shortcut-rows.tsx.
+// Settings › Keyboard shortcuts. Huli: Kite's global screenshot hotkey row (desktop only) and the
+// list of keys that stay as they are (shortcut-rows.tsx) sit beside Kettu's recorders.
 
+import { useMemo, useState } from 'react'
 import { KeyboardIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import { SHORTCUT_GROUPS, SHORTCUT_IDS } from '@shared/shortcuts'
-import { isWeb } from '@renderer/lib/platform'
+import { defaultStopShortcut } from '@shared/computer-use'
+import {
+  CUSTOMIZABLE_SHORTCUTS,
+  findAllShortcutConflicts,
+  isCustomizedShortcut,
+  resetAllShortcuts,
+  type CustomizableShortcutId,
+  type ShortcutGroupName,
+} from '@shared/shortcuts'
+import { errorMessage } from '@renderer/lib/host'
+import { isWeb, platform } from '@renderer/lib/platform'
+import { useSettingsStore } from '@renderer/stores/settings'
+import { ControlError, SetButton } from './controls'
 import type { GroupDef, RowDef, SectionDef } from './model'
-import { FixedKeys, ScreenshotControl, ShortcutControl } from './shortcut-rows'
+import { ShortcutRecorderControl } from './shortcuts-rows'
+import { FixedKeys, ScreenshotControl } from './shortcut-rows'
 
-function group(id: string, label: string): GroupDef {
-  return { id, label }
-}
+const GROUPS: readonly ShortcutGroupName[] = ['general', 'sessions', 'composer', 'terminal']
 
+/** 「设置 › 快捷键」页面：展示核心可自定义操作，支持点击录制改键、冲突检测与单项/全部恢复默认。 */
 export function useShortcutsSection(): SectionDef {
-  const { t } = useTranslation(['settings', 'shell'])
-  const rows: RowDef[] = SHORTCUT_IDS.map((id) => ({
-    id,
-    setting: `shortcuts.${id}`,
-    group: group(SHORTCUT_GROUPS[id], t(`shell:shortcuts.groups.${SHORTCUT_GROUPS[id]}`)),
-    render: () => <ShortcutControl id={id} />,
+  const { t } = useTranslation('settings')
+  const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
+  const rawStopShortcut = useSettingsStore((s) => s.settings.computerUse.stopShortcut)
+  const rawScreenshot = useSettingsStore((s) => s.settings.keyboard.screenshot)
+  const [recordingId, setRecordingId] = useState<CustomizableShortcutId | null>(null)
+  const [resetError, setResetError] = useState<string | null>(null)
+  const [resetting, setResetting] = useState(false)
+
+  const desktop = !isWeb
+  const stopShortcut = desktop ? rawStopShortcut || defaultStopShortcut(platform) : undefined
+  const screenshot = desktop ? rawScreenshot : null
+
+  const visibleDefs = useMemo(
+    () => CUSTOMIZABLE_SHORTCUTS.filter((def) => desktop || !def.desktopOnly),
+    [desktop],
+  )
+
+  const customizedCount = useMemo(
+    () => visibleDefs.filter((def) => isCustomizedShortcut(def.id, overrides, platform)).length,
+    [visibleDefs, overrides],
+  )
+
+  const persistedConflicts = useMemo(
+    () => findAllShortcutConflicts(overrides, platform, { desktop, stopShortcut, screenshot }),
+    [overrides, desktop, stopShortcut, screenshot],
+  )
+
+  const resetAll = () => {
+    setRecordingId(null)
+    setResetError(null)
+    setResetting(true)
+    useSettingsStore
+      .getState()
+      .update({ shortcuts: { overrides: resetAllShortcuts() } })
+      .catch((error: unknown) => setResetError(errorMessage(error)))
+      .finally(() => setResetting(false))
+  }
+
+  const groupMap = new Map<ShortcutGroupName, GroupDef>()
+  for (const name of GROUPS) {
+    groupMap.set(name, {
+      id: name,
+      label: t(`shortcuts.groups.${name}`),
+      ...(name === 'general'
+        ? {
+            description:
+              customizedCount > 0
+                ? t('shortcuts.customizedCount', { count: customizedCount })
+                : t('shortcuts.recordGuide'),
+            actions: (
+              <div className="flex items-center gap-2">
+                <ControlError error={resetError} />
+                <SetButton
+                  size="sm"
+                  disabled={customizedCount === 0 || resetting}
+                  onClick={resetAll}
+                >
+                  {t('shortcuts.resetAll')}
+                </SetButton>
+              </div>
+            ),
+          }
+        : {}),
+    })
+  }
+
+  const rows: RowDef[] = visibleDefs.map((def) => ({
+    id: `shortcut-${def.id}`,
+    setting: `shortcuts.${def.id}`,
+    group: groupMap.get(def.group),
+    render: () => (
+      <ShortcutRecorderControl
+        def={def}
+        recording={recordingId === def.id}
+        persistedConflict={persistedConflicts[def.id]}
+        stopShortcut={stopShortcut}
+        screenshot={screenshot}
+        onRecordingChange={setRecordingId}
+      />
+    ),
   }))
+
   return {
     id: 'shortcuts',
     title: t('sections.shortcuts'),
     description: t('pages.shortcuts'),
     icon: KeyboardIcon,
     rows: [
-      ...(isWeb
-        ? []
-        : [
+      ...(desktop
+        ? [
             {
               id: 'screenshot',
               setting: 'shortcuts.screenshot',
-              group: group('global', t('shortcuts.groups.global')),
-              render: () => <ScreenshotControl />,
+              group: { id: 'global', label: t('shortcuts.groups.global') },
+              render: () => <ScreenshotControl stopShortcut={stopShortcut} />,
             } satisfies RowDef,
-          ]),
+          ]
+        : []),
       ...rows,
       {
         id: 'fixed',
         setting: 'shortcuts.fixed',
-        group: group('fixed', t('shortcuts.groups.fixed')),
+        group: { id: 'fixed', label: t('shortcuts.groups.fixed') },
         layout: 'block',
         render: () => <FixedKeys />,
       },

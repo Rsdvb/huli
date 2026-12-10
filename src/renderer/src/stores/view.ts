@@ -192,6 +192,8 @@ export const SETTLED_GROUP = 'huli:settled'
 
 /** This computer as the host the sidebar is narrowed to, which has no id of its own. */
 export const THIS_COMPUTER = 'this-computer'
+/** 仅展示当前在线的电脑（本机及 `connection.state === 'online'` 的远端主机，随上下线自动更新）。 */
+export const ONLINE_HOSTS = 'online-hosts'
 
 /**
  * What the side panel shows: the kind of its row's selected tab, or `surfaces`, the side panel's
@@ -215,6 +217,7 @@ export type SidePane =
   | 'plugin'
   | 'board'
   | 'sideChat'
+  | 'swarm'
 
 /**
  * The kinds opened from a list, each a tab of its own: files, their changes, artifacts and the
@@ -289,6 +292,7 @@ const SINGLE_TABS: readonly SidePane[] = [
   'gitGraph',
   'board',
   'sideChat',
+  'swarm',
   'requests',
   'artifacts',
   'computer',
@@ -404,7 +408,7 @@ interface ViewStore {
   sidebarPeek: 'open' | 'closing' | null
   /** Groups the user collapsed, by path, `NO_PROJECT_GROUP` or `PINNED_GROUP`; open by default. */
   collapsedProjects: Record<string, true>
-  /** The one host the sidebar lists, by id or `THIS_COMPUTER`; null lists every host. */
+  /** 侧边栏主机筛选：远端 hostId、`THIS_COMPUTER`（本机）、`ONLINE_HOSTS`（仅在线电脑）或 `null`（全部电脑）。 */
   hostFilter: string | null
   /**
    * The order the user dragged the sidebar's hosts into, by id or `THIS_COMPUTER`; empty until
@@ -514,6 +518,11 @@ interface Persisted {
 const KEY = 'view:v1'
 const saved = readJson<Partial<Persisted>>(KEY, {})
 
+/** 从持久化存储读取 `hostFilter`，向后兼容旧版 `null`、`THIS_COMPUTER`、远端 ID 与新版 `ONLINE_HOSTS`。 */
+export function readHostFilter(value: unknown): string | null {
+  return typeof value === 'string' && value.length > 0 ? value : null
+}
+
 /** A layout stored by an earlier run, as it was written; `restoredLayout` reads it. */
 export const savedLayout: unknown = saved.layout
 /** The session an earlier run showed, for saves made before the split view. */
@@ -541,7 +550,7 @@ export const useViewStore = create<ViewStore>()(() => ({
   sidebarDrawer: false,
   sidebarPeek: null,
   collapsedProjects: saved.collapsedProjects ?? {},
-  hostFilter: typeof saved.hostFilter === 'string' ? saved.hostFilter : null,
+  hostFilter: readHostFilter(saved.hostFilter),
   hostOrder: Array.isArray(saved.hostOrder)
     ? saved.hostOrder.filter((id): id is string => typeof id === 'string')
     : [],
@@ -1852,6 +1861,30 @@ export function cycleBotDensity(): void {
   })
 }
 
+/** 生成指定主机侧边栏 Bot 分区在 `collapsedProjects` 中的持久化折叠键。 */
+export function botsGroupKey(hostId: string | null): string {
+  return `bots:${hostId ?? THIS_COMPUTER}`
+}
+
+/** 判断指定主机的侧边栏 Bot 分区当前是否处于展开状态（默认展开）。 */
+export function isBotsGroupOpen(
+  collapsedProjects: Readonly<Record<string, true>>,
+  hostId: string | null,
+): boolean {
+  return !collapsedProjects[botsGroupKey(hostId)]
+}
+
+/** 切换指定主机侧边栏 Bot 分区的展开/收起状态，并复用 `collapsedProjects` 自动持久化。 */
+export function toggleBotsGroup(hostId: string | null): void {
+  const key = botsGroupKey(hostId)
+  useViewStore.setState((s) => {
+    const collapsedProjects = { ...s.collapsedProjects }
+    if (collapsedProjects[key]) delete collapsedProjects[key]
+    else collapsedProjects[key] = true
+    return { collapsedProjects }
+  })
+}
+
 /** 切换侧边栏某个 Bot 卡片下的多对话子列表展开/收起状态。 */
 export function toggleBotExpanded(botId: string): void {
   useViewStore.setState((s) => {
@@ -1873,6 +1906,15 @@ export function openBot(botId: string, { replace = false }: { replace?: boolean 
     }))
   if (replace) inPlace(open)
   else open()
+}
+
+/** 记录当前展示的 Bot 页面所用面板键；botId 与 panel 均未变化时跳过写入，避免无谓订阅重渲。 */
+export function setBotPagePanel(botId: string, panel: string): void {
+  useViewStore.setState((s) =>
+    s.botPagePanel?.botId === botId && s.botPagePanel.panel === panel
+      ? s
+      : { botPagePanel: { botId, panel } },
+  )
 }
 
 /** Bot v3 配置中心 4 个高内聚标签页：角色与大脑、授权与边界、入口与触发、运行与系统。 */
@@ -2802,6 +2844,11 @@ export function toggleBoard(
 /** Selects a session's side chat tab, or closes the panel when it shows the side chat. */
 export function toggleSideChat(sessionId: string, open?: boolean): void {
   toggleSidePane(sessionId, 'sideChat', open)
+}
+
+/** 切换或打开当前会话的右侧 Swarm 协作面板标签。 */
+export function toggleSwarmPane(panel: string, open?: boolean): void {
+  toggleSidePane(panel, 'swarm', open)
 }
 
 /**

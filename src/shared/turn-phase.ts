@@ -108,7 +108,22 @@ function readTurn(state: ThreadState | null | undefined): TurnRead {
     if (entry.kind === 'decision' && entry.blocking && entry.status === 'waiting' && !tools) {
       return quiet(WORKING)
     }
-    if (QUIET.has(entry.kind) || entry.kind === 'genui' || entry.kind === 'decision') continue
+    if (
+      entry.kind === 'file_access' &&
+      entry.source === 'tool' &&
+      entry.outcome === null &&
+      !tools
+    ) {
+      return quiet(WORKING)
+    }
+    if (
+      QUIET.has(entry.kind) ||
+      entry.kind === 'genui' ||
+      entry.kind === 'decision' ||
+      entry.kind === 'file_access'
+    ) {
+      continue
+    }
     if (tools) break
     if (entry.kind === 'thought') {
       return entry.streaming
@@ -256,7 +271,17 @@ export function writingEntryId(state: ThreadState | null | undefined): string | 
     // A blocking GenUI card waits for the user, so TurnStatus owns the indicator.
     if (entry.kind === 'genui' && entry.status === 'waiting') return null
     if (entry.kind === 'decision' && entry.blocking && entry.status === 'waiting') return null
-    if (QUIET.has(entry.kind) || entry.kind === 'genui' || entry.kind === 'decision') continue
+    if (entry.kind === 'file_access' && entry.source === 'tool' && entry.outcome === null) {
+      return null
+    }
+    if (
+      QUIET.has(entry.kind) ||
+      entry.kind === 'genui' ||
+      entry.kind === 'decision' ||
+      entry.kind === 'file_access'
+    ) {
+      continue
+    }
     return entry.kind === 'agent' && entry.streaming ? entry.id : null
   }
   return null

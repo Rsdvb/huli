@@ -33,7 +33,9 @@ import {
   appliesCustomProxyToBrowser,
   AUTO_EXPAND_DEPTHS,
   AUTO_EXPAND_TOOLS,
+  checkCustomProxyUrl,
   CODE_SIZES,
+  DEFAULT_BROWSER_PROXY,
   DEFAULT_SETTINGS,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
   NEW_SESSION_LISTS,
@@ -42,6 +44,7 @@ import {
   THOUGHT_EXPAND_MODES,
   ZOOM_LEVELS,
   stepZoom,
+  type CustomProxyUrlIssue,
   type EffortControl as EffortControlStyle,
   type LightModel,
   type SettingsFile,
@@ -100,6 +103,8 @@ import {
   usableAgents,
 } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { openSettingsRow } from '@renderer/stores/view'
+import { advancedProxyBrowserLinkage } from '@renderer/stores/browser-proxy-state'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useOtherHost } from '@renderer/stores/hosts'
 import { moveBoardPlacement } from '@renderer/features/shell/open-surfaces'
@@ -136,7 +141,16 @@ import {
 import type { AllowedSite } from './allowed-sites'
 import { LanguageFlag } from './language-flag'
 import { modelGroups, modelName, pinnedValue } from './model-picker-options'
-import { BlockLine, FlashMark, GroupNote, ItemLine, Notice, PendingItemRow, Thing } from './rows'
+import {
+  BlockLine,
+  FlashMark,
+  GroupNote,
+  ItemLine,
+  Notice,
+  PendingItemRow,
+  RowLine,
+  Thing,
+} from './rows'
 import { useApply } from './use-apply'
 
 /** The settings of the host the section shows, this computer's own keys among them. */
@@ -274,6 +288,7 @@ export function GeneralSwitch({
     | 'background'
     | 'lowerAgentPriority'
     | 'keepAwake'
+    | 'trayIcon'
   label: string
   disabled?: boolean
 }) {
@@ -1845,13 +1860,19 @@ export function Proxy({ label }: { label: ReactNode }) {
   const { t } = useTranslation('settings')
   const { hostId } = useHostScope()
   const showBrowserToggle = !isWeb && hostId === null
-  const proxy = useSettings().proxy
+  const settings = useSettings()
+  const proxy = settings.proxy
+  const browserProxy = settings.browser?.proxy ?? DEFAULT_BROWSER_PROXY
+  const browserLinkage = advancedProxyBrowserLinkage(browserProxy)
+  const openBrowserProxy = () => openSettingsRow('browser', null, 'proxy')
   const [apply, error] = useApply()
   const [prevProxy, setPrevProxy] = useState(proxy)
   const [url, setUrl] = useState(proxy.mode === 'custom' ? proxy.url : '')
   const [noProxy, setNoProxy] = useState(proxy.mode === 'custom' ? proxy.noProxy : '')
   const [applyToBrowser, setApplyToBrowser] = useState(appliesCustomProxyToBrowser(proxy))
-  const [invalid, setInvalid] = useState(false)
+  const [urlIssue, setUrlIssue] = useState<CustomProxyUrlIssue | null>(() =>
+    proxy.mode === 'custom' ? checkCustomProxyUrl(proxy.url) : null,
+  )
   // Custom shows its fields before any URL is saved; the setting changes once a valid URL is in.
   const [choosing, setChoosing] = useState(false)
   if (proxy !== prevProxy) {
@@ -1860,9 +1881,11 @@ export function Proxy({ label }: { label: ReactNode }) {
       setUrl(proxy.url)
       setNoProxy(proxy.noProxy)
       setApplyToBrowser(appliesCustomProxyToBrowser(proxy))
+      setUrlIssue(checkCustomProxyUrl(proxy.url))
     } else {
       setChoosing(false)
       setApplyToBrowser(false)
+      setUrlIssue(null)
     }
   }
   const custom = proxy.mode === 'custom' || choosing
@@ -1872,12 +1895,12 @@ export function Proxy({ label }: { label: ReactNode }) {
 
   const save = (nextApplyToBrowser = applyToBrowser): boolean => {
     const trimmed = url.trim()
-    const parsed = URL.parse(trimmed)
-    if (!/^(https?|socks[45]?):\/\/[^\s]+$/i.test(trimmed) || !parsed || !parsed.hostname) {
-      setInvalid(true)
+    const issue = checkCustomProxyUrl(trimmed)
+    if (issue) {
+      setUrlIssue(issue)
       return false
     }
-    setInvalid(false)
+    setUrlIssue(null)
     const trimmedNoProxy = noProxy.trim()
     const currentBrowser = appliesCustomProxyToBrowser(proxy)
     if (
@@ -1909,7 +1932,7 @@ export function Proxy({ label }: { label: ReactNode }) {
   const choose = (mode: 'environment' | 'custom') => {
     if (mode === 'environment') {
       setChoosing(false)
-      setInvalid(false)
+      setUrlIssue(null)
       setApplyToBrowser(false)
       if (proxy.mode !== 'environment') apply({ proxy: { mode: 'environment' } })
     } else if (url.trim()) {
@@ -1919,7 +1942,18 @@ export function Proxy({ label }: { label: ReactNode }) {
       requestAnimationFrame(() => urlInput.current?.focus())
     }
   }
-  const note = invalid ? 'advanced.proxy.invalid' : inUse ? null : 'advanced.proxy.environmentNote'
+  const liveIssue =
+    urlIssue ??
+    (custom && checkCustomProxyUrl(url) === 'socks-credentials' ? 'socks-credentials' : null)
+  const invalid = liveIssue !== null
+  const note =
+    liveIssue === 'socks-credentials'
+      ? 'advanced.proxy.socksCredentials'
+      : liveIssue === 'invalid'
+        ? 'advanced.proxy.invalid'
+        : inUse
+          ? null
+          : 'advanced.proxy.environmentNote'
   return (
     <>
       <BlockLine text={label}>
@@ -1947,7 +1981,13 @@ export function Proxy({ label }: { label: ReactNode }) {
               spellCheck={false}
               aria-invalid={invalid || undefined}
               aria-describedby={note ? noteId : undefined}
-              onChange={(e) => setUrl(e.target.value)}
+              onChange={(e) => {
+                const next = e.target.value
+                setUrl(next)
+                const nextIssue = checkCustomProxyUrl(next)
+                if (nextIssue === 'socks-credentials') setUrlIssue('socks-credentials')
+                else if (urlIssue) setUrlIssue(null)
+              }}
               onBlur={() => (url.trim() || proxy.mode === 'custom') && save()}
               onKeyDown={(e) => e.key === 'Enter' && !isComposing(e) && save()}
               className="k-input--wide"
@@ -1971,7 +2011,40 @@ export function Proxy({ label }: { label: ReactNode }) {
             <div className="k-subrow">
               <span className="ui-sg-label">
                 <b>{t('advanced.proxy.applyToBrowser.name')}</b>
-                <small>{t('advanced.proxy.applyToBrowser.description')}</small>
+                <small>
+                  {browserLinkage.kind === 'overridden-direct' ? (
+                    <Trans
+                      ns="settings"
+                      i18nKey="advanced.proxy.applyToBrowser.overriddenDirect"
+                      components={{
+                        link: (
+                          <button type="button" onClick={openBrowserProxy} className="k-link" />
+                        ),
+                      }}
+                    />
+                  ) : browserLinkage.kind === 'overridden-custom' ? (
+                    <Trans
+                      ns="settings"
+                      i18nKey="advanced.proxy.applyToBrowser.overriddenCustom"
+                      values={{ url: browserLinkage.redactedUrl }}
+                      components={{
+                        link: (
+                          <button type="button" onClick={openBrowserProxy} className="k-link" />
+                        ),
+                      }}
+                    />
+                  ) : (
+                    <Trans
+                      ns="settings"
+                      i18nKey="advanced.proxy.applyToBrowser.description"
+                      components={{
+                        link: (
+                          <button type="button" onClick={openBrowserProxy} className="k-link" />
+                        ),
+                      }}
+                    />
+                  )}
+                </small>
               </span>
               <SettingSwitch
                 label={t('advanced.proxy.applyToBrowser.name')}
@@ -1985,6 +2058,36 @@ export function Proxy({ label }: { label: ReactNode }) {
             {note && t(note)}
           </p>
         </div>
+      )}
+      {!custom && showBrowserToggle && (
+        <p className="k-block-note">
+          {browserLinkage.kind === 'overridden-direct' ? (
+            <Trans
+              ns="settings"
+              i18nKey="advanced.proxy.browserOverriddenDirectNote"
+              components={{
+                link: <button type="button" onClick={openBrowserProxy} className="k-link" />,
+              }}
+            />
+          ) : browserLinkage.kind === 'overridden-custom' ? (
+            <Trans
+              ns="settings"
+              i18nKey="advanced.proxy.browserOverriddenCustomNote"
+              values={{ url: browserLinkage.redactedUrl }}
+              components={{
+                link: <button type="button" onClick={openBrowserProxy} className="k-link" />,
+              }}
+            />
+          ) : (
+            <Trans
+              ns="settings"
+              i18nKey="advanced.proxy.browserFollowNote"
+              components={{
+                link: <button type="button" onClick={openBrowserProxy} className="k-link" />,
+              }}
+            />
+          )}
+        </p>
       )}
     </>
   )
@@ -2136,6 +2239,79 @@ export function DetailedRecords({ label }: { label: string }) {
           apply({ diagnostics: { verboseUntil: value ? at + DAY_MS : null } })
         }}
       />
+    </>
+  )
+}
+
+/**
+ * 无项目（Scratch）会话默认根目录设置：支持本机原生目录选择、远程路径弹窗及一键恢复默认，
+ * 仅影响后续新建的无项目会话，校验失败时在行下展示完整报错信息。
+ */
+export function ScratchRootLocation({ text }: { text: ReactNode }) {
+  const { t } = useTranslation('settings')
+  const { hostId, useSettingsStore: useScopedSettings } = useHostScope()
+  const other = useOtherHost(hostId)
+  const targetPlatform = useHostPlatform()
+  const root = useSettings().general.scratchRoot
+  const userDataPath = useAppInfo()?.userDataPath
+  const [apply, error] = useApply()
+  const [pickError, setPickError] = useState<string | null>(null)
+  const defaultHint = userDataPath
+    ? `${userDataPath}${targetPlatform === 'win32' ? '\\' : '/'}scratch`
+    : undefined
+
+  const choose = async () => {
+    setPickError(null)
+    try {
+      if (hostId === null && !isWeb) {
+        const chosen = await window.kettu.dialogs.chooseScratchRoot(root ?? null)
+        if (chosen) apply({ general: { scratchRoot: chosen } })
+      } else {
+        await askHostPath({
+          purpose: 'scratchRoot',
+          initial: root ?? homeStart(targetPlatform),
+          ...(hostId === null
+            ? {}
+            : { on: { hostId, name: other?.name ?? '', platform: targetPlatform } }),
+          commit: async (chosen) => {
+            await useScopedSettings.getState().update({ general: { scratchRoot: chosen } })
+          },
+        })
+      }
+    } catch (e) {
+      setPickError(errorMessage(e))
+    }
+  }
+
+  const reset = () => {
+    setPickError(null)
+    apply({ general: { scratchRoot: null } })
+  }
+
+  const shownError = error ?? pickError
+
+  return (
+    <>
+      <RowLine text={text}>
+        <span
+          title={root ?? defaultHint}
+          data-selectable={root ? '' : undefined}
+          className={root ? 'k-value k-mono' : 'k-value'}
+        >
+          {root ?? t('advanced.scratchRoot.default')}
+        </span>
+        <SetButton onClick={() => void choose()}>{t('advanced.scratchRoot.choose')}</SetButton>
+        {root && (
+          <SetButton variant="ghost" onClick={reset}>
+            {t('advanced.scratchRoot.reset')}
+          </SetButton>
+        )}
+      </RowLine>
+      {shownError && (
+        <p role="alert" className="k-row-note k-error" data-wrap="">
+          {shownError}
+        </p>
+      )}
     </>
   )
 }

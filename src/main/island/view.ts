@@ -124,7 +124,13 @@ export interface BuiltView {
 }
 
 export type RequestOwner =
-  | { hostKey: string; sessionId: string; decisionEntryId?: string; taskId?: never }
+  | {
+      hostKey: string
+      sessionId: string
+      entryId?: string
+      decisionEntryId?: string
+      taskId?: never
+    }
   | { hostKey: string; taskId: string }
 
 const ORIGIN_DECISIONS: BrowserOriginDecision[] = ['session', 'project', 'deny']
@@ -399,6 +405,13 @@ function buildRequest(
     }
     case 'setup':
       return make('kettu', islandT('request.setup'), [], false)
+    case 'file_access':
+      return make(
+        'kettu',
+        islandT('request.fileAccess'),
+        pending.paths[0] ? [clip(pending.paths[0].split('/').at(-1) ?? pending.paths[0])] : [],
+        false,
+      )
     case 'step':
       return make('kettu', islandT('request.step'), pending.target ? [pending.target] : [], false)
     case 'decision':
@@ -435,6 +448,8 @@ function waitingLine(pending: PendingRequest | undefined, projectPath: string): 
       return islandT('line.app', { app: pending.app })
     case 'setup':
       return islandT('request.setup')
+    case 'file_access':
+      return islandT('request.fileAccess')
     case 'step':
       return islandT('request.step')
     case 'decision':
@@ -774,6 +789,7 @@ export function buildView(
       requestOwners.set(built.request.key, {
         hostKey: state.key,
         sessionId: summary.id,
+        entryId: pending.entryId,
         ...(pending.kind === 'decision' ? { decisionEntryId: pending.entryId } : {}),
       })
     }

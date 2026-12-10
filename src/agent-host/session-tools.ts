@@ -30,6 +30,7 @@ import type {
   RemoteAgentCatalogEntry,
   RemoteHistoryTurn,
   RemoteToolMarkReadResult,
+  RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
 import { DEFAULT_UNARCHIVED_CHILD_LIMIT, type StartedSessionLimits } from '@shared/started-sessions'
@@ -194,6 +195,8 @@ export interface SessionToolsDeps {
   archiveAfterTurn(sessionId: string, agentName: string): void
   /** Archives a session, not working, at once; its waiting reports go too. */
   archiveNow(sessionId: string, agentName: string): Promise<void>
+  /** Restores an archived session back to the active session list (idempotent when unarchived). */
+  unarchive(sessionId: string): Promise<void>
   /** 受控清除目标会话的未读标记（仅清未读，不清除待审批或错误状态）。 */
   markRead(sessionId: string, options?: { deferIfRunning?: boolean }): ToolMarkReadResult
   /** Starts a local session (same-project or cross-project) with its first prompt; returns its id. */
@@ -212,6 +215,8 @@ export interface SessionToolsDeps {
       projectPath?: string | null
       /** Start in a worktree of its own. */
       worktree?: boolean
+      /** Optional Git repositories to include when creating a multi-repo worktree. */
+      repositories?: string[]
       /** 外部 MCP 发起时的来源展示名。 */
       externalTitle?: string
     },
@@ -379,6 +384,7 @@ export interface SessionToolsDeps {
     mode?: string
     serviceTier?: string
     worktree?: boolean
+    repositories?: string[]
     sourceSessionId: string
     /** The caller is a Bot work session in the Bot's own folder, not the main chat. */
     fromFolderWork?: true
@@ -632,7 +638,13 @@ const PROJECT_TARGET: Schema = {
 const WORKTREE: Schema = {
   type: 'boolean',
   default: false,
-  description: 'Create new git worktree.',
+  description: 'Create new git worktree (write-capable Bot work always isolates in a worktree).',
+}
+const REPOSITORIES: Schema = {
+  type: 'array',
+  items: { type: 'string', minLength: 1, maxLength: PROJECT_CHARS },
+  maxItems: 64,
+  description: 'Git repos to include in a multi-repo worktree (relative or full paths).',
 }
 const TITLE: Schema = {
   type: 'string',
@@ -1084,6 +1096,23 @@ export const SESSION_TOOLS: Tool[] = [
     annotations: { destructiveHint: false, openWorldHint: false },
   },
   {
+    name: 'unarchive_session',
+    title: 'Unarchive session',
+    description:
+      'Restores an archived session (local or on a paired remote host) back to the active ' +
+      'session list. Idempotent when the session is already unarchived.',
+    inputSchema: object({ id: ID, host: HOST }, ['id']),
+    outputSchema: {
+      type: 'object',
+      anyOf: [
+        object({ id: ID, unarchived: { type: 'boolean' } }, ['id', 'unarchived']),
+        UNARCHIVED_LIMIT_ERROR,
+        ERROR,
+      ],
+    },
+    annotations: { destructiveHint: false, idempotentHint: true, openWorldHint: false },
+  },
+  {
     name: 'mark_session_read',
     title: 'Mark session read',
     description:
@@ -1116,6 +1145,7 @@ export const SESSION_TOOLS: Tool[] = [
         host: HOST,
         project: PROJECT_TARGET,
         worktree: WORKTREE,
+        repositories: REPOSITORIES,
         title: TITLE,
         agent: AGENT,
         model: MODEL,
@@ -1484,6 +1514,35 @@ function worktreeArg(o: Args): boolean {
   return value
 }
 
+const MAX_START_REPOSITORIES = 64
+
+function repositoriesArg(o: Args): string[] | undefined {
+  const value = o.repositories
+  if (value === undefined || value === null) return undefined
+  if (!Array.isArray(value) || value.length === 0 || value.length > MAX_START_REPOSITORIES) {
+    throw invalid(
+      `repositories must be a non-empty list of 1 to ${MAX_START_REPOSITORIES} repository paths or names.`,
+    )
+  }
+  const seen = new Set<string>()
+  const list: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') {
+      throw invalid('Each entry in repositories must be a non-empty string.')
+    }
+    const trimmed = item.trim()
+    if (trimmed === '' || longer(trimmed, PROJECT_CHARS) || trimmed.includes('\0')) {
+      throw invalid(
+        `Each entry in repositories must be 1 to ${PROJECT_CHARS} characters without null bytes.`,
+      )
+    }
+    if (seen.has(trimmed)) continue
+    seen.add(trimmed)
+    list.push(trimmed)
+  }
+  return list
+}
+
 function title(o: Args): string {
   const value = o.title
   if (typeof value !== 'string' || value.length === 0 || longer(value, TITLE_CHARS)) {
@@ -1831,6 +1890,8 @@ export class SessionTools {
         return this.setBoard(caller, args(input, ['status']))
       case 'archive_session':
         return this.archive(caller, args(input, ['id', 'host']))
+      case 'unarchive_session':
+        return this.unarchive(caller, args(input, ['id', 'host']))
       case 'mark_session_read':
         return this.markRead(caller, args(input, ['id', 'host']))
       case 'start_session':
@@ -1841,6 +1902,7 @@ export class SessionTools {
             'host',
             'project',
             'worktree',
+            'repositories',
             'title',
             'agent',
             'model',
@@ -2025,7 +2087,7 @@ export class SessionTools {
     }
     if (action === 'manage') {
       throw notAllowed(
-        "A Bot can read the user's sessions and send them messages, but cannot stop, archive or rename them.",
+        "A Bot can read the user's sessions and send them messages, but cannot stop, archive, unarchive or rename them.",
       )
     }
     const level = this.botLevelFor(caller, session, remoteHost)
@@ -2895,6 +2957,149 @@ export class SessionTools {
     })
   }
 
+  /** 返回指定发起会话下属的本地非 subagent 子会话列表，用于未归档子会话数上限校验。 */
+  private localStartedChildren(starterId: string): ToolSession[] {
+    return (this.deps.started?.(starterId) ?? []).filter(
+      (item) => item.startedBy === starterId && item.origin !== 'subagent',
+    )
+  }
+
+  /** 检查目标会话是否位于已归档的 Bot 主对话子树下，防止经子会话间接解除 Bot 主对话归档。 */
+  private hasArchivedBotMainAncestor(session: ToolSession): boolean {
+    let cursor: ToolSession | null = session
+    const seen = new Set<string>([session.id])
+    while (cursor.parentId && !seen.has(cursor.parentId)) {
+      seen.add(cursor.parentId)
+      const parent = this.deps.info(cursor.parentId)
+      if (!parent) break
+      if (parent.origin === 'bot_main' && parent.archived) return true
+      cursor = parent
+    }
+    return false
+  }
+
+  /** 探测已配对远端目标会话的精简视图（用于权限与归档态判断）。 */
+  private async inspectRemoteSessionInfo(
+    remoteHost: HostBridgeTarget,
+    targetId: string,
+    ownerId: string,
+  ): Promise<ToolSession> {
+    try {
+      const inspected = await this.deps.dispatcher!.inspectRemoteSession(
+        remoteHost.hostId!,
+        targetId,
+      )
+      return summaryToToolSession(
+        inspected.summary,
+        this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId!, targetId),
+        ownerId,
+      )
+    } catch (error) {
+      mapHostError(error)
+    }
+  }
+
+  /** 取消归档指定会话（支持本机与已配对远端主机，幂等，权限与未归档子会话上限对齐 archive_session）。 */
+  private async unarchive(caller: Caller, o: Args): Promise<CallToolResult> {
+    const ownerId = this.ownerId(caller)
+    const callerInfo = this.deps.info(caller.sessionId)
+    // 派生叶节点子会话不允许取消归档会话，仅由顶层编排会话、Bot 或外部 MCP 受控调用。
+    if (
+      callerInfo &&
+      callerInfo.startedBy !== null &&
+      callerInfo.origin !== 'bot_work' &&
+      callerInfo.origin !== 'bot_main'
+    ) {
+      throw notAllowed('A session started by another session cannot unarchive sessions.')
+    }
+    const targetId = id(o, true)!
+    const remoteHost = await this.resolveRemoteHost(hostArg(o))
+    const botId = this.callerBot(caller)
+    if (remoteHost && remoteHost.hostId) {
+      this.ensureExternalRemoteOwnership(caller, remoteHost.hostId, targetId, 'unarchive')
+      let inspectedSession: ToolSession | null = null
+      if (botId) {
+        const { session } = await this.inspectForBot(remoteHost, targetId, caller)
+        inspectedSession = session
+        if (session.origin === 'bot_main') {
+          throw notAllowed('You cannot unarchive a Bot main conversation.')
+        }
+        await this.guardBot(caller, botId, session, remoteHost, 'manage')
+      }
+      if (this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, targetId)) {
+        const localStarted = this.localStartedChildren(ownerId)
+        const unarchivedCount = localStarted.filter((item) => !item.archived).length
+        if (unarchivedCount >= DEFAULT_UNARCHIVED_CHILD_LIMIT) {
+          const remoteSession =
+            inspectedSession ?? (await this.inspectRemoteSessionInfo(remoteHost, targetId, ownerId))
+          if (remoteSession.archived) {
+            throw await this.unarchivedLimitError(
+              localStarted,
+              {
+                kind: 'unarchived',
+                limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+                count: unarchivedCount,
+              },
+              { action: 'unarchive', ownerIsSelf: true },
+            )
+          }
+        }
+      }
+      let outcome: RemoteToolUnarchiveResult
+      try {
+        outcome = await this.deps.dispatcher!.unarchiveRemoteSession(remoteHost.hostId, targetId)
+      } catch (error) {
+        mapHostError(error)
+      }
+      const message = outcome.unarchived
+        ? `Unarchived session ${targetId} on "${remoteHost.name}".`
+        : `Session ${targetId} on "${remoteHost.name}" is already unarchived.`
+      return result(message, { id: targetId, unarchived: outcome.unarchived })
+    }
+
+    const session = this.localTarget(caller, targetId)
+    this.ensureExternalOwnership(caller, session, 'unarchive')
+    if (session.origin === 'bot_main' || this.hasArchivedBotMainAncestor(session)) {
+      throw notAllowed('You cannot unarchive a Bot main conversation.')
+    }
+    if (botId) await this.guardBot(caller, botId, session, null, 'manage')
+    if (isAncestorOf(caller.sessionId, session.id, (sid) => this.deps.info(sid))) {
+      throw notAllowed('You cannot unarchive an ancestor session.')
+    }
+    if (!session.archived) {
+      return result(`"${titleOf(session)}" (id: ${session.id}) is already unarchived.`, {
+        id: session.id,
+        unarchived: false,
+      })
+    }
+    if (session.startedBy !== null && session.origin !== 'subagent') {
+      const starterId = session.startedBy
+      const localStarted = this.localStartedChildren(starterId)
+      const unarchivedCount = localStarted.filter((item) => !item.archived).length
+      if (unarchivedCount >= DEFAULT_UNARCHIVED_CHILD_LIMIT) {
+        throw await this.unarchivedLimitError(
+          localStarted,
+          {
+            kind: 'unarchived',
+            limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+            count: unarchivedCount,
+          },
+          { action: 'unarchive', ownerIsSelf: starterId === ownerId, parentId: starterId },
+        )
+      }
+    }
+    try {
+      await this.deps.unarchive(session.id)
+    } catch (error) {
+      mapHostError(error)
+    }
+    const updated = this.deps.info(session.id) ?? session
+    return result(`Unarchived "${titleOf(updated)}" (id: ${updated.id}).`, {
+      id: updated.id,
+      unarchived: true,
+    })
+  }
+
   /** 受控清除目标会话的未读状态（支持本机与已配对远端主机，严禁清除待审批或报错状态）。 */
   private async markRead(caller: Caller, o: Args): Promise<CallToolResult> {
     const callerInfo = this.deps.info(caller.sessionId)
@@ -2981,6 +3186,8 @@ export class SessionTools {
     const reported = external ? false : report(o)
     const named = roleRef(o)
     const projectParam = projectTargetArg(o)
+    const explicitWorktreeFalse = o.worktree === false
+    const repositories = repositoriesArg(o)
     const useWorktree = worktreeArg(o)
     const retryOf = retryOfArg(o)
     const after = afterArg(o)
@@ -3032,6 +3239,7 @@ export class SessionTools {
         mode: rawWantedMode,
         serviceTier: pick.serviceTier,
         worktree: useWorktree,
+        ...(repositories ? { repositories } : {}),
         ...(retryOf ? { retryOf } : {}),
         ...(after ? { after } : {}),
       })
@@ -3042,6 +3250,10 @@ export class SessionTools {
     if (after) {
       throw new SessionToolError('invalid', 'after applies only to work a Bot starts.')
     }
+    if (repositories && explicitWorktreeFalse) {
+      throw new SessionToolError('invalid', 'repositories cannot be combined with worktree: false.')
+    }
+    const effectiveWorktree = useWorktree || repositories !== undefined
 
     // A started session may not start another, which rules out loops across hosts; a Bot work
     // session may start only a local sub-session in its own project.
@@ -3084,7 +3296,8 @@ export class SessionTools {
         pick,
         rawWantedMode,
         roleRef: named,
-        worktree: useWorktree,
+        worktree: effectiveWorktree,
+        ...(repositories ? { repositories } : {}),
         report: reported,
       })
     }
@@ -3193,7 +3406,8 @@ export class SessionTools {
         ...(wanted === undefined ? {} : { mode: wanted }),
         ...(role ? { role: role.ref } : {}),
         ...(targetProjectPath === undefined ? {} : { projectPath: targetProjectPath }),
-        ...(useWorktree ? { worktree: true } : {}),
+        ...(effectiveWorktree ? { worktree: true } : {}),
+        ...(repositories ? { repositories } : {}),
         ...(caller.external ? { externalTitle: caller.external.label } : {}),
         options,
         report: reported,
@@ -3239,7 +3453,14 @@ export class SessionTools {
   private async unarchivedLimitError(
     localStarted: readonly ToolSession[],
     limit: Extract<StartLimitInfo, { kind: 'unarchived' }>,
+    options?: { action?: 'start' | 'unarchive'; ownerIsSelf?: boolean; parentId?: string },
   ): Promise<SessionToolError> {
+    const action = options?.action ?? 'start'
+    const ownerIsSelf = options?.ownerIsSelf ?? true
+    const callAgain = action === 'unarchive' ? 'unarchive_session' : 'start_session'
+    const subject = ownerIsSelf
+      ? 'You already have'
+      : `Parent session ${options?.parentId ?? ''} already has`
     const idleAll = localStarted
       .filter((session) => !session.archived && !WORKING.has(session.status))
       .sort(
@@ -3262,15 +3483,15 @@ export class SessionTools {
     }))
     const message =
       idleChildren.length === 0
-        ? `You already have ${count(limit.count, 'unarchived child session', 'unarchived child sessions')} ` +
+        ? `${subject} ${count(limit.count, 'unarchived child session', 'unarchived child sessions')} ` +
           `(limit: ${limit.limit} per parent session), and all of them are currently working. ` +
           'Wait for one to finish (or stop one with stop_session), then reuse it with send_message ' +
-          'or archive it with archive_session before calling start_session again.'
+          `or archive it with archive_session before calling ${callAgain} again.`
         : [
-            `You already have ${count(limit.count, 'unarchived child session', 'unarchived child sessions')} ` +
+            `${subject} ${count(limit.count, 'unarchived child session', 'unarchived child sessions')} ` +
               `(limit: ${limit.limit} per parent session). ` +
               'Reuse an idle child with send_message (same task, same agent/config, manageable context) ' +
-              'or archive finished children with archive_session before calling start_session again ' +
+              `or archive finished children with archive_session before calling ${callAgain} again ` +
               '(independent task, fresh review perspective, heavy/drifted context, or different model/worktree).',
             '',
             'Idle child sessions (newest first):',
@@ -3303,6 +3524,7 @@ export class SessionTools {
       mode?: string
       serviceTier?: string
       worktree: boolean
+      repositories?: string[]
       fromFolderWork?: true
       retryOf?: string
       after?: string
@@ -3385,6 +3607,7 @@ export class SessionTools {
       ...(params.mode ? { mode: params.mode } : {}),
       ...(params.serviceTier ? { serviceTier: params.serviceTier } : {}),
       worktree: params.worktree,
+      ...(params.repositories ? { repositories: params.repositories } : {}),
       sourceSessionId: caller.sessionId,
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
       ...(params.retryOf ? { retryOf: params.retryOf } : {}),
@@ -3435,6 +3658,7 @@ export class SessionTools {
       rawWantedMode?: string
       roleRef?: string
       worktree: boolean
+      repositories?: string[]
       report: boolean
     },
   ): Promise<CallToolResult> {
@@ -3588,6 +3812,7 @@ export class SessionTools {
         ...(Object.keys(options).length > 0 ? { options } : {}),
         ...(params.roleRef ? { role: params.roleRef } : {}),
         worktree: params.worktree,
+        ...(params.repositories ? { repositories: params.repositories } : {}),
         report: params.report,
       })
       created = started.summary

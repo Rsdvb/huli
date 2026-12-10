@@ -77,10 +77,8 @@ export function parseBusyTerminals(value: unknown): BusyTerminal[] {
   const terminals: BusyTerminal[] = []
   for (const item of value) {
     if (typeof item !== 'object' || item === null) continue
-    const { id, projectPath, title, sessionId, name, folder, opener, since } = item as Record<
-      string,
-      unknown
-    >
+    const { id, projectPath, title, sessionId, name, folder, opener, since, pid, background } =
+      item as Record<string, unknown>
     if (typeof id !== 'string' || typeof projectPath !== 'string' || typeof title !== 'string') {
       continue
     }
@@ -88,6 +86,8 @@ export function parseBusyTerminals(value: unknown): BusyTerminal[] {
       id,
       projectPath,
       title,
+      ...(typeof pid === 'number' && Number.isInteger(pid) && pid > 0 ? { pid } : {}),
+      ...(typeof background === 'boolean' ? { background } : {}),
       ...(typeof sessionId === 'string' || sessionId === null ? { sessionId } : {}),
       ...(typeof name === 'string' || name === null ? { name } : {}),
       ...(typeof folder === 'string' ? { folder } : {}),

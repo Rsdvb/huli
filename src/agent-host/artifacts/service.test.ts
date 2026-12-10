@@ -98,6 +98,7 @@ describe('the servers a session attaches with', () => {
       'rename_session',
       'set_board_status',
       'archive_session',
+      'unarchive_session',
       'mark_session_read',
       'start_session',
       'read_session_history',
@@ -136,6 +137,7 @@ describe('the servers a session attaches with', () => {
       // Every change of a Bot asks the user in Kettu's own card, in every mode.
       'list_bots',
       'request_bot_target_access',
+      'register_project',
       'report_delivery',
       'read_bot_work',
       'answer_work_request',
@@ -148,11 +150,16 @@ describe('the servers a session attaches with', () => {
       'render_ui',
       // Decision cards always wait for the user's explicit choice in Kettu.
       'request_decision',
+      // File access requests wait for the user's explicit choice in Kettu.
+      'request_file_access',
       // Managed SSH tools gate access and commands through Kettu's own approval cards.
       'ssh_list_servers',
       'ssh_request_access',
       'ssh_read_file',
       'ssh_exec',
+      'ssh_list_ports',
+      'ssh_forward_port',
+      'ssh_stop_forward',
       'read_kettu_guide',
       // It only searches the descriptions of the tools behind the gateway.
       'find_tools',
@@ -296,6 +303,7 @@ async function everythingOn(sessions: object = {}): Promise<ArtifactService> {
     computer: { call: () => Promise.reject(new Error('not in this test')) },
     workflow: { library: { suggest: true }, isStep: () => false },
     genui: {},
+    fileAccess: {},
     skills: { of: () => [] },
   } as unknown as ArtifactServiceDeps
   const service = new ArtifactService(deps)
@@ -824,6 +832,7 @@ describe('an agent that drops tools past a budget of its own', () => {
       computer: { call: () => Promise.reject(new Error('not in this test')) },
       workflow: { library: { suggest: true }, isStep: () => true },
       genui: {},
+      fileAccess: {},
       skills: { of: () => [] },
     } as unknown as ArtifactServiceDeps
     const service = new ArtifactService(deps)
@@ -1443,6 +1452,7 @@ describe('MCP tool exposure by session role', () => {
     const userTop = await listAndCall('user-top')
     expect(userTop.listed).toContain('list_targets')
     expect(userTop.listed).toContain('start_session')
+    expect(userTop.listed).toContain('unarchive_session')
     expect(userTop.listed).toContain('mark_session_read')
     expect(userTop.listed).toContain('handoff_to_bot')
     expect(userTop.listed).toContain('list_bots')
@@ -1459,6 +1469,7 @@ describe('MCP tool exposure by session role', () => {
     const botMain = await listAndCall('bot-main')
     expect(botMain.listed).toContain('list_targets')
     expect(botMain.listed).toContain('start_session')
+    expect(botMain.listed).toContain('unarchive_session')
     expect(botMain.listed).toContain('mark_session_read')
     expect(botMain.listed).toContain('read_bot_work')
     expect(botMain.listed).toContain('answer_work_request')
@@ -1479,6 +1490,7 @@ describe('MCP tool exposure by session role', () => {
     expect(child.listed).not.toContain('start_session')
     expect(child.listed).not.toContain('send_message')
     expect(child.listed).not.toContain('stop_session')
+    expect(child.listed).not.toContain('unarchive_session')
     expect(child.listed).not.toContain('mark_session_read')
     expect(child.listed).not.toContain('list_bots')
     expect(child.listed).not.toContain('answer_work_request')
@@ -2180,6 +2192,7 @@ describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () 
             : { id, origin: 'user', startedBy: null },
       },
       bots: { call: async () => ({ content: [{ type: 'text', text: 'ok' }] }) },
+      fileAccess: {},
       workflow: {
         library: { suggest: true },
         isStep: (id: string) => id === 'step-1',
@@ -2214,6 +2227,14 @@ describe('内置 MCP 能力组与单工具裁剪及运行时保护 (#4472)', () 
     expect(userNames).not.toContain('list_bots')
     expect(userNames).not.toContain('start_session')
     expect(userNames).not.toContain('list_workflows')
+    // Core infrastructure tools remain available even when every optional group is disabled.
+    expect(userNames).toContain('request_file_access')
+    const init = await answer<{ instructions?: string }>(service, 'initialize', INITIALIZE)
+    // Huli: the file access line is macOS's alone, to keep the instructions within 4096 characters.
+    if (process.platform === 'darwin') {
+      expect(init.result?.instructions).toContain('request_file_access')
+      expect(init.result?.instructions).toContain('Operation not permitted')
+    }
 
     // Workflow 步骤会话强制保留 report_step / pick_step_agents
     const stepNames = await listToolsFor('step-1')

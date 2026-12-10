@@ -1,38 +1,27 @@
-// Huli: the keys of Kite's shortcuts as the user bound them in Settings › Keyboard shortcuts, for the
-// handlers that run them and the menus, tooltips and hints that show them.
+// Huli: Kite's names for the keys of the shortcuts as the user bound them in Settings › Keyboard
+// shortcuts, kept for the menus, tooltips, hints and handlers that read them. They read Kettu's
+// overrides (`./shortcuts`), so both name the same keys.
 
-import {
-  DEFAULT_SHORTCUTS,
-  matchesKeys,
-  SHORTCUT_IDS,
-  shortcutBindings,
-  type ShortcutId,
-} from '@shared/shortcuts'
-import { useSettingsStore } from '@renderer/stores/settings'
-import { formatShortcut, isMac } from './platform'
+import { matchesShortcutEvent, type CustomizableShortcutId } from '@shared/shortcuts'
+import { currentShortcut, useFormattedShortcut, useShortcutBinding } from './shortcuts'
+import { platform } from './platform'
 
 /** The shortcut's keys now, outside React. */
-export function shortcutKeysOf(id: ShortcutId): string {
-  return useSettingsStore.getState().settings.keyboard?.shortcuts[id] ?? DEFAULT_SHORTCUTS[id]
+export function shortcutKeysOf(id: CustomizableShortcutId): string {
+  return currentShortcut(id)
 }
 
 /** The shortcut's keys, following a change in Settings. */
-export function useShortcutKeys(id: ShortcutId): string {
-  return useSettingsStore((s) => s.settings.keyboard?.shortcuts[id] ?? DEFAULT_SHORTCUTS[id])
+export function useShortcutKeys(id: CustomizableShortcutId): string {
+  return useShortcutBinding(id)
 }
 
 /** The shortcut's keys as the platform writes them, following a change in Settings. */
-export function useShortcutLabel(id: ShortcutId): string {
-  return formatShortcut(useShortcutKeys(id))
-}
-
-/** The shortcut the event pressed, by the user's bindings; null for none. */
-export function pressedShortcut(event: KeyboardEvent): ShortcutId | null {
-  const bindings = shortcutBindings(useSettingsStore.getState().settings.keyboard?.shortcuts)
-  return SHORTCUT_IDS.find((id) => matchesKeys(event, bindings[id], isMac)) ?? null
+export function useShortcutLabel(id: CustomizableShortcutId): string {
+  return useFormattedShortcut(id)
 }
 
 /** Whether the event pressed the shortcut's keys. */
-export function pressesShortcut(event: KeyboardEvent, id: ShortcutId): boolean {
-  return matchesKeys(event, shortcutKeysOf(id), isMac)
+export function pressesShortcut(event: KeyboardEvent, id: CustomizableShortcutId): boolean {
+  return matchesShortcutEvent(event, currentShortcut(id), platform)
 }

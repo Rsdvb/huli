@@ -17,15 +17,15 @@ import type {
   ToolbarItem,
   ToolbarSide,
 } from '@shared/settings'
+import { resolveShortcut, type CustomShortcutOverrides } from '@shared/shortcuts'
 import { newSession } from '@renderer/app/actions'
-import { ALWAYS_ON_TOP_SHORTCUT, toggleAlwaysOnTop } from '@renderer/app/always-on-top'
+import { toggleAlwaysOnTop } from '@renderer/app/always-on-top'
 import { HISTORY_SHORTCUTS, showHistory } from '@renderer/app/history'
 import { toast } from '@renderer/components/ui/toast'
 import { focusedPane } from '@renderer/features/split/layout'
 import type { ActivityBucket } from '@renderer/features/sidebar/activity-sessions'
 import { errorMessage } from '@renderer/lib/host'
 import { hasBand, isWeb } from '@renderer/lib/platform'
-import { shortcutKeysOf } from '@renderer/lib/shortcut-keys'
 import { readJson } from '@renderer/lib/storage'
 import { SIDEBAR_WIDTH_DEFAULT, clampSidebarWidth } from '@renderer/lib/toolbar-fold'
 import { useProjectsStore } from '@renderer/stores/projects'
@@ -64,28 +64,28 @@ export const TOOLBAR_ITEM_ICON: Record<ToolbarItem, IconSvgElement> = {
   settings: Settings01Icon,
 }
 
-/**
- * Platform shortcut token shown in tooltips and the More menu, or null when unbound. Huli: the
- * ones the user may rebind read Settings › Keyboard shortcuts.
- */
-export function toolbarItemShortcut(item: ToolbarItem): string | null {
+/** Platform shortcut token shown in tooltips and the More menu, or null when unbound. */
+export function toolbarItemShortcut(
+  item: ToolbarItem,
+  overrides?: CustomShortcutOverrides | null,
+): string | null {
   switch (item) {
     case 'pin':
-      return ALWAYS_ON_TOP_SHORTCUT
+      return resolveShortcut('toggleAlwaysOnTop', overrides)
     case 'search':
-      return shortcutKeysOf('searchSessions')
+      return resolveShortcut('searchSessions', overrides)
     case 'activity':
       return null
     case 'new-session':
-      return shortcutKeysOf('newSession')
+      return resolveShortcut('newSession', overrides)
     case 'overview':
       return null
     case 'all-history':
       return HISTORY_SHORTCUTS.all
     case 'terminal':
-      return shortcutKeysOf('toggleTerminal')
+      return resolveShortcut('toggleTerminal', overrides)
     case 'settings':
-      return shortcutKeysOf('settings')
+      return resolveShortcut('settings', overrides)
   }
 }
 

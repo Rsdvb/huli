@@ -30,6 +30,7 @@ const KIND_NAME: Partial<Record<ThreadEntry['kind'], string>> = {
   ssh_exec: 'SSH 命令',
   ssh_alert: 'SSH 提醒',
   decision: '方案选择',
+  file_access: '访问文件',
 }
 
 export function kindName(kind: ThreadEntry['kind']): string {
@@ -39,6 +40,8 @@ export function kindName(kind: ThreadEntry['kind']): string {
 /** Whether an entry the phone has no card for still waits for the user, as far as it says. */
 export function computerOnlyWaits(entry: ThreadEntry, now = Date.now()): boolean {
   if (entry.kind === 'decision') return entry.blocking && entry.status === 'waiting'
+  // A fallback hint never blocks the agent; only a tool's request waits for an answer.
+  if (entry.kind === 'file_access') return entry.source === 'tool' && entry.outcome === null
   const fields = entry as unknown as Record<string, unknown>
   const open =
     ('decision' in fields && fields.decision === null) ||

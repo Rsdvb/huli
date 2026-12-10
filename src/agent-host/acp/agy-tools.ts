@@ -7,6 +7,7 @@
 // when it draws them (`features/session/entries/agy-tools.ts`).
 
 import type * as acp from '@agentclientprotocol/sdk/unstable'
+import { isBinaryMediaPlaceholder, mediaKindOfName } from '@shared/media'
 import { unsafeCommand, type Shell } from '../command-safety'
 import type { McpServer } from '../connection'
 import { GUIDE_TOOL } from '../guide/guide'
@@ -200,11 +201,11 @@ function parseLazyArguments(value: unknown): Record<string, unknown> | null {
   return null
 }
 
-/** 同回合内已解包的 MCP 工具调用元数据，防止后续省略 `rawInput` 的更新帧丢失真实工具名。 */
+/** 同回合内已识别或解包的 MCP 工具调用元数据，防止后续省略 `name`/`rawInput` 的更新帧丢失身份。 */
 interface RememberedMcpCall {
   readonly name: string
   readonly title: string
-  readonly origin: AgyMcpOrigin
+  readonly origin: AgyMcpOrigin | null
 }
 
 const unwrappedCalls = new WeakMap<TurnScope, Map<string, RememberedMcpCall>>()
@@ -218,6 +219,49 @@ function rememberUnwrapped(scope: TurnScope, toolCallId: string, info: Remembere
   calls.set(toolCallId, info)
 }
 
+/** 解析对象或 JSON 对象字符串，用于兼容 `call_kettu_tool.arguments` 字符串载荷。 */
+function parseObjectArgument(value: unknown): Record<string, unknown> | null {
+  const obj = record(value)
+  if (obj) return obj
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (!trimmed.startsWith('{')) return null
+    try {
+      return record(JSON.parse(trimmed))
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+/** 判断续帧标题是否缺失或仍为未解包的包装壳占位标题。 */
+function isWrapperOrEmptyTitle(title: string | null | undefined): boolean {
+  if (!title) return true
+  const trimmed = title.trim()
+  return (
+    trimmed === '' ||
+    trimmed === LAZY_MCP_TOOL ||
+    trimmed === `Run ${LAZY_MCP_TOOL}` ||
+    trimmed === GATEWAY_NAME ||
+    trimmed === `Run ${GATEWAY_NAME}`
+  )
+}
+
+function restoreRemembered<T extends acp.ToolCallUpdate>(
+  update: T,
+  remembered: RememberedMcpCall,
+): T {
+  return withAgyMcpOrigin(
+    {
+      ...update,
+      name: remembered.name,
+      ...(isWrapperOrEmptyTitle(update.title) ? { title: remembered.title } : {}),
+    },
+    remembered.origin,
+  )
+}
+
 /**
  * 将 Kettu 网关调用（`mcp_kettu_call_kettu_tool`）解包为实际执行的目标工具：
  * - 严格要求来源是真正的 Kettu 网关，绝不允许第三方服务器伪造进入；
@@ -228,7 +272,8 @@ export function throughGateway<T extends acp.ToolCallUpdate>(update: T): T {
   if (agyOwnKettuToolName(update) !== GATEWAY_TOOL) return update
   const input = toolInput(update)
   const tool = nonEmptyString(input?.tool)
-  const args = record(input?.arguments)
+  if (input?.arguments == null) return update
+  const args = parseObjectArgument(input.arguments)
   if (!tool || !args) return update
   const explicitServer = nonEmptyString(input?.server)
   const server = explicitServer ?? SERVICE_NAME
@@ -254,10 +299,14 @@ export function throughGateway<T extends acp.ToolCallUpdate>(update: T): T {
  * 解包 agy 1.5.26+ 的懒加载 MCP 包装层 `call_mcp_tool`（兼容 `ServerName`/`serverName`、
  * `ToolName`/`toolName`、`Arguments`/`arguments`），映射为 `mcp_<server>_<tool>` 并附着精确
  * server 来源后再级联执行 `throughGateway()`，从而完整支持单层与双层（`call_mcp_tool` ->
- * `call_kettu_tool`）调用；同时在提供 `scope` 时记忆已解包调用，防止后续省略 `rawInput` 的更新回退。
+ * `call_kettu_tool`）调用；同时在提供 `scope` 时记忆已识别调用，防止后续省略 `name`/`rawInput` 的更新回退。
  */
 export function unwrapAgyMcpTool<T extends acp.ToolCallUpdate>(update: T, scope?: TurnScope): T {
   const currentName = toolName(update)
+  if (currentName === null) {
+    const remembered = scope ? unwrappedCalls.get(scope)?.get(update.toolCallId) : undefined
+    return remembered ? restoreRemembered(update, remembered) : update
+  }
   if (currentName === LAZY_MCP_TOOL) {
     const input = toolInput(update)
     const server = nonEmptyString(input?.ServerName) ?? nonEmptyString(input?.serverName)
@@ -296,16 +345,7 @@ export function unwrapAgyMcpTool<T extends acp.ToolCallUpdate>(update: T, scope?
       }
     }
     const remembered = scope ? unwrappedCalls.get(scope)?.get(update.toolCallId) : undefined
-    if (remembered) {
-      return withAgyMcpOrigin(
-        {
-          ...update,
-          name: remembered.name,
-          title: remembered.title,
-        },
-        remembered.origin,
-      )
-    }
+    if (remembered) return restoreRemembered(update, remembered)
     return update
   }
 
@@ -324,16 +364,18 @@ export function unwrapAgyMcpTool<T extends acp.ToolCallUpdate>(update: T, scope?
   }
   if (currentName === GATEWAY_NAME && scope) {
     const remembered = unwrappedCalls.get(scope)?.get(update.toolCallId)
-    if (remembered && !toolInput(update)) {
-      return withAgyMcpOrigin(
-        {
-          ...update,
-          name: remembered.name,
-          title: remembered.title,
-        },
-        remembered.origin,
-      )
-    }
+    if (remembered && !toolInput(update)) return restoreRemembered(update, remembered)
+  }
+  if (
+    currentName.startsWith('mcp_') &&
+    scope &&
+    !unwrappedCalls.get(scope)?.has(update.toolCallId)
+  ) {
+    rememberUnwrapped(scope, update.toolCallId, {
+      name: currentName,
+      title: update.title ?? `Run ${currentName}`,
+      origin: agyMcpOrigin(update),
+    })
   }
   return resolved
 }
@@ -503,12 +545,34 @@ function mcpRawOutputText(raw: unknown): string | null {
   return null
 }
 
+/** Whether a read update targets at least one media file that Kettu's tool card renders directly. */
+function readsMediaFile(
+  update: acp.ToolCallUpdate,
+  input: Record<string, unknown> | null,
+): boolean {
+  if (update.locations != null) {
+    return update.locations.some((location) => mediaKindOfName(location.path) !== null)
+  }
+  return typeof input?.Path === 'string' && mediaKindOfName(input.Path) !== null
+}
+
 /** An agy tool call in the shape the mapper reads every agent's. */
 export function fromAgy<T extends acp.ToolCallUpdate>(update: T): T {
   const origin = agyMcpOrigin(update)
   const input = record(update.rawInput)
   if (origin === null && typeof input?.CommandLine === 'string') {
     return command(update, input.CommandLine, input.toolSummary) as T
+  }
+  if (
+    origin === null &&
+    update.status !== 'failed' &&
+    (update.kind === 'read' || toolName(update) === 'read_file') &&
+    readsMediaFile(update, input)
+  ) {
+    const text = resultText(update)
+    if (text !== null && isBinaryMediaPlaceholder(text)) {
+      return { ...update, content: [] }
+    }
   }
   // An ask is titled by its first question, as Claude Code's is, not "Run ask_question".
   const question = agyQuestion(update)

@@ -1342,6 +1342,35 @@ describe('createValidators', () => {
     rejects(() => update({ path: '/a', ignoreRepositories: [''] }))
     rejects(() => update({ path: '/a', ignoreRepositories: ['/abs'] }))
     rejects(() => update({ path: '/a', ignoreRepositories: ['../outside'] }))
+
+    expect(
+      update({
+        path: '/a',
+        scripts: [
+          { id: 'dev', name: '  Dev  ', command: 'pnpm dev', icon: 'rocket' },
+          { id: 'test', name: 'Test', command: 'pnpm test' },
+        ],
+      }),
+    ).toEqual({
+      path: '/a',
+      scripts: [
+        { id: 'dev', name: 'Dev', command: 'pnpm dev', icon: 'rocket' },
+        { id: 'test', name: 'Test', command: 'pnpm test' },
+      ],
+    })
+    expect(update({ path: '/a', scripts: [] })).toEqual({ path: '/a', scripts: [] })
+    rejects(() => update({ path: '/a', scripts: 'pnpm dev' }))
+    rejects(() => update({ path: '/a', scripts: [{ id: 'bad id', name: 'A', command: 'ls' }] }))
+    rejects(() => update({ path: '/a', scripts: [{ id: 'a', name: 'A', command: 'ls\u202e' }] }))
+    rejects(() =>
+      update({
+        path: '/a',
+        scripts: [
+          { id: 'dup', name: 'A', command: 'ls' },
+          { id: 'dup', name: 'B', command: 'pwd' },
+        ],
+      }),
+    )
     rejects(() => update({ path: '/a', ignoreRepositories: ['a/../../b'] }))
     rejects(() => update({ path: '/a', ignoreRepositories: ['a\0b'] }))
     rejects(() =>
@@ -2967,6 +2996,10 @@ describe('computer use requests', () => {
       urls: [pull],
       boardUrls: [pull],
     })
+    expect(posix['git.watchReferences']({ urls: [pull], refresh: true })).toEqual({
+      urls: [pull],
+      refresh: true,
+    })
     expect(posix['git.pullRequest']({ url: pull, fresh: true })).toEqual({
       url: pull,
       fresh: true,
@@ -2974,6 +3007,7 @@ describe('computer use requests', () => {
     expect(posix['git.issue']({ url: issue, fresh: true })).toEqual({ url: issue, fresh: true })
     expect(posix['git.watchReferences']({ urls: [] })).toEqual({ urls: [] })
     rejects(() => posix['git.watchReferences']({ urls: [], boardUrls: 'not-array' }))
+    rejects(() => posix['git.watchReferences']({ urls: [pull], refresh: 'yes' }))
     rejects(() =>
       posix['git.watchReferences']({ urls: [], boardUrls: ['https://github.com/a/b/commit/1'] }),
     )
@@ -3481,6 +3515,20 @@ describe('worktree requests', () => {
     rejects(() => posix['sessions.runCommand']({ sessionId: 's', command: 'ls' }))
   })
 
+  it('validates sessions.runProjectScript strictly', () => {
+    expect(
+      posix['sessions.runProjectScript']({ sessionId: 's', scriptId: 'script_abc123-1' }),
+    ).toEqual({
+      sessionId: 's',
+      scriptId: 'script_abc123-1',
+    })
+    rejects(() => posix['sessions.runProjectScript']({ sessionId: 's', scriptId: '' }))
+    rejects(() => posix['sessions.runProjectScript']({ sessionId: 's', scriptId: '../escape' }))
+    rejects(() => posix['sessions.runProjectScript']({ sessionId: 's', scriptId: 'a b' }))
+    rejects(() => posix['sessions.runProjectScript']({ sessionId: 's', scriptId: 'x'.repeat(65) }))
+    rejects(() => posix['sessions.runProjectScript']({ sessionId: 's' }))
+  })
+
   it('validates sessions.previewUndoTurn and sessions.undoTurn payloads strictly', () => {
     const sha = 'a'.repeat(64)
     expect(
@@ -3779,6 +3827,81 @@ describe('worktree requests', () => {
     }
   })
 
+  it('validates optional stepModel on tasks.start and workflows.answerSuggestion (#4621)', () => {
+    const locked = {
+      mode: 'locked',
+      pick: { agentId: 'codex', model: ' gpt-5.4 ', effort: ' high ' },
+    }
+    const expectedLocked = {
+      mode: 'locked',
+      pick: { agentId: 'codex', model: 'gpt-5.4', effort: 'high' },
+    }
+
+    expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        pace: 'balanced',
+        agentId: 'codex',
+        stepModel: { mode: 'auto' },
+      }),
+    ).toMatchObject({ stepModel: { mode: 'auto' } })
+    expect(
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        pace: 'balanced',
+        agentId: 'codex',
+        stepModel: locked,
+      }),
+    ).toMatchObject({ stepModel: expectedLocked })
+
+    expect(
+      posix['workflows.answerSuggestion']({
+        id: 'wfs-aaaaaaaaaaaa',
+        answer: 'start',
+        stepModel: { mode: 'auto' },
+      }),
+    ).toMatchObject({ stepModel: { mode: 'auto' } })
+    expect(
+      posix['workflows.answerSuggestion']({
+        id: 'wfs-aaaaaaaaaaaa',
+        answer: 'start',
+        stepModel: locked,
+      }),
+    ).toMatchObject({ stepModel: expectedLocked })
+
+    for (const bad of [
+      null,
+      'auto',
+      { mode: 'session' },
+      { mode: 'locked' },
+      { mode: 'locked', pick: null },
+      { mode: 'locked', pick: { agentId: 'unknown', model: 'x', effort: null } },
+      { mode: 'locked', pick: { agentId: 'codex', model: '   ', effort: null } },
+    ]) {
+      rejects(() =>
+        posix['tasks.start']({
+          projectPath: '/repo',
+          workflowId: 'reviewed',
+          text: 'Ship feature',
+          pace: 'balanced',
+          agentId: 'codex',
+          stepModel: bad,
+        }),
+      )
+      rejects(() =>
+        posix['workflows.answerSuggestion']({
+          id: 'wfs-aaaaaaaaaaaa',
+          answer: 'start',
+          stepModel: bad,
+        }),
+      )
+    }
+  })
+
   it('validates workflows.save and optional pace / autoAgent on tasks.start', () => {
     expect(
       posix['workflows.save']({
@@ -3808,8 +3931,9 @@ describe('worktree requests', () => {
         text: 'Ship feature',
         agentId: 'codex',
         autoAgent: true,
+        ignorePlanLimits: true,
       }),
-    ).toMatchObject({ pace: 'balanced', autoAgent: true })
+    ).toMatchObject({ pace: 'balanced', autoAgent: true, ignorePlanLimits: true })
     rejects(() =>
       posix['tasks.start']({
         projectPath: '/repo',
@@ -3819,6 +3943,34 @@ describe('worktree requests', () => {
         autoAgent: 'yes',
       }),
     )
+    rejects(() =>
+      posix['tasks.start']({
+        projectPath: '/repo',
+        workflowId: 'reviewed',
+        text: 'Ship feature',
+        agentId: 'codex',
+        ignorePlanLimits: 'yes',
+      }),
+    )
+
+    expect(posix['tasks.ignorePlanLimits']({ taskId: 't-0123456789ab' })).toEqual({
+      taskId: 't-0123456789ab',
+    })
+    expect(
+      posix['tasks.ignorePlanLimits']({
+        taskId: 't-0123456789ab',
+        stepId: 'split',
+        note: 'Use add-on credits',
+      }),
+    ).toEqual({
+      taskId: 't-0123456789ab',
+      stepId: 'split',
+      note: 'Use add-on credits',
+    })
+    rejects(() => posix['tasks.ignorePlanLimits']({}))
+    rejects(() => posix['tasks.ignorePlanLimits']({ taskId: 'bad-id' }))
+    rejects(() => posix['tasks.ignorePlanLimits']({ taskId: 't-0123456789ab', stepId: 123 }))
+    rejects(() => posix['tasks.ignorePlanLimits']({ taskId: 't-0123456789ab', note: 123 }))
   })
 
   it('validates sessions.recordRemoteDelegation payloads strictly', () => {
@@ -4094,6 +4246,51 @@ describe('worktree requests', () => {
         decision: 'allow_permanent',
         projectMode: 'selected_projects',
         projectPaths: [],
+      }),
+    )
+    expect(
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['/tmp/new-repo'],
+        registerProject: true,
+      }),
+    ).toEqual({
+      sessionId: 's1',
+      entryId: 'e:1',
+      decision: 'allow_permanent',
+      projectMode: 'selected_projects',
+      projectPaths: ['/tmp/new-repo'],
+      registerProject: true,
+    })
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_once',
+        projectMode: 'selected_projects',
+        projectPaths: ['/tmp/new-repo'],
+        registerProject: true,
+      }),
+    )
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'decline',
+        registerProject: true,
+      }),
+    )
+    rejects(() =>
+      posix['sessions.answerBotTargetAccess']({
+        sessionId: 's1',
+        entryId: 'e:1',
+        decision: 'allow_permanent',
+        projectMode: 'selected_projects',
+        projectPaths: ['/tmp/new-repo'],
+        registerProject: 'yes',
       }),
     )
     rejects(() =>
@@ -4408,6 +4605,38 @@ describe('worktree requests', () => {
     })
     rejects(() => posix['routines.create']({ ...routineBase, permissionMode: 'invalid' }))
     rejects(() => posix['routines.create']({ ...routineBase, allowSubsessions: 'yes' }))
+
+    // 校验 readRoots 合法绝对路径、清空、相对路径、NUL 与数量上限。
+    expect(
+      posix['routines.create']({ ...routineBase, readRoots: ['/Users/dev/docs', '/opt/notes'] }),
+    ).toMatchObject({ readRoots: ['/Users/dev/docs', '/opt/notes'] })
+    expect(
+      windows['routines.update']({
+        routineId: 'r-0123456789ab',
+        changes: { readRoots: ['C:\\Users\\Me\\Desktop\\other'] },
+      }),
+    ).toEqual({
+      routineId: 'r-0123456789ab',
+      changes: { readRoots: ['C:\\Users\\Me\\Desktop\\other'] },
+    })
+    expect(
+      posix['routines.update']({
+        routineId: 'r-0123456789ab',
+        changes: { readRoots: [] },
+      }),
+    ).toEqual({
+      routineId: 'r-0123456789ab',
+      changes: { readRoots: [] },
+    })
+    rejects(() => posix['routines.create']({ ...routineBase, readRoots: ['relative/path'] }))
+    rejects(() => posix['routines.create']({ ...routineBase, readRoots: ['/bad\0path'] }))
+    rejects(() => posix['routines.create']({ ...routineBase, readRoots: '/not-an-array' }))
+    rejects(() =>
+      posix['routines.create']({
+        ...routineBase,
+        readRoots: Array.from({ length: 21 }, (_, i) => `/dir/${i}`),
+      }),
+    )
 
     expect(
       posix['bots.create']({
@@ -4746,5 +4975,109 @@ describe('static model provider requests', () => {
     )
     rejects(() => posix['providers.setKey']({ providerId: 'BAD ID', apiKey: 'sk-1234' }))
     rejects(() => posix['providers.test']({}))
+  })
+
+  it('validates bots.update optional expectedRoleHash (#4639)', () => {
+    const upperHash = 'A'.repeat(64)
+    expect(
+      posix['bots.update']({
+        botId: 'bot-aabbcc112233',
+        changes: {
+          roleMarkdown: '# Updated',
+          expectedRoleHash: upperHash,
+        },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      changes: {
+        roleMarkdown: '# Updated',
+        expectedRoleHash: 'a'.repeat(64),
+      },
+    })
+    for (const bad of ['short', 'z'.repeat(64), 123, null]) {
+      rejects(() =>
+        posix['bots.update']({
+          botId: 'bot-aabbcc112233',
+          changes: { expectedRoleHash: bad },
+        }),
+      )
+    }
+  })
+
+  it('validates bots.webhookCreate and bots.webhookUpdate authMode and authHeader (#4808)', () => {
+    expect(
+      posix['bots.webhookCreate']({
+        botId: 'bot-aabbcc112233',
+        webhook: {
+          name: 'Yunxiao',
+          instruction: 'Review the incoming event.',
+          authMode: 'token',
+          authHeader: 'X-Codeup-Token',
+        },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      webhook: {
+        name: 'Yunxiao',
+        instruction: 'Review the incoming event.',
+        authMode: 'token',
+        authHeader: 'X-Codeup-Token',
+      },
+    })
+    expect(
+      posix['bots.webhookUpdate']({
+        botId: 'bot-aabbcc112233',
+        webhookId: 'A'.repeat(24),
+        changes: { authMode: 'none', authHeader: null },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      webhookId: 'A'.repeat(24),
+      changes: { authMode: 'none', authHeader: null },
+    })
+    rejects(() =>
+      posix['bots.webhookCreate']({
+        botId: 'bot-aabbcc112233',
+        webhook: { name: 'Bad', instruction: 'Run', authMode: 'basic' },
+      }),
+    )
+    rejects(() =>
+      posix['bots.webhookUpdate']({
+        botId: 'bot-aabbcc112233',
+        webhookId: 'A'.repeat(24),
+        changes: { authHeader: 'x'.repeat(65) },
+      }),
+    )
+  })
+
+  it('validates optional start options on bots.sendMain with parity to bots.sendChat (#4807)', () => {
+    expect(
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: 'Hello',
+        start: {
+          agentId: 'claude-code',
+          model: 'claude-opus-4-6',
+          effort: 'high',
+          mode: 'bypassPermissions',
+        },
+      }),
+    ).toEqual({
+      botId: 'bot-aabbcc112233',
+      text: 'Hello',
+      start: {
+        agentId: 'claude-code',
+        model: 'claude-opus-4-6',
+        effort: 'high',
+        mode: 'bypassPermissions',
+      },
+    })
+    rejects(() =>
+      posix['bots.sendMain']({
+        botId: 'bot-aabbcc112233',
+        text: 'Hello',
+        start: { mode: 123 },
+      }),
+    )
   })
 })

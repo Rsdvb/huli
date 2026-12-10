@@ -28,6 +28,7 @@ import { useCloudOff } from '@renderer/lib/cloud'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
 import { useEntry } from '@renderer/lib/features'
+import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import {
   hostScope,
   HostScopeContext,
@@ -81,10 +82,11 @@ import { useAdvancedSection } from './advanced-section'
 import { useComputerUseSection } from './computer-section'
 import { useAgentNetworkSection } from './agent-network-section'
 import { useBackupSection } from './backup-section'
-import { useShortcutsSection } from './shortcuts-section'
 import { useFeaturesSection } from './features-section'
+import { useSystemPermissionsSection } from './system-permissions-section'
 import { useMemorySection } from './memory-section'
 import { useProvidersSection } from './providers/providers-section'
+import { useShortcutsSection } from './shortcuts-section'
 import { useSshServersSection } from './ssh-servers/ssh-servers-section'
 
 const FLASH_MS = 1200
@@ -184,6 +186,7 @@ function SettingsLayout({
   titleId?: string
 }) {
   const { t } = useTranslation('settings')
+  const systemPermissions = useSystemPermissionsSection()
   // The list in clusters: what belongs to this client first, then the host's, then About.
   const all: SectionDef[][] = [
     client,
@@ -203,6 +206,7 @@ function SettingsLayout({
       useTerminalSection(),
       useSshServersSection(),
       useComputerUseSection(),
+      ...(systemPermissions ? [systemPermissions] : []),
     ],
     [useRemoteSection(), useAdvancedSection()],
     [about],
@@ -309,6 +313,7 @@ function SettingsLayout({
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (isShortcutRecordingActive()) return
       if (isMod(event) && !event.shiftKey && event.key.toLowerCase() === 'f') {
         // A dialog or menu over Settings keeps the focus: the search lies under it.
         if (popupOpen()) return

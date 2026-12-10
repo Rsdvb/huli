@@ -20,12 +20,13 @@ import {
   sameRepoPath,
 } from '@renderer/stores/project-repos'
 import { activeProjects, useProjectsStore } from '@renderer/stores/projects'
+import { openBotChat } from '@renderer/features/bots/open-bot-chat'
 import {
-  openBot,
   openNewSession,
   paneProjectPath,
   panelOf,
   resolveSplitSidePanel,
+  sessionsShown,
   shownLayoutSessions,
   shownProjects,
   taskPanel,
@@ -135,7 +136,8 @@ function MainAreaContent() {
   const hostsStatus = useHostsStore((s) => s.status)
   const sidePane = useViewStore((s) => s.sidePane)
   const sideTabs = useViewStore((s) => s.sideTabs)
-  const botPagePanel = useViewStore((s) => s.botPagePanel)
+  // 仅在普通会话分屏视图下订阅 botPagePanel，避免 Bot 页挂载/切换话题写入 botPagePanel 时级联重渲 MainAreaContent。
+  const botPagePanel = useViewStore((s) => (sessionsShown(s.main) ? s.botPagePanel : null))
   const terminalPlacement = useViewStore((s) => s.terminalPlacement)
   const boardPlacement = useViewStore((s) => s.boardPlacement)
   const retainedSidePanel = useViewStore((s) => s.retainedSidePanel)
@@ -177,17 +179,20 @@ function MainAreaContent() {
   const panelView = resolvedPanel.pane.view
   const panelFolder = useSessionFolder(panelView.kind === 'session' ? panelView.sessionId : null)
   const repositories = useGitStore((s) => s.repositories)
-  // A Bot's current main chat lives on its page: opened from anywhere, it goes there.
+  // Bot 的未归档主对话常驻于 Bot 独立页面：无论从何处打开都同步切换到对应对话。
+  const shownSessionId = main.kind === 'session' ? main.sessionId : null
   const botOfShown = useSessionsStore((s) => {
-    if (main.kind !== 'session') return null
-    const summary = s.byId[main.sessionId]
+    if (!shownSessionId) return null
+    const summary = s.byId[shownSessionId]
     return summary?.origin === 'bot_main' && !summary.archivedAt
       ? (summary.bot?.botId ?? null)
       : null
   })
   useEffect(() => {
-    if (botOfShown) openBot(botOfShown, { replace: true })
-  }, [botOfShown])
+    if (botOfShown && shownSessionId) {
+      openBotChat(botOfShown, shownSessionId, null, { replace: true })
+    }
+  }, [botOfShown, shownSessionId])
   const taskFolder = useTasksStore((s) => {
     if (main.kind !== 'task') return null
     const task = s.summaries[main.taskId]

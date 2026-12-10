@@ -15,7 +15,12 @@ import type { HostedSpawn, HostedSpawnOptions } from '../driver'
 import { newTurnScope, type MapperContext } from '../session-updates'
 import { ZCODE_OAUTH_ZAI } from './auth'
 import { ZCodeConnection } from './connection'
-import { ZCODE_CREDENTIAL_KEYS, zcodeCredentialsFile } from './credentials'
+import {
+  ZCODE_BUILTIN_PROVIDER_CONFIG_VAR,
+  ZCODE_CREDENTIAL_KEYS,
+  ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
+  zcodeCredentialsFile,
+} from './credentials'
 
 // Huli: these tests touch real folders, so Windows paths need Windows' path rules.
 const FS_PLATFORM = process.platform === 'win32' ? ('win32' as const) : ('darwin' as const)
@@ -268,4 +273,109 @@ describe('ZCodeConnection', () => {
     expect(accounts.at(-1)).toEqual({ kind: 'none', label: '', email: null })
     conn.close()
   })
+
+  // Huli: the folders are this computer's temporary ones, which Linux's paths cannot name on Windows.
+  it.skipIf(process.platform === 'win32')(
+    '启动 ZCode Desktop 自带 CLI 时合并 spec.env（ELECTRON_RUN_AS_NODE 与 provider config）并按隔离目录动态切换个人配置',
+    async () => {
+      const root = await makeTempDir()
+      const home = path.join(root, 'home')
+      const isolated = path.join(root, 'isolated')
+      await mkdir(home, { recursive: true })
+      await mkdir(isolated, { recursive: true })
+
+      const calls: HostedSpawnOptions[] = []
+      const spawn: HostedSpawn = (opts) => {
+        calls.push(opts)
+        return mockChild(({ stdout, close }) => {
+          stdout.write(
+            `${JSON.stringify({ type: 'result', sessionId: 'desk-1', response: 'ok' })}\n`,
+          )
+          close(0)
+        }, opts.signal)
+      }
+
+      const builtinConfig = '/opt/ZCode/resources/config/provider/zcode-builtin.json'
+      const defaultPersonalConfig = path.join(home, '.zcode', 'v2', 'provider_config.json')
+      const bundledSpec = {
+        command: '/opt/ZCode/zcode',
+        args: ['/opt/ZCode/resources/glm/zcode.cjs'],
+        env: {
+          ELECTRON_RUN_AS_NODE: '1',
+          NODE_NO_WARNINGS: '1',
+          [ZCODE_BUILTIN_PROVIDER_CONFIG_VAR]: builtinConfig,
+          [ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]: defaultPersonalConfig,
+        },
+        shell: false,
+        display: {
+          command: '/opt/ZCode/zcode',
+          args: ['/opt/ZCode/resources/glm/zcode.cjs'],
+          env: {
+            ELECTRON_RUN_AS_NODE: '1',
+            [ZCODE_BUILTIN_PROVIDER_CONFIG_VAR]: builtinConfig,
+            [ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]: defaultPersonalConfig,
+          },
+        },
+      }
+      const hooks: ConnectionHooks = {
+        traffic: () => {},
+        account: () => {},
+        authState: () => {},
+        ignored: () => {},
+        log: () => {},
+      }
+
+      // 1. 默认实例：透传 ELECTRON_RUN_AS_NODE=1 与默认内置/个人 provider config。
+      const defaultConn = new ZCodeConnection({
+        def: ZCODE,
+        hooks,
+        spec: bundledSpec,
+        env: { HOME: home },
+        home,
+        platform: 'linux',
+        spawn,
+      })
+      await defaultConn.initialize()
+      const s1 = await defaultConn.newSession('/repo')
+      await defaultConn.prompt(s1.sessionId, [{ type: 'text', text: 'hi' }])
+      expect(calls[0]?.command).toBe('/opt/ZCode/zcode')
+      expect(calls[0]?.args.slice(0, 3)).toEqual([
+        '/opt/ZCode/resources/glm/zcode.cjs',
+        '--prompt',
+        'hi',
+      ])
+      expect(calls[0]?.env).toMatchObject({
+        ELECTRON_RUN_AS_NODE: '1',
+        NODE_NO_WARNINGS: '1',
+        [ZCODE_BUILTIN_PROVIDER_CONFIG_VAR]: builtinConfig,
+        [ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]: defaultPersonalConfig,
+      })
+      defaultConn.close()
+
+      // 2. 隔离多账号实例：保留 ELECTRON_RUN_AS_NODE 与内置配置，但个人 provider config 自动切向隔离目录。
+      const isolatedConn = new ZCodeConnection({
+        def: ZCODE,
+        hooks,
+        spec: bundledSpec,
+        env: { HOME: home, ZCODE_DATA_BASE_DIR: isolated, ELECTRON_RUN_AS_NODE: '' },
+        home,
+        platform: 'linux',
+        spawn,
+      })
+      await isolatedConn.initialize()
+      const s2 = await isolatedConn.newSession('/repo')
+      await isolatedConn.prompt(s2.sessionId, [{ type: 'text', text: 'isolated' }])
+      expect(calls[1]?.env).toMatchObject({
+        ELECTRON_RUN_AS_NODE: '1',
+        [ZCODE_BUILTIN_PROVIDER_CONFIG_VAR]: builtinConfig,
+        [ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]: path.join(
+          isolated,
+          '.zcode',
+          'v2',
+          'provider_config.json',
+        ),
+      })
+      isolatedConn.close()
+    },
+  )
 })

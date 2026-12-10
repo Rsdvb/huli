@@ -8,6 +8,7 @@ import {
   type ProjectDeepScanResult,
   type ProjectFolder,
   type ProjectIcon,
+  type ProjectScript,
   type SessionSortMode,
   type SessionSummary,
 } from '@shared/agent-host'
@@ -19,6 +20,7 @@ export interface ProjectUpdatePatch {
   folders?: string[]
   icon?: ProjectIcon | null
   ignoreRepositories?: string[]
+  scripts?: ProjectScript[]
 }
 
 /** All source folders associated with a project, primary folder first. */

@@ -18,6 +18,7 @@ import type {
   SessionBrowserTab,
 } from './browser'
 import type { ComputerApp, ComputerFrame, ComputerHold } from './computer-use'
+import type { FileAccessCopiedFile, FileAccessMode, FileAccessStatus } from './file-access'
 import type { ExternalMcpStatus } from './external-mcp'
 import type { ControlOutcome } from './control'
 import type { SshAuditRecord, SshSecretsPush, SshVaultSnapshot } from './ssh-vault'
@@ -62,7 +63,8 @@ import type {
   PluginSyncBackendCall,
   PluginSyncBackendInfo,
 } from './plugin-sync'
-import type { ActiveUserForwardTunnel } from './remote/user-forwards'
+import type { ClientForwardTunnel, RemoteTransferItem } from './remote/transfers'
+import type { ActiveUserForwardTunnel, DiscoveredLoopbackPort } from './remote/user-forwards'
 import type { InboxRecentItem } from './remote/inbox'
 import type { DaemonDelegationMode } from './account-api'
 import type { PairingState } from './remote/pairing'
@@ -130,7 +132,12 @@ export interface NodeRuntime {
 export interface BusyTerminal {
   id: string
   projectPath: string
-  title: string // the foreground command
+  /** 前台命令或后台进程摘要。 */
+  title: string
+  /** 进程 PID（当检测到独立后台进程或残留于服务 cgroup 内的脱离进程时提供）。 */
+  pid?: number
+  /** 是否为已脱离前台（如 nohup/setsid/后台作业或关闭标签页后仍留在服务 cgroup 内）的进程。 */
+  background?: boolean
   /**
    * Huli: the session it belongs to, the name its tab shows, the folder its shell started in, who
    * opened it, and when its command started when that is known; absent from an older host.
@@ -188,6 +195,8 @@ export type MainToHost =
       // The desktop app's own browser, where every browser call of the host's sessions runs,
       // whoever sent the turn; false under the daemon, which sends them to the app that sent it.
       hasMainBrowser?: boolean
+      /** True when hosted by the Electron desktop app; false/absent under the headless daemon. */
+      isDesktopApp?: boolean
     }
   // The port travels in the transfer list. `events` names the only events the port takes, as the
   // menu bar panel's takes its agents and routines alone; without it the port takes every event.
@@ -384,6 +393,21 @@ export type MainToHost =
       channel: string
       payload: unknown
     }
+  | { type: 'file-access-probe-result'; callId: number; status: FileAccessStatus }
+  | {
+      type: 'file-access-pick-copy-result'
+      callId: number
+      copied?: FileAccessCopiedFile
+      cancelled?: boolean
+      error?: string
+    }
+  | {
+      type: 'file-access-copy-protected-result'
+      callId: number
+      copiedPath: string | null
+      error?: string
+    }
+  | { type: 'file-access-reopen-result'; callId: number; ok: boolean; error?: string }
   | { type: 'host:shutdown' }
   /** Huli: main's own request of a host method, answered by host:main-answer. */
   | { type: 'host:main-call'; callId: number; method: string; params: unknown }
@@ -784,6 +808,33 @@ export type HostToMain =
   | { type: 'host:plugin-remote-call'; callId: number; pluginId: string; call: PluginRemoteCall }
   // 插件被禁用或卸载时，通知主进程关闭该插件在 remote-host 中残留的全部端口隧道。
   | { type: 'host:plugin-tunnels-close'; pluginId: string }
+  // Ask main to probe macOS Full Disk Access from a fresh child process.
+  | { type: 'host:file-access-probe'; callId: number }
+  // Ask main to open the single-file picker and copy the picked file into session attachment storage.
+  | {
+      type: 'host:file-access-pick-copy'
+      callId: number
+      sessionId: string
+      defaultPath: string
+      destDir: string
+    }
+  // Ask main to copy a protected path-only attachment into session attachment storage before sending.
+  | {
+      type: 'host:file-access-copy-protected'
+      callId: number
+      sourcePath: string
+      destDir: string
+    }
+  // Ask main to relaunch Kettu after recording a pending Full Disk Access continuation.
+  | {
+      type: 'host:file-access-reopen'
+      callId: number
+      sessionId: string
+      entryId: string
+      paths: string[]
+      access: FileAccessMode
+      source: 'tool' | 'fallback'
+    }
   | { type: 'host:stopped' }
   | { type: 'host:main-answer'; callId: number; result: unknown }
   | { type: 'host:main-answer'; callId: number; error: PortError }
@@ -810,7 +861,7 @@ export type MainToTerminalHost =
   | { type: 'terminal-host:projects'; paths: string[] }
   | { type: 'terminal-host:sessions-ended'; sessionIds: string[] }
   | { type: 'terminal-host:auth-commands'; commands: string[] }
-  | { type: 'terminal-host:busy-request'; requestId: number }
+  | { type: 'terminal-host:busy-request'; requestId: number; excludePids?: number[] }
   // An agent's terminal tool call; answered by terminal-host:answer.
   | { type: 'terminal-host:call'; callId: number; call: TerminalCall }
   // The turn of a session whose agent used a terminal ended; null: every turn of the host.
@@ -1000,8 +1051,10 @@ export type MainToRemoteHost =
       directWindowEvents?: boolean
       /** 仅 daemon 提供：系统与运行用户元数据，供 remote-host 在 Welcome 中上报。 */
       daemonInfo?: DaemonClientMeta
-      /** 是否允许已配对设备通过数据面转发本机回环端口与探测回环监听端口；缺省关闭。 */
+      /** 是否允许已配对设备通过数据面转发本机回环端口与探测回环监听端口；缺省开启。 */
       allowUserForwards?: boolean
+      /** 是否允许已配对设备通过主机转发局域网内其他地址；缺省关闭。 */
+      allowLanForwards?: boolean
       /** 主机内置流式文件收件箱配置；缺省使用默认值。 */
       inbox?: RemoteInboxSettings
       /** 禁止受控回环端口转发访问的 Kettu 内部端口列表（如内部 MCP 服务端口）。 */
@@ -1020,10 +1073,17 @@ export type MainToRemoteHost =
   | { type: 'remote-host:terminal'; allowed: boolean }
   // Huli: the features turned off in Settings > Features changed.
   | { type: 'remote-host:features'; off: string[] }
-  // 主机切换受控回环端口转发开关或更新内部屏蔽端口列表。
-  | { type: 'remote-host:user-forwards'; allowed: boolean; blockedPorts?: number[] }
+  // 主机切换受控端口转发开关、局域网转发开关或更新内部屏蔽端口列表。
+  | {
+      type: 'remote-host:user-forwards'
+      allowed: boolean
+      allowLan?: boolean
+      blockedPorts?: number[]
+    }
   // 一键断开当前所有活跃的受控回环端口转发隧道（不改变开关状态）。
   | { type: 'remote-host:user-forwards-drop' }
+  // 主进程请求探测本机回环监听端口列表；由 remote-host:ports-list 应答。
+  | { type: 'remote-host:list-ports'; requestId: number }
   // 主机更新内置流式文件收件箱配置。
   | { type: 'remote-host:inbox'; inbox: RemoteInboxSettings }
   // 主进程向在线配对主机广播配置同步热推通知。
@@ -1266,6 +1326,44 @@ export type MainToRemoteHost =
     }
   // 插件被禁用或卸载时，要求 remote-host 立即关闭该插件归属的全部端口隧道。
   | { type: 'remote-host:plugin-tunnels-close'; pluginId: string }
+  // 内置客户端端口隧道：打开、关闭、列举与探测远端主机监听端口。
+  | {
+      type: 'remote-host:client-tunnel-open'
+      requestId: number
+      hostId: string
+      remoteHost?: string
+      remotePort: number
+      localPort?: number
+    }
+  | { type: 'remote-host:client-tunnel-close'; requestId: number; tunnelId: string }
+  | { type: 'remote-host:client-tunnel-list'; requestId: number; hostId?: string }
+  | { type: 'remote-host:client-ports-discover'; requestId: number; hostId: string }
+  // 内置双向文件/目录流式传输（pull-file / pull-archive / push-file）与取消。
+  | {
+      type: 'remote-host:file-transfer-start'
+      transferId: string
+      hostId: string
+      op:
+        | { kind: 'pull-file'; path: string; projectPath?: string; destPath: string; name: string }
+        | {
+            kind: 'pull-archive'
+            paths: string[]
+            projectPath?: string
+            archiveName?: string
+            destPath: string
+            name: string
+          }
+        | {
+            kind: 'push-file'
+            localPath: string
+            filename?: string
+            targetDir?: string
+            projectPath?: string
+            overwrite?: 'rename' | 'replace'
+            name: string
+          }
+    }
+  | { type: 'remote-host:file-transfer-cancel'; transferId: string }
   // Tells every device why, then stops.
   | { type: 'remote-host:shutdown'; reason: RemoteHostStopReason }
 
@@ -1453,6 +1551,30 @@ export type RemoteHostToMain =
   | { type: 'remote-host:relay-unauthorized'; token: string }
   // 受控回环端口转发活跃隧道列表发生变动时推送给主进程。
   | { type: 'remote-host:user-forwards-changed'; tunnels: ActiveUserForwardTunnel[] }
+  // 应答主进程的本机回环监听端口探测请求。
+  | { type: 'remote-host:ports-list'; requestId: number; ports: DiscoveredLoopbackPort[] }
+  // 应答内置客户端端口隧道打开/关闭/列举与远端端口探测。
+  | {
+      type: 'remote-host:client-tunnel-result'
+      requestId: number
+      ok: boolean
+      tunnel?: ClientForwardTunnel
+      error?: string
+    }
+  | {
+      type: 'remote-host:client-tunnels-list'
+      requestId: number
+      tunnels: ClientForwardTunnel[]
+    }
+  | {
+      type: 'remote-host:client-ports-result'
+      requestId: number
+      ok: boolean
+      ports?: DiscoveredLoopbackPort[]
+      error?: string
+    }
+  // 内置文件/目录传输的实时进度与终态事件。
+  | { type: 'remote-host:file-transfer-event'; item: RemoteTransferItem }
   // 收件箱成功校验并原子落盘一个新文件后上报给主进程。
   | { type: 'remote-host:inbox-received'; item: InboxRecentItem }
   // 收到同账号其他在线配对主机推送的配置同步变更通知。

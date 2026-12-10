@@ -54,6 +54,7 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
   }
   const handlers: ControlHandlers = {
     status: stub,
+    'busy.get': stub,
     'host.socket': stub,
     'devices.list': stub,
     'devices.remove': stub,
@@ -88,6 +89,17 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
     'mcp.external.get': stub,
     'mcp.external.set': stub,
     'mcp.external.rotateToken': stub,
+    'sync.status': stub,
+    'sync.init': stub,
+    'sync.restore': stub,
+    'sync.handoff': stub,
+    'sync.now': stub,
+    'sync.setEnabled': stub,
+    'sync.setDomain': stub,
+    'sync.setBackend': stub,
+    'sync.setAutoTrustHandoff': stub,
+    'sync.setRequireExecutableGate': stub,
+    'sync.reset': stub,
     ...overrides,
   }
   const server = await serveControl(socketPath, handlers, () => {})
@@ -132,15 +144,18 @@ describe('kettu pair 与 direct port 的 -y/--yes 参数解析', () => {
   it('拒绝其他命令传入 -y/--yes 以及重复或带值写法，并更新帮助文案', () => {
     expect(parseCommand(['status', '-y'])).toEqual({
       kind: 'usage',
-      message: "'-y' is only for kettu pair and kettu direct port",
+      message:
+        "'-y' is only for kettu pair, kettu direct port, kettu restart, kettu update and kettu sync reset",
     })
     expect(parseCommand(['direct', '--yes'])).toEqual({
       kind: 'usage',
-      message: "'--yes' is only for kettu pair and kettu direct port",
+      message:
+        "'--yes' is only for kettu pair, kettu direct port, kettu restart, kettu update and kettu sync reset",
     })
     expect(parseCommand(['requests', '--watch', '--yes'])).toEqual({
       kind: 'usage',
-      message: "'--yes' is only for kettu pair and kettu direct port",
+      message:
+        "'--yes' is only for kettu pair, kettu direct port, kettu restart, kettu update and kettu sync reset",
     })
     expect(parseCommand(['pair', '--yes=true']).kind).toBe('usage')
     expect(parseCommand(['pair', '-y', '--yes']).kind).toBe('usage')

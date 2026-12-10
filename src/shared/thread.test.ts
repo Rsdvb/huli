@@ -4,16 +4,23 @@ import {
   applyPatches,
   coalescePatches,
   configValueFor,
+  EMPTY_RETRY_CONTENT,
   entryMessageId,
   failedAfterTurnEnd,
+  failedTurnRetryContent,
   hasTrailingRetryableNotice,
   isDiffHunk,
+  isKettuDividerEvent,
+  isLatestLimitContinueNotice,
   isThreadEntry,
   mcpNoticeRecovered,
   mcpNoticeSaid,
   isToolContent,
+  lastVisibleEntry,
+  latestErrorNotice,
   outOfCreditTurn,
   parseAgyInlineWarning,
+  parseFromKettuEvent,
   parseFromSession,
   parseLegacyBotWorkReport,
   prependEntries,
@@ -21,6 +28,7 @@ import {
   sessionReportFrom,
   shareEntries,
   trailingRetryableNotice,
+  trailingSameErrorNotice,
   stripLegacyBotContext,
   stripLegacyBotContextFromContent,
   stripLegacyBotContextFromEntry,
@@ -34,11 +42,18 @@ import {
   type DiffContent,
   type DiffHunk,
   type Patch,
+  type SessionUsage,
   type SessionView,
   type ThreadEntry,
   type ThreadState,
   type ToolEntry,
 } from './thread'
+import {
+  estimateSessionCostFromTurns,
+  hasValidSessionCost,
+  resolveSessionUsageCost,
+  rollupSessionCosts,
+} from './turn-usage'
 
 const session: SessionView = {
   id: 's1',
@@ -913,6 +928,7 @@ describe('isThreadEntry', () => {
         prompt: 'Check the dependencies',
         schedule: { kind: 'weekly', days: [1], time: '09:00' },
         projectPath: '/tmp/project',
+        readRoots: ['/tmp/extra-docs'],
         agentId: 'claude-code',
         model: 'Opus',
         effort: null,
@@ -1531,6 +1547,115 @@ describe('retryableTurn', () => {
     const wakeupFailed = retryableTurn(wakeupTurn)!
     expect(failedAfterTurnEnd(wakeupTurn, wakeupFailed)).toBe(true)
   })
+
+  it('精准定位末尾可见条目并匹配同报错限额失败 notice（跳过隐藏条目，隔离非同报错与专用卡）', () => {
+    const limitError = "You've hit your 5-hour limit · resets 7pm (Asia/Shanghai)"
+    const limitFailed: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:32',
+      severity: 'error',
+      title: 'The turn failed',
+      description: limitError,
+      cause: 'turn_failed',
+    }
+    const hiddenPlan: ThreadEntry = {
+      kind: 'plan',
+      id: 'e:33',
+      items: [{ content: 'Step 1', priority: 'medium', status: 'in_progress' }],
+    }
+    const hiddenApproval: ThreadEntry = {
+      kind: 'user',
+      id: 'e:34',
+      content: [{ type: 'text', text: 'Approved' }],
+      approval: true,
+    }
+
+    // 紧邻末尾或仅隔着隐藏的 plan / approval 条目时，均命中原失败卡。
+    expect(lastVisibleEntry(state([user, limitFailed, hiddenPlan, hiddenApproval]))?.id).toBe(
+      'e:32',
+    )
+    expect(
+      trailingSameErrorNotice(
+        state([user, limitFailed, hiddenPlan, hiddenApproval]),
+        `  ${limitError}\r\n`,
+      )?.id,
+    ).toBe('e:32')
+    expect(latestErrorNotice(state([user, limitFailed, hiddenPlan]))?.id).toBe('e:32')
+
+    // 若原失败卡无 cause（例如早期 byAgent 失败卡）同样支持就地复用。
+    const plainLimitFailed: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:35',
+      severity: 'error',
+      title: 'The turn failed',
+      description: limitError,
+    }
+    expect(trailingSameErrorNotice(state([user, plainLimitFailed]), limitError)?.id).toBe('e:35')
+
+    // 若中间新增了可见回复、报错文案不同、或卡片为专用 cause，则不复用。
+    expect(trailingSameErrorNotice(state([user, limitFailed, done]), limitError)).toBeNull()
+    expect(
+      trailingSameErrorNotice(
+        state([user, limitFailed]),
+        "You've hit your weekly limit · resets Mon",
+      ),
+    ).toBeNull()
+    const stoppedCard: ThreadEntry = { ...limitFailed, cause: 'agent_stopped' }
+    expect(trailingSameErrorNotice(state([user, stoppedCard]), limitError)).toBeNull()
+    expect(trailingSameErrorNotice(state([user, unpaid]), 'Out of credit')).toBeNull()
+  })
+
+  it('复用原限额失败卡后，重试操作按钮与限额续跑状态行完整挂载在同一张卡片上', () => {
+    const limitError = "You've hit your 5-hour limit · resets 7pm (Asia/Shanghai)"
+    const primaryCard: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:32',
+      severity: 'error',
+      title: '本轮对话失败',
+      description: limitError,
+      cause: 'turn_failed',
+    }
+    const singleCardState = state([user, primaryCard])
+    expect(failedTurnRetryContent({ state: singleCardState, older: null }, 'e:32')).toEqual(
+      user.content,
+    )
+    expect(isLatestLimitContinueNotice(singleCardState, 'e:32')).toBe(true)
+
+    // 对比：若叠出第二张无 cause 的失败卡，重试按钮停在第 1 张而状态行被吸到第 2 张（割裂形态）。
+    const duplicateCard: ThreadEntry = {
+      kind: 'notice',
+      id: 'e:33',
+      severity: 'error',
+      title: '本轮对话失败',
+      description: limitError,
+    }
+    const splitState = state([user, primaryCard, duplicateCard])
+    expect(failedTurnRetryContent({ state: splitState, older: null }, 'e:32')).toEqual(user.content)
+    expect(failedTurnRetryContent({ state: splitState, older: null }, 'e:33')).toBeNull()
+    expect(isLatestLimitContinueNotice(splitState, 'e:32')).toBe(false)
+    expect(isLatestLimitContinueNotice(splitState, 'e:33')).toBe(true)
+
+    // 分页截断导致起始用户消息在页外时，单卡同时挂载空内容重试引用与限额状态行。
+    const pagedState = state([primaryCard])
+    expect(failedTurnRetryContent({ state: pagedState, older: 500 }, 'e:32')).toBe(
+      EMPTY_RETRY_CONTENT,
+    )
+    expect(isLatestLimitContinueNotice(pagedState, 'e:32')).toBe(true)
+
+    // 运行中与子代理会话不展示重试按钮或状态行。
+    const runningState: ThreadState = {
+      ...singleCardState,
+      session: { ...singleCardState.session, status: 'running' },
+    }
+    expect(failedTurnRetryContent({ state: runningState, older: null }, 'e:32')).toBeNull()
+    expect(isLatestLimitContinueNotice(runningState, 'e:32')).toBe(false)
+
+    const subagentState: ThreadState = {
+      ...singleCardState,
+      session: { ...singleCardState.session, origin: 'subagent' },
+    }
+    expect(failedTurnRetryContent({ state: subagentState, older: null }, 'e:32')).toBeNull()
+  })
 })
 
 describe('entryMessageId', () => {
@@ -1815,16 +1940,57 @@ describe("Kettu's event on a message origin", () => {
       report: false,
       event: { kind: 'work_asks', ask: 'question', label: 'x'.repeat(200) },
     })
-    expect(
-      parseFromSession({
+    for (const reason of ['cut', 'background', 'released'] as const) {
+      const event = parseFromSession({
         sessionId: '',
         title: 'Dev',
-        event: { kind: 'resumed', reason: 'cut' },
-      })?.event,
-    ).toEqual({ kind: 'resumed', reason: 'cut' })
+        event: { kind: 'resumed', reason },
+      })?.event
+      expect(event).toEqual({ kind: 'resumed', reason })
+      expect(event && isKettuDividerEvent(event)).toBe(false)
+    }
   })
 
-  it('drops an event it does not know, keeping the origin', () => {
+  it('parses interrupted-resume and retry divider events with optional waiting and version', () => {
+    const update = parseFromKettuEvent({
+      kind: 'resumed',
+      reason: 'update',
+      version: ' 0.1.58 ',
+      extra: 'ignored',
+    })
+    expect(update).toEqual({ kind: 'resumed', reason: 'update', version: '0.1.58' })
+    expect(update && isKettuDividerEvent(update)).toBe(true)
+
+    const updateNoVersion = parseFromKettuEvent({ kind: 'resumed', reason: 'update' })
+    expect(updateNoVersion).toEqual({ kind: 'resumed', reason: 'update' })
+    expect(updateNoVersion && isKettuDividerEvent(updateNoVersion)).toBe(true)
+
+    const restartBg = parseFromKettuEvent({
+      kind: 'resumed',
+      reason: 'restart',
+      waiting: 'background',
+      version: 'v'.repeat(100),
+    })
+    expect(restartBg).toEqual({
+      kind: 'resumed',
+      reason: 'restart',
+      waiting: 'background',
+      version: 'v'.repeat(64),
+    })
+
+    const crashUser = parseFromKettuEvent({
+      kind: 'resumed',
+      reason: 'crash',
+      waiting: 'user',
+    })
+    expect(crashUser).toEqual({ kind: 'resumed', reason: 'crash', waiting: 'user' })
+
+    const retried = parseFromKettuEvent({ kind: 'retried', extra: 1 })
+    expect(retried).toEqual({ kind: 'retried' })
+    expect(retried && isKettuDividerEvent(retried)).toBe(true)
+  })
+
+  it('rejects unknown reasons, waiting values, and malformed versions strictly', () => {
     expect(
       parseFromSession({ sessionId: 's', title: 't', event: { kind: 'resumed', reason: 'nap' } }),
     ).toEqual({ sessionId: 's', title: 't' })
@@ -1832,6 +1998,20 @@ describe("Kettu's event on a message origin", () => {
       sessionId: 's',
       title: 't',
     })
+    expect(
+      parseFromKettuEvent({ kind: 'resumed', reason: 'update', waiting: 'agent' }),
+    ).toBeUndefined()
+    expect(
+      parseFromKettuEvent({ kind: 'resumed', reason: 'restart', waiting: true }),
+    ).toBeUndefined()
+    expect(parseFromKettuEvent({ kind: 'resumed', reason: 'update', version: 123 })).toBeUndefined()
+    expect(parseFromKettuEvent({ kind: 'resumed', reason: 'update', version: '' })).toBeUndefined()
+    expect(
+      parseFromKettuEvent({ kind: 'resumed', reason: 'update', version: '   ' }),
+    ).toBeUndefined()
+    expect(
+      parseFromKettuEvent({ kind: 'resumed', reason: 'update', version: '0.1\n58' }),
+    ).toBeUndefined()
   })
 })
 
@@ -2196,5 +2376,158 @@ describe('structured diff protocol guards', () => {
         false,
       )
     }
+  })
+})
+
+describe('会话估算费用兜底与同组费用聚合（turn-usage）', () => {
+  it('校验有效与无效的会话费用结构', () => {
+    expect(hasValidSessionCost({ amount: 0, currency: 'USD' })).toBe(true)
+    expect(hasValidSessionCost({ amount: 1.42, currency: 'USD', source: 'estimated' })).toBe(true)
+    expect(hasValidSessionCost({ amount: 0.5, currency: '  credits  ' })).toBe(true)
+    expect(hasValidSessionCost(null)).toBe(false)
+    expect(hasValidSessionCost(undefined)).toBe(false)
+    expect(hasValidSessionCost({ amount: Number.NaN, currency: 'USD' })).toBe(false)
+    expect(hasValidSessionCost({ amount: -0.01, currency: 'USD' })).toBe(false)
+    expect(hasValidSessionCost({ amount: 0.5, currency: '   ' })).toBe(false)
+  })
+
+  it('累加各轮有效 costUsd，妥善标记部分无定价并在全无定价时返回 null', () => {
+    expect(
+      estimateSessionCostFromTurns([{ costUsd: 0.8 }, { costUsd: 0.62 }, { costUsd: 0 }]),
+    ).toEqual({
+      amount: 0.8 + 0.62,
+      currency: 'USD',
+      source: 'estimated',
+    })
+
+    expect(
+      estimateSessionCostFromTurns([{ costUsd: 0.4 }, { costUsd: null }, { costUsd: 0.35 }]),
+    ).toEqual({
+      amount: 0.75,
+      currency: 'USD',
+      source: 'estimated',
+      partial: true,
+    })
+
+    expect(estimateSessionCostFromTurns([{ costUsd: 0.25, partialCost: true }])).toEqual({
+      amount: 0.25,
+      currency: 'USD',
+      source: 'estimated',
+      partial: true,
+    })
+
+    expect(estimateSessionCostFromTurns([])).toBeNull()
+    expect(estimateSessionCostFromTurns([{ costUsd: null }, { costUsd: null }])).toBeNull()
+    expect(estimateSessionCostFromTurns([{ costUsd: Number.NaN }, { costUsd: -1 }])).toBeNull()
+  })
+
+  it('协议实报费用优先（含 $0.00 实报），缺省时以估算值兜底', () => {
+    const estimated = { amount: 1.42, currency: 'USD', source: 'estimated' as const }
+    const baseUsage: SessionUsage = {
+      used: 12_000,
+      size: 200_000,
+      cost: null,
+      tokens: {
+        total: 50_000,
+        input: 30_000,
+        output: 20_000,
+        thought: null,
+        cacheRead: null,
+        cacheWrite: null,
+      },
+    }
+
+    expect(
+      resolveSessionUsageCost({ ...baseUsage, cost: { amount: 0.42, currency: 'USD' } }, estimated)
+        ?.cost,
+    ).toEqual({ amount: 0.42, currency: 'USD', source: 'reported' })
+
+    expect(
+      resolveSessionUsageCost({ ...baseUsage, cost: { amount: 0, currency: 'USD' } }, estimated)
+        ?.cost,
+    ).toEqual({ amount: 0, currency: 'USD', source: 'reported' })
+
+    expect(resolveSessionUsageCost(baseUsage, estimated)).toEqual({
+      ...baseUsage,
+      cost: estimated,
+    })
+
+    expect(resolveSessionUsageCost(null, estimated)).toEqual({
+      used: 0,
+      size: 0,
+      cost: estimated,
+      tokens: null,
+    })
+
+    expect(resolveSessionUsageCost(baseUsage, null)).toBe(baseUsage)
+    expect(resolveSessionUsageCost(null, null)).toBeNull()
+  })
+
+  it('同组汇总区分纯实报、纯估算、混合实报+估算、跨币种、部分无定价及全无定价边界', () => {
+    // 纯实报（兼容省略 source 的旧数据与非货币计费单位）
+    const reportedOnly = rollupSessionCosts([
+      { amount: 0.4, currency: 'usd', source: 'reported' },
+      { amount: 0.6, currency: 'USD' },
+      { amount: 0.25, currency: 'credits' },
+      { amount: 0.75, currency: 'Credits' },
+      { amount: 0.5, currency: '' },
+    ])
+    expect(reportedOnly).toEqual({
+      totals: [
+        { currency: 'USD', amount: 1 },
+        { currency: 'credits', amount: 1 },
+      ],
+      knownCount: 4,
+      reportedCount: 4,
+      estimatedCount: 0,
+      partialEstimatedCount: 0,
+      missingCount: 1,
+      partial: true,
+    })
+
+    // 混合实报 + 估算（同币种 USD 合并后带 estimated: true；纯实报 CNY 不带 estimated）
+    const mixed = rollupSessionCosts([
+      { amount: 0.5, currency: 'USD', source: 'reported' },
+      { amount: 1.42, currency: 'USD', source: 'estimated' },
+      { amount: 10, currency: 'CNY', source: 'reported' },
+    ])
+    expect(mixed).toEqual({
+      totals: [
+        { currency: 'USD', amount: 0.5 + 1.42, estimated: true },
+        { currency: 'CNY', amount: 10 },
+      ],
+      knownCount: 3,
+      reportedCount: 2,
+      estimatedCount: 1,
+      partialEstimatedCount: 0,
+      missingCount: 0,
+      partial: false,
+    })
+
+    // 部分轮次/模型无定价估算：即便全组成员均有费用，整组也标记 partial: true
+    const partialEstimated = rollupSessionCosts([
+      { amount: 0.5, currency: 'USD', source: 'reported' },
+      { amount: 0.9, currency: 'USD', source: 'estimated', partial: true },
+    ])
+    expect(partialEstimated).toEqual({
+      totals: [{ currency: 'USD', amount: 1.4, estimated: true }],
+      knownCount: 2,
+      reportedCount: 1,
+      estimatedCount: 1,
+      partialEstimatedCount: 1,
+      missingCount: 0,
+      partial: true,
+    })
+
+    // 全无定价边界：totals 为空，不伪造 0
+    expect(rollupSessionCosts([null, undefined])).toEqual({
+      totals: [],
+      knownCount: 0,
+      reportedCount: 0,
+      estimatedCount: 0,
+      partialEstimatedCount: 0,
+      missingCount: 2,
+      partial: false,
+    })
   })
 })

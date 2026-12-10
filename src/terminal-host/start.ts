@@ -166,7 +166,11 @@ export function startTerminalHost(
         manager?.setAuthCommands(message.commands)
         break
       case 'terminal-host:busy-request':
-        void (manager?.busy() ?? Promise.resolve([])).then((terminals) =>
+        void (
+          manager?.busy(
+            Array.isArray(message.excludePids) ? { excludePids: message.excludePids } : undefined,
+          ) ?? Promise.resolve([])
+        ).then((terminals) =>
           send({ type: 'terminal-host:busy', requestId: message.requestId, terminals }),
         )
         break

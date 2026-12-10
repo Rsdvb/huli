@@ -12,7 +12,7 @@ import {
 } from '../computer-use'
 import type { DebugStatus } from '../debug'
 import type { HostToMain } from '../host-control'
-import type { AppInfo, RemotePairingEvent, ReportRecording } from '../ipc'
+import type { AppInfo, RemotePairingEvent, ReportRecording, RunningWork } from '../ipc'
 import type { AgentNetworkChoice, DefaultRoute } from '../agent-network'
 import type { MarketKeysPatch, MarketKeyState } from '../marketplace'
 import type { ProfileDraft } from '../provider-profiles'
@@ -57,13 +57,21 @@ import type {
   ThemeInstallResult,
   ThemeLoadFailure,
 } from '../themes'
-import type { ReleaseNotes, UpdateConfirmationAction, UpdateStatus } from '../updates'
+import type {
+  ReleaseNotes,
+  ReleaseNotesRange,
+  UpdateConfirmationAction,
+  UpdateStatus,
+} from '../updates'
 import type { DeviceActivity } from './activity'
 import type { DiscoveryRequestEvent, ReverseGrant, ReverseHost } from './discovery'
+import type { ConfigSyncDomainKey, ConfigSyncState } from '../config-sync'
+import type { HostInboxStatus } from './inbox'
 import type { OwnRelayCheck, OwnRelayInput } from './own-relay'
 import { MAX_REGIONS } from './relay'
 import { isRegionId } from './relay-regions'
 import type { RemoteStatus } from './status'
+import type { DiscoveredLoopbackPort, UserForwardsStatus } from './user-forwards'
 
 /**
  * The settings that take effect on the host, by section: all of it, or the keys in it. A client
@@ -84,6 +92,7 @@ export const HOST_SETTING_KEYS = {
     'localizeUpstreamTitles',
     'sessionTitleConstraints',
     'thinkingTranslationModel',
+    'scratchRoot',
   ],
   appearance: ['effortControl'],
   agents: 'all',
@@ -103,7 +112,7 @@ export const HOST_SETTING_KEYS = {
   diagnostics: 'all',
   computerUse: 'all',
   usage: ['fromComputer'],
-  remote: ['name', 'relayRegions'],
+  remote: ['name', 'relayRegions', 'allowUserForwards', 'allowLanForwards', 'inbox'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
 /**
@@ -121,8 +130,6 @@ export const READ_ONLY_HOST_SETTING_KEYS = {
     'ownRelay',
     'discoverable',
     'preventSleep',
-    'allowUserForwards',
-    'inbox',
   ],
   // Huli: the elevated helper and taking the foreground are the owner's choices on the computer.
   computerUse: ['elevated', 'allowForeground'],
@@ -151,6 +158,8 @@ export interface HostSettingsPart {
     sessionTitleConstraints?: SettingsFile['general']['sessionTitleConstraints']
     /** Dedicated model override for thinking translations; absent from older hosts, which follow lightModel. */
     thinkingTranslationModel?: SettingsFile['general']['thinkingTranslationModel']
+    /** 无项目（Scratch）会话默认根目录；旧版主机缺省时按默认目录处理。 */
+    scratchRoot?: SettingsFile['general']['scratchRoot']
   }
   /** 模型与智能体菜单中的思考强度控件样式；旧版主机缺省时回退为分段选择器。 */
   appearance?: Pick<SettingsFile['appearance'], 'effortControl'>
@@ -195,6 +204,7 @@ export interface HostSettingsPart {
     | 'ownRelayEnabled'
     | 'preventSleep'
     | 'allowUserForwards'
+    | 'allowLanForwards'
     | 'inbox'
   > & {
     relay: boolean
@@ -204,8 +214,10 @@ export interface HostSettingsPart {
     ownRelay?: SettingsFile['remote']['ownRelay']
     /** Idle sleep policy on the host; absent from older hosts, which default to off. */
     preventSleep?: SettingsFile['remote']['preventSleep']
-    /** 是否开启受控回环端口转发；旧版主机缺省时按默认关闭处理。 */
+    /** 是否开启受控端口转发；旧版主机缺省时按默认关闭处理。 */
     allowUserForwards?: SettingsFile['remote']['allowUserForwards']
+    /** 是否开启局域网端口转发；旧版主机缺省时按默认关闭处理。 */
+    allowLanForwards?: SettingsFile['remote']['allowLanForwards']
     /** 主机流式文件收件箱配置；旧版主机缺省时使用默认配置。 */
     inbox?: SettingsFile['remote']['inbox']
   }
@@ -282,6 +294,7 @@ function remoteOf(
     ownRelayEnabled,
     preventSleep,
     allowUserForwards,
+    allowLanForwards,
     inbox,
     ...rest
   } = part
@@ -333,6 +346,7 @@ function remoteOf(
       ? preventSleep
       : DEFAULT_SETTINGS.remote.preventSleep,
     allowUserForwards: allowUserForwards === true,
+    allowLanForwards: allowLanForwards === true,
     inbox: resolvedInbox,
   }
 }
@@ -448,6 +462,10 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
         thinkingTranslationModel: hostGeneral.thinkingTranslationModel
           ? structuredClone(hostGeneral.thinkingTranslationModel)
           : structuredClone(DEFAULT_SETTINGS.general.thinkingTranslationModel),
+        scratchRoot:
+          hostGeneral.scratchRoot !== undefined
+            ? hostGeneral.scratchRoot
+            : DEFAULT_SETTINGS.general.scratchRoot,
       }
       continue
     }
@@ -643,6 +661,12 @@ export interface HostInfo extends AppInfo {
   recycleBin?: boolean
   /** Supports host-local Managed SSH Servers vault and audit APIs; absent from older hosts. */
   sshVault?: boolean
+  /** Fetches trusted GitHub/Gravatar avatar images as data URLs (`avatars.load`); absent from older hosts. */
+  avatars?: boolean
+  /** Supports remote control of port forwards & file inbox (`forwards.*`, `inbox.status`, writable `allowUserForwards`/`inbox`); absent from older hosts. */
+  remoteDataControl?: boolean
+  /** Supports remote E2EE Cloud Sync management (`sync.*`, `sync.changed`); absent from older hosts. */
+  configSync?: boolean
 }
 
 /**
@@ -819,6 +843,8 @@ export interface HostAdminContract {
   'sharing.unpublish': { params: { id: string }; result: SharingResult }
   'sharing.setAuto': { params: { enabled: boolean }; result: SharingResult }
   'updates.status': { params: undefined; result: UpdateStatus }
+  /** 查询当前宿主上受重启/更新影响的活跃会话、活跃内置终端与后台进程摘要。 */
+  'updates.runningWork': { params: undefined; result: RunningWork }
   'updates.check': { params: undefined; result: UpdateStatus }
   'updates.download': { params: undefined; result: UpdateStatus }
   'updates.cancel': { params: undefined; result: UpdateStatus }
@@ -831,6 +857,10 @@ export interface HostAdminContract {
   'updates.releaseNotes': {
     params: { version: string; revalidate?: boolean }
     result: ReleaseNotes
+  }
+  'updates.releaseNotesRange': {
+    params: { version: string; fromVersion?: string | null; revalidate?: boolean; limit?: number }
+    result: ReleaseNotesRange
   }
   /** Read-only computer use status of the host (driver and system permissions). */
   'computer.status': { params: undefined; result: ComputerUseStatus }
@@ -918,6 +948,25 @@ export interface HostAdminContract {
   }
   'sshVault.queryAudit': { params: { query?: SshAuditQuery }; result: SshAuditRecord[] }
   'sshVault.exportAudit': { params: undefined; result: string }
+  /** Fetches a trusted GitHub or Gravatar avatar image on the host and returns a data: URL. */
+  'avatars.load': { params: { url: string }; result: string | null }
+  /** Remote management of port forwards and file inbox for paired owner devices. */
+  'forwards.status': { params: undefined; result: UserForwardsStatus }
+  'forwards.disconnectAll': { params: undefined; result: UserForwardsStatus }
+  'forwards.listPorts': { params: undefined; result: DiscoveredLoopbackPort[] }
+  'inbox.status': { params: undefined; result: HostInboxStatus }
+  /** Remote E2EE Cloud Sync management for paired owner devices. */
+  'sync.status': { params: undefined; result: ConfigSyncState }
+  'sync.now': { params: undefined; result: ConfigSyncState }
+  'sync.setEnabled': { params: { enabled: boolean }; result: ConfigSyncState }
+  'sync.setDomain': {
+    params: { domain: ConfigSyncDomainKey; enabled: boolean }
+    result: ConfigSyncState
+  }
+  'sync.setAutoTrustHandoff': { params: { enabled: boolean }; result: ConfigSyncState }
+  'sync.setRequireExecutableGate': { params: { enabled: boolean }; result: ConfigSyncState }
+  'sync.setBackend': { params: { backendId: string }; result: ConfigSyncState }
+  'sync.handoff': { params: { targetHostId?: string }; result: ConfigSyncState }
 }
 
 export type HostAdminMethod = keyof HostAdminContract
@@ -971,6 +1020,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sharing.openLink': true,
   'sharing.visitors': true,
   'updates.status': true,
+  'updates.runningWork': true,
   'updates.check': true,
   'updates.download': true,
   'updates.cancel': true,
@@ -978,6 +1028,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'updates.confirm': true,
   'updates.dismiss': true,
   'updates.releaseNotes': true,
+  'updates.releaseNotesRange': true,
   'computer.status': true,
   'diagnostics.status': true,
   'diagnostics.startRecording': true,
@@ -1010,6 +1061,19 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sshVault.importServers': true,
   'sshVault.queryAudit': true,
   'sshVault.exportAudit': true,
+  'avatars.load': true,
+  'forwards.status': true,
+  'forwards.disconnectAll': true,
+  'forwards.listPorts': true,
+  'inbox.status': true,
+  'sync.status': true,
+  'sync.now': true,
+  'sync.setEnabled': true,
+  'sync.setDomain': true,
+  'sync.setAutoTrustHandoff': true,
+  'sync.setRequireExecutableGate': true,
+  'sync.setBackend': true,
+  'sync.handoff': true,
 }
 
 export function isHostAdminMethod(method: string): method is HostAdminMethod {
@@ -1031,6 +1095,9 @@ export type HostAdminEvent =
   | { type: 'diagnostics.changed'; status: DiagnosticsStatus }
   | { type: 'themes.changed'; themes: HostThemes }
   | { type: 'sshVault.changed'; snapshot: SshVaultSnapshot }
+  | { type: 'forwards.changed'; status: UserForwardsStatus }
+  | { type: 'inbox.changed'; status: HostInboxStatus }
+  | { type: 'sync.changed'; state: ConfigSyncState }
   | { type: 'attention'; attention: HostAttention }
 
 /** How a device joined the host: a pairing code, the account, SSH, or a host it added in turn. */
@@ -1053,6 +1120,9 @@ const EVENTS: Record<HostAdminEvent['type'], true> = {
   'diagnostics.changed': true,
   'themes.changed': true,
   'sshVault.changed': true,
+  'forwards.changed': true,
+  'inbox.changed': true,
+  'sync.changed': true,
   attention: true,
 }
 

@@ -269,10 +269,28 @@ function renderTray(dir) {
   ]) {
     const size = 18 * scale
     out(path.join(dir, `tray-menubar${suffix}.png`), png(traySvg({ size }), size))
+    // The brand style (Kettu's #4880): the glyph in Kite's orange, no template.
+    out(
+      path.join(dir, `tray-menubar-brand${suffix}.png`),
+      png(traySvg({ size, color: TRAY_ATTENTION }), size),
+    )
+  }
+  // White masks the app tints in the user's color on Windows.
+  for (const [size, suffix] of [
+    [16, ''],
+    [32, '@2x'],
+    [48, '@3x'],
+  ]) {
+    out(
+      path.join(dir, `tray-mask${suffix}.png`),
+      png(traySvg({ framing: 'tray', size, color: '#fff' }), size),
+    )
   }
   for (const [name, color] of [
     ['black', '#000'],
     ['white', '#fff'],
+    // Windows' default style since Kettu's #4880.
+    ['brand', TRAY_ATTENTION],
   ]) {
     const file = `tray-${name}`
     const sizes = [16, 20, 24, 32, 40, 48].map((size) => ({

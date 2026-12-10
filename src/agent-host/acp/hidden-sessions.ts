@@ -1,7 +1,7 @@
 // What Kettu's session options mean on each ACP adapter: the `_meta` a session opens with, and
 // how a session Kettu opened for itself is removed so that none of the agent's history keeps it.
 
-import type { HarnessId } from '@shared/agents'
+import { harnessOf, type HarnessId } from '@shared/agents'
 import type { AgentId } from '@shared/thread'
 import type { AgentInit, HiddenPurpose, SessionOptions } from '../connection'
 import { compareVersions } from '../versions'
@@ -105,13 +105,14 @@ export function hiddenRemoval(
   capabilities: Pick<AgentInit['capabilities'], 'closeSession' | 'deleteSession'>,
   version: string | null = null,
 ): Removal | null {
-  const base = agentId ? REMOVALS[agentId] : undefined
-  if (!agentId || !base) return null
-  const checked = REMOVAL_VERSIONS[agentId]
+  const harness = agentId ? harnessOf(agentId) : undefined
+  const base = harness ? REMOVALS[harness] : undefined
+  if (!harness || !base) return null
+  const checked = REMOVAL_VERSIONS[harness]
   if (checked !== undefined && version !== checked) return null
-  const since = REMOVALS_SINCE[agentId]
+  const since = REMOVALS_SINCE[harness]
   if (since !== undefined && (version === null || compareVersions(version, since) < 0)) return null
-  const later = LATER_REMOVALS[agentId]
+  const later = LATER_REMOVALS[harness]
   const removal =
     later && version !== null && compareVersions(version, later.since) >= 0 ? later.removal : base
   const { closeSession, deleteSession } = capabilities
@@ -122,7 +123,7 @@ export function hiddenRemoval(
     removal === 'close-wipe'
   if (!(closes ? closeSession : deleteSession)) return null
   if (
-    agentId === 'antigravity' &&
+    harness === 'antigravity' &&
     removal === 'close-and-clean' &&
     (version === null || compareVersions(version, AGY_CLEAN_MIN_VERSION) < 0)
   ) {

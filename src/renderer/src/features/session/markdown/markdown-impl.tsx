@@ -251,7 +251,7 @@ function MediaUnder({ node }: ExtraProps) {
   const projectPath = useContext(ProjectPathContext)
   const sessionId = useContext(SessionIdContext)
   const enabled = !!projectPath && !!sessionId && !!named
-  const paths = namedMedia(node)
+  const paths = namedMedia(node, projectPath)
   const key = paths.join('\0')
   const ref = useRef<HTMLDivElement>(null)
   const [claim, setClaim] = useState<MediaClaim<Element> | null>(null)
@@ -281,7 +281,7 @@ function Paragraph(props: ComponentProps<'p'> & ExtraProps) {
   const projectPath = useContext(ProjectPathContext)
   const sessionId = useContext(SessionIdContext)
   // Outside a session the pictures cannot be read, so they stay their alt text.
-  const pictures = projectPath && sessionId ? pictureRun(props.node) : null
+  const pictures = projectPath && sessionId ? pictureRun(props.node, projectPath) : null
   if (pictures) {
     return (
       <div data-media-block="">
@@ -589,7 +589,11 @@ function MarkdownImpl({
   useEffect(() => {
     if (count > 1) saveParts(key, split)
   }, [key, split, count])
-  const [named] = useState(() => new NamedMedia())
+  const projectPath = useContext(ProjectPathContext)
+  const [named] = useState(() => new NamedMedia(undefined, projectPath))
+  useLayoutEffect(() => {
+    named.setWorkspaceRoot(projectPath)
+  }, [named, projectPath])
   const options = useMemo(
     () => ({
       components: customComponents,

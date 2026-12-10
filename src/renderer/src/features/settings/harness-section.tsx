@@ -853,7 +853,7 @@ function VersionGroup({ status }: { status: AgentStatus }) {
             </SetButton>
           )}
         </RowFrame>
-        {status.automatic && <AutomaticUpdatesRow status={status} />}
+        {status.automatic && !status.package?.isSdk && <AutomaticUpdatesRow status={status} />}
       </RowGroup>
     </section>
   )
@@ -890,13 +890,17 @@ function AutomaticUpdatesRow({ status }: { status: AgentStatus }) {
   const { moved } = automatic
   const ago = moved ? mediumAgo(moved.at, now) : ''
   const kettu = automatic.follows === 'kettu'
+  const sdk = status.package?.isSdk === true
+  const command = status.cli?.command ?? status.harnessName
   const unchecked =
     automatic.on && automatic.noChecksum && status.update ? status.update.adapterVersion : null
   const busy = status.task?.state === 'running'
   const line = unchecked
     ? t('harnesses.autoUpdate.noChecksum')
     : !automatic.on
-      ? t(kettu ? 'harnesses.autoUpdate.offKettu' : 'harnesses.autoUpdate.off')
+      ? sdk
+        ? t('harnesses.autoUpdate.offSdk', { command })
+        : t(kettu ? 'harnesses.autoUpdate.offKettu' : 'harnesses.autoUpdate.off')
       : moved
         ? t(
             moved.withdrawn
@@ -908,7 +912,9 @@ function AutomaticUpdatesRow({ status }: { status: AgentStatus }) {
               ago,
             },
           )
-        : t(kettu ? 'harnesses.autoUpdate.onKettu' : 'harnesses.autoUpdate.on')
+        : sdk
+          ? t('harnesses.autoUpdate.onSdk', { command })
+          : t(kettu ? 'harnesses.autoUpdate.onKettu' : 'harnesses.autoUpdate.on')
   return (
     <RowFrame
       id="auto-update"
@@ -1561,6 +1567,7 @@ function PackageGroup({ status }: { status: AgentStatus }) {
             </SetButton>
           )}
         </RowFrame>
+        {pkg.isSdk && status.automatic && <AutomaticUpdatesRow status={status} />}
       </RowGroup>
       <p className="ui-sg-hint">
         {pkg.isSdk

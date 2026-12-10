@@ -2,6 +2,11 @@ import { useSyncExternalStore } from 'react'
 import { parseDiffNotes, type DiffNote } from '@shared/diff-notes'
 import { parsePageNotes, type PageNote } from '@shared/page-notes'
 import {
+  isSessionMentionRef,
+  SESSION_MENTION_LIMIT,
+  type SessionMentionRef,
+} from '@shared/bot-session-mentions'
+import {
   browserAnnotationKey,
   isBrowserElementAnnotation,
   MAX_BROWSER_ANNOTATIONS,
@@ -141,6 +146,7 @@ interface Draft {
   comments: DraftComment[]
   mentions: PluginMentionRef[]
   quotes: DraftQuote[]
+  sessionMentions: SessionMentionRef[]
   artifacts: AttachedArtifact[]
   browserAnnotations: BrowserElementAnnotation[]
   delegateTarget: DelegateTarget | null
@@ -162,6 +168,7 @@ const EMPTY: Draft = {
   notes: [],
   pageNotes: [],
   quotes: [],
+  sessionMentions: [],
   artifacts: [],
   browserAnnotations: [],
   delegateTarget: null,
@@ -174,7 +181,7 @@ const isSize = (value: unknown): value is { width: number; height: number } | nu
   value === null ||
   (isRecord(value) && typeof value.width === 'number' && typeof value.height === 'number')
 
-function isSaved(value: unknown): value is SavedAttachment {
+export function isSavedAttachment(value: unknown): value is SavedAttachment {
   return (
     isRecord(value) &&
     isAttachment(value.attachment) &&
@@ -208,7 +215,7 @@ function isComment(value: unknown): value is DraftComment {
   )
 }
 
-function isMention(value: unknown): value is PluginMentionRef {
+export function isPluginMentionRef(value: unknown): value is PluginMentionRef {
   return (
     isRecord(value) &&
     typeof value.pluginId === 'string' &&
@@ -219,7 +226,7 @@ function isMention(value: unknown): value is PluginMentionRef {
   )
 }
 
-function isDraftQuote(value: unknown): value is DraftQuote {
+export function isDraftQuote(value: unknown): value is DraftQuote {
   return (
     isRecord(value) &&
     typeof value.id === 'string' &&
@@ -245,7 +252,7 @@ const ARTIFACT_KINDS: ReadonlySet<string> = new Set([
   'sheet',
 ])
 
-function isAttachedArtifact(value: unknown): value is AttachedArtifact {
+export function isAttachedArtifact(value: unknown): value is AttachedArtifact {
   return (
     isRecord(value) &&
     typeof value.id === 'string' &&
@@ -275,7 +282,7 @@ export function parseDraft(raw: string): Draft {
       if (isRecord(value) && typeof value.text === 'string' && Array.isArray(value.attachments)) {
         const comments = Array.isArray(value.comments) ? value.comments.filter(isComment) : []
         const mentions = Array.isArray(value.mentions)
-          ? value.mentions.filter(isMention).slice(0, PLUGIN_REF_LIMITS.perMessage)
+          ? value.mentions.filter(isPluginMentionRef).slice(0, PLUGIN_REF_LIMITS.perMessage)
           : []
         const seenQuotes = new Set<string>()
         const quotes = Array.isArray(value.quotes)
@@ -284,6 +291,16 @@ export function parseDraft(raw: string): Draft {
               seenQuotes.add(item.id)
               return true
             })
+          : []
+        const seenSessions = new Set<string>()
+        const sessionMentions = Array.isArray(value.sessionMentions)
+          ? value.sessionMentions
+              .filter((item): item is SessionMentionRef => {
+                if (!isSessionMentionRef(item) || seenSessions.has(item.id)) return false
+                seenSessions.add(item.id)
+                return true
+              })
+              .slice(0, SESSION_MENTION_LIMIT * 2)
           : []
         const seenArtifacts = new Set<string>()
         const artifacts = Array.isArray(value.artifacts)
@@ -308,12 +325,13 @@ export function parseDraft(raw: string): Draft {
         const delegateTarget = isDelegateTarget(value.delegateTarget) ? value.delegateTarget : null
         return {
           text: normalizeLineBreaks(value.text),
-          attachments: value.attachments.filter(isSaved),
+          attachments: value.attachments.filter(isSavedAttachment),
           comments,
           mentions,
           notes: parseDiffNotes(value.notes),
           pageNotes: parsePageNotes(value.pageNotes),
           quotes,
+          sessionMentions,
           artifacts,
           browserAnnotations,
           delegateTarget,
@@ -331,6 +349,7 @@ export function parseDraft(raw: string): Draft {
     notes: [],
     pageNotes: [],
     quotes: [],
+    sessionMentions: [],
     artifacts: [],
     browserAnnotations: [],
     delegateTarget: null,
@@ -366,6 +385,10 @@ export function readDraftMentions(sessionId: string): PluginMentionRef[] {
 
 export function readDraftQuotes(sessionId: string): DraftQuote[] {
   return read(sessionId).quotes
+}
+
+export function readDraftSessionMentions(sessionId: string): SessionMentionRef[] {
+  return read(sessionId).sessionMentions
 }
 
 export function readDraftArtifacts(sessionId: string): AttachedArtifact[] {
@@ -428,6 +451,13 @@ export function writeDraftQuotes(sessionId: string, quotes: DraftQuote[]): void 
   write(sessionId, { ...read(sessionId), quotes })
 }
 
+export function writeDraftSessionMentions(
+  sessionId: string,
+  sessionMentions: SessionMentionRef[],
+): void {
+  write(sessionId, { ...read(sessionId), sessionMentions })
+}
+
 export function writeDraftArtifacts(sessionId: string, artifacts: AttachedArtifact[]): void {
   write(sessionId, { ...read(sessionId), artifacts })
 }
@@ -467,13 +497,21 @@ export function flushDraft(sessionId: string): void {
     memory.delete(sessionId)
     return
   }
-  const persisted: Draft =
-    draft.quotes.length > 0
-      ? {
-          ...draft,
-          quotes: draft.quotes.filter((quote) => draft.text.includes(`[[quote:${quote.id}]]`)),
-        }
-      : draft
+  let persisted: Draft = draft
+  if (persisted.quotes.length > 0) {
+    persisted = {
+      ...persisted,
+      quotes: persisted.quotes.filter((quote) => persisted.text.includes(`[[quote:${quote.id}]]`)),
+    }
+  }
+  if (persisted.sessionMentions.length > 0) {
+    persisted = {
+      ...persisted,
+      sessionMentions: persisted.sessionMentions.filter((item) =>
+        persisted.text.includes(`[[session:${item.id}]]`),
+      ),
+    }
+  }
   const value = JSON.stringify(persisted)
   if (value.length * 2 > MAX_DRAFT_BYTES) {
     console.warn(`Draft for ${sessionId} is over 1 MB; keeping it in memory only`)

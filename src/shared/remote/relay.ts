@@ -211,6 +211,12 @@ export const WEB_FEATURE = 'web'
  */
 export const RELAY_DATA_LANE_FEATURE = 'data-lane'
 
+/** The relay forwards external Bot webhook requests (`/v1/host` + `/hooks/<entryId>`). */
+export const WEBHOOKS_FEATURE = 'webhooks'
+
+/** The relay hosts zero-knowledge E2EE configuration sync blobs (`/v1/sync/*`). */
+export const SYNC_FEATURE = 'sync'
+
 /** The longest name a profile carries. */
 export const MAX_PROFILE_NAME = 64
 
@@ -222,7 +228,7 @@ const PLATFORM = /^[a-z0-9_-]{1,32}$/
 // eslint-disable-next-line no-control-regex
 const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
 const X25519_KEY_BYTES = 32
-const MAX_FEATURES = 8
+const MAX_FEATURES = 16
 const MAX_FEATURE = 32
 
 /**

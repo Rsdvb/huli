@@ -275,7 +275,7 @@ function ShareButtonBody({
     })
   }
 
-  // Self-hosted, a page on Kettu can only be unpublished on kettu.sh.
+  // Self-hosted, a page on Kettu can only be unpublished on Kettu's website.
   const canManage =
     status !== null &&
     published !== null &&

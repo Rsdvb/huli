@@ -27,12 +27,14 @@ import { FileTypeIcon } from '@renderer/features/files/file-type-icon'
 import { isHtmlFile, previewHtml, useHtmlPreview } from '@renderer/features/files/html-preview'
 import { isLocalProject } from '@renderer/features/files/operations'
 import { openGitPane } from '@renderer/features/git/pane/open-pane'
+import { findBotWorkSessionForRepo } from '@renderer/features/bots/bot-open-targets'
 import { useDeletedGitPaths } from '@renderer/features/git/use-git-data'
 import { ReviewButton } from '@renderer/features/review/review-button'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { shownPath } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
+import { useBotsStore } from '@renderer/stores/bots'
 import { openDiff, openFile } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
 import {
@@ -43,6 +45,7 @@ import {
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadFullEntry, useThreadsStore } from '@renderer/stores/threads'
+import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
 import { turnChanges, type TurnChange } from '../turn-work'
 import {
   groupTurnChanges,
@@ -107,6 +110,27 @@ export const ChangesCard = memo(function ChangesCard({
   const [undoneLocally, setUndoneLocally] = useState(false)
   const summary = useSessionsStore((s) => s.byId[sessionId])
   const botWork = isBotWorkSession(summary)
+  const sidePanelAvailable = useViewStore(
+    (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
+  )
+  const activeBotId = useViewStore((s) =>
+    s.main.kind === 'bot' ? s.main.botId : (s.botPagePanel?.botId ?? summary?.bot?.botId ?? null),
+  )
+  const allProjects = useProjectsStore((s) => s.projects)
+  const canCommitRepo = (repoRoot: string | null): boolean => {
+    if (!repoRoot) return false
+    if (sidePanelAvailable) return true
+    if (findProjectForRepoPath(allProjects, repoRoot) !== undefined) return true
+    if (!activeBotId) return false
+    return (
+      findBotWorkSessionForRepo(
+        activeBotId,
+        repoRoot,
+        useBotsStore.getState().requestsById,
+        useSessionsStore.getState().byId,
+      ) !== null
+    )
+  }
   const worktree = summary?.worktree
   const worktreeRepos = worktree?.repositories
   const isTaskFolderWorktree = Boolean(worktreeRepos && worktreeRepos.length > 0)
@@ -306,7 +330,7 @@ export const ChangesCard = memo(function ChangesCard({
               const groupOpen = expandedGroups[group.key] === true
               const groupCollapsed = collapsedGroups[group.key] === true
               const committableInGroup =
-                group.git && group.repoRoot
+                group.git && group.repoRoot && canCommitRepo(group.repoRoot)
                   ? group.items
                       .map((item) => item.repoRelativePath)
                       .filter((item): item is string => item !== null)
@@ -377,7 +401,7 @@ export const ChangesCard = memo(function ChangesCard({
   }
   const first = ordered.map((change) => review(change)).find((open) => open !== null)
   const committable =
-    effectiveRoot === null
+    effectiveRoot === null || !canCommitRepo(effectiveRoot)
       ? []
       : changes
           .map((change) => relativeToRoot(change.path, effectiveRoot))

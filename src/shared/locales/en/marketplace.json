@@ -1795,6 +1795,8 @@
     },
     "addServer": "Add server",
     "addHeader": "Add header",
+    "headerNamePlaceholder": "Header name",
+    "headerValuePlaceholder": "Value",
     "removeHeader": "Remove",
     "managedByPlugin": "Provided by a plugin. Uninstall the plugin from its page to remove this server."
   },

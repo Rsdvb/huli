@@ -29,6 +29,10 @@ export const CLAUDE_CODE: AgentDefinition = {
     // Huli: the Windows installer copies the program itself into .local/bin, with no link into
     // .local/share/claude, so the method and its `claude update` are told from there.
     scriptHomeWin: ['.local', 'bin'],
+    scriptExtraHomes: [
+      ['.claude', 'local'],
+      ['.local', 'bin'],
+    ],
     selfUpdate: ['update'],
     // The same release endpoint the official install.sh reads, usable even without npm.
     versionCheck: {

@@ -12,9 +12,9 @@ import {
 } from '@renderer/components/ui/dropdown-menu'
 import { Kbd } from '@renderer/components/ui/kbd'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
-import { useShortcutLabel } from '@renderer/lib/shortcut-keys'
 import { summaryParts } from '@renderer/features/board/board-model'
 import { useBoardActivity, useBoardNews } from '@renderer/features/board/use-board-activity'
+import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { usePane } from '@renderer/features/split/pane-context'
 import {
   DeleteSessionDialog,
@@ -23,6 +23,7 @@ import {
 } from '@renderer/features/sidebar/session-menu'
 import { runSessionMenuAccelerator } from '@renderer/features/sidebar/session-menu-model'
 import { isMac } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { useDevicesStore } from '@renderer/stores/devices'
 import { useBrowserStore } from '@renderer/stores/browser'
@@ -45,6 +46,12 @@ import { reopenSidePanel } from './open-surfaces'
 import { requestSurfaceListFocus, SURFACE_ICON } from './surface-rows'
 import { PaneIcon } from './panel-button'
 import { NoDrag } from './top-bar'
+import {
+  computeTopBarToolSlots,
+  measureTopBarOuterMetrics,
+  observeTopBarOuterContainer,
+} from './top-bar-layout'
+import { createShellResizeDeferrer } from './shell-resize'
 
 /**
  * 会话顶栏右侧工具区：常驻看板和文件快捷按钮，分屏时显示关闭窗格按钮，
@@ -110,7 +117,7 @@ export function HeaderTools({
 
 /** 顶栏快捷按钮定义，对应侧边面板中的常用标签。 */
 interface Tool {
-  id: 'board' | 'files'
+  id: 'swarm' | 'board' | 'files'
   /** 悬停提示文案，必要时附带运行与待处理摘要。 */
   label: string
   icon: IconSvgElement
@@ -120,34 +127,45 @@ interface Tool {
   onSelect: () => void
 }
 
-/** 单个快捷按钮占位宽度及为标题保留的最小宽度。 */
-const TOOL_SLOT = 30
-const BAR_RESERVE = 150
-
-/** 计算顶栏在保证标题可读的前提下最多可容纳的快捷按钮数量。 */
+/** 计算顶栏在保证标题可读的前提下最多可容纳的快捷按钮数量（基于不受 `compactBar` 内边距影响的外层容器宽度）。 */
 function useToolSlots(ref: RefObject<HTMLElement | null>, fixedSlots: number): number {
   const [slots, setSlots] = useState(Number.POSITIVE_INFINITY)
   useLayoutEffect(() => {
     const bar = ref.current?.closest('header')
     if (!bar) return
-    const measure = () => {
-      const style = getComputedStyle(bar)
-      const cornerSpace = bar.querySelector<HTMLElement>('[data-corner-space]')?.offsetWidth ?? 0
-      const room =
-        bar.clientWidth -
-        parseFloat(style.paddingLeft) -
-        parseFloat(style.paddingRight) -
-        cornerSpace -
-        BAR_RESERVE
-      const next = Math.max(0, Math.floor(room / TOOL_SLOT) - fixedSlots)
-      // Before the frame paints, so the bar never shows with more buttons than fit.
-      flushSync(() => setSlots(next))
+    let observer: ResizeObserver | null = null
+    let observedCorner: HTMLElement | null = null
+    const syncCornerObserver = () => {
+      if (!observer) return
+      const nextCorner = bar.querySelector<HTMLElement>('[data-corner-space]')
+      if (nextCorner === observedCorner) return
+      if (observedCorner) observer.unobserve(observedCorner)
+      if (nextCorner) observer.observe(nextCorner)
+      observedCorner = nextCorner
     }
-    // The observer's first call, once the frame is laid out, takes the first measure: measuring
-    // here would lay the whole page out again in the middle of the commit, as a pane mounts.
-    const observer = new ResizeObserver(measure)
-    observer.observe(bar)
-    return () => observer.disconnect()
+    const measure = () => {
+      syncCornerObserver()
+      const metrics = measureTopBarOuterMetrics(bar)
+      if (metrics.outerWidth <= 0) return
+      const next = computeTopBarToolSlots(metrics, fixedSlots)
+      // Huli: before the frame paints, so the bar never shows with more buttons than fit.
+      flushSync(() => setSlots((prev) => (prev === next ? prev : next)))
+    }
+    const resizeDefer = createShellResizeDeferrer(bar, measure)
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        if (resizeDefer.defer()) return
+        measure()
+      })
+      observeTopBarOuterContainer(observer, bar)
+    }
+    // Huli: the observer's first call, once the frame is laid out, takes the first measure:
+    // measuring here would lay the whole page out again in the middle of the commit.
+    if (!observer) measure()
+    return () => {
+      resizeDefer.dispose()
+      observer?.disconnect()
+    }
   }, [ref, fixedSlots])
   return slots
 }
@@ -177,6 +195,7 @@ function useBarTools({
   const floatingBoardOpen = useViewStore((s) => !isBotMain && isFloatingBoardOpen(s, panel, phone))
   const activity = useBoardActivity(sessionId ?? '')
   const boardNews = useBoardNews(sessionId)
+  const swarm = useSwarmContext(sessionId)
   // 选中标签并打开面板；非焦点分屏点击时先聚焦该分屏。
   const select = (id: Tool['id']) => () => {
     if (context && !context.focused) focusPane(context.paneId)
@@ -184,9 +203,36 @@ function useBarTools({
       toggleBoard(panel)
       return
     }
+    if (id === 'swarm') {
+      toggleSidePane(panel, 'swarm')
+      return
+    }
     toggleSidePane(panel, id, true)
   }
+  const swarmShortcut = useFormattedShortcut('toggleSwarm')
   const tools: Tool[] = []
+  if (swarm.hasSwarm && sessionId) {
+    const activeCount = swarm.snapshot
+      ? swarm.snapshot.members.filter((member) => member.state === 'working').length
+      : (swarm.badge?.activeCount ?? 0)
+    const waitingApproval = swarm.badge?.waitingApprovalCount ?? 0
+    const swarmDot: Tool['dot'] =
+      waitingApproval > 0 ? 'needs' : activeCount > 0 && shownPane !== 'swarm' ? 'news' : undefined
+    tools.push({
+      id: 'swarm',
+      label: [
+        t('headerTools.swarm'),
+        activeCount > 0 ? t('surfaces.swarmLive', { count: activeCount }) : null,
+        swarmShortcut,
+      ]
+        .filter(Boolean)
+        .join(' \u00b7 '),
+      icon: SURFACE_ICON.swarm,
+      open: shownPane === 'swarm',
+      dot: swarmDot,
+      onSelect: select('swarm'),
+    })
+  }
   if (board && sessionId) {
     const parts = summaryParts(tb, activity)
     tools.push({
@@ -295,7 +341,7 @@ export function SidePanelButton({
   const pageNews = useBrowserStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const deviceNews = useDevicesStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
   const chatNews = useSideChatNews(sessionId)
-  const shortcut = useShortcutLabel('toggleSidePanel')
+  const shortcut = useFormattedShortcut('toggleSidePanel')
   if (shown) return null
   const hiddenDot = hiddenTools.some((tool) => tool.dot === 'needs')
     ? 'needs'

@@ -54,11 +54,19 @@ describe('Huli: what a guest may call', () => {
       expect(guestAllowsAdmin(method)).toBe(false)
     }
     expect(guestAllowsAdmin('settings.get')).toBe(true)
+    for (const method of ['sync.setEnabled', 'forwards.disconnectAll', 'updates.runningWork']) {
+      expect(guestAllowsAdmin(method)).toBe(false)
+    }
     for (const method of [
       'settings.answerChange',
       'agents.logout',
       'market.connect',
       'bin.empty',
+      'fs.read',
+      'fs.write',
+      'fs.delete',
+      'fileAccess.pickFile',
+      'sync.now',
     ]) {
       expect(guestRefusesMethod(method)).toBe(true)
     }

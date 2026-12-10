@@ -44,8 +44,8 @@ import { openHostSettingsItem } from '@renderer/features/settings/host-sections'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
 import { openWorktreeSettings } from '@renderer/features/worktrees/worktree-settings-model'
 import { hostOfPath } from '@renderer/lib/host-paths'
-import { fileManagerName, formatShortcut, isWeb } from '@renderer/lib/platform'
-import { shortcutKeysOf } from '@renderer/lib/shortcut-keys'
+import { fileManagerName, isWeb } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { agentsOn, isInstalled, usableAgents, useAgentsStore } from '@renderer/stores/agents'
 import { useGitStore } from '@renderer/stores/git'
 import { useHostsStore, useTerminalAllowed } from '@renderer/stores/hosts'
@@ -152,6 +152,7 @@ export function ProjectMenuItems({
     bin: local,
   })
 
+  const newSessionShortcut = useFormattedShortcut('newSession')
   const renderItem = (item: ProjectMenuItem) => {
     const disabled = isProjectMenuItemDisabled(item, { gone, away })
     switch (item) {
@@ -160,9 +161,7 @@ export function ProjectMenuItems({
           <DropdownMenuItem key={item} disabled={disabled} onClick={() => newSession(project.path)}>
             <MenuGlyph icon={PencilEdit02Icon} />
             {t('project.menu.newSession')}
-            <DropdownMenuShortcut>
-              {formatShortcut(shortcutKeysOf('newSession'))}
-            </DropdownMenuShortcut>
+            <DropdownMenuShortcut>{newSessionShortcut}</DropdownMenuShortcut>
           </DropdownMenuItem>
         )
       case 'edit':
@@ -365,6 +364,7 @@ export function NoProjectMenuItems({
   orderItems?: ReactNode
 }) {
   const { t } = useTranslation('sidebar')
+  const newSessionShortcut = useFormattedShortcut('newSession')
   const groups = noProjectMenuGroups({
     local: hostId === null,
     canPin: pinned !== undefined,
@@ -385,9 +385,7 @@ export function NoProjectMenuItems({
           >
             <MenuGlyph icon={PencilEdit02Icon} />
             {t('project.menu.newSession')}
-            <DropdownMenuShortcut>
-              {formatShortcut(shortcutKeysOf('newSession'))}
-            </DropdownMenuShortcut>
+            <DropdownMenuShortcut>{newSessionShortcut}</DropdownMenuShortcut>
           </DropdownMenuItem>
         )
       case 'pin':

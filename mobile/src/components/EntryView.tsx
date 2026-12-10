@@ -378,6 +378,7 @@ export const EntryView = memo(function EntryView(props: {
     case 'ssh_exec':
     case 'ssh_alert':
     case 'decision':
+    case 'file_access':
       return <ComputerOnlyEntry entry={entry} place="thread" />
     case 'git':
       // In the desktop's words: 已提交, 已推送, 已切换到, 已创建 PR.

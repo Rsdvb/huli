@@ -15,7 +15,7 @@ import {
 } from 'electron'
 import { join } from 'node:path'
 import { parseCaptureRegion, type CaptureShot } from '@shared/capture'
-import { acceleratorOf } from '@shared/shortcuts'
+import { screenshotAccelerator } from '@shared/shortcuts'
 import { sendEvent } from './events'
 import { createLogger } from './log'
 import { loadRenderer, rendererPage } from './renderer'
@@ -37,7 +37,7 @@ export class ScreenCapture {
 
   /** Registers the hotkey, or none with null; the same keys again change nothing. */
   setHotkey(keys: string | null): void {
-    const accelerator = keys ? acceleratorOf(keys, process.platform === 'darwin') : null
+    const accelerator = screenshotAccelerator(keys, process.platform)
     if (accelerator === this.hotkey) return
     if (this.hotkey) globalShortcut.unregister(this.hotkey)
     this.hotkey = null

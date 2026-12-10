@@ -415,7 +415,7 @@ export class SettingsTools {
       if (description) parts.push(description)
       for (const key of keywordKeys(entry)) parts.push(words(key))
       parts.push(words(sectionTitle(entry.section)))
-      if (entry.group) parts.push(words(entry.group))
+      if (entry.group) parts.push(words(platformKey(entry.group, ctx.platform)))
     }
     const item = this.itemName(row, ctx)
     if (item) parts.push(item)
@@ -464,7 +464,7 @@ export class SettingsTools {
     const parts = [words(sectionTitle(row.entry.section))]
     const item = this.itemName(row, ctx)
     if (item) parts.push(item)
-    else if (row.entry.group) parts.push(words(row.entry.group))
+    else if (row.entry.group) parts.push(words(platformKey(row.entry.group, ctx.platform)))
     return parts.join(' › ')
   }
 
@@ -500,6 +500,8 @@ export class SettingsTools {
       const option = optionsOf(entry, ctx, row.item).find((o) => sameValue(o.value, value))
       if (option) return this.label(option.label, ctx, words)
     }
+    const labelKey = entry.valueLabel?.(value)
+    if (labelKey) return words(labelKey)
     if (value === null && entry.kind === 'number' && entry.nullable) {
       return words('agentSettings.unlimited')
     }

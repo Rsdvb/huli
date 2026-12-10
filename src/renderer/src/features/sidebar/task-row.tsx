@@ -17,12 +17,14 @@ import {
   MoreHorizontalIcon,
   PinIcon,
   PinOffIcon,
+  RoboticIcon,
   UserIcon,
 } from '@hugeicons/core-free-icons'
 import { AnimatePresence, motion } from 'motion/react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { SessionPullRequest, SessionSummary } from '@shared/agent-host'
+import { resolveTaskBotOwner } from '@shared/bot-sidebar-state'
 import type { TaskSummary, TaskView } from '@shared/workflow'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import {
@@ -63,6 +65,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { isMac } from '@renderer/lib/platform'
 import { cn } from '@renderer/lib/utils'
 import { isAway, useOtherHost } from '@renderer/stores/hosts'
+import { useBotsStore } from '@renderer/stores/bots'
 import { sessionTitle, useSessionsStore, type SessionNode } from '@renderer/stores/sessions'
 import { startedSteps, type StepRow } from '@renderer/stores/tasks'
 import { openSession, openTask, useViewStore } from '@renderer/stores/view'
@@ -73,7 +76,7 @@ import { useRenameHints } from './rename-scope'
 import { isReturning, rowVariants } from './row-exit'
 import { SessionCard } from './session-card'
 import { SessionRow } from './session-row'
-import { useSessionCache } from './session-cache'
+import { cacheGone, useGoneLabel, useSessionCache, type SessionCache } from './session-cache'
 import { RowBody, RowEnd, SessionIndicator } from './session-indicator'
 import { DeleteSessionDialog, SessionMenuItems } from './session-menu'
 import { runSessionMenuAccelerator } from './session-menu-model'
@@ -226,8 +229,27 @@ export const TaskRow = memo(function TaskRow({
   const { prs, sessionByUrl } = useMemo(() => pullRequestsOf(sessions), [sessions])
   const hasBadges = prs.length > 0
   const activeBadgeOpen = hasBadges && badgeOpen
-  const hasEndContent = Boolean(remoteHostPill) || (!away && hasSessionIndicator(status, null))
+  const fromSessionId = !context ? (task.from?.sessionId ?? null) : null
+  const fromSessionBot = useSessionsStore((s) =>
+    fromSessionId ? s.byId[fromSessionId]?.bot : undefined,
+  )
+  const botBadgeLabel = useBotsStore((s) => {
+    if (!fromSessionId) return null
+    const owner = resolveTaskBotOwner(
+      task,
+      fromSessionBot ? { [fromSessionId]: { bot: fromSessionBot } as SessionSummary } : {},
+      s.byId,
+      s.requestsById,
+    )
+    if (!owner) return null
+    return owner.botName || t('sidebar:row.botBadgeFallback')
+  })
+  const hasEndContent =
+    Boolean(botBadgeLabel) ||
+    Boolean(remoteHostPill) ||
+    (!away && hasSessionIndicator(status, null))
   const folded = hasSteps && !expanded
+  const stepCount = steps.length + (originId !== undefined ? 1 : 0)
   const progress =
     folded && task.status === 'running' && task.at !== null
       ? { at: task.at, total: task.steps.length }
@@ -235,7 +257,10 @@ export const TaskRow = memo(function TaskRow({
   const tabStop = tabStopId === task.id
   const pinned = !!task.pinnedAt
 
-  const caret = hasSteps && (
+  // 无项目文件夹缩进的顶层任务行（paddingLeft 仅 6px，如置顶分组与活动视图）左伸的折角箭头会被侧栏滚动盒裁切，
+  // 与 SessionRow 保持一致，改为标题右侧的轻折叠标。
+  const inlineStepsToggle = !indent && hasSteps
+  const caret = hasSteps && !inlineStepsToggle && (
     <span
       role="button"
       tabIndex={-1}
@@ -272,21 +297,56 @@ export const TaskRow = memo(function TaskRow({
           onPopupOpenChange={setBadgeOpen}
         />
       )}
-      {progress && (
+      {inlineStepsToggle ? (
         <span
-          aria-label={t('row.stepOf', progress)}
-          className="shrink-0 text-[12px] font-normal text-(--faint) tabular-nums"
+          role="button"
+          tabIndex={-1}
+          aria-label={
+            progress
+              ? `${t('row.stepOf', progress)}, ${expanded ? t('row.collapse') : t('row.expand')}`
+              : expanded
+                ? t('row.collapse')
+                : t('row.expand')
+          }
+          onClick={(event) => {
+            event.stopPropagation()
+            setExpanded(!expanded)
+          }}
+          className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-[11.5px] font-normal text-(--faint) tabular-nums hover:bg-(--hover) hover:text-(--ink)"
         >
-          {t('progress', progress)}
+          <span>{progress ? t('progress', progress) : stepCount}</span>
+          <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={11} />
         </span>
+      ) : (
+        progress && (
+          <span
+            aria-label={t('row.stepOf', progress)}
+            className="shrink-0 text-[12px] font-normal text-(--faint) tabular-nums"
+          >
+            {t('progress', progress)}
+          </span>
+        )
       )}
       <RowEnd empty={!hasEndContent}>
+        {botBadgeLabel && (
+          <span
+            data-task-bot-tag=""
+            title={t('sidebar:row.botWorkTooltip', { bot: botBadgeLabel })}
+            className={cn(
+              'kettu-bot-tag inline-flex h-4.25 max-w-20 shrink-0 items-center gap-0.75 rounded px-1.25 text-caption leading-none text-tertiary',
+              current ? 'bg-surface' : 'bg-subtle',
+            )}
+          >
+            <Glyph icon={RoboticIcon} size={10} className="shrink-0 opacity-75" />
+            <span className="truncate">{botBadgeLabel}</span>
+          </span>
+        )}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
         {!away && (
           <SessionIndicator
             status={status}
             expiring={null}
-            collapseEmpty={Boolean(remoteHostPill)}
+            collapseEmpty={Boolean(botBadgeLabel) || Boolean(remoteHostPill)}
           />
         )}
       </RowEnd>
@@ -379,7 +439,7 @@ export const TaskRow = memo(function TaskRow({
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
         data-has-tools={!rename.renaming ? '' : undefined}
-        data-has-badges={hasBadges ? '' : undefined}
+        data-has-badges={hasBadges || inlineStepsToggle ? '' : undefined}
         data-badge-open={activeBadgeOpen ? '' : undefined}
       >
         {rename.renaming ? (
@@ -561,8 +621,11 @@ function OriginRowItem({
     (s) => !s.settings.open && s.main.kind === 'session' && s.main.sessionId === summary.id,
   )
   const variants = useMemo(() => rowVariants(summary.id), [summary.id])
+  const cache = useSessionCache(summary)
+  const gone = useGoneLabel(cache)
+  const expiring = cache?.state === 'ending' ? cache.cache : null
   const status = rowStatus(node, true)
-  const hasEndContent = !away && hasSessionIndicator(status, null)
+  const hasEndContent = !away && hasSessionIndicator(status, expiring)
   const open = () => openSession(summary.id, summary.projectPath)
 
   return (
@@ -576,6 +639,7 @@ function OriginRowItem({
       <NestedSessionRow
         summary={summary}
         sessionId={summary.id}
+        cache={cache}
         status={status}
         label={sessionTitle(summary)}
         subagents={away ? undefined : node.subagents}
@@ -604,12 +668,18 @@ function OriginRowItem({
             style={{ paddingLeft: base + NESTED_STEP }}
           >
             <RowBody>
-              <span className="ui-as-chat-row__logo relative text-(--faint)">
+              <span
+                className={cn(
+                  'ui-as-chat-row__logo relative text-(--faint) transition-[filter,opacity] duration-(--duration-base)',
+                  cacheGone(cache) && 'opacity-40 grayscale',
+                )}
+              >
                 <Glyph icon={BubbleChatIcon} size={14} />
               </span>
               <span className="ui-as-side__text text-(--muted)">{t('row.startedHere')}</span>
+              {gone && <span className="sr-only">{gone}</span>}
               <RowEnd empty={!hasEndContent}>
-                {!away && <SessionIndicator status={status} expiring={null} />}
+                {!away && <SessionIndicator status={status} expiring={expiring} />}
               </RowEnd>
             </RowBody>
           </button>
@@ -693,9 +763,12 @@ function StepRowItem({
       s.main.sessionId === sessionId,
   )
   const variants = useMemo(() => rowVariants(row.id), [row.id])
+  const cache = useSessionCache(summary)
+  const gone = useGoneLabel(cache)
+  const expiring = cache?.state === 'ending' ? cache.cache : null
   const status = stepRowStatus(step, summary, latestRound(view, step.id))
   const name = stepTitle(view?.workflow, step.id, step.name)
-  const hasEndContent = Boolean(step.hostName) || (!away && hasSessionIndicator(status, null))
+  const hasEndContent = Boolean(step.hostName) || (!away && hasSessionIndicator(status, expiring))
   const open = () =>
     summary
       ? openSession(summary.id, summary.projectPath)
@@ -714,6 +787,7 @@ function StepRowItem({
       <NestedSessionRow
         summary={summary}
         sessionId={sessionId}
+        cache={cache}
         status={status}
         label={name}
         onOpen={open}
@@ -729,6 +803,7 @@ function StepRowItem({
             tabIndex={tabStopId === row.id ? 0 : -1}
             aria-current={current ? 'page' : undefined}
             aria-label={t('row.step', { step: name, task: task.title })}
+            aria-description={gone ?? undefined}
             onClick={() => {
               onBeforeClick()
               open()
@@ -748,7 +823,15 @@ function StepRowItem({
                   // 优先读取实时会话的 agentId，确保步骤切换 Agent 接手后侧栏图标即时同步。
                   const agentId = summary?.agentId ?? step.agentId
                   return agentId ? (
-                    <AgentMark agent={agentId} size={14} hostId={hostId} />
+                    <AgentMark
+                      agent={agentId}
+                      size={14}
+                      hostId={hostId}
+                      className={cn(
+                        'transition-[filter,opacity] duration-(--duration-base)',
+                        cacheGone(cache) && 'opacity-40 grayscale',
+                      )}
+                    />
                   ) : (
                     <Glyph icon={UserIcon} size={14} />
                   )
@@ -757,13 +840,14 @@ function StepRowItem({
               <span className="ui-as-side__text" dir="auto">
                 {name}
               </span>
+              {gone && <span className="sr-only">{gone}</span>}
               <RowEnd empty={!hasEndContent}>
                 {step.hostName && (
                   <span className="max-w-20 shrink-0 truncate text-[11px] font-normal text-(--faint)">
                     {step.hostName}
                   </span>
                 )}
-                {!away && <SessionIndicator status={status} expiring={null} />}
+                {!away && <SessionIndicator status={status} expiring={expiring} />}
               </RowEnd>
             </RowBody>
           </button>
@@ -781,6 +865,7 @@ function StepRowItem({
 function NestedSessionRow({
   summary,
   sessionId,
+  cache,
   status,
   label,
   subagents,
@@ -792,6 +877,7 @@ function NestedSessionRow({
 }: {
   summary: SessionSummary | undefined
   sessionId: string | null
+  cache: SessionCache
   status: RowStatus
   label: string
   subagents?: readonly SessionSummary[]
@@ -881,6 +967,7 @@ function NestedSessionRow({
           {summary ? (
             <StepHover
               summary={summary}
+              cache={cache}
               status={status}
               open={cardOpen}
               onOpenChange={setCardOpen}
@@ -964,18 +1051,19 @@ function RemoteStepMenuItems({ sessionId, onOpen }: { sessionId: string; onOpen:
 /** A step's row with its session's hover card, as a session row has. */
 function StepHover({
   summary,
+  cache,
   status,
   open,
   onOpenChange,
   trigger,
 }: {
   summary: SessionSummary
+  cache: SessionCache
   status: RowStatus
   open: boolean
   onOpenChange: (next: boolean) => void
   trigger: ReactElement
 }) {
-  const cache = useSessionCache(summary)
   const [mounted, setMounted] = useState(false)
   if (open && !mounted) setMounted(true)
   const outputsPrefetch = useHoverOutputsPrefetch(summary)

@@ -16,6 +16,7 @@ import {
   type ToastOptions as AffectToastOptions,
 } from '@renderer/components/affect/toaster'
 import { cn } from '@renderer/lib/utils'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { useOverlayStore } from '@renderer/stores/overlays'
 
 /** What a toast reports, which picks its icon and its color. */
@@ -73,11 +74,8 @@ const actionOf = (action: ToastActionSpec) => ({
   onClick: () => action.onClick(),
 })
 
-/**
- * Confirms a finished action at the foot of the window, such as a removal whose row is gone. An
- * action, such as Undo, keeps the toast up longer and closes it when chosen.
- */
-export function toast(
+/** 显示一条 Toast 并返回其 ID，供调用方按需调用 `dismissToast` 提前关闭。 */
+export function showToast(
   title: string,
   action?: ToastActionSpec,
   options: ToastOptions = {},
@@ -102,6 +100,19 @@ export function toast(
     ...(action && { action: actionOf(action) }),
     ...((duration !== undefined || action) && { duration: duration ?? 6000 }),
   })
+}
+
+/**
+ * Confirms a finished action at the foot of the window, such as a removal whose row is gone. An
+ * action, such as Undo, keeps the toast up longer and closes it when chosen.
+ */
+export function toast(
+  title: string,
+  action?: ToastActionSpec,
+  options: ToastOptions = {},
+): ToastId {
+  // Huli: Kite's callers keep the id to close the toast early.
+  return showToast(title, action, options)
 }
 
 /**
@@ -425,7 +436,11 @@ export function Toaster() {
       box.style.height = '0px'
     }
     fit()
-    const observer = new ResizeObserver(fit)
+    const resizeDefer = createShellResizeDeferrer(area, fit)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      fit()
+    })
     observer.observe(area)
     for (const el of floorElements) observer.observe(el)
     const shell = area.closest<HTMLElement>('.ui-as-app')
@@ -435,6 +450,7 @@ export function Toaster() {
     shell?.addEventListener('transitionend', onShellTransitionEnd)
     window.addEventListener('resize', fit)
     return () => {
+      resizeDefer.dispose()
       observer.disconnect()
       shell?.removeEventListener('transitionend', onShellTransitionEnd)
       window.removeEventListener('resize', fit)

@@ -223,11 +223,20 @@ function TerminalRow({ terminal, now }: { terminal: BusyTerminal; now: number })
             {folder}
           </span>
         )}
-        <span className="shrink-0 text-small text-tertiary tabular">
-          {since !== null
-            ? t('quit.runningFor', { time: runningFor(now - since) })
-            : t('quit.running')}
-        </span>
+        {terminal.background ? (
+          // Kettu: a process left running apart from its terminal, which quitting would orphan.
+          <span className="shrink-0 text-small text-danger">
+            {terminal.pid
+              ? t('quit.backgroundTerminalPid', { pid: terminal.pid })
+              : t('quit.backgroundTerminal')}
+          </span>
+        ) : (
+          <span className="shrink-0 text-small text-tertiary tabular">
+            {since !== null
+              ? t('quit.runningFor', { time: runningFor(now - since) })
+              : t('quit.running')}
+          </span>
+        )}
       </Row>
     </li>
   )

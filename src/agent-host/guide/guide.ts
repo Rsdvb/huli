@@ -393,6 +393,15 @@ export function serviceInstructions(
     `Problems: ${REPORT_TOOL} drafts a report to the Kettu team, only for problems with Kettu ` +
     "itself, never your own mistakes, the user's project bugs or your provider's limits; the " +
     'user sends it.'
+  // Huli: only on macOS, where the tool's privacy prompts exist, to spare the 4096 characters.
+  const fileAccess =
+    process.platform === 'darwin'
+      ? [
+          'macOS file access: on macOS, when reading, listing or writing a path fails with ' +
+            '"Operation not permitted", call request_file_access instead of asking the user to ' +
+            'paste the file.',
+        ]
+      : []
   const tieredText = tiered ? tieredReach(flags) : ''
   const reach = tieredText ? [tieredText] : []
   const onDemandParts = tieredParts(flags)
@@ -403,6 +412,7 @@ export function serviceInstructions(
         ? `${rules}The kettu-* skills explain each part; load the matching one before you first use a part.`
         : rules.trimEnd(),
       ...started,
+      ...fileAccess,
       ...(artifactsOn ? [artifacts] : []),
       ...(onDemandParts ? [`Use the tools for ${onDemandParts} only when the user asks.`] : []),
       ...reach,
@@ -419,6 +429,7 @@ export function serviceInstructions(
     ...started,
     ...(artifactsOn ? [`${artifacts} Topics artifacts, files, canvas, runtime.`] : []),
     ...(reportsOn ? [problems] : []),
+    ...fileAccess,
     ...(isGuideGroupEnabled('genui', flags)
       ? [
           'GenUI: render_ui shows or updates an interactive form, calculator, configurator, table ' +
@@ -537,9 +548,10 @@ export function serviceInstructions(
     ...reach,
     ...(isGuideGroupEnabled('ssh', flags)
       ? [
-          'Managed SSH: ssh_list_servers, ssh_request_access, ssh_read_file and ssh_exec operate ' +
-            'servers Kettu manages, with isolated credentials and session leases; prefer them ' +
-            'over raw ssh. Topic ssh.',
+          'Managed SSH: ssh_list_servers, ssh_request_access, ssh_read_file, ssh_exec, ' +
+            'ssh_list_ports, ssh_forward_port and ssh_stop_forward operate servers Kettu manages, ' +
+            'with isolated credentials, session leases and 127.0.0.1 preview tunnels; prefer ' +
+            'them over raw ssh. Topic ssh.',
         ]
       : []),
   ]

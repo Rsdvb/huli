@@ -12,7 +12,7 @@ import type { AgentStatus, HostEvent, SessionListDelta, SessionSummary } from '@
 import type { ArtifactSummary } from '@shared/artifacts'
 import type { ModelProvider } from '@shared/providers'
 import type { SessionFolder } from '@shared/session-folders'
-import type { SshAccessLease } from '@shared/ssh-vault'
+import type { SshAccessLease, SshPortForward } from '@shared/ssh-vault'
 import { parseDeviceGuest, type DeviceGuest, type PortDevice } from '@shared/remote/device'
 import { eventSession, guestRefusesRequest, sessionsNamed } from '@shared/remote/guest'
 import { JsonFile, type LogFn } from './storage'
@@ -202,6 +202,11 @@ export class GuestSessions {
           return { ...event, status: guestAgentStatus(event.status) }
         case 'ssh.leases':
           return { ...event, leases: event.leases.filter((lease) => keep(lease.sessionId)) }
+        case 'ssh.forwards':
+          return {
+            ...event,
+            forwards: event.forwards.filter((forward) => keep(forward.sessionId)),
+          }
         case 'folders.changed':
           return { ...event, folders: ownFolders(event.folders, keep) }
       }
@@ -261,6 +266,8 @@ export class GuestSessions {
         return (result as ArtifactSummary[]).filter((artifact) => keep(artifact.sessionId))
       case 'ssh.listLeases':
         return (result as SshAccessLease[]).filter((lease) => keep(lease.sessionId))
+      case 'ssh.listForwards':
+        return (result as SshPortForward[]).filter((forward) => keep(forward.sessionId))
       case 'folders.list':
         return ownFolders(result as SessionFolder[], keep)
       default:

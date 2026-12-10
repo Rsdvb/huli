@@ -185,6 +185,13 @@
     }
   }
 }
+@custom-variant hover-stash-row {
+  @media (hover: hover) {
+    :where(.group\/stash-row):hover & {
+      @slot;
+    }
+  }
+}
 @custom-variant hover-wfrow {
   @media (hover: hover) {
     :where(.group\/wfrow):hover & {
@@ -197,6 +204,7 @@
 @custom-variant focus-within-card (:where(.group\/card):focus-within &);
 @custom-variant focus-within-file (:where(.group\/file):focus-within &);
 @custom-variant focus-within-folders (:where(.group\/folders):focus-within &);
+@custom-variant focus-within-stash-row (:where(.group\/stash-row):focus-within &);
 @custom-variant focus-within-kstar (:where(.group\/kstar):focus-within &);
 @custom-variant focus-within-media (:where(.group\/media):focus-within &);
 @custom-variant focus-within-notice (:where(.group\/notice):focus-within &);
@@ -341,6 +349,9 @@
   --color-toast-warning: var(--toast-warning);
   --color-toast-info: var(--toast-info);
   --color-toast-muted: var(--toast-muted);
+  --color-tooltip-bg: var(--tooltip-bg);
+  --color-tooltip-fg: var(--tooltip-fg);
+  --color-tooltip-border: var(--tooltip-border);
   --color-diff-add: var(--diff-add);
   --color-diff-add-word: var(--diff-add-word);
   --color-diff-del: var(--diff-del);

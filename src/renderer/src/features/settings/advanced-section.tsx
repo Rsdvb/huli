@@ -22,6 +22,7 @@ import {
   RemoveAll,
   ReportProblem,
   WebhookPort,
+  ScratchRootLocation,
 } from './sections'
 import { StorageRow } from './storage-rows'
 
@@ -133,6 +134,13 @@ export function buildAdvancedSection({
             } satisfies RowDef,
           ]
         : []),
+      {
+        id: 'scratch-root',
+        setting: 'advanced.scratch-root',
+        group: data,
+        layout: 'bare',
+        render: (text) => <ScratchRootLocation text={text} />,
+      },
       {
         id: 'data-folder',
         setting: 'advanced.data-folder',

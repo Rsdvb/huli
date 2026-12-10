@@ -22,6 +22,7 @@ const GUEST_ADMIN: ReadonlySet<string> = new Set<HostAdminMethod>([
   'computer.status',
   'updates.status',
   'updates.releaseNotes',
+  'updates.releaseNotesRange',
 ])
 
 export function guestAllowsAdmin(method: string): boolean {
@@ -59,6 +60,10 @@ const OWNER_GROUPS: readonly string[] = [
   'agentProviders.',
   // The sidebar's folders hold the owner's sessions; a guest reads its own rows of them alone.
   'folders.',
+  // The host-wide file browser beyond any project, and the macOS file access prompts and pickers
+  // shown on the computer itself.
+  'fs.',
+  'fileAccess.',
 ]
 
 /**
@@ -83,8 +88,6 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   'agents.finishAgyLogin',
   'agents.cancelAgyLogin',
   'agents.probeAgyFolder',
-  'agents.probeAgyKeychain',
-  'agents.importAgyToken',
   'agents.logout',
   'agents.providerAction',
   'agents.reinstall',

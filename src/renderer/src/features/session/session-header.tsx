@@ -15,7 +15,10 @@ import { usePane } from '@renderer/features/split/pane-context'
 import { usePaneDragSource } from '@renderer/features/split/session-drag-model'
 import { PrBarChip } from '@renderer/features/git/pr-bar-chip'
 import { IssueBarChip } from '@renderer/features/git/flow-chips'
+import { Glyph } from '@renderer/features/shell/glyph'
 import { HeaderTools, SessionMoreMenu } from '@renderer/features/shell/header-tools'
+import { SwarmHeaderChip } from '@renderer/features/swarm/swarm-header-chip'
+import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { StepRoundBadge, TaskCrumb, TaskCrumbLink } from '@renderer/features/tasks/step-crumb'
 import { useStepSessionTitle } from '@renderer/features/tasks/use-task'
 import { BranchNavigator } from './branch-navigator'
@@ -33,6 +36,7 @@ import {
 } from './session-header-hooks'
 import {
   HEADER_CHIP_PRIORITY,
+  isCompactBarTier,
   useSessionHeaderLayout,
   type HeaderChipDescriptor,
 } from './session-header-layout'
@@ -61,6 +65,7 @@ import { useBotsStore } from '@renderer/stores/bots'
 import { openBot, openRoutine, openSession } from '@renderer/stores/view'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
 import { sessionFolder } from '@renderer/lib/session-folder'
+import { workspaceChipMetrics } from '@renderer/lib/workspace-popover'
 import { cn } from '@renderer/lib/utils'
 
 /** A sub-session's parent at the start of the top bar, then a slash: back to the parent. */
@@ -77,7 +82,7 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
               variant="quiet"
               size="compact"
               aria-label={label}
-              className="ks-crumb h-6.5 min-w-16 shrink-1000 gap-1.5 pr-2 pl-1 font-normal"
+              className="ks-crumb h-6.5 min-w-16 shrink-1000 justify-start gap-1.5 pr-2 pl-1 font-normal"
               onClick={() =>
                 backTo({ kind: 'session', sessionId: parent.id }, () =>
                   openSession(parent.id, parent.projectPath),
@@ -86,13 +91,18 @@ export function ParentLink({ parent }: { parent: SessionSummary }) {
             />
           }
         >
-          <Icon icon={ArrowLeft01Icon} size={13} />
+          <Glyph icon={ArrowLeft01Icon} size={13} className="shrink-0" />
           {parent.origin === 'subagent' ? (
-            <Icon icon={SUBAGENT_ICON} size={14} />
+            <Glyph icon={SUBAGENT_ICON} size={14} className="shrink-0" />
           ) : (
-            <AgentMark agent={parent.agentId} size={14} hostId={hostOfSession(parent)} />
+            <AgentMark
+              agent={parent.agentId}
+              size={14}
+              hostId={hostOfSession(parent)}
+              className="shrink-0"
+            />
           )}
-          <span className="ks-crumb__label max-w-24 truncate">{title}</span>
+          <span className="ks-crumb__label min-w-0 max-w-24 truncate">{title}</span>
         </TooltipTrigger>
         <TooltipContent>{label}</TooltipContent>
       </Tooltip>
@@ -114,13 +124,21 @@ function BotCrumb({ summary }: { summary: SessionSummary }) {
       <Button
         variant="quiet"
         size="compact"
-        className="ks-crumb min-w-16 shrink-1000 gap-1.5 px-1.5"
+        className="ks-crumb min-w-16 shrink-1000 justify-start gap-1.5 px-1.5"
         aria-label={t('page.back', { name })}
         title={t('page.back', { name })}
         onClick={() => openBot(ref.botId)}
       >
-        {bot && <BotAvatar avatar={bot.avatar} name={bot.name} botId={bot.id} size={14} />}
-        <span className="ks-crumb__label truncate">{name}</span>
+        {bot && (
+          <BotAvatar
+            avatar={bot.avatar}
+            name={bot.name}
+            botId={bot.id}
+            size={14}
+            className="shrink-0"
+          />
+        )}
+        <span className="ks-crumb__label min-w-0 truncate">{name}</span>
       </Button>
       <span className="ks-crumb-sep">
         <Icon icon={ArrowRight01Icon} size={14} />
@@ -188,6 +206,34 @@ export const SessionHeader = memo(function SessionHeader({
   const planEligible = Boolean(session && !archived && summary.origin !== 'subagent' && !botWork)
   const planState = useSessionPlanState(summary.id, session?.status, planEligible)
   const viewersState = useSessionViewers(summary.id, summary.projectPath)
+  const swarm = useSwarmContext(summary.id)
+  const { openSwarmPane } = swarm
+  const swarmActiveCount = swarm.snapshot
+    ? swarm.snapshot.members.filter((member) => member.state === 'working').length
+    : (swarm.badge?.activeCount ?? 0)
+  const swarmTotalCount = swarm.snapshot
+    ? swarm.snapshot.members.filter((member) => member.state !== 'killed').length
+    : (swarm.badge?.totalCount ?? 0)
+  const swarmOverflowState = useMemo(
+    () =>
+      swarm.hasSwarm
+        ? {
+            title: swarm.snapshot?.title || swarm.badge?.title || ts('swarm.untitled'),
+            activeCount: swarmActiveCount,
+            totalCount: swarmTotalCount,
+            onOpen: () => openSwarmPane('members'),
+          }
+        : null,
+    [
+      swarm.hasSwarm,
+      swarm.snapshot?.title,
+      swarm.badge?.title,
+      swarmActiveCount,
+      swarmTotalCount,
+      openSwarmPane,
+      ts,
+    ],
+  )
 
   const hasCrumb = Boolean(
     (routine && summary.routine) ||
@@ -199,6 +245,15 @@ export const SessionHeader = memo(function SessionHeader({
 
   const chipDescriptors = useMemo<HeaderChipDescriptor[]>(() => {
     const list: HeaderChipDescriptor[] = []
+    if (swarm.hasSwarm) {
+      list.push({
+        id: 'swarm',
+        priority:
+          swarmActiveCount > 0 ? HEADER_CHIP_PRIORITY.swarmActive : HEADER_CHIP_PRIORITY.swarmQuiet,
+        fullWidth: 112,
+        compactWidth: 56,
+      })
+    }
     if (family && !family.parent) {
       const trig = summarizeFamilyTrigger(family)
       const priority =
@@ -223,13 +278,21 @@ export const SessionHeader = memo(function SessionHeader({
       })
     }
     if (workspaceModel) {
+      const metrics = workspaceChipMetrics({
+        isMultiFolder: workspaceModel.isMultiFolder,
+        cwdName: workspaceModel.cwdName,
+        otherCount: workspaceModel.otherCount,
+        worktreeBranch: workspaceModel.worktreeBranch,
+        limitedToCwd: workspaceModel.limitedToCwd,
+      })
       list.push({
         id: 'workspace',
         priority: workspaceModel.limitedToCwd
           ? HEADER_CHIP_PRIORITY.workspaceWarn
           : HEADER_CHIP_PRIORITY.workspace,
-        fullWidth: Math.min(184, 96 + workspaceModel.cwdName.length * 7),
-        compactWidth: 48,
+        fullWidth: metrics.fullWidth,
+        compactWidth: metrics.compactWidth,
+        ...(metrics.iconWidth !== undefined ? { iconWidth: metrics.iconWidth } : {}),
       })
     }
     if (summary.worktree) {
@@ -271,7 +334,18 @@ export const SessionHeader = memo(function SessionHeader({
       })
     }
     return list
-  }, [family, botWork, branchState, workspaceModel, summary.worktree, pr, planState, viewersState])
+  }, [
+    swarm.hasSwarm,
+    swarmActiveCount,
+    family,
+    botWork,
+    branchState,
+    workspaceModel,
+    summary.worktree,
+    pr,
+    planState,
+    viewersState,
+  ])
 
   const layout = useSessionHeaderLayout(groupRef, {
     hasCrumb,
@@ -279,7 +353,7 @@ export const SessionHeader = memo(function SessionHeader({
     chips: chipDescriptors,
   })
   const visibleChipSet = useMemo(() => new Set(layout.visibleIds), [layout.visibleIds])
-  const compactBar = layout.tier === 'narrow' || layout.tier === 'xs'
+  const compactBar = isCompactBarTier(layout.tier)
 
   return (
     <TopBar
@@ -298,11 +372,11 @@ export const SessionHeader = memo(function SessionHeader({
             <Button
               variant="quiet"
               size="compact"
-              className="ks-crumb min-w-16 shrink-1000 px-1.5"
+              className="ks-crumb min-w-16 shrink-1000 justify-start px-1.5"
               aria-label={ts('routine.link', { name: routine.name })}
               onClick={() => openRoutine(summary.routine!.routineId)}
             >
-              <span className="truncate">{routine.name}</span>
+              <span className="min-w-0 truncate">{routine.name}</span>
             </Button>
             <span className="ks-crumb-sep">
               <Icon icon={ArrowRight01Icon} size={14} />
@@ -363,6 +437,9 @@ export const SessionHeader = memo(function SessionHeader({
           menu={rename.menu}
         />
         <div className="ks-header-chips">
+          {swarm.hasSwarm && visibleChipSet.has('swarm') && (
+            <SwarmHeaderChip sessionId={summary.id} />
+          )}
           {family && !family.parent && visibleChipSet.has('family') && (
             <SessionFamilyMenu family={family} variant="chip" />
           )}
@@ -403,6 +480,7 @@ export const SessionHeader = memo(function SessionHeader({
               pr={pr}
               planState={planState}
               viewersState={viewersState}
+              swarmState={swarmOverflowState}
             />
           )}
         </div>

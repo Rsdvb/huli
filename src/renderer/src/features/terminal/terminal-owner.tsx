@@ -29,7 +29,8 @@ import {
   type TerminalOwner,
   type TerminalState,
 } from '@renderer/stores/terminals'
-import { toggleSidePane } from '@renderer/stores/view'
+import { openBotBrowser } from '@renderer/stores/bot-panel'
+import { hasSessionSidePanel, toggleSidePane } from '@renderer/stores/view'
 import { onHeld } from './xterm-registry'
 
 /** Over a terminal an agent started: who started it and when, with its address and Stop. */
@@ -54,7 +55,8 @@ export function OwnerBar({ terminal, owner }: { terminal: TerminalState; owner: 
       return
     }
     void window.kettu.browser.navigate(sessionId, url)
-    toggleSidePane(sessionId, 'browser', true)
+    if (!hasSessionSidePanel(sessionId)) openBotBrowser(sessionId)
+    else toggleSidePane(sessionId, 'browser', true)
   }
 
   return (

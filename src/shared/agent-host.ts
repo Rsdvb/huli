@@ -33,7 +33,12 @@ import type {
 } from './autofix'
 import type { DeviceAccessDecision } from './device-agent'
 import type { ExternalMcpStatus } from './external-mcp'
-import type { SshAccessLease, SshLeaseDurationMinutes, SshTestResult } from './ssh-vault'
+import type {
+  SshAccessLease,
+  SshLeaseDurationMinutes,
+  SshPortForward,
+  SshTestResult,
+} from './ssh-vault'
 import type {
   AgentDefaultProviderChoice,
   AgentProviderBindingUpdateInput,
@@ -137,6 +142,9 @@ import type {
   FileSearch,
   FileWritten,
   FolderList,
+  HostFsListDirResult,
+  HostFsRootsResult,
+  HostFsStatResult,
 } from './files'
 import type { ArtifactContentFile, BackgroundWork } from './host-control'
 import type {
@@ -155,6 +163,8 @@ import type { IdleReleaseState } from './idle-release'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { ProjectIcon } from './project-icon'
 export type { ProjectIcon, ProjectIconColor, ProjectIconName } from './project-icon'
+import type { ProjectScript } from './project-scripts'
+export type { ProjectScript, ProjectScriptIcon } from './project-scripts'
 export type { SessionInterrupted, SessionInterruptedReason } from './thread'
 import type {
   AgentHistoryPage,
@@ -301,6 +311,8 @@ import type {
 } from './routines'
 import type { AgentColor } from './settings'
 import type { CatalogSection } from './settings-catalog'
+import type { SwarmBadgeSummary } from './swarm'
+export type { SwarmBadgeSummary } from './swarm'
 import type { TurnPhase, TurnWork } from './turn-phase'
 import type { TurnUndoFileDigest, TurnUndoPreview, TurnUndoResult } from './turn-undo'
 import type {
@@ -315,6 +327,7 @@ import type {
   WorkflowSuggestion,
   StepPick,
   TaskStart,
+  TaskStepModelPolicy,
   TaskSummary,
   TaskView,
 } from './workflow'
@@ -792,15 +805,6 @@ export interface AgyFolderProbe {
   hasSessions: boolean
 }
 
-/** Read-only probe of this computer's system keyring for a snapshotable Antigravity sign-in. */
-export interface AgyKeychainProbe {
-  available: boolean
-  email: string | null
-}
-
-/** Source used to import OAuth credentials into an isolated Antigravity agent folder. */
-export type AgyTokenImportSource = { kind: 'keychain' } | { kind: 'file'; content: string }
-
 /** Isolation status and fallback terminal commands for a Google Antigravity agent. */
 export interface AgyIsolationInfo {
   mode: 'file' | 'keychain'
@@ -1000,6 +1004,8 @@ export interface AgentStatus {
     deleteSession: boolean
     forkSession: boolean
     forkAtMessage: boolean // `session/fork` up to a message, through the adapters' fork point
+    /** 上游仅原生支持末尾分叉时，历史消息点分叉自动降级为携带截断上下文的新会话。 */
+    forkAtMessageFallback?: boolean
     steering: boolean // `_session/steering` into a running turn
     rewind?: boolean // cuts a session's conversation before a turn, for an edit from a message
     rewindFiles?: boolean // that cut also takes back the files the agent changed since
@@ -1385,6 +1391,8 @@ export interface Project {
    * and are not yet added to the project. Suggested only; never auto-authorized.
    */
   suggestedFolders?: SuggestedFolder[]
+  /** 项目级自定义一键脚本列表，按用户配置的顺序展示（未配置时省略）。 */
+  scripts?: ProjectScript[]
 }
 
 /** One external folder suggested by a `.code-workspace` file in the project folder. */
@@ -1584,6 +1592,11 @@ export interface SessionSummary {
   // What waits for the user in this session alone: its requests, and on newer hosts its workflow
   // suggestions that wait for an answer, until answered or the session's next turn starts
   permissionCount: number
+  /**
+   * Bot 工作会话（`bot_work`）中不经 Bot 接管或上报、须由用户直接就地处理的等待项数量
+   * （如浏览器站点授权、应用/设备/界面授权、控制交接、决策/GenUI 卡片或工作流建议）；仅在值大于 0 时提供。
+   */
+  directPermissionCount?: number
   createdAt: number
   updatedAt: number
   parentId: string | null
@@ -1680,6 +1693,8 @@ export interface SessionSummary {
   // Set when an actively running turn was interrupted by a restart, update, or crash; absent when
   // cleared or on older hosts
   interrupted?: SessionInterrupted | null
+  /** 活跃或历史 Swarm 协同的轻量徽标摘要；非 Swarm 会话缺省或为 null。 */
+  swarm?: SwarmBadgeSummary | null
 }
 
 /**
@@ -1995,7 +2010,12 @@ export interface DiagnosticsBundle {
   environmentInfo: EnvironmentInfo
   agents: AgentDiagnostics[]
   sessions: SessionSummary[]
-  log: { at: number; level: 'info' | 'warn' | 'error'; message: string }[]
+  log: {
+    at: number
+    level: 'info' | 'warn' | 'error'
+    message: string
+    data?: Record<string, unknown>
+  }[]
   /** The last stderr of each MCP server instance, keys masked; absent from older hosts. */
   mcpLogs?: (McpServerLog & { server: string })[]
 }
@@ -2042,13 +2062,6 @@ export interface HostContract {
   'agents.cancelAgyLogin': { params: { agentId: AgentId }; result: void }
   // Probes an existing folder for Antigravity tokens, config and sessions before adding it.
   'agents.probeAgyFolder': { params: { folder: string }; result: AgyFolderProbe }
-  // Read-only probe of this computer's system keyring for a snapshotable Antigravity sign-in.
-  'agents.probeAgyKeychain': { params: void; result: AgyKeychainProbe }
-  // Imports an OAuth token snapshot (from system keyring or token file) into an isolated agent.
-  'agents.importAgyToken': {
-    params: { agentId: AgentId; source: AgyTokenImportSource }
-    result: { email: string | null }
-  }
   'agents.logout': { params: { agentId: AgentId }; result: void }
   'agents.providerAction': { params: AgentProviderAction; result: void }
   'agents.retry': { params: { agentId: AgentId }; result: void }
@@ -2448,6 +2461,8 @@ export interface HostContract {
       icon?: ProjectIcon | null
       // Paths relative to the project folder of found repositories to leave out.
       ignoreRepositories?: string[]
+      // 项目级自定义一键脚本列表；传空数组表示清空全部自定义脚本。
+      scripts?: ProjectScript[]
     }
     result: Project
   }
@@ -2636,6 +2651,7 @@ export interface HostContract {
       content?: UserContent[]
       sourceSessionId?: string
       sourceHostId?: string | null
+      start?: BotChatStart
     }
     result: { sessionId: string; bot: BotView }
   }
@@ -3021,6 +3037,8 @@ export interface HostContract {
       options?: Record<string, string | boolean>
       // Explicit task-level permission override for `start`, or `'inherit'` for the source session.
       permissionMode?: WorkflowPermissionMode | 'inherit'
+      // Optional per-task step model policy for `start`: Auto or locked Agent/model/effort.
+      stepModel?: TaskStepModelPolicy
       // Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles.
       language?: string
     }
@@ -3056,6 +3074,11 @@ export interface HostContract {
   'tasks.runLocal': { params: { taskId: string; stepId: string }; result: TaskView }
   // 退回达到上限后单次追加 +1 轮上限并继续推进。
   'tasks.extendSendBackLimit': { params: { taskId: string; stepId: string }; result: TaskView }
+  // 为本次工作流标记跳过本地套餐限额预检并立即恢复当前受限步骤。
+  'tasks.ignorePlanLimits': {
+    params: { taskId: string; stepId?: string; note?: string }
+    result: TaskView
+  }
   'tasks.cancel': { params: { taskId: string }; result: TaskView }
   // A task that is not running, with its steps' sessions.
   'tasks.delete': { params: { taskId: string }; result: void }
@@ -3548,6 +3571,13 @@ export interface HostContract {
   }
   /** Huli: the dev servers `.claude/launch.json` names in the session's folder, for presets. */
   'sessions.launchConfigs': { params: { sessionId: string }; result: { configs: LaunchConfig[] } }
+  /**
+   * 在当前会话的工作目录（含 worktree）对应的内置终端中一键运行已持久化的项目脚本。
+   */
+  'sessions.runProjectScript': {
+    params: { sessionId: string; scriptId: string }
+    result: { terminalId: string }
+  }
   'sessions.unqueue': {
     params: { sessionId: string; itemId: string; holdForUndo?: boolean }
     result: void
@@ -3781,7 +3811,10 @@ export interface HostContract {
     params: { owner: string; repo: string; query: string }
     result: RepositoryReferenceSearchResult
   }
-  'git.watchReferences': { params: { urls: string[]; boardUrls?: string[] }; result: void }
+  'git.watchReferences': {
+    params: { urls: string[]; boardUrls?: string[]; refresh?: boolean }
+    result: void
+  }
   // A chip's author; null when GitHub's avatar host has no picture for the login.
   'git.avatarUrl': { params: { login: string }; result: string | null }
   'git.currentPullRequest': { params: { projectPath: string }; result: PullRequest | null }
@@ -3909,9 +3942,28 @@ export interface HostContract {
     result: void
   }
   // The address at which the agent host serves an HTML file of the session's folder, read-only on
-  // the loopback address, for Kettu's browser on the same computer; `path` is relative to that
-  // folder. A paired device is refused it.
+  // the loopback address, for Kettu's browser (or a paired desktop client forwarding that port).
   'files.preview': { params: { sessionId: string; path: string }; result: string }
+  // Host-wide filesystem browsing and editing outside project roots (for local windows and paired
+  // owner devices). Paths may be absolute or `~`/`~/...`.
+  'fs.roots': { params: void; result: HostFsRootsResult }
+  'fs.listDir': {
+    params: { path: string; includeHidden?: boolean; limit?: number }
+    result: HostFsListDirResult
+  }
+  'fs.stat': { params: { path: string }; result: HostFsStatResult }
+  'fs.read': {
+    params: { path: string; asText?: boolean }
+    result: FileContent
+    deviceResult: DeviceFileContent
+  }
+  'fs.write': {
+    params: { path: string; text: string; version: string | null }
+    result: FileWritten
+  }
+  'fs.mkdir': { params: { path: string }; result: void }
+  'fs.rename': { params: { from: string; to: string }; result: void }
+  'fs.delete': { params: { paths: string[]; permanently?: boolean }; result: void }
   // `path` as the thread writes it: absolute, `~/`, a `file:` URI, or relative to `projectPath`,
   // the session's folder. `sessionId` lets a file outside it through when that thread names it.
   'media.open': {
@@ -4271,6 +4323,8 @@ export interface HostContract {
       projectPaths?: string[]
       /** A lower level than the card asked for; the card's level when absent. */
       level?: BotGrantLevel
+      /** When true with `allow_permanent` on an unregistered local folder, registers it as a sidebar project. */
+      registerProject?: boolean
     }
     result: void
   }
@@ -4484,6 +4538,36 @@ export interface HostContract {
   'moves.commit': { params: { moveId: string }; result: void }
   // Huli: a moved session goes on here again.
   'sessions.clearMoved': { params: { sessionId: string }; result: void }
+  // macOS file access cards: decline, single-file picker copy, live probe, reopen, and fallback actions.
+  'fileAccess.decline': {
+    params: { sessionId: string; entryId: string }
+    result: void
+  }
+  'fileAccess.pickFile': {
+    params: {
+      sessionId: string
+      entryId: string
+      path?: string
+      runningSend?: 'queue' | 'steer'
+    }
+    result: { cancelled: boolean; copiedPath?: string }
+  }
+  'fileAccess.probe': {
+    params: { sessionId?: string; entryId?: string }
+    result: { granted: boolean }
+  }
+  'fileAccess.reopen': {
+    params: { sessionId: string; entryId: string }
+    result: { ok: boolean }
+  }
+  'fileAccess.dismissFallback': {
+    params: { sessionId: string; entryId: string }
+    result: void
+  }
+  'fileAccess.completeFallback': {
+    params: { sessionId: string; entryId: string; runningSend?: 'queue' | 'steer' }
+    result: { sent: boolean }
+  }
   // Managed SSH Servers: session approval card answers, active leases, and live connection probes.
   'sessions.answerSshAccess': {
     params: {
@@ -4519,6 +4603,14 @@ export interface HostContract {
   'ssh.revokeLease': {
     params: { leaseId?: string; all?: boolean }
     result: { revoked: number }
+  }
+  'ssh.listForwards': {
+    params: { sessionId?: string } | void
+    result: SshPortForward[]
+  }
+  'ssh.stopForward': {
+    params: { id?: string; sessionId?: string; all?: boolean }
+    result: { stopped: number }
   }
   'ssh.probeServers': {
     params: { serverIds: string[] }
@@ -4632,8 +4724,6 @@ export const HOST_METHODS = [
   'agents.finishAgyLogin',
   'agents.cancelAgyLogin',
   'agents.probeAgyFolder',
-  'agents.probeAgyKeychain',
-  'agents.importAgyToken',
   'agents.logout',
   'agents.providerAction',
   'agents.retry',
@@ -4890,6 +4980,7 @@ export const HOST_METHODS = [
   'sessions.suggestTitle',
   'sessions.runCommand',
   'sessions.launchConfigs',
+  'sessions.runProjectScript',
   'sessions.unqueue',
   'sessions.restoreUnqueued',
   'sessions.discardUnqueued',
@@ -5052,6 +5143,7 @@ export const HOST_METHODS = [
   'tasks.reopenRound',
   'tasks.runLocal',
   'tasks.extendSendBackLimit',
+  'tasks.ignorePlanLimits',
   'tasks.cancel',
   'tasks.delete',
   'tasks.note',
@@ -5121,6 +5213,14 @@ export const HOST_METHODS = [
   'files.upload',
   'files.delete',
   'files.preview',
+  'fs.roots',
+  'fs.listDir',
+  'fs.stat',
+  'fs.read',
+  'fs.write',
+  'fs.mkdir',
+  'fs.rename',
+  'fs.delete',
   'media.open',
   'media.authorize',
   'usage.summary',
@@ -5260,11 +5360,19 @@ export const HOST_METHODS = [
   'moves.undo',
   'moves.commit',
   'sessions.clearMoved',
+  'fileAccess.decline',
+  'fileAccess.pickFile',
+  'fileAccess.probe',
+  'fileAccess.reopen',
+  'fileAccess.dismissFallback',
+  'fileAccess.completeFallback',
   'sessions.answerSshAccess',
   'sessions.answerSshExec',
   'sessions.answerSshRollout',
   'ssh.listLeases',
   'ssh.revokeLease',
+  'ssh.listForwards',
+  'ssh.stopForward',
   'ssh.probeServers',
   'providers.list',
   'providers.get',
@@ -5335,6 +5443,7 @@ export type HostEvent =
   | { type: 'agent.removed'; agentId: AgentId }
   | { type: 'agent.options'; options: AgentOptions }
   | { type: 'ssh.leases'; leases: SshAccessLease[] }
+  | { type: 'ssh.forwards'; forwards: SshPortForward[] }
   // To the port whose `agents.authenticate` runs: the agent's sign-in page, for its device to open.
   | { type: 'agents.signInLink'; agentId: AgentId; url: string }
   // Huli: to the same port, a picture its user scans to sign in, such as Doubao's QR code, as

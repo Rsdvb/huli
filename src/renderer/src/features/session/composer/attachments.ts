@@ -25,12 +25,14 @@ import { attachmentHost, errorMessage, host, hostAt, learnAttachmentHost } from 
 import { i18n } from '@renderer/lib/i18n'
 import {
   draftAttachments,
+  findAttachmentDraft,
   patchDraftAttachment,
   setDraftAttachments,
   useAttachmentsStore,
   type DraftAttachment,
 } from '@renderer/stores/attachments'
 import { useBrowserStore } from '@renderer/stores/browser'
+import { stashedAttachmentIdsByHost, stashedPrompts } from '@renderer/stores/prompt-stash'
 import { base64Bytes } from '../media/carried'
 import {
   draftIds,
@@ -144,8 +146,9 @@ async function addImage(
 ): Promise<void> {
   try {
     const image = await prepareImage(file)
-    if (!isHeld(draft, item.key)) return
-    patchDraftAttachment(draft, item.key, {
+    const currentDraft = resolveAttachmentDraft(draft, item.key)
+    if (!currentDraft) return
+    patchDraftAttachment(currentDraft, item.key, {
       thumb: image.thumb,
       size: image.bytes.byteLength,
       pixels: { width: image.width, height: image.height },
@@ -156,14 +159,18 @@ async function addImage(
       thumb: image.thumb,
     })
     // Removed while it was being added: the host's record goes too.
-    if (!isHeld(draft, item.key)) {
+    const latestDraft = resolveAttachmentDraft(currentDraft, item.key)
+    if (!latestDraft) {
       void host('attachments.remove', { id: attachment.id }).catch(() => {})
       return
     }
-    patchDraftAttachment(draft, item.key, { status: 'ready', attachment })
+    patchDraftAttachment(latestDraft, item.key, { status: 'ready', attachment })
   } catch (error) {
     console.warn(`Could not attach ${item.name}`, error)
-    patchDraftAttachment(draft, item.key, { status: 'failed', error: errorMessage(error) })
+    const latestDraft = resolveAttachmentDraft(draft, item.key)
+    if (latestDraft) {
+      patchDraftAttachment(latestDraft, item.key, { status: 'failed', error: errorMessage(error) })
+    }
   }
 }
 
@@ -239,12 +246,13 @@ async function addBytes(
       thumb: null,
     })
     // Removed while it was being added: the host's record goes too.
-    if (!isHeld(draft, item.key)) {
+    const latestDraft = resolveAttachmentDraft(draft, item.key)
+    if (!latestDraft) {
       void host('attachments.remove', { id: attachment.id }).catch(() => {})
       return
     }
     // 同步主机端最终判定的类型与缩略图（例如超过内联阈值的粘贴文本或大文本文件会转为 file 链接）。
-    patchDraftAttachment(draft, item.key, {
+    patchDraftAttachment(latestDraft, item.key, {
       status: 'ready',
       kind: attachment.type,
       thumb: attachment.thumb,
@@ -253,7 +261,10 @@ async function addBytes(
     })
   } catch (error) {
     console.warn(`Could not attach ${item.name}`, error)
-    patchDraftAttachment(draft, item.key, { status: 'failed', error: errorMessage(error) })
+    const latestDraft = resolveAttachmentDraft(draft, item.key)
+    if (latestDraft) {
+      patchDraftAttachment(latestDraft, item.key, { status: 'failed', error: errorMessage(error) })
+    }
   }
 }
 
@@ -381,48 +392,56 @@ export async function attachFiles(
     granted = await window.kettu.attachments.fromFiles([...taken])
   } catch (error) {
     for (const item of added) {
-      patchDraftAttachment(draft, item.key, { status: 'failed', error: errorMessage(error) })
+      const latestDraft = resolveAttachmentDraft(draft, item.key)
+      if (latestDraft) {
+        patchDraftAttachment(latestDraft, item.key, {
+          status: 'failed',
+          error: errorMessage(error),
+        })
+      }
     }
     return files.length - taken.length
   }
   added.forEach((item, i) => {
+    const latestDraft = resolveAttachmentDraft(draft, item.key)
+    if (!latestDraft) return
     const grant = granted[i]
     const file = taken[i]!
     if (hostId !== null && grant?.kind === 'folder') {
       const error = i18n.t('composer:attachments.folderOtherHost')
-      patchDraftAttachment(draft, item.key, { kind: 'folder', status: 'failed', error })
+      patchDraftAttachment(latestDraft, item.key, { kind: 'folder', status: 'failed', error })
     } else if (grant && hostId === null) {
-      void addGranted(draft, item, grant, file)
+      void addGranted(latestDraft, item, grant, file)
     } else if (hostId !== null && grant?.kind === 'file' && (grant.size ?? 0) > ATTACHMENT_BYTES) {
       // Past what goes in memory, whatever its type: streamed from disk, read by the agent there.
       const type = file.type || 'application/octet-stream'
       const streamed = { grantId: grant.grantId, size: grant.size!, mimeType: type }
-      void addStreamed(draft, item, streamed, hostId)
+      void addStreamed(latestDraft, item, streamed, hostId)
     } else if (file.type.startsWith('image/')) {
       // An image dragged out of a page has no file on disk; it is added as a pasted one is.
-      patchDraftAttachment(draft, item.key, { kind: 'image' })
-      void addImage(draft, item, file, hostId)
+      patchDraftAttachment(latestDraft, item.key, { kind: 'image' })
+      void addImage(latestDraft, item, file, hostId)
     } else if (hostId !== null && file.size > ATTACHMENT_BYTES) {
       const error = i18n.t('composer:attachments.tooLargeOtherHost', {
         limit: `${ATTACHMENT_BYTES / 1024 / 1024} MB`,
       })
-      patchDraftAttachment(draft, item.key, { status: 'failed', error })
+      patchDraftAttachment(latestDraft, item.key, { status: 'failed', error })
     } else if (onWeb() && hostId === null) {
       if (file.size > UPLOAD_FILE_BYTES) {
         const error = i18n.t('composer:attachments.tooLargeUpload', {
           limit: `${UPLOAD_FILE_BYTES / 1024 / 1024 / 1024} GB`,
         })
-        patchDraftAttachment(draft, item.key, { status: 'failed', error })
+        patchDraftAttachment(latestDraft, item.key, { status: 'failed', error })
       } else {
         const type = file.type || 'application/octet-stream'
-        void addBytes(draft, item, blobSource(file), type, null)
+        void addBytes(latestDraft, item, blobSource(file), type, null)
       }
     } else if (hostId !== null) {
       const type = file.type || 'application/octet-stream'
-      void addBytes(draft, item, file.arrayBuffer(), type, hostId)
+      void addBytes(latestDraft, item, file.arrayBuffer(), type, hostId)
     } else {
       const error = i18n.t('composer:attachments.notOnDisk')
-      patchDraftAttachment(draft, item.key, { status: 'failed', error })
+      patchDraftAttachment(latestDraft, item.key, { status: 'failed', error })
     }
   })
   return files.length - taken.length
@@ -474,7 +493,8 @@ async function addFromHost(
   try {
     attachment = await host('attachments.add', { source, thumb: null })
     if (attachment.type === 'image') {
-      patchDraftAttachment(draft, item.key, { kind: 'image' })
+      const currentDraft = resolveAttachmentDraft(draft, item.key)
+      if (currentDraft) patchDraftAttachment(currentDraft, item.key, { kind: 'image' })
       const id = attachment.id
       const image = await prepareImage(
         file ??
@@ -490,31 +510,43 @@ async function addFromHost(
         thumb: image.thumb,
         scaled: changed ? { bytes: image.bytes, mimeType: image.mimeType } : null,
       })
-      patchDraftAttachment(draft, item.key, {
-        thumb: image.thumb,
-        pixels: { width: image.width, height: image.height },
-        scaled: image.scaled,
-      })
+      const scaledDraft = resolveAttachmentDraft(draft, item.key)
+      if (scaledDraft) {
+        patchDraftAttachment(scaledDraft, item.key, {
+          thumb: image.thumb,
+          pixels: { width: image.width, height: image.height },
+          scaled: image.scaled,
+        })
+      }
     } else if (attachment.type !== item.kind) {
-      patchDraftAttachment(draft, item.key, { kind: attachment.type })
+      const currentDraft = resolveAttachmentDraft(draft, item.key)
+      if (currentDraft) patchDraftAttachment(currentDraft, item.key, { kind: attachment.type })
     }
     // Removed while it was being added: the host's record goes too.
-    if (!isHeld(draft, item.key)) {
+    const latestDraft = resolveAttachmentDraft(draft, item.key)
+    if (!latestDraft) {
       void host('attachments.remove', { id: attachment.id }).catch(() => {})
       return
     }
-    patchDraftAttachment(draft, item.key, { status: 'ready', attachment, size: attachment.size })
+    patchDraftAttachment(latestDraft, item.key, {
+      status: 'ready',
+      attachment,
+      size: attachment.size,
+    })
   } catch (error) {
     console.warn(`Could not attach ${item.name}`, error)
-    if (attachment && !isHeld(draft, item.key)) {
+    const latestDraft = resolveAttachmentDraft(draft, item.key)
+    if (attachment && !latestDraft) {
       void host('attachments.remove', { id: attachment.id }).catch(() => {})
     }
     // Its record, when the host made one, goes when the tile is removed.
-    patchDraftAttachment(draft, item.key, {
-      status: 'failed',
-      attachment,
-      error: errorMessage(error),
-    })
+    if (latestDraft) {
+      patchDraftAttachment(latestDraft, item.key, {
+        status: 'failed',
+        attachment,
+        error: errorMessage(error),
+      })
+    }
   }
 }
 
@@ -691,6 +723,11 @@ export function retryAttachment(key: string): void {
   retry?.()
 }
 
+/** 解析附件当前归属的草稿 key；若已被新建会话目标切换迁走，自动追踪到最新目标草稿。 */
+function resolveAttachmentDraft(draft: string, key: string): string | null {
+  return isHeld(draft, key) ? draft : findAttachmentDraft(key)
+}
+
 export function removeAttachment(draft: string, key: string): void {
   const items = draftAttachments(draft)
   const item = items.find((i) => i.key === key)
@@ -837,14 +874,54 @@ export function dropAttachments(draft: string): void {
   for (const item of items) removeRecord(item)
 }
 
-/** What a draft keeps of its attachments: the added ones, in order, with another host's named. */
-function savedOf(items: readonly DraftAttachment[]): SavedAttachment[] {
+/** 提取草稿中已就绪附件的持久化快照，保留跨主机归属信息。 */
+export function savedAttachmentsOf(items: readonly DraftAttachment[]): SavedAttachment[] {
   return items.flatMap((item) => {
     if (item.status !== 'ready' || !item.attachment) return []
     const hostId = attachmentHost(item.attachment.id)
     const saved = { attachment: item.attachment, pixels: item.pixels, scaled: item.scaled }
     return [hostId === null ? saved : { ...saved, hostId }]
   })
+}
+
+/** 将已保存的附件列表恢复到目标草稿输入框，并异步校验主机端是否仍持有对应记录。 */
+export function restoreSavedAttachments(
+  draft: string,
+  saved: readonly SavedAttachment[],
+  hostId: string | null,
+): number {
+  const taken = saved.slice(0, ATTACHMENT_LIMIT)
+  const tiles = taken.map(readyTile)
+  setDraftAttachments(draft, tiles)
+  const ids = tiles.flatMap((item) => (item.attachment ? [item.attachment.id] : []))
+  if (ids.length > 0) void checkHeld(hostId, ids)
+  return saved.length - taken.length
+}
+
+/** 清理已不再被任何草稿或暂存条目引用的主机端附件记录，避免孤儿文件残留。 */
+export function releaseUnusedSavedAttachments(saved: readonly SavedAttachment[]): void {
+  if (saved.length === 0) return
+  const activeIds = new Set<string>()
+  const { byDraft } = useAttachmentsStore.getState()
+  for (const items of Object.values(byDraft)) {
+    for (const item of items) {
+      if (item.attachment?.id) activeIds.add(item.attachment.id)
+    }
+  }
+  for (const draft of draftIds()) {
+    for (const item of readDraftAttachments(draft)) activeIds.add(item.attachment.id)
+  }
+  for (const entry of stashedPrompts()) {
+    for (const item of entry.attachments) activeIds.add(item.attachment.id)
+  }
+  const seen = new Set<string>()
+  for (const { attachment, hostId } of saved) {
+    if (seen.has(attachment.id) || activeIds.has(attachment.id)) continue
+    seen.add(attachment.id)
+    void on(hostId ?? null, 'attachments.remove', { id: attachment.id }).catch((error: unknown) =>
+      console.warn(`Could not remove attachment ${attachment.id}`, error),
+    )
+  }
 }
 
 const idsOf = (saved: readonly SavedAttachment[]) => saved.map((s) => s.attachment.id).join('\n')
@@ -869,9 +946,17 @@ export async function restoreDraftAttachments(): Promise<void> {
     written.set(draft, idsOf(saved))
     for (const { attachment, hostId } of saved) {
       const ids = byHost.get(hostId ?? null) ?? []
-      ids.push(attachment.id)
+      if (!ids.includes(attachment.id)) ids.push(attachment.id)
       byHost.set(hostId ?? null, ids)
     }
+  }
+  // 将暂存草稿箱中的附件一并上报给主机续期 heldAt，防止跨重启后因超期被误清理。
+  for (const [hostId, stashedIds] of stashedAttachmentIdsByHost()) {
+    const ids = byHost.get(hostId) ?? []
+    for (const id of stashedIds) {
+      if (!ids.includes(id)) ids.push(id)
+    }
+    byHost.set(hostId, ids)
   }
   useAttachmentsStore.subscribe((state, previous) => {
     if (state.byDraft === previous.byDraft) return
@@ -882,7 +967,7 @@ export async function restoreDraftAttachments(): Promise<void> {
       const items = state.byDraft[draft]
       if (items === previous.byDraft[draft]) continue
       // Most changes are a tile being added; the draft is written only when its added ones change.
-      const saved = savedOf(items ?? [])
+      const saved = savedAttachmentsOf(items ?? [])
       const key = idsOf(saved)
       if ((written.get(draft) ?? '') === key) continue
       written.set(draft, key)

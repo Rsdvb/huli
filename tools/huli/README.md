@@ -3325,24 +3325,26 @@ the listener), `validate.test.ts`, `allow-list.test.ts`, `market-keys.test.ts`.
 
 ### Keyboard shortcuts (快捷键)
 
-Settings › 快捷键 (`features/settings/shortcuts-section.tsx`, controls in `shortcut-rows.tsx`)
-lists the shortcuts in `src/shared/shortcuts.ts` that may be rebound, the global screenshot
-hotkey, and the keys that stay (New session without project, Always on top, the message outline,
-back and forward, the panes, close, zoom). A recorder takes the
-next keys pressed, ignoring a key while an input method composes; keys are written as the menus
-write them (`Mod+Shift+K`) and follow the physical key (`event.code`), so a layout or an input
-method changes nothing. Keys without Ctrl, Alt or Command (but function keys), keys the app or
-the system keeps (`reserved`) and keys another shortcut has are refused, and main's settings check
-refuses them too (`bindingsProblem`). The recorder and the screenshot hotkey also refuse the fixed
-keys of `FIXED_SHORTCUTS` (Kettu's Mod+Shift+N and Mod+Shift+P from the 2026-12-09 merge, and
-Mod+Shift+J), naming the action; main's check leaves them be, so a binding made before that merge
-still loads (the rebound shortcut then runs instead of the fixed one). Reset goes back to the default. `keyboard.shortcuts` holds
-only the rebound ones. `app/shortcuts.ts` runs the rebindable ones by their keys
-(`lib/shortcut-keys.ts`), the macOS menu bar carries them (`menu.ts`), the shortcuts dialog, the
-palette, tooltips and menu hints show them, a terminal keeps passing on the terminal's keys, and
-artifact and browser pages pass rebound keys on to the window (`setReboundShortcuts` in
-`artifacts/guards.ts`). On macOS a key the menu bar holds may still run its item while the
-recorder listens. Tests: the settings check (`settings.test.ts`).
+Since the 2026-12-10 merge the engine is Kettu's (#4757): `src/shared/shortcuts.ts` lists the
+rebindable shortcuts (`CUSTOMIZABLE_SHORTCUTS`), `settings.shortcuts.overrides` holds the rebound
+ones, and Kettu's validation, conflict check against the built-in keys, menu accelerators and focus
+rules run them. Kite adds five rebindable ids: side panel (Mod+Alt+B), find in session (Mod+F),
+add files (Mod+U), the + menu (Mod+Shift+A) and new terminal (Ctrl+Shift+`), taken off Kettu's
+built-in list; Mod+R everywhere and Mod+Space on macOS stay reserved. Kettu's focus rules apply to
+them too, so Mod+Alt+B no longer runs inside a text field, the Files pane's editor or a macOS
+terminal.
+
+Settings › 快捷键 (`shortcuts-section.tsx`) is Kettu's section with Kite's global screenshot hotkey
+first and the keys that stay last (`shortcut-rows.tsx`). The screenshot hotkey needs two modifiers
+or a function key and refuses keys any shortcut, rebindable or built-in, or the computer-use stop
+key holds; no shortcut may take its keys either (`findShortcutConflict`'s `screenshot`). It lives in
+`keyboard.screenshot`, written to this computer's settings only, and the page is the desktop's
+alone. A file with Kite's old `keyboard.shortcuts` is read into `shortcuts.overrides` unless it
+already has overrides (`parseSettingsFile` in `settings-schema.ts`). Artifact and browser pages pass
+Kite's five on to the window only once rebound (`FORWARDED_WHEN_CUSTOMIZED` in
+`artifacts/guards.ts`), so a page keeps Mod+F by default. `lib/shortcut-keys.ts` is a thin Kite
+adapter over Kettu's `lib/shortcuts.ts` for the menus, tooltips and handlers that read it. Tests:
+the settings check (`settings.test.ts`) and the guards (`guards.test.ts`).
 
 ### Screenshot to session and the mini window (截图发到会话、小窗)
 
@@ -3488,7 +3490,7 @@ conflict, someone on a branch:
   `harnesses`.
 - `git grep` for Kettu's domain (`kettu` dot `sh`) must find no more lines than
   before: 185 after the 2026-11-23 merge and again after the 2026-11-24 and 2026-11-25 ones, 184
-  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones, and 181 since Kettu's public Marketplace is read (`KETTU_MARKET_URL`) (187 when the pattern leaves its dot unescaped), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
+  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones, 181 while Kettu's public Marketplace was read (`KETTU_MARKET_URL`), and 179 after the 2026-12-10 one (190 when the pattern leaves its dot unescaped, which also matches `window.kettu.shell` and `.sharing`), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
   Kettu's services points at Kite Cloud or stays off, except the public Marketplace reads below; a test that spells out its download service
   as a place of its own takes one of its own (`downloads.example`); Kettu's own Android download
   lines stay out of the READMEs.
@@ -3971,6 +3973,49 @@ And as the 2026-12-09 merge (Kettu v0.1.54 to v0.1.59) settled it:
 - Kettu's issue-in-dev workflow runs in `KettuAI/Kettu` only.
 - Thread database 17, usage database 8 (above). New dev dependency, Kettu's:
   `@typescript/native-preview` (`typecheck:fast`).
+
+And as the 2026-12-10 merge (Kettu v0.1.60 and v0.1.61) settled it:
+
+- Kettu trimmed its tests again (#4824, 427 files): its deletions stand, also for the 127 Kite had
+  changed. Kite's own core cases moved to `*-huli.test.ts` files (session reports, device and
+  browser tool arguments, upload paths, per-profile agent options, provider keys' destinations, the
+  native messaging host's name, agy's hidden sessions, Windows shell quoting, the overlay's upload
+  answer, the recycle bin's workflow files, a desktop host's browser, CDP's masked requests). Kite's
+  tests now in folders the hygiene check forbids went (harness reasons, GLM and Antigravity/Copilot
+  parsers, the remote view's store tests, the push filter) but `vendor-usage/deepseek.test.ts`,
+  which guards where the grant goes (`ALLOWED_CORE_EXCEPTIONS`). `INTEGRATION_TESTS` lists each
+  forked test by name, Kite's remote, daemon, device and terminal host tests under a Huli comment.
+- Kettu's services stay unreached: Bot webhooks go through the owner's own relay alone
+  (`kiteWebhookRoute` in `app.ts`, the daemon's routes the same; `DEFAULT_CONNECTORS_URL` is empty
+  and an empty origin is no route); avatars come from Kite Cloud's own origin alone
+  (`OFFICIAL_ACCOUNT_HOSTS` is empty); the daemon's new cloud sync has `officialBackend: false` and
+  no access token, and `kettu sync` is refused to a demo; `resolveReleaseSources` returns Kite's
+  channel whatever the source says. Kettu's own-relay sync backend came in but needs `/v1/sync` on
+  the relay, which Kite Cloud does not serve, so Settings still has no sync section.
+- New host methods and guests: `fs.*` (the host-wide file browser) and `fileAccess.*` (macOS file
+  access prompts) are owner groups in `guest.ts`; the remote host's `file.read`/`file.archive`
+  streams are refused to guests and demo devices, whose welcome names neither feature;
+  `ssh.listForwards` and the `ssh.forwards` event hold a guest's own sessions' forwards and
+  `ssh.stopForward` stops only those; `sessions.runProjectScript` and `files.preview` name a session,
+  which must be the guest's. None is on the demo allow-list; the new admin calls (`sync.*`,
+  `forwards.*`, `inbox.status`, `avatars.load`, `updates.runningWork`) reach neither, while a guest
+  may read `updates.releaseNotesRange`.
+- `typecheck:web` ran out of 16 GB: the catalogs had grown past what tsc could relate when two
+  `TFunction`s over every namespace met (`TS2589` and failed inference at `Trans`). `i18n` from
+  `lib/i18n.ts` now types its `t` as `(key, options) => string` (`ns:key` checked at run time
+  only; components' `useTranslation` keys stay typed), and the two `t(key, cond ? { context } : {})`
+  calls pick the key instead. tsc now needs 4.1 GB and 19.5M instantiations (main: 5.4 GB, 25.4M).
+- Shortcuts are Kettu's engine with Kite's extras (see Keyboard shortcuts).
+- A Bot chat's `[[session:<id>]]` chip is `projectSession`, since Kite's `@` session mention is the
+  `session` surface.
+- The phone shows Kettu's `file_access` entry as computer-only (访问文件), waiting while a tool's
+  request is open.
+- The Windows tray's default style is Kettu's `brand` (#4880): Kite's artwork renders
+  `tray-brand`, `tray-menubar-brand` and the tint masks from its glyph in Kite's orange. The style
+  picker stays hidden (its previews draw the fox).
+- READMEs keep Kite's text. Settings keep 远程与电脑; Kettu's port tunnels default on, LAN forwards
+  off, both held off on the demo computer.
+- Thread database 17, usage database 8 (no migrations); no new dependencies.
 
 ### Kettu's public Marketplace (社区市场)
 

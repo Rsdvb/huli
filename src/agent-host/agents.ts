@@ -23,8 +23,6 @@ import type {
   AgentUpdate,
   AgyFolderProbe,
   AgyIsolationInfo,
-  AgyKeychainProbe,
-  AgyTokenImportSource,
   AutoCompactChange,
   AutoCompactSettings,
   ClaudeSettingChange,
@@ -92,6 +90,7 @@ import {
   antigravitySignIn,
   antigravitySignInMethod,
 } from './vendor-usage/antigravity'
+import { agyVersionSupportsFork } from './acp/agy-fork'
 import { antigravityAuthFailureKind, readAntigravityUsage } from './antigravity-usage'
 import { savedGoogleSignIn } from './antigravity-sign-in'
 import { AntigravityLoginManager } from './antigravity-login'
@@ -100,16 +99,13 @@ import {
   AGY_ISOLATION_MIN_VERSION,
   antigravityTokenFile,
   antigravityUsageProbeHome,
-  importAgyTokenText,
   isAgyTransientNetworkError,
   probeAntigravityFolder,
-  probeSystemKeychainAgyAccount,
   readAgyLogIdentity,
   readAgyTokenSummary,
   readDefaultAgyObservedIdentity,
   removeAgyLocalSignIn,
   sanitizeAgyIsolatedEnv,
-  snapshotKeychainToFolder,
   stripAgyFileTokenEnv,
   supportsAgyIsolation,
 } from './antigravity-token'
@@ -213,11 +209,13 @@ import {
   writeGlmKey,
 } from './glm/credentials'
 import {
+  ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
   applyZCodeEnvCompat,
   ensureZCodeIsolatedSecret,
   inspectZCodeSignIn,
   zcodeAccountCacheFile,
   zcodeCredentialsFile,
+  zcodeProviderConfigFile,
 } from './zcode/credentials'
 import { zcodeAuthMethods } from './zcode/auth'
 import { PI_SIGN_IN_METHOD } from './pi/connection'
@@ -429,7 +427,7 @@ import type {
   RememberedInit,
 } from './storage'
 import { readUvxVersion, uvxFetchArgs, writeUvxVersion } from './uvx-install'
-import { compareVersions, versionAtLeast } from './versions'
+import { compareVersions, normalizeVersion, versionAtLeast } from './versions'
 import type { AgentProfiles, ProfileBalance } from '@shared/provider-profiles'
 
 /** The process a process driver speaks over. */
@@ -1344,19 +1342,40 @@ function runningVersion(slot: Slot): string | null {
   )
 }
 
+/** 判断两个版本号文本是否指向同一版本（兼容前导 v/V 前缀与普通文本版本）。 */
+function isSameVersionText(a: string, b: string): boolean {
+  if (a === b) return true
+  const na = normalizeVersion(a)
+  const nb = normalizeVersion(b)
+  return na !== null && nb !== null && na === nb
+}
+
 /**
- * An earlier run's capabilities, until the agent initializes again, while the adapter a start
- * would run is the version that reported them.
+ * 返回上一轮运行缓存的能力，供 Agent 尚未重新初始化时沿用：
+ * - Agent 已禁用、已卸载或明确探测为不可用/未安装时，使旧缓存失效；
+ * - 检测尚未完成、版本探测未完成/超时或暂时未知时，回退沿用历史 `initRecord` 能力缓存，避免导入列表闪烁；
+ * - 仅当明确探测到与历史缓存不同的新版本号时，使旧缓存失效。
  */
-function rememberedCapabilities(slot: Slot): RememberedInit['capabilities'] | undefined {
+function rememberedCapabilities(
+  slot: Slot,
+  options: { disabled: boolean; uninstalled: boolean },
+): RememberedInit['capabilities'] | undefined {
+  if (!slot.initRecord || options.disabled || options.uninstalled) return undefined
   const detection = slot.h.detection
+  if (detection !== null && detection.state !== 'available') return undefined
+  if (detection === null && unavailable(slot.state)) return undefined
   const available = detection?.state === 'available' ? detection : null
   const adapter = available?.adapter ?? null
-  // A harness that runs the user's CLI itself reports that CLI's version.
+  // 托管 npm adapter 尚未安装且无可用启动 spec 或用户 CLI 时，视为未安装，旧缓存失效。
+  if (adapter && !adapter.current && !adapter.fallback && !available?.spec && !available?.cli) {
+    return undefined
+  }
+  // 有托管 adapter 时以 adapter 版本为准；否则依次回退至已探测 CLI 版本、后台 binary `--version` 或发布版本。
   const version = adapter
-    ? (adapter.current ?? adapter.fallback)?.version
-    : (available?.cli?.version ?? undefined)
-  return version !== undefined && slot.initRecord?.version === version
+    ? ((adapter.current ?? adapter.fallback)?.version ?? null)
+    : (available?.cli?.version ?? slot.h.binaryVersion ?? available?.release?.version ?? null)
+  if (!version) return slot.initRecord.capabilities
+  return isSameVersionText(slot.initRecord.version, version)
     ? slot.initRecord.capabilities
     : undefined
 }
@@ -1733,7 +1752,7 @@ export class AgentManager {
               isExecutable,
             })
           : [],
-        this.cliMethod(h, detection),
+        this.cliMethod(h, detection, env),
       ])
       effective = detection
     }
@@ -1802,6 +1821,7 @@ export class AgentManager {
   private async cliMethod(
     h: Harness,
     detection: Detection,
+    env: Env,
   ): Promise<{ method: ProgramMethod | null; global: GlobalInstall | null }> {
     const none = { method: null, global: null }
     const { platform } = this.deps
@@ -1813,20 +1833,26 @@ export class AgentManager {
         ? (binaryProgramOf(h.def, detection) ?? undefined)
         : undefined)
     if (!found) return none
+    const xdgDataHome = getEnv(env, 'XDG_DATA_HOME', platform)?.trim() || undefined
     const routeOf = (file: string) => {
-      const method = installMethodOf(installs, file, { platform, home: os.homedir() })
+      const method = installMethodOf(installs, file, {
+        platform,
+        home: os.homedir(),
+        ...(xdgDataHome ? { xdgDataHome } : {}),
+      })
       if (!method) return null
       const global = installs.npm ? globalInstallOf(file, installs.npm, platform) : null
       return { method, global: global?.manager === method ? global : null }
     }
-    const real = await realpath(found).catch(() => found)
-    const direct = routeOf(real)
-    if (direct) return direct
-    // pnpm's global commands are shell scripts, and every package manager's are `.cmd` files on
-    // Windows, which start the package's file.
+    // Check package-manager shims first so a pnpm/Windows shim living under ~/.local/bin keeps its
+    // package-manager method instead of falling into a script fallback folder.
     const target = await shimTarget(found, platform)
-    if (!target) return none
-    return routeOf(target) ?? routeOf(await realpath(target).catch(() => target)) ?? none
+    if (target) {
+      const fromShim = routeOf(target) ?? routeOf(await realpath(target).catch(() => target))
+      if (fromShim) return fromShim
+    }
+    const real = await realpath(found).catch(() => found)
+    return routeOf(real) ?? none
   }
 
   /**
@@ -2074,6 +2100,32 @@ export class AgentManager {
     return slot && this.has(agentId) && !this.isDisabled(agentId) && !slot.stopping
       ? slot.runtime
       : null
+  }
+
+  /**
+   * 标记指定 Agent 当前运行实例及历史能力缓存不支持省略 `cwd` 的跨目录会话列表，
+   * 并广播最新状态与持久化缓存，避免导入弹窗反复触发上游参数错误。
+   */
+  markListAllSessionsUnsupported(agentId: AgentId): void {
+    const slot = this.slots.get(agentId)
+    if (!slot) return
+    let changed = false
+    if (slot.runtime && slot.runtime.init.capabilities.listAllSessions !== false) {
+      slot.runtime.init.capabilities.listAllSessions = false
+      changed = true
+    }
+    if (slot.init && slot.init.capabilities.listAllSessions !== false) {
+      slot.init.capabilities.listAllSessions = false
+      changed = true
+    }
+    if (slot.initRecord && slot.initRecord.capabilities.listAllSessions !== false) {
+      slot.initRecord = {
+        ...slot.initRecord,
+        capabilities: { ...slot.initRecord.capabilities, listAllSessions: false },
+      }
+      changed = true
+    }
+    if (changed) this.emit(slot)
   }
 
   /** Starts the agent if needed; rejects with `agent_unavailable` when it cannot run. */
@@ -2420,7 +2472,11 @@ export class AgentManager {
       // The state file keeps booleans; how an agent titles its sessions comes with `initialize`.
       const remembered: Partial<AgentInit['capabilities']> = { ...init.capabilities }
       delete remembered.ownTitles
-      slot.initRecord = init.version ? { version: init.version, capabilities: remembered } : null
+      // 握手本身不返回 version 时回退到已探测到的运行版本，避免重启后丢失能力缓存。
+      const rememberedVersion = init.version ?? runningVersion(slot)
+      slot.initRecord = rememberedVersion
+        ? { version: rememberedVersion, capabilities: remembered }
+        : null
       slot.runtime = runtime
       if (openCodeStartSnapshot) {
         slot.openCodeRuntimeFingerprint = openCodeStartSnapshot.fingerprint
@@ -3074,7 +3130,10 @@ export class AgentManager {
   /** Forgets what the harness's install that is gone reported, and the updates found for it. */
   private forgetInstall(h: Harness): void {
     // What the stopped processes reported belongs to the install that is gone.
-    for (const slot of this.agentsOf(h)) slot.init = null
+    for (const slot of this.agentsOf(h)) {
+      slot.init = null
+      slot.initRecord = null
+    }
     h.latest = null
     h.skipped = null
     h.cliSkipped = null
@@ -5652,7 +5711,7 @@ export class AgentManager {
         if (wasRequired && slot.signIn === 'signed-in') this.hooks.signedIn(slot.id)
       },
       ignored: (sessionId, what) => diagnostics.ignored(agentId, sessionId, what),
-      log: (level, message) => diagnostics.log(level, `${slot.name}: ${message}`),
+      log: (level, message, data) => diagnostics.log(level, `${slot.name}: ${message}`, data),
       keptHidden: (sessionId, state) => {
         if (state === 'opened') this.deps.copies?.holdHidden(agentId, sessionId)
         else this.deps.copies?.discardHidden(agentId, sessionId)
@@ -10023,65 +10082,6 @@ export class AgentManager {
     return await probeAntigravityFolder(folder, this.deps.platform)
   }
 
-  /** Read-only probe of this computer's system keyring for a snapshotable Antigravity sign-in. */
-  async probeAntigravityKeychain(): Promise<AgyKeychainProbe> {
-    return await probeSystemKeychainAgyAccount({
-      platform: this.deps.platform,
-      home: os.homedir(),
-    })
-  }
-
-  /**
-   * Imports a file-backed OAuth token into an isolated Antigravity agent folder from either a
-   * read-only system keyring snapshot or a user-selected `antigravity-oauth-token` file.
-   */
-  async importAntigravityToken(
-    agentId: AgentId,
-    source: AgyTokenImportSource,
-  ): Promise<{ email: string | null }> {
-    const slot = this.registeredSlot(agentId)
-    const ownHome = slot.def.id === 'antigravity' ? this.ownHome(slot) : null
-    if (!ownHome) {
-      throw invalidParams(t('agent.agyIsolatedOnly', { agent: slot.name }))
-    }
-    await this.detectAll()
-    await slot.h.binaryVersionAsked
-    const version = this.programVersion(
-      slot.h,
-      slot.h.detection?.state === 'available' ? slot.h.detection.spec : null,
-    )
-    if (version && !supportsAgyIsolation(version)) {
-      throw new HostError(
-        'agent_unavailable',
-        t('agent.agyIsolationTooOld', {
-          version,
-          minVersion: AGY_ISOLATION_MIN_VERSION,
-        }),
-      )
-    }
-    const imported =
-      source.kind === 'keychain'
-        ? await snapshotKeychainToFolder(ownHome, {
-            platform: this.deps.platform,
-            home: os.homedir(),
-          })
-        : await importAgyTokenText(ownHome, source.content, { platform: this.deps.platform })
-    await this.releaseAfterAntigravitySwitch(slot)
-    this.resetAntigravityAccountCache(slot)
-    await this.syncAntigravityIdentity(slot)
-    this.emit(slot)
-    this.hooks.signedIn(agentId)
-    if (this.hasLimits(agentId)) {
-      this.refreshLimits(agentId, { force: true }).catch((error: unknown) => {
-        this.deps.diagnostics.log(
-          'warn',
-          `${slot.name}: the plan limits read failed: ${agentError(error).message}`,
-        )
-      })
-    }
-    return { email: slot.agyEmail ?? imported.email }
-  }
-
   // Huli: resetting the agent's environment, back to what a fresh install finds, its history and
   // settings kept. The plan of what goes is in agent-reset/plan.ts.
 
@@ -11066,6 +11066,19 @@ export class AgentManager {
     folderArgs: readonly string[],
   ): string {
     const env = { ...display.env, ...method.env, ...folderEnv }
+    // ZCode Desktop 自带 CLI 在默认 display.env 中写入了默认个人配置路径，多账号隔离终端登录时需指向隔离目录。
+    if (
+      slot.def.id === 'zcode' &&
+      folderEnv.ZCODE_DATA_BASE_DIR &&
+      display.env?.[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR] &&
+      !method.env?.[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR]
+    ) {
+      env[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR] = zcodeProviderConfigFile(
+        folderEnv,
+        os.homedir(),
+        this.deps.platform,
+      )
+    }
     if (slot.def.id === 'kimi' && method.id === 'login') {
       return formatCommand(
         { command: display.command, args: [display.args[0], '--login'], env },
@@ -11290,13 +11303,16 @@ export class AgentManager {
         })
       }
     }
-    const capabilities = init?.capabilities ?? rememberedCapabilities(slot)
+    const harnessSettings = this.deps.settings().agents[slot.def.id]
+    const disabled = this.isDisabled(agentId)
+    const uninstalled = harnessSettings?.uninstalled === true
+    const capabilities =
+      init?.capabilities ?? rememberedCapabilities(slot, { disabled, uninstalled })
     const { launch } = slot.def
     const detection = h.detection
     const adapter = detection?.state === 'available' ? detection.adapter : null
     const update = this.updateOf(h)
     const installed = detection?.state === 'available' ? detection.release : undefined
-    const harnessSettings = this.deps.settings().agents[slot.def.id]
     const color = slot.added ? agentColor(this.deps.settings().addedAgents, slot.id) : null
     const cliVersion = this.cliUpdateVersion(h)
     const cliCommand = cliVersion ? (this.cliCommands.get(h) ?? null) : null
@@ -11369,6 +11385,12 @@ export class AgentManager {
             }
           })()
         : undefined
+    const forkSession =
+      capabilities !== undefined
+        ? (capabilities.forkSession ?? false)
+        : slot.def.id === 'antigravity' && agyVersionSupportsFork(resolvedVersion)
+    const forkAtMessage = capabilities?.forkAtMessage ?? false
+    const forkAtMessageFallback = slot.def.id === 'antigravity' && forkSession && !forkAtMessage
     return {
       id: slot.id,
       name: slot.name,
@@ -11376,10 +11398,10 @@ export class AgentManager {
       harnessName: slot.def.name,
       isDefault: !slot.added,
       registered: this.has(agentId),
-      uninstalled: harnessSettings?.uninstalled === true,
+      uninstalled,
       uninstallCommand: slot.added ? null : (this.programUninstall(h)?.command ?? null),
       hidden: !slot.added && harnessSettings?.hidden === true,
-      disabled: this.isDisabled(agentId),
+      disabled,
       ...(color ? { color } : {}),
       apiKey:
         slot.def.id === 'deepseek' || slot.def.id === 'codebuddy' || slot.def.id === 'glm'
@@ -11526,15 +11548,29 @@ export class AgentManager {
       capabilities: {
         loadSession: capabilities?.loadSession ?? false,
         listSessions: capabilities?.listSessions ?? false,
-        ...(capabilities?.listAllSessions ||
-        (capabilities?.listSessions && slot.def.protocol === 'codex-app-server')
-          ? { listAllSessions: true }
-          : {}),
+        ...(() => {
+          if (capabilities?.listAllSessions === true) return { listAllSessions: true }
+          if (capabilities?.listAllSessions === false || !capabilities?.listSessions) return {}
+          // 兼容升级前尚未写入 `listAllSessions` 的历史缓存：仅对 Codex 与 ACP 协议推导开启，
+          // 显式降级为 `false` 或非 ACP 优选协议（如 opencode-server）时不推导。
+          const activeProtocol = protocolFor(
+            slot.def,
+            this.deps,
+            slot.protocol ??
+              preferredProtocol(slot.def, resolvedVersion, this.rule(h), slot.preferredFailed),
+          )
+          return activeProtocol === 'codex-app-server' ||
+            activeProtocol === 'acp' ||
+            activeProtocol === 'acp-folders'
+            ? { listAllSessions: true }
+            : {}
+        })(),
         resumeSession: capabilities?.resumeSession ?? false,
         closeSession: capabilities?.closeSession ?? false,
         deleteSession: capabilities?.deleteSession ?? false,
-        forkSession: capabilities?.forkSession ?? false,
-        forkAtMessage: capabilities?.forkAtMessage ?? false,
+        forkSession,
+        forkAtMessage,
+        ...(forkAtMessageFallback ? { forkAtMessageFallback: true } : {}),
         steering: capabilities?.steering ?? false,
         ...(capabilities?.rewind ? { rewind: true } : {}),
         ...(capabilities?.rewindFiles ? { rewindFiles: true } : {}),

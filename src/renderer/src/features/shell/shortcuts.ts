@@ -1,10 +1,14 @@
 // The keyboard shortcuts the dialog lists, and their key caps.
 
-import { FIXED_SHORTCUTS, isShortcutId, type ShortcutId } from '@shared/shortcuts'
 import type { RunningSend } from '@shared/settings'
-import { ALWAYS_ON_TOP_SHORTCUT } from '@renderer/app/always-on-top'
+import {
+  resolveShortcut,
+  type CustomizableShortcutId,
+  type CustomShortcutOverrides,
+} from '@shared/shortcuts'
 import { HISTORY_SHORTCUTS } from '@renderer/app/history'
 import { formatShortcut, shortcutKeys } from '@renderer/lib/platform'
+import { PROMPT_STASH_SHORTCUT } from '@renderer/stores/prompt-stash'
 
 export type ShortcutGroupName = 'general' | 'sessions' | 'composer' | 'terminal'
 
@@ -25,6 +29,7 @@ export type ShortcutAction =
   | 'resetZoom'
   | 'showShortcuts'
   | 'close'
+  | 'quit'
   | 'previousSession'
   | 'nextSession'
   | 'focusPane'
@@ -32,6 +37,7 @@ export type ShortcutAction =
   | 'cancelTurn'
   | 'findInSession'
   | 'jumpToMessage'
+  | 'toggleSwarm'
   | 'send'
   | 'sendNow'
   | 'queue'
@@ -40,6 +46,7 @@ export type ShortcutAction =
   | 'sideChat'
   | 'addFiles'
   | 'addMenu'
+  | 'stashPrompt'
   | 'toggleTerminal'
   | 'newTerminal'
   | 'askSelection'
@@ -51,34 +58,28 @@ export interface Shortcut {
   keys: string
 }
 
-/**
- * Every shortcut the app has, in the dialog's order; the composer's follow the send settings, and
- * Huli: the ones the user may rebind, `keysOf` (their keys in Settings).
- */
+/** Every shortcut the app has, in the dialog's order; customizable ones follow user overrides. */
 export function shortcutList(
   sendKey: 'enter' | 'mod-enter',
   runningSend: RunningSend = 'queue',
   desktop = true,
-  keysOf?: (id: ShortcutId) => string,
+  overrides?: CustomShortcutOverrides | null,
 ): Shortcut[] {
-  const list: Shortcut[] = [
-    { group: 'general', action: 'newSession', keys: 'Mod+N' },
-    {
-      group: 'general',
-      action: 'newSessionNoProject',
-      keys: FIXED_SHORTCUTS.newSessionNoProject,
-    },
-    { group: 'general', action: 'searchSessions', keys: 'Mod+K' },
-    { group: 'general', action: 'openProject', keys: 'Mod+O' },
-    { group: 'general', action: 'settings', keys: 'Mod+,' },
-    { group: 'general', action: 'toggleSidebar', keys: 'Mod+B' },
-    { group: 'general', action: 'toggleSidePanel', keys: 'Mod+Alt+B' },
+  const keyOf = (id: CustomizableShortcutId): string => resolveShortcut(id, overrides)
+  return [
+    { group: 'general', action: 'newSession', keys: keyOf('newSession') },
+    { group: 'general', action: 'newSessionNoProject', keys: keyOf('newSessionNoProject') },
+    { group: 'general', action: 'searchSessions', keys: keyOf('searchSessions') },
+    { group: 'general', action: 'openProject', keys: keyOf('openProject') },
+    { group: 'general', action: 'settings', keys: keyOf('settings') },
+    { group: 'general', action: 'toggleSidebar', keys: keyOf('toggleSidebar') },
+    { group: 'general', action: 'toggleSidePanel', keys: keyOf('toggleSidePanel') },
     ...(desktop
       ? [
           {
             group: 'general' as const,
             action: 'toggleAlwaysOnTop' as const,
-            keys: ALWAYS_ON_TOP_SHORTCUT,
+            keys: keyOf('toggleAlwaysOnTop'),
           },
         ]
       : []),
@@ -88,15 +89,17 @@ export function shortcutList(
     { group: 'general', action: 'zoomIn', keys: 'Mod+=' },
     { group: 'general', action: 'zoomOut', keys: 'Mod+-' },
     { group: 'general', action: 'resetZoom', keys: 'Mod+0' },
-    { group: 'general', action: 'showShortcuts', keys: 'Mod+/' },
+    { group: 'general', action: 'showShortcuts', keys: keyOf('showShortcuts') },
     { group: 'general', action: 'close', keys: 'Mod+W' },
-    { group: 'sessions', action: 'previousSession', keys: 'Mod+Shift+[' },
-    { group: 'sessions', action: 'nextSession', keys: 'Mod+Shift+]' },
+    ...(desktop ? [{ group: 'general' as const, action: 'quit' as const, keys: 'Mod+Q' }] : []),
+    { group: 'sessions', action: 'previousSession', keys: keyOf('previousSession') },
+    { group: 'sessions', action: 'nextSession', keys: keyOf('nextSession') },
     { group: 'sessions', action: 'focusPane', keys: 'Mod+1-9' },
     { group: 'sessions', action: 'answerPermission', keys: '1-9' },
     { group: 'sessions', action: 'cancelTurn', keys: 'Esc' },
-    { group: 'sessions', action: 'findInSession', keys: 'Mod+F' },
-    { group: 'sessions', action: 'jumpToMessage', keys: FIXED_SHORTCUTS.jumpToMessage },
+    { group: 'sessions', action: 'findInSession', keys: keyOf('findInSession') },
+    { group: 'sessions', action: 'jumpToMessage', keys: keyOf('jumpToMessage') },
+    { group: 'sessions', action: 'toggleSwarm', keys: keyOf('toggleSwarm') },
     { group: 'composer', action: 'send', keys: sendKey === 'enter' ? 'Enter' : 'Mod+Enter' },
     {
       group: 'composer',
@@ -104,19 +107,15 @@ export function shortcutList(
       keys: sendKey === 'enter' ? 'Mod+Enter' : 'Mod+Shift+Enter',
     },
     { group: 'composer', action: 'newLine', keys: sendKey === 'enter' ? 'Shift+Enter' : 'Enter' },
-    { group: 'composer', action: 'focusComposer', keys: 'Mod+L' },
-    { group: 'composer', action: 'sideChat', keys: 'Mod+J' },
-    { group: 'composer', action: 'addFiles', keys: 'Mod+U' },
-    { group: 'composer', action: 'addMenu', keys: 'Mod+Shift+A' },
-    { group: 'terminal', action: 'toggleTerminal', keys: 'Ctrl+`' },
-    { group: 'terminal', action: 'newTerminal', keys: 'Ctrl+Shift+`' },
+    { group: 'composer', action: 'focusComposer', keys: keyOf('focusComposer') },
+    { group: 'composer', action: 'sideChat', keys: keyOf('sideChat') },
+    { group: 'composer', action: 'addFiles', keys: keyOf('addFiles') },
+    { group: 'composer', action: 'addMenu', keys: keyOf('addMenu') },
+    { group: 'composer', action: 'stashPrompt', keys: PROMPT_STASH_SHORTCUT },
+    { group: 'terminal', action: 'toggleTerminal', keys: keyOf('toggleTerminal') },
+    { group: 'terminal', action: 'newTerminal', keys: keyOf('newTerminal') },
     { group: 'terminal', action: 'askSelection', keys: 'Mod+L' },
   ]
-  if (!keysOf) return list
-  return list.map((shortcut) => {
-    const id = shortcut.action === 'askSelection' ? 'focusComposer' : shortcut.action
-    return isShortcutId(id) ? { ...shortcut, keys: keysOf(id) } : shortcut
-  })
 }
 
 const KEY_RANGE = /^(\d)-(\d)$/

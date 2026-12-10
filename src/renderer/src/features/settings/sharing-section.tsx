@@ -469,7 +469,7 @@ export function PublishedRow({ page, title }: { page: PublishedArtifact; title?:
   const { t } = useTranslation(['settings', 'artifacts', 'common'])
   const status = sharing.useSharingStore((s) => s.status)
   const cloudOff = useCloudOffHere()
-  // Self-hosted, a page on Kettu is unpublished on kettu.sh, since nothing here reaches Kettu.
+  // Self-hosted, a page on Kettu is unpublished on Kettu's website, since nothing here reaches Kettu.
   const changeable =
     status !== null && canChange(page, status) && !(cloudOff && page.target === 'kettu')
   // Signed in or connected, but with another account than the page's.

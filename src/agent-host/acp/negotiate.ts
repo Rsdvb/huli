@@ -2,6 +2,7 @@
 // fallback to ACP v1, then hands the negotiated stream to either `AcpConnection` (v1) or
 // `AcpV2Connection` (v2) without restarting the agent process or re-sending `initialize`.
 
+import { harnessOf } from '@shared/agents'
 import type { ContextBreakdown, ContextEstimates } from '@shared/context'
 import type { AnyMessage, Stream } from '@agentclientprotocol/sdk/unstable'
 import type { ConfigOption } from '@shared/thread'
@@ -30,8 +31,7 @@ import {
   type AcpTransport,
 } from './connection'
 import { formatRpcErrorMessage } from './rpc-error'
-import { DELEGATED_SIGN_IN } from './sign-in'
-import { AcpV2Connection } from './v2/connection'
+import { AcpV2Connection, v2ClientCapabilities } from './v2/connection'
 
 const UNSUPPORTED_PROTOCOL_VERSION = -32022
 const AUTH_REQUIRED = -32000
@@ -52,18 +52,6 @@ function resolveMode(hooks: AcpHooks): ProtocolMode {
   if (raw === '1' || raw === 'v1') return 1
   if (raw === '2' || raw === 'v2') return 2
   return 'auto'
-}
-
-function v2ClientCapabilities(agentId: AcpHooks['agentId']): Record<string, unknown> {
-  return {
-    auth: { terminal: {} },
-    elicitation: { url: {} },
-    session: { promptSuggestions: {} },
-    _meta: {
-      [DELEGATED_SIGN_IN]: true,
-      ...(agentId === 'goose' ? { goose: { customNotifications: true } } : {}),
-    },
-  }
 }
 
 function normalizeTransport(transport: AcpTransport | AgentTransport): AcpTransport {
@@ -246,7 +234,7 @@ export class DualAcpConnection implements AgentConnection {
       this.attachDelegate(AcpConnection.connect(this.raw, this.hooks), 1)
     } else if (this.mode === 2) {
       this.attachDelegate(AcpV2Connection.connect(this.raw, this.hooks), 2)
-    } else if (hooks.agentId === 'antigravity') {
+    } else if (hooks.agentId !== undefined && harnessOf(hooks.agentId) === 'antigravity') {
       // Preserve eager capability checks for Antigravity before `initialize` settles.
       this.readContext = (sessionId, cwd, options) =>
         this.requireDelegate().readContext?.(sessionId, cwd, options) ?? Promise.resolve(null)

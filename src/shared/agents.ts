@@ -230,6 +230,8 @@ export const START_MODE_HARNESSES: readonly HarnessId[] = [
   'doubao',
   'antigravity',
   'grok',
+  'pi',
+  'omp',
 ]
 
 /** Google Antigravity's full access, Kettu's mode for agy's `--dangerously-skip-permissions`. */
@@ -244,6 +246,7 @@ export const FULL_ACCESS_MODES: readonly string[] = [
   // Doubao CLI's `--permission-mode always_allow`.
   'always_allow',
   'yolo',
+  'full-access',
 ]
 
 export function isFullAccessMode(value: string | undefined): boolean {

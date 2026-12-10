@@ -6,6 +6,7 @@ import { stat } from 'node:fs/promises'
 import path from 'node:path'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import type { AdminAnswer, HostToMain } from '@shared/host-control'
+import type { RunningWork } from '@shared/ipc'
 import type { Platform } from '@shared/platform'
 import type { MarketKeyState } from '@shared/marketplace'
 import type { PortErrorCode } from '@shared/port-rpc'
@@ -46,6 +47,13 @@ import { isAccountId } from '@shared/remote/protocol'
 import type { PairingState } from '@shared/remote/pairing'
 import { parseReportRequest, type ReportRequest, type ReportSubmitResult } from '@shared/report'
 import type { RemoteStatus } from '@shared/remote/status'
+import {
+  isConfigSyncDomainKey,
+  type ConfigSyncDomainKey,
+  type ConfigSyncState,
+} from '@shared/config-sync'
+import type { HostInboxStatus } from '@shared/remote/inbox'
+import type { DiscoveredLoopbackPort, UserForwardsStatus } from '@shared/remote/user-forwards'
 import type { SettingsFile, SettingsPatch } from '@shared/settings'
 import type {
   SharingConnectResult,
@@ -68,6 +76,8 @@ import {
   isUpdateConfirmationAction,
   normalizeReleaseVersion,
   type ReleaseNotes,
+  type ReleaseNotesRange,
+  type ReleaseNotesRangeRequestOptions,
   type ReleaseNotesRequestOptions,
   type UpdateConfirmationAction,
   type UpdateInitiator,
@@ -76,12 +86,13 @@ import {
 import { isDesktopAppBinary } from '../agent-host/desktop-app-binary'
 import { isAbsolutePath } from '../agent-host/paths'
 import type { AgentFolders } from './agent-folders'
+import type { Avatars } from './avatars'
 import { isExecutableFile } from './executable'
 import { t } from './i18n'
 import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
 import type { SettingsStore } from './settings'
-import { SettingsError } from './settings-schema'
+import { assertSafeScratchRootOnDisk, SettingsError } from './settings-schema'
 import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
 import type { SshAuditLog } from './ssh-audit'
 import type { SshVault } from './ssh-vault'
@@ -92,6 +103,7 @@ const log = createLogger('host-admin')
 // Windows extended-length paths go up to 32,767 characters.
 const PATH_CHARS = 32_767
 const FILE_NAME_CHARS = 255
+const AVATAR_URL_CHARS = 8_192
 
 /** A call refused with the code its caller is answered, such as `invalid_params`. */
 export class AdminError extends Error {
@@ -219,6 +231,7 @@ export interface AdminThemes {
 
 export interface AdminUpdates {
   getStatus(): UpdateStatus
+  runningWork?(): Promise<RunningWork>
   check(): Promise<UpdateStatus>
   download(initiator?: UpdateInitiator): Promise<void>
   startRemoteDownload?(initiator: UpdateInitiator): UpdateStatus
@@ -232,6 +245,10 @@ export interface AdminUpdates {
   revokeRemoteDevice?(deviceId: string): void
   dismiss(): void
   releaseNotes?(version: unknown, options?: ReleaseNotesRequestOptions): Promise<ReleaseNotes>
+  releaseNotesRange?(
+    version: unknown,
+    options?: ReleaseNotesRangeRequestOptions,
+  ): Promise<ReleaseNotesRange>
 }
 
 /**
@@ -260,6 +277,8 @@ export interface HostAdminDeps {
   sharing: AdminSharing | null
   /** Null where Kettu is not updated from Settings, as under the daemon. */
   updates: AdminUpdates | null
+  /** 查询当前宿主上受重启/更新影响的活跃会话、内置终端与服务 cgroup 后台进程。 */
+  runningWork?: () => Promise<RunningWork>
   /** Read-only computer use status of this host; null where unavailable, as under the daemon. */
   computerStatus?: (() => Promise<ComputerUseStatus>) | null
   /** Host diagnostics actions and live status; null where unavailable. */
@@ -279,6 +298,29 @@ export interface HostAdminDeps {
   sshVault?: SshVault | null
   /** Host-local Managed SSH audit log; optional for hosts or tests without it. */
   sshAudit?: SshAuditLog | null
+  /** Fetches trusted GitHub/Gravatar avatar images as data URLs for web clients. */
+  avatars?: Pick<Avatars, 'load'> | null
+  /** Remote management of port forwards and discovered loopback ports; optional for older setups/tests. */
+  forwards?: {
+    status(): UserForwardsStatus
+    disconnectAll(): UserForwardsStatus
+    listPorts(): Promise<DiscoveredLoopbackPort[]>
+  } | null
+  /** Remote status of the host's streaming file inbox; optional for older setups/tests. */
+  inbox?: {
+    status(): Promise<HostInboxStatus>
+  } | null
+  /** Remote management of E2EE Cloud Sync; optional for setups without sync enabled. */
+  sync?: {
+    getState(): Promise<ConfigSyncState>
+    syncNow(): Promise<ConfigSyncState>
+    setEnabled(enabled: boolean): Promise<ConfigSyncState>
+    setDomainEnabled(domain: ConfigSyncDomainKey, enabled: boolean): Promise<ConfigSyncState>
+    setAutoTrustKeyHandoff(enabled: boolean): Promise<ConfigSyncState>
+    setRequireExecutableGate(enabled: boolean): Promise<ConfigSyncState>
+    setBackend(backendId: string): Promise<ConfigSyncState>
+    requestKeyHandoff(targetHostId?: string): Promise<ConfigSyncState>
+  } | null
   /** An artifact version's preview as a data URL; null where the host cannot capture, as the daemon. */
   thumbnail: ((id: unknown, version: unknown, layout: unknown) => Promise<string | null>) | null
   partThumbnail?: ((id: unknown, version: unknown, part: unknown) => Promise<string | null>) | null
@@ -354,6 +396,16 @@ export class HostAdmin {
     if (sent === this.sentSettings) return
     this.sentSettings = sent
     this.deps.send({ type: 'settings.changed', settings: part }, null)
+  }
+
+  /** Pushes updated port-forward status to all connected owner devices. */
+  forwardsChanged(status: UserForwardsStatus): void {
+    this.deps.send({ type: 'forwards.changed', status }, null)
+  }
+
+  /** Pushes updated file inbox status to all connected owner devices. */
+  inboxChanged(status: HostInboxStatus): void {
+    this.deps.send({ type: 'inbox.changed', status }, null)
   }
 
   /**
@@ -592,6 +644,17 @@ export class HostAdmin {
         if (!this.deps.computerStatus && (record as SettingsPatch).computerUse !== undefined) {
           throw invalid('Computer use is not supported on this host')
         }
+        const generalPatch = record.general
+        if (
+          typeof generalPatch === 'object' &&
+          generalPatch !== null &&
+          !Array.isArray(generalPatch) &&
+          typeof (generalPatch as Record<string, unknown>).scratchRoot === 'string'
+        ) {
+          await assertSafeScratchRootOnDisk(
+            (generalPatch as Record<string, unknown>).scratchRoot as string,
+          )
+        }
         settings.update(record)
         return this.hostPart()
       }
@@ -809,6 +872,11 @@ export class HostAdmin {
         return this.sharing().setAuto(fields(params).enabled)
       case 'updates.status':
         return this.updates().getStatus()
+      case 'updates.runningWork': {
+        if (this.deps.runningWork) return this.deps.runningWork()
+        if (this.deps.updates?.runningWork) return this.deps.updates.runningWork()
+        throw new AdminError('unavailable', t('hostAdmin.noUpdates'))
+      }
       case 'updates.check':
         return this.updates().check()
       case 'updates.download': {
@@ -891,6 +959,49 @@ export class HostAdmin {
           throw new AdminError('unavailable', t('hostAdmin.noUpdates'))
         }
         return updates.releaseNotes(version, record.revalidate ? { revalidate: true } : undefined)
+      }
+      case 'updates.releaseNotesRange': {
+        const record = fields(params)
+        const version = normalizeReleaseVersion(record.version)
+        if (!version) throw invalid('"version" must be a valid release version')
+        let fromVersion: string | null | undefined
+        if (record.fromVersion !== undefined && record.fromVersion !== null) {
+          const normalizedFrom = normalizeReleaseVersion(record.fromVersion)
+          if (!normalizedFrom) throw invalid('"fromVersion" must be a valid release version')
+          fromVersion = normalizedFrom
+        } else if (record.fromVersion === null) {
+          fromVersion = null
+        }
+        if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
+          throw invalid('"revalidate" must be a boolean')
+        }
+        if (
+          record.limit !== undefined &&
+          (typeof record.limit !== 'number' || !Number.isFinite(record.limit) || record.limit <= 0)
+        ) {
+          throw invalid('"limit" must be a positive number')
+        }
+        const updates = this.updates()
+        if (updates.releaseNotesRange) {
+          return updates.releaseNotesRange(version, {
+            ...(fromVersion !== undefined ? { fromVersion } : {}),
+            ...(record.revalidate ? { revalidate: true } : {}),
+            ...(record.limit !== undefined ? { limit: record.limit } : {}),
+          })
+        }
+        if (!updates.releaseNotes) {
+          throw new AdminError('unavailable', t('hostAdmin.noUpdates'))
+        }
+        const single = await updates.releaseNotes(
+          version,
+          record.revalidate ? { revalidate: true } : undefined,
+        )
+        return {
+          fromVersion: fromVersion ?? null,
+          toVersion: version,
+          releases: [single],
+          ...(fromVersion ? { partial: true } : {}),
+        }
       }
       case 'computer.status': {
         if (!this.deps.computerStatus) {
@@ -1155,6 +1266,112 @@ export class HostAdmin {
         if (!this.deps.sshAudit) throw new AdminError('unavailable', 'Managed SSH is unavailable')
         return this.deps.sshAudit.exportJsonl()
       }
+      case 'avatars.load': {
+        const { url } = fields(params)
+        if (typeof url !== 'string' || url.length === 0 || url.length > AVATAR_URL_CHARS) {
+          throw invalid(`url must be a string of 1 to ${AVATAR_URL_CHARS} characters`)
+        }
+        if (!this.deps.avatars) return null
+        return this.deps.avatars.load(url)
+      }
+      case 'forwards.status': {
+        if (!this.deps.forwards) {
+          return {
+            enabled: this.deps.settings.get().remote.allowUserForwards,
+            activeTunnels: [],
+          }
+        }
+        return this.deps.forwards.status()
+      }
+      case 'forwards.disconnectAll': {
+        if (!this.deps.forwards) {
+          return {
+            enabled: this.deps.settings.get().remote.allowUserForwards,
+            activeTunnels: [],
+          }
+        }
+        return this.deps.forwards.disconnectAll()
+      }
+      case 'forwards.listPorts': {
+        if (!this.deps.forwards) return []
+        return this.deps.forwards.listPorts()
+      }
+      case 'inbox.status': {
+        if (!this.deps.inbox) {
+          throw new AdminError('unavailable', 'File inbox status is unavailable on this host')
+        }
+        return this.deps.inbox.status()
+      }
+      case 'sync.status': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        return this.deps.sync.getState()
+      }
+      case 'sync.now': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        return this.deps.sync.syncNow()
+      }
+      case 'sync.setEnabled': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const enabled = (params as { enabled?: unknown } | undefined)?.enabled
+        if (typeof enabled !== 'boolean') throw invalid('enabled must be a boolean')
+        return this.deps.sync.setEnabled(enabled)
+      }
+      case 'sync.setDomain': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const raw = params as { domain?: unknown; enabled?: unknown } | undefined
+        if (!isConfigSyncDomainKey(raw?.domain)) throw invalid('domain is invalid')
+        if (typeof raw?.enabled !== 'boolean') throw invalid('enabled must be a boolean')
+        return this.deps.sync.setDomainEnabled(raw.domain, raw.enabled)
+      }
+      case 'sync.setAutoTrustHandoff': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const enabled = (params as { enabled?: unknown } | undefined)?.enabled
+        if (typeof enabled !== 'boolean') throw invalid('enabled must be a boolean')
+        return this.deps.sync.setAutoTrustKeyHandoff(enabled)
+      }
+      case 'sync.setRequireExecutableGate': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const enabled = (params as { enabled?: unknown } | undefined)?.enabled
+        if (typeof enabled !== 'boolean') throw invalid('enabled must be a boolean')
+        return this.deps.sync.setRequireExecutableGate(enabled)
+      }
+      case 'sync.setBackend': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const backendId = (params as { backendId?: unknown } | undefined)?.backendId
+        if (typeof backendId !== 'string' || !backendId.trim()) {
+          throw invalid('backendId must be a non-empty string')
+        }
+        return this.deps.sync.setBackend(backendId.trim())
+      }
+      case 'sync.handoff': {
+        if (!this.deps.sync) {
+          throw new AdminError('unavailable', 'Cloud sync is unavailable on this host')
+        }
+        const targetHostId = (params as { targetHostId?: unknown } | undefined)?.targetHostId
+        if (targetHostId !== undefined && typeof targetHostId !== 'string') {
+          throw invalid('targetHostId must be a string')
+        }
+        return this.deps.sync.requestKeyHandoff(targetHostId)
+      }
     }
+  }
+
+  /** Broadcasts updated Cloud Sync state to paired owner devices. */
+  syncChanged(state: ConfigSyncState): void {
+    this.deps.send({ type: 'sync.changed', state }, null)
   }
 }

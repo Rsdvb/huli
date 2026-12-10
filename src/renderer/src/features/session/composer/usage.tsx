@@ -110,7 +110,12 @@ import { cn } from '@renderer/lib/utils'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { loadContext, refreshLimits, useUsageStore } from '@renderer/stores/usage'
-import { openMarketplace, toggleSidePane } from '@renderer/stores/view'
+import {
+  isBotBoardPanel,
+  openMarketplace,
+  toggleSidePane,
+  useViewStore,
+} from '@renderer/stores/view'
 import { itemKey } from '@renderer/features/marketplace/model'
 import { ItemTile } from '@renderer/features/marketplace/tiles'
 import { REQUESTS_ICON } from '@renderer/features/requests/icon'
@@ -625,6 +630,9 @@ export function ContextButton({
     ? account.kind === 'account' || (account.kind === 'external' && limits.length > 0)
     : limits.length > 0
   const cached = useUsageStore((s) => s.context[sessionId])
+  const sidePanelAvailable = useViewStore(
+    (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
+  )
   // A closed session's own report is the one stored with it: only the host pushes newer ones.
   const pushed = closed ? undefined : context
   const read = pushed ?? (closed ? closedReport(context, cached) : cached)
@@ -756,7 +764,7 @@ export function ContextButton({
                 setReviewing(server)
               }}
             />
-            {readsModelRequests(agentId) && (
+            {readsModelRequests(agentId) && sidePanelAvailable && (
               <button
                 type="button"
                 className="kettu-ctx__link"

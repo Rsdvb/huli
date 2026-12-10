@@ -33,6 +33,7 @@ import type { SurfaceControl } from '@shared/control'
 import type { AgentId } from '@shared/thread'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
 import { tabSensors } from '@renderer/components/tab-sensors'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
 import { AlertDialog } from '@renderer/components/ui/alert-dialog'
 import {
   ContextMenu,
@@ -59,6 +60,7 @@ import { SHEET } from '@renderer/features/shell/sheet'
 import { host } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { formatShortcut } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { cn } from '@renderer/lib/utils'
 import { agentName } from '@renderer/stores/agents'
 import { useSessionsStore } from '@renderer/stores/sessions'
@@ -149,9 +151,16 @@ export function TerminalBottomDock({
       setAvailableHeight(Math.max(0, container.clientHeight - gap))
     }
     measure()
-    const observer = new ResizeObserver(measure)
+    const resizeDefer = createShellResizeDeferrer(container, measure)
+    const observer = new ResizeObserver(() => {
+      if (resizeDefer.defer()) return
+      measure()
+    })
     observer.observe(container)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [containerRef])
 
   const bounds = bottomHeightBounds(availableHeight)
@@ -309,6 +318,7 @@ function TerminalBottomHeader({
   allowMoveToSide: boolean
 }) {
   const { t } = useTranslation(['terminal', 'shell', 'browser', 'common'])
+  const toggleTerminalShortcut = useFormattedShortcut('toggleTerminal')
   const sessionId = panelSession(panel)
   const readOnly = useSessionsStore((s) =>
     isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
@@ -502,7 +512,7 @@ function TerminalBottomHeader({
         )}
         <PanelButton
           label={t('terminal:panel.hide')}
-          shortcut={formatShortcut('Ctrl+`')}
+          shortcut={toggleTerminalShortcut}
           size="icon-xs"
           onClick={() => closeBottomTerminal(panel)}
         >

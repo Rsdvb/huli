@@ -299,6 +299,11 @@
     transform: translateX(-14px);
   }
 }
+/* 侧栏滚动导航区隔离绘制与层叠边界，防止行内微动画与悬停态触发主内容区或整窗重绘。 */
+.kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__nav {
+  contain: layout paint style;
+  isolation: isolate;
+}
 /* The sidebar's head keeps the corner controls' room however long the list grows; the list
    scrolls instead of squeezing it. */
 .kettu-frame.ui-as-app > .ui-as-side > .ui-as-side__head {
@@ -778,13 +783,13 @@
   display: inline-grid;
   flex: none;
   place-items: center;
-  min-width: 18px;
-  height: 18px;
+  min-width: 16px;
+  height: 16px;
   margin-left: auto;
   padding: 0 5px;
   border-radius: 999px;
   background: var(--attention-dot);
-  font-size: 11px;
+  font-size: 10.5px;
   font-weight: 600;
   line-height: 1;
   color: var(--on-fill);
@@ -806,6 +811,54 @@
   border-radius: 50%;
   background: var(--attention-dot);
   box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+}
+/* 侧边栏「定时任务」和「Bot」条目右侧实时运行圆点 + 计数，窄轨态收拢为右上角 6px 圆点。 */
+.kettu-nav-running {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 4px;
+  height: 16px;
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--thread-fox) 12%, transparent);
+  font-size: 10.5px;
+  font-weight: 600;
+  line-height: 1;
+  color: var(--thread-fox);
+  font-variant-numeric: tabular-nums;
+}
+.kettu-nav-running__dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--thread-fox);
+  box-shadow: 0 0 0 2px var(--thread-fox-halo);
+}
+.kettu-nav-running__count {
+  line-height: 1;
+}
+.kettu-nav-running__rail-dot {
+  display: none;
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-nav-running {
+  display: none;
+}
+.ui-as-app > .ui-as-side[data-rail] .kettu-nav-running__rail-dot {
+  display: block;
+  position: absolute;
+  top: 4px;
+  right: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--thread-fox);
+  box-shadow: 0 0 0 1.5px var(--bg-sidebar);
+}
+.kettu-bot-section-running {
+  margin-right: 2px;
 }
 .ui-as.ui-as .ui-as-side__item:is(:hover, [aria-current='page'], [data-drop]) {
   color: var(--ink);
@@ -1115,8 +1168,9 @@
       transparent calc(100% - var(--kettu-tools-room) + 16px)
     );
   }
-  /* 悬停普通行出现工具按钮时，行尾远端主机轻胶囊直接隐去，避免被 50px 渐变遮罩截出残缺左半截。 */
-  .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-host-pill {
+  /* 悬停普通行出现工具按钮时，行尾远端主机轻胶囊与低调 Bot 徽标直接隐去，避免被 50px 渐变遮罩截出残缺左半截。 */
+  .ui-as-chat-row[data-has-tools]:is(:hover, :has(:focus-visible), [data-menu])
+    :is(.kettu-host-pill, .kettu-bot-tag) {
     opacity: 0;
     transition: none;
   }
@@ -1138,6 +1192,7 @@
   .ui-as-chat-folder-row .ui-as-chat-row__tool,
   .ui-as-chat-folder__arrow,
   .kettu-host-pill,
+  .kettu-bot-tag,
   .kettu-side-label__arrow {
     transition: none !important;
   }
@@ -1153,6 +1208,7 @@
     .ui-as-chat-folder-row .ui-as-chat-row__tool,
     .ui-as-chat-folder__arrow,
     .kettu-host-pill,
+    .kettu-bot-tag,
     .kettu-side-label__arrow
   ) {
   transition: none !important;
@@ -1489,6 +1545,8 @@ li[data-row-exit='dust'] > * {
 /* 折叠侧边栏窄轨下隐藏标题行附加操作与展开子列表。 */
 .ui-as-app[data-collapsed] .kettu-add-project,
 .ui-as-app[data-collapsed] .kettu-bot-size-tool,
+.ui-as-app[data-collapsed] .kettu-bot-section-running,
+.ui-as-app[data-collapsed] .kettu-host-bots__head,
 .ui-as-app[data-collapsed] .kettu-bot-row__expand,
 .ui-as-app[data-collapsed] .kettu-bot-subchats {
   display: none;
@@ -1510,6 +1568,13 @@ li[data-row-exit='dust'] > * {
   .kettu-bot-size-tool {
     opacity: 1;
   }
+}
+/* 多主机「全部电脑」视图下每台电脑内嵌套的 Bot 折叠标题：紧凑贴合所属主机，收起后仅占单行。 */
+.kettu-host-head.kettu-host-bots__head {
+  margin: 2px 0 4px;
+}
+.kettu-host-bots__head > .kettu-bot-size-tool:last-child {
+  margin-right: 4px;
 }
 /* 多主机视图下 Bot 与下方项目列表的间隔。 */
 .kettu-bots-split {
@@ -1589,13 +1654,26 @@ li[data-row-exit='dust'] > * {
 .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__top-end {
   opacity: 0;
 }
-/* 精细指针桌面端悬停或展开菜单时，对长 Bot 名称头部施加右侧渐隐遮罩，避免文字与工具钮硬撞。 */
+/* Fade trailing text under hover tools on fine-pointer desktops; compact rows center the tools
+   across both lines, so the summary line gets the same static mask as session rows. */
 @media (hover: hover) and (pointer: fine) and (min-width: 720px) {
-  .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
-    mask-image: linear-gradient(to right, black calc(100% - 60px), transparent calc(100% - 48px));
+  .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head,
+  .kettu-bot-list[data-density='compact']
+    .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu])
+    .kettu-bot-row__sub {
+    mask-image: linear-gradient(to right, black calc(100% - 66px), transparent calc(100% - 50px));
   }
-  .kettu-bot-row[data-away]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head {
-    mask-image: linear-gradient(to right, black calc(100% - 36px), transparent calc(100% - 24px));
+  .kettu-bot-row[data-away]:is(:hover, :has(:focus-visible), [data-menu]) .kettu-bot-row__head,
+  .kettu-bot-list[data-density='compact']
+    .kettu-bot-row[data-away]:is(:hover, :has(:focus-visible), [data-menu])
+    .kettu-bot-row__sub {
+    mask-image: linear-gradient(to right, black calc(100% - 40px), transparent calc(100% - 24px));
+  }
+  .kettu-bot-row > .ui-as-chat-row__tools {
+    transition: none;
+  }
+  .kettu-bot-row:is(:hover, :has(:focus-visible), [data-menu]) > .ui-as-chat-row__tools {
+    transition: opacity var(--duration-fast) ease;
   }
 }
 .kettu-bot-row__avatar-wrap {
@@ -1967,7 +2045,10 @@ li[data-row-exit='dust'] > * {
 }
 .kettu-host-mark__dot[data-state='connecting'] {
   background: var(--limit-warn);
-  animation: kettu-host-dot 1.2s ease-in-out infinite;
+  contain: strict;
+  will-change: opacity;
+  /* 限制主机重连状态点以 15fps 步进闪烁，降低高刷屏合成频率。 */
+  animation: kettu-host-dot 1.2s steps(18, end) infinite;
 }
 @keyframes kettu-host-dot {
   50% {
@@ -1977,7 +2058,7 @@ li[data-row-exit='dust'] > * {
 /* The host switcher at the sidebar's top (features/account/host-switcher.tsx): App Shell's
    workspace button, its tile centered on the nav icons' column and its name on their text column,
    as the account row's avatar and name are. */
-/* With one host the switcher renders nothing, and its slot takes no room. */
+/* 直连 / 自托管 Web 端顶部不渲染主机切换器时隐藏槽位，避免占据空白高度。 */
 .kettu-frame .ui-as-side__ws:empty {
   display: none;
 }
@@ -2001,6 +2082,13 @@ li[data-row-exit='dust'] > * {
   height: 32px;
   padding: 0 8px 0 4px;
 }
+/* 托管 Web 端顶部只读主机标识不可点击展开，保持静默悬停态。 */
+.kettu-host-switcher[data-readonly] > .ui-as-side__workspace {
+  cursor: default;
+}
+.kettu-host-switcher[data-readonly] > .ui-as-side__workspace:hover {
+  background: transparent;
+}
 .kettu-host-switcher > .ui-as-side__workspace[aria-expanded='true'] {
   background: var(--hover);
 }
@@ -2022,13 +2110,17 @@ li[data-row-exit='dust'] > * {
   font-weight: 400;
   color: var(--faint);
 }
+/* 侧边栏折叠为窄轨时隐藏状态短注，仅保留紧凑主机图标对齐。 */
+.ui-as-app > .ui-as-side[data-rail] .kettu-host-switcher__note {
+  display: none;
+}
 .kettu-host-switcher[data-away] .ui-as-side__name,
 .kettu-host-tile[data-away] > svg,
 .kettu-host-switcher[data-away] .kettu-host-tile > svg {
   opacity: 0.5;
 }
 /* On a hovered row the cut takes the row's fill: the translucent hover over the surface below. */
-.kettu-host-switcher
+.kettu-host-switcher:not([data-readonly])
   > .ui-as-side__workspace:is(:hover, [aria-expanded='true'])
   .kettu-host-mark__dot {
   box-shadow:
@@ -2097,6 +2189,9 @@ li[data-row-exit='dust'] > * {
   .kettu-host-mark__dot[data-state='connecting'] {
     animation: none;
   }
+}
+:root[data-reduce-motion='always'] .kettu-host-mark__dot[data-state='connecting'] {
+  animation: none;
 }
 
 /* The account row's plan ring (features/account/plan-ring.tsx). Its wrapper lays out no box, so
@@ -5802,8 +5897,10 @@ li[data-row-exit='dust'] > * {
   align-items: center;
   padding: 2px;
   border-radius: 999px;
-  background: var(--thread-ink);
-  box-shadow: var(--thread-pill-shadow);
+  background: var(--tooltip-bg);
+  box-shadow:
+    inset 0 0 0 1px var(--tooltip-border),
+    var(--thread-pill-shadow);
 }
 .kp-sel-pill {
   height: 24px;
@@ -5813,11 +5910,11 @@ li[data-row-exit='dust'] > * {
   background: none;
   font-size: 12px;
   font-weight: 500;
-  color: var(--bg-app);
+  color: var(--tooltip-fg);
 }
 .kp-sel-pill:hover {
-  background: color-mix(in srgb, var(--bg-app) 16%, transparent);
-  color: var(--bg-app);
+  background: color-mix(in srgb, var(--tooltip-fg) 16%, transparent);
+  color: var(--tooltip-fg);
 }
 .kp-sel-pill + .kp-sel-pill {
   position: relative;
@@ -5830,7 +5927,7 @@ li[data-row-exit='dust'] > * {
   top: 6px;
   bottom: 6px;
   width: 1px;
-  background: color-mix(in srgb, var(--bg-app) 28%, transparent);
+  background: color-mix(in srgb, var(--tooltip-fg) 28%, transparent);
 }
 .kp-note-pop {
   width: min(368px, calc(100vw - 24px));
@@ -8712,6 +8809,456 @@ li[data-row-exit='dust'] > * {
   flex: none;
   color: var(--control-on);
 }
+
+/* Appearance: customizable tray / menu bar icon preview, 3x2 style tiles and tint picker */
+:is(.kettu-settings, .kettu-sd) .k-tray-card {
+  display: grid;
+  gap: 12px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-preview-box {
+  display: grid;
+  gap: 10px;
+  padding: 12px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-preview-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-preview-scenes {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-scene-btn {
+  height: 24px;
+  padding: 0 8px;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 11.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-scene-btn:hover {
+  background: var(--bg-hover);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-scene-btn[aria-pressed='true'] {
+  background: var(--bg-selected);
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-contrast {
+  display: inline-flex;
+  align-items: center;
+  height: 22px;
+  padding: 0 8px;
+  border-radius: 999px;
+  font-size: 11.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-contrast[data-tone='ok'] {
+  background: var(--success-tint);
+  color: var(--success);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-contrast[data-tone='warn'] {
+  background: var(--warning-tint);
+  color: var(--warning);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  height: 36px;
+  padding: 0 12px;
+  border-radius: 9px;
+  border: 1px solid var(--tray-bar-line-light);
+  color: var(--tray-bar-ink-light);
+  font-size: 12px;
+  user-select: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim--win {
+  height: 40px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim--mac,
+:is(.kettu-settings, .kettu-sd) .k-tray-sim--linux {
+  height: 32px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim[data-dark='true'] {
+  border-color: var(--tray-bar-line-dark);
+  color: var(--tray-bar-ink-dark);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim[data-scene='win-navy'] {
+  background: var(--tray-bar-win-navy);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim[data-scene='win-light'] {
+  background: var(--tray-bar-win-light);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim[data-scene='win-dark'] {
+  background: var(--tray-bar-win-dark);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim[data-scene='win-mica'] {
+  background: var(--tray-bar-win-mica);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim[data-scene='mac-light'] {
+  background: var(--tray-bar-mac-light);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim[data-scene='mac-dark'] {
+  background: var(--tray-bar-mac-dark);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim[data-scene='mac-color'] {
+  background: var(--tray-bar-mac-color);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim[data-scene='mac-notch'] {
+  background: var(--tray-bar-mac-notch);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim[data-scene='lin-gnome'] {
+  background: var(--tray-bar-lin-gnome);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim[data-scene='lin-kde'] {
+  background: var(--tray-bar-lin-kde);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim__label {
+  font-size: 11.5px;
+  font-weight: 500;
+  color: var(--tray-bar-ink-light-muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim[data-dark='true'] .k-tray-sim__label {
+  color: var(--tray-bar-ink-dark-muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim__notch {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 108px;
+  height: 22px;
+  border-bottom-left-radius: 8px;
+  border-bottom-right-radius: 8px;
+  background: var(--tray-notch-bg);
+  transform: translateX(-50%);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim__cam {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--tray-notch-cam);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim__group {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim__slot {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 24px;
+  height: 24px;
+  padding: 0 3px;
+  border-radius: 5px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim__slot--kettu {
+  background: var(--tray-bar-focus-light);
+  box-shadow: inset 0 0 0 1px var(--tray-bar-focus-light-ring);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim[data-dark='true'] .k-tray-sim__slot--kettu {
+  background: var(--tray-bar-focus-dark);
+  box-shadow: inset 0 0 0 1px var(--tray-bar-focus-dark-ring);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim__ime-box {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 16px;
+  height: 14px;
+  border-radius: 3px;
+  border: 1px solid currentColor;
+  font-size: 10px;
+  font-weight: 600;
+  opacity: 0.82;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim__ime {
+  font-size: 11px;
+  font-weight: 600;
+  padding: 0 2px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim__clock {
+  font-size: 11.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+  padding-left: 2px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim__dot-ok {
+  fill: var(--tray-sibling-ok);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-sim__dot-inner {
+  fill: var(--tray-sibling-ok-inner);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-fox-svg {
+  display: block;
+  flex: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-app-mini {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  overflow: hidden;
+  border-radius: 4px;
+  flex: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-app-mini > img {
+  display: block;
+  width: 100%;
+  height: 100%;
+  transform: scale(1.067);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-app-mini[data-edge='light'] {
+  box-shadow: 0 0 0 0.75px var(--tray-edge-light);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-app-mini[data-edge='dark'] {
+  box-shadow: 0 0 0 0.75px var(--tray-edge-dark);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-warn-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  background: var(--warning-tint);
+  color: var(--warning);
+  font-size: 12px;
+  line-height: 1.4;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-styles {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+@container ui-as-main (max-width: 420px) {
+  :is(.kettu-settings, .kettu-sd) .k-tray-styles {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile {
+  display: flex;
+  width: 100%;
+  min-width: 0;
+  flex-direction: column;
+  align-items: center;
+  gap: 7px;
+  padding: 12px 10px 10px;
+  border: 0;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+  text-align: center;
+  cursor: pointer;
+  transition: box-shadow 160ms ease;
+}
+:is(.kettu-settings, .kettu-sd) button.k-tray-tile:hover {
+  box-shadow: var(--card-shadow-hover);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile[aria-pressed='true'] {
+  box-shadow:
+    0 0 0 2px var(--control-on),
+    var(--card-shadow);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile__stage {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 100%;
+  height: 44px;
+  border-radius: 8px;
+  overflow: hidden;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile__stage--split {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  box-shadow: inset 0 0 0 0.5px var(--line-strong);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile__half {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile__half--light {
+  background: var(--tray-stage-light);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile__half--dark {
+  background: var(--tray-stage-dark);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile__stage--dark {
+  background: var(--tray-stage-dark);
+  box-shadow: inset 0 0 0 0.5px var(--tray-bar-line-dark);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile__stage--light {
+  background: var(--tray-stage-light);
+  box-shadow: inset 0 0 0 0.5px var(--tray-bar-line-light);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile__stage--neutral {
+  background: var(--bg-subtle);
+  box-shadow: inset 0 0 0 0.5px var(--line);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile__name {
+  display: inline-flex;
+  max-width: 100%;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile__name > b {
+  min-width: 0;
+  overflow: hidden;
+  font-size: 12.5px;
+  line-height: 17px;
+  font-weight: 500;
+  color: var(--muted);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile[aria-pressed='true'] .k-tray-tile__name > b {
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile__check {
+  display: inline-grid;
+  flex: none;
+  color: var(--control-on);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile__badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 4px;
+  background: var(--control-on-tint);
+  color: var(--control-on);
+  font-size: 10px;
+  font-weight: 600;
+  line-height: 15px;
+  flex: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-tile__sub {
+  font-size: 11px;
+  line-height: 14px;
+  color: var(--faint);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-color-panel {
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-color-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-swatches {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-swatch {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  cursor: pointer;
+  box-shadow: inset 0 0 0 1px var(--tray-swatch-ring);
+  transition:
+    transform 120ms ease,
+    box-shadow 120ms ease;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-swatch:hover {
+  transform: scale(1.08);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-swatch[aria-pressed='true'] {
+  box-shadow:
+    0 0 0 2px var(--card),
+    0 0 0 4px var(--control-on);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-hex-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-color-wheel {
+  width: 26px;
+  height: 26px;
+  padding: 0;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: transparent;
+  cursor: pointer;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-hex-input {
+  width: 84px;
+  height: 28px;
+  padding: 0 8px;
+  border: 1px solid var(--line-strong);
+  border-radius: 7px;
+  background: var(--bg-app);
+  color: var(--ink);
+  font-family: var(--code-face, ui-monospace, monospace);
+  font-size: 12px;
+  font-weight: 500;
+  outline: none;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-hex-input:focus {
+  border-color: var(--control-on);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-footnote {
+  margin: 0;
+  font-size: 12px;
+  line-height: 17px;
+  color: var(--muted);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-hidden-card {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 14px;
+  padding: 14px 16px;
+  border-radius: 12px;
+  background: var(--card);
+  box-shadow: var(--card-shadow);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-hidden-card__text {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-hidden-card__text > b {
+  font-size: 13px;
+  font-weight: 500;
+  color: var(--ink);
+}
+:is(.kettu-settings, .kettu-sd) .k-tray-hidden-card__text > small {
+  font-size: 12px;
+  color: var(--muted);
+}
 :is(.kettu-settings, .kettu-sd) .k-warn {
   display: inline-grid;
   flex: none;
@@ -10150,6 +10697,69 @@ body[data-composer-menu-open] .kettu-toasts {
 .kettu-option__chevron {
   flex: none;
   color: var(--ui-ccc-faint);
+}
+/* 提示词暂存与草稿箱角标控件：位于输入框底栏，显式声明样式避免被 ChatComposer button reset 覆盖。 */
+.kettu-stash-group {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 2px;
+}
+.kettu-stash-trigger {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  height: 28px;
+  padding: 0 6px 0 7px;
+  border-radius: 999px;
+  color: var(--ui-ccc-icon);
+  transition:
+    background-color var(--duration-fast) var(--ease-standard),
+    color var(--duration-fast) var(--ease-standard),
+    transform var(--duration-fast) var(--ease-standard);
+}
+.kettu-stash-trigger:hover,
+.kettu-stash-trigger:is([data-popup-open], [aria-expanded='true']) {
+  background: var(--ui-ccc-wash);
+  color: var(--ui-ccc-ink);
+}
+.kettu-stash-trigger:active {
+  transform: scale(0.96);
+}
+.kettu-stash-trigger__icon {
+  flex: none;
+}
+.kettu-stash-count {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4.5px;
+  border-radius: 999px;
+  background: var(--bg-selected);
+  font-size: 11px;
+  font-weight: var(--weight-medium);
+  line-height: 1;
+  color: var(--ui-ccc-ink);
+}
+@media (pointer: coarse) {
+  .kettu-stash-trigger {
+    height: 34px;
+    padding: 0 8px 0 9px;
+  }
+}
+:root[data-reduce-motion='always'] .kettu-stash-trigger {
+  transition-duration: 1ms;
+}
+:root[data-reduce-motion='always'] .kettu-stash-trigger:active {
+  transform: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kettu-stash-trigger:active {
+    transform: none;
+  }
 }
 /* Keep composer controls on a single clean row in narrow windows and split panes: the model picker
    and option menus truncate gracefully before pushing the Send button or overflowing. */
@@ -14173,7 +14783,8 @@ body[data-sidebar-sorting] .ui-as-chat-folder-row > .ui-as-chat-row__tools {
   opacity: 0 !important;
   pointer-events: none;
 }
-body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
+body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body,
+body[data-sidebar-sorting] .kettu-bot-row :is(.kettu-bot-row__head, .kettu-bot-row__sub) {
   mask-image: none !important;
 }
 
@@ -15623,9 +16234,6 @@ body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
   opacity: 0.55;
   cursor: default;
 }
-.kettu-sd .k-agy-card--compact {
-  padding: 10px 11px;
-}
 .kettu-sd .k-agy-card__top {
   display: flex;
   align-items: center;
@@ -15647,11 +16255,6 @@ body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
   line-height: 16px;
   color: var(--muted);
   text-wrap: pretty;
-}
-.kettu-sd .k-agy-card__desc--file {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 .kettu-sd .k-agy-radio {
   position: relative;
@@ -15911,12 +16514,6 @@ body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
   gap: 6px;
   padding-top: 2px;
 }
-.kettu-sd .k-agy-aux-group {
-  display: inline-flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 4px;
-}
 .kettu-sd .k-agy-aux-panel {
   display: flex;
   flex-direction: column;
@@ -15925,207 +16522,6 @@ body[data-sidebar-sorting] .ui-as-chat-row .kettu-row-body {
   border-radius: 11px;
   background: var(--bg-subtle);
   box-shadow: inset 0 0 0 0.5px var(--line-strong);
-}
-.kettu-sd .k-agy-aux-panel[data-tone='danger'] {
-  background: var(--danger-tint);
-  box-shadow: inset 0 0 0 0.5px color-mix(in srgb, var(--danger) 30%, transparent);
-}
-.kettu-sd .k-agy-aux-panel[data-tone='danger'] .k-agy-slot__icon {
-  color: var(--danger);
-}
-.kettu-sd .k-agy-aux-panel[data-tone='danger'] .k-agy-slot__title {
-  color: var(--danger);
-}
-.kettu-sd .k-agy-picker {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  overflow: hidden;
-  border-radius: 11px;
-  background: var(--panel);
-  box-shadow: inset 0 0 0 0.5px var(--line-strong);
-}
-.kettu-sd .k-agy-aux-panel .k-agy-picker {
-  background: var(--card);
-}
-.kettu-sd .k-agy-picker__head {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  padding: 9px 11px;
-  border-bottom: 0.5px solid var(--line);
-  background: color-mix(in srgb, var(--bg-subtle) 65%, var(--panel));
-}
-.kettu-sd .k-agy-picker__file {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  gap: 7px;
-}
-.kettu-sd .k-agy-picker__file-icon {
-  display: flex;
-  flex: none;
-  color: var(--muted);
-}
-.kettu-sd .k-agy-picker__filename {
-  overflow: hidden;
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--ink);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.kettu-sd .k-agy-picker__summary {
-  flex: none;
-  font-size: 11.5px;
-  color: var(--muted);
-  white-space: nowrap;
-}
-.kettu-sd .k-agy-picker__search {
-  position: relative;
-  display: flex;
-  align-items: center;
-  padding: 7px 9px;
-  border-bottom: 0.5px solid var(--line);
-  background: var(--panel);
-}
-.kettu-sd .k-agy-picker__search-icon {
-  position: absolute;
-  left: 18px;
-  display: flex;
-  color: var(--muted);
-  pointer-events: none;
-}
-.kettu-sd .k-agy-picker__search-input {
-  width: 100%;
-  height: 28px;
-  padding: 0 56px 0 28px;
-  border: 0;
-  border-radius: 7px;
-  background: var(--bg-subtle);
-  box-shadow: inset 0 0 0 0.5px var(--line);
-  font-size: 12px;
-  color: var(--ink);
-  outline: none;
-}
-.kettu-sd .k-agy-picker__search-input:focus {
-  background: var(--card);
-  box-shadow: inset 0 0 0 1px var(--border-strong);
-}
-.kettu-sd .k-agy-picker__search-input::placeholder {
-  color: var(--faint);
-}
-.kettu-sd .k-agy-picker__search-count {
-  position: absolute;
-  right: 17px;
-  font-family: var(--code-face);
-  font-size: 11px;
-  color: var(--muted);
-  font-variant-numeric: tabular-nums;
-  pointer-events: none;
-}
-.kettu-sd .k-agy-picker__list {
-  display: flex;
-  flex-direction: column;
-  max-height: 196px;
-  overflow-y: auto;
-}
-.kettu-sd .k-agy-picker__row {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  width: 100%;
-  min-height: 39px;
-  padding: 7px 11px;
-  border: 0;
-  background: transparent;
-  text-align: left;
-  font: inherit;
-  cursor: pointer;
-  transition: background-color 110ms ease;
-}
-.kettu-sd .k-agy-picker__row + .k-agy-picker__row {
-  border-top: 0.5px solid var(--line);
-}
-.kettu-sd .k-agy-picker__row:hover:not(:disabled):not([data-active='true']) {
-  background: var(--hover);
-}
-.kettu-sd .k-agy-picker__row[data-active='true'] {
-  background: var(--accent-soft);
-}
-.kettu-sd .k-agy-picker__row[data-active='true'] .k-agy-radio {
-  border-color: var(--control-on);
-  background: var(--control-on);
-}
-.kettu-sd .k-agy-picker__row[data-active='true'] .k-agy-radio::after {
-  opacity: 1;
-}
-.kettu-sd .k-agy-picker__row:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-.kettu-sd .k-agy-picker__email {
-  flex: 1;
-  min-width: 0;
-  overflow: hidden;
-  font-size: 12.5px;
-  line-height: 18px;
-  font-weight: 450;
-  color: var(--text);
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.kettu-sd .k-agy-picker__row[data-active='true'] .k-agy-picker__email {
-  font-weight: 550;
-  color: var(--ink);
-}
-.kettu-sd .k-agy-picker__email--unnamed {
-  color: var(--muted);
-}
-.kettu-sd .k-agy-picker__empty {
-  padding: 18px 12px;
-  text-align: center;
-  font-size: 12px;
-  color: var(--muted);
-}
-.kettu-sd .k-agy-picker__foot {
-  display: flex;
-  min-width: 0;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 8px 11px;
-  border-top: 0.5px solid var(--line);
-  background: color-mix(in srgb, var(--bg-subtle) 45%, var(--panel));
-}
-.kettu-sd .k-agy-picker__note {
-  display: inline-flex;
-  min-width: 0;
-  align-items: center;
-  gap: 5px;
-  font-size: 11.5px;
-  color: var(--muted);
-}
-.kettu-sd .k-agy-picker__note > span {
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-}
-.kettu-sd .k-agy-picker__note-ok {
-  display: inline-flex;
-  flex: none;
-  color: var(--success);
-}
-.kettu-sd .k-agy-picker__note-importing {
-  color: var(--primary-foreground);
-}
-.kettu-sd .k-agy-picker__actions {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
 }
 .kettu-sd .k-agy-aux-btn[data-open='true'] {
   background: var(--accent-soft);

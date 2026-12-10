@@ -1,12 +1,12 @@
 // Consolidated HostAdmin exposure and remote trust boundary tests.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { HostAdminEvent, HostSettingsPart } from '@shared/remote/host-admin'
 import { DEFAULT_SETTINGS } from '@shared/settings'
-import { HostAdmin, type AdminRemote } from './host-admin'
+import { HostAdmin, type AdminRemote, type AdminUpdates } from './host-admin'
 import { SettingsStore } from './settings'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import enMain from '@shared/locales/en/main.json'
@@ -422,7 +422,11 @@ describe('host-admin-remote', () => {
   function createAdmin(
     settings: SettingsStore,
     remoteOverrides: Partial<AdminRemote> = {},
-    options: { remotePair?: boolean } = {},
+    options: {
+      remotePair?: boolean
+      updates?: AdminUpdates | null
+      avatars?: { load: (url: string) => Promise<string | null> } | null
+    } = {},
   ) {
     const events: { event: HostAdminEvent; deviceId: string | null }[] = []
     const remote: AdminRemote = {
@@ -544,9 +548,10 @@ describe('host-admin-remote', () => {
       info: async () => ({}) as never,
       restart: vi.fn(),
       sharing: null,
-      updates: null,
+      updates: options.updates ?? null,
       themes: {} as never,
       marketKeys: {} as never,
+      avatars: options.avatars ?? null,
       thumbnail: null,
       png: null,
       remotePair: options.remotePair,
@@ -1039,6 +1044,157 @@ describe('host-admin-remote', () => {
 
     it('keeps en and zh-CN main.json hostAdmin keys synchronized', () => {
       expect(Object.keys(zhMain.hostAdmin).sort()).toEqual(Object.keys(enMain.hostAdmin).sort())
+    })
+
+    it('routes updates.releaseNotesRange, validates params, and falls back to single-version notes', async () => {
+      const settings = await SettingsStore.load(dir)
+      const releaseNotesRange = vi.fn(async () => ({
+        fromVersion: '0.1.56',
+        toVersion: '0.1.59',
+        releases: [
+          {
+            version: '0.1.59',
+            publishedAt: '2026-12-08T20:00:00Z',
+            body: '## 中文\n- **新功能**：跨版本日志',
+            htmlUrl: 'https://github.com/KettuAI/Kettu/releases/tag/v0.1.59',
+          },
+        ],
+      }))
+      const { admin } = createAdmin(
+        settings,
+        {},
+        {
+          updates: {
+            getStatus: () => ({}) as never,
+            check: async () => ({}) as never,
+            download: async () => {},
+            cancel: () => {},
+            restart: () => {},
+            dismiss: () => {},
+            releaseNotesRange,
+          },
+        },
+      )
+
+      const ok = await admin.answer(CALLER_ID, 'updates.releaseNotesRange', {
+        version: 'v0.1.59',
+        fromVersion: 'v0.1.56',
+        limit: 10,
+      })
+      expect('result' in ok).toBe(true)
+      expect(releaseNotesRange).toHaveBeenCalledWith('0.1.59', {
+        fromVersion: '0.1.56',
+        limit: 10,
+      })
+
+      const badFrom = await admin.answer(CALLER_ID, 'updates.releaseNotesRange', {
+        version: '0.1.59',
+        fromVersion: '../bad',
+      })
+      expect(badFrom).toMatchObject({ error: { code: 'invalid_params' } })
+
+      // 仅提供单版 releaseNotes 时，updates.releaseNotesRange 自动回退并标记 partial。
+      const singleNotes = vi.fn(async () => ({
+        version: '0.1.59',
+        publishedAt: null,
+        body: 'single body',
+        htmlUrl: 'https://github.com/KettuAI/Kettu/releases/tag/v0.1.59',
+      }))
+      const fallback = createAdmin(
+        settings,
+        {},
+        {
+          updates: {
+            getStatus: () => ({}) as never,
+            check: async () => ({}) as never,
+            download: async () => {},
+            cancel: () => {},
+            restart: () => {},
+            dismiss: () => {},
+            releaseNotes: singleNotes,
+          },
+        },
+      )
+      const fallbackRes = await fallback.admin.answer(CALLER_ID, 'updates.releaseNotesRange', {
+        version: '0.1.59',
+        fromVersion: '0.1.55',
+      })
+      expect(fallbackRes).toEqual({
+        result: {
+          fromVersion: '0.1.55',
+          toVersion: '0.1.59',
+          releases: [
+            {
+              version: '0.1.59',
+              publishedAt: null,
+              body: 'single body',
+              htmlUrl: 'https://github.com/KettuAI/Kettu/releases/tag/v0.1.59',
+            },
+          ],
+          partial: true,
+        },
+      })
+    })
+
+    it('validates general.scratchRoot on disk via remote settings.update (#4565)', async () => {
+      const settings = await SettingsStore.load(dir)
+      const { admin } = createAdmin(settings, {})
+
+      const plainFile = join(dir, 'not-a-folder')
+      await writeFile(plainFile, 'hello', 'utf8')
+
+      const badFile = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchRoot: plainFile } },
+      })
+      expect(badFile).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(settings.get().general.scratchRoot).toBeNull()
+
+      const badRoot = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchRoot: process.platform === 'win32' ? 'C:\\' : '/' } },
+      })
+      expect(badRoot).toMatchObject({ error: { code: 'invalid_params' } })
+      expect(settings.get().general.scratchRoot).toBeNull()
+
+      const validDir = join(dir, 'remote-scratch')
+      await mkdir(validDir, { recursive: true })
+      const ok = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchRoot: validDir } },
+      })
+      expect('result' in ok).toBe(true)
+      expect((ok as { result: HostSettingsPart }).result.general.scratchRoot).toBe(validDir)
+
+      const reset = await admin.answer(CALLER_ID, 'settings.update', {
+        patch: { general: { scratchRoot: null } },
+      })
+      expect('result' in reset).toBe(true)
+      expect((reset as { result: HostSettingsPart }).result.general.scratchRoot).toBeNull()
+    })
+
+    it('validates and delegates avatars.load through HostAdmin', async () => {
+      const settings = await SettingsStore.load(dir)
+      const load = vi.fn(async (url: string) =>
+        url === 'https://avatars.githubusercontent.com/u/1?v=4'
+          ? 'data:image/png;base64,iVBORw0KGgo='
+          : null,
+      )
+      const { admin } = createAdmin(settings, {}, { avatars: { load } })
+
+      const ok = await admin.answer(CALLER_ID, 'avatars.load', {
+        url: 'https://avatars.githubusercontent.com/u/1?v=4',
+      })
+      expect(ok).toEqual({ result: 'data:image/png;base64,iVBORw0KGgo=' })
+      expect(load).toHaveBeenCalledWith('https://avatars.githubusercontent.com/u/1?v=4')
+
+      for (const bad of [{}, { url: '' }, { url: 42 }, { url: 'a'.repeat(8193) }]) {
+        const res = await admin.answer(CALLER_ID, 'avatars.load', bad)
+        expect(res).toMatchObject({ error: { code: 'invalid_params' } })
+      }
+
+      const withoutAvatars = createAdmin(settings, {}, { avatars: null })
+      const empty = await withoutAvatars.admin.answer(CALLER_ID, 'avatars.load', {
+        url: 'https://avatars.githubusercontent.com/u/1?v=4',
+      })
+      expect(empty).toEqual({ result: null })
     })
   })
 })

@@ -22,12 +22,14 @@ import { artifactKind } from '@renderer/features/artifacts/model'
 import { threadArtifacts, type BoardArtifact } from '@renderer/features/board/board-model'
 import { REQUESTS_ICON } from '@renderer/features/requests/icon'
 import { readsModelRequests } from '@renderer/features/requests/support'
+import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
+import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSessionView } from '@renderer/features/session/use-thread'
 import { hintArtifactHost, sessionHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useEntry } from '@renderer/lib/features'
-import { formatShortcut, isWeb } from '@renderer/lib/platform'
-import { useShortcutKeys } from '@renderer/lib/shortcut-keys'
+import { isWeb } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { artifactStanding, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useDevicesStore } from '@renderer/stores/devices'
 import { useTerminalAllowed } from '@renderer/stores/hosts'
@@ -58,6 +60,7 @@ export type SurfaceRowId =
   | 'files'
   | 'git'
   | 'board'
+  | 'swarm'
   | 'artifacts'
   | 'sideChat'
   | 'requests'
@@ -72,6 +75,7 @@ export const SURFACE_ICON: Record<SurfaceRowId | SingleTab, IconSvgElement> = {
   git: GitBranchIcon,
   gitGraph: GitForkIcon,
   board: DashboardSquare02Icon,
+  swarm: SWARM_ICON,
   artifacts: StackStarIcon,
   sideChat: BubbleChatQuestionIcon,
   requests: REQUESTS_ICON,
@@ -89,6 +93,7 @@ const ROWS: { id: SurfaceRowId; key: string | null; group: 0 | 1 }[] = [
   { id: 'files', key: 'F', group: 1 },
   { id: 'git', key: 'G', group: 1 },
   { id: 'board', key: 'B', group: 1 },
+  { id: 'swarm', key: null, group: 1 },
   { id: 'artifacts', key: 'A', group: 1 },
   { id: 'sideChat', key: null, group: 1 },
   { id: 'requests', key: 'R', group: 1 },
@@ -133,13 +138,16 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
     s.environment ? !s.environment.ios && !s.environment.android : false,
   )
   const computer = !isWeb && !!session?.computer && !!summary && hostOfSession(summary) === null
+  const swarm = useSwarmContext(sessionId)
+  const swarmActive = swarm.snapshot
+    ? swarm.snapshot.members.some((member) => member.state === 'working')
+    : (swarm.badge?.activeCount ?? 0) > 0
   const tabs = useViewStore((s) => s.sideTabs[panel])
   const phone = usePhoneWindow()
   // A sub-agent's page shows its parent's work: it has no board and no side chat of its own.
   const subagent = summary?.origin === 'subagent'
   // Huli: a pane whose feature Settings > Features turned off is not offered.
   const devicesOn = useEntry('pane.devices')
-  const sideChatKeys = useShortcutKeys('sideChat')
   // A Bot work session is read-only: users inspect its existing surfaces without creating new ones.
   const botWork = isBotWorkSession(summary)
   const bot = botOfPanel(panel) !== null || summary?.origin === 'bot_main'
@@ -153,11 +161,14 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
     files: true,
     git: true,
     board: !!sessionId,
+    swarm: swarm.hasSwarm,
     artifacts: true,
     sideChat: !!sessionId,
     requests: !!sessionId && readsModelRequests(summary?.agentId),
     computer,
   }
+  const sideChatShortcut = useFormattedShortcut('sideChat')
+  const swarmShortcut = useFormattedShortcut('toggleSwarm')
   return ROWS.filter(
     (row) =>
       applies[row.id] &&
@@ -173,8 +184,8 @@ export function useSurfaceRows(panel: string, projectPath: string): SurfaceRow[]
     ...row,
     icon: SURFACE_ICON[row.id],
     label: t(`surfaces.list.${row.id}`),
-    shortcut: row.id === 'sideChat' ? formatShortcut(sideChatKeys) : null,
-    live: row.id === 'computer' && computer,
+    shortcut: row.id === 'sideChat' ? sideChatShortcut : row.id === 'swarm' ? swarmShortcut : null,
+    live: (row.id === 'computer' && computer) || (row.id === 'swarm' && swarmActive),
     open: !!tabs?.some((tab) => tab === row.id),
   }))
 }

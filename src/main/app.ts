@@ -40,11 +40,16 @@ import {
   RELAY_URL_ENV,
   relayHostId,
   relayUrlFrom,
+  SYNC_FEATURE,
 } from '@shared/remote/relay'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus, InboxRecentItem } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
-import type { ConfigSyncBackendOption, ConfigSyncOnlinePeer } from '@shared/config-sync'
+import {
+  OWN_RELAY_SYNC_BACKEND_ID,
+  type ConfigSyncBackendOption,
+  type ConfigSyncOnlinePeer,
+} from '@shared/config-sync'
 import type {
   PluginRemoteAnswer,
   PluginRemoteCall,
@@ -56,8 +61,8 @@ import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import { featureOn, featuresOff } from '@shared/features'
 import {
-  appliesCustomProxyToBrowser,
   DEFAULT_INBOX_DIR_NAME,
+  resolveEffectiveBrowserProxy,
   stepZoom,
   type SettingsFile,
   type ZoomStep,
@@ -139,7 +144,6 @@ import { MediaGrants, mediaScheme, serveMedia } from './media'
 import { createLogger } from './log'
 import { SessionMover } from './session-move'
 import { installMenu, syncAlwaysOnTopMenu } from './menu'
-import { setReboundShortcuts } from './artifacts/guards'
 import type { HostEvent, SessionSummary } from '@shared/agent-host'
 import { MiniWindow } from './mini-window'
 import { ScreenCapture } from './screen-capture'
@@ -158,6 +162,7 @@ import { IdleSleepBlocker } from './power-save'
 import {
   BrowserProxySync,
   CustomProxyAuthHandler,
+  detectUnsupportedSocksBrowserProxyAuth,
   detectUnsupportedSocksProxyAuth,
   sessionProxy,
 } from './proxy'
@@ -182,7 +187,8 @@ import { watchPresence } from './presence'
 import { watchClockJump, type ClockJumpWatcher } from './clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from './relay-token'
 import { useOwnRelay } from './own-relay'
-import { checkRelayHere } from '../remote-host/relay-net'
+import { OwnRelayCapabilities, resolveBotWebhookRoute } from './webhook-route'
+import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import { accessKeyEnd, relayChoiceInit } from '@shared/remote/own-relay'
 import { relayReport } from '@shared/remote/status'
 import { readJsonFile } from './json-file'
@@ -191,7 +197,12 @@ import { SshAuditLog, sshAuditFile } from './ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from './ssh-secrets'
 import { SshVault, sshVaultFile } from './ssh-vault'
 import { formatDisplayInboxDir } from '../remote-host/plugin-remote'
-import { ConfigSyncService, DesktopLocalSyncAdapter, PluginSyncStorageBackend } from './sync'
+import {
+  ConfigSyncService,
+  DesktopLocalSyncAdapter,
+  KettuCloudSyncBackend,
+  PluginSyncStorageBackend,
+} from './sync'
 import { installDiscoveredMcp } from './mcp-install'
 import { runPublicMarketCall } from './market-api'
 import { computerModelForRun } from './system-model'
@@ -356,10 +367,9 @@ async function start(): Promise<void> {
   let browserSessionForProxyAuth: Electron.Session | null = null
   const proxyAuth = new CustomProxyAuthHandler({
     getProxy: () => settings.get().proxy,
-    allowWebContents: (wc, proxy) =>
-      appliesCustomProxyToBrowser(proxy) &&
-      browserSessionForProxyAuth !== null &&
-      wc.session === browserSessionForProxyAuth,
+    getBrowserProxy: () => settings.get().browser.proxy,
+    isBrowserWebContents: (wc) =>
+      browserSessionForProxyAuth !== null && wc.session === browserSessionForProxyAuth,
     onWarn: (message) => log.warn(message),
   })
   app.on('login', (event, wc, details, authInfo, callback) => {
@@ -373,7 +383,17 @@ async function start(): Promise<void> {
       `${source} ${socksAuth.endpoint} includes SOCKS credentials, which Chromium/Electron sessions do not support; use an HTTP/HTTPS proxy or a local unauthenticated SOCKS bridge instead.`,
     )
   }
+  const warnIfUnsupportedSocksBrowserProxy = (
+    browserProxy: SettingsFile['browser']['proxy'],
+  ): void => {
+    const socksAuth = detectUnsupportedSocksBrowserProxyAuth(browserProxy)
+    if (!socksAuth) return
+    log.warn(
+      `Browser custom proxy ${socksAuth.endpoint} includes SOCKS credentials, which Chromium/Electron sessions do not support; use an HTTP/HTTPS proxy, follow global / no proxy, or a local unauthenticated SOCKS bridge instead.`,
+    )
+  }
   warnIfUnsupportedSocksProxy(settings.get().proxy)
+  warnIfUnsupportedSocksBrowserProxy(settings.get().browser.proxy)
   // The catalog's own session, so its requests follow the proxy setting and keep no cookies or
   // storage. Only its dialog reads it, so startup does not wait for the proxy.
   const themesSession = session.fromPartition('kettu-themes')
@@ -454,7 +474,7 @@ async function start(): Promise<void> {
   watchTheme()
   configureWindows({ state: windowState, systemLocale })
   setBadgeEnabled(settings.get().notifications.badge)
-  // From launch until quitting, whatever Run in the background says. The updater is made later.
+  // Shown while general.trayIcon is on, whatever Run in the background says. The updater is made later.
   let checkForUpdates = (): void => {}
   // The panel's page reads its settings as it starts, so it opens only once main answers calls.
   let ipcReady = false
@@ -520,11 +540,13 @@ async function start(): Promise<void> {
             return true
           },
           hidePanel: () => trayPanel.hide(),
+          disposePanel: () => trayPanel.dispose(),
         }
       : {}),
   })
   // Huli: an agent's test copy puts no icon beside the owner's (test-window.ts).
-  if (!testInBackground()) tray.start()
+  tray.setAppearance(settings.get().appearance)
+  if (!testInBackground()) tray.setVisible(settings.get().general.trayIcon)
   registerMiniIpc(mini)
   registerCaptureIpc(screenCapture)
 
@@ -537,7 +559,7 @@ async function start(): Promise<void> {
   const browserProxy = new BrowserProxySync(browserSession, {
     onError: (error) => log.warn(`Failed to update built-in browser proxy: ${String(error)}`),
   })
-  void browserProxy.sync(settings.get().proxy)
+  void browserProxy.sync(settings.get().proxy, settings.get().browser.proxy)
   const siteIcons = SiteIcons.open(userDataPath, {
     fetch: async (url, init) => {
       await browserProxy.ready()
@@ -902,7 +924,11 @@ async function start(): Promise<void> {
           ? { kind: 'app' }
           : target.kind === 'new-session'
             ? { kind: 'new-session' }
-            : { kind: 'session', sessionId: target.sessionId },
+            : {
+                kind: 'session',
+                sessionId: target.sessionId,
+                ...(target.entryId !== undefined ? { entryId: target.entryId } : {}),
+              },
       )
     },
     updateStatus: () => updaterMade?.getStatus() ?? null,
@@ -997,8 +1023,48 @@ async function start(): Promise<void> {
   let remoteHostRef: RemoteHost | null = null
   let inboxStatusRef: (() => Promise<HostInboxStatus>) | null = null
   let configSyncRef: ConfigSyncService | null = null
+  const ownRelayCaps = new OwnRelayCapabilities()
+  let ownRelayKeyRef: () => string | null = () => null
+  // Huli: a Bot's webhooks come in through the owner's own relay alone; Kettu's official
+  // connectors (`webhook-route.ts`) are never chosen, as Kite Cloud serves none.
+  const kiteWebhookRoute = (
+    file: SettingsFile,
+    key: string | null,
+    features: readonly string[] | null,
+  ) =>
+    resolveBotWebhookRoute({
+      cloudEnabled: false,
+      signedIn: false,
+      officialRelayEnabled: false,
+      officialAccessToken: null,
+      ownRelayEnabled: file.remote.ownRelayEnabled,
+      ownRelay: file.remote.ownRelay,
+      ownRelayKey: key,
+      ownRelayFeatures: features,
+    })
+  const buildHostSettings = (file: SettingsFile = settings.get()) => {
+    const own = file.remote.ownRelay
+    const resolved = kiteWebhookRoute(
+      file,
+      ownRelayKeyRef(),
+      own ? ownRelayCaps.peek(own.url, own.pin) : null,
+    )
+    return {
+      ...hostSettings(file, systemLocale),
+      webhookRoute: resolved.info,
+    }
+  }
+  const refreshOwnRelayCapabilities = (): void => {
+    const file = settings.get()
+    const own = file.remote.ownRelay
+    if (!file.remote.ownRelayEnabled || !own) return
+    void ownRelayCaps.ensure(own.url, own.pin).then(() => {
+      agentHost.pushSettings(buildHostSettings())
+      void configSyncRef?.onAccountChanged()
+    })
+  }
   const agentHost = new AgentHost({
-    settings: () => hostSettings(settings.get(), systemLocale),
+    settings: () => buildHostSettings(),
     // The menu bar panel's port takes only the events it draws, never sessions or requests.
     portEvents: (webContents) => (trayPanel?.owns(webContents) ? TRAY_HOST_EVENTS : undefined),
     colorMode,
@@ -1018,7 +1084,7 @@ async function start(): Promise<void> {
         log.warn(`Could not save a webhook's secret: ${(error as Error).message}`)
       }),
     openBrowser: (url) => shell.openExternal(url),
-    installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries),
+    installMcp: (entries) => installDiscoveredMcp(settings, marketKeys, entries, log),
     mcpBackupKey: () =>
       marketKeys.ensureBackupKey().then(
         () => null,
@@ -1223,6 +1289,10 @@ async function start(): Promise<void> {
       }
       return renderArtifactFrame?.(target.artifactId, target.version, target.frame) ?? null
     },
+    reopenForFileAccess: () => {
+      if (!quit) throw new Error('Restart controller is not ready')
+      return quit.restart(() => ({}), undefined, true)
+    },
     marketAccount: () => marketAccount(),
     accountId: () => activeAccountId(),
     // Huli: Kettu's public Marketplace, read with no account; Kite Cloud's token never goes there.
@@ -1298,6 +1368,8 @@ async function start(): Promise<void> {
     },
     // Huli: no `deviceName`, so the account never syncs this computer's name: Kite Cloud serves no
     // PATCH /api/v1/me/clients/current (Kettu's `syncClientName`).
+    proxyWarning: () =>
+      detectUnsupportedSocksProxyAuth(settings.get().proxy) ? 'socks-proxy-auth' : null,
     locale: currentLocale,
     openBrowser: (url) => shell.openExternal(url),
     bringToFront: () => {
@@ -1306,10 +1378,12 @@ async function start(): Promise<void> {
       if (process.platform === 'darwin') app.focus({ steal: true })
     },
     avatar: (url) => accountAvatars.load(url),
+    resetAvatarRetry: () => accountAvatars.resetRetryState(),
     failureText: () => t('account.browserFailed'),
     cloud: cloudOn,
     changed: (status) => {
       agentHost.pushAccount(activeAccountId())
+      agentHost.pushSettings(buildHostSettings())
       artifactsAccountChanged?.()
       broadcast('account:changed', status)
       sharingKettuChanged?.()
@@ -1338,6 +1412,8 @@ async function start(): Promise<void> {
     log.error('The own relay access key cannot be read', error)
     return null
   })
+  ownRelayKeyRef = () => ownRelayKey
+  refreshOwnRelayCapabilities()
   const mainRelay = new RelayFeatures(() => readRelayFeatures(relayUrl))
   const relayToken = new RelayToken({
     current: (refused) => account.currentToken(refused),
@@ -1371,6 +1447,7 @@ async function start(): Promise<void> {
   }
   const remoteStatus = (): RemoteStatus => {
     const status = remoteHost.status
+    const accountStatus = account.status()
     return {
       state: remoteHost.state,
       hostName: hostName(),
@@ -1386,6 +1463,8 @@ async function start(): Promise<void> {
         signedIn: signedIn(),
         relays: status?.relays ?? [],
         ...(status?.availableRelays ? { available: status.availableRelays } : {}),
+        authProblem:
+          accountStatus.state === 'signed-in' ? (accountStatus.refreshProblem ?? null) : null,
         own: settings.get().remote.ownRelay,
         ownStatus: status?.ownRelay ?? null,
         keyEnd: accessKeyEnd(ownRelayKey),
@@ -1575,8 +1654,21 @@ async function start(): Promise<void> {
       call,
       hosts: remoteHost.hosts ?? [],
       openHostIds: new Set(hostSessions.openHosts()),
-      // Huli: Kite Cloud's token goes to no Bot or plugin; Kettu's connectors would take it.
-      getAccountContext: async () => ({ hostId: hostName() || hostname(), accessToken: null }),
+      // Huli: Kite Cloud's token goes to no Bot or plugin; Kettu's connectors would take it. A
+      // webhook route is only ever the owner's own relay (`kiteWebhookRoute`).
+      getAccountContext: async () => {
+        const file = settings.get()
+        const own = file.remote.ownRelay
+        const ownFeatures =
+          file.remote.ownRelayEnabled && own ? await ownRelayCaps.ensure(own.url, own.pin) : null
+        const resolved = kiteWebhookRoute(file, ownRelayKey, ownFeatures)
+        return {
+          hostId: hostName() || hostname(),
+          accessToken: null,
+          webhookRoute: resolved.route,
+          webhookUnavailable: resolved.info.unavailable ?? null,
+        }
+      },
       callHost: (hostId, method, payload) => hostSessions.call(hostId, method, payload),
     })
   }
@@ -1682,8 +1774,13 @@ async function start(): Promise<void> {
           remoteHost.relayChanged()
           remoteHost.directChanged()
           remoteChanged()
+          agentHost.pushSettings(buildHostSettings())
         },
-        check: checkRelayHere,
+        check: async (opts) => {
+          const checked = await checkRelayHere(opts)
+          if (checked.ok) ownRelayCaps.seed(checked.url, checked.pin, checked.features)
+          return checked
+        },
       }),
     discoverable: () => settings.get().remote.discoverable,
     account: () => {
@@ -1719,10 +1816,12 @@ async function start(): Promise<void> {
     terminal: () => true,
     featuresOff: () => featuresOff(settings.get().features),
     allowUserForwards: () => settings.get().remote.allowUserForwards,
+    allowLanForwards: () => settings.get().remote.allowLanForwards,
     inbox: () => settings.get().remote.inbox,
     blockedForwardPorts: () =>
       [localServicePort, externalServicePort].filter((port): port is number => port !== null),
     userForwardsChanged: () => broadcastUserForwardsChanged(),
+    fileTransferEvent: (item) => broadcast('remote:transfer-event', item),
     inboxReceived: (item) => {
       recentInboxItems = [
         item,
@@ -1761,12 +1860,15 @@ async function start(): Promise<void> {
     activeTunnels: remoteHost.activeUserForwards,
   })
   const broadcastUserForwardsChanged = (): void => {
-    broadcast('remote:user-forwards-changed', userForwardsStatus())
+    const status = userForwardsStatus()
+    broadcast('remote:user-forwards-changed', status)
+    hostAdmin?.forwardsChanged(status)
   }
   const disconnectAllUserForwards = (): UserForwardsStatus => {
     remoteHost.dropUserForwards()
     const status = userForwardsStatus()
     broadcast('remote:user-forwards-changed', status)
+    hostAdmin?.forwardsChanged(status)
     return status
   }
   const inboxStatus = async (): Promise<HostInboxStatus> => {
@@ -1789,6 +1891,7 @@ async function start(): Promise<void> {
   const broadcastInboxChanged = async (): Promise<void> => {
     const status = await inboxStatus()
     broadcast('remote:inbox-changed', status)
+    hostAdmin?.inboxChanged(status)
   }
   const chooseInboxDir = async (window: BrowserWindow | null): Promise<HostInboxStatus | null> => {
     const current = settings.get().remote.inbox.dir?.trim() || defaultInboxDir
@@ -1815,7 +1918,21 @@ async function start(): Promise<void> {
   const resolvedAccountDeviceId = (await accountDeviceId()) ?? hostname()
   const configSyncLog = createLogger('config-sync')
   // Huli: Kettu Cloud's sync service is the official backend, which Kite Cloud does not serve, so
-  // it is left out and no account token goes to it; a plugin's storage backend still syncs.
+  // it is left out and no account token goes to it; a plugin's storage backend still syncs, and so
+  // does the owner's own relay when it says `sync` (its own access key, pinned, never Kite Cloud's).
+  const ownRelaySyncConfig = () => {
+    const { ownRelayEnabled, ownRelay } = settings.get().remote
+    if (!ownRelayEnabled || !ownRelay?.url || !ownRelayKey) return null
+    const features = ownRelayCaps.peek(ownRelay.url, ownRelay.pin)
+    if (!features || !features.includes(SYNC_FEATURE)) return null
+    return {
+      url: ownRelay.url,
+      pin: ownRelay.pin,
+      supportsSync: true,
+      getAccessKey: async () => ownRelayKey,
+      fetch: createPinnedRelayFetch(ownRelay.pin),
+    }
+  }
   const configSync = new ConfigSyncService({
     userDataPath,
     getDeviceId: () => resolvedAccountDeviceId,
@@ -1831,12 +1948,26 @@ async function start(): Promise<void> {
       settings,
       themes,
       sshVault,
+      marketKeys,
+      sshSecrets,
+      ownRelayKey: {
+        read: async () => ownRelayKey,
+        write: async (key) => {
+          if (key) {
+            await saveAccessKey(userDataPath, identityCipher, key)
+            ownRelayKey = key
+          } else {
+            ownRelayKey = null
+          }
+        },
+      },
       agentHost: {
         readSnapshot: () => agentHost.readConfigSyncSnapshot(),
         applyChanges: (request) => agentHost.applyConfigSyncChanges(request),
       },
       log: configSyncLog,
     }),
+    getOwnRelaySyncConfig: ownRelaySyncConfig,
     listPluginBackends: (): ConfigSyncBackendOption[] =>
       agentHost.listPluginSyncBackends().map((backend) => ({
         id: backend.id,
@@ -1847,6 +1978,19 @@ async function start(): Promise<void> {
         requiresPro: false,
       })),
     createBackend: (backendId) => {
+      if (backendId === OWN_RELAY_SYNC_BACKEND_ID) {
+        const own = ownRelaySyncConfig()
+        if (!own) {
+          throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
+        }
+        return new KettuCloudSyncBackend({
+          id: OWN_RELAY_SYNC_BACKEND_ID,
+          syncBaseUrl: `${own.url.replace(/\/+$/, '')}/v1/sync`,
+          getAccessToken: own.getAccessKey,
+          deviceId: resolvedAccountDeviceId,
+          fetch: own.fetch,
+        })
+      }
       if (parsePluginSyncBackendId(backendId)) {
         return new PluginSyncStorageBackend({
           backendId,
@@ -1870,7 +2014,10 @@ async function start(): Promise<void> {
     log: configSyncLog,
   })
   configSyncRef = configSync
-  configSync.onChange((state) => broadcast('config-sync:changed', state))
+  configSync.onChange((state) => {
+    broadcast('config-sync:changed', state)
+    hostAdmin?.syncChanged(state)
+  })
   void configSync.start().catch((error: unknown) => {
     configSyncLog.warn(`配置云同步初始化失败: ${String(error)}`)
   })
@@ -1896,6 +2043,7 @@ async function start(): Promise<void> {
         : remoteArtifacts.runtime(hostId, id, message, answer)
     },
     viewersDir: join(__dirname, '../viewers'),
+    shortcuts: () => settings.get().shortcuts.overrides,
     exportVersion: (ref, version, format, sheet, results) => {
       const { hostId, id } = artifactOn(ref)
       return hostId === null
@@ -2167,10 +2315,14 @@ async function start(): Promise<void> {
       artifactRecords: [...ARTIFACT_RECORDS],
       recycleBin: true,
       sshVault: true,
+      avatars: true,
+      remoteDataControl: true,
+      configSync: true,
     }),
     restart: (which) => (which === 'agent' ? agentHost.restart() : terminalHost.restart()),
     sharing,
     updates: updater,
+    runningWork: () => quitFlow.runningWork(),
     computerStatus: computerUseStatus,
     diagnostics: {
       status: diagnosticsStatus,
@@ -2192,6 +2344,16 @@ async function start(): Promise<void> {
     marketKeys,
     sshVault,
     sshAudit,
+    avatars,
+    forwards: {
+      status: userForwardsStatus,
+      disconnectAll: disconnectAllUserForwards,
+      listPorts: () => remoteHost.listListeningPorts(),
+    },
+    inbox: {
+      status: inboxStatus,
+    },
+    sync: configSync,
     thumbnail: (id, version, layout) => artifacts.thumbnail(ownArtifact(id), version, layout),
     partThumbnail: (id, version, part) => artifacts.partThumbnail(ownArtifact(id), version, part),
     png: (id, version, page, size) => artifacts.png(ownArtifact(id), version, page, size),
@@ -2217,7 +2379,7 @@ async function start(): Promise<void> {
       settings.update({ appearance: { alwaysOnTop: !settings.get().appearance.alwaysOnTop } })
     },
     reportProblem: () => sendCommand({ kind: 'report-problem' }),
-    shortcuts: () => settings.get().keyboard.shortcuts,
+    shortcuts: () => settings.get().shortcuts.overrides,
   }
   const applyDiagnostics = (until: number | null): void =>
     applyVerbose(
@@ -2233,12 +2395,8 @@ async function start(): Promise<void> {
     if (changed.has('diagnostics')) applyDiagnostics(next.diagnostics.verboseUntil)
     hostAdmin?.settingsChanged(next)
     const localeChanged = localeOf(next) !== currentLocale()
-    // Huli: the menu bar carries the shortcuts as the user bound them, and pages pass them on.
-    if (changed.has('keyboard')) {
-      setReboundShortcuts(next.keyboard.shortcuts, process.platform)
-      screenCapture.setHotkey(next.keyboard.screenshot)
-      if (!localeChanged) installMenu(menuDeps)
-    }
+    // Huli: the global screenshot hotkey follows Settings › Keyboard shortcuts.
+    if (changed.has('keyboard')) screenCapture.setHotkey(next.keyboard.screenshot)
     if (localeChanged) {
       setLocale(localeOf(next))
       installMenu(menuDeps)
@@ -2246,6 +2404,9 @@ async function start(): Promise<void> {
       remoteHost.localeChanged()
       terminalHost.localeChanged()
       deviceHost.localeChanged()
+    } else if (changed.has('shortcuts')) {
+      // 快捷键覆写变更时立即重建 macOS 原生菜单以同步加速器展示。
+      installMenu(menuDeps)
     }
     if (
       !syncingIslandSetting &&
@@ -2261,10 +2422,16 @@ async function start(): Promise<void> {
     }
     island.settingsChanged()
     // The agent host reads `general.sessionTitles`, `general.lightModel`,
-    // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints` and
-    // `general.thinkingTranslationModel`, which `reachesHost` cannot single out.
-    if (reachesHost(changed) || localeChanged || changed.has('general')) {
-      agentHost.pushSettings(hostSettings(next, systemLocale))
+    // `general.localizeUpstreamTitles`, `general.sessionTitleConstraints`,
+    // `general.thinkingTranslationModel` and `general.scratchRoot`, which `reachesHost` cannot single out.
+    if (
+      reachesHost(changed) ||
+      localeChanged ||
+      changed.has('general') ||
+      changed.has('remote') ||
+      changed.has('cloud')
+    ) {
+      agentHost.pushSettings(buildHostSettings(next))
     }
     if (changed.has('marketplace')) marketKeys.prune()
     // Huli: what main runs for a feature Settings > Features turned off stops at once.
@@ -2276,6 +2443,7 @@ async function start(): Promise<void> {
       remoteHost.featuresChanged()
     }
     if (changed.has('remote')) {
+      refreshOwnRelayCapabilities()
       remoteHost.directChanged()
       remoteHost.terminalChanged()
       remoteHost.relayChanged()
@@ -2315,6 +2483,7 @@ async function start(): Promise<void> {
     }
     if (changed.has('appearance')) {
       applyAppIcon(next.appearance.appIcon)
+      tray.setAppearance(next.appearance)
       applyTheme(next.appearance.theme)
       applyZoom(next.appearance.zoom)
       applyAlwaysOnTop(next.appearance.alwaysOnTop)
@@ -2325,6 +2494,7 @@ async function start(): Promise<void> {
     if (changed.has('general')) {
       syncLoginItem(next.general.openAtLogin)
       idleSleepBlocker.setKeepAwake(next.general.keepAwake)
+      if (!testInBackground()) tray.setVisible(next.general.trayIcon)
     }
     if (changed.has('proxy')) {
       terminalHost.pushProxy(next.proxy)
@@ -2339,12 +2509,24 @@ async function start(): Promise<void> {
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
       accountProxy = applySessionProxy(accountSession)
       kettuMarketProxy = applySessionProxy(kettuMarketSession)
-      // 代理切换后清空旧 miss 缓存并中止挂起请求，立即重试此前失败的账号头像。
+      // 代理切换后清空旧失败/miss 缓存并中止挂起请求，待新代理生效后立即重试账号头像、登录态刷新与中继凭证。
       avatars.resetRetryState()
       accountAvatars.resetRetryState()
-      account.retryAvatar()
-      void browserProxy.sync(next.proxy)
-      if (appliesCustomProxyToBrowser(next.proxy)) {
+      void accountProxy.then(() => {
+        account.onProxyChanged()
+        relayToken.resume()
+      })
+      void browserProxy.sync(next.proxy, next.browser.proxy)
+      const effectiveBrowser = resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy)
+      if (effectiveBrowser.kind === 'custom' && effectiveBrowser.source === 'global') {
+        void browserSession.clearAuthCache().catch(() => {})
+      }
+    }
+    if (changed.has('browser')) {
+      proxyAuth.reset()
+      warnIfUnsupportedSocksBrowserProxy(next.browser.proxy)
+      void browserProxy.sync(next.proxy, next.browser.proxy)
+      if (resolveEffectiveBrowserProxy(next.proxy, next.browser.proxy).kind === 'custom') {
         void browserSession.clearAuthCache().catch(() => {})
       }
     }
@@ -2397,6 +2579,12 @@ async function start(): Promise<void> {
     reports,
     island,
     nativePlugins,
+    onRetryRelay: () => {
+      avatars.resetRetryState()
+      accountAvatars.resetRetryState()
+      account.onProxyChanged()
+      relayToken.resume()
+    },
     onPageVisibility: (windowId, hidden) => {
       pageHiddenByWindow.set(windowId, hidden)
       syncAllWindowPaces()
@@ -2423,7 +2611,6 @@ async function start(): Promise<void> {
   )
   if (trayPanel && trayHostAgents) registerTrayIpc(trayPanel, trayHostAgents)
   ipcReady = true
-  setReboundShortcuts(settings.get().keyboard.shortcuts, process.platform)
   screenCapture.setHotkey(settings.get().keyboard.screenshot)
   installMenu(menuDeps)
 
@@ -2612,6 +2799,9 @@ async function start(): Promise<void> {
   const resumeConnections = (): void => {
     idleSleepBlocker.setOnBattery(readOnBattery())
     agentHost.power('resume')
+    avatars.resetRetryState()
+    accountAvatars.resetRetryState()
+    account.retryAvatar()
     relayToken.resume()
     remoteHost.resume()
     island.timeChanged()

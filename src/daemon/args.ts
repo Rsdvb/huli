@@ -1,6 +1,11 @@
 // The `kettu` command line: one command, `--help` and `--version`, anything else a usage error.
 
 import { parseArgs } from 'node:util'
+import {
+  CONFIG_SYNC_CORE_DOMAINS,
+  CONFIG_SYNC_OPTIONAL_KEYS,
+  type ConfigSyncDomainKey,
+} from '@shared/config-sync'
 import type { LogLevel } from '@shared/log/process-log'
 import {
   EXTERNAL_MCP_PORT_MAX,
@@ -26,8 +31,8 @@ export type Command =
   | { kind: 'version' }
   /** `debug`: this run opens the daemon's and its hosts' inspectors on 127.0.0.1. */
   | { kind: 'run'; debug: boolean }
-  /** Restarts the service; `debug` makes the next run a debug run. */
-  | { kind: 'restart'; debug: boolean }
+  /** Restarts the service; `debug` makes the next run a debug run, `force` skips busy-work confirmation. */
+  | { kind: 'restart'; debug: boolean; force: boolean }
   | { kind: 'status' }
   | { kind: 'devices' }
   | { kind: 'devices-remove'; id: string }
@@ -61,7 +66,8 @@ export type Command =
   | { kind: 'relay-set'; official?: boolean; own?: boolean }
   | { kind: 'service-install' }
   | { kind: 'service-uninstall' }
-  | { kind: 'update' }
+  /** Updates to the latest release; `force` skips active-terminal/background-process confirmation. */
+  | { kind: 'update'; force: boolean }
   /**
    * Signs in with a device code confirmed in a browser; with `username` and `passwordFile`
    * (`-` for standard input), Huli: confirms it itself with the account's password. `noQr`: omit
@@ -110,6 +116,18 @@ export type Command =
   | { kind: 'mcp-set'; patch: Partial<ExternalMcpSettings> }
   /** `mcp rotate-token`: 轮换本地 HTTP 端点的独立 Bearer Token。 */
   | { kind: 'mcp-rotate-token' }
+  /** `sync` 子命令族：管理本 daemon 的 E2EE 配置云同步。 */
+  | { kind: 'sync-status' }
+  | { kind: 'sync-init' }
+  | { kind: 'sync-restore'; recoveryCode: string }
+  | { kind: 'sync-handoff'; targetHostId: string | null }
+  | { kind: 'sync-now' }
+  | { kind: 'sync-set-enabled'; enabled: boolean }
+  | { kind: 'sync-set-domain'; domain: ConfigSyncDomainKey; enabled: boolean }
+  | { kind: 'sync-set-backend'; backendId: string }
+  | { kind: 'sync-set-auto-trust'; enabled: boolean }
+  | { kind: 'sync-set-gate'; enabled: boolean }
+  | { kind: 'sync-reset'; yes: boolean }
   /** What was wrong with the command line, in a short sentence. */
   | { kind: 'usage'; message: string }
 
@@ -119,7 +137,8 @@ Runs Kettu's hosts on this computer, for Kettu's clients to connect to.
 
 Commands:
   run                          Run the daemon in the foreground
-  restart                      Restart the service, which kettu service install set up
+  restart [--force|-y]         Restart the service, confirming if built-in terminals or cgroup
+                               background processes (nohup/setsid on Linux) are active
   status                       Say whether the daemon is running, with its details
   devices                      List the devices paired with this computer
   devices remove <id>          Remove a paired device and close its sessions
@@ -149,7 +168,7 @@ Commands:
   relay off                    Turn off both the Kettu relay and your own relay
   service install              Run the daemon as a service that starts with the computer
   service uninstall            Stop the service and remove it
-  update                       Update to the latest release, and the service with it
+  update [--force|-y]          Update to the latest release, and restart the service with it
   login [--no-qr]              Sign in to a Kettu account, confirmed in a browser on any device
   logout                       Sign out of the Kettu account
   report                       Save a problem report: the logs and settings, in a zip, and
@@ -170,13 +189,28 @@ Commands:
   demo reset                   Put the review demo back as it starts (daemon stopped)
   demo register --username <n> Make the review demo's account; reads the invite, then the
                                password, from standard input
+  sync [status]                Show E2EE cloud sync status, backend, quota and domains
+  sync init                    Create a new 256-bit E2EE master key and run initial sync
+  sync restore <code>          Restore an existing E2EE master key from a recovery code
+  sync handoff [<host-id>]     Pull the E2EE master key from an online paired computer
+  sync now                     Run a bidirectional E2EE sync immediately
+  sync on|off                  Enable or pause E2EE cloud sync
+  sync domain <name> on|off    Enable or disable a specific sync domain
+  sync backend <id>            Switch sync backend (own-relay or plugin id)
+  sync auto-trust on|off       Auto-approve paired device key handoff over Noise
+  sync gate on|off             Require explicit approval for synced executable assets
+  sync reset --yes             Reset the encrypted remote sync vault and increment generation
 
 Options:
   --debug                      With run or restart: open the daemon's and its hosts' Node.js
                                inspectors on 127.0.0.1 for that run only. They have no password,
                                so any program on this computer can run code in the daemon
   -y, --yes                    kettu pair: approve the device for this one-time code without asking;
-                               kettu direct port: change the port without asking
+                               kettu direct port: change the port without asking;
+                               kettu restart / update: skip active terminal and background process confirmation;
+                               kettu sync reset: confirm wiping the remote encrypted sync vault
+  --force                      kettu restart / update: restart without prompting even when built-in
+                               terminals or Linux kettu.service cgroup background processes run
   --link                       kettu pair: omit the terminal QR code (print short code and link only)
   --no-qr                      kettu pair / kettu login: omit the terminal QR code
   -w, --watch                  kettu requests: stay open and approve incoming requests interactively
@@ -217,13 +251,16 @@ Environment:
 Write an IPv6 address in brackets, as [fd00::1]:4567.
 kettu status and the devices, hosts, requests, pair, direct, terminal, relay and verbose commands exit
 with 3 when the daemon is not running. kettu direct exits with 1 when direct connections cannot
-listen. kettu report without a running daemon saves the logs and settings alone.
+listen. kettu report without a running daemon saves the logs and settings alone. On Linux,
+kettu.service keeps KillMode=mixed to prevent orphan leaks, so restarting terminates active built-in
+terminals and any background processes left in its cgroup (including nohup/setsid jobs).
 `
 
 const OPTIONS = {
   help: { type: 'boolean', short: 'h' },
   version: { type: 'boolean' },
   yes: { type: 'boolean', short: 'y' },
+  force: { type: 'boolean' },
   link: { type: 'boolean' },
   'no-qr': { type: 'boolean' },
   watch: { type: 'boolean', short: 'w' },
@@ -256,7 +293,6 @@ const OPTION_COMMAND: Partial<Record<OptionName, Command['kind'] | Command['kind
   'password-file': 'login',
   png: ['demo-code', 'demo-rotate'],
   forget: 'demo-rotate',
-  yes: ['pair', 'direct-port'],
   link: 'pair',
   watch: 'requests',
   reverse: 'hosts-pair',
@@ -319,6 +355,8 @@ export function parseCommand(argv: readonly string[]): Command {
 
   const yesOption = given.get('yes')
   const yes = yesOption !== undefined
+  const forceOption = given.get('force')
+  const force = forceOption !== undefined
   const command = parseWords(words, yes)
   if (command.kind === 'usage') return command
   for (const [name, { raw }] of given) {
@@ -328,15 +366,30 @@ export function parseCommand(argv: readonly string[]): Command {
       return { kind: 'usage', message: `${quote(raw)} is only for ${names}` }
     }
   }
-  if (yes && command.kind !== 'pair' && command.kind !== 'direct-port') {
+  if (
+    yes &&
+    command.kind !== 'pair' &&
+    command.kind !== 'direct-port' &&
+    command.kind !== 'restart' &&
+    command.kind !== 'update' &&
+    command.kind !== 'sync-reset'
+  ) {
     return {
       kind: 'usage',
-      message: `${quote(yesOption.raw)} is only for kettu pair and kettu direct port`,
+      message: `${quote(yesOption.raw)} is only for kettu pair, kettu direct port, kettu restart, kettu update and kettu sync reset`,
+    }
+  }
+  if (force && command.kind !== 'restart' && command.kind !== 'update') {
+    return {
+      kind: 'usage',
+      message: `${quote(forceOption.raw)} is only for kettu restart and kettu update`,
     }
   }
   const debug = given.has('debug')
-  if (command.kind === 'run' || command.kind === 'restart') return { ...command, debug }
+  if (command.kind === 'run') return { ...command, debug }
+  if (command.kind === 'restart') return { ...command, debug, force: force || yes }
   if (debug) return { kind: 'usage', message: "'--debug' is only for kettu run and kettu restart" }
+  if (command.kind === 'update') return { ...command, force: force || yes }
   const noQr = given.has('no-qr')
   if (command.kind === 'pair') return { ...command, noQr: noQr || given.has('link'), yes }
   if (noQr && command.kind !== 'login') {
@@ -477,11 +530,11 @@ function parseWords(words: string[], yes: boolean): Command {
     case 'run':
       return extra(0) ?? { kind: 'run', debug: false }
     case 'restart':
-      return extra(0) ?? { kind: 'restart', debug: false }
+      return extra(0) ?? { kind: 'restart', debug: false, force: false }
     case 'status':
       return extra(0) ?? { kind: 'status' }
     case 'update':
-      return extra(0) ?? { kind: 'update' }
+      return extra(0) ?? { kind: 'update', force: false }
     case 'login':
       return extra(0) ?? { kind: 'login', username: null, passwordFile: null, noQr: false }
     // Huli: the review demo computer's own commands; their options are read once known.
@@ -590,6 +643,8 @@ function parseWords(words: string[], yes: boolean): Command {
       return { kind: 'usage', message: `Unknown service command ${quote(rest[0])}` }
     case 'mcp':
       return parseMcp(rest)
+    case 'sync':
+      return parseSync(rest, yes)
     default:
       return { kind: 'usage', message: `Unknown command ${quote(name)}` }
   }
@@ -643,6 +698,90 @@ function parseMcp(rest: string[]): Command {
     return { kind: 'mcp-set', patch: { port } }
   }
   return { kind: 'usage', message: `Unknown mcp command ${quote(action)}` }
+}
+
+const ALL_SYNC_DOMAINS: readonly ConfigSyncDomainKey[] = [
+  ...CONFIG_SYNC_CORE_DOMAINS,
+  ...CONFIG_SYNC_OPTIONAL_KEYS,
+]
+
+function parseSync(rest: string[], yes: boolean): Command {
+  const [action, arg1, arg2, extra] = rest
+  if (action === undefined || action === 'status') {
+    return arg1 !== undefined
+      ? { kind: 'usage', message: `Unexpected argument ${quote(arg1)}` }
+      : { kind: 'sync-status' }
+  }
+  if (action === 'init') {
+    return arg1 !== undefined
+      ? { kind: 'usage', message: `Unexpected argument ${quote(arg1)}` }
+      : { kind: 'sync-init' }
+  }
+  if (action === 'now') {
+    return arg1 !== undefined
+      ? { kind: 'usage', message: `Unexpected argument ${quote(arg1)}` }
+      : { kind: 'sync-now' }
+  }
+  if (action === 'on' || action === 'off') {
+    return arg1 !== undefined
+      ? { kind: 'usage', message: `Unexpected argument ${quote(arg1)}` }
+      : { kind: 'sync-set-enabled', enabled: action === 'on' }
+  }
+  if (action === 'restore') {
+    if (arg1 === undefined)
+      return { kind: 'usage', message: 'Provide the recovery code to restore' }
+    if (arg2 !== undefined) return { kind: 'usage', message: `Unexpected argument ${quote(arg2)}` }
+    return { kind: 'sync-restore', recoveryCode: arg1 }
+  }
+  if (action === 'handoff') {
+    if (arg2 !== undefined) return { kind: 'usage', message: `Unexpected argument ${quote(arg2)}` }
+    return { kind: 'sync-handoff', targetHostId: arg1 ?? null }
+  }
+  if (action === 'backend') {
+    if (arg1 === undefined) {
+      return { kind: 'usage', message: 'Name a backend id (kettu-cloud, own-relay, or plugin id)' }
+    }
+    if (arg2 !== undefined) return { kind: 'usage', message: `Unexpected argument ${quote(arg2)}` }
+    return { kind: 'sync-set-backend', backendId: arg1 }
+  }
+  if (action === 'domain') {
+    if (arg1 === undefined) {
+      return {
+        kind: 'usage',
+        message: `Name a sync domain (${ALL_SYNC_DOMAINS.join(', ')}) and on or off`,
+      }
+    }
+    if (!ALL_SYNC_DOMAINS.includes(arg1 as ConfigSyncDomainKey)) {
+      return {
+        kind: 'usage',
+        message: `Unknown sync domain ${quote(arg1)}; choose one of ${ALL_SYNC_DOMAINS.join(', ')}`,
+      }
+    }
+    if (arg2 !== 'on' && arg2 !== 'off') {
+      return { kind: 'usage', message: 'Name on or off after the sync domain' }
+    }
+    if (extra !== undefined)
+      return { kind: 'usage', message: `Unexpected argument ${quote(extra)}` }
+    return {
+      kind: 'sync-set-domain',
+      domain: arg1 as ConfigSyncDomainKey,
+      enabled: arg2 === 'on',
+    }
+  }
+  if (action === 'auto-trust' || action === 'gate') {
+    if (arg1 !== 'on' && arg1 !== 'off') {
+      return { kind: 'usage', message: 'Name on or off' }
+    }
+    if (arg2 !== undefined) return { kind: 'usage', message: `Unexpected argument ${quote(arg2)}` }
+    return action === 'auto-trust'
+      ? { kind: 'sync-set-auto-trust', enabled: arg1 === 'on' }
+      : { kind: 'sync-set-gate', enabled: arg1 === 'on' }
+  }
+  if (action === 'reset') {
+    if (arg1 !== undefined) return { kind: 'usage', message: `Unexpected argument ${quote(arg1)}` }
+    return { kind: 'sync-reset', yes }
+  }
+  return { kind: 'usage', message: `Unknown sync command ${quote(action)}` }
 }
 
 function parseDirect(rest: string[], yes: boolean): Command {

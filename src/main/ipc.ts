@@ -1,4 +1,4 @@
-import { readFile, stat } from 'node:fs/promises'
+import { randomUUID } from 'node:crypto'
 import { homedir } from 'node:os'
 import { isMiniSessionId } from '@shared/mini-window'
 import type { MiniWindow } from './mini-window'
@@ -81,7 +81,7 @@ import type {
   ReportPrepareResult,
   UnsavedFile,
 } from '@shared/ipc'
-import type { ReleaseNotesRequestOptions } from '@shared/updates'
+import type { ReleaseNotesRangeRequestOptions, ReleaseNotesRequestOptions } from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
@@ -116,6 +116,7 @@ import { parseActionBatch } from './action-records'
 import { clearVerboseRecords, dismissUnexpectedExit, unexpectedExitNotice } from './app-log'
 import { grantedPath, type MediaGrants } from './media'
 import { copyImage, onHostText, revealMedia, saveMediaAs } from './media-actions'
+import { requestQuitByShortcut } from './menu'
 import type { IslandBridge } from './island/bridge'
 import { registerNativePluginIpc, type NativePluginIpcHost } from './native-plugins/ipc'
 import { registerConfigSyncIpc, type ConfigSyncIpcHost } from './sync/ipc'
@@ -124,6 +125,7 @@ import { openLocalFile } from './open-file'
 import type { QuitFlow } from './quit'
 import type { HostMedia } from './host-media'
 import type { HostSessions } from './host-sessions'
+import { assertSafeScratchRootOnDisk } from './settings-schema'
 import type { HostPairingListener, RemoteHost } from './remote-host'
 import type { RemoteOffers } from './remote-offer'
 import { isRendererUrl, rendererPage } from './renderer'
@@ -146,6 +148,7 @@ import type {
 } from '@shared/ssh-vault'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
+import { fullDiskAccessStatus, openFullDiskAccessSettings, startKettuAppDrag } from './file-access'
 import { framesSettled, isRevoked } from './subframes'
 import { systemNameForRun } from './system-name'
 import type { TerminalHost } from './terminal-host'
@@ -159,7 +162,14 @@ import type { ThemeStore } from './themes'
 import type { HuliAccountDevices } from './huli-account'
 import { guestIdArg, lanGuestName, type ComputerGuests } from './computer-guests'
 import type { Updater } from './updater'
-import { isComputerOverlay, isDevToolsContents, isOverlay, isPanel, ownPageOf } from './window'
+import {
+  isComputerOverlay,
+  isDevToolsContents,
+  isOverlay,
+  isPanel,
+  ownPageOf,
+  syncWindowColorMode,
+} from './window'
 import { folderArgs, forwardArgs, type PortForwards } from './port-forwards'
 
 const log = createLogger('ipc')
@@ -220,6 +230,8 @@ export interface IpcDeps {
   island: Pick<IslandBridge, 'state' | 'retry'>
   nativePlugins: NativePluginIpcHost
   onPageVisibility?: (windowId: number, hidden: boolean) => void
+  /** 远程访问页点击重试中继时同步清除账号刷新冷却并触发中继凭证重刷。 */
+  onRetryRelay?: () => void
 }
 
 interface Caller {
@@ -358,6 +370,35 @@ function releaseNotesOptions(value: unknown): ReleaseNotesRequestOptions | undef
     throw new Error('Release notes "revalidate" must be a boolean')
   }
   return revalidate ? { revalidate: true } : undefined
+}
+
+function releaseNotesRangeOptions(value: unknown): ReleaseNotesRangeRequestOptions | undefined {
+  if (value === undefined || value === null) return undefined
+  if (typeof value !== 'object' || Array.isArray(value)) {
+    throw new Error('Release notes range options must be an object')
+  }
+  const record = value as { revalidate?: unknown; fromVersion?: unknown; limit?: unknown }
+  if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
+    throw new Error('Release notes "revalidate" must be a boolean')
+  }
+  if (
+    record.fromVersion !== undefined &&
+    record.fromVersion !== null &&
+    typeof record.fromVersion !== 'string'
+  ) {
+    throw new Error('Release notes "fromVersion" must be a string or null')
+  }
+  if (
+    record.limit !== undefined &&
+    (typeof record.limit !== 'number' || !Number.isFinite(record.limit) || record.limit <= 0)
+  ) {
+    throw new Error('Release notes "limit" must be a positive number')
+  }
+  return {
+    ...(record.revalidate ? { revalidate: true } : {}),
+    ...(record.fromVersion !== undefined ? { fromVersion: record.fromVersion } : {}),
+    ...(record.limit !== undefined ? { limit: record.limit } : {}),
+  }
 }
 
 const SESSION_ID_MAX_CHARS = 256
@@ -729,6 +770,7 @@ export function registerIpcHandlers({
   island,
   nativePlugins,
   onPageVisibility,
+  onRetryRelay,
 }: IpcDeps): void {
   handle('app:get-info', 0, () => appInfo())
   handle('app:default-browser', 0, () => defaultBrowser(app))
@@ -762,7 +804,19 @@ export function registerIpcHandlers({
   })
 
   handle('settings:get', 0, () => settings.get())
-  handle('settings:update', 1, (_, patch) => {
+  handle('settings:update', 1, async (_, patch) => {
+    const scratchRoot =
+      typeof patch === 'object' &&
+      patch !== null &&
+      !Array.isArray(patch) &&
+      typeof (patch as Record<string, unknown>).general === 'object' &&
+      (patch as Record<string, unknown>).general !== null &&
+      !Array.isArray((patch as Record<string, unknown>).general)
+        ? ((patch as Record<string, unknown>).general as Record<string, unknown>).scratchRoot
+        : undefined
+    if (typeof scratchRoot === 'string') {
+      await assertSafeScratchRootOnDisk(scratchRoot)
+    }
     const next = settings.update(patch)
     actionLog.info('settings.update', { patch })
     return next
@@ -798,6 +852,21 @@ export function registerIpcHandlers({
   handle('dialog:open-project', 0, async ({ window }) => {
     const options: Electron.OpenDialogOptions = {
       title: t('dialogs.openProject'),
+      properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
+  handle('dialog:choose-scratch-root', 1, async ({ window }, defaultPath) => {
+    if (defaultPath !== null && typeof defaultPath !== 'string') {
+      throw new Error('defaultPath must be a string or null')
+    }
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseScratchRoot'),
+      ...(defaultPath ? { defaultPath } : {}),
       properties: ['openDirectory', 'createDirectory', 'dontAddToRecent'],
     }
     const result = window
@@ -887,23 +956,6 @@ export function registerIpcHandlers({
       ? await dialog.showOpenDialog(window, options)
       : await dialog.showOpenDialog(options)
     return result.canceled ? null : (result.filePaths[0] ?? null)
-  })
-
-  handle('dialog:choose-token-file', 0, async ({ window }) => {
-    const options: Electron.OpenDialogOptions = {
-      title: t('dialogs.chooseTokenFile'),
-      properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'],
-    }
-    const result = window
-      ? await dialog.showOpenDialog(window, options)
-      : await dialog.showOpenDialog(options)
-    const file = result.canceled ? null : (result.filePaths[0] ?? null)
-    if (!file) return null
-    const info = await stat(file)
-    if (!info.isFile()) throw new Error('Selected path is not a file')
-    if (info.size > 1024 * 1024) throw new Error('Token file is too large (max 1 MiB)')
-    const content = await readFile(file, 'utf8')
-    return { name: basename(file), content }
   })
 
   handle('dialog:choose-shell', 0, async ({ window }) => {
@@ -1058,6 +1110,9 @@ export function registerIpcHandlers({
   handle('update:dismiss', 0, () => updater.dismiss())
   handle('update:release-notes', 2, (_, version, options) =>
     updater.releaseNotes(version, releaseNotesOptions(options)),
+  )
+  handle('update:release-notes-range', 2, (_, version, options) =>
+    updater.releaseNotesRange(version, releaseNotesRangeOptions(options)),
   )
 
   handle('agent-host:restart', 0, () => {
@@ -1325,7 +1380,10 @@ export function registerIpcHandlers({
   handle('remote:activity', 1, (_, id) => remoteHost.activity(deviceIdArg(id)))
   handle('remote:reset', 0, () => remoteHost.reset())
   handle('remote:retry-direct', 0, () => remoteHost.retryDirect())
-  handle('remote:retry-relay', 0, () => remoteHost.retryRelay())
+  handle('remote:retry-relay', 0, () => {
+    onRetryRelay?.()
+    remoteHost.retryRelay()
+  })
   handle('remote:measure-relays', 0, () => remoteHost.measureRelays())
   handle('remote:use-own-relay', 1, (_, input) => {
     const parsed = parseOwnRelayInput(input)
@@ -1337,6 +1395,144 @@ export function registerIpcHandlers({
   handle('remote:inbox-status', 0, () => inboxStatus())
   handle('remote:inbox-choose-dir', 0, ({ window }) => chooseInboxDir(window))
   handle('remote:inbox-open-dir', 0, () => openInboxDir())
+  handle('remote:list-host-ports', 0, () => remoteHost.listListeningPorts())
+  handle('remote:download-file', 1, async ({ window }, raw) => {
+    if (typeof raw !== 'object' || raw === null) throw new Error('Invalid download params')
+    const { hostId, path: remotePath, projectPath, suggestedName } = raw as Record<string, unknown>
+    if (typeof hostId !== 'string' || !hostId || typeof remotePath !== 'string' || !remotePath) {
+      throw new Error('hostId and path are required')
+    }
+    const defaultName =
+      typeof suggestedName === 'string' && suggestedName.trim()
+        ? suggestedName.trim()
+        : basename(remotePath.replace(/[\\/]+$/, '')) || 'download'
+    const saveOpts: Electron.SaveDialogOptions = {
+      defaultPath: join(app.getPath('downloads'), defaultName),
+    }
+    const picked = window
+      ? await dialog.showSaveDialog(window, saveOpts)
+      : await dialog.showSaveDialog(saveOpts)
+    if (picked.canceled || !picked.filePath) return null
+    const transferId = `dl-${randomUUID()}`
+    const ok = remoteHost.startFileTransfer({
+      transferId,
+      hostId,
+      op: {
+        kind: 'pull-file',
+        path: remotePath,
+        ...(typeof projectPath === 'string' && projectPath ? { projectPath } : {}),
+        destPath: picked.filePath,
+        name: basename(picked.filePath),
+      },
+    })
+    if (!ok) throw new Error('Remote host is not running')
+    return { transferId }
+  })
+  handle('remote:download-archive', 1, async ({ window }, raw) => {
+    if (typeof raw !== 'object' || raw === null) throw new Error('Invalid archive params')
+    const { hostId, paths, projectPath, archiveName } = raw as Record<string, unknown>
+    if (
+      typeof hostId !== 'string' ||
+      !hostId ||
+      !Array.isArray(paths) ||
+      paths.length === 0 ||
+      !paths.every((p) => typeof p === 'string' && p.length > 0)
+    ) {
+      throw new Error('hostId and non-empty paths are required')
+    }
+    const rawName =
+      typeof archiveName === 'string' && archiveName.trim()
+        ? archiveName.trim()
+        : paths.length === 1
+          ? `${basename((paths[0] as string).replace(/[\\/]+$/, '')) || 'archive'}.zip`
+          : 'kettu-archive.zip'
+    const defaultName = rawName.toLowerCase().endsWith('.zip') ? rawName : `${rawName}.zip`
+    const saveOpts: Electron.SaveDialogOptions = {
+      defaultPath: join(app.getPath('downloads'), defaultName),
+      filters: [{ name: 'ZIP Archive', extensions: ['zip'] }],
+    }
+    const picked = window
+      ? await dialog.showSaveDialog(window, saveOpts)
+      : await dialog.showSaveDialog(saveOpts)
+    if (picked.canceled || !picked.filePath) return null
+    const transferId = `dl-${randomUUID()}`
+    const ok = remoteHost.startFileTransfer({
+      transferId,
+      hostId,
+      op: {
+        kind: 'pull-archive',
+        paths: paths as string[],
+        ...(typeof projectPath === 'string' && projectPath ? { projectPath } : {}),
+        archiveName: basename(picked.filePath),
+        destPath: picked.filePath,
+        name: basename(picked.filePath),
+      },
+    })
+    if (!ok) throw new Error('Remote host is not running')
+    return { transferId }
+  })
+  handle('remote:upload-file', 1, async ({ window }, raw) => {
+    if (typeof raw !== 'object' || raw === null) throw new Error('Invalid upload params')
+    const { hostId, targetDir, projectPath, overwrite } = raw as Record<string, unknown>
+    if (typeof hostId !== 'string' || !hostId) throw new Error('hostId is required')
+    const openOpts: Electron.OpenDialogOptions = {
+      properties: ['openFile', 'multiSelections'],
+    }
+    const picked = window
+      ? await dialog.showOpenDialog(window, openOpts)
+      : await dialog.showOpenDialog(openOpts)
+    if (picked.canceled || picked.filePaths.length === 0) return null
+    const transferIds: string[] = []
+    for (const localPath of picked.filePaths) {
+      const transferId = `ul-${randomUUID()}`
+      const ok = remoteHost.startFileTransfer({
+        transferId,
+        hostId,
+        op: {
+          kind: 'push-file',
+          localPath,
+          filename: basename(localPath),
+          ...(typeof targetDir === 'string' && targetDir ? { targetDir } : {}),
+          ...(typeof projectPath === 'string' && projectPath ? { projectPath } : {}),
+          ...(overwrite === 'replace' || overwrite === 'rename' ? { overwrite } : {}),
+          name: basename(localPath),
+        },
+      })
+      if (!ok) throw new Error('Remote host is not running')
+      transferIds.push(transferId)
+    }
+    return { transferIds }
+  })
+  handle('remote:cancel-transfer', 1, (_, transferId) => {
+    if (typeof transferId !== 'string' || !transferId) return
+    remoteHost.cancelFileTransfer(transferId)
+  })
+  handle('remote:open-tunnel', 1, (_, raw) => {
+    if (typeof raw !== 'object' || raw === null) throw new Error('Invalid tunnel params')
+    const { hostId, remoteHost: targetHost, remotePort, localPort } = raw as Record<string, unknown>
+    if (typeof hostId !== 'string' || !hostId || typeof remotePort !== 'number') {
+      throw new Error('hostId and remotePort are required')
+    }
+    return remoteHost.openClientTunnel({
+      hostId,
+      ...(typeof targetHost === 'string' && targetHost.trim()
+        ? { remoteHost: targetHost.trim() }
+        : {}),
+      remotePort,
+      ...(typeof localPort === 'number' ? { localPort } : {}),
+    })
+  })
+  handle('remote:close-tunnel', 1, (_, tunnelId) => {
+    if (typeof tunnelId !== 'string' || !tunnelId) throw new Error('tunnelId is required')
+    return remoteHost.closeClientTunnel(tunnelId)
+  })
+  handle('remote:list-tunnels', 1, (_, hostId) =>
+    remoteHost.listClientTunnels(typeof hostId === 'string' && hostId ? hostId : undefined),
+  )
+  handle('remote:discover-ports', 1, (_, hostId) => {
+    if (typeof hostId !== 'string' || !hostId) throw new Error('hostId is required')
+    return remoteHost.discoverClientPorts(hostId)
+  })
   registerConfigSyncIpc(handle, configSync)
 
   handle('hosts:status', 0, () => hostsStatus())
@@ -1620,6 +1816,9 @@ export function registerIpcHandlers({
     return requestComputerPermission(kind)
   })
   handle('computer:app-icon', 1, (_, path) => computerAppIcon(absolutePath(path)))
+  handle('file-access:status', 0, () => fullDiskAccessStatus())
+  handle('file-access:open-settings', 0, () => openFullDiskAccessSettings())
+  handle('file-access:start-app-drag', 0, (caller) => startKettuAppDrag(caller.event.sender))
   handle('browser:allowed-sites', 0, () => browserViews.allowedSites())
   handle('browser:remove-allowed-site', 2, (_, projectPath, origin) => {
     browserViews.removeAllowedSite(projectPathArg(projectPath), browserOrigin(origin))
@@ -1701,7 +1900,24 @@ export function registerIpcHandlers({
     if (window) onPageVisibility?.(window.id, hidden)
   })
 
+  on('window:color-mode', (event, mode) => {
+    if (mode !== 'light' && mode !== 'dark') {
+      log.warn('Rejected "window:color-mode" with invalid mode')
+      return
+    }
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (window) syncWindowColorMode(window, mode)
+  })
+
   on('app:close-window', (event) => BrowserWindow.fromWebContents(event.sender)?.close())
+
+  on('app:quit-shortcut', (event) => {
+    if (process.platform === 'darwin') return
+    requestQuitByShortcut({
+      triggeredByAccelerator: true,
+      window: BrowserWindow.fromWebContents(event.sender),
+    })
+  })
 
   on('browser:sessions', (_event, ids) => {
     if (

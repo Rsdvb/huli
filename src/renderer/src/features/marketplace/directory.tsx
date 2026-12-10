@@ -5,7 +5,17 @@
 // is no Your page (COMMUNITY_PUBLISHING); the Plugins tab also lists plugin repositories on GitHub,
 // and Agent sync is a space of its own while Settings > Features has it on.
 
-import { lazy, Suspense, useEffect, useMemo, useState, type ReactNode } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   Add01Icon,
   ArrowDown01Icon,
@@ -74,11 +84,14 @@ import { QuietNote, SkeletonSection } from './rows'
 import { addWorkflowFromFile, retryWorkflows, useWorkflows } from './workflow-actions'
 import { AddWorkflowDialog } from './workflows'
 
+const loadInstalledView = () => import('./installed')
+const loadPublishedView = () => import('./published')
+
 const InstalledView = lazy(() =>
-  import('./installed').then((module) => ({ default: module.InstalledView })),
+  loadInstalledView().then((module) => ({ default: module.InstalledView })),
 )
 const PublishedView = lazy(() =>
-  import('./published').then((module) => ({ default: module.PublishedView })),
+  loadPublishedView().then((module) => ({ default: module.PublishedView })),
 )
 const McpAddDialog = lazy(() =>
   import('./mcp-review').then((module) => ({ default: module.McpAddDialog })),
@@ -279,6 +292,41 @@ export function Directory({
   const discoverKind: DiscoverKind =
     tab === 'plugins' || tab === 'skills' || tab === 'mcp' || tab === 'workflow' ? tab : 'all'
 
+  const prefetchInstalled = useCallback(() => {
+    void loadInstalledView()
+  }, [])
+  const prefetchYou = useCallback(() => {
+    void loadPublishedView()
+  }, [])
+
+  // 空闲时预加载已安装与个人页分包，消除首次点击时的骨架闪跳与二次高度重排。
+  useEffect(() => {
+    const prefetch = () => {
+      void loadInstalledView()
+      void loadPublishedView()
+    }
+    if (typeof window.requestIdleCallback === 'function') {
+      const id = window.requestIdleCallback(prefetch, { timeout: 600 })
+      return () => window.cancelIdleCallback(id)
+    }
+    const timer = window.setTimeout(prefetch, 150)
+    return () => window.clearTimeout(timer)
+  }, [])
+
+  // 仅在跨空间切换时播放微模糊上浮过渡，首次打开与历史返回保持零额外动画。
+  const stageRef = useRef<HTMLDivElement>(null)
+  const prevSpaceRef = useRef<MarketSpace>(space)
+  useLayoutEffect(() => {
+    const prev = prevSpaceRef.current
+    prevSpaceRef.current = space
+    if (prev === space) return
+    const el = stageRef.current
+    if (!el) return
+    el.classList.remove('mx-space-panel--enter')
+    void el.offsetWidth
+    el.classList.add('mx-space-panel--enter')
+  }, [space])
+
   const q = query.trim()
   const [filter, setFilter] = useState(q)
   useEffect(() => {
@@ -457,44 +505,52 @@ export function Directory({
   return (
     <div className="ui-as-integrations k-mkt mx">
       <MarketAway>
-        <MarketShellHeader space={space} end={barEnd} syncOn={syncOn} />
+        <MarketShellHeader
+          space={space}
+          end={barEnd}
+          syncOn={syncOn}
+          onPrefetchInstalled={prefetchInstalled}
+          onPrefetchYou={prefetchYou}
+        />
 
-        {space === 'sync' ? (
-          <div key="sync">
-            <Suspense fallback={<SkeletonSection />}>
-              <SyncView query={filter} />
-            </Suspense>
-          </div>
-        ) : space === 'you' ? (
-          <div key="you">
-            <Suspense fallback={<SkeletonSection />}>
-              <PublishedView query="" />
-            </Suspense>
-          </div>
-        ) : space === 'installed' ? (
-          <div key="installed">
-            <Suspense fallback={<SkeletonSection />}>
-              <InstalledView
-                query=""
-                subtab={subtab}
-                onSubtabChange={(next) => setMarketplaceSubtab(next)}
-                onOpenImport={() => setDialog('import')}
-                onOpenDiscover={() => setMarketplaceTab('all')}
+        <div ref={stageRef} className="mx-space-panel">
+          {space === 'sync' ? (
+            <div key="sync">
+              <Suspense fallback={<SkeletonSection />}>
+                <SyncView query={filter} />
+              </Suspense>
+            </div>
+          ) : space === 'you' ? (
+            <div key="you">
+              <Suspense fallback={<SkeletonSection />}>
+                <PublishedView query="" />
+              </Suspense>
+            </div>
+          ) : space === 'installed' ? (
+            <div key="installed">
+              <Suspense fallback={<SkeletonSection />}>
+                <InstalledView
+                  query=""
+                  subtab={subtab}
+                  onSubtabChange={(next) => setMarketplaceSubtab(next)}
+                  onOpenImport={() => setDialog('import')}
+                  onOpenDiscover={() => setMarketplaceTab('all')}
+                />
+              </Suspense>
+            </div>
+          ) : (
+            <PluginInstallContext.Provider value={pluginInstall}>
+              <DiscoverBody
+                kind={discoverKind}
+                query={filter}
+                registry={registry}
+                expandedSectionId={expandedSectionId}
+                onExpandSection={onExpandSection}
+                manualAddItems={manualAddItems}
               />
-            </Suspense>
-          </div>
-        ) : (
-          <PluginInstallContext.Provider value={pluginInstall}>
-            <DiscoverBody
-              kind={discoverKind}
-              query={filter}
-              registry={registry}
-              expandedSectionId={expandedSectionId}
-              onExpandSection={onExpandSection}
-              manualAddItems={manualAddItems}
-            />
-          </PluginInstallContext.Provider>
-        )}
+            </PluginInstallContext.Provider>
+          )}
+        </div>
 
         {dialog === 'github' && (
           <Suspense fallback={null}>

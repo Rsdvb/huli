@@ -123,13 +123,28 @@ function listed(received: SessionSummary): SessionSummary {
   return shown.parentId === null ? shown : { ...shown, parentId: null }
 }
 
-/** Sessions listed under Projects: routines, workflow steps, and active Bot sessions live in their own areas. */
+/** 项目侧边栏默认收录的普通会话来源：定时任务、工作流步骤与 Bot 会话各自拥有独立视图。 */
 export function listedOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
   return (
     summary.origin !== 'routine' &&
     summary.origin !== 'task' &&
     summary.origin !== 'bot_main' &&
     summary.origin !== 'bot_work'
+  )
+}
+
+/**
+ * 判断会话是否应在项目侧边栏中展示：
+ * 包含常规项目会话，以及已完成或至少完成过一轮的 Bot 工作会话（`origin === 'bot_work'`），
+ * 使 Bot 面板归档任务后仍可在对应项目侧边栏回看完整历史并独立归档。
+ */
+export function projectListedSession(
+  summary: Pick<SessionSummary, 'origin' | 'status' | 'lastTurn'>,
+): boolean {
+  if (listedOrigin(summary)) return true
+  return (
+    summary.origin === 'bot_work' &&
+    (summary.status === 'ready' || summary.status === 'closed' || summary.lastTurn != null)
   )
 }
 
@@ -233,7 +248,11 @@ function formatRunningByHostKey(counts: ReadonlyMap<string | null, number>): str
 }
 
 function isRemotePersistedSummary(summary: SessionSummary, hostId: string | null): boolean {
-  return hostId !== null && listedOrigin(summary) && !summary.prepared
+  return (
+    hostId !== null &&
+    (summary.scratch ? listedOrigin(summary) : projectListedSession(summary)) &&
+    !summary.prepared
+  )
 }
 
 /** 活动视图纳入的会话来源：普通用户/子代理会话、Bot 对话（bot_main）以及由 Bot 启动的工作会话（bot_work）。 */
@@ -413,7 +432,7 @@ function indexOf(byId: Record<string, SessionSummary>): SessionIndex {
         if (isActivityOrigin(root) && isActivityActiveNode(s)) {
           activityRoots.add(root.id)
         }
-        if ((listedOrigin(root) || root.origin === 'bot_work') && isOverviewActiveNode(s)) {
+        if (isActivityOrigin(root) && isOverviewActiveNode(s)) {
           overviewActiveRoots.add(root.id)
         }
       }
@@ -623,6 +642,7 @@ function updateIndexForUpsert(
     prev.scratch !== next.scratch ||
     prev.parentId !== next.parentId ||
     prev.origin !== next.origin ||
+    projectListedSession(prev) !== projectListedSession(next) ||
     Boolean(prev.archivedAt) !== Boolean(next.archivedAt) ||
     Boolean(prev.pinnedAt) !== Boolean(next.pinnedAt) ||
     // Huli: a snoozed or settled session leaves Pinned and its project's tree for its own group.
@@ -713,7 +733,7 @@ function updateIndexForUpsert(
   let activityRoots = prevIndex.activityRoots
   let activityTree = prevIndex.activityTree
   if (
-    listedOrigin(root) &&
+    isActivityOrigin(root) &&
     !root.archivedAt &&
     (activityRoots.has(root.id) || isActivityActiveNode(next))
   ) {
@@ -730,7 +750,7 @@ function updateIndexForUpsert(
   let overviewActiveRoots = prevIndex.overviewActiveRoots
   let activeOverviewTree = prevIndex.activeOverviewTree
   if (
-    (listedOrigin(root) || root.origin === 'bot_work') &&
+    isActivityOrigin(root) &&
     !root.archivedAt &&
     (overviewActiveRoots.has(root.id) || isOverviewActiveNode(next))
   ) {
@@ -1122,7 +1142,7 @@ export function sessionTree(
     cached = buildTree(
       byId,
       index.byProject.get(projectPath) ?? EMPTY_SUMMARIES,
-      (s) => listedOrigin(s) && s.projectPath === projectPath,
+      (s) => projectListedSession(s) && s.projectPath === projectPath,
       (s) => !s.pinnedAt && !s.archivedAt && !isParked(s),
     ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
     index.projectTrees.set(projectPath, cached)
@@ -1150,7 +1170,7 @@ export function projectSessionTree(
     byId,
     candidates,
     (s) =>
-      listedOrigin(s) &&
+      projectListedSession(s) &&
       !s.scratch &&
       (projectOwnsPath(project, s.projectPath) ||
         (s.projectOwner === project.path &&
@@ -1189,7 +1209,7 @@ export function groupSessionTree(
     summaries,
     path === null
       ? (s) => listedOrigin(s) && s.scratch && hostOfSession(s) === hostId
-      : (s) => listedOrigin(s) && s.projectPath === path,
+      : (s) => projectListedSession(s) && s.projectPath === path,
     (s) => !s.pinnedAt && !s.archivedAt,
   ).sort((a, b) => b.summary.updatedAt - a.summary.updatedAt)
 }
@@ -1323,14 +1343,14 @@ export function activeActivityTree(byId: Record<string, SessionSummary>): readon
 
 const overviewTrees = new WeakMap<Record<string, SessionSummary>, SessionNode[]>()
 
-/** Every non-archived user session and Bot work session on any host, for the Overview page. */
+/** 所有宿主上未归档的普通会话、Bot 主对话与 Bot 工作会话树，供总览页使用。 */
 export function overviewTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
   let tree = overviewTrees.get(byId)
   if (!tree) {
     tree = buildTree(
       byId,
       Object.values(byId),
-      (s) => listedOrigin(s) || s.origin === 'bot_work',
+      (s) => isActivityOrigin(s),
       (s) => !s.archivedAt,
     )
     overviewTrees.set(byId, tree)
@@ -1338,7 +1358,7 @@ export function overviewTree(byId: Record<string, SessionSummary>): readonly Ses
   return tree
 }
 
-/** 仅针对 Overview 关心的活跃会话与 Bot 工作会话子树建树，避免每次心跳全表遍历。 */
+/** 仅针对 Overview 关心的活跃会话、Bot 主对话与 Bot 工作会话子树建树，避免每次心跳全表遍历。 */
 export function activeOverviewTree(byId: Record<string, SessionSummary>): readonly SessionNode[] {
   const index = indexOf(byId)
   if (!index.activeOverviewTree) {
@@ -1346,7 +1366,7 @@ export function activeOverviewTree(byId: Record<string, SessionSummary>): readon
     index.activeOverviewTree = buildTree(
       byId,
       candidates,
-      (s) => listedOrigin(s) || s.origin === 'bot_work',
+      (s) => isActivityOrigin(s),
       (s) => !s.archivedAt,
     )
   }
@@ -1888,7 +1908,15 @@ function isFastVisibleSession(
   sessionId: string,
 ): boolean {
   const s = byId[sessionId]
-  if (!s || s.archivedAt || !listedOrigin(s) || s.origin === 'subagent' || s.parentId) return false
+  if (
+    !s ||
+    s.archivedAt ||
+    !(s.scratch ? listedOrigin(s) : projectListedSession(s)) ||
+    s.origin === 'subagent' ||
+    s.parentId
+  ) {
+    return false
+  }
   const hosts = view.hosts ?? [null]
   const hostId = hostOfSession(s)
   if (!hosts.includes(hostId)) return false

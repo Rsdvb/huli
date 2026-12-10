@@ -12,6 +12,7 @@ import {
   isPace,
   isPickedBy,
   isStepPick,
+  isTaskStepModelPolicy,
   type BlockedReason,
   type Pace,
   type PickedBy,
@@ -25,6 +26,7 @@ import {
   type TaskEnd,
   type TaskNote,
   type TaskStatus,
+  type TaskStepModelPolicy,
 } from '@shared/workflow'
 import type { AgentId } from '@shared/thread'
 import type { WorktreeRecord } from '../storage'
@@ -79,6 +81,8 @@ export interface RoundRecord {
   retryNote: string | null
   stuck: { reason: StuckReason; detail: string | null } | null
   asking: boolean
+  /** 仅 interactive 步骤：Agent 已正常结束本轮回复，正在等待用户在会话内继续多轮对话。 */
+  awaitingUser?: boolean
   /** Lanes still to merge into its folder at a join, the files in conflict, or why it failed. */
   merge: { lanes: string[]; conflicts: string[]; error: string | null } | null
   /** It was reminded once to report or pick after a turn ended without it. */
@@ -134,6 +138,10 @@ export interface TaskRecord {
   origin?: StepPick | null
   /** Task-level permission policy applied across steps; absent from records stored before it. */
   permission?: TaskPermissionPolicy | null
+  /** Task-level step model policy overriding host defaults; absent from records stored before it. */
+  stepModel?: TaskStepModelPolicy | null
+  /** 本次工作流级跳过本地套餐限额预检标记；缺省表示保留默认限额保护等待。 */
+  ignorePlanLimits?: boolean
   pins: Record<string, StepPick>
   status: TaskStatus
   end: TaskEnd | null
@@ -326,6 +334,7 @@ function isRound(value: unknown): value is RoundRecord {
     (stuck === null ||
       (isRecord(stuck) && isString(stuck.reason) && isNullableString(stuck.detail))) &&
     typeof value.asking === 'boolean' &&
+    (value.awaitingUser === undefined || typeof value.awaitingUser === 'boolean') &&
     (merge === null ||
       (isRecord(merge) &&
         isStringList(merge.lanes) &&
@@ -386,6 +395,7 @@ function isLockedWorkflow(value: unknown): value is Workflow {
         (step.by === 'agent' || step.by === 'you') &&
         isString(step.handIn) &&
         typeof step.youReview === 'boolean' &&
+        (step.interactive === undefined || typeof step.interactive === 'boolean') &&
         isStringList(step.reviewOf) &&
         isRecord(step.tools) &&
         isStringList(step.tools.mcp) &&
@@ -430,6 +440,10 @@ export function taskRecordOf(value: unknown): TaskRecord | null {
     (value.permission === undefined ||
       value.permission === null ||
       isTaskPermissionPolicy(value.permission)) &&
+    (value.stepModel === undefined ||
+      value.stepModel === null ||
+      isTaskStepModelPolicy(value.stepModel)) &&
+    (value.ignorePlanLimits === undefined || typeof value.ignorePlanLimits === 'boolean') &&
     isRecord(value.pins) &&
     Object.values(value.pins).every(isStepPick) &&
     STATUSES.has(value.status) &&

@@ -774,6 +774,12 @@ export function elicitationApproval(
     { id: 'decline', name: t('codex.approval.decline'), kind: 'reject_once' },
     { id: 'dismiss', name: t('codex.approval.dismiss'), kind: 'reject_once' },
   ])
+  const mcpRawInput =
+    meta && 'tool_arguments' in meta
+      ? meta.tool_arguments
+      : meta && 'arguments' in meta
+        ? meta.arguments
+        : undefined
   return {
     request: {
       toolCallId,
@@ -781,6 +787,15 @@ export function elicitationApproval(
       output: out,
       options,
       subject: { kind: 'mcp', server, tool: 'confirm' },
+      ...(mcpToolApproval && toolName
+        ? {
+            mcpTool: {
+              server,
+              tool: toolName,
+              ...(mcpRawInput !== undefined ? { rawInput: mcpRawInput } : {}),
+            },
+          }
+        : {}),
     },
     respond: (answer) => {
       if (answer === 'cancelled') {

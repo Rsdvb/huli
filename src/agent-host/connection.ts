@@ -71,6 +71,11 @@ export interface PermissionRequest {
    */
   risk?: 'safe' | 'risky' | 'destructive'
   /**
+   * Authoritative MCP origin when this permission request is for a concrete MCP tool call
+   * (used for Bot-level persistent MCP tool authorization across harnesses).
+   */
+  mcpTool?: { server: string; tool: string; rawInput?: unknown }
+  /**
    * The agent does not wait for the answer, so its turn goes on or ends and the card stays until
    * the user answers it or the session closes.
    */
@@ -164,7 +169,7 @@ export interface ConnectionHooks {
    * probes (e.g. `agy -p /skills`) unsafe.
    */
   isBusy?(): boolean
-  log(level: 'info' | 'warn' | 'error', message: string): void
+  log(level: 'info' | 'warn' | 'error', message: string, data?: Record<string, unknown>): void
   /**
    * Huli: a prompted hidden session the agent keeps on disk past its removal, which Kite removes
    * itself: `opened` once it is open, so that a removal a crash cut short is done at the next
@@ -737,6 +742,11 @@ export interface AgentConnection {
     cwd: string,
     options?: SessionOptions,
   ): Promise<SessionSetup>
+  /**
+   * 在父会话的同一底层进程内按需加载指定子代理（供未移除的 Swarm Worker 直连私信复用父进程）。
+   * 若该子代理已在父进程就绪则直接幂等返回。
+   */
+  ensureSubagentLoaded?(childId: string, parentId: string, quiet?: boolean): Promise<void>
   /** Opens a session again without replaying its history. */
   resumeSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
   /** A new session that starts from this one, up to `point` for an agent with `forkAtMessage`. */

@@ -482,22 +482,41 @@ export function reportState(stopReason: StopReason | null): ReportState {
   }
 }
 
+export type ForkCapabilities = {
+  forkSession: boolean
+  forkAtMessage: boolean
+  forkAtMessageFallback?: boolean
+}
+
 /**
  * The agent message a reply's Fork starts the new session at, or null when it offers none. The
  * latest reply forks the whole session, which any agent with `session/fork` can; an earlier one
- * needs an agent that forks at a message, and a message the agent gave an id.
+ * uses native `forkAtMessage` when available and carrying a message id, or falls back when the
+ * agent supports carried-context earlier-reply forks.
  */
 export function forkEntry(
   reply: { latest: boolean; agentIds: readonly string[] },
-  agent: { forkSession: boolean; forkAtMessage: boolean } | undefined,
+  agent: ForkCapabilities | undefined,
 ): string | null {
   const last = reply.agentIds.at(-1)
   if (last == null || !agent) return null
   if (reply.latest) return last
+  if (agent.forkAtMessage && entryMessageId(last) !== null) return last
   // Huli: an agent that cannot fork at a reply gets Kettu's copy of the thread up to it instead,
   // which needs no id of the agent's own.
   if (!agent.forkSession || !agent.forkAtMessage) return last
-  return entryMessageId(last) !== null ? last : null
+  return agent.forkAtMessageFallback ? last : null
+}
+
+/** 判断指定回复的分叉按钮是否将走「历史消息点上下文延续」降级路径。 */
+export function isCarriedForkEntry(
+  reply: { latest: boolean; agentIds: readonly string[] },
+  agent: ForkCapabilities | undefined,
+): boolean {
+  const last = reply.agentIds.at(-1)
+  if (last === undefined || !agent?.forkSession || reply.latest) return false
+  if (agent.forkAtMessage && entryMessageId(last) !== null) return false
+  return agent.forkAtMessageFallback === true
 }
 
 /** Whether a reply's Fork cannot start in this session status. A running turn does not stop it. */

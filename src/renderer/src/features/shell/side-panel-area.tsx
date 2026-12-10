@@ -65,6 +65,7 @@ import { useArtifactsStore } from '@renderer/stores/artifacts'
 import { useNarrowWindow, usePhoneWindow } from './narrow'
 import { OverlayBoundaryContext } from './overlay-boundary'
 import { SHEET, SHEET_PANEL } from './sheet'
+import { createShellResizeDeferrer } from './shell-resize'
 import {
   clearPaneGlideDom,
   finishPaneGlideState,
@@ -88,6 +89,7 @@ const DevicesPane = lazy(() => import('@renderer/features/devices/devices-pane')
 const ComputerPane = lazy(() => import('@renderer/features/computer/computer-pane'))
 const RequestsPane = lazy(() => import('@renderer/features/requests/requests-pane'))
 const BoardPane = lazy(() => import('@renderer/features/board/board-pane'))
+const SwarmPane = lazy(() => import('@renderer/features/swarm/swarm-pane'))
 const SideChatPane = lazy(() => import('@renderer/features/side-chat/side-chat-rail'))
 // Huli: through the pick of a project's repositories, for one with further folders.
 const GitPane = lazy(() => import('@renderer/features/git/pane/git-pane'))
@@ -102,6 +104,9 @@ const BrowserPane = lazy(() =>
 
 // The content and the panel share one minimum width.
 const MIN_WIDTH = 360
+// Latest measured pane area width; kept outside React state because it is only read when opening
+// an artifact panel and must not re-render the whole workspace on every resize frame.
+let lastAreaWidth = 0
 // The panel keeps one width whatever tab it shows.
 const PANEL = { id: 'side-panel', defaultSize: '440px', minSize: MIN_WIDTH } as const
 // The width the user last dragged the panel to, in pixels, for every session and window size.
@@ -341,18 +346,17 @@ export function SidePanelArea({
   const artifactId = doc?.kind === 'artifact' ? doc.id : undefined
   const shownSlot = paneSlot(held, artifactId)
   const kept = useKeptSlots(renderPanel, shownSlot)
-  const [areaWidth, setAreaWidth] = useState(0)
   const artifactWidth = useArtifactsStore((s) => {
     const shown = artifactId ? s.list?.find((a) => a.id === artifactId) : undefined
     return shown ? ARTIFACT_PANEL[artifactKind(shown)] : null
   })
-  const fits = artifactWidth !== null && areaWidth - artifactWidth >= CONTENT_ROOM
-  // The remembered width, kept clear of the content's room in a window too small for it.
+  const fits = artifactWidth !== null && lastAreaWidth - artifactWidth >= CONTENT_ROOM
+  // Huli: the remembered width, kept clear of the content's room in a window too small for it.
   const remembered = savedWidth()
   const roomy =
-    remembered === null || areaWidth === 0
+    remembered === null || lastAreaWidth === 0
       ? remembered
-      : Math.max(MIN_WIDTH, Math.min(remembered, areaWidth - CONTENT_ROOM))
+      : Math.max(MIN_WIDTH, Math.min(remembered, lastAreaWidth - CONTENT_ROOM))
   const openSize = fits ? `${artifactWidth}px` : roomy !== null ? `${roomy}px` : PANEL.defaultSize
   // Taken once as the panel opens; what it shows next keeps the width it has.
   const [opensAt, setOpensAt] = useState({ open: !!held, size: openSize })
@@ -364,11 +368,20 @@ export function SidePanelArea({
   useLayoutEffect(() => {
     const area = areaRef.current
     if (!area) return
+    const syncWidth = () => {
+      const next = Math.round(area.clientWidth)
+      if (next > 0) lastAreaWidth = next
+    }
+    const resizeDefer = createShellResizeDeferrer(area, syncWidth)
     const observer = new ResizeObserver(([entry]) => {
-      if (entry) setAreaWidth(Math.round(entry.contentRect.width))
+      if (resizeDefer.defer()) return
+      if (entry) lastAreaWidth = Math.round(entry.contentRect.width)
     })
     observer.observe(area)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer.disconnect()
+    }
   }, [])
   const contentRef = usePanelRef()
   const contentBox = useRef<HTMLDivElement>(null)
@@ -723,6 +736,8 @@ const SidePaneContent = memo(function SidePaneContent({
         <RequestsPane key={panel} panel={panel} />
       ) : slot === 'board' ? (
         <BoardPane sessionId={panel} />
+      ) : slot === 'swarm' ? (
+        <SwarmPane panel={panel} maximized={maximized} />
       ) : slot === 'sideChat' ? (
         <SideChatPane key={panel} sessionId={panel} />
       ) : slot === 'artifacts' ? (

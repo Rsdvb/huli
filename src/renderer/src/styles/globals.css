@@ -36,7 +36,7 @@
     text-rendering: optimizeLegibility;
     scrollbar-color: var(--scrollbar-thumb) transparent;
     scrollbar-width: thin;
-    /* The window is the desk the sheets lie on, painted here alone. */
+    /* The window is the desk the sheets lie on, painted here alone (--bg-desk, the sidebar's). */
     background-color: var(--bg-desk);
   }
   /* Interface text is --ui-size; the root stays 16 px so Tailwind's rem scale is unchanged. */
@@ -514,13 +514,37 @@
   }
 }
 
+/* 侧栏更新卡片不确定进度条的扫光轨道与滑块：隔离合成层并以 20fps 步进限帧，避免高刷屏整窗重绘。 */
+.kettu-update-sheen-track {
+  contain: layout paint style;
+  isolation: isolate;
+}
+.kettu-update-sheen {
+  animation: sheen 1.4s steps(28, end) infinite;
+  will-change: transform;
+}
+
 /* The running turn's dots (features/session/turn-dots.tsx), whose loops are Web Animations set
    there (Huli: stepped). `contain: strict` isolates the 3x3 grid. */
 [data-turn-dots] {
   contain: strict;
+  isolation: isolate;
+  transform: translateZ(0);
 }
 [data-turn-dots] > svg {
   opacity: 0.22;
+}
+
+/* 环形加载指示器隔离绘制边界，侧栏及更新卡片内的旋转小环限帧至 20fps，避免高刷屏空烧 GPU。 */
+[data-slot='spinner'] {
+  contain: layout paint style;
+}
+span[data-slot='spinner'] {
+  will-change: transform;
+}
+.ui-as-side :is([data-slot='spinner'], [data-slot='spinner'] .animate-spin),
+[data-update-card] :is([data-slot='spinner'], [data-slot='spinner'] .animate-spin) {
+  animation-timing-function: steps(18, end);
 }
 /* A session's row becoming its task's (features/sidebar/task-row.tsx): the ring turns in where
    the agent's mark was. */
@@ -561,8 +585,15 @@
   .animate-attention,
   .animate-breathe,
   .shimmer,
+  .kettu-update-sheen,
   [data-caret] {
     animation: none !important;
+  }
+  .kettu-update-sheen {
+    opacity: 0.4;
+  }
+  .kettu-update-sheen > span {
+    width: 100%;
   }
   /* The jump button's dots hold their frame and change at once; it neither nudges nor shakes. */
   [data-jump-dots] circle {
@@ -599,8 +630,15 @@
   & .animate-attention,
   & .animate-breathe,
   & .shimmer,
+  & .kettu-update-sheen,
   & [data-caret] {
     animation: none !important;
+  }
+  & .kettu-update-sheen {
+    opacity: 0.4;
+  }
+  & .kettu-update-sheen > span {
+    width: 100%;
   }
   & [data-jump-dots] circle {
     animation-play-state: paused !important;
@@ -639,6 +677,7 @@
   & .animate-attention,
   & .animate-breathe,
   & .shimmer,
+  & .kettu-update-sheen,
   & [data-caret],
   & [data-jump-dots] circle,
   & .ks-status__glint,

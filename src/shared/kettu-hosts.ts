@@ -1,5 +1,5 @@
 // The hosts of Kettu's own services: the account and sharing, the relays, push and the published
-// pages, all on kettu.sh, kettu.page or a subdomain of either. With the services off, a computer
+// pages, all on the domains below or a subdomain of one. With the services off, a computer
 // sends them nothing, and this tells their requests apart from the user's own.
 
 import { AccountNetworkError, type AccountFetch } from './account-api'

@@ -1,21 +1,27 @@
-// Huli: Kite's keyboard shortcuts that the user may rebind in Settings › Keyboard shortcuts, their
-// default keys, and the rules a binding keeps: a modifier (or a function key), no key the app or
-// the system keeps for itself, and no key another shortcut has. Keys are written as the app's
-// menus and tooltips take them: `Mod+Shift+K`, where Mod is Command on macOS and Control
-// elsewhere, and Ctrl is Control on macOS too. The key is the physical one, as `event.code` names
-// it, so a binding means the same keys in every keyboard layout and input method.
+// 可覆写应用快捷键注册表：跨进程（主进程菜单/转发、设置校验、渲染进程分发与 UI 提示）的唯一真理源。
+// Huli: Kite adds its own rebindable shortcuts (the side panel, find in session, add files, the
+// add menu, a new terminal), the global screenshot hotkey's rules, and Mod+R and macOS's
+// Mod+Space to the reserved keys. Keys follow the physical key (`event.code`).
 
-export const SHORTCUT_IDS = [
+/** 快捷键在设置页与快捷键清单中的分组名称。 */
+export type ShortcutGroupName = 'general' | 'sessions' | 'composer' | 'terminal'
+
+/** 开放给用户自定义的核心快捷键标识（Huli: Kettu's 15 and Kite's 5). */
+export const CUSTOMIZABLE_SHORTCUT_IDS = [
   'newSession',
+  'newSessionNoProject',
   'searchSessions',
   'openProject',
   'settings',
   'toggleSidebar',
   'toggleSidePanel',
+  'toggleAlwaysOnTop',
   'showShortcuts',
   'previousSession',
   'nextSession',
   'findInSession',
+  'jumpToMessage',
+  'toggleSwarm',
   'focusComposer',
   'sideChat',
   'addFiles',
@@ -24,88 +30,109 @@ export const SHORTCUT_IDS = [
   'newTerminal',
 ] as const
 
-export type ShortcutId = (typeof SHORTCUT_IDS)[number]
+export type CustomizableShortcutId = (typeof CUSTOMIZABLE_SHORTCUT_IDS)[number]
 
-/** The user's bindings, by shortcut; one left out has its default. */
-export type ShortcutBindings = Partial<Record<ShortcutId, string>>
+/** 用户持久化的快捷键覆写表：仅存储偏离默认值的绑定。 */
+export type CustomShortcutOverrides = Partial<Record<CustomizableShortcutId, string>>
 
-export const DEFAULT_SHORTCUTS: Readonly<Record<ShortcutId, string>> = {
-  newSession: 'Mod+N',
-  searchSessions: 'Mod+K',
-  openProject: 'Mod+O',
-  settings: 'Mod+,',
-  toggleSidebar: 'Mod+B',
-  // As the secondary sidebar's in VS Code and Cursor.
-  toggleSidePanel: 'Mod+Alt+B',
-  showShortcuts: 'Mod+/',
-  previousSession: 'Mod+Shift+[',
-  nextSession: 'Mod+Shift+]',
-  findInSession: 'Mod+F',
-  focusComposer: 'Mod+L',
-  sideChat: 'Mod+J',
-  addFiles: 'Mod+U',
-  addMenu: 'Mod+Shift+A',
-  toggleTerminal: 'Ctrl+`',
-  newTerminal: 'Ctrl+Shift+`',
+/** 单项可自定义快捷键的注册元信息。 */
+export interface CustomizableShortcutDef {
+  id: CustomizableShortcutId
+  group: ShortcutGroupName
+  /** 规范格式的默认按键串，例如 `Mod+K`、`Mod+Shift+[`、`Alt+S`、`Ctrl+\``。 */
+  defaultKeys: string
+  /** 是否仅在桌面端有效（Web 客户端不展示、不参与冲突检测）。 */
+  desktopOnly?: boolean
+  /** 是否在 macOS 原生应用菜单中存在对应菜单项。 */
+  macMenu?: boolean
 }
 
-/** Where Settings and the shortcuts list show each one. */
-export const SHORTCUT_GROUPS: Readonly<
-  Record<ShortcutId, 'general' | 'sessions' | 'composer' | 'terminal'>
-> = {
-  newSession: 'general',
-  searchSessions: 'general',
-  openProject: 'general',
-  settings: 'general',
-  toggleSidebar: 'general',
-  toggleSidePanel: 'general',
-  showShortcuts: 'general',
-  previousSession: 'sessions',
-  nextSession: 'sessions',
-  findInSession: 'sessions',
-  focusComposer: 'composer',
-  sideChat: 'composer',
-  addFiles: 'composer',
-  addMenu: 'composer',
-  toggleTerminal: 'terminal',
-  newTerminal: 'terminal',
+/** 全部核心可自定义快捷键定义，按设置页展示顺序排列。 */
+export const CUSTOMIZABLE_SHORTCUTS: readonly CustomizableShortcutDef[] = [
+  { id: 'newSession', group: 'general', defaultKeys: 'Mod+N', macMenu: true },
+  { id: 'newSessionNoProject', group: 'general', defaultKeys: 'Mod+Shift+N', macMenu: true },
+  { id: 'searchSessions', group: 'general', defaultKeys: 'Mod+K' },
+  { id: 'openProject', group: 'general', defaultKeys: 'Mod+O', desktopOnly: true, macMenu: true },
+  { id: 'settings', group: 'general', defaultKeys: 'Mod+,', macMenu: true },
+  { id: 'toggleSidebar', group: 'general', defaultKeys: 'Mod+B', macMenu: true },
+  // Huli: as the secondary sidebar's in VS Code and Cursor.
+  { id: 'toggleSidePanel', group: 'general', defaultKeys: 'Mod+Alt+B' },
+  {
+    id: 'toggleAlwaysOnTop',
+    group: 'general',
+    defaultKeys: 'Mod+Shift+P',
+    desktopOnly: true,
+    macMenu: true,
+  },
+  { id: 'showShortcuts', group: 'general', defaultKeys: 'Mod+/' },
+  { id: 'previousSession', group: 'sessions', defaultKeys: 'Mod+Shift+[' },
+  { id: 'nextSession', group: 'sessions', defaultKeys: 'Mod+Shift+]' },
+  { id: 'findInSession', group: 'sessions', defaultKeys: 'Mod+F' },
+  { id: 'jumpToMessage', group: 'sessions', defaultKeys: 'Mod+Shift+J' },
+  { id: 'toggleSwarm', group: 'sessions', defaultKeys: 'Alt+S' },
+  { id: 'focusComposer', group: 'composer', defaultKeys: 'Mod+L' },
+  { id: 'sideChat', group: 'composer', defaultKeys: 'Mod+J' },
+  { id: 'addFiles', group: 'composer', defaultKeys: 'Mod+U' },
+  { id: 'addMenu', group: 'composer', defaultKeys: 'Mod+Shift+A' },
+  { id: 'toggleTerminal', group: 'terminal', defaultKeys: 'Ctrl+`' },
+  { id: 'newTerminal', group: 'terminal', defaultKeys: 'Ctrl+Shift+`' },
+] as const
+
+const CUSTOMIZABLE_SET: ReadonlySet<string> = new Set(CUSTOMIZABLE_SHORTCUT_IDS)
+
+/** 按 ID 索引的可自定义快捷键元信息表。 */
+export const CUSTOMIZABLE_SHORTCUT_MAP: Readonly<
+  Record<CustomizableShortcutId, CustomizableShortcutDef>
+> = Object.fromEntries(CUSTOMIZABLE_SHORTCUTS.map((def) => [def.id, def])) as Record<
+  CustomizableShortcutId,
+  CustomizableShortcutDef
+>
+
+export function isCustomizableShortcutId(value: unknown): value is CustomizableShortcutId {
+  return typeof value === 'string' && CUSTOMIZABLE_SET.has(value)
 }
 
-/** The shortcuts the macOS menu bar carries, which the page then leaves to it. */
-export const MENU_SHORTCUTS: readonly ShortcutId[] = [
-  'newSession',
-  'openProject',
-  'settings',
-  'toggleSidebar',
-]
+/** 快捷键覆写字符串长度上限，防止恶意长串进入配置文件。 */
+export const MAX_SHORTCUT_LENGTH = 64
 
-export function isShortcutId(value: unknown): value is ShortcutId {
-  return typeof value === 'string' && (SHORTCUT_IDS as readonly string[]).includes(value)
+/** 解析后的结构化快捷键表示。 */
+export interface ParsedShortcut {
+  mod: boolean
+  ctrl: boolean
+  alt: boolean
+  shift: boolean
+  /** 规范主键名（如 `K`、`1`、`F2`、`[`、`,`、`` ` ``、`Left`、`Space`）。 */
+  key: string
 }
 
-const MODIFIERS = ['Mod', 'Ctrl', 'Alt', 'Shift'] as const
-type Modifier = (typeof MODIFIERS)[number]
+/** 跨平台键盘事件最小接口（不依赖 DOM 类型以便共享层独立编译）。 */
+export interface ShortcutKeyEventLike {
+  key: string
+  code?: string
+  metaKey?: boolean
+  ctrlKey?: boolean
+  altKey?: boolean
+  shiftKey?: boolean
+  isComposing?: boolean
+  keyCode?: number
+}
 
-/** Each physical key a binding may name, by `event.code`. */
-const CODE_KEYS: Readonly<Record<string, string>> = {
-  ...Object.fromEntries(
-    'ABCDEFGHIJKLMNOPQRSTUVWXYZ'.split('').map((letter) => [`Key${letter}`, letter]),
-  ),
-  ...Object.fromEntries('0123456789'.split('').map((digit) => [`Digit${digit}`, digit])),
-  ...Object.fromEntries(Array.from({ length: 12 }, (_, i) => [`F${i + 1}`, `F${i + 1}`])),
-  Backquote: '`',
-  Minus: '-',
-  Equal: '=',
-  BracketLeft: '[',
-  BracketRight: ']',
-  Backslash: '\\',
-  Semicolon: ';',
-  Quote: "'",
+const CODE_TO_KEY: Readonly<Record<string, string>> = {
   Comma: ',',
   Period: '.',
   Slash: '/',
+  Semicolon: ';',
+  Quote: "'",
+  BracketLeft: '[',
+  BracketRight: ']',
+  Backslash: '\\',
+  Backquote: '`',
+  Minus: '-',
+  Equal: '=',
   Space: 'Space',
+  Tab: 'Tab',
   Enter: 'Enter',
+  NumpadEnter: 'Enter',
   Backspace: 'Backspace',
   Delete: 'Delete',
   ArrowUp: 'Up',
@@ -117,213 +144,910 @@ const CODE_KEYS: Readonly<Record<string, string>> = {
   PageUp: 'PageUp',
   PageDown: 'PageDown',
 }
-const KEYS: ReadonlySet<string> = new Set(Object.values(CODE_KEYS))
-const FUNCTION_KEY = /^F([1-9]|1[0-2])$/
 
-/** A binding's parts: its modifiers, in the order they are written, and its key. */
-interface Parts {
-  modifiers: Modifier[]
-  key: string
+const KEY_TO_CODE: Readonly<Record<string, string>> = {
+  ',': 'Comma',
+  '.': 'Period',
+  '/': 'Slash',
+  ';': 'Semicolon',
+  "'": 'Quote',
+  '[': 'BracketLeft',
+  ']': 'BracketRight',
+  '\\': 'Backslash',
+  '`': 'Backquote',
+  '-': 'Minus',
+  '=': 'Equal',
+  Space: 'Space',
+  Tab: 'Tab',
+  Enter: 'Enter',
+  Backspace: 'Backspace',
+  Delete: 'Delete',
+  Up: 'ArrowUp',
+  Down: 'ArrowDown',
+  Left: 'ArrowLeft',
+  Right: 'ArrowRight',
+  Home: 'Home',
+  End: 'End',
+  PageUp: 'PageUp',
+  PageDown: 'PageDown',
 }
 
-function parts(keys: string): Parts | null {
-  if (typeof keys !== 'string' || keys.length === 0 || keys.length > 40) return null
-  // A trailing `+` is the plus key, which no binding names; `=` stands for it.
-  const split = keys.split('+')
-  const key = split.pop()!
-  const modifiers: Modifier[] = []
-  for (const part of split) {
-    if (!(MODIFIERS as readonly string[]).includes(part)) return null
-    if (modifiers.includes(part as Modifier)) return null
-    modifiers.push(part as Modifier)
+// Shift 组合下物理标点可能映射为对应上档字符，供无 `code` 事件回退匹配。
+const SHIFTED_SYMBOL_TO_BASE: Readonly<Record<string, string>> = {
+  '<': ',',
+  '>': '.',
+  '?': '/',
+  ':': ';',
+  '"': "'",
+  '{': '[',
+  '}': ']',
+  '|': '\\',
+  '~': '`',
+  _: '-',
+  '+': '=',
+}
+
+const KEY_ALIASES: Readonly<Record<string, string>> = {
+  space: 'Space',
+  ' ': 'Space',
+  tab: 'Tab',
+  enter: 'Enter',
+  return: 'Enter',
+  backspace: 'Backspace',
+  delete: 'Delete',
+  del: 'Delete',
+  up: 'Up',
+  arrowup: 'Up',
+  '↑': 'Up',
+  down: 'Down',
+  arrowdown: 'Down',
+  '↓': 'Down',
+  left: 'Left',
+  arrowleft: 'Left',
+  '←': 'Left',
+  right: 'Right',
+  arrowright: 'Right',
+  '→': 'Right',
+  home: 'Home',
+  end: 'End',
+  pageup: 'PageUp',
+  pagedown: 'PageDown',
+}
+
+const FUNCTION_KEY_RE = /^F(?:[1-9]|1[0-2])$/
+const LETTER_KEY_RE = /^[A-Z]$/
+const DIGIT_KEY_RE = /^[0-9]$/
+
+/** 在输入框/编辑器中容易劫持光标或编辑行为的主键集合。 */
+const TEXT_EDITING_KEYS: ReadonlySet<string> = new Set([
+  'Space',
+  'Tab',
+  'Enter',
+  'Backspace',
+  'Delete',
+  'Up',
+  'Down',
+  'Left',
+  'Right',
+  'Home',
+  'End',
+  'PageUp',
+  'PageDown',
+])
+
+/** 纯修饰键 `event.code` 或 `event.key`，录制时仅表示正在按下修饰键。 */
+const MODIFIER_ONLY_KEYS: ReadonlySet<string> = new Set([
+  'Shift',
+  'Control',
+  'Alt',
+  'Meta',
+  'OS',
+  'CapsLock',
+  'Fn',
+  'FnLock',
+  'AltGraph',
+])
+
+function canonicalKeyToken(raw: string): string | null {
+  if (!raw) return null
+  if (raw.length === 1) {
+    const upper = raw.toUpperCase()
+    if (LETTER_KEY_RE.test(upper) || DIGIT_KEY_RE.test(upper)) return upper
+    if (raw in KEY_TO_CODE) return raw
+    return null
   }
-  if (!KEYS.has(key)) return null
-  return { modifiers, key }
-}
-
-/**
- * The binding as it reads on the platform, so two that mean the same keys compare equal: its
- * modifiers in one order, and Ctrl as Mod outside macOS, where both are Control.
- */
-export function canonicalKeys(keys: string, mac: boolean): string | null {
-  const read = parts(keys)
-  if (!read) return null
-  const held = new Set(
-    read.modifiers.map((modifier) => (!mac && modifier === 'Ctrl' ? 'Mod' : modifier)),
-  )
-  return [...MODIFIERS.filter((modifier) => held.has(modifier)), read.key].join('+')
-}
-
-/** Why the keys cannot be a binding; null when they can. */
-export type KeysProblem = 'invalid' | 'modifier' | 'reserved'
-
-/** Keys the app or the system keeps, which no binding may take. */
-function reserved(mac: boolean): ReadonlySet<string> {
-  const keys = [
-    ...'123456789'.split('').map((digit) => `Mod+${digit}`),
-    'Mod+Z',
-    'Mod+Shift+Z',
-    'Mod+X',
-    'Mod+C',
-    'Mod+V',
-    'Mod+A',
-    'Mod+=',
-    'Mod+Shift+=',
-    'Mod+-',
-    'Mod+Shift+-',
-    'Mod+0',
-    'Mod+W',
-    'Mod+T',
-    'Mod+Q',
-    'Mod+R',
-    ...(mac
-      ? ['Mod+[', 'Mod+]', 'Mod+Y', 'Mod+H', 'Mod+Alt+H', 'Mod+M', 'Mod+Space']
-      : ['Alt+Left', 'Alt+Right', 'Mod+H', 'Mod+Y', 'Alt+F4']),
-  ]
-  return new Set(keys.map((each) => canonicalKeys(each, mac)!))
-}
-
-export function keysProblem(keys: string, mac: boolean): KeysProblem | null {
-  const canonical = canonicalKeys(keys, mac)
-  if (!canonical) return 'invalid'
-  const read = parts(canonical)!
-  const held = read.modifiers.filter((modifier) => modifier !== 'Shift')
-  if (held.length === 0 && !FUNCTION_KEY.test(read.key)) return 'modifier'
-  if (reserved(mac).has(canonical)) return 'reserved'
+  const upper = raw.toUpperCase()
+  if (FUNCTION_KEY_RE.test(upper)) return upper
+  const alias = KEY_ALIASES[raw.toLowerCase()]
+  if (alias) return alias
   return null
 }
 
-/** Every shortcut's keys: the user's binding where one is set, else the default. */
-export function shortcutBindings(custom: ShortcutBindings | undefined): Record<ShortcutId, string> {
-  const out = { ...DEFAULT_SHORTCUTS }
-  for (const id of SHORTCUT_IDS) {
-    const keys = custom?.[id]
-    if (typeof keys === 'string') out[id] = keys
-  }
-  return out
+/** 将结构化快捷键序列化为唯一规范字符串（顺序固定：`Mod+Ctrl+Alt+Shift+<Key>`）。 */
+export function serializeShortcut(parsed: ParsedShortcut): string {
+  const parts: string[] = []
+  if (parsed.mod) parts.push('Mod')
+  if (parsed.ctrl) parts.push('Ctrl')
+  if (parsed.alt) parts.push('Alt')
+  if (parsed.shift) parts.push('Shift')
+  parts.push(parsed.key)
+  return parts.join('+')
 }
 
-/** The shortcut that already has these keys, other than `id` when one is given; null for none. */
-export function shortcutConflict(
-  bindings: Readonly<Record<ShortcutId, string>>,
-  id: ShortcutId | null,
-  keys: string,
-  mac: boolean,
-): ShortcutId | null {
-  const wanted = canonicalKeys(keys, mac)
-  if (!wanted) return null
-  for (const other of SHORTCUT_IDS) {
-    if (other !== id && canonicalKeys(bindings[other], mac) === wanted) return other
-  }
-  return null
-}
+/** 解析快捷键字符串；非法格式、重复修饰键或不支持主键返回 null。 */
+export function parseShortcut(raw: string): ParsedShortcut | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > MAX_SHORTCUT_LENGTH) return null
+  const parts = trimmed.split(/\+(?=.)/)
+  if (parts.length === 0) return null
+  const keyToken = parts.pop()!
+  const key = canonicalKeyToken(keyToken)
+  if (!key) return null
 
-/**
- * Keys the app keeps for shortcuts the user cannot rebind, by the action the shortcuts list names
- * them for: Kettu's New session without project and Always on top, and the message outline.
- */
-export const FIXED_SHORTCUTS = {
-  newSessionNoProject: 'Mod+Shift+N',
-  toggleAlwaysOnTop: 'Mod+Shift+P',
-  jumpToMessage: 'Mod+Shift+J',
-} as const
+  let mod = false
+  let ctrl = false
+  let alt = false
+  let shift = false
 
-export type FixedShortcut = keyof typeof FIXED_SHORTCUTS
-
-/** The fixed shortcut that has these keys; null for none. */
-export function fixedShortcutConflict(keys: string, mac: boolean): FixedShortcut | null {
-  const wanted = canonicalKeys(keys, mac)
-  if (!wanted) return null
-  for (const [action, fixed] of Object.entries(FIXED_SHORTCUTS)) {
-    if (canonicalKeys(fixed, mac) === wanted) return action as FixedShortcut
-  }
-  return null
-}
-
-/** Whether two bindings press the same keys. */
-export function sameKeys(a: string, b: string, mac: boolean): boolean {
-  const left = canonicalKeys(a, mac)
-  return left !== null && left === canonicalKeys(b, mac)
-}
-
-/**
- * Why a set of bindings, as the settings keep them, cannot be kept; null when every one is valid
- * and no two share their keys.
- */
-export function bindingsProblem(value: unknown, mac: boolean): string | null {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return 'must be an object'
-  }
-  for (const [id, keys] of Object.entries(value)) {
-    if (!isShortcutId(id)) return `has no shortcut "${id.slice(0, 40)}"`
-    if (typeof keys !== 'string' || keysProblem(keys, mac) !== null) {
-      return `.${id} is not keys a shortcut may have`
+  for (const part of parts) {
+    const lower = part.trim().toLowerCase()
+    if (lower === 'mod' || lower === 'cmd' || lower === 'command' || lower === 'cmdorctrl') {
+      if (mod) return null
+      mod = true
+    } else if (lower === 'ctrl' || lower === 'control') {
+      if (ctrl) return null
+      ctrl = true
+    } else if (lower === 'alt' || lower === 'option' || lower === 'opt') {
+      if (alt) return null
+      alt = true
+    } else if (lower === 'shift') {
+      if (shift) return null
+      shift = true
+    } else {
+      return null
     }
   }
-  const all = shortcutBindings(value as ShortcutBindings)
-  const seen = new Map<string, ShortcutId>()
-  for (const id of SHORTCUT_IDS) {
-    const canonical = canonicalKeys(all[id], mac)
-    if (canonical === null) continue
-    const taken = seen.get(canonical)
-    if (taken) return `gives ${id} the keys of ${taken}`
-    seen.set(canonical, id)
+
+  return { mod, ctrl, alt, shift, key }
+}
+
+/** 将任意合法快捷键字符串规范化为标准格式，非法返回 null。 */
+export function normalizeShortcut(raw: string): string | null {
+  const parsed = parseShortcut(raw)
+  return parsed ? serializeShortcut(parsed) : null
+}
+
+/** 跨平台严禁覆盖的系统核心快捷键（剪贴板/撤销/全选/退出）。 */
+const UNIVERSAL_RESERVED_SHORTCUTS: ReadonlySet<string> = new Set([
+  'Mod+C',
+  'Mod+V',
+  'Mod+X',
+  'Mod+A',
+  'Mod+Z',
+  'Mod+Shift+Z',
+  'Mod+Q',
+  'Alt+F4',
+  // Huli: reload, which Kite keeps for itself.
+  'Mod+R',
+])
+
+/** macOS 系统级隐藏/最小化窗口快捷键，防止覆盖导致系统行为异常。 */
+const MAC_RESERVED_SHORTCUTS: ReadonlySet<string> = new Set([
+  'Mod+H',
+  'Mod+M',
+  'Mod+Alt+H',
+  // Huli: Spotlight.
+  'Mod+Space',
+])
+
+export type ShortcutValidationReason = 'invalid' | 'missing-modifier' | 'reserved-system'
+
+export type ShortcutValidationResult =
+  | { ok: true; normalized: string; parsed: ParsedShortcut }
+  | { ok: false; reason: ShortcutValidationReason }
+
+/**
+ * 校验候选快捷键是否允许作为自定义绑定：
+ * - 必须是合法规范键位；
+ * - 必须包含至少一个非 Shift 修饰键（Mod / Ctrl / Alt），或为主功能键 F1–F12；
+ * - 不能覆盖系统保留编辑/退出键。
+ */
+export function validateCustomShortcut(raw: unknown, platform?: string): ShortcutValidationResult {
+  if (typeof raw !== 'string') return { ok: false, reason: 'invalid' }
+  const parsed = parseShortcut(raw)
+  if (!parsed) return { ok: false, reason: 'invalid' }
+  const hasNonShiftModifier = parsed.mod || parsed.ctrl || parsed.alt
+  const isFunctionKey = FUNCTION_KEY_RE.test(parsed.key)
+  if (!hasNonShiftModifier && !isFunctionKey) {
+    return { ok: false, reason: 'missing-modifier' }
+  }
+  const normalized = serializeShortcut(parsed)
+  if (UNIVERSAL_RESERVED_SHORTCUTS.has(normalized)) {
+    return { ok: false, reason: 'reserved-system' }
+  }
+  if (platform === 'darwin' && MAC_RESERVED_SHORTCUTS.has(normalized)) {
+    return { ok: false, reason: 'reserved-system' }
+  }
+  return { ok: true, normalized, parsed }
+}
+
+/** 判断值是否为可写入配置文件的合法自定义快捷键串（平台无关校验）。 */
+export function isValidCustomShortcut(value: unknown): value is string {
+  return validateCustomShortcut(value).ok
+}
+
+/** 从键盘事件中提取物理按键名，避免 Option/Shift 组合导致字符偏移。 */
+function keyFromEvent(event: ShortcutKeyEventLike): string | null {
+  const code = event.code ?? ''
+  if (/^Key[A-Z]$/.test(code)) return code.slice(3)
+  if (/^Digit[0-9]$/.test(code)) return code.slice(5)
+  if (FUNCTION_KEY_RE.test(code)) return code
+  if (code in CODE_TO_KEY) return CODE_TO_KEY[code]!
+
+  // 回退到 event.key（适用于无 code 的事件）。
+  const key = event.key
+  if (!key) return null
+  if (key in SHIFTED_SYMBOL_TO_BASE) return SHIFTED_SYMBOL_TO_BASE[key]!
+  return canonicalKeyToken(key)
+}
+
+export type RecordedShortcutEvent =
+  | { kind: 'cancel' }
+  | { kind: 'modifier-only' }
+  | { kind: 'unsupported' }
+  | { kind: 'shortcut'; shortcut: string }
+
+/**
+ * 将录制输入框收到的 `keydown` 事件转换为规范快捷键：
+ * - 单按 Esc 取消录制；
+ * - 仅按下修饰键时继续等待主键；
+ * - Windows/Linux 上忽略 Win/Meta 键组合（避免与系统壳快捷键冲突），将 Ctrl 归一化为 `Mod`。
+ */
+export function eventToShortcut(
+  event: ShortcutKeyEventLike,
+  platform: string,
+): RecordedShortcutEvent {
+  if (event.isComposing || event.keyCode === 229) return { kind: 'unsupported' }
+  const isEsc =
+    (event.code === 'Escape' || event.key === 'Escape') &&
+    !event.metaKey &&
+    !event.ctrlKey &&
+    !event.altKey &&
+    !event.shiftKey
+  if (isEsc) return { kind: 'cancel' }
+  if (MODIFIER_ONLY_KEYS.has(event.key)) return { kind: 'modifier-only' }
+
+  const mac = platform === 'darwin'
+  if (!mac && event.metaKey) return { kind: 'unsupported' }
+
+  const key = keyFromEvent(event)
+  if (!key) return { kind: 'unsupported' }
+
+  const parsed: ParsedShortcut = mac
+    ? {
+        mod: Boolean(event.metaKey),
+        ctrl: Boolean(event.ctrlKey),
+        alt: Boolean(event.altKey),
+        shift: Boolean(event.shiftKey),
+        key,
+      }
+    : {
+        mod: Boolean(event.ctrlKey),
+        ctrl: false,
+        alt: Boolean(event.altKey),
+        shift: Boolean(event.shiftKey),
+        key,
+      }
+
+  return { kind: 'shortcut', shortcut: serializeShortcut(parsed) }
+}
+
+/** 获取指定快捷键当前生效的按键串（优先取用户覆写，缺省回退注册表默认值）。 */
+export function resolveShortcut(
+  id: CustomizableShortcutId,
+  overrides?: CustomShortcutOverrides | null,
+): string {
+  const custom = overrides?.[id]
+  if (custom) {
+    const checked = validateCustomShortcut(custom)
+    if (checked.ok) return checked.normalized
+  }
+  return CUSTOMIZABLE_SHORTCUT_MAP[id].defaultKeys
+}
+
+/** 一次性解析全部可自定义快捷键当前生效绑定。 */
+export function resolveAllShortcuts(
+  overrides?: CustomShortcutOverrides | null,
+): Record<CustomizableShortcutId, string> {
+  const resolved = {} as Record<CustomizableShortcutId, string>
+  for (const def of CUSTOMIZABLE_SHORTCUTS) {
+    resolved[def.id] = resolveShortcut(def.id, overrides)
+  }
+  return resolved
+}
+
+/** 判断某项快捷键是否偏离默认绑定。 */
+export function isCustomizedShortcut(
+  id: CustomizableShortcutId,
+  overrides?: CustomShortcutOverrides | null,
+  platform?: string,
+): boolean {
+  const custom = overrides?.[id]
+  if (!custom) return false
+  const effective = resolveShortcut(id, overrides)
+  const fallback = CUSTOMIZABLE_SHORTCUT_MAP[id].defaultKeys
+  if (platform) return !shortcutsEquivalentOnPlatform(effective, fallback, platform)
+  return effective !== fallback
+}
+
+/** 清洗并规范化覆写映射表：移除非法项、未知键以及与默认值相同的冗余项。 */
+export function sanitizeShortcutOverrides(raw: unknown): CustomShortcutOverrides {
+  if (typeof raw !== 'object' || raw === null || Array.isArray(raw)) return {}
+  const cleaned: CustomShortcutOverrides = {}
+  for (const [id, value] of Object.entries(raw)) {
+    if (!isCustomizableShortcutId(id)) continue
+    const checked = validateCustomShortcut(value)
+    if (!checked.ok) continue
+    if (checked.normalized === CUSTOMIZABLE_SHORTCUT_MAP[id].defaultKeys) continue
+    cleaned[id] = checked.normalized
+  }
+  return cleaned
+}
+
+/** 返回应用单项覆写后的新覆写表（若等于默认值则自动清除该项）。 */
+export function withShortcutOverride(
+  overrides: CustomShortcutOverrides | null | undefined,
+  id: CustomizableShortcutId,
+  binding: string | null,
+  platform?: string,
+): CustomShortcutOverrides {
+  const next: CustomShortcutOverrides = sanitizeShortcutOverrides(overrides)
+  if (binding === null) {
+    delete next[id]
+    return next
+  }
+  const checked = validateCustomShortcut(binding, platform)
+  if (!checked.ok) return next
+  const fallback = CUSTOMIZABLE_SHORTCUT_MAP[id].defaultKeys
+  const sameAsDefault = platform
+    ? shortcutsEquivalentOnPlatform(checked.normalized, fallback, platform)
+    : checked.normalized === fallback
+  if (sameAsDefault) delete next[id]
+  else next[id] = checked.normalized
+  return next
+}
+
+/** 单项恢复默认快捷键。 */
+export function resetShortcutOverride(
+  overrides: CustomShortcutOverrides | null | undefined,
+  id: CustomizableShortcutId,
+): CustomShortcutOverrides {
+  return withShortcutOverride(overrides, id, null)
+}
+
+/** 全局恢复所有快捷键为默认值。 */
+export function resetAllShortcuts(): CustomShortcutOverrides {
+  return {}
+}
+
+/** 比较两个快捷键在目标平台上是否映射到同一物理按键组合。 */
+export function shortcutsEquivalentOnPlatform(a: string, b: string, platform: string): boolean {
+  const pa = parseShortcut(a)
+  const pb = parseShortcut(b)
+  if (!pa || !pb) return false
+  if (pa.key !== pb.key || pa.alt !== pb.alt || pa.shift !== pb.shift) return false
+  if (platform === 'darwin') {
+    return pa.mod === pb.mod && pa.ctrl === pb.ctrl
+  }
+  // Windows/Linux 下 Mod 与 Ctrl 对应同一物理按键。
+  return (pa.mod || pa.ctrl) === (pb.mod || pb.ctrl)
+}
+
+/** 判断键盘事件是否精确匹配指定快捷键（兼容跨平台修饰键与物理 key code）。 */
+export function matchesShortcutEvent(
+  event: ShortcutKeyEventLike,
+  shortcut: string,
+  platform: string,
+): boolean {
+  const parsed = parseShortcut(shortcut)
+  if (!parsed) return false
+
+  const mac = platform === 'darwin'
+  const wantMeta = mac ? parsed.mod : false
+  const wantCtrl = mac ? parsed.ctrl : parsed.mod || parsed.ctrl
+  if (Boolean(event.metaKey) !== wantMeta) return false
+  if (Boolean(event.ctrlKey) !== wantCtrl) return false
+  if (Boolean(event.altKey) !== parsed.alt) return false
+  if (Boolean(event.shiftKey) !== parsed.shift) return false
+
+  const expectedCode = LETTER_KEY_RE.test(parsed.key)
+    ? `Key${parsed.key}`
+    : DIGIT_KEY_RE.test(parsed.key)
+      ? `Digit${parsed.key}`
+      : FUNCTION_KEY_RE.test(parsed.key)
+        ? parsed.key
+        : KEY_TO_CODE[parsed.key]
+
+  if (event.code) {
+    if (event.code === expectedCode) return true
+    if (parsed.key === 'Enter' && event.code === 'NumpadEnter') return true
+    // 非美式键盘布局下，标点键的物理 code 与字符可能分离，允许按字符回退匹配（非字母且未按 Alt）。
+    if (!LETTER_KEY_RE.test(parsed.key) && !DIGIT_KEY_RE.test(parsed.key) && !event.altKey) {
+      const fallback =
+        event.key in SHIFTED_SYMBOL_TO_BASE
+          ? SHIFTED_SYMBOL_TO_BASE[event.key]!
+          : canonicalKeyToken(event.key)
+      if (fallback === parsed.key) return true
+    }
+    return false
+  }
+
+  const fromKey =
+    event.key in SHIFTED_SYMBOL_TO_BASE
+      ? SHIFTED_SYMBOL_TO_BASE[event.key]!
+      : canonicalKeyToken(event.key)
+  return fromKey === parsed.key
+}
+
+const MAC_KEY_DISPLAY: Readonly<Record<string, string>> = {
+  Ctrl: '⌃',
+  Alt: '⌥',
+  Shift: '⇧',
+  Mod: '⌘',
+  Enter: '↩',
+  Backspace: '⌫',
+  Delete: '⌦',
+  Tab: '⇥',
+  Up: '↑',
+  Down: '↓',
+  Left: '←',
+  Right: '→',
+}
+
+const OTHER_KEY_DISPLAY: Readonly<Record<string, string>> = {
+  Mod: 'Ctrl',
+  Up: '↑',
+  Down: '↓',
+  Left: '←',
+  Right: '→',
+}
+
+const MAC_MODIFIER_ORDER = ['Ctrl', 'Alt', 'Shift', 'Mod'] as const
+
+/** 将快捷键拆分为按平台顺序排列的键帽数组（适用于 `<Kbd>` 展示）。 */
+export function shortcutKeyCapsForPlatform(shortcut: string, platform: string): string[] {
+  const mac = platform === 'darwin'
+  const parsed = parseShortcut(shortcut)
+  if (!parsed) {
+    const rawParts = shortcut.split(/\+(?=.)/)
+    if (mac) {
+      const rank = (part: string) => {
+        const index = MAC_MODIFIER_ORDER.indexOf(part as (typeof MAC_MODIFIER_ORDER)[number])
+        return index < 0 ? MAC_MODIFIER_ORDER.length : index
+      }
+      return rawParts.sort((a, b) => rank(a) - rank(b)).map((part) => MAC_KEY_DISPLAY[part] ?? part)
+    }
+    return rawParts.map((part) => OTHER_KEY_DISPLAY[part] ?? part)
+  }
+
+  const caps: string[] = []
+  if (mac) {
+    if (parsed.ctrl) caps.push('⌃')
+    if (parsed.alt) caps.push('⌥')
+    if (parsed.shift) caps.push('⇧')
+    if (parsed.mod) caps.push('⌘')
+    caps.push(MAC_KEY_DISPLAY[parsed.key] ?? parsed.key)
+    return caps
+  }
+
+  if (parsed.mod || parsed.ctrl) caps.push('Ctrl')
+  if (parsed.alt) caps.push('Alt')
+  if (parsed.shift) caps.push('Shift')
+  caps.push(OTHER_KEY_DISPLAY[parsed.key] ?? parsed.key)
+  return caps
+}
+
+/** 将快捷键格式化为平台展示字符串（如 macOS：`⇧⌘K`、`⌃\``；Windows/Linux：`Ctrl+Shift+K`、`Ctrl+\``）。 */
+export function formatShortcutForPlatform(shortcut: string, platform: string): string {
+  const caps = shortcutKeyCapsForPlatform(shortcut, platform)
+  return caps.join(platform === 'darwin' ? '' : '+')
+}
+
+/** 转换为 Electron `MenuItem.accelerator` 所需字符串。 */
+export function toElectronAccelerator(shortcut: string, platform: string): string {
+  const parsed = parseShortcut(shortcut)
+  if (!parsed) return shortcut
+  const mac = platform === 'darwin'
+  const parts: string[] = []
+  if (mac) {
+    if (parsed.ctrl) parts.push('Control')
+    if (parsed.alt) parts.push('Alt')
+    if (parsed.shift) parts.push('Shift')
+    if (parsed.mod) parts.push('Cmd')
+  } else {
+    if (parsed.mod || parsed.ctrl) parts.push('Control')
+    if (parsed.alt) parts.push('Alt')
+    if (parsed.shift) parts.push('Shift')
+  }
+  parts.push(parsed.key)
+  return parts.join('+')
+}
+
+const ARIA_KEY_MAP: Readonly<Record<string, string>> = {
+  Up: 'ArrowUp',
+  Down: 'ArrowDown',
+  Left: 'ArrowLeft',
+  Right: 'ArrowRight',
+  Space: 'Space',
+}
+
+/** 转换为 WAI-ARIA `aria-keyshortcuts` 属性值。 */
+export function toAriaKeyShortcuts(shortcut: string, platform: string): string {
+  const parsed = parseShortcut(shortcut)
+  if (!parsed) return shortcut
+  const mac = platform === 'darwin'
+  const parts: string[] = []
+  if (mac) {
+    if (parsed.ctrl) parts.push('Control')
+    if (parsed.alt) parts.push('Alt')
+    if (parsed.shift) parts.push('Shift')
+    if (parsed.mod) parts.push('Meta')
+  } else {
+    if (parsed.mod || parsed.ctrl) parts.push('Control')
+    if (parsed.alt) parts.push('Alt')
+    if (parsed.shift) parts.push('Shift')
+  }
+  parts.push(ARIA_KEY_MAP[parsed.key] ?? parsed.key)
+  return parts.join('+')
+}
+
+/** 应用内置固定快捷键标识（不开放改键，但参与冲突检测防止误占）。 */
+export type BuiltinReservedShortcutId =
+  | 'close'
+  | 'filesSearch'
+  | 'stashPrompt'
+  | 'focusPane'
+  | 'zoomIn'
+  | 'zoomOut'
+  | 'resetZoom'
+  | 'back'
+  | 'forward'
+  | 'history'
+  | 'devTools'
+  | 'newBrowserTab'
+
+export interface BuiltinReservedShortcut {
+  id: BuiltinReservedShortcutId
+  keys: string
+}
+
+/** 获取指定平台下参与冲突检测的应用内置固定快捷键表。 */
+export function builtinReservedShortcuts(
+  platform: string,
+  desktop = true,
+): readonly BuiltinReservedShortcut[] {
+  const mac = platform === 'darwin'
+  const items: BuiltinReservedShortcut[] = [
+    // Huli: find in session, add files, the add menu and a new terminal are Kite's rebindable
+    // shortcuts (CUSTOMIZABLE_SHORTCUTS), with the same default keys.
+    { id: 'close', keys: 'Mod+W' },
+    { id: 'filesSearch', keys: 'Mod+P' },
+    { id: 'stashPrompt', keys: 'Alt+Shift+S' },
+    { id: 'back', keys: mac ? 'Mod+[' : 'Alt+Left' },
+    { id: 'forward', keys: mac ? 'Mod+]' : 'Alt+Right' },
+    { id: 'history', keys: mac ? 'Mod+Y' : 'Mod+H' },
+    { id: 'newBrowserTab', keys: 'Mod+T' },
+  ]
+  for (let digit = 1; digit <= 9; digit += 1) {
+    items.push({ id: 'focusPane', keys: `Mod+${digit}` })
+  }
+  if (desktop) {
+    items.push(
+      { id: 'zoomIn', keys: 'Mod+=' },
+      { id: 'zoomIn', keys: 'Mod+Shift+=' },
+      { id: 'zoomOut', keys: 'Mod+-' },
+      { id: 'zoomOut', keys: 'Mod+Shift+-' },
+      { id: 'resetZoom', keys: 'Mod+0' },
+      { id: 'devTools', keys: mac ? 'Mod+Alt+I' : 'Mod+Shift+I' },
+    )
+  }
+  return items
+}
+
+export type ShortcutConflict =
+  | { kind: 'custom'; actionId: CustomizableShortcutId; binding: string }
+  | { kind: 'builtin'; builtinId: BuiltinReservedShortcutId; binding: string }
+  | { kind: 'stop-shortcut'; binding: string }
+  | { kind: 'screenshot'; binding: string }
+
+export interface ShortcutConflictOptions {
+  desktop?: boolean
+  /** 传入已生效的全局停止 Computer use 快捷键（Electron accelerator 格式）。 */
+  stopShortcut?: string
+  /** Huli: the global screenshot hotkey (`keyboard.screenshot`), which no shortcut may share. */
+  screenshot?: string | null
+}
+
+/** 将 Computer use 的 Electron accelerator 转为规范快捷键串以参与冲突检测。 */
+function stopShortcutToCanonical(accelerator: string | undefined, platform: string): string | null {
+  if (!accelerator) return null
+  const normalized = accelerator
+    .split('+')
+    .map((part) => {
+      if (part === 'Command') return platform === 'darwin' ? 'Mod' : ''
+      if (part === 'Control') return 'Ctrl'
+      if (part === 'Super') return ''
+      return part
+    })
+    .filter(Boolean)
+    .join('+')
+  return normalizeShortcut(normalized)
+}
+
+/** 检测候选按键串是否与其他可自定义操作、内置固定快捷键或全局停止热键冲突。 */
+export function findShortcutConflict(
+  targetId: CustomizableShortcutId,
+  candidate: string,
+  overrides: CustomShortcutOverrides | null | undefined,
+  platform: string,
+  options: ShortcutConflictOptions = {},
+): ShortcutConflict | null {
+  const normalized = normalizeShortcut(candidate)
+  if (!normalized) return null
+  const desktop = options.desktop ?? true
+
+  for (const def of CUSTOMIZABLE_SHORTCUTS) {
+    if (def.id === targetId) continue
+    if (!desktop && def.desktopOnly) continue
+    const other = resolveShortcut(def.id, overrides)
+    if (shortcutsEquivalentOnPlatform(normalized, other, platform)) {
+      return { kind: 'custom', actionId: def.id, binding: other }
+    }
+  }
+
+  for (const builtin of builtinReservedShortcuts(platform, desktop)) {
+    if (shortcutsEquivalentOnPlatform(normalized, builtin.keys, platform)) {
+      return { kind: 'builtin', builtinId: builtin.id, binding: builtin.keys }
+    }
+  }
+
+  const stopCanonical = stopShortcutToCanonical(options.stopShortcut, platform)
+  if (stopCanonical && shortcutsEquivalentOnPlatform(normalized, stopCanonical, platform)) {
+    return { kind: 'stop-shortcut', binding: stopCanonical }
+  }
+
+  const screenshot = options.screenshot ? normalizeShortcut(options.screenshot) : null
+  if (screenshot && shortcutsEquivalentOnPlatform(normalized, screenshot, platform)) {
+    return { kind: 'screenshot', binding: screenshot }
+  }
+
+  return null
+}
+
+export type ScreenshotValidationResult =
+  ShortcutValidationResult | { ok: false; reason: 'two-modifiers' }
+
+/**
+ * Huli: whether keys may be the global screenshot hotkey, which works while Kite is in the
+ * background: a shortcut's rules, and two modifiers (Shift counts) or a function key.
+ */
+export function validateScreenshotShortcut(
+  raw: unknown,
+  platform?: string,
+): ScreenshotValidationResult {
+  const checked = validateCustomShortcut(raw, platform)
+  if (!checked.ok) return checked
+  const { mod, ctrl, alt, shift, key } = checked.parsed
+  const held = [mod, ctrl, alt, shift].filter(Boolean).length
+  return held >= 2 || FUNCTION_KEY_RE.test(key) ? checked : { ok: false, reason: 'two-modifiers' }
+}
+
+/**
+ * Huli: the shortcut, rebindable or built in, or the computer-use stop key, that already holds
+ * keys wanted for the screenshot hotkey; null for none.
+ */
+export function findScreenshotConflict(
+  candidate: string,
+  overrides: CustomShortcutOverrides | null | undefined,
+  platform: string,
+  options: Omit<ShortcutConflictOptions, 'screenshot'> = {},
+): ShortcutConflict | null {
+  const normalized = normalizeShortcut(candidate)
+  if (!normalized) return null
+  // Every rebindable shortcut counts, desktop-only ones too: the hotkey is the desktop's.
+  for (const def of CUSTOMIZABLE_SHORTCUTS) {
+    const other = resolveShortcut(def.id, overrides)
+    if (shortcutsEquivalentOnPlatform(normalized, other, platform)) {
+      return { kind: 'custom', actionId: def.id, binding: other }
+    }
+  }
+  for (const builtin of builtinReservedShortcuts(platform, true)) {
+    if (shortcutsEquivalentOnPlatform(normalized, builtin.keys, platform)) {
+      return { kind: 'builtin', builtinId: builtin.id, binding: builtin.keys }
+    }
+  }
+  const stopCanonical = stopShortcutToCanonical(options.stopShortcut, platform)
+  if (stopCanonical && shortcutsEquivalentOnPlatform(normalized, stopCanonical, platform)) {
+    return { kind: 'stop-shortcut', binding: stopCanonical }
   }
   return null
 }
 
-/** What a key event says of its keys, as the DOM's and Electron's input events both give it. */
-export interface KeyEventLike {
-  code: string
-  metaKey: boolean
-  ctrlKey: boolean
-  altKey: boolean
-  shiftKey: boolean
-  isComposing?: boolean
-  keyCode?: number
+/** Huli: the screenshot hotkey as an Electron accelerator; null when unset or not valid. */
+export function screenshotAccelerator(keys: string | null, platform: string): string | null {
+  if (!keys || !validateScreenshotShortcut(keys, platform).ok) return null
+  return toElectronAccelerator(keys, platform)
 }
 
-/** The keys an event pressed, as a binding writes them; null for a modifier alone or a composition. */
-export function keysOfEvent(event: KeyEventLike, mac: boolean): string | null {
-  if (event.isComposing || event.keyCode === 229) return null
-  const key = CODE_KEYS[event.code]
-  if (!key) return null
-  // The Windows key is the system's outside macOS.
-  if (!mac && event.metaKey) return null
-  const modifiers: Modifier[] = []
-  if (mac ? event.metaKey : event.ctrlKey) modifiers.push('Mod')
-  if (mac && event.ctrlKey) modifiers.push('Ctrl')
-  if (event.altKey) modifiers.push('Alt')
-  if (event.shiftKey) modifiers.push('Shift')
-  return [...modifiers, key].join('+')
-}
-
-/** Whether the event pressed exactly these keys. */
-export function matchesKeys(event: KeyEventLike, keys: string, mac: boolean): boolean {
-  const pressed = keysOfEvent(event, mac)
-  return pressed !== null && pressed === canonicalKeys(keys, mac)
-}
-
-/** The keys as an Electron accelerator, for the macOS menu bar; null for keys it cannot take. */
-export function acceleratorOf(keys: string, mac: boolean): string | null {
-  const canonical = canonicalKeys(keys, mac)
-  if (!canonical) return null
-  const NAMES: Record<string, string> = {
-    Mod: mac ? 'Cmd' : 'Ctrl',
-    Ctrl: 'Ctrl',
-    Alt: 'Alt',
-    Shift: 'Shift',
+/** 扫描当前整张可自定义快捷键表中的所有冲突项（用于展示外部编辑 settings.json 产生的冲突）。 */
+export function findAllShortcutConflicts(
+  overrides: CustomShortcutOverrides | null | undefined,
+  platform: string,
+  options: ShortcutConflictOptions = {},
+): Partial<Record<CustomizableShortcutId, ShortcutConflict>> {
+  const conflicts: Partial<Record<CustomizableShortcutId, ShortcutConflict>> = {}
+  const desktop = options.desktop ?? true
+  for (const def of CUSTOMIZABLE_SHORTCUTS) {
+    if (!desktop && def.desktopOnly) continue
+    const binding = resolveShortcut(def.id, overrides)
+    const conflict = findShortcutConflict(def.id, binding, overrides, platform, options)
+    if (conflict) conflicts[def.id] = conflict
   }
-  return canonical
-    .split('+')
-    .map((part) => NAMES[part] ?? part)
-    .join('+')
+  return conflicts
 }
 
-/** Huli: the global screenshot hotkey, which works with Kite in the background: two modifiers. */
-export function screenshotKeysProblem(keys: string, mac: boolean): KeysProblem | null {
-  const problem = keysProblem(keys, mac)
-  if (problem) return problem
-  const read = parts(canonicalKeys(keys, mac)!)!
-  return read.modifiers.length >= 2 || FUNCTION_KEY.test(read.key) ? null : 'modifier'
+/**
+ * 判断某项快捷键是否属于终端高频控制键（单 Ctrl+<字母> 或单 Alt+<字母>）。
+ * 这类按键在内置终端内拥有核心 shell/readline/tmux 语义，即使绑定到 `toggleTerminal` 也不得劫持终端。
+ */
+export function isTerminalControlKey(shortcut: string, platform: string): boolean {
+  const parsed = parseShortcut(shortcut)
+  if (!parsed) return false
+  const isLetter = LETTER_KEY_RE.test(parsed.key)
+  if (!isLetter) return false
+  if (platform === 'darwin') {
+    if (parsed.mod) return false
+    return (
+      (parsed.ctrl && !parsed.alt && !parsed.shift) || (parsed.alt && !parsed.ctrl && !parsed.shift)
+    )
+  }
+  // Windows/Linux 上 Mod 与 Ctrl 等价，单 Ctrl+<字母> 和单 Alt+<字母> 均视为终端控制键。
+  const hasCtrl = parsed.mod || parsed.ctrl
+  return (hasCtrl && !parsed.alt && !parsed.shift) || (parsed.alt && !hasCtrl && !parsed.shift)
+}
+
+/** Huli: the terminal's own shortcuts, toggle and Kite's new terminal, which work in a terminal. */
+function isTerminalShortcut(id: CustomizableShortcutId): boolean {
+  return id === 'toggleTerminal' || id === 'newTerminal'
+}
+
+/** 快捷键分发前的焦点上下文快照。 */
+export interface ShortcutFocusContext {
+  /** 是否正处于快捷键录制态。 */
+  recording: boolean
+  /** 焦点是否位于内置终端（主终端或底部终端）。 */
+  inTerminal: boolean
+  /** 焦点是否位于文件面板代码编辑器（`[data-code-editor]`）。 */
+  inCodeEditor: boolean
+  /** 焦点是否位于表单输入框/普通可编辑控件（`input`、`textarea`、`select`、非会话 Composer 的 `contenteditable`）。 */
+  inTextInput: boolean
+  /** 焦点是否位于会话主消息输入框 Composer（`.cm-content`）。 */
+  inComposer: boolean
+}
+
+/**
+ * 严格焦点隔离守卫：判定某项可自定义快捷键在当前焦点上下文下是否允许触发。
+ * 规则：
+ * 1. 快捷键录制态：屏蔽所有快捷键；
+ * 2. 内置终端聚焦：仅 `toggleTerminal`（且非单 Ctrl/Alt+字母控制键）可触发；其余自定义快捷键一律屏蔽；
+ *    未覆写的默认键在 Windows/Linux 全屏蔽，在 macOS 仅保留原有带 `Mod` 且不带 `Ctrl` 的全局键；
+ * 3. 代码编辑器聚焦：所有自定义覆写快捷键与非 `Mod` 快捷键（`toggleTerminal` 安全键除外）一律屏蔽；
+ * 4. 表单输入框/非 Composer 编辑区聚焦：所有自定义覆写快捷键与非 `Mod` 快捷键（`toggleTerminal` 安全键除外）一律屏蔽；
+ * 5. 会话 Composer 聚焦：屏蔽编辑/导航主键（Space/Tab/Enter/Backspace/Delete/方向键/Home/End/PageUp/PageDown）
+ *    以及所有非 `Mod` 自定义键（`toggleTerminal` 安全键与未覆写的 `toggleSwarm` 默认 `Alt+S` 除外）。
+ */
+export function shouldAllowShortcutInFocus(
+  id: CustomizableShortcutId,
+  binding: string,
+  focus: ShortcutFocusContext,
+  platform: string,
+  isCustomized: boolean,
+): boolean {
+  if (focus.recording) return false
+  const parsed = parseShortcut(binding)
+  if (!parsed) return false
+  const mac = platform === 'darwin'
+
+  if (focus.inTerminal) {
+    if (isTerminalShortcut(id)) {
+      return !isTerminalControlKey(binding, platform)
+    }
+    // 终端聚焦时绝不触发任何自定义覆写快捷键，避免劫持终端控制流。
+    if (isCustomized) return false
+    // Windows/Linux 终端内屏蔽所有全局快捷键（终端自带查找/选中询问/缩放由各自专用逻辑处理）。
+    if (!mac) return false
+    // macOS 终端内仅放行原本使用 Cmd 且不带 Ctrl/Alt 的内置全局键（排除局部快捷键）。
+    if (!parsed.mod || parsed.ctrl || parsed.alt) return false
+    if (id === 'jumpToMessage' || id === 'toggleSwarm') return false
+    return true
+  }
+
+  if (focus.inCodeEditor) {
+    if (isTerminalShortcut(id)) {
+      return !isTerminalControlKey(binding, platform)
+    }
+    if (isCustomized) return false
+    if (!parsed.mod || parsed.ctrl || parsed.alt) return false
+    if (TEXT_EDITING_KEYS.has(parsed.key)) return false
+    // 代码编辑器保留自有快捷键：注释(Mod+/)、折叠(Mod+Shift+[ / ])、大纲、Swarm。
+    if (
+      id === 'showShortcuts' ||
+      id === 'previousSession' ||
+      id === 'nextSession' ||
+      id === 'jumpToMessage' ||
+      id === 'toggleSwarm'
+    ) {
+      return false
+    }
+    return true
+  }
+
+  if (focus.inTextInput) {
+    if (isTerminalShortcut(id)) {
+      return !isTerminalControlKey(binding, platform)
+    }
+    // 表单输入框/重命名框/搜索框内绝不误触自定义快捷键，防止劫持常规输入。
+    if (isCustomized) return false
+    if (!parsed.mod || parsed.ctrl || parsed.alt) return false
+    if (TEXT_EDITING_KEYS.has(parsed.key)) return false
+    return true
+  }
+
+  if (focus.inComposer) {
+    if (isTerminalShortcut(id)) {
+      return !isTerminalControlKey(binding, platform)
+    }
+    // 编辑与光标导航主键在会话输入框内绝不抢占。
+    if (TEXT_EDITING_KEYS.has(parsed.key)) return false
+    // 保留未自定义时 Alt+S 在有 Swarm 会话内开关面板的既有行为；其余非 Mod 键在输入框内一律隔离。
+    if (!parsed.mod) {
+      return !isCustomized && id === 'toggleSwarm'
+    }
+    // 带 Ctrl 的组合键在 macOS 文本框具 Emacs 行编辑语义，禁止抢占。
+    if (mac && parsed.ctrl) return false
+    return true
+  }
+
+  return true
+}
+
+/**
+ * macOS 原生菜单项是否由 AppKit 注册加速器（`registerAccelerator`）：
+ * - 未自定义且默认使用 `Mod` 的菜单项保持原生注册，兼容无窗口时响应菜单热键；
+ * - 一旦用户自定义覆写该项或改成了不含 `Mod` 的按键，菜单仅展示提示（`registerAccelerator: false`），
+ *   由渲染进程统一接管以保证 100% 终端与输入焦点隔离。
+ */
+export function menuRegistersAcceleratorOnMac(
+  id: CustomizableShortcutId,
+  overrides?: CustomShortcutOverrides | null,
+): boolean {
+  const def = CUSTOMIZABLE_SHORTCUT_MAP[id]
+  if (!def.macMenu) return false
+  if (isCustomizedShortcut(id, overrides, 'darwin')) return false
+  const parsed = parseShortcut(def.defaultKeys)
+  return Boolean(parsed?.mod && !parsed.ctrl)
+}
+
+/** 判断指定菜单项快捷键当前是否应由渲染进程页面接管。 */
+export function pageHandlesCustomizableShortcut(
+  id: CustomizableShortcutId,
+  overrides: CustomShortcutOverrides | null | undefined,
+  platform: string,
+  client: 'desktop' | 'web',
+): boolean {
+  if (client === 'web' || platform !== 'darwin') return true
+  const def = CUSTOMIZABLE_SHORTCUT_MAP[id]
+  if (!def.macMenu) return true
+  return !menuRegistersAcceleratorOnMac(id, overrides)
 }

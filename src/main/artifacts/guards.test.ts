@@ -243,4 +243,89 @@ describe('forwardedKey', () => {
       forwardedKey(keyInput({ key: 'N', code: 'KeyN', meta: true, shift: true }), 'darwin'),
     ).toBeNull()
   })
+
+  it('forwards overridden custom shortcuts dynamically across platforms', () => {
+    const overrides = {
+      newSession: 'Mod+Shift+E',
+      searchSessions: 'Alt+Shift+K',
+    }
+    // macOS 上自定义后的菜单项由渲染进程接管，Artifact 帧需转发新按键并放行旧按键。
+    expect(
+      forwardedKey(
+        keyInput({ key: 'E', code: 'KeyE', meta: true, shift: true }),
+        'darwin',
+        overrides,
+      ),
+    ).toMatchObject({ code: 'KeyE', metaKey: true, shiftKey: true })
+    expect(
+      forwardedKey(keyInput({ key: 'n', code: 'KeyN', meta: true }), 'darwin', overrides),
+    ).toBeNull()
+
+    // Windows 上自定义后的搜索快捷键同样应转发，旧的 Ctrl+N 不再被 newSession 转发。
+    expect(
+      forwardedKey(
+        keyInput({ key: 'K', code: 'KeyK', alt: true, shift: true }),
+        'win32',
+        overrides,
+      ),
+    ).toMatchObject({ code: 'KeyK', altKey: true, shiftKey: true })
+    expect(
+      forwardedKey(keyInput({ key: 'n', code: 'KeyN', control: true }), 'win32', overrides),
+    ).toBeNull()
+  })
+
+  it("Huli: forwards Kite's rebindable shortcuts only once rebound", () => {
+    const find = keyInput({ key: 'f', code: 'KeyF', control: true })
+    const side = keyInput({ key: 'b', code: 'KeyB', meta: true, alt: true })
+    // Their default keys stay the page's own, as its find.
+    expect(forwardedKey(find, 'win32')).toBeNull()
+    expect(forwardedKey(side, 'darwin')).toBeNull()
+    const overrides = { findInSession: 'Mod+G', toggleSidePanel: 'Mod+Shift+B' }
+    expect(
+      forwardedKey(keyInput({ key: 'g', code: 'KeyG', control: true }), 'win32', overrides),
+    ).toMatchObject({ code: 'KeyG', ctrlKey: true })
+    expect(
+      forwardedKey(
+        keyInput({ key: 'B', code: 'KeyB', meta: true, shift: true }),
+        'darwin',
+        overrides,
+      ),
+    ).toMatchObject({ code: 'KeyB', metaKey: true, shiftKey: true })
+    expect(forwardedKey(find, 'win32', overrides)).toBeNull()
+  })
+
+  it('forwards Ctrl+Q on Windows/Linux (with repeat flag) and leaves Cmd+Q to macOS menu', () => {
+    const winQuit = keyInput({ key: 'q', code: 'KeyQ', control: true })
+    expect(forwardedKey(winQuit, 'win32')).toMatchObject({
+      key: 'q',
+      code: 'KeyQ',
+      ctrlKey: true,
+      shiftKey: false,
+      altKey: false,
+    })
+    expect(forwardedKey(winQuit, 'linux')).toMatchObject({
+      key: 'q',
+      code: 'KeyQ',
+      ctrlKey: true,
+    })
+    // 长按连发需携带 repeat，防止渲染进程误判为第二次按下直接退出。
+    expect(
+      forwardedKey(
+        keyInput({ key: 'q', code: 'KeyQ', control: true, isAutoRepeat: true }),
+        'win32',
+      ),
+    ).toMatchObject({
+      code: 'KeyQ',
+      ctrlKey: true,
+      repeat: true,
+    })
+    // Ctrl+Shift+Q、Ctrl+Alt+Q（德语键盘 AltGr+Q = @）与 macOS Cmd+Q 均不应转发。
+    expect(
+      forwardedKey(keyInput({ key: 'Q', code: 'KeyQ', control: true, shift: true }), 'win32'),
+    ).toBeNull()
+    expect(
+      forwardedKey(keyInput({ key: '@', code: 'KeyQ', control: true, alt: true }), 'win32'),
+    ).toBeNull()
+    expect(forwardedKey(keyInput({ key: 'q', code: 'KeyQ', meta: true }), 'darwin')).toBeNull()
+  })
 })

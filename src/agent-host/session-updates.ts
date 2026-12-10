@@ -3,6 +3,7 @@
 
 import type { PlanLimit } from '@shared/agent-host'
 import { laterReading, windowParts } from '@shared/plan-limits'
+import type { SwarmMemberInfo } from '@shared/swarm'
 import {
   stripLegacyBotContextFromContent,
   type BackgroundTaskView,
@@ -84,6 +85,8 @@ export type MapperEffect =
       worktree?: AgentWorktree
       /** Huli: its latest one-line summary of what it does; it goes once the subagent stops. */
       progress?: string
+      /** Swarm 成员元数据（省略表示不变，null 表示清除）。 */
+      swarmMember?: SwarmMemberInfo | null
     }
   | { kind: 'limit'; limit: PlanLimit }
   // Huli: the session's MCP servers changed state, so an open panel reads them again; `login` ends

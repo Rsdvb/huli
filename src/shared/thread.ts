@@ -56,6 +56,14 @@ import type {
   ComputerSetupStep,
 } from './computer-use'
 import { isComputerAppAsk, isComputerSetupStep } from './computer-use'
+import {
+  isFileAccessCopiedFile,
+  isFileAccessMode,
+  isFileAccessOutcome,
+  type FileAccessCopiedFile,
+  type FileAccessMode,
+  type FileAccessOutcome,
+} from './file-access'
 import type { ContextReport } from './context'
 import type { OutputSpeed } from './output-speed'
 import type {
@@ -71,6 +79,8 @@ import {
   isPermissionScope,
   isSchedule,
   isTimeLimit,
+  ROUTINE_PATH_CHARS,
+  ROUTINE_READ_ROOTS_LIMIT,
   type PermissionScope,
   type RoutineRef,
   type Schedule,
@@ -112,6 +122,24 @@ import {
   type DecisionSnapshot,
   type DecisionStatus,
 } from './decision'
+import type { SwarmMemberInfo, SwarmSnapshot } from './swarm'
+
+export type {
+  SwarmBadgeSummary,
+  SwarmMember,
+  SwarmMemberInfo,
+  SwarmMemberRole,
+  SwarmMemberState,
+  SwarmOverview,
+  SwarmPost,
+  SwarmPostKind,
+  SwarmSnapshot,
+  SwarmSource,
+  SwarmStatus,
+  SwarmWorkerRole,
+  SwarmWorkspaceMode,
+  SwarmWorkstream,
+} from './swarm'
 
 export {
   AUTO_AGENT_HARNESSES,
@@ -254,6 +282,8 @@ export interface SessionView {
    * or unexpected crash. Cleared once the user resumes, sends a new prompt, dismisses, or archives.
    */
   interrupted?: SessionInterrupted | null
+  /** 当前会话关联的 Swarm 协同全量快照；非 Swarm 会话缺省或为 null。 */
+  swarm?: SwarmSnapshot | null
 }
 
 /** Why an actively running session was interrupted before its turn finished. */
@@ -646,10 +676,26 @@ export interface FromSession {
 /** What a Bot's work session waits on when Kettu wakes the Bot's chat to decide it. */
 export type FromWorkAsk = 'permission' | 'question' | 'plan' | 'elicitation'
 
+/** What an interrupted session was waiting on before a host restart, update, or crash. */
+export type InterruptedResumeWaiting = 'background' | 'user'
+
+/** Event carried by a Kettu divider entry: resuming an interrupted session, retrying, or file access. */
+export type KettuDividerEvent =
+  | {
+      kind: 'resumed'
+      reason: SessionInterruptedReason
+      waiting?: InterruptedResumeWaiting
+      version?: string
+    }
+  | { kind: 'retried' }
+  | { kind: 'file_access_reopened' }
+  | { kind: 'file_access_allowed'; label: string }
+
 /** What a message Kettu sent to a session on its own was for. */
 export type FromKettuEvent =
   | { kind: 'work_asks'; ask: FromWorkAsk; label: string }
   | { kind: 'resumed'; reason: 'cut' | 'background' | 'released' }
+  | KettuDividerEvent
   | {
       kind: 'decision_answer'
       decisionId: string
@@ -664,10 +710,27 @@ export type FromKettuEvent =
       title?: string
     }
 
+/** Whether a Kettu event renders as a full-width divider rather than an inline event line. */
+export function isKettuDividerEvent(event: FromKettuEvent): event is KettuDividerEvent {
+  return (
+    event.kind === 'retried' ||
+    event.kind === 'file_access_reopened' ||
+    event.kind === 'file_access_allowed' ||
+    (event.kind === 'resumed' &&
+      (event.reason === 'update' || event.reason === 'restart' || event.reason === 'crash'))
+  )
+}
+
 /** The most characters of a work request's label an event line carries. */
 export const FROM_EVENT_LABEL_CHARS = 200
 
-function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
+/** The most characters of a recorded app version on a resume event. */
+export const FROM_EVENT_VERSION_CHARS = 64
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHAR_RE = /[\r\n\x00-\x1f\x7f]/
+
+export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
   if (raw.kind === 'work_asks') {
@@ -683,10 +746,42 @@ function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined {
     return { kind: 'work_asks', ask: raw.ask, label }
   }
   if (raw.kind === 'resumed') {
-    if (raw.reason !== 'cut' && raw.reason !== 'background' && raw.reason !== 'released') {
-      return undefined
+    if (raw.reason === 'cut' || raw.reason === 'background' || raw.reason === 'released') {
+      return { kind: 'resumed', reason: raw.reason }
     }
-    return { kind: 'resumed', reason: raw.reason }
+    if (raw.reason === 'update' || raw.reason === 'restart' || raw.reason === 'crash') {
+      let waiting: InterruptedResumeWaiting | undefined
+      if (raw.waiting !== undefined) {
+        if (raw.waiting !== 'background' && raw.waiting !== 'user') return undefined
+        waiting = raw.waiting
+      }
+      let version: string | undefined
+      if (raw.version !== undefined) {
+        if (typeof raw.version !== 'string') return undefined
+        const trimmed = raw.version.trim()
+        if (trimmed === '' || CONTROL_CHAR_RE.test(trimmed)) return undefined
+        version = trimmed.slice(0, FROM_EVENT_VERSION_CHARS)
+      }
+      return {
+        kind: 'resumed',
+        reason: raw.reason,
+        ...(waiting !== undefined ? { waiting } : {}),
+        ...(version !== undefined ? { version } : {}),
+      }
+    }
+    return undefined
+  }
+  if (raw.kind === 'retried') {
+    return { kind: 'retried' }
+  }
+  if (raw.kind === 'file_access_reopened') {
+    return { kind: 'file_access_reopened' }
+  }
+  if (raw.kind === 'file_access_allowed') {
+    if (typeof raw.label !== 'string') return undefined
+    const label = raw.label.trim()
+    if (label === '' || CONTROL_CHAR_RE.test(label)) return undefined
+    return { kind: 'file_access_allowed', label: label.slice(0, FROM_EVENT_LABEL_CHARS) }
   }
   if (raw.kind === 'decision_answer') {
     if (typeof raw.decisionId !== 'string' || raw.decisionId === '') return undefined
@@ -1041,10 +1136,22 @@ export interface FromDevice {
   name: string
 }
 
+/** 会话级费用的来源口径：`reported` 为协议层实报，`estimated` 为按各轮 `turn_end.usage.costUsd` 估算兜底。 */
+export type SessionUsageCostSource = 'reported' | 'estimated'
+
+/** 会话级费用信息；未携带 `source` 的旧数据或旧服务端响应向后兼容视为实报。 */
+export interface SessionUsageCost {
+  amount: number
+  currency: string
+  source?: SessionUsageCostSource
+  /** 仅在 `source === 'estimated'` 且存在无定价轮次或模型时置为 `true`。 */
+  partial?: true
+}
+
 export interface SessionUsage {
   used: number // tokens in the context window now
   size: number // the context window
-  cost: { amount: number; currency: string } | null
+  cost: SessionUsageCost | null
   tokens: TokenTotals | null // session totals, when the agent reports them
   cache?: PromptCache // the main thread's prompt cache, from its first request on
   /** True right after compaction while waiting for the next model request's fresh count. */
@@ -1073,6 +1180,8 @@ export interface SubagentInfo {
   stopReason: string | null // from the last `idle` state
   /** The model id of the child's latest request, which can differ from its parent's model. */
   model?: string
+  /** 当该子代理隶属于某个 Swarm 协同组时的成员元数据。 */
+  swarmMember?: SwarmMemberInfo | null
 }
 
 /** 挂起的配置切换正在等待什么结束，或已在重启切换中。 */
@@ -1412,6 +1521,7 @@ export type ThreadEntry =
   | SurfaceAccessEntry // Kettu's own record of an agent asking for a terminal the user opened
   | ComputerAppEntry // Kettu's own record of a session's first use of an app, and the answer
   | ComputerSetupEntry // Kettu's own record of the setup a first call waited on, and its end
+  | FileAccessEntry // macOS file access request card (tool-initiated) or fallback hint card
   | ProjectMcpEntry // Kettu's own record of a folder's MCP servers held for the user, and the answer
   | ProjectHooksEntry // Kettu's own record of a folder's hooks held for the user, and the answer
   | ProblemReportEntry // Kettu's own record of a problem report an agent drafted, and its outcome
@@ -1781,6 +1891,35 @@ export interface ComputerSetupEntry {
   done: ComputerSetupStep[]
   outcome: ComputerSetupOutcome | null
   /** Set when a paired device said Not now; the host's own windows give none. */
+  device?: FromDevice
+  /** The agent's entry before it, to put it back after a replay. */
+  after: string | null
+}
+
+/**
+ * macOS file access permission card: either a blocking `request_file_access` MCP call (`tool`)
+ * waiting for the user, or a non-blocking turn-end hint card (`fallback`) when an agent hit EPERM
+ * on a protected path without calling the tool.
+ */
+export interface FileAccessEntry {
+  kind: 'file_access'
+  id: string
+  source: 'tool' | 'fallback'
+  /** Host wait id for blocking tool calls; 0 for non-blocking fallback cards. */
+  requestId: number
+  paths: string[]
+  access: FileAccessMode
+  reason: string
+  /** True when any requested path is a directory (hides the single-file option). */
+  hasDirectory: boolean
+  outcome: FileAccessOutcome | null
+  /** Read-only session attachment copies created when the user chose "Allow only this file". */
+  copied?: FileAccessCopiedFile[]
+  /** True when Full Disk Access took effect after reopening Kettu. */
+  reopened?: boolean
+  /** True when the user dismissed a non-blocking fallback hint card. */
+  dismissed?: boolean
+  /** Set when a paired device answered Not now; the host's own windows give none. */
   device?: FromDevice
   /** The agent's entry before it, to put it back after a replay. */
   after: string | null
@@ -2184,6 +2323,8 @@ export interface RoutineCardFields {
   schedule: Schedule
   /** Null for the Routine's own folder. */
   projectPath: string | null
+  /** 允许定时任务在项目目录外只读与搜索的额外文件夹路径。 */
+  readRoots?: string[]
   agentId: AgentId
   /** The model's and effort's names in the agent's menus; null for the agent's own. */
   model: string | null
@@ -2343,6 +2484,8 @@ export interface BotTargetAccessEntry {
   requestedProjectName: string | null
   /** The requested path is a plain folder, not a registered project; the grant is that folder. */
   requestedFolder?: boolean
+  /** True when the card specifically proposes registering an unregistered local folder as a sidebar project. */
+  registerProjectOnly?: true
   /** Registered projects on the target computer loaded by Home Host for local UI picking only. */
   availableProjects: { path: string; name: string }[]
   /** Project paths already authorized on this computer prior to this request. */
@@ -3455,6 +3598,91 @@ export function hasTrailingRetryableNotice(state: Pick<ThreadState, 'order' | 'b
   return trailingRetryableNotice(state) !== null
 }
 
+/** 规范化失败提示卡报错文案，用于比对同报错的限额失败提示。 */
+function normalizeNoticeErrorText(text: string): string {
+  return text.replace(/\r\n/g, '\n').trim()
+}
+
+/**
+ * 查找线程末尾紧邻的上一条可见条目，跳过不在对话流中直接渲染的隐藏条目
+ *（如顶部栏展示的 `plan` 与由交互卡片代展的 `approval` 确认消息）。
+ */
+export function lastVisibleEntry(state: Pick<ThreadState, 'order' | 'byId'>): ThreadEntry | null {
+  for (let i = state.order.length - 1; i >= 0; i--) {
+    const entry = state.byId[state.order[i]!]
+    if (!entry) continue
+    if (entry.kind === 'plan') continue
+    if (entry.kind === 'user' && entry.approval) continue
+    return entry
+  }
+  return null
+}
+
+/**
+ * 查找线程末尾紧邻的上一条可见条目是否为与当前报错文本一致的失败 notice：
+ * 当后台任务唤醒回合（`byAgent`）再次撞上同一未重置限额窗口时，用于就地复用原失败卡，
+ * 避免叠出缺操作按钮的割裂失败卡。
+ */
+export function trailingSameErrorNotice(
+  state: Pick<ThreadState, 'order' | 'byId'>,
+  errorText: string,
+): Notice | null {
+  const entry = lastVisibleEntry(state)
+  if (!entry || entry.kind !== 'notice' || entry.severity !== 'error') return null
+  // 仅复用普通回合失败提示卡，排除进程退出、余额不足、暂停汇报、更新恢复等专用提示卡。
+  if (entry.cause !== undefined && entry.cause !== 'turn_failed') return null
+  const expected = normalizeNoticeErrorText(errorText)
+  if (!expected) return null
+  const existing = normalizeNoticeErrorText(entry.description ?? entry.title)
+  return existing === expected ? entry : null
+}
+
+/** 倒序查找线程中最后一条错误级别（`severity === 'error'`）的提示卡。 */
+export function latestErrorNotice(state: Pick<ThreadState, 'order' | 'byId'>): Notice | null {
+  for (let i = state.order.length - 1; i >= 0; i--) {
+    const entry = state.byId[state.order[i]!]
+    if (entry?.kind === 'notice' && entry.severity === 'error') return entry
+  }
+  return null
+}
+
+/** 分页截断导致起始用户消息在页外时，供失败卡片重试按钮使用的稳定空内容引用。 */
+export const EMPTY_RETRY_CONTENT: readonly UserContent[] = []
+
+/**
+ * 判断指定失败提示卡是否应展示「重试 / 报告问题」操作按钮，并返回待重发的用户内容引用；
+ * 返回 `null` 表示当前卡片不展示操作按钮（例如非末尾失败、子代理会话或会话仍在运行）。
+ */
+export function failedTurnRetryContent(
+  replica: { state: ThreadState | null; older: number | null } | undefined,
+  entryId: string,
+): readonly UserContent[] | null {
+  const state = replica?.state
+  if (!state || state.session.origin === 'subagent') return null
+  const { status } = state.session
+  // 优先检查状态，避免流式输出期间扫描整条线程。
+  if (status !== 'ready' && status !== 'closed') return null
+  const turn = retryableTurn(state)
+  if (turn) return turn.notice.id === entryId ? turn.prompt.content : null
+  if (replica.older !== null && trailingRetryableNotice(state)?.id === entryId) {
+    return EMPTY_RETRY_CONTENT
+  }
+  return null
+}
+
+/**
+ * 判断指定错误提示卡是否为当前应挂载「限额自动继续 / 不会自动继续」状态行的最新失败卡：
+ * 仅在会话空闲（`ready` / `closed`）且该条目为线程中最后一条错误提示卡时返回 `true`。
+ */
+export function isLatestLimitContinueNotice(
+  state: ThreadState | null | undefined,
+  entryId: string,
+): boolean {
+  if (!state) return false
+  if (state.session.status !== 'ready' && state.session.status !== 'closed') return false
+  return latestErrorNotice(state)?.id === entryId
+}
+
 /**
  * Whether a failed turn's opening user prompt had already settled on an earlier `turn_end` before
  * this failure (for example, a background wakeup resumed work after `waitingBackground` and then
@@ -4293,6 +4521,22 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.outcome === 'timeout') &&
         (value.after === null || typeof value.after === 'string')
       )
+    case 'file_access':
+      return (
+        (value.source === 'tool' || value.source === 'fallback') &&
+        Number.isSafeInteger(value.requestId) &&
+        Array.isArray(value.paths) &&
+        value.paths.every((p) => typeof p === 'string') &&
+        isFileAccessMode(value.access) &&
+        typeof value.reason === 'string' &&
+        typeof value.hasDirectory === 'boolean' &&
+        (value.outcome === null || isFileAccessOutcome(value.outcome)) &&
+        (value.copied === undefined ||
+          (Array.isArray(value.copied) && value.copied.every(isFileAccessCopiedFile))) &&
+        (value.reopened === undefined || typeof value.reopened === 'boolean') &&
+        (value.dismissed === undefined || typeof value.dismissed === 'boolean') &&
+        (value.after === null || typeof value.after === 'string')
+      )
     case 'routine_change':
       return (
         (value.action === 'create' ||
@@ -4807,6 +5051,16 @@ function isRoutineCardFields(value: unknown): value is RoutineCardFields {
     typeof value.prompt === 'string' &&
     isSchedule(value.schedule) &&
     (value.projectPath === null || typeof value.projectPath === 'string') &&
+    (value.readRoots === undefined ||
+      (Array.isArray(value.readRoots) &&
+        value.readRoots.length <= ROUTINE_READ_ROOTS_LIMIT &&
+        value.readRoots.every(
+          (item) =>
+            typeof item === 'string' &&
+            item.length > 0 &&
+            item.length <= ROUTINE_PATH_CHARS &&
+            !item.includes('\0'),
+        ))) &&
     isAgentId(value.agentId) &&
     (value.model === null || typeof value.model === 'string') &&
     (value.effort === null || typeof value.effort === 'string') &&

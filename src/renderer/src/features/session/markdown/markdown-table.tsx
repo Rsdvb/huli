@@ -9,6 +9,7 @@ import {
   type ExtraProps,
 } from 'streamdown'
 import { BlockAction, BlockCopy } from './block-frame'
+import { isShellResizing, observeShellResize } from '@renderer/features/shell/shell-resize'
 import { downloadText } from './download'
 import { applyTableColumnMarks, numericColumns, tableColumnLayouts } from './table-columns'
 
@@ -22,11 +23,33 @@ const measures = new WeakMap<Element, () => void>()
 const tables = new WeakMap<Element, Element | null>()
 let sizes: ResizeObserver | null = null
 let nearView: IntersectionObserver | null = null
+/** Measures held while the shell is being resized, run once it settles. */
+const deferredMeasures = new Set<() => void>()
+let stopResizeWatch: (() => void) | null = null
 
 // The observers' callbacks are the module's own, so they close over no box: a callback made where
 // a box was in scope kept the first table's whole reply alive for as long as the window was open.
 function resized(entries: ResizeObserverEntry[]): void {
-  for (const entry of entries) measures.get(entry.target)?.()
+  const callbacks = new Set<() => void>()
+  for (const entry of entries) {
+    const measure = measures.get(entry.target)
+    if (measure) callbacks.add(measure)
+  }
+  if (callbacks.size === 0) return
+  // Kettu: while the shell is being resized, tables measure once it settles.
+  if (isShellResizing()) {
+    for (const measure of callbacks) deferredMeasures.add(measure)
+    stopResizeWatch ??= observeShellResize(null, (resizing) => {
+      if (resizing) return
+      stopResizeWatch?.()
+      stopResizeWatch = null
+      const batch = [...deferredMeasures]
+      deferredMeasures.clear()
+      for (const measure of batch) measure()
+    })
+    return
+  }
+  for (const measure of callbacks) measure()
 }
 
 function nearViewChanged(entries: IntersectionObserverEntry[]): void {
@@ -56,6 +79,7 @@ function watchOverflow(box: HTMLElement, measure: () => void): () => void {
   if (table) measures.set(table, measure)
   nearView.observe(box)
   return () => {
+    deferredMeasures.delete(measure)
     nearView?.unobserve(box)
     sizes?.unobserve(box)
     if (table) sizes?.unobserve(table)

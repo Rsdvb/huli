@@ -23,20 +23,25 @@ import {
   AUTO_EXPAND_TOOLS,
   BACKUP_KEEP_MAX,
   BACKUP_KEEP_MIN,
+  checkCustomProxyUrl,
   cjkFontKey,
   CODE_SIZES,
   CONVERSATION_WIDTHS,
   isBackupTime,
+  DEFAULT_TRAY_ICON_COLOR,
   isFontFamilyName,
   isSessionTitleConstraints,
+  isTrayIconColor,
   MAX_FONT_FAMILY_CHARS,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
+  normalizeTrayIconColor,
   type UserFontRole,
   NEW_SESSION_LISTS,
   REMOTE_PREVENT_SLEEP_MODES,
   RUNNING_SENDS,
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
+  TRAY_ICON_STYLES,
   ZOOM_LEVELS,
   type SidebarPage,
   type ToolbarHideableItem,
@@ -50,17 +55,22 @@ import { DEFAULT_IDLE_TERMINAL_MINUTES, IDLE_TERMINAL_MINUTES } from './terminal
 import { SETTLE_DAYS } from './session-tidy'
 import { BIN_KEEP_DAYS } from './recycle-bin'
 import { TOOL_CALL_VIEWS } from './zen-view'
+import {
+  CUSTOMIZABLE_SHORTCUT_MAP,
+  resolveShortcut,
+  type CustomizableShortcutId,
+} from './shortcuts'
 import { STARTED_LIMIT_MAX, STARTED_LIMIT_MIN, type StartedLimitKey } from './started-sessions'
 import type { AgentId, HarnessId } from './thread'
 import { PORT_BASE_MAX, PORT_BASE_MIN } from './worktree-ports'
 import { WEBHOOK_PORT_MAX, WEBHOOK_PORT_MIN } from './routines'
-import { DEFAULT_SHORTCUTS, SHORTCUT_GROUPS, SHORTCUT_IDS, type ShortcutId } from './shortcuts'
 import { WORKING_STEP_LIMITS } from './workflow'
 
 export const SETTINGS_SECTIONS = [
   'general',
   'conversation',
   'appearance',
+  'shortcuts',
   'agents',
   'harnesses',
   'providers',
@@ -89,6 +99,7 @@ export const SETTINGS_SECTIONS = [
   'features',
   // Huli: the keys of Kite's shortcuts, and the global screenshot hotkey.
   'shortcuts',
+  'system-permissions',
   'advanced',
   'about',
 ] as const
@@ -178,7 +189,7 @@ export interface CatalogEntry {
   /** The row's id on its page, which a search result scrolls to and flashes. */
   row: string
   /** The label of the group the row shows under, when it has one. */
-  group?: TextKey
+  group?: EntryText
   name: EntryText
   description?: EntryText
   keywords?: TextKey | readonly TextKey[]
@@ -216,7 +227,11 @@ export interface CatalogEntry {
   nullable?: true
   /** A text's length at most. */
   chars?: number
+  /** 对文本类设置值在校验前执行规范化（如去空白、别名归一化），确保与 `get` 读回值一致。 */
+  normalize?(value: string): string
   check?(value: string): boolean
+  /** 可选：将文本或特殊值映射为本地化文案键（如内置浏览器代理的 `follow` / `direct`）。 */
+  valueLabel?(value: SettingScalar): TextKey | null
   /** The value in the settings file; absent for what the host reads elsewhere, as a fact. */
   get?(file: SettingsFile, item: string | null): SettingScalar
   /** The patch that sets the value, for the kinds agents may change. */
@@ -365,6 +380,23 @@ function sidebarPage(page: SidebarPage): CatalogEntry {
   }
 }
 
+/** 单项可自定义快捷键在设置目录中的元数据，支持设置搜索检索与高亮跳转。 */
+function customShortcut(id: CustomizableShortcutId): CatalogEntry {
+  const def = CUSTOMIZABLE_SHORTCUT_MAP[id]
+  return {
+    section: 'shortcuts',
+    row: `shortcut-${id}`,
+    group: `shortcuts.groups.${def.group}`,
+    name: `shortcuts.items.${id}.name`,
+    description: `shortcuts.items.${id}.description`,
+    keywords: 'shortcuts.keywords',
+    part: 'desktop',
+    kind: 'info',
+    ...(def.desktopOnly ? { on: (ctx) => ctx.desktop } : {}),
+    get: (file) => resolveShortcut(id, file.shortcuts?.overrides),
+  }
+}
+
 /** Whether the title bar toolbar shows a button; order and side are changed in Settings. */
 function toolbarButton(item: ToolbarHideableItem): CatalogEntry {
   return {
@@ -426,23 +458,6 @@ export const FEATURE_GROUP: Readonly<Record<FeatureId, FeatureGroup>> = {
   pickElement: 'connections',
   agentSync: 'connections',
 }
-
-/** Huli: each shortcut the user may rebind, which agents read but never change. */
-const SHORTCUT_ENTRIES = Object.fromEntries(
-  SHORTCUT_IDS.map((id) => [
-    `shortcuts.${id}`,
-    {
-      section: 'shortcuts',
-      row: id,
-      group: `shell:shortcuts.groups.${SHORTCUT_GROUPS[id]}`,
-      name: `shell:shortcuts.${id}`,
-      keywords: 'shortcuts.keywords',
-      part: 'desktop',
-      kind: 'info',
-      get: (file) => file.keyboard?.shortcuts[id] ?? DEFAULT_SHORTCUTS[id],
-    } satisfies CatalogEntry,
-  ]),
-) as unknown as Record<`shortcuts.${ShortcutId}`, CatalogEntry>
 
 /** Huli: the sections a feature switch hides whole. */
 const SECTION_FEATURES: Partial<Record<CatalogSection, FeatureId>> = {
@@ -854,6 +869,29 @@ const ENTRIES = {
     access: 'change',
     ...flag('general', 'openAtLogin', (file) => file.general.openAtLogin),
   },
+  'general.tray-icon': {
+    section: 'general',
+    row: 'tray-icon',
+    group: {
+      mac: 'general.groups.menuBar',
+      windows: 'general.groups.notificationArea',
+      other: 'general.groups.systemTray',
+    },
+    name: {
+      mac: 'general.trayIcon.nameMac',
+      windows: 'general.trayIcon.nameWindows',
+      other: 'general.trayIcon.nameLinux',
+    },
+    description: {
+      mac: 'general.trayIcon.descriptionMac',
+      windows: 'general.trayIcon.descriptionWindows',
+      other: 'general.trayIcon.descriptionLinux',
+    },
+    keywords: 'general.trayIcon.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('general', 'trayIcon', (file) => file.general.trayIcon),
+  },
   'general.cloud': {
     section: 'general',
     row: 'cloud',
@@ -934,6 +972,56 @@ const ENTRIES = {
       (file) => file.appearance.theme,
       choices(['system', 'light', 'dark'], (mode) => `appearance.colorMode.${mode}`),
     ),
+  },
+  'appearance.tray-icon-style': {
+    section: 'appearance',
+    row: 'tray-icon-style',
+    group: {
+      mac: 'appearance.groups.trayIconMac',
+      windows: 'appearance.groups.trayIconWindows',
+      other: 'appearance.groups.trayIconLinux',
+    },
+    name: {
+      mac: 'appearance.trayIcon.nameMac',
+      windows: 'appearance.trayIcon.nameWindows',
+      other: 'appearance.trayIcon.nameLinux',
+    },
+    description: {
+      mac: 'appearance.trayIcon.descriptionMac',
+      windows: 'appearance.trayIcon.descriptionWindows',
+      other: 'appearance.trayIcon.descriptionLinux',
+    },
+    keywords: 'appearance.trayIcon.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick('appearance', 'trayIconStyle', (file) => file.appearance.trayIconStyle, [
+      { value: null, label: { key: 'appearance.trayIcon.options.default' } },
+      ...choices(TRAY_ICON_STYLES, (style) => `appearance.trayIcon.options.${style}`),
+    ]),
+  },
+  'appearance.tray-icon-color': {
+    section: 'appearance',
+    row: 'tray-icon-style',
+    group: {
+      mac: 'appearance.groups.trayIconMac',
+      windows: 'appearance.groups.trayIconWindows',
+      other: 'appearance.groups.trayIconLinux',
+    },
+    name: 'appearance.trayIcon.colorName',
+    description: 'appearance.trayIcon.colorDescription',
+    keywords: 'appearance.trayIcon.colorKeywords',
+    part: 'desktop',
+    access: 'change',
+    kind: 'text',
+    chars: 7,
+    normalize: (value) => normalizeTrayIconColor(value) ?? value.trim(),
+    check: (value) => isTrayIconColor(value),
+    get: (file) => file.appearance.trayIconColor,
+    patch: (value) => ({
+      appearance: {
+        trayIconColor: normalizeTrayIconColor(value) ?? DEFAULT_TRAY_ICON_COLOR,
+      },
+    }),
   },
   'appearance.zoom': {
     section: 'appearance',
@@ -1501,6 +1589,61 @@ const ENTRIES = {
     kind: 'action',
     on: (ctx) => ctx.desktop,
   },
+  'sync.domain-memory': {
+    section: 'sync',
+    row: 'domain-memory',
+    group: 'sync.core.group',
+    name: 'sync.core.memory.name',
+    description: 'sync.core.memory.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.domain-secrets': {
+    section: 'sync',
+    row: 'domain-secrets',
+    group: 'sync.core.group',
+    name: 'sync.core.secrets.name',
+    description: 'sync.core.secrets.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.domain-hosts-network': {
+    section: 'sync',
+    row: 'domain-hosts-network',
+    group: 'sync.core.group',
+    name: 'sync.core.hostsNetwork.name',
+    description: 'sync.core.hostsNetwork.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.domain-tasks-board': {
+    section: 'sync',
+    row: 'domain-tasks-board',
+    group: 'sync.core.group',
+    name: 'sync.core.tasksBoard.name',
+    description: 'sync.core.tasksBoard.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.domain-client-prefs': {
+    section: 'sync',
+    row: 'domain-client-prefs',
+    group: 'sync.core.group',
+    name: 'sync.core.clientPrefs.name',
+    description: 'sync.core.clientPrefs.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
   'sync.opt-bot-personas': {
     section: 'sync',
     row: 'opt-bot-personas',
@@ -1551,6 +1694,28 @@ const ENTRIES = {
     group: 'sync.crypto.group',
     name: 'sync.crypto.keyName',
     description: 'sync.crypto.description',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.auto-trust-handoff': {
+    section: 'sync',
+    row: 'auto-trust-handoff',
+    group: 'sync.crypto.group',
+    name: 'sync.crypto.autoTrustHandoffName',
+    description: 'sync.crypto.autoTrustHandoffDesc',
+    keywords: 'sync.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop,
+  },
+  'sync.require-executable-gate': {
+    section: 'sync',
+    row: 'require-executable-gate',
+    group: 'sync.crypto.group',
+    name: 'sync.crypto.executableGateName',
+    description: 'sync.crypto.executableGateDesc',
     keywords: 'sync.keywords',
     part: 'desktop',
     kind: 'action',
@@ -1764,6 +1929,52 @@ const ENTRIES = {
       { value: '5m', label: { key: 'browser.externalSafety.idleDetach.5m' } },
       { value: 'manual', label: { key: 'browser.externalSafety.idleDetach.manual' } },
     ]),
+  },
+  'browser.proxy': {
+    section: 'browser',
+    row: 'proxy',
+    group: 'browser.groups.network',
+    name: 'browser.proxy.name',
+    description: 'browser.proxy.catalogDescription',
+    keywords: 'browser.proxy.keywords',
+    part: 'desktop',
+    access: 'ask',
+    warning: 'agentSettings.warning.browserProxy',
+    kind: 'text',
+    chars: 2048,
+    normalize: normalizeBrowserProxyCatalogValue,
+    // 与全局代理一致：带账号密码的代理仅允许用户在页面手动设置，同时提前拦截无效 URL 与带账密 SOCKS 代理。
+    check: (value) =>
+      value === 'follow' ||
+      value === 'direct' ||
+      (!hasCredentials(value) && checkCustomProxyUrl(value) === null),
+    valueLabel: (value) =>
+      value === 'follow'
+        ? 'browser.proxy.follow'
+        : value === 'direct'
+          ? 'browser.proxy.direct'
+          : null,
+    get: (file) => {
+      const proxy = file.browser.proxy
+      if (proxy.mode === 'direct') return 'direct'
+      if (proxy.mode === 'custom') return redactProxyCredentials(proxy.url)
+      return 'follow'
+    },
+    patch: (value, file) => {
+      const normalized = normalizeBrowserProxyCatalogValue(typeof value === 'string' ? value : '')
+      if (normalized === 'follow') return { browser: { proxy: { mode: 'follow' } } }
+      if (normalized === 'direct') return { browser: { proxy: { mode: 'direct' } } }
+      const noProxy = file.browser.proxy.mode === 'custom' ? file.browser.proxy.noProxy : ''
+      return {
+        browser: {
+          proxy: {
+            mode: 'custom',
+            url: normalized,
+            noProxy,
+          },
+        },
+      }
+    },
   },
   'browser.bring-sign-ins': {
     section: 'browser',
@@ -1995,6 +2206,36 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'info',
     on: (ctx) => ctx.desktop && ctx.platform === 'linux',
+  },
+  'system-permissions.full-disk-access': {
+    section: 'system-permissions',
+    row: 'full-disk-access',
+    name: 'systemPermissions.fullDiskAccess.name',
+    description: 'systemPermissions.fullDiskAccess.description',
+    keywords: 'systemPermissions.fullDiskAccess.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+  },
+  'system-permissions.accessibility': {
+    section: 'system-permissions',
+    row: 'accessibility',
+    name: 'systemPermissions.accessibility.name',
+    description: 'systemPermissions.accessibility.description',
+    keywords: 'computer.enabled.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
+  },
+  'system-permissions.screen-recording': {
+    section: 'system-permissions',
+    row: 'screen-recording',
+    name: 'systemPermissions.screenRecording.name',
+    description: 'systemPermissions.screenRecording.description',
+    keywords: 'computer.enabled.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop && ctx.platform === 'darwin',
   },
   'computer-use.allowed-apps': {
     section: 'computer-use',
@@ -3006,6 +3247,17 @@ const ENTRIES = {
     kind: 'switch',
     get: (file) => file.remote.allowUserForwards,
   },
+  'remote.allow-lan-forwards': {
+    section: 'remote',
+    row: 'allow-lan-forwards',
+    group: 'remote.tunnels.group',
+    name: 'remote.tunnels.lan.name',
+    description: 'remote.tunnels.lan.description',
+    keywords: 'remote.tunnels.keywords',
+    part: 'host',
+    kind: 'switch',
+    get: (file) => file.remote.allowLanForwards,
+  },
   'remote.user-forwards-active': {
     section: 'remote',
     row: 'user-forwards-active',
@@ -3166,7 +3418,7 @@ const ENTRIES = {
     chars: 2048,
     // A proxy with a password is set on the page, so none goes through an agent or its thread.
     check: (value) => value === '' || !hasCredentials(value),
-    get: (file) => (file.proxy.mode === 'custom' ? withoutPassword(file.proxy.url) : ''),
+    get: (file) => (file.proxy.mode === 'custom' ? redactProxyCredentials(file.proxy.url) : ''),
     patch: (value, file) => {
       const url = typeof value === 'string' ? value.trim() : ''
       if (url === '') return { proxy: { mode: 'environment' } }
@@ -3248,6 +3500,17 @@ const ENTRIES = {
     keywords: 'advanced.debugMode.keywords',
     part: 'desktop',
     kind: 'action',
+  },
+  'advanced.scratch-root': {
+    section: 'advanced',
+    row: 'scratch-root',
+    group: 'advanced.groups.data',
+    name: 'advanced.scratchRoot.name',
+    description: 'advanced.scratchRoot.description',
+    keywords: 'advanced.scratchRoot.keywords',
+    part: 'host',
+    kind: 'path',
+    get: (file) => file.general.scratchRoot,
   },
   'advanced.data-folder': {
     section: 'advanced',
@@ -3704,7 +3967,27 @@ const ENTRIES = {
     kind: 'action',
   },
   ...FEATURE_ENTRIES,
-  ...SHORTCUT_ENTRIES,
+  // Kettu's customizable shortcuts (`shortcuts.overrides`), Kite's five among them.
+  'shortcuts.newSession': customShortcut('newSession'),
+  'shortcuts.newSessionNoProject': customShortcut('newSessionNoProject'),
+  'shortcuts.searchSessions': customShortcut('searchSessions'),
+  'shortcuts.openProject': customShortcut('openProject'),
+  'shortcuts.settings': customShortcut('settings'),
+  'shortcuts.toggleSidebar': customShortcut('toggleSidebar'),
+  'shortcuts.toggleAlwaysOnTop': customShortcut('toggleAlwaysOnTop'),
+  'shortcuts.showShortcuts': customShortcut('showShortcuts'),
+  'shortcuts.previousSession': customShortcut('previousSession'),
+  'shortcuts.nextSession': customShortcut('nextSession'),
+  'shortcuts.jumpToMessage': customShortcut('jumpToMessage'),
+  'shortcuts.toggleSwarm': customShortcut('toggleSwarm'),
+  'shortcuts.focusComposer': customShortcut('focusComposer'),
+  'shortcuts.sideChat': customShortcut('sideChat'),
+  'shortcuts.toggleTerminal': customShortcut('toggleTerminal'),
+  'shortcuts.toggleSidePanel': customShortcut('toggleSidePanel'),
+  'shortcuts.findInSession': customShortcut('findInSession'),
+  'shortcuts.addFiles': customShortcut('addFiles'),
+  'shortcuts.addMenu': customShortcut('addMenu'),
+  'shortcuts.newTerminal': customShortcut('newTerminal'),
   'shortcuts.screenshot': {
     section: 'shortcuts',
     row: 'screenshot',
@@ -3949,9 +4232,12 @@ export function coerce(
       return { value: number }
     }
     case 'text': {
-      if (value === null) return { value: '' }
+      if (value === null) {
+        return { value: entry.normalize ? entry.normalize('') : '' }
+      }
       if (typeof value !== 'string') return { error: 'takes a text' }
-      const text = value.trim()
+      const raw = value.trim()
+      const text = entry.normalize ? entry.normalize(raw) : raw
       if (entry.chars !== undefined && text.length > entry.chars) {
         return { error: `takes at most ${entry.chars} characters` }
       }
@@ -3968,17 +4254,28 @@ export function sameValue(a: SettingScalar, b: SettingScalar): boolean {
   return a === b || ((a === null || a === '') && (b === null || b === ''))
 }
 
-/** Merges patches in order, the later winning key by key, lists and `proxy` replaced whole. */
+/** Merges patches in order, the later winning key by key, lists and proxy configs replaced whole. */
 export function mergePatches(patches: readonly SettingsPatch[]): SettingsPatch {
   const merged: Record<string, unknown> = {}
   for (const patch of patches) {
     for (const [section, value] of Object.entries(patch)) {
       const held = merged[section]
       merged[section] =
-        isRecord(held) && isRecord(value) && section !== 'proxy' ? deepMerge(held, value) : value
+        isRecord(held) && isRecord(value) && section !== 'proxy'
+          ? deepMerge(held, value, section)
+          : value
     }
   }
   return merged as SettingsPatch
+}
+
+/** 将智能体传入的内置浏览器代理文本规范化为 `follow` / `direct` 或原始代理 URL。 */
+function normalizeBrowserProxyCatalogValue(raw: string): string {
+  const trimmed = raw.trim()
+  if (trimmed === '') return 'follow'
+  const lower = trimmed.toLowerCase()
+  if (lower === 'follow' || lower === 'direct') return lower
+  return trimmed
 }
 
 /** Whether a URL carries a user name or password. */
@@ -3986,14 +4283,20 @@ export function hasCredentials(url: string): boolean {
   return /^[a-z][a-z0-9+.-]*:\/\/[^/?#]*@/i.test(url.trim())
 }
 
-/** A URL with any password in it hidden. */
-function withoutPassword(url: string): string {
-  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/[^:/?#@]*):[^/?#@]*@/i, '$1:•••@')
+/** 隐藏代理 URL 中的账号与密码凭据（含 `user:pass@`、`:pass@` 及单令牌 `token@`），避免泄露给智能体或界面提示。 */
+export function redactProxyCredentials(url: string): string {
+  return url.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^/?#]*@/i, '$1•••@')
 }
 
-/** Whether agents may change the row now: a proxy that has a password they may not. */
+/** 判断某条设置当前是否因包含凭据而被锁定（智能体不可直接改写）。 */
 export function lockedNow(id: SettingId, file: SettingsFile): boolean {
-  return id === 'advanced.proxy' && file.proxy.mode === 'custom' && hasCredentials(file.proxy.url)
+  if (id === 'advanced.proxy') {
+    return file.proxy.mode === 'custom' && hasCredentials(file.proxy.url)
+  }
+  if (id === 'browser.proxy') {
+    return file.browser.proxy.mode === 'custom' && hasCredentials(file.browser.proxy.url)
+  }
+  return false
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -4003,11 +4306,15 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function deepMerge(
   a: Record<string, unknown>,
   b: Record<string, unknown>,
+  parentKey?: string,
 ): Record<string, unknown> {
   const out: Record<string, unknown> = { ...a }
   for (const [key, value] of Object.entries(b)) {
     const held = out[key]
-    out[key] = isRecord(held) && isRecord(value) ? deepMerge(held, value) : value
+    // `browser.proxy` 是判别联合对象，切换模式时必须整体替换，禁止残留旧模式的 `url`/`noProxy`。
+    const replaceWhole = parentKey === 'browser' && key === 'proxy'
+    out[key] =
+      !replaceWhole && isRecord(held) && isRecord(value) ? deepMerge(held, value, key) : value
   }
   return out
 }

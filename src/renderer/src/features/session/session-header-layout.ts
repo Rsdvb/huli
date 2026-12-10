@@ -1,11 +1,18 @@
-import { useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react'
+import { useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { createShellResizeDeferrer } from '@renderer/features/shell/shell-resize'
+import {
+  measureTopBarOuterMetrics,
+  observeTopBarOuterContainer,
+  TOP_BAR_CHROME_GAP,
+  type TopBarOuterMetrics,
+} from '@renderer/features/shell/top-bar-layout'
 
 /** Visual density tiers for the session top bar as horizontal room shrinks. */
 export type HeaderTier = 'wide' | 'mid' | 'narrow' | 'xs'
 
 /** Stable slot identifiers for the optional context chips in `SessionHeader`. */
 export type HeaderChipId =
-  'family' | 'branch' | 'workspace' | 'worktree' | 'pr' | 'plan' | 'viewers'
+  'swarm' | 'family' | 'branch' | 'workspace' | 'worktree' | 'pr' | 'plan' | 'viewers'
 
 /** Layout metadata for a single active context chip in the session top bar. */
 export interface HeaderChipDescriptor {
@@ -23,11 +30,13 @@ export interface HeaderChipDescriptor {
 }
 
 export interface SessionHeaderLayoutInput {
-  /** Available pixel width inside `TopBar` after padding, corner controls, and right-side tools. */
+  /** 基于 TopBar 外层容器扣除固定边距、左上角占位区及右侧工具区后的可用宽度（px）。 */
   contentWidth: number | null
   hasCrumb: boolean
   hasRoundBadge: boolean
   chips: readonly HeaderChipDescriptor[]
+  /** 上一次生效的布局档位，用于为 `compactBar`（`narrow` / `xs`）切换施加滞回区间。 */
+  previousTier?: HeaderTier | null
 }
 
 export interface SessionHeaderLayout {
@@ -40,21 +49,26 @@ export interface SessionHeaderLayout {
 export const HEADER_CHIP_PRIORITY = {
   familyAlert: 10,
   workspaceWarn: 15,
+  swarmActive: 18,
   familyActive: 20,
   planActive: 25,
   workspace: 30,
   worktree: 30,
   pr: 35,
+  swarmQuiet: 36,
   planEnded: 38,
   familyQuiet: 40,
   branch: 45,
   viewers: 50,
 } as const
 
-/** Conservative width estimates so overflow decisions never clip a chip mid-glyph. */
-const WIDE_CONTENT_MIN = 580
-const MID_CONTENT_MIN = 440
-const NARROW_CONTENT_MIN = 290
+/** 保守的档位宽度阈值，避免标签在临界宽度处被半字裁切。 */
+export const WIDE_CONTENT_MIN = 580
+export const MID_CONTENT_MIN = 440
+export const NARROW_CONTENT_MIN = 290
+
+/** 退出 `compactBar`（`narrow` / `xs`）及从 `xs` 升回 `narrow` 所需的滞回裕度（px）。 */
+export const COMPACT_BAR_HYSTERESIS = 24
 
 const WIDE_TITLE_MIN = 168
 const MID_TITLE_MIN = 156
@@ -71,6 +85,55 @@ const ROUND_BADGE_COMPACT = 32
 const WIDE_CHIP_GAP = 8
 const COMPACT_CHIP_GAP = 4
 const OVERFLOW_CHIP_WIDTH = 36
+
+/** 判断布局档位是否处于 `compactBar` 紧凑顶栏态（`narrow` 或 `xs`）。 */
+export function isCompactBarTier(tier: HeaderTier): boolean {
+  return tier === 'narrow' || tier === 'xs'
+}
+
+/**
+ * 解析非 `wide` 档位（`mid` / `narrow` / `xs`），并为 `compactBar`（`narrow` / `xs`）切换施加
+ * 24px 滞回区间：
+ * - 收窄时按原阈值立即进入 `narrow`（< 440px）或 `xs`（< 290px），避免挤压标题；
+ * - 展宽时需额外跨过 24px 滞回带（>= 464px 退出 `compactBar`，>= 314px 退出 `xs`），消除临界振荡。
+ */
+export function resolveNonWideTier(
+  contentWidth: number,
+  previousTier?: HeaderTier | null,
+): Exclude<HeaderTier, 'wide'> {
+  const midMin =
+    previousTier && isCompactBarTier(previousTier)
+      ? MID_CONTENT_MIN + COMPACT_BAR_HYSTERESIS
+      : MID_CONTENT_MIN
+  if (contentWidth >= midMin) return 'mid'
+
+  const narrowMin =
+    previousTier === 'xs' ? NARROW_CONTENT_MIN + COMPACT_BAR_HYSTERESIS : NARROW_CONTENT_MIN
+  if (contentWidth >= narrowMin) return 'narrow'
+
+  return 'xs'
+}
+
+/**
+ * 从 TopBar 外层容器测量快照计算会话标题组可用宽度。
+ * 扣减量全部采用非 `compactBar` 基准内边距与固定间距，避免紧凑态切换反过来影响测量结果。
+ */
+export function computeTopBarContentWidth(metrics: TopBarOuterMetrics): number {
+  if (!Number.isFinite(metrics.outerWidth) || metrics.outerWidth <= 0) return 0
+  const padLeft = Number.isFinite(metrics.padLeft) && metrics.padLeft > 0 ? metrics.padLeft : 0
+  const padRight = Number.isFinite(metrics.padRight) && metrics.padRight > 0 ? metrics.padRight : 0
+  const cornerSpace =
+    Number.isFinite(metrics.cornerSpace) && metrics.cornerSpace > 0 ? metrics.cornerSpace : 0
+  const toolsWidth =
+    Number.isFinite(metrics.toolsWidth) && metrics.toolsWidth > 0 ? metrics.toolsWidth : 0
+  // 计入左上角占位区、主标题组与右侧工具区之间的基准 flex 间距。
+  const chromeGap =
+    (cornerSpace > 0 ? TOP_BAR_CHROME_GAP : 0) + (toolsWidth > 0 ? TOP_BAR_CHROME_GAP : 0)
+  return Math.max(
+    0,
+    Math.floor(metrics.outerWidth - padLeft - padRight - cornerSpace - toolsWidth - chromeGap),
+  )
+}
 
 function chipCompactWidth(chip: HeaderChipDescriptor, tier: Exclude<HeaderTier, 'wide'>): number {
   if (chip.iconWidth !== undefined) {
@@ -99,6 +162,7 @@ export function computeSessionHeaderLayout({
   hasCrumb,
   hasRoundBadge,
   chips,
+  previousTier,
 }: SessionHeaderLayoutInput): SessionHeaderLayout {
   const allIds = chips.map((c) => c.id)
   if (contentWidth === null || !Number.isFinite(contentWidth) || contentWidth <= 0) {
@@ -107,13 +171,7 @@ export function computeSessionHeaderLayout({
 
   if (chips.length === 0) {
     const tier: HeaderTier =
-      contentWidth >= WIDE_CONTENT_MIN
-        ? 'wide'
-        : contentWidth >= MID_CONTENT_MIN
-          ? 'mid'
-          : contentWidth >= NARROW_CONTENT_MIN
-            ? 'narrow'
-            : 'xs'
+      contentWidth >= WIDE_CONTENT_MIN ? 'wide' : resolveNonWideTier(contentWidth, previousTier)
     return { tier, visibleIds: [], hiddenIds: [] }
   }
 
@@ -130,9 +188,8 @@ export function computeSessionHeaderLayout({
     return { tier: 'wide', visibleIds: allIds, hiddenIds: [] }
   }
 
-  // Otherwise enter compact narrow-pill tiers, keeping every chip at a fixed crisp width.
-  const tier: Exclude<HeaderTier, 'wide'> =
-    contentWidth >= MID_CONTENT_MIN ? 'mid' : contentWidth >= NARROW_CONTENT_MIN ? 'narrow' : 'xs'
+  // 其余情况进入非 `wide` 紧凑档位，并应用 `compactBar` 24px 滞回区间防止临界宽度振荡。
+  const tier = resolveNonWideTier(contentWidth, previousTier)
 
   const compactChrome =
     COMPACT_CHROME_BASE +
@@ -188,9 +245,25 @@ export function computeSessionHeaderLayout({
   return { tier, visibleIds, hiddenIds }
 }
 
+interface MeasuredHeaderState {
+  contentWidth: number | null
+  /** 经 24px 滞回锁定后的非 `wide` 密度档位，跨次测量保持单调稳定。 */
+  nonWideTier: Exclude<HeaderTier, 'wide'> | null
+}
+
+function sameHeaderLayout(a: SessionHeaderLayout, b: SessionHeaderLayout): boolean {
+  return (
+    a.tier === b.tier &&
+    a.visibleIds.length === b.visibleIds.length &&
+    a.hiddenIds.length === b.hiddenIds.length &&
+    a.visibleIds.every((id, index) => id === b.visibleIds[index]) &&
+    a.hiddenIds.every((id, index) => id === b.hiddenIds[index])
+  )
+}
+
 /**
- * Observes the enclosing `TopBar` width (subtracting padding, corner controls, and right-hand
- * `.kp-bar-tools`) and recomputes the header tier and visible/overflow chip split.
+ * 观察不受 `compactBar` 内边距影响的 TopBar 外层容器宽度（扣除固定基准内边距、左上角占位区与右侧
+ * `.kp-bar-tools`），结合 24px 滞回区间重算会话标题栏密度档位与芯片显隐分布。
  */
 export function useSessionHeaderLayout(
   groupRef: RefObject<HTMLElement | null>,
@@ -204,97 +277,87 @@ export function useSessionHeaderLayout(
     chips: readonly HeaderChipDescriptor[]
   },
 ): SessionHeaderLayout {
-  const [contentWidth, setContentWidth] = useState<number | null>(null)
-  // A width that lays the bar out as the kept one does is not kept, so dragging a divider beside
-  // the session does not render the bar again for every pixel.
-  const inputs = useRef({ hasCrumb, hasRoundBadge, chips })
-  const remeasure = useRef<() => void>(() => {})
+  const measuredRef = useRef<MeasuredHeaderState>({
+    contentWidth: null,
+    nonWideTier: null,
+  })
+  const inputsRef = useRef({ hasCrumb, hasRoundBadge, chips })
+  const [layout, setLayout] = useState<SessionHeaderLayout>(() =>
+    computeSessionHeaderLayout({
+      contentWidth: null,
+      hasCrumb,
+      hasRoundBadge,
+      chips,
+      previousTier: null,
+    }),
+  )
+
+  useLayoutEffect(() => {
+    inputsRef.current = { hasCrumb, hasRoundBadge, chips }
+    const next = computeSessionHeaderLayout({
+      contentWidth: measuredRef.current.contentWidth,
+      hasCrumb,
+      hasRoundBadge,
+      chips,
+      previousTier: measuredRef.current.nonWideTier,
+    })
+    setLayout((prev) => (sameHeaderLayout(prev, next) ? prev : next))
+  }, [hasCrumb, hasRoundBadge, chips])
 
   useLayoutEffect(() => {
     const group = groupRef.current
     const bar = group?.closest('header')
     if (!bar) return
 
-    const measure = () => {
-      const style = getComputedStyle(bar)
-      const padLeft = parseFloat(style.paddingLeft) || 0
-      const padRight = parseFloat(style.paddingRight) || 0
-      const cornerSpace = bar.querySelector<HTMLElement>('[data-corner-space]')?.offsetWidth ?? 0
-      const toolsWidth = bar.querySelector<HTMLElement>('.kp-bar-tools')?.offsetWidth ?? 0
-      // Account for the flex gap between the corner space, main group, and right tools.
-      const chromeGap = (cornerSpace > 0 ? 10 : 0) + (toolsWidth > 0 ? 10 : 0)
-      const next = Math.max(
-        0,
-        Math.floor(bar.clientWidth - padLeft - padRight - cornerSpace - toolsWidth - chromeGap),
-      )
-      setContentWidth((prev) => keptHeaderWidth(prev, next, inputs.current))
-    }
-    remeasure.current = measure
+    let observer: ResizeObserver | null = null
+    let observedCorner: HTMLElement | null = null
 
+    const syncCornerObserver = () => {
+      if (!observer) return
+      const nextCorner = bar.querySelector<HTMLElement>('[data-corner-space]')
+      if (nextCorner === observedCorner) return
+      if (observedCorner) observer.unobserve(observedCorner)
+      if (nextCorner) observer.observe(nextCorner)
+      observedCorner = nextCorner
+    }
+
+    const measure = () => {
+      syncCornerObserver()
+      const metrics = measureTopBarOuterMetrics(bar)
+      // 忽略主列折叠或最大化隐藏期间的 0 宽度测量，避免误将滞回档位污染为 `xs`。
+      if (metrics.outerWidth <= 0) return
+      const nextWidth = computeTopBarContentWidth(metrics)
+      const prev = measuredRef.current
+      const nextTier = nextWidth > 0 ? resolveNonWideTier(nextWidth, prev.nonWideTier) : null
+      if (prev.contentWidth === nextWidth && prev.nonWideTier === nextTier) return
+      measuredRef.current = { contentWidth: nextWidth, nonWideTier: nextTier }
+      const { hasCrumb: curCrumb, hasRoundBadge: curBadge, chips: curChips } = inputsRef.current
+      const next = computeSessionHeaderLayout({
+        contentWidth: nextWidth,
+        hasCrumb: curCrumb,
+        hasRoundBadge: curBadge,
+        chips: curChips,
+        previousTier: nextTier,
+      })
+      setLayout((current) => (sameHeaderLayout(current, next) ? current : next))
+    }
+
+    const resizeDefer = createShellResizeDeferrer(bar, measure)
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => {
+        if (resizeDefer.defer()) return
+        measure()
+      })
+      observeTopBarOuterContainer(observer, bar)
+      const tools = bar.querySelector<HTMLElement>('.kp-bar-tools')
+      if (tools) observer.observe(tools)
+    }
     measure()
-    if (typeof ResizeObserver === 'undefined') return
-    const observer = new ResizeObserver(measure)
-    observer.observe(bar)
-    const tools = bar.querySelector<HTMLElement>('.kp-bar-tools')
-    if (tools) observer.observe(tools)
-    return () => observer.disconnect()
+    return () => {
+      resizeDefer.dispose()
+      observer?.disconnect()
+    }
   }, [groupRef])
 
-  // New chips are laid out against the bar's width as it is now. Keyed by what the chips say, not
-  // the array: the header builds a new one at each streamed update, and measuring forced a layout
-  // of the whole window at every commit while a reply streamed.
-  const chipsKey = chips
-    .map(
-      (c) =>
-        `${c.id}:${c.priority}:${c.fullWidth}:${c.compactWidth}:${c.iconWidth ?? ''}:${c.iconAtNarrow ? 1 : 0}`,
-    )
-    .join('|')
-  useLayoutEffect(() => {
-    inputs.current = { hasCrumb, hasRoundBadge, chips }
-  })
-  useLayoutEffect(() => {
-    remeasure.current()
-  }, [hasCrumb, hasRoundBadge, chipsKey])
-
-  return useMemo(
-    () =>
-      computeSessionHeaderLayout({
-        contentWidth,
-        hasCrumb,
-        hasRoundBadge,
-        chips,
-      }),
-    [contentWidth, hasCrumb, hasRoundBadge, chips],
-  )
-}
-
-function layoutKey(layout: SessionHeaderLayout): string {
-  return `${layout.tier}|${layout.visibleIds.join(',')}|${layout.hiddenIds.join(',')}`
-}
-
-/**
- * How much more room a measured width must give before the bar takes a roomier layout. A compact
- * bar has tighter padding, which hands back a few pixels the next measure reads: without this
- * margin a bar a pixel either side of a tier's edge switched tiers on every frame, a render loop
- * that can end in React's "Maximum update depth exceeded".
- */
-const GROW_SLACK = 16
-
-/**
- * The width the header keeps after measuring `next`: the kept one while it lays the bar out the
- * same, so dragging a divider beside the session does not render the bar for every pixel; a
- * narrower layout at once; a roomier one only once it would hold `GROW_SLACK` pixels narrower.
- */
-function keptHeaderWidth(
-  prev: number | null,
-  next: number,
-  inputs: Omit<SessionHeaderLayoutInput, 'contentWidth'>,
-): number {
-  if (prev === null || prev === next) return next
-  const layoutAt = (contentWidth: number) =>
-    layoutKey(computeSessionHeaderLayout({ contentWidth, ...inputs }))
-  const after = layoutAt(next)
-  if (after === layoutAt(prev)) return prev
-  if (next > prev && layoutAt(Math.max(1, next - GROW_SLACK)) !== after) return prev
-  return next
+  return layout
 }

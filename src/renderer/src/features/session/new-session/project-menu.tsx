@@ -29,7 +29,7 @@ import { openNewProject } from '@renderer/features/new-project/store'
 import { HostIcon } from '@renderer/features/settings/remote-parts'
 import { errorMessage, hostAt } from '@renderer/lib/host'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
-import { formatShortcut } from '@renderer/lib/platform'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { Glyph } from '@renderer/features/shell/glyph'
 import { NO_PROJECT_ICON } from '@renderer/features/shell/no-project-icon'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
@@ -72,7 +72,7 @@ export function ProjectMenu({
   project: Project | null
   noProject: boolean
   onError: (message: string | null) => void
-  onChoose?: (projectPath: string | null) => void
+  onChoose?: (projectPath: string | null, hostId?: string | null) => void
   /** As New session's composer shows it: a link on its tray, beside the host's and the agent's. */
   chip?: boolean
   /** Lists only this host's projects, null being this computer, as the chosen host's. */
@@ -105,6 +105,7 @@ export function ProjectMenu({
       ? t('newSession.thisComputer')
       : (hosts.find((h) => h.id === hostId)?.name ?? hostId)
   const projectHost = project ? hostOfPath(project.path) : null
+  const openProjectShortcut = useFormattedShortcut('openProject')
   const label = (value: string) =>
     value === CLONE_PROJECT
       ? t('sidebar:newProject.menu.clone')
@@ -145,7 +146,7 @@ export function ProjectMenu({
   }
   const selectNoProject = (targetHost: string | null) => {
     syncRemoteNoProject(targetHost)
-    if (onChoose) onChoose(null)
+    if (onChoose) onChoose(null, targetHost)
     else chooseNewSessionProject(null, targetHost)
   }
 
@@ -340,7 +341,7 @@ export function ProjectMenu({
                       {label(value)}
                       {value === OPEN_PROJECT && (
                         <span className="ml-auto pl-4 text-xs text-muted-foreground tabular">
-                          {formatShortcut('Mod+O')}
+                          {openProjectShortcut}
                         </span>
                       )}
                     </ComboboxItem>

@@ -25,7 +25,7 @@ import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { nextRuns, scheduleWords as sharedScheduleWords, validateSchedule } from '@shared/schedule'
 import type { RoutineSignal } from './signal'
 
-export { strongestSignal, type RoutineSignal } from './signal'
+export { runningRoutinesCount, strongestSignal, type RoutineSignal } from './signal'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -538,7 +538,7 @@ export function signalText(signal: RoutineSignal): string {
     case 'failed':
       return i18n.t('routines:signal.failed')
     case 'running':
-      return i18n.t('routines:signal.running')
+      return i18n.t('routines:signal.running', { count: signal.count })
     case 'unread':
       return i18n.t('routines:signal.unread')
   }
@@ -622,6 +622,9 @@ export function duplicateRoutineDraft(routine: Routine): RoutineDraft {
     prompt: routine.prompt,
     agentId: routine.agentId,
     projectPath: routine.projectPath,
+    ...(routine.readRoots && routine.readRoots.length > 0
+      ? { readRoots: [...routine.readRoots] }
+      : {}),
     ...(routine.botId !== undefined ? { botId: routine.botId } : {}),
     options: routine.options.map((option) => ({ id: option.id, value: option.value })),
     trigger: cloneTrigger(routine.trigger),

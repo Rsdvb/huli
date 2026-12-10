@@ -152,9 +152,17 @@
     "waiting_other": "{{count}} 件事等你处理",
     "ready_other": "{{count}} 个可交付"
   },
+  "source": {
+    "routine": "定时任务",
+    "routineNamed": "定时任务 · {{name}}",
+    "routineBot": "定时任务 · {{bot}}",
+    "routineNamedBot": "定时任务 · {{name}} · {{bot}}",
+    "bot": "Bot",
+    "botNamed": "Bot · {{name}}"
+  },
   "detail": {
     "outputs": "可以收的",
-    "pullRequest": "Pull request",
+    "pullRequest": "PR",
     "artifact": "产物",
     "subSessions": "子会话",
     "openTask": "打开需求",

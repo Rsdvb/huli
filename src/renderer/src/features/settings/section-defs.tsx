@@ -23,14 +23,14 @@ import type { AgentStatus } from '@shared/agent-host'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
 import type { AgentId, HarnessId } from '@shared/thread'
-import { ALWAYS_ON_TOP_SHORTCUT } from '@renderer/app/always-on-top'
+import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { programHere } from '@renderer/features/agents/harness-problem'
 import { basename, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { useHostPlatform } from '@renderer/lib/host-platform'
 import { USER_FONT_ROLES } from '@shared/settings'
-import { formatShortcut, isMac, isWeb, platform } from '@renderer/lib/platform'
+import { formatShortcut, isMac, isWeb, isWindows, platform } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { useEntry, useFeature } from '@renderer/lib/features'
 import { agentName, awaitsPackage, harnessStatuses, usableAgents } from '@renderer/stores/agents'
@@ -40,6 +40,7 @@ import {
   BrowserIdleDetach,
   BrowserIsolateTabs,
 } from './browser-engine-rows'
+import { BrowserProxyRow } from './browser-proxy-row'
 import { useAccountStore } from '@renderer/stores/account'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
@@ -206,6 +207,23 @@ export function useGeneralSection(): SectionDef {
   const thread = group('thread', t('general.groups.thread'))
   const bin = group('recycleBin', t('general.groups.recycleBin'))
   const startup = group('startup', t('general.groups.startup'))
+  const tray = group(
+    'tray',
+    t(
+      isMac
+        ? 'general.groups.menuBar'
+        : isWindows
+          ? 'general.groups.notificationArea'
+          : 'general.groups.systemTray',
+    ),
+  )
+  const trayIconLabel = t(
+    isMac
+      ? 'general.trayIcon.nameMac'
+      : isWindows
+        ? 'general.trayIcon.nameWindows'
+        : 'general.trayIcon.nameLinux',
+  )
   const cloud = group('cloud', t('general.groups.cloud'), {
     note: <GroupNote>{t('general.cloud.note')}</GroupNote>,
   })
@@ -355,6 +373,12 @@ export function useGeneralSection(): SectionDef {
         ),
       },
       {
+        id: 'tray-icon',
+        setting: 'general.tray-icon',
+        group: tray,
+        render: () => <GeneralSwitch field="trayIcon" label={trayIconLabel} />,
+      },
+      {
         id: 'cloud',
         setting: 'general.cloud',
         group: cloud,
@@ -428,8 +452,9 @@ export function useAppearanceSection(): SectionDef {
     zoomIn: zoomKeys[0],
     zoomOut: zoomKeys[1],
   })
+  const alwaysOnTopShortcut = useFormattedShortcut('toggleAlwaysOnTop')
   const alwaysOnTopDescription = t('appearance.alwaysOnTop.description', {
-    shortcut: formatShortcut(ALWAYS_ON_TOP_SHORTCUT),
+    shortcut: alwaysOnTopShortcut,
   })
   return {
     id: 'appearance',
@@ -1232,6 +1257,7 @@ export function useBrowserSection(): SectionDef {
   })
   const engineGroup = group('engine', t('browser.groups.engine'))
   const externalSafetyGroup = group('external-safety', t('browser.groups.externalSafety'))
+  const networkGroup = group('network', t('browser.groups.network'))
   const engineRows: RowDef[] = isWeb
     ? []
     : [
@@ -1259,6 +1285,14 @@ export function useBrowserSection(): SectionDef {
           setting: 'browser.idle-detach',
           group: externalSafetyGroup,
           render: () => <BrowserIdleDetach label={t('browser.externalSafety.idleDetach.name')} />,
+        },
+        {
+          id: 'proxy',
+          setting: 'browser.proxy',
+          description: t('browser.proxy.description'),
+          group: networkGroup,
+          layout: 'block',
+          render: (text) => <BrowserProxyRow label={text} />,
         },
       ]
   const brought = useBroughtSites()

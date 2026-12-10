@@ -48,6 +48,8 @@
     "cannotLoad": "{{agent}} can neither load nor resume sessions",
     "cannotSteer": "{{agent}} cannot take messages during a turn",
     "cannotFork": "{{agent}} cannot fork sessions",
+    "cannotForkAgyVersion": "{{agent}} {{version}} does not support native session forking. Update Antigravity CLI to {{minVersion}} or later.",
+    "cannotForkAgyUpgrade": "{{agent}} does not support native session forking. Update Antigravity CLI to {{minVersion}} or later.",
     "cannotForkAt": "{{agent}} can fork only from its latest reply",
     "noForkPoint": "This reply cannot be forked from",
     "revertNotLatest": "Only the latest turn can be undone, and another turn came after this one",
@@ -109,6 +111,7 @@
     },
     "botWork": {
       "readOnly": "This work session belongs to a Bot and is read-only. Tell the Bot or copy it as your own session to take over.",
+      "archiveRunning": "Stop this Bot work session before archiving it.",
       "permissionInBot": "Respond to this request in the Bot's chat.",
       "notBotWork": "This is not a Bot work session",
       "autoEscalated": "This work session needs your decision before it can continue.",
@@ -210,6 +213,9 @@
       },
       "setup": {
         "gone": "This setup card is no longer waiting for an answer"
+      },
+      "fileAccess": {
+        "gone": "This file access request is no longer waiting for an answer"
       },
       "mcp": {
         "gone": "These MCP servers are no longer waiting for an answer",
@@ -317,6 +323,10 @@
       "title": "{{agent}} did not respond to the work report",
       "description": "No output or tool activity arrived after waking the Bot and retrying once. Click Retry or send a message to continue."
     },
+    "forkCarried": {
+      "title": "Forked from an earlier reply (carried context)",
+      "description": "This Antigravity CLI version natively forks only from the end of a session. This branch keeps the thread up to here and carries that conversation into a new session on your next message."
+    },
     "lostValues": {
       "fork": {
         "title": "This fork could not keep all of its settings",
@@ -383,6 +393,8 @@
     "computerApp": "Wants to use {{app}}",
     "computerElevated": "Wants to use {{app}} as administrator",
     "computerSetup": "Wants to use your computer",
+    "fileAccess": "Needs macOS file access",
+    "fileAccessFile": "Needs macOS file access for {{file}}",
     "controlAsk": {
       "sign_in": "Needs you to sign in to {{target}}",
       "code": "Needs you to enter the code for {{target}}",
@@ -542,7 +554,6 @@
     "noLogout": "{{agent}} does not support signing out",
     "agyIsolationTooOld": "Google Antigravity {{version}} is too old for isolated multi-account sign-in (requires agy {{minVersion}} or newer). Update agy to prevent cross-account token sharing.",
     "agyOnly": "{{agent}} is not a Google Antigravity agent",
-    "agyIsolatedOnly": "Token import is only available for added isolated Google Antigravity accounts ({{agent}} uses the system keyring)",
     "resetting": "{{agent}}'s environment is being reset; try again once it is done",
     "resetBusy_one": "A session of this agent is working; stop it or let it finish, then reset",
     "resetBusy_other": "{{count}} sessions of this agent are working; stop them or let them finish, then reset",
@@ -935,7 +946,9 @@
     "acceptEdits": "Allow all edits in this session",
     "allowSession": "Always allow in this session",
     "allowSessionMode": "Switch this session to {{mode}}",
-    "allowSessionDescription": "Allow tool requests for the rest of this session"
+    "allowSessionDescription": "Allow tool requests for the rest of this session",
+    "allowBotMcp": "Always allow for this Bot",
+    "allowBotMcpDescription": "Always allow MCP tool {{server}} · {{tool}} for this Bot across sessions"
   },
   "content": {
     "audioTooLarge": "Audio, {{size}}, too large to show",
@@ -1724,7 +1737,62 @@
     "answered": "OpenCode answered {{status}}",
     "usageFailed": "Usage could not be read."
   },
+  "omp": {
+    "mode": {
+      "name": "Permission mode",
+      "description": "Control when OMP asks before running commands or destructive actions",
+      "default": {
+        "name": "Default",
+        "description": "Ask before shell commands and destructive file actions"
+      },
+      "auto": {
+        "name": "Auto",
+        "description": "Allow safe commands; ask before risky or destructive actions"
+      },
+      "plan": {
+        "name": "Plan",
+        "description": "Read-only research and planning; review and approve the plan before making changes"
+      },
+      "fullAccess": {
+        "name": "Full access",
+        "description": "Never ask for Kettu tool approvals in this session"
+      }
+    },
+    "plan": {
+      "title": "Plan"
+    }
+  },
   "pi": {
+    "mode": {
+      "name": "Permission mode",
+      "description": "Control when Pi asks before editing files or running commands",
+      "default": {
+        "name": "Default",
+        "description": "Ask before edits and commands"
+      },
+      "acceptEdits": {
+        "name": "Accept edits",
+        "description": "Allow edits inside the workspace; ask before commands"
+      },
+      "auto": {
+        "name": "Auto",
+        "description": "Allow routine edits and safe commands; ask before risky or destructive actions"
+      },
+      "plan": {
+        "name": "Plan",
+        "description": "Read-only research and planning; review and approve the plan before making changes"
+      },
+      "fullAccess": {
+        "name": "Full access",
+        "description": "Never ask for Kettu tool approvals (custom Pi extensions still run)"
+      }
+    },
+    "plan": {
+      "title": "Plan"
+    },
+    "extension": {
+      "dialogReason": "Requested by a Pi extension"
+    },
     "tool": {
       "toolSearch": "Search tools for '{{query}}'",
       "toolSearchAll": "Search tools",
@@ -2522,6 +2590,7 @@
     "noFolder": "This session has no folder to run in",
     "noArtifactFile": "This version of the artifact has no file {{path}}",
     "showHere": "Show app works only on this computer.",
+    "fileAccessHere": "macOS file access can only be granted on this Mac.",
     "tooManyRequests": "This device has too many requests waiting",
     "agentStopping": "The agent is stopping"
   },
@@ -2586,6 +2655,7 @@
     "outcomeTwice": "another outcome is named \"{{name}}\"",
     "personHandsOutcome": "a person's step hands in an outcome",
     "personNotReviewed": "a person's step is not reviewed",
+    "personNotInteractive": "a person's step cannot be interactive",
     "personNoAgent": "a person's step has no agent to pick",
     "personNoReview": "a person's step reviews nothing",
     "personNoTools": "a person's step has no session to hand tools to",
@@ -2671,7 +2741,8 @@
     "starting": "Wait until the session has started",
     "noPoint": "The agent's history no longer has this message",
     "nothing": "There is nothing to put back",
-    "failed": "Could not go back to the edited message: {{reason}}"
+    "failed": "Could not go back to the edited message: {{reason}}",
+    "failedMissing": "Could not go back to the edited message: {{reason}}. Restored the earlier turns so you can keep sending here, or start a new session."
   },
   "branch": {
     "unsupported": "{{agent}} does not support switching branches inside a session",

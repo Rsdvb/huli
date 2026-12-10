@@ -28,6 +28,8 @@ import {
 } from '@shared/thread'
 import type { ToolCallLabels, ToolCallStatus } from '@renderer/components/affect/tool-call-card'
 import { shortDuration } from '@renderer/lib/format'
+import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
+import { isSwarmToolEntry } from '@renderer/features/swarm/swarm-model'
 import { toolMedia } from '../media/named'
 import { toolTime } from '../tool-times'
 import { toolInputFields, toolLabel } from './helpers'
@@ -74,7 +76,7 @@ export function stepFacts(sessionId: string, entry: ThreadEntry): StepFacts | nu
     const status = toolCallStatus(entry.status)
     const time = toolTime(sessionId, entry.id)
     return {
-      glyph: KIND_GLYPH[entry.toolKind],
+      glyph: isSwarmToolEntry(entry) ? SWARM_ICON : KIND_GLYPH[entry.toolKind],
       status,
       startedAt: time.startedAt,
       duration: time.durationMs,
@@ -134,18 +136,28 @@ export function toolHasBody(entry: ToolEntry, projectPath: string): boolean {
     return (
       output !== null ||
       rest.length > 0 ||
-      toolMedia(entry).length > 0 ||
+      toolMedia(entry, projectPath).length > 0 ||
       command.length > 60 ||
       command.includes('\n') ||
       extra
     )
   }
-  return entry.content.length > 0 || toolMedia(entry).length > 0 || !!entry.description || extra
+  return (
+    entry.content.length > 0 ||
+    toolMedia(entry, projectPath).length > 0 ||
+    !!entry.description ||
+    extra
+  )
 }
 
 /** The pictures of a run's steps, in thread order. */
-export function runPictures(entries: readonly (ThreadEntry | undefined)[]): RowPicture[] {
-  return entries.flatMap((entry) => (entry?.kind === 'tool' ? entryPictures(entry) : []))
+export function runPictures(
+  entries: readonly (ThreadEntry | undefined)[],
+  workspaceRoot?: string | null,
+): RowPicture[] {
+  return entries.flatMap((entry) =>
+    entry?.kind === 'tool' ? entryPictures(entry, workspaceRoot) : [],
+  )
 }
 
 /** The card's and the group's words. */

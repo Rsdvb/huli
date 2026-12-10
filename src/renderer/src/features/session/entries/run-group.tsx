@@ -86,6 +86,7 @@ const STEP_PX = 30
 
 interface CachedRunSelection {
   sessionId: string
+  projectPath: string
   latest: boolean
   entryIds: readonly string[]
   rawEntries: (ThreadEntry | undefined)[]
@@ -94,6 +95,7 @@ interface CachedRunSelection {
 
 function useRunSnapshot(
   sessionId: string,
+  projectPath: string,
   entryIds: readonly string[],
   latest: boolean,
 ): RunSnapshot {
@@ -104,6 +106,7 @@ function useRunSnapshot(
     if (
       prev &&
       prev.sessionId === sessionId &&
+      prev.projectPath === projectPath &&
       prev.latest === latest &&
       prev.entryIds.length === entryIds.length
     ) {
@@ -119,9 +122,16 @@ function useRunSnapshot(
     }
 
     const rawEntries = entryIds.map((id) => byId?.[id])
-    const candidate = buildRunSnapshot(sessionId, rawEntries, latest)
+    const candidate = buildRunSnapshot(sessionId, rawEntries, latest, projectPath)
     if (prev && sameRunSnapshot(prev.snapshot, candidate)) {
-      cache.current = { sessionId, latest, entryIds, rawEntries, snapshot: prev.snapshot }
+      cache.current = {
+        sessionId,
+        projectPath,
+        latest,
+        entryIds,
+        rawEntries,
+        snapshot: prev.snapshot,
+      }
       return prev.snapshot
     }
 
@@ -137,7 +147,7 @@ function useRunSnapshot(
           lastThoughtTitle: candidate.lastThoughtTitle,
         }
       : candidate
-    cache.current = { sessionId, latest, entryIds, rawEntries, snapshot: next }
+    cache.current = { sessionId, projectPath, latest, entryIds, rawEntries, snapshot: next }
     return next
   })
 }
@@ -192,7 +202,7 @@ export const RunGroup = memo(function RunGroup({
   const { t } = useTranslation('session')
   const labels = useToolCallLabels()
   const animation = useEntryAnimation(sessionId, entryIds[0]!)
-  const snapshot = useRunSnapshot(sessionId, entryIds, latest)
+  const snapshot = useRunSnapshot(sessionId, projectPath, entryIds, latest)
   // Huli: calls the host allowed by itself say so on the folded line, so none goes unseen.
   const autoApproved = useThreadsStore((s) => {
     const byId = s.replicas[sessionId]?.state?.byId

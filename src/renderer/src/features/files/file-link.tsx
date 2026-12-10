@@ -10,6 +10,7 @@ import {
 import {
   BrowserIcon,
   Copy01Icon,
+  Download01Icon,
   File01Icon,
   FolderOpenIcon,
   Link01Icon,
@@ -33,6 +34,14 @@ import { hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, isMod, isWeb } from '@renderer/lib/platform'
 import { openFile, revealFolder } from '@renderer/stores/files'
 import { loadSiteIcons, useDefaultBrowser } from '@renderer/stores/site-icons'
+import {
+  canDownloadFromProject,
+  downloadHostArchive,
+  downloadHostFile,
+  downloadProjectArchive,
+  downloadProjectFile,
+  transferHostIdOf,
+} from '@renderer/stores/transfers'
 import { isDetectedDirectory, type FilePreviewSource } from './file-hover-cache'
 import {
   formatFileTarget,
@@ -79,6 +88,8 @@ interface FileMenuProps {
   page?: PagePreview | null
   /** A folder, which no default app opens. */
   folder?: boolean
+  /** Downloads it (a folder as a zip) from another computer; without it the menu has no such item. */
+  onDownload?: (() => void) | null
 }
 
 /**
@@ -112,6 +123,7 @@ function FileMenuContent({
   gone = false,
   page = null,
   folder = false,
+  onDownload = null,
 }: FileMenuProps) {
   const { t } = useTranslation('files')
   const local = isLocalProject(projectPath) && !gone
@@ -135,6 +147,12 @@ function FileMenuContent({
         <ContextMenuItem onClick={() => showFileInManager(nativePath(absolute))}>
           <HugeiconsIcon icon={FolderOpenIcon} strokeWidth={1.9} aria-hidden />
           {t('preview.showIn', { name: fileManagerName() })}
+        </ContextMenuItem>
+      )}
+      {onDownload && (
+        <ContextMenuItem onClick={onDownload}>
+          <HugeiconsIcon icon={Download01Icon} strokeWidth={1.9} aria-hidden />
+          {folder ? t('transfer.downloadZip') : t('transfer.download')}
         </ContextMenuItem>
       )}
       <ContextMenuSeparator />
@@ -396,6 +414,13 @@ export function FileLink({ file }: { file: FileRef & { projectPath: string } }) 
         else openFile(file.projectPath, entryPath, null, { preview: true })
       }}
       onDetectedFolder={() => setDetectedFolderKey(targetKey)}
+      onDownload={
+        canDownloadFromProject(file.projectPath)
+          ? isFolder
+            ? () => void downloadProjectArchive(file.projectPath, [file.path])
+            : () => void downloadProjectFile(file.projectPath, file.path)
+          : null
+      }
       page={
         previewable && sessionId
           ? {
@@ -438,6 +463,14 @@ export function AgentFileLink({ file }: { file: AgentFileRef }) {
               })
       }
       onDetectedFolder={() => setDetectedFolderKey(targetKey)}
+      onDownload={(() => {
+        if (!canDownloadFromProject(file.projectPath)) return null
+        const hostId = transferHostIdOf(file.projectPath)
+        if (!hostId) return null
+        return isFolder
+          ? () => void downloadHostArchive(hostId, [file.path])
+          : () => void downloadHostFile(hostId, file.path)
+      })()}
     />
   )
 }

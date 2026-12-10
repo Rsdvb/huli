@@ -10,7 +10,7 @@ import type { SectionDef } from './model'
  * account.
  */
 const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
-  browser: ['open-links-in', 'clear-data', 'allowed-sites'],
+  browser: ['proxy', 'open-links-in', 'clear-data', 'allowed-sites'],
   // The agents' network is the desktop app's computer's own, which no device sees.
   'agent-network': 'all',
   // Huli: so is the backup of its data folder.
@@ -19,11 +19,23 @@ const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
   // More options keeps the General rows it holds.
   features: [...FEATURE_IDS, 'prompt-suggestions', 'computer-use', 'computer-elevated'],
   ...(isHosted ? {} : { account: 'all' as const }),
-  // 配置 E2EE 云同步由桌面客户端本机管理。
-  sync: 'all',
   // Kettu's cloud is switched on the computer itself.
-  general: ['confirm-quit', 'background', 'open-at-login', 'cloud', 'other-connections'],
-  appearance: ['app-icon', 'zoom', 'always-on-top', 'toolbar-pin'],
+  general: [
+    'confirm-quit',
+    'background',
+    'open-at-login',
+    'tray-icon',
+    'cloud',
+    'other-connections',
+  ],
+  appearance: [
+    'app-icon',
+    'tray-icon-style',
+    'tray-icon-color',
+    'zoom',
+    'always-on-top',
+    'toolbar-pin',
+  ],
   notifications: ['badge'],
 }
 

@@ -11,14 +11,15 @@ import { hostOfSession } from '@renderer/stores/sessions'
  */
 export type SessionCache = { state: 'none' } | { state: CachePhase; cache: KnownExpiry } | null
 
-export function useSessionCache(summary: SessionSummary): SessionCache {
-  const hostId = hostOfSession(summary)
+export function useSessionCache(summary: SessionSummary | undefined): SessionCache {
+  const hostId = summary ? hostOfSession(summary) : null
+  const agentId = summary?.agentId ?? null
   // The account's kind alone: its agent's every status names it in a new object, which rendered
   // all of the agent's rows again.
-  const kind = useAgentsStore(
-    (s) => agentsOn(s, hostId).byId[summary.agentId]?.account?.kind ?? null,
+  const kind = useAgentsStore((s) =>
+    agentId ? (agentsOn(s, hostId).byId[agentId]?.account?.kind ?? null) : null,
   )
-  const quiet = summary.origin === 'subagent' || isActivelyRunning(summary)
+  const quiet = !summary || summary.origin === 'subagent' || isActivelyRunning(summary)
   const cache = quiet
     ? null
     : knownExpiry(

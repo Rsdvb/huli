@@ -96,6 +96,7 @@ import {
   parseRelayOwn,
   parseRelayPreference,
   serializeRelayPreference,
+  sortOfficialRelayNodes,
   type RankedRegion,
   type RelayPreferMessage,
   type RelayPreference,
@@ -329,8 +330,8 @@ export interface ClientRegions {
   measureOwnRelays?(relays: readonly RelayRegion[], all?: boolean): Promise<void>
   /** Forces a fresh RTT probe across all official regions and known own relays. */
   measureClientRelays?(ownRelays?: readonly RelayRegion[]): Promise<void>
-  /** All selectable official relay regions with device-measured RTTs. */
-  officialNodes?(): {
+  /** 所有可选官方中继区域，支持按当前使用中的节点集合优先排序。 */
+  officialNodes?(inUseUrls?: ReadonlySet<string>): {
     id: string
     url: string
     name?: string
@@ -3879,7 +3880,7 @@ export class HostClient {
       }
     }
     const client = this.options.relay
-    const listed = client?.regions?.officialNodes?.() ?? []
+    const listed = client?.regions?.officialNodes?.(activeUrls) ?? []
     const official: ClientRelayOfficialNode[] = listed.map((node) => ({
       ...node,
       inUse: activeUrls.has(node.url),
@@ -3920,7 +3921,7 @@ export class HostClient {
     }))
     return {
       preference: serializeRelayPreference(this.relayPreference),
-      official,
+      official: sortOfficialRelayNodes(official),
       own,
     }
   }

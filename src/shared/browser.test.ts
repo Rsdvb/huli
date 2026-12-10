@@ -1,4 +1,8 @@
 import { describe, expect, it } from 'vitest'
+import enBrowser from './locales/en/browser.json'
+import zhBrowser from './locales/zh-CN/browser.json'
+import enSettings from './locales/en/settings.json'
+import zhSettings from './locales/zh-CN/settings.json'
 import {
   BROWSER_EXTENSION_REPO_URL,
   browserExtensionDocsUrl,
@@ -11,6 +15,7 @@ import {
   fitPageViewport,
   fitViewport,
   inferExternalBrowserIdFromName,
+  isAgentOwnedBrowserTab,
   isFixedFrameViewport,
   isGenericChromeBrowserName,
   isUsableBrowserFrame,
@@ -575,5 +580,110 @@ describe('external browser extension identity resolution & dedupe (#4265)', () =
       'vivaldi',
       'chromium',
     ])
+  })
+})
+
+describe('isAgentOwnedBrowserTab 与页面尺寸禁用态文案 (#4708)', () => {
+  it('仅在控制权归属 agent 且当前选中非空标签即为 agentTab 时判定为被 Agent 占用', () => {
+    // Agent 正在控制当前选中的标签页（含 acting 为 true/false 的整个回合控制周期）：返回 true。
+    expect(
+      isAgentOwnedBrowserTab({
+        control: { kind: 'agent', acting: true },
+        selected: 'tab-agent',
+        agentTab: 'tab-agent',
+      }),
+    ).toBe(true)
+    expect(
+      isAgentOwnedBrowserTab({
+        control: { kind: 'agent', acting: false },
+        selected: 'tab-agent',
+        agentTab: 'tab-agent',
+      }),
+    ).toBe(true)
+
+    // Agent 在操作 agentTab，但用户切换到了其他标签页：不应禁用当前用户标签页。
+    expect(
+      isAgentOwnedBrowserTab({
+        control: { kind: 'agent', acting: true },
+        selected: 'tab-user',
+        agentTab: 'tab-agent',
+      }),
+    ).toBe(false)
+
+    // 选中标签页或 agentTab 为空时，不误判为占用（避免 null === null 误命中）。
+    expect(
+      isAgentOwnedBrowserTab({
+        control: { kind: 'agent', acting: false },
+        selected: null,
+        agentTab: null,
+      }),
+    ).toBe(false)
+
+    // 用户已接管、Agent 等待用户操作或回合已空闲时，即使选中 agentTab 也应允许调整页面尺寸。
+    expect(
+      isAgentOwnedBrowserTab({
+        control: { kind: 'you', since: 1 },
+        selected: 'tab-agent',
+        agentTab: 'tab-agent',
+      }),
+    ).toBe(false)
+    expect(
+      isAgentOwnedBrowserTab({
+        control: {
+          kind: 'asks',
+          ask: { id: 1, step: 'sign_in', target: 'example.com', reason: 'Sign in' },
+        },
+        selected: 'tab-agent',
+        agentTab: 'tab-agent',
+      }),
+    ).toBe(false)
+    expect(
+      isAgentOwnedBrowserTab({
+        control: { kind: 'idle' },
+        selected: 'tab-agent',
+        agentTab: 'tab-agent',
+      }),
+    ).toBe(false)
+    expect(isAgentOwnedBrowserTab(undefined)).toBe(false)
+  })
+
+  it('browser.json 的 viewport.disabledAgent 在 en 与 zh-CN 中非空且 {{agent}} 占位符对齐', () => {
+    const placeholdersOf = (text: string) =>
+      [...new Set([...text.matchAll(/\{\{\s*([A-Za-z0-9_.-]+)\s*\}\}/g)].map((m) => m[1]!))].sort()
+
+    expect(enBrowser.viewport.disabledAgent.trim().length).toBeGreaterThan(0)
+    expect(zhBrowser.viewport.disabledAgent.trim().length).toBeGreaterThan(0)
+    expect(placeholdersOf(enBrowser.viewport.disabledAgent)).toEqual(['agent'])
+    expect(placeholdersOf(zhBrowser.viewport.disabledAgent)).toEqual(['agent'])
+    expect(Object.keys(zhBrowser.viewport).sort()).toEqual(Object.keys(enBrowser.viewport).sort())
+  })
+
+  it('settings.json 的浏览器独立代理与高级代理联动文案在 en 与 zh-CN 中完整对齐 (#4579)', () => {
+    expect(Object.keys(zhSettings.browser.proxy).sort()).toEqual(
+      Object.keys(enSettings.browser.proxy).sort(),
+    )
+    expect(Object.keys(zhSettings.advanced.proxy).sort()).toEqual(
+      Object.keys(enSettings.advanced.proxy).sort(),
+    )
+    expect(Object.keys(zhSettings.advanced.proxy.applyToBrowser).sort()).toEqual(
+      Object.keys(enSettings.advanced.proxy.applyToBrowser).sort(),
+    )
+    for (const locale of [enSettings, zhSettings]) {
+      expect(locale.browser.groups.network.trim().length).toBeGreaterThan(0)
+      expect(locale.browser.proxy.catalogDescription).toContain('follow')
+      expect(locale.browser.proxy.catalogDescription).toContain('direct')
+      expect(locale.browser.proxy.followGlobalCustomNote).toContain('{{url}}')
+      expect(locale.browser.proxy.followGlobalCustomNote).toContain('<link>')
+      expect(locale.browser.proxy.followSystemNote).toContain('<link>')
+      expect(locale.advanced.proxy.applyToBrowser.description).toContain('<link>')
+      expect(locale.advanced.proxy.applyToBrowser.overriddenDirect).toContain('<link>')
+      expect(locale.advanced.proxy.applyToBrowser.overriddenCustom).toContain('{{url}}')
+      expect(locale.advanced.proxy.applyToBrowser.overriddenCustom).toContain('<link>')
+      expect(locale.advanced.proxy.browserFollowNote).toContain('<link>')
+      expect(locale.advanced.proxy.browserOverriddenDirectNote).toContain('<link>')
+      expect(locale.advanced.proxy.browserOverriddenCustomNote).toContain('{{url}}')
+      expect(locale.advanced.proxy.browserOverriddenCustomNote).toContain('<link>')
+      expect(locale.agentSettings.warning.browserProxy.trim().length).toBeGreaterThan(0)
+    }
   })
 })
