@@ -161,12 +161,27 @@ function setReport(sessionId: string, report: ContextReport): void {
   useUsageStore.setState((s) => ({ context: { ...s.context, [sessionId]: report } }))
 }
 
-/** Reads a report on demand for hosts without a pushed snapshot, or retries a stale snapshot. */
-export function loadContext(sessionId: string, key: string, force = false): void {
+/** Each session's latest read, so an answer to one it replaced is dropped. */
+const contextReads = new Map<string, number>()
+/** When each session's report last arrived, by this computer's clock: another host's may differ. */
+const contextReadAt = new Map<string, number>()
+let contextRead = 0
+
+/**
+ * Reads a report on demand for hosts without a pushed snapshot, or retries a stale snapshot.
+ * `restart` asks again even while a read is under way, for the user's retry of one that hangs.
+ */
+export function loadContext(sessionId: string, key: string, force = false, restart = false): void {
   const current = useUsageStore.getState().context[sessionId]
-  const fresh = current?.breakdown && Date.now() - current.breakdown.observedAt < CONTEXT_REFRESH_MS
-  if (current && (current.loading || (!force && fresh && current.key === key && !current.error)))
+  const fresh =
+    current?.breakdown && Date.now() - (contextReadAt.get(sessionId) ?? 0) < CONTEXT_REFRESH_MS
+  if (
+    current &&
+    ((current.loading && !restart) || (!force && fresh && current.key === key && !current.error))
+  )
     return
+  const id = ++contextRead
+  contextReads.set(sessionId, id)
   setReport(sessionId, {
     key,
     breakdown: current?.breakdown ?? null,
@@ -174,22 +189,25 @@ export function loadContext(sessionId: string, key: string, force = false): void
     error: null,
   })
   host('sessions.context', { sessionId })
-    .then((breakdown) =>
+    .then((breakdown) => {
+      if (contextReads.get(sessionId) !== id) return
+      contextReadAt.set(sessionId, Date.now())
       setReport(sessionId, {
         key: breakdown ? `${breakdown.used}/${breakdown.size}` : key,
         breakdown,
         loading: false,
         error: null,
-      }),
-    )
-    .catch((error: unknown) =>
+      })
+    })
+    .catch((error: unknown) => {
+      if (contextReads.get(sessionId) !== id) return
       setReport(sessionId, {
         key,
         breakdown: current?.breakdown ?? null,
         loading: false,
         error: errorMessage(error),
-      }),
-    )
+      })
+    })
 }
 
 /**

@@ -231,6 +231,26 @@ export type BreakdownView =
   | { kind: 'betweenTurns' }
   | { kind: 'none' }
 
+/**
+ * The report a live session's popover shows: the one its host pushes, unless the window's own read
+ * answered with a breakdown at least as new, or failed while the push has none. A push can lag
+ * behind the answer, or keep a breakdown whose read the host settled without a new one, as a
+ * session on another computer showed.
+ */
+export function liveReport(
+  pushed: ContextReport | undefined,
+  answered: ContextReport | undefined,
+): ContextReport | undefined {
+  if (!pushed || !answered) return pushed ?? answered
+  if (answered.loading) return pushed
+  const own = answered.breakdown
+  if (own && (!pushed.breakdown || own.observedAt >= pushed.breakdown.observedAt)) return answered
+  if (answered.error && !pushed.breakdown && !pushed.error) {
+    return { ...pushed, loading: false, error: answered.error }
+  }
+  return pushed
+}
+
 /** Keeps the last successful rows visible while a newer snapshot loads or retries. */
 export function breakdownView(
   report: ContextReport | undefined,
@@ -256,6 +276,9 @@ export function breakdownView(
   if (report && rows && (report.loading || report.key === key)) {
     return { kind: 'rows', rows, dimmed: report.loading, stale: false }
   }
+  // A settled read counted otherwise than the session's usage, as when the agent's usage moved on
+  // while its breakdown stayed the same: nothing reads it again, so it shows rather than loading.
+  if (report && rows) return { kind: 'rows', rows, dimmed: false, stale: true }
   // 对应当前 key 的一次读取已结束且无精确构成（如 Antigravity 新会话尚无 .db）时，不再停留在加载骨架屏。
   if (report && !report.loading && report.key === key) {
     return { kind: 'none' }

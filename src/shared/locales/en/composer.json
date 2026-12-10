@@ -249,6 +249,7 @@
       "loading": "Reading what fills the context",
       "pending": "Waiting for the next model response to measure the compacted context",
       "error": "Couldn't break the context down: {{error}}",
+      "timedOut": "Reading what fills the context took too long",
       "betweenTurns": "What fills the context shows between turns",
       "stale": "Read before this turn",
       "refreshFailed": "Showing the last reading. The context will update automatically when it can be read again.",

@@ -70,6 +70,7 @@ import {
   breakdownView,
   contextSummary,
   formatPartShare,
+  liveReport,
   showContextEstimates,
   shownUsage,
 } from '@renderer/features/session/composer/context-bar'
@@ -627,7 +628,7 @@ export function ContextButton({
   const cached = useUsageStore((s) => s.context[sessionId])
   // A closed session's own report is the one stored with it: only the host pushes newer ones.
   const pushed = closed ? undefined : context
-  const read = pushed ?? (closed ? closedReport(context, cached) : cached)
+  const read = closed ? closedReport(context, cached) : liveReport(pushed, cached)
   const shown = shownUsage(usage, read?.breakdown ?? null)
   const pending = Boolean(shown?.pending)
   // Older hosts answer on demand; current hosts push every direct snapshot with the session. A
@@ -654,10 +655,11 @@ export function ContextButton({
       )
     }
     if (pending) return
-    const own = closed ? read : context
+    // What shows, the window's own answer included: a pushed read that never settles must not keep
+    // the popover from asking, and the host joins a read it already runs.
     const stale =
-      !own?.breakdown || own.error || Date.now() - own.breakdown.observedAt >= CONTEXT_REFRESH_MS
-    if (reports && (idle || live) && usage && (!own || (!own.loading && stale))) {
+      !read?.breakdown || read.error || Date.now() - read.breakdown.observedAt >= CONTEXT_REFRESH_MS
+    if (reports && (idle || live) && usage && stale) {
       loadContext(sessionId, `${usage.used}/${usage.size}`, direct)
     }
   }
@@ -1186,6 +1188,9 @@ function parseTokens(text: string): number {
   return Number.isFinite(n) ? n * (unit === 'k' ? 1e3 : unit === 'm' ? 1e6 : 1) : 0
 }
 
+/** How long the context card waits for a breakdown before it offers to read it again. */
+const CONTEXT_READ_TIMEOUT_MS = 15_000
+
 /** Huli: the parts Claude Code names in its context's breakdown, by their lowercase names. */
 const PART_NAMES = {
   messages: 'messages',
@@ -1258,7 +1263,22 @@ function ContextPart({
   const rows = view.kind === 'rows' ? view.rows : null
   const lists = view.kind === 'rows' ? (report?.breakdown?.lists ?? []) : []
   const busy = view.kind === 'rows' && view.dimmed
-  const retry = () => loadContext(sessionId, key, true)
+  // A read that shows nothing for this long is offered again rather than left loading.
+  const [attempt, setAttempt] = useState(0)
+  const [timedOut, setTimedOut] = useState(false)
+  const loading = view.kind === 'loading'
+  useEffect(() => {
+    if (!loading) return
+    const timer = setTimeout(() => setTimedOut(true), CONTEXT_READ_TIMEOUT_MS)
+    return () => {
+      clearTimeout(timer)
+      setTimedOut(false)
+    }
+  }, [loading, sessionId, attempt])
+  const retry = () => {
+    setAttempt((n) => n + 1)
+    loadContext(sessionId, key, true, true)
+  }
   const listOf = (name: string) => lists.find((l) => l.name.toLowerCase() === name.toLowerCase())
   const summary = contextSummary(pending ? { used: 0, size: usage.size } : usage, rows)
   const tone = pending ? 'low' : contextTone(summary.share)
@@ -1559,7 +1579,12 @@ function ContextPart({
               </p>
             )}
             {showSubagentNote && <p className="kettu-ctx__note">{t('usage.breakdown.subagent')}</p>}
-            {view.kind === 'loading' && <BreakdownRows label={t('usage.breakdown.loading')} />}
+            {loading && !timedOut && <BreakdownRows label={t('usage.breakdown.loading')} />}
+            {loading && timedOut && (
+              <div className="kettu-ctx__pad">
+                <BreakdownError message={t('usage.breakdown.timedOut')} onRetry={retry} />
+              </div>
+            )}
             {view.kind === 'error' && (
               <div className="kettu-ctx__pad">
                 <BreakdownError
