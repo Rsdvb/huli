@@ -24,6 +24,12 @@ appId: io.github.rsdvb.huli
     when:
       visible: '.*排序演示.*'
     commands:
+      # Requests other flows left waiting sit above the projects, which can push the group's
+      # 显示全部 below the screen.
+      - scrollUntilVisible:
+          element: '显示全部 .* 个'
+          direction: DOWN
+          optional: true
       - tapOn:
           text: '显示全部 .* 个'
           below:
