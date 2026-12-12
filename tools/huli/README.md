@@ -4058,9 +4058,17 @@ And as the 2026-12-12 merge (Kettu v0.1.62 to v0.1.65) settled it:
   still behind `general.otherAgentSuggestions`, and Kite's test of the Codex fork went. A Codex
   credits balance is labelled Balance.
 - Sidebar: Kettu's project groups, project pins, Projects and Bots subsections, drafted rows first
-  and Locate (`reveal-session.ts`) come in beside Kite's folders, parked groups, drag manager and
-  `reveal.ts`; `split/sidebar-reorder.ts` stays out. Kite's host title button went: Open, Clone and
-  New empty project are the Projects subsection's +.
+  and Locate (`reveal-session.ts`) come in beside Kite's folders, parked groups and drag manager;
+  `split/sidebar-reorder.ts` stays out. Kite's host title button went: Open, Clone and New empty
+  project are the Projects subsection's +. Locate, auto-follow and Kite's reveal of a session the
+  user created or opened from Search or Overview are one engine, `reveal-session.ts` (Kite's
+  `reveal.ts` went): Kettu's plan unfolds the computer, Projects, project group, project or No
+  project, Pinned, parents and Show more; Kite's `kitePlace` sends a snoozed or settled session to
+  its parked group and one in a folder to that folder (unfolding it) instead; the `open` source
+  (Kite's callers) lifts the computer filter, unparks a session just created and unfolds the
+  project even while the session is in front; `wantRow` draws the row in a windowed group; one
+  sequence cancels an earlier reveal's pending scroll, and auto-follow skips a session whose
+  `open` reveal already found its row, so the two never scroll twice.
 - Shortcuts: Kettu's global show or hide window (empty, so off) sits beside Kite's screenshot hotkey,
   each refusing the other's keys; the prompt stash's key is a built-in.
 - Remote: Kettu's waiting keepalive (short answers while a request waits) is ported onto Kite's

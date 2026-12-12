@@ -1,3 +1,7 @@
+// The sidebar's one reveal engine: Kettu's Locate and auto-follow, and Huli's reveal of a session
+// the user created or opened from Search or Overview, which also knows Kite's folders, parked
+// groups, computer filter and windowed rows.
+
 import { useEffect, useMemo, useRef } from 'react'
 import {
   applyRevealPlanToViewState,
@@ -8,27 +12,54 @@ import {
   type SidebarRevealUnavailableReason,
 } from '@shared/sidebar-reveal'
 import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
+import { settleSession, snoozeSession } from '@renderer/app/actions'
 import { toast } from '@renderer/components/ui/toast'
+import {
+  folderIdOf,
+  hostKey,
+  updateFolder,
+  useSessionFoldersStore,
+} from '@renderer/features/session-folders/store'
 import { draftedIds } from '@renderer/features/session/composer/drafts'
 import { isNarrowWindow, useNarrowWindow } from '@renderer/features/shell/narrow'
+import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { i18n } from '@renderer/lib/i18n'
 import { awayHosts, shownHosts, sidebarHosts, useOtherHosts } from '@renderer/stores/hosts'
+import { switchHost } from '@renderer/stores/host-switch'
 import { noProjectKey, useProjectsStore } from '@renderer/stores/projects'
-import { hostGroup, noProjectGroup, useSessionsStore } from '@renderer/stores/sessions'
+import {
+  hostGroup,
+  hostOfSession,
+  noProjectGroup,
+  parkedKind,
+  useSessionsStore,
+} from '@renderer/stores/sessions'
 import { prefersReducedMotion, useSettingsStore } from '@renderer/stores/settings'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
   openSplitSessionIds,
   PINNED_GROUP,
   projectsGroupKey,
+  SETTLED_GROUP,
+  SNOOZED_GROUP,
+  THIS_COMPUTER,
   useViewStore,
 } from '@renderer/stores/view'
+import type { SessionSummary } from '@shared/agent-host'
+import { wantRow } from './row-window'
 
-export type RevealSessionSource = 'manual' | 'auto'
+/**
+ * `manual` is Locate, `auto` auto-follow; Huli: `open` is a session the user just created or
+ * opened from Search or Overview, which lifts the window's computer filter and unfolds its project
+ * even while it is in front.
+ */
+export type RevealSessionSource = 'manual' | 'auto' | 'open'
 
 export interface RevealSessionOptions {
   source?: RevealSessionSource
+  /** Huli: the user just created it, so it leaves the settled or snoozed group rather than open it. */
+  created?: boolean
 }
 
 export type RevealSessionOutcome =
@@ -54,6 +85,8 @@ const SIDEBAR_REVEAL_KEYS = {
 } as const
 
 let activeRevealSeq = 0
+/** Huli: the latest opened session's reveal, which auto-follow leaves alone unless it gave up. */
+let openedReveal: { sessionId: string; seq: number; missed: boolean } | null = null
 let pendingRafId: number | null = null
 let activePulseRow: HTMLElement | null = null
 let activePulseTimer: ReturnType<typeof setTimeout> | null = null
@@ -151,6 +184,8 @@ function scheduleRowReveal(
     if (!row) {
       if (++attempts < MAX_FIND_FRAMES) {
         pendingRafId = requestAnimationFrame(tick)
+      } else if (openedReveal?.seq === seq) {
+        openedReveal.missed = true
       }
       return
     }
@@ -174,6 +209,7 @@ export function revealSession(
   options?: RevealSessionOptions,
 ): RevealSessionOutcome {
   const source: RevealSessionSource = options?.source ?? 'manual'
+  if (source === 'open') prepareOpened(sessionId, options?.created === true)
   const sessionsState = useSessionsStore.getState()
   const projectsState = useProjectsStore.getState()
   const tasksState = useTasksStore.getState()
@@ -194,7 +230,7 @@ export function revealSession(
     hosts,
     away,
     collapsedProjects: viewState.collapsedProjects,
-    preserveCollapsedFolder: isOpen,
+    preserveCollapsedFolder: isOpen && source !== 'open',
     draftedIds: draftedIds(),
     fallbackTitle: i18n.t('app:newSession'),
     locale: i18n.language || undefined,
@@ -203,14 +239,16 @@ export function revealSession(
   })
 
   if (!plan.ok) return plan
+  const place = kitePlace(plan, sessionsState.byId)
 
   const seq = ++activeRevealSeq
+  openedReveal = source === 'open' ? { sessionId, seq, missed: false } : null
   cancelPendingRevealFrame()
   clearActivePulse()
 
   let expanded = false
   useViewStore.setState((s) => {
-    const viewPatch = applyRevealPlanToViewState(s, plan)
+    const viewPatch = applyRevealPlanToViewState(s, place.plan)
     expanded = viewPatch.changed
     const next: Partial<typeof s> = {}
     if (viewPatch.collapsedProjects) next.collapsedProjects = viewPatch.collapsedProjects
@@ -237,8 +275,108 @@ export function revealSession(
     return Object.keys(next).length > 0 ? next : s
   })
 
+  if (place.folder) {
+    expanded = true
+    void updateFolder(place.folder.hostId, place.folder.id, { collapsed: false })
+  }
+
+  // A long group draws its rows near the view only; this one is drawn wherever it is.
+  wantRow(plan.targetSessionId)
   scheduleRowReveal(seq, plan.targetSessionId, source, expanded)
-  return { ok: true, plan, expanded }
+  return { ok: true, plan: place.plan, expanded }
+}
+
+/**
+ * Huli: before an opened session's plan, shows every computer if the window's filter hid this
+ * one, and takes a session just created out of the settled or snoozed group.
+ */
+function prepareOpened(sessionId: string, created: boolean): void {
+  const root = rootOf(sessionId, useSessionsStore.getState().byId)
+  if (!root || root.archivedAt) return
+  const hostId = hostOfSession(root)
+  const hosts = sidebarHosts()
+  if (hosts && !hosts.includes(hostId)) {
+    console.warn(
+      `[sidebar] showing every computer: session ${sessionId} is on ${hostId ?? THIS_COMPUTER}, which the window's computer filter hid`,
+    )
+    switchHost(null, false)
+  }
+  const parked = parkedKind(root)
+  if (parked && created) unpark(root, parked)
+}
+
+function rootOf(
+  sessionId: string,
+  byId: Readonly<Record<string, SessionSummary>>,
+): SessionSummary | undefined {
+  let root = byId[sessionId]
+  const seen = new Set<string>()
+  while (root?.parentId && byId[root.parentId] && !seen.has(root.id)) {
+    seen.add(root.id)
+    root = byId[root.parentId]
+  }
+  return root
+}
+
+/** Takes a session the user just created out of the settled or snoozed group, here at once. */
+function unpark(root: SessionSummary, kind: 'settled' | 'snoozed'): void {
+  const rest = { ...root }
+  delete rest.snooze
+  delete rest.settled
+  useSessionsStore.getState().upsert(rest)
+  const done = kind === 'snoozed' ? snoozeSession(root.id, null) : settleSession(root.id, false)
+  done.catch((error: unknown) => {
+    console.warn(
+      `[sidebar] could not bring session ${root.id} back from ${kind}: ${errorMessage(error)}`,
+    )
+  })
+}
+
+/**
+ * Huli: where Kite draws the row, which Kettu's plan does not know: a snoozed or settled session
+ * sits in its parked group and one in a user's folder in that folder, each beside the projects,
+ * so their project, project group and Show more stay as they are.
+ */
+function kitePlace(
+  plan: SidebarRevealPlan,
+  byId: Readonly<Record<string, SessionSummary>>,
+): { plan: SidebarRevealPlan; folder: { hostId: string | null; id: string } | null } {
+  const root = rootOf(plan.targetSessionId, byId)
+  if (!root) return { plan, folder: null }
+  const parked = parkedKind(root)
+  if (parked) {
+    return {
+      plan: {
+        ...plan,
+        expandCollapsedKeys: parked === 'snoozed' ? [SNOOZED_GROUP] : [],
+        expandParentIds:
+          parked === 'settled' ? [...plan.expandParentIds, SETTLED_GROUP] : plan.expandParentIds,
+        showAllRowsKey: null,
+      },
+      folder: null,
+    }
+  }
+  if (root.pinnedAt != null) return { plan, folder: null }
+  const folderId = folderIdOf(root.id, plan.hostId)
+  if (!folderId) return { plan, folder: null }
+  const folder = useSessionFoldersStore
+    .getState()
+    .byHost[hostKey(plan.hostId)]?.find((f) => f.id === folderId)
+  return {
+    plan: {
+      ...plan,
+      expandCollapsedKeys: [hostGroup(plan.hostId)],
+      showAllRowsKey: null,
+    },
+    folder: folder?.collapsed ? { hostId: plan.hostId, id: folderId } : null,
+  }
+}
+
+/** Whether the latest reveal opened this session and found its row (or still looks), once. */
+function takeOpenedReveal(sessionId: string): boolean {
+  const taken = openedReveal?.sessionId === sessionId && !openedReveal.missed
+  openedReveal = null
+  return taken
 }
 
 export function locateUnavailableMessage(
@@ -370,6 +508,14 @@ export function useAutoFollowActiveSession(): void {
     }
 
     if (!targetKnown) return
+
+    // Huli: an opened or created session's own reveal already brings it in; a second would
+    // restart the scroll and pulse.
+    if (takeOpenedReveal(mainSessionId)) {
+      pendingRef.current = null
+      lastFollowedRef.current = mainSessionId
+      return
+    }
 
     const outcome = revealSession(mainSessionId, { source: 'auto' })
     pendingRef.current = null
