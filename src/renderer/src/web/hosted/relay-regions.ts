@@ -506,7 +506,9 @@ export class HostedRelay {
   }
 
   private isOfficialUrl(url: string): boolean {
-    return url === this.main || trustedRelay(url, this.main)
+    // Huli: `trustedRelay` vouches for the main relay alone, so the signed list names the regions.
+    const listed = this.source.list?.regions.map((region) => region.url) ?? []
+    return url === this.main || trustedRelay(url, this.main, listed)
   }
 
   private officialUrlForId(id: string, hostId: string): string | null {

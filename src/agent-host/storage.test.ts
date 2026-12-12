@@ -2423,10 +2423,11 @@ describe('the host files', () => {
     const cachedPath = path.join(dir, 'state', 'project-icons', cachedFile)
     expect(await readFile(cachedPath)).toEqual(makePng(48, 48))
 
-    // Resetting beta's icon to null removes the now-unreferenced cache file on disk.
+    // Huli: a removed project waits in the recycle bin with its icon, so resetting beta's icon
+    // keeps the file the binned alpha still references.
     await second.update(second.matchPrimary('/work/beta'), { icon: null })
     await second.flush()
-    await expect(readFile(cachedPath)).rejects.toThrow()
+    expect(await readFile(cachedPath)).toEqual(makePng(48, 48))
     // Re-attach the icon to beta so we can verify graceful fallback when the cache file disappears.
     await second.update(second.matchPrimary('/work/beta'), {
       icon: { kind: 'image', value: '', dataUrl: validDataUrl },

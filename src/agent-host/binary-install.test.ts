@@ -130,7 +130,8 @@ describe('installPlans for CLAUDE_CODE', () => {
     expect(plans).toHaveLength(1)
     expect(plans[0]).toMatchObject({
       id: 'npm',
-      command: "npm install -g '@openai/codex'",
+      // Huli: PowerShell gets npm.cmd, past the execution policy that blocks npm.ps1.
+      command: "npm.cmd install -g '@openai/codex'",
       available: true,
     })
   })
