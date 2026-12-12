@@ -737,7 +737,7 @@ describe('SessionManager protocol bridge lifecycle and conversion error handling
       expect(notice).toMatchObject({
         severity: 'error',
         cause: 'protocol_conversion_failed',
-        title: "Couldn't download the protocol converter",
+        title: "Couldn't install the protocol converter",
         description: reason,
       })
     })

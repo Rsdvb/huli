@@ -29,24 +29,32 @@ const GOARCH = /** @type {Record<string, string>} */ ({ arm64: 'arm64', x64: 'am
 
 const LICENSE_FILE = /^(licen[cs]e|copying|notice|patents)([-._].*)?$/i
 
+/** The common license texts, by the name the notices give them. */
+const LICENSE_TEXTS = /** @type {[string, RegExp][]} */ ([
+  ['AGPL', /GNU AFFERO GENERAL PUBLIC LICENSE/i],
+  ['LGPL', /GNU LESSER GENERAL PUBLIC LICENSE/i],
+  ['GPL', /GNU GENERAL PUBLIC LICENSE/i],
+  ['MPL', /Mozilla Public License/i],
+  ['Apache-2.0', /Apache License,? Version 2\.0/i],
+  ['MIT', /Permission is hereby granted, free of charge/i],
+  ['ISC', /Permission to use, copy, modify, and\/or distribute/i],
+  [
+    'BSD-3-Clause',
+    /Redistribution and use in source and binary forms.*(Neither the name|names of its contributors)/i,
+  ],
+  ['BSD-2-Clause', /Redistribution and use in source and binary forms/i],
+])
+
 /**
- * A license's name from its text, as far as the common texts tell; null when none matches.
+ * The licenses a license file holds, as far as the common texts tell: one file may hold several,
+ * as yaml.v3's holds MIT and Apache-2.0.
  * @param {string} text
- * @returns {string | null}
+ * @returns {string[]}
  */
-export function licenseName(text) {
+export function licenseNames(text) {
   const t = text.replace(/\s+/g, ' ')
-  if (/GNU AFFERO GENERAL PUBLIC LICENSE/i.test(t)) return 'AGPL'
-  if (/GNU LESSER GENERAL PUBLIC LICENSE/i.test(t)) return 'LGPL'
-  if (/GNU GENERAL PUBLIC LICENSE/i.test(t)) return 'GPL'
-  if (/Mozilla Public License/i.test(t)) return 'MPL'
-  if (/Apache License,? Version 2\.0/i.test(t)) return 'Apache-2.0'
-  if (/Permission is hereby granted, free of charge/i.test(t)) return 'MIT'
-  if (/Permission to use, copy, modify, and\/or distribute/i.test(t)) return 'ISC'
-  if (/Redistribution and use in source and binary forms/i.test(t)) {
-    return /Neither the name|names of its contributors/i.test(t) ? 'BSD-3-Clause' : 'BSD-2-Clause'
-  }
-  return null
+  const names = LICENSE_TEXTS.filter(([, pattern]) => pattern.test(t)).map(([name]) => name)
+  return names.includes('BSD-3-Clause') ? names.filter((name) => name !== 'BSD-2-Clause') : names
 }
 
 const COPYLEFT = new Set(['AGPL', 'LGPL', 'GPL', 'MPL'])
@@ -145,14 +153,14 @@ function main() {
   const problems = []
   for (const mod of linkedModules(env)) {
     const files = licenseFiles(mod.dir)
-    const names = [...new Set(files.map((file) => licenseName(file.text)).filter(Boolean))]
+    const names = [...new Set(files.flatMap((file) => licenseNames(file.text)))]
     const license = names.length > 0 ? names.join(' AND ') : null
     console.log(
       `${mod.path} ${mod.version}: ${license ?? 'unrecognized'} (${files.map((f) => f.name).join(', ') || 'no license file'})`,
     )
     if (files.length === 0) problems.push(`${mod.path} ${mod.version} ships no license file`)
     for (const name of names) {
-      if (name && COPYLEFT.has(name)) problems.push(`${mod.path} ${mod.version} is under ${name}`)
+      if (COPYLEFT.has(name)) problems.push(`${mod.path} ${mod.version} is under ${name}`)
     }
     notices.push({
       name: mod.path,
