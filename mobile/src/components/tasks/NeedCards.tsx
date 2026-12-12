@@ -29,6 +29,7 @@ function needKey(need: TaskNeed): string {
       return `${need.kind}:${need.roundId}`
     case 'blocked':
     case 'end_merge':
+    case 'circuit_breaker':
       return `${need.kind}:${need.stepId}`
   }
 }
@@ -73,7 +74,26 @@ function Need(props: { view: TaskView; need: TaskNeed; onPin(stepId: string): vo
       return <StuckCard view={view} need={need} />
     case 'end_merge':
       return <MergeCard view={view} need={need} />
+    case 'circuit_breaker':
+      return <BreakerCard need={need} />
   }
+}
+
+/** A task paused at its rounds or time limit; extending or cancelling it is the computer's. */
+function BreakerCard(props: { need: Extract<TaskNeed, { kind: 'circuit_breaker' }> }) {
+  const { need } = props
+  const limit =
+    need.reason === 'max_rounds'
+      ? `已经跑了 ${need.rounds} 轮，到了上限`
+      : `已经跑了 ${Math.round(need.elapsedMs / 60_000)} 分钟，到了上限`
+  return (
+    <NeedCard
+      icon="warning"
+      tone="warning"
+      title="任务暂停了"
+      body={`${limit}。在电脑上延长或取消这个任务。`}
+    />
+  )
 }
 
 function ReviewCard(props: { view: TaskView; roundId: string }) {

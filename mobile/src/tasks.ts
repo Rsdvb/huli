@@ -118,6 +118,14 @@ export function blockedText(reason: BlockedReason, agentName: (id: string) => st
       return `${reason.host} 现在离线，连上后才能开始。`
     case 'host_unknown':
       return `找不到电脑 ${reason.host}，它可能还没配对。`
+    case 'pool_unavailable':
+      return reason.empty
+        ? '自动选人的候选里没有 Agent。在电脑上加几个，或者固定一个。'
+        : '自动选人的候选现在都用不了。在电脑上看看原因，或者固定一个。'
+    case 'pool_conflict':
+      return reason.conflict === 'review'
+        ? '审查这一步不能和被审查的步骤用同一个 Agent。在电脑上换一个。'
+        : '固定的 Agent 不在自动选人的候选里。在电脑上改一下这一步。'
   }
 }
 
