@@ -3490,7 +3490,7 @@ conflict, someone on a branch:
   `harnesses`.
 - `git grep` for Kettu's domain (`kettu` dot `sh`) must find no more lines than
   before: 185 after the 2026-11-23 merge and again after the 2026-11-24 and 2026-11-25 ones, 184
-  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones, 181 while Kettu's public Marketplace was read (`KETTU_MARKET_URL`), and 179 after the 2026-12-10 one (190 when the pattern leaves its dot unescaped, which also matches `window.kettu.shell` and `.sharing`), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
+  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones, 181 while Kettu's public Marketplace was read (`KETTU_MARKET_URL`), 179 after the 2026-12-10 one (190 when the pattern leaves its dot unescaped, which also matches `window.kettu.shell` and `.sharing`), and 170 after the 2026-12-12 one (182 unescaped), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
   Kettu's services points at Kite Cloud or stays off, except the public Marketplace reads below; a test that spells out its download service
   as a place of its own takes one of its own (`downloads.example`); Kettu's own Android download
   lines stay out of the READMEs.
@@ -3503,9 +3503,9 @@ conflict, someone on a branch:
 - The thread database: Kite's schema 10 is `MEDIA`, so each of Kettu's migrations takes the next
   number up, and `SCHEMA_VERSION` with them (Kettu's 10–15 are Kite's 11–16: `ORIGINS`,
   `SET_ASIDE`, `ARTIFACT_SEEN`, `TOKENS_APART`, `ARTIFACT_OWNER`, `ARTIFACT_COMMENT_SENT`; Kettu's
-  16 is Kite's 17, `AUTOFIX_WATCHES`), and so does a test that builds a database at the version
-  before one (`schemaAt(16)` for `AUTOFIX_WATCHES`). Never renumber a migration an installed Kite
-  has run.
+  16 is Kite's 17, `AUTOFIX_WATCHES`; Kettu's 17 is Kite's 18, `MAINTENANCE_STATE`), and so does a
+  test that builds a database at the version before one (`schemaAt(16)` for `AUTOFIX_WATCHES`,
+  `schemaAt(17)` for `MAINTENANCE_STATE`). Never renumber a migration an installed Kite has run.
 - The usage database: Kite's schema 4 is the image columns (`addImageColumns`), so a usage migration
   of Kettu's takes the next number up, and `SCHEMA_VERSION` with it (Kettu's 4, the cost column, is
   Kite's 5, `UPGRADE_4`, its 5, Antigravity's placeholder models, Kite's 6, and its 6,
@@ -4016,6 +4016,64 @@ And as the 2026-12-10 merge (Kettu v0.1.60 and v0.1.61) settled it:
 - READMEs keep Kite's text. Settings keep 远程与电脑; Kettu's port tunnels default on, LAN forwards
   off, both held off on the demo computer.
 - Thread database 17, usage database 8 (no migrations); no new dependencies.
+
+And as the 2026-12-12 merge (Kettu v0.1.62 to v0.1.65) settled it:
+
+- Kettu's services stay unreached. The protocol converter (#5262, #5275: `native/bridge`, Go, for
+  model providers that speak another API protocol, the new Gemini protocol among them) is a native
+  component the app downloads on demand through the native plugin host, whose fetcher refuses in
+  Kite, on the desktop and the daemon: nothing is downloaded, and a provider that needs conversion
+  fails with Kettu's `protocol_conversion_failed` notice. Kite does not build or publish the bridge
+  (`huli-build.yml` is unchanged); `protocolBridge.*` is refused to guests and demo devices. The
+  provider page's "become a partner" link is Kettu's programme, so `PARTNER_APPLY_URL` is null and
+  the link is hidden. Headless web remote admin (#4952) is held off on the demo computer and
+  `web-admin.set` refused there. Tests that named Kettu's hosts as places of their own take
+  example hosts; the relay region tests keep the signed vectors' domain through one `at()` helper.
+- New host methods are on no demo allow-list. Guests are refused `projectConfig.*`,
+  `protocolBridge.*`, `agents.clearCredentials`, the project group writes
+  (`projects.createGroup`/`renameGroup`/`deleteGroup`/`reorderGroups`) and
+  `sessions.allowProjectConfig`, which trusts a folder's MCP servers and hooks for every session of
+  it; they hear no `projectConfig.*` or `protocolBridge.*` events. Git stashes, `projects.groups`,
+  `projects.mcp`, the side chat's steer and unqueue and attaching host files or folders stay theirs.
+- Live Activity stays Kite's: Kettu's `agent-host/live-activity.ts` and its `scheduleActivity`
+  calls are left out.
+- The unified agent and model picker (#5259, #5263, `features/agents/agent-model-picker.tsx`)
+  replaces `composer/model-menu.tsx` and `new-session/agent-picker.tsx`; it takes Kite's `actions`
+  (the API profile row), reads signed-out agents' sign-in as it opens and shows the agent waiting
+  for Node.js. The tray's quota is Kettu's bar and reset countdown (#5133); Kite's `TrayLimit` went.
+  The quota strip's Switch agent goes through `handlePickModel`.
+- `browser_upload_file` is Kettu's (#4895, an approval card in the thread, `ref` or `selector`
+  required) with Kite's extras in main: no network share paths and 100 MB a call. Main's fill of
+  the file chooser the last click opened, with neither, is unreachable since Kettu's parser asks
+  for one; Kite's on-page consent (`upload-consent.tsx`, `views.askUpload`) is unused.
+- Settings are Kettu's new sections (#4869, #5274) with Kite's recycle bin, agent network, backup
+  and More options (the rows the owner moved there stay there, not in Conversation); the remote
+  section is 远程与电脑, and Kettu's `hosts:<id>` items land on a computer's page. Kettu's
+  continue-after-limit row stays out. Storage is Kettu's scan and safe cleanup (#4900) with Kite's
+  data folder parts as its own row (`advanced.storage-parts`, 数据文件夹内容).
+- Next-message suggestions: Codex now asks Codex's own `thread/sample` (0.164+) instead of a fork,
+  still behind `general.otherAgentSuggestions`, and Kite's test of the Codex fork went. A Codex
+  credits balance is labelled Balance.
+- Sidebar: Kettu's project groups, project pins, Projects and Bots subsections, drafted rows first
+  and Locate (`reveal-session.ts`) come in beside Kite's folders, parked groups, drag manager and
+  `reveal.ts`; `split/sidebar-reorder.ts` stays out. Kite's host title button went: Open, Clone and
+  New empty project are the Projects subsection's +.
+- Shortcuts: Kettu's global show or hide window (empty, so off) sits beside Kite's screenshot hotkey,
+  each refusing the other's keys; the prompt stash's key is a built-in.
+- Remote: Kettu's waiting keepalive (short answers while a request waits) is ported onto Kite's
+  engine, so a ping behind a large send still gets Kite's stall and limit. The hosted client counts
+  failures for every region the signed list names, since Kite's `trustedRelay` vouches for the main
+  relay alone.
+- The island is Kettu's compact panel, sized to hold Kite's uneven wings (`panelContentSize`);
+  Kettu's `LayoutAndAnimationTests.swift`, a script that compiles the views, is left out of
+  `swift test`.
+- The phone shows Kettu's new task needs: a task paused at its limit (computer-only) and the Auto
+  pool's block reasons.
+- Kettu's new tests stand, with Kite's mocks (`projects.sandbox`, `presentFolders`,
+  `views.setPlace`) and Kite's behavior where it differs (a binned project keeps its icon,
+  PowerShell's `npm.cmd`, a shim kept as `launcher`, 45 provider presets).
+- Thread database 18 (`MAINTENANCE_STATE`), usage database 8. New dependency, Kettu's:
+  `@lobehub/icons-static-svg` (provider logos); an `app-builder-lib` patch came in.
 
 ### Kettu's public Marketplace (社区市场)
 
