@@ -4046,9 +4046,13 @@ And as the 2026-12-12 merge (Kettu v0.1.62 to v0.1.65) settled it:
   for Node.js. The tray's quota is Kettu's bar and reset countdown (#5133); Kite's `TrayLimit` went.
   The quota strip's Switch agent goes through `handlePickModel`.
 - `browser_upload_file` is Kettu's (#4895, an approval card in the thread, `ref` or `selector`
-  required) with Kite's extras in main: no network share paths and 100 MB a call. Main's fill of
-  the file chooser the last click opened, with neither, is unreachable since Kettu's parser asks
-  for one; Kite's on-page consent (`upload-consent.tsx`, `views.askUpload`) is unused.
+  required) with Kite's extras in main: no network share paths and 100 MB a call. Kite's own ways
+  went after the merge, since Kettu's parser asks for a `ref` or `selector` and its card asks the
+  user: main's fill of the file chooser the last click opened, and the on-page consent
+  (`upload-consent.tsx`, `views.askUpload`, the overlay's `consent` messages, `control.upload.*`
+  copy, `control-huli.test.ts`). While the agent holds its tab, main still intercepts a file
+  chooser its click opens, so no system dialog shows, and tells the agent to give the page's file
+  input to `browser_upload_file`.
 - Settings are Kettu's new sections (#4869, #5274) with Kite's recycle bin, agent network, backup
   and More options (the rows the owner moved there stay there, not in Conversation); the remote
   section is 远程与电脑, and Kettu's `hosts:<id>` items land on a computer's page. Kettu's

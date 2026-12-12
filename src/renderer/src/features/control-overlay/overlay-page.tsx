@@ -6,14 +6,12 @@ import {
   type ControlOverlayApi,
   type ControlOverlayState,
   type ControlPoint,
-  type UploadConsent,
 } from '@shared/control'
 import { ControlPointer } from '@renderer/components/control/control-pointer'
 import { HeldBubble } from '@renderer/components/control/held-bubble'
 import { PillDock } from '@renderer/components/control/pill-dock'
 import { SurfaceLight } from '@renderer/components/control/surface-light'
 import { SurfacePill } from '@renderer/components/control/surface-pill'
-import { UploadConsentCard } from '@renderer/components/control/upload-consent'
 import { useHeldBubble } from '@renderer/components/control/use-held-bubble'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useSurfacePill } from '@renderer/stores/surface-pill'
@@ -27,9 +25,7 @@ const HELD_SCROLL_THROTTLE_MS = 700
 
 /** 判断事件目标是否位于胶囊或接管提示气泡内部（允许点击接管或拖动胶囊）。 */
 function isControlTarget(target: EventTarget | null): boolean {
-  return (
-    target instanceof Element && Boolean(target.closest('.ctl-dock, .ctl-bubble, .ctl-consent'))
-  )
+  return target instanceof Element && Boolean(target.closest('.ctl-dock, .ctl-bubble'))
 }
 
 /** The page over a surface an agent uses, in the overlay main stacks on it. */
@@ -56,7 +52,6 @@ function OverlayPage() {
   const [pointer, setPointer] = useState<{ at: ControlPoint; clicks: number } | null>(null)
   const { bubble, nudge, held: showHeldBubble, dismiss, clear } = useHeldBubble()
   const [clicks, setClicks] = useState<{ id: number; at: ControlPoint }[]>([])
-  const [consent, setConsent] = useState<UploadConsent | null>(null)
   const [still, setStill] = useState<{ id: number; image: string } | null>(null)
   const current = useRef<ControlOverlayState | null>(null)
   const clickSequence = useRef(0)
@@ -96,10 +91,6 @@ function OverlayPage() {
         }
         return
       }
-      if (event.type === 'consent') {
-        setConsent(event.consent)
-        return
-      }
       if (event.type === 'act') {
         const { at, click } = event
         setAct((last) => ({ count: last.count + 1, at }))
@@ -134,7 +125,6 @@ function OverlayPage() {
       }
       const button = event.target instanceof HTMLButtonElement
       if (button && (event.key === 'Enter' || event.key === ' ')) return
-      if (event.target instanceof Element && event.target.closest('.ctl-consent')) return
       event.preventDefault()
       if (!event.repeat) held(null)
     }
@@ -278,14 +268,6 @@ function OverlayPage() {
             onAnimationEnd={() => setClicks((list) => list.filter((c) => c.id !== click.id))}
           />
         ))}
-      {full && consent && (
-        <UploadConsentCard
-          key={consent.id}
-          consent={consent}
-          agentName={agentName}
-          onAnswer={(allow) => overlay.request({ type: 'consent', id: consent.id, allow })}
-        />
-      )}
       {agentState && bubble && (
         <HeldBubble
           key={bubble.id}

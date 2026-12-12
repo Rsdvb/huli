@@ -413,14 +413,6 @@ export const OVERLAY_PILL_ROOM = 16
 /** The pill's gap from the surface's bottom edge, in the overlay's CSS pixels. */
 export const OVERLAY_PILL_BOTTOM = 18
 
-/** Files an agent wants to put into the page, which the user allows or refuses on the overlay. */
-export interface UploadConsent {
-  id: number
-  /** The page's site, as the question names it. */
-  site: string
-  files: { name: string; size: number }[]
-}
-
 /**
  * Where the user put a surface's pill: its share of the room the surface leaves it, across and
  * down, 0 at the left and top and 1 at the right and bottom.
@@ -433,8 +425,6 @@ export interface PillPlace {
 /** What main tells the overlay's page. */
 export type ControlOverlayEvent =
   | { type: 'state'; state: ControlOverlayState }
-  /** The upload waiting for the user's answer on this surface, or null once none waits. */
-  | { type: 'consent'; consent: UploadConsent | null }
   /** The agent acts: at a point, which its pointer glides to, or on the surface as a whole. */
   | { type: 'act'; at: ControlPoint | null; click: boolean }
   /** The user's input reached the surface itself and was held back there. */
@@ -460,8 +450,6 @@ export type ControlOverlayRequest =
   | { type: 'pill'; width: number; height: number; at?: PillPlace }
   /** The still of that id is on screen. */
   | { type: 'still-shown'; id: number }
-  /** The user's Allow or Deny on the upload `id`. */
-  | { type: 'consent'; id: number; allow: boolean }
 
 const MAX_EDGE = 100_000
 
@@ -502,10 +490,6 @@ export function parseOverlayRequest(value: unknown): ControlOverlayRequest | nul
         ? { type: 'still-shown', id }
         : null
     }
-    case 'consent':
-      if (!Number.isSafeInteger(request.id) || (request.id as number) < 1) return null
-      if (typeof request.allow !== 'boolean') return null
-      return { type: 'consent', id: request.id as number, allow: request.allow }
     default:
       return null
   }

@@ -100,8 +100,8 @@ const POLL_MS = 50
 
 /** What an action that opened a file chooser adds to its result. */
 const CHOOSER_OPENED =
-  'It opened a file chooser, which waits for files: give them with browser_upload_file, which ' +
-  'asks the user first.'
+  'It opened a file chooser, which waits for files: give them with browser_upload_file and the ' +
+  'ref or selector of the page’s file input (such as "input[type=file]"); it asks the user first.'
 
 /** A refused call, with the code an agent reads and text that says what to do. */
 export class ToolFailure extends Error {
@@ -334,8 +334,8 @@ interface PageState {
   /** The HTTP status of the main document, as the network saw it. */
   status: number | null
   frameId: string | null
-  /** The file chooser the agent's last action opened, which waits for files; null when none. */
-  chooser: FileChooser | null
+  /** Huli: the agent's last action opened a file chooser it has not been told of yet. */
+  chooserOpened: boolean
   /** Huli: the tab's page, whose debugger the rules' paused requests are answered on. */
   contents: CdpTarget
   /** Huli: the session the tab is in, and whether the agent used it, so its rules apply. */
@@ -380,16 +380,6 @@ interface ChildFrame {
  * other target's too, plus its frame's slot times this: one number, as refs keep it.
  */
 const SLOT = 2 ** 32
-
-interface FileChooser {
-  /** The file input's backend node id. */
-  backend: number
-  multiple: boolean
-  /** The document it opened in; one from an earlier document is gone. */
-  nav: number
-  /** Not yet reported to the agent. */
-  fresh: boolean
-}
 
 /** Whether a page has settled: nothing loading, nothing in flight, and a quiet network. */
 export function hasSettled(
@@ -628,7 +618,7 @@ export class BrowserCdp {
       injecting: 0,
       status: null,
       frameId: null,
-      chooser: null,
+      chooserOpened: false,
       contents: target,
       session: sessionId,
       // A tab made for the agent, or a popup of its call, takes the session's rules at once.
@@ -1505,7 +1495,7 @@ export class BrowserCdp {
         page.nav += 1
         page.snapshot = null
         page.refs = new RefRegistry()
-        page.chooser = null
+        page.chooserOpened = false
         // Pre-commit navigation requests (main document, redirects, preloads) arrive before
         // Page.frameNavigated increments page.nav; re-tag them so since_navigation includes them.
         const restoredLoader =
@@ -1533,18 +1523,10 @@ export class BrowserCdp {
       case 'Input.dragIntercepted':
         page.drag = (params.data as Record<string, unknown> | undefined) ?? null
         break
-      case 'Page.fileChooserOpened': {
+      case 'Page.fileChooserOpened':
         // Reported only while views.ts intercepts choosers, that is while the agent holds the tab.
-        const backend = params.backendNodeId
-        if (typeof backend !== 'number') break
-        page.chooser = {
-          backend,
-          multiple: params.mode === 'selectMultiple',
-          nav: page.nav,
-          fresh: true,
-        }
+        page.chooserOpened = true
         break
-      }
       default:
         break
     }
@@ -1815,8 +1797,8 @@ export class BrowserCdp {
     const url = contents.getURL()
     const title = contents.getTitle()
     const dialogs = page.dialogs.splice(0)
-    const chooser = page.chooser?.fresh ? [CHOOSER_OPENED] : []
-    if (page.chooser) page.chooser.fresh = false
+    const chooser = page.chooserOpened ? [CHOOSER_OPENED] : []
+    page.chooserOpened = false
     // A popup that closed itself is gone; its opener is the agent's tab again.
     const opened = !switched
       ? []
@@ -2334,22 +2316,7 @@ export class BrowserCdp {
       throw new ToolFailure('invalid', 'Give ref or selector, not both.')
     }
     if (!hasRef && selector === '') {
-      // Huli: without a ref or selector the files go to the chooser the agent's last action opened.
-      const chooser = page.chooser
-      if (!chooser || chooser.nav !== page.nav) {
-        throw new ToolFailure(
-          'invalid',
-          'No file chooser is open. Click the page’s upload button with browser_click first, ' +
-            'or give the ref or selector of a file input.',
-        )
-      }
-      if (fileCount > 1 && !chooser.multiple) {
-        throw new ToolFailure(
-          'invalid',
-          'The file chooser only accepts a single file. Upload one file at a time.',
-        )
-      }
-      return { backendNodeId: chooser.backend }
+      throw new ToolFailure('invalid', 'Give ref or selector to locate the file input.')
     }
     const targetLabel = hasRef
       ? describe(args, 'The element')
@@ -2585,9 +2552,6 @@ export class BrowserCdp {
         ? { files: filePaths, backendNodeId: target.backendNodeId }
         : { files: filePaths, objectId: target.objectId },
     )
-    if (target.backendNodeId !== undefined && page.chooser?.backend === target.backendNodeId) {
-      page.chooser = null
-    }
     const what = describe(
       args,
       typeof args.selector === 'string' && args.selector.trim() !== ''
