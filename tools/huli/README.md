@@ -4026,7 +4026,10 @@ And as the 2026-12-12 merge (Kettu v0.1.62 to v0.1.65) settled it:
   fails with Kettu's `protocol_conversion_failed` notice. Kite does not build or publish the bridge
   (`huli-build.yml` is unchanged); `protocolBridge.*` is refused to guests and demo devices. The
   provider page's "become a partner" link is Kettu's programme, so `PARTNER_APPLY_URL` is null and
-  the link is hidden. Headless web remote admin (#4952) is held off on the demo computer and
+  the link is hidden. The partner presets themselves (鱼鱼API) are Kettu's sponsors: the host's
+  `providers.presets` lists no `partner` preset while `PARTNER_PRESETS` (`providers/manifest.ts`)
+  is false, so the Partners section of the providers page and of Add provider stays empty and
+  hides, and search never shows one; the bundled manifest keeps them for preset hints. Headless web remote admin (#4952) is held off on the demo computer and
   `web-admin.set` refused there. Tests that named Kettu's hosts as places of their own take
   example hosts; the relay region tests keep the signed vectors' domain through one `at()` helper.
 - New host methods are on no demo allow-list. Guests are refused `projectConfig.*`,
