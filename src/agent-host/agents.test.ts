@@ -1,15 +1,29 @@
 // AgentManager 能力缓存防闪烁与跨目录会话列表降级持久化单元测试（KettuAI/Kettu#4778）。
 
-import { chmod, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, realpath, writeFile } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
-import { describe, expect, it } from 'vitest'
+import { PassThrough } from 'node:stream'
+import { describe, expect, it, vi } from 'vitest'
 import type { AgentStatus } from '@shared/agent-host'
 import { DEFAULT_SETTINGS, type HostSettings } from '@shared/settings'
+import type { AgentId, ConfigOption } from '@shared/thread'
 import { AgentManager } from './agents'
+import type { ExitInfo, SpawnedAgent } from './agent-process'
+import type { AgentConnection, AgentInit } from './connection'
+import type { Env } from './find-command'
+import { formatCommand } from './quote'
+import { TextRing } from './ring'
+import { setLocale } from './i18n'
+import { ANTIGRAVITY } from './agents/antigravity'
+import { CLAUDE_CODE } from './agents/claude-code'
+import { CLINE } from './agents/cline'
+import { CODEX } from './agents/codex'
 import { KIMI } from './agents/kimi'
 import { MINIMAX } from './agents/minimax'
 import { OMP } from './agents/omp'
 import { OPENCODE } from './agents/opencode'
+import { PI } from './agents/pi'
 import type { AgentDefinition, Detection } from './catalog'
 import { Diagnostics } from './diagnostics'
 import type { CliVersion } from './installed-cli'
@@ -359,6 +373,479 @@ describe('AgentManager 能力缓存防闪烁与跨目录降级持久化 (#4778)'
       }
     } finally {
       await agents.stopAll()
+    }
+  })
+
+  it('通过 AgentManager.restoreConfig 在不启动 omp 进程时按当前语言升级旧版 2 项英文权限模式 (#4917)', async () => {
+    const { agents, program } = await createManager({
+      catalog: [OMP, MINIMAX],
+      settings: () => makeSettings({ agents: { omp: { enabled: true } } }),
+      detect: async () => availableBinaryDetection(program),
+    })
+
+    const legacyOmpConfig: ConfigOption[] = [
+      {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default', description: 'Standard ACP headless mode' },
+          { value: 'plan', name: 'Plan', description: 'Read-only planning mode' },
+        ],
+      },
+      {
+        id: 'model',
+        name: 'Model',
+        category: 'model',
+        type: 'select',
+        value: 'anthropic/claude-sonnet-4-5',
+        choices: [{ value: 'anthropic/claude-sonnet-4-5', name: 'Claude Sonnet 4.5' }],
+      },
+    ]
+
+    try {
+      setLocale('zh-CN')
+      const zhRestored = agents.restoreConfig('omp', legacyOmpConfig)
+      expect(zhRestored[0]).toMatchObject({
+        id: 'mode',
+        name: '权限模式',
+        value: 'default',
+        choices: [
+          { value: 'default', name: '默认' },
+          { value: 'auto', name: '自动' },
+          { value: 'plan', name: '计划' },
+          { value: 'full-access', name: '完全访问' },
+        ],
+      })
+      expect(zhRestored[1]).toEqual(legacyOmpConfig[1])
+
+      setLocale('en')
+      const enRestored = agents.restoreConfig('omp', zhRestored)
+      expect(enRestored[0]).toMatchObject({
+        id: 'mode',
+        name: 'Permission mode',
+        value: 'default',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'plan', name: 'Plan' },
+          { value: 'full-access', name: 'Full access' },
+        ],
+      })
+
+      // 非 OMP 的 ACP 智能体配置保持原样不被覆盖。
+      expect(agents.restoreConfig('minimax', legacyOmpConfig)).toEqual(legacyOmpConfig)
+    } finally {
+      setLocale('en')
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('AgentManager per-agent proxy lifecycle (#3108)', () => {
+  it('launches agents with per-agent proxy env, recycles idle processes, and defers busy ones', async () => {
+    const root = await tempFolder('kettu-agents-proxy-')
+    const program = path.join(root, process.platform === 'win32' ? 'agent.cmd' : 'agent')
+    await writeFile(program, '')
+    await chmod(program, 0o755)
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+
+    const env = new EnvironmentService({
+      platform,
+      nodeRuntime,
+      baseEnv: {
+        PATH: '',
+        HOME: root,
+        HTTP_PROXY: 'http://shell-proxy:8080',
+        HTTPS_PROXY: 'http://shell-proxy:8080',
+      },
+      resolve: async ({ baseEnv }) => ({
+        env: baseEnv,
+        source: 'inherited',
+        shell: null,
+        durationMs: 0,
+        warning: null,
+      }),
+      probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+    })
+
+    let currentSettings = makeSettings({
+      agents: {
+        omp: { enabled: true },
+        minimax: { enabled: true },
+      },
+      proxy: { mode: 'custom', url: 'http://global:7890', noProxy: '.global' },
+      agentProxies: {
+        omp: { mode: 'custom', url: 'http://omp-proxy:9001', noProxy: '.omp' },
+        minimax: { mode: 'direct' },
+      },
+    })
+    env.setProxy(currentSettings.proxy)
+    env.setAgentProxies(currentSettings.agentProxies ?? {})
+
+    const launches: Array<{ agentId: AgentId; env: Env; stopped: boolean }> = []
+    const agents = new AgentManager({
+      catalog: [OMP, MINIMAX],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env,
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: (def, _spec, launchEnv) => {
+          let resolveExit!: (info: ExitInfo) => void
+          const exited = new Promise<ExitInfo>((resolve) => {
+            resolveExit = resolve
+          })
+          const record = { agentId: def.id, env: launchEnv, stopped: false }
+          launches.push(record)
+          const spawned: SpawnedAgent = {
+            pid: 1000 + launches.length,
+            startedAt: Date.now(),
+            exited,
+            get hasExited() {
+              return record.stopped
+            },
+            stop: async () => {
+              record.stopped = true
+              const info: ExitInfo = { code: 0, signal: null }
+              resolveExit(info)
+              return info
+            },
+            kill: async () => {
+              record.stopped = true
+              resolveExit({ code: 0, signal: 'SIGKILL' })
+            },
+            transport: {
+              kind: 'stdio',
+              stdin: new PassThrough(),
+              stdout: new PassThrough(),
+            },
+            child: {} as SpawnedAgent['child'],
+          }
+          return spawned
+        },
+      },
+      drivers: {
+        acp: {
+          kind: 'process',
+          connect: () =>
+            ({
+              initialize: async (): Promise<AgentInit> => ({
+                name: 'fake',
+                version: '1.0.0',
+                authMethods: [],
+                raw: {},
+                capabilities: {
+                  loadSession: true,
+                  listSessions: false,
+                  resumeSession: true,
+                  closeSession: false,
+                  deleteSession: false,
+                  forkSession: false,
+                  forkAtMessage: false,
+                  ownTitles: null,
+                  logout: false,
+                  steering: false,
+                  mcpHttp: false,
+                  mcpSse: false,
+                  mcpStdio: false,
+                  prompt: { image: false, audio: false, embeddedContext: false },
+                },
+              }),
+              close: () => {},
+            }) as unknown as AgentConnection,
+        },
+      },
+      settings: () => currentSettings,
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection(program),
+      probeCli: async () => ({ version: '1.0.0' }),
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    let liveCounts: Partial<Record<AgentId, number>> = {}
+    let busyCounts: Partial<Record<AgentId, number>> = {}
+    agents.hooks = {
+      liveSessions: (id) => liveCounts[id] ?? 0,
+      busySessions: (id) => busyCounts[id] ?? 0,
+      agentExited: () => {},
+      signedIn: () => {},
+      accountChanged: (id) => {
+        if ((busyCounts[id] ?? 0) === 0) liveCounts[id] = 0
+      },
+      optionsKnown: () => true,
+      optionsSeen: () => {},
+      configChanged: () => {},
+    }
+
+    try {
+      await agents.detectAll()
+
+      // 1. Both agents launch with their own per-agent proxy env, isolated from global proxy.
+      await agents.ensureReady('omp')
+      await agents.ensureReady('minimax')
+      expect(launches).toHaveLength(2)
+      expect(launches[0]!.env.HTTPS_PROXY).toBe('http://omp-proxy:9001')
+      expect(launches[0]!.env.NO_PROXY).toBe('.omp,localhost,127.0.0.1,::1')
+      expect(launches[1]!.env.HTTPS_PROXY).toBeUndefined()
+      expect(launches[1]!.env.HTTP_PROXY).toBeUndefined()
+      expect(launches[1]!.env.NO_PROXY).toBeUndefined()
+
+      // 2. Changing omp's proxy while omp is idle stops omp's process immediately, leaving minimax running.
+      const prev1 = currentSettings
+      currentSettings = {
+        ...currentSettings,
+        agentProxies: {
+          ...currentSettings.agentProxies,
+          omp: { mode: 'custom', url: 'socks5://127.0.0.1:1080', noProxy: '' },
+        },
+      }
+      env.setAgentProxies(currentSettings.agentProxies ?? {})
+      await agents.settingsChanged(prev1, currentSettings)
+      expect(launches[0]!.stopped).toBe(true)
+      expect(launches[1]!.stopped).toBe(false)
+
+      // Next start of omp picks up the new SOCKS5 proxy.
+      await agents.ensureReady('omp')
+      expect(launches).toHaveLength(3)
+      expect(launches[2]!.env.ALL_PROXY).toBe('socks5://127.0.0.1:1080')
+      expect(launches[2]!.env.NO_PROXY).toBe('localhost,127.0.0.1,::1')
+
+      // 3. Changing minimax's proxy while minimax has a busy turn defers stop until idle.
+      liveCounts = { minimax: 1 }
+      busyCounts = { minimax: 1 }
+      const prev2 = currentSettings
+      currentSettings = {
+        ...currentSettings,
+        agentProxies: {
+          ...currentSettings.agentProxies,
+          minimax: { mode: 'follow' },
+        },
+      }
+      env.setAgentProxies(currentSettings.agentProxies ?? {})
+      await agents.settingsChanged(prev2, currentSettings)
+      // Must NOT interrupt the running turn.
+      expect(launches[1]!.stopped).toBe(false)
+
+      // Once the turn finishes (busy drops to 0), sessionActivityChanged flushes the pending restart.
+      busyCounts = { minimax: 0 }
+      agents.sessionActivityChanged('minimax')
+      // Wait a microtask/tick for the async pending flush to finish stopping.
+      await new Promise((resolve) => setTimeout(resolve, 20))
+      expect(launches[1]!.stopped).toBe(true)
+      // Unaffected omp stays running.
+      expect(launches[2]!.stopped).toBe(false)
+
+      // Next start of minimax inherits the global custom proxy.
+      await agents.ensureReady('minimax')
+      expect(launches).toHaveLength(4)
+      expect(launches[3]!.env.HTTPS_PROXY).toBe('http://global:7890')
+      expect(launches[3]!.env.NO_PROXY).toBe('.global,localhost,127.0.0.1,::1')
+    } finally {
+      await agents.stopAll()
+    }
+  })
+
+  it('routes deferred agents to all and non-deferred or gateway agents to core tool listing', async () => {
+    const { agents } = await createManager({
+      catalog: [CLAUDE_CODE, CODEX, PI, ANTIGRAVITY, OPENCODE, CLINE, KIMI],
+      settings: () => makeSettings(),
+      detect: async () => availableBinaryDetection('/bin/true'),
+    })
+    try {
+      expect(agents.toolListing('claude-code')).toBe('all')
+      expect(agents.toolListing('codex')).toBe('all')
+      expect(agents.toolListing('pi')).toBe('all')
+      expect(agents.toolListing('antigravity')).toBe('core')
+      expect(agents.toolListing('opencode')).toBe('core')
+      expect(agents.toolListing('cline')).toBe('core')
+      expect(agents.toolListing('kimi')).toBe('core')
+    } finally {
+      await agents.stopAll()
+    }
+  })
+})
+
+describe('Antigravity CLI update prefers agy update over manifest download', () => {
+  async function createAgyUpdateHarness(options: {
+    relPath: string
+    def?: AgentDefinition
+    installedVersion?: string
+    latestVersion?: string
+  }) {
+    const rawRoot = await tempFolder('kettu-agy-update-')
+    const root = await realpath(rawRoot)
+    const home = path.join(root, 'home')
+    const agyPath = path.join(root, options.relPath)
+    await mkdir(home, { recursive: true })
+    await mkdir(path.dirname(agyPath), { recursive: true })
+    await writeFile(agyPath, '')
+    await chmod(agyPath, 0o755)
+    const homedirSpy = vi.spyOn(os, 'homedir').mockReturnValue(home)
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const nodeRuntime = { command: process.execPath, env: {} }
+    let currentVersion = options.installedVersion ?? '1.5.26'
+    const latestVersion = options.latestVersion ?? '1.5.29'
+    const ranPrograms: Array<{ program: string; args: readonly string[] }> = []
+    const manifestCalls: Array<{ targetPath: string }> = []
+    const def = options.def ?? ANTIGRAVITY
+
+    const agents = new AgentManager({
+      catalog: [def],
+      platform,
+      nodeRuntime,
+      appVersion: '0.0.0-test',
+      env: new EnvironmentService({
+        platform,
+        nodeRuntime,
+        baseEnv: { PATH: '', HOME: home },
+        resolve: async ({ baseEnv }) => ({
+          env: baseEnv,
+          source: 'inherited',
+          shell: null,
+          durationMs: 0,
+          warning: null,
+        }),
+        probe: async () => ({ nodeVersion: null, npmPath: null, nodePath: null }),
+      }),
+      diagnostics: new Diagnostics(),
+      launcher: {
+        launch: () => {
+          throw new Error('本单测不应拉起真实子进程')
+        },
+      },
+      settings: () => makeSettings({ agents: { [def.id]: { enabled: true } } }),
+      reportsDir: path.join(root, 'reports'),
+      adaptersDir: root,
+      detect: async () => availableBinaryDetection(agyPath),
+      probeCli: async () => ({ version: currentVersion }),
+      fetchProgramLatest: async () => latestVersion,
+      runProgram: async (run) => {
+        ranPrograms.push({ program: run.program, args: run.args })
+        currentVersion = latestVersion
+        const output = new TextRing(4096)
+        output.push('✓ Update successful!\n')
+        return {
+          code: 0,
+          signal: null,
+          output,
+          stdout: '✓ Update successful!\n',
+          timedOut: false,
+          aborted: false,
+        }
+      },
+      installManifestBinary: async (manifest) => {
+        manifestCalls.push({ targetPath: manifest.targetPath })
+        currentVersion = latestVersion
+        return {
+          version: latestVersion,
+          path: manifest.targetPath,
+          url: 'https://storage.googleapis.com/antigravity-public/agy.tar.gz',
+          sha512: '0'.repeat(128),
+        }
+      },
+      status: () => {},
+      processes: () => {},
+      authCommands: () => {},
+    })
+
+    return {
+      agents,
+      agyPath,
+      ranPrograms,
+      manifestCalls,
+      cleanup: async () => {
+        homedirSpy.mockRestore()
+        await agents.stopAll()
+      },
+    }
+  }
+
+  it('offers and executes agy update for standard default and ~/.gemini/bin installs', async () => {
+    const exe = process.platform === 'win32' ? 'agy.exe' : 'agy'
+    const defaultRel =
+      process.platform === 'win32'
+        ? path.join('home', 'AppData', 'Local', 'agy', 'bin', exe)
+        : path.join('home', '.local', 'bin', exe)
+    for (const relPath of [defaultRel, path.join('home', '.gemini', 'bin', exe)]) {
+      const h = await createAgyUpdateHarness({ relPath })
+      try {
+        await h.agents.list()
+        await h.agents.checkUpdates()
+        await vi.waitFor(() => {
+          expect(h.agents.status('antigravity').cli?.update).toEqual({
+            version: '1.5.29',
+            command: `${exe} update`,
+          })
+        })
+
+        await h.agents.updateCli('antigravity')
+        expect(h.ranPrograms).toEqual([{ program: h.agyPath, args: ['update'] }])
+        expect(h.manifestCalls).toEqual([])
+        expect(h.agents.status('antigravity').cli?.update).toBeNull()
+      } finally {
+        await h.cleanup()
+      }
+    }
+  })
+
+  it('offers and executes <customPath> update for custom binary paths instead of manifest download', async () => {
+    const exe = process.platform === 'win32' ? 'agy.exe' : 'agy'
+    const platform = process.platform === 'win32' ? 'win32' : process.platform
+    const h = await createAgyUpdateHarness({ relPath: path.join('custom', 'bin', exe) })
+    try {
+      await h.agents.list()
+      await h.agents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(h.agents.status('antigravity').cli?.update).toEqual({
+          version: '1.5.29',
+          command: formatCommand({ command: h.agyPath, args: ['update'] }, platform),
+        })
+      })
+
+      await h.agents.updateCli('antigravity')
+      expect(h.ranPrograms).toEqual([{ program: h.agyPath, args: ['update'] }])
+      expect(h.manifestCalls).toEqual([])
+      expect(h.agents.status('antigravity').cli?.update).toBeNull()
+    } finally {
+      await h.cleanup()
+    }
+  })
+
+  it('still falls back to manifestUpdate when a standalone binary defines no selfUpdate command', async () => {
+    const exe = process.platform === 'win32' ? 'agy.exe' : 'agy'
+    const noSelfUpdate: AgentDefinition = {
+      ...ANTIGRAVITY,
+      installs: {
+        ...ANTIGRAVITY.installs!,
+        selfUpdate: undefined,
+      },
+    }
+    const h = await createAgyUpdateHarness({
+      relPath: path.join('custom', 'bin', exe),
+      def: noSelfUpdate,
+    })
+    try {
+      await h.agents.list()
+      await h.agents.checkUpdates()
+      await vi.waitFor(() => {
+        expect(h.agents.status('antigravity').cli?.update?.command).toContain(
+          'antigravity-cli-auto-updater',
+        )
+      })
+
+      await h.agents.updateCli('antigravity')
+      expect(h.ranPrograms).toEqual([])
+      expect(h.manifestCalls).toEqual([{ targetPath: h.agyPath }])
+    } finally {
+      await h.cleanup()
     }
   })
 })

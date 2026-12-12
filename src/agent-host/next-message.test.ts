@@ -160,14 +160,6 @@ describe('Codex', () => {
     expect(asked(server)).toBe(0)
     expect(window.thread(id).session.suggestion ?? null).toBeNull()
   })
-
-  it('forks the thread and asks it once a turn ends while it is on', async () => {
-    const { server, window, id } = await session(true)
-    await prompt(window, id, 'first')
-    await server.until(() => asked(server) === 1)
-    expect(server.sent('thread/fork')).toHaveLength(1)
-    await window.until(() => (window.thread(id).session.suggestion ?? null) !== null)
-  })
 })
 
 function runStreaming(input: string, chunkSize: number, mode: 'end' | 'abort' | 'replay' = 'end') {

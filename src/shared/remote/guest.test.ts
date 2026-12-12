@@ -54,7 +54,13 @@ describe('Huli: what a guest may call', () => {
       expect(guestAllowsAdmin(method)).toBe(false)
     }
     expect(guestAllowsAdmin('settings.get')).toBe(true)
-    for (const method of ['sync.setEnabled', 'forwards.disconnectAll', 'updates.runningWork']) {
+    for (const method of [
+      'sync.setEnabled',
+      'forwards.disconnectAll',
+      'updates.runningWork',
+      'storage.scan',
+      'storage.clean',
+    ]) {
       expect(guestAllowsAdmin(method)).toBe(false)
     }
     for (const method of [
@@ -67,10 +73,28 @@ describe('Huli: what a guest may call', () => {
       'fs.delete',
       'fileAccess.pickFile',
       'sync.now',
+      'agents.clearCredentials',
+      'sessions.allowProjectConfig',
+      'projectConfig.allow',
+      'projectConfig.reset',
+      'protocolBridge.ensure',
+      'projects.createGroup',
+      'projects.reorderGroups',
+      'bots.deleteRequests',
+      'tasks.setAutoPool',
     ]) {
       expect(guestRefusesMethod(method)).toBe(true)
     }
-    for (const method of ['sessions.prompt', 'files.read', 'git.commit', 'agents.list']) {
+    for (const method of [
+      'sessions.prompt',
+      'files.read',
+      'git.commit',
+      'git.stashPush',
+      'agents.list',
+      'projects.groups',
+      'projects.mcp',
+      'sessions.sideSteer',
+    ]) {
       expect(guestRefusesMethod(method)).toBe(false)
     }
   })

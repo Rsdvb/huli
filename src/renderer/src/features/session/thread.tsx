@@ -45,6 +45,7 @@ import { TurnStepsGroup } from './entries/turn-steps-group'
 import { resetTurnStepsExpanded } from './entries/turn-steps-model'
 import { FindInSession } from './find/find-in-session'
 import { JumpToLatest } from './jump-to-latest'
+import { LimitReachedNotice } from './limit-reached-notice'
 import { MessageOutline } from './outline/message-outline'
 import { RevealTarget } from './outline/reveal-target'
 import { hoverReply } from './reply-hover'
@@ -275,9 +276,10 @@ const ThreadItem = memo(function ThreadItem({
         // content-visibility's paint containment clips at the item's edge, but fold
         // lines and tool rows reach 6 px past the column and their focus ring 4 px more.
         '[overflow-clip-margin:10px]',
-        // An open Popover marks its enclosing item with `data-popover-open` so menus escape
-        // paint containment without per-item `:has(.ui-as-popover)` subtree invalidation.
+        // An open Popover or sticky expanded block marks its enclosing item so paint containment
+        // lifts without per-item `:has(...)` subtree invalidation.
         'data-[popover-open]:[content-visibility:visible]',
+        'data-[sticky-open]:[content-visibility:visible]',
         spacingClass,
         // A reply's action tooltips float outside its row, which paint containment
         // would clip; they show only while it is pointed at or focused.
@@ -582,7 +584,7 @@ function OlderLoading({ sessionId }: { sessionId: string }) {
       aria-hidden
       className="ks-older-loading pointer-events-none absolute inset-x-0 top-3 z-10 flex animate-in justify-center animation-duration-(--duration-base) animation-delay-(--duration-base) fade-in [animation-fill-mode:both]"
     >
-      <Spinner className="size-4 text-muted-foreground" />
+      <Spinner className="ks-older-loading__spinner size-4 text-muted-foreground" />
     </div>
   )
 }
@@ -650,6 +652,7 @@ export const Thread = memo(function Thread({
   agentName,
   working,
   commenting,
+  locked = false,
 }: {
   sessionId: string
   projectPath: string
@@ -658,6 +661,8 @@ export const Thread = memo(function Thread({
   working: boolean
   /** The session has a composer, which takes comments on passages. */
   commenting: boolean
+  /** The enclosing page locks messaging (such as a paused Bot). */
+  locked?: boolean
 }) {
   const { t } = useTranslation('session')
   const autoCollapseAfterTurn = useSettingsStore(
@@ -1346,6 +1351,7 @@ export const Thread = memo(function Thread({
                   <SwarmReceiptCard sessionId={sessionId} snapshot={swarmSnapshot} />
                 </div>
               )}
+              <LimitReachedNotice sessionId={sessionId} agentName={agentName} locked={locked} />
               <BotLastSyncLine sessionId={sessionId} />
               <ReplyMarks
                 sessionId={sessionId}

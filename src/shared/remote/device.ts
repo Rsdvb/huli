@@ -131,6 +131,14 @@ export function isDesktopPairingDevice(device: Pick<PairedDevice, 'kind'> | unde
   return device !== undefined && device.kind === 'desktop'
 }
 
+/**
+ * Whether a paired device is an authenticated web client (`web`), eligible to manage relays,
+ * discoverability, and device pairing on a headless daemon when `webRemoteAdmin` is enabled.
+ */
+export function isWebAdminDevice(device: Pick<PairedDevice, 'kind'> | undefined): boolean {
+  return device !== undefined && device.kind === 'web'
+}
+
 /** Main could not rename or remove a device, as when the device files could not be read. */
 export type DeviceChangeFailure = 'not_renamed' | 'not_removed'
 
@@ -148,6 +156,8 @@ export interface PortDevice {
   toolOutputAppend?: true
   /** Huli: the device is a guest's, who sees and drives only the sessions it started. */
   guest?: DeviceGuest
+  /** The device natively consumes structured diff hunks (`STRUCTURED_DIFF_FEATURE`). */
+  structuredDiff?: true
 }
 
 export async function deviceId(publicKey: Uint8Array): Promise<string> {
@@ -188,10 +198,8 @@ export function normalizeDeviceName(value: unknown): string | null {
 /** The device a port names, or null when the value does not name one. */
 export function parsePortDevice(value: unknown): PortDevice | null {
   if (typeof value !== 'object' || value === null) return null
-  const { id, name, browser, imageRefs, toolDigests, toolOutputAppend, guest } = value as Record<
-    string,
-    unknown
-  >
+  const { id, name, browser, imageRefs, toolDigests, toolOutputAppend, structuredDiff, guest } =
+    value as Record<string, unknown>
   if (typeof id !== 'string' || !DEVICE_ID.test(id) || !isDeviceName(name)) return null
   // Huli: a guest that does not read is no port at all, never the owner's.
   const guestOf = guest === undefined ? null : parseDeviceGuest(guest)
@@ -204,6 +212,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     ...(toolDigests === true ? { toolDigests } : {}),
     ...(toolOutputAppend === true ? { toolOutputAppend } : {}),
     ...(guestOf ? { guest: guestOf } : {}),
+    ...(structuredDiff === true ? { structuredDiff } : {}),
   }
 }
 

@@ -7,7 +7,7 @@ import {
   type SessionSummary,
 } from '@shared/agent-host'
 import { planQuota } from '@shared/plan-quota'
-import { tightestLimit } from '@shared/session-groups'
+import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import { harnessProblem, programCopy, shortLabel } from '@renderer/features/agents/harness-problem'
 import { limitPhrase } from '@renderer/lib/format'
 import { i18n } from '@renderer/lib/i18n'
@@ -88,7 +88,10 @@ export function agentLine(
     parts.push(used)
     return { text: parts.join(' · '), tone: quota.kind === 'out' ? 'danger' : 'muted' }
   }
-  const limit = tightestLimit(limits, now)
+  const limit = summarizeAgentPlanLimits(limits, {
+    harnessId: status.harnessId,
+    now,
+  }).primary
   if (limit) {
     parts.push(
       limit.usedPercent === null

@@ -3,8 +3,13 @@
 // fabricating entries or counts.
 
 import type { CatalogServer, CatalogSkill, MarketCatalog, MarketSkills } from '@shared/marketplace'
-import { communityDescription, communityName, type CommunityItem } from '@shared/market-community'
-import type { MarketLocaleText } from '@shared/market-publish'
+import {
+  communityDescription,
+  communityName,
+  mergeCommunityLocales,
+  workflowLocalesToMarket,
+  type CommunityItem,
+} from '@shared/market-community'
 import { nativePluginLocaleText, type NativePluginRecord } from '@shared/native-plugins'
 import type { ListedPlugin, MarketPluginCatalog, PluginCatalogSource } from '@shared/plugin-catalog'
 import { pluginText } from '@shared/plugins'
@@ -234,21 +239,7 @@ function withInstalledWorkflowLocales(
 ): CommunityItem {
   const wf = item.kind === 'workflow' ? installed?.workflow : null
   if (!wf) return item
-  const merged: Record<string, MarketLocaleText> = { ...(item.locales ?? {}) }
-  let changed = false
-  for (const [lang, text] of Object.entries(wf.locales)) {
-    const existing = merged[lang]
-    const title = existing?.title ?? text.name
-    const description = existing?.description ?? text.description
-    if (title !== existing?.title || description !== existing?.description) {
-      merged[lang] = {
-        ...(title !== undefined ? { title } : {}),
-        ...(description !== undefined ? { description } : {}),
-      }
-      changed = true
-    }
-  }
-  return changed ? { ...item, locales: merged } : item
+  return mergeCommunityLocales(item, workflowLocalesToMarket(wf.locales))
 }
 
 /** 社区条目搜索匹配：同时索引英文原名/原简介、当前语言本地化文本与全部 locales 字段。 */
@@ -260,7 +251,7 @@ export function communityMatches(
   const localizedName = communityName(item, locale)
   const localizedDescription = communityDescription(item, locale)
   const localeTexts = item.locales
-    ? Object.values(item.locales).flatMap((entry) => [entry.title, entry.description])
+    ? Object.values(item.locales).flatMap((entry) => [entry.title, entry.description, entry.about])
     : []
   return matchesText(
     [

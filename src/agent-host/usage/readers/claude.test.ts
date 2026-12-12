@@ -54,7 +54,7 @@ it('gives each request the images its context held, until a compaction drops the
       assistant('m5'),
     ),
   )
-  const first = await readLog(file, null, new AbortController().signal)
+  const first = await readLog(file, null, new AbortController().signal, 'claude-code')
   const images = (rows: typeof first.rows) =>
     rows.map((row) => [row.key, row.images ?? 0, row.imageBytes ?? 0])
   expect(images(first.rows)).toEqual([
@@ -68,9 +68,9 @@ it('gives each request the images its context held, until a compaction drops the
 
   // A later read goes on from what the context held where the last one stopped.
   appendFileSync(file, lines(user([image('D'.repeat(800))]), assistant('m6')))
-  const second = await readLog(file, first.cursor, new AbortController().signal)
+  const second = await readLog(file, first.cursor, new AbortController().signal, 'claude-code')
   appendFileSync(file, lines(assistant('m7')))
-  const third = await readLog(file, second.cursor, new AbortController().signal)
+  const third = await readLog(file, second.cursor, new AbortController().signal, 'claude-code')
   expect(images([...second.rows, ...third.rows])).toEqual([
     ['claude:m6', 1, 800],
     ['claude:m7', 1, 800],

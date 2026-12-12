@@ -1041,6 +1041,59 @@ describe('the thread database', () => {
     sql.close()
   })
 
+  it('preserves side-chat image blobs across full thread replacements', () => {
+    const db = open()
+    const data = new Uint8Array([0x89, 0x50, 0x4e, 0x47])
+    const hash = 'b'.repeat(64)
+    const sideSession = {
+      ...EMPTY_SESSION,
+      sideChat: {
+        answerAgent: null,
+        entries: [
+          {
+            id: 'sc-1',
+            question: 'Look at this',
+            quote: null,
+            images: [
+              {
+                id: 'img-1',
+                name: 'shot.png',
+                mimeType: 'image/png',
+                size: data.byteLength,
+                thumb: null,
+                blob: hash,
+              },
+            ],
+            agentId: 'codex' as const,
+            route: 'codex' as const,
+            status: 'answered' as const,
+            answer: 'Looks fine.',
+            steps: [],
+            saw: null,
+            error: null,
+            askedAt: 1_000,
+            answeredAt: 2_000,
+          },
+        ],
+      },
+    }
+    db.write('s1', {
+      head,
+      entries: turns(1, 0),
+      session: sideSession,
+      blobs: [{ hash, mime: 'image/png', data }],
+    })
+    // Full replace keeps blobs referenced by session.sideChat entries.
+    db.write('s1', {
+      head,
+      entries: turns(1, 0),
+      session: sideSession,
+      replace: true,
+    })
+    expect(db.blob('s1', hash)?.data).toEqual(data)
+    db.close()
+  })
+
   it('tells a write that finds no room apart, and keeps what was stored', () => {
     const db = open()
     db.write('s1', { head, entries: turns(1, 0) })
@@ -3647,5 +3700,53 @@ describe('window', () => {
     later.write('long', { head, entries: turns(200, 2) })
     expect((await windowOf(later, 'long', false))?.from).toBe(1000 - PAGE_LIMIT)
     later.close()
+  })
+})
+
+// Huli: Kettu's 17 is Kite's 18.
+describe('schema v18 maintenance_state migration', () => {
+  it('migrates a v17 database to v18 and persists maintenance state cleanly', () => {
+    const file = tempFile()
+    mkdirSync(path.dirname(file), { recursive: true })
+    const legacy = new DatabaseSync(file)
+    legacy.exec(`BEGIN; ${schemaAt(17)} PRAGMA user_version = 17; COMMIT;`)
+    legacy.close()
+
+    let now = 1_700_000_000_000
+    const db = ThreadDb.open(
+      file,
+      (level, message) => logs.push({ level, message }),
+      () => now,
+    )
+    expect(db.status).toBe('ok')
+    expect(db.isWritable()).toBe(true)
+    expect(db.maintenanceGet('diff_compaction_v1')).toBeNull()
+
+    db.maintenanceSet('diff_compaction_v1', '{"status":"running"}')
+    expect(db.maintenanceGet('diff_compaction_v1')).toEqual({
+      value: '{"status":"running"}',
+      updatedAt: 1_700_000_000_000,
+    })
+
+    now = 1_700_000_005_000
+    db.maintenanceSet('diff_compaction_v1', '{"status":"done"}')
+    expect(db.maintenanceGet('diff_compaction_v1')).toEqual({
+      value: '{"status":"done"}',
+      updatedAt: 1_700_000_005_000,
+    })
+
+    db.maintenanceDelete('diff_compaction_v1')
+    expect(db.maintenanceGet('diff_compaction_v1')).toBeNull()
+    db.close()
+
+    const reader = ThreadDb.openReader(file, () => {})
+    expect(reader.isWritable()).toBe(false)
+    reader.maintenanceSet('ignored', 'value')
+    expect(reader.maintenanceGet('ignored')).toBeNull()
+    reader.close()
+
+    const check = new DatabaseSync(file)
+    expect(check.prepare('PRAGMA user_version').get()!.user_version).toBe(SCHEMA_VERSION)
+    check.close()
   })
 })

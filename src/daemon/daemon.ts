@@ -29,13 +29,7 @@ import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { addressKey, MAX_OWN_ADDRESSES, parsePort } from '@shared/remote/address'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
-import {
-  RELAY_TOKENS_FEATURE,
-  RELAY_URL,
-  RELAY_URL_ENV,
-  SYNC_FEATURE,
-  relayUrlFrom,
-} from '@shared/remote/relay'
+import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
 import {
   RELAY_LINK_ENV,
   parseRelayLink,
@@ -68,13 +62,17 @@ import { runPublicMarketCall } from '../main/market-api'
 import { locale as currentLocale, setLocale, t } from '../main/i18n'
 import { createLogger } from '../main/log'
 import { MarketKeys, marketKeysFile } from '../main/market-keys'
+import {
+  ensureProtocolBridge,
+  registerProtocolBridge,
+} from '../main/native-plugins/protocol-bridge'
 import { SshAuditLog, sshAuditFile } from '../main/ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
 import { SshVault, sshVaultFile } from '../main/ssh-vault'
 import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
 import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
-import { ConfigSyncService } from '../main/sync/service'
+import { ConfigSyncService, resolveOwnRelaySyncConfig } from '../main/sync/service'
 import { ThemeCatalog } from '../main/theme-catalog'
 import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../main/themes'
 import { installDiscoveredMcp } from '../main/mcp-install'
@@ -99,6 +97,7 @@ import {
   type DaemonStatus,
   type DirectReport,
   type TerminalReport,
+  type WebAdminReport,
 } from './control'
 import { detectServiceCgroupProcesses, mergeBusyTerminals } from './cgroup-processes'
 import { isUnavailable, type HostTimings } from './forked-host'
@@ -120,6 +119,7 @@ import { keyPath } from './paths'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
 import { DaemonUpdater } from './remote-updater'
 import { readSshPort, writeSshPort } from './ssh-port'
+import { createStorageCleanupService } from '../main/storage-cleanup'
 
 const log = createLogger('daemon')
 
@@ -128,6 +128,27 @@ export const SERVICE_ENV = 'KETTU_DAEMON_SERVICE'
 
 /** Names the direct connections' port at every start, in place of the one picked on the first. */
 export const DIRECT_PORT_ENV = 'KETTU_DIRECT_PORT'
+
+/** Opts in to letting paired web clients manage relays, discovery, and device pairing at start. */
+export const WEB_REMOTE_ADMIN_ENV = 'KETTU_WEB_REMOTE_ADMIN'
+
+/** Parses a boolean daemon environment variable (`1`/`true`/`yes`/`on` or `0`/`false`/`no`/`off`). */
+export function parseWebAdminEnv(raw: string): boolean | null {
+  switch (raw.trim().toLowerCase()) {
+    case '1':
+    case 'true':
+    case 'yes':
+    case 'on':
+      return true
+    case '0':
+    case 'false':
+    case 'no':
+    case 'off':
+      return false
+    default:
+      return null
+  }
+}
 
 /** How long `kettu verbose on` keeps the detailed records on, as the app's switch. */
 const VERBOSE_MS = 24 * 60 * 60 * 1000
@@ -333,14 +354,28 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     'requests.get': async () => {
       const running = starting()
       const event = running.pendingDiscovery()
-      return event && { event, added: running.discoveryAdded() }
+      const addedName = running.discoveryAddedName()
+      return (
+        event && {
+          event,
+          added: running.discoveryAdded(),
+          ...(addedName ? { addedName } : {}),
+        }
+      )
     },
     'requests.subscribe': async (_, connection) => {
       const running = starting()
       requestWatchers.add(connection)
       connection.onClose(() => requestWatchers.delete(connection))
       const event = running.pendingDiscovery()
-      return event && { event, added: running.discoveryAdded() }
+      const addedName = running.discoveryAddedName()
+      return (
+        event && {
+          event,
+          added: running.discoveryAdded(),
+          ...(addedName ? { addedName } : {}),
+        }
+      )
     },
     'requests.answer': async ({ requestId, add, name }) =>
       (await starting().answerDiscovery(requestId, add, name)) ? null : 'gone',
@@ -412,6 +447,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       starting()
       changeSettings({ remote: { direct: { web: enabled } } })
       return directReport()
+    },
+    'web-admin.get': async () => {
+      starting()
+      return webAdminReport()
+    },
+    'web-admin.set': async ({ enabled }) => {
+      starting()
+      changeSettings({ remote: { webRemoteAdmin: enabled } })
+      return webAdminReport()
     },
     'terminal.get': async () => {
       starting()
@@ -589,6 +633,15 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         log.error(`${DIRECT_PORT_ENV} must be a port from 1024 to 65535; it is ignored`)
       } else if (port !== settings.get().remote.direct.port) {
         settings.update({ remote: { direct: { port } } })
+      }
+    }
+    const wantedWebAdmin = options.env[WEB_REMOTE_ADMIN_ENV]?.trim()
+    if (wantedWebAdmin) {
+      const enabled = parseWebAdminEnv(wantedWebAdmin)
+      if (enabled === null) {
+        log.error(`${WEB_REMOTE_ADMIN_ENV} must be on/off or 1/0; it is ignored`)
+      } else if (enabled !== settings.get().remote.webRemoteAdmin) {
+        settings.update({ remote: { webRemoteAdmin: enabled } })
       }
     }
     sshPort = await readSshPort(options.dataPath)
@@ -780,6 +833,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     fetcher: () => Promise.reject(new Error('Kite publishes no native plugins to download')),
     log: createLogger('native-plugins'),
   })
+  registerProtocolBridge(nativePlugins, { appVersion: options.version })
   await nativePlugins.init().catch((error: unknown) => {
     log.warn(
       `Could not initialize headless native plugins: ${error instanceof Error ? error.message : String(error)}`,
@@ -822,6 +876,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     ...(demo
       ? {}
       : {
+          ensureProtocolBridge: (onProgress: (percent: number) => void) =>
+            ensureProtocolBridge(nativePlugins, (progress) => onProgress(progress.percent)),
           installMcp: (entries: Parameters<typeof installDiscoveredMcp>[2]) =>
             installDiscoveredMcp(settings, marketKeys, entries, log),
           mcpBackupKey: () =>
@@ -996,16 +1052,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   const configSyncAccessToken = async (): Promise<string | null> => null
   const ownRelaySyncConfig = () => {
     const { ownRelayEnabled, ownRelay } = settings.get().remote
-    if (!ownRelayEnabled || !ownRelay?.url || !accessKey) return null
-    const features = running.ownRelayFeatures(ownRelay.url, ownRelay.pin)
-    if (!features || !features.includes(SYNC_FEATURE)) return null
-    return {
-      url: ownRelay.url,
-      pin: ownRelay.pin,
-      supportsSync: true,
-      getAccessKey: async () => accessKey,
-      fetch: createPinnedRelayFetch(ownRelay.pin),
-    }
+    return resolveOwnRelaySyncConfig({
+      ownRelayEnabled,
+      ownRelay,
+      accessKey,
+      features: ownRelay ? running.ownRelayFeatures(ownRelay.url, ownRelay.pin) : null,
+      createFetch: createPinnedRelayFetch,
+    })
   }
   configSync = new ConfigSyncService({
     userDataPath: options.dataPath,
@@ -1044,6 +1097,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       log: configSyncLog,
     }),
     getOwnRelaySyncConfig: ownRelaySyncConfig,
+    ensureOwnRelaySyncCapabilities: async () => {
+      await running.ensureOwnRelayCapabilities()
+    },
     listPluginBackends: (): ConfigSyncBackendOption[] =>
       running.listPluginSyncBackends().map((backend) => ({
         id: backend.id,
@@ -1056,7 +1112,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     createBackend: (backendId) => {
       if (backendId === OWN_RELAY_SYNC_BACKEND_ID) {
         const own = ownRelaySyncConfig()
-        if (!own) {
+        if (!own || !own.supportsSync) {
           throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
         }
         return new KettuCloudSyncBackend({
@@ -1103,6 +1159,38 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     busyWork: (timeoutMs) => collectBusyWork(timeoutMs),
     onChanged: (next) => admin?.updatesChanged(next),
   })
+  const daemonVersionsDir =
+    path.basename(path.dirname(options.bundleDir)) === 'versions'
+      ? path.dirname(options.bundleDir)
+      : null
+  const storageCleanup = createStorageCleanupService({
+    userDataPath: options.dataPath,
+    logsDir: () => logFolder(),
+    platform: process.platform,
+    currentVersion: options.version,
+    updaterCacheDir: null,
+    dmgFolder: null,
+    daemonTmpDir: os.tmpdir(),
+    daemonVersionsDir,
+    isUpdateBusy: () => {
+      const status = updater.getStatus()
+      return (
+        status.state.kind === 'downloading' ||
+        status.state.kind === 'ready' ||
+        status.state.kind === 'moving' ||
+        status.phase === 'accepted' ||
+        status.phase === 'downloading' ||
+        status.phase === 'ready' ||
+        status.phase === 'moving' ||
+        status.phase === 'awaiting_confirmation' ||
+        status.phase === 'waiting_for_idle' ||
+        status.phase === 'awaiting_host_confirmation' ||
+        status.phase === 'restarting'
+      )
+    },
+    rebuildSearchIndex: () => running.rebuildSearchIndex(),
+    log: createLogger('storage-cleanup'),
+  })
   admin = await startDaemonAdmin({
     dataPath: options.dataPath,
     version: options.version,
@@ -1147,6 +1235,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         if (folder) await clearDaemonVerboseRecords(folder)
       },
     },
+    storage: storageCleanup,
   })
   let verboseTimer: NodeJS.Timeout | null = null
   /** Applies the detailed records setting to the daemon and its agent host, until it ends. */
@@ -1269,7 +1358,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       connectedDevices: hosts?.connectedDevices() ?? null,
       direct: hosts?.directStatus() ?? null,
       debug: debugPorts ? { inspectors: debugPorts.status().inspectors, file: debugFile() } : null,
-      ...(hosts ? { relay: hosts.relayReport(), remoteHosts: hosts.remoteHostsSummary() } : {}),
+      ...(hosts
+        ? {
+            relay: hosts.relayReport(),
+            webRemoteAdmin: settings.get().remote.webRemoteAdmin,
+            remoteHosts: hosts.remoteHostsSummary(),
+          }
+        : {}),
     }
   }
 
@@ -1302,6 +1397,10 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   function terminalReport(): TerminalReport {
     // Huli: the review demo's devices get no terminal.
     return { allowed: !demo }
+  }
+
+  function webAdminReport(): WebAdminReport {
+    return { enabled: settings.get().remote.webRemoteAdmin }
   }
 
   function directReport(): DirectReport {

@@ -471,12 +471,13 @@ export class FilesService {
       const truncated = ownPaths.length > limit
       const kept = truncated ? ownPaths.slice(0, limit) : ownPaths
       const top = await this.realRoot(root)
-      const own = await this.children(top, top, '')
+      const own = await this.children(top, top, '', limit)
       return {
         paths: kept,
         folders: empty,
         ignored: own.files,
         ignoredFolders: own.folders,
+        ...(own.externalSymlinks && { externalSymlinks: own.externalSymlinks }),
         truncated: truncated || own.truncated,
       }
     }
@@ -485,6 +486,7 @@ export class FilesService {
     const nestedFolders: string[] = []
     const nestedIgnoredFiles: string[] = []
     const nestedIgnoredFolders: string[] = []
+    const nestedExternalSymlinks: string[] = []
     let nestedTruncated = false
 
     const ownGroups =
@@ -514,11 +516,13 @@ export class FilesService {
         for (const f of sub.folders) nestedFolders.push(withPrefix(f))
         for (const p of sub.ignored ?? []) nestedIgnoredFiles.push(withPrefix(p))
         for (const f of sub.ignoredFolders ?? []) nestedIgnoredFolders.push(withPrefix(f))
+        for (const link of sub.externalSymlinks ?? []) nestedExternalSymlinks.push(withPrefix(link))
         if (
           sub.paths.length === 0 &&
           sub.folders.length === 0 &&
           (sub.ignored?.length ?? 0) === 0 &&
-          (sub.ignoredFolders?.length ?? 0) === 0
+          (sub.ignoredFolders?.length ?? 0) === 0 &&
+          (sub.externalSymlinks?.length ?? 0) === 0
         ) {
           nestedFolders.push(prefix)
         }
@@ -538,6 +542,10 @@ export class FilesService {
       nestedFolders.length > 0
         ? sortedUnique([...empty, ...nestedFolders]).slice(0, this.limits.folders)
         : empty
+    const allExternalSymlinks =
+      nestedExternalSymlinks.length > 0
+        ? sortedUnique(nestedExternalSymlinks).slice(0, this.limits.folders)
+        : []
 
     const ignoredBudget = Math.max(0, limit - kept.length)
     const ownIgnored = this.ignoredEntries(ignored, ignoredBudget)
@@ -547,6 +555,7 @@ export class FilesService {
         folders: allFolders,
         ignored: ownIgnored.files,
         ignoredFolders: ownIgnored.folders,
+        ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
         truncated: truncatedPaths || ownIgnored.truncated,
       }
     }
@@ -562,6 +571,7 @@ export class FilesService {
       folders: allFolders,
       ignored: mergedIgnored.files,
       ignoredFolders: mergedIgnored.folders,
+      ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
       truncated: truncatedPaths || ownIgnored.truncated || mergedIgnored.truncated,
     }
   }
@@ -691,7 +701,9 @@ export class FilesService {
 
   /**
    * The files and folders directly in a folder of the project, sorted, leaving out `.git`. A link
-   * to a file is a file; a link to a folder is a folder only while it stays in the project.
+   * to a file is a file; a link to a folder stays in `folders` while inside the project, and is
+   * reported under `externalSymlinks` when pointing outside so the UI can explain why it is not
+   * expanded without relaxing workspace boundaries.
    */
   async listFolder(root: string, relativePath: string): Promise<FolderList> {
     const relative = this.editable(relativePath)
@@ -702,7 +714,12 @@ export class FilesService {
    * What `listFolder` gives for the folder at the real path `real`, '' being the project's own;
    * `top` is the project's real path.
    */
-  private async children(top: string, real: string, relative: string): Promise<FolderList> {
+  private async children(
+    top: string,
+    real: string,
+    relative: string,
+    limit = this.limits.list,
+  ): Promise<FolderList> {
     let entries
     try {
       entries = await readdir(real, { withFileTypes: true })
@@ -712,6 +729,7 @@ export class FilesService {
     entries.sort((a, b) => byCodeUnit(a.name, b.name))
     const files: string[] = []
     const folders: string[] = []
+    const externalSymlinks: string[] = []
     for (const entry of entries) {
       if (entry.name === '.git') continue
       const kind = entry.isSymbolicLink()
@@ -722,23 +740,37 @@ export class FilesService {
             ? 'file'
             : null
       if (kind === null) continue
-      if (files.length + folders.length >= this.limits.list) {
-        return { files, folders, truncated: true }
+      if (files.length + folders.length + externalSymlinks.length >= limit) {
+        return {
+          files,
+          folders,
+          ...(externalSymlinks.length > 0 && { externalSymlinks }),
+          truncated: true,
+        }
       }
-      const path = relative === '' ? entry.name : `${relative}/${entry.name}`
-      if (kind === 'folder') folders.push(path)
-      else files.push(path)
+      const entryPath = relative === '' ? entry.name : `${relative}/${entry.name}`
+      if (kind === 'folder') folders.push(entryPath)
+      else if (kind === 'external-folder') externalSymlinks.push(entryPath)
+      else files.push(entryPath)
     }
-    return { files, folders, truncated: false }
+    return {
+      files,
+      folders,
+      ...(externalSymlinks.length > 0 && { externalSymlinks }),
+      truncated: false,
+    }
   }
 
-  /** What a link leads to: a file, a folder in the project at `top`, or nothing to list. */
-  private async linkKind(top: string, link: string): Promise<'file' | 'folder' | null> {
+  /** What a link leads to: a file, a folder in `top`, a folder outside `top`, or nothing to list. */
+  private async linkKind(
+    top: string,
+    link: string,
+  ): Promise<'file' | 'folder' | 'external-folder' | null> {
     try {
       const info = await stat(link)
       if (info.isFile()) return 'file'
       if (!info.isDirectory()) return null
-      return this.within(top, await realpath(link)) ? 'folder' : null
+      return this.within(top, await realpath(link)) ? 'folder' : 'external-folder'
     } catch {
       return null
     }
@@ -1227,6 +1259,7 @@ export class FilesService {
     nestedDepth = 0,
     maxDepth = this.limits.depth,
   ): Promise<FileList> {
+    const top = await this.realRoot(root)
     const dirGroups = new Map<string, string[]>()
     const overflowDirGroups = new Set<string>()
     const nestedGroups: string[][] = []
@@ -1234,6 +1267,8 @@ export class FilesService {
     const nestedFolders: string[] = []
     const nestedIgnoredFiles: string[] = []
     const nestedIgnoredFolders: string[] = []
+    const externalSymlinks: string[] = []
+    const nestedExternalSymlinks: string[] = []
     let truncated = false
     let nestedTruncated = false
     let overflowCount = 0
@@ -1306,14 +1341,22 @@ export class FilesService {
             }
             continue
           }
-          if (overflowDirGroups.has(groupKey)) {
-            if (directory === '') continue
-            break
+          if (entry.isSymbolicLink()) {
+            if (directory !== '' && overflowDirGroups.has(groupKey)) break
+            // Never recurse into symlinked folders; record external ones so the UI can explain why.
+            const kind = await this.linkKind(top, this.paths.join(root, relative))
+            if (kind === 'external-folder') {
+              if (externalSymlinks.length < this.limits.folders) externalSymlinks.push(relative)
+              continue
+            }
+            if (kind !== 'file' || overflowDirGroups.has(groupKey)) continue
+          } else {
+            if (overflowDirGroups.has(groupKey)) {
+              if (directory === '') continue
+              break
+            }
+            if (!entry.isFile()) continue
           }
-          // A symbolic link to a folder is not followed; one to a file is a file.
-          const isFile =
-            entry.isFile() || (entry.isSymbolicLink() && (await this.linksToFile(root, relative)))
-          if (!isFile) continue
           if (!bucket) {
             bucket = []
             dirGroups.set(groupKey, bucket)
@@ -1364,11 +1407,15 @@ export class FilesService {
           for (const f of sub.folders) nestedFolders.push(withPrefix(f))
           for (const p of sub.ignored ?? []) nestedIgnoredFiles.push(withPrefix(p))
           for (const f of sub.ignoredFolders ?? []) nestedIgnoredFolders.push(withPrefix(f))
+          for (const link of sub.externalSymlinks ?? []) {
+            nestedExternalSymlinks.push(withPrefix(link))
+          }
           if (
             sub.paths.length === 0 &&
             sub.folders.length === 0 &&
             (sub.ignored?.length ?? 0) === 0 &&
-            (sub.ignoredFolders?.length ?? 0) === 0
+            (sub.ignoredFolders?.length ?? 0) === 0 &&
+            (sub.externalSymlinks?.length ?? 0) === 0
           ) {
             nestedFolders.push(prefix)
           }
@@ -1391,9 +1438,21 @@ export class FilesService {
       nestedFolders.length > 0
         ? sortedUnique([...ownFolders, ...nestedFolders]).slice(0, this.limits.folders)
         : ownFolders
+    const allExternalSymlinks =
+      externalSymlinks.length > 0 || nestedExternalSymlinks.length > 0
+        ? sortedUnique([...externalSymlinks, ...nestedExternalSymlinks]).slice(
+            0,
+            this.limits.folders,
+          )
+        : []
 
     if (nestedIgnoredFiles.length === 0 && nestedIgnoredFolders.length === 0) {
-      return { paths: kept, folders: allFolders, truncated: truncatedPaths }
+      return {
+        paths: kept,
+        folders: allFolders,
+        ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
+        truncated: truncatedPaths,
+      }
     }
     const ignoredBudget = Math.max(0, limit - kept.length)
     const mergedIgnored = this.mergeIgnored(
@@ -1408,15 +1467,8 @@ export class FilesService {
       folders: allFolders,
       ignored: mergedIgnored.files,
       ignoredFolders: mergedIgnored.folders,
+      ...(allExternalSymlinks.length > 0 && { externalSymlinks: allExternalSymlinks }),
       truncated: truncatedPaths || mergedIgnored.truncated,
-    }
-  }
-
-  private async linksToFile(root: string, relative: string): Promise<boolean> {
-    try {
-      return (await stat(this.paths.join(root, relative))).isFile()
-    } catch {
-      return false
     }
   }
 

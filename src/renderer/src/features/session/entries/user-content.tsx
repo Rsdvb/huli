@@ -20,7 +20,8 @@ import type { FilePreviewSource } from '@renderer/features/files/file-hover-cach
 import { parseLineRangeText, shouldReadAsText } from '@renderer/features/files/file-hover-model'
 import { FileHoverPreview } from '@renderer/features/files/file-hover-preview'
 import { relativeToRoot } from '@renderer/features/files/file-location'
-import { ProjectPathContext } from '@renderer/features/files/file-refs'
+import { AgentFileLink, FileLink } from '@renderer/features/files/file-link'
+import { ProjectPathContext, useAgentFileRef, useFileRef } from '@renderer/features/files/file-refs'
 import { ReferenceHoverCard } from '@renderer/features/git/gh-reference'
 import { useProjectRepository } from '@renderer/features/git/gh-reference-data'
 import { host } from '@renderer/lib/host'
@@ -83,6 +84,10 @@ const SentMarkdown = lazy(() => import('./sent-markdown'))
 const COLLAPSED_HEIGHT = 300
 
 const IMAGE = 'max-h-40 max-w-60 rounded-lg object-cover shadow-card'
+// Inline-flex removes the button's inner line-box strut so wrapped chips share the exact
+// height and `align-middle` + `mb-0.5` optical lift of unwrapped `ChipView` pills.
+const SENT_CHIP_BOX = 'mx-0.5 mb-0.5 inline-flex max-w-full items-center align-middle select-none'
+const SENT_CHIP_BUTTON = `${SENT_CHIP_BOX} rounded-[7px] outline-none focus-visible:focus-ring`
 
 /**
  * The text, images and references of a prompt, as the user wrote them. In the thread, its images
@@ -605,9 +610,9 @@ function ChipText({
                 type="button"
                 aria-label={raw}
                 onClick={(event) => open(event.currentTarget)}
-                className="rounded-[7px] align-middle outline-none select-none focus-visible:focus-ring"
+                className={SENT_CHIP_BUTTON}
               >
-                <ChipView chip={chip} surface />
+                <ChipView chip={chip} surface className="mx-0 mb-0 min-w-0" />
               </button>
             }
           />
@@ -625,9 +630,9 @@ function ChipText({
             aria-label={raw}
             title={chip.kind === 'link' ? chip.url : undefined}
             onClick={(event) => open(event.currentTarget)}
-            className="rounded-[7px] align-middle outline-none select-none focus-visible:focus-ring"
+            className={SENT_CHIP_BUTTON}
           >
-            <ChipView chip={chip} surface />
+            <ChipView chip={chip} surface className="mx-0 mb-0 min-w-0" />
           </button>
         ) : (
           <span aria-hidden className="select-none">
@@ -723,10 +728,10 @@ function SentFileChip({
         setHoverOpen(false)
         open(event.currentTarget)
       }}
-      className="rounded-[7px] align-middle outline-none select-none focus-visible:focus-ring"
+      className={SENT_CHIP_BUTTON}
     />
   ) : (
-    <span aria-hidden className="inline-block align-middle select-none" />
+    <span aria-hidden className={SENT_CHIP_BOX} />
   )
 
   return (
@@ -743,7 +748,7 @@ function SentFileChip({
         onOpenChange={setHoverOpen}
         trigger={trigger}
       >
-        <ChipView chip={chip} surface />
+        <ChipView chip={chip} surface className="mx-0 mb-0 min-w-0" />
       </FileHoverPreview>
       <span aria-hidden={open ? true : undefined} className="sr-only">
         {raw}
@@ -759,6 +764,11 @@ export function RefChip({
   contentRef: Exclude<ContentRef, { kind: 'image' | 'audio' | 'video' | 'plugin' }>
 }) {
   const link = contentRef.kind === 'link'
+  const uri = link ? contentRef.uri : null
+  const file = useFileRef(uri, true)
+  const own = useAgentFileRef(uri)
+  if (file) return <FileLink file={file} />
+  if (own) return <AgentFileLink file={own} />
   const label =
     contentRef.kind === 'link'
       ? contentRef.name || basename(contentRef.uri)
@@ -835,7 +845,10 @@ export function SentAttachments({
   }
   if (shown.length === 0) return null
   return (
-    <div role="list" className="flex max-w-[85%] flex-wrap justify-end gap-1.5">
+    <div
+      role="list"
+      className="ks-user__attachments flex max-w-[85%] flex-wrap justify-end gap-1.5"
+    >
       {shown.map((attachment) => (
         <div key={attachment.id} role="listitem">
           <SentAttachment

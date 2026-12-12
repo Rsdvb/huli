@@ -18,18 +18,12 @@ const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
   // Huli: and so are the feature switches, which the desktop app's window and computer follow;
   // More options keeps the General rows it holds.
   features: [...FEATURE_IDS, 'prompt-suggestions', 'computer-use', 'computer-elevated'],
-  ...(isHosted ? {} : { account: 'all' as const }),
-  // Kettu's cloud is switched on the computer itself.
-  general: [
-    'confirm-quit',
-    'background',
-    'open-at-login',
-    'tray-icon',
-    'cloud',
-    'other-connections',
-  ],
+  // Kettu's cloud is switched on the computer itself; Huli: only the hosted client signs in.
+  account: isHosted ? ['cloud', 'other-connections'] : 'all',
+  general: ['confirm-quit', 'background', 'open-at-login'],
   appearance: [
     'app-icon',
+    'tray-icon',
     'tray-icon-style',
     'tray-icon-color',
     'zoom',
@@ -37,6 +31,8 @@ const LEFT_OUT: Partial<Record<SectionDef['id'], readonly string[] | 'all'>> = {
     'toolbar-pin',
   ],
   notifications: ['badge'],
+  permissions: ['allowed-sites'],
+  advanced: ['browser-proxy'],
 }
 
 /**

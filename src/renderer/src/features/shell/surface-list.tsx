@@ -47,7 +47,7 @@ export function SurfaceList({
   flat = false,
 }: {
   panel: string
-  projectPath: string
+  projectPath: string | null
   /** Laid in the panel itself, as wide as the panel lets it, instead of as a menu card. */
   flat?: boolean
 }) {

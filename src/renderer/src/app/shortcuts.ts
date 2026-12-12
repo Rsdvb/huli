@@ -1,4 +1,8 @@
 import { useEffect } from 'react'
+import {
+  canTriggerPromptStashPanelShortcut,
+  isPromptStashPanelShortcutEvent,
+} from '@shared/prompt-stash'
 import { stepZoom, type ZoomStep } from '@shared/settings'
 import {
   isCustomizedShortcut,
@@ -14,6 +18,7 @@ import { recordAction } from '@renderer/lib/action-log'
 import { errorMessage } from '@renderer/lib/host'
 import { isMac, isMod, platform } from '@renderer/lib/platform'
 import { currentShortcut, isShortcutRecordingActive } from '@renderer/lib/shortcuts'
+import { isPromptStashDrawerOpen, togglePromptStashDrawer } from '@renderer/stores/prompt-stash'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { awayHosts, sidebarHosts } from '@renderer/stores/hosts'
 import { useSessionsStore, visibleOrder } from '@renderer/stores/sessions'
@@ -27,7 +32,9 @@ import {
   focusPaneAt,
   openSession,
   openSettings,
+  openSplitSessionIds,
   openTask,
+  hasPanelProject,
   panelOf,
   paneProjectPath,
   sessionsShown,
@@ -226,14 +233,14 @@ export function useKeyboardShortcuts(): void {
             'data-side-panel',
           ) || null
         if (sessionsShown(view.main)) {
-          return (
+          const panel =
             sidePanelKey ??
             panelOf(
               focusedPane(view.layout).view,
               view.projectPath,
               useProjectsStore.getState().projects,
             )
-          )
+          return hasPanelProject(panel) ? panel : null
         }
         return view.main.kind === 'bot' ? shownPanel(view) : null
       }
@@ -417,7 +424,27 @@ export function useKeyboardShortcuts(): void {
         return run(event, () => emitAppEvent({ kind: 'find-in-session' }))
       }
 
-      // 13.5 固定内置：暂存当前聚焦输入框提示词（Alt+Shift+S），严格隔离内置终端、代码编辑器与表单输入焦点。
+      // 13.5 固定内置：开关右侧 Prompt Stash 抽屉（Cmd+Shift+S / Ctrl+Shift+S）与快速暂存（Alt+Shift+S）。
+      const stashDrawerOpen = isPromptStashDrawerOpen()
+      const inStashDrawer =
+        closestMatch(event.target, '[data-prompt-stash-drawer]') ||
+        closestMatch(document.activeElement, '[data-prompt-stash-drawer]')
+      if (
+        isPromptStashPanelShortcutEvent(event, platform) &&
+        canTriggerPromptStashPanelShortcut({
+          drawerOpen: stashDrawerOpen,
+          inTerminal: focus.inTerminal,
+          inCodeEditor: focus.inCodeEditor,
+          inTextInput: focus.inTextInput,
+          inStashDrawer,
+          settingsOpen: view.settings.open,
+          layerOpen: layerOpen(),
+          composerVisible: sessionsShown(view.main) || view.main.kind === 'bot',
+        })
+      ) {
+        return run(event, togglePromptStashDrawer)
+      }
+
       if (
         isPromptStashKey(event) &&
         canTriggerPromptStashShortcut({
@@ -434,7 +461,11 @@ export function useKeyboardShortcuts(): void {
 
       // 14. 以下为固定内置的 Mod 组合快捷键（缩放、分屏 1-9、查找、关闭、历史等）。
       if (!isMod(event) || event.altKey) return
-      const zoom = pageHandlesZoomKeys(platform, client) ? zoomStep(event.key) : null
+      const inSheetZoom =
+        closestMatch(event.target, '[data-sheet-zoom]') ||
+        closestMatch(document.activeElement, '[data-sheet-zoom]')
+      const zoom =
+        pageHandlesZoomKeys(platform, client) && !inSheetZoom ? zoomStep(event.key) : null
       if (zoom !== null) return run(event, () => zoomBy(zoom))
 
       if (inTerminal && !isMac) {
@@ -751,7 +782,7 @@ export function activeFilesPanel(
   } else if (sessionsShown(view.main)) {
     panel = shownPanel(view, projects)
   }
-  if (!panel) return null
+  if (!panel || !hasPanelProject(panel)) return null
   const pane = view.sidePane[panel]
   return pane === 'files' || pane === 'file' ? panel : null
 }
@@ -801,12 +832,19 @@ function stepSession(delta: -1 | 1): void {
   const view = useViewStore.getState()
   const { byId } = useSessionsStore.getState()
   const tasks = useTasksStore.getState().summaries
+  const projectsState = useProjectsStore.getState()
   const order = visibleOrder(
-    { ...view, hosts: sidebarHosts(), away: awayHosts() },
+    {
+      ...view,
+      openSessionIds: openSplitSessionIds(view),
+      hosts: sidebarHosts(),
+      away: awayHosts(),
+    },
     byId,
-    useProjectsStore.getState().projects,
+    projectsState.projects,
     tasks,
-    useProjectsStore.getState().noProjects,
+    projectsState.noProjects,
+    projectsState.projectGroups,
   )
   if (!order.length) return
   const currentId =

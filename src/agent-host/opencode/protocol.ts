@@ -42,6 +42,9 @@ export interface ModelInfo {
   id: string
   providerID: string
   name: string
+  family?: string
+  canonical_id?: string
+  canonicalId?: string
   enabled?: boolean
   variants?: { id: string }[]
   limit?: { context?: number }

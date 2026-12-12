@@ -52,12 +52,15 @@ import type { HostInboxStatus } from '@shared/remote/inbox'
 import type { UserForwardsStatus } from '@shared/remote/user-forwards'
 import {
   BROWSER_FIND_TEXT_MAX_CHARS,
+  DRAFT_BROWSER_SESSION_MAX_CHARS,
   isBrowserDevToolsMode,
+  isDraftBrowserSession,
   PANE_PAGE_SIZE_MODES,
   SESSION_BROWSER_ENGINES,
   type BrowserBounds,
   type BrowserDevToolsMode,
   type BrowserFindOptions,
+  type BrowserOpenLinkResult,
   type BrowserOriginDecision,
   type PanePageSizeMode,
   type SessionBrowserEngine,
@@ -85,6 +88,7 @@ import type { ReleaseNotesRangeRequestOptions, ReleaseNotesRequestOptions } from
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
+import { parseCleanableCategories } from '@shared/storage-cleanup'
 import type { Account } from './account'
 import type { AgentFolders } from './agent-folders'
 import type { AgentHost } from './agent-host'
@@ -108,7 +112,13 @@ import { defaultBrowser } from './default-browser'
 import { debugStatus, prepareRelaunch } from './debug-mode'
 import { Editors } from './editors'
 import { sendEvent } from './events'
-import { deviceIdArg, deviceName, pairingCode, runnableProgram } from './host-admin'
+import {
+  deviceIdArg,
+  deviceName,
+  pairingCode,
+  runnableProgram,
+  type AdminStorage,
+} from './host-admin'
 import { t } from './i18n'
 import { loginItemStatus } from './login-item'
 import { createLogger } from './log'
@@ -146,6 +156,7 @@ import type {
   SshImportCandidate,
   SshServerUpsertInput,
 } from '@shared/ssh-vault'
+import type { ToggleWindowShortcutStatus } from '@shared/shortcuts'
 import type { MarketKeys } from './market-keys'
 import { computerAppIcon, computerUseStatus, requestComputerPermission } from './computer-use'
 import { fullDiskAccessStatus, openFullDiskAccessSettings, startKettuAppDrag } from './file-access'
@@ -157,7 +168,7 @@ import type { DeviceHost } from './device-host'
 import { exportThemeFile, installThemeFile, revealThemeFile } from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
 import { exportUsageFile } from './usage-export'
-import { exportBotFile } from './bot-export'
+import { exportBotFile, saveBotWorkspaceFile } from './bot-export'
 import type { ThemeStore } from './themes'
 import type { HuliAccountDevices } from './huli-account'
 import { guestIdArg, lanGuestName, type ComputerGuests } from './computer-guests'
@@ -227,8 +238,13 @@ export interface IpcDeps {
   updater: Updater
   quit: QuitFlow
   reports: Reports
+  storage: AdminStorage
   island: Pick<IslandBridge, 'state' | 'retry'>
   nativePlugins: NativePluginIpcHost
+  globalShortcut: {
+    status(): ToggleWindowShortcutStatus
+    retry(): ToggleWindowShortcutStatus
+  }
   onPageVisibility?: (windowId: number, hidden: boolean) => void
   /** 远程访问页点击重试中继时同步清除账号刷新冷却并触发中继凭证重刷。 */
   onRetryRelay?: () => void
@@ -405,14 +421,16 @@ const SESSION_ID_MAX_CHARS = 256
 const URL_MAX_CHARS = 8_192
 const BOUNDS_MAX = 100_000
 
+/** Whether `value` is a valid browser context id (persisted session id or draft browser key). */
+export function isValidBrowserSessionId(value: unknown): value is string {
+  if (typeof value !== 'string' || value.length === 0 || value.includes('\0')) return false
+  const max = isDraftBrowserSession(value) ? DRAFT_BROWSER_SESSION_MAX_CHARS : SESSION_ID_MAX_CHARS
+  return value.length <= max
+}
+
 /** A session a browser call is for: untrusted input from the renderer. */
 function sessionId(value: unknown): string {
-  if (
-    typeof value !== 'string' ||
-    value.length === 0 ||
-    value.length > SESSION_ID_MAX_CHARS ||
-    value.includes('\0')
-  ) {
+  if (!isValidBrowserSessionId(value)) {
     throw new Error(`A session id must be a string of 1 to ${SESSION_ID_MAX_CHARS} characters`)
   }
   return value
@@ -727,6 +745,32 @@ export function notificationSoundPresetArg(value: unknown): NotificationSoundPre
   return value
 }
 
+/**
+ * Routes a session link open across built-in views, external desktop browsers (Desktop extension
+ * or Chrome direct), and the system browser fallback when the external browser is unavailable.
+ */
+export async function openSessionBrowserLink(
+  id: unknown,
+  url: unknown,
+  deps: {
+    browserViews: Pick<BrowserViews, 'isReadOnly' | 'openLink'>
+    externalBrowser: Pick<ExternalBrowserManager, 'engineOf' | 'openLink'>
+    openExternal?: (targetUrl: string) => Promise<void>
+  },
+): Promise<BrowserOpenLinkResult> {
+  const page = sessionId(id)
+  const address = browserUrl(url)
+  if (deps.browserViews.isReadOnly(page)) return 'ignored'
+  if (deps.externalBrowser.engineOf(page) !== 'builtin') {
+    const opened = await deps.externalBrowser.openLink(page, address)
+    if (opened) return 'external'
+    await (deps.openExternal ?? ((targetUrl) => shell.openExternal(targetUrl)))(address)
+    return 'system'
+  }
+  deps.browserViews.openLink(page, address)
+  return 'builtin'
+}
+
 export function registerIpcHandlers({
   settings,
   account,
@@ -767,8 +811,10 @@ export function registerIpcHandlers({
   updater,
   quit,
   reports,
+  storage,
   island,
   nativePlugins,
+  globalShortcut,
   onPageVisibility,
   onRetryRelay,
 }: IpcDeps): void {
@@ -978,6 +1024,9 @@ export function registerIpcHandlers({
     return agentHost.grant(grants)
   }
   handle('dialog:export-bot', 2, ({ window }, name, zip) => exportBotFile(window, name, zip))
+  handle('dialog:save-bot-file', 2, ({ window }, botId, relPath) =>
+    saveBotWorkspaceFile(window, botId, relPath),
+  )
 
   handle('dialog:add-attachments', 2, async ({ window }, kind, defaultPath) => {
     if (kind !== 'files' && kind !== 'folder') throw new Error('kind must be files or folder')
@@ -1048,6 +1097,15 @@ export function registerIpcHandlers({
       throw new Error('Turn detailed records off before deleting them')
     }
     await clearVerboseRecords()
+  })
+
+  handle('storage:scan', 0, () => storage.scan())
+  handle('storage:clean', 1, (_, rawCategories) => {
+    const categories = parseCleanableCategories(rawCategories)
+    if (!categories) {
+      throw new Error('categories must be a non-empty list of cleanable storage categories')
+    }
+    return storage.clean(categories)
   })
 
   handle('debug:get', 0, () => debugStatus())
@@ -1734,12 +1792,10 @@ export function registerIpcHandlers({
     const address = browserUrl(url)
     if (browserViews.paneControl(page)) browserViews.navigate(page, address)
   })
-  // Opening a link from the thread selects a matching tab or opens a user tab without disturbing the agent's.
-  handle('browser:open-link', 2, (_, id, url) => {
-    const page = sessionId(id)
-    if (browserViews.isReadOnly(page)) return
-    browserViews.openLink(page, browserUrl(url))
-  })
+  // Opening a link from the thread selects a matching tab or opens a tab without disturbing the agent's.
+  handle('browser:open-link', 2, (_, id, url) =>
+    openSessionBrowserLink(id, url, { browserViews, externalBrowser }),
+  )
   handle('browser:back', 1, (_, id) => {
     if (browserViews.paneControl(sessionId(id))) browserViews.back(sessionId(id))
   })
@@ -1798,6 +1854,20 @@ export function registerIpcHandlers({
     browserViews.controlRequest(sessionId(id), { type: 'hand-back' }),
   )
   handle('browser:release-takeover', 1, (_, id) => browserViews.releaseTakeover(sessionId(id)))
+  handle('browser:transfer', 3, (_, from, to, projectPath) => {
+    const source = sessionId(from)
+    const target = sessionId(to)
+    if (!isDraftBrowserSession(source)) {
+      throw new Error('"browser:transfer" source must be a draft browser key')
+    }
+    if (isDraftBrowserSession(target)) {
+      throw new Error('"browser:transfer" target must be a persisted session id')
+    }
+    const resolvedProject = projectPath === null ? null : projectPathArg(projectPath)
+    const movedBuiltIn = browserViews.transferSession(source, target, resolvedProject)
+    const movedExternal = externalBrowser.transferSession(source, target)
+    return movedBuiltIn || movedExternal
+  })
   handle('browser:answer-ask', 2, (_, id, outcome) => {
     if (!isControlOutcome(outcome)) throw new Error('An answer to a step must be done or skipped')
     browserViews.controlRequest(sessionId(id), { type: 'answer', outcome })
@@ -1809,6 +1879,8 @@ export function registerIpcHandlers({
     browserViews.answerOrigin(page, originRequestId(requestId), originDecision(decision))
   })
   handle('computer:status', 0, () => computerUseStatus())
+  handle('shortcuts:global-status', 0, () => globalShortcut.status())
+  handle('shortcuts:retry-global', 0, () => globalShortcut.retry())
   handle('computer:request-permission', 1, (_, kind) => {
     if (!isComputerPermissionKind(kind)) {
       throw new Error('The permission must be accessibility or screen-recording')
@@ -1923,13 +1995,14 @@ export function registerIpcHandlers({
     if (
       !Array.isArray(ids) ||
       ids.length > 100_000 ||
-      !ids.every((id) => typeof id === 'string' && id.length <= SESSION_ID_MAX_CHARS)
+      !ids.every((id) => isValidBrowserSessionId(id))
     ) {
       log.warn('Rejected "browser:sessions" with malformed ids')
       return
     }
     browserViews.setSessions(ids as string[])
     portForwards.keepSessions(ids as string[])
+    externalBrowser.setSessions(ids as string[])
   })
 
   on('browser:active-session', (_event, active) => {
@@ -1943,9 +2016,7 @@ export function registerIpcHandlers({
     }
     const rec = active as Record<string, unknown>
     if (
-      typeof rec.sessionId !== 'string' ||
-      rec.sessionId.length === 0 ||
-      rec.sessionId.length > SESSION_ID_MAX_CHARS ||
+      !isValidBrowserSessionId(rec.sessionId) ||
       (rec.title !== null && typeof rec.title !== 'string') ||
       (rec.agentName !== null && typeof rec.agentName !== 'string') ||
       typeof rec.readOnly !== 'boolean'

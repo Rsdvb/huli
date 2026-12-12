@@ -31,6 +31,7 @@ import type { PlanLimitNoticeLevel } from './plan-limits'
 import type { PortError } from './port-rpc'
 import type { StoredProfile } from './provider-profiles'
 import type { ThemeCall, ThemeCallAnswer } from './theme-palette'
+import type { ProtocolBridgeFailureCode } from './protocol-bridge'
 import type { DeviceActivity, PairedVia } from './remote/activity'
 import type { DemoInit } from './remote/demo'
 import type { DeviceGuest, NewDevice, PairedDevice, PortDevice } from './remote/device'
@@ -322,6 +323,15 @@ export type MainToHost =
   | { type: 'open-browser-result'; callId: number; ok: boolean }
   // The answer to a host:resolve-proxy: PAC proxy string from the OS/Chromium proxy stack, or null.
   | { type: 'proxy-result'; callId: number; proxy: string | null }
+  // How far the download a host:protocol-bridge started has come, 0 to 100.
+  | { type: 'protocol-bridge-progress'; callId: number; percent: number }
+  // The answer to a host:protocol-bridge: the installed binary, or why it could not be installed.
+  | {
+      type: 'protocol-bridge-result'
+      callId: number
+      path: string | null
+      error: { code: ProtocolBridgeFailureCode; message: string } | null
+    }
   // The answer to a host:settings-call.
   | { type: 'settings-result'; callId: number; answer: SettingsCallAnswer }
   // Huli: the answer to a host:theme-call.
@@ -408,6 +418,8 @@ export type MainToHost =
       error?: string
     }
   | { type: 'file-access-reopen-result'; callId: number; ok: boolean; error?: string }
+  // Ask agent-host to safely rebuild and compact the derived search index online (threads.db stays read-only).
+  | { type: 'host:storage-rebuild-search-request'; requestId: number }
   | { type: 'host:shutdown' }
   /** Huli: main's own request of a host method, answered by host:main-answer. */
   | { type: 'host:main-call'; callId: number; method: string; params: unknown }
@@ -694,6 +706,12 @@ export type HostToMain =
       /** Huli: the folder the session works in, and whether it is a worktree. */
       folder?: string
       worktree?: boolean
+      /** 用户刚刚批准切换的外部浏览器目标 ID。 */
+      allowTarget?: string
+      /** 用户刚刚批准的单次本地文件上传审批令牌。 */
+      allowUpload?: string
+      /** 是否为隔离 Bot 工作会话（强制锁定内置浏览器）。 */
+      isolated?: boolean
     }
   // The last running turn that used the session's page ended: the page is nobody's now.
   | { type: 'host:browser-turn-ended'; sessionId: string }
@@ -726,6 +744,9 @@ export type HostToMain =
   | { type: 'host:open-browser'; callId: number; url: string }
   // Ask main or the daemon to resolve the OS system proxy for an http(s) URL; answered by proxy-result.
   | { type: 'host:resolve-proxy'; callId: number; url: string }
+  // Ask main or the daemon for the installed protocol converter, downloading it first when missing;
+  // answered by protocol-bridge-result, after protocol-bridge-progress while it downloads.
+  | { type: 'host:protocol-bridge'; callId: number }
   // Keeps a plugin's secret in the key store, or with a null value clears it; with a null key it
   // clears every secret of the plugin. Answered by plugin-secret-result, after host:market-keys.
   | {
@@ -804,6 +825,8 @@ export type HostToMain =
     }
   // agent-host 回传第三方同步后端插件执行 `sync.*` 事件的校验结果。
   | { type: 'host:sync-backend-result'; requestId: number; answer: PluginSyncBackendAnswer }
+  // Answer to host:storage-rebuild-search-request after the thread workers finish rebuilding search.db.
+  | { type: 'host:storage-rebuild-search'; requestId: number; ok: boolean; error?: string }
   // agent-host 向主进程发起插件远程数据原语调用（`remote.*`），由 plugin-remote-result 应答。
   | { type: 'host:plugin-remote-call'; callId: number; pluginId: string; call: PluginRemoteCall }
   // 插件被禁用或卸载时，通知主进程关闭该插件在 remote-host 中残留的全部端口隧道。
@@ -1242,7 +1265,8 @@ export type MainToRemoteHost =
   // Huli: a window of the app was focused, so the hosts not connected are tried now, unless
   // tried a moment ago.
   | { type: 'remote-host:nudge' }
-  | { type: 'remote-host:rename-device'; id: string; name: string }
+  // Renames a paired device; answered by remote-host:device-renamed when requestId is given.
+  | { type: 'remote-host:rename-device'; requestId?: number; id: string; name: string }
   // Opens a pairing code for the asker `codeId` names, voiding any code still open; its progress
   // comes back as remote-host:pairing under the same id.
   | { type: 'remote-host:pair'; codeId: number; guest?: DeviceGuest }
@@ -1504,6 +1528,8 @@ export type RemoteHostToMain =
   | { type: 'remote-host:discovered'; requestId: number; result: DiscoveredHosts }
   // Whether the answer to remote-host:discovery-answer was the first and counted.
   | { type: 'remote-host:discovery-answer'; requestId: number; counted: boolean }
+  // Whether remote-host:rename-device persisted the new name (sent after the updated status).
+  | { type: 'remote-host:device-renamed'; requestId: number; renamed: boolean }
   // A device was added, by any path.
   | { type: 'remote-host:device-joined'; device: JoinedDevice; via: JoinedVia }
   // The answer to remote-host:add-reverse-host: this computer's device, or null when it could not.

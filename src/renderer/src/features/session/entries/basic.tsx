@@ -35,6 +35,7 @@ import {
 import { Marker, MarkerContent, MarkerIcon } from '@renderer/components/ui/marker'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { AIAnswer, type AnswerSource } from '@renderer/components/affect/ai-answer'
+import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { dayTime } from '@renderer/features/routines/model'
 import { PANEL } from './helpers'
 import { RefusalEnd } from './refusal-end'
@@ -43,7 +44,7 @@ import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { useRoutinesStore } from '@renderer/stores/routines'
-import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
+import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { ConfirmedLink } from '../link-confirm'
@@ -53,12 +54,16 @@ import { CarriedImage } from '../media/carried-image'
 import { CarriedMedia } from '../media/carried-media'
 import { EntryIdContext, SessionIdContext } from '../media/grants'
 import { TurnDots } from '../turn-dots'
-import { writingId } from '../turn-phase'
+import { replicaWritingId } from '../turn-phase'
 import { useEntry, useEntryAnimation } from '../use-thread'
 import { askMcpPanel } from '../mcp/mcp-panel'
 import { ConfigWarningEntry } from './config-warning'
 import { CutTurnEnd } from './cut-turn'
-import { FailedTurnActions, LimitContinueLine } from './failed-turn'
+import {
+  FailedTurnActions,
+  LimitContinueLine,
+  ProtocolConversionFailedActions,
+} from './failed-turn'
 import { OutOfCreditEnd } from './out-of-credit'
 import { UpdateResumeBlockedNotice } from './update-resume-notice'
 import { splitLinks } from './text-links'
@@ -252,7 +257,7 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   const { t } = useTranslation('session')
   const entry = useEntry(sessionId, entryId, 'agent')
   const animation = useEntryAnimation(sessionId, entryId)
-  const writing = useThreadsStore((s) => writingId(s.replicas[sessionId]?.state) === entryId)
+  const writing = useThreadsStore((s) => replicaWritingId(s.replicas[sessionId]) === entryId)
   // While its host is away nothing more comes, so the label folds and the turn's status holds
   // what was last seen.
   const stale = useSessionAwaySince(writing ? sessionId : null) !== undefined
@@ -303,30 +308,32 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
         </SessionIdContext>
       </AIAnswer>
       {entry.attachments.length > 0 && (
-        <div className="mt-2 flex flex-wrap items-start gap-1.5">
-          {entry.attachments.map((ref, i) =>
-            ref.kind === 'image' ? (
-              <CarriedImage
-                key={i}
-                sessionId={sessionId}
-                entryId={entryId}
-                index={i}
-                image={ref}
-                className="max-h-72 max-w-full rounded-lg shadow-card"
-              />
-            ) : ref.kind === 'audio' || ref.kind === 'video' ? (
-              <CarriedMedia
-                key={i}
-                sessionId={sessionId}
-                entryId={entryId}
-                index={i}
-                carried={ref}
-              />
-            ) : ref.kind === 'plugin' ? null : (
-              <RefChip key={i} contentRef={ref} />
-            ),
-          )}
-        </div>
+        <SessionIdContext value={sessionId}>
+          <div className="mt-2 flex flex-wrap items-start gap-1.5">
+            {entry.attachments.map((ref, i) =>
+              ref.kind === 'image' ? (
+                <CarriedImage
+                  key={i}
+                  sessionId={sessionId}
+                  entryId={entryId}
+                  index={i}
+                  image={ref}
+                  className="max-h-72 max-w-full rounded-lg shadow-card"
+                />
+              ) : ref.kind === 'audio' || ref.kind === 'video' ? (
+                <CarriedMedia
+                  key={i}
+                  sessionId={sessionId}
+                  entryId={entryId}
+                  index={i}
+                  carried={ref}
+                />
+              ) : ref.kind === 'plugin' ? null : (
+                <RefChip key={i} contentRef={ref} />
+              ),
+            )}
+          </div>
+        </SessionIdContext>
       )}
     </div>
   )
@@ -367,20 +374,26 @@ export const SessionMessageEntry = memo(function SessionMessageEntry({
   return (
     <figure
       className={cn(
-        'flex min-w-0 flex-col gap-1 rounded-xl bg-subtle px-3.5 py-2.5 text-ui text-secondary',
+        'flex min-w-0 flex-col gap-1 rounded-xl bg-subtle px-3.5 py-2.5 text-ui text-secondary [--agent-dot-ring:var(--bg-subtle)]',
         animation,
       )}
     >
       <figcaption className="flex items-center gap-1.5 text-xs font-medium text-tertiary">
-        <HugeiconsIcon
-          icon={ArrowTurnBackwardIcon}
-          strokeWidth={1.9}
-          aria-hidden
-          className="size-3 shrink-0"
-        />
-        {sender
-          ? t('sessionMessage.from', { title: sessionTitle(sender) })
-          : t('sessionMessage.fromParent')}
+        {sender ? (
+          <AgentMark agent={sender.agentId} size={14} hostId={hostOfSession(sender)} />
+        ) : (
+          <HugeiconsIcon
+            icon={ArrowTurnBackwardIcon}
+            strokeWidth={1.9}
+            aria-hidden
+            className="size-3 shrink-0"
+          />
+        )}
+        <span className="min-w-0 truncate">
+          {sender
+            ? t('sessionMessage.from', { title: sessionTitle(sender) })
+            : t('sessionMessage.fromParent')}
+        </span>
       </figcaption>
       <blockquote>
         <UserContentView content={entry.content} sessionId={sessionId} entryId={entryId} markdown />
@@ -478,6 +491,9 @@ export const NoticeEntry = memo(function NoticeEntry({
       )}
       {entry.mcpServers?.[0] !== undefined && (
         <McpNoticeActions sessionId={sessionId} entryId={entryId} server={entry.mcpServers[0]} />
+      )}
+      {entry.cause === 'protocol_conversion_failed' && (
+        <ProtocolConversionFailedActions sessionId={sessionId} entryId={entryId} />
       )}
     </Alert>
   )

@@ -96,6 +96,13 @@ export function drawsDigests(hello: Pick<Hello, 'client' | 'features'>): boolean
 export const TOOL_OUTPUT_APPEND_FEATURE = 'tool-output-append'
 
 /**
+ * Structured diff hunk capability: clients advertising this in `hello.features` natively consume
+ * single-hunk inline (`oldStart`/`newStart`/`atStart`/`atEnd`) and multi-hunk (`hunks`) diffs.
+ * Legacy clients without this feature receive transparently expanded plain diffs from the host.
+ */
+export const STRUCTURED_DIFF_FEATURE = 'structured-diff'
+
+/**
  * The welcome's feature of a host that reads its load: `host.load.watch` and `host.load.unwatch`.
  * An older host has neither.
  */

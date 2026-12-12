@@ -180,6 +180,7 @@ export function useToolCallLabels(): Partial<ToolCallLabels> {
         ms < 1000
           ? t('time.underSecond', { ns: 'common' })
           : shortDuration(live ? ms - (ms % 1000) : ms),
+      collapse: t('toolCall.collapse'),
     }),
     [t],
   )

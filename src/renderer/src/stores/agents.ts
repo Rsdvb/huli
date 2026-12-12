@@ -7,8 +7,8 @@ import type {
   AgentStatus,
   AgentTask,
   EnvironmentInfo,
-  InstalledCli,
 } from '@shared/agent-host'
+import { awaitsPackage, hasProgram, isInstalled, userCli } from '@shared/harness-install-state'
 import {
   harnessOf,
   isDefaultAgent,
@@ -32,6 +32,13 @@ export interface AgentsStore extends HostAgents {
   hosts: Record<string, HostAgents>
   /** Other hosts whose full agent list has been read since connecting. */
   hostsLoaded: Record<string, true>
+  /** Request-level task errors on remote hosts when no failed task explains why. */
+  hostsTaskErrors: Record<
+    string,
+    Partial<Record<AgentId, { kind: AgentTask['kind']; message: string }>>
+  >
+  /** Remote host agents updated in this run, by host id. */
+  hostsUpdated: Record<string, Partial<Record<AgentId, true>>>
   environment: EnvironmentInfo | null
   /** Each agent's page in Settings, read when it shows; kept so it does not flash empty. */
   details: Partial<Record<AgentId, AgentDetails>>
@@ -83,12 +90,17 @@ function laterEnvironment(current: EnvironmentInfo | null, next: EnvironmentInfo
 export type AgentsStoreHook = UseBoundStore<StoreApi<AgentsStore>>
 
 /** The agents of the host `request` reaches: this computer's, or another host's for Settings. */
-export function createAgentsStore(request: HostRequest): AgentsStoreHook {
+export function createAgentsStore(
+  request: HostRequest,
+  options?: { onStatuses?: (statuses: AgentStatus[]) => void },
+): AgentsStoreHook {
   const store: AgentsStoreHook = create<AgentsStore>()((set, get) => ({
     byId: {},
     order: [],
     hosts: {},
     hostsLoaded: {},
+    hostsTaskErrors: {},
+    hostsUpdated: {},
     environment: null,
     details: {},
     loaded: false,
@@ -100,6 +112,7 @@ export function createAgentsStore(request: HostRequest): AgentsStoreHook {
     uninstallErrors: {},
     setAll(statuses) {
       set({ ...listOf(statuses), loaded: true })
+      options?.onStatuses?.(statuses)
     },
     remove(agentId) {
       set((state) => ({
@@ -262,22 +275,84 @@ function setHost(hostId: string, change: (agents: HostAgents) => HostAgents): vo
   }))
 }
 
-/** Reads another host's agents, as when a connection to it opens. */
-export async function readHostAgents(hostId: string): Promise<void> {
-  const statuses = await hostAt(hostId, 'agents.list', undefined)
+/** Replaces one remote host's full agent list in memory. */
+export function setHostAgents(hostId: string, statuses: AgentStatus[]): void {
   useAgentsStore.setState((state) => ({
     hosts: { ...state.hosts, [hostId]: listOf(statuses) },
     hostsLoaded: { ...state.hostsLoaded, [hostId]: true },
   }))
 }
 
-export function hostAgentChanged(hostId: string, status: AgentStatus): void {
-  setHost(hostId, (agents) => ({
-    byId: { ...agents.byId, [status.id]: status },
-    order: agents.order.includes(status.id)
-      ? agents.order
-      : sortAgentIds([...agents.order, status.id]),
+/** Reads another host's agents, as when a connection to it opens. */
+export async function readHostAgents(hostId: string): Promise<void> {
+  const statuses = await hostAt(hostId, 'agents.list', undefined)
+  setHostAgents(hostId, statuses)
+}
+
+/** Triggers `agents.checkUpdates` on an online remote host and updates its stored agent list. */
+export async function checkHostAgentUpdates(hostId: string): Promise<AgentStatus[]> {
+  const statuses = await hostAt(hostId, 'agents.checkUpdates', undefined)
+  setHostAgents(hostId, statuses)
+  return statuses
+}
+
+/** Records or clears a request-level task error for an agent on a remote host. */
+export function setHostTaskError(
+  hostId: string,
+  agentId: AgentId,
+  error: { kind: AgentTask['kind']; message: string } | null,
+): void {
+  useAgentsStore.setState((state) => {
+    const prev = state.hostsTaskErrors[hostId] ?? {}
+    if (error === null) {
+      if (!(agentId in prev)) return state
+      const nextHost = without(prev, agentId)
+      const nextAll = { ...state.hostsTaskErrors }
+      if (Object.keys(nextHost).length === 0) delete nextAll[hostId]
+      else nextAll[hostId] = nextHost
+      return { hostsTaskErrors: nextAll }
+    }
+    return {
+      hostsTaskErrors: {
+        ...state.hostsTaskErrors,
+        [hostId]: { ...prev, [agentId]: error },
+      },
+    }
+  })
+}
+
+/** Marks a remote host agent as updated during this session. */
+export function markHostAgentUpdated(hostId: string, agentId: AgentId): void {
+  useAgentsStore.setState((state) => ({
+    hostsUpdated: {
+      ...state.hostsUpdated,
+      [hostId]: { ...(state.hostsUpdated[hostId] ?? {}), [agentId]: true },
+    },
   }))
+}
+
+export function hostAgentChanged(hostId: string, status: AgentStatus): void {
+  useAgentsStore.setState((state) => {
+    const prevAgents = state.hosts[hostId] ?? NO_AGENTS
+    const nextAgents: HostAgents = {
+      byId: { ...prevAgents.byId, [status.id]: status },
+      order: prevAgents.order.includes(status.id)
+        ? prevAgents.order
+        : sortAgentIds([...prevAgents.order, status.id]),
+    }
+    const prevErrors = state.hostsTaskErrors[hostId]
+    if (!status.task || !prevErrors || !(status.id in prevErrors)) {
+      return { hosts: { ...state.hosts, [hostId]: nextAgents } }
+    }
+    const nextErrors = without(prevErrors, status.id)
+    const nextAllErrors = { ...state.hostsTaskErrors }
+    if (Object.keys(nextErrors).length === 0) delete nextAllErrors[hostId]
+    else nextAllErrors[hostId] = nextErrors
+    return {
+      hosts: { ...state.hosts, [hostId]: nextAgents },
+      hostsTaskErrors: nextAllErrors,
+    }
+  })
 }
 
 export function hostAgentRemoved(hostId: string, agentId: AgentId): void {
@@ -301,12 +376,23 @@ function withoutAgent(agents: HostAgents, agentId: AgentId): HostAgents {
 /** Forgets the agents of a host this computer no longer connects to. */
 export function forgetHostAgents(hostId: string): void {
   useAgentsStore.setState((state) => {
-    if (!(hostId in state.hosts) && !(hostId in state.hostsLoaded)) return state
+    if (
+      !(hostId in state.hosts) &&
+      !(hostId in state.hostsLoaded) &&
+      !(hostId in state.hostsTaskErrors) &&
+      !(hostId in state.hostsUpdated)
+    ) {
+      return state
+    }
     const hosts = { ...state.hosts }
     const hostsLoaded = { ...state.hostsLoaded }
+    const hostsTaskErrors = { ...state.hostsTaskErrors }
+    const hostsUpdated = { ...state.hostsUpdated }
     delete hosts[hostId]
     delete hostsLoaded[hostId]
-    return { hosts, hostsLoaded }
+    delete hostsTaskErrors[hostId]
+    delete hostsUpdated[hostId]
+    return { hosts, hostsLoaded, hostsTaskErrors, hostsUpdated }
   })
 }
 
@@ -380,6 +466,16 @@ export async function cancelAgentSignIn(hostId: string | null, agentId: AgentId)
   const key = signInKey(hostId, agentId)
   setStarted(key, (current) => (current ? { ...current, cancelled: true } : null))
   await hostAt(hostId, 'agents.cancelSignIn', { agentId })
+}
+
+/** Explicitly clears expired local credentials for an agent so the user can sign in cleanly. */
+export async function clearAgentCredentials(
+  hostId: string | null,
+  agentId: AgentId,
+): Promise<void> {
+  const key = signInKey(hostId, agentId)
+  setStarted(key, (current) => (current ? { ...current, cancelled: true } : null))
+  await hostAt(hostId, 'agents.clearCredentials', { agentId })
 }
 
 /** `agents.signInLink`: opens the page in this device's browser, if this window asked for it. */
@@ -586,31 +682,4 @@ export function menuAgents(order: AgentId[], byId: AgentsStore['byId']): AgentSt
   return usableAgents(order, byId).filter((s) => isInstalled(s) && !s.hidden && !s.disabled)
 }
 
-export function isInstalled(status: AgentStatus): boolean {
-  return !['not-installed', 'node-missing', 'node-outdated'].includes(status.state)
-}
-
-/**
- * The user's own CLI as found, even one that cannot run yet; null when there is none, as when the
- * variable that names it names no file (Huli).
- */
-export function userCli(status: AgentStatus): InstalledCli | null {
-  const installed = status.cli?.installed ?? null
-  return installed?.problem?.kind === 'missing' ? null : installed
-}
-
-/** Its harness's program is on the machine, even one that cannot run yet, such as a too old one. */
-export function hasProgram(status: AgentStatus): boolean {
-  return isInstalled(status) || !!userCli(status)
-}
-
-/**
- * Ready to install but not installed: the adapter Kettu installs into its data folder, or the SDK
- * while the user's own CLI is missing too.
- */
-export function awaitsPackage(status: AgentStatus): boolean {
-  const pkg = status.package
-  return (
-    !!pkg && !pkg.installed && status.state === 'available' && !(pkg.isSdk && status.cli?.installed)
-  )
-}
+export { awaitsPackage, hasProgram, isInstalled, userCli }

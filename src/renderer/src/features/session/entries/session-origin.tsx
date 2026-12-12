@@ -314,11 +314,12 @@ export function KettuEventLine({
       {sender ? (
         <button
           type="button"
-          className="max-w-[60%] shrink-0 truncate rounded-sm font-medium text-secondary outline-none hover:underline focus-visible:underline"
+          className="inline-flex max-w-[60%] shrink-0 items-center gap-1.5 rounded-sm font-medium text-secondary outline-none hover:underline focus-visible:underline"
           title={t('kettuEvent.workAsks.open', { title: displayTitle })}
           onClick={() => openSession(sender.id, sender.projectPath)}
         >
-          {displayTitle}
+          <AgentMark agent={sender.agentId} size={13} hostId={hostOfSession(sender)} />
+          <span className="min-w-0 truncate">{displayTitle}</span>
         </button>
       ) : (
         <b className="max-w-[60%] shrink-0 truncate">{displayTitle}</b>
@@ -491,6 +492,12 @@ function SessionLink({
       title={label}
       onClick={() => openSessionReport(sender, turn)}
     >
+      <AgentMark
+        agent={sender.agentId}
+        size={13}
+        hostId={hostOfSession(sender)}
+        className="mr-1 inline-block align-middle"
+      />
       {children}
       {arrow && (
         <HugeiconsIcon

@@ -96,6 +96,7 @@ ipcRenderer.on('window:focus', (_, focused: boolean) => {
 })
 
 const onSettingsChanged = subscribe('settings:changed')
+const onGlobalShortcutStatusChanged = subscribe('shortcuts:global-status-changed')
 const onThemesChanged = subscribe('themes:changed')
 
 function systemLocale(): Locale {
@@ -403,6 +404,11 @@ const api: KettuApi = {
       invoke('settings:set-agent-shared-config', agentId, sharedConfig),
     removeAgent: (agentId, trash) => invoke('settings:remove-agent', agentId, trash),
   },
+  shortcuts: {
+    globalStatus: () => invoke('shortcuts:global-status'),
+    retryGlobal: () => invoke('shortcuts:retry-global'),
+    onGlobalStatusChanged: onGlobalShortcutStatusChanged,
+  },
   themes: {
     get: () => invoke('themes:get'),
     install: () => invoke('themes:install'),
@@ -435,6 +441,7 @@ const api: KettuApi = {
     exportConversation: (title, markdown) => invoke('dialog:export-conversation', title, markdown),
     exportUsage: (name, format, content) => invoke('dialog:export-usage', name, format, content),
     exportBot: (name, zip) => invoke('dialog:export-bot', name, zip),
+    saveBotFile: (botId, path) => invoke('dialog:save-bot-file', botId, path),
   },
   debug: {
     get: () => invoke('debug:get'),
@@ -458,6 +465,10 @@ const api: KettuApi = {
   diagnostics: {
     clearVerbose: () => invoke('diagnostics:clear-verbose'),
     recordActions: (actions) => send('diagnostics:actions', actions),
+  },
+  storage: {
+    scan: () => invoke('storage:scan'),
+    clean: (categories) => invoke('storage:clean', categories),
   },
   shell: {
     showDataFolder: () => invoke('shell:show-data-folder'),
@@ -533,6 +544,7 @@ const api: KettuApi = {
     takeOver: (id) => invoke('browser:take-over', id),
     handBack: (id) => invoke('browser:hand-back', id),
     releaseTakeover: (id) => invoke('browser:release-takeover', id),
+    transfer: (from, to, projectPath = null) => invoke('browser:transfer', from, to, projectPath),
     answerAsk: (id, outcome) => invoke('browser:answer-ask', id, outcome),
     answerOrigin: (id, requestId, decision) =>
       invoke('browser:answer-origin', id, requestId, decision),

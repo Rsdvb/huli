@@ -174,9 +174,11 @@ export function promptText(blocks: readonly PromptBlock[]): string {
         parts.push(` ${fileOf(block.uri)} `)
         break
       case 'resource':
-        parts.push(
-          `\n<file path="${fileOf(block.resource.uri)}">\n${block.resource.text}\n</file>\n`,
-        )
+        if ('text' in block.resource) {
+          parts.push(
+            `\n<file path="${fileOf(block.resource.uri)}">\n${block.resource.text}\n</file>\n`,
+          )
+        }
         break
       case 'image':
         // Doubao CLI takes no pictures on stdin; the host offers none, as its capabilities say.

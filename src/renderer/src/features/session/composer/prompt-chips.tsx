@@ -35,7 +35,12 @@ import {
   useOverlayBoundary,
 } from '@renderer/features/shell/overlay-boundary'
 import { revealSurface } from '@renderer/features/shell/open-surfaces'
-import { hasSessionSidePanel, newSessionPanel, openBot, openSession } from '@renderer/stores/view'
+import {
+  hasSessionSidePanel,
+  openBot,
+  openSession,
+  panelBrowserSession,
+} from '@renderer/stores/view'
 import { openViewer } from '@renderer/stores/viewer'
 import { openAttachmentPath } from '../attachments/open-attachment'
 import { draftKey } from '../media/viewer-items'
@@ -105,6 +110,7 @@ export function projectOf(
 export function usePromptChips({
   draft,
   sessionId,
+  sidePanel,
   hostId,
   source,
   attachments,
@@ -118,6 +124,7 @@ export function usePromptChips({
 }: {
   draft: string
   sessionId: string | null
+  sidePanel?: string | null
   hostId: string | null
   source: BoxText
   attachments: readonly DraftAttachment[]
@@ -174,7 +181,7 @@ export function usePromptChips({
     if (projectPath && mentions) ensureFiles(projectPath)
   }, [projectPath, mentions])
   const project = files ? projectOf(files.paths, files.known, files.folders) : null
-  const panel = sessionId ?? (projectPath ? newSessionPanel(projectPath) : null)
+  const panel = sidePanel !== undefined ? sidePanel : sessionId
   const surfaces = useMentionSurfaces(panel)
   const plugins = useDraftMentions(draft)
   const quotes = useDraftQuotes(draft)
@@ -271,7 +278,7 @@ export function usePromptChips({
     editor.current?.focus()
   }
 
-  const links = useLinkOpener(sessionId)
+  const links = useLinkOpener(panelBrowserSession(panel))
   const open = (chip: Chip) => {
     setHover(null)
     if (chip.kind === 'command' || chip.kind === 'skill') return
@@ -495,7 +502,7 @@ export function usePromptChips({
                   sessionId={sessionId}
                   projectPath={projectPath}
                   hostId={hostId}
-                  inSession={!!sessionId && !isWeb}
+                  inSession={!!panelBrowserSession(panel) && !isWeb}
                   onOpen={() => open(hover.chip)}
                 />
               )}

@@ -1,7 +1,7 @@
 import type { PlanLimit } from '@shared/agent-host'
-import { evenPacePercent, type LimitLevel } from '@shared/plan-limits'
+import { evenPacePercent, shownPercent, type LimitLevel, type LimitView } from '@shared/plan-limits'
 
-export { limitLevel, type LimitLevel } from '@shared/plan-limits'
+export { limitLevel, shownPercent, type LimitLevel, type LimitView } from '@shared/plan-limits'
 
 /** From this whole percentage used, compact lines say when a window resets beside its figure. */
 export const RESET_SHOWN_AT = 80
@@ -21,14 +21,6 @@ export function showsReset(
 ): boolean {
   if (limit.resetsAt === null || limit.resetsAt <= now) return false
   return isUsedUp(limit) || Math.round(limit.usedPercent ?? 0) >= RESET_SHOWN_AT
-}
-
-/** Whether plan limits show the share used or the share left. */
-export type LimitView = 'used' | 'left'
-
-/** The percentage a window shows, from its whole percentage used; used and left add up to 100. */
-export function shownPercent(used: number, view: LimitView): number {
-  return view === 'left' ? Math.max(0, 100 - used) : used
 }
 
 /** A window's percentage as the view shows it; null when the window reports none. */

@@ -36,13 +36,45 @@ export interface KeepaliveTimings {
   stallMs?: number
   /** The longest a ping waits for anything at all, however its sending goes. LIMIT_MS when absent. */
   limitMs?: number
+  /** How long a side waiting on a request answer hears nothing before it pings. */
+  waitingQuietMs?: number
+  /** How long it then waits after that ping before giving the connection up. */
+  waitingAnswerMs?: number
+  /**
+   * Optional delay after a waiting-request ping before triggering an early non-destructive path
+   * comparison so a healthy standby or alternate relay can take over seamlessly.
+   */
+  waitingEarlyCompareMs?: number
 }
+
+/** Direct / SSH waiting-for-request-answer keepalive: 2s quiet -> ping -> 3s answer (5s drop). */
+export const DIRECT_WAITING_QUIET_MS = 2_000
+export const DIRECT_WAITING_ANSWER_MS = 3_000
+
+/** Relay waiting-for-request-answer keepalive: 3s quiet -> ping -> +2s compare (5s) -> 6s answer (9s drop). */
+export const RELAY_WAITING_QUIET_MS = 3_000
+export const RELAY_WAITING_EARLY_COMPARE_MS = 2_000
+export const RELAY_WAITING_ANSWER_MS = 6_000
 
 /**
  * A device pings first, so on an idle connection one ping about every 10 s, and its answer, are all
  * that moves; the host pings only when its device has gone quiet longer.
  */
-export const DEVICE_KEEPALIVE: KeepaliveTimings = { quietMs: 10_000, answerMs: 5_000 }
+export const DEVICE_KEEPALIVE: KeepaliveTimings = {
+  quietMs: 10_000,
+  answerMs: 5_000,
+  waitingQuietMs: DIRECT_WAITING_QUIET_MS,
+  waitingAnswerMs: DIRECT_WAITING_ANSWER_MS,
+}
+
+export const DEVICE_RELAY_KEEPALIVE: KeepaliveTimings = {
+  quietMs: 10_000,
+  answerMs: 5_000,
+  waitingQuietMs: RELAY_WAITING_QUIET_MS,
+  waitingAnswerMs: RELAY_WAITING_ANSWER_MS,
+  waitingEarlyCompareMs: RELAY_WAITING_EARLY_COMPARE_MS,
+}
+
 export const HOST_KEEPALIVE: KeepaliveTimings = { quietMs: 15_000, answerMs: 5_000 }
 
 /** A link through a proxy carries a few MB a second, or less; a backlog leaves within this. */
@@ -90,6 +122,11 @@ export interface KeepaliveOptions extends KeepaliveTimings {
    * does, as an older host, hears it while it only listens to a long message.
    */
   speak?: boolean
+  /**
+   * Called once per waiting-request ping if nothing arrived within `waitingEarlyCompareMs` of the
+   * ping, allowing a non-destructive background path compare before `waitingAnswerMs` expires.
+   */
+  earlyCompare?(): void
   now?: () => number
 }
 
@@ -110,6 +147,9 @@ interface Out {
   graced: boolean
   /** How long its answer is waited for once it left. */
   answerMs: number
+  /** When after `at` an early path compare runs, for a ping sent while waiting on an answer. */
+  earlyMs: number | null
+  earlyCompared: boolean
 }
 
 /**
@@ -126,6 +166,8 @@ export class Keepalive implements TrafficWatcher {
   private timer: ReturnType<typeof setTimeout> | null = null
   private dueAt = 0
   private stopped = false
+  private waiting = false
+  private waitingSince: number | null = null
   private readonly stallMs: number
   private readonly limitMs: number
 
@@ -135,6 +177,27 @@ export class Keepalive implements TrafficWatcher {
     this.stallMs = options.stallMs ?? Math.max(STALL_MS, options.answerMs)
     this.limitMs = options.limitMs ?? Math.max(LIMIT_MS, this.stallMs + options.answerMs)
     this.schedule(options.quietMs)
+  }
+
+  /** True while a ping is outstanding and nothing has been heard since it was sent. */
+  get pingPending(): boolean {
+    return this.out !== null && this.heardAt < this.out.at
+  }
+
+  /** Switches between idle keepalive and shorter waiting-for-request-answer keepalive timings. */
+  setWaiting(waiting: boolean): void {
+    if (this.waiting === waiting) return
+    this.waiting = waiting
+    if (!waiting) {
+      this.waitingSince = null
+      return
+    }
+    const now = this.now()
+    this.waitingSince = now
+    if (this.stopped || this.out !== null) return
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = null
+    this.schedule(Math.min(this.dueAt, this.waitingDue() ?? Infinity) - now)
   }
 
   /** Something came from the other side. */
@@ -199,8 +262,22 @@ export class Keepalive implements TrafficWatcher {
     this.timer = setTimeout(() => this.check(), delay)
   }
 
-  private sendPing(timed: boolean, answerMs = this.options.answerMs): void {
+  /** When a side waiting on an answer pings, or null while it waits on none. */
+  private waitingDue(): number | null {
+    const { waitingQuietMs } = this.options
+    if (!this.waiting || waitingQuietMs === undefined) return null
+    return Math.max(this.heardAt, this.waitingSince ?? this.heardAt) + waitingQuietMs
+  }
+
+  private sendPing(timed: boolean, answerMs?: number): void {
     const at = this.now()
+    const waiting = this.waiting && this.options.waitingAnswerMs !== undefined
+    answerMs ??= waiting ? this.options.waitingAnswerMs! : this.options.answerMs
+    const early = this.options.waitingEarlyCompareMs
+    const earlyMs =
+      waiting && this.options.earlyCompare && early !== undefined && early > 0 && early < answerMs
+        ? early
+        : null
     const out: Out = {
       at,
       mark: null,
@@ -210,6 +287,8 @@ export class Keepalive implements TrafficWatcher {
       goneAt: at,
       graced: false,
       answerMs,
+      earlyMs,
+      earlyCompared: false,
     }
     this.out = out
     const sent = this.options.ping(timed) as Promise<unknown> | undefined
@@ -217,7 +296,7 @@ export class Keepalive implements TrafficWatcher {
     const placed = (): void => this.placed(out)
     if (sent) sent.then(placed, placed)
     else placed()
-    this.schedule(answerMs)
+    this.schedule(earlyMs ?? answerMs)
   }
 
   /** The ping was handed to the transport: it has left once everything written so far has. */
@@ -241,14 +320,24 @@ export class Keepalive implements TrafficWatcher {
     const { quietMs } = this.options
     const unheard = now - this.heardAt
     const quiet = Math.max(unheard, this.options.speak ? now - this.wroteAt : 0)
+    const waitingDue = this.waitingDue()
     if (quiet >= quietMs) return this.sendPing(unheard >= quietMs)
-    this.schedule(quietMs - quiet)
+    if (waitingDue !== null && now >= waitingDue) return this.sendPing(true)
+    this.schedule(Math.min(quietMs - quiet, (waitingDue ?? Infinity) - now))
   }
 
   private awaitAnswer(out: Out, now: number, late: boolean): void {
     const { answerMs } = out
     const limit = out.at + this.limitMs
     if (now >= limit) return this.giveUp(out, late)
+    let earlyAt = Infinity
+    if (out.earlyMs !== null && !out.earlyCompared) {
+      if (now - out.at >= out.earlyMs) {
+        out.earlyCompared = true
+        this.options.earlyCompare?.()
+        if (this.stopped || this.out !== out) return
+      } else earlyAt = out.at + out.earlyMs
+    }
     if (out.leftAt === null && out.mark !== null && this.gone() >= out.mark) out.leftAt = now
     if (out.leftAt === null) {
       // Behind what was sent before it: the connection is alive while that leaves.
@@ -260,14 +349,14 @@ export class Keepalive implements TrafficWatcher {
       const stalled = out.goneAt + this.stallMs
       if (now >= stalled) return this.giveUp(out, late)
       const step = Math.min(answerMs, STEP_MS)
-      return this.schedule(Math.min(stalled, limit, now + step) - now)
+      return this.schedule(Math.min(stalled, limit, now + step, earlyAt) - now)
     }
     const answered = Math.min(
       limit,
       out.leftAt + (out.behind ? Math.max(answerMs, this.stallMs) : answerMs),
     )
     if (now >= answered) return this.giveUp(out, late)
-    this.schedule(answered - now)
+    this.schedule(Math.min(answered, earlyAt) - now)
   }
 
   private giveUp(out: Out, late: boolean): void {

@@ -70,7 +70,7 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useOpenOverlays, useOverlayStore } from '@renderer/stores/overlays'
 import { useSettingsStore } from '@renderer/stores/settings'
-import { panelSession } from '@renderer/stores/view'
+import { newSessionPanelHost, panelBrowserSession, panelSession } from '@renderer/stores/view'
 import { AddressField } from './address-field'
 import { BrowserDevToolsDock } from './browser-devtools-dock'
 import { ElsewhereBrowserPane } from './browser-elsewhere'
@@ -113,7 +113,9 @@ export function BrowserPane({ panel, maximized }: { panel: string; maximized: bo
  */
 function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: boolean }) {
   const { t } = useTranslation(['browser', 'common'])
-  const sessionId = panelSession(panel)
+  const persistedSessionId = panelSession(panel)
+  const sessionId = panelBrowserSession(panel)
+  const draftHostId = persistedSessionId === null ? newSessionPanelHost(panel) : null
   // Huli: Settings > Features may turn picking elements off, Annotate's button with it.
   const pickOn = useEntry('browser.pick')
   const portsOn = useEntry('browser.ports')
@@ -123,12 +125,14 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
   )
   const still = useBrowserStore((s) => (sessionId ? s.stills[sessionId] : undefined))
   const hidden = useBrowserStore((s) => (sessionId ? !!s.unseen[sessionId] : false))
-  const agentId = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null)) ?? null
+  const agentId =
+    useSessionsStore((s) => (persistedSessionId ? s.byId[persistedSessionId]?.agentId : null)) ??
+    null
   const readOnly = useSessionsStore((s) =>
-    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
+    isBotWorkSession(persistedSessionId ? s.byId[persistedSessionId] : undefined),
   )
   const hostId = useSessionsStore((s) =>
-    sessionId ? hostOfPath(s.byId[sessionId]?.projectPath ?? '') : null,
+    persistedSessionId ? hostOfPath(s.byId[persistedSessionId]?.projectPath ?? '') : draftHostId,
   )
   // Huli: the worktree a session of this computer works in, whose browser data may be its own.
   const worktree = useSessionsStore((s) => {

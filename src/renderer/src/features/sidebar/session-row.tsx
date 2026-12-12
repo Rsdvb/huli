@@ -22,6 +22,7 @@ import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
 import { botSessionTitle } from '@shared/bots'
 import { subagentRunning } from '@shared/session-groups'
+import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
 import { pinSession } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
@@ -68,7 +69,8 @@ import {
 } from '@renderer/features/split/session-drag-model'
 import { allPanes, paneWithSession } from '@renderer/features/split/layout'
 import { useBotsStore } from '@renderer/stores/bots'
-import { openSession, useViewStore } from '@renderer/stores/view'
+import { openSession, openSplitSessionIds, useViewStore } from '@renderer/stores/view'
+import { useDraftedSelector } from '@renderer/features/session/composer/drafts'
 import { firstWaiting } from '@renderer/features/session/waiting-card'
 import { shownBotChatSessionId } from './activity-sessions'
 import { RemoteHostPill } from './host-pill'
@@ -388,11 +390,27 @@ export const SessionRow = memo(function SessionRow({
     (hasPrBadge ? BADGE_PR : 0) |
     (hasSubagentBadge ? BADGE_SUBAGENT : 0)
   const badgeOpen = (badgeMask & activeBadgeBits) !== 0
+  const pinScope = sessionPinScope(summary)
+  const pinned = pinScope !== null
+  const projectPinned = pinScope === 'project'
+  const projectPinnable = supportsProjectPin(summary)
+  const showProjectPinMark = Boolean(indent) && !context && !branch && projectPinned
+  const hasDraft = useDraftedSelector(
+    (ids) =>
+      summary.archivedAt == null &&
+      (ids.has(summary.id) ||
+        (hasChildren &&
+          !expanded &&
+          children.some((child) => child.summary.archivedAt == null && ids.has(child.summary.id)))),
+    false,
+  )
   const hasEndContent =
     Boolean(summary.snooze) ||
+    hasDraft ||
     Boolean(botBadgeLabel) ||
     Boolean(dirTag) ||
     Boolean(remoteHostPill) ||
+    showProjectPinMark ||
     (!away && hasSessionIndicator(status, expiring))
 
   // Mod-click and Shift-click pick rows for a menu that acts on all of them; a plain click opens
@@ -406,12 +424,19 @@ export const SessionRow = memo(function SessionRow({
     }
     if (event.shiftKey && !event.metaKey && !event.ctrlKey && !event.altKey) {
       const view = useViewStore.getState()
+      const projectsState = useProjectsStore.getState()
       const order = visibleOrder(
-        { ...view, hosts: sidebarHosts(), away: awayHosts() },
+        {
+          ...view,
+          openSessionIds: openSplitSessionIds(view),
+          hosts: sidebarHosts(),
+          away: awayHosts(),
+        },
         useSessionsStore.getState().byId,
-        useProjectsStore.getState().projects,
+        projectsState.projects,
         {},
-        useProjectsStore.getState().noProjects,
+        projectsState.noProjects,
+        projectsState.projectGroups,
       )
       selectRange(summary.id, current, withFolderOrder(order))
       return true
@@ -607,12 +632,41 @@ export const SessionRow = memo(function SessionRow({
             <span className="truncate">{dirTag.label}</span>
           </span>
         )}
+        {hasDraft && (
+          <span
+            data-session-draft-tag=""
+            title={t('row.draftTooltip')}
+            className={cn(
+              'kettu-draft-tag inline-flex h-4.25 shrink-0 items-center rounded px-1.25 text-caption leading-none text-tertiary',
+              current ? 'bg-surface' : 'bg-subtle',
+            )}
+          >
+            {t('row.draft')}
+          </span>
+        )}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
+        {showProjectPinMark && (
+          <span
+            data-project-pin-mark=""
+            role="img"
+            aria-label={t('row.pinnedInProject')}
+            title={t('row.pinnedInProject')}
+            className="kettu-project-pin-mark grid size-3.5 shrink-0 place-items-center"
+          >
+            <Glyph icon={PinIcon} size={11.5} />
+          </span>
+        )}
         {!away && (
           <SessionIndicator
             status={status}
             expiring={expiring}
-            collapseEmpty={Boolean(botBadgeLabel) || Boolean(remoteHostPill) || Boolean(dirTag)}
+            collapseEmpty={
+              hasDraft ||
+              Boolean(botBadgeLabel) ||
+              Boolean(remoteHostPill) ||
+              Boolean(dirTag) ||
+              showProjectPinMark
+            }
             waitingApart={waiting}
           />
         )}
@@ -771,12 +825,17 @@ export const SessionRow = memo(function SessionRow({
       )
     ) : null
 
-  const pinned = !!summary.pinnedAt
   const canPin =
     summary.parentId === null &&
     summary.origin !== 'subagent' &&
     summary.origin !== 'bot_work' &&
-    summary.origin !== 'bot_main'
+    summary.origin !== 'bot_main' &&
+    summary.origin !== 'task'
+  const quickPinLabel = pinned
+    ? t('row.unpin')
+    : projectPinnable
+      ? t('row.pinGlobal')
+      : t('row.pin')
   return (
     <motion.li
       className="flex flex-col"
@@ -943,10 +1002,16 @@ export const SessionRow = memo(function SessionRow({
                   type="button"
                   // One stop per row for the keyboard: pinning is also in the More menu.
                   tabIndex={-1}
-                  aria-label={pinned ? t('row.unpin') : t('row.pin')}
+                  aria-label={quickPinLabel}
                   aria-pressed={pinned}
-                  title={pinned ? t('row.unpin') : t('row.pin')}
-                  onClick={() => void pinSession(summary.id, !pinned)}
+                  title={quickPinLabel}
+                  onClick={() =>
+                    void pinSession(
+                      summary.id,
+                      !pinned,
+                      !pinned && projectPinnable ? 'global' : undefined,
+                    ).catch(() => {})
+                  }
                   className="ui-as-chat-row__tool ui-as-chat-row__pin"
                 >
                   <Glyph icon={pinned ? PinOffIcon : PinIcon} size={14} />

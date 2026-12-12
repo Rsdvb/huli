@@ -72,6 +72,7 @@ import {
   changeHost,
   configuredRelay,
   hostHasDualRelay,
+  hostOriginalNameText,
   hostVersionText,
   isOlderHostVersion,
   mainRelayOrigin,
@@ -178,10 +179,10 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
           />
         }
         subtitle={[
-          original,
           platformName(host.platform),
           hostVersionText(t, host.version),
           t('hosts.page.added', { date: monthDay(host.addedAt) }),
+          hostOriginalNameText(t, original),
         ]
           .filter((part): part is string => !!part)
           .join(' \u00b7 ')}

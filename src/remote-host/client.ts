@@ -33,6 +33,7 @@ import {
 import type { AccountAttachResult } from '@shared/remote/host-admin'
 import {
   DEVICE_KEEPALIVE,
+  DEVICE_RELAY_KEEPALIVE,
   Keepalive,
   KEEPALIVE_VERSION,
   keepaliveMessage,
@@ -47,6 +48,8 @@ import {
   MOVE_RATIO,
   PathTimes,
   PROBE_TIMEOUT_MS,
+  effectiveRtt,
+  failurePenalty,
   rankPaths,
   shouldMove,
   type PathRef,
@@ -113,6 +116,7 @@ import {
   RESUME_MS,
   RESUME_VERSION,
   STANDBY_FEATURE,
+  STRUCTURED_DIFF_FEATURE,
   TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
   isAccountId,
@@ -301,6 +305,12 @@ export interface ClientRegions {
   dialed(url: string, outcome: RelayAttempt): void
   /** The relay a session went through says its region drains. */
   drained(url: string): void
+  /** Records a connection drop or failure on an official relay region. */
+  failed?(url: string): void
+  /** Whether an official region is currently marked as draining. */
+  isDrained?(url: string): boolean
+  /** Server-reported load penalty in ms for an official region, or 0. */
+  regionPenalty?(url: string): number
   /**
    * Of the relays a welcome, a code or `GET /v1` named, those that may get the token in hand: all
    * with a relay token or where the main relay takes none, else the main relay alone.
@@ -487,6 +497,7 @@ class HostSession {
   private timer: ReturnType<typeof setTimeout> | null = null
   /** From version 3, notices a host that stopped answering on an open connection. */
   private keepalive: Keepalive | null = null
+  private waitingRequests = false
   private pingedAt: number | null = null
   private takenOver = false
   /** 尚未交接给 HostLink 前发出的内部控制 RPC（固定 id=0，不推进服务端 lastRequest）。 */
@@ -498,13 +509,28 @@ class HostSession {
     readonly channel: DeviceChannel,
     readonly via: Via,
     private readonly log: LogFn,
-    private readonly timings: KeepaliveTimings = DEVICE_KEEPALIVE,
+    private readonly timings: KeepaliveTimings = 'relay' in via
+      ? DEVICE_RELAY_KEEPALIVE
+      : DEVICE_KEEPALIVE,
     /** A ping's round trip on this connection. */
     private readonly rtt?: (ms: number) => void,
+    /** Early non-destructive path compare callback for waiting relay requests. */
+    private readonly earlyCompare?: () => void,
   ) {}
 
   get open(): boolean {
     return this.welcome !== null && !this.over
+  }
+
+  /** True while a keepalive ping is outstanding with no traffic heard since it was sent. */
+  get pingPending(): boolean {
+    return this.keepalive?.pingPending ?? false
+  }
+
+  /** Updates whether this session currently has requests waiting for an answer. */
+  setWaiting(waiting: boolean): void {
+    this.waitingRequests = waiting
+    this.keepalive?.setWaiting(waiting)
   }
 
   /**
@@ -642,6 +668,7 @@ class HostSession {
           },
           buffered: () => this.channel.buffered(),
           speak: true,
+          ...(this.earlyCompare ? { earlyCompare: () => this.earlyCompare?.() } : {}),
           // Ended now as if the network went, so the link reconnects and resumes the session: a
           // stopped host never finishes the close.
           silent: () => {
@@ -652,6 +679,7 @@ class HostSession {
           },
         })
         this.channel.watch?.(this.keepalive)
+        if (this.waitingRequests) this.keepalive.setWaiting(true)
       }
       return this.handlers.welcomed(welcome)
     }
@@ -814,6 +842,7 @@ class HostLink {
     this.requests = new LinkRequests({
       toMain: (message) => this.toMain(message),
       nextStream: () => this.nextStream(),
+      waitingChanged: (waiting) => this.session?.setWaiting(waiting),
       log: client.options.log,
       ...(client.options.openUpload ? { openUpload: client.options.openUpload } : {}),
       route: () => this.route(),
@@ -1362,8 +1391,27 @@ class HostLink {
           this.compares.slow()
         }
       },
+      () => {
+        if (this.session === session && session.open && !this.closed) {
+          void this.compareEarly(session)
+        }
+      },
     )
     return session
+  }
+
+  /** Server-reported load penalty in ms for an official relay URL, or 0 for own/unknown relays. */
+  private relayPenalty(url: string): number {
+    if (this.client.ownRelayUrl(url)) return 0
+    const regions = this.client.options.relay?.regions
+    const direct = regions?.regionPenalty?.(url)
+    if (direct !== undefined) return direct
+    return this.client.relayRegions(this.id)?.find((region) => region.url === url)?.penaltyMs ?? 0
+  }
+
+  private pathRefOf(via: Via): PathRef {
+    if (!('relay' in via)) return { key: pathKey(via), relay: false }
+    return { key: pathKey(via), relay: true, penaltyMs: this.relayPenalty(via.relay) }
   }
 
   /** Compares the paths after `delay`, once, however often it is asked meanwhile, the soonest. */
@@ -1372,27 +1420,33 @@ class HostLink {
   }
 
   /** One comparison at a time: one asked while another runs gets false. */
-  private compare(failing = false): Promise<boolean> {
+  private compare(failing = false, earlySession?: HostSession): Promise<boolean> {
     if (this.comparing) return Promise.resolve(false)
-    const comparing = this.compareNow(failing).finally(() => {
+    const comparing = this.compareNow(failing, earlySession).finally(() => {
       this.comparing = null
     })
     this.comparing = comparing
     return comparing
   }
 
+  /** Non-destructive background path compare triggered when a relay request ping goes unanswered. */
+  private compareEarly(session: HostSession): Promise<boolean> {
+    return this.compare(false, session)
+  }
+
   /**
    * Tries the host's other paths, each to a finished handshake, and moves the session to the best
-   * when it is clearly faster than the one it is on. Respects manual relay preference while always
+   * when it is clearly better by composite score. Respects manual relay preference while always
    * allowing direct LAN routes to win over relays.
    */
-  private async compareNow(failing: boolean): Promise<boolean> {
+  private async compareNow(failing: boolean, earlySession?: HostSession): Promise<boolean> {
     const session = this.session
     const host = this.host
     if (this.closed || this.taking || !session?.open || !host || host.ssh) return false
     if (!this.resumable || this.resumeToken === null) return false
     const preferred = this.preferredRelayUrl(host)
-    const candidates = this.candidates(host, session.via, failing)
+    const suspect = failing || earlySession !== undefined
+    const candidates = this.candidates(host, session.via, suspect)
     const standby = this.standby?.standby ? this.standby : null
     if (candidates.length === 0 && !standby) return false
     const { options } = this.client
@@ -1408,19 +1462,18 @@ class HostLink {
       else this.times.failed(key)
     }
     const opened = probed.flatMap(({ via, channel }) =>
-      via && channel ? [{ key: pathKey(via), relay: 'relay' in via, via, channel }] : [],
+      via && channel ? [{ ...this.pathRefOf(via), via, channel }] : [],
     )
     if (this.session !== session || !session.open || this.taking) {
       for (const { channel } of opened) channel.close()
       return false
     }
-    const current: PathRef = { key: pathKey(session.via), relay: 'relay' in session.via }
+    const current = this.pathRefOf(session.via)
+    const effectiveFailing = failing || (earlySession === session && session.pingPending)
     let move: PathRef | null = null
     let target: (typeof opened)[number] | null = null
-    const kept: PathRef[] = standby
-      ? [{ key: pathKey(standby.via), relay: 'relay' in standby.via }]
-      : []
-    if (!failing && preferred !== null) {
+    const kept: PathRef[] = standby ? [this.pathRefOf(standby.via)] : []
+    if (!effectiveFailing && preferred !== null) {
       // Direct LAN always wins over relay; when already on direct or on the selected relay,
       // background comparisons never move to another relay node.
       const directOpened = opened.filter((path) => !path.relay)
@@ -1439,9 +1492,9 @@ class HostLink {
       }
     } else {
       const ranked = rankPaths([current, ...kept, ...opened], this.times)
-      // Off a failing path, the best of the others will do.
-      const best = failing ? ranked.find((path) => path !== current) : ranked[0]
-      move = best && shouldMove(current, best, this.times, failing) ? best : null
+      // Off a failing or unresponsive path, the best of the others will do.
+      const best = effectiveFailing ? ranked.find((path) => path !== current) : ranked[0]
+      move = best && shouldMove(current, best, this.times, effectiveFailing) ? best : null
       target = opened.find((path) => path === move) ?? null
     }
     // A move starts a file on its way over again, so one goes only off the relay, which carries
@@ -1500,14 +1553,18 @@ class HostLink {
   }
 
   /**
-   * The host's other ranked regions for a session on the relay at `current`: the best two whose
-   * whole path's round trip, as timed to each leg, is unknown or may be clearly faster. Under a
-   * manual relay preference, stays locked on the chosen relay or probes only that chosen relay.
+   * The host's other ranked regions for a session on the relay at `current`: when the current
+   * relay is healthy, probes candidates whose estimated composite score may beat it; when the
+   * current relay has recent failures, load penalty, jitter, or is suspect/failing, allows healthy
+   * cross-region/overseas candidates to be probed regardless of raw RTT.
    */
   private regionCandidates(host: KnownHost, current: string, failing = false): Candidate[] {
     const preferred = this.preferredRelayUrl(host)
-    const routes = this.client.regionRoutes(host.relay, this.id, (url, leave) =>
-      this.regionDrained(url, leave),
+    const routes = this.client.regionRoutes(
+      host.relay,
+      this.id,
+      (url, leave) => this.regionDrained(url, leave),
+      this.times,
     )
     if (!failing && preferred !== null) {
       if (current === preferred) return []
@@ -1523,12 +1580,31 @@ class HostLink {
         },
       ]
     }
-    const now = this.times.rtt(pathKey({ relay: current }))
+    const currentKey = pathKey({ relay: current })
+    const currentPenalty = this.relayPenalty(current)
+    const currentScore = this.times.score({
+      key: currentKey,
+      relay: true,
+      penaltyMs: currentPenalty,
+    })
+    const currentDegraded =
+      failing ||
+      currentPenalty > 0 ||
+      this.times.recentFailureCount(currentKey) > 0 ||
+      this.times.jitterPenalty(currentKey) > 0 ||
+      this.times.isCoolingDown(currentKey)
     return routes
-      .filter(
-        ({ url, rtt }) =>
-          url !== current && (failing || rtt === null || now === null || rtt <= now * MOVE_RATIO),
-      )
+      .filter(({ url, rtt, penaltyMs }) => {
+        if (url === current) return false
+        if (currentDegraded || rtt === null || currentScore === null) return true
+        const candKey = pathKey({ relay: url })
+        const candScore =
+          effectiveRtt(rtt) +
+          penaltyMs +
+          this.times.jitterPenalty(candKey) +
+          failurePenalty(this.times.recentFailureCount(candKey))
+        return candScore <= currentScore * MOVE_RATIO
+      })
       .slice(0, MAX_REGION_CANDIDATES)
       .map(({ url, route }) => ({
         key: pathKey({ relay: url }),
@@ -1575,8 +1651,15 @@ class HostLink {
 
   /** The route through the host's relay regions, best first, which leaves a draining one. */
   private relayRoute(host: KnownHost): RelayRoute | RelayProblem | null {
-    return this.client.relayRoute(host.relay, this.lastRelay, this.id, (url, leave) =>
-      this.regionDrained(url, leave),
+    return this.client.relayRoute(
+      host.relay,
+      this.lastRelay,
+      this.id,
+      (url, leave) => this.regionDrained(url, leave),
+      {
+        times: this.times,
+        onUnreachable: (url) => this.times.failed(pathKey({ relay: url })),
+      },
     )
   }
 
@@ -2169,7 +2252,17 @@ class HostLink {
     if (taking) this.tookOver()
     const { hosts } = this.client.options
     if (welcomed) hosts.online(this.id)
-    if (reason === null) this.times.failed(pathKey(session.via))
+    if (reason === null) {
+      this.times.failed(pathKey(session.via))
+      if (
+        'relay' in session.via &&
+        !(session.via.own !== undefined
+          ? session.via.own
+          : this.client.ownRelayUrl(session.via.relay))
+      ) {
+        this.client.options.relay?.regions?.failed?.(session.via.relay)
+      }
+    }
     // A host that says why ends the session; one that just went keeps it for a while.
     const kept =
       (welcomed || taking) && reason === null && this.resumeToken !== null && this.resumable
@@ -3657,17 +3750,114 @@ export class HostClient {
   }
 
   /**
+   * Orders relay candidates by draining/cooldown tier and composite stability score while honoring
+   * explicit per-host and global preferences when the preferred endpoint is healthy.
+   */
+  private orderRelayEntries<
+    T extends { url: string; rtt: number | null; penaltyMs: number; own: boolean },
+  >(
+    officialEntries: readonly T[],
+    ownEntry: T | null,
+    hostId: string | undefined,
+    last: string | null,
+    ranked: readonly RankedRegion[],
+    times?: PathTimes,
+  ): T[] {
+    const client = this.options.relay!
+    const enrich = (entry: T, order: number) => {
+      const key = pathKey({ relay: entry.url })
+      const drained = !entry.own && client.regions?.isDrained?.(entry.url) === true
+      const failures = times ? times.recentFailureCount(key) : 0
+      const coolingDown = times ? times.isCoolingDown(key) : false
+      const tier = drained ? 2 : coolingDown ? 1 : 0
+      const failPen = failurePenalty(failures)
+      const score = entry.rtt !== null ? effectiveRtt(entry.rtt) + entry.penaltyMs + failPen : null
+      return {
+        entry,
+        order,
+        tier,
+        score,
+        unknownPenalty: entry.penaltyMs + failPen,
+      }
+    }
+    const compare = (a: ReturnType<typeof enrich>, b: ReturnType<typeof enrich>): number => {
+      if (a.tier !== b.tier) return a.tier - b.tier
+      if (a.score !== null && b.score !== null && a.score !== b.score) return a.score - b.score
+      if (a.score === null && b.score !== null) return 1
+      if (a.score !== null && b.score === null) return -1
+      if (a.unknownPenalty !== b.unknownPenalty) return a.unknownPenalty - b.unknownPenalty
+      if (last && a.tier === 0 && a.score === null && b.score === null) {
+        if (a.entry.url === last && b.entry.url !== last) return -1
+        if (b.entry.url === last && a.entry.url !== last) return 1
+      }
+      return a.order - b.order
+    }
+
+    const sortedOfficial = officialEntries.map((entry, order) => enrich(entry, order)).sort(compare)
+    const pref = this.relayPreference
+    if (pref.kind === 'official') {
+      const targetUrl = this.officialUrlForId(pref.id, ranked, client.main)
+      if (targetUrl) {
+        const index = sortedOfficial.findIndex(
+          (item) => item.entry.url === targetUrl && item.tier === 0,
+        )
+        if (index > 0) {
+          const chosen = sortedOfficial[index]!
+          sortedOfficial.splice(index, 1)
+          sortedOfficial.unshift(chosen)
+        }
+      }
+    }
+
+    const hostRoute = this.hostRelayRoutePreference(hostId)
+    const ownEnriched = ownEntry ? enrich(ownEntry, officialEntries.length) : null
+    if (hostRoute === 'own' && ownEnriched) {
+      if (ownEnriched.tier === 0) {
+        return [ownEnriched.entry, ...sortedOfficial.map((item) => item.entry)]
+      }
+      const healthyOfficial = sortedOfficial
+        .filter((item) => item.tier === 0)
+        .map((item) => item.entry)
+      const restOfficial = sortedOfficial.filter((item) => item.tier > 0).map((item) => item.entry)
+      return [...healthyOfficial, ownEnriched.entry, ...restOfficial]
+    }
+    if (hostRoute === 'official' || (hostRoute === 'auto' && pref.kind === 'official')) {
+      const list = sortedOfficial.map((item) => item.entry)
+      return ownEnriched ? [...list, ownEnriched.entry] : list
+    }
+    if (pref.kind === 'own' && ownEnriched && ownEnriched.entry.url === pref.origin) {
+      if (ownEnriched.tier === 0) {
+        return [ownEnriched.entry, ...sortedOfficial.map((item) => item.entry)]
+      }
+      const healthyOfficial = sortedOfficial
+        .filter((item) => item.tier === 0)
+        .map((item) => item.entry)
+      const restOfficial = sortedOfficial.filter((item) => item.tier > 0).map((item) => item.entry)
+      return [...healthyOfficial, ownEnriched.entry, ...restOfficial]
+    }
+    if (ownEnriched && officialEntries.length > 0) {
+      const combined = [...sortedOfficial, ownEnriched].sort(compare)
+      return combined.map((item) => item.entry)
+    }
+    return ownEnriched ? [ownEnriched.entry] : sortedOfficial.map((item) => item.entry)
+  }
+
+  /**
    * How to reach a host through its relays (official and/or own): honors per-host `relayRoute`
-   * and global `relayPreference`, ranks official regions and own relay by total RTT in automatic
-   * mode, tries own relays strictly with `token: null`, and returns `signed_out` when only
-   * official relays exist while signed out.
+   * and global `relayPreference`, ranks official regions and own relay by composite stability
+   * score and failure cooldown, tries own relays strictly with `token: null`, and returns
+   * `signed_out` when only official relays exist while signed out.
    */
   relayRoute(
     relay: HostRelay | undefined,
     last: string | null,
     hostId?: string,
     drained?: RegionDrained,
-    options?: { includeFastRegions?: boolean },
+    options?: {
+      includeFastRegions?: boolean
+      times?: PathTimes
+      onUnreachable?: (url: string) => void
+    },
   ): RelayRoute | RelayProblem | null {
     const client = this.options.relay
     if (!relay || !client) return null
@@ -3675,20 +3865,28 @@ export class HostClient {
     const token = client.token()
     const hasOfficial = relay.urls.some((url) => this.trustedFor(url, client))
     const ranked = token && hasOfficial && hostId ? (this.relayRegions(hostId) ?? []) : []
-    const officialEndpoints: { endpoint: RelayEndpoint; rtt: number | null }[] = []
+    const officialEndpoints: {
+      url: string
+      endpoint: RelayEndpoint
+      rtt: number | null
+      penaltyMs: number
+      own: boolean
+    }[] = []
     if (token && hasOfficial) {
       // The account's token goes only to the project's relays, whatever a code or a host names.
       const named = [...new Set([...relay.urls, client.main])].filter((url) =>
         this.trustedFor(url, client),
       )
       const urls = client.regions ? client.regions.allowed(named) : named
-      if (last && urls.includes(last)) urls.sort((a, b) => (a === last ? -1 : b === last ? 1 : 0))
       for (const region of ranked) {
         officialEndpoints.push({
+          url: region.url,
           endpoint: region.pin
             ? { url: region.url, pin: region.pin, token }
             : { url: region.url, token },
           rtt: region.rtt,
+          penaltyMs: region.penaltyMs ?? client.regions?.regionPenalty?.(region.url) ?? 0,
+          own: false,
         })
       }
       if (ranked.length === 0 && options?.includeFastRegions) {
@@ -3696,114 +3894,107 @@ export class HostClient {
         // during QR/link pairing so regions near the user join without stalling on main.
         const fast = (client.regions?.activeRegions?.() ?? []).slice(0, PAIRING_FAST_REGIONS)
         for (const region of fast) {
-          if (officialEndpoints.some((entry) => entry.endpoint.url === region.url)) continue
+          if (officialEndpoints.some((entry) => entry.url === region.url)) continue
           officialEndpoints.push({
+            url: region.url,
             endpoint: region.pin
               ? { url: region.url, pin: region.pin, token }
               : { url: region.url, token },
             rtt: region.rtt,
+            penaltyMs: region.penaltyMs ?? client.regions?.regionPenalty?.(region.url) ?? 0,
+            own: false,
           })
         }
       } else if (ranked.length === 0 && hostId) {
         const healed = this.healedRelays.get(hostId)
         if (healed && healed.length > 0) {
           for (const endpoint of this.discoveryRelayEndpoints(healed, token)) {
-            if (officialEndpoints.some((entry) => entry.endpoint.url === endpoint.url)) continue
-            officialEndpoints.push({ endpoint, rtt: null })
+            if (officialEndpoints.some((entry) => entry.url === endpoint.url)) continue
+            officialEndpoints.push({
+              url: endpoint.url,
+              endpoint,
+              rtt: null,
+              penaltyMs: client.regions?.regionPenalty?.(endpoint.url) ?? 0,
+              own: false,
+            })
           }
         }
       }
       for (const url of urls) {
-        if (officialEndpoints.some((entry) => entry.endpoint.url === url)) continue
-        officialEndpoints.push({ endpoint: { url, token }, rtt: null })
+        if (officialEndpoints.some((entry) => entry.url === url)) continue
+        officialEndpoints.push({
+          url,
+          endpoint: { url, token },
+          rtt: null,
+          penaltyMs: client.regions?.regionPenalty?.(url) ?? 0,
+          own: false,
+        })
       }
     }
     // Own relays NEVER receive Kettu account or relay tokens.
-    const ownEndpoint: RelayEndpoint | null = own
-      ? { url: own.url, ...(own.pin ? { pin: own.pin } : {}), token: null }
+    const ownEntry = own
+      ? {
+          url: own.url,
+          endpoint: { url: own.url, ...(own.pin ? { pin: own.pin } : {}), token: null },
+          rtt: this.ownRelayTotalRtt(hostId, own.url),
+          penaltyMs: 0,
+          own: true,
+        }
       : null
-    if (!ownEndpoint && officialEndpoints.length === 0) {
+    if (!ownEntry && officialEndpoints.length === 0) {
       return !token && hasOfficial ? 'signed_out' : null
     }
-
-    const hostRoute = this.hostRelayRoutePreference(hostId)
-    const pref = this.relayPreference
-    const officialList = officialEndpoints.map((entry) => entry.endpoint)
-    let endpoints: RelayEndpoint[]
-    if (hostRoute === 'own' && ownEndpoint) {
-      endpoints = [ownEndpoint, ...officialList]
-    } else if (hostRoute === 'official' || (hostRoute === 'auto' && pref.kind === 'official')) {
-      const targetUrl =
-        pref.kind === 'official' ? this.officialUrlForId(pref.id, ranked, client.main) : null
-      const orderedOfficial = [...officialList]
-      if (targetUrl) {
-        const index = orderedOfficial.findIndex((entry) => entry.url === targetUrl)
-        if (index > 0) {
-          const chosen = orderedOfficial[index]!
-          orderedOfficial.splice(index, 1)
-          orderedOfficial.unshift(chosen)
-        }
-      }
-      endpoints = ownEndpoint ? [...orderedOfficial, ownEndpoint] : orderedOfficial
-    } else if (pref.kind === 'own' && ownEndpoint && ownEndpoint.url === pref.origin) {
-      endpoints = [ownEndpoint, ...officialList]
-    } else if (ownEndpoint && officialEndpoints.length > 0) {
-      const ownTotalRtt = this.ownRelayTotalRtt(hostId, ownEndpoint.url)
-      const hasAnyRtt =
-        ownTotalRtt !== null || officialEndpoints.some((entry) => entry.rtt !== null)
-      if (hasAnyRtt) {
-        const combined = [
-          ...officialEndpoints.map((entry, order) => ({
-            endpoint: entry.endpoint,
-            rtt: entry.rtt,
-            order,
-          })),
-          { endpoint: ownEndpoint, rtt: ownTotalRtt, order: officialEndpoints.length },
-        ]
-        combined.sort((a, b) => {
-          if (a.rtt !== null && b.rtt !== null && a.rtt !== b.rtt) return a.rtt - b.rtt
-          if (a.rtt === null && b.rtt !== null) return 1
-          if (a.rtt !== null && b.rtt === null) return -1
-          return a.order - b.order
-        })
-        endpoints = combined.map((entry) => entry.endpoint)
-      } else {
-        endpoints =
-          last === ownEndpoint.url ? [ownEndpoint, ...officialList] : [...officialList, ownEndpoint]
-      }
-    } else {
-      endpoints = ownEndpoint ? [ownEndpoint] : officialList
-    }
-    return this.relayVia(relay.id, token, endpoints, drained)
+    const ordered = this.orderRelayEntries(
+      officialEndpoints,
+      ownEntry,
+      hostId,
+      last,
+      ranked,
+      options?.times,
+    )
+    return this.relayVia(
+      relay.id,
+      token,
+      ordered.map((entry) => entry.endpoint),
+      drained,
+      options?.onUnreachable,
+    )
   }
 
   /**
    * A route through each of a host's ranked official regions plus its own relay (when configured),
-   * ordered by per-host `relayRoute`, global `relayPreference`, and end-to-end RTT, for background
-   * path comparison.
+   * ordered by per-host `relayRoute`, global `relayPreference`, failure cooldown, and composite
+   * stability score, for background path comparison.
    */
   regionRoutes(
     relay: HostRelay | undefined,
     hostId: string,
     drained?: RegionDrained,
-  ): { url: string; rtt: number | null; route: RelayRoute }[] {
+    times?: PathTimes,
+  ): { url: string; rtt: number | null; penaltyMs: number; route: RelayRoute }[] {
     const client = this.options.relay
     if (!relay || !client) return []
     const token = client.token()
     const hasOfficial = relay.urls.some((url) => this.trustedFor(url, client))
     const ranked = token && hasOfficial ? (this.relayRegions(hostId) ?? []) : []
-    const officialEntries: { url: string; rtt: number | null; route: RelayRoute }[] = ranked.map(
-      (region) => ({
-        url: region.url,
-        rtt: region.rtt,
-        route: this.relayVia(
-          relay.id,
-          token,
-          [region.pin ? { url: region.url, pin: region.pin, token } : { url: region.url, token }],
-          drained,
-        ),
-      }),
-    )
+    const officialEntries: {
+      url: string
+      rtt: number | null
+      penaltyMs: number
+      own: boolean
+      route: RelayRoute
+    }[] = ranked.map((region) => ({
+      url: region.url,
+      rtt: region.rtt,
+      penaltyMs: region.penaltyMs ?? client.regions?.regionPenalty?.(region.url) ?? 0,
+      own: false,
+      route: this.relayVia(
+        relay.id,
+        token,
+        [region.pin ? { url: region.url, pin: region.pin, token } : { url: region.url, token }],
+        drained,
+      ),
+    }))
     if (token && hasOfficial) {
       const named = [...new Set([...relay.urls, client.main])].filter((url) =>
         this.trustedFor(url, client),
@@ -3814,16 +4005,20 @@ export class HostClient {
         officialEntries.push({
           url,
           rtt: null,
+          penaltyMs: client.regions?.regionPenalty?.(url) ?? 0,
+          own: false,
           route: this.relayVia(relay.id, token, [{ url, token }], drained),
         })
       }
     }
     const own = this.ownRelayFor(relay, hostId, client.main)
-    const ownEntry: { url: string; rtt: number | null; route: RelayRoute } | null =
+    const ownEntry =
       own && !officialEntries.some((entry) => entry.url === own.url)
         ? {
             url: own.url,
             rtt: this.ownRelayTotalRtt(hostId, own.url),
+            penaltyMs: 0,
+            own: true,
             route: this.relayVia(
               relay.id,
               null,
@@ -3833,42 +4028,9 @@ export class HostClient {
           }
         : null
 
-    const hostRoute = this.hostRelayRoutePreference(hostId)
-    const pref = this.relayPreference
-    if (hostRoute === 'own' && ownEntry) {
-      return [ownEntry, ...officialEntries]
-    }
-    if (hostRoute === 'official' || (hostRoute === 'auto' && pref.kind === 'official')) {
-      const targetUrl =
-        pref.kind === 'official' ? this.officialUrlForId(pref.id, ranked, client.main) : null
-      const orderedOfficial = [...officialEntries]
-      if (targetUrl) {
-        const index = orderedOfficial.findIndex((entry) => entry.url === targetUrl)
-        if (index > 0) {
-          const chosen = orderedOfficial[index]!
-          orderedOfficial.splice(index, 1)
-          orderedOfficial.unshift(chosen)
-        }
-      }
-      return ownEntry ? [...orderedOfficial, ownEntry] : orderedOfficial
-    }
-    if (pref.kind === 'own' && ownEntry && ownEntry.url === pref.origin) {
-      return [ownEntry, ...officialEntries]
-    }
-    if (!ownEntry) return officialEntries
-    const combined = [
-      ...officialEntries.map((entry, order) => ({ entry, order })),
-      { entry: ownEntry, order: officialEntries.length },
-    ]
-    combined.sort((a, b) => {
-      const x = a.entry.rtt
-      const y = b.entry.rtt
-      if (x !== null && y !== null && x !== y) return x - y
-      if (x === null && y !== null) return 1
-      if (x !== null && y === null) return -1
-      return a.order - b.order
-    })
-    return combined.map(({ entry }) => entry)
+    return this.orderRelayEntries(officialEntries, ownEntry, hostId, null, ranked, times).map(
+      ({ url, rtt, penaltyMs, route }) => ({ url, rtt, penaltyMs, route }),
+    )
   }
 
   /** Client-side relay selection snapshot for Settings › Hosts. */
@@ -3982,6 +4144,7 @@ export class HostClient {
     token: string | null,
     relays: RelayEndpoint[],
     drained: RegionDrained = (_url, leave) => leave(),
+    onUnreachable?: (url: string) => void,
     role?: 'data',
   ): RelayRoute {
     const client = this.options.relay!
@@ -4004,6 +4167,7 @@ export class HostClient {
         timeoutMs: this.timeoutMs,
         signal,
         attempted: (url, outcome) => {
+          if (outcome === 'unreachable') onUnreachable?.(url)
           if (!isOwnUrl(url)) regions?.dialed(url, outcome)
         },
         drained: (url) => {
@@ -4257,6 +4421,7 @@ export class HostClient {
         IMAGE_REFS_FEATURE,
         TOOL_DIGESTS_FEATURE,
         TOOL_OUTPUT_APPEND_FEATURE,
+        STRUCTURED_DIFF_FEATURE,
         RESPONSE_STREAM_FEATURE,
         ...(this.options.relay?.regions ? [REGIONS_CHANNEL_FEATURE] : []),
       ],
@@ -4949,7 +5114,7 @@ export class HostClient {
       endpoints = officialList
     }
 
-    return this.relayVia(relay.id, token, endpoints, drained, 'data')
+    return this.relayVia(relay.id, token, endpoints, drained, undefined, 'data')
   }
 
   /** 判断官方中继 origin 是否属于 `bulk: true` 大流量节点。 */

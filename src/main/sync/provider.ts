@@ -25,15 +25,16 @@ import type { KettuBuiltinGroup } from '@shared/kettu-builtin'
 import type { MarketServer, MarketSkill, McpRun, McpSpec, McpValue } from '@shared/marketplace'
 import type { McpProjects } from '@shared/mcp-insight'
 import type { InstalledKettuPlugin, PluginSettingValue } from '@shared/plugins'
-import type {
-  ModelPrice,
-  ModelProvider,
-  ProviderAuthKind,
-  ProviderBudget,
-  ProviderEndpoints,
-  ProviderKind,
-  ProviderModel,
-  ProviderProtocol,
+import {
+  PROVIDER_PROTOCOLS,
+  type ModelPrice,
+  type ModelProvider,
+  type ProviderAuthKind,
+  type ProviderBudget,
+  type ProviderEndpoints,
+  type ProviderKind,
+  type ProviderModel,
+  type ProviderProtocol,
 } from '@shared/providers'
 import type { PermissionScope, Routine, RoutineOption, TimeLimitMinutes } from '@shared/routines'
 import type { SettingsFile } from '@shared/settings'
@@ -75,6 +76,9 @@ export const PORTABLE_SETTINGS_KEYS = [
   'general.sessionTitles',
   'general.promptSuggestions',
   'general.continueAfterLimit',
+  'general.autoSwitchAccountOnLimit',
+  'general.autoArchiveFinishedSessions',
+  'general.autoArchiveFinishedBotWork',
   'general.documentProjectFiles',
   'general.lightModel',
   'general.localizeUpstreamTitles',
@@ -94,15 +98,19 @@ export const PORTABLE_SETTINGS_KEYS = [
   'appearance.zoom',
   'appearance.alwaysOnTop',
   'appearance.sidebarHover',
+  'appearance.sidebarAutoFollow',
   'appearance.closeSidePanelWithLastTab',
   'appearance.sidebarOrder',
   'appearance.sidebarHidden',
   'appearance.trayWidgets',
   'appearance.fonts',
-  'appearance.effortControl',
   'thread.outlineSummaries',
+  'thread.promptCacheExpiryNotice',
   'thread.promptCacheDropNotice',
   'thread.guidedQuestions',
+  'thread.autoHideFloatingBoard',
+  'thread.restorePromptOnCancel',
+  'thread.restoreAttachmentsOnCancel',
   'thread.autoExpandTools',
   'thread.autoExpandDepth',
   'thread.thoughtExpand',
@@ -126,6 +134,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'terminal.fontFamily',
   'terminal.ctrlCopyPaste',
   'git.backgroundFetch',
+  'git.newSessionWorkspace',
   'git.autoFixMaxFailures',
   'browser.defaultEngine',
   'browser.isolateTabs',
@@ -142,6 +151,7 @@ export const PORTABLE_SETTINGS_KEYS = [
   'usage.sidebar',
   'usage.limits',
   'usage.tokenUnit',
+  'usage.indicators',
   'updates.automatic',
   'updates.source',
 ] as const
@@ -492,6 +502,7 @@ export const CLIENT_PREFS_KEYS = [
   'appearance.zoom',
   'appearance.reduceMotion',
   'usage.tokenUnit',
+  'usage.indicators',
 ] as const
 
 export type PortableMemoryItem = HostSyncMemoryEntry
@@ -1197,7 +1208,7 @@ export function sanitizeSshBookmark(server: ManagedSshServer): PortableSshBookma
 /** 导出模型服务商结构（仅在用户显式开启可选开关时调用；仅保留端点/模型/价格，绝不携带 API Key）。 */
 export function sanitizeModelProviderStructure(provider: ModelProvider): PortableModelProviderItem {
   const endpoints: ProviderEndpoints = {}
-  for (const protocol of ['anthropic', 'chat', 'responses'] as const) {
+  for (const protocol of PROVIDER_PROTOCOLS) {
     const raw = provider.endpoints[protocol]
     if (typeof raw === 'string' && raw.trim()) {
       endpoints[protocol] = sanitizeUrlSecrets(raw).url

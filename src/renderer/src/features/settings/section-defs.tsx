@@ -22,18 +22,18 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
+import { isHarnessInstalled } from '@shared/harness-install-state'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
-import { programHere } from '@renderer/features/agents/harness-problem'
 import { basename, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { useHostContext, useHostHas } from '@renderer/lib/host-features'
 import { useHostPlatform } from '@renderer/lib/host-platform'
-import { USER_FONT_ROLES } from '@shared/settings'
+import { DEFAULT_SETTINGS, USER_FONT_ROLES } from '@shared/settings'
 import { formatShortcut, isMac, isWeb, isWindows, platform } from '@renderer/lib/platform'
 import { useAppInfo } from '@renderer/lib/use-app-info'
 import { useEntry, useFeature } from '@renderer/lib/features'
-import { agentName, awaitsPackage, harnessStatuses, usableAgents } from '@renderer/stores/agents'
+import { agentName, harnessStatuses, usableAgents } from '@renderer/stores/agents'
 import {
   BrowserDefaultEngine,
   BrowserExternalConnectionRow,
@@ -128,6 +128,7 @@ import {
   AlwaysOnTop,
   AutoExpandToolsChoice,
   AutoFixMaxFailures,
+  AutoHideFloatingBoard,
   BackgroundFetch,
   BoardPlacement,
   ClearBrowsingData,
@@ -139,7 +140,6 @@ import {
   ConfirmLinks,
   ConversationWidth,
   DefaultAgent,
-  EffortControl,
   FontSize,
   IdleAgentTerminals,
   GeneralSwitch,
@@ -157,17 +157,22 @@ import {
   NotificationSwitch,
   OpenAtLogin,
   OpenLinksIn,
+  PromptCacheExpiryNotice,
   ReduceMotion,
   RememberedSitesList,
+  RestoreAttachmentsOnCancel,
+  RestorePromptOnCancel,
   RunningSend,
   SendKey,
   ShellPicker,
+  SidebarAutoFollow,
   SidebarHover,
   SidebarQuickAllow,
   TerminalCtrlCopyPaste,
   WebNotificationsNote,
   TextSize,
   ThoughtExpandChoice,
+  NewSessionWorkspaceChoice,
   WorktreeLocation,
   WorktreePorts,
   Zoom,
@@ -185,6 +190,7 @@ import {
   SidebarEnd,
   SyncLogs,
   TokenUnitChoice,
+  UsageIndicatorsChoice,
 } from './usage-section'
 
 // The sections of the Settings page as data, so search and the match counts read the same rows
@@ -399,6 +405,11 @@ export function useGeneralSection(): SectionDef {
 export function useConversationSection(): SectionDef {
   const { t } = useTranslation('settings')
   const board = group('board', t('conversation.groups.board'))
+  const composer = group('composer', t('conversation.groups.composer'))
+  const boardPlacement = useViewStore((s) => s.boardPlacement)
+  const restorePromptOnCancel = useHostScope().useSettingsStore(
+    (s) => s.settings.thread.restorePromptOnCancel ?? DEFAULT_SETTINGS.thread.restorePromptOnCancel,
+  )
   return {
     id: 'conversation',
     title: t('sections.conversation'),
@@ -412,6 +423,21 @@ export function useConversationSection(): SectionDef {
         render: () => <BoardPlacement />,
       },
       {
+        id: 'auto-hide-floating-board',
+        setting: 'conversation.auto-hide-floating-board',
+        description:
+          boardPlacement === 'floating'
+            ? undefined
+            : t('conversation.autoHideFloatingBoard.descriptionDisabled'),
+        group: board,
+        render: () => (
+          <AutoHideFloatingBoard
+            label={t('conversation.autoHideFloatingBoard.name')}
+            disabled={boardPlacement !== 'floating'}
+          />
+        ),
+      },
+      {
         id: 'new-session-board',
         setting: 'conversation.new-session-board',
         group: board,
@@ -422,6 +448,69 @@ export function useConversationSection(): SectionDef {
         setting: 'conversation.guided-questions',
         group: group('question', t('conversation.groups.question')),
         render: () => <GuidedQuestions label={t('conversation.guidedQuestions.name')} />,
+      },
+      {
+        id: 'restore-prompt-on-cancel',
+        setting: 'conversation.restore-prompt-on-cancel',
+        group: composer,
+        render: () => (
+          <RestorePromptOnCancel label={t('conversation.restorePromptOnCancel.name')} />
+        ),
+      },
+      {
+        id: 'restore-attachments-on-cancel',
+        setting: 'conversation.restore-attachments-on-cancel',
+        description: restorePromptOnCancel
+          ? undefined
+          : t('conversation.restoreAttachmentsOnCancel.descriptionDisabled'),
+        group: composer,
+        render: () => (
+          <RestoreAttachmentsOnCancel
+            label={t('conversation.restoreAttachmentsOnCancel.name')}
+            disabled={!restorePromptOnCancel}
+          />
+        ),
+      },
+      {
+        id: 'prompt-cache-expiry-notice',
+        setting: 'conversation.prompt-cache-expiry-notice',
+        group: composer,
+        render: () => (
+          <PromptCacheExpiryNotice label={t('conversation.promptCacheExpiryNotice.name')} />
+        ),
+      },
+      {
+        id: 'auto-switch-account-on-limit',
+        setting: 'conversation.auto-switch-account-on-limit',
+        group: group('limits', t('conversation.groups.limits')),
+        render: () => (
+          <GeneralSwitch
+            field="autoSwitchAccountOnLimit"
+            label={t('conversation.autoSwitchAccountOnLimit.name')}
+          />
+        ),
+      },
+      {
+        id: 'auto-archive-finished-bot-work',
+        setting: 'conversation.auto-archive-finished-bot-work',
+        group: group('archive', t('conversation.groups.archive')),
+        render: () => (
+          <GeneralSwitch
+            field="autoArchiveFinishedBotWork"
+            label={t('conversation.autoArchiveFinishedBotWork.name')}
+          />
+        ),
+      },
+      {
+        id: 'auto-archive-finished-sessions',
+        setting: 'conversation.auto-archive-finished-sessions',
+        group: group('archive', t('conversation.groups.archive')),
+        render: () => (
+          <GeneralSwitch
+            field="autoArchiveFinishedSessions"
+            label={t('conversation.autoArchiveFinishedSessions.name')}
+          />
+        ),
       },
     ],
   }
@@ -572,6 +661,12 @@ export function useAppearanceSection(): SectionDef {
         render: () => <SidebarQuickAllow label={t('appearance.sidebarQuickAllow.name')} />,
       },
       {
+        id: 'sidebar-auto-follow',
+        setting: 'appearance.sidebar-auto-follow',
+        group: sidebar,
+        render: () => <SidebarAutoFollow label={t('appearance.sidebarAutoFollow.name')} />,
+      },
+      {
         id: 'close-side-panel-with-last-tab',
         setting: 'appearance.close-side-panel-with-last-tab',
         group: sidebar,
@@ -586,12 +681,6 @@ export function useAppearanceSection(): SectionDef {
         group: sidebar,
         render: () => null,
       })),
-      {
-        id: 'effort-control',
-        setting: 'appearance.effort-control',
-        group: group('model-menu', t('appearance.groups.modelMenu')),
-        render: () => <EffortControl />,
-      },
       {
         id: 'reduce-motion',
         setting: 'appearance.reduce-motion',
@@ -849,13 +938,14 @@ export function useAccountSection(): SectionDef {
 export function useUsageSection(): SectionDef {
   const { t } = useTranslation('usage')
   const onHost = useHostContext()
-  const { hostId, useSettingsStore, useUsageStore } = useHostScope()
+  const { hostId, useAgentsStore, useSettingsStore, useUsageStore } = useHostScope()
   const fromComputer = useSettingsStore((s) => s.settings.usage.fromComputer)
   // Strings only: the status is a new object at every step of a scan.
   const logIds = useUsageStore(useShallow((s) => (s.status?.logs ?? []).map((log) => log.agentId)))
   const logPlaces = useUsageStore(
     useShallow((s) => (s.status?.logs ?? []).map((log) => log.locations.join(' '))),
   )
+  const logLiveNames = useAgentsStore(useShallow((s) => logIds.map((id) => s.byId[id]?.name ?? '')))
   const sources = group('sources', t('settings.groups.sources'))
   const rows: RowDef[] = [
     {
@@ -875,7 +965,10 @@ export function useUsageSection(): SectionDef {
       ...logIds.map((agentId, i): RowDef => ({
         id: `logs-${agentId}`,
         setting: 'usage.logs',
-        item: { name: agentName(agentId, hostId), description: logPlaces[i] ?? '' },
+        item: {
+          name: logLiveNames[i] || agentName(agentId, hostId),
+          description: logPlaces[i] ?? '',
+        },
         group: logGroup,
         layout: 'custom',
         render: () => <LogRow agentId={agentId} />,
@@ -889,6 +982,12 @@ export function useUsageSection(): SectionDef {
       setting: 'usage.sidebar',
       group: display,
       render: () => <SidebarEnd />,
+    },
+    {
+      id: 'indicators',
+      setting: 'usage.indicators',
+      group: display,
+      render: () => <UsageIndicatorsChoice />,
     },
     {
       id: 'token-unit',
@@ -1090,7 +1189,7 @@ export function useHarnessesSection(): SectionDef {
   const environment = useAgentsStore((s) => s.environment)
   // Installed: its program is on the machine, too old or waiting for Node.js included, with any
   // package Kettu adds for it.
-  const installed = harnesses.filter((h) => programHere(h) && !awaitsPackage(h) && !h.uninstalled)
+  const installed = harnesses.filter(isHarnessInstalled)
   const missing = harnesses.filter((h) => !installed.includes(h))
   const groups = {
     installed: {
@@ -1190,6 +1289,7 @@ export function useTerminalSection(): SectionDef {
 export function useGitSection(): SectionDef {
   const { t } = useTranslation('settings')
   const tools = group('tools', t('git.groups.tools'))
+  const worktrees = group('worktrees', t('git.groups.worktrees'))
   return {
     id: 'git',
     title: t('sections.git'),
@@ -1215,9 +1315,15 @@ export function useGitSection(): SectionDef {
         render: () => <BackgroundFetch />,
       },
       {
+        id: 'new-session-workspace',
+        setting: 'git.new-session-workspace',
+        group: worktrees,
+        render: () => <NewSessionWorkspaceChoice />,
+      },
+      {
         id: 'worktree-root',
         setting: 'git.worktree-root',
-        group: group('worktrees', t('git.groups.worktrees')),
+        group: worktrees,
         render: () => <WorktreeLocation />,
       },
       {
@@ -1545,10 +1651,6 @@ export function useRecycleBinSection(): SectionDef {
   }
 }
 
-/**
- * Settings > Hosts in the web client, which reaches only the host that served its page: that host,
- * this browser's name on it, and forgetting it here.
- */
 export { useRemoteSection } from './remote-section-def'
 
 /** Each published artifact's title, read while there are published pages to name. */
@@ -1568,7 +1670,7 @@ function usePublishedTitles(some: boolean): ReadonlyMap<string, string> {
 
 export function useSharingSection(): SectionDef {
   const { t } = useTranslation('settings')
-  const active = useViewStore((s) => s.settings.open && s.settings.section === 'sharing')
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'artifacts')
   const { hostId, sharing } = useHostScope()
   const { useSharingStore } = sharing
   const account = useSharingStore((s) => s.status?.cloudflare ?? null)

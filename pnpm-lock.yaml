@@ -20,6 +20,9 @@ patchedDependencies:
   '@xterm/addon-webgl@0.19.0':
     hash: 6fea0f7d0df3faeff6baa557d4d369dbe7a45cce70629e4bbefe986e2617d1e2
     path: patches/@xterm__addon-webgl@0.19.0.patch
+  app-builder-lib@26.18.0:
+    hash: 44381aff4bfa7e04051e5fd2ccd78c2a30ce265378dff16a22da841b510bfd0d
+    path: patches/app-builder-lib@26.18.0.patch
   pdfjs-dist@6.5.438:
     hash: 1d56cfe7b75eafe26334d16367c8953e078180feeaa523eaf5f6b137e1b56093
     path: patches/pdfjs-dist@6.5.438.patch
@@ -107,6 +110,9 @@ importers:
       '@lezer/markdown':
         specifier: 1.8.1
         version: 1.8.1
+      '@lobehub/icons-static-svg':
+        specifier: ^1.107.0
+        version: 1.107.0
       '@modelcontextprotocol/sdk':
         specifier: 1.32.1
         version: 1.32.1(zod@4.6.7)
@@ -1003,6 +1009,9 @@ packages:
 
   '@lezer/yaml@1.0.4':
     resolution: {integrity: sha512-2lrrHqxalACEbxIbsjhqGpSW8kWpUKuY6RHgnSAFZa6qK62wvnPxA8hGOwOoDbwHcOFs5M4o27mjGu+P7TvBmw==}
+
+  '@lobehub/icons-static-svg@1.107.0':
+    resolution: {integrity: sha512-eCcev8PGmtOMm67S/bzLHM/XH9XOMbdv5PW8h2gfpT7O81DbD+dz+91+I5P9YPS1HdLXViXFsHZH/jUBBvJNcA==}
 
   '@malept/cross-spawn-promise@2.0.0':
     resolution: {integrity: sha512-1DpKU0Z5ThltBwjNySMC14g0CkbyhCaz9FkhxqNsZI6uAPJXFS8cMXlBKo26FJ8ZuW6S9GCMcR9IO5k2X5/9Fg==}
@@ -6429,7 +6438,7 @@ packages:
     engines: {node: '>=20'}
 
   xlsx@https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz:
-    resolution: {integrity: sha512-oLDq3jw7AcLqKWH2AhCpVTZl8mf6X2YReP+Neh0SJUzV/BdZYjth94tG5toiMB1PPrYtxOCfaoUCkvtuH+3AJA==, tarball: https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz}
+    resolution: {tarball: https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz}
     version: 0.20.3
     engines: {node: '>=0.8'}
     hasBin: true
@@ -7480,6 +7489,8 @@ snapshots:
       '@lezer/common': 1.5.4
       '@lezer/highlight': 1.2.5
       '@lezer/lr': 1.4.11
+
+  '@lobehub/icons-static-svg@1.107.0': {}
 
   '@malept/cross-spawn-promise@2.0.0':
     dependencies:
@@ -9205,7 +9216,7 @@ snapshots:
     dependencies:
       color-convert: 2.0.1
 
-  app-builder-lib@26.18.0(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0):
+  app-builder-lib@26.18.0(patch_hash=44381aff4bfa7e04051e5fd2ccd78c2a30ce265378dff16a22da841b510bfd0d)(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0):
     dependencies:
       '@electron/asar': 3.4.1
       '@electron/fuses': 1.8.0
@@ -10052,7 +10063,7 @@ snapshots:
 
   dmg-builder@26.18.0(electron-builder-squirrel-windows@26.18.0):
     dependencies:
-      app-builder-lib: 26.18.0(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0)
+      app-builder-lib: 26.18.0(patch_hash=44381aff4bfa7e04051e5fd2ccd78c2a30ce265378dff16a22da841b510bfd0d)(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0)
       builder-util: 26.16.0
       fs-extra: 10.1.0
       js-yaml: 4.3.2
@@ -10108,7 +10119,7 @@ snapshots:
 
   electron-builder-squirrel-windows@26.18.0(dmg-builder@26.18.0):
     dependencies:
-      app-builder-lib: 26.18.0(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0)
+      app-builder-lib: 26.18.0(patch_hash=44381aff4bfa7e04051e5fd2ccd78c2a30ce265378dff16a22da841b510bfd0d)(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0)
       builder-util: 26.16.0
       electron-winstaller: 5.4.0
     transitivePeerDependencies:
@@ -10117,7 +10128,7 @@ snapshots:
 
   electron-builder@26.18.0(electron-builder-squirrel-windows@26.18.0):
     dependencies:
-      app-builder-lib: 26.18.0(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0)
+      app-builder-lib: 26.18.0(patch_hash=44381aff4bfa7e04051e5fd2ccd78c2a30ce265378dff16a22da841b510bfd0d)(dmg-builder@26.18.0)(electron-builder-squirrel-windows@26.18.0)
       builder-util: 26.16.0
       builder-util-runtime: 9.7.0
       chalk: 4.1.2

@@ -78,6 +78,7 @@
     "tool_calls": "Tool calls",
     "tokens": "Tokens",
     "usage": "Usage",
+    "unlimited": "Unlimited",
     "scoped": "{{window}} · {{scope}}"
   },
   "planWindowInText": {
@@ -89,7 +90,16 @@
     "minutes": "{{count}}-minute",
     "hours": "{{count}}-hour",
     "days": "{{count}}-day",
+    "budget": "monthly budget",
+    "usage": "usage",
+    "unlimited": "unlimited",
     "scoped": "{{scope}} {{window}}"
+  },
+  "planPool": {
+    "windowUsedUp": "{{pool}} {{window}} used up",
+    "usedUp": "{{pool}} used up",
+    "manyUsedUp": "{{pools}} used up",
+    "separator": ", "
   },
   "planView": {
     "label": "Plan limit display",
@@ -121,5 +131,22 @@
     "copied": "Copied",
     "report": "Report a problem",
     "details": "Error details"
+  },
+  "toc": {
+    "title": "Table of contents",
+    "short": "Contents",
+    "show": "Show table of contents",
+    "hide": "Hide table of contents",
+    "count_one": "{{count}} heading",
+    "count_other": "{{count}} headings",
+    "search": "Find a heading",
+    "find": "Find a heading…",
+    "noMatch": "No headings match “{{query}}”",
+    "showAll": "Show all",
+    "expandSection": "Expand section",
+    "collapseSection": "Collapse section",
+    "popMove": "move",
+    "popGo": "jump",
+    "closesOnPick": "closes on pick"
   }
 }

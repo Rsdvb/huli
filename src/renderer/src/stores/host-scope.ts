@@ -6,11 +6,12 @@
 import { createContext, useContext } from 'react'
 import { create, type StoreApi, type UseBoundStore } from 'zustand'
 import { useShallow } from 'zustand/react/shallow'
-import type { HostEvent } from '@shared/agent-host'
+import type { AgentStatus, HostEvent } from '@shared/agent-host'
 import type { ComputerUseStatus } from '@shared/computer-use'
 import type { GitTools } from '@shared/git'
 import type { AppInfo, KettuApi } from '@shared/ipc'
 import type { Platform } from '@shared/platform'
+import { normalizeDeviceName } from '@shared/remote/device'
 import {
   hostSettingsPart,
   isHostAdminEvent,
@@ -31,16 +32,18 @@ import { parseDiscoveryEvent } from '@shared/remote/discovery'
 import {
   applyListEdit,
   DEFAULT_SETTINGS,
+  normalizeNewSessionWorkspace,
+  type NewSessionWorkspace,
   type SettingsFile,
   type SettingsPatch,
 } from '@shared/settings'
-import type { AgentId, HarnessId } from '@shared/thread'
+import { sortAgentIds, type AgentId, type HarnessId } from '@shared/thread'
 import type { UsageStatus } from '@shared/usage'
 import { copyPath } from '@renderer/lib/copy-path'
 import { errorMessage, host, hostAt, type HostRequest } from '@renderer/lib/host'
 import { folderOf, homeStart } from '@renderer/web/host-path'
 import { askHostPath, type HostPathPurpose } from '@renderer/web/host-path-request'
-import { createAgentsStore, useAgentsStore, type AgentsStoreHook } from './agents'
+import { createAgentsStore, setHostAgents, useAgentsStore, type AgentsStoreHook } from './agents'
 import { useDebugStore } from './debug'
 import { useLocalDiagnosticsStore, type DiagnosticsStore } from './diagnostics'
 import { hostGitOf, loadGitTools, receiveGitTools, useGitStore } from './git'
@@ -60,6 +63,7 @@ import { useSettingsStore, type SettingsStore } from './settings'
 import { createSharing, localSharing, type Sharing } from './sharing'
 import { receiveSshForwards, receiveSshLeases, receiveSshVault } from './ssh-vault'
 import { receiveProvidersChanged } from './providers'
+import { notifyProjectConfigConsentsChanged } from './project-config-events'
 import { useUsageStore } from './usage'
 import { useWebHostStore } from './web-host'
 
@@ -92,6 +96,8 @@ export interface ScopeApi {
     clearVerbose(): Promise<void>
     restartNormally(): Promise<void>
   }
+  /** Lossless local storage scanning and safe cleanup on this host. */
+  storage: KettuApi['storage']
   /** Sets or clears a variable an agent of the host starts with; the value is never read back. */
   setAgentEnv: KettuApi['marketplace']['setAgentEnv']
   /** Huli: the host's API provider profiles; their keys are never read back. */
@@ -189,6 +195,9 @@ export const LOCAL_SCOPE: HostScope = {
       clearVerbose: () => window.kettu.diagnostics.clearVerbose(),
       restartNormally: () => window.kettu.debug.restart(false),
     },
+    get storage() {
+      return window.kettu.storage
+    },
     setAgentEnv: (agentId, variable, value) =>
       window.kettu.marketplace.setAgentEnv(agentId, variable, value),
     profiles: {
@@ -224,6 +233,7 @@ interface OtherScope {
   scope: HostScope
   part: UseBoundStore<StoreApi<{ part: HostSettingsPart | null }>>
   remote: UseBoundStore<StoreApi<RemoteStore>>
+  remoteSync: { rev: number }
   usage: UseBoundStore<StoreApi<{ status: UsageStatus | null }>>
   info: UseBoundStore<StoreApi<{ info: HostInfo | null }>>
   diagnostics: UseBoundStore<StoreApi<DiagnosticsStore>>
@@ -235,6 +245,17 @@ const scopes = new Map<string, OtherScope>()
 /** The scope of another host if already initialized, without triggering remote loads during render. */
 export function cachedHostScopeOf(hostId: string): HostScope | null {
   return scopes.get(hostId)?.scope ?? null
+}
+
+/** Pushes fresh remote agent statuses into an already-open HostScope without duplicating global writes. */
+export function syncHostScopeAgents(hostId: string, statuses: AgentStatus[]): void {
+  const other = scopes.get(hostId)
+  if (!other) return
+  other.scope.useAgentsStore.setState({
+    byId: Object.fromEntries(statuses.map((s) => [s.id, s])),
+    order: sortAgentIds(statuses.map((s) => s.id)),
+    loaded: true,
+  })
 }
 
 function ensureScope(hostId: string): OtherScope {
@@ -311,6 +332,14 @@ export function useHostDefaultAgent(hostId: string | null): {
   )
 }
 
+/** Reactive read of a target host's default workspace policy for new project sessions. */
+export function useHostNewSessionWorkspace(hostId: string | null): NewSessionWorkspace {
+  const scope = hostId === null ? LOCAL_SCOPE : hostScope(hostId)
+  return scope.useSettingsStore((s) =>
+    normalizeNewSessionWorkspace(s.settings.git.newSessionWorkspace),
+  )
+}
+
 /** One of another host's events, for its scope, if Settings has shown it. */
 export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent): void {
   const other = scopes.get(hostId)
@@ -372,6 +401,9 @@ export function hostScopeEvent(hostId: string, event: HostEvent | HostAdminEvent
     case 'providers.changed':
       receiveProvidersChanged(hostId)
       break
+    case 'projectConfig.consentsChanged':
+      notifyProjectConfigConsentsChanged(hostId, event)
+      break
   }
 }
 
@@ -383,8 +415,10 @@ export function hostScopeOpened(hostId: string): void {
 
 function adminEvent(other: OtherScope, event: HostAdminEvent): void {
   if (event.type === 'settings.changed') other.part.setState({ part: event.settings })
-  else if (event.type === 'remote.changed') other.remote.setState({ status: event.status })
-  else if (event.type === 'sharing.changed') {
+  else if (event.type === 'remote.changed') {
+    other.remoteSync.rev += 1
+    other.remote.setState({ status: event.status })
+  } else if (event.type === 'sharing.changed') {
     other.scope.sharing.useSharingStore.setState({ status: event.status })
   } else if (event.type === 'diagnostics.changed') {
     other.diagnostics.setState({ status: event.status })
@@ -438,7 +472,15 @@ async function load(other: OtherScope): Promise<void> {
       }),
     ],
     ['agents', scope.useAgentsStore.getState().refresh()],
-    ['remote.status', admin('remote.status').then((status) => other.remote.setState({ status }))],
+    [
+      'remote.status',
+      (() => {
+        const remoteAt = other.remoteSync.rev
+        return admin('remote.status').then((status) => {
+          if (other.remoteSync.rev === remoteAt) other.remote.setState({ status })
+        })
+      })(),
+    ],
     [
       'usage.status',
       scope.request('usage.status', undefined).then((status) => other.usage.setState({ status })),
@@ -523,6 +565,7 @@ function createScope(hostId: string): OtherScope {
   const request: HostRequest = (method, params) => hostAt(hostId, method, params)
   const part = create<{ part: HostSettingsPart | null }>()(() => ({ part: null }))
   const remote = create<RemoteStore>()(() => ({ status: null }))
+  const remoteSync = { rev: 0 }
   const usage = create<{ status: UsageStatus | null }>()(() => ({ status: null }))
   const info = create<{ info: HostInfo | null }>()(() => ({ info: null }))
   const diagnostics = create<DiagnosticsStore>()(() => ({ status: null }))
@@ -637,7 +680,49 @@ function createScope(hostId: string): OtherScope {
     offer: () => Promise.resolve(null),
     answerOffer: () => Promise.reject(new Error('Answered on the host itself')),
     onOffer: () => () => {},
-    renameDevice: (id, name) => admin('remote.renameDevice', { id, name }),
+    renameDevice: async (id, name) => {
+      const failed = await admin('remote.renameDevice', { id, name })
+      if (failed === null) {
+        const renamed = normalizeDeviceName(name)
+        const at = ++remoteSync.rev
+        if (renamed) {
+          const current = remote.getState().status
+          if (current) {
+            remote.setState({
+              status: {
+                ...current,
+                devices: current.devices.map((device) =>
+                  device.id === id ? { ...device, name: renamed } : device,
+                ),
+              },
+            })
+          }
+        }
+        void admin('remote.status')
+          .then((status) => {
+            if (remoteSync.rev !== at) return
+            // An older daemon may reply before its remote-host flushes devices.json; preserve the
+            // renamed value until remote.changed delivers the persisted state.
+            if (
+              renamed &&
+              !status.devices.some((device) => device.id === id && device.name === renamed)
+            ) {
+              remote.setState({
+                status: {
+                  ...status,
+                  devices: status.devices.map((device) =>
+                    device.id === id ? { ...device, name: renamed } : device,
+                  ),
+                },
+              })
+              return
+            }
+            remote.setState({ status })
+          })
+          .catch(() => {})
+      }
+      return failed
+    },
     removeDevice: (id) => admin('remote.removeDevice', { id }),
     activity: (id) => admin('remote.activity', { id }),
     reset: () => done(admin('remote.reset')),
@@ -761,6 +846,10 @@ function createScope(hostId: string): OtherScope {
         clearVerbose: () => done(admin('diagnostics.clearVerbose')),
         restartNormally: () => done(admin('diagnostics.restartNormally')),
       },
+      storage: {
+        scan: () => admin('storage.scan'),
+        clean: (categories) => admin('storage.clean', { categories }),
+      },
       setAgentEnv: (agentId, variable, value) =>
         admin('marketplace.setAgentEnv', { agentId, variable, value }),
       profiles: {
@@ -786,7 +875,9 @@ function createScope(hostId: string): OtherScope {
       },
     },
     useSettingsStore: settings,
-    useAgentsStore: createAgentsStore(request),
+    useAgentsStore: createAgentsStore(request, {
+      onStatuses: (statuses) => setHostAgents(hostId, statuses),
+    }),
     useRemoteStore: remote,
     sharing: createSharing(() => sharingApi),
     useUsageStore: usage,
@@ -799,7 +890,7 @@ function createScope(hostId: string): OtherScope {
     ),
     useMcpStore: createMcpStore(request),
   }
-  return { scope, part, remote, usage, info, diagnostics, adminListeners }
+  return { scope, part, remote, remoteSync, usage, info, diagnostics, adminListeners }
 }
 
 /** Which host Settings' host sections show; null for this computer. */

@@ -13,6 +13,8 @@ import {
   link,
   lstat,
   mkdir,
+  open,
+  opendir,
   readdir,
   readFile,
   realpath,
@@ -29,16 +31,21 @@ import {
   ATTACHMENT_BYTES,
   EMBED_BYTES,
   isTextType,
+  MEDIA_EMBED_BYTES,
   MODEL_IMAGE_TYPES,
+  PROMPT_BYTES,
+  sentBytes,
   textThumb,
   UPLOAD_FILE_BYTES,
   type AttachmentGrant,
 } from '@shared/attachments'
+import type { Platform } from '@shared/platform'
 import { UPLOAD_FILE_NAME, UPLOADS_FOLDER } from '@shared/remote/streams'
 import type { Attachment } from '@shared/thread'
 import type { PromptBlock } from './connection'
-import { invalidParams, isHostError, notFound } from './errors'
+import { HostError, invalidParams, isHostError, notFound } from './errors'
 import { t } from './i18n'
+import { canonicalizePath, folderName, isAbsolutePath } from './paths'
 import { JsonFile, notifyStorageWrite, type LogFn } from './storage'
 import type { StoredBlob } from './threads/model'
 
@@ -95,6 +102,19 @@ export interface UploadedSource {
 export interface ResolvedPath {
   real: string
   size: number
+}
+
+export interface FolderResolveDeps {
+  realpath?: (target: string) => Promise<string>
+  stat?: (target: string) => Promise<{ isDirectory(): boolean; isFile?(): boolean; size: number }>
+  opendir?: (target: string) => Promise<{ close(): Promise<void> }>
+}
+
+export interface FileResolveDeps {
+  realpath?: (target: string) => Promise<string>
+  stat?: (target: string) => Promise<{ isDirectory(): boolean; isFile(): boolean; size: number }>
+  open?: (target: string, flags: string) => Promise<{ close(): Promise<void> }>
+  readFile?: (target: string) => Promise<Buffer>
 }
 
 const HASH = /^[0-9a-f]{64}$/
@@ -173,10 +193,81 @@ const OTHER_TYPES: Record<string, string> = {
   '.mp3': 'audio/mpeg',
   '.wav': 'audio/wav',
   '.m4a': 'audio/mp4',
+  '.ogg': 'audio/ogg',
+  '.aac': 'audio/aac',
+  '.flac': 'audio/flac',
   '.mp4': 'video/mp4',
   '.mov': 'video/quicktime',
   '.webm': 'video/webm',
+  '.mkv': 'video/x-matroska',
   '.wasm': 'application/wasm',
+}
+
+const INLINE_AUDIO_TYPES: ReadonlySet<string> = new Set([
+  'audio/mpeg',
+  'audio/mp3',
+  'audio/wav',
+  'audio/mp4',
+  'audio/m4a',
+  'audio/aac',
+  'audio/ogg',
+  'audio/flac',
+  'audio/webm',
+])
+
+const EMBEDDED_MEDIA_TYPES: ReadonlySet<string> = new Set([
+  'application/pdf',
+  'video/mp4',
+  'video/quicktime',
+  'video/webm',
+  'video/x-matroska',
+  'video/ogg',
+])
+
+function isInlineAudioType(mimeType: string | null): boolean {
+  return mimeType !== null && INLINE_AUDIO_TYPES.has(mimeType.toLowerCase())
+}
+
+function isEmbeddedMediaType(mimeType: string | null): boolean {
+  return mimeType !== null && EMBEDDED_MEDIA_TYPES.has(mimeType.toLowerCase())
+}
+
+function mediaBlockFromBytes(
+  uri: string,
+  mimeType: string | null,
+  data: Buffer,
+  prompt: PromptCapabilities | null,
+  remainingPromptBytes: number,
+): PromptBlock | null {
+  if (
+    !prompt ||
+    !mimeType ||
+    data.byteLength <= 0 ||
+    data.byteLength > MEDIA_EMBED_BYTES ||
+    sentBytes(data.byteLength) > remainingPromptBytes
+  ) {
+    return null
+  }
+  const normalized = mimeType.toLowerCase()
+  if (isInlineAudioType(normalized)) {
+    if (prompt.audio) {
+      return { type: 'audio', mimeType: normalized, data: data.toString('base64'), uri }
+    }
+    if (prompt.embeddedMedia && prompt.embeddedContext) {
+      return {
+        type: 'resource',
+        resource: { uri, mimeType: normalized, blob: data.toString('base64') },
+      }
+    }
+    return null
+  }
+  if (prompt.embeddedMedia && prompt.embeddedContext && isEmbeddedMediaType(normalized)) {
+    return {
+      type: 'resource',
+      resource: { uri, mimeType: normalized, blob: data.toString('base64') },
+    }
+  }
+  return null
 }
 
 // The same prefix git looks at to call a file binary.
@@ -194,7 +285,7 @@ export function textOf(data: Uint8Array): string | null {
 }
 
 /** One of the image types every model takes, by its signature, not its name. */
-function modelImageType(data: Uint8Array): string | null {
+export function modelImageType(data: Uint8Array): string | null {
   const ascii = (start: number, end: number) =>
     Buffer.from(data.subarray(start, end)).toString('latin1')
   if (data[0] === 0x89 && ascii(1, 8) === 'PNG\r\n\x1a\n') return 'image/png'
@@ -514,10 +605,19 @@ export class Attachments {
   async addPath(added: string, kind: 'file' | 'folder', thumb: string | null): Promise<Attachment> {
     const name = path.basename(added) || added
     const resolved = await resolvePath(added, kind, name)
-    const base = { id: randomUUID(), name, path: added, thumb: null, addedAt: this.now() }
     let record: AttachmentRecord
     if (kind === 'folder') {
-      record = { ...base, type: 'folder', mimeType: null, size: null, hash: null }
+      record = {
+        id: randomUUID(),
+        name,
+        path: added,
+        thumb: null,
+        addedAt: this.now(),
+        type: 'folder',
+        mimeType: null,
+        size: null,
+        hash: null,
+      }
     } else {
       const extension = path.extname(name).toLowerCase()
       const named = OTHER_TYPES[extension] ?? null
@@ -526,26 +626,186 @@ export class Attachments {
         (named && MODEL_IMAGE_TYPES.includes(named) ? ATTACHMENT_BYTES : EMBED_BYTES)
           ? await readGranted(resolved.real, name)
           : null
-      const image = read && named && MODEL_IMAGE_TYPES.includes(named) ? modelImageType(read) : null
-      if (read && image) {
-        record = {
-          ...base,
-          type: 'image',
-          mimeType: image,
-          size: read.byteLength,
-          hash: await this.saveBytes(read, { type: 'image', name, mimeType: image }),
-          thumb,
-        }
-      } else {
-        // Found to be text or not when it was small enough to read; otherwise named by its extension.
-        const text = read !== null && read.byteLength <= EMBED_BYTES && textOf(read) !== null
-        const mimeType = read
-          ? text
-            ? (TEXT_TYPES[extension] ?? 'text/plain')
-            : (named ?? 'application/octet-stream')
-          : (TEXT_TYPES[extension] ?? named)
-        record = { ...base, type: 'file', mimeType, size: resolved.size, hash: null }
+      record = await this.buildFileRecord(added, name, extension, resolved.size, read, thumb)
+    }
+    this.records.set(record.id, record)
+    this.save()
+    return attachmentOf(record)
+  }
+
+  private async buildFileRecord(
+    filePath: string,
+    name: string,
+    extension: string,
+    size: number,
+    read: Buffer | null,
+    thumb: string | null,
+  ): Promise<AttachmentRecord> {
+    const base = { id: randomUUID(), name, path: filePath, thumb: null, addedAt: this.now() }
+    const named = OTHER_TYPES[extension] ?? null
+    const image = read && named && MODEL_IMAGE_TYPES.includes(named) ? modelImageType(read) : null
+    if (read && image) {
+      return {
+        ...base,
+        type: 'image',
+        mimeType: image,
+        size: read.byteLength,
+        hash: await this.saveBytes(read, { type: 'image', name, mimeType: image }),
+        thumb,
       }
+    }
+    // Found to be text or not when it was small enough to read; otherwise named by its extension.
+    const text = read !== null && read.byteLength <= EMBED_BYTES && textOf(read) !== null
+    const mimeType = read
+      ? text
+        ? (TEXT_TYPES[extension] ?? 'text/plain')
+        : (named ?? 'application/octet-stream')
+      : (TEXT_TYPES[extension] ?? named)
+    return { ...base, type: 'file', mimeType, size, hash: null }
+  }
+
+  /**
+   * Attaches an existing readable regular file on this host directly without routing bytes through
+   * the controlling device. Enforces absolute path validation, canonicalization, regular-file
+   * checks, and readability, while reusing the existing image thumbnail pipeline for model images.
+   */
+  async addFile(
+    filePath: string,
+    platform: Platform,
+    thumb: string | null,
+    deps: FileResolveDeps = {},
+  ): Promise<Attachment> {
+    if (filePath.includes('\0') || !isAbsolutePath(filePath, platform)) {
+      throw invalidParams('filePath must be an absolute path')
+    }
+    const realpathFn = deps.realpath ?? realpath
+    const statFn = deps.stat ?? stat
+    const openFn = deps.open ?? open
+    const readFileFn = deps.readFile ?? readFile
+    const pathApi = platform === 'win32' ? path.win32 : path.posix
+    const fallbackName = pathApi.basename(filePath) || filePath
+
+    let canonical: string
+    try {
+      canonical = await canonicalizePath(filePath, platform, realpathFn)
+    } catch (error) {
+      throw fileAccessError(error, fallbackName)
+    }
+
+    const name = pathApi.basename(canonical) || canonical
+    let info: { isDirectory(): boolean; isFile(): boolean; size: number }
+    try {
+      info = await statFn(canonical)
+    } catch (error) {
+      throw fileAccessError(error, name)
+    }
+    if (info.isDirectory()) {
+      throw invalidParams(t('attachment.isFolder', { name }))
+    }
+    if (!info.isFile()) {
+      throw invalidParams(t('attachment.notFile', { name }))
+    }
+
+    try {
+      const handle = await openFn(canonical, 'r')
+      await handle.close()
+    } catch (error) {
+      throw fileAccessError(error, name)
+    }
+
+    const extension = pathApi.extname(name).toLowerCase()
+    const named = OTHER_TYPES[extension] ?? null
+    const shouldRead =
+      info.size <= (named && MODEL_IMAGE_TYPES.includes(named) ? ATTACHMENT_BYTES : EMBED_BYTES)
+    let read: Buffer | null = null
+    if (shouldRead) {
+      try {
+        read = await readFileFn(canonical)
+      } catch (error) {
+        throw fileAccessError(error, name)
+      }
+    }
+
+    const record = await this.buildFileRecord(canonical, name, extension, info.size, read, thumb)
+    this.records.set(record.id, record)
+    this.save()
+    return attachmentOf(record)
+  }
+
+  /**
+   * Attaches an existing readable folder on this host for a single draft/turn without registering
+   * it in sidebar project settings. Enforces absolute path validation, directory check, and
+   * `opendir` readability so non-folders, missing paths, and unreadable folders fail cleanly.
+   */
+  async addFolder(
+    folderPath: string,
+    platform: Platform,
+    deps: FolderResolveDeps = {},
+  ): Promise<Attachment> {
+    if (folderPath.includes('\0') || !isAbsolutePath(folderPath, platform)) {
+      throw invalidParams('folderPath must be an absolute path')
+    }
+    const realpathFn = deps.realpath ?? realpath
+    const statFn = deps.stat ?? stat
+    const opendirFn = deps.opendir ?? opendir
+    const fallbackName = folderName(folderPath, platform)
+
+    let canonical: string
+    try {
+      canonical = await canonicalizePath(folderPath, platform, realpathFn)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'EACCES' || code === 'EPERM') {
+        throw new HostError('restricted', t('session.attachmentDenied', { name: fallbackName }))
+      }
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        throw notFound(t('attachment.folderMissing', { name: fallbackName }))
+      }
+      throw new HostError('restricted', t('session.attachmentUnreadable', { name: fallbackName }))
+    }
+
+    const name = folderName(canonical, platform)
+    let info: { isDirectory(): boolean }
+    try {
+      info = await statFn(canonical)
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'EACCES' || code === 'EPERM') {
+        throw new HostError('restricted', t('session.attachmentDenied', { name }))
+      }
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        throw notFound(t('attachment.folderMissing', { name }))
+      }
+      throw new HostError('restricted', t('session.attachmentUnreadable', { name }))
+    }
+    if (!info.isDirectory()) {
+      throw invalidParams(t('attachment.notFolder', { name }))
+    }
+
+    try {
+      const dir = await opendirFn(canonical)
+      await dir.close()
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException | undefined)?.code
+      if (code === 'EACCES' || code === 'EPERM') {
+        throw new HostError('restricted', t('session.attachmentDenied', { name }))
+      }
+      if (code === 'ENOENT' || code === 'ENOTDIR') {
+        throw notFound(t('attachment.folderMissing', { name }))
+      }
+      throw new HostError('restricted', t('session.attachmentUnreadable', { name }))
+    }
+
+    const record: AttachmentRecord = {
+      id: randomUUID(),
+      type: 'folder',
+      name,
+      mimeType: null,
+      size: null,
+      hash: null,
+      path: canonical,
+      thumb: null,
+      addedAt: this.now(),
     }
     this.records.set(record.id, record)
     this.save()
@@ -781,18 +1041,47 @@ export class Attachments {
   }
 }
 
+function fileAccessError(error: unknown, name: string): HostError {
+  if (error instanceof HostError) return error
+  const code = (error as NodeJS.ErrnoException | undefined)?.code
+  if (code === 'EACCES' || code === 'EPERM') {
+    return new HostError('restricted', t('session.attachmentDenied', { name }))
+  }
+  if (code === 'ENOENT' || code === 'ENOTDIR') {
+    return notFound(t('attachment.fileMissing', { name }))
+  }
+  if (code === 'EISDIR') {
+    return invalidParams(t('attachment.isFolder', { name }))
+  }
+  return new HostError('restricted', t('session.attachmentUnreadable', { name }))
+}
+
 /** A granted path resolved with `realpath`, which must still be the kind it was granted as. */
 export async function resolvePath(
   granted: string,
   kind: 'file' | 'folder',
   name: string,
+  deps: FolderResolveDeps = {},
 ): Promise<ResolvedPath> {
+  const realpathFn = deps.realpath ?? realpath
+  const statFn = deps.stat ?? stat
+  const opendirFn = deps.opendir ?? opendir
   try {
-    const real = await realpath(granted)
-    const info = await stat(real)
-    if (kind === 'folder' ? info.isDirectory() : info.isFile()) return { real, size: info.size }
-  } catch {
-    // Gone, or no longer reachable.
+    const real = await realpathFn(granted)
+    const info = await statFn(real)
+    if (kind === 'folder') {
+      if (!info.isDirectory()) throw notFound(t('session.attachmentGone', { name }))
+      const dir = await opendirFn(real)
+      await dir.close()
+      return { real, size: info.size }
+    }
+    if (info.isFile?.()) return { real, size: info.size }
+  } catch (error) {
+    if (error instanceof HostError) throw error
+    const code = (error as NodeJS.ErrnoException | undefined)?.code
+    if (code === 'EACCES' || code === 'EPERM') {
+      throw new HostError('restricted', t('session.attachmentDenied', { name }))
+    }
   }
   throw notFound(t('session.attachmentGone', { name }))
 }
@@ -839,8 +1128,11 @@ export async function sendAttachment(
      * before sending so the agent can read the copy without hitting EPERM.
      */
     copyProtectedPath?: (realPath: string, sentDir: string) => Promise<string | null>
+    /** Remaining bytes under PROMPT_BYTES available for inline audio or embedded binary media. */
+    remainingPromptBytes?: number
   },
 ): Promise<SentAttachment> {
+  const remainingPromptBytes = options?.remainingPromptBytes ?? PROMPT_BYTES
   if (record.type === 'text') {
     const data = await store.bytes(record)
     const blob = { hash: record.hash!, mime: record.mimeType!, data: new Uint8Array(data) }
@@ -894,8 +1186,25 @@ export async function sendAttachment(
     }
   }
   if (record.type === 'file' && record.hash) {
-    // Handed over as bytes, it has no file of its own, so the link goes to a copy.
+    // Handed over as bytes, it has no file of its own, so the link goes to a copy, made without
+    // reading it: only a small media file is read, to embed it.
     const uri = await store.sentFile(record)
+    if (
+      record.size !== null &&
+      record.size !== undefined &&
+      record.size <= MEDIA_EMBED_BYTES &&
+      (isInlineAudioType(record.mimeType) || isEmbeddedMediaType(record.mimeType))
+    ) {
+      const data = await store.bytes(record)
+      const media = mediaBlockFromBytes(uri, record.mimeType, data, prompt, remainingPromptBytes)
+      if (media) {
+        return {
+          block: media,
+          changes: { uri, sent: 'embedded', size: data.byteLength, blob: null },
+          blob: null,
+        }
+      }
+    }
     return {
       block: linkBlock(uri, record.name, record.mimeType, record.size),
       changes: { uri, sent: 'linked', size: record.size, blob: null },
@@ -918,6 +1227,7 @@ export async function sendAttachment(
     record.mimeType,
     prompt,
     resolved.size,
+    remainingPromptBytes,
   )
   if (sent.sent === 'linked' && options?.copyProtectedPath) {
     const copiedPath = await options
@@ -950,7 +1260,21 @@ export async function embedFile(
   mimeType: string | null,
   prompt: PromptCapabilities | null,
   size: number,
+  remainingPromptBytes = PROMPT_BYTES,
 ): Promise<{ block: PromptBlock; sent: 'embedded' | 'linked'; size: number }> {
+  const canEmbedMedia =
+    prompt !== null &&
+    size > 0 &&
+    size <= MEDIA_EMBED_BYTES &&
+    sentBytes(size) <= remainingPromptBytes &&
+    ((isInlineAudioType(mimeType) &&
+      (prompt.audio || (prompt.embeddedMedia && prompt.embeddedContext))) ||
+      (isEmbeddedMediaType(mimeType) && prompt.embeddedMedia === true && prompt.embeddedContext))
+  if (canEmbedMedia) {
+    const data = await readGranted(real, name)
+    const media = mediaBlockFromBytes(uri, mimeType, data, prompt, remainingPromptBytes)
+    if (media) return { block: media, sent: 'embedded', size: data.byteLength }
+  }
   if (prompt?.embeddedContext && size <= EMBED_BYTES) {
     const data = await readGranted(real, name)
     const text = data.byteLength <= EMBED_BYTES ? textOf(data) : null
@@ -968,15 +1292,18 @@ export function pastedTextBlock(text: string, uri: string | null, mimeType: stri
   return uri ? { type: 'resource', resource: { uri, mimeType, text } } : { type: 'text', text }
 }
 
-/** A block's share of `PROMPT_BYTES`, as the host counts a prompt: text, base64 and embedded text. */
+/** A block's share of `PROMPT_BYTES`, as the host counts a prompt: text, base64 and embedded content. */
 export function blockBytes(block: PromptBlock): number {
   switch (block.type) {
     case 'text':
       return Buffer.byteLength(block.text, 'utf8')
     case 'image':
+    case 'audio':
       return block.data.length
     case 'resource':
-      return 'text' in block.resource ? Buffer.byteLength(block.resource.text, 'utf8') : 0
+      return 'text' in block.resource
+        ? Buffer.byteLength(block.resource.text, 'utf8')
+        : block.resource.blob.length
     default:
       return 0
   }

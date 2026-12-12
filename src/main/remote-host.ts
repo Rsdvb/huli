@@ -931,10 +931,18 @@ export class RemoteHost {
     this.host?.post({ type: 'remote-host:nudge' })
   }
 
-  /** Renames a device, which its sessions hear; false when it could not. */
+  /** Renames a device, settled once persisted and reported; false when it could not. */
   renameDevice(id: string, name: string): Promise<boolean> {
     return this.withDevices(
-      () => this.toServer({ type: 'remote-host:rename-device', id, name }),
+      async () => {
+        const answer = await this.request((requestId) => ({
+          type: 'remote-host:rename-device',
+          requestId,
+          id,
+          name,
+        }))
+        return answer?.type === 'remote-host:device-renamed' && answer.renamed === true
+      },
       (stored) => stored.rename(id, name),
     )
   }
@@ -1313,7 +1321,7 @@ export class RemoteHost {
    * otherwise; in turn with starting and stopping, which hand the files over.
    */
   private withDevices(
-    served: () => boolean,
+    served: () => boolean | Promise<boolean>,
     stored: (devices: StoredDevices) => Promise<boolean>,
   ): Promise<boolean> {
     const run = this.changes.then(async () => {
@@ -1917,6 +1925,7 @@ export class RemoteHost {
         break
       case 'remote-host:activity':
       case 'remote-host:discovery-answer':
+      case 'remote-host:device-renamed':
       case 'remote-host:reverse-host':
       case 'remote-host:events-flushed':
       case 'remote-host:relay-measured':

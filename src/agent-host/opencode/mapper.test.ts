@@ -103,6 +103,8 @@ describe('tool calls', () => {
       {
         type: 'diff',
         path: path.resolve('/work/app/fruit.txt'),
+        oldStart: 1,
+        newStart: 1,
         oldText: 'apple\npear\nkiwi',
         newText: 'apple\nPEAR\nkiwi',
       },

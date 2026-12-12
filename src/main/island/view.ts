@@ -15,6 +15,7 @@ import { botSessionTitle } from '@shared/bots'
 import type { BrowserOriginDecision } from '@shared/browser'
 import type { ComputerAppDecision } from '@shared/computer-use'
 import type { PendingRequest, PendingTool } from '@shared/pending-requests'
+import type { LimitView } from '@shared/plan-limits'
 import { endingWindow, expiryOf, knownExpiry } from '@shared/prompt-cache'
 import {
   groupSessions,
@@ -732,6 +733,7 @@ export function buildView(
   hosts: readonly HostState[],
   now: number,
   update: UpdateStatus | null = null,
+  limitView: LimitView = 'used',
 ): BuiltView {
   const owners = new Map<SessionSummary, HostState>()
   const readings = planReadings(hosts)
@@ -802,7 +804,7 @@ export function buildView(
   }
   // The oldest request first, as the island answers them in turn.
   requests.sort((a, b) => (a.askedAt ?? Infinity) - (b.askedAt ?? Infinity))
-  const notices = buildNotices(update, hosts, readings, now)
+  const notices = buildNotices(update, hosts, readings, now, limitView)
   return {
     view: {
       rows,

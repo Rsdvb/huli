@@ -4,7 +4,11 @@
 
 import { HARNESS_IDS, harnessOf, isAgentId } from './agents'
 import type { CatalogServer, SkillSource } from './marketplace'
-import type { TaskPermissionPolicy, WorkflowPermissionMode } from './permission-modes'
+import {
+  isWorkflowPermissionMode,
+  type TaskPermissionPolicy,
+  type WorkflowPermissionMode,
+} from './permission-modes'
 import type { AgentId, HarnessId } from './thread'
 
 export const WORKFLOW_FORMAT = 1
@@ -14,6 +18,14 @@ export const MAX_OUTCOMES = 8
 export const MAX_TOOLS = 20
 export const DEFAULT_SEND_BACK_LIMIT = 3
 export const MAX_SEND_BACK_LIMIT = 20
+/** Upper bound for optional global max_rounds circuit breaker in workflow definitions / start options. */
+export const MAX_WORKFLOW_ROUNDS = 500
+/** Upper bound for optional global max_duration_minutes circuit breaker (7 days). */
+export const MAX_WORKFLOW_DURATION_MINUTES = 10_080
+/** Default incremental rounds granted when resuming from a global round circuit breaker. */
+export const DEFAULT_EXTEND_ROUNDS = 5
+/** Default incremental minutes granted when resuming from a global duration circuit breaker. */
+export const DEFAULT_EXTEND_DURATION_MINUTES = 30
 /** Step sessions working at once in one task, so one task never holds every free session. */
 export const MAX_TASK_STEPS = 3
 /** Step sessions working at once across every task of the host, as the user may set it. */
@@ -46,12 +58,33 @@ export type WorkflowDefaultStepAgent =
 
 export const DEFAULT_WORKFLOW_STEP_AGENT: WorkflowDefaultStepAgent = { mode: 'session' }
 
+/** Maximum number of `(Agent, Model)` pairs kept in an Auto candidate pool. */
+export const MAX_AUTO_MODEL_POOL = 64
+export const AUTO_MODEL_ID_CHARS = 200
+
+/** One `(Agent, Model)` candidate pair permitted during Auto selection. */
+export interface AutoModelCandidate {
+  agentId: AgentId
+  model: string
+}
+
+/** Where a task's effective Auto candidate pool came from. */
+export type AutoPoolSource = 'settings' | 'override'
+
 /**
- * 任务级步骤模型策略覆盖（由工作流建议卡片启动前选定）：
- * - `auto`：按步骤动态选模（覆盖宿主默认步骤策略）；
- * - `locked`：全流程锁定指定的 Agent / 模型 / 思考层级，透传为各未单步 Pin 步骤的默认执行参数。
+ * Per-task step model policy overriding host defaults:
+ * - `auto`: dynamic per-step selection; `pool` optionally overrides the host default candidate pool
+ *   (`undefined` inherits settings, `null` explicitly lifts any pool restriction for this task,
+ *   and an array strictly locks Auto to those `(agentId, model)` pairs).
+ * - `locked`: locks all unpinned steps to one specific `(agentId, model, effort)` pick.
  */
-export type TaskStepModelPolicy = { mode: 'auto' } | { mode: 'locked'; pick: StepPick }
+export type TaskStepModelPolicy =
+  | {
+      mode: 'auto'
+      pool?: AutoModelCandidate[] | null
+      poolSource?: AutoPoolSource
+    }
+  | { mode: 'locked'; pick: StepPick }
 export const WORKFLOW_NAME_CHARS = 80
 export const WORKFLOW_DESCRIPTION_CHARS = 2_000
 export const STEP_PROMPT_CHARS = 20_000
@@ -136,6 +169,10 @@ export interface Workflow {
   when?: string
   locales: Record<string, WorkflowLocale>
   sendBackLimit: number
+  /** Optional global circuit breaker: max total step rounds across a task; omitted = unlimited. */
+  maxRounds?: number
+  /** Optional global circuit breaker: max total active duration in minutes; omitted = unlimited. */
+  maxDurationMinutes?: number
   /** In forward order; the first is the start. An arrow to itself or an earlier step sends back. */
   steps: WorkflowStep[]
 }
@@ -183,6 +220,8 @@ export interface StepPick {
   host?: string | null
   /** 可选：固定或覆盖该步骤在目标主机上的项目路径或项目名。 */
   project?: string | null
+  /** Optional per-step permission mode override; omitted or null inherits the task policy. */
+  permissionMode?: WorkflowPermissionMode | null
 }
 
 export interface WorkflowEntry {
@@ -271,12 +310,20 @@ export interface WorkflowSettings {
   suggest: boolean
   /** Enabled agents and whether Auto may pick them; disabled ones are left out. */
   agents: { agentId: AgentId; allowed: boolean; byDefault: boolean }[]
+  /**
+   * Persisted default Auto `(Agent, Model)` candidate pool.
+   * `null` (or absent from an older host) means unrestricted across allowed agents;
+   * an array restricts Auto strictly to those pairs.
+   */
+  autoModelPool?: AutoModelCandidate[] | null
 }
 
 export interface WorkflowSettingsChange {
   suggest?: boolean
   /** By agent; null goes back to the default: subscriptions on, API keys off. */
   autoPick?: Partial<Record<AgentId, boolean | null>>
+  /** Sets the persisted default Auto `(Agent, Model)` pool, or `null` to lift the restriction. */
+  autoModelPool?: AutoModelCandidate[] | null
 }
 
 export type WorkflowAddSource =
@@ -415,8 +462,22 @@ export interface RoundView {
   asking: boolean
   /** 仅交互式步骤：Agent 已正常结束本轮回复，正在等待用户在会话内继续多轮对话。 */
   awaitingUser?: boolean
+  /** True while this round is gracefully paused because the task's global circuit breaker tripped. */
+  pausedByCircuitBreaker?: boolean
   /** Branches still to merge at a join, and the files that conflict. */
   merge: { branches: string[]; conflicts: string[]; error: string | null } | null
+}
+
+/** Why one candidate in a restricted Auto pool cannot run a step right now. */
+export type PoolCandidateIssue =
+  'disabled' | 'removed' | 'harness' | 'not_allowed' | 'model' | 'tools' | 'limit'
+
+export interface PoolCandidateDiagnostic {
+  agentId: AgentId
+  model: string
+  why: PoolCandidateIssue
+  missingTools?: string[]
+  resetsAt?: number | null
 }
 
 /** Why a step that should start cannot. */
@@ -433,6 +494,14 @@ export type BlockedReason =
   | { kind: 'picking'; roundId: string } // waits for that round's agent to pick
   | { kind: 'host_offline'; host: string; hostId: string | null } // 目标远端主机当前离线
   | { kind: 'host_unknown'; host: string } // 目标远端主机未找到或未配对
+  | { kind: 'pool_unavailable'; empty: boolean; issues: PoolCandidateDiagnostic[] }
+  | {
+      kind: 'pool_conflict'
+      conflict: 'pin' | 'review'
+      agentId?: AgentId
+      model?: string | null
+      reviewedSteps?: string[]
+    }
 
 /** A step waiting to start: at a join, for a pick, or blocked. */
 export interface WaitingView {
@@ -441,6 +510,28 @@ export interface WaitingView {
   blocked: BlockedReason | null
   /** The pick it will start with, when one was made ahead. */
   pick: { by: StepPick; pickedBy: PickedBy; reason: string | null } | null
+}
+
+/** Which global circuit breaker limit paused a task. */
+export type CircuitBreakerKind = 'max_rounds' | 'max_duration'
+
+export interface CircuitBreakerTripped {
+  kind: CircuitBreakerKind
+  at: number
+  rounds: number
+  elapsedMs: number
+  limit: number
+}
+
+export interface TaskCircuitBreaker {
+  /** Effective max total step rounds for this task; null means unlimited. */
+  maxRounds: number | null
+  /** Effective max total active duration in minutes; null means unlimited. */
+  maxDurationMinutes: number | null
+  /** Non-null while the task is gracefully paused awaiting user extension or cancellation. */
+  tripped: CircuitBreakerTripped | null
+  /** Cumulative milliseconds spent paused in circuit-breaker wait, excluded from active runtime. */
+  pausedMs: number
 }
 
 /** What waits for the person on a task, newest last; the sidebar's amber. */
@@ -459,6 +550,16 @@ export type TaskNeed =
   | { kind: 'blocked'; stepId: string; reason: BlockedReason }
   | { kind: 'stuck'; stepId: string; roundId: string; reason: StuckReason; detail: string | null }
   | { kind: 'end_merge'; stepId: string; conflicts: string[]; error: string | null }
+  | {
+      kind: 'circuit_breaker'
+      stepId: string
+      reason: CircuitBreakerKind
+      rounds: number
+      elapsedMs: number
+      limit: number
+      maxRounds: number | null
+      maxDurationMinutes: number | null
+    }
 
 /** An arrow the task took: solid lines on the flowchart; a send back counts its trips. */
 export interface ArrowView {
@@ -475,6 +576,17 @@ export interface TaskNote {
   text: string
 }
 
+/** A distinct historical round session for a workflow step, preserved across retries and reviews. */
+export interface StepRoundSessionRef {
+  roundId: string
+  n: number
+  sessionId: string
+  agentId: AgentId | null
+  hostId?: string | null
+  hostName?: string | null
+  projectPath?: string | null
+}
+
 export interface TaskStepSummary {
   id: string
   name: string
@@ -483,6 +595,8 @@ export interface TaskStepSummary {
   /** The agent of its latest round; null before one, or on a person's step. */
   agentId: AgentId | null
   sessionId: string | null
+  /** Historical distinct round sessions (oldest to latest) so retries/approvals never drop prior sessions. */
+  roundSessions?: StepRoundSessionRef[]
   /** 最新轮次所在的远端主机 ID；本机步骤省略或为 null。 */
   hostId?: string | null
   /** 最新轮次所在的远端主机名；本机步骤省略或为 null。 */
@@ -547,8 +661,14 @@ export interface TaskView extends TaskSummary {
   permission?: TaskPermissionPolicy | null
   /** Per-task step model policy chosen at task start; absent from an older host. */
   stepModel?: TaskStepModelPolicy | null
+  /** Effective Auto candidate pool snapshotted at task start (or updated on this task); null = unrestricted. */
+  autoPool?: AutoModelCandidate[] | null
+  /** Whether the task's effective Auto pool came from host settings or a per-task override. */
+  autoPoolSource?: AutoPoolSource | null
   /** 本次工作流是否已标记跳过本地套餐限额预检；旧宿主或未开启时省略。 */
   ignorePlanLimits?: boolean
+  /** Optional global circuit breaker config and pause state; absent from an older host. */
+  circuitBreaker?: TaskCircuitBreaker | null
   /** What it delivered so far; absent from an older host. */
   deliverables?: TaskDeliverable[]
 }
@@ -578,6 +698,10 @@ export interface TaskStart {
   stepModel?: TaskStepModelPolicy
   /** 为本次工作流跳过本地套餐限额预检（默认关闭，保留套餐耗尽时的保护等待）。 */
   ignorePlanLimits?: boolean
+  /** Optional global circuit breaker override: max total rounds (`null` clears workflow default). */
+  maxRounds?: number | null
+  /** Optional global circuit breaker override: max active duration in minutes (`null` clears workflow default). */
+  maxDurationMinutes?: number | null
   /** The task's worktree in a Git repository: the ref to cut from and its branch's name. */
   worktree?: { base: string; branch?: string; repositories?: string[] }
   /** Optional BCP 47 UI language tag of the client starting the task, for auto-generated titles. */
@@ -638,6 +762,8 @@ export type SuggestionAnswer =
   | { kind: 'starting' | 'failed'; items: StartProgress[] }
   | { kind: 'started'; taskId: string; items: StartProgress[] }
   | { kind: 'declined' }
+  | { kind: 'superseded'; replacedBy: string; at: number }
+  | { kind: 'revoked'; by: 'user' | 'agent'; reason?: string | null; at: number }
   | { kind: 'saved'; workflowId: string }
   | { kind: 'not_saved' }
 
@@ -852,15 +978,113 @@ export function isStepPick(value: unknown): value is StepPick {
     name(pick.model) &&
     name(pick.effort) &&
     optionalText(pick.host, STEP_HOST_CHARS) &&
-    optionalText(pick.project, STEP_PROJECT_CHARS)
+    optionalText(pick.project, STEP_PROJECT_CHARS) &&
+    (pick.permissionMode === undefined ||
+      pick.permissionMode === null ||
+      isWorkflowPermissionMode(pick.permissionMode))
   )
 }
 
-/** 校验任务级步骤模型策略（`auto` 或携带合法 `StepPick` 的 `locked`）。 */
+export function isAutoModelCandidate(value: unknown): value is AutoModelCandidate {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const entry = value as Record<string, unknown>
+  return (
+    isAgentId(entry.agentId) &&
+    typeof entry.model === 'string' &&
+    entry.model.trim().length > 0 &&
+    entry.model.length <= AUTO_MODEL_ID_CHARS
+  )
+}
+
+export function isAutoModelPool(value: unknown): value is AutoModelCandidate[] {
+  return (
+    Array.isArray(value) && value.length <= MAX_AUTO_MODEL_POOL && value.every(isAutoModelCandidate)
+  )
+}
+
+/** Normalizes, trims, and deduplicates `(agentId, model)` pairs while preserving order. */
+export function normalizeAutoModelPool(
+  pool: readonly AutoModelCandidate[] | null | undefined,
+): AutoModelCandidate[] | null {
+  if (pool === null || pool === undefined) return null
+  const seen = new Set<string>()
+  const out: AutoModelCandidate[] = []
+  for (const item of pool) {
+    const model = item.model.trim()
+    if (!model || !isAgentId(item.agentId)) continue
+    const key = `${item.agentId}\0${model}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ agentId: item.agentId, model })
+    if (out.length >= MAX_AUTO_MODEL_POOL) break
+  }
+  return out
+}
+
+/** Whether an exact `(agentId, model)` combination belongs to the candidate pool. */
+export function isInAutoModelPool(
+  pool: readonly AutoModelCandidate[],
+  agentId: AgentId,
+  model: string | null,
+): boolean {
+  if (model === null) return false
+  const trimmed = model.trim()
+  if (!trimmed) return false
+  return pool.some((candidate) => candidate.agentId === agentId && candidate.model === trimmed)
+}
+
+export function autoModelPoolsEqual(
+  a: readonly AutoModelCandidate[] | null | undefined,
+  b: readonly AutoModelCandidate[] | null | undefined,
+): boolean {
+  const na = normalizeAutoModelPool(a)
+  const nb = normalizeAutoModelPool(b)
+  if (na === null && nb === null) return true
+  if (na === null || nb === null) return false
+  if (na.length !== nb.length) return false
+  return na.every((item, i) => item.agentId === nb[i]!.agentId && item.model === nb[i]!.model)
+}
+
+/** Validates a per-task step model policy (`auto` with optional pool, or `locked` with a valid pick). */
 export function isTaskStepModelPolicy(value: unknown): value is TaskStepModelPolicy {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
   const policy = value as Record<string, unknown>
-  if (policy.mode === 'auto') return true
+  if (policy.mode === 'auto') {
+    const poolOk = policy.pool === undefined || policy.pool === null || isAutoModelPool(policy.pool)
+    const sourceOk =
+      policy.poolSource === undefined ||
+      policy.poolSource === 'settings' ||
+      policy.poolSource === 'override'
+    return poolOk && sourceOk
+  }
   if (policy.mode === 'locked') return isStepPick(policy.pick)
   return false
+}
+
+/** Validates a persisted `TaskCircuitBreaker` object. */
+export function isTaskCircuitBreaker(value: unknown): value is TaskCircuitBreaker {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
+  const cb = value as Record<string, unknown>
+  const positiveIntOrNull = (v: unknown): boolean =>
+    v === null || (typeof v === 'number' && Number.isSafeInteger(v) && v >= 1)
+  const nonNegFinite = (v: unknown): boolean =>
+    typeof v === 'number' && Number.isFinite(v) && v >= 0
+  if (!positiveIntOrNull(cb.maxRounds) || !positiveIntOrNull(cb.maxDurationMinutes)) return false
+  if (!nonNegFinite(cb.pausedMs)) return false
+  if (cb.tripped === null) return true
+  if (typeof cb.tripped !== 'object' || cb.tripped === null || Array.isArray(cb.tripped)) {
+    return false
+  }
+  const tripped = cb.tripped as Record<string, unknown>
+  return (
+    (tripped.kind === 'max_rounds' || tripped.kind === 'max_duration') &&
+    nonNegFinite(tripped.at) &&
+    typeof tripped.rounds === 'number' &&
+    Number.isSafeInteger(tripped.rounds) &&
+    tripped.rounds >= 0 &&
+    nonNegFinite(tripped.elapsedMs) &&
+    typeof tripped.limit === 'number' &&
+    Number.isSafeInteger(tripped.limit) &&
+    tripped.limit >= 1
+  )
 }

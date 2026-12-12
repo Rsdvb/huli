@@ -1,4 +1,3 @@
-import { useDevicesSection } from './devices-section'
 import {
   Fragment,
   useEffect,
@@ -24,10 +23,8 @@ import { css as modelsCss } from '@renderer/components/affect/settings-models'
 import { css as prefsCss } from '@renderer/components/affect/settings-preferences'
 import { css as securityCss } from '@renderer/components/affect/settings-security'
 import { usePhoneWindow } from '@renderer/features/shell/narrow'
-import { useCloudOff } from '@renderer/lib/cloud'
 import { usePersistentStyles, type PersistentStyleSheet } from '@renderer/lib/persistent-styles'
 import { formatShortcut, isMod, isWeb } from '@renderer/lib/platform'
-import { useEntry } from '@renderer/lib/features'
 import { isShortcutRecordingActive } from '@renderer/lib/shortcuts'
 import {
   hostScope,
@@ -42,7 +39,7 @@ import {
   openSettings,
   settingsBack,
   useViewStore,
-  type SettingsSection,
+  type SettingsPart,
 } from '@renderer/stores/view'
 import { Skel } from './controls'
 import { HostPicker } from './host-picker'
@@ -59,35 +56,7 @@ import {
 import { GroupLabel, PageHeader, RowFrame, RowGroup, RowText, SectionBody } from './rows'
 import { SettingsDialogFrame } from './settings-dialog'
 import { webClusters } from './web-sections'
-import {
-  useAboutSection,
-  useAccountSection,
-  useArchivedSection,
-  useRecycleBinSection,
-  useArtifactsSection,
-  useAgentsSection,
-  useHarnessesSection,
-  useAppearanceSection,
-  useBrowserSection,
-  useConversationSection,
-  useGeneralSection,
-  useGitSection,
-  useNotificationsSection,
-  useRemoteSection,
-  useSharingSection,
-  useTerminalSection,
-  useUsageSection,
-} from './section-defs'
-import { useAdvancedSection } from './advanced-section'
-import { useComputerUseSection } from './computer-section'
-import { useAgentNetworkSection } from './agent-network-section'
-import { useBackupSection } from './backup-section'
-import { useFeaturesSection } from './features-section'
-import { useSystemPermissionsSection } from './system-permissions-section'
-import { useMemorySection } from './memory-section'
-import { useProvidersSection } from './providers/providers-section'
-import { useShortcutsSection } from './shortcuts-section'
-import { useSshServersSection } from './ssh-servers/ssh-servers-section'
+import { useClientParts, useSettingsSections, type ClientParts } from './pages'
 
 const FLASH_MS = 1200
 
@@ -126,35 +95,14 @@ function SettingsStyles() {
  * carries `ui-as kettu-settings`, which give it the box and the shell's variables.
  */
 export function SettingsContent({ titleId }: { titleId?: string }) {
-  const cloudOff = useCloudOff()
-  const account = useAccountSection()
-  const devices = useDevicesSection()
-  // Huli: this computer's keys, which a browser's page has none of.
-  const shortcuts = useShortcutsSection()
-  const devicesOn = useEntry('settings.devices')
-  const client = [
-    useGeneralSection(),
-    useConversationSection(),
-    useAppearanceSection(),
-    ...(isWeb ? [] : [shortcuts]),
-    useNotificationsSection(),
-    ...(cloudOff ? [] : [account]),
-    // Huli: Cloud Sync stores on Kettu's cloud, which Kite uses none of, so it has no section.
-    // The computers this one connects to are part of 远程与电脑, below with remote access.
-    useBrowserSection(),
-    ...(devicesOn ? [devices] : []),
-    useAgentNetworkSection(),
-    useBackupSection(),
-    useFeaturesSection(),
-  ]
-  const about = useAboutSection()
+  const client = useClientParts()
   const hostId = useShownHost()
   const scope = useMemo(() => (hostId === null ? LOCAL_SCOPE : hostScope(hostId)), [hostId])
   return (
     <HostScopeContext.Provider value={scope}>
       <AgentMarkHost.Provider value={scope.hostId}>
         <SettingsStyles />
-        <SettingsLayout client={client} about={about} scope={scope} titleId={titleId} />
+        <SettingsLayout client={client} scope={scope} titleId={titleId} />
       </AgentMarkHost.Provider>
     </HostScopeContext.Provider>
   )
@@ -176,43 +124,28 @@ function useShownHost(): string | null {
 
 function SettingsLayout({
   client,
-  about,
   scope,
   titleId,
 }: {
-  client: SectionDef[]
-  about: SectionDef
+  client: ClientParts
   scope: HostScope
   titleId?: string
 }) {
   const { t } = useTranslation('settings')
-  const systemPermissions = useSystemPermissionsSection()
-  // The list in clusters: what belongs to this client first, then the host's, then About.
-  const all: SectionDef[][] = [
-    client,
-    [
-      useAgentsSection(),
-      useHarnessesSection(),
-      useProvidersSection(),
-      useMemorySection(),
-      useUsageSection(),
-      useGitSection(),
-    ],
-    [
-      useArchivedSection(),
-      useRecycleBinSection(),
-      useArtifactsSection(),
-      useSharingSection(),
-      useTerminalSection(),
-      useSshServersSection(),
-      useComputerUseSection(),
-      ...(systemPermissions ? [systemPermissions] : []),
-    ],
-    [useRemoteSection(), useAdvancedSection()],
-    [about],
-  ]
+  const all = useSettingsSections(client)
   // The list and the page come from the same sections, so the web client lists only its own.
-  const clusters = isWeb ? webClusters(all) : all
+  const listed = isWeb ? webClusters(all) : all
+  // Another host's sections leave out what is this computer's own.
+  const clusters =
+    scope.hostId === null
+      ? listed
+      : listed.map((cluster) =>
+          cluster.map((section) =>
+            HOST_SECTIONS.has(section.id)
+              ? { ...section, rows: section.rows.filter((row) => !row.here) }
+              : section,
+          ),
+        )
   const picker = !isWeb
   const sections = clusters.flat()
   // Drawn as three groups, as the settings list has them: this client's, the host's, About.
@@ -221,9 +154,12 @@ function SettingsLayout({
   const [query, setQuery] = useState('')
   const needle = query.trim()
   const searching = needle.length > 0
-  // 非搜索态跳过对全部 22 个设置分组的 filter/map 重建。
+  // Outside search, the sections' rows are not filtered at all.
   const hits = searching
-    ? sections.map((s) => ({ ...s, rows: s.rows.filter((r) => matches(r, needle)) }))
+    ? sections.map((s) => ({
+        ...s,
+        rows: s.rows.filter((r) => !r.unsearched && matches(r, needle)),
+      }))
     : []
   const hitCount = searching ? hits.reduce((sum, s) => sum + s.rows.length, 0) : 0
   const shown = useViewStore((s) => s.settings.section)
@@ -248,7 +184,7 @@ function SettingsLayout({
     setQuery('')
   }
 
-  const choose = (id: SettingsSection) => {
+  const choose = (id: SettingsPart) => {
     setQuery('')
     openSettings(id)
   }

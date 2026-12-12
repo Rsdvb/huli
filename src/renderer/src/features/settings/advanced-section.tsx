@@ -11,6 +11,7 @@ import { openSettings } from '@renderer/stores/view'
 import { useHostHasBin } from '@renderer/features/recycle-bin/support'
 import { OpenBackupSettings } from './backup-rows'
 import { DebugModeRow } from './debug-mode'
+import { StorageGroup } from './storage-section'
 import type { GroupDef, RowDef, SectionDef } from './model'
 import {
   DataFolderActions,
@@ -54,6 +55,7 @@ export function buildAdvancedSection({
 }: AdvancedSectionInput): SectionDef {
   const data = group('data', t('advanced.groups.data'))
   const supportsDiagnostics = !remote || info?.diagnostics === true
+  const supportsStorage = !remote || info?.storage === true
   const showLogs = !remote || Boolean(info?.logsPath)
   const showRecordSteps = !remote || (supportsDiagnostics && diagnostics?.canRecord === true)
   const showDetailedRecords = supportsDiagnostics
@@ -148,9 +150,24 @@ export function buildAdvancedSection({
         group: data,
         render: () => <DataFolderActions />,
       },
+      ...(supportsStorage
+        ? [
+            {
+              id: 'storage',
+              setting: 'advanced.storage',
+              group: {
+                id: 'storage',
+                label: t('advanced.groups.storage'),
+                unlabeled: true,
+                card: () => <StorageGroup />,
+              },
+              render: () => null,
+            } satisfies RowDef,
+          ]
+        : []),
       {
-        id: 'storage',
-        setting: 'advanced.storage',
+        id: 'storage-parts',
+        setting: 'advanced.storage-parts',
         group: data,
         layout: 'block' as const,
         render: (text: ReactNode) => <StorageRow text={text} />,

@@ -408,10 +408,10 @@ export interface ControlPoint {
 }
 
 /** Room the overlay's page leaves around the pill for its shadow, in its CSS pixels. */
-export const OVERLAY_PILL_ROOM = 12
+export const OVERLAY_PILL_ROOM = 16
 
 /** The pill's gap from the surface's bottom edge, in the overlay's CSS pixels. */
-export const OVERLAY_PILL_BOTTOM = 14
+export const OVERLAY_PILL_BOTTOM = 18
 
 /** Files an agent wants to put into the page, which the user allows or refuses on the overlay. */
 export interface UploadConsent {

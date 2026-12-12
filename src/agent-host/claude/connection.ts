@@ -12,7 +12,7 @@ import path from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import type { AgentAccount, ContextBreakdown, PlanLimit } from '@shared/agent-host'
 import { canonicalClaudeModel } from '@shared/agents'
-import { carriedEffort } from '@shared/effort'
+import { carriedEffort, carriedLevel } from '@shared/effort'
 import { mcpCallOf } from '@shared/mcp-call'
 import type { SessionMcpServer } from '@shared/session-mcp'
 import type { ClaudeRunSettings } from '@shared/settings'
@@ -53,6 +53,7 @@ import {
   type SideAnswer,
   type SideAnswerEvents,
   type SideQuestion,
+  type SideQuestionOverrides,
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
@@ -69,6 +70,9 @@ import {
   type MapperEffect,
   type MapperOutput,
 } from '../session-updates'
+import { SERVICE_NAME } from '../service-name'
+import { GATEWAY_TOOL } from '../tool-gateway'
+import { sideOverridesDiffer } from '../side-chat'
 import {
   compactWindows,
   contextWindow,
@@ -79,10 +83,11 @@ import {
   allowsBypassPermissions,
   availableModes,
   buildConfig,
+  buildModelLevels,
   DEFAULT_EFFORT,
   DEFAULT_MODEL,
   defaultModeFromSettings,
-  modelInfo,
+  effortLevelsForModel,
   OPTION_IDS,
   outputStyleOption,
   rememberAliases,
@@ -214,6 +219,10 @@ const MCP_POLL_MS = 100
 const RESOURCE_NOT_FOUND = -32002
 const INVALID_PARAMS = -32602
 const USER_SOURCES: SettingSource[] = ['user', 'project', 'local']
+/** Minimal system prompt for hidden lightweight utility sessions (`titles`, summaries, drafts). */
+const TITLES_SYSTEM_PROMPT =
+  'You are a concise assistant. Follow the prompt strictly and answer directly without tools.'
+
 /** The settings by which Claude Code signs in: an endpoint and key, or a helper that gives one. */
 const SIGN_IN_SETTINGS = ['env', 'apiKeyHelper', 'awsAuthRefresh', 'awsCredentialExport'] as const
 /** The user settings that define which models Claude Code offers and how it calls them. */
@@ -413,6 +422,12 @@ interface Session {
   deferredIdleBackground: { listed: boolean } | null
   /** 由用户或宿主显式调用 `stopTask` 停止的任务 ID，结束时无需等待唤醒交接窗口。 */
   stoppedTasks: Set<string>
+  /** Kettu built-in tools auto-allowed for this session (also honored behind `call_kettu_tool`). */
+  kettuAutoAllow: ReadonlySet<string>
+  /** Whether this process was opened with native `promptSuggestions: true`. */
+  suggestionsEnabled: boolean
+  /** Last pause state sent via `set_prompt_suggestions_paused` (a new CLI process starts unpaused). */
+  suggestionsPaused: boolean
 }
 
 interface Pending {
@@ -421,9 +436,14 @@ interface Pending {
 }
 
 function setupOf(session: Session): SessionSetup {
+  const modelLevels =
+    session.models.length > 0
+      ? buildModelLevels(session.models, session.inheritedEffort)
+      : undefined
   return {
     config: session.config,
     ...(session.version !== undefined ? { harnessVersion: session.version } : {}),
+    ...(modelLevels ? { modelLevels } : {}),
   }
 }
 
@@ -645,11 +665,23 @@ export function promptContent(blocks: readonly PromptBlock[]): ContentBlock[] {
       case 'resource_link':
         content.push({ type: 'text', text: `[@${block.name}](${block.uri})` })
         break
+      case 'audio':
+        if (block.uri) {
+          const name =
+            decodeURIComponent(block.uri.slice(block.uri.lastIndexOf('/') + 1)) || block.uri
+          content.push({ type: 'text', text: `[@${name}](${block.uri})` })
+        }
+        break
       case 'resource': {
-        const { uri, text } = block.resource
+        const { uri } = block.resource
         const name = decodeURIComponent(uri.slice(uri.lastIndexOf('/') + 1)) || uri
         content.push({ type: 'text', text: `[@${name}](${uri})` })
-        content.push({ type: 'text', text: `\n<context ref="${uri}">\n${text}\n</context>` })
+        if ('text' in block.resource) {
+          content.push({
+            type: 'text',
+            text: `\n<context ref="${uri}">\n${block.resource.text}\n</context>`,
+          })
+        }
         break
       }
     }
@@ -714,6 +746,9 @@ function isTaskNotificationUser(message: UserMessage): boolean {
   }
   return false
 }
+
+/** First Claude Code CLI version that supports `set_prompt_suggestions_paused`. */
+export const CLAUDE_PROMPT_SUGGESTIONS_MIN_VERSION = '2.1.280'
 
 export interface ClaudeConnectionOptions {
   /** 覆盖后台任务结束后的唤醒交接保护窗口时长（毫秒），供测试注入。 */
@@ -1032,7 +1067,7 @@ export class ClaudeConnection implements AgentConnection {
       const prompter = { parentId: sessionId, messageId: child.toolUseId }
       for (const delivery of mapper.replay(messages, prompter)) this.deliver(delivery, true)
     }
-    return { config: session.config }
+    return setupOf(session)
   }
 
   async resumeSession(
@@ -1317,12 +1352,15 @@ export class ClaudeConnection implements AgentConnection {
     const previous = this.sessions.get(sessionId)
     if (previous) void this.stop(previous)
     const hidden = options.hidden
-    const bare = hidden === 'sample'
+    const bare = hidden === 'sample' || hidden === 'titles'
     const sources = hidden === 'titles' || hidden === 'limits' || bare ? [] : USER_SOURCES
     const settings = await this.settings(cwd, sources)
     const allowBypass = allowsBypassPermissions(this.env)
     const modes = availableModes(allowBypass)
-    const mode = defaultModeFromSettings(settings.values, allowBypass)
+    const mode =
+      options.fullAccess === true && allowBypass && !hidden
+        ? 'bypassPermissions'
+        : defaultModeFromSettings(settings.values, allowBypass)
     // Huli: a profile's variables outrank the settings files, as the flag layer below sets them.
     const provider = options.provider
     const ownModel = typeof settings.values.model === 'string' ? settings.values.model : null
@@ -1390,6 +1428,9 @@ export class ClaudeConnection implements AgentConnection {
       wakeupHandoff: null,
       deferredIdleBackground: null,
       stoppedTasks: new Set(),
+      kettuAutoAllow: new Set(),
+      suggestionsEnabled: false,
+      suggestionsPaused: false,
     }
     const providerFlagEnv =
       options.providerLaunch?.claudeFlagEnv ??
@@ -1404,8 +1445,6 @@ export class ClaudeConnection implements AgentConnection {
       ...this.env,
       ...options.env,
       CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS: '1',
-      // Without it Claude Code sends no summary of its tool calls.
-      CLAUDE_CODE_EMIT_TOOL_USE_SUMMARIES: '1',
       // Kettu's memory stands in for Claude Code's own, which would load and write beside it.
       ...(options.memory ? { CLAUDE_CODE_DISABLE_AUTO_MEMORY: '1' } : {}),
       ...(session.envFile && options.envFile ? { CLAUDE_ENV_FILE: options.envFile } : {}),
@@ -1452,7 +1491,7 @@ export class ClaudeConnection implements AgentConnection {
     // `modelOverrides`, `model`) custom gateway models are missing from `init.models` and pinned
     // or fallback lightweight model picks fail.
     let forwardedUserSettings: Record<string, unknown> | null = null
-    if (bare || hidden === 'limits' || hidden === 'titles') {
+    if (bare || hidden === 'limits') {
       const forwarded = hiddenUserSettings((await this.settings(cwd, ['user'])).values)
       forwardedUserSettings = forwarded
       Object.assign(flags, forwarded)
@@ -1509,6 +1548,12 @@ export class ClaudeConnection implements AgentConnection {
         ? []
         : (server.autoAllow ?? []).map((tool) => `mcp__${server.name}__${tool}`),
     )
+    const kettuServer = servers.find(
+      (server) => server.type !== 'stdio' && server.name === SERVICE_NAME,
+    )
+    session.kettuAutoAllow = new Set(
+      kettuServer && kettuServer.type !== 'stdio' ? (kettuServer.autoAllow ?? []) : [],
+    )
     const plugins = bare
       ? []
       : (options.localPlugins ?? []).map((folder) => ({ type: 'local' as const, path: folder }))
@@ -1546,6 +1591,11 @@ export class ClaudeConnection implements AgentConnection {
     const extra = [
       ...new Set([...(options.additionalDirectories ?? []), ...(options.folders ?? [])]),
     ]
+    // Only for the user's own sessions: Kettu's own never offer a next prompt. Kite's engine
+    // (`claudePromptSuggestions`) is the one switch.
+    const promptSuggestions =
+      !hidden && !how.quiet && this.context.claudePromptSuggestions?.() === true
+    session.suggestionsEnabled = promptSuggestions
     const queryOptions: QueryOptions = {
       cwd,
       // The folders granted to the session and, Huli, its project's further folders, which its
@@ -1602,12 +1652,15 @@ export class ClaudeConnection implements AgentConnection {
       // as markdown; HTML would need a sandboxed frame no client has.
       ...(!bare ? { toolConfig: { askUserQuestion: { previewFormat: 'markdown' as const } } } : {}),
       settingSources: sources,
-      systemPrompt: {
-        type: 'preset',
-        preset: 'claude_code',
-        ...(prompts.length > 0 && !bare ? { append: prompts.join('\n\n') } : {}),
-      },
-      // A question from a page gets no tool at all: it cannot read, change or run anything.
+      systemPrompt:
+        hidden === 'titles'
+          ? TITLES_SYSTEM_PROMPT
+          : {
+              type: 'preset',
+              preset: 'claude_code',
+              ...(prompts.length > 0 && !bare ? { append: prompts.join('\n\n') } : {}),
+            },
+      // Hidden utility sessions (`sample`, `titles`) get no tools or user MCP servers at all.
       tools: bare ? [] : { type: 'preset', preset: 'claude_code' },
       ...(bare ? { strictMcpConfig: true } : {}),
       ...(allowedTools.length > 0 && !bare ? { allowedTools } : {}),
@@ -1647,10 +1700,7 @@ export class ClaudeConnection implements AgentConnection {
       ...(plugins.length > 0 ? { plugins } : {}),
       ...(settingsFile ? { settings: settingsFile } : {}),
       ...runLimits(this.context.claudeRun?.() ?? null, options, mainModel),
-      // Only for the user's own sessions: Kettu's own never offer a next prompt.
-      ...(!hidden && !how.quiet && this.context.claudePromptSuggestions?.()
-        ? { promptSuggestions: true }
-        : {}),
+      ...(promptSuggestions ? { promptSuggestions: true } : {}),
       extraArgs: {
         'replay-user-messages': null,
         ...(mcpConfigFile ? { 'mcp-config': mcpConfigFile } : {}),
@@ -1742,7 +1792,9 @@ export class ClaudeConnection implements AgentConnection {
       session.choices.effort = settings.values.effortLevel
     }
     session.choices.fast = init.fast_mode_state !== undefined && init.fast_mode_state !== 'off'
-    if (typeof init.claude_code_version === 'string') session.version = init.claude_code_version
+    if (typeof init.claude_code_version === 'string') {
+      session.version = init.claude_code_version
+    }
     session.commands = init.commands ?? []
     session.terminal = new Set(this.terminalCommands.namesFor(session.version))
     // Huli: the output style in use, and the ones Claude Code can switch to.
@@ -1891,7 +1943,9 @@ export class ClaudeConnection implements AgentConnection {
           }
         }
         const version = session.version ?? system.claude_code_version
-        if (typeof version === 'string') this.terminalCommands.remember(version, session.terminal)
+        if (typeof version === 'string') {
+          this.terminalCommands.remember(version, session.terminal)
+        }
         this.publishCommands(session)
         // 后台任务 / Monitor 完成后 Claude Code 可能在不重发 session_state_changed: running 的情况下
         // 直接以 system/init 启动后续回合（即便上一轮结束前已发过 idle 使 session.busy 为 false）。
@@ -2602,11 +2656,16 @@ export class ClaudeConnection implements AgentConnection {
     prompt: readonly PromptBlock[],
     onText: (text: string) => void,
     signal: AbortSignal,
+    options?: SideQuestionOverrides,
   ): Promise<string> {
     const sessionId = randomUUID()
     const session = await this.open(sessionId, dir, { hidden: 'sample' }, { resume: false })
     const cancel = (): void => void this.cancel(sessionId).catch(() => {})
     try {
+      signal.throwIfAborted()
+      if (options) {
+        await this.applyAnswerOverrides(session, options, signal)
+      }
       signal.throwIfAborted()
       const texts: string[] = []
       const turn = this.startTurn(session, texts)
@@ -2622,11 +2681,71 @@ export class ClaudeConnection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  private async applyAnswerOverrides(
+    session: Session,
+    options: SideQuestionOverrides,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const wantedModel =
+      typeof options.model === 'string' && options.model.trim() !== '' ? options.model : null
+    if (wantedModel !== null) {
+      const modelOption = session.config.find((o) => o.category === 'model' && o.type === 'select')
+      if (
+        modelOption &&
+        wantedModel !== modelOption.value &&
+        modelOption.choices?.some((choice) => choice.value === wantedModel)
+      ) {
+        await this.applyOption(session, OPTION_IDS.model, wantedModel)
+      }
+    }
+    signal.throwIfAborted()
+    const wantedEffort =
+      typeof options.effort === 'string' && options.effort.trim() !== '' ? options.effort : null
+    if (wantedEffort !== null) {
+      const effortOption = session.config.find(
+        (o) => o.category === 'thought_level' && o.type === 'select',
+      )
+      if (effortOption) {
+        const target = effortOption.choices?.some((choice) => choice.value === wantedEffort)
+          ? wantedEffort
+          : carriedLevel(effortOption, wantedEffort)
+        if (target !== null && target !== effortOption.value) {
+          try {
+            await this.applyOption(session, OPTION_IDS.effort, target)
+          } catch (error) {
+            if (signal.aborted) throw error
+            this.context.hooks.log(
+              'warn',
+              `Could not set thinking effort on hidden Claude question ${session.id} to ${target}: ${errorText(error)}`,
+            )
+          }
+        }
+      }
+    }
+    signal.throwIfAborted()
+    if (typeof options.fast === 'boolean') {
+      const fastOption = session.config.find(
+        (o) => o.id === OPTION_IDS.fast && o.type === 'boolean',
+      )
+      if (fastOption && fastOption.value !== options.fast) {
+        try {
+          await this.applyOption(session, OPTION_IDS.fast, options.fast)
+        } catch (error) {
+          if (signal.aborted) throw error
+          this.context.hooks.log(
+            'warn',
+            `Could not set fast mode on hidden Claude question ${session.id} to ${String(options.fast)}: ${errorText(error)}`,
+          )
+        }
+      }
+    }
+  }
+
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const session = await this.ready(sessionId)
     const texts: string[] = []
     const turn = this.startTurn(session, texts)
-    this.send(session, [{ type: 'text', text }])
+    this.send(session, typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt)
     await turn
     return texts
   }
@@ -2960,6 +3079,14 @@ export class ClaudeConnection implements AgentConnection {
       throw new AgentRequestError('agent_error', t('agentRun.notRunning', { agent: 'Claude Code' }))
     }
     if (!query.askSideQuestion) throw new SideQuestionUnsupported()
+    if (ask.images && ask.images.length > 0) {
+      throw new SideQuestionUnsupported('Claude Code side questions do not accept images')
+    }
+    if (sideOverridesDiffer(session.config, ask)) {
+      throw new SideQuestionUnsupported(
+        'Claude Code native side questions cannot override model, effort, or fast mode',
+      )
+    }
     this.context.hooks.traffic('out', { method: 'askSideQuestion', sessionId })
     const history = ask.history.map((turn) => ({ question: turn.question, response: turn.answer }))
     const answer = await query.askSideQuestion(ask.question, {
@@ -2988,6 +3115,20 @@ export class ClaudeConnection implements AgentConnection {
     return session.config
   }
 
+  async setPromptSuggestionsPaused(sessionId: string, paused: boolean): Promise<void> {
+    const session = this.sessions.get(sessionId)
+    if (!session?.suggestionsEnabled || session.suggestionsPaused === paused) return
+    const query = session.query
+    if (!query?.setPromptSuggestionsPaused) return
+    session.suggestionsPaused = paused
+    try {
+      await query.setPromptSuggestionsPaused(paused)
+    } catch {
+      // Older Claude Code CLIs reject unknown control requests; revert state and ignore quietly.
+      session.suggestionsPaused = !paused
+    }
+  }
+
   private async applyOption(
     session: Session,
     optionId: string,
@@ -3006,7 +3147,7 @@ export class ClaudeConnection implements AgentConnection {
         session.choices.model = value
         // The effort and fast mode a model offers are its own: a chosen effort it lacks goes to the
         // nearest lower level it offers, else to its default.
-        const levels = modelInfo(session.models, value)?.supportedEffortLevels ?? []
+        const levels = effortLevelsForModel(session.models, value)
         const effort = session.choices.effort
         if (effort !== DEFAULT_EFFORT && !levels.includes(effort)) {
           const carried = carriedEffort(levels, effort)
@@ -3132,10 +3273,17 @@ export class ClaudeConnection implements AgentConnection {
     if (!target) return permissionResult(null, input, permission)
     // 会话已切到完全访问时，对运行中回合或已启动原生子代理仍发来的普通工具审批自动放行；
     // 提问（AskUserQuestion）与退出计划审批（ExitPlanMode）始终保留给用户确认。
+    // 同时对 `call_kettu_tool` 解包：仅查询 schema 或调用 Kettu 已标记自动放行的内置只读/自确认工具时自动放行。
+    const gatewayAutoAllow =
+      toolName === `mcp__${SERVICE_NAME}__${GATEWAY_TOOL}` &&
+      input.server == null &&
+      typeof input.tool === 'string' &&
+      (input.arguments == null || session.kettuAutoAllow.has(input.tool))
     if (
-      session.choices.mode === 'bypassPermissions' &&
-      toolName !== 'AskUserQuestion' &&
-      toolName !== 'ExitPlanMode'
+      gatewayAutoAllow ||
+      (session.choices.mode === 'bypassPermissions' &&
+        toolName !== 'AskUserQuestion' &&
+        toolName !== 'ExitPlanMode')
     ) {
       const options = permissionOptions(toolName, permission, session.modes)
       const output = session.mapper.permissionTool(
@@ -3438,7 +3586,10 @@ export class ClaudeConnection implements AgentConnection {
   async readLimits(): Promise<PlanLimit[]> {
     // Reported again even when unchanged, since the reader may have forgotten it.
     this.account = null
-    const open = [...this.sessions.values()].find((session) => session.query && !session.stale)
+    // A session on a model provider answers for the provider, not the agent's own sign-in.
+    const open = [...this.sessions.values()].find(
+      (session) => session.query && !session.stale && !session.options.providerLaunch,
+    )
     let temporary: Session | null = null
     if (!open) {
       try {

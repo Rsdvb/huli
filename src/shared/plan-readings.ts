@@ -2,6 +2,7 @@
 // agents, and every view shows the newest of those readings, the window's and the island's alike.
 
 import type { AgentStatus, PlanLimit } from './agent-host'
+import { planAccountKey } from './plan-accounts'
 import { laterReading, windowParts } from './plan-limits'
 
 /** What picking an account's newest plan limit reading inspects on each agent. */
@@ -29,11 +30,7 @@ export const readAtOf = (limits: readonly PlanLimit[]): number | null =>
  * told.
  */
 export function accountKey(agent: Pick<AgentStatus, 'harnessId' | 'account'>): string | null {
-  const account = agent.account
-  if (account?.kind !== 'account') return null
-  const email = account.email?.trim().toLowerCase()
-  if (!email) return null
-  return [agent.harnessId, email, account.label, account.tier ?? ''].join('\n')
+  return planAccountKey(agent)
 }
 
 /** An account's newest reading, kept whole. */

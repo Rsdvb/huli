@@ -35,18 +35,17 @@ import { hasModelGroups, joinPlanTier, type PlanCard } from './model'
 export function PlanLimitCard({
   card,
   index,
+  fullWidth = hasModelGroups(card),
   sortHint,
   dragging,
   onOpen,
-  wide = false,
 }: {
   card: PlanCard
   index: number
+  fullWidth?: boolean
   sortHint?: string
   dragging: boolean
   onOpen: () => void
-  /** Takes the whole row, as a card left without a neighbour does. */
-  wide?: boolean
 }) {
   const { ref, isDragging } = useSortable({
     id: card.key,
@@ -71,12 +70,12 @@ export function PlanLimitCard({
             onClick={onOpen}
             className={cn(
               'kettu-plan-card min-w-0 rounded-tile outline-none select-none',
-              (wide || hasModelGroups(card)) && 'col-span-2',
+              fullWidth && 'col-span-2',
             )}
           />
         }
       >
-        <CardFace card={card} wide={wide || hasModelGroups(card)} />
+        <CardFace card={card} wide={fullWidth} />
       </HoverCardTrigger>
       <HoverCardContent side="right" align="start" sideOffset={6} className="w-77 p-3">
         <PlanLimitCardDetails card={card} />

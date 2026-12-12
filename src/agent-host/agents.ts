@@ -34,6 +34,7 @@ import type {
   HarnessReason,
   InstallOffer,
   InstalledCli,
+  LimitsErrorAction,
   McpStatus,
   ModelProvider,
   PlanLimit,
@@ -79,7 +80,9 @@ import {
   readCodexResets,
   spendCodexReset,
   type CodexPlace,
+  type CodexWhamUsage,
 } from './vendor-usage/codex'
+import { chatGptPlanLabel, mergeCodexWhamSupplement, planName } from './codex/account'
 import type { VendorUsage } from './vendor-usage/common'
 import type { ToolListing } from './tool-gateway'
 import {
@@ -90,8 +93,12 @@ import {
   antigravitySignIn,
   antigravitySignInMethod,
 } from './vendor-usage/antigravity'
-import { agyVersionSupportsFork } from './acp/agy-fork'
-import { antigravityAuthFailureKind, readAntigravityUsage } from './antigravity-usage'
+import { agyVersionSupportsFork, agyVersionSupportsForkAtMessage } from './acp/agy-fork'
+import {
+  antigravityAuthFailureKind,
+  antigravityLimitsErrorAction,
+  readAntigravityUsage,
+} from './antigravity-usage'
 import { savedGoogleSignIn } from './antigravity-sign-in'
 import { AntigravityLoginManager } from './antigravity-login'
 import {
@@ -115,7 +122,13 @@ import { takesAutoCompact } from '@shared/auto-compact'
 import type { AgentProcess, NodeRuntime } from '@shared/host-control'
 import { laterReading, limitOutlived } from '@shared/plan-limits'
 import type { Platform } from '@shared/platform'
-import { agentColor, type AddedAgent, type HostSettings } from '@shared/settings'
+import {
+  agentColor,
+  resolveEffectiveAgentProxy,
+  type AddedAgent,
+  type EffectiveAgentProxy,
+  type HostSettings,
+} from '@shared/settings'
 import {
   AUTO_AGENT_HARNESSES,
   harnessOf,
@@ -209,6 +222,8 @@ import {
   writeGlmKey,
 } from './glm/credentials'
 import {
+  ZCODE_HTTP_PROXY_VAR,
+  ZCODE_NO_PROXY_VAR,
   ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
   applyZCodeEnvCompat,
   ensureZCodeIsolatedSecret,
@@ -234,6 +249,7 @@ import {
 import { readOutputStyles } from './claude/output-styles'
 import { readCodexSettings, writeCodexSetting } from './codex/settings'
 import { defaultMode as harnessDefaultMode, isRanked } from './started-mode'
+import { clearCodebuddyLocalCredentials } from './codebuddy/credentials'
 import {
   parseCodebuddyUserInfo,
   readCodebuddySite,
@@ -258,6 +274,7 @@ import {
   installedFolder,
   installMethodOf,
   installPlans,
+  selfUpdatePlan,
   shellShimTarget,
   uninstallPlan,
   updatePlan,
@@ -319,7 +336,14 @@ import type { ContainerRuntime } from './sandbox/runtimes'
 import type { AgentDriver, AgentTransport } from './driver'
 import { driverOf, preferredProtocol, protocolFor, type DriverOverrides } from './drivers'
 import { HostError, invalidParams } from './errors'
-import { findCommand, getEnv, isExecutableFile, needsShell, type Env } from './find-command'
+import {
+  deleteEnv,
+  findCommand,
+  getEnv,
+  isExecutableFile,
+  needsShell,
+  type Env,
+} from './find-command'
 import {
   fetchManifest,
   inNpmRange,
@@ -571,7 +595,12 @@ export interface AgentSessionHooks {
   /** Persists the external config fingerprint reflected in `agentId`'s cached options. */
   optionsFingerprintSeen?(agentId: AgentId, fingerprint: string): void
   /** The config options of a hidden session in `folder`, at the agent's own values. */
-  optionsSeen(agentId: AgentId, config: ConfigOption[], folder: string): void
+  optionsSeen(
+    agentId: AgentId,
+    config: ConfigOption[],
+    folder: string,
+    modelLevels?: Record<string, ConfigOption | null>,
+  ): void
   /** Drops un-adopted prepared draft sessions for `agentId` before restarting an idle runtime. */
   dropPrepared?(agentId: AgentId): Promise<void>
   /** The agent's configuration folder was changed in Settings; it applies from its next start. */
@@ -826,6 +855,11 @@ class Slot {
   intentionalStop = false
   failures: number[] = []
   signIn: AgentStatus['signIn'] = 'unknown'
+  /**
+   * True after a live request (such as `session/prompt`) failed with 401/`auth_required`,
+   * preventing local-only probes from falsely flipping `signIn` back to `'signed-in'`.
+   */
+  credentialExpired = false
   account: AgentAccount | null = null
   providers: AgentProvider[] = []
   providersError: string | null = null
@@ -870,6 +904,8 @@ class Slot {
   signInEndReportSignedOut = false
   /** Why the last limits read failed; null once one succeeds. */
   limitsError: string | null = null
+  /** Structured recovery details paired with `limitsError`, such as account verification. */
+  limitsErrorAction: LimitsErrorAction | null = null
   /** 最近一次通过 `grok whoami` / `grok about` 补全的账号身份缓存。 */
   grokIdentityCache: { at: number; identity: GrokCliIdentity | null; failed: boolean } | null = null
   /** 在途的 `grok whoami` / `grok about` 探测请求，避免并发重复拉起子进程。 */
@@ -898,6 +934,10 @@ class Slot {
   openCodeProbedFingerprint: string | null = null
   /** Pending idle restart/refresh flush scheduled after active OpenCode sessions end. */
   openCodeIdleFlush: Promise<void> | null = null
+  /** Deferred process restart queued when effective proxy changed while sessions were busy. */
+  proxyRestartPending = false
+  /** Pending idle restart flush triggered once sessions become idle after a proxy change. */
+  proxyIdleFlush: Promise<void> | null = null
   /** 已反映在缓存模型列表中的 Codex 配置与 model_catalog_json 指纹。 */
   codexOptionsFingerprint: string | null = null
   /** 当前运行中的 Codex app-server 启动前捕获的配置与 model_catalog_json 指纹。 */
@@ -1090,6 +1130,7 @@ function forgetReadings(slot: Slot): void {
   slot.limits.clear()
   slot.limitsReadAt = 0
   slot.limitsError = null
+  slot.limitsErrorAction = null
   setBalances(slot, [], 0)
   slot.resets = null
   slot.resetsError = null
@@ -1318,6 +1359,27 @@ function claudeWithoutSubscription(slot: Slot): boolean {
 function isPermanentLimitsError(error: unknown): boolean {
   const message = error instanceof Error ? error.message : String(error ?? '')
   return /chatgpt authentication required/i.test(message)
+}
+
+/** Whether two effective per-agent proxy decisions produce the same runtime proxy env. */
+function sameEffectiveAgentProxy(a: EffectiveAgentProxy, b: EffectiveAgentProxy): boolean {
+  if (a.kind !== b.kind) return false
+  if (a.kind === 'custom' && b.kind === 'custom') {
+    return a.url.trim() === b.url.trim() && a.noProxy.trim() === b.noProxy.trim()
+  }
+  return true
+}
+
+/** Removes inherited ZCode-specific proxy variables before applying an explicit per-agent override. */
+function stripZCodeProxyEnv(env: Env, platform: Platform): Env {
+  const out: Env = { ...env }
+  deleteEnv(out, ZCODE_HTTP_PROXY_VAR, platform)
+  deleteEnv(out, ZCODE_NO_PROXY_VAR, platform)
+  if (platform !== 'win32') {
+    deleteEnv(out, ZCODE_HTTP_PROXY_VAR.toLowerCase(), platform)
+    deleteEnv(out, ZCODE_NO_PROXY_VAR.toLowerCase(), platform)
+  }
+  return out
 }
 
 /** A state detection gives a harness that cannot run, for the reason it found. */
@@ -1660,7 +1722,7 @@ export class AgentManager {
   toolListing(agentId: AgentId): ToolListing {
     const def = this.slots.get(agentId)?.def
     if (def?.toolGateway) return 'core'
-    return def?.defersMcpTools ? 'all' : 'tiered'
+    return def?.defersMcpTools ? 'all' : 'core'
   }
 
   private slot(agentId: AgentId): Slot {
@@ -1689,7 +1751,7 @@ export class AgentManager {
   private async detect(h: Harness): Promise<void> {
     const platform = this.deps.platform
     const harnessSettings = this.deps.settings().agents[h.def.id]
-    const env = this.deps.env.agentEnv(h.def.id)
+    const env = this.deps.env.agentEnv()
     const node = this.deps.env.nodeProbe()
     const isExecutable = (file: string): Promise<boolean> => isExecutableFile(file, platform)
     const uninstalled = harnessSettings?.uninstalled === true
@@ -2026,6 +2088,19 @@ export class AgentManager {
         if (slot) await this.stopProcess(slot)
       }),
     )
+    // Recycle idle processes (and defer busy ones) whose effective proxy changed so the next start
+    // picks up the new proxy environment without interrupting running turns.
+    const removedOrOff = new Set<AgentId>([...removed, ...turnedOff])
+    const proxyChangedSlots = [...this.slots.values()].filter((slot) => {
+      if (removedOrOff.has(slot.id) || this.isDisabled(slot.id)) return false
+      const beforeProxy = resolveEffectiveAgentProxy(
+        previous.proxy,
+        previous.agentProxies?.[slot.id],
+      )
+      const afterProxy = resolveEffectiveAgentProxy(next.proxy, next.agentProxies?.[slot.id])
+      return !sameEffectiveAgentProxy(beforeProxy, afterProxy)
+    })
+    await Promise.all(proxyChangedSlots.map((slot) => this.reconcileProxyRuntime(slot)))
     // A default agent's folder from before agents could be added can only be cleared, which
     // gives its account, limits and prepared session back to the harness's default folder.
     for (const h of this.harnesses.values()) {
@@ -2332,8 +2407,14 @@ export class AgentManager {
       return stripAgyFileTokenEnv(launchEnv, this.deps.platform)
     }
     if (slot.def.id === 'zcode') {
-      // 为 ZCode 补充 ZCODE_HTTP_PROXY / ZCODE_NO_PROXY / ZCODE_AGENT_CA_CERT 映射，防止代理被启动清洗。
-      return applyZCodeEnvCompat(launchEnv, this.deps.platform)
+      // Map standard proxy vars to ZCODE_HTTP_PROXY / ZCODE_NO_PROXY; clear inherited ZCODE_*
+      // proxy vars first when the user set an explicit per-agent proxy override.
+      const override = this.deps.settings().agentProxies?.[slot.id]
+      const zcodeEnv =
+        override && override.mode !== 'follow'
+          ? stripZCodeProxyEnv(launchEnv, this.deps.platform)
+          : launchEnv
+      return applyZCodeEnvCompat(zcodeEnv, this.deps.platform)
     }
     return slot.added && slot.def.addedEnv ? { ...launchEnv, ...slot.def.addedEnv } : launchEnv
   }
@@ -2478,6 +2559,7 @@ export class AgentManager {
         ? { version: rememberedVersion, capabilities: remembered }
         : null
       slot.runtime = runtime
+      slot.proxyRestartPending = false
       if (openCodeStartSnapshot) {
         slot.openCodeRuntimeFingerprint = openCodeStartSnapshot.fingerprint
         slot.openCodeRuntimeProjectFingerprints.clear()
@@ -2555,7 +2637,7 @@ export class AgentManager {
     // stored threads remain readable without throwing Unknown agent.
     const slot = this.slots.get(agentId) ?? this.slots.get(harnessOf(agentId))
     if (!slot) return [...config]
-    return this.driver(slot).restoreConfig?.(config, legacy) ?? [...config]
+    return this.driver(slot).restoreConfig?.(config, legacy, agentId) ?? [...config]
   }
 
   private driver(slot: Slot): AgentDriver {
@@ -2754,6 +2836,7 @@ export class AgentManager {
     this.clearOpenCodeRuntimeState(slot)
     this.clearCodexRuntimeState(slot)
     this.clearClaudeRuntimeState(slot)
+    slot.proxyRestartPending = false
     this.emitProcesses()
     if (slot.intentionalStop || slot.starting) {
       // A stop we asked for, or a start that failed and reports itself.
@@ -2854,7 +2937,7 @@ export class AgentManager {
         npm: adapter.npm,
         nodeVersion: adapter.nodeVersion,
         platform,
-        env: this.deps.env.agentEnv(harnessId),
+        env: this.deps.env.agentEnv(),
         timeoutMs: this.timings.installMs,
         signal: abort.signal,
         onOutput: (text) => this.onProgress(slot, text),
@@ -3046,7 +3129,7 @@ export class AgentManager {
     if (!program) return { command: null, error: null }
     await this.deps.env.ready()
     const { platform } = this.deps
-    const env = this.deps.env.agentEnv(h.def.id)
+    const env = this.deps.env.agentEnv()
     const found = program.lookUp
       ? await findCommand(program.program, {
           platform,
@@ -4066,7 +4149,7 @@ export class AgentManager {
     try {
       const found = await (this.deps.fetchLatest ?? fetchLatest)({
         npm,
-        env: this.deps.env.agentEnv(h.def.id),
+        env: this.deps.env.agentEnv(),
         platform: this.deps.platform,
         cwd: os.homedir(),
         timeoutMs: this.timings.updateViewMs,
@@ -4194,7 +4277,7 @@ export class AgentManager {
     const npm =
       (detection?.state === 'available' ? detection.adapter?.npm : null) ??
       this.deps.env.nodeProbe().npmPath
-    const env = this.deps.env.agentEnv(h.def.id)
+    const env = this.deps.env.agentEnv()
     const source = this.programSource(h)
     const brew =
       source?.kind === 'brew'
@@ -4430,7 +4513,7 @@ export class AgentManager {
           npm: adapter.npm,
           nodeVersion: adapter.nodeVersion,
           platform,
-          env: this.deps.env.agentEnv(harnessId),
+          env: this.deps.env.agentEnv(),
           timeoutMs,
           signal,
           onOutput,
@@ -4481,7 +4564,7 @@ export class AgentManager {
           program: uvx,
           args,
           cwd: os.homedir(),
-          env: this.deps.env.agentEnv(harnessId),
+          env: this.deps.env.agentEnv(),
           platform,
           timeoutMs,
           signal,
@@ -4539,7 +4622,7 @@ export class AgentManager {
       npm,
       nodeVersion: adapter.nodeVersion,
       platform,
-      env: this.deps.env.agentEnv(harnessId),
+      env: this.deps.env.agentEnv(),
       timeoutMs: this.timings.installMs,
       signal,
       onOutput,
@@ -4588,7 +4671,7 @@ export class AgentManager {
             spec,
             targetPath,
             platform,
-            env: this.deps.env.agentEnv(h.def.id),
+            env: this.deps.env.agentEnv(),
             timeoutMs,
             signal,
             fetch: this.downloadsFileFetch,
@@ -4621,7 +4704,7 @@ export class AgentManager {
           program: run.program,
           args: run.args,
           cwd: os.homedir(),
-          env: this.deps.env.agentEnv(h.def.id),
+          env: this.deps.env.agentEnv(),
           platform,
           timeoutMs,
           signal,
@@ -4651,8 +4734,32 @@ export class AgentManager {
     const installs = { ...h.def.installs }
     installs.npm ??= this.programPackage(h) ?? undefined
     const platform = this.deps.platform
+    const method = h.cliMethod
+    if (method) {
+      const global = h.cliGlobal
+      // A copy npm installed outside a global prefix, such as into a project, is not what
+      // `npm install -g` updates.
+      if (method === 'npm' && !global?.dir) return null
+      // Within a range, the version on offer, since the package's newest may lie outside it.
+      const version = this.ownRange(h) ? this.cliUpdateVersion(h) : null
+      const plan = await updatePlan(installs, method, {
+        platform,
+        env: this.deps.env.agentEnv(),
+        npm: this.deps.env.nodeProbe().npmPath,
+        isExecutable: (file) => isExecutableFile(file, platform),
+        program: mine.path,
+        npmPrefix: method === 'npm' ? (global?.dir ?? null) : null,
+        globalDir: method === 'pnpm' || method === 'yarn' ? (global?.dir ?? null) : null,
+        ...(version ? { version } : {}),
+      })
+      if (plan) return plan
+    }
     const manifestSpec = installs.manifestUpdate
-    if (manifestSpec && (h.cliMethod === null || h.cliMethod === 'script')) {
+    if (manifestSpec && (method === null || method === 'script')) {
+      // Standalone single-binary CLIs like `agy` update themselves in place even from custom paths;
+      // prefer their official self-update command over a direct manifest download.
+      const selfPlan = selfUpdatePlan(installs, mine.path, platform, method === null)
+      if (selfPlan) return selfPlan
       const manifestUrl = manifestSpec.urls(platform, process.arch)[0]
       if (manifestUrl) {
         return {
@@ -4662,24 +4769,7 @@ export class AgentManager {
         }
       }
     }
-    const method = h.cliMethod
-    if (!method) return null
-    const global = h.cliGlobal
-    // A copy npm installed outside a global prefix, such as into a project, is not what
-    // `npm install -g` updates.
-    if (method === 'npm' && !global?.dir) return null
-    // Within a range, the version on offer, since the package's newest may lie outside it.
-    const version = this.ownRange(h) ? this.cliUpdateVersion(h) : null
-    return updatePlan(installs, method, {
-      platform,
-      env: this.deps.env.agentEnv(h.def.id),
-      npm: this.deps.env.nodeProbe().npmPath,
-      isExecutable: (file) => isExecutableFile(file, platform),
-      program: mine.path,
-      npmPrefix: method === 'npm' ? (global?.dir ?? null) : null,
-      globalDir: method === 'pnpm' || method === 'yarn' ? (global?.dir ?? null) : null,
-      ...(version ? { version } : {}),
-    })
+    return null
   }
 
   /**
@@ -4857,7 +4947,7 @@ export class AgentManager {
       })
     }
     const { platform, diagnostics } = this.deps
-    const env = this.deps.env.agentEnv(harnessId)
+    const env = this.deps.env.agentEnv()
     const uvx = await findCommand('uvx', {
       platform,
       env,
@@ -5003,7 +5093,7 @@ export class AgentManager {
       this.assertNoInstall(h)
       const { platform, diagnostics } = this.deps
       const home = os.homedir()
-      const env = this.deps.env.agentEnv(h.def.id)
+      const env = this.deps.env.agentEnv()
       const configuredBinary = this.deps.settings().agents[h.def.id]?.binaryPath ?? null
       if (
         configuredBinary &&
@@ -5084,7 +5174,7 @@ export class AgentManager {
           program: run.program,
           args: run.args,
           cwd: home,
-          env: this.deps.env.agentEnv(h.def.id),
+          env: this.deps.env.agentEnv(),
           platform,
           timeoutMs,
           signal,
@@ -5298,6 +5388,10 @@ export class AgentManager {
       return
     }
     const busy = (this.hooks.busySessions ?? this.hooks.liveSessions)(agentId)
+    if (busy === 0 && slot.proxyRestartPending && !this.stopped) {
+      this.scheduleProxyPendingFlush(slot)
+      return
+    }
     if (busy === 0 && slot.codexRestartPending && !this.stopped) {
       this.scheduleCodexPendingFlush(slot)
       return
@@ -5335,6 +5429,9 @@ export class AgentManager {
     // 会话从忙碌转为空闲时，除了补刷此前延后的请求，也立即跟进已过冷却或已过期的 Antigravity 配额。
     this.scheduleDeferredLimitsFlush(slot, true)
     const busy = (this.hooks.busySessions ?? this.hooks.liveSessions)(agentId)
+    if (busy === 0 && slot.proxyRestartPending && !this.stopped) {
+      this.scheduleProxyPendingFlush(slot)
+    }
     if (busy === 0 && slot.codexRestartPending && !this.stopped) {
       this.scheduleCodexPendingFlush(slot)
     }
@@ -5366,6 +5463,7 @@ export class AgentManager {
       if (timer) clearTimeout(timer)
     }
     slot.idleTimer = slot.progressTimer = null
+    slot.proxyRestartPending = false
     if (slot.starting && !(this.stopped && slot.launched)) await slot.starting.catch(() => {})
     // The hidden session that read the options goes before the agent does. Only its removal is
     // waited for, not a `session/new` still unanswered, whose late answer is removed anyway.
@@ -5409,6 +5507,7 @@ export class AgentManager {
     this.clearOpenCodeRuntimeState(slot)
     this.clearCodexRuntimeState(slot)
     this.clearClaudeRuntimeState(slot)
+    slot.proxyRestartPending = false
     this.givenUp.set(launched, slot)
     this.emitProcesses()
     void this.reapTree(slot, launched)
@@ -5666,6 +5765,12 @@ export class AgentManager {
         }
       },
       account: (account) => this.setAccount(slot, account),
+      balances: (balances) => {
+        if (throughGateway(slot) || codexWithoutChatGptAuth(slot)) return
+        if (JSON.stringify(slot.balances) === JSON.stringify(balances)) return
+        slot.balances = balances
+        this.emit(slot)
+      },
       signInEnds: (at) => {
         // A process that has not yet noticed a new sign-in still reports the old one's end.
         const known = slot.account?.signInEnds
@@ -5696,9 +5801,13 @@ export class AgentManager {
       authState: (state) => {
         const before = accountSnapshot(slot)
         const wasRequired = slot.signIn === 'required'
-        if (state === 'authenticated') slot.signIn = 'signed-in'
-        else if (state === 'not_required') slot.signIn = 'signed-in'
-        else if (state === 'unauthenticated') {
+        if (state === 'authenticated') {
+          slot.signIn = 'signed-in'
+          slot.credentialExpired = false
+        } else if (state === 'not_required') {
+          slot.signIn = 'signed-in'
+          slot.credentialExpired = false
+        } else if (state === 'unauthenticated') {
           slot.signIn = 'required'
           slot.account = null
         }
@@ -5769,23 +5878,35 @@ export class AgentManager {
       slot.account = { ...slot.account, signInEnds: ends }
     }
     // A gateway has no plan: windows kept from a sign-in before it would show as its limits.
-    if (throughGateway(slot) || claudeWithoutSubscription(slot)) {
+    if (throughGateway(slot) || claudeWithoutSubscription(slot) || codexWithoutChatGptAuth(slot)) {
       slot.limits.clear()
       setBalances(slot, [], 0)
-      slot.limitsError = null
+      this.clearLimitsError(slot)
+      if (slot.def.id === 'codex') {
+        slot.resets = null
+        slot.resetsError = null
+      }
     }
     // Huli: the plan's windows and balances belong to the account that read them; signed out, or
     // signed in as another, they are not this agent's any more.
     if (named.kind === 'none' || (before && otherAccount(before, named))) forgetReadings(slot)
-    slot.signIn = named.kind === 'none' ? 'required' : 'signed-in'
-    if (
-      before?.kind !== slot.account?.kind ||
-      accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))
-    ) {
+    if (named.kind === 'none') {
+      slot.signIn = 'required'
+    } else if (!slot.credentialExpired) {
+      slot.signIn = 'signed-in'
+    }
+    const identityChanged = accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))
+    if (before?.kind !== slot.account?.kind || identityChanged) {
       this.resetLimitsBackoff(slot)
+      if (slot.def.id === 'codex' && before !== null && identityChanged) {
+        slot.balances = []
+        slot.resets = null
+        slot.resetsError = null
+        slot.resetsReadAt = 0
+      }
     }
     this.emit(slot)
-    if (accountIdentityChanged(beforeSnapshot, accountSnapshot(slot))) {
+    if (identityChanged) {
       void this.hooks.accountChanged(slot.id)
     }
     if (wasRequired && slot.signIn === 'signed-in') this.hooks.signedIn(slot.id)
@@ -6179,7 +6300,11 @@ export class AgentManager {
           // Huli: signed out is the sign-in's to say, in the user's language; the agent's own
           // words for it would stay on the page once it signs in again.
           const failed = agentError(error)
-          this.limitsReadEnded(slot, failed.code === 'auth_required' ? null : failed.message)
+          this.limitsReadEnded(
+            slot,
+            failed.code === 'auth_required' ? null : failed.message,
+            limitsErrorActionOf(error),
+          )
           throw error
         },
       )
@@ -6232,13 +6357,26 @@ export class AgentManager {
     return now - slot.limitsFailedAt < retryGap
   }
 
+  private clearLimitsError(slot: Slot): void {
+    slot.limitsError = null
+    slot.limitsErrorAction = null
+  }
+
   /**
    * Keeps how the last limits read ended, so a page tells a failed read from an agent that reports
    * no limits; the limits read before stay as they were.
    */
-  private limitsReadEnded(slot: Slot, error: string | null): void {
-    if (slot.limitsError === error) return
+  private limitsReadEnded(
+    slot: Slot,
+    error: string | null,
+    action: LimitsErrorAction | null = null,
+  ): void {
+    const nextAction = error ? action : null
+    if (slot.limitsError === error && sameLimitsErrorAction(slot.limitsErrorAction, nextAction)) {
+      return
+    }
     slot.limitsError = error
+    slot.limitsErrorAction = nextAction
     this.emit(slot)
   }
 
@@ -6309,7 +6447,7 @@ export class AgentManager {
         // 自定义网关、API key 及第三方云厂商均无 Anthropic 订阅套餐配额，直接完成读取不拉起子进程。
         const now = Date.now()
         slot.limitsReadAt = now
-        slot.limitsError = null
+        this.clearLimitsError(slot)
         slot.limits.clear()
         this.emit(slot)
         return
@@ -6321,7 +6459,7 @@ export class AgentManager {
         if (slot.signIn === 'required' || claudeWithoutSubscription(slot)) {
           const now = Date.now()
           slot.limitsReadAt = now
-          slot.limitsError = null
+          this.clearLimitsError(slot)
           slot.limits.clear()
           this.emit(slot)
           return
@@ -6329,7 +6467,7 @@ export class AgentManager {
       } else if (!force && hadNonSubscription) {
         const now = Date.now()
         slot.limitsReadAt = now
-        slot.limitsError = null
+        this.clearLimitsError(slot)
         slot.limits.clear()
         this.emit(slot)
         return
@@ -6340,7 +6478,7 @@ export class AgentManager {
         if (claudeWithoutSubscription(slot)) {
           const now = Date.now()
           slot.limitsReadAt = now
-          slot.limitsError = null
+          this.clearLimitsError(slot)
           slot.limits.clear()
           this.emit(slot)
           return
@@ -6414,7 +6552,7 @@ export class AgentManager {
           )
         }
         if (status.signedOut && !status.usage) {
-          slot.limitsError = null
+          this.clearLimitsError(slot)
           this.signedOut(slot)
           return
         }
@@ -6433,7 +6571,7 @@ export class AgentManager {
               status.quotaError,
             )
           ) {
-            slot.limitsError = null
+            this.clearLimitsError(slot)
             this.signedOut(slot)
             return
           }
@@ -6459,7 +6597,7 @@ export class AgentManager {
           },
         })
         if (status.signedOut && !status.usage) {
-          slot.limitsError = null
+          this.clearLimitsError(slot)
           this.signedOut(slot)
           return
         }
@@ -6478,7 +6616,7 @@ export class AgentManager {
               status.quotaError,
             )
           ) {
-            slot.limitsError = null
+            this.clearLimitsError(slot)
             this.signedOut(slot)
             return
           }
@@ -6513,8 +6651,9 @@ export class AgentManager {
     if (throughGateway(slot) || claudeWithoutSubscription(slot)) {
       const now = Date.now()
       slot.limitsReadAt = now
-      slot.limitsError = null
+      this.clearLimitsError(slot)
       slot.limits.clear()
+      slot.balances = []
       this.emit(slot)
       return
     }
@@ -6531,9 +6670,11 @@ export class AgentManager {
     }
     if (slot.def.id === 'codex' && slot.signIn === 'required') {
       // 已明确未登录时直接收敛限额状态，避免强行调 account/rateLimits/read 产生多余报错。
-      const hadLimits = slot.limits.size > 0 || slot.limitsError !== null
+      const hadLimits =
+        slot.limits.size > 0 || slot.balances.length > 0 || slot.limitsError !== null
       slot.limits.clear()
-      slot.limitsError = null
+      slot.balances = []
+      this.clearLimitsError(slot)
       if (hadLimits) this.emit(slot)
       return
     }
@@ -6542,8 +6683,9 @@ export class AgentManager {
       const now = Date.now()
       slot.limitsReadAt = now
       slot.limitsUnsupported = true
-      slot.limitsError = null
+      this.clearLimitsError(slot)
       slot.limits.clear()
+      slot.balances = []
       this.emit(slot)
       return
     }
@@ -6558,7 +6700,7 @@ export class AgentManager {
     }
     const now = Date.now()
     slot.limitsReadAt = now
-    slot.limitsError = null
+    this.clearLimitsError(slot)
     const merged = throughGateway(slot)
       ? []
       : mergeReadLimits([...slot.limits.values()], limits, now)
@@ -6568,7 +6710,14 @@ export class AgentManager {
     if (extras) setBalances(slot, extras.balances, now)
     this.emit(slot)
     // The windows do not wait for the reset credits, which arrive in a status of their own.
-    if (slot.def.id === 'codex') void this.readResets(slot)
+    // 当 app-server 未返回任何窗口与余额（例如旧版 Codex CLI 企业版账号）时，等待一次 wham/usage 兜底。
+    if (slot.def.id === 'codex') {
+      if (slot.limits.size === 0 && slot.balances.length === 0) {
+        await this.readResets(slot)
+      } else {
+        void this.readResets(slot)
+      }
+    }
   }
 
   /** Where Codex keeps its ChatGPT sign-in; null for another agent or an unchecked version. */
@@ -6607,11 +6756,13 @@ export class AgentManager {
     const place = this.codexPlace(slot)
     let resets = place ? slot.resets : null
     let error: ResetsError | null = null
+    let whamUsage: CodexWhamUsage | null = null
     if (place) {
       slot.resetsReadAt = place.now
       try {
         const read = await readCodexResets(place)
-        resets = read && read.resets.count > 0 ? read.resets : null
+        resets = read?.resets && read.resets.count > 0 ? read.resets : null
+        whamUsage = read?.usage ?? null
         if (read && read.details !== 'read') {
           error = read.details === 'failed' ? 'details' : read.details
         }
@@ -6631,7 +6782,37 @@ export class AgentManager {
       }, RESETS_RETRY_MS)
       slot.resetsRetry.unref?.()
     }
-    if (JSON.stringify(slot.resets) === JSON.stringify(resets) && slot.resetsError === error) {
+    let usageChanged = false
+    if (
+      whamUsage &&
+      !throughGateway(slot) &&
+      !codexWithoutChatGptAuth(slot) &&
+      slot.account?.kind === 'account'
+    ) {
+      const beforeLimits = [...slot.limits.values()]
+      const beforeBalances = slot.balances
+      const merged = mergeCodexWhamSupplement(beforeLimits, beforeBalances, whamUsage)
+      if (JSON.stringify(beforeLimits) !== JSON.stringify(merged.limits)) {
+        slot.limits.clear()
+        for (const limit of merged.limits) slot.limits.set(limit.window, limit)
+        usageChanged = true
+      }
+      if (JSON.stringify(beforeBalances) !== JSON.stringify(merged.balances)) {
+        slot.balances = merged.balances
+        usageChanged = true
+      }
+      if (
+        whamUsage.planType &&
+        planName(whamUsage.planType) !== null &&
+        slot.account.label === 'ChatGPT'
+      ) {
+        slot.account = { ...slot.account, label: chatGptPlanLabel(whamUsage.planType) }
+        usageChanged = true
+      }
+    }
+    const resetsChanged =
+      JSON.stringify(slot.resets) !== JSON.stringify(resets) || slot.resetsError !== error
+    if (!resetsChanged && !usageChanged) {
       return
     }
     slot.resets = resets
@@ -6911,6 +7092,12 @@ export class AgentManager {
     options: { force: boolean; ownHome: string | null },
   ): Promise<HostError> {
     if (!(error instanceof AgentRequestError) || error.kind !== 'auth_required') {
+      const action = antigravityLimitsErrorAction(error)
+      if (action) {
+        return new HostError('agent_error', agentError(error).message, {
+          limitsErrorAction: action,
+        })
+      }
       return agentError(error)
     }
     const kind = antigravityAuthFailureKind(error)
@@ -7236,7 +7423,7 @@ export class AgentManager {
           slot.account = { kind: 'account', label: '', email }
           slot.limits.clear()
           slot.limitsReadAt = 0
-          slot.limitsError = null
+          this.clearLimitsError(slot)
           this.resetLimitsBackoff(slot)
           slot.answeredSignIn = null
           slot.signInAnswered = false
@@ -7289,7 +7476,7 @@ export class AgentManager {
             slot.account = { kind: 'account', label: '', email: observed.email }
             slot.limits.clear()
             slot.limitsReadAt = 0
-            slot.limitsError = null
+            this.clearLimitsError(slot)
             this.resetLimitsBackoff(slot)
             slot.answeredSignIn = null
             slot.signInAnswered = false
@@ -7373,10 +7560,18 @@ export class AgentManager {
     }
     const account = parseCodebuddyUserInfo(reply)
     if (account) {
+      // `_codebuddy.ai/getUserInfo` reads cached local session metadata without validating the
+      // cloud token; while 401 credential expiry is active, never flip back to `'signed-in'`.
+      if (slot.credentialExpired) return
       this.setAccount(slot, account)
       if (slot.signIn !== 'signed-in') this.signedIn(slot.id)
     } else if (!slot.apiKey && slot.account?.kind === 'account') {
-      // 此前为订阅登录态且未配置 API Key，现 `_codebuddy.ai/getUserInfo` 无用户信息，说明已在外部登出。
+      if (slot.credentialExpired) {
+        slot.account = null
+        this.emit(slot)
+        return
+      }
+      // Previously signed in via subscription with no API key, and getUserInfo is now empty.
       this.signedOut(slot)
     }
   }
@@ -7608,7 +7803,7 @@ export class AgentManager {
       slot.limits.clear()
       slot.balances = []
       slot.limitsReadAt = Date.now()
-      slot.limitsError = null
+      this.clearLimitsError(slot)
       if (signIn?.account) this.setAccount(slot, signIn.account)
       else if (hadUsage) this.emit(slot)
       if (slot.signIn !== 'signed-in') this.signedIn(slot.id)
@@ -7726,6 +7921,7 @@ export class AgentManager {
   private signedOut(slot: Slot): void {
     const before = accountSnapshot(slot)
     slot.signIn = 'required'
+    slot.credentialExpired = false
     slot.account = null
     slot.grokIdentityCache = null
     slot.limits.clear()
@@ -7761,9 +7957,10 @@ export class AgentManager {
     }
     // 成功读到厂商配额即证明当前凭据有效，需同步翻转登录态避免卡在「需要登录」。
     slot.signIn = 'signed-in'
+    slot.credentialExpired = false
     slot.accountRefused = false
     slot.limitsReadAt = now
-    slot.limitsError = null
+    this.clearLimitsError(slot)
     const dropLimits = gateway || (usage.account?.kind === 'api_key' && usage.limits.length === 0)
     slot.limits = new Map(
       (dropLimits ? [] : mergeReadLimits([...slot.limits.values()], usage.limits, now)).map(
@@ -7793,7 +7990,9 @@ export class AgentManager {
         async () => {
           const setup = await runtime.connection.newSession(dir, { hidden: 'limits' })
           // Only while none are known: the empty folder's defaults never replace a session's.
-          if (!this.hooks.optionsKnown(slot.id)) this.hooks.optionsSeen(slot.id, setup.config, dir)
+          if (!this.hooks.optionsKnown(slot.id)) {
+            this.hooks.optionsSeen(slot.id, setup.config, dir, setup.modelLevels)
+          }
           return setup.sessionId
         },
         report,
@@ -8066,7 +8265,9 @@ export class AgentManager {
       return null
     }
     try {
-      if (setup.config.length > 0) this.hooks.optionsSeen(agentId, setup.config, dir)
+      if (setup.config.length > 0) {
+        this.hooks.optionsSeen(agentId, setup.config, dir, setup.modelLevels)
+      }
       this.signedIn(agentId)
     } finally {
       const removing = remove(setup.sessionId)
@@ -8539,6 +8740,55 @@ export class AgentManager {
       stale,
       probeKey: snapshot.fingerprint,
     }
+  }
+
+  /**
+   * Applies a proxy change for `slot` without interrupting running turns: drops prepared sessions,
+   * releases idle sessions and stops an idle process now, or defers process recycling until all
+   * busy turns finish.
+   */
+  private async reconcileProxyRuntime(slot: Slot): Promise<void> {
+    if (this.hooks.liveSessions(slot.id) > 0) {
+      await this.hooks.accountChanged(slot.id)
+    }
+    if (this.hooks.liveSessions(slot.id) > 0 && this.hooks.dropPrepared) {
+      await this.hooks.dropPrepared(slot.id)
+    }
+    if (!slot.runtime) {
+      slot.proxyRestartPending = false
+      return
+    }
+    if (this.hooks.liveSessions(slot.id) === 0) {
+      slot.proxyRestartPending = false
+      await this.stopProcess(slot)
+      return
+    }
+    slot.proxyRestartPending = true
+  }
+
+  private scheduleProxyPendingFlush(slot: Slot): void {
+    if (slot.proxyIdleFlush || this.stopped) return
+    if (slot.idleTimer) {
+      clearTimeout(slot.idleTimer)
+      slot.idleTimer = null
+    }
+    slot.proxyIdleFlush = (async () => {
+      try {
+        if (this.stopped || !slot.proxyRestartPending) return
+        if ((this.hooks.busySessions ?? this.hooks.liveSessions)(slot.id) > 0) return
+        if (this.hooks.liveSessions(slot.id) > 0) {
+          await this.hooks.accountChanged(slot.id)
+        }
+        if (this.hooks.liveSessions(slot.id) > 0 && this.hooks.dropPrepared) {
+          await this.hooks.dropPrepared(slot.id)
+        }
+        if (this.hooks.liveSessions(slot.id) > 0) return
+        slot.proxyRestartPending = false
+        if (slot.runtime) await this.stopProcess(slot)
+      } finally {
+        slot.proxyIdleFlush = null
+      }
+    })()
   }
 
   private async reconcileCodexRuntime(slot: Slot, check: CodexConfigCheck): Promise<void> {
@@ -9169,7 +9419,7 @@ export class AgentManager {
       if ((!force || authStatusRead) && slot.signIn === 'required') {
         if (slot.limits.size > 0 || slot.limitsError !== null) {
           slot.limits.clear()
-          slot.limitsError = null
+          this.clearLimitsError(slot)
           this.emit(slot)
         }
         return
@@ -9181,7 +9431,7 @@ export class AgentManager {
         if (slot.def.id === 'codex') slot.limitsUnsupported = true
         if (slot.limits.size > 0 || slot.limitsError !== null) {
           slot.limits.clear()
-          slot.limitsError = null
+          this.clearLimitsError(slot)
           this.emit(slot)
         }
         return
@@ -9639,17 +9889,23 @@ export class AgentManager {
     return slot.providerActionRun
   }
 
-  authRequired(agentId: AgentId): void {
+  authRequired(agentId: AgentId, options?: { credentialExpired?: boolean }): void {
     const slot = this.slots.get(agentId)
     if (!slot || slot.savedSignInCheck) return
+    const expired =
+      options?.credentialExpired === true ||
+      slot.signIn === 'signed-in' ||
+      (slot.account !== null && slot.account.kind !== 'none')
     if (this.checksSavedSignIn(slot)) {
-      slot.savedSignInCheck = this.checkSavedSignIn(slot).finally(() => {
+      slot.savedSignInCheck = this.checkSavedSignIn(slot, expired).finally(() => {
         slot.savedSignInCheck = null
       })
       return
     }
-    if (slot.signIn === 'required') return
+    const nextExpired = slot.credentialExpired || expired
+    if (slot.signIn === 'required' && slot.credentialExpired === nextExpired) return
     slot.signIn = 'required'
+    slot.credentialExpired = nextExpired
     slot.limitsDeferred = false
     this.emit(slot)
   }
@@ -9675,7 +9931,7 @@ export class AgentManager {
    * shows that sign-in, the running one is signed in with it, which opens no browser; otherwise
    * the agent must sign in.
    */
-  private async checkSavedSignIn(slot: Slot): Promise<void> {
+  private async checkSavedSignIn(slot: Slot, expired = false): Promise<void> {
     const { runtime, launched } = slot
     slot.signInChecked = launched
     const log = (level: 'info' | 'warn', message: string): void =>
@@ -9701,6 +9957,7 @@ export class AgentManager {
         }
         log('info', `signed in again with the Google sign-in agy holds (${method})`)
         slot.signIn = 'signed-in'
+        slot.credentialExpired = false
         slot.accountRefused = false
         await this.syncAntigravityIdentity(slot)
         this.emit(slot)
@@ -9717,8 +9974,10 @@ export class AgentManager {
     } catch (error) {
       log('warn', `could not sign in again with its Google sign-in: ${agentError(error).message}`)
     }
-    if (slot.signIn === 'required') return
+    const nextExpired = slot.credentialExpired || expired
+    if (slot.signIn === 'required' && slot.credentialExpired === nextExpired) return
     slot.signIn = 'required'
+    slot.credentialExpired = nextExpired
     slot.limitsDeferred = false
     this.emit(slot)
   }
@@ -9742,16 +10001,32 @@ export class AgentManager {
     return this.deps.launcher.launch(slot.def, spec, env, { stderr: () => {}, event: () => {} })
   }
 
-  /** A session request succeeded, so the agent is signed in. */
-  signedIn(agentId: AgentId): void {
+  /**
+   * Marks the agent as signed in after a session request succeeded.
+   * When `slot.credentialExpired` is set (after a 401/`auth_required`), unverified local setup
+   * calls such as `session/new` or prepared sessions are ignored so they cannot falsely restore
+   * `'signed-in'`; only real authentication or a verified prompt completion clears expiry.
+   */
+  signedIn(agentId: AgentId, options?: { verified?: boolean }): void {
     const slot = this.slots.get(agentId)
     if (!slot) return
+    if (slot.credentialExpired && options?.verified !== true) return
     const staleNone = slot.account?.kind === 'none'
-    if (slot.signIn === 'signed-in' && !slot.accountRefused && !staleNone) return
+    if (
+      slot.signIn === 'signed-in' &&
+      !slot.accountRefused &&
+      !staleNone &&
+      !slot.credentialExpired
+    ) {
+      return
+    }
+    const wasRequired = slot.signIn === 'required'
     slot.signIn = 'signed-in'
+    slot.credentialExpired = false
     slot.accountRefused = false
     if (staleNone) slot.account = null
     this.emit(slot)
+    if (wasRequired && options?.verified === true) this.hooks.signedIn(slot.id)
     if (slot.def.id === 'claude-code' && slot.account === null) {
       void this.syncClaudeConfiguredAccount(slot)
     }
@@ -9849,7 +10124,7 @@ export class AgentManager {
     if (isAntigravity) {
       slot.limits.clear()
       slot.limitsReadAt = 0
-      slot.limitsError = null
+      this.clearLimitsError(slot)
       this.resetLimitsBackoff(slot)
     } else {
       slot.limitsReadAt = 0
@@ -9857,6 +10132,7 @@ export class AgentManager {
     }
     if (slot.account?.kind === 'none') slot.account = null
     slot.signIn = 'signed-in'
+    slot.credentialExpired = false
     slot.accountRefused = false
     await this.syncAntigravityIdentity(slot)
     const runtime = slot.runtime
@@ -9929,6 +10205,7 @@ export class AgentManager {
         await this.stopProcess(slot)
       }
       slot.signIn = 'required'
+      slot.credentialExpired = false
       slot.account = null
       slot.agyStateEpoch++
       slot.agyTokenPresent = false
@@ -9953,6 +10230,7 @@ export class AgentManager {
       throw agentError(error)
     }
     slot.signIn = 'required'
+    slot.credentialExpired = false
     slot.account = null
     forgetReadings(slot)
     slot.grokIdentityCache = null
@@ -9971,6 +10249,52 @@ export class AgentManager {
     void this.readSignInMethod(slot)
     // A key Kettu wrote into Claude Code's settings still signs it in after its own sign-out.
     if (slot.def.id === 'claude-code' && slot.apiKey) this.signInChanged(slot)
+  }
+
+  /** Whether Kettu supports explicit local credential cleanup for this slot right now. */
+  private canClearCredentials(slot: Slot): boolean {
+    return slot.credentialExpired && slot.def.id === 'codebuddy' && !signsInWithKeyOnly(slot.id)
+  }
+
+  /**
+   * Explicitly removes expired local credential files for an agent (currently default Codebuddy
+   * Code) after a 401 failure so the user can sign in cleanly without stale cached credentials.
+   */
+  async clearCredentials(agentId: AgentId): Promise<void> {
+    const slot = this.registeredSlot(agentId)
+    if (slot.def.id !== 'codebuddy' || signsInWithKeyOnly(agentId)) {
+      throw invalidParams(t('agent.noClearCredentials', { agent: slot.name }))
+    }
+    if (!slot.credentialExpired) {
+      throw invalidParams(t('agent.credentialsNotExpired', { agent: slot.name }))
+    }
+    slot.signInAbort?.abort()
+    await this.hooks.accountChanged(agentId)
+    if (slot.runtime && this.hooks.liveSessions(agentId) === 0) {
+      await this.stopProcess(slot)
+    }
+    const env = this.deps.env.agentEnv(agentId)
+    const home = this.openCodeHome(env)
+    const { removed } = await clearCodebuddyLocalCredentials({
+      env,
+      home,
+      platform: this.deps.platform,
+    })
+    this.deps.diagnostics.event(
+      agentId,
+      'credentials cleared',
+      removed.length > 0 ? `${removed.length} file(s)` : 'already absent',
+    )
+    slot.signIn = 'required'
+    slot.credentialExpired = false
+    slot.account = null
+    slot.accountRefused = false
+    slot.limits.clear()
+    slot.limitsReadAt = 0
+    slot.limitsDeferred = false
+    slot.answeredSignIn = null
+    slot.signInAnswered = false
+    this.emit(slot)
   }
 
   /** Starts an in-app `agy acp --login` flow for an Antigravity agent and returns its Google OAuth URL. */
@@ -10059,6 +10383,7 @@ export class AgentManager {
   /** Clears cached Antigravity account/plan/limits fields before re-reading fresh sign-in state. */
   private resetAntigravityAccountCache(slot: Slot, signIn?: AgentStatus['signIn']): void {
     slot.accountRefused = false
+    slot.credentialExpired = false
     if (signIn !== undefined) slot.signIn = signIn
     slot.agyStateEpoch++
     slot.account = null
@@ -10068,7 +10393,7 @@ export class AgentManager {
     slot.agyPlanNeedsRefresh = true
     slot.limits.clear()
     slot.limitsReadAt = 0
-    slot.limitsError = null
+    this.clearLimitsError(slot)
     this.resetLimitsBackoff(slot)
   }
 
@@ -10688,6 +11013,7 @@ export class AgentManager {
         signal: AbortSignal.timeout(this.timings.initializeMs),
       })
       slot.signIn = 'signed-in'
+      slot.credentialExpired = false
     } catch (error) {
       this.deps.diagnostics.log(
         'warn',
@@ -10970,8 +11296,10 @@ export class AgentManager {
     slot.account = null
     forgetReadings(slot)
     this.resetLimitsBackoff(slot)
+    this.clearLimitsError(slot)
     slot.providersReadAt = 0
     slot.signIn = 'unknown'
+    slot.credentialExpired = false
     const reads = this.readsSignInAgain(slot)
     if (reads) slot.readingSignIn = true
     await this.hooks.accountChanged(slot.id)
@@ -11389,8 +11717,12 @@ export class AgentManager {
       capabilities !== undefined
         ? (capabilities.forkSession ?? false)
         : slot.def.id === 'antigravity' && agyVersionSupportsFork(resolvedVersion)
-    const forkAtMessage = capabilities?.forkAtMessage ?? false
-    const forkAtMessageFallback = slot.def.id === 'antigravity' && forkSession && !forkAtMessage
+    const forkAtMessage =
+      capabilities !== undefined
+        ? (capabilities.forkAtMessage ?? false)
+        : slot.def.id === 'antigravity' && agyVersionSupportsForkAtMessage(resolvedVersion)
+    // Keep fallback enabled on Antigravity so cached pre-1.5.28 replies without messageId still fork.
+    const forkAtMessageFallback = slot.def.id === 'antigravity' && forkSession
     return {
       id: slot.id,
       name: slot.name,
@@ -11435,6 +11767,8 @@ export class AgentManager {
         : null,
       signIn: slot.signIn,
       ...(slot.readingSignIn ? { readingSignIn: true as const } : {}),
+      ...(slot.credentialExpired ? { credentialExpired: true } : {}),
+      ...(this.canClearCredentials(slot) ? { canClearCredentials: true } : {}),
       authMethods,
       canLogout:
         (capabilities?.logout ?? false) ||
@@ -11481,6 +11815,9 @@ export class AgentManager {
         ? []
         : [...slot.limits.values()].filter((limit) => !limitOutlived(limit, Date.now())),
       ...(slot.limitsError && !signedOut ? { limitsError: slot.limitsError } : {}),
+      ...(slot.limitsError && slot.limitsErrorAction && !signedOut
+        ? { limitsErrorAction: slot.limitsErrorAction }
+        : {}),
       ...(slot.resets && !signedOut ? { resets: slot.resets } : {}),
       ...(slot.resetsError && !signedOut ? { resetsError: slot.resetsError } : {}),
       detail: slot.detail ?? h.adapterNote,
@@ -11961,6 +12298,28 @@ function glmUnavailable(reason: GlmUnavailable, agent: string): string {
 }
 
 /** Maps a failed request to the agent to the port error the renderer acts on. */
+function sameLimitsErrorAction(a: LimitsErrorAction | null, b: LimitsErrorAction | null): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.kind === b.kind && a.url === b.url && a.learnMoreUrl === b.learnMoreUrl
+}
+
+function limitsErrorActionOf(error: unknown): LimitsErrorAction | null {
+  const direct = antigravityLimitsErrorAction(error)
+  if (direct) return direct
+  if (error instanceof HostError && error.data && typeof error.data === 'object') {
+    const candidate = (error.data as { limitsErrorAction?: unknown }).limitsErrorAction
+    if (
+      candidate &&
+      typeof candidate === 'object' &&
+      (candidate as { kind?: unknown }).kind === 'verify-account'
+    ) {
+      return candidate as LimitsErrorAction
+    }
+  }
+  return null
+}
+
 export function agentError(error: unknown): HostError {
   if (error instanceof HostError) return error
   if (error instanceof AgentRequestError) {

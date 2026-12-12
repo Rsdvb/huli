@@ -14,7 +14,13 @@ import { useSessionsStore } from '@renderer/stores/sessions'
 import { terminalInUse, useTerminalsStore } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { TurnDots } from './turn-dots'
-import { askedStep, turnDoing, turnTokens, writingId, type TurnPhaseName } from './turn-phase'
+import {
+  askedStep,
+  replicaTurnDoing,
+  replicaWritingId,
+  turnTokens,
+  type TurnPhaseName,
+} from './turn-phase'
 import { useSessionAwaySince } from './use-away-since'
 
 /** Phases in which the agent thinks or writes rather than works in the app it uses. */
@@ -141,9 +147,9 @@ export const TurnStatus = memo(function TurnStatus({
   )
   const added = useThreadsStore((s) => turnTokens(s.replicas[sessionId]?.state?.session))
   const { phase, count, detail, quoted } = useThreadsStore(
-    useShallow((s) => turnDoing(s.replicas[sessionId]?.state)),
+    useShallow((s) => replicaTurnDoing(s.replicas[sessionId])),
   )
-  const writing = useThreadsStore((s) => writingId(s.replicas[sessionId]?.state) !== null)
+  const writing = useThreadsStore((s) => replicaWritingId(s.replicas[sessionId]) !== null)
   const asked = useThreadsStore((s) => askedStep(s.replicas[sessionId]?.state))
   // The session's page on this computer: the user holds it, or a call of the agent's acts on it.
   const page = useBrowserStore((s) => {

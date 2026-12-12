@@ -2,13 +2,22 @@ import type { ControlStep } from '@shared/control'
 import type { SessionView, ThreadState } from '@shared/thread'
 import {
   awaitsAnswer,
+  effectiveTurnPhase,
   turnDoing as sharedDoing,
   type TurnDoing as SharedDoing,
   writingEntryId,
   type TurnPhase,
 } from '@shared/turn-phase'
 
-export { awaitsAnswer, turnPhase, writingEntryId, type TurnPhase } from '@shared/turn-phase'
+export {
+  awaitsAnswer,
+  effectiveTurnPhase,
+  effectiveWritingEntryId,
+  turnPhase,
+  WRITING_STALL_MS,
+  writingEntryId,
+  type TurnPhase,
+} from '@shared/turn-phase'
 
 /** The phase as the desktop says it, where a wait on questions alone reads as `question`. */
 export type TurnPhaseName = TurnPhase['phase']
@@ -85,6 +94,11 @@ export function endedOnRejection(state: ThreadState | null | undefined): boolean
 const writingIds = new WeakMap<ThreadState, string | null>()
 const lastUserIds = new WeakMap<ThreadState, string | null>()
 
+export interface ReplicaPhaseSource {
+  readonly state: ThreadState | null
+  readonly writingStalled?: boolean
+}
+
 /**
  * The message the agent is still writing, cached per thread state object; shares the same quiet
  * entry and boundary rules as `turnPhase`. Huli: the phone keeps the shared `writingId`.
@@ -95,6 +109,34 @@ export function writingId(state: ThreadState | null | undefined): string | null 
   const found = writingEntryId(state)
   writingIds.set(state, found)
   return found
+}
+
+/**
+ * Effective turn phase for a thread replica: yields `writing` to `working` when the streaming
+ * reply has gone silent (>= 6 s) or been interleaved by a `plan` update.
+ */
+export function replicaTurnPhase(replica: ReplicaPhaseSource | null | undefined): TurnPhase {
+  return effectiveTurnPhase(replica?.state, replica?.writingStalled ?? false)
+}
+
+/**
+ * Huli: `turnDoing` for a thread replica, where a reply that went silent reads as `working`, as
+ * `replicaTurnPhase` does.
+ */
+export function replicaTurnDoing(replica: ReplicaPhaseSource | null | undefined): TurnDoing {
+  const doing = turnDoing(replica?.state)
+  return replica?.writingStalled && doing.phase === 'writing'
+    ? { ...doing, phase: 'working' }
+    : doing
+}
+
+/**
+ * Effective agent entry id owning the inline `writing` indicator for a thread replica, or `null`
+ * once writing has stalled and yielded the turn mark back to `TurnStatus`.
+ */
+export function replicaWritingId(replica: ReplicaPhaseSource | null | undefined): string | null {
+  if (!replica || replica.writingStalled) return null
+  return writingId(replica.state)
 }
 
 /** The id of the latest non-steered user entry in `state`, cached per state object. */

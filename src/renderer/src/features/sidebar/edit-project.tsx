@@ -49,6 +49,7 @@ import {
   visibleDiscoveredRepositories,
   type FolderValidationError,
 } from './edit-project-model'
+import { EditProjectMcpSection } from './edit-project-mcp'
 import { ProjectIconPicker } from './project-icon-picker'
 
 /**
@@ -68,7 +69,7 @@ export function EditProjectDialog({
 }) {
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent className="gap-0 p-0 sm:max-w-120">
+      <DialogContent className="flex max-h-[calc(100dvh-2rem)] flex-col gap-0 overflow-hidden p-0 sm:max-w-125">
         {open && (
           <EditProjectForm
             key={project.path}
@@ -116,6 +117,7 @@ function EditProjectForm({
   const [pathDraft, setPathDraft] = useState('')
   const [browsing, setBrowsing] = useState(false)
   const [rescanning, setRescanning] = useState(false)
+  const [mcpRefreshNonce, setMcpRefreshNonce] = useState(0)
   const [folderError, setFolderError] = useState<string | null>(null)
   const [submitError, setSubmitError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
@@ -249,6 +251,7 @@ function EditProjectForm({
     setSubmitError(null)
     try {
       const rescanned = await useProjectsStore.getState().rescan(project.path)
+      setMcpRefreshNonce((n) => n + 1)
       if (needsRepositorySummaries(rescanned)) {
         void loadProjectRepositories(project.path, { force: true }).catch(() => {})
       }
@@ -329,11 +332,14 @@ function EditProjectForm({
           void save()
         }}
       >
-        <DialogHeader className="px-5.5 pt-5 pb-3">
+        <DialogHeader className="shrink-0 px-5.5 pt-5 pb-3">
           <DialogTitle>{t('project.edit.title')}</DialogTitle>
         </DialogHeader>
 
-        <div data-slot="edit-project-body" className="flex min-h-0 min-w-0 flex-col px-5.5 pb-4">
+        <div
+          data-slot="edit-project-body"
+          className="flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto px-5.5 pb-4"
+        >
           <label htmlFor={`${id}-name`} className="mb-1.5 text-control font-medium text-primary">
             {t('project.edit.nameLabel')}
           </label>
@@ -341,6 +347,7 @@ function EditProjectForm({
             <InputGroupAddon className="self-stretch cursor-default p-0 has-[>button]:ml-0">
               <ProjectIconPicker
                 value={icon}
+                projectPath={project.path}
                 repo={isProjectRepository(project)}
                 disabled={saving}
                 onChange={(next) => {
@@ -714,6 +721,13 @@ function EditProjectForm({
             </div>
           )}
 
+          <EditProjectMcpSection
+            project={liveProject}
+            disabled={saving}
+            refreshNonce={mcpRefreshNonce}
+            onClose={onClose}
+          />
+
           {(folderError || submitError) && (
             <p role="alert" className="mt-2 text-small leading-normal wrap-anywhere text-danger">
               {folderError ?? submitError}
@@ -721,7 +735,7 @@ function EditProjectForm({
           )}
         </div>
 
-        <div className="flex flex-wrap items-center justify-between gap-2 px-5.5 py-4 *:data-[slot=button]:h-7.5">
+        <div className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border/70 px-5.5 py-4 *:data-[slot=button]:h-7.5">
           <Button
             type="button"
             variant="ghost"

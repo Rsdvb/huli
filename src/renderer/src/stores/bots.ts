@@ -346,6 +346,11 @@ interface BotsStore {
   cleanupRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
   /** Restores previously dismissed requests back to the Tasks panel (e.g. via Undo). */
   unarchiveRequests(botId: string, requestIds: readonly string[]): Promise<BotRequest[]>
+  /** Permanently deletes finished work records and their linked work sessions. */
+  deleteRequests(
+    botId: string,
+    requestIds: readonly string[],
+  ): Promise<{ deletedRequestIds: string[]; deletedSessionIds: string[] }>
   detachSession(sessionId: string): Promise<boolean>
   copyAsMySession(sessionId: string, botId?: string | null): Promise<SessionSummary>
   configureChannel(channelKey: string, config: Partial<BotChannelConfig>): Promise<BotChannelView>
@@ -431,6 +436,7 @@ interface BotsStore {
   receiveBot(bot: BotView, hostId?: string | null): void
   receiveRemoved(botId: string, hostId?: string | null): void
   receiveRequest(request: BotRequest, hostId?: string | null): void
+  receiveRequestsRemoved(botId: string, requestIds: readonly string[], hostId?: string | null): void
   receiveChannels(channels: BotChannelView[], hostId?: string | null): void
   clearUnreadLocal(botId: string): void
 }
@@ -730,8 +736,15 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     const seq = ++targetsSeq
     try {
       const res = await hostAt(home, 'bots.listTargets', undefined)
-      if (seq === targetsSeq) set({ targets: res.targets, targetsHome: home })
-      return res.targets
+      // Lazy-load `./hosts` so importing `stores/bots` in Node unit tests does not pull in
+      // `@renderer/lib/platform` (which reads `window.kettu.platform` at module load).
+      const { resolveHostLabel } = await import('./hosts')
+      const targets = res.targets.map((target) => ({
+        ...target,
+        name: resolveHostLabel(target.hostId, target.name, { homeHostId: home }),
+      }))
+      if (seq === targetsSeq) set({ targets, targetsHome: home })
+      return targets
     } catch {
       return get().targets
     }
@@ -1124,6 +1137,23 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     return res.requests
   },
 
+  async deleteRequests(botId, requestIds) {
+    if (requestIds.length === 0) return { deletedRequestIds: [], deletedSessionIds: [] }
+    const home = botHost(botId)
+    const res = await hostAt(home, 'bots.deleteRequests', { requestIds: [...requestIds] })
+    if (res.deletedRequestIds.length > 0) {
+      set((state) => {
+        const requestsById = { ...state.requestsById }
+        for (const id of res.deletedRequestIds) delete requestsById[id]
+        return {
+          requestsById,
+          syncedAt: { ...state.syncedAt, [home ?? '']: Date.now() },
+        }
+      })
+    }
+    return res
+  },
+
   async detachSession(sessionId) {
     const res = await host('bots.detachSession', { sessionId })
     await get().load()
@@ -1365,6 +1395,25 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
       requestsById: { ...state.requestsById, [seen.id]: seen },
       syncedAt: { ...state.syncedAt, [hostId ?? '']: Date.now() },
     }))
+  },
+
+  receiveRequestsRemoved(botId, requestIds, hostId = botHost(botId)) {
+    if (botHost(botId) !== hostId || requestIds.length === 0) return
+    set((state) => {
+      let changed = false
+      const requestsById = { ...state.requestsById }
+      for (const id of requestIds) {
+        if (id in requestsById) {
+          delete requestsById[id]
+          changed = true
+        }
+      }
+      if (!changed) return state
+      return {
+        requestsById,
+        syncedAt: { ...state.syncedAt, [hostId ?? '']: Date.now() },
+      }
+    })
   },
 
   receiveChannels(channels, hostId = null) {

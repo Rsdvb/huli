@@ -72,6 +72,7 @@ import type { MarketServer } from '@shared/marketplace'
 import {
   isMarketToolName,
   MARKET_AUTO_ALLOW,
+  MARKET_DELETE,
   MARKET_PUBLISH,
   MARKET_TOOLS,
   MARKET_UNLIST,
@@ -94,6 +95,7 @@ import {
 } from '../theme/tools'
 import {
   CORE_TOOLS,
+  declared,
   described,
   FIND_TOOL,
   findTools,
@@ -174,6 +176,7 @@ import {
 } from '../session-tools'
 import {
   BrowserTools,
+  BROWSER_ASKING_TOOLS,
   BROWSER_AUTO_MODE_TOOLS,
   BROWSER_READ_TOOLS,
   BROWSER_TOOLS,
@@ -201,6 +204,7 @@ import { DEFAULT_REPORT_TIMEOUT_MS } from '../workflow/engine'
 import {
   isWorkflowToolName,
   REPORT_TOOL as WORKFLOW_REPORT_TOOL,
+  REVOKE_WORKFLOW_SUGGESTION_TOOL,
   STEP_TOOL_NAMES,
   WORKFLOW_TOOL_NAMES,
   WORKFLOW_TOOLS,
@@ -364,12 +368,14 @@ const TOPIC_GROUPS: Partial<Record<GuideTopic, McpToolGroup>> = {
 const ASKING_TOOLS: ReadonlySet<string> = new Set([
   MARKET_PUBLISH,
   MARKET_UNLIST,
+  MARKET_DELETE,
   CHANGE_SETTINGS,
   REQUEST_SECRETS,
   SET_THEME_COLORS,
   ...ROUTINE_ASKING_TOOLS,
   ...MCP_ASKING_TOOLS,
   ...BOT_ASKING_TOOLS,
+  ...BROWSER_ASKING_TOOLS,
   SSH_REQUEST_ACCESS,
   SSH_EXEC,
   FILE_ACCESS_TOOL,
@@ -390,6 +396,7 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'open_settings',
   'browser_ask_user',
   'suggest_workflow',
+  REVOKE_WORKFLOW_SUGGESTION_TOOL,
   'create_workflow',
   ...STEP_TOOL_NAMES,
   'answer_work_request',
@@ -701,6 +708,7 @@ function entry(
         ...DATA_READ_TOOLS,
         ...TERMINAL_READ_TOOLS,
         ...BROWSER_READ_TOOLS,
+        ...BROWSER_ASKING_TOOLS,
         ...DEVICE_READ_TOOLS,
         ...COMPUTER_READ_TOOLS,
         REPORT_TOOL,
@@ -833,7 +841,13 @@ export class ArtifactService {
       pageOf: (sessionId) => deps.browserSession?.(sessionId) ?? sessionId,
       projectOf: (sessionId) =>
         this.externalContexts.get(sessionId)?.project ?? deps.sessionProject?.(sessionId) ?? '',
-      folderOf: (sessionId) => deps.sessionFolder?.(sessionId) ?? null,
+      folderOf: (sessionId) =>
+        this.externalContexts.get(sessionId)?.folder ||
+        this.externalContexts.get(sessionId)?.project ||
+        deps.sessionFolder?.(sessionId) ||
+        deps.sessionProject?.(sessionId) ||
+        null,
+      isolated: (sessionId) => this.sessionRoleOf(sessionId).origin === 'bot_work',
       ...(deps.browserAccess ? { access: deps.browserAccess } : {}),
     })
     const devices = deps.devices
@@ -1501,9 +1515,13 @@ export class ArtifactService {
         description: firstSentence(tool.description ?? ''),
         group,
         asks: ASKING_TOOLS.has(tool.name),
-        bytes: Buffer.byteLength(JSON.stringify(tool), 'utf8'),
+        // 仅按实际发送给模型的声明字段（name / description / inputSchema）估算体积，排除本地校验用 outputSchema 等元数据。
+        bytes: Buffer.byteLength(JSON.stringify(declared(tool)), 'utf8'),
         off,
-        ...(tool._meta?.['anthropic/alwaysLoad'] === true ? { alwaysLoad: true } : {}),
+        ...(tool._meta?.['anthropic/alwaysLoad'] === true ||
+        tool._meta?.['antigravity/alwaysLoad'] === true
+          ? { alwaysLoad: true }
+          : {}),
         ...(CORE_TOOLS.has(tool.name) ? { core: true } : {}),
         ...(TIERED_TOOLS.has(tool.name) ? { tiered: true } : {}),
         ...(readOnly ? { readOnly: true } : {}),

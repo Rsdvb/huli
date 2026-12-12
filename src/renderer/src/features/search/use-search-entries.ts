@@ -2,7 +2,16 @@ import { useEffect, useMemo } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { ConversationHit, Project, SessionSummary } from '@shared/agent-host'
-import { entryOn, type FeatureEntry } from '@shared/features'
+import {
+  botHandleTag,
+  buildBotSearchHaystack,
+  buildTaskSearchHaystack,
+  isSessionSearchable,
+  isTaskSearchable,
+  matchesSearchWords,
+  normalizeSearchSnippet,
+} from '@shared/global-search'
+import { queryWords } from '@shared/search-fold'
 import { LEGACY_OFFICIAL } from '@shared/workflow'
 import { artifactKind, recency } from '@renderer/features/artifacts/model'
 import { settingRow } from '@renderer/features/marketplace/plugin-model'
@@ -11,7 +20,6 @@ import { languageText, surfaceTitle } from '@renderer/features/plugin-views/plug
 import { triggerWords } from '@renderer/features/routines/model'
 import { projectNameHints } from '@renderer/features/session/project-names'
 import { shortcutList, type ShortcutAction } from '@renderer/features/shell/shortcuts'
-import { useCloudOff } from '@renderer/lib/cloud'
 import { useEntry } from '@renderer/lib/features'
 import { basename, dirname, shortAgo } from '@renderer/lib/format'
 import { hostOfPath, hostPath } from '@renderer/lib/host-paths'
@@ -21,6 +29,7 @@ import { useWindowArtifacts } from '@renderer/features/artifacts/window-artifact
 import { useShownRoutines } from '@renderer/features/routines/window-routines'
 import { artifactHost, routineHost } from '@renderer/lib/host'
 import { useArtifactsStore } from '@renderer/stores/artifacts'
+import { useBotsStore } from '@renderer/stores/bots'
 import { isAway, useOtherHosts } from '@renderer/stores/hosts'
 import {
   loadPluginSurfaces,
@@ -43,8 +52,8 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+import { sidebarPageForSearchAction } from '@shared/sidebar-nav-hidden'
 import { useTasksStore } from '@renderer/stores/tasks'
-import type { SettingsSection } from '@renderer/stores/view'
 import {
   useHostName,
   useNamesHosts,
@@ -53,33 +62,11 @@ import {
   useWindowHosts,
 } from '@renderer/stores/window-host'
 import { useWorkflowsStore, workflowsKey } from '@renderer/stores/workflows'
+import { SETTINGS_SECTIONS } from '@shared/settings-catalog'
 import { haystackOf, SEARCH_ACTIONS, type SearchAction, type SearchEntry } from './search-model'
 
-/** Settings sections in the order the page lists them. */
-const SECTIONS: readonly SettingsSection[] = [
-  'general',
-  'conversation',
-  'appearance',
-  'shortcuts',
-  'notifications',
-  'account',
-  'browser',
-  'backup',
-  'features',
-  'agents',
-  'harnesses',
-  'providers',
-  'memory',
-  'usage',
-  'git',
-  'archived',
-  'artifacts',
-  'sharing',
-  'terminal',
-  'remote',
-  'advanced',
-  'about',
-]
+/** Huli: sections the web client's Settings leave out whole (web-sections.ts). */
+const DESKTOP_SECTIONS: readonly string[] = ['account', 'agent-network', 'backup', 'features']
 
 const ACTION_SHORTCUT: Partial<Record<SearchAction, ShortcutAction>> = {
   newSession: 'newSession',
@@ -89,27 +76,40 @@ const ACTION_SHORTCUT: Partial<Record<SearchAction, ShortcutAction>> = {
   toggleSidebar: 'toggleSidebar',
 }
 
+/** Whether a session is archived itself, under an archived parent, or inside an archived project. */
+function isArchivedSession(
+  summary: SessionSummary,
+  byId: Record<string, SessionSummary>,
+  projects: readonly Project[],
+): boolean {
+  return sessionArchived(byId, summary.id) || isSessionInArchivedProject(summary, projects)
+}
+
 /**
- * Sessions Search can find, as the sidebar lists them: no subagents, no prepared or missing
- * sessions, and nothing archived itself or under an archived parent.
+ * Sessions Search can find: no subagents, no prepared or missing sessions, and nothing archived
+ * unless `includeArchived` is explicitly turned on.
  */
 function findable(
   summary: SessionSummary,
   byId: Record<string, SessionSummary>,
   projects: readonly Project[],
+  includeArchived = false,
 ): boolean {
-  return (
-    summary.origin !== 'subagent' &&
-    !summary.prepared &&
-    !summary.missing &&
-    !sessionArchived(byId, summary.id) &&
-    !isSessionInArchivedProject(summary, projects)
-  )
+  return isSessionSearchable({
+    origin: summary.origin,
+    prepared: summary.prepared,
+    missing: summary.missing,
+    empty: summary.empty,
+    archived: isArchivedSession(summary, byId, projects),
+    includeArchived,
+  })
 }
 
 /** Everything Search can find, across the window's stores. */
-export function useSearchEntries(): SearchEntry[] {
-  const sessions = useSessionEntries()
+export function useSearchEntries(options?: { includeArchived?: boolean }): SearchEntry[] {
+  const includeArchived = options?.includeArchived === true
+  const sessions = useSessionEntries(includeArchived)
+  const bots = useBotEntries()
   const tasks = useTaskEntries()
   const workflows = useWorkflowEntries()
   const artifacts = useArtifactEntries()
@@ -122,6 +122,7 @@ export function useSearchEntries(): SearchEntry[] {
   return useMemo(
     () => [
       ...sessions,
+      ...bots,
       ...tasks,
       ...workflows,
       ...artifacts,
@@ -134,6 +135,7 @@ export function useSearchEntries(): SearchEntry[] {
     ],
     [
       sessions,
+      bots,
       tasks,
       workflows,
       artifacts,
@@ -197,76 +199,196 @@ function useSessionLine(): (summary: SessionSummary) => {
   }, [projectName, others, thisComputer, unknown, only])
 }
 
-function useSessionEntries(): SearchEntry[] {
+function useSessionEntries(includeArchived: boolean): SearchEntry[] {
+  const { t } = useTranslation('sidebar')
   const byId = useSessionsStore((s) => s.byId)
   const projects = useProjectsStore(useShallow((s) => s.projects))
   const lineOf = useSessionLine()
   const shows = useShowsHost()
 
   return useMemo(() => {
+    const archivedTag = t('search.archivedTag')
     return Object.values(byId)
-      .filter((summary) => findable(summary, byId, projects) && shows(hostOfSession(summary)))
+      .filter(
+        (summary) =>
+          findable(summary, byId, projects, includeArchived) && shows(hostOfSession(summary)),
+      )
       .map((summary): SearchEntry => {
         const { title, project, host, meta } = lineOf(summary)
         const hostId = hostOfSession(summary)
+        const archived = includeArchived && isArchivedSession(summary, byId, projects)
+        const age = shortAgo(summary.updatedAt)
         return {
           kind: 'session',
           key: `session:${summary.id}`,
           title,
           meta,
-          trailing: shortAgo(summary.updatedAt),
+          trailing: archived ? `${archivedTag} · ${age}` : age,
           haystack: haystackOf(title, project, host, summary.branch, summary.description),
+          primary: haystackOf(title),
           at: summary.updatedAt,
           sessionId: summary.id,
           projectPath: summary.projectPath,
           agentId: summary.agentId,
           hostId,
+          ...(archived ? { archived: true } : {}),
         }
       })
-  }, [byId, projects, lineOf, shows])
+  }, [byId, projects, lineOf, shows, includeArchived, t])
+}
+
+/**
+ * Counts archived sessions matching `query` while the archived filter is off, so an empty search
+ * result can offer a direct one-click toggle into archived history.
+ */
+export function useArchivedSessionMatchCount(query: string, enabled: boolean): number {
+  const byId = useSessionsStore((s) => s.byId)
+  const projects = useProjectsStore(useShallow((s) => s.projects))
+  const lineOf = useSessionLine()
+  const shows = useShowsHost()
+
+  return useMemo(() => {
+    if (!enabled) return 0
+    const words = queryWords(query)
+    if (words.length === 0) return 0
+    let count = 0
+    for (const summary of Object.values(byId)) {
+      if (!shows(hostOfSession(summary))) continue
+      const archived = isArchivedSession(summary, byId, projects)
+      if (!archived) continue
+      if (
+        !isSessionSearchable({
+          origin: summary.origin,
+          prepared: summary.prepared,
+          missing: summary.missing,
+          empty: summary.empty,
+          archived: true,
+          includeArchived: true,
+        })
+      ) {
+        continue
+      }
+      const { title, project, host } = lineOf(summary)
+      const haystack = haystackOf(title, project, host, summary.branch, summary.description)
+      if (matchesSearchWords(haystack, words)) count++
+    }
+    return count
+  }, [enabled, query, byId, projects, lineOf, shows])
+}
+
+/** Created Bots across shown hosts, matched by name, @handle, bio/description and host. */
+function useBotEntries(): SearchEntry[] {
+  const { t } = useTranslation('bots')
+  const byId = useBotsStore((s) => s.byId)
+  const homes = useBotsStore((s) => s.homes)
+  const hostName = useHostName()
+  const namesHosts = useNamesHosts()
+  const only = useOnlyHost()
+  const shows = useShowsHost()
+  const named = namesHosts && only === undefined
+
+  return useMemo(() => {
+    return Object.values(byId)
+      .filter((bot) => shows(homes[bot.id] ?? null))
+      .map((bot): SearchEntry => {
+        const hostId = homes[bot.id] ?? null
+        const host = named ? hostName(hostId) : null
+        const handleTag = botHandleTag(bot.handle)
+        const rawHandle = handleTag ? handleTag.slice(1) : null
+        const bio = normalizeSearchSnippet(bot.description)
+        const title = bot.name.trim() || handleTag || bot.id
+        const meta = [handleTag, host, bio].filter(Boolean).join(' · ') || null
+        const trailing = bot.paused
+          ? t('status.paused')
+          : bot.needsYouCount > 0 || bot.status === 'needs_you'
+            ? t('sidebar.line.needsYou')
+            : bot.status === 'running' || bot.activeCount > 0
+              ? t('status.running')
+              : bot.lastActivityAt
+                ? shortAgo(bot.lastActivityAt)
+                : null
+        const exactTerms = [title, handleTag, rawHandle]
+          .filter((term): term is string => Boolean(term))
+          .map((term) => haystackOf(term))
+        return {
+          kind: 'bot',
+          key: `bot:${bot.id}`,
+          title,
+          meta,
+          trailing,
+          haystack: buildBotSearchHaystack({
+            name: bot.name,
+            handle: bot.handle,
+            description: bio,
+            host,
+          }),
+          primary: haystackOf(title, handleTag, rawHandle),
+          exactTerms,
+          at: bot.lastActivityAt ?? bot.updatedAt ?? bot.createdAt,
+          botId: bot.id,
+          handle: bot.handle,
+          avatar: bot.avatar,
+          status: bot.status,
+          hostId,
+        }
+      })
+  }, [byId, homes, shows, named, hostName, t])
 }
 
 /** The sessions the hosts found by what was said in them, as Search's rows. */
-export function useConversationEntries(hits: readonly ConversationHit[]): SearchEntry[] {
+export function useConversationEntries(
+  hits: readonly ConversationHit[],
+  includeArchived = false,
+): SearchEntry[] {
   const { t } = useTranslation('sidebar')
   const byId = useSessionsStore((s) => s.byId)
   const projects = useProjectsStore(useShallow((s) => s.projects))
   const lineOf = useSessionLine()
-  return useMemo(
-    () =>
-      hits.flatMap((hit): SearchEntry[] => {
-        const summary = byId[hit.sessionId]
-        if (!summary || !findable(summary, byId, projects)) return []
-        const { title, meta } = lineOf(summary)
-        const matches = hit.matches ?? 1
-        return [
-          {
-            kind: 'conversation',
-            key: `conversation:${hit.sessionId}`,
-            title,
-            // The number of messages is told only when it is more than the one shown.
-            meta: matches > 1 ? `${meta} · ${t('search.matches', { count: matches })}` : meta,
-            trailing: shortAgo(summary.updatedAt),
-            haystack: '',
-            at: summary.updatedAt,
-            sessionId: summary.id,
-            projectPath: summary.projectPath,
-            agentId: summary.agentId,
-            hostId: hostOfSession(summary),
-            entryId: hit.entryId,
-            pos: hit.pos,
-            snippet: hit.snippet,
-          },
-        ]
-      }),
-    [hits, byId, projects, lineOf, t],
-  )
+  const shows = useShowsHost()
+  return useMemo(() => {
+    const archivedTag = t('search.archivedTag')
+    return hits.flatMap((hit): SearchEntry[] => {
+      const summary = byId[hit.sessionId]
+      if (
+        !summary ||
+        !shows(hostOfSession(summary)) ||
+        !findable(summary, byId, projects, includeArchived)
+      ) {
+        return []
+      }
+      const { title, meta } = lineOf(summary)
+      const archived = includeArchived && isArchivedSession(summary, byId, projects)
+      const matches = hit.matches ?? 1
+      const age = shortAgo(summary.updatedAt)
+      return [
+        {
+          kind: 'conversation',
+          key: `conversation:${hit.sessionId}`,
+          title,
+          // The number of messages is told only when it is more than the one shown.
+          meta: matches > 1 ? `${meta} · ${t('search.matches', { count: matches })}` : meta,
+          trailing: archived ? `${archivedTag} · ${age}` : age,
+          haystack: '',
+          at: summary.updatedAt,
+          sessionId: summary.id,
+          projectPath: summary.projectPath,
+          agentId: summary.agentId,
+          hostId: hostOfSession(summary),
+          entryId: hit.entryId,
+          pos: hit.pos,
+          snippet: hit.snippet,
+          ...(archived ? { archived: true } : {}),
+        },
+      ]
+    })
+  }, [hits, byId, projects, lineOf, shows, includeArchived, t])
 }
 
 function useTaskEntries(): SearchEntry[] {
   const { t } = useTranslation(['sidebar', 'tasks'])
   const summaries = useTasksStore((s) => s.summaries)
   const hosts = useTasksStore((s) => s.hosts)
+  const projects = useProjectsStore(useShallow((s) => s.projects))
   const projectName = useProjectName()
   const hostName = useHostName()
   const namesHosts = useNamesHosts()
@@ -275,13 +397,21 @@ function useTaskEntries(): SearchEntry[] {
   const named = namesHosts && only === undefined
 
   return useMemo(() => {
+    const isArchivedProjectPath = (projectPath: string) => {
+      const owner = findProjectForPath(projects, projectPath)
+      return owner !== undefined && isProjectArchived(owner)
+    }
     return Object.values(summaries)
-      .filter((task) => !task.archivedAt && shows(hosts[task.id] ?? null))
+      .filter(
+        (task) => isTaskSearchable(task, isArchivedProjectPath) && shows(hosts[task.id] ?? null),
+      )
       .map((task): SearchEntry => {
         const hostId = hosts[task.id] ?? null
         const project = projectName(task.projectPath)
         const host = named ? hostName(hostId) : null
         const title = task.title || task.workflowName
+        const workflowLabel =
+          task.title && task.title !== task.workflowName ? task.workflowName : null
         const state = task.needsYou
           ? t('tasks:state.needsYou')
           : task.running
@@ -289,14 +419,21 @@ function useTaskEntries(): SearchEntry[] {
             : task.status === 'done'
               ? t('tasks:ended.done')
               : shortAgo(task.updatedAt)
-        const meta = [task.workflowName, project, host].filter(Boolean).join(' · ')
+        const meta = [workflowLabel, project, host].filter(Boolean).join(' · ') || null
         return {
           kind: 'task',
           key: `task:${task.id}`,
           title,
           meta,
           trailing: state,
-          haystack: haystackOf(title, task.workflowName, project, host, task.branch),
+          haystack: buildTaskSearchHaystack({
+            title,
+            workflowName: task.workflowName,
+            project,
+            host,
+            branch: task.branch,
+          }),
+          primary: haystackOf(title),
           at: task.updatedAt,
           taskId: task.id,
           workflowName: task.workflowName,
@@ -305,7 +442,7 @@ function useTaskEntries(): SearchEntry[] {
           hostId,
         }
       })
-  }, [summaries, hosts, shows, projectName, named, hostName, t])
+  }, [summaries, hosts, projects, shows, projectName, named, hostName, t])
 }
 
 function useWorkflowEntries(): SearchEntry[] {
@@ -474,6 +611,7 @@ function useActionEntries(): SearchEntry[] {
   const { t } = useTranslation('sidebar')
   const routinesOn = useEntry('search.routines')
   const overrides = useSettingsStore((s) => s.settings.shortcuts?.overrides)
+  const sidebarHidden = useSettingsStore((s) => s.settings.appearance.sidebarHidden)
   return useMemo(() => {
     const english = i18n.getFixedT('en', 'sidebar')
     const keys = new Map(
@@ -490,19 +628,27 @@ function useActionEntries(): SearchEntry[] {
     return SEARCH_ACTIONS.filter(listed).map((action): SearchEntry => {
       const title = t(`search.action.${action}`)
       const shortcut = ACTION_SHORTCUT[action]
+      const page = sidebarPageForSearchAction(action)
+      const isHidden = page !== null && sidebarHidden.includes(page)
+      const hiddenMeta = isHidden ? t('nav.hiddenMeta') : null
       return {
         kind: 'action',
         key: `action:${action}`,
         title,
-        meta: null,
+        meta: hiddenMeta,
         trailing: null,
-        haystack: haystackOf(title, english(`search.action.${action}`)),
+        haystack: haystackOf(
+          title,
+          english(`search.action.${action}`),
+          hiddenMeta,
+          isHidden ? english('nav.hiddenMeta') : null,
+        ),
         at: 0,
         action,
         shortcut: (shortcut && keys.get(shortcut)) || null,
       }
     })
-  }, [overrides, t, routinesOn])
+  }, [overrides, sidebarHidden, t, routinesOn])
 }
 
 /** The hosts Search reads plugins from: the narrowed host, or every reachable shown host. */
@@ -640,25 +786,16 @@ function usePluginSettingEntries(): SearchEntry[] {
 
 function useSectionEntries(): SearchEntry[] {
   const { t } = useTranslation(['settings', 'usage'])
-  const cloudOff = useCloudOff()
-  const features = useSettingsStore((s) => s.settings.features)
   return useMemo(() => {
     const english = i18n.getFixedT('en', ['settings', 'usage'])
-    const noAccount = isWeb || cloudOff
-    // Huli: a section whose feature is off, as the page leaves it out. Cloud Sync is left out of
-    // SECTIONS: it stores on Kettu's cloud, so Kite's Settings has no such section.
-    const gated: Partial<Record<SettingsSection, FeatureEntry>> = {}
-    const shown = SECTIONS.filter(
-      (id) =>
-        !(noAccount && id === 'account') &&
-        !(isWeb && id === 'backup') &&
-        !(gated[id] && !entryOn(features, gated[id])),
-    )
+    const shown = SETTINGS_SECTIONS.filter((id) => !(isWeb && DESKTOP_SECTIONS.includes(id)))
     return shown.map((id): SearchEntry => {
       const usage = id === 'usage'
       const title = usage ? t('usage:settings.title') : t(`settings:sections.${id}`)
       const inEnglish = usage ? english('usage:settings.title') : english(`settings:sections.${id}`)
-      const description = usage ? t('usage:settings.description') : t(`settings:pages.${id}`)
+      const description = usage
+        ? t('usage:settings.description')
+        : t(id === 'artifacts' ? 'settings:pages.artifactsSection' : `settings:pages.${id}`)
       return {
         kind: 'section',
         key: `section:${id}`,
@@ -670,5 +807,5 @@ function useSectionEntries(): SearchEntry[] {
         section: id,
       }
     })
-  }, [t, cloudOff, features])
+  }, [t])
 }

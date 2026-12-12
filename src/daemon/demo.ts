@@ -141,6 +141,7 @@ export function demoSettings(config: DemoConfig): unknown {
       discoverable: false,
       relay: true,
       ownRelayEnabled: false,
+      webRemoteAdmin: false,
       direct:
         config.loopbackPort === null
           ? { enabled: false, web: false, addresses: [] }
@@ -159,6 +160,7 @@ export function demoSettingsHold(file: SettingsFile, config: DemoConfig): boolea
     !remote.terminal &&
     !remote.discoverable &&
     !remote.ownRelayEnabled &&
+    !remote.webRemoteAdmin &&
     !remote.direct.web &&
     remote.direct.enabled === (config.loopbackPort !== null) &&
     !file.computerUse.enabled &&
@@ -180,6 +182,7 @@ const DEMO_REFUSED_CONTROL: ReadonlySet<string> = new Set([
   'direct.add',
   'direct.remove',
   'direct.web',
+  'web-admin.set',
   'relay.use',
   'relay.set',
   'ssh.setup',

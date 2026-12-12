@@ -111,7 +111,11 @@ struct IslandRoot: View {
           radius: radius, band: g.notchHeight, insetLeft: insets.left, insetRight: insets.right
         )
         .fill(Theme.surface)
-        .shadow(color: .black.opacity(model.mode == .open ? 0.36 : 0), radius: 20, y: 9)
+        // 仅展开态启用阴影扩散，收起与通知态将半径与偏移归零，避免额外离屏阴影合成及紧凑窗裁切。
+        .shadow(
+          color: .black.opacity(model.mode == .open ? 0.36 : 0),
+          radius: model.mode == .open ? 20 : 0,
+          y: model.mode == .open ? 9 : 0)
         ZStack(alignment: .top) {
           switch model.mode {
           case .hidden, .rest:
@@ -151,10 +155,10 @@ struct IslandRoot: View {
         NotchStandIn(width: g.notchWidth, height: g.notchHeight)
       }
     }
-    // The panel laid out unseen before it opens, so the island grows to its height in one move.
+    // 展开前隐式预测量面板高度，冻结内部循环信号动画以免隐藏测量层额外向 Render Server 提交帧。
     .overlay(alignment: .top) {
       if model.measuring && model.mode != .open {
-        PanelBody(model: model)
+        PanelBody(model: model, staticSignals: true)
           .padding(.horizontal, Metrics.bodyInset)
           .padding(.top, 6)
           .padding(.bottom, 10)
@@ -232,11 +236,11 @@ extension IslandModel {
     return used <= (openWidth - middleWidth) / 2
   }
 
-  /// The island's size in each mode. Collapsed, it is the notch and the wings beside it, which
-  /// follow their content, so it never shows empty black.
-  func frameSize() -> CGSize {
+  /// The island's size in a mode, also before the island switches to it. Collapsed, it is the
+  /// notch and the wings beside it, which follow their content, so it never shows empty black.
+  func frameSize(for targetMode: Mode) -> CGSize {
     let g = geometry
-    switch mode {
+    switch targetMode {
     case .hidden, .rest:
       return CGSize(width: max(g.notchWidth, 1), height: g.notchHeight)
     case .collapsed:
@@ -252,8 +256,8 @@ extension IslandModel {
   }
 
   /// How far the island's middle sits right of the notch's: uneven wings move it.
-  func offsetX() -> CGFloat {
-    guard mode == .collapsed else { return 0 }
+  func offsetX(for targetMode: Mode? = nil) -> CGFloat {
+    guard (targetMode ?? mode) == .collapsed else { return 0 }
     let w = wings
     return (w.right - w.left) / 2
   }
@@ -263,6 +267,18 @@ extension IslandModel {
     guard mode == .grown else { return (0, 0) }
     let plan = grownPlan
     return (plan.insetLeft, plan.insetRight)
+  }
+
+  /// 当前模式下的岛体内容尺寸。
+  func frameSize() -> CGSize {
+    frameSize(for: mode)
+  }
+
+  /// Huli: what the compact panel must hold in a mode, the island and how far uneven wings move
+  /// it off the anchor on either side.
+  func panelContentSize(for targetMode: Mode) -> CGSize {
+    let size = frameSize(for: targetMode)
+    return CGSize(width: size.width + 2 * abs(offsetX(for: targetMode)), height: size.height)
   }
 
   func radius() -> CGFloat {
@@ -592,13 +608,14 @@ struct LimitPill: View {
 /// A plan limit window's use as the window's rings draw it: the used part on a tinted disc.
 struct UsageRing: View {
   let percent: Double
+  var color: Color = Theme.usageRed
 
   var body: some View {
     let share = min(1, max(0, percent / 100))
     ZStack {
-      Circle().fill(Theme.usageRed.opacity(0.18))
+      Circle().fill(color.opacity(0.18))
       Circle().trim(from: 0, to: share)
-        .stroke(Theme.usageRed, style: StrokeStyle(lineWidth: 2.2, lineCap: .butt))
+        .stroke(color, style: StrokeStyle(lineWidth: 2.2, lineCap: .butt))
         .rotationEffect(.degrees(-90))
         .padding(1.1)
     }
@@ -753,6 +770,8 @@ struct PanelContent: View {
 /// or Kettu.
 struct PanelBody: View {
   @ObservedObject var model: IslandModel
+  /// 隐式预测量阶段设为 true，冻结内部循环动画避免无意义帧提交。
+  var staticSignals = false
 
   var body: some View {
     VStack(alignment: .leading, spacing: 0) {
@@ -771,7 +790,8 @@ struct PanelBody: View {
           let oneLine = model.rows.count > Metrics.twoLineRows
           VStack(spacing: oneLine ? 1 : 2) {
             ForEach(model.listRows, id: \.key) { row in
-              SessionRow(model: model, row: row, oneLine: oneLine)
+              SessionRow(
+                model: model, row: row, oneLine: oneLine, staticSignals: staticSignals)
             }
           }
           let more = model.rows.count - model.listRows.count
@@ -846,15 +866,31 @@ struct NoticeRow: View {
       .truncationMode(.tail)
       Spacer(minLength: 8)
       if let meter = notice.meter {
+        let color = meterColor(meter)
         HStack(spacing: 5) {
-          if meter.reached { LimitRing(size: 12) } else { UsageRing(percent: meter.percent) }
+          if meter.reached {
+            LimitRing(size: 12)
+          } else {
+            UsageRing(percent: meter.percent, color: color)
+          }
           Text(meter.text).monospacedDigit()
         }
         .font(Fonts.ui(11.5, .medium))
-        .foregroundColor(Theme.usageRed)
+        .foregroundColor(color)
         .fixedSize()
       }
-      if let trailing = notice.trailing { TimeText(text: trailing) }
+      if let trailing = notice.trailing {
+        if notice.trailingTone == "warn" {
+          Text(trailing)
+            .font(Fonts.ui(11.5))
+            .foregroundColor(Theme.warning)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .layoutPriority(0.5)
+        } else {
+          TimeText(text: trailing)
+        }
+      }
       if let button = notice.button {
         Text(button)
           .font(Fonts.ui(11.5, .semibold))
@@ -881,6 +917,15 @@ struct NoticeRow: View {
     .onTapGesture { model.act(notice.key) }
     .accessibilityElement(children: .combine)
     .accessibilityAddTraits(.isButton)
+  }
+
+  private func meterColor(_ meter: IslandMeter) -> Color {
+    if meter.reached { return Theme.usageRed }
+    switch meter.level {
+    case "ok": return Theme.usageGreen
+    case "warn": return Theme.warning
+    default: return Theme.usageRed
+    }
   }
 
   @ViewBuilder private var lead: some View {
@@ -940,7 +985,10 @@ struct SessionRow: View {
   @ObservedObject var model: IslandModel
   let row: IslandRow
   let oneLine: Bool
+  var staticSignals = false
   @State private var hover = false
+
+  private var freezeMotion: Bool { model.reduceMotion || staticSignals }
 
   var body: some View {
     let status = model.status(of: row)
@@ -1040,7 +1088,7 @@ struct SessionRow: View {
   @ViewBuilder private func trailingItems(_ status: String) -> some View {
     HStack(spacing: 7) {
       if let subagents = row.subagents {
-        SubagentBadge(subagents: subagents, reduceMotion: model.reduceMotion)
+        SubagentBadge(subagents: subagents, reduceMotion: freezeMotion)
       }
       trailing(status)
     }
@@ -1120,11 +1168,11 @@ struct SessionRow: View {
     case "waiting", "sign_in":
       WaitingDot(size: 8)
     case "failed", "limited", "stuck":
-      SignalView(signal: model.signal(of: row) ?? .failed, size: 14, reduceMotion: model.reduceMotion)
+      SignalView(signal: model.signal(of: row) ?? .failed, size: 14, reduceMotion: freezeMotion)
     case "running", "starting":
       TurnDots(
         pattern: status == "starting" ? .think : TurnDots.Pattern(phase: row.phase), size: 12,
-        reduceMotion: model.reduceMotion)
+        reduceMotion: freezeMotion)
     default:
       if let share = model.cacheEnding(row.cache) {
         CacheRing(share: share)

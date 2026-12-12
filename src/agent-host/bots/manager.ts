@@ -4,7 +4,7 @@
 // event-driven merged reports, and @Bot handoff flows.
 
 import { randomBytes, randomUUID } from 'node:crypto'
-import { realpathSync } from 'node:fs'
+import { realpathSync, type Stats } from 'node:fs'
 import { readFile, realpath, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
@@ -29,6 +29,7 @@ import {
   BOT_NAME_CHARS,
   BOT_ROLE_CHARS,
   BOT_TERMINAL_STATUSES,
+  canDeleteBotRequest,
   countsTowardBotDailyLimit,
   holdsBotSlot,
   BOT_APPROVAL_EXPIRE_MS,
@@ -84,6 +85,7 @@ import {
   normalizeBotProjectPath,
   parseBotChannelProject,
   resolveAuthorizedTarget,
+  shouldBotChatInheritAgentStartMode,
   slugifyBotHandle,
   type AuthorizedBotTargetResult,
   type Bot,
@@ -144,6 +146,7 @@ import {
   type BotWorkSessionState,
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
+  type DeviceBotWorkspaceFileContent,
   botTaskIdOf,
   botQueueKey,
   compareBotQueue,
@@ -162,6 +165,7 @@ import {
   hasBotMcpToolGrant,
   highestGrantLevel,
   isOwnerBotSource,
+  maxGrantLevel,
   minGrantLevel,
   normalizeBotGrants,
   removeBotMcpToolGrant,
@@ -169,6 +173,7 @@ import {
   scopeOfLevel,
   sshGrantsAt,
   widerGrantIndices,
+  workflowPermissionOfGrantLevel,
   type BotEntry,
   type BotGrantTarget,
 } from '@shared/bot-grants'
@@ -187,6 +192,7 @@ import {
   type ModeRank,
 } from '@shared/permission-modes'
 import { holdingLimit, modelOptionForValue } from '@shared/plan-limits'
+import type { MediaFile, MediaGrant } from '@shared/media'
 import type { Platform } from '@shared/platform'
 import {
   isPermissionScope,
@@ -412,6 +418,8 @@ export interface BotSessionBridge {
     workspaceScoped: boolean
     title: string
     level?: BotGrantLevel
+    /** 是否允许个人对话继承目标智能体的全局默认权限模式（`settings.startModes[agentId]`）。 */
+    inheritAgentMode?: boolean
     /** 对话首条消息显式选定的原生权限模式。 */
     mode?: string | null
     /** A group chat: someone else's text reaches it, so its memory writes wait for the owner. */
@@ -534,6 +542,10 @@ export interface BotSessionBridge {
   refreshRelease?(sessionId: string): void
   /** Permanently deletes all local work and main sessions owned by a Bot; returns deleted IDs. */
   deleteBotSessions?(botId: string): Promise<string[]>
+  /** Permanently deletes a single local `bot_work` session without affecting user sessions. */
+  deleteBotWorkSession?(sessionId: string): Promise<void>
+  /** Whether a local work session or its child work is still running. */
+  isWorkSessionActive?(sessionId: string): boolean
   /**
    * Lets go of a deleted Bot's local sessions: removes its chats and its work in `spaceDir`, and
    * turns its work sessions in projects into the user's own; returns the removed ids.
@@ -696,6 +708,10 @@ export interface BotManagerDeps {
   fetchProject?(projectPath: string): Promise<void>
   /** Opens a folder or reveals a file in the file manager; absent without a GUI, as in the daemon. */
   revealPath?(targetPath: string, isDirectory: boolean): Promise<boolean>
+  /** A grant on the media scheme for a workspace file, or null when it is no media or document. */
+  media?(real: string, info: Stats): Promise<MediaGrant | null>
+  /** The same workspace file described as media or a document for a paired device, granting nothing. */
+  describeMedia?(real: string, info: Stats): Promise<Omit<MediaFile, 'path'> | null>
   emit(event: HostEvent): void
   log: LogFn
   now?(): number
@@ -1462,6 +1478,8 @@ export class BotManager {
   /** 串行化跨 Bot 待恢复中断任务队列的补位拉起流程。 */
   private drainingQueuedResumes: Promise<void> | null = null
   private drainQueuedResumesAgain = false
+  /** Work session IDs currently being removed by `deleteRequests`, so session removal events skip duplicate work. */
+  private readonly deletingWorkSessions = new Set<string>()
 
   constructor(private readonly deps: BotManagerDeps) {
     this.storage = new BotStorage(deps.userDataPath, deps.log)
@@ -2523,6 +2541,20 @@ export class BotManager {
     return false
   }
 
+  /**
+   * Whether `sessionId` is linked to any non-superseded local `BotRequest` that has not finished
+   * yet (including queued, waiting, approval-pending, or actively delivering work).
+   */
+  hasUnfinishedRequestForWorkSession(sessionId: string): boolean {
+    for (const req of this.requests.values()) {
+      if (req.targetHostId !== null || req.sessionId !== sessionId || req.supersededBy) {
+        continue
+      }
+      if (!canDeleteBotRequest(req)) return true
+    }
+    return false
+  }
+
   /** Finds a Bot by its unique lowercase handle. */
   findByHandle(handle: string): Bot | null {
     const clean = handle.trim().toLowerCase()
@@ -2734,12 +2766,20 @@ export class BotManager {
     return this.storage.listWorkspace(bot.id, relPath, this.deps.platform)
   }
 
-  /** Reads one text file in the Bot's folder, up to 512 KB. */
-  async readWorkspaceFile(botId: string, relPath: string): Promise<BotWorkspaceFileContent> {
+  /** Reads one file in the Bot's folder for preview (text up to 512 KB, or media/document grant). */
+  async readWorkspaceFile(
+    botId: string,
+    relPath: string,
+    forDevice = false,
+  ): Promise<BotWorkspaceFileContent | DeviceBotWorkspaceFileContent> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
-    return this.storage.readWorkspaceFile(bot.id, relPath, this.deps.platform)
+    return this.storage.readWorkspaceFile(bot.id, relPath, this.deps.platform, {
+      forDevice,
+      ...(this.deps.media ? { media: this.deps.media } : {}),
+      ...(this.deps.describeMedia ? { describeMedia: this.deps.describeMedia } : {}),
+    })
   }
 
   /** Deletes a file or subfolder in the Bot's folder, or without a path empties the folder. */
@@ -2750,8 +2790,15 @@ export class BotManager {
     return this.storage.cleanWorkspace(bot.id, relPath, this.deps.platform)
   }
 
-  /** Reveals the Bot's folder, or a file in it, in the file manager; `{ ok: false }` without a GUI. */
-  async revealWorkspace(botId: string, relPath?: string): Promise<{ ok: boolean }> {
+  /**
+   * Reveals the Bot's folder, or a file in it, in the local file manager.
+   * Returns `{ ok: false }` when requested by a remote device or when no local GUI is available.
+   */
+  async revealWorkspace(
+    botId: string,
+    relPath?: string,
+    options?: { remote?: boolean },
+  ): Promise<{ ok: boolean }> {
     await this.load()
     const bot = this.bots.get(botId)
     if (!bot) throw notFound(`Bot ${botId} not found`)
@@ -2760,7 +2807,7 @@ export class BotManager {
       relPath,
       this.deps.platform,
     )
-    if (!this.deps.revealPath) return { ok: false }
+    if (options?.remote || !this.deps.revealPath) return { ok: false }
     try {
       const ok = await this.deps.revealPath(target.absolutePath, target.isDirectory)
       return { ok: ok === true }
@@ -3679,7 +3726,11 @@ export class BotManager {
     if (changes.agentId !== undefined && changes.agentId !== current.agentId) {
       assertBotAgentUsable(changes.agentId, this.deps.agents(), this.deps.settings())
     }
-    if (changes.chatLevel !== undefined && !isBotGrantLevel(changes.chatLevel)) {
+    if (
+      changes.chatLevel !== undefined &&
+      changes.chatLevel !== null &&
+      !isBotGrantLevel(changes.chatLevel)
+    ) {
       throw invalidParams('Invalid chat level.')
     }
     return { grants: this.grantsOfInput(changes, current.grants) }
@@ -3707,7 +3758,8 @@ export class BotManager {
     }
     if (changes.model !== undefined) next.model = changes.model
     if (changes.effort !== undefined) next.effort = changes.effort
-    if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
+    if (changes.chatLevel === null) delete next.chatLevel
+    else if (changes.chatLevel !== undefined) next.chatLevel = changes.chatLevel
     if (nextGrants !== null) next.grants = nextGrants
     if (changes.limits !== undefined) {
       next.limits = normalizeBotLimits({ ...current.limits, ...changes.limits })
@@ -6711,6 +6763,7 @@ export class BotManager {
       const workspaceScoped = WORKSPACE_SCOPED_HARNESSES.has(harnessOf(startBot.agentId))
       const currentDefaultForStart = botDefaultChat(bot)
       const defaultChat = currentDefaultForStart ?? botChats(bot)[0]!
+      const inheritAgentMode = shouldBotChatInheritAgentStartMode(bot, currentDefaultForStart)
       const title = defaultChat.title || mainTitleFromText(initialTitle, bot.name)
       const autoTitle =
         options?.autoTitle !== false &&
@@ -6720,7 +6773,8 @@ export class BotManager {
         workspaceDir,
         workspaceScoped,
         title,
-        level: botChatLevel(bot, defaultChat),
+        level: botChatLevel(bot, currentDefaultForStart),
+        inheritAgentMode,
         ...(options?.start?.mode !== undefined ? { mode: options.start.mode } : {}),
         ...(autoTitle ? { autoTitle: true as const } : {}),
       })
@@ -6788,12 +6842,11 @@ export class BotManager {
     if (agentId !== bot.agentId) {
       assertBotAgentUsable(agentId, this.deps.agents(), this.deps.settings())
     }
-    const sameAgent = agentId === bot.agentId
     return {
       ...bot,
       agentId,
-      model: start.model !== undefined ? start.model : sameAgent ? bot.model : null,
-      effort: start.effort !== undefined ? start.effort : sameAgent ? bot.effort : null,
+      model: this.modelFor(bot, agentId, start.model),
+      effort: this.effortFor(bot, agentId, start.effort),
     }
   }
 
@@ -6924,12 +6977,14 @@ export class BotManager {
       const startBot = this.chatStartBot(bot, start)
       const title = chat.title || mainTitleFromText(initialTitle, bot.name)
       const autoTitle = this.isAutoTitleEligibleChat(chat)
+      const inheritAgentMode = shouldBotChatInheritAgentStartMode(bot, chat)
       const { sessionId } = await this.deps.sessions.createMainSession({
         bot: startBot,
         workspaceDir,
         workspaceScoped: WORKSPACE_SCOPED_HARNESSES.has(harnessOf(startBot.agentId)),
         title,
         level: botChatLevel(bot, chat),
+        inheritAgentMode,
         ...(start?.mode !== undefined ? { mode: start.mode } : {}),
         ...(isBotOutsideChat(chat) ? { outside: true as const } : {}),
         ...(autoTitle ? { autoTitle: true as const } : {}),
@@ -7518,7 +7573,8 @@ export class BotManager {
       chat?.kind === 'channel' ? channelChatLines(bot, chat, level) : '',
       `Your current working directory is this Bot’s own folder, where this chat runs at ${chatLevelLabel(level)}; keep your notes in notes/, find what the user sent you in inbox/, and put scratch files and command output in tmp/, which is cleared after 7 days.`,
       'You may read the granted projects and folders on this computer, and operate the granted SSH servers with the Kettu SSH tools.',
-      'Do NOT modify project code from this chat. To change a project, run long or parallel work, or use another agent, start a work session there with the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, stop_session, archive_session) together with read_bot_work, then report clearly to the user.',
+      'Do NOT modify project code from this chat. To change a project, run long or parallel work, or use another agent, start a work session with the unified Kettu session tools (list_targets, list_agents, list_sessions, start_session, get_session, read_session_history, send_message, stop_session, archive_session) together with read_bot_work, then report clearly to the user.',
+      'For non-project work (server/SSH/Docker ops, research, or general tasks that belong to no granted project), omit project (or pass project: null) in start_session on this computer so it runs in this Bot’s own workspace — never pick an unrelated project from Computers & projects. Only pass a project or extra folder when the task actually belongs to it; for an unregistered local directory, pass its actual path so Kettu asks the user to grant it as an extra folder.',
       isBotOutsideChat(chat)
         ? ''
         : 'Bots are peers: you may hand one job belonging to another Bot’s role to it with list_bots and handoff_to_bot, like a ticket: only that job’s answer and files come back. Work the user started may be passed on again, but never back to a Bot already on its chain; work from outside is never handed to any Bot. Only propose creating a new Bot with create_bot when the user explicitly asks for one for a recurring role; run one-off work in a work session.',
@@ -8021,7 +8077,16 @@ export class BotManager {
     }
     const outside = this.outsideChatOf(bot, sessionId)
     if (outside) return minGrantLevel(grant, botChatCeiling(bot, outside))
-    return minGrantLevel(grant, entryCeiling(this.entryOf(bot, undefined, true)))
+    const fromMainChat = this.isMainChatSource(bot, { kind: 'main', sessionId })
+    const entry = this.entryOf(bot, { kind: 'main', sessionId }, fromMainChat)
+    const callerLevel = this.ownerCallerLevel(
+      entry,
+      { kind: 'main', sessionId },
+      undefined,
+      sessionId,
+    )
+    const effectiveGrant = callerLevel !== null ? maxGrantLevel(grant, callerLevel) : grant
+    return minGrantLevel(effectiveGrant, entryCeiling(entry))
   }
 
   /** How long a grant card waits: work from someone else waits a day, the owner's ten minutes. */
@@ -8044,6 +8109,26 @@ export class BotManager {
   private outsideChatOf(bot: Bot, sessionId: string | null | undefined): BotChat | null {
     const chat = botChatOfSession(bot, sessionId)
     return chat && isBotOutsideChat(chat) ? chat : null
+  }
+
+  /**
+   * 解析主人发起方当前的实时权限级别（用于将个人 Bot 对话的 Full access / Auto / Accept edits
+   * 自然带入已授权目标的工作会话与用户会话协作）；外部群聊、外部渠道、Webhook、受限交接与定时任务返回 null。
+   */
+  private ownerCallerLevel(
+    entry: BotEntry,
+    source: BotRequestSource | undefined,
+    parent: BotRequest | undefined,
+    callerSessionId: string | null | undefined,
+  ): BotGrantLevel | null {
+    if (entry.kind !== 'owner') return null
+    if (parent) {
+      if (this.isRequestFromOutside(parent) || parent.source.kind === 'routine') return null
+      return parent.level ?? grantLevelOfScope(parent.scope.level)
+    }
+    if (source?.kind === 'routine') return null
+    const callerRank = this.safeStarterRank(callerSessionId)
+    return callerRank !== null ? this.grantLevelOfModeRank(callerRank) : null
   }
 
   /** Who a dispatch comes from, for its ceiling; a main turn answering a hand-off is that hand-off. */
@@ -8072,6 +8157,29 @@ export class BotManager {
   }
 
   /**
+   * Whether `projectPath` on this Home Host points to `botId`'s own workspace directory, which
+   * runs via `dispatchToWorkspace` without needing a project or extra-folder grant.
+   */
+  private async isOwnWorkspacePath(
+    botId: string,
+    targetHostId: string | null,
+    projectPath: string,
+  ): Promise<boolean> {
+    if (targetHostId !== null) return false
+    const trimmed = projectPath.trim()
+    if (!trimmed) return false
+    const ownDir = this.storage.workspaceDir(botId)
+    const [candidate, ownCanonical] = await Promise.all([
+      canonicalizePath(trimmed, this.deps.platform, realpath).catch(() => trimmed),
+      canonicalizePath(ownDir, this.deps.platform, realpath).catch(() => ownDir),
+    ])
+    return (
+      samePath(candidate, ownCanonical, this.deps.platform) ||
+      samePath(trimmed, ownDir, this.deps.platform)
+    )
+  }
+
+  /**
    * Starts work a Bot's chat or folder work asked for. A target with no grant asks the user first
    * (a plain folder only once it exists and passes the folder checks); anything still refused comes
    * back as a reason for the agent rather than an error.
@@ -8088,6 +8196,27 @@ export class BotManager {
       | { kind: 'not_granted'; message: string; waiting: boolean }
     >,
   ): Promise<{ ok: true; request: BotRequest } | { ok: false; hostName: string; error: string }> {
+    await this.load()
+    const useWorkspace =
+      params.workspace === true ||
+      (await this.isOwnWorkspacePath(params.botId, params.targetHostId, params.projectPath))
+    if (useWorkspace) {
+      const hostName = this.deps.hostName().trim() || os.hostname()
+      try {
+        return {
+          ok: true,
+          request: await this.dispatch({
+            ...params,
+            targetHostId: null,
+            projectPath: '',
+            workspace: true,
+          }),
+        }
+      } catch (error) {
+        if (error instanceof HostError) return { ok: false, hostName, error: error.message }
+        throw error
+      }
+    }
     const checked = await this.checkDispatchTarget({
       botId: params.botId,
       sessionId,
@@ -8208,7 +8337,10 @@ export class BotManager {
 
     // Step 3: the target must be granted; the session runs at the lower of its grant and the
     // entry's ceiling, or lower when the caller asked for less. The Bot's own folder needs no grant.
-    if (params.workspace) {
+    if (
+      params.workspace ||
+      (await this.isOwnWorkspacePath(bot.id, params.targetHostId ?? null, params.projectPath))
+    ) {
       return this.dispatchToWorkspace(bot, params, title, prompt, fromMain, retried, before, parent)
     }
     const targetHostId = params.targetHostId ?? null
@@ -8252,7 +8384,7 @@ export class BotManager {
     }
     const projectName = authorized.project.name
     const agentId = params.agentId ?? bot.agentId
-    const model = params.model !== undefined ? params.model : bot.model
+    const model = this.modelFor(bot, agentId, params.model)
     const effort = this.effortFor(bot, agentId, params.effort)
     const granted =
       grantLevelForTarget(
@@ -8261,9 +8393,12 @@ export class BotManager {
         { hostId: targetHostId, path: authorized.project.path, source: authorized.source },
         targetPlatform,
       ) ?? 'read'
+    const entry = this.entryOf(freshBot, source, fromMainChat)
+    const callerLevel = this.ownerCallerLevel(entry, source, parent, callerSessionId)
+    const effectiveGrant = callerLevel !== null ? maxGrantLevel(granted, callerLevel) : granted
     const level = minGrantLevel(
-      granted,
-      entryCeiling(this.entryOf(freshBot, source, fromMainChat)),
+      effectiveGrant,
+      entryCeiling(entry),
       params.level,
       parent ? (parent.level ?? grantLevelOfScope(parent.scope.level)) : null,
     )
@@ -8283,9 +8418,12 @@ export class BotManager {
       await this.assertUnattendedPlanQuota(bot, agentId, model, source, fromMain, parent)
     }
 
-    // Only the main conversation may narrow its session further with an explicit mode.
+    // Only the owner's personal conversation may narrow its session further with an explicit mode.
     const requestedMode =
-      fromMain && typeof params.mode === 'string' && params.mode.trim() !== ''
+      fromMain &&
+      !this.outsideChatOf(freshBot, source?.sessionId) &&
+      typeof params.mode === 'string' &&
+      params.mode.trim() !== ''
         ? params.mode.trim()
         : null
     const requestedServiceTier =
@@ -8531,6 +8669,12 @@ export class BotManager {
     }
   }
 
+  /** The model asked for, or else the Bot's own when the work runs on the Bot's agent. */
+  private modelFor(bot: Bot, agentId: AgentId, asked: string | null | undefined): string | null {
+    if (asked !== undefined) return cleanText(asked)
+    return agentId === bot.agentId ? cleanText(bot.model) : null
+  }
+
   /** The effort asked for, or else the Bot's own when the work runs on the Bot's agent. */
   private effortFor(bot: Bot, agentId: AgentId, asked: string | null | undefined): string | null {
     if (asked !== undefined) return cleanText(asked)
@@ -8563,7 +8707,7 @@ export class BotManager {
       )
     }
     const agentId = params.agentId ?? bot.agentId
-    const model = params.model !== undefined ? params.model : bot.model
+    const model = this.modelFor(bot, agentId, params.model)
     await this.assertUnattendedPlanQuota(bot, agentId, model, params.source, fromMain, parent)
     const entry = this.entryOf(bot, params.source, fromMainChat)
     const ceiling = entryCeiling(entry)
@@ -8584,6 +8728,10 @@ export class BotManager {
     const requestedMode =
       fromMain && !outsideChat && typeof params.mode === 'string' && params.mode.trim() !== ''
         ? params.mode.trim()
+        : null
+    const requestedServiceTier =
+      typeof params.serviceTier === 'string' && params.serviceTier.trim() !== ''
+        ? params.serviceTier.trim()
         : null
     const effort = this.effortFor(bot, agentId, params.effort)
     if (before || !this.hasConcurrencySlot(bot)) this.assertQueueRoom(bot)
@@ -8618,6 +8766,7 @@ export class BotManager {
       scope: scopeOfLevel(level === 'full' ? 'commands' : level),
       level,
       ...(requestedMode ? { requestedMode } : {}),
+      ...(requestedServiceTier ? { serviceTier: requestedServiceTier } : {}),
       worktree: false,
       branch: null,
       sessionId: null,
@@ -8693,7 +8842,7 @@ export class BotManager {
     ]
   }
 
-  /** Lowers a held request's level to what its grant allows now, in case it was lowered. */
+  /** Lowers a held request's level to what its grant (or live owner chat level) allows now. */
   private capRequestLevel(
     bot: Bot,
     request: BotRequest,
@@ -8707,7 +8856,22 @@ export class BotManager {
         { hostId: request.targetHostId, path: target.project.path, source: target.source },
         target.host.platform,
       ) ?? 'read'
-    const level = minGrantLevel(request.level ?? grantLevelOfScope(request.scope.level), granted)
+    let effectiveGrant = granted
+    if (!request.handedOff && !this.isRequestFromOutside(request)) {
+      const parent = request.parentRequestId
+        ? this.requests.get(request.parentRequestId)
+        : undefined
+      const fromMain = !parent && request.source.kind === 'main'
+      const fromMainChat = fromMain && this.isMainChatSource(bot, request.source)
+      const entry = this.entryOf(bot, request.source, fromMainChat)
+      const callerSessionId = request.source.sessionId ?? bot.mainSessionId
+      const callerLevel = this.ownerCallerLevel(entry, request.source, parent, callerSessionId)
+      if (callerLevel !== null) effectiveGrant = maxGrantLevel(granted, callerLevel)
+    }
+    const level = minGrantLevel(
+      request.level ?? grantLevelOfScope(request.scope.level),
+      effectiveGrant,
+    )
     request.level = level
     request.scope = scopeOfLevel(level === 'full' ? 'commands' : level)
     request.worktree = botWorktreeForLevel(level, {
@@ -9121,6 +9285,7 @@ export class BotManager {
     if (!options?.fromDispatch) {
       this.resetRequestForRestart(request)
     }
+    const fromOutside = this.isRequestFromOutside(request)
     const botRef: BotSessionRef = {
       botId: bot.id,
       role: 'work',
@@ -9128,7 +9293,7 @@ export class BotManager {
       homeHostId: null,
       botName: bot.name,
       botHandle: bot.handle,
-      sourceKind: request.source.kind,
+      sourceKind: fromOutside && request.source.kind === 'main' ? 'channel' : request.source.kind,
     }
     const level = request.level ?? grantLevelOfScope(request.scope.level)
     const launchScope = scopeOfLevel(level === 'full' ? 'commands' : level)
@@ -9138,7 +9303,7 @@ export class BotManager {
     })
     request.worktree = useWorktree
     const launchRequestedMode =
-      request.source.kind === 'main' ? (request.requestedMode ?? null) : null
+      botRef.sourceKind === 'main' ? (request.requestedMode ?? null) : null
     const writer = this.writesFiles(request)
     if (writer) this.launchingWriters.add(request.id)
     try {
@@ -9182,6 +9347,12 @@ export class BotManager {
         this.noteWaitOver(bot, request)
         this.deps.sessions.refreshRelease?.(created.sessionId)
       } else {
+        const remotePermissionMode =
+          botRef.sourceKind === 'main' && level !== 'read'
+            ? workflowPermissionOfGrantLevel(level)
+            : level === 'full'
+              ? ('full-access' as const)
+              : undefined
         const remoteRes = await this.callRemote({
           kind: 'dispatch_session',
           hostId: request.targetHostId,
@@ -9192,7 +9363,7 @@ export class BotManager {
           prompt: request.prompt,
           title: request.title,
           scope: launchScope,
-          ...(level === 'full' ? { permissionMode: 'full-access' as const } : {}),
+          ...(remotePermissionMode ? { permissionMode: remotePermissionMode } : {}),
           ...(launchRequestedMode ? { mode: launchRequestedMode } : {}),
           ...(request.serviceTier ? { serviceTier: request.serviceTier } : {}),
           worktree: useWorktree,
@@ -10355,6 +10526,257 @@ export class BotManager {
       }
     }
     return { requests: updated }
+  }
+
+  /** Clears transient in-memory trackers for a permanently removed `BotRequest`. */
+  private forgetRequestState(req: BotRequest): boolean {
+    this.heldAnswers.delete(req.id)
+    const releasedStartupSlot = this.releaseStartupAutoResumeSlot(req.id)
+    this.queuedResumeOptions.delete(req.id)
+    this.clocks.delete(req.id)
+    this.dropPendingReport(req.botId, req.id)
+    this.suppressedDeliveries.delete(req.id)
+    this.folderReported.delete(req.id)
+    this.readingWorkReply.delete(req.id)
+    this.deliveryCleaning.delete(req.id)
+    this.requests.delete(req.id)
+    return releasedStartupSlot
+  }
+
+  /**
+   * Permanently deletes finished Bot work records (expanding each target to its full task attempt
+   * group and any duplicate records sharing the same work session) together with their linked work
+   * sessions. Refuses deletion with `restricted` if any matched record or linked session is still
+   * running or unfinished.
+   */
+  async deleteRequests(
+    requestIds: readonly string[],
+  ): Promise<{ deletedRequestIds: string[]; deletedSessionIds: string[] }> {
+    await this.load()
+    const seeds: BotRequest[] = []
+    const seen = new Set<string>()
+    for (const id of requestIds) {
+      if (seen.has(id)) continue
+      seen.add(id)
+      const req = this.requests.get(id)
+      if (req) seeds.push(req)
+    }
+    if (seeds.length === 0) return { deletedRequestIds: [], deletedSessionIds: [] }
+
+    // Expand seeds to include every attempt of the same task and any sibling record pointing to
+    // the same work session so no superseded attempt resurrects and no dangling sessionId stays.
+    const toDelete = new Map<string, BotRequest>()
+    const taskKeys = new Set<string>()
+    const sessionKeys = new Set<string>()
+    const addRequest = (req: BotRequest): boolean => {
+      if (toDelete.has(req.id)) return false
+      toDelete.set(req.id, req)
+      taskKeys.add(`${req.botId}\0${botTaskIdOf(req)}`)
+      if (req.sessionId)
+        sessionKeys.add(`${req.botId}\0${req.targetHostId ?? ''}\0${req.sessionId}`)
+      return true
+    }
+    for (const req of seeds) addRequest(req)
+    let expanded = true
+    while (expanded) {
+      expanded = false
+      for (const req of this.requests.values()) {
+        if (toDelete.has(req.id)) continue
+        const matchesTask = taskKeys.has(`${req.botId}\0${botTaskIdOf(req)}`)
+        const matchesSession =
+          req.sessionId !== null &&
+          sessionKeys.has(`${req.botId}\0${req.targetHostId ?? ''}\0${req.sessionId}`)
+        if (matchesTask || matchesSession) {
+          if (addRequest(req)) expanded = true
+        }
+      }
+    }
+
+    // Validate before mutating: reject if any non-superseded record, child task, open work
+    // permission, or live local work session is still active.
+    for (const req of toDelete.values()) {
+      if (!req.supersededBy && !canDeleteBotRequest(req)) {
+        throw new HostError('restricted', t('session.botWork.deleteRunning'))
+      }
+      if (req.sessionId) {
+        for (const perm of this.workPermissions.values()) {
+          if (perm.snapshot.workSessionId === req.sessionId) {
+            throw new HostError('restricted', t('session.botWork.deleteRunning'))
+          }
+        }
+        if (req.targetHostId === null) {
+          const active =
+            this.deps.sessions.isWorkSessionActive?.(req.sessionId) ??
+            (this.deps.sessions.isSessionRunning(req.sessionId) ||
+              (this.deps.sessions.isSessionWaiting?.(req.sessionId) ?? false))
+          if (active) {
+            throw new HostError('restricted', t('session.botWork.deleteRunning'))
+          }
+        }
+      }
+    }
+    for (const other of this.requests.values()) {
+      if (toDelete.has(other.id)) continue
+      if (other.parentRequestId && toDelete.has(other.parentRequestId) && !other.supersededBy) {
+        if (!canDeleteBotRequest(other)) {
+          throw new HostError('restricted', t('session.botWork.deleteRunning'))
+        }
+      }
+    }
+
+    // Delete linked work sessions (local and remote) while suppressing duplicate removal callbacks.
+    const deletedSessionIds: string[] = []
+    const handledSessions = new Set<string>()
+    for (const req of toDelete.values()) {
+      if (!req.sessionId) continue
+      const key = `${req.targetHostId ?? ''}\0${req.sessionId}`
+      if (handledSessions.has(key)) continue
+      handledSessions.add(key)
+      if (req.targetHostId === null) {
+        this.deletingWorkSessions.add(req.sessionId)
+        try {
+          if (this.deps.sessions.deleteBotWorkSession) {
+            await this.deps.sessions.deleteBotWorkSession(req.sessionId)
+          } else {
+            await this.deps.sessions.deleteSession(req.sessionId).catch(() => {})
+          }
+          deletedSessionIds.push(req.sessionId)
+        } finally {
+          this.deletingWorkSessions.delete(req.sessionId)
+        }
+      } else {
+        const res = await this.callRemote({
+          kind: 'delete_session',
+          hostId: req.targetHostId,
+          sessionId: req.sessionId,
+        }).catch((error: unknown) => ({
+          ok: false as const,
+          code: 'failed' as const,
+          message: (error as Error).message,
+        }))
+        if (res.ok) {
+          deletedSessionIds.push(req.sessionId)
+        } else {
+          this.deps.log(
+            'warn',
+            `Could not delete remote work session ${req.sessionId} on ${req.targetHostId}: ${res.message}`,
+          )
+        }
+      }
+    }
+
+    const deletedByBot = new Map<string, string[]>()
+    const deletedRequestIds: string[] = []
+    let releasedStartupSlot = false
+    for (const req of toDelete.values()) {
+      if (this.forgetRequestState(req)) releasedStartupSlot = true
+      deletedRequestIds.push(req.id)
+      const list = deletedByBot.get(req.botId)
+      if (list) list.push(req.id)
+      else deletedByBot.set(req.botId, [req.id])
+    }
+
+    const updatedSiblings: BotRequest[] = []
+    for (const other of this.requests.values()) {
+      let changed = false
+      if (other.supersededBy && toDelete.has(other.supersededBy)) {
+        delete other.supersededBy
+        changed = true
+      }
+      if (other.waitsFor && toDelete.has(other.waitsFor)) {
+        delete other.waitsFor
+        changed = true
+      }
+      if (changed) updatedSiblings.push(other)
+    }
+
+    await this.persistRequests()
+    for (const sibling of updatedSiblings) this.emitRequest(sibling)
+    for (const [botId, ids] of deletedByBot) {
+      this.deps.emit({ type: 'bot.requestsRemoved', botId, requestIds: ids })
+      const bot = this.bots.get(botId)
+      if (bot) await this.emitBotChanged(bot)
+    }
+    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
+      void this.drainQueuedResumes()
+    }
+    return { deletedRequestIds, deletedSessionIds }
+  }
+
+  /**
+   * Synchronizes work record cleanup after a finished work session is deleted directly (e.g. from
+   * Settings > Archived sessions), removing linked ended `BotRequest` entries so no orphan dead
+   * links remain.
+   */
+  async removeEndedRequestsForSession(
+    hostId: string | null,
+    sessionId: string,
+    excludeIds?: ReadonlySet<string>,
+  ): Promise<string[]> {
+    if (this.disposed) return []
+    if (hostId === null && this.deletingWorkSessions.has(sessionId)) return []
+    if (!this.loaded) await this.load()
+    if (this.disposed) return []
+
+    const toDelete = new Map<string, BotRequest>()
+    for (const req of this.requests.values()) {
+      if (excludeIds?.has(req.id)) continue
+      if (req.targetHostId !== hostId || req.sessionId !== sessionId) continue
+      if (canDeleteBotRequest(req) || Boolean(req.supersededBy)) {
+        toDelete.set(req.id, req)
+      }
+    }
+    if (toDelete.size === 0) return []
+
+    // Also drop any earlier superseded attempts that never owned a separate session so deleting
+    // the latest attempt's archived session does not resurrect a session-less predecessor.
+    let expanded = true
+    while (expanded) {
+      expanded = false
+      for (const req of this.requests.values()) {
+        if (toDelete.has(req.id)) continue
+        if (
+          req.supersededBy &&
+          toDelete.has(req.supersededBy) &&
+          req.sessionId === null &&
+          canDeleteBotRequest(req)
+        ) {
+          toDelete.set(req.id, req)
+          expanded = true
+        }
+      }
+    }
+
+    const deletedByBot = new Map<string, string[]>()
+    const deletedIds: string[] = []
+    let releasedStartupSlot = false
+    for (const req of toDelete.values()) {
+      if (this.forgetRequestState(req)) releasedStartupSlot = true
+      deletedIds.push(req.id)
+      const list = deletedByBot.get(req.botId)
+      if (list) list.push(req.id)
+      else deletedByBot.set(req.botId, [req.id])
+    }
+
+    const updatedSiblings: BotRequest[] = []
+    for (const other of this.requests.values()) {
+      if (other.supersededBy && toDelete.has(other.supersededBy)) {
+        delete other.supersededBy
+        updatedSiblings.push(other)
+      }
+    }
+
+    await this.persistRequests()
+    for (const sibling of updatedSiblings) this.emitRequest(sibling)
+    for (const [botId, ids] of deletedByBot) {
+      this.deps.emit({ type: 'bot.requestsRemoved', botId, requestIds: ids })
+      const bot = this.bots.get(botId)
+      if (bot) await this.emitBotChanged(bot)
+    }
+    if (releasedStartupSlot || this.hasQueuedResumeWork()) {
+      void this.drainQueuedResumes()
+    }
+    return deletedIds
   }
 
   // ---------------------------------------------------------------------------
@@ -11647,7 +12069,7 @@ export class BotManager {
     await this.emitBotChanged(updated)
   }
 
-  /** 本机工作会话在运行中被删除时，立即把关联的未终结任务结算为失败并释放并发槽位。 */
+  /** Settles active requests as failed if a local work session disappears mid-run, and drops already-ended records. */
   async onLocalSessionRemoved(sessionId: string): Promise<void> {
     if (!this.loaded || this.disposed) return
     const affected = [...this.requests.values()].filter(
@@ -11657,10 +12079,13 @@ export class BotManager {
         r.archivedAt === null &&
         !BOT_TERMINAL_STATUSES.has(r.status),
     )
+    const failedNow = new Set(affected.map((r) => r.id))
     for (const request of affected) {
       if (this.disposed) return
       await this.failMissingWork(request)
     }
+    if (this.disposed) return
+    await this.removeEndedRequestsForSession(null, sessionId, failedNow)
   }
 
   /** Handles local session status changes emitted by SessionManager. */
@@ -12153,9 +12578,20 @@ export class BotManager {
     this.deps.emit({ type: 'bot.targetsChanged' })
   }
 
-  /** Handles remote host online/offline and remote session state events pushed by main. */
+  /** Handles remote host online/offline, rename, and remote session state events pushed by main. */
   async onRemoteEvent(event: BotRemoteEvent): Promise<void> {
     await this.load()
+    if (event.kind === 'host_renamed') {
+      const trimmed = event.hostName.trim()
+      if (trimmed) {
+        this.remoteTargetsCache = this.remoteTargetsCache.map((t) =>
+          t.hostId === event.hostId ? { ...t, name: trimmed } : t,
+        )
+      }
+      this.remoteTargetsCacheAt = 0
+      this.hostNameChanged()
+      return
+    }
     if (event.kind === 'host_online') {
       this.remoteTargetsCache = this.remoteTargetsCache.map((t) =>
         t.hostId === event.hostId
@@ -12172,6 +12608,10 @@ export class BotManager {
         t.hostId === event.hostId ? { ...t, online: false } : t,
       )
       await this.markCut(event.hostId)
+      return
+    }
+    if (event.kind === 'session_removed') {
+      await this.removeEndedRequestsForSession(event.hostId, event.sessionId)
       return
     }
     if (event.kind === 'session_update') {

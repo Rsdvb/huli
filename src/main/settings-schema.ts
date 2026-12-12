@@ -37,7 +37,6 @@ import {
   CONFIG_VARIABLES,
   CONVERSATION_WIDTHS,
   DEFAULT_SETTINGS,
-  EFFORT_CONTROLS,
   INBOX_MIN_FREE_BYTES_MAX,
   INBOX_MIN_FREE_BYTES_MIN,
   AGENT_COLORS,
@@ -63,6 +62,7 @@ import {
   isToolbarHiddenList,
   isToolbarItemList,
   isToolbarPartition,
+  isUsageIndicator,
   normalizeToolbarSettings,
   TOOLBAR_HIDEABLE_ITEMS,
   TOOLBAR_ITEMS,
@@ -70,16 +70,20 @@ import {
   isValidInboxMinFreeBytes,
   readSidebarOrder,
   readSidebarPages,
+  readUsageIndicators,
   LIGHT_MODEL_CHARS,
   MAX_LINK_SITES,
   MAX_SESSION_TITLE_CONSTRAINTS_CHARS,
   NEW_SESSION_LISTS,
+  NEW_SESSION_WORKSPACES,
   ONBOARDING_STEPS,
   RUNNING_SENDS,
   SIDEBAR_PAGES,
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
+  USAGE_INDICATORS,
   type AddedAgent,
+  type AgentProxySettings,
   type BrowserProxySettings,
   type HostSettings,
   type ListEdit,
@@ -108,8 +112,10 @@ import {
   CUSTOMIZABLE_SHORTCUT_MAP,
   isCustomizableShortcutId,
   sanitizeShortcutOverrides,
+  sanitizeToggleWindowShortcut,
   validateCustomShortcut,
   validateScreenshotShortcut,
+  validateGlobalShortcut,
   type CustomShortcutOverrides,
 } from '@shared/shortcuts'
 import {
@@ -158,7 +164,11 @@ import {
   parseRelayPreference,
   serializeRelayPreference,
 } from '@shared/remote/relay-regions'
-import { isStartedLimit, STARTED_LIMIT_MAX, STARTED_LIMIT_MIN } from '@shared/started-sessions'
+import {
+  isStartedLimitOrNull,
+  STARTED_LIMIT_MAX,
+  STARTED_LIMIT_MIN,
+} from '@shared/started-sessions'
 import { THEME_ID } from '@shared/themes'
 import {
   canRunWorkflowSteps,
@@ -207,9 +217,9 @@ const isBoolean: Check = (value, path) =>
   typeof value === 'boolean' ? null : `"${path}" must be a boolean`
 
 const isStartedLimitValue: Check = (value, path) =>
-  isStartedLimit(value)
+  isStartedLimitOrNull(value)
     ? null
-    : `"${path}" must be a whole number from ${STARTED_LIMIT_MIN} to ${STARTED_LIMIT_MAX}`
+    : `"${path}" must be null or a whole number from ${STARTED_LIMIT_MIN} to ${STARTED_LIMIT_MAX}`
 
 /** Detailed records may be turned on for a day at most; a time in the past means off. */
 export const VERBOSE_FOR_MS = 24 * 60 * 60 * 1000
@@ -405,6 +415,20 @@ const isClaudeRuns: Check = (value, path) => {
   return null
 }
 
+/** Validates the optional desktop global toggle-window shortcut (empty = disabled). */
+const isToggleWindowShortcut: Check = (value, path) => {
+  if (value === '') return null
+  const checked = validateGlobalShortcut(value)
+  if (checked.ok) return null
+  if (checked.reason === 'missing-modifier') {
+    return `"${path}" must include at least one modifier key (Mod, Ctrl or Alt)`
+  }
+  if (checked.reason === 'reserved-system') {
+    return `"${path}" uses a reserved system shortcut`
+  }
+  return `"${path}" must be empty or a valid shortcut such as Alt+Space`
+}
+
 /** 校验用户自定义快捷键覆写表：仅接受已知动作 ID 及合法、非系统保留的快捷键字符串。 */
 const isShortcutOverrides: Check = (value, path) => {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
@@ -594,12 +618,23 @@ const isToolbarHidden: Check = (value, path) =>
 
 const TOOLBAR_APPEARANCE_KEYS = new Set(['toolbarLeft', 'toolbarRight', 'toolbarHidden'])
 
+const USAGE_INDICATORS_LIST = USAGE_INDICATORS.map((item) => JSON.stringify(item)).join(', ')
+
+/** Live composer usage indicators, each at most once. */
+const isUsageIndicators: Check = (value, path) =>
+  Array.isArray(value) && value.every(isUsageIndicator) && new Set(value).size === value.length
+    ? null
+    : `"${path}" must list indicators of ${USAGE_INDICATORS_LIST}, each at most once`
+
 // Stored values read leniently, so a file a later version wrote keeps what this one knows.
 const LENIENT_FIELDS: Partial<Record<FieldSection, Record<string, (value: unknown) => unknown>>> = {
   appearance: {
     sidebarOrder: readSidebarOrder,
     sidebarHidden: readSidebarPages,
     trayWidgets: readTrayWidgets,
+  },
+  usage: {
+    indicators: readUsageIndicators,
   },
 }
 
@@ -701,6 +736,9 @@ const SECTION_FIELDS = {
     promptSuggestions: isBoolean,
     otherAgentSuggestions: isBoolean,
     continueAfterLimit: isBoolean,
+    autoSwitchAccountOnLimit: isBoolean,
+    autoArchiveFinishedSessions: isBoolean,
+    autoArchiveFinishedBotWork: isBoolean,
     agentPasswords: isBoolean,
     documentProjectFiles: isBoolean,
     lightModel: isLightModel,
@@ -713,8 +751,12 @@ const SECTION_FIELDS = {
   },
   thread: {
     outlineSummaries: isBoolean,
+    promptCacheExpiryNotice: isBoolean,
     promptCacheDropNotice: isBoolean,
     guidedQuestions: isBoolean,
+    autoHideFloatingBoard: isBoolean,
+    restorePromptOnCancel: isBoolean,
+    restoreAttachmentsOnCancel: isBoolean,
     autoExpandTools: oneOf(...AUTO_EXPAND_TOOLS),
     autoExpandDepth: oneOf(...AUTO_EXPAND_DEPTHS),
     thoughtExpand: oneOf(...THOUGHT_EXPAND_MODES),
@@ -748,6 +790,7 @@ const SECTION_FIELDS = {
     zoom: oneOf(...ZOOM_LEVELS),
     alwaysOnTop: isBoolean,
     sidebarHover: isBoolean,
+    sidebarAutoFollow: isBoolean,
     closeSidePanelWithLastTab: isBoolean,
     sidebarQuickAllow: isBoolean,
     sidebarOrder: isSidebarOrder,
@@ -757,7 +800,6 @@ const SECTION_FIELDS = {
     toolbarHidden: isToolbarHidden,
     trayWidgets: isTrayWidgets,
     fonts: isUserFonts,
-    effortControl: oneOf(...EFFORT_CONTROLS),
   },
   notifications: {
     permission: isBoolean,
@@ -778,6 +820,7 @@ const SECTION_FIELDS = {
     backgroundFetch: isBoolean,
     worktreeRoot: isWorktreeRoot,
     portBase: isPortBaseValue,
+    newSessionWorkspace: oneOf(...NEW_SESSION_WORKSPACES),
     autoFixMaxFailures: isAutoFixMaxFailures,
   },
   updates: {
@@ -792,6 +835,7 @@ const SECTION_FIELDS = {
     sidebar: oneOf('today', 'cost', 'limit', 'off'),
     limits: oneOf('used', 'left'),
     tokenUnit: oneOf(...TOKEN_UNITS),
+    indicators: isUsageIndicators,
   },
   idleSessions: {
     release: oneOf(...IDLE_RELEASE_MODES),
@@ -822,6 +866,7 @@ const SECTION_FIELDS = {
   startedSessions: {
     working: isStartedLimitValue,
     reports: isStartedLimitValue,
+    unarchived: isStartedLimitValue,
   },
   bots: {
     maxConcurrent: (value: unknown, path: string): string | null =>
@@ -850,6 +895,7 @@ const SECTION_FIELDS = {
   },
   shortcuts: {
     overrides: isShortcutOverrides,
+    toggleWindow: isToggleWindowShortcut,
   },
   cloud: { enabled: isBoolean },
   onboarding: { done: isBoolean, step: oneOf(...ONBOARDING_STEPS) },
@@ -945,6 +991,27 @@ function checkBrowserProxy(
   }
   if (typeof value.noProxy !== 'string' || value.noProxy.length > MAX_NO_PROXY_LENGTH) {
     return `"${path}.noProxy" must be a string of at most ${MAX_NO_PROXY_LENGTH} characters`
+  }
+  return null
+}
+
+/** Validates a three-state per-agent proxy override (follow / direct / custom). */
+function checkAgentProxy(
+  value: unknown,
+  path: string,
+  options: { rejectSocksCredentials?: boolean } = {},
+): string | null {
+  return checkBrowserProxy(value, path, options)
+}
+
+/** Validates a per-agent proxy patch map: each agent id maps to a proxy setting or null to clear. */
+function checkAgentProxies(value: unknown, path: string): string | null {
+  if (!isRecord(value)) return `"${path}" must be an object`
+  for (const [id, entry] of Object.entries(value)) {
+    if (!isAgentId(id)) return `"${path}.${id}" is not an agent id`
+    if (entry === null) continue
+    const problem = checkAgentProxy(entry, `${path}.${id}`)
+    if (problem) return problem
   }
   return null
 }
@@ -1919,6 +1986,7 @@ function checkRemote(value: unknown, problems: string[]): void {
       key === 'autoUpdateSshDaemons' ||
       key === 'ownRelayEnabled' ||
       key === 'discoverable' ||
+      key === 'webRemoteAdmin' ||
       key === 'allowUserForwards' ||
       key === 'allowLanForwards'
     ) {
@@ -2058,6 +2126,11 @@ function normalizeBrowserProxy(proxy: BrowserProxySettings): BrowserProxySetting
   }
 }
 
+/** Normalizes a per-agent proxy override, trimming custom URL and bypass list whitespace. */
+function normalizeAgentProxy(proxy: AgentProxySettings): AgentProxySettings {
+  return normalizeBrowserProxy(proxy)
+}
+
 /**
  * Validates a change from the renderer. Anything unknown or out of range rejects the whole
  * patch, so a call either applies completely or changes nothing.
@@ -2132,6 +2205,9 @@ export function validateSettingsPatch(raw: unknown): SettingsPatch {
       }
     } else if (section === 'proxy') {
       const problem = checkProxy(value, 'proxy')
+      if (problem) problems.push(problem)
+    } else if (section === 'agentProxies') {
+      const problem = checkAgentProxies(value, 'agentProxies')
       if (problem) problems.push(problem)
     } else if (section === 'mcp') {
       const mcp = checkMcp(value, 'mcp')
@@ -2304,7 +2380,19 @@ export function mergeSettings(
   if (patch.shortcuts?.overrides !== undefined) {
     next.shortcuts.overrides = sanitizeShortcutOverrides(patch.shortcuts.overrides)
   }
+  if (patch.shortcuts?.toggleWindow !== undefined) {
+    next.shortcuts.toggleWindow = sanitizeToggleWindowShortcut(patch.shortcuts.toggleWindow)
+  }
   if (patch.proxy) next.proxy = normalizeProxy(patch.proxy)
+  if (patch.agentProxies) {
+    for (const [id, entry] of Object.entries(patch.agentProxies) as [
+      AgentId,
+      AgentProxySettings | null,
+    ][]) {
+      if (entry === null || entry.mode === 'follow') delete next.agentProxies[id]
+      else next.agentProxies[id] = normalizeAgentProxy(entry)
+    }
+  }
   if (patch.browser?.proxy) next.browser.proxy = normalizeBrowserProxy(patch.browser.proxy)
   if (patch.mcp?.kettu) {
     const baseExternal = resolveExternalMcpSettings(current.mcp.kettu.external)
@@ -2418,6 +2506,7 @@ export function mergeSettings(
       autoUpdateSshDaemons,
       ownRelayEnabled,
       discoverable,
+      webRemoteAdmin,
       preventSleep,
       allowUserForwards,
       allowLanForwards,
@@ -2455,6 +2544,7 @@ export function mergeSettings(
       next.remote.ownRelayEnabled = ownRelayEnabled
     }
     if (discoverable !== undefined) next.remote.discoverable = discoverable
+    if (webRemoteAdmin !== undefined) next.remote.webRemoteAdmin = webRemoteAdmin
     if (preventSleep !== undefined) next.remote.preventSleep = preventSleep
     if (allowUserForwards !== undefined) next.remote.allowUserForwards = allowUserForwards
     if (allowLanForwards !== undefined) next.remote.allowLanForwards = allowLanForwards
@@ -2705,6 +2795,7 @@ export function withMovedAgent(
     if (item.agents !== 'all') item.agents = item.agents.filter((id) => id !== agentId)
   }
   next.disabledAgents = next.disabledAgents.filter((id) => id !== agentId)
+  delete next.agentProxies[agentId]
   delete next.startModes[agentId]
   delete next.general.claudeRuns[agentId]
   delete next.agentNetwork.agents[agentId]
@@ -2778,6 +2869,9 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
   if (raw.sidePanelCloseVersion !== undefined && raw.sidePanelCloseVersion !== 1) {
     problems.push('"sidePanelCloseVersion" must be 1')
   }
+  if (raw.startedSessionsLimitsVersion !== undefined && raw.startedSessionsLimitsVersion !== 1) {
+    problems.push('"startedSessionsLimitsVersion" must be 1')
+  }
   for (const section of FIELD_SECTIONS) {
     const value = raw[section]
     if (value === undefined) continue
@@ -2792,6 +2886,12 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
       if (section === 'appearance' && TOOLBAR_APPEARANCE_KEYS.has(key)) continue
       if (section === 'shortcuts' && key === 'overrides') {
         target[key] = readShortcutOverrides(value[key], problems)
+        continue
+      }
+      if (section === 'shortcuts' && key === 'toggleWindow') {
+        const problem = isToggleWindowShortcut(value[key], 'shortcuts.toggleWindow')
+        if (problem) problems.push(problem)
+        else target[key] = sanitizeToggleWindowShortcut(value[key])
         continue
       }
       if (section === 'browser' && key === 'proxy') {
@@ -2929,6 +3029,9 @@ export function parseSettingsFile(raw: unknown): LoadedSettings {
     const problem = checkProxy(raw.proxy, 'proxy', { rejectSocksCredentials: false })
     if (problem) problems.push(problem)
     else settings.proxy = normalizeProxy(raw.proxy as ProxySettings)
+  }
+  if (raw.agentProxies !== undefined) {
+    settings.agentProxies = readAgentProxies(raw.agentProxies, problems)
   }
   if (raw.mcp !== undefined) {
     if (!isRecord(raw.mcp)) problems.push('"mcp" must be an object')
@@ -3106,6 +3209,12 @@ function readRemote(raw: Record<string, unknown>, problems: string[]): SettingsF
     () => (remote.discoverable = raw.discoverable as boolean),
   )
   read(
+    raw.webRemoteAdmin,
+    'remote.webRemoteAdmin',
+    isBoolean,
+    () => (remote.webRemoteAdmin = raw.webRemoteAdmin as boolean),
+  )
+  read(
     raw.preventSleep,
     'remote.preventSleep',
     oneOf(...REMOTE_PREVENT_SLEEP_MODES),
@@ -3267,6 +3376,29 @@ function readMarketplace(raw: unknown, problems: string[]): SettingsFile['market
   }
 }
 
+/** Reads per-agent proxy overrides leniently, dropping invalid entries and keeping valid ones. */
+function readAgentProxies(raw: unknown, problems: string[]): SettingsFile['agentProxies'] {
+  if (!isRecord(raw)) {
+    problems.push('"agentProxies" must be an object')
+    return {}
+  }
+  const proxies: SettingsFile['agentProxies'] = {}
+  for (const [id, entry] of Object.entries(raw)) {
+    if (!isAgentId(id)) {
+      problems.push(`"agentProxies.${id}" is not an agent id`)
+      continue
+    }
+    const problem = checkAgentProxy(entry, `agentProxies.${id}`, { rejectSocksCredentials: false })
+    if (problem) {
+      problems.push(problem)
+      continue
+    }
+    const normalized = normalizeAgentProxy(entry as AgentProxySettings)
+    if (normalized.mode !== 'follow') proxies[id] = normalized
+  }
+  return proxies
+}
+
 /** Reads the start modes leniently: an entry that is no start mode of an agent is dropped. */
 function readStartModes(raw: unknown, problems: string[]): SettingsFile['startModes'] {
   if (!isRecord(raw)) {
@@ -3290,6 +3422,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     addedAgents: structuredClone(settings.addedAgents),
     disabledAgents: [...settings.disabledAgents],
     proxy: structuredClone(settings.proxy),
+    agentProxies: structuredClone(settings.agentProxies),
     git: { ...settings.git },
     mcp: structuredClone(settings.mcp),
     marketplace: structuredClone(settings.marketplace),
@@ -3304,6 +3437,7 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     bots: { ...(settings.bots ?? DEFAULT_BOT_GLOBAL_SETTINGS) },
     usage: {
       fromComputer: settings.usage.fromComputer,
+      limits: settings.usage.limits,
     },
     sessionTitles: settings.general.sessionTitles,
     claudeTestEntrypoint: settings.general.claudeTestEntrypoint
@@ -3315,6 +3449,9 @@ export function hostSettings(settings: SettingsFile, systemLocale: Locale): Host
     // Huli: Kite's own resume after a plan limit (`supervisor.resumeAfterLimit`) carries sessions
     // on, so Kettu's continuation never runs beside it.
     continueAfterLimit: false,
+    autoSwitchAccountOnLimit: settings.general.autoSwitchAccountOnLimit,
+    autoArchiveFinishedSessions: settings.general.autoArchiveFinishedSessions,
+    autoArchiveFinishedBotWork: settings.general.autoArchiveFinishedBotWork,
     agentPasswords: settings.general.agentPasswords,
     documentProjectFiles: settings.general.documentProjectFiles,
     lightModel: structuredClone(settings.general.lightModel),
@@ -3352,6 +3489,7 @@ const HOST_SECTIONS: ReadonlySet<SettingsSection> = new Set([
   'addedAgents',
   'disabledAgents',
   'proxy',
+  'agentProxies',
   'git',
   'mcp',
   'marketplace',
@@ -3396,6 +3534,7 @@ const SETTINGS_MARKERS: ReadonlySet<string> = new Set([
   'agentRegistrationVersion',
   'remoteDirectVersion',
   'sidePanelCloseVersion',
+  'startedSessionsLimitsVersion',
 ])
 
 function isSection(key: keyof SettingsFile): key is SettingsSection {
@@ -3404,7 +3543,11 @@ function isSection(key: keyof SettingsFile): key is SettingsSection {
 
 export type SettingsSection = Exclude<
   keyof SettingsFile,
-  'version' | 'agentRegistrationVersion' | 'remoteDirectVersion' | 'sidePanelCloseVersion'
+  | 'version'
+  | 'agentRegistrationVersion'
+  | 'remoteDirectVersion'
+  | 'sidePanelCloseVersion'
+  | 'startedSessionsLimitsVersion'
 >
 
 /** The sections whose values differ, so each consumer is told only about what it uses. */

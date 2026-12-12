@@ -19,6 +19,7 @@ import { HandshakeDropped, startDeviceChannel, type DeviceChannel } from './devi
 import { isHostAdminEvent, type HostAdminEvent } from './host-admin'
 import {
   DEVICE_KEEPALIVE,
+  DEVICE_RELAY_KEEPALIVE,
   Keepalive,
   KEEPALIVE_VERSION,
   keepaliveMessage,
@@ -28,7 +29,14 @@ import {
 } from './keepalive'
 import type { LinkEnd, LinkEvent } from './link-log'
 import type { KeyPair } from './noise'
-import { CompareTimer, PathTimes, PROBE_TIMEOUT_MS, rankPaths, shouldMove } from './paths'
+import {
+  CompareTimer,
+  PathTimes,
+  PROBE_TIMEOUT_MS,
+  rankPaths,
+  shouldMove,
+  type PathRef,
+} from './paths'
 import { bytesOf, isBinary } from './places'
 import {
   BACKGROUND_PACE_MS,
@@ -39,6 +47,7 @@ import {
   PROTOCOL_VERSION,
   RESUME_MS,
   RESUME_VERSION,
+  STRUCTURED_DIFF_FEATURE,
   TOOL_DIGESTS_FEATURE,
   TOOL_OUTPUT_APPEND_FEATURE,
   parseClosing,
@@ -175,6 +184,8 @@ export type Dial = (signal?: AbortSignal) => Promise<Transport>
 export interface LinkRoute {
   key: string
   relay: boolean
+  /** Optional server-reported load penalty in ms for relay routes. */
+  penaltyMs?: number
   dial: Dial
 }
 
@@ -340,14 +351,15 @@ export function hello(
     protocol: { min: MIN_PROTOCOL_VERSION, max: PROTOCOL_VERSION },
     client,
     ...(device ? { device } : {}),
-    // The web client loads stored images by hash, expands digested tool calls on demand and
-    // applies incremental tool outputs. Huli: so does the phone, which draws every digest of a
-    // lean page too.
+    // The web client loads stored images by hash, expands digested tool calls on demand,
+    // applies incremental tool outputs, and renders structured diff hunks natively. Huli: so does
+    // the phone, which draws every digest of a lean page too.
     features: [
       IMAGE_REFS_FEATURE,
       TOOL_DIGESTS_FEATURE,
       LEAN_THREADS_FEATURE,
       TOOL_OUTPUT_APPEND_FEATURE,
+      STRUCTURED_DIFF_FEATURE,
     ],
     ...(account ? { account } : {}),
   }
@@ -365,6 +377,8 @@ export interface HostLinkOptions {
   preferredRelay?: () => string | null
   /** Called whenever the active session's route changes (welcomed on a route or disconnected). */
   onRoute?: (route: LinkRoute | null) => void
+  /** Called whenever a route drops unexpectedly, drains, or fails to take over. */
+  onRouteFailed?: (route: LinkRoute) => void
   hostKey: Uint8Array
   key: KeyPair
   hello: Hello
@@ -715,9 +729,14 @@ export class HostLink {
         }, deadlineMs)
       }
       this.outgoing.add(outgoing)
+      this.syncKeepaliveWaiting()
       if (this.session) void this.post(this.session, outgoing)
       signal?.addEventListener('abort', () => this.abort(outgoing), { once: true })
     })
+  }
+
+  private syncKeepaliveWaiting(session: Session | null = this.session): void {
+    session?.keepalive?.setWaiting(this.outgoing.size > 0 || this.downloads.size > 0)
   }
 
   private abort(outgoing: Outgoing): void {
@@ -736,6 +755,7 @@ export class HostLink {
     const download = this.downloads.get(stream)
     if (!download) return
     this.downloads.delete(stream)
+    this.syncKeepaliveWaiting()
     download.reject(linkError('internal', 'The download was cancelled'))
     this.send({ type: 'stream.cancel', stream })
   }
@@ -773,14 +793,15 @@ export class HostLink {
     try {
       const routes = this.routes()
       const preferred = this.options.preferredRelay?.() ?? null
-      const primary =
-        preferred !== null
-          ? routes.filter((entry) => !entry.relay || entry.key === preferred)
+      const preferredHealthy = preferred !== null && !this.times.isCoolingDown(preferred)
+      const healthy = routes.filter((entry) => !this.times.isCoolingDown(entry.key))
+      const primary = preferredHealthy
+        ? routes.filter((entry) => !entry.relay || entry.key === preferred)
+        : healthy.length > 0
+          ? healthy
           : routes
-      const fallback =
-        preferred !== null && primary.length > 0 && primary.length < routes.length
-          ? routes.filter((entry) => entry.relay && entry.key !== preferred)
-          : []
+      const primaryKeys = new Set(primary.map((entry) => entry.key))
+      const fallback = routes.filter((entry) => !primaryKeys.has(entry.key))
       try {
         ;({ opened, route } = await this.race(primary.length > 0 ? primary : routes, racing.signal))
       } catch (primaryError) {
@@ -888,14 +909,19 @@ export class HostLink {
       end: null,
     }
     if (welcome.protocol >= KEEPALIVE_VERSION) {
+      const timings =
+        this.options.keepalive ?? (route.relay ? DEVICE_RELAY_KEEPALIVE : DEVICE_KEEPALIVE)
       session.keepalive = new Keepalive({
-        ...(this.options.keepalive ?? DEVICE_KEEPALIVE),
+        ...timings,
         ping: (timed) => {
           session.pingedAt = timed ? Date.now() : null
           return session.channel.send({ type: 'ping' } satisfies Ping).catch(() => {})
         },
         buffered: () => session.channel.buffered(),
         speak: true,
+        earlyCompare: () => {
+          if (this.session === session && !this.stopped) void this.compareEarly(session)
+        },
         // Ended now as if the network went, so the link reconnects and resumes the session: a
         // stopped host never finishes the close.
         silent: () => {
@@ -953,6 +979,7 @@ export class HostLink {
         if (this.session === session) this.failures = 0
       }, this.options.stableMs ?? STABLE_MS)
     }
+    this.syncKeepaliveWaiting(session)
     this.options.onRoute?.(route)
     for (const message of later.splice(0)) {
       if (message.kind === 'json') this.receive(session, message.value)
@@ -1016,7 +1043,10 @@ export class HostLink {
     if (stops(reason)) {
       return this.end(reason)
     }
-    if (reason === null) this.times.failed(session.route.key)
+    if (reason === null) {
+      this.times.failed(session.route.key)
+      this.options.onRouteFailed?.(session.route)
+    }
     this.dropped(reason, resumable(session))
   }
 
@@ -1044,28 +1074,33 @@ export class HostLink {
   }
 
   /** One comparison at a time: one asked while another runs gets false. */
-  private compare(failing = false): Promise<boolean> {
+  private compare(failing = false, earlySession?: Session): Promise<boolean> {
     if (this.comparing) return Promise.resolve(false)
-    const comparing = this.compareNow(failing).finally(() => {
+    const comparing = this.compareNow(failing, earlySession).finally(() => {
       this.comparing = null
     })
     this.comparing = comparing
     return comparing
   }
 
+  private compareEarly(session: Session): Promise<boolean> {
+    return this.compare(false, session)
+  }
+
   /**
    * Opens the other routes to a finished handshake each, for their round trips, and moves the
-   * session to the best when it is clearly faster than the one it is on. Respects a manually
+   * session to the best when it is clearly better by composite score. Respects a manually
    * selected relay route while keeping direct routes preferred over any relay.
    */
-  private async compareNow(failing: boolean): Promise<boolean> {
+  private async compareNow(failing: boolean, earlySession?: Session): Promise<boolean> {
     const session = this.session
     if (this.stopped || this.connecting || this.taking || !session) return false
     if (!resumable(session) || this.resumeToken === null) return false
     const preferred = this.options.preferredRelay?.() ?? null
+    const suspect = failing || earlySession !== undefined
     const allOthers = this.routes().filter((route) => route.key !== session.route.key)
     const others =
-      !failing && preferred !== null
+      !suspect && preferred !== null
         ? !session.route.relay || session.route.key === preferred
           ? allOthers.filter((route) => !route.relay)
           : allOthers.filter((route) => !route.relay || route.key === preferred)
@@ -1078,17 +1113,20 @@ export class HostLink {
       if (path.opened) this.times.sample(path.key, path.opened.channel.handshakeMs)
       else this.times.failed(path.key)
     }
-    const current = { key: session.route.key, relay: session.route.relay }
+    const current: PathRef = {
+      key: session.route.key,
+      relay: session.route.relay,
+      ...(session.route.penaltyMs !== undefined ? { penaltyMs: session.route.penaltyMs } : {}),
+    }
+    const effectiveFailing =
+      failing || (earlySession === session && session.keepalive?.pingPending === true)
     const moving = this.session === session && !this.taking && !this.stopped
     let target: (LinkRoute & { opened: Opened }) | null = null
     if (moving) {
-      if (!failing && preferred !== null) {
+      if (!effectiveFailing && preferred !== null) {
         const directOpened = opened.filter((path) => !path.relay)
         if (directOpened.length > 0) {
-          const rankedDirect: { key: string; relay: boolean }[] = rankPaths(
-            [current, ...directOpened],
-            this.times,
-          )
+          const rankedDirect: PathRef[] = rankPaths([current, ...directOpened], this.times)
           const bestDirect = directOpened.find((path) => path === rankedDirect[0])
           if (bestDirect && shouldMove(current, bestDirect, this.times, false)) {
             target = bestDirect
@@ -1099,15 +1137,12 @@ export class HostLink {
           target = opened.find((path) => path.key === preferred) ?? null
         }
       } else {
-        const ranked: { key: string; relay: boolean }[] = rankPaths(
-          [current, ...opened],
-          this.times,
-        )
-        // Off a failing route, the best of the others will do.
+        const ranked: PathRef[] = rankPaths([current, ...opened], this.times)
+        // Off a failing or unresponsive route, the best of the others will do.
         const best = opened.find(
-          (path) => path === (failing ? ranked.find((r) => r !== current) : ranked[0]),
+          (path) => path === (effectiveFailing ? ranked.find((r) => r !== current) : ranked[0]),
         )
-        target = best && shouldMove(current, best, this.times, failing) ? best : null
+        target = best && shouldMove(current, best, this.times, effectiveFailing) ? best : null
       }
     }
     for (const path of opened) if (path !== target) path.opened.channel.close()
@@ -1255,6 +1290,7 @@ export class HostLink {
     if ('welcome' in answer) return this.welcomed(opened, answer.welcome, answer.later, true, route)
     this.movingFrom = null
     this.times.failed(route.key)
+    this.options.onRouteFailed?.(route)
     this.fallBack(answer.closing)
   }
 
@@ -1312,6 +1348,7 @@ export class HostLink {
     }
     const downloads = [...this.downloads.values()]
     this.downloads.clear()
+    this.syncKeepaliveWaiting()
     for (const { reject } of downloads) reject(error)
   }
 
@@ -1321,6 +1358,7 @@ export class HostLink {
     outgoing.deadline = null
     this.outgoing.delete(outgoing)
     if (outgoing.id !== null) this.inFlight.delete(outgoing.id)
+    this.syncKeepaliveWaiting()
     return outgoing.pending
   }
 
@@ -1501,6 +1539,7 @@ export class HostLink {
         const download = this.downloads.get(stream)
         if (!download) return
         this.downloads.delete(stream)
+        this.syncKeepaliveWaiting()
         download.resolve(joined(download.chunks, download.size))
         return
       }
@@ -1520,6 +1559,7 @@ export class HostLink {
         const download = this.downloads.get(stream)
         if (!download) return
         this.downloads.delete(stream)
+        this.syncKeepaliveWaiting()
         download.reject(reason('The host gave up a download'))
         return
       }
@@ -1561,6 +1601,7 @@ export class HostLink {
       streams.push(value.$stream)
       return new Promise((resolve, reject) => {
         this.downloads.set(value.$stream, { chunks: [], size: 0, resolve, reject })
+        this.syncKeepaliveWaiting()
       })
     }
     const entries = Array.isArray(value)

@@ -7,11 +7,18 @@ import { useTranslation } from 'react-i18next'
 import type { ProviderBalance } from '@shared/agent-host'
 import type { AgentId } from '@shared/thread'
 import { Icon, Popover } from '@renderer/components/affect/app-shell'
+import { AgentColorDot, AgentDotWrap } from '@renderer/components/agents/agent-mark'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import { LimitViewSwitch } from '@renderer/components/plan-limit-view'
 import { PlanRings } from '@renderer/components/plan-rings'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
-import { balanceLabel, planBalance, windowShort } from '@renderer/lib/format'
+import {
+  balanceLabel,
+  exhaustedSecondaryText,
+  planBalance,
+  windowShort,
+} from '@renderer/lib/format'
 import { botHost, errorMessage } from '@renderer/lib/host'
 import { isUsedUp, shownPercent, type LimitLevel } from '@renderer/lib/plan-limit'
 import { inlineReset } from '@renderer/features/sidebar/plan-usage'
@@ -51,7 +58,7 @@ import {
 import { closeAccountMenu } from './menu-close'
 import {
   balanceTotal,
-  hasModelGroups,
+  fullWidthCards,
   planCards,
   popoverCards,
   resolvePlanRingCard,
@@ -264,7 +271,10 @@ export function PlanRing() {
     }
   }, [expiredKey, keptKey, cardRefreshable])
 
-  const windows = card?.windows ?? []
+  const cardDot = useAgentDot(card?.agentId ?? null, card?.hostId ?? null)
+  const windows = card?.ringWindows ?? []
+  const exhaustedSecondary = card?.exhaustedSecondary ?? []
+  const secondaryNote = exhaustedSecondaryText(exhaustedSecondary)
   const balance = card && windows.length === 0 ? balanceTotal(card.balances) : null
   const shown = card !== null && (windows.length > 0 || balance !== null)
   if (!shown && open) setOpen(false)
@@ -293,7 +303,7 @@ export function PlanRing() {
           })
         : t('sidebar:account.ringBalance', { account: accountLabel, amount })
   } else {
-    label = t('sidebar:account.ring', {
+    const base = t('sidebar:account.ring', {
       account: accountLabel,
       windows: windows
         .map((w) =>
@@ -304,6 +314,7 @@ export function PlanRing() {
         )
         .join(' · '),
     })
+    label = secondaryNote ? `${base} · ${secondaryNote}` : base
   }
 
   // Huli: plain until a window nears its end: amber from 90% used, red once used up. A window
@@ -347,19 +358,27 @@ export function PlanRing() {
           }
         >
           {balance ? (
-            <span className="tabular text-small text-secondary">{balanceText(balance, units)}</span>
+            <span className="inline-flex items-center gap-1 tabular text-small text-secondary">
+              {cardDot && <AgentColorDot color={cardDot} size={5} />}
+              <span>{balanceText(balance, units)}</span>
+            </span>
           ) : (
-            <PlanRings
-              rings={[...windows].reverse().map((w) => ({
-                id: w.id,
-                percent: shownPercent(w.percent, view),
-                level: alertOf(w),
-              }))}
-              size={20}
-              {...ringSizes(windows.length)}
-              track={nearest ? 'tint' : 'neutral'}
-              className="size-5"
-            />
+            <span className="kettu-plan-ring__wrap">
+              <AgentDotWrap color={cardDot} size={20}>
+                <PlanRings
+                  rings={[...windows].reverse().map((w) => ({
+                    id: w.id,
+                    percent: shownPercent(w.percent, view),
+                    level: alertOf(w),
+                  }))}
+                  size={20}
+                  {...ringSizes(windows.length)}
+                  track={nearest ? 'tint' : 'neutral'}
+                  className="size-5"
+                />
+              </AgentDotWrap>
+              {secondaryNote && <span aria-hidden className="kettu-plan-ring__pool-dot" />}
+            </span>
           )}
         </HoverCardTrigger>
         <HoverCardContent
@@ -389,22 +408,6 @@ export function PlanRing() {
 const NAVIGABLE = 'button:not([role="radio"])'
 const PLAN_CARD_SENSORS = [PointerSensor]
 
-/** Huli: the half-width cards that sit alone in their row, as the popover lays the cards out. */
-function loneCards(cards: readonly PlanCard[]): Set<string> {
-  const lone = new Set<string>()
-  let open: string | null = null
-  for (const card of cards) {
-    if (hasModelGroups(card)) {
-      if (open !== null) lone.add(open)
-      open = null
-    } else {
-      open = open === null ? card.key : null
-    }
-  }
-  if (open !== null) lone.add(open)
-  return lone
-}
-
 /** Every account's plan cards on an inset panel, then Open Usage. */
 function PlanPopover({ currentKey, close }: { currentKey: string | null; close: () => void }) {
   const { t } = useTranslation('sidebar')
@@ -413,13 +416,10 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
   const [order, setOrder] = useState(readCardOrder)
   const [draggedCards, setDraggedCards] = useState<PlanCard[] | null>(null)
   const shown = draggedCards ?? popoverCards(cards, current, order)
+  const wide = fullWidthCards(shown)
   const sortable = shown.length > 1
   const sortHint = useId()
   const [announcement, setAnnouncement] = useState('')
-  // Model-group cards take a whole row; a half-width card left alone in its row, before one of
-  // them or at the end, takes the whole row too, rather than leaving half a row empty beside it
-  // with its names cut short. The order stays the user's.
-  const wide = loneCards(shown)
   const windowHost = useWindowHost()
   const windowHostList = useWindowHosts()
   const hostFilter = useViewStore((s) => s.hostFilter)
@@ -517,10 +517,10 @@ function PlanPopover({ currentKey, close }: { currentKey: string | null; close: 
                 key={card.key}
                 card={card}
                 index={index}
+                fullWidth={wide[index]}
                 sortHint={sortable ? sortHint : undefined}
                 dragging={draggedCards !== null}
                 onOpen={open}
-                wide={wide.has(card.key)}
               />
             ))}
           </div>

@@ -17,7 +17,6 @@ import {
 import { openNewProject } from '@renderer/features/new-project/store'
 import { HostFolderDialog } from '@renderer/features/session/new-session/host-folder-dialog'
 import { Glyph, MenuGlyph } from '@renderer/features/shell/glyph'
-import { openBotEditor } from '@renderer/stores/view'
 
 /**
  * Add project at the end of a group's title, a menu of three. Open folder: this computer's asks
@@ -25,33 +24,63 @@ import { openBotEditor } from '@renderer/stores/view'
  * folders. Huli: Clone from Git and New empty project make a project on the host. The project
  * opens in a new session either way.
  */
-export function AddProjectButton({ hostId = null }: { hostId?: string | null }) {
+export function AddProjectButton({
+  hostId = null,
+  variant = 'default',
+}: {
+  hostId?: string | null
+  /** `'default'` renders the folder-add icon in single-host view; `'nested'` renders a `+` icon
+   *  matching the nested Bots subsection; `'inline'` renders a compact `+ Open` text trigger for
+   *  an empty multi-host Projects subsection. */
+  variant?: 'default' | 'nested' | 'inline'
+}) {
   const { t } = useTranslation('sidebar')
   // Null until the host's folders are first asked for, so the dialog mounts only then.
   const [browsing, setBrowsing] = useState<boolean | null>(null)
   const label = t('newProject.menu.label')
+  const openPicker = () => (hostId === null ? void openProjectDialog() : setBrowsing(true))
   return (
     <>
       <DropdownMenu>
         <DropdownMenuTrigger
           render={
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={label}
-              title={label}
-              className="ui-as-chat-row__tool kettu-add-project"
-            />
+            variant === 'inline' ? (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={label}
+                title={label}
+                className="kettu-host-sub__new"
+              />
+            ) : (
+              <button
+                type="button"
+                tabIndex={-1}
+                aria-label={label}
+                title={label}
+                className={
+                  variant === 'nested'
+                    ? 'ui-as-chat-row__tool kettu-host-sub__add'
+                    : 'ui-as-chat-row__tool kettu-add-project'
+                }
+              />
+            )
           }
         >
-          <Glyph icon={FolderAddIcon} size={15} />
+          {variant === 'inline' ? (
+            <>
+              <Glyph icon={Add01Icon} size={11.5} />
+              <span>{t('nav.openShort')}</span>
+            </>
+          ) : (
+            <Glyph
+              icon={variant === 'nested' ? Add01Icon : FolderAddIcon}
+              size={variant === 'nested' ? 13.5 : 15}
+            />
+          )}
         </DropdownMenuTrigger>
         <DropdownMenuContent align="start">
-          <Item
-            icon={FolderOpenIcon}
-            label={t('newProject.menu.open')}
-            onClick={() => (hostId === null ? void openProjectDialog() : setBrowsing(true))}
-          />
+          <Item icon={FolderOpenIcon} label={t('newProject.menu.open')} onClick={openPicker} />
           <Item
             icon={CloudDownloadIcon}
             label={t('newProject.menu.clone')}
@@ -85,64 +114,6 @@ function Item({
       <MenuGlyph icon={icon} />
       {label}
     </DropdownMenuItem>
-  )
-}
-
-/**
- * The + at the end of a host's title while every host is shown: a menu that opens a project on
- * the host or makes a new Bot living there.
- */
-export function HostAddButton({ hostId, hostName }: { hostId: string | null; hostName: string }) {
-  const { t } = useTranslation(['sidebar', 'bots'])
-  const [open, setOpen] = useState(false)
-  const [browsing, setBrowsing] = useState<boolean | null>(null)
-  const label = t('sidebar:hosts.addOn', { host: hostName })
-  return (
-    <>
-      <DropdownMenu open={open} onOpenChange={setOpen}>
-        <DropdownMenuTrigger
-          render={
-            <button
-              type="button"
-              tabIndex={-1}
-              aria-label={label}
-              title={label}
-              className="ui-as-chat-row__tool kettu-add-project"
-            />
-          }
-        >
-          <Glyph icon={Add01Icon} size={14} />
-        </DropdownMenuTrigger>
-        {open && (
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              onClick={() => (hostId === null ? void openProjectDialog() : setBrowsing(true))}
-            >
-              <Glyph icon={FolderAddIcon} size={15} />
-              {t('sidebar:nav.openProject')}
-            </DropdownMenuItem>
-            {/* Huli: Clone from Git and New empty project, as Add project offers them. */}
-            <Item
-              icon={CloudDownloadIcon}
-              label={t('sidebar:newProject.menu.clone')}
-              onClick={() => openNewProject({ kind: 'clone', hostId })}
-            />
-            <Item
-              icon={FolderAddIcon}
-              label={t('sidebar:newProject.menu.empty')}
-              onClick={() => openNewProject({ kind: 'empty', hostId })}
-            />
-            <DropdownMenuItem onClick={() => openBotEditor(null, { hostId })}>
-              <Glyph icon={Add01Icon} size={15} />
-              {t('bots:sidebar.newOn')}
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        )}
-      </DropdownMenu>
-      {hostId !== null && browsing !== null && (
-        <HostFolders hostId={hostId} open={browsing} onOpenChange={setBrowsing} />
-      )}
-    </>
   )
 }
 

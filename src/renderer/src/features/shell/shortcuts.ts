@@ -8,7 +8,7 @@ import {
 } from '@shared/shortcuts'
 import { HISTORY_SHORTCUTS } from '@renderer/app/history'
 import { formatShortcut, shortcutKeys } from '@renderer/lib/platform'
-import { PROMPT_STASH_SHORTCUT } from '@renderer/stores/prompt-stash'
+import { PROMPT_STASH_PANEL_SHORTCUT, PROMPT_STASH_SHORTCUT } from '@renderer/stores/prompt-stash'
 
 export type ShortcutGroupName = 'general' | 'sessions' | 'composer' | 'terminal'
 
@@ -21,6 +21,7 @@ export type ShortcutAction =
   | 'toggleSidebar'
   | 'toggleSidePanel'
   | 'toggleAlwaysOnTop'
+  | 'toggleWindow'
   | 'back'
   | 'forward'
   | 'history'
@@ -46,6 +47,7 @@ export type ShortcutAction =
   | 'sideChat'
   | 'addFiles'
   | 'addMenu'
+  | 'togglePromptStash'
   | 'stashPrompt'
   | 'toggleTerminal'
   | 'newTerminal'
@@ -64,6 +66,7 @@ export function shortcutList(
   runningSend: RunningSend = 'queue',
   desktop = true,
   overrides?: CustomShortcutOverrides | null,
+  toggleWindow?: string,
 ): Shortcut[] {
   const keyOf = (id: CustomizableShortcutId): string => resolveShortcut(id, overrides)
   return [
@@ -81,6 +84,15 @@ export function shortcutList(
             action: 'toggleAlwaysOnTop' as const,
             keys: keyOf('toggleAlwaysOnTop'),
           },
+          ...(toggleWindow
+            ? [
+                {
+                  group: 'general' as const,
+                  action: 'toggleWindow' as const,
+                  keys: toggleWindow,
+                },
+              ]
+            : []),
         ]
       : []),
     { group: 'general', action: 'back', keys: HISTORY_SHORTCUTS.back },
@@ -111,6 +123,7 @@ export function shortcutList(
     { group: 'composer', action: 'sideChat', keys: keyOf('sideChat') },
     { group: 'composer', action: 'addFiles', keys: keyOf('addFiles') },
     { group: 'composer', action: 'addMenu', keys: keyOf('addMenu') },
+    { group: 'composer', action: 'togglePromptStash', keys: PROMPT_STASH_PANEL_SHORTCUT },
     { group: 'composer', action: 'stashPrompt', keys: PROMPT_STASH_SHORTCUT },
     { group: 'terminal', action: 'toggleTerminal', keys: keyOf('toggleTerminal') },
     { group: 'terminal', action: 'newTerminal', keys: keyOf('newTerminal') },

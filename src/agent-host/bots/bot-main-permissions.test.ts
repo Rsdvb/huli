@@ -107,6 +107,9 @@ describe("A Bot main chat's permissions in its workspace", () => {
     botWriteRoots?: ConstructorParameters<typeof SessionManager>[0]['botWriteRoots']
     initialConfig?: ConfigOption[]
     agentId?: Bot['agentId']
+    startModes?: Partial<Record<Bot['agentId'], string>>
+    offersFullAccess?: (agentId: Bot['agentId']) => boolean
+    releaseHiddenMs?: number
   }) {
     let target: SessionTarget | null = null
     let currentConfig: ConfigOption[] = options?.initialConfig
@@ -182,6 +185,7 @@ describe("A Bot main chat's permissions in its workspace", () => {
         authRequired: () => {},
         hasContext: () => false,
         refreshLimits: async () => {},
+        ...(options?.offersFullAccess ? { offersFullAccess: options.offersFullAccess } : {}),
       } as unknown as AgentManager,
       projects: {
         list: () => [],
@@ -203,7 +207,10 @@ describe("A Bot main chat's permissions in its workspace", () => {
       events: new Proxy({} as SessionEvents, {
         get: () => () => {},
       }),
-      settings: () => ({ startModes: {} }) as never,
+      settings: () => ({ startModes: options?.startModes ?? {} }) as never,
+      ...(options?.releaseHiddenMs !== undefined
+        ? { timings: { releaseHiddenMs: options.releaseHiddenMs } }
+        : {}),
       ...(options?.botMainScope ? { botMainScope: options.botMainScope } : {}),
       ...(options?.botChatLevel ? { botChatLevel: options.botChatLevel } : {}),
       ...(options?.botChatCeiling ? { botChatCeiling: options.botChatCeiling } : {}),
@@ -908,6 +915,418 @@ describe("A Bot main chat's permissions in its workspace", () => {
         new AbortController().signal,
       ),
     ).toEqual({ optionId: 'allow-once' })
+  })
+
+  it('inherits settings.startModes for unpinned personal Bot chats, preserves fullAccess on reopen, and respects security boundaries', async () => {
+    const claudeMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Ask' },
+        { value: 'acceptEdits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    }
+
+    // 1. Personal Bot chat with inheritAgentMode: true inherits settings.startModes['claude-code'] = 'bypassPermissions'
+    //    and keeps fullAccess: true across restarts (even if botMainScope would otherwise return commands scope).
+    const hInherit = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+      startModes: { 'claude-code': 'bypassPermissions' },
+      botMainScope: () => ({ level: 'commands', web: true }),
+      botChatLevel: () => 'commands',
+    })
+    await hInherit.sessions.load()
+    const bot = makeBot({ id: 'bot-inherit-mode', agentId: 'claude-code' })
+    const { sessionId: inheritedId } = await hInherit.sessions.createBotMainSession({
+      bot,
+      workspaceDir,
+      workspaceScoped: true,
+      title: 'Personal inherited',
+      level: 'commands',
+      inheritAgentMode: true,
+    })
+    expect(hInherit.newSessionCalls[0]?.fullAccess).toBe(true)
+    expect(hInherit.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'bypassPermissions' })
+    expect(hInherit.sessions.starterRank(inheritedId)).toBe(4)
+
+    hInherit.sessions.shutdown()
+    await hInherit.sessions.flush()
+
+    const hReopen = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [{ ...claudeMode, value: 'bypassPermissions' }],
+      startModes: { 'claude-code': 'bypassPermissions' },
+      botMainScope: () => ({ level: 'commands', web: true }),
+      botChatLevel: () => 'commands',
+    })
+    await hReopen.sessions.load()
+    // Even before reviving into live memory, persisted botModeChosen + config report rank 4.
+    expect(hReopen.sessions.starterRank(inheritedId)).toBe(4)
+    await hReopen.sessions.queue(inheritedId, [{ type: 'text', text: 'Resume after restart' }])
+    await vi.waitFor(() => expect(hReopen.loadSessionCalls).toHaveLength(1))
+    expect(hReopen.loadSessionCalls[0]?.fullAccess).toBe(true)
+    hReopen.sessions.shutdown()
+    await hReopen.sessions.flush()
+
+    // 2. When host disallows Full access for Claude Code, inherited bypassPermissions clamps safely to 'auto'.
+    const hClamped = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [
+        {
+          ...claudeMode,
+          choices: claudeMode.choices!.filter((c) => c.value !== 'bypassPermissions'),
+        },
+      ],
+      startModes: { 'claude-code': 'bypassPermissions' },
+      offersFullAccess: () => false,
+    })
+    await hClamped.sessions.load()
+    const { sessionId: clampedId } = await hClamped.sessions.createBotMainSession({
+      bot: makeBot({ id: 'bot-clamped-mode', agentId: 'claude-code' }),
+      workspaceDir,
+      workspaceScoped: true,
+      title: 'Clamped personal',
+      level: 'commands',
+      inheritAgentMode: true,
+    })
+    expect(hClamped.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hClamped.setConfigCalls).toContainEqual({ optionId: 'mode', value: 'auto' })
+    expect(hClamped.sessions.starterRank(clampedId)).toBe(3)
+    hClamped.sessions.shutdown()
+    await hClamped.sessions.flush()
+
+    // 3. Explicit bot.chatLevel pin (inheritAgentMode: false) ignores settings.startModes and stays scope-gated.
+    const hPinned = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+      startModes: { 'claude-code': 'bypassPermissions' },
+      botMainScope: () => ({ level: 'commands', web: true }),
+      botChatLevel: () => 'commands',
+    })
+    await hPinned.sessions.load()
+    const { sessionId: pinnedId } = await hPinned.sessions.createBotMainSession({
+      bot: makeBot({ id: 'bot-pinned-mode', agentId: 'claude-code', chatLevel: 'commands' }),
+      workspaceDir,
+      workspaceScoped: true,
+      title: 'Pinned commands',
+      level: 'commands',
+      inheritAgentMode: false,
+    })
+    expect(hPinned.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hPinned.setConfigCalls).not.toContainEqual({
+      optionId: 'mode',
+      value: 'bypassPermissions',
+    })
+    expect(hPinned.sessions.starterRank(pinnedId)).toBe(3)
+    hPinned.sessions.shutdown()
+    await hPinned.sessions.flush()
+
+    // 4. External group chat (outside: true) NEVER inherits settings.startModes, even if inheritAgentMode is passed.
+    const hOutside = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+      startModes: { 'claude-code': 'bypassPermissions' },
+      botChatCeiling: () => 'read',
+    })
+    await hOutside.sessions.load()
+    await hOutside.sessions.createBotMainSession({
+      bot: makeBot({ id: 'bot-outside-mode', agentId: 'claude-code' }),
+      workspaceDir,
+      workspaceScoped: true,
+      title: 'External group',
+      level: 'read',
+      inheritAgentMode: true,
+      outside: true,
+    })
+    expect(hOutside.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hOutside.setConfigCalls).not.toContainEqual({
+      optionId: 'mode',
+      value: 'bypassPermissions',
+    })
+    hOutside.sessions.shutdown()
+    await hOutside.sessions.flush()
+
+    // 5. bot_work dispatched work sessions NEVER inherit settings.startModes.
+    const hWork = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+      startModes: { 'claude-code': 'bypassPermissions' },
+    })
+    await hWork.sessions.load()
+    await hWork.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Inspect repository',
+      title: 'Read-only work',
+      level: 'read',
+      worktree: false,
+      bot: {
+        botId: bot.id,
+        role: 'work',
+        requestId: 'req-no-inherit',
+        homeHostId: null,
+        botName: bot.name,
+        botHandle: bot.handle,
+        sourceKind: 'main',
+      },
+    })
+    expect(hWork.newSessionCalls[0]?.fullAccess).not.toBe(true)
+    expect(hWork.setConfigCalls).not.toContainEqual({
+      optionId: 'mode',
+      value: 'bypassPermissions',
+    })
+  })
+
+  it('launches owner main-origin bot_work in native full/auto/accept-edits modes instead of trapping in default, while keeping external non-full bot_work scoped', async () => {
+    const cases: Array<{
+      agentId: Bot['agentId']
+      choices: Array<{ value: string; name: string }>
+      expected: Record<'full' | 'commands' | 'write', string>
+    }> = [
+      {
+        agentId: 'claude-code',
+        choices: [
+          { value: 'default', name: 'Ask' },
+          { value: 'acceptEdits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'bypassPermissions', name: 'Full access' },
+        ],
+        expected: { full: 'bypassPermissions', commands: 'auto', write: 'acceptEdits' },
+      },
+      {
+        agentId: 'codex',
+        choices: [
+          { value: 'read-only', name: 'Read only' },
+          { value: 'workspace-write', name: 'Workspace write' },
+          { value: 'agent', name: 'Auto' },
+          { value: 'agent-full-access', name: 'Full access' },
+        ],
+        expected: { full: 'agent-full-access', commands: 'agent', write: 'workspace-write' },
+      },
+      {
+        agentId: 'antigravity',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: ANTIGRAVITY_FULL_ACCESS, name: 'Full access' },
+        ],
+        expected: { full: ANTIGRAVITY_FULL_ACCESS, commands: 'auto', write: 'accept-edits' },
+      },
+      {
+        agentId: 'pi',
+        choices: [
+          { value: 'default', name: 'Default' },
+          { value: 'accept-edits', name: 'Accept edits' },
+          { value: 'auto', name: 'Auto' },
+          { value: 'full-access', name: 'Full access' },
+        ],
+        expected: { full: 'full-access', commands: 'auto', write: 'accept-edits' },
+      },
+    ]
+
+    for (const item of cases) {
+      const modeOption: ConfigOption = {
+        id: 'mode',
+        name: 'Mode',
+        category: 'mode',
+        type: 'select',
+        value: item.choices[0]!.value,
+        choices: item.choices,
+      }
+      for (const level of ['full', 'commands', 'write'] as const) {
+        const h = createHarness({
+          agentId: item.agentId,
+          initialConfig: [modeOption],
+          ...(level === 'full' ? { releaseHiddenMs: 20 } : {}),
+        })
+        await h.sessions.load()
+        const created = await h.sessions.createBotWorkSession({
+          projectPath: projectDir,
+          agentId: item.agentId,
+          model: null,
+          prompt: `Run ${item.agentId} at ${level}`,
+          title: `${item.agentId} ${level}`,
+          level,
+          worktree: false,
+          bot: {
+            botId: `bot-work-${item.agentId}`,
+            role: 'work',
+            requestId: `req-${item.agentId}-${level}`,
+            homeHostId: null,
+            botName: 'Dev',
+            botHandle: 'dev',
+            sourceKind: 'main',
+          },
+        })
+        expect(h.setConfigCalls).toContainEqual({ optionId: 'mode', value: item.expected[level] })
+        expect(Boolean(h.newSessionCalls[0]?.fullAccess)).toBe(level === 'full')
+        if (level === 'full') {
+          await vi.waitFor(() =>
+            expect(h.sessions.summary(created.sessionId).status).toBe('closed'),
+          )
+          await h.sessions.queue(created.sessionId, [{ type: 'text', text: 'Follow up' }])
+          await vi.waitFor(() => expect(h.loadSessionCalls).toHaveLength(1))
+          expect(h.loadSessionCalls[0]?.fullAccess).toBe(true)
+        }
+        h.sessions.shutdown()
+        await h.sessions.flush()
+      }
+    }
+
+    // External non-full bot_work on Claude Code stays scope-gated in asking mode (default).
+    const claudeMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Ask' },
+        { value: 'acceptEdits', name: 'Accept edits' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    }
+    const hExt = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+    })
+    await hExt.sessions.load()
+    await hExt.sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'External channel task',
+      title: 'External commands',
+      level: 'commands',
+      worktree: false,
+      bot: {
+        botId: 'bot-ext',
+        role: 'work',
+        requestId: 'req-ext-cmd',
+        homeHostId: null,
+        botName: 'Dev',
+        botHandle: 'dev',
+        sourceKind: 'channel',
+      },
+    })
+    expect(hExt.setConfigCalls).not.toContainEqual({ optionId: 'mode', value: 'auto' })
+    expect(hExt.newSessionCalls[0]?.fullAccess).not.toBe(true)
+  })
+
+  it('auto-approves normal dev shell syntax and worktree deletes under scoped commands bot_work while escalating destructive risk', async () => {
+    const claudeMode: ConfigOption = {
+      id: 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: 'default',
+      choices: [
+        { value: 'default', name: 'Ask' },
+        { value: 'auto', name: 'Auto' },
+        { value: 'bypassPermissions', name: 'Full access' },
+      ],
+    }
+    const { sessions, getTarget } = createHarness({
+      agentId: 'claude-code',
+      initialConfig: [claudeMode],
+    })
+    await sessions.load()
+    const { sessionId } = await sessions.createBotWorkSession({
+      projectPath: projectDir,
+      agentId: 'claude-code',
+      model: null,
+      prompt: 'Run build and cleanup',
+      title: 'Scoped commands work',
+      level: 'commands',
+      worktree: false,
+      bot: {
+        botId: 'bot-scoped',
+        role: 'work',
+        requestId: 'req-scoped-cmd',
+        homeHostId: null,
+        botName: 'Dev',
+        botHandle: 'dev',
+        sourceKind: 'channel',
+      },
+    })
+    await vi.waitFor(() => expect(sessions.summary(sessionId).status).toBe('ready'))
+    const target = getTarget()!
+
+    const makeExecRequest = (
+      id: string,
+      rawInput: string,
+      risk?: PermissionRequest['risk'],
+    ): PermissionRequest => {
+      const entry: ToolEntry = {
+        kind: 'tool',
+        id,
+        title: `Run ${rawInput}`,
+        toolKind: 'execute',
+        status: 'pending',
+        content: [],
+        locations: [],
+        rawInput,
+        permission: null,
+        permissionResult: null,
+      }
+      return {
+        toolCallId: `call-${id}`,
+        toolEntryId: id,
+        options: ALLOW_AND_DENY,
+        ...(risk ? { risk } : {}),
+        output: { patches: [{ op: 'entry.add', entry }], effects: [] },
+      }
+    }
+
+    // Routine dev commands with redirects, globs, env vars, multiline scripts, and node -e auto-approve.
+    for (const [idx, cmd] of [
+      'pnpm test 2>&1 | tail -n 20',
+      'ls src/*.ts',
+      'echo $NODE_ENV',
+      'set -e\npnpm build\npnpm test',
+      'node -e "console.log(1 + 1)"',
+    ].entries()) {
+      const res = await target.requestPermission(
+        makeExecRequest(`cmd-ok-${idx}`, cmd),
+        new AbortController().signal,
+      )
+      expect(res).toEqual({ optionId: 'allow-once' })
+    }
+
+    // In-worktree file delete auto-approves under commands scope.
+    const delRes = await target.requestPermission(
+      makeToolPermissionRequest('del-in-worktree', 'delete', [path.join(projectDir, 'stale.tmp')]),
+      new AbortController().signal,
+    )
+    expect(delRes).toEqual({ optionId: 'allow-once' })
+
+    // Genuinely destructive operations still wait for escalation/approval.
+    const destructiveAbort = new AbortController()
+    let destructiveSettled = false
+    const destructivePromise = target
+      .requestPermission(
+        makeExecRequest('cmd-destructive', 'rm -rf /', 'destructive'),
+        destructiveAbort.signal,
+      )
+      .then((res) => {
+        destructiveSettled = true
+        return res
+      })
+      .catch(() => 'aborted')
+    await new Promise((r) => setTimeout(r, 15))
+    expect(destructiveSettled).toBe(false)
+    expect(sessions.summary(sessionId).permissionCount).toBe(1)
+    destructiveAbort.abort(new Error('cleanup'))
+    await destructivePromise
   })
 })
 

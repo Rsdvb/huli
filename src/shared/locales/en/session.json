@@ -188,6 +188,8 @@
     "set_plan": "Update plan",
     "report_problem": "Draft problem report",
     "notify": "Notify you",
+    "browser_targets": "List browser targets",
+    "browser_select_target": "Select browser target",
     "browser_navigate": "Open page",
     "browser_navigate_back": "Go back",
     "browser_reload": "Reload page",
@@ -197,14 +199,6 @@
     "browser_press_key": "Press key on page",
     "browser_scroll": "Scroll page",
     "browser_select_option": "Choose option on page",
-    "browser_take_screenshot": "Browser screenshot",
-    "browser_wait_for": "Wait for page",
-    "browser_console_messages": "Read console",
-    "browser_network_requests": "Read network requests",
-    "browser_network_request": "Read network request",
-    "browser_evaluate": "Run script on page",
-    "browser_ask_user": "Ask for your help",
-    "browser_tabs": "Browser tabs",
     "browser_upload_file": "Upload file to page",
     "browser_hover": "Hover on page",
     "browser_drag": "Drag on page",
@@ -215,6 +209,14 @@
     "browser_pdf": "Save page as PDF",
     "browser_trace": "Trace page performance",
     "browser_storage_state": "Saved sign-in state",
+    "browser_take_screenshot": "Browser screenshot",
+    "browser_wait_for": "Wait for page",
+    "browser_console_messages": "Read console",
+    "browser_network_requests": "Read network requests",
+    "browser_network_request": "Read network request",
+    "browser_evaluate": "Run script on page",
+    "browser_ask_user": "Ask for your help",
+    "browser_tabs": "Browser tabs",
     "browser_resize": "Resize page",
     "device_list": "List devices",
     "device_open": "Open device",
@@ -277,8 +279,10 @@
     "marketplace_publish": "Publish to Marketplace",
     "marketplace_mine": "List published",
     "marketplace_unlist": "Unlist from Marketplace",
+    "marketplace_delete": "Delete private listing",
     "list_workflows": "List workflows",
     "suggest_workflow": "Suggest workflow",
+    "revoke_workflow_suggestion": "Revoke workflow suggestion",
     "create_workflow": "Create workflow",
     "report_step": "Report step",
     "pick_step_agents": "Pick step agents",
@@ -342,6 +346,26 @@
   },
   "permission": {
     "outsideScope": "Outside this routine's permissions: {{level}}.",
+    "autoReview": {
+      "escalated": "Auto review · Escalated",
+      "approved": "Auto review · Approved",
+      "approvedNote": "Auto-approved",
+      "mode": {
+        "default": "Default",
+        "acceptEdits": "Accept edits",
+        "auto": "Auto",
+        "plan": "Plan"
+      },
+      "trigger": {
+        "effective_grant": "Matched a permission ask rule",
+        "default_grant": "Default permission policy",
+        "cross_project_isolation": "Cross-project isolation boundary",
+        "secure_mode": "Blocked by secure mode",
+        "default_fallback": "No auto-approval rule matched",
+        "force_ask_hook": "Pre-tool hook forced confirmation",
+        "unknown": "Policy trigger: {{type}}"
+      }
+    },
     "answer": {
       "allowOnce": "Allowed once",
       "allowAlways": "Always allowed",
@@ -480,6 +504,23 @@
   "tabAccess": {
     "where": "Reads the page and clicks and types in it, with your sign-ins in this browser"
   },
+  "browserTargetAccess": {
+    "where": "Opens and controls pages in this browser profile, using its sign-ins"
+  },
+  "browserUploadAccess": {
+    "where_one": "Uploads {{count}} local file from this computer to {{url}}",
+    "where_other": "Uploads {{count}} local files from this computer to {{url}}",
+    "filesTitle_one": "File to upload ({{count}})",
+    "filesTitle_other": "Files to upload ({{count}})",
+    "decision": {
+      "allow": "Allow upload",
+      "deny": "Don’t allow"
+    },
+    "answer": {
+      "allow": "Upload allowed",
+      "deny": "Upload denied"
+    }
+  },
   "terminalRename": {
     "to": "To “{{name}}”",
     "toAuto": "Back to what it runs",
@@ -543,7 +584,19 @@
       "skip": "Not used",
       "timeout": "Not answered"
     },
-    "notice": "<b>{{agent}}</b> runs this project’s {{names}} with its first message; nothing holds them back. From {{files}}."
+    "notice": "<b>{{agent}}</b> runs this project’s {{names}} with its first message; nothing holds them back. From {{files}}.",
+    "skippedBanner": {
+      "messageSettings": "Project config was skipped for this folder — project skills and settings are not loaded",
+      "messageMcp": "Project MCP config was skipped for this folder — project MCP servers are not loaded",
+      "messageBoth": "Project config was skipped for this folder — project skills and MCP servers are not loaded",
+      "filesTooltip": "{{message}} ({{files}})",
+      "allowReload": "Allow & reload",
+      "reloading": "Reloading…",
+      "dismiss": "Dismiss for this session",
+      "allowedReloaded": "Project config allowed and reloaded",
+      "allowedPending": "Project config allowed — will reload once this turn finishes",
+      "allowFailed": "Could not enable project config: {{error}}"
+    }
   },
   "projectHooks": {
     "where": "This project’s .claude settings run these commands by themselves, such as when a session starts, on this computer as you. Until you allow them, this session runs no such commands, your own included.",
@@ -1160,7 +1213,9 @@
     "more_one": "Show {{count}} more file",
     "more_other": "Show {{count}} more files",
     "fewer": "Show fewer files",
-    "openInFiles": "Open in Files"
+    "openInFiles": "Open in Files",
+    "openInFilesShort": "Open file",
+    "openGroupInFiles": "Open file in {{name}} in Files"
   },
   "workspace": {
     "title": "Workspace",
@@ -1305,6 +1360,25 @@
     "commentsTag_one": "{{count}} comment",
     "commentsTag_other": "{{count}} comments"
   },
+  "interSessionQueue": {
+    "label": "Waiting tasks: {{count}}",
+    "header": "Waiting to run ({{count}})",
+    "headerRunningNote": "Runs in order after the current task finishes",
+    "headerIdleNote": "Queued in order from another session",
+    "runningNow": "Running now",
+    "runningFallback": "Current task in progress",
+    "next": "Next",
+    "queued": "Queued",
+    "fromSource": "From {{source}}",
+    "emptySummary": "Untitled task",
+    "details": "Details",
+    "showAll": "Show all",
+    "hide": "Hide",
+    "above_one": "{{count}} more above",
+    "above_other": "{{count}} more above",
+    "below_one": "{{count}} more below",
+    "below_other": "{{count}} more below"
+  },
   "agentStart": {
     "installing": "Installing {{agent}}…",
     "installingSdk": "Installing Claude Agent SDK…",
@@ -1448,6 +1522,11 @@
     "hostFolders": {
       "title": "Open project on {{host}}",
       "description": "The project stays on {{host}} and is not copied to this computer; the agent reads and writes it there.",
+      "attachTitle": "Add folder from {{host}}",
+      "attachTitleUnnamed": "Add remote folder",
+      "attachDescription": "Browse folders on {{host}} outside this project. Folders stay on {{host}} and nothing is uploaded from this computer.",
+      "attachDescriptionUnnamed": "Browse folders on the remote host outside this project. Folders stay there and nothing is uploaded from this computer.",
+      "attachScopeNotice": "Temporarily attached for this session only — does not change sidebar project settings.",
       "up": "Up one folder",
       "location": "Location",
       "list": "Folders in {{folder}}",
@@ -1456,12 +1535,22 @@
       "goUp": "Go up",
       "empty": "No folders here.",
       "emptyHint": "You can still open this folder.",
+      "attachEmptyHint": "You can still attach this folder.",
       "errorHint": "You can go up, or try again.",
+      "permissionDenied": "No permission to read this folder",
+      "permissionDeniedHint": "Check folder permissions on the host, or go up and choose another folder.",
+      "folderMissing": "Folder not found",
+      "folderUnreadable": "Could not read this folder",
+      "hostOfflineTitle": "{{host}} is offline",
+      "hostOfflineTitleUnnamed": "Remote host is offline",
+      "hostOfflineHint": "Reconnect to browse or attach folders on this host.",
       "retry": "Try again",
       "repo": "Git repository",
       "note": "Only folders are listed, with paths as {{host}} writes them.",
       "opens": "Opens",
       "open": "Open",
+      "attaches": "Attaches",
+      "attach": "Attach folder",
       "thisPc": "This PC",
       "drives": "Drives",
       "noDrives": "No drives found.",
@@ -1638,6 +1727,8 @@
       "stepPinOption": "Pin specific",
       "stepFollowCurrentLabel": "Follows the current task model:",
       "runOnHostLabel": "Run on computer:",
+      "stepPermissionLabel": "Permission mode:",
+      "stepPermissionFollow": "Follow workflow",
       "stepHintHeading": "Step note",
       "zoomIn": "Zoom in",
       "zoomOut": "Zoom out",
@@ -1720,7 +1811,17 @@
     "scanAlt": "Sign-in QR code",
     "copyLink": "Copy link",
     "linkCopied": "Copied",
-    "reading": "Reading how it signs in…"
+    "reading": "Reading how it signs in…",
+    "expiredTitle": "Current sign-in credentials expired (401)",
+    "expiredDescription": "{{agent}} rejected the current session with 401 Authentication required. Sign in again to refresh your credentials.",
+    "expiredDescriptionWithClear": "{{agent}} rejected the current session with 401 Authentication required. Sign in again below, or clear the expired local credentials and sign in fresh.",
+    "reSignIn": "Sign in again",
+    "reSignInInTerminal": "Sign in again in terminal",
+    "reSignInRetry": "Sign in again / retry",
+    "clearCredentialsTitle": "Still getting 401 after signing in?",
+    "clearCredentialsDescription": "Removes only {{agent}}'s expired local credential file on this computer so you can sign in from a clean state.",
+    "clearCredentialsAndReSignIn": "Clear local expired credentials & sign in again",
+    "credentialsClearedHint": "Cleared {{agent}}'s expired local credentials. Choose a sign-in method below to sign in again."
   },
   "takeover": {
     "title": "{{agent}} took over",
@@ -1741,10 +1842,12 @@
     "couldNotContinue": "{{agent}} could not continue this session.",
     "signInToContinue": "Sign in to {{agent}} to continue",
     "historyStays": "Your history stays here; the session picks up where it was.",
+    "credentialsExpiredToContinue": "{{agent}} credentials expired (401)",
     "addProviderToContinue": "Add a model provider for {{agent}} to continue",
     "accountMoved": "{{agent}} can't use this account",
     "openHarness": "Open {{name}}",
     "signIn": "Sign in…",
+    "reSignIn": "Sign in again…",
     "addProvider": "Add provider…",
     "agentRemoved": "{{agent}} was removed",
     "agentTurnedOff": "{{agent}} is turned off",
@@ -1780,10 +1883,27 @@
     "unsupported": "This computer can't find in a session yet"
   },
   "continueLimit": {
-    "planned": "Continues {{time}} · {{limit}} limit",
-    "off": "Won't carry on by itself",
-    "cancel": "Don't continue",
-    "cancelFailed": "Couldn't stop the continuation"
+    "planned": "Will continue automatically at {{time}} after limit resets",
+    "plannedWithLimit": "Will continue automatically at {{time}} after limit resets · {{limit}} limit",
+    "off": "Won't continue automatically",
+    "cancel": "Cancel auto-continue",
+    "cancelFailed": "Couldn't cancel auto-continue"
+  },
+  "protocolConversion": {
+    "useAnotherProvider": "Use another provider"
+  },
+  "limitReached": {
+    "title": "{{limit}} limit reached",
+    "resets": "Resets {{time}}",
+    "note": "Another agent can carry on in this session.",
+    "noteNoSwitch": "Wait for the limit to reset, or view usage across your accounts.",
+    "backupAvailable": "Same-model account {{agent}} is ready ({{percent}}% left).",
+    "backupAvailableNoPercent": "Same-model account {{agent}} is ready.",
+    "retryWithBackup": "Retry with {{agent}}",
+    "switchAgent": "Switch agent",
+    "viewUsage": "View usage",
+    "noOtherAgent": "No other available agents to switch to",
+    "heldOutside": "Release this session from the terminal before switching agents"
   },
   "thread": {
     "label": "Thread",
@@ -2198,6 +2318,7 @@
     },
     "copy": "Copy {{what}}",
     "copied": "Copied",
+    "collapse": "Collapse",
     "section": {
       "command": "Command",
       "output": "Output",
@@ -2220,6 +2341,8 @@
       "device": "use a device",
       "terminal": "use your terminal",
       "tab": "use your tab",
+      "browserTarget": "switch to your browser",
+      "browserUpload": "upload local files to",
       "terminalRename": "rename your terminal",
       "app": "use an app",
       "projectMcp": "start MCP servers",
@@ -2332,7 +2455,7 @@
       "modes": {
         "ask": {
           "name": "Ask",
-          "description": "Ask before changes outside the workspace"
+          "description": "Ask before edits and shell commands"
         },
         "accept-edits": {
           "name": "Accept edits",
@@ -2349,6 +2472,41 @@
       }
     },
     "hint": "“{{hint}}”",
+    "autoPool": {
+      "popoverTitle": "Auto candidate pool",
+      "taskStrategyLabel": "Task step model strategy",
+      "strategyDefault": "Follow default",
+      "strategyAuto": "Auto (this task)",
+      "defaultModeHint": "Steps follow your default workflow setting. Switch to Auto to pick models dynamically from your candidate pool for this task.",
+      "triggerDefault": "Auto pool",
+      "triggerAll": "Auto · All models",
+      "triggerSettingsCount": "Auto · Settings ({{count}})",
+      "triggerOverrideAll": "Auto · All (override)",
+      "triggerOverrideCount": "Auto · Override ({{count}})",
+      "inheritBadge": "Following settings default",
+      "overrideBadge": "Overridden for this task only",
+      "resetToSettings": "Follow settings",
+      "modeLabel": "Auto candidate scope",
+      "modeAll": "All allowed models",
+      "modePool": "Selected models",
+      "modePoolCount": "Selected ({{count}})",
+      "allHint": "Auto may pick any model from agents allowed in Settings › Agents.",
+      "removeCandidate": "Remove {{agent}} · {{model}}",
+      "emptyWarning": "No models selected. Auto steps will pause until at least one candidate is added or you switch back to all allowed models.",
+      "noneUsableWarning": "None of the selected candidates are currently usable. Enable an agent or allow Auto in Settings, or adjust this pool.",
+      "pinConflictWarning": "Pinned step(s) outside this pool: {{steps}}. Execution will pause for adjustment rather than bypassing the pool.",
+      "reviewConflictWarning": "This workflow includes cross-review steps that need at least 2 distinct models. With fewer than 2 usable models in the pool, review steps will pause for confirmation.",
+      "noAgents": "No enabled step agents are available on this host.",
+      "readingModels": "Loading models…",
+      "noModelsForAgent": "No models discovered yet.",
+      "customBadge": "Custom",
+      "issue": {
+        "disabled": "Agent disabled",
+        "removed": "Agent removed",
+        "notAllowed": "Auto off",
+        "modelMissing": "Model unavailable"
+      }
+    },
     "pinEveryTask": "Pin steps for every task",
     "suggest": {
       "steps_one": "{{count}} step",
@@ -2456,6 +2614,26 @@
       },
       "viewFile": "View workflow file",
       "another": "Another way",
+      "revoke": "Revoke",
+      "revokeHint": "Invalidate this suggestion card and lock its Start button",
+      "supersededBadge": "Superseded · Newer plan",
+      "revokedBadge": "Revoked",
+      "revokedByAgentBadge": "Revoked by agent",
+      "invalidatedHint": "Start is locked; kept read-only for history.",
+      "lockedStart": "Start locked",
+      "breaker": {
+        "label": "Global circuit breaker",
+        "title": "Global circuit breaker (optional)",
+        "hint": "Pause in Needs you when total rounds or active runtime hits the cap. Leave empty for unlimited.",
+        "unlimited": "Limits: Off",
+        "rounds": "{{count}} rounds",
+        "duration": "{{count}} min",
+        "maxRounds": "Max total rounds",
+        "maxDuration": "Max duration (min)",
+        "placeholder": "Unlimited",
+        "reset": "Clear limits",
+        "workflowDefault": "Workflow default"
+      },
       "reading": "Reading…",
       "loadFailed": "Could not load the workflow suggestion",
       "unavailable": "This workflow suggestion is no longer available on the host",
@@ -2610,13 +2788,15 @@
     "title": {
       "new": "Publish to the Kettu Marketplace?",
       "version": "Publish version {{version}} of {{name}}?",
-      "unlist": "Unlist {{name}} from the Kettu Marketplace?"
+      "unlist": "Unlist {{name}} from the Kettu Marketplace?",
+      "delete": "Delete private listing {{name}}?"
     },
     "description": {
       "new": "Nothing is uploaded until you publish. Later versions ask you again.",
       "version_one": "{{count}} person has it. They get {{version}} at their next update.",
       "version_other": "{{count}} people have it. They get {{version}} at their next update.",
-      "unlist": "It leaves the Marketplace. People who have it keep it and its updates."
+      "unlist": "It leaves the Marketplace. People who have it keep it and its updates.",
+      "delete": "This private listing and its uploaded files will be permanently deleted, freeing your cloud storage."
     },
     "notes": "What’s new · Written by {{agent}}, editable",
     "notesYours": "What’s new",
@@ -2627,6 +2807,7 @@
     "publish": "Publish",
     "publishVersion": "Publish {{version}}",
     "unlist": "Unlist",
+    "delete": "Delete",
     "notNow": "Not now",
     "keptDraft": "Kept as a draft",
     "heldMeta": "Not listed until it’s been reviewed",
@@ -2634,15 +2815,23 @@
     "showProblems_one": "Show {{count}} problem",
     "showProblems_other": "Show {{count}} problems",
     "hideProblems": "Hide problems",
+    "showFindings_one": "Show {{count}} review finding",
+    "showFindings_other": "Show {{count}} review findings",
+    "hideFindings": "Hide findings",
     "outcome": {
       "publishing": "Publishing {{name}}…",
       "unlisting": "Unlisting {{name}}…",
+      "deleting": "Deleting {{name}}…",
       "published": "Published {{name}} {{version}}",
       "held": "{{name}} {{version}} is waiting for review",
       "unlisted": "Unlisted {{name}}",
+      "deleted": "Deleted {{name}}",
       "failed": "Couldn’t publish {{name}}",
       "unlistFailed": "Couldn’t unlist {{name}}",
+      "deleteFailed": "Couldn’t delete {{name}}",
       "later": "Not published",
+      "unlistLater": "Kept listed",
+      "deleteLater": "Not deleted",
       "expired": "No answer in time",
       "ended": "The turn ended first",
       "interrupted": "Kettu stopped before the Marketplace answered"
@@ -2659,7 +2848,7 @@
     "script": {
       "label": "Script",
       "noPermissions": "Asks for no permissions.",
-      "onlyKettu": "Only Kettu’s own publisher may publish a plugin with a script for now."
+      "onlyKettu": "Private script plugins go live for your computers right away; public ones require manual review."
     },
     "converted": {
       "label": "Converted",
@@ -2695,7 +2884,7 @@
       }
     },
     "reviewNoticePublic": "Public listings go through automated safety checks and background review before appearing in Discover.",
-    "reviewNoticePrivate": "Only me listings stay private to your Kettu account and sync across your paired computers."
+    "reviewNoticePrivate": "Only me listings go live for your own computers right away after basic format, secret and hard-malicious checks; switching to public later triggers review."
   },
   "sideChat": {
     "title": "Side chat",
@@ -2765,20 +2954,72 @@
     },
     "placeholder": {
       "first": "Ask a question…",
-      "more": "Ask a follow-up…"
+      "more": "Ask a follow-up…",
+      "runningQueue": "Queue a follow-up…",
+      "runningSteer": "Guide this turn…"
     },
     "hint": {
       "keys": "{{send}} asks · Esc back to the conversation",
+      "runningQueue": "{{queue}} queues · Esc back to the conversation",
+      "runningSteer": "{{queue}} queues · {{steer}} guides",
       "close": "{{keys}} hides"
     },
+    "queue": {
+      "label": "Queued side questions: {{count}}",
+      "header_one": "{{count}} queued",
+      "header_other": "{{count}} queued",
+      "headerNote": "Sent after this reply",
+      "edit": "Edit in side chat",
+      "removedToast": "Removed queued question"
+    },
+    "steerFallbackQueued": "Could not guide this turn; queued to send next",
     "clear": "Clear",
     "cleared": "Side chat cleared",
     "undo": "Undo",
     "send": "Ask",
     "quoted": "Quoted passage",
     "removeQuote": "Remove the quote",
+    "images": {
+      "add": "Add image",
+      "list": "Attached images",
+      "remove": "Remove {{name}}",
+      "dropTitle": "Drop images to attach",
+      "dropHint": "Up to {{count}} images",
+      "limit": "At most {{max}} images per side question",
+      "onlyImages": "Side chat supports image attachments only",
+      "unsupported": "{{agent}} does not support image input in side chat",
+      "unsupportedHint": "{{agent}} does not support image input. Remove the image to ask.",
+      "count_one": "1 image",
+      "count_other": "{{count}} images"
+    },
     "seconds": "{{n}} s",
-    "by": "Answered by {{agent}}"
+    "by": "Answered by {{agent}}",
+    "controls": {
+      "followSession": "Follow current session",
+      "followSessionShort": "Follow session",
+      "followSessionValue": "Follow session ({{value}})",
+      "agentDefault": "Agent default",
+      "model": "Model",
+      "modelAria": "Side chat model: {{value}}",
+      "modelFollowTip": "Model: {{model}} (following current session)",
+      "modelOverrideTip": "Model: {{agent}} · {{model}}",
+      "modelCrossAgentTip": "{{agent}} · {{model}} (temporary session)",
+      "moreModels": "More models",
+      "otherAgents": "Other agents",
+      "otherAgentsNote": "Temporary session",
+      "effort": "Reasoning effort",
+      "effortAria": "Reasoning effort: {{value}}",
+      "effortAuto": "Auto",
+      "effortFollowTip": "Reasoning effort: {{value}} (following current session)",
+      "effortOverrideTip": "Reasoning effort: {{value}}",
+      "fast": "Fast",
+      "fastOffBadge": "Standard",
+      "fastAria": "Fast mode",
+      "fastOnTip": "Fast mode: On",
+      "fastOffTip": "Fast mode: Off",
+      "fastFollowOnTip": "Fast mode: On (following current session)",
+      "fastFollowOffTip": "Fast mode: Off (following current session)"
+    }
   },
   "genui": {
     "waiting": "Awaiting confirmation",
@@ -3390,6 +3631,7 @@
     "translation": "Translation",
     "translated": "Translated",
     "translatedBy": "by {{agent}}",
+    "translatedByFallback": "by {{agent}} (fallback from {{from}})",
     "switchLabel": "Thinking summary language view",
     "failed": "Translation failed",
     "empty": "No translation was returned."
@@ -3538,6 +3780,7 @@
     "details": "Details",
     "hide": "Hide",
     "signInNote": "Your history stays here",
+    "credentialsExpiredNote": "Sign in again, or clear expired local credentials in agent settings",
     "removedNote": "Pick another agent to carry on, or add it again",
     "offNote": "Turn it on, or pick another agent to carry on",
     "actionFailed": "That didn't go through"

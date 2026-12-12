@@ -15,9 +15,14 @@ export function hostItem(hostId: string): string {
   return `${HOST_PREFIX}${hostId}`
 }
 
+/** Kettu's links name a computer's page as its former Hosts section's item, `hosts:<id>`. */
+const HOSTS_PART_PREFIX = 'hosts:'
+
 /** The computer an item id names, or null for a paired device's. */
 export function hostOfItem(item: string): string | null {
-  return item.startsWith(HOST_PREFIX) ? item.slice(HOST_PREFIX.length) : null
+  if (item.startsWith(HOST_PREFIX)) return item.slice(HOST_PREFIX.length)
+  if (item.startsWith(HOSTS_PART_PREFIX)) return item.slice(HOSTS_PART_PREFIX.length)
+  return null
 }
 
 /** Opens a computer's page. */

@@ -33,7 +33,12 @@ import type {
   RemoteToolUnarchiveResult,
 } from '@shared/host-dispatch'
 import type { Platform } from '@shared/platform'
-import { DEFAULT_UNARCHIVED_CHILD_LIMIT, type StartedSessionLimits } from '@shared/started-sessions'
+import {
+  autoArchiveRefusalMessage,
+  checkAutoArchivePolicy,
+  type AutoArchiveSettings,
+} from '@shared/session-auto-archive'
+import type { StartedSessionLimits } from '@shared/started-sessions'
 import {
   isAgentId,
   type AgentId,
@@ -163,7 +168,13 @@ export interface BotDispatchBridgeResult {
   status: string
   targetHostName: string
   projectName: string
+  /** Resolved working directory of the dispatched Bot work session (including Bot workspace). */
+  projectPath?: string
+  /** True when the Bot work session runs in the Bot's own workspace rather than a project. */
+  workspace?: boolean
   branch: string | null
+  /** Whether Kettu scheduled/started this Bot work session in an isolated git worktree. */
+  worktree?: boolean
   error: string | null
   /** The earlier work it waits for while queued. */
   waitsFor?: string | null
@@ -195,6 +206,10 @@ export interface SessionToolsDeps {
   archiveAfterTurn(sessionId: string, agentName: string): void
   /** Archives a session, not working, at once; its waiting reports go too. */
   archiveNow(sessionId: string, agentName: string): Promise<void>
+  /** Whether the session (or any descendant) is currently open in a client view. */
+  isShowing?(sessionId: string): boolean
+  /** User auto-archive preferences from Settings › Conversation. */
+  autoArchiveSettings?(): AutoArchiveSettings
   /** Restores an archived session back to the active session list (idempotent when unarchived). */
   unarchive(sessionId: string): Promise<void>
   /** 受控清除目标会话的未读标记（仅清未读，不清除待审批或错误状态）。 */
@@ -376,6 +391,8 @@ export interface SessionToolsDeps {
     botId: string
     hostId: string | null
     projectPath: string
+    /** True when the work runs in the Bot's own workspace rather than a sidebar project. */
+    workspace?: boolean
     title: string
     prompt: string
     agentId?: AgentId
@@ -578,16 +595,18 @@ export interface IdleChildSummary {
   context_usage: IdleChildContextUsage | null
 }
 
-/** 检查发起方是否超出子会话限制：同时工作数或未归档子会话数。 */
+/** Checks whether a starter exceeded optional child session limits (null means unlimited). */
 export function startLimit(
   callerId: string,
   sessions: readonly StartCandidate[],
-  limits: Pick<StartedSessionLimits, 'working'> & { unarchived?: number },
+  limits: Pick<StartedSessionLimits, 'working'> & { unarchived?: number | null },
 ): StartLimitInfo | null {
   const started = sessions.filter((session) => session.startedBy === callerId)
-  const working = started.filter((session) => WORKING.has(session.status)).length
-  if (working >= limits.working) return { kind: 'working', limit: limits.working }
-  if (limits.unarchived !== undefined) {
+  if (limits.working !== null) {
+    const working = started.filter((session) => WORKING.has(session.status)).length
+    if (working >= limits.working) return { kind: 'working', limit: limits.working }
+  }
+  if (limits.unarchived !== undefined && limits.unarchived !== null) {
     const unarchived = started.filter((session) => session.archived === false).length
     if (unarchived >= limits.unarchived) {
       return { kind: 'unarchived', limit: limits.unarchived, count: unarchived }
@@ -633,12 +652,13 @@ const PROJECT_FILTER: Schema = {
 const PROJECT_TARGET: Schema = {
   type: ['string', 'null'],
   maxLength: PROJECT_CHARS,
-  description: 'Project from list_targets (omit to keep current/worktree); null for scratch.',
+  description: 'Project from list_targets (omit for current/Bot space); null for scratch.',
 }
 const WORKTREE: Schema = {
   type: 'boolean',
   default: false,
-  description: 'Create new git worktree (write-capable Bot work always isolates in a worktree).',
+  description:
+    'Create new git worktree (write-capable Bot work in projects always isolates in a worktree).',
 }
 const REPOSITORIES: Schema = {
   type: 'array',
@@ -1166,6 +1186,7 @@ export const SESSION_TOOLS: Tool[] = [
           {
             ...INFO,
             mode_lowered: { type: 'boolean' },
+            worktree_forced: { type: 'boolean' },
             held: { type: 'boolean' },
             role: { type: 'string' },
             request_id: { type: 'string' },
@@ -2174,7 +2195,10 @@ export class SessionTools {
           `  agents: ${agents}`
         )
       })
-      return result(lines.join('\n') || '(none)', { targets: structured })
+      const workspaceHint =
+        "For non-project tasks (e.g. SSH/server/Docker ops or general work), omit project (or pass project: null) on this computer to run in this Bot's own workspace instead of picking an unrelated project."
+      const textOut = lines.length > 0 ? `${lines.join('\n')}\n\n${workspaceHint}` : workspaceHint
+      return result(textOut, { targets: structured })
     }
 
     let targets: HostBridgeTarget[]
@@ -2912,6 +2936,10 @@ export class SessionTools {
       if (botId) {
         const { session } = await this.inspectForBot(remoteHost, targetId, caller)
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
+        const remotePolicy = this.checkAutoArchiveAllowed(session, false)
+        if (!remotePolicy.allowed) {
+          throw notAllowed(autoArchiveRefusalMessage(remotePolicy.reason, titleOf(session)))
+        }
       }
       try {
         await this.deps.dispatcher!.archiveRemoteSession(
@@ -2932,6 +2960,13 @@ export class SessionTools {
     const session = this.localTarget(caller, id(o))
     this.ensureExternalOwnership(caller, session, 'archive')
     if (session.id === caller.sessionId) {
+      const policy = this.checkAutoArchiveAllowed(
+        session,
+        this.deps.isShowing?.(session.id) ?? false,
+      )
+      if (!policy.allowed) {
+        throw notAllowed(autoArchiveRefusalMessage(policy.reason, titleOf(session)))
+      }
       const running = workNames(this.deps.work(session.id), session.id, true)
       if (running.length > 0) throw stillRunningHere(running)
       this.deps.archiveAfterTurn(session.id, agentName)
@@ -2947,20 +2982,47 @@ export class SessionTools {
     if (isAncestorOf(caller.sessionId, session.id, (sid) => this.deps.info(sid))) {
       throw notAllowed('You cannot archive an ancestor session.')
     }
+    const policy = this.checkAutoArchiveAllowed(session, this.deps.isShowing?.(session.id) ?? false)
+    if (!policy.allowed) {
+      throw notAllowed(autoArchiveRefusalMessage(policy.reason, titleOf(session)))
+    }
     const running = workNames(this.deps.work(session.id), session.id, false)
     if (running.length > 0) throw stillRunning(session, running)
     if (WORKING.has(session.status)) throw busy(session)
-    await this.deps.archiveNow(session.id, agentName)
+    try {
+      await this.deps.archiveNow(session.id, agentName)
+    } catch (error) {
+      mapHostError(error)
+    }
     return result(`Archived "${titleOf(session)}" (id: ${session.id}).`, {
       id: session.id,
       archived: 'now',
     })
   }
 
+  /** Evaluates auto-archive policy for `archive_session`; omitted settings stay permissive in isolated unit tests. */
+  private checkAutoArchiveAllowed(session: ToolSession, inView: boolean) {
+    const settings: AutoArchiveSettings = this.deps.autoArchiveSettings?.() ?? {
+      finishedSessions: true,
+      finishedBotWork: true,
+    }
+    return checkAutoArchivePolicy({
+      origin: session.origin,
+      parentId: session.parentId,
+      startedBy: session.startedBy,
+      inView,
+      settings,
+    })
+  }
+
   /** 返回指定发起会话下属的本地非 subagent 子会话列表，用于未归档子会话数上限校验。 */
   private localStartedChildren(starterId: string): ToolSession[] {
+    const keepFinishedBotWork = this.deps.autoArchiveSettings?.().finishedBotWork === false
     return (this.deps.started?.(starterId) ?? []).filter(
-      (item) => item.startedBy === starterId && item.origin !== 'subagent',
+      (item) =>
+        item.startedBy === starterId &&
+        item.origin !== 'subagent' &&
+        !(keepFinishedBotWork && item.origin === 'bot_work' && !WORKING.has(item.status)),
     )
   }
 
@@ -3026,10 +3088,14 @@ export class SessionTools {
         }
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
       }
-      if (this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, targetId)) {
+      const unarchivedLimit = this.deps.limits().unarchived
+      if (
+        unarchivedLimit !== null &&
+        this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, targetId)
+      ) {
         const localStarted = this.localStartedChildren(ownerId)
         const unarchivedCount = localStarted.filter((item) => !item.archived).length
-        if (unarchivedCount >= DEFAULT_UNARCHIVED_CHILD_LIMIT) {
+        if (unarchivedCount >= unarchivedLimit) {
           const remoteSession =
             inspectedSession ?? (await this.inspectRemoteSessionInfo(remoteHost, targetId, ownerId))
           if (remoteSession.archived) {
@@ -3037,7 +3103,7 @@ export class SessionTools {
               localStarted,
               {
                 kind: 'unarchived',
-                limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+                limit: unarchivedLimit,
                 count: unarchivedCount,
               },
               { action: 'unarchive', ownerIsSelf: true },
@@ -3072,16 +3138,17 @@ export class SessionTools {
         unarchived: false,
       })
     }
-    if (session.startedBy !== null && session.origin !== 'subagent') {
+    const unarchivedLimit = this.deps.limits().unarchived
+    if (unarchivedLimit !== null && session.startedBy !== null && session.origin !== 'subagent') {
       const starterId = session.startedBy
       const localStarted = this.localStartedChildren(starterId)
       const unarchivedCount = localStarted.filter((item) => !item.archived).length
-      if (unarchivedCount >= DEFAULT_UNARCHIVED_CHILD_LIMIT) {
+      if (unarchivedCount >= unarchivedLimit) {
         throw await this.unarchivedLimitError(
           localStarted,
           {
             kind: 'unarchived',
-            limit: DEFAULT_UNARCHIVED_CHILD_LIMIT,
+            limit: unarchivedLimit,
             count: unarchivedCount,
           },
           { action: 'unarchive', ownerIsSelf: starterId === ownerId, parentId: starterId },
@@ -3219,11 +3286,14 @@ export class SessionTools {
       botMainId === null && botFolderId === null,
     )
     // Work in the Bot's own folder goes to a project through the same path as the main chat.
+    const hasExplicitProject = typeof projectParam === 'string' && projectParam.trim() !== ''
     const botDispatchId =
       botMainId ??
-      (botFolderId !== null && (remoteHost !== null || typeof projectParam === 'string')
-        ? botFolderId
-        : null)
+      (botFolderId !== null && (remoteHost !== null || hasExplicitProject) ? botFolderId : null)
+
+    if (repositories && explicitWorktreeFalse) {
+      throw new SessionToolError('invalid', 'repositories cannot be combined with worktree: false.')
+    }
 
     // Bot main conversations share `start_session`, routing through Bot quotas, offline queue, and ledger.
     if (botDispatchId && this.deps.botDispatch) {
@@ -3239,6 +3309,7 @@ export class SessionTools {
         mode: rawWantedMode,
         serviceTier: pick.serviceTier,
         worktree: useWorktree,
+        explicitWorktreeFalse,
         ...(repositories ? { repositories } : {}),
         ...(retryOf ? { retryOf } : {}),
         ...(after ? { after } : {}),
@@ -3249,9 +3320,6 @@ export class SessionTools {
     }
     if (after) {
       throw new SessionToolError('invalid', 'after applies only to work a Bot starts.')
-    }
-    if (repositories && explicitWorktreeFalse) {
-      throw new SessionToolError('invalid', 'repositories cannot be combined with worktree: false.')
     }
     const effectiveWorktree = useWorktree || repositories !== undefined
 
@@ -3268,18 +3336,13 @@ export class SessionTools {
       throw new SessionToolError('not_allowed', SUB_SESSION_START_REFUSAL)
     }
 
-    // 校验同时工作数与单父会话未归档子会话数上限。
-    const localStarted = this.deps
-      .started(ownerId)
-      .filter((session) => session.startedBy === ownerId && session.origin !== 'subagent')
+    // Check optional working concurrency and unarchived child limits.
+    const localStarted = this.localStartedChildren(ownerId)
     const candidates: StartCandidate[] = [
       ...localStarted,
       ...(this.deps.dispatcher?.remoteStartedCandidates(ownerId) ?? []),
     ]
-    const limit = startLimit(ownerId, candidates, {
-      ...this.deps.limits(),
-      unarchived: DEFAULT_UNARCHIVED_CHILD_LIMIT,
-    })
+    const limit = startLimit(ownerId, candidates, this.deps.limits())
     if (limit) {
       if (limit.kind === 'unarchived') {
         throw await this.unarchivedLimitError(localStarted, limit)
@@ -3524,6 +3587,7 @@ export class SessionTools {
       mode?: string
       serviceTier?: string
       worktree: boolean
+      explicitWorktreeFalse: boolean
       repositories?: string[]
       fromFolderWork?: true
       retryOf?: string
@@ -3539,11 +3603,25 @@ export class SessionTools {
     } else {
       throw new SessionToolError('not_allowed', 'Target discovery is unavailable.')
     }
-    let projectPath: string
+    let projectPath = ''
+    let dispatchWorkspace = false
     let matchedExtraFolder: string | null = null
     let hostEntry: BotHostTarget | undefined
     const cleanParam = typeof params.projectParam === 'string' ? params.projectParam.trim() : ''
-    if (cleanParam !== '' && this.deps.botTargets) {
+    if (cleanParam === '') {
+      if (targetHost.hostId !== null) {
+        // Never silently fall back to the first/only project on a paired remote computer.
+        throw new SessionToolError(
+          'invalid',
+          `Specify an authorized project or extra folder path/name when targeting remote computer "${targetHost.name}". ` +
+            "For non-project work that belongs to no project, omit host and omit project (or pass project: null) to run in this Bot's own workspace on the Home Host.",
+        )
+      }
+      if (params.repositories && params.repositories.length > 0) {
+        throw new SessionToolError('invalid', 'repositories requires a git project path or name.')
+      }
+      dispatchWorkspace = true
+    } else if (this.deps.botTargets) {
       const botTargets = await this.deps.botTargets(botId, caller.sessionId)
       const entry = botTargets.find((h) => h.hostId === targetHost.hostId)
       hostEntry = entry
@@ -3565,9 +3643,11 @@ export class SessionTools {
         if (byNameExtra) matchedExtraFolder = byNameExtra.path
       }
     }
-    if (matchedExtraFolder !== null) {
+    if (dispatchWorkspace) {
+      projectPath = ''
+    } else if (matchedExtraFolder !== null) {
       projectPath = matchedExtraFolder
-    } else if (targetHost.hostId !== null && !targetHost.online && cleanParam !== '') {
+    } else if (targetHost.hostId !== null && !targetHost.online) {
       // An offline computer lists no projects, so a name resolves against what the Bot knows there.
       const known = resolveOfflineBotProject(
         cleanParam,
@@ -3581,7 +3661,7 @@ export class SessionTools {
       projectPath = known.path
     } else if (this.deps.dispatcher) {
       try {
-        const resolved = this.deps.dispatcher.resolveProject(targetHost, params.projectParam, null)
+        const resolved = this.deps.dispatcher.resolveProject(targetHost, cleanParam, null)
         if (!resolved.path) {
           throw new SessionToolError('invalid', 'A registered project path or name is required.')
         }
@@ -3589,16 +3669,15 @@ export class SessionTools {
       } catch (error) {
         mapHostError(error)
       }
-    } else if (typeof params.projectParam === 'string' && params.projectParam.trim() !== '') {
-      projectPath = params.projectParam.trim()
     } else {
-      throw new SessionToolError('invalid', 'project is required.')
+      projectPath = cleanParam
     }
     const dispatchTitle = params.title ?? params.prompt.replace(/\s+/g, ' ').trim().slice(0, 80)
     const outcome = await this.deps.botDispatch!({
       botId,
       hostId: targetHost.hostId,
       projectPath,
+      ...(dispatchWorkspace ? { workspace: true } : {}),
       title: dispatchTitle,
       prompt: params.prompt,
       ...(params.agentId ? { agentId: params.agentId } : {}),
@@ -3606,7 +3685,7 @@ export class SessionTools {
       ...(params.effort ? { effort: params.effort } : {}),
       ...(params.mode ? { mode: params.mode } : {}),
       ...(params.serviceTier ? { serviceTier: params.serviceTier } : {}),
-      worktree: params.worktree,
+      worktree: dispatchWorkspace ? false : params.worktree,
       ...(params.repositories ? { repositories: params.repositories } : {}),
       sourceSessionId: caller.sessionId,
       ...(params.fromFolderWork ? { fromFolderWork: true as const } : {}),
@@ -3618,21 +3697,34 @@ export class SessionTools {
     }
     const sessionId = outcome.sessionId ?? outcome.requestId
     const nowIso = iso(this.now())
-    const message =
+    const isPending = outcome.status === 'waiting_host' || outcome.status === 'queued'
+    const isWorkspaceRun = dispatchWorkspace || outcome.workspace === true
+    const targetPlace = isWorkspaceRun ? `${outcome.projectName} workspace` : outcome.projectName
+    const isolatedInWorktree =
+      typeof outcome.branch === 'string' && outcome.branch !== ''
+        ? true
+        : isPending && outcome.worktree === true
+    const worktreeForced = params.explicitWorktreeFalse && isolatedInWorktree
+    const worktreeNote = worktreeForced
+      ? (outcome.branch
+          ? ` Note: worktree: false was overridden because write-capable Bot work in registered projects always isolates in a git worktree (branch: ${outcome.branch}).`
+          : ' Note: worktree: false was overridden because write-capable Bot work in registered projects always isolates in a git worktree.') +
+        ' To run directly in the project folder without a worktree, use a read-only grant, an authorized extra folder, or a regular user session.'
+      : ''
+    const baseMessage =
       outcome.status === 'waiting_host'
-        ? `Target computer "${outcome.targetHostName}" is offline. Saved request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.projectName} as waiting for the computer: it starts by itself once the computer is back online, or expires if it is not back within 24 hours, and the user is notified once at each. Kettu will report back when it finishes.`
+        ? `Target computer "${outcome.targetHostName}" is offline. Saved request ${outcome.requestId} for "${dispatchTitle}" on ${targetPlace} as waiting for the computer: it starts by itself once the computer is back online, or expires if it is not back within 24 hours, and the user is notified once at each. Kettu will report back when it finishes.`
         : outcome.status === 'queued' && outcome.waitsFor
-          ? `Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${outcome.projectName}; it starts once request ${outcome.waitsFor} is done, and fails if that is not done. Kettu will report back when it finishes.`
+          ? `Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${targetPlace}; it starts once request ${outcome.waitsFor} is done, and fails if that is not done. Kettu will report back when it finishes.`
           : outcome.status === 'queued'
-            ? `Concurrency limit reached. Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${outcome.projectName}.`
-            : `Started "${dispatchTitle}" (id: ${sessionId}, request: ${outcome.requestId}) on "${outcome.targetHostName}" / ${outcome.projectName}. Kettu will report back when it finishes.`
-    return result(message, {
+            ? `Concurrency limit reached. Queued request ${outcome.requestId} for "${dispatchTitle}" on ${outcome.targetHostName} / ${targetPlace}.`
+            : `Started "${dispatchTitle}" (id: ${sessionId}, request: ${outcome.requestId}) on "${outcome.targetHostName}" / ${targetPlace}. Kettu will report back when it finishes.`
+    return result(`${baseMessage}${worktreeNote}`, {
       id: sessionId,
       request_id: outcome.requestId,
       title: dispatchTitle,
       agent: params.agentId ?? 'auto',
-      status:
-        outcome.status === 'waiting_host' || outcome.status === 'queued' ? 'starting' : 'running',
+      status: isPending ? 'starting' : 'running',
       updated_at: nowIso,
       parent_id: null,
       started_by_you: true,
@@ -3640,7 +3732,8 @@ export class SessionTools {
       archived: false,
       host_id: targetHost.hostId,
       host_name: outcome.targetHostName,
-      project: projectPath,
+      project: outcome.projectPath ?? projectPath,
+      ...(worktreeForced ? { worktree_forced: true } : {}),
     })
   }
 

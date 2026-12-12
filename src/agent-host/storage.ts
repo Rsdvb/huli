@@ -14,6 +14,7 @@ import {
   type PinnedSessionSortMode,
   type PlanLimit,
   type ProviderBalance,
+  type SessionPinScope,
   type SessionSortMode,
   type VersionMoveReason,
 } from '@shared/agent-host'
@@ -50,6 +51,11 @@ import type {
   AgentProviderTerminalConfig,
 } from '@shared/agent-providers'
 import { isProviderProtocol } from '@shared/providers'
+import {
+  parseProjectGroups,
+  sanitizeProjectGroupId,
+  type ProjectGroup,
+} from '@shared/project-groups'
 import { parseProjectIcon, type ProjectIcon } from '@shared/project-icon'
 import { parseProjectScripts, type ProjectScript } from '@shared/project-scripts'
 import type { SessionTaskRef } from '@shared/workflow'
@@ -447,6 +453,8 @@ export interface ProjectRecord {
   pinnedAt?: number
   archivedAt?: number // when the user archived it; hidden from the sidebar while set
   order?: number // its place once the user moved a project on this host; earlier ones come first
+  /** Optional sidebar project group ID on this host (omitted when ungrouped). */
+  groupId?: string
   sessionSort?: SessionSortMode // absent for latest activity
   // The user's order of its sidebar rows by id, kept for the `custom` sort (Huli: Kite's own
   // manual order, shared/session-order.ts, is this sort). Stored with `sessionSort: 'activity'`
@@ -485,6 +493,7 @@ export interface WorktreeRecord {
 export interface ProjectsFile {
   version: 1
   projects: ProjectRecord[]
+  projectGroups?: ProjectGroup[]
   noProjectPinnedAt?: number // when the user pinned the No project group
   noProjectSessionSort?: SessionSortMode
   noProjectSessionOrder?: string[] // as a project's `sessionOrder`
@@ -559,7 +568,8 @@ export interface SessionRecord {
   explicitOfficial?: true
   /** Last known config option values (mode, model, effort, etc.), kept across wakes without a stored thread. */
   config?: Record<string, string | boolean>
-  pinnedAt?: number // when the user pinned it, which orders the Pinned group
+  pinnedAt?: number // when the user pinned it, which orders pinned sessions
+  pinScope?: SessionPinScope // 'project' keeps it at top of its project; omitted means global Pinned group
   archivedAt?: number // when the user archived it; off the sidebar while set
   /** Archived alone: the sub-sessions it left in the list, which restoring it puts back under it. */
   leftSubSessions?: string[]
@@ -1170,6 +1180,8 @@ export function parseProjectsFile(
   platform: Platform = process.platform as Platform,
 ): ProjectsFile | string {
   if (!Array.isArray(data.projects)) return 'projects is not a list'
+  const projectGroups = parseProjectGroups(data.projectGroups)
+  const validGroupIds = new Set(projectGroups.map((group) => group.id))
   const projects: ProjectRecord[] = []
   for (const [index, item] of data.projects.entries()) {
     if (
@@ -1192,6 +1204,7 @@ export function parseProjectsFile(
       : []
     const icon = parseProjectIcon(item.icon)
     const scripts = parseProjectScripts(item.scripts)
+    const groupId = sanitizeProjectGroupId(item.groupId, validGroupIds)
     projects.push({
       path: item.path,
       name: item.name,
@@ -1206,6 +1219,7 @@ export function parseProjectsFile(
       ...(Number.isSafeInteger(item.order) && (item.order as number) >= 0
         ? { order: item.order as number }
         : {}),
+      ...(groupId ? { groupId } : {}),
       ...sessionSortOf('sessionSort', 'sessionOrder', item.sessionSort, item.sessionOrder),
       ...projectWorktreeOf(item.worktree),
       ...(isAutoApprove(item.autoApprove) ? { autoApprove: item.autoApprove } : {}),
@@ -1221,6 +1235,7 @@ export function parseProjectsFile(
   return {
     version: 1,
     projects,
+    ...(projectGroups.length > 0 ? { projectGroups } : {}),
     ...(isTime(data.noProjectPinnedAt) ? { noProjectPinnedAt: data.noProjectPinnedAt } : {}),
     ...sessionSortOf(
       'noProjectSessionSort',
@@ -1712,7 +1727,7 @@ const OBJECT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/
 function projectWorktreeOf(value: unknown): { worktree?: Partial<ProjectWorktreeSettings> } {
   if (!isRecord(value)) return {}
   const worktree: Partial<ProjectWorktreeSettings> = {}
-  const { branchTemplate, copy, setup, waitForSetup, repositories } = value
+  const { branchTemplate, copy, setup, waitForSetup, repositories, defaultWorkspace } = value
   if (isString(branchTemplate) && branchTemplate.length <= MAX_BRANCH_TEMPLATE) {
     worktree.branchTemplate = branchTemplate
   }
@@ -1736,6 +1751,9 @@ function projectWorktreeOf(value: unknown): { worktree?: Partial<ProjectWorktree
         ),
       ),
     ].slice(0, MAX_WORKTREE_REPOSITORIES)
+  }
+  if (defaultWorkspace === 'local' || defaultWorkspace === 'worktree') {
+    worktree.defaultWorkspace = defaultWorkspace
   }
   return Object.keys(worktree).length > 0 ? { worktree } : {}
 }
@@ -2006,6 +2024,12 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(item.explicitOfficial === true ? { explicitOfficial: true as const } : {}),
       ...configValuesOf(item.config),
       ...(isTime(item.pinnedAt) ? { pinnedAt: item.pinnedAt } : {}),
+      ...(isTime(item.pinnedAt) &&
+      item.pinScope === 'project' &&
+      item.scratch !== true &&
+      item.origin === 'user'
+        ? { pinScope: 'project' as const }
+        : {}),
       ...(isTime(item.archivedAt) ? { archivedAt: item.archivedAt } : {}),
       ...leftSubSessionsOf(item.leftSubSessions),
       ...(isString(item.startedBy) ? { startedBy: item.startedBy } : {}),
@@ -2289,6 +2313,7 @@ function initOf(value: unknown): RememberedInit | null {
       image: prompt.image,
       audio: prompt.audio,
       embeddedContext: prompt.embeddedContext,
+      ...(typeof prompt.embeddedMedia === 'boolean' ? { embeddedMedia: prompt.embeddedMedia } : {}),
     }
   }
   return { version: value.version, capabilities }
@@ -2836,7 +2861,6 @@ function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null 
   const seen = new Set<string>()
   for (const item of value.bindings) {
     if (!isRecord(item) || !isString(item.providerId) || item.providerId === '') continue
-    if (!isString(item.mainModel)) continue
     if (seen.has(item.providerId)) continue
     seen.add(item.providerId)
     let terminal: AgentProviderTerminalConfig | undefined
@@ -2851,7 +2875,7 @@ function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null 
     }
     bindings.push({
       providerId: item.providerId,
-      mainModel: item.mainModel,
+      ...(isString(item.mainModel) && item.mainModel !== '' ? { mainModel: item.mainModel } : {}),
       ...(isString(item.fastModel) && item.fastModel !== '' ? { fastModel: item.fastModel } : {}),
       ...(isString(item.subagentModel) && item.subagentModel !== ''
         ? { subagentModel: item.subagentModel }
@@ -2862,6 +2886,7 @@ function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null 
         ? { contextWindow: item.contextWindow }
         : {}),
       ...(terminal ? { terminal } : {}),
+      ...(typeof item.convert === 'boolean' ? { convert: item.convert } : {}),
     })
   }
   let defaultSelection: AgentDefaultProviderChoice | null | undefined

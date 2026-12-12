@@ -43,7 +43,9 @@ import {
   limitsForModel,
   modelOptionForValue,
   resetTimeText,
+  shownPercent,
   windowParts,
+  type LimitView,
 } from '@shared/plan-limits'
 import type { AgentId, ConfigOption } from '@shared/thread'
 import { HostError } from '../errors'
@@ -159,6 +161,8 @@ export interface RoutinesDeps {
   timings?: Partial<RoutineTimings>
   /** Huli: a webhook routine's secret and listener, for its view; without it none listens. */
   webhook?(routine: Routine): WebhookState
+  /** Plan limit percentage display mode; defaults to `'used'` when omitted. */
+  limitView?: () => LimitView
 }
 
 /** A run in flight: its record, the clock of its time limit, and how it is being stopped. */
@@ -1024,11 +1028,13 @@ export class RoutinesManager {
     if (!told) this.announce(pause)
   }
 
-  /** One notification per pause: the agent, the window, its use and when it resets. */
+  /** One notification per pause: the agent, the window, its usage or remaining share, and when it resets. */
   private announce({ agentId, limit }: LimitPause): void {
+    const view = this.deps.limitView?.() ?? 'used'
+    const used = Math.min(100, Math.max(0, Math.round(limit.usedPercent ?? 0)))
     const params = {
       limit: windowName(limit),
-      percent: Math.round(limit.usedPercent ?? 0),
+      percent: shownPercent(used, view),
       time: limit.resetsAt === null ? '' : resetTime(limit.resetsAt, this.now()),
     }
     const reached = limit.state === 'reached'
@@ -1036,10 +1042,10 @@ export class RoutinesManager {
       limit.resetsAt === null
         ? reached
           ? t('routines.pausedReachedNoReset', params)
-          : t('routines.pausedUsedNoReset', params)
+          : t(view === 'left' ? 'routines.pausedLeftNoReset' : 'routines.pausedUsedNoReset', params)
         : reached
           ? t('routines.pausedReached', params)
-          : t('routines.pausedUsed', params)
+          : t(view === 'left' ? 'routines.pausedLeft' : 'routines.pausedUsed', params)
     const title = t('routines.pausedTitle', { agent: this.deps.agents.name(agentId) })
     this.deps.events.paused(agentId, title, body)
   }

@@ -55,7 +55,7 @@ describe('the values a session with an API provider profile starts with', () => 
     const { options } = store()
     options.chose('claude-code', modelOption('default'), 'sonnet', [modelOption('sonnet')])
     options.started('claude-code', [modelOption('default')], '/repo')
-    expect(options.started('claude-code', [kimi], '/repo', 'kimi')).toEqual([])
+    expect(options.started('claude-code', [kimi], '/repo', undefined, 'kimi')).toEqual([])
     options.chose('claude-code', kimi, 'kimi-k2', [kimi], 'kimi')
     expect(options.rememberedOf('claude-code')).toEqual({ model: 'sonnet' })
     expect(options.rememberedOf('claude-code', 'kimi')).toEqual({ model: 'kimi-k2' })
@@ -67,7 +67,7 @@ describe('the values a session with an API provider profile starts with', () => 
 
   it('keeps the profile values across a reload', async () => {
     const { options, saved } = store()
-    options.started('claude-code', [kimi], '/repo', 'kimi')
+    options.started('claude-code', [kimi], '/repo', undefined, 'kimi')
     options.chose('claude-code', kimi, 'kimi-k2', [kimi], 'kimi')
     const file = {
       load: async () => saved.at(-1)!,

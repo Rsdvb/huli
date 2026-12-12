@@ -48,8 +48,6 @@ function harness(handlers: Record<string, Handler> = {}) {
     resize: async (_, size) => size,
     controls: new SurfaceControls({ changed: () => {} }),
     log: () => {},
-    uploadFiles: async () => [],
-    askUpload: async () => 'deny',
   })
   cdp.watch('t1', contents)
   const emit = (method: string, params: Record<string, unknown>): void => {

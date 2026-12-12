@@ -12,6 +12,7 @@ import {
   type ThemeRegistrationAny,
 } from 'shiki'
 import { createJavaScriptRegexEngine } from 'shiki/engine/javascript'
+import { normalizeCodeLanguage } from '@shared/code-language'
 import type {
   CodeHighlighterPlugin,
   CodePluginOptions,
@@ -42,8 +43,7 @@ const ALIASES: Record<string, BundledLanguage> = Object.fromEntries(
 const SUPPORTED = new Set<string>(Object.keys(bundledLanguages))
 
 function normalizeLanguage(language: string): string {
-  const lowered = language.trim().toLowerCase()
-  return ALIASES[lowered] ?? lowered
+  return normalizeCodeLanguage(language, ALIASES)
 }
 
 function themeName(theme: ThemeInput): string {

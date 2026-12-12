@@ -1,18 +1,25 @@
 import type { SnoozeUntil } from '@shared/session-tidy'
 import {
   REMOVED_WHILE_STARTING,
+  type RetrySwitchAgentParams,
   type ReturnedMessage,
+  type SessionPinScope,
   type SessionSummary,
 } from '@shared/agent-host'
 import type { BrowserElementAnnotation } from '@shared/browser'
 import type { PluginMentionRef } from '@shared/plugin-refs'
 import {
+  retryableTurn,
   stripLegacyBotContext,
   type AgentId,
   type SessionProviderView,
   type UserContent,
 } from '@shared/thread'
 import type { SandboxChoice } from '@shared/sandbox'
+import {
+  clearSessionCancelRestore,
+  trackNewSessionSend,
+} from '@renderer/features/session/composer/cancel-restore'
 import {
   clearDraft,
   draftedSessions,
@@ -76,6 +83,12 @@ import {
 } from '@renderer/lib/host'
 import { i18n } from '@renderer/lib/i18n'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { isWeb } from '@renderer/lib/platform'
+import {
+  commitDraftBrowserTransfer,
+  hasDraftBrowser,
+  transferDraftBrowserToSession,
+} from '@renderer/stores/browser'
 import { readHostDefaultAgent } from '@renderer/features/session/new-session/default-agent'
 import {
   claimPreparedForCreate,
@@ -88,6 +101,7 @@ import {
   useAgentOptionsStore,
   type OptionValues,
 } from '@renderer/stores/agent-options'
+import { setPendingSwitch, useAgentSwitchStore } from '@renderer/stores/agent-switch'
 import { agentName, useAgentsStore } from '@renderer/stores/agents'
 import {
   draftAttachments,
@@ -114,6 +128,7 @@ import {
   loadTerminals,
   type TerminalState,
 } from '@renderer/stores/terminals'
+import { useThreadsStore } from '@renderer/stores/threads'
 import {
   allPanes,
   findPane,
@@ -135,9 +150,13 @@ import {
 import { focusSession, forgetSession } from '@renderer/stores/threads'
 import {
   chooseNewSessionHost,
+  clearFloatingBoardAutoHidden,
   closeLayoutSession,
   closeSplitPane,
+  handDraftBrowserPanel,
   newSessionAt,
+  newSessionNoProjectPanel,
+  newSessionPanel,
   openNewSession,
   openSession,
   placeNewSession,
@@ -146,7 +165,12 @@ import {
 } from '@renderer/stores/view'
 import { emitAppEvent } from './events'
 import { goneHosts, hostListed } from './host-sessions'
-import { useWorktreeChoice, writeSlug } from '@renderer/stores/worktree-choice'
+import {
+  clearManualWhere,
+  setManualWhere,
+  useWorktreeChoice,
+  writeSlug,
+} from '@renderer/stores/worktree-choice'
 import { revealSession } from '@renderer/features/sidebar/reveal'
 
 export { usePendingSession, type PendingSession, type SubmittedNewSessionDraft }
@@ -283,7 +307,11 @@ function draftIsPrompt(
 ): boolean {
   const ids = contentAttachments(prompt).map((a) => a.id)
   const items = draftAttachments(draft).filter((item) => item.status !== 'failed')
-  const composed = formatAttachedArtifactsPrompt(readDraft(draft), draftArtifactAttachments(draft))
+  const withBrowser = formatBrowserAnnotationsPrompt(
+    readDraft(draft),
+    draftBrowserAnnotations(draft),
+  )
+  const composed = formatAttachedArtifactsPrompt(withBrowser, draftArtifactAttachments(draft))
   return (
     composed.trim() === expectedText.trim() &&
     items.length === ids.length &&
@@ -367,6 +395,13 @@ export async function createSession(
   const submittedPicks = picksOf(useAgentOptionsStore.getState(), hostId, agentId)
   const picksSnapshot = submittedPicks ? { ...submittedPicks } : null
   const submittedSlug = worktree ? useWorktreeChoice.getState().slug : null
+  // Clear a one-off composer workspace override on submit so the next new session returns to its
+  // default policy; restore it below if session creation fails.
+  const submittedManualWhere =
+    !parentId && projectPath ? (useWorktreeChoice.getState().manual[projectPath] ?? null) : null
+  if (!parentId && projectPath && submittedManualWhere !== null) {
+    clearManualWhere(projectPath, submittedManualWhere)
+  }
   // 若本次显式指定了服务商或切回官方，跳过默认预热句柄，由后端按实际参数新建。
   const effectivePreparedId = provider !== undefined ? null : preparedId
   if (!worktree && !role && effectivePreparedId) {
@@ -433,20 +468,58 @@ export async function createSession(
       }
     }
     useSessionsStore.getState().upsert(summary)
+    if (prompt !== null) {
+      trackNewSessionSend(summary.id, {
+        prompt,
+        hostId,
+        held,
+        heldText,
+        heldMentions,
+        heldQuotes,
+        heldArtifacts,
+        heldBrowserAnnotations,
+      })
+    }
     if (paneOfPending(pendingId) !== null) {
       // 用户仍停留在当前启动视图，先预加载线程与 Markdown 渲染器以实现无闪烁过渡。
       await Promise.all([focusSession(summary.id), loadMarkdown().catch(() => {})])
     }
+    const draftBrowserPanel =
+      projectPath !== null ? newSessionPanel(projectPath) : newSessionNoProjectPanel(hostId)
+    const transferredBrowser =
+      !isWeb && draftBrowserPanel !== null && hasDraftBrowser(draftBrowserPanel)
+        ? await transferDraftBrowserToSession(draftBrowserPanel, summary.id, summary.projectPath)
+        : false
     const attachedPaneId = paneOfPending(pendingId)
-    removePendingSession(pendingId)
+    if (transferredBrowser && draftBrowserPanel !== null) {
+      commitDraftBrowserTransfer(draftBrowserPanel, summary.id)
+    }
     if (attachedPaneId !== null) {
       // 仅在仍绑定该 pane 时把该 pane 原地切为新会话；若用户中途已切走则静默加入侧边栏。
-      if (showCreatedSession(attachedPaneId, summary.id, summary.projectPath)) {
-        if (projectPath !== null) void assignTerminals(projectPath, summary.id)
+      const shown = showCreatedSession(
+        attachedPaneId,
+        summary.id,
+        summary.projectPath,
+        draftBrowserPanel,
+      )
+      removePendingSession(pendingId)
+      if (shown && projectPath !== null) void assignTerminals(projectPath, summary.id)
+    } else {
+      if (transferredBrowser && draftBrowserPanel !== null) {
+        handDraftBrowserPanel(draftBrowserPanel, summary.id)
       }
+      removePendingSession(pendingId)
       revealSession(summary.id, { created: true })
     }
   } catch (error) {
+    if (
+      !parentId &&
+      projectPath &&
+      submittedManualWhere !== null &&
+      useWorktreeChoice.getState().manual[projectPath] === undefined
+    ) {
+      setManualWhere(projectPath, submittedManualWhere)
+    }
     // Back to New session's draft, above what was written there meanwhile, and stored at once,
     // since a quit can close the window before a later write. The tiles it left with keep their
     // pixel sizes; a retry that left a draft written since alone puts back only into an empty one.
@@ -462,10 +535,15 @@ export async function createSession(
       flushDraft(draftKey)
     } else if (prompt !== null && draftIsEmpty(draftKey)) {
       const raw = expectedDraftText
-      const parsed = splitAttachedArtifactsPrompt(raw)
-      writeDraft(draftKey, parsed ? parsed.text : raw)
-      if (parsed && parsed.artifacts.length > 0) {
-        restoreDraftArtifactAttachments(draftKey, parsed.artifacts)
+      const parsedArtifacts = splitAttachedArtifactsPrompt(raw)
+      const afterArtifacts = parsedArtifacts ? parsedArtifacts.text : raw
+      const parsedBrowser = splitBrowserAnnotationsPrompt(afterArtifacts)
+      writeDraft(draftKey, parsedBrowser ? parsedBrowser.text : afterArtifacts)
+      if (parsedArtifacts && parsedArtifacts.artifacts.length > 0) {
+        restoreDraftArtifactAttachments(draftKey, parsedArtifacts.artifacts)
+      }
+      if (parsedBrowser && parsedBrowser.annotations.length > 0) {
+        restoreDraftBrowserAnnotations(draftKey, parsedBrowser.annotations)
       }
       restoreAttachments(draftKey, prompt)
       flushDraft(draftKey)
@@ -561,12 +639,45 @@ export async function putBackRewound(sessionId: string): Promise<void> {
 }
 
 /**
- * Sends the session's failed turn again, from the thread. Its message, when the host gave it back
- * to the draft and the draft still holds only that, leaves the draft, so it does not go twice.
+ * Retries the session's failed or limit-stopped turn. Consumes an explicit `switchAgent` override
+ * (e.g. from the limit card's backup account button) or any staged bottom-bar `pendingSwitch` so
+ * context handoff happens before re-running the failed turn. If the failed message was returned to
+ * an untouched draft, clears that draft so it is not sent twice.
  */
-export async function retryTurn(sessionId: string, content: readonly UserContent[]): Promise<void> {
-  await host('sessions.retry', { sessionId })
-  takeBackGiven(sessionId, content)
+export async function retrySession(
+  sessionId: string,
+  options?: {
+    content?: readonly UserContent[]
+    switchAgent?: RetrySwitchAgentParams
+  },
+): Promise<void> {
+  const pending = options?.switchAgent
+    ? null
+    : (useAgentSwitchStore.getState().pending[sessionId] ?? null)
+  const language = i18n.language || undefined
+  const switchAgent: RetrySwitchAgentParams | undefined =
+    options?.switchAgent ??
+    (pending
+      ? {
+          agentId: pending.agentId,
+          ...(Object.keys(pending.values).length > 0 ? { options: pending.values } : {}),
+          ...(pending.provider !== undefined ? { provider: pending.provider } : {}),
+          ...(pending.summarize ? { summarize: true } : {}),
+          ...(language ? { language } : {}),
+        }
+      : undefined)
+  const retryContent =
+    options?.content ??
+    (() => {
+      const state = useThreadsStore.getState().replicas[sessionId]?.state
+      return state ? retryableTurn(state)?.prompt.content : undefined
+    })()
+  await host('sessions.retry', switchAgent ? { sessionId, switchAgent } : { sessionId })
+  if (pending || options?.switchAgent) {
+    setPendingSwitch(sessionId, null)
+  }
+  if (!retryContent || retryContent.length === 0) return
+  takeBackGiven(sessionId, retryContent)
 }
 
 /**
@@ -588,8 +699,8 @@ export async function continueWith(
 }
 
 /** The draft drops a failed turn's message given back to it, while it holds only that. */
-function takeBackGiven(sessionId: string, content: readonly UserContent[]): void {
-  const ids = new Set(contentAttachments(content).map((a) => a.id))
+function takeBackGiven(sessionId: string, retryContent: readonly UserContent[]): void {
+  const ids = new Set(contentAttachments(retryContent).map((a) => a.id))
   const items = draftAttachments(sessionId)
   const composed = formatAttachedArtifactsPrompt(
     formatBrowserAnnotationsPrompt(
@@ -598,14 +709,22 @@ function takeBackGiven(sessionId: string, content: readonly UserContent[]): void
     ),
     draftArtifactAttachments(sessionId),
   )
-  if (draftIsEmpty(sessionId) || composed.trim() !== promptText(content).trim()) return
+  if (draftIsEmpty(sessionId) || composed.trim() !== promptText(retryContent).trim()) return
   if (!items.every((item) => item.attachment && ids.has(item.attachment.id))) return
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
   setDraftQuotes(sessionId, [])
   clearDraft(sessionId)
-  releaseResent(sessionId, content)
+  releaseResent(sessionId, retryContent)
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
+}
+
+/**
+ * Sends the session's failed turn again, from the thread. Its message, when the host gave it back
+ * to the draft and the draft still holds only that, leaves the draft, so it does not go twice.
+ */
+export async function retryTurn(sessionId: string, content: readonly UserContent[]): Promise<void> {
+  await retrySession(sessionId, { content })
 }
 
 /**
@@ -773,8 +892,15 @@ export function retryPendingSession(id?: string): void {
   }
 }
 
-export async function pinSession(sessionId: string, pinned: boolean): Promise<void> {
-  await host('sessions.pin', { sessionId, pinned })
+export async function pinSession(
+  sessionId: string,
+  pinned: boolean,
+  scope?: SessionPinScope,
+): Promise<void> {
+  await host(
+    'sessions.pin',
+    pinned && scope !== undefined ? { sessionId, pinned, scope } : { sessionId, pinned },
+  )
 }
 
 /** Huli: snoozes a session until a time or its agent's plan reset; null wakes it. */
@@ -816,7 +942,10 @@ export async function archiveSession(sessionId: string, subSessions = true): Pro
     throw error
   }
   settle(true)
-  for (const id of archived) forgetSession(id)
+  for (const id of archived) {
+    forgetSession(id)
+    clearFloatingBoardAutoHidden(id)
+  }
   const { main, layout } = useViewStore.getState()
   // In a split every pane of an archived session closes; in the only pane, New session takes it.
   if (!isSplit(layout) && main.kind === 'session' && archived.includes(main.sessionId)) {
@@ -869,7 +998,10 @@ export async function archiveProject(path: string): Promise<void> {
     .filter((summary) => !summary.scratch && findProjectForSession(before, summary)?.path === path)
     .map((summary) => summary.id)
   await useProjectsStore.getState().archive(path)
-  for (const id of ownIds) forgetSession(id)
+  for (const id of ownIds) {
+    forgetSession(id)
+    clearFloatingBoardAutoHidden(id)
+  }
   const ownSet = new Set(ownIds)
   const remaining = activeProjects(useProjectsStore.getState().projects)
   const hostId = hostOfPath(path)
@@ -929,6 +1061,14 @@ export async function regenerateSessionTitle(sessionId: string): Promise<string 
       sessionId,
       ...(language ? { language } : {}),
     })
+    if (result.fallbackFrom && result.agent) {
+      toast(
+        i18n.t('sidebar:row.regenerateTitleFallback', {
+          from: result.fallbackFrom,
+          agent: result.agent,
+        }),
+      )
+    }
     return result.title
   } finally {
     useSessionsStore.getState().setRegeneratingTitle(sessionId, false)
@@ -956,10 +1096,12 @@ export async function deleteSession(
   for (const id of removed) {
     forgetSession(id)
     forgetDraft(id)
+    clearFloatingBoardAutoHidden(id)
     setDraftArtifactAttachments(id, [])
     setDraftBrowserAnnotations(id, [])
     setDraftQuotes(id, [])
     clearDraft(id)
+    clearSessionCancelRestore(id)
     dropAttachments(id)
     closeSessionInSplit(id)
   }
@@ -970,10 +1112,12 @@ export function sessionRemoved(sessionId: string): void {
   useSessionsStore.getState().remove(sessionId)
   forgetSession(sessionId)
   forgetDraft(sessionId)
+  clearFloatingBoardAutoHidden(sessionId)
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
   setDraftQuotes(sessionId, [])
   clearDraft(sessionId)
+  clearSessionCancelRestore(sessionId)
   dropAttachments(sessionId)
   closeSessionInSplit(sessionId)
 }
@@ -1109,11 +1253,17 @@ export function treeIds(sessionId: string): string[] {
 /** What archiving these sessions closes: all of their trees, or without the sub-sessions left. */
 export function archivedWith(sessionIds: readonly string[], subSessions: boolean): string[] {
   const { byId } = useSessionsStore.getState()
-  return sessionIds.flatMap((id) => {
-    const left = subSessions ? [] : listedSubSessions(byId, id).map((s) => s.id)
+  const picked = new Set(sessionIds)
+  const result = sessionIds.flatMap((id) => {
+    const left = subSessions
+      ? []
+      : listedSubSessions(byId, id)
+          .filter((s) => !picked.has(s.id))
+          .map((s) => s.id)
     const staying = new Set(left.flatMap((child) => [child, ...descendantIds(child)]))
     return [id, ...descendantIds(id)].filter((item) => !staying.has(item))
   })
+  return [...new Set(result)]
 }
 
 /**

@@ -61,7 +61,13 @@ const STARTS_UNMARKED: ReadonlySet<string> = new Set([
  * Events of what is the owner's alone that a guest never hears: its tasks, routines and Bots, and
  * the links and codes an agent's sign-in shows, which a guest may not start.
  */
-const OWNER_EVENT_GROUPS: readonly string[] = ['task.', 'routine.', 'bot.']
+const OWNER_EVENT_GROUPS: readonly string[] = [
+  'task.',
+  'routine.',
+  'bot.',
+  'projectConfig.',
+  'protocolBridge.',
+]
 const OWNER_EVENTS: ReadonlySet<string> = new Set(['agents.signInLink', 'agents.signInImage'])
 
 /** Methods whose answer is a list of agents' statuses. */

@@ -22,6 +22,7 @@ import {
   optionWords,
   parseToolId,
   platformKey,
+  settingsPlace,
   present,
   presentRows,
   rowTarget,
@@ -230,6 +231,17 @@ function sectionTitle(section: CatalogSection): string {
 }
 
 /**
+ * The section a row is in, in `words`: a part gathered into another section is named by that
+ * section, and by its own name too when it is a page of its own there.
+ */
+function sectionWords(section: CatalogSection, words: Words): string {
+  if (section === 'marketplace') return words(sectionTitle(section))
+  const place = settingsPlace(section, null)
+  const shown = words(sectionTitle(place.section))
+  return place.item === section ? `${shown} › ${words(sectionTitle(section))}` : shown
+}
+
+/**
  * A result whose words go in its structured content too, since an agent that reads the structured
  * content alone, as Claude Code does, would miss what to do next.
  */
@@ -414,7 +426,7 @@ export class SettingsTools {
       const description = this.descriptionOf(row, ctx, words)
       if (description) parts.push(description)
       for (const key of keywordKeys(entry)) parts.push(words(key))
-      parts.push(words(sectionTitle(entry.section)))
+      parts.push(sectionWords(entry.section, words))
       if (entry.group) parts.push(words(platformKey(entry.group, ctx.platform)))
     }
     const item = this.itemName(row, ctx)
@@ -455,13 +467,13 @@ export class SettingsTools {
   /** Where a card and its line put a row: its section and the item's page, without its group. */
   private section(row: Row, ctx: CatalogContext, words: Words): string {
     const item = this.itemName(row, ctx)
-    const section = words(sectionTitle(row.entry.section))
+    const section = sectionWords(row.entry.section, words)
     return item ? `${section} › ${item}` : section
   }
 
   /** Where a row is, its section, the item's page and its group, in `words`. */
   private place(row: Row, ctx: CatalogContext, words: Words): string {
-    const parts = [words(sectionTitle(row.entry.section))]
+    const parts = [sectionWords(row.entry.section, words)]
     const item = this.itemName(row, ctx)
     if (item) parts.push(item)
     else if (row.entry.group) parts.push(words(platformKey(row.entry.group, ctx.platform)))
@@ -526,7 +538,7 @@ export class SettingsTools {
     file: SettingsSnapshot['file'],
   ): { may: 'yes' | 'asks' | 'no'; how: string } {
     const { entry } = row
-    if (changeable(entry) && !lockedNow(row.id, file)) {
+    if (changeable(entry) && !lockedNow(row.id, file, row.item)) {
       if (entry.access === 'raise') {
         return {
           may: 'yes',
@@ -562,7 +574,7 @@ export class SettingsTools {
       case 'list':
         return { may: 'no', how: 'a list: only its count here; open_settings takes the user to it' }
       default:
-        return lockedNow(row.id, file)
+        return lockedNow(row.id, file, row.item)
           ? { may: 'no', how: 'it holds a password, so the user changes it on the page' }
           : {
               may: 'no',
@@ -630,7 +642,7 @@ export class SettingsTools {
     return {
       line,
       section: entry.section,
-      sectionTitle: t(sectionTitle(entry.section)),
+      sectionTitle: sectionWords(entry.section, t),
       found: {
         id,
         place,
@@ -721,7 +733,7 @@ export class SettingsTools {
       seen.add(id)
       const place = this.place(row, ctx, this.deps.words)
       const name = this.nameOf(row, ctx, this.deps.words)
-      if (!changeable(row.entry) || lockedNow(row.id, snapshot.file)) {
+      if (!changeable(row.entry) || lockedNow(row.id, snapshot.file, row.item)) {
         problems.push(`${id} (${place} › ${name}): ${this.access(row, snapshot.file).how}.`)
         continue
       }

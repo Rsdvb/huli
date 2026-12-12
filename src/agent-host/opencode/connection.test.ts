@@ -395,6 +395,44 @@ describe('options', () => {
     })
   })
 
+  it('forwards canonical_id and family from /api/model onto model choices without leaking provider settings', async () => {
+    const setup = await connect(new FakeServer(), { offerRetryMs: 5 })
+    setup.server.on('GET', /^\/api\/model\?/, () => ({
+      data: [
+        {
+          id: 'mimo-v2.6-flash-free',
+          providerID: 'opencode',
+          name: 'MiMo-V2.6-Flash Free',
+          canonical_id: 'xiaomi/mimo-v2.6-flash',
+          family: 'mimo-flash-free',
+          apiKey: 'secret-should-be-stripped',
+        },
+        {
+          id: 'big-pickle',
+          providerID: 'opencode',
+          name: 'Big Pickle',
+          family: 'big-pickle',
+        },
+      ],
+    }))
+
+    const { config } = await setup.connection.newSession(CWD)
+    const modelOption = config.find((option) => option.id === 'model')
+    expect(modelOption?.choices).toEqual([
+      {
+        value: 'opencode/big-pickle',
+        name: 'opencode/Big Pickle',
+        family: 'big-pickle',
+      },
+      {
+        value: 'opencode/mimo-v2.6-flash-free',
+        name: 'opencode/MiMo-V2.6-Flash Free',
+        canonicalId: 'xiaomi/mimo-v2.6-flash',
+        family: 'mimo-flash-free',
+      },
+    ])
+  })
+
   it('refreshes a cached folder offer once when switching to a newly added custom model', async () => {
     const setup = await connect(new FakeServer(), { offerRetryMs: 5 })
     let hasCustom = false
@@ -1735,6 +1773,48 @@ describe('forks', () => {
     await expect(forked({ messageId: 'acp-7', text: 'Never said', occurrence: 1 })).rejects.toThrow(
       'no longer has that reply',
     )
+  })
+
+  it('lowers effort on a hidden suggestion fork without mutating the parent session', async () => {
+    const setup = await connect()
+    const { id: parentId, thread: parentThread } = await session(setup)
+    await setup.connection.setConfigOption(parentId, 'effort', 'high')
+    const parentPostsBefore = setup.server.posts(
+      new RegExp(`^/api/session/${parentId}/model$`),
+    ).length
+
+    setup.server.on('POST', /\/fork$/, () => ({
+      data: {
+        ...setup.server.info('ses_suggest_fork'),
+        model: { id: MODEL.id, providerID: MODEL.providerID, variant: 'high' },
+      },
+    }))
+
+    const fork = await setup.connection.forkSession(parentId, CWD, { hidden: 'suggest' })
+    expect(fork.sessionId).toBe('ses_suggest_fork')
+    expect(fork.config.find((o) => o.id === 'effort')?.value).toBe('high')
+
+    const updated = await setup.connection.setConfigOption(fork.sessionId, 'effort', 'low')
+    expect(updated.find((o) => o.id === 'effort')?.value).toBe('low')
+    expect(setup.server.posts(/^\/api\/session\/ses_suggest_fork\/model$/)).toEqual([
+      {
+        method: 'POST',
+        path: '/api/session/ses_suggest_fork/model',
+        body: { model: { id: MODEL.id, providerID: MODEL.providerID, variant: 'low' } },
+      },
+    ])
+
+    // Parent session receives no model mutation or config patch from the hidden suggestion fork.
+    expect(setup.server.posts(new RegExp(`^/api/session/${parentId}/model$`))).toHaveLength(
+      parentPostsBefore,
+    )
+    expect(parentThread.state.session.config).toEqual([])
+    expect(parentThread.effects).toEqual([])
+
+    await setup.connection.removeHidden(fork.sessionId, () => {})
+    expect(setup.server.posts(/^\/api\/session\/ses_suggest_fork$/)).toEqual([
+      { method: 'DELETE', path: '/api/session/ses_suggest_fork', body: undefined },
+    ])
   })
 })
 

@@ -70,6 +70,18 @@ describe('Huli: what a device of the review demo computer may ask', () => {
       'usage.reimport',
       'storage.clearImages',
       'star.add',
+      'agents.clearCredentials',
+      'git.stashPush',
+      'git.stashPop',
+      'git.stashDrop',
+      'projectConfig.allow',
+      'sessions.allowProjectConfig',
+      'protocolBridge.ensure',
+      'projects.createGroup',
+      'projects.detectIcons',
+      'sessions.sideSteer',
+      'tasks.setAutoPool',
+      'bots.deleteRequests',
     ]) {
       expect(HOST_METHODS).toContain(method)
       expect(demoAllows(method, { projectPath: PROJECT }, PROJECT)).toBe(false)
@@ -151,6 +163,8 @@ describe('Huli: what a device of the review demo computer may ask', () => {
     expect(add({ projectPath: PROJECT, path: 'README.md' })).toBe(true)
     expect(add({ projectPath: '/', path: 'etc/passwd' })).toBe(false)
     expect(add({ grantId: 'g' })).toBe(false)
+    expect(add({ folderPath: '/' })).toBe(false)
+    expect(add({ filePath: '/etc/passwd' })).toBe(false)
     expect(add(null)).toBe(false)
   })
 
@@ -164,6 +178,8 @@ describe('Huli: what a device of the review demo computer may ask', () => {
       'settings.setShellPath',
       'marketplace.setKeys',
       'remote.status',
+      'storage.scan',
+      'storage.clean',
       'remote.pair',
       'remote.removeDevice',
       'remote.reset',

@@ -2,9 +2,11 @@ import { createPrivateKey, sign } from 'node:crypto'
 import { describe, expect, it } from 'vitest'
 import vectors from './relay-vectors.json'
 import {
+  OVERSEAS_BACKUP_REGIONS,
   REGION_KEYS,
   RegionSerial,
   fastestRegions,
+  hostRegionSpreadMs,
   hostRegions,
   isPin,
   localizedRegionName,
@@ -24,16 +26,29 @@ import {
   type ListedRegion,
   type RegionList,
 } from './relay-regions'
+import { PathTimes, RECENT_DROP_COOLDOWN_MS, REPEATED_FAILURE_COOLDOWN_MS } from './paths'
 import { decodeRelayBytes, RELAY_URL } from './relay'
 import { DeviceRegions, RegionSource, RegionTimes } from './region-source'
 import { parseRelayRegionStatuses, parseRelayStatuses } from './relay-host'
 import { RelayStats, localDay, reportBody } from './relay-report'
 import { relayReport, relaySummary } from './status'
 
+// A region of the relay the vectors sign for.
+const at = (name: string): string => `https://${name}.relay.kettu.sh`
+
 const { regions: v } = vectors
 const KEYS = { ...REGION_KEYS, [v.key.id]: v.key.publicKey }
 const MAIN = v.main
 const underMain = (label: string): string => MAIN.replace('https://', `https://${label}.`)
+
+const EXPECTED_LIST: RegionList = {
+  ...v.list,
+  regions: v.list.regions.map((region) => ({
+    ...region,
+    state: region.state as ListedRegion['state'],
+    penaltyMs: 0,
+  })),
+}
 
 async function list(): Promise<RegionList> {
   return (await verifyRegionList(v.signed, MAIN, KEYS))!
@@ -46,7 +61,7 @@ describe('the signed region list', () => {
   })
 
   it('verifies a list signed with a key it knows, and reads it', async () => {
-    expect(await verifyRegionList(v.signed, MAIN, KEYS)).toEqual(v.list)
+    expect(await verifyRegionList(v.signed, MAIN, KEYS)).toEqual(EXPECTED_LIST)
   })
 
   it('refuses a list from an unknown key, with a bad signature or a changed payload', async () => {
@@ -69,8 +84,8 @@ describe('the signed region list', () => {
     expect(regionOrigin('https://[2001:db8::7]:7443', pin, MAIN)).toBe('https://[2001:db8::7]:7443')
     expect(regionOrigin('https://203.0.113.7', pin, MAIN)).toBeNull()
     expect(regionOrigin('https://203.0.113.7:7443', null, MAIN)).toBeNull()
-    expect(regionOrigin('https://hk.relay.kettu.sh:7443', pin, MAIN)).toBeNull()
-    expect(regionOrigin('https://hk.relay.kettu.sh', null, MAIN)).toBe('https://hk.relay.kettu.sh')
+    expect(regionOrigin(`${at('hk')}:7443`, pin, MAIN)).toBeNull()
+    expect(regionOrigin(at('hk'), null, MAIN)).toBe(at('hk'))
     expect(regionOrigin('https://relay.example.com', null, MAIN)).toBeNull()
     // A development relay vouches for no domain region; a pinned one is still taken.
     expect(regionOrigin('https://203.0.113.7:7443', pin, 'http://localhost:8798')).not.toBeNull()
@@ -104,23 +119,24 @@ describe('the regions a host signs in to', () => {
     id,
     name: id,
     country: null,
-    url: `https://${id}.relay.kettu.sh`,
+    url: at(id),
     pin: null,
     state: 'active',
+    penaltyMs: 0,
     ...extra,
   })
 
-  it('signs in to the main relay and the first two active regions of its own list', async () => {
+  it('signs in to the main relay and up to two own regions, preferring domestic before fallback', async () => {
     const own = await list()
     expect(hostRegions({ main: MAIN, own, preferred: [] })).toEqual([
       { id: 'main', url: MAIN },
-      { id: 'hk-1', url: 'https://hk-1.relay.kettu.sh', name: 'Hong Kong' },
       {
         id: 'sh-1',
         url: 'https://203.0.113.7:7443',
         name: 'Shanghai',
         pin: v.list.regions[1]!.pin,
       },
+      { id: 'hk-1', url: at('hk-1'), name: 'Hong Kong' },
     ])
   })
 
@@ -128,7 +144,7 @@ describe('the regions a host signs in to', () => {
     const own = await list()
     const preferred = [
       region('tyo-1'),
-      region('hk-1', { url: 'https://hk-1.relay.kettu.sh' }),
+      region('hk-1', { url: at('hk-1') }),
       region('probe-1', { state: 'probe' }),
       region('gone'),
       ...['a', 'b', 'c', 'd', 'e', 'f'].map((id) => region(id)),
@@ -137,9 +153,81 @@ describe('the regions a host signs in to', () => {
       main: MAIN,
       own,
       preferred,
-      draining: new Set(['https://gone.relay.kettu.sh']),
+      draining: new Set([at('gone')]),
     })
-    expect(picked.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1', 'tyo-1', 'a', 'b', 'c', 'd'])
+    expect(picked.map((r) => r.id)).toEqual(['main', 'sh-1', 'hk-1', 'tyo-1', 'a', 'b', 'c', 'd'])
+  })
+
+  it('picks 2 low-penalty domestic regions plus 1 cross-country backup and spreads by hostId', () => {
+    expect(OVERSEAS_BACKUP_REGIONS).toBe(1)
+    expect(hostRegionSpreadMs('', 'sh-1')).toBe(0)
+    const spreadA = hostRegionSpreadMs('host-alpha', 'sh-1')
+    expect(spreadA).toBeGreaterThanOrEqual(0)
+    expect(spreadA).toBeLessThanOrEqual(15)
+    expect(hostRegionSpreadMs('host-alpha', 'sh-1')).toBe(spreadA)
+
+    const own: RegionList = {
+      serial: 1,
+      issuedAt: 1000,
+      place: { country: 'CN', asn: 4134 },
+      regions: [
+        region('main', { url: MAIN }),
+        region('sh-hot', { country: 'CN', penaltyMs: 400 }),
+        region('gz-1', { country: 'CN', penaltyMs: 0 }),
+        region('bj-1', { country: 'CN', penaltyMs: 0 }),
+        region('hk-busy', { country: 'HK', penaltyMs: 150 }),
+        region('jp-1', { country: 'JP', penaltyMs: 0 }),
+        region('sg-1', { country: 'SG', penaltyMs: 0 }),
+      ],
+      stun: [],
+    }
+    const rtts: Record<string, number> = {
+      'sh-hot': 15,
+      'gz-1': 30,
+      'bj-1': 40,
+      'hk-busy': 45,
+      'jp-1': 70,
+      'sg-1': 90,
+    }
+    const picked = hostRegions({
+      main: MAIN,
+      own,
+      preferred: [region('us-1', { country: 'US' })],
+      hostRtt: (r) => rtts[r.id] ?? null,
+    })
+    // Skips overloaded sh-hot (penaltyMs=400), picks 2 domestic (gz-1, bj-1), prefers zero-penalty
+    // cross-country backup jp-1 ahead of hk-busy (penaltyMs=150), then appends preferred us-1.
+    expect(picked.map((r) => r.id)).toEqual(['main', 'gz-1', 'bj-1', 'jp-1', 'us-1'])
+
+    // Distinct hostIds spread across equal-RTT domestic peers deterministically.
+    const equalOwn: RegionList = {
+      serial: 1,
+      issuedAt: 1000,
+      place: { country: 'CN', asn: 4134 },
+      regions: [
+        region('main', { url: MAIN }),
+        region('cn-1', { country: 'CN' }),
+        region('cn-2', { country: 'CN' }),
+        region('cn-3', { country: 'CN' }),
+        region('cn-4', { country: 'CN' }),
+        region('jp-1', { country: 'JP' }),
+      ],
+      stun: [],
+    }
+    const firstPicks = new Set<string>()
+    for (let i = 0; i < 30; i++) {
+      const plan = hostRegions({
+        main: MAIN,
+        own: equalOwn,
+        preferred: [],
+        hostRtt: () => 25,
+        hostId: `host-${i}`,
+      })
+      firstPicks.add(plan[1]!.id)
+      expect(plan.map((r) => r.id)).toContain('jp-1')
+      expect(plan).toHaveLength(4)
+    }
+    expect(firstPicks.size).toBeGreaterThan(1)
   })
 
   it('passes over a draining region of its own list for the next one', async () => {
@@ -148,7 +236,7 @@ describe('the regions a host signs in to', () => {
       main: MAIN,
       own,
       preferred: [],
-      draining: new Set(['https://hk-1.relay.kettu.sh']),
+      draining: new Set([at('hk-1')]),
     })
     expect(picked.map((r) => r.id)).toEqual(['main', 'sh-1'])
   })
@@ -268,7 +356,7 @@ describe('RegionSource fallback fetching', () => {
       { url: `${HK}/v1/regions`, etag: null, pin: undefined },
       { url: `${SH}/v1/regions`, etag: null, pin: PIN },
     ])
-    expect(source.list).toEqual(v.list)
+    expect(source.list).toEqual(EXPECTED_LIST)
     expect(changed).toBe(1)
   })
 })
@@ -336,12 +424,130 @@ describe('the channel messages for regions', () => {
     expect(ranked[2]!.pin).toBe(v.list.regions[1]!.pin)
   })
 
-  it('prefers the two fastest active regions, leaving out pinned ones in a browser', async () => {
+  it('prefers the two best active regions by effectiveRtt + penaltyMs and excludes repeated-failure cooldown', async () => {
     const own = await list()
     const rtts: Record<string, number> = { 'tyo-2': 1, 'sh-1': 5, 'hk-1': 20, main: 30 }
     const rtt = (r: ListedRegion): number | null => rtts[r.id] ?? null
     expect(fastestRegions(own, rtt, { pinned: true })).toEqual(['sh-1', 'hk-1'])
     expect(fastestRegions(own, rtt, { pinned: false })).toEqual(['hk-1', 'main'])
+
+    // Server penaltyMs pushes a low-RTT overloaded region below a clean slightly slower one.
+    const withPenalty: RegionList = {
+      ...own,
+      regions: own.regions.map((r) => (r.id === 'sh-1' ? { ...r, penaltyMs: 150 } : r)),
+    }
+    expect(fastestRegions(withPenalty, rtt, { pinned: true })).toEqual(['hk-1', 'main'])
+
+    // Regions in repeated-failure cooldown are excluded unless all measured active regions are cooling down.
+    expect(
+      fastestRegions(own, rtt, {
+        pinned: true,
+        isCoolingDown: (r) => r.id === 'sh-1',
+      }),
+    ).toEqual(['hk-1', 'main'])
+    expect(
+      fastestRegions(own, rtt, {
+        pinned: true,
+        isCoolingDown: () => true,
+      }),
+    ).toEqual(['sh-1', 'hk-1'])
+  })
+
+  it('parses optional penaltyMs (0..60_000), defaults omitted to 0, and rejects invalid values', () => {
+    const parsed = parseRegionPayload(
+      {
+        v: 1,
+        serial: 1,
+        issuedAt: 1000,
+        place: { country: 'CN', asn: 4134 },
+        regions: [
+          {
+            id: 'ok-default',
+            name: 'Default',
+            url: at('default'),
+            state: 'active',
+          },
+          {
+            id: 'ok-zero',
+            name: 'Zero',
+            url: at('zero'),
+            state: 'active',
+            penaltyMs: 0,
+          },
+          {
+            id: 'ok-loaded',
+            name: 'Loaded',
+            url: at('loaded'),
+            state: 'active',
+            penaltyMs: 150,
+          },
+          {
+            id: 'ok-max',
+            name: 'Max',
+            url: at('max'),
+            state: 'active',
+            penaltyMs: 60_000,
+          },
+          {
+            id: 'bad-neg',
+            name: 'Neg',
+            url: at('neg'),
+            state: 'active',
+            penaltyMs: -1,
+          },
+          {
+            id: 'bad-over',
+            name: 'Over',
+            url: at('over'),
+            state: 'active',
+            penaltyMs: 60_001,
+          },
+          {
+            id: 'bad-float',
+            name: 'Float',
+            url: at('float'),
+            state: 'active',
+            penaltyMs: 12.5,
+          },
+          {
+            id: 'bad-str',
+            name: 'Str',
+            url: at('str'),
+            state: 'active',
+            penaltyMs: '150',
+          },
+        ],
+        stun: [],
+      },
+      MAIN,
+    )
+    expect(parsed?.regions.map((r) => [r.id, r.penaltyMs])).toEqual([
+      ['ok-default', 0],
+      ['ok-zero', 0],
+      ['ok-loaded', 150],
+      ['ok-max', 60_000],
+    ])
+  })
+
+  it('ranks regions by composite stability score (effectiveRtt + penaltyMs + failurePenalty)', () => {
+    const legs = [
+      { id: 'hot', url: at('hot'), hostRtt: 15, penaltyMs: 150 },
+      { id: 'overseas', url: at('os'), hostRtt: 70, penaltyMs: 0 },
+      { id: 'failing', url: at('fail'), hostRtt: 10, penaltyMs: 0 },
+    ]
+    const device: Record<string, number> = {
+      [at('hot')]: 20, // total 35 => 12.25 + 150 = 162.25
+      [at('os')]: 70, // total 140 => 49.0
+      [at('fail')]: 10, // total 20 => 7.0 + 120 = 127.0
+    }
+    const ranked = rankRegions(legs, (r) => device[r.url] ?? null, {
+      failures: (r) => (r.id === 'failing' ? 1 : 0),
+    })
+    expect(ranked.map((r) => [r.id, r.rtt, r.penaltyMs])).toEqual([
+      ['overseas', 140, 0],
+      ['failing', 20, 0],
+      ['hot', 35, 150],
+    ])
   })
 })
 
@@ -693,6 +899,69 @@ describe('DeviceRegions relay preference', () => {
     expect(browser.prefer()?.regions).toEqual(['hk-1', 'main'])
   })
 
+  it('deprioritizes cooling-down regions in ranked() and excludes repeatedly failing nodes from prefer()', async () => {
+    let clock = 10_000
+    const source = new RegionSource({
+      main: MAIN,
+      keys: KEYS,
+      saved: { signed: v.signed, etag: null, serial: v.list.serial },
+      fetchList: async () => ({ status: 304, etag: null, body: null }),
+      changed: () => {},
+      log: () => {},
+      now: () => clock,
+    })
+    await source.load()
+    const rtts: Record<string, number> = { [MAIN]: 100, [HK]: 10, [SH]: 40 }
+    const times = new RegionTimes({
+      ping: async (region) => {
+        clock += rtts[region.url] ?? 100
+      },
+      concurrency: 1,
+      changed: () => {},
+      now: () => clock,
+    })
+    const pathTimes = new PathTimes(() => clock)
+    const devices = new DeviceRegions({
+      source,
+      times,
+      pinned: true,
+      pathTimes,
+      now: () => clock,
+    })
+    await times.measure(devices.ownRegions(), true)
+    await devices.received('host-1', {
+      type: 'relay.regions',
+      list: v.signed,
+      regions: [
+        { id: 'main', rtt: 100 },
+        { id: 'hk-1', rtt: 10 },
+        { id: 'sh-1', rtt: 40 },
+      ],
+    })
+
+    expect(devices.ranked('host-1')?.map((r) => r.id)).toEqual(['hk-1', 'sh-1', 'main'])
+    expect(devices.prefer()?.regions).toEqual(['hk-1', 'sh-1'])
+
+    // Single failure on hk-1 puts it behind healthy nodes during 90s drop cooldown,
+    // while prefer() only excludes regions in repeated-failure cooldown.
+    devices.recordFailure(HK)
+    expect(devices.ranked('host-1')?.map((r) => r.id)).toEqual(['sh-1', 'main', 'hk-1'])
+    expect(devices.prefer()?.regions).toEqual(['hk-1', 'sh-1'])
+
+    // Draining sh-1 stays behind cooling-down hk-1 (tier 2 > tier 1 > tier 0).
+    devices.drain(SH)
+    expect(devices.ranked('host-1')?.map((r) => r.id)).toEqual(['main', 'hk-1', 'sh-1'])
+
+    // Second failure on hk-1 within 10m enters 15m repeated-failure cooldown and drops hk-1 from prefer().
+    clock += RECENT_DROP_COOLDOWN_MS + 1_000
+    devices.recordFailure(HK)
+    expect(devices.prefer()?.regions).toEqual(['sh-1', 'main'])
+
+    // After 15m repeated-failure cooldown expires, hk-1 recovers in prefer().
+    clock += REPEATED_FAILURE_COOLDOWN_MS
+    expect(devices.prefer()?.regions).toEqual(['hk-1', 'sh-1'])
+  })
+
   it('resolves verified official bare-IP regions from host-forwarded relay.regions and prefers newer serials', async () => {
     const GZ = 'https://203.0.113.8:7443'
     const PIN = v.list.regions[1]!.pin!
@@ -831,6 +1100,7 @@ describe('bulk-tagged relay region parsing and selection', () => {
     url: underMain(id),
     pin: null,
     state: 'active',
+    penaltyMs: 0,
     ...extra,
   })
 
@@ -885,6 +1155,7 @@ describe('bulk-tagged relay region parsing and selection', () => {
         pin: null,
         state: 'active',
         bulk: true,
+        penaltyMs: 0,
       },
       {
         id: 'std-1',
@@ -893,6 +1164,7 @@ describe('bulk-tagged relay region parsing and selection', () => {
         url: underMain('std-1'),
         pin: null,
         state: 'active',
+        penaltyMs: 0,
       },
       {
         id: 'std-2',
@@ -901,6 +1173,7 @@ describe('bulk-tagged relay region parsing and selection', () => {
         url: underMain('std-2'),
         pin: null,
         state: 'active',
+        penaltyMs: 0,
       },
     ])
     expect('bulk' in parsed!.regions[1]!).toBe(false)

@@ -103,6 +103,7 @@ import {
   syncReferences,
 } from '@renderer/stores/git'
 import { needsRepositorySummaries } from '@renderer/stores/project-repos'
+import { notifyProjectConfigConsentsChanged } from '@renderer/stores/project-config-events'
 import { loadGitHubStar, receiveGitHubStar } from '@renderer/stores/github-star'
 import {
   marketConnectionChanged,
@@ -127,6 +128,7 @@ import { sessionFolder } from '@renderer/lib/session-folder'
 import { botsHostClosed, botsHostOpened, followBotHosts, useBotsStore } from '@renderer/stores/bots'
 import { routinesHostClosed, routinesHostOpened, useRoutinesStore } from '@renderer/stores/routines'
 import { useIdleReleaseStore } from '@renderer/stores/idle-release'
+import { useProtocolBridgeStore } from '@renderer/stores/protocol-bridge'
 import {
   autoFixHostClosed,
   loadAutoFixSnapshot,
@@ -156,7 +158,13 @@ import {
   fleetHostOpened,
   initFleetUpdates,
 } from '@renderer/stores/fleet-updates'
-import { initHosts, loadHosts, otherHosts, useHostsStore } from '@renderer/stores/hosts'
+import {
+  initHosts,
+  loadHosts,
+  otherHosts,
+  resolveHostLabel,
+  useHostsStore,
+} from '@renderer/stores/hosts'
 import { receiveProvidersChanged } from '@renderer/stores/providers'
 import { initRemote } from '@renderer/stores/remote'
 import { initRemoteDataServices } from '@renderer/stores/remote-data-services'
@@ -289,6 +297,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'projects.changed':
       useProjectsStore.getState().setAll(event.projects, hostId)
       if (event.noProject) useProjectsStore.getState().setNoProject(hostId, event.noProject)
+      if (event.projectGroups !== undefined) {
+        useProjectsStore.getState().setProjectGroups(hostId, event.projectGroups)
+      }
       return
     case 'projects.deepScanProgress':
       receiveProjectDeepScanProgress(event.progress)
@@ -361,6 +372,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
     case 'bot.request':
       useBotsStore.getState().receiveRequest(event.request, hostId)
       return
+    case 'bot.requestsRemoved':
+      useBotsStore.getState().receiveRequestsRemoved(event.botId, event.requestIds, hostId)
+      return
     case 'bot.memoryProposals':
       useBotsStore.getState().receiveMemoryProposals(event.botId, event.proposals, hostId)
       return
@@ -402,6 +416,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       return
     case 'webReader.changed':
       if (hostId === null) receiveWebReader(event.status)
+      return
+    case 'protocolBridge.changed':
+      useProtocolBridgeStore.getState().receive(hostId, event.status)
       return
     case 'host.load':
       receiveLoad(hostId, event.load)
@@ -477,6 +494,9 @@ export function onHostEvent(event: HostEvent, hostId: string | null = null): voi
       break
     case 'providers.changed':
       receiveProvidersChanged(null)
+      break
+    case 'projectConfig.consentsChanged':
+      notifyProjectConfigConsentsChanged(null, event)
       break
   }
 }
@@ -871,21 +891,27 @@ export function bootstrap(): Promise<unknown> {
       if (waitingSessions.size > 0 && state.status !== previous.status) {
         closeUnlistedPanes(waitingSessions)
       }
-      if (state.status !== null && previous.status !== null) {
-        const selfNameChanged = state.status.self.name !== previous.status.self.name
+      if (state.status !== null) {
+        const selfNameChanged =
+          previous.status === null || state.status.self.name !== previous.status.self.name
         const remoteNamesChanged =
+          previous.status !== null &&
           remoteHostNamesKey(state.status.hosts) !== remoteHostNamesKey(previous.status.hosts)
-        if (selfNameChanged || remoteNamesChanged) {
+        const initialHostsLoaded = previous.status === null && (state.status.hosts?.length ?? 0) > 0
+        if (selfNameChanged || remoteNamesChanged || initialHostsLoaded) {
           const bots = useBotsStore.getState()
-          if (bots.targets.length > 0 && bots.targetsHome === null) {
+          if (bots.targets.length > 0) {
+            const home = bots.targetsHome
             const names = new Map<string | null, string>()
-            const selfName = state.status.self.name.trim()
-            if (selfName) names.set(null, selfName)
-            for (const known of state.status.hosts ?? []) {
-              names.set(known.id, hostDisplayName(known))
+            for (const target of bots.targets) {
+              const resolved = resolveHostLabel(target.hostId, target.name, {
+                homeHostId: home,
+                state,
+              })
+              if (resolved) names.set(target.hostId, resolved)
             }
-            bots.syncTargetNames(null, names)
-            if (remoteNamesChanged) void bots.refreshTargets(null)
+            bots.syncTargetNames(home, names)
+            if (remoteNamesChanged && home === null) void bots.refreshTargets(null)
           }
         }
       }

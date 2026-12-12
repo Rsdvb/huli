@@ -2,9 +2,17 @@
 // avatars, cross-computer targets, plugin-provided external channels, Routines,
 // 6-step dispatch ledger, confirmation cards and starter templates.
 
-import { isAgentId, type AgentId } from './agents'
+import { harnessOf, isAgentId, isFullAccessMode, type AgentId } from './agents'
 import type { BotDelivery } from './bot-delivery'
-import type { WorkflowPermissionMode } from './permission-modes'
+import type { MediaFile, MediaGrant } from './media'
+import {
+  botModeAllowedByCeiling,
+  isRankedHarness,
+  modeOptionIdFor,
+  normalizeModeAlias,
+  resolveWorkflowStepPermission,
+  type WorkflowPermissionMode,
+} from './permission-modes'
 import type { Platform } from './platform'
 import {
   isBotChannelReplyLength,
@@ -18,12 +26,14 @@ import {
 } from './plugin-bot-channels'
 import type { PluginSetting, PluginTexts } from './plugins'
 import {
+  askingModeForScope,
   isPermissionScope,
   isTimeLimit,
   type PermissionScope,
   type TimeLimitMinutes,
 } from './routines'
 import type {
+  ConfigOption,
   FormValues,
   FromSession,
   QuestionAnswer,
@@ -1072,6 +1082,156 @@ export function botChatLevel(
   return LEVEL_RANK[level] <= LEVEL_RANK[ceiling] ? level : ceiling
 }
 
+/** Harnesses whose every tool call Kettu answers inside a Bot's level; others ask the user. */
+export const BOT_GATED_HARNESSES: ReadonlySet<string> = new Set(['claude-code', 'codex', 'pi'])
+
+/**
+ * 判断该 Bot 对话是否默认继承目标智能体的全局默认权限模式（`settings.startModes[agentId]`）：
+ * 仅当为个人对话（非外部渠道、非外部群聊），且对话自身与 Bot 均未显式固定权限级别时才继承。
+ */
+export function shouldBotChatInheritAgentStartMode(
+  bot: Pick<Bot, 'chatLevel'>,
+  chat: Pick<BotChat, 'kind' | 'level' | 'channel'> | null | undefined,
+): boolean {
+  if (chat?.kind === 'channel' || isBotOutsideChat(chat)) return false
+  return chat?.level === undefined && bot.chatLevel === undefined
+}
+
+function botWorkflowPermissionOfLevel(level: BotGrantLevel): WorkflowPermissionMode {
+  if (level === 'full') return 'full-access'
+  if (level === 'commands') return 'auto'
+  if (level === 'write') return 'accept-edits'
+  return 'ask'
+}
+
+function botScopeLevelOfGrant(level: BotGrantLevel): PermissionScope['level'] {
+  if (level === 'read') return 'read'
+  if (level === 'write') return 'edit'
+  return 'commands'
+}
+
+/**
+ * 解析未启动 Bot 对话输入框中应展示的原生权限模式值，使其与后端 `createBotMainSession` 的实际启动模式完全一致，
+ * 避免首条消息发出后权限胶囊发生跳变：
+ * 1. 用户在空输入框手动选择的 `explicitMode`（受外部群聊上限约束）优先级最高；
+ * 2. 个人对话且未显式固定 `chat.level` / `bot.chatLevel` 时，继承「设置 › 智能体」中的 `agentStartMode`
+ *    （若为分级 Harness 的满权限模式但当前宿主禁用了完全访问选项，则与后端一致安全收口为最高非满权限模式）；
+ * 3. 其余场景按 `botChatLevel(bot, chat)` 与后端 `configureBotLevel` / `botChatLevelPlan` 对齐映射；
+ * 4. 均未命中时回退至 `fallbackValue`。
+ */
+export function resolveBotEmptyPermissionMode(params: {
+  agentId: AgentId
+  bot: Pick<Bot, 'chatLevel' | 'channels'>
+  chat: Pick<BotChat, 'kind' | 'level' | 'channel'> | null | undefined
+  choices: readonly { value: string }[]
+  explicitMode?: string | null
+  agentStartMode?: string | null
+  fallbackValue: string
+}): string {
+  const { agentId, bot, chat, choices, explicitMode, agentStartMode, fallbackValue } = params
+  const harness = harnessOf(agentId)
+  const ranked = isRankedHarness(harness)
+  const outside = isBotOutsideChat(chat)
+  const ceiling = botChatCeiling(bot, chat)
+  const hasChoice = (value: string): boolean => choices.some((choice) => choice.value === value)
+  const findChoice = (pred: (value: string) => boolean): string | null =>
+    choices.find((choice) => pred(choice.value))?.value ?? null
+
+  const syntheticModeConfig: ConfigOption[] = [
+    {
+      id: modeOptionIdFor(agentId) ?? 'mode',
+      name: 'Mode',
+      category: 'mode',
+      type: 'select',
+      value: fallbackValue,
+      choices: choices.map((choice) => ({ value: choice.value, name: choice.value })),
+    },
+  ]
+  const offersFullAccess = choices.some((choice) => isFullAccessMode(choice.value))
+
+  // 1. 用户在空输入框手动选择的原生权限模式（外部群聊仍受入口上限约束）。
+  const trimmedExplicit = typeof explicitMode === 'string' ? explicitMode.trim() : ''
+  if (trimmedExplicit.length > 0) {
+    const normalizedExplicit = ranked
+      ? normalizeModeAlias(harness, trimmedExplicit)
+      : trimmedExplicit
+    if (
+      hasChoice(normalizedExplicit) &&
+      (!outside || botModeAllowedByCeiling(agentId, normalizedExplicit, ceiling))
+    ) {
+      return normalizedExplicit
+    }
+  }
+
+  // 2. 个人对话未固定 Bot/对话级别时，继承目标智能体的全局默认权限模式。
+  if (shouldBotChatInheritAgentStartMode(bot, chat)) {
+    const trimmedStart = typeof agentStartMode === 'string' ? agentStartMode.trim() : ''
+    if (trimmedStart.length > 0) {
+      const normalizedStart = ranked ? normalizeModeAlias(harness, trimmedStart) : trimmedStart
+      if (hasChoice(normalizedStart)) {
+        return normalizedStart
+      }
+      if (ranked && isFullAccessMode(normalizedStart) && !offersFullAccess) {
+        const clamped = resolveWorkflowStepPermission({
+          policy: { source: 'explicit', level: 'full-access' },
+          targetAgentId: agentId,
+          targetConfig: syntheticModeConfig,
+          allowFullAccess: false,
+        }).mode?.value
+        if (clamped && hasChoice(clamped)) return clamped
+      }
+    }
+  }
+
+  // 3. 回退到 Bot 对话级别，与后端 configureBotLevel / botChatLevelPlan 完全对齐。
+  const level = botChatLevel(bot, chat)
+  if (level === 'full') {
+    const full = findChoice((value) => isFullAccessMode(value))
+    if (full) return full
+    if (ranked) {
+      const clamped = resolveWorkflowStepPermission({
+        policy: { source: 'explicit', level: 'full-access' },
+        targetAgentId: agentId,
+        targetConfig: syntheticModeConfig,
+        allowFullAccess: false,
+      }).mode?.value
+      if (clamped && hasChoice(clamped)) return clamped
+    }
+  } else if (BOT_GATED_HARNESSES.has(harness)) {
+    const asking = askingModeForScope(agentId, botScopeLevelOfGrant(level))
+    if (asking && hasChoice(asking)) return asking
+  } else if (ranked) {
+    const mapped = resolveWorkflowStepPermission({
+      policy: { source: 'explicit', level: botWorkflowPermissionOfLevel(level) },
+      targetAgentId: agentId,
+      targetConfig: syntheticModeConfig,
+      allowFullAccess: offersFullAccess,
+    }).mode?.value
+    if (mapped && hasChoice(mapped)) return mapped
+  } else {
+    const asking = askingModeForScope(agentId, botScopeLevelOfGrant(level))
+    if (asking && hasChoice(asking)) return asking
+    const fallbackMapped =
+      level === 'commands'
+        ? findChoice(
+            (v) => v === 'auto' || v === 'agent' || v === 'workspace-write' || v === 'build',
+          )
+        : level === 'write'
+          ? findChoice(
+              (v) =>
+                v === 'accept-edits' ||
+                v === 'acceptEdits' ||
+                v === 'workspace-write' ||
+                v === 'edit' ||
+                v === 'build',
+            )
+          : findChoice((v) => v === 'default' || v === 'read-only' || v === 'ask' || v === 'plan')
+    if (fallbackMapped) return fallbackMapped
+  }
+
+  return fallbackValue
+}
+
 /**
  * The open chat a channel conversation holds. A Bot has one connection per channel, so the channel
  * and the platform's chat id name it, across a bot reconnected under a new connection.
@@ -1226,7 +1386,7 @@ export interface Bot {
    * Bot 的全部对话列表，当前默认对话排在首位。
    */
   chats?: BotChat[]
-  /** The level new chats start at; absent means `DEFAULT_BOT_CHAT_LEVEL`. */
+  /** The level new chats start at; absent lets personal chats follow each agent's global default permission mode (or `DEFAULT_BOT_CHAT_LEVEL` when unset). */
   chatLevel?: BotGrantLevel
   /** Which notifications it shows; absent means all of them. */
   notify?: BotNotify
@@ -1329,6 +1489,8 @@ export interface BotGrantAsk {
   entryId: string
   /** The project asked for; null for a whole computer. */
   projectName: string | null
+  /** The computer asked for (null for the Bot's home host); absent for SSH asks or older hosts. */
+  hostId?: string | null
   hostName: string
   level: BotGrantLevel
   /** When the card stops waiting. */
@@ -1403,8 +1565,8 @@ export interface BotChanges {
   /** 写入 ROLE.md 时的预期基准内容 SHA-256 哈希；与磁盘现状不一致时拒绝覆盖。 */
   expectedRoleHash?: string
   paused?: boolean
-  /** The level new chats start at; chats already open keep theirs. */
-  chatLevel?: BotGrantLevel
+  /** The level new chats start at; chats already open keep theirs. Null clears any Bot-specific pin so personal chats follow each agent's global default permission mode. */
+  chatLevel?: BotGrantLevel | null
   /** The switches given replace the kept ones. */
   notify?: Partial<BotNotify>
   /** The collaboration switches given replace the kept ones. */
@@ -1625,11 +1787,67 @@ export interface BotRequest {
   delivery?: BotDelivery
 }
 
+/**
+ * Whether a Bot work request has ended and may be permanently deleted along with its work
+ * session(s). Queued, running, waiting, approval-pending, or actively delivering requests stay
+ * protected.
+ */
+export function canDeleteBotRequest(request: Pick<BotRequest, 'status' | 'delivery'>): boolean {
+  if (!BOT_TERMINAL_STATUSES.has(request.status)) return false
+  if (request.delivery?.steps?.some((step) => step.state === 'running')) return false
+  return true
+}
+
+/**
+ * Whether a user may manually delete an archived session from Settings > Archived sessions.
+ * Non-Bot-work sessions follow regular deletion rules; Bot work sessions require both archived
+ * state and finished execution (no active turn, pending sub-work, pending permissions, or active
+ * Bot request).
+ */
+export function canUserDeleteBotWorkSession(
+  session: {
+    origin?: string
+    bot?: { role?: string } | null
+    status?: string
+    archivedAt?: number | null
+    workPending?: boolean
+    permissionCount?: number
+  },
+  linkedRequest?: Pick<BotRequest, 'status' | 'delivery'> | null,
+): boolean {
+  if (!isBotWorkSession(session)) return true
+  if (!session.archivedAt) return false
+  if (
+    isWorkingSessionStatus(session.status) ||
+    session.workPending === true ||
+    (session.permissionCount ?? 0) > 0
+  ) {
+    return false
+  }
+  if (linkedRequest && !canDeleteBotRequest(linkedRequest)) return false
+  return true
+}
+
 /** Whether a session is a Bot-owned work session (read-only to the user). */
 export function isBotWorkSession(
   session: { origin?: string; bot?: { role?: string } | null } | null | undefined,
 ): boolean {
   return Boolean(session && (session.origin === 'bot_work' || session.bot?.role === 'work'))
+}
+
+/**
+ * Whether a linked Bot work request is still actively executing or awaiting approval, so its
+ * work session must stay protected from user-initiated archiving.
+ */
+export function isActiveBotRequest(
+  request: Pick<BotRequest, 'status' | 'archivedAt'> | null | undefined,
+): boolean {
+  if (!request || request.archivedAt !== null) return false
+  return (
+    request.status === 'received' ||
+    request.status === 'running' ||
+    request.status === 'waiting_user'
+  )
 }
 
 /** 判断一条 Bot 工作请求是否正处于等待用户审批状态（含审批超时释放槽位但卡片仍开启的情形）。 */
@@ -1965,13 +2183,76 @@ export interface BotMemoryProposal {
   createdAt: number
 }
 
-/** `bots.workspaceRead`: a text file's preview. */
+/** One segment in a Bot space subfolder breadcrumb trail. */
+export interface BotSpaceBreadcrumb {
+  segment: string
+  /** Workspace-relative POSIX path up to and including this segment. */
+  path: string
+  /** Matches the top-level space section when this is the first segment, or null. */
+  part: BotSpacePart | null
+}
+
+const SPACE_PART_BY_FOLDER: Readonly<Record<string, BotSpacePart>> = {
+  [BOT_SPACE_FOLDERS.notes]: 'notes',
+  [BOT_SPACE_FOLDERS.inbox]: 'inbox',
+  [BOT_SPACE_FOLDERS.temp]: 'temp',
+}
+
+/** Splits a workspace-relative folder path into clean POSIX segments. */
+export function normalizeBotSpaceFolderPath(folderPath: string | null | undefined): string | null {
+  if (!folderPath) return null
+  const segments = folderPath
+    .replace(/\\/g, '/')
+    .split('/')
+    .filter((segment) => segment !== '' && segment !== '.' && segment !== '..')
+  return segments.length > 0 ? segments.join('/') : null
+}
+
+/**
+ * Parent folder when stepping back from a Bot space subfolder; null returns to the grouped root.
+ * Stepping back from a direct child of notes/inbox/tmp returns to the grouped root where it sits.
+ */
+export function botSpaceFolderParent(folderPath: string | null | undefined): string | null {
+  const normalized = normalizeBotSpaceFolderPath(folderPath)
+  if (!normalized) return null
+  const segments = normalized.split('/')
+  if (segments.length <= 1) return null
+  if (segments.length === 2 && SPACE_PART_BY_FOLDER[segments[0]!] !== undefined) return null
+  return segments.slice(0, -1).join('/')
+}
+
+/** Breadcrumb segments for a Bot space subfolder path. */
+export function botSpaceBreadcrumbs(folderPath: string | null | undefined): BotSpaceBreadcrumb[] {
+  const normalized = normalizeBotSpaceFolderPath(folderPath)
+  if (!normalized) return []
+  const segments = normalized.split('/')
+  return segments.map((segment, index) => ({
+    segment,
+    path: segments.slice(0, index + 1).join('/'),
+    part: index === 0 ? (SPACE_PART_BY_FOLDER[segment] ?? null) : null,
+  }))
+}
+
+/** `bots.workspaceRead`: a file's preview, text or media grant. */
 export interface BotWorkspaceFileContent {
   path: string
   content: string
   truncated: boolean
   size: number
   binary: boolean
+  /** The workspace's real absolute path on the Bot's home computer. */
+  workspacePath?: string
+  /** Media or document preview grant when the file is an image, audio, video, or document. */
+  media?: MediaGrant
+}
+
+/**
+ * `bots.workspaceRead` as a paired device receives it from `agent-host`: media is described rather
+ * than granted on main's media scheme; main (`HostSessions`) or the web client upgrades `mediaFile`
+ * into a `media` grant streamed through `media.read`.
+ */
+export interface DeviceBotWorkspaceFileContent extends Omit<BotWorkspaceFileContent, 'media'> {
+  mediaFile?: Omit<MediaFile, 'path'>
 }
 
 /** The most a workspace text preview reads (512 KB). */
@@ -2140,6 +2421,7 @@ export function parseBotAccountContext(
 export type BotRemoteEvent =
   | { kind: 'host_online'; hostId: string; hostName: string }
   | { kind: 'host_offline'; hostId: string }
+  | { kind: 'host_renamed'; hostId: string; hostName: string }
   | {
       kind: 'session_update'
       hostId: string
@@ -2161,6 +2443,7 @@ export type BotRemoteEvent =
       /** When the work session last reported its change ready to deliver. */
       deliveryAt?: number | null
     }
+  | { kind: 'session_removed'; hostId: string; sessionId: string }
 
 /** What a session looks like to the Bot that started it, read again after its computer came back. */
 export interface BotWorkSessionState {

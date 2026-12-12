@@ -631,8 +631,31 @@ span[data-slot='spinner'] {
   & .animate-breathe,
   & .shimmer,
   & .kettu-update-sheen,
-  & [data-caret] {
+  & [data-caret],
+  & [data-sd-animate],
+  & [data-sd-animate-marker]::marker,
+  & .ui-tcc__spinner,
+  & .ui-ansc__mark-big,
+  & .ui-ansc__mark-small,
+  & .ui-ansc__caret,
+  & .ui-thinkc__mark i,
+  & .ui-thinkc__dot,
+  & .ui-stc__pulse::after,
+  & .ui-stc__step-icon[data-status='active'] svg,
+  & .ui-cwc__spinner,
+  & .ui-cwc__cell[data-busy],
+  & .ui-cwc__cell[data-busy]::after {
     animation: none !important;
+  }
+  /* 应用降动效模式下彻底隐藏所有扫光叠加层，避免空转或残留高亮带。 */
+  & .ui-tcc__glint,
+  & .ui-ansc__glint,
+  & .ui-thinkc__glint,
+  & .ui-stc__glint,
+  & .ui-cwc__glint,
+  & .ui-shm::after,
+  & .ui-shm-text__glint {
+    display: none !important;
   }
   & .kettu-update-sheen {
     opacity: 0.4;
@@ -707,9 +730,13 @@ span[data-slot='spinner'] {
   & .ui-thinkc__dot,
   & .ui-stc__glint,
   & .ui-stc__glint::after,
+  & .ui-stc__pulse::after,
   & .ui-stc__step-icon[data-status='active'] svg,
   & .ui-cwc__glint,
   & .ui-cwc__glint::after,
+  & .ui-cwc__spinner,
+  & .ui-cwc__cell[data-busy],
+  & .ui-cwc__cell[data-busy]::after,
   & .ui-shm::after,
   & .ui-shm-text__glint,
   & .ui-shm-text__glint::after,
@@ -992,6 +1019,15 @@ span[data-slot='spinner'] {
     @apply thread-link;
   }
 
+  /* Subtle visual gap around icon-prefixed inline links directly adjacent to CJK or ASCII
+     alphanumeric text (marked post-sanitize in rehype.ts without mutating text nodes). */
+  & [data-icon-gap-start] {
+    margin-inline-start: 0.25em;
+  }
+  & [data-icon-gap-end] {
+    margin-inline-end: 0.15em;
+  }
+
   & [data-streamdown='inline-code'] {
     border-radius: var(--radius-sm);
     background: var(--bg-code-inline);
@@ -1040,7 +1076,7 @@ span[data-slot='spinner'] {
 
   /* A GitHub alert is a quote whose bar and title take the alert's color (alert.tsx). */
   & [data-alert] {
-    --alert-color: var(--primary-foreground);
+    --alert-color: var(--info);
     margin-block: 0.9333em;
     box-shadow: inset 2px 0 0 var(--alert-color);
     padding: 2px 0 2px 14px;

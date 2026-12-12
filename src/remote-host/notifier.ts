@@ -714,7 +714,9 @@ export class Notifier {
     const { sessionId } = attention
     if (sessionId !== undefined) {
       if (choices.muted.includes(sessionId)) return
-      if (attention.devices.includes(device.id)) return
+      // Agent-host `front.devices` stays populated while a backgrounded mobile session
+      // waits to resume, so only suppress on it when the device is actually foregrounded.
+      if (attention.devices.includes(device.id) && this.options.foreground?.(device.id)) return
       if (this.options.showing(device.id, sessionId)) return
       if (this.quietTurn(device.id, sessionId, attention.kind)) return
     }

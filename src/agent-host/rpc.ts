@@ -11,6 +11,11 @@ import {
   type HostResult,
   type SessionViewer,
 } from '@shared/agent-host'
+import {
+  downgradeEntriesDiffs,
+  downgradeEntryDiffs,
+  downgradePatchBatchDiffs,
+} from '@shared/diff-hunks'
 import { hostRequestLimit } from '@shared/host-request-limits'
 import { PatchPacer } from '@shared/patch-pacer'
 import type { PortChannel } from '@shared/port-channel'
@@ -20,6 +25,7 @@ import { isReadMethod, logDeviceAnswer, logRequest } from '@shared/log/requests'
 import { forbiddenToDevices } from '@shared/remote/allow-list'
 import type { PortDevice } from '@shared/remote/device'
 import { findPlaces, isBinary } from '@shared/remote/places'
+import type { DigestedThreadEntry, ThreadEntry } from '@shared/thread'
 import { HostError, isHostError } from './errors'
 import { t } from './i18n'
 
@@ -107,6 +113,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'sessions.answerMemory',
   'sessions.answerProjectMcp',
   'sessions.answerProjectHooks',
+  'sessions.allowProjectConfig',
   'control.answerAsk',
   'browser.answerOrigin',
   'browser.tabs',
@@ -209,6 +216,59 @@ function withoutImageRefs<T>(value: T): T {
     if (next !== item) (out ??= { ...record })[key] = next
   }
   return (out ?? value) as T
+}
+
+/** RPC methods whose results contain `entries: (ThreadEntry | DigestedThreadEntry)[]`. */
+const ENTRY_LIST_METHODS: ReadonlySet<string> = new Set([
+  'sessions.open',
+  'sessions.snapshot',
+  'sessions.page',
+  'sessions.requests',
+])
+
+/**
+ * Expands structured diff hunks into plain `{ type: 'diff', path, oldText, newText }` items for
+ * devices that did not negotiate `STRUCTURED_DIFF_FEATURE`. Returns `result` unchanged when no
+ * structured diffs are present.
+ */
+function downgradeResponseDiffs(method: string, result: unknown): unknown {
+  if (typeof result !== 'object' || result === null) return result
+  if (method === 'sessions.entry') {
+    const entry = result as ThreadEntry
+    if (entry.kind !== 'tool') return result
+    return downgradeEntryDiffs(entry)
+  }
+  if (!ENTRY_LIST_METHODS.has(method)) return result
+  const page = result as { entries?: unknown }
+  if (!Array.isArray(page.entries)) return result
+  const next = downgradeEntriesDiffs(page.entries as (ThreadEntry | DigestedThreadEntry)[])
+  return next === page.entries ? result : { ...page, entries: next }
+}
+
+function downgradeEventDiffs(event: HostEvent): HostEvent {
+  if (event.type !== 'session.patches') return event
+  const next = downgradePatchBatchDiffs(event.batch)
+  return next === event.batch ? event : { type: 'session.patches', batch: next }
+}
+
+interface OutboundEventCache {
+  bytesOnly?: HostEvent
+  legacyDiffs?: HostEvent
+  bytesAndLegacyDiffs?: HostEvent
+}
+
+function adaptOutboundEvent(
+  event: HostEvent,
+  readsRefs: boolean,
+  readsDiffs: boolean,
+  cache: OutboundEventCache,
+): HostEvent {
+  if (readsRefs && readsDiffs) return event
+  if (!readsRefs && readsDiffs) return (cache.bytesOnly ??= withoutImageRefs(event))
+  if (readsRefs && !readsDiffs) return (cache.legacyDiffs ??= downgradeEventDiffs(event))
+  return (cache.bytesAndLegacyDiffs ??= withoutImageRefs(
+    (cache.legacyDiffs ??= downgradeEventDiffs(event)),
+  ))
 }
 
 /** A response's size as a device receives it: its JSON in UTF-8, binary values as their bytes. */
@@ -333,20 +393,19 @@ export class PortHub {
   }
 
   broadcast(event: HostEvent): void {
-    let bytesOnly: HostEvent | null = null
+    const cache: OutboundEventCache = {}
     const owners = this.ownersView(event)
     for (const [portId, channel] of this.ports) {
       if (!this.takesEvent(portId, event)) continue
       const viewed = this.viewFor(portId, event, owners)
       if (!viewed) continue
-      const sent =
-        viewed !== owners
-          ? this.readsImageRefs(portId)
-            ? viewed
-            : withoutImageRefs(viewed)
-          : this.readsImageRefs(portId)
-            ? owners
-            : (bytesOnly ??= withoutImageRefs(owners))
+      // Huli: a guest's own view is adapted alone; the owners' view shares the cache.
+      const sent = adaptOutboundEvent(
+        viewed,
+        this.readsImageRefs(portId),
+        this.readsStructuredDiffs(portId),
+        viewed === owners ? cache : {},
+      )
       const pacer = this.pacers.get(portId)
       if (pacer) pacer.enqueue(sent)
       else channel.send({ type: 'event', event: sent })
@@ -365,7 +424,8 @@ export class PortHub {
    * them all; windows get `event` as it is.
    */
   send(portIds: Iterable<string>, original: HostEvent, hashed?: () => HostEvent): void {
-    let bytesOnly: HostEvent | null = null
+    const cache: OutboundEventCache = {}
+    const hashedCache: OutboundEventCache = {}
     let byHash: HostEvent | null = null
     const event = this.ownersView(original)
     if (!event) return
@@ -375,13 +435,14 @@ export class PortHub {
       // Huli: a guest's device gets only what is its own, as it sees it.
       const guestView = device?.guest ? this.viewFor(portId, original, event) : event
       if (!guestView) continue
-      const sent = !this.readsImageRefs(portId)
-        ? guestView === event
-          ? (bytesOnly ??= withoutImageRefs(event))
-          : withoutImageRefs(guestView)
-        : device && hashed
-          ? (byHash ??= hashed())
-          : guestView
+      const readsRefs = this.readsImageRefs(portId)
+      const readsDiffs = this.readsStructuredDiffs(portId)
+      const sent =
+        guestView !== event
+          ? adaptOutboundEvent(guestView, readsRefs, readsDiffs, {})
+          : readsRefs && device && hashed
+            ? adaptOutboundEvent((byHash ??= hashed()), true, readsDiffs, hashedCache)
+            : adaptOutboundEvent(event, readsRefs, readsDiffs, cache)
       const pacer = this.pacers.get(portId)
       if (pacer) pacer.enqueue(sent)
       else this.ports.get(portId)?.send({ type: 'event', event: sent })
@@ -415,6 +476,12 @@ export class PortHub {
   private readsImageRefs(portId: string): boolean {
     const device = this.devices.get(portId)
     return !device || device.imageRefs === true
+  }
+
+  /** A window's port, or a device's that negotiated `STRUCTURED_DIFF_FEATURE`. */
+  private readsStructuredDiffs(portId: string): boolean {
+    const device = this.devices.get(portId)
+    return !device || device.structuredDiff === true
   }
 
   /**
@@ -489,8 +556,17 @@ export class PortHub {
           else pacer.flushAll()
         }
       }
-      const bytesOnly = response.type === 'response' && !this.readsImageRefs(portId)
-      const sent = bytesOnly ? { ...response, result: withoutImageRefs(response.result) } : response
+      let sent = response
+      if (response.type === 'response') {
+        let next = response.result
+        if (!this.readsStructuredDiffs(portId) && typeof method === 'string') {
+          next = downgradeResponseDiffs(method, next)
+        }
+        if (!this.readsImageRefs(portId)) {
+          next = withoutImageRefs(next)
+        }
+        if (next !== response.result) sent = { ...response, result: next }
+      }
       channel.send(sent)
       return sent
     }

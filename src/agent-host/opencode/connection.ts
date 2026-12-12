@@ -257,11 +257,20 @@ export async function promptInput(
           source: { type: 'inline' },
         })
         break
+      case 'audio':
+        files.push({
+          uri: dataUrl(block.mimeType, block.data),
+          name: block.uri ? fileName(block.uri) : 'audio',
+          source: { type: 'inline' },
+        })
+        break
       case 'resource':
         files.push({
           uri: dataUrl(
             block.resource.mimeType || 'text/plain',
-            Buffer.from(block.resource.text, 'utf8').toString('base64'),
+            'text' in block.resource
+              ? Buffer.from(block.resource.text, 'utf8').toString('base64')
+              : block.resource.blob,
           ),
           name: fileName(block.resource.uri),
           source: { type: 'inline' },
@@ -791,13 +800,36 @@ export class OpenCodeConnection implements AgentConnection {
       list<ModelInfo>('/api/model').then((all) =>
         all
           .filter((model) => model.enabled !== false)
-          .map(({ id, providerID, name, variants, limit }): ModelInfo => ({
-            id,
-            providerID,
-            name,
-            variants: (variants ?? []).map((variant) => ({ id: variant.id })),
-            ...(limit?.context ? { limit: { context: limit.context } } : {}),
-          })),
+          .map(
+            ({
+              id,
+              providerID,
+              name,
+              family,
+              canonical_id,
+              canonicalId,
+              variants,
+              limit,
+            }): ModelInfo => {
+              const canonical =
+                typeof canonical_id === 'string' && canonical_id.trim() !== ''
+                  ? canonical_id.trim()
+                  : typeof canonicalId === 'string' && canonicalId.trim() !== ''
+                    ? canonicalId.trim()
+                    : undefined
+              const modelFamily =
+                typeof family === 'string' && family.trim() !== '' ? family.trim() : undefined
+              return {
+                id,
+                providerID,
+                name,
+                ...(canonical ? { canonicalId: canonical } : {}),
+                ...(modelFamily ? { family: modelFamily } : {}),
+                variants: (variants ?? []).map((variant) => ({ id: variant.id })),
+                ...(limit?.context ? { limit: { context: limit.context } } : {}),
+              }
+            },
+          ),
       )
     const listAgents = (): Promise<AgentInfo[]> =>
       list<AgentInfo>('/api/agent').then((all) =>
@@ -1700,12 +1732,15 @@ export class OpenCodeConnection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const session = this.require(sessionId)
     const texts: string[] = []
     session.collected = texts
     try {
-      await this.prompt(sessionId, [{ type: 'text', text }])
+      await this.prompt(
+        sessionId,
+        typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
+      )
     } finally {
       session.collected = null
     }

@@ -7,10 +7,11 @@ import { ALREADY_ANSWERED, type HostEvent } from '@shared/agent-host'
 import { attentionTarget, attentionText } from '@shared/attention'
 import type { HostAttention } from '@shared/remote/host-admin'
 import type { IslandState } from '@shared/island'
+import { shownPercent, type LimitView } from '@shared/plan-limits'
 import { limitReaders } from '@shared/session-groups'
 import { harnessOf, type AgentId } from '@shared/thread'
 import type { UpdateStatus } from '@shared/updates'
-import { t } from '../i18n'
+import { islandT, t } from '../i18n'
 import {
   errorLog,
   errorText,
@@ -36,6 +37,7 @@ import {
 } from './protocol'
 import type { NoticeAction } from './notices'
 import { buildView, diffView, type BuiltView, type HostState } from './view'
+import { limitPhrase } from './windows'
 
 /** Changes this close together go as one message. */
 export const COALESCE_MS = 50
@@ -111,6 +113,8 @@ export interface IslandBridgeDeps {
   open(target: IslandTarget | null): void
   /** Kettu's update now, for its notice. */
   updateStatus(): UpdateStatus | null
+  /** Plan limit percentage display mode; defaults to `'used'` when omitted. */
+  limitView?: () => LimitView
   /** A notice was clicked: restart into the update, or open the page it is about. */
   noticeAction(action: NoticeAction): void
   status(state: IslandState): void
@@ -189,6 +193,7 @@ export class IslandBridge {
   private locale: string
   private colorMode: ColorMode
   private sides: IslandSides
+  private limitView: LimitView
   /** The other hosts this computer knows, by id, with their names. */
   private known = new Map<string, string>()
 
@@ -196,6 +201,7 @@ export class IslandBridge {
     this.locale = deps.locale()
     this.colorMode = deps.colorMode()
     this.sides = deps.sides()
+    this.limitView = deps.limitView?.() ?? 'used'
   }
 
   private now(): number {
@@ -235,16 +241,24 @@ export class IslandBridge {
     this.apply()
   }
 
-  /** The settings changed: the switch, the language, the color mode or what shows beside the notch. */
+  /**
+   * The settings changed: the switch, the language, the limit view, the color mode or what shows
+   * beside the notch.
+   */
   settingsChanged(): void {
     this.apply()
     const locale = this.deps.locale()
+    const limitView = this.deps.limitView?.() ?? 'used'
+    const limitViewChanged = limitView !== this.limitView
+    this.limitView = limitView
     if (locale !== this.locale) {
       this.locale = locale
       if (this.phase === 'running') {
         this.send({ type: 'strings', locale, strings: this.deps.strings() })
         this.sendView()
       }
+    } else if (limitViewChanged) {
+      this.changed()
     }
     this.appearanceChanged()
   }
@@ -349,14 +363,22 @@ export class IslandBridge {
         : sessionId
           ? { kind: 'open', target: { kind: 'session', hostKey, sessionId } }
           : { kind: 'notice', action: 'usage' }
+      const percent =
+        typeof message.usedPercent === 'number' && Number.isFinite(message.usedPercent)
+          ? shownPercent(
+              Math.min(100, Math.max(0, Math.round(message.usedPercent))),
+              this.limitView,
+            )
+          : null
+      const popTitle = this.limitPopTitle(message, hostKey, title, percent)
       this.send({
         type: 'pop',
         row,
         kind: LIMIT_POP[message.level],
-        title,
+        title: popTitle,
         body,
         mark: row ? null : this.markOf(hostKey, message.agentId),
-        percent: message.usedPercent,
+        percent,
         action: action ? this.popAction(action) : null,
       })
       return
@@ -453,6 +475,29 @@ export class IslandBridge {
     const waiters = this.stopWaiters
     this.stopWaiters = []
     for (const resolve of waiters) resolve()
+  }
+
+  /** Formats a near-limit pop title using this device's limit view when the window is known. */
+  private limitPopTitle(
+    message: Extract<HostAttention, { kind: 'plan-limit' }>,
+    hostKey: string,
+    fallbackTitle: string,
+    percent: number | null,
+  ): string {
+    if (message.level !== 'near' || percent === null) return fallbackTitle
+    const limits = this.hosts.get(hostKey)?.feed.agents.get(message.agentId)?.limits
+    if (!limits?.length) return fallbackTitle
+    let matched: (typeof limits)[number] | null = null
+    for (const limit of limits) {
+      if (!message.key.endsWith(`:${limit.window}`)) continue
+      if (!matched || limit.window.length > matched.window.length) matched = limit
+    }
+    if (!matched) return fallbackTitle
+    const formatted = islandT(
+      this.limitView === 'left' ? 'pop.limitNearLeft' : 'pop.limitNearUsed',
+      { limit: limitPhrase(matched), percent },
+    )
+    return attentionText({ ...message, title: formatted }).title
   }
 
   /** An agent's mark on a host, with its color when it is an added agent. */
@@ -915,7 +960,7 @@ export class IslandBridge {
   /** The view now; null when what a host sent could not be read into one. */
   private build(): BuiltView | null {
     try {
-      return buildView(this.hostStates(), this.now(), this.deps.updateStatus())
+      return buildView(this.hostStates(), this.now(), this.deps.updateStatus(), this.limitView)
     } catch (error) {
       this.deps.log.error(`Could not build the island's view: ${errorText(error)}`)
       return null

@@ -242,6 +242,8 @@ export function StepCard({
         : t('permission.answer.allowedWithinBotUnnamed')
     } else if (note === undefined && scopedBy === 'routine') {
       note = t('permission.answer.allowedByRoutine')
+    } else if (note === undefined && entry.autoReview?.decision === 'approved' && !result) {
+      note = t('permission.autoReview.approvedNote')
     }
     // Huli: what the host allowed by itself says so, with the level it judged.
     if (note === undefined && typeof result === 'object' && result?.by === 'risk') {

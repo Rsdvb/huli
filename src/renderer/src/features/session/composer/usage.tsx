@@ -52,7 +52,8 @@ import {
   CollapsibleContent,
   CollapsibleTrigger,
 } from '@renderer/components/ui/collapsible'
-import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { AgentColorDot, AgentMark } from '@renderer/components/agents/agent-mark'
+import { useAgentDot } from '@renderer/components/agents/use-agent-dot'
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -75,12 +76,7 @@ import {
   shownUsage,
 } from '@renderer/features/session/composer/context-bar'
 import { PANEL } from '@renderer/features/session/entries/helpers'
-import {
-  inlineReset,
-  planResetShort,
-  usageTone,
-  type UsageTone,
-} from '@renderer/features/sidebar/plan-usage'
+import { planResetShort, usageTone, type UsageTone } from '@renderer/features/sidebar/plan-usage'
 import { useLimitView } from '@renderer/hooks/use-limit-view'
 import { useTokenUnit } from '@renderer/hooks/use-token-unit'
 import {
@@ -98,7 +94,6 @@ import {
 } from '@renderer/lib/format'
 import { errorMessage, host, sessionHost } from '@renderer/lib/host'
 import {
-  isUsedUp,
   limitLevel,
   limitPercent,
   paceMark,
@@ -106,7 +101,7 @@ import {
   type LimitView,
 } from '@renderer/lib/plan-limit'
 import { menuCollisionPadding } from '@renderer/lib/platform'
-import { useClock, useNow } from '@renderer/lib/use-now'
+import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useThreadsStore } from '@renderer/stores/threads'
@@ -140,21 +135,20 @@ const HOUR = 60 * MINUTE
 const contextTone = (share: number): UsageTone =>
   usageTone({ usedPercent: share * 100, state: 'ok' })
 
-/**
- * Huli: the limit the control row names, as the phone's status line does: a reached one first (the
- * one that resets last), then the fullest with a figure, at any level. By the figure, not the
- * `warning` state, which only Claude Code reports: the plans Kettu reads itself, such as
- * Antigravity's, say `ok` until a window runs out. A window past its reset is not named.
- */
-function trayLimit(limits: readonly PlanLimit[], now: number): PlanLimit | null {
+/** Active model's tightest non-expired plan limit: reached first, then highest used, then soonest reset. */
+function activeModelLimit(limits: PlanLimit[], now: number): PlanLimit | null {
   const active = limits.filter((l) => l.resetsAt === null || l.resetsAt > now)
+  if (active.length === 0) return null
   const resets = (l: PlanLimit): number => l.resetsAt ?? Infinity
   const reached = active
     .filter((l) => l.state === 'reached')
     .sort((a, b) => resets(b) - resets(a))[0]
   if (reached) return reached
-  const known = active.filter((l) => l.usedPercent !== null)
-  return known.sort((a, b) => (b.usedPercent ?? 0) - (a.usedPercent ?? 0))[0] ?? null
+  return (
+    [...active].sort(
+      (a, b) => (b.usedPercent ?? -1) - (a.usedPercent ?? -1) || resets(a) - resets(b),
+    )[0] ?? null
+  )
 }
 
 const RING_TONE = {
@@ -555,10 +549,6 @@ function CacheHitPart({
 /** A usage level's place among the four colors the context ring and the plan bars share. */
 const METER = { low: 'ok', medium: 'mid', high: 'high', critical: 'full' } as const
 
-/** The tray limit's color: quiet under 70% used, the warning's from 70%, the danger's used up. */
-const trayLevel = (limit: PlanLimit): 'muted' | 'high' | 'full' =>
-  isUsedUp(limit) ? 'full' : limitLevel(limit) === 'ok' ? 'muted' : 'high'
-
 /**
  * How much of the context is used, as a ring and its percentage, and the model's fullest plan
  * limit before them, on the composer's tray. It opens a compact context usage card with a progress
@@ -618,18 +608,30 @@ export function ContextButton({
   compact?: string | null
 }) {
   const { t } = useTranslation('composer')
+  const limitView = useLimitView()
+  const tokenUnit = useTokenUnit()
+  const indicators = useSettingsStore((s) => s.settings.usage.indicators)
   const [open, setOpen] = useState(false)
   const [compactError, setCompactError] = useState<string | null>(null)
   // The review dialog lives outside the popover, which would otherwise stack over it.
   const [reviewing, setReviewing] = useState<SessionMcpServer | null>(null)
-  // The limit the tray names, read again as the shared clock ticks; it is one of `holding`, so the
-  // component renders again only when another is named.
-  const limit = useClock((now) => trayLimit(holding, now))
+  const now = useNow()
   // An account of another kind has no plan; an unknown one shows the limits the agent reports, and
   // so does one through other providers, such as OpenCode's, whose windows are theirs.
   const subscribed = account
     ? account.kind === 'account' || (account.kind === 'external' && limits.length > 0)
     : limits.length > 0
+  const activeLimit = subscribed ? activeModelLimit(holding, now) : null
+  const showContext = indicators.includes('context')
+  const showQuota = indicators.includes('quota')
+  const showReset = indicators.includes('reset')
+  const hasQuota = showQuota && activeLimit !== null && activeLimit.usedPercent !== null
+  const resetText =
+    showReset && activeLimit?.resetsAt && activeLimit.resetsAt > now
+      ? planResetShort(activeLimit.resetsAt, now)
+      : null
+  const hasReset = resetText !== null
+  const hasContext = showContext && usage !== null
   const cached = useUsageStore((s) => s.context[sessionId])
   const sidePanelAvailable = useViewStore(
     (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
@@ -647,10 +649,35 @@ export function ContextButton({
   useEffect(() => {
     if (readNow && key) loadContext(sessionId, key)
   }, [readNow, sessionId, key])
-  if (!usage && !limit) return null
+  if (!hasContext && !hasQuota && !hasReset) return null
   const share = !pending && shown && shown.size > 0 ? shown.used / shown.size : 0
   const tone = pending ? 'low' : contextTone(share)
   const percent = Math.round(share * 100)
+  const quotaPercent = hasQuota && activeLimit ? limitPercent(activeLimit, limitView) : null
+  const quotaLevel = activeLimit ? METER[usageTone(activeLimit)] : 'ok'
+  const contextTokensText =
+    !pending && shown && shown.size > 0
+      ? `${tokens(shown.used, tokenUnit)}/${tokens(shown.size, tokenUnit)}`
+      : null
+  const ariaParts: string[] = []
+  if (hasQuota && activeLimit && quotaPercent !== null) {
+    ariaParts.push(
+      t(limitView === 'left' ? 'usage.limits.left' : 'usage.limits.used', {
+        limit: `${limitShort(activeLimit)} ${quotaPercent}%`,
+      }),
+    )
+  }
+  if (hasReset && activeLimit?.resetsAt) {
+    ariaParts.push(t('usage.limits.resets', { time: fullTime(activeLimit.resetsAt) }))
+  }
+  if (hasContext) {
+    ariaParts.push(
+      pending
+        ? t('usage.contextPending')
+        : t(read?.error ? 'usage.contextPercentStale' : 'usage.contextPercent', { percent }),
+    )
+  }
+  const ariaLabel = ariaParts.length > 0 ? ariaParts.join(' · ') : t('usage.title')
   const onOpenChange = (next: boolean) => {
     setOpen(next)
     if (!next) return
@@ -679,29 +706,62 @@ export function ContextButton({
             <button
               type="button"
               data-pending={pending ? '' : undefined}
-              aria-label={
-                usage
-                  ? pending
-                    ? t('usage.contextPending')
-                    : t(read?.error ? 'usage.contextPercentStale' : 'usage.contextPercent', {
-                        percent,
-                      })
-                  : t('usage.title')
-              }
+              aria-label={ariaLabel}
               title={!pending && read?.error ? t('usage.breakdown.refreshFailed') : undefined}
               className="ui-as-tray-link kettu-tray-link--meter"
             />
           }
         >
-          {limit && <TrayLimit key={`${limit.window}-${limit.usedPercent}`} limit={limit} />}
-          {usage && (
-            <>
+          {(hasQuota || hasReset) && activeLimit && (
+            <span
+              className="kettu-tray-quota"
+              data-level={quotaLevel}
+              data-alert={limitLevel(activeLimit) !== 'ok' ? '' : undefined}
+            >
+              {hasQuota && quotaPercent !== null && (
+                <>
+                  <span className="kettu-tray-quota__bar" aria-hidden>
+                    <span
+                      className="kettu-tray-quota__fill"
+                      style={{
+                        transform: `scaleX(${Math.min(1, Math.max(0, quotaPercent / 100))})`,
+                      }}
+                    />
+                  </span>
+                  <span className="tabular kettu-tray-quota__percent">{quotaPercent}%</span>
+                </>
+              )}
+              {hasReset && resetText && (
+                <span className="tabular kettu-tray-quota__reset">
+                  <Glyph icon={Timer02Icon} size={11} />
+                  {resetText}
+                </span>
+              )}
+            </span>
+          )}
+          {(hasQuota || hasReset) && hasContext && (
+            <span className="kettu-tray-usage__sep" aria-hidden />
+          )}
+          {hasContext && (
+            <span className="kettu-tray-context">
               <MeterRing share={share} level={METER[tone]} />
-              <span className="tabular kettu-tray-meter__percent">
-                {!pending && read?.error && '≈'}
-                {pending ? '—' : `${percent}%`}
-              </span>
-            </>
+              {pending ? (
+                <span className="tabular kettu-tray-meter__percent">—</span>
+              ) : (
+                <>
+                  {contextTokensText && (
+                    <span className="tabular kettu-tray-meter__tokens">
+                      {read?.error && '≈'}
+                      {contextTokensText}
+                    </span>
+                  )}
+                  <span className="tabular kettu-tray-meter__percent">
+                    {read?.error && '≈'}
+                    {`${percent}%`}
+                  </span>
+                </>
+              )}
+            </span>
           )}
         </PopoverTrigger>
         {/* A long list scrolls above the tray rather than flipping the card beside it. */}
@@ -783,7 +843,12 @@ export function ContextButton({
               </button>
             )}
             {subscribed && limits.length > 0 && (
-              <PlanLimits limits={limits} holding={holding} account={account} />
+              <PlanLimits
+                agentId={limitAgentId === undefined ? agentId : limitAgentId}
+                limits={limits}
+                holding={holding}
+                account={account}
+              />
             )}
           </div>
         </PopoverContent>
@@ -1112,31 +1177,6 @@ function McpServerRow({
         </DropdownMenu>
       )}
     </li>
-  )
-}
-
-/**
- * The model's fullest plan limit on the tray: its short name and figure, and from 80% when it
- * resets, "5h 97% · resets in 2 h"; it re-renders only when that text changes.
- */
-function TrayLimit({ limit }: { limit: PlanLimit }) {
-  const { t } = useTranslation(['composer', 'common'])
-  const view = useLimitView()
-  const reset = useClock((now) => inlineReset(limit, now))
-  const name = limitShort(limit)
-  const figure =
-    reset && isUsedUp(limit)
-      ? t('common:planInline.out')
-      : limit.usedPercent !== null
-        ? t(view === 'left' ? 'usage.limits.trayLeft' : 'usage.limits.trayUsed', {
-            percent: limitPercent(limit, view),
-          })
-        : null
-  return (
-    <span className="kettu-tray-limit" data-level={trayLevel(limit)}>
-      {name} {figure}
-      {reset && ` · ${reset}`}
-    </span>
   )
 }
 
@@ -2342,15 +2382,18 @@ function PlanViewToggle() {
 
 /** Plan limits section at the bottom of the context popover: title, Left/Used toggle, tier chip, and wave cards. */
 function PlanLimits({
+  agentId,
   limits,
   holding,
   account,
 }: {
+  agentId?: AgentId | null
   limits: PlanLimit[]
   holding: PlanLimit[]
   account: AgentAccount | null
 }) {
   const { t } = useTranslation('composer')
+  const agentDot = useAgentDot(agentId ?? null, undefined)
   if (limits.length === 0) return null
   // Huli: another provider's account names its providers, not a plan.
   const plan =
@@ -2359,7 +2402,8 @@ function PlanLimits({
     <div className="kettu-ctx__plan">
       <div className="kettu-ctx__plan-head">
         <span className="kettu-ctx__plan-title">
-          <span>{t('usage.limits.title')}</span>
+          {agentDot && <AgentColorDot color={agentDot} size={6} />}
+          <span className="whitespace-nowrap">{t('usage.limits.title')}</span>
           <PlanViewToggle />
         </span>
         {plan && <span className="kettu-ctx__tier">{plan}</span>}

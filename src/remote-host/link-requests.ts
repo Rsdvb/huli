@@ -116,6 +116,8 @@ export interface LinkRequestsOptions {
   toMain(message: unknown): void
   /** The id of a stream this side opens, shared with the link's forwards: odd, above the last. */
   nextStream(): number
+  /** Called whenever the link transitions between idle and waiting for a request answer/download. */
+  waitingChanged?(waiting: boolean): void
   log: LogFn
   /** Opens a file main named; the disk's own unless a test watches the reads. */
   openUpload?: (file: string) => Promise<UploadFile>
@@ -135,11 +137,19 @@ export class LinkRequests {
   private readonly turns: Turn[] = []
   private wire: RequestWire | null = null
   private nextWire = 1
+  private lastWaiting = false
   /** The link's own requests, under negative ids main never uses, by id. */
   private readonly own = new Map<number, (answer: Record<string, unknown>) => void>()
   private nextOwn = -1
 
   constructor(private readonly options: LinkRequestsOptions) {}
+
+  private syncWaiting(): void {
+    const waiting = this.wire !== null && (this.outgoing.size > 0 || this.downloads.size > 0)
+    if (waiting === this.lastWaiting) return
+    this.lastWaiting = waiting
+    this.options.waitingChanged?.(waiting)
+  }
 
   private toMain(message: unknown): void {
     const id = (message as { id?: unknown } | null)?.id
@@ -185,6 +195,7 @@ export class LinkRequests {
       restarts: 0,
     }
     this.outgoing.set(id, outgoing)
+    this.syncWaiting()
     if (this.wire) this.post(this.wire, outgoing)
   }
 
@@ -209,6 +220,7 @@ export class LinkRequests {
    */
   attach(wire: RequestWire, read: number): void {
     this.wire = wire
+    this.syncWaiting()
     for (const outgoing of this.outgoing.values()) {
       if (outgoing.wire !== null && outgoing.wire <= read) continue
       this.post(wire, outgoing)
@@ -218,6 +230,7 @@ export class LinkRequests {
   /** The session went for now: requests wait for the next, and uploads under way stop. */
   detach(): void {
     this.wire = null
+    this.syncWaiting()
   }
 
   /** The host's session is gone: nothing more is answered here. */
@@ -234,6 +247,7 @@ export class LinkRequests {
     // Each request waiting for its turn hears that it is no longer current, and stops.
     this.streaming = null
     for (const turn of this.turns.splice(0)) turn.go()
+    this.syncWaiting()
   }
 
   /** A JSON message from the host: its answers and streams are handled here, the rest go to main. */
@@ -424,6 +438,7 @@ export class LinkRequests {
     this.outgoing.delete(outgoing.id)
     if (outgoing.wire !== null) this.byWire.delete(outgoing.wire)
     outgoing.attempt++
+    this.syncWaiting()
     this.toMain({ type: 'error', id: outgoing.id, error })
   }
 
@@ -434,7 +449,10 @@ export class LinkRequests {
     this.outgoing.delete(outgoing.id)
     const message = { ...value, id: outgoing.id }
     const places = value.type === 'response' ? findPlaces(message, 'result', isStreamRef) : []
-    if (places.length === 0) return this.toMain(message)
+    if (places.length === 0) {
+      this.syncWaiting()
+      return this.toMain(message)
+    }
     // Registered now, before the bytes that follow the answer on the channel.
     const awaited: Awaited = { message, streams: [], left: places.length }
     for (const place of places) {
@@ -442,6 +460,7 @@ export class LinkRequests {
       awaited.streams.push($stream)
       this.downloads.set($stream, { kind: 'field', place, size, received: 0, chunks: [], awaited })
     }
+    this.syncWaiting()
   }
 
   /** 注册一条大响应流：先于后续 bytes 帧到达，收齐后解压并还原为常规 response 交付主进程。 */
@@ -465,6 +484,7 @@ export class LinkRequests {
       if (typeof stream === 'number' && Number.isSafeInteger(stream) && stream > 0) {
         this.wire?.send({ type: 'stream.cancel', stream })
       }
+      this.syncWaiting()
       return this.toMain({
         type: 'error',
         id: outgoing.id,
@@ -481,6 +501,7 @@ export class LinkRequests {
       chunks: [],
       awaited,
     })
+    this.syncWaiting()
   }
 
   private ended(stream: unknown): void {
@@ -491,6 +512,7 @@ export class LinkRequests {
       return this.fail(awaited, portError('internal', 'remote.streamShort'))
     }
     this.downloads.delete(stream as number)
+    this.syncWaiting()
     if (download.kind === 'response') {
       try {
         const joinedBytes = new Uint8Array(joined(download.chunks, download.size))
@@ -523,6 +545,7 @@ export class LinkRequests {
     const download = this.downloads.get(stream)
     if (!download) return
     this.downloads.delete(stream)
+    this.syncWaiting()
     this.fail(download.awaited, reason)
   }
 
@@ -532,6 +555,7 @@ export class LinkRequests {
       if (!this.downloads.delete(stream)) continue
       this.wire?.send({ type: 'stream.cancel', stream })
     }
+    this.syncWaiting()
     this.toMain({ type: 'error', id: awaited.message.id, error })
   }
 }

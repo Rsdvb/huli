@@ -8,6 +8,7 @@
 import type { ChildProcess } from 'node:child_process'
 import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { readFile, realpath, stat } from 'node:fs/promises'
+import os from 'node:os'
 import path from 'node:path'
 import type { SessionBranchesResult } from '@shared/agent-host'
 import type { Platform } from '@shared/platform'
@@ -86,6 +87,7 @@ import {
   optionsWithPiSessionGrant,
   PI_SESSION_ALLOW_OPTION_ID,
   PiSessionGrants,
+  type PiPolicyContext,
 } from './policy'
 import {
   activeBranch,
@@ -128,6 +130,7 @@ import {
   findSessionFile,
   listAllSessionFiles,
   listSessionFiles,
+  piAgentDir,
   piFolders,
   piSessionDir,
   removeSessionFile,
@@ -370,9 +373,16 @@ export function promptMessage(blocks: readonly PromptBlock[]): {
       case 'resource_link':
         line(fileLink(block.name, block.uri))
         break
+      case 'audio':
+        if (block.uri) line(fileLink(null, block.uri))
+        break
       case 'resource': {
-        const { uri, text } = block.resource
-        line(`${fileLink(null, uri)}\n<context ref="${uri}">\n${text}\n</context>`)
+        const { uri } = block.resource
+        line(
+          'text' in block.resource
+            ? `${fileLink(null, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
+            : fileLink(null, uri),
+        )
         break
       }
     }
@@ -1222,6 +1232,12 @@ export class PiConnection implements AgentConnection {
       if (session.options.providerLaunch?.piProvider) {
         extra[PROVIDERS_VARIABLE] = JSON.stringify([session.options.providerLaunch.piProvider])
       }
+    } else if (session.options.hidden === 'suggest' || session.options.hidden === 'titles') {
+      session.permissionNonce = null
+      // Ephemeral suggestion forks and lightweight title/summary sessions do not invoke tools or
+      // extensions: skip Kettu's extension and disable user/project extensions to avoid cold-loading
+      // them and bloating context.
+      args.push('--no-extensions')
     } else {
       session.permissionNonce = null
       if (this.extension && session.options.hidden !== 'side') {
@@ -1566,14 +1582,16 @@ export class PiConnection implements AgentConnection {
     return turn.started || session.turn !== turn || state?.isStreaming === true
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const session = this.requireSession(sessionId)
     if (session.turn) throw new AgentRequestError('agent_error', t('agentRun.turnRunning'))
     const proc = await this.ready(session)
     const texts: string[] = []
     session.collected = texts
+    const { message, images } =
+      typeof prompt === 'string' ? { message: prompt, images: [] } : promptMessage(prompt)
     try {
-      await this.run(session, proc, text, [])
+      await this.run(session, proc, message, images)
     } finally {
       session.collected = null
     }
@@ -2148,15 +2166,11 @@ export class PiConnection implements AgentConnection {
       if (abort.signal.aborted || session.proc !== proc || proc.stopping) {
         withdrawn = true
       } else {
-        const decision = evaluatePiPermission(payload, permission, {
-          mode: session.mode,
-          cwd: session.cwd,
-          enforced: session.options.enforcePermissions === true,
-          grants: session.grants,
-          additionalDirectories: session.options.additionalDirectories,
-          platform: this.platform,
-          homeDir,
-        })
+        const decision = evaluatePiPermission(
+          payload,
+          permission,
+          this.policyContext(session, session.mode, homeDir),
+        )
         if (decision.action === 'allow') {
           if (!dialogEntry.answered) {
             dialogEntry.answered = true
@@ -2413,21 +2427,30 @@ export class PiConnection implements AgentConnection {
    */
   private recheckPendingGates(session: Session): void {
     if (session.mode === null || session.pendingGates.size === 0) return
-    const homeDir = this.homeDir()
+    const ctx = this.policyContext(session, session.mode, this.homeDir())
     for (const gate of [...session.pendingGates.values()]) {
-      const decision = evaluatePiPermission(gate.payload, gate.details, {
-        mode: session.mode,
-        cwd: session.cwd,
-        enforced: session.options.enforcePermissions === true,
-        grants: session.grants,
-        additionalDirectories: session.options.additionalDirectories,
-        platform: this.platform,
-        homeDir,
-      })
+      const decision = evaluatePiPermission(gate.payload, gate.details, ctx)
       if (decision.action === 'allow') {
         gate.autoAllowed = true
         gate.abort.abort(new Error('Allowed by updated permission policy'))
       }
+    }
+  }
+
+  private policyContext(session: Session, mode: PiMode, homeDir?: string): PiPolicyContext {
+    const merged = { ...this.context.env, ...this.context.spec.env }
+    const effectiveHome = homeDir ?? os.homedir()
+    return {
+      mode,
+      cwd: session.cwd,
+      enforced: session.options.enforcePermissions === true,
+      grants: session.grants,
+      additionalDirectories: session.options.additionalDirectories,
+      skillRoots: session.options.skillRoots,
+      localPlugins: session.options.localPlugins,
+      piAgentDir: piAgentDir(merged, effectiveHome, this.platform),
+      platform: this.platform,
+      homeDir,
     }
   }
 

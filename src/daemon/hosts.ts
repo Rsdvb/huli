@@ -106,6 +106,7 @@ import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from '../main/bot-re
 import { handleHostBridgeCall } from '../main/host-bridge'
 import { t } from '../main/i18n'
 import { createLogger } from '../main/log'
+import { protocolBridgeFailure } from '../main/native-plugins/protocol-bridge'
 import { marketCallOf } from '../main/market-api'
 import type { MarketKeysPush } from '../main/market-keys'
 import {
@@ -114,7 +115,12 @@ import {
   terminalSettings,
   type SettingsSection,
 } from '../main/settings-schema'
-import { OwnRelayCapabilities, resolveBotWebhookRoute } from '../main/webhook-route'
+import {
+  OWN_RELAY_ON_DEMAND_PROBE_WAIT_MS,
+  OwnRelayCapabilities,
+  resolveBotWebhookRoute,
+  sameRelayFeatureList,
+} from '../main/webhook-route'
 import { ControlError, type DeviceSummary, type HostName, type HostStatus } from './control'
 import { DEMO_FEATURES_OFF } from './demo'
 import { DaemonHostPool } from './host-pool'
@@ -224,6 +230,8 @@ export interface HostsOptions {
   marketCall?(call: MarketCall): Promise<MarketCallAnswer>
   /** An agent's settings tool reads or changes the daemon's settings. */
   settingsCall?(call: unknown): SettingsCallAnswer
+  /** The installed protocol converter's binary, downloaded first when missing. */
+  ensureProtocolBridge?(onProgress: (percent: number) => void): Promise<string>
   /** Keeps a plugin's secret in the key store, or clears it; null once the store holds it. */
   installMcp?(entries: McpInstallEntry[]): Promise<string | null>
   /** Makes the key store's backup key if it has none: null once it is there, else why not. */
@@ -294,6 +302,8 @@ export interface HostsOptions {
   pluginSyncBackendsChanged?(): void
   /** 自建中继特性能力列表探测或更新完成。 */
   ownRelayCapsChanged?(): void
+  /** 可选自定义自建中继能力探测缓存（主要用于单测注入无网络探针）。 */
+  ownRelayCaps?: OwnRelayCapabilities
 }
 
 type AnyHost = ForkedHost<unknown, { type: string }>
@@ -346,8 +356,8 @@ export class Hosts {
   private nextRequest = 1
   /** The discovery request the owner is asked about now. */
   private discoveryRequest: DiscoveryRequestEvent | null = null
-  /** The request the owner said add to, which waits for its device to confirm the code. */
-  private ownerAdded: number | null = null
+  /** The request the owner said add to (and under what name), waiting for its device to confirm. */
+  private ownerAdded: { requestId: number; name: string } | null = null
   private readonly settings: () => SettingsFile
   private readonly statusListeners = new Set<() => void>()
   private readonly attentionListeners = new Set<(message: Attention) => void>()
@@ -389,9 +399,15 @@ export class Hosts {
     (answer: PluginSyncBackendAnswer) => void
   >()
   private nextSyncBackendId = 1
-  private readonly ownRelayCaps = new OwnRelayCapabilities()
+  private readonly rebuildSearchRequests = new Map<
+    number,
+    (result: { ok: boolean; error?: string }) => void
+  >()
+  private nextRebuildSearchId = 1
+  private readonly ownRelayCaps: OwnRelayCapabilities
 
   constructor(private readonly options: HostsOptions) {
+    this.ownRelayCaps = options.ownRelayCaps ?? new OwnRelayCapabilities()
     this.settings = options.settings
     this.privateKey = options.privateKey
     this.relayKey = options.relayKey
@@ -597,11 +613,19 @@ export class Hosts {
               event: { kind: 'session_update', hostId, summary },
             })
           }
-        } else if (typed?.type === 'session.removed' && this.wantsHostBridgeEvents) {
-          this.agent.post({
-            type: 'host:bridge-event',
-            event: { kind: 'session_removed', hostId, sessionId: typed.sessionId },
-          })
+        } else if (typed?.type === 'session.removed') {
+          if (this.wantsBotRemoteEvents) {
+            this.agent.post({
+              type: 'host:bot-remote-event',
+              event: { kind: 'session_removed', hostId, sessionId: typed.sessionId },
+            })
+          }
+          if (this.wantsHostBridgeEvents) {
+            this.agent.post({
+              type: 'host:bridge-event',
+              event: { kind: 'session_removed', hostId, sessionId: typed.sessionId },
+            })
+          }
         }
       },
     })
@@ -692,6 +716,8 @@ export class Hosts {
 
   /** Starts the agent host and outbound host pool, then the remote host; the terminal host waits. */
   start(): void {
+    // 启动阶段立即探测自建中继能力，使 Bot Webhook 与云同步自建后端在守护进程重启后自动就绪。
+    void this.refreshOwnRelayCapabilities()
     const poolReady = this.options.deviceKey
       ? this.hostPool.start().catch((error: unknown) => {
           log.error(
@@ -804,6 +830,24 @@ export class Hosts {
     return this.ownRelayCaps.peek(url, pin)
   }
 
+  /** 按需幂等探测自建中继能力（缓存有效直接返回；超时先返回，后台完成后再推送更新）。 */
+  async ensureOwnRelayCapabilities(
+    waitMs = OWN_RELAY_ON_DEMAND_PROBE_WAIT_MS,
+  ): Promise<readonly string[] | null> {
+    const file = this.settings()
+    const own = file.remote.ownRelay
+    if (!file.remote.ownRelayEnabled || !own?.url || !this.options.accessKey()) return null
+    const before = this.ownRelayCaps.peek(own.url, own.pin)
+    return this.ownRelayCaps.ensureWithin(own.url, own.pin, waitMs, (features, timedOut) => {
+      if (!sameRelayFeatureList(before, features)) {
+        this.pushAgentSettings()
+        if (timedOut) {
+          this.options.ownRelayCapsChanged?.()
+        }
+      }
+    })
+  }
+
   /** 订阅出向已配对主机列表在线状态变化，供云同步感知在线对端设备。 */
   onHostsChanged(listener: () => void): () => void {
     this.hostsListeners.add(listener)
@@ -867,6 +911,32 @@ export class Hosts {
   /** 返回当前已启用插件声明的第三方同步后端列表副本。 */
   listPluginSyncBackends(): PluginSyncBackendInfo[] {
     return this.pluginSyncBackends.map((item) => ({ ...item }))
+  }
+
+  /** Asks agent-host to rebuild and compact search.db online without modifying threads.db. */
+  rebuildSearchIndex(timeoutMs = 120_000): Promise<void> {
+    if (this.agent.state !== 'ready') {
+      return Promise.reject(new Error('Agent host is not ready'))
+    }
+    const requestId = this.nextRebuildSearchId++
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => {
+        this.rebuildSearchRequests.delete(requestId)
+        reject(new Error(`Search index rebuild timed out after ${timeoutMs} ms`))
+      }, timeoutMs)
+      this.rebuildSearchRequests.set(requestId, (result) => {
+        clearTimeout(timer)
+        if (result.ok) resolve()
+        else reject(new Error(result.error ?? 'Failed to rebuild search index'))
+      })
+      if (!this.agent.post({ type: 'host:storage-rebuild-search-request', requestId })) {
+        this.rebuildSearchRequests.get(requestId)?.({
+          ok: false,
+          error: 'Agent host is not ready',
+        })
+        this.rebuildSearchRequests.delete(requestId)
+      }
+    })
   }
 
   /** 经 agent-host 调用指定第三方同步后端插件的 `sync.*` 事件处理器。 */
@@ -974,13 +1044,14 @@ export class Hosts {
     })
   }
 
-  private refreshOwnRelayCapabilities(): void {
+  private refreshOwnRelayCapabilities(): Promise<readonly string[] | null> {
     const file = this.settings()
     const own = file.remote.ownRelay
-    if (!file.remote.ownRelayEnabled || !own) return
-    void this.ownRelayCaps.ensure(own.url, own.pin).then(() => {
+    if (!file.remote.ownRelayEnabled || !own) return Promise.resolve(null)
+    return this.ownRelayCaps.ensure(own.url, own.pin).then((features) => {
       this.pushAgentSettings()
       this.options.ownRelayCapsChanged?.()
+      return features
     })
   }
 
@@ -1001,7 +1072,12 @@ export class Hosts {
       }
     }
     this.pushAgentSettings()
-    this.refreshOwnRelayCapabilities()
+    const { ownRelayEnabled, ownRelay } = this.settings().remote
+    if (ownRelayEnabled && ownRelay) {
+      void this.refreshOwnRelayCapabilities()
+    } else {
+      this.options.ownRelayCapsChanged?.()
+    }
     this.directChanged()
     for (const listener of [...this.statusListeners]) listener()
   }
@@ -1145,10 +1221,16 @@ export class Hosts {
     }
   }
 
-  /** Renames a device, which its sessions hear; false when it is not paired or not running. */
-  renameDevice(id: string, name: string): boolean {
+  /** Renames a device, settled once persisted and reported; false when unknown or not running. */
+  async renameDevice(id: string, name: string): Promise<boolean> {
     if (!this.remoteStatus?.devices.some((device) => device.id === id)) return false
-    return this.remote.post({ type: 'remote-host:rename-device', id, name })
+    const answer = await this.request((requestId) => ({
+      type: 'remote-host:rename-device',
+      requestId,
+      id,
+      name,
+    }))
+    return answer?.type === 'remote-host:device-renamed' && answer.renamed === true
   }
 
   /**
@@ -1317,12 +1399,18 @@ export class Hosts {
 
   /** Whether the owner already said add to the request that waits, so only its device is left. */
   discoveryAdded(): boolean {
-    return this.ownerAdded !== null && this.ownerAdded === this.discoveryRequest?.requestId
+    return (
+      this.ownerAdded !== null && this.ownerAdded.requestId === this.discoveryRequest?.requestId
+    )
+  }
+
+  /** The name the owner approved for the waiting discovery request, if any. */
+  discoveryAddedName(): string | null {
+    return this.discoveryAdded() ? this.ownerAdded!.name : null
   }
 
   /**
-   * An answer to that request, from the CLI or, under `by`, a paired device: true when it was the
-   * first and counted.
+   * An answer to that request, from the CLI or, under `by`, a paired device: true when it counted.
    */
   async answerDiscovery(
     discoveryId: number,
@@ -1340,7 +1428,7 @@ export class Hosts {
       by,
     }))
     const counted = answer?.type === 'remote-host:discovery-answer' && answer.counted === true
-    if (counted && add) this.ownerAdded = discoveryId
+    if (counted && add) this.ownerAdded = { requestId: discoveryId, name }
     return counted
   }
 
@@ -1436,7 +1524,10 @@ export class Hosts {
   async addDevice(device: NewDevice): Promise<void> {
     const id = await deviceId(Buffer.from(device.publicKey, 'base64'))
     await this.untilRemote(
-      () => this.remoteStatus?.devices.some((paired) => paired.id === id) === true,
+      () =>
+        this.remoteStatus?.devices.some(
+          (paired) => paired.id === id && paired.name === device.name,
+        ) === true,
       () => this.remote.post({ type: 'remote-host:add-device', device }),
       'The remote host did not report it added',
     )
@@ -2180,8 +2271,10 @@ export class Hosts {
       case 'remote-host:discovery': {
         const event = parseDiscoveryEvent(message.event)
         if (!event) break
-        if (event.request.state === 'confirm') this.discoveryRequest = event
-        else if (this.discoveryRequest?.requestId === event.requestId) {
+        if (event.request.state === 'confirm') {
+          if (this.discoveryRequest?.requestId !== event.requestId) this.ownerAdded = null
+          this.discoveryRequest = event
+        } else if (this.discoveryRequest?.requestId === event.requestId) {
           this.discoveryRequest = null
           this.ownerAdded = null
         }
@@ -2198,6 +2291,7 @@ export class Hosts {
       case 'remote-host:relay-measured':
       case 'remote-host:reset':
       case 'remote-host:discovery-answer':
+      case 'remote-host:device-renamed':
       case 'remote-host:discovered':
       case 'remote-host:ports-list':
       case 'remote-host:reverse-host':
@@ -2443,6 +2537,32 @@ export class Hosts {
         ).then((proxy) => this.agent.post({ type: 'proxy-result', callId, proxy }))
         break
       }
+      case 'host:protocol-bridge': {
+        const { callId } = message
+        if (!Number.isSafeInteger(callId)) break
+        const run = this.options.ensureProtocolBridge
+        if (!run) {
+          this.agent.post({
+            type: 'protocol-bridge-result',
+            callId,
+            path: null,
+            error: {
+              code: 'not_found',
+              message: 'This build cannot install the protocol converter',
+            },
+          })
+          break
+        }
+        void run((percent) =>
+          this.agent.post({ type: 'protocol-bridge-progress', callId, percent }),
+        )
+          .then(
+            (binary) => ({ path: binary, error: null }),
+            (error: unknown) => ({ path: null, error: protocolBridgeFailure(error) }),
+          )
+          .then((answer) => this.agent.post({ type: 'protocol-bridge-result', callId, ...answer }))
+        break
+      }
       case 'host:mcp-install': {
         const { callId, entries } = message
         if (!Number.isSafeInteger(callId)) break
@@ -2647,6 +2767,14 @@ export class Hosts {
         }
         break
       }
+      case 'host:storage-rebuild-search': {
+        const resolve = this.rebuildSearchRequests.get(message.requestId)
+        if (resolve) {
+          this.rebuildSearchRequests.delete(message.requestId)
+          resolve({ ok: message.ok, ...(message.error ? { error: message.error } : {}) })
+        }
+        break
+      }
       default:
         log.warn(`Ignored unknown message "${(message as { type: string }).type}"`)
     }
@@ -2673,6 +2801,10 @@ export class Hosts {
       answer({ ok: false, code: 'unavailable', message: 'Agent host exited' })
     }
     this.syncBackendRequests.clear()
+    for (const answer of [...this.rebuildSearchRequests.values()]) {
+      answer({ ok: false, error: 'Agent host exited' })
+    }
+    this.rebuildSearchRequests.clear()
     if (this.pluginSyncBackends.length > 0) {
       this.pluginSyncBackends = []
       this.options.pluginSyncBackendsChanged?.()

@@ -3,6 +3,7 @@ import {
   ArrowDown01Icon,
   Book02Icon,
   BrowserIcon,
+  File01Icon,
   Folder01Icon,
   GitPullRequestIcon,
   Undo02Icon,
@@ -37,20 +38,21 @@ import { cn } from '@renderer/lib/utils'
 import { useBotsStore } from '@renderer/stores/bots'
 import { openDiff, openFile } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
-import {
-  findProjectForRepoPath,
-  repoPathBasename,
-  sameRepoPath,
-} from '@renderer/stores/project-repos'
+import { findProjectForRepoPath, repoPathBasename } from '@renderer/stores/project-repos'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { loadFullEntry, useThreadsStore } from '@renderer/stores/threads'
 import { isBotBoardPanel, useViewStore } from '@renderer/stores/view'
 import { turnChanges, type TurnChange } from '../turn-work'
 import {
+  buildGitStatusHints,
   groupTurnChanges,
+  resolveFileOpenTarget,
+  resolveTurnChangeGroupActions,
   type GitStatusHint,
   type GroupedTurnChange,
+  type TurnChangeCommitAction,
+  type TurnChangePrimaryAction,
   type TurnChangeRepoGroup,
 } from './change-groups'
 import { changeRowMenuModel, isChangeDeleted } from './change-row-menu'
@@ -168,7 +170,7 @@ export const ChangesCard = memo(function ChangesCard({
       if (!repo.missing) keys.add(repo.path)
     }
     for (const item of repoSummaries ?? []) {
-      if (!item.failed) keys.add(item.root)
+      if (item.root) keys.add(item.root)
     }
     return [...keys]
   }, [projectPath, sessionFolders, projectRepositories, repoSummaries])
@@ -179,22 +181,16 @@ export const ChangesCard = memo(function ChangesCard({
       return out
     }),
   )
-  const statusHints = useMemo((): Record<string, GitStatusHint> => {
-    const hints: Record<string, GitStatusHint> = {}
-    for (const key of statusKeys) {
-      const status = liveStatuses[key]
-      if (status?.repo) hints[key] = { root: status.repo.root, branch: status.head.branch }
-    }
-    if (isTaskFolderWorktree && worktree) {
-      const fallbackBranch = worktree.branch || null
-      for (const repo of worktreeRepos ?? []) {
-        if (!hints[repo.path]) {
-          hints[repo.path] = { root: repo.path, branch: fallbackBranch }
-        }
-      }
-    }
-    return hints
-  }, [statusKeys, liveStatuses, isTaskFolderWorktree, worktree, worktreeRepos])
+  const statusHints = useMemo(
+    (): Record<string, GitStatusHint> =>
+      buildGitStatusHints(
+        liveStatuses,
+        isTaskFolderWorktree && worktree
+          ? { branch: worktree.branch || null, repositories: worktreeRepos ?? [] }
+          : null,
+      ),
+    [liveStatuses, isTaskFolderWorktree, worktree, worktreeRepos],
+  )
   const root = statusHints[projectPath]?.root ?? null
   const gitDeleted = useDeletedGitPaths(projectPath)
   const local = isLocalProject(projectPath)
@@ -252,28 +248,37 @@ export const ChangesCard = memo(function ChangesCard({
 
   const cardToggleLabel = cardOpen ? t('changes.collapseCard') : t('changes.expandCard')
 
-  if (grouping.grouped) {
-    const reviewGroup = (group: TurnChangeRepoGroup): (() => void) | null => {
-      if (!group.git || !group.repoRoot) return null
-      const target = group.items.find((item) => item.repoRelativePath !== null)
-      if (!target || !target.repoRelativePath) return null
-      const fileInProject = relativeToRoot(target.change.path, projectPath)
-      const deleted = deletedOf(target.change, group.repoRoot)
-      const repoPath = sameRepoPath(group.repoRoot, projectPath) ? undefined : group.repoRoot
-      return () =>
-        openDiff(
-          projectPath,
-          {
-            path: target.repoRelativePath!,
-            oldPath: null,
-            ref: null,
-            projectFile: deleted ? null : fileInProject,
-            ...(repoPath ? { repoPath } : {}),
-          },
-          { preview: true },
-        )
+  const runPrimaryAction = (action: TurnChangePrimaryAction): void => {
+    if (action.kind === 'diff') {
+      openDiff(
+        projectPath,
+        {
+          path: action.path,
+          oldPath: null,
+          ref: null,
+          projectFile: action.projectFile,
+          ...(action.repoPath ? { repoPath: action.repoPath } : {}),
+        },
+        { preview: true },
+      )
+      return
     }
+    openFile(projectPath, action.path, null, {
+      preview: true,
+      ...(action.root ? { root: action.root } : {}),
+    })
+  }
 
+  const runCommitAction = (action: TurnChangeCommitAction): void => {
+    openGitPane(projectPath, {
+      tab: 'changes',
+      ...(action.repoRoot ? { repoRoot: action.repoRoot } : {}),
+      commit: { only: action.only, andPush: false },
+      panel: sessionId,
+    })
+  }
+
+  if (grouping.grouped) {
     return (
       <section
         aria-label={t('changes.label')}
@@ -329,12 +334,14 @@ export const ChangesCard = memo(function ChangesCard({
             {grouping.groups.map((group) => {
               const groupOpen = expandedGroups[group.key] === true
               const groupCollapsed = collapsedGroups[group.key] === true
-              const committableInGroup =
-                group.git && group.repoRoot && canCommitRepo(group.repoRoot)
-                  ? group.items
-                      .map((item) => item.repoRelativePath)
-                      .filter((item): item is string => item !== null)
-                  : []
+              const actions = resolveTurnChangeGroupActions({
+                group,
+                projectPath,
+                projectGitRoot: root,
+                canCommitRepo,
+                isDeleted: deletedOf,
+                grouped: true,
+              })
               return (
                 <ChangeGroupSection
                   key={group.key}
@@ -351,8 +358,10 @@ export const ChangesCard = memo(function ChangesCard({
                   onToggleCollapsed={() =>
                     setCollapsedGroups((prev) => ({ ...prev, [group.key]: !groupCollapsed }))
                   }
-                  onReview={reviewGroup(group)}
-                  committableInGroup={committableInGroup}
+                  primaryAction={actions.primary}
+                  commitAction={actions.commit}
+                  onPrimaryAction={runPrimaryAction}
+                  onCommitAction={runCommitAction}
                   deletedOf={deletedOf}
                   page={page}
                 />
@@ -375,37 +384,18 @@ export const ChangesCard = memo(function ChangesCard({
     )
   }
 
-  const singleGroup = grouping.groups[0]
-  const effectiveRoot = root ?? (singleGroup?.git ? singleGroup.repoRoot : null)
-  const useExternalRepoPath =
-    effectiveRoot !== null && root === null && !sameRepoPath(effectiveRoot, projectPath)
+  const singleGroup = grouping.groups[0]!
+  const singleActions = resolveTurnChangeGroupActions({
+    group: singleGroup,
+    projectPath,
+    projectGitRoot: root,
+    canCommitRepo,
+    isDeleted: deletedOf,
+    grouped: false,
+  })
   const hidden = ordered.length - SHOWN
-
-  const review = (change: TurnChange): (() => void) | null => {
-    const file = relativeToRoot(change.path, projectPath)
-    const tracked = effectiveRoot === null ? null : relativeToRoot(change.path, effectiveRoot)
-    if (tracked === null || (!useExternalRepoPath && file === null)) return null
-    const deleted = deletedOf(change, effectiveRoot)
-    return () =>
-      openDiff(
-        projectPath,
-        {
-          path: tracked,
-          oldPath: null,
-          ref: null,
-          projectFile: deleted ? null : file,
-          ...(useExternalRepoPath && effectiveRoot ? { repoPath: effectiveRoot } : {}),
-        },
-        { preview: true },
-      )
-  }
-  const first = ordered.map((change) => review(change)).find((open) => open !== null)
-  const committable =
-    effectiveRoot === null || !canCommitRepo(effectiveRoot)
-      ? []
-      : changes
-          .map((change) => relativeToRoot(change.path, effectiveRoot))
-          .filter((path) => path !== null)
+  const primaryAction = singleActions.primary
+  const commitAction = singleActions.commit
 
   return (
     <section
@@ -449,32 +439,31 @@ export const ChangesCard = memo(function ChangesCard({
               <span className="ks-btn__label">{undoLabel}</span>
             </Button>
           )}
-          {first && <ReviewButton sessionId={sessionId} projectPath={projectPath} />}
-          {first && (
+          {primaryAction?.kind === 'diff' && (
+            <ReviewButton sessionId={sessionId} projectPath={projectPath} />
+          )}
+          {primaryAction && (
             <Button
               variant="outline"
               className="ks-btn"
-              aria-label={t('changes.review')}
-              title={t('changes.review')}
-              onClick={first}
+              aria-label={
+                primaryAction.kind === 'diff' ? t('changes.review') : t('changes.openInFiles')
+              }
+              title={primaryAction.kind === 'diff' ? t('changes.review') : t('changes.openInFiles')}
+              onClick={() => runPrimaryAction(primaryAction)}
             >
-              <Icon icon={ViewIcon} size={14} />
-              <span className="ks-btn__label">{t('changes.review')}</span>
+              <Icon icon={primaryAction.kind === 'diff' ? ViewIcon : File01Icon} size={14} />
+              <span className="ks-btn__label">
+                {primaryAction.kind === 'diff' ? t('changes.review') : t('changes.openInFiles')}
+              </span>
             </Button>
           )}
-          {committable.length > 0 && (
+          {commitAction && (
             <Button
               className="ks-btn ks-btn--solid"
               aria-label={t('changes.commit')}
               title={t('changes.commit')}
-              onClick={() =>
-                openGitPane(projectPath, {
-                  tab: 'changes',
-                  ...(useExternalRepoPath && effectiveRoot ? { repoRoot: effectiveRoot } : {}),
-                  commit: { only: committable, andPush: false },
-                  panel: sessionId,
-                })
-              }
+              onClick={() => runCommitAction(commitAction)}
             >
               <Icon icon={GitPullRequestIcon} size={14} />
               <span className="ks-btn__label">{t('changes.commit')}</span>
@@ -490,8 +479,10 @@ export const ChangesCard = memo(function ChangesCard({
               sessionId={sessionId}
               change={change}
               projectPath={projectPath}
+              panelProjectPath={projectPath}
+              groupRoot={singleGroup.repoRoot}
               local={local}
-              deleted={deletedOf(change, effectiveRoot)}
+              deleted={deletedOf(change, singleGroup.gitRoot)}
               counting={!settled}
               onPage={page(change)}
               pages={pages}
@@ -534,8 +525,10 @@ function ChangeGroupSection({
   groupCollapsed,
   onToggleAllShown,
   onToggleCollapsed,
-  onReview,
-  committableInGroup,
+  primaryAction,
+  commitAction,
+  onPrimaryAction,
+  onCommitAction,
   deletedOf,
   page,
 }: {
@@ -548,8 +541,10 @@ function ChangeGroupSection({
   groupCollapsed: boolean
   onToggleAllShown: () => void
   onToggleCollapsed: () => void
-  onReview: (() => void) | null
-  committableInGroup: string[]
+  primaryAction: TurnChangePrimaryAction | null
+  commitAction: TurnChangeCommitAction | null
+  onPrimaryAction: (action: TurnChangePrimaryAction) => void
+  onCommitAction: (action: TurnChangeCommitAction) => void
   deletedOf: (change: TurnChange, repoRoot: string | null) => boolean
   page: (change: TurnChange) => (() => void) | null
 }) {
@@ -615,31 +610,32 @@ function ChangeGroupSection({
           )}
         </button>
         <span className="ks-changes__repo-actions">
-          {onReview && (
+          {primaryAction && (
             <Button
               variant="outline"
               className="ks-btn ks-btn--repo"
-              aria-label={t('changes.reviewRepo', { repo: groupTitle })}
-              title={t('changes.review')}
-              onClick={onReview}
+              aria-label={
+                primaryAction.kind === 'diff'
+                  ? t('changes.reviewRepo', { repo: groupTitle })
+                  : t('changes.openGroupInFiles', { name: groupTitle })
+              }
+              title={primaryAction.kind === 'diff' ? t('changes.review') : t('changes.openInFiles')}
+              onClick={() => onPrimaryAction(primaryAction)}
             >
-              <Icon icon={ViewIcon} size={13} />
-              <span>{t('changes.review')}</span>
+              <Icon icon={primaryAction.kind === 'diff' ? ViewIcon : File01Icon} size={13} />
+              <span>
+                {primaryAction.kind === 'diff'
+                  ? t('changes.review')
+                  : t('changes.openInFilesShort')}
+              </span>
             </Button>
           )}
-          {group.repoRoot && committableInGroup.length > 0 && (
+          {commitAction && (
             <Button
               className="ks-btn ks-btn--repo ks-btn--solid"
               aria-label={t('changes.commitRepo', { repo: groupTitle })}
               title={t('changes.commitShort')}
-              onClick={() =>
-                openGitPane(projectPath, {
-                  tab: 'changes',
-                  repoRoot: group.repoRoot!,
-                  commit: { only: committableInGroup, andPush: false },
-                  panel: sessionId,
-                })
-              }
+              onClick={() => onCommitAction(commitAction)}
             >
               <Icon icon={GitPullRequestIcon} size={13} />
               <span>{t('changes.commitShort')}</span>
@@ -656,9 +652,11 @@ function ChangeGroupSection({
               sessionId={sessionId}
               change={item.change}
               projectPath={rowProjectPath}
+              panelProjectPath={projectPath}
+              groupRoot={group.repoRoot}
               displayPath={item.displayPath}
               local={isLocalProject(rowProjectPath)}
-              deleted={deletedOf(item.change, group.repoRoot)}
+              deleted={deletedOf(item.change, group.gitRoot)}
               counting={!settled}
               onPage={page(item.change)}
               pages={pages}
@@ -700,6 +698,8 @@ function ChangeRow({
   sessionId,
   change,
   projectPath,
+  panelProjectPath,
+  groupRoot,
   displayPath,
   local,
   deleted,
@@ -710,6 +710,8 @@ function ChangeRow({
   sessionId: string
   change: TurnChange
   projectPath: string
+  panelProjectPath: string
+  groupRoot: string | null
   displayPath?: string
   local: boolean
   deleted: boolean
@@ -741,6 +743,10 @@ function ChangeRow({
   const menu = useMemo(
     () => changeRowMenuModel({ projectPath, path: change.path, local, deleted }),
     [projectPath, change.path, local, deleted],
+  )
+  const fileOpenTarget = useMemo(
+    () => (deleted ? null : resolveFileOpenTarget(change.path, panelProjectPath, groupRoot)),
+    [deleted, change.path, panelProjectPath, groupRoot],
   )
   const trigger = (
     <CollapsibleTrigger
@@ -784,9 +790,15 @@ function ChangeRow({
         projectPath={projectPath}
         absolute={menu.copyPath}
         relative={menu.copyRelativePath}
-        {...(menu.filesTarget === null
+        {...(fileOpenTarget === null
           ? {}
-          : { onOpen: () => openFile(projectPath, menu.filesTarget!, null, { preview: true }) })}
+          : {
+              onOpen: () =>
+                openFile(panelProjectPath, fileOpenTarget.path, null, {
+                  preview: true,
+                  ...(fileOpenTarget.root ? { root: fileOpenTarget.root } : {}),
+                }),
+            })}
         gone={deleted}
         trigger={row}
       />

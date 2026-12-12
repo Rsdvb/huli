@@ -7,7 +7,7 @@ import type { ChildProcess } from 'node:child_process'
 import type { NodeRuntime } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import type { ClaudeRunSettings } from '@shared/settings'
-import type { ConfigOption } from '@shared/thread'
+import type { AgentId, ConfigOption } from '@shared/thread'
 import type { AgentDefinition, LaunchSpec } from './catalog'
 import type { AgentConnection, ConnectionHooks } from './connection'
 import type { Env } from './find-command'
@@ -58,7 +58,11 @@ export interface DriverContext {
 
 export interface StoredConfig {
   /** Upgrades stored options without starting the agent. */
-  restoreConfig?(config: readonly ConfigOption[], legacy?: unknown): ConfigOption[]
+  restoreConfig?(
+    config: readonly ConfigOption[],
+    legacy?: unknown,
+    agentId?: AgentId,
+  ): ConfigOption[]
   /**
    * Loads the code `connect` runs, which the host reads only once an agent of the driver starts;
    * the launcher waits for it before it starts the agent.

@@ -33,9 +33,13 @@
       "subagent": "Subagents have no side chat",
       "archived": "Restore the session to ask beside it",
       "busy": "The last side question is still being answered",
+      "queueFull": "At most {{max}} side questions can be queued at once",
       "pickAgent": "{{agent}} cannot answer side questions; pick an agent to answer them",
       "cannotAnswer": "{{agent}} cannot answer side questions for another session",
-      "noAnswer": "{{agent}} gave no answer to this question"
+      "noAnswer": "{{agent}} gave no answer to this question",
+      "noImages": "{{agent}} does not support image attachments in side chat",
+      "imageGone": "An attached image is no longer available",
+      "invalidImage": "Unsupported or invalid image attachment"
     },
     "delegate": {
       "notUserSession": "Only a user session can delegate tasks to another agent",
@@ -62,6 +66,7 @@
     "cannotList": "{{agent}} cannot list its sessions",
     "notInAgent": "{{agent}} has no such session for this folder. It may have been deleted.",
     "configBetweenTurns": "{{option}} changes between turns",
+    "providerHandoffWhileRunning": "Switching across protocols or between official login and a model provider requires handing off to a new native session. Wait for the current turn to finish or start a new session.",
     "ultracodeDescription": "Workflows for big tasks",
     "fastDescription": "Faster output, uses more",
     "promptTooLarge": "The message is over 20 MB with its attachments. Remove some to send.",
@@ -70,8 +75,9 @@
     "attachmentUnreadable": "Kettu can't read {{name}}.",
     "attachmentDenied": "Kettu isn't allowed to read {{name}}.",
     "otherConfigFolder": "This session was started with the configuration folder {{path}}, which its agent no longer uses, so it cannot continue here.",
-    "topLevelOnly": "Only a top-level session can be pinned or archived",
+    "topLevelOnly": "Only a top-level session can be pinned",
     "detachNotAllowed": "Only a sub-session of your own can be made independent; a Bot's work stays with its Bot",
+    "cannotArchive": "This session cannot be archived on its own",
     "archived": "This session is archived",
     "projectArchived": "This session's project is archived",
     "worktreeGone": "This session's worktree and its branch were removed, so it can't continue.",
@@ -95,7 +101,12 @@
     },
     "title": {
       "noContent": "This session has no conversation content to title yet",
-      "noAgent": "No agent is available to generate a session title; configure a lightweight model in Settings",
+      "noAgent": "No agent is available to generate a session title. Enable an agent or check Settings › General › Model for lightweight tasks.",
+      "singleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot generate session titles in the background. Enable a supported agent, update {{agent}}, or check Settings › General › Model for lightweight tasks.",
+      "noHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot generate session titles in the background. Enable a supported agent or check Settings › General › Model for lightweight tasks.",
+      "pinnedNoHidden": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which cannot clean up temporary sessions without leaving history, and no fallback agent is available. Choose another model there or update {{agent}}.",
+      "pinnedUnavailable": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is turned off or unavailable, and no fallback agent is available. Turn it on or choose another model in Settings › General › Model for lightweight tasks.",
+      "pinnedUnavailableReason": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is currently unavailable, and no fallback agent is available. Switch or fix it in Settings › General › Model for lightweight tasks: {{reason}}",
       "failed": "{{agent}} could not regenerate the session title: {{reason}}"
     },
     "subagent": {
@@ -106,12 +117,14 @@
       "noCancel": "The agent does not allow cancelling this subagent",
       "noConfig": "A subagent session cannot be configured",
       "closesWithParent": "A subagent session closes with its parent",
+      "archivedWithParent": "A subagent session is archived with its parent",
       "deletedWithParent": "A subagent session is deleted with its parent",
       "failed": "The subagent failed"
     },
     "botWork": {
       "readOnly": "This work session belongs to a Bot and is read-only. Tell the Bot or copy it as your own session to take over.",
       "archiveRunning": "Stop this Bot work session before archiving it.",
+      "deleteRunning": "Stop this Bot work session before deleting it.",
       "permissionInBot": "Respond to this request in the Bot's chat.",
       "notBotWork": "This is not a Bot work session",
       "autoEscalated": "This work session needs your decision before it can continue.",
@@ -281,12 +294,36 @@
       "app": "This agent has used up its share of your ChatGPT plan this week. You can raise it in ChatGPT Settings › Usage › App limits, or switch to an API key.",
       "codex": "Codex shares your ChatGPT plan's allowance with ChatGPT, and it has run out. ChatGPT Settings › Usage says when it resets and sells more, or you can switch to an API key."
     },
+    "protocolConversionFailed": "Protocol conversion failed",
+    "protocolBridgeDownloadFailed": "Couldn't download the protocol converter",
+    "protocolBridgeReason": {
+      "network": "Kettu couldn't reach the download server. Check your network or proxy, then retry.",
+      "integrity": "The downloaded file didn't match its signed checksum, so it wasn't installed.",
+      "untrusted": "The download's signature couldn't be verified, so it wasn't installed.",
+      "not_found": "This version of Kettu has no protocol converter for this computer.",
+      "invalid": "The protocol converter doesn't run on this computer.",
+      "io": "Kettu couldn't save the protocol converter. Check free disk space, then retry.",
+      "unknown": "Something went wrong while downloading. Retry in a moment."
+    },
+    "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
+    "protocolConversionFallback": "Could not convert the request or response for this provider.",
+    "limitAutoSwitched": {
+      "title": "Switched to {{to}} automatically",
+      "description": "{{from}} reached its {{limit}} limit; automatically handed off to {{to}} on the same model ({{model}}).",
+      "descriptionNoLimit": "{{from}} reached a plan limit; automatically handed off to {{to}} on the same model ({{model}})."
+    },
+    "pendingModelSwitchFailed": {
+      "title": "Could not switch to the queued model",
+      "description": "{{detail}}. Queued messages have been paused so they do not run on the previous model."
+    },
     "archivedByAgent": "{{agent}} archived this session",
     "detached": "Made independent from “{{title}}”",
     "detachedUntitled": "Made independent from the session that started it",
     "notArchivedByAgent": {
       "title": "{{agent}} did not archive this session",
-      "description": "It asked to once its turn ended, but the turn left work running: {{work}}."
+      "description": "It asked to once its turn ended, but the turn left work running: {{work}}.",
+      "inViewDescription": "It asked to once its turn ended, but the session is currently open in view.",
+      "disabledDescription": "It asked to once its turn ended, but automatic archiving of finished sessions is turned off in Settings."
     },
     "scheduledJobs_one": "{{count}} scheduled job",
     "scheduledJobs_other": "{{count}} scheduled jobs",
@@ -389,6 +426,9 @@
     "deviceAccess": "Wants to use {{device}}",
     "terminalAccess": "Wants to use your terminal {{terminal}}",
     "tabAccess": "Wants to use your tab {{tab}}",
+    "browserTargetAccess": "Wants to switch to {{target}}",
+    "browserUploadAccess_one": "Wants to upload {{count}} file to {{site}}",
+    "browserUploadAccess_other": "Wants to upload {{count}} files to {{site}}",
     "terminalRename": "Wants to rename your terminal {{terminal}} to {{name}}",
     "computerApp": "Wants to use {{app}}",
     "computerElevated": "Wants to use {{app}} as administrator",
@@ -483,8 +523,10 @@
     "modeFailed": "{{agent}} would not set the mode for this routine's permissions",
     "pausedTitle": "Routines of {{agent}} wait for its plan",
     "pausedUsed": "{{limit}} limit {{percent}}% used · they run again once it resets {{time}}",
+    "pausedLeft": "{{limit}} limit {{percent}}% left · resets {{time}}",
     "pausedReached": "{{limit}} limit reached · they run again once it resets {{time}}",
     "pausedUsedNoReset": "{{limit}} limit {{percent}}% used · checked again in an hour",
+    "pausedLeftNoReset": "{{limit}} limit {{percent}}% left",
     "pausedReachedNoReset": "{{limit}} limit reached · checked again in an hour",
     "continuePrompt": "Continue the task from where it stopped."
   },
@@ -502,6 +544,7 @@
   },
   "planLimitNotice": {
     "near": "{{limit}} limit {{percent}}% used",
+    "nearLeft": "{{limit}} limit {{percent}}% left",
     "reached": "{{limit}} limit reached",
     "reset": "{{limit}} limit reset",
     "resets": "{{account}} · resets {{time}}",
@@ -527,6 +570,7 @@
     "tool_calls": "Tool calls",
     "tokens": "Tokens",
     "usage": "Usage",
+    "unlimited": "Unlimited",
     "scoped": "{{window}} · {{scope}}"
   },
   "planWindowInText": {
@@ -538,6 +582,9 @@
     "minutes": "{{count}}-minute",
     "hours": "{{count}}-hour",
     "days": "{{count}}-day",
+    "budget": "monthly budget",
+    "usage": "usage",
+    "unlimited": "unlimited",
     "scoped": "{{scope}} {{window}}"
   },
   "agent": {
@@ -552,6 +599,8 @@
     "closeSessionsFirst": "Close the sessions that use {{agent}} first",
     "stillRunning": "{{agent}} did not stop and is still running; try again once it has exited",
     "noLogout": "{{agent}} does not support signing out",
+    "noClearCredentials": "{{agent}} does not support clearing local credentials from Kettu",
+    "credentialsNotExpired": "{{agent}}'s credentials are not marked as expired",
     "agyIsolationTooOld": "Google Antigravity {{version}} is too old for isolated multi-account sign-in (requires agy {{minVersion}} or newer). Update agy to prevent cross-account token sharing.",
     "agyOnly": "{{agent}} is not a Google Antigravity agent",
     "resetting": "{{agent}}'s environment is being reset; try again once it is done",
@@ -764,6 +813,10 @@
     "cliMissing": "{{agent}} runs your own {{command}}, which was not found on PATH. Install it in Settings › Harnesses.",
     "cliVariableMissing": "{{agent}} runs the program {{variable}} names, {{path}}, which was not found. Point {{variable}} at the program, or remove it to use the one on PATH.",
     "cliUnsupported": "{{agent}} found {{path}}, which cannot be run without a shell.",
+    "cliWindowsShim": "{{agent}} found {{path}}, a Windows script shim that cannot run directly. Windows requires the native `{{exe}}` executable. Reinstall the native Windows build, or select `{{exe}}` in Settings › Harnesses.",
+    "cliWindowsShimBoth": "{{agent}} found {{path}}, a Windows script shim that cannot run directly. Windows requires the native `{{exe}}` executable. Install it with `{{winget}}` or PowerShell (`{{script}}`), or select `{{exe}}` in Settings › Harnesses.",
+    "cliWindowsShimWinget": "{{agent}} found {{path}}, a Windows script shim that cannot run directly. Windows requires the native `{{exe}}` executable. Install it with `{{winget}}`, or select `{{exe}}` in Settings › Harnesses.",
+    "cliWindowsShimScript": "{{agent}} found {{path}}, a Windows script shim that cannot run directly. Windows requires the native `{{exe}}` executable. Install it via PowerShell (`{{script}}`), or select `{{exe}}` in Settings › Harnesses.",
     "cliFailed": "{{agent}} could not read the version of its program: {{reason}}",
     "cliOutdated": "{{agent}} needs {{command}} {{required}} or later; {{installed}} is installed. Update it in Settings › Harnesses.",
     "doubaoInstallNotice": "npm runs Doubao CLI’s install script, which downloads its program, about 100 MB. Doubao CLI is free with a Doubao account, and runs on Windows x64, macOS on Apple silicon and Linux x64 only.",
@@ -773,6 +826,7 @@
       "desktopApp": "{{path}} is a desktop app, not a command-line program",
       "desktopAppCommand": "{{path}} is a desktop app; choose the {{command}} CLI instead",
       "needsShell": "{{path}} runs only through a shell",
+      "windowsShim": "{{path}} is a Windows script shim; Windows requires native {{exe}}",
       "versionUnread": "{{command}} --version failed: {{reason}}",
       "noRouter": "this build of Kettu lacks its session router"
     }
@@ -811,17 +865,19 @@
     "localUpstream": "The branch tracks a branch of this repository, so there is no remote to push to",
     "otherName": "The branch tracks {{upstream}}, which has another name; push it from the terminal",
     "unknownRemote": "This repository has several remotes and none is set for this branch",
-    "commitMessageNoAgent": "No agent is available to write the message; add one or turn one on in Settings",
-    "commitMessageSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot generate commit messages in the background. Enable a supported agent or update {{agent}} in Settings, or write the message yourself.",
-    "commitMessageNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot generate commit messages in the background. Enable a supported agent in Settings, or write the message yourself.",
-    "commitMessagePinnedNoHidden": "Lightweight tasks are pinned to {{agent}}, which cannot clean up temporary sessions without leaving history, so it cannot generate commit messages in the background. Choose another lightweight task model or update {{agent}} in Settings.",
-    "commitMessagePinnedUnavailable": "Lightweight tasks are pinned to {{agent}}, which is turned off or unavailable. Turn it on or choose another lightweight task model in Settings.",
+    "commitMessageNoAgent": "No agent is available to write the commit message. Enable an agent or check Settings › General › Model for lightweight tasks.",
+    "commitMessageSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot generate commit messages in the background. Enable a supported agent, update {{agent}}, or check Settings › General › Model for lightweight tasks.",
+    "commitMessageNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot generate commit messages in the background. Enable a supported agent or check Settings › General › Model for lightweight tasks.",
+    "commitMessagePinnedNoHidden": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which cannot clean up temporary sessions without leaving history, and no fallback agent is available. Choose another model there or update {{agent}}.",
+    "commitMessagePinnedUnavailable": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is turned off or unavailable, and no fallback agent is available. Turn it on or choose another model in Settings › General › Model for lightweight tasks.",
+    "commitMessagePinnedUnavailableReason": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is currently unavailable, and no fallback agent is available. Switch or fix it in Settings › General › Model for lightweight tasks: {{reason}}",
     "commitMessageFailed": "{{agent}} could not write the message: {{reason}}",
-    "draftNoAgent": "No agent is available to write the draft; add one or turn one on in Settings",
-    "draftSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot draft pull requests in the background. Enable a supported agent or update {{agent}} in Settings, or write the draft yourself.",
-    "draftNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot draft pull requests in the background. Enable a supported agent in Settings, or write the draft yourself.",
-    "draftPinnedNoHidden": "Lightweight tasks are pinned to {{agent}}, which cannot clean up temporary sessions without leaving history, so it cannot draft pull requests in the background. Choose another lightweight task model or update {{agent}} in Settings.",
-    "draftPinnedUnavailable": "Lightweight tasks are pinned to {{agent}}, which is turned off or unavailable. Turn it on or choose another lightweight task model in Settings.",
+    "draftNoAgent": "No agent is available to write the pull request draft. Enable an agent or check Settings › General › Model for lightweight tasks.",
+    "draftSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot draft pull requests in the background. Enable a supported agent, update {{agent}}, or check Settings › General › Model for lightweight tasks.",
+    "draftNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot draft pull requests in the background. Enable a supported agent or check Settings › General › Model for lightweight tasks.",
+    "draftPinnedNoHidden": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which cannot clean up temporary sessions without leaving history, and no fallback agent is available. Choose another model there or update {{agent}}.",
+    "draftPinnedUnavailable": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is turned off or unavailable, and no fallback agent is available. Turn it on or choose another model in Settings › General › Model for lightweight tasks.",
+    "draftPinnedUnavailableReason": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is currently unavailable, and no fallback agent is available. Switch or fix it in Settings › General › Model for lightweight tasks: {{reason}}",
     "draftFailed": "{{agent}} could not write the draft: {{reason}}",
     "failure": {
       "timeout": "timed out",
@@ -829,11 +885,16 @@
       "cwdMissing": "working directory does not exist",
       "exitCode": "exited with code {{code}}",
       "command": "{{command}}: {{detail}}",
-      "ghNotJson": "gh printed output that is not JSON"
+      "ghNotJson": "gh printed output that is not JSON",
+      "glabNotJson": "glab printed output that is not JSON"
     },
     "unusableRemote": "Unusable remote name: {{remote}}",
     "unusableBranch": "Unusable branch name: {{branch}}",
     "unusableTag": "Unusable tag name: {{tag}}",
+    "unusableStashRef": "Unusable stash reference: {{ref}}",
+    "unusableStashMessage": "Stash message is too long or contains invalid characters",
+    "stashNothingToSave": "No local changes to stash",
+    "stashNoCommits": "Make an initial commit before stashing changes",
     "discardConflicted": "Not discarding a conflicted file: {{path}}",
     "notRepositoryName": "Not a repository name: {{name}}",
     "noPullRequestUrl": "gh did not print the new pull request's URL",
@@ -845,9 +906,12 @@
     "unexpected": {
       "pullRequestObject": "Unexpected gh output: not a pull request object",
       "pullRequestUrl": "Unexpected pull request URL: {{url}}",
+      "mergeRequestObject": "Unexpected glab output: not a merge request object",
+      "mergeRequestUrl": "Unexpected merge request URL: {{url}}",
       "issue": "Unexpected gh output: not an issue",
       "stack": "Unexpected gh output: not a pull request stack",
       "pullRequestList": "Unexpected gh output: not a pull request list",
+      "mergeRequestList": "Unexpected glab output: not a merge request list",
       "revList": "Unexpected rev-list count output: {{output}}",
       "show": "Unexpected git show output for {{oid}}"
     },
@@ -968,6 +1032,10 @@
     "sessionRef": "[Session \"{{name}}\" for reference: id {{id}}, read it with read_session_history]"
   },
   "antigravity": {
+    "model": {
+      "invalid": "Invalid model \"{{model}}\" for Google Antigravity: empty or unresolved placeholder model IDs cannot be used.",
+      "notSpecified": "{{agent}} has no valid model selected (plan model not specified). Select an available model or refresh the agent and try again."
+    },
     "plan": {
       "title": "Plan"
     },
@@ -1617,6 +1685,23 @@
       "account": "DeepSeek account",
       "accountDescription": "Run `dsh web` and sign in to DeepSeek in its page"
     },
+    "command": {
+      "compact": {
+        "description": "Compact older conversation history"
+      },
+      "plan": {
+        "description": "Enter or leave plan mode",
+        "hint": "[off|message]"
+      },
+      "goal": {
+        "description": "Set or view the goal for a long-running task",
+        "hint": "[<objective>|clear|edit <objective>|pause|resume]"
+      },
+      "permission": {
+        "description": "Switch the permission preset",
+        "hint": "<read-only|workspace-write|danger-full-access>"
+      }
+    },
     "account": {
       "account": "DeepSeek account",
       "named": "DeepSeek account ({{name}})",
@@ -2014,6 +2099,7 @@
     "listingProblem": "The workflow has a problem, so nothing was installed: {{problem}}",
     "cardNotFound": "This card is no longer there",
     "cardAnswered": "This card was already answered",
+    "cardInvalidated": "This workflow suggestion has been invalidated and can no longer be started",
     "cardBusy": "Start is already under way",
     "connectFirst": "Connect {{name}} first",
     "listingChanged": "The Marketplace's version is not the one the card showed. Ask the agent for the card again.",
@@ -2029,6 +2115,8 @@
     "notPerson": "This step waits for no answer",
     "noOutcome": "{{step}} has no outcome “{{outcome}}”",
     "ended": "The task has ended",
+    "pausedByBreaker": "This task is paused by its global circuit breaker. Extend its limit or cancel it first.",
+    "notPausedByBreaker": "This task is not paused by a circuit breaker",
     "nothingToRetry": "This step waits for nothing to retry",
     "stillRunning": "Cancel the task before deleting it",
     "noteEmpty": "A note needs text",
@@ -2040,6 +2128,16 @@
     "dropped": "{{title}} ended without being done",
     "cancelled": "{{title}} was cancelled",
     "endedBody": "{{workflow}} · {{steps}} steps",
+    "liveReviewing": "Waiting for review",
+    "livePerson": "Waiting for your answer",
+    "liveAwaitingUser": "Waiting for your reply",
+    "liveAsking": "Waiting for approval",
+    "liveBlocked": "Needs attention",
+    "liveCircuitBreaker": "Paused by circuit breaker",
+    "liveLimit": "Waiting on plan limit",
+    "liveRemote": "Running on {{host}}",
+    "liveStuck": "{{step}} failed",
+    "liveMergeFailed": "Branch merge conflict",
     "notWritten": "Only a task that ended done on a workflow its agent wrote for it can keep or publish that workflow",
     "noOrigin": "The conversation this task started from is gone",
     "noCommit": "The branch to work from has no commit"
@@ -2334,6 +2432,8 @@
     "manySkills": "{{url}} holds {{count}} skills; give the folder of one of them",
     "notFolder": "{{folder}} is not a folder",
     "folderNoSkillFile": "{{folder}} has no {{file}}",
+    "folderChildSkills_one": "{{folder}} has no {{file}}, but contains 1 skill subfolder; choose a subfolder containing {{file}}",
+    "folderChildSkills_other": "{{folder}} has no {{file}}, but contains {{count}} skill subfolders; choose a subfolder containing {{file}}",
     "noFile": "The skill has no {{file}}",
     "outside": "The skill names a file outside it: {{path}}",
     "link": "The skill holds a link, which Kettu does not copy: {{path}}",
@@ -2373,15 +2473,21 @@
     "claudeFailed": "claude failed"
   },
   "report": {
-    "draftNoAgent": "No agent is available to draft the description",
-    "draftSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot draft problem reports in the background. Enable a supported agent or update {{agent}} in Settings.",
-    "draftNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot draft problem reports in the background. Enable a supported agent in Settings.",
-    "draftPinnedNoHidden": "Lightweight tasks are pinned to {{agent}}, which cannot clean up temporary sessions without leaving history, so it cannot draft problem reports in the background. Choose another lightweight task model or update {{agent}} in Settings.",
-    "draftPinnedUnavailable": "Lightweight tasks are pinned to {{agent}}, which is turned off or unavailable. Turn it on or choose another lightweight task model in Settings.",
+    "draftNoAgent": "No agent is available to draft the description. Enable an agent or check Settings › General › Model for lightweight tasks.",
+    "draftSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot draft problem reports in the background. Enable a supported agent, update {{agent}}, or check Settings › General › Model for lightweight tasks.",
+    "draftNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot draft problem reports in the background. Enable a supported agent or check Settings › General › Model for lightweight tasks.",
+    "draftPinnedNoHidden": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which cannot clean up temporary sessions without leaving history, and no fallback agent is available. Choose another model there or update {{agent}}.",
+    "draftPinnedUnavailable": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is turned off or unavailable, and no fallback agent is available. Turn it on or choose another model in Settings › General › Model for lightweight tasks.",
+    "draftPinnedUnavailableReason": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is currently unavailable, and no fallback agent is available. Switch or fix it in Settings › General › Model for lightweight tasks: {{reason}}",
     "draftFailed": "{{agent}} could not draft the description: {{reason}}"
   },
   "thought": {
-    "translateNoAgent": "No agent is available to translate this thinking summary; add one or turn one on in Settings",
+    "translateNoAgent": "No agent is available to translate this thinking summary. Enable an agent or check Settings › General › Model for lightweight tasks.",
+    "translateSingleNoHidden": "{{agent}} cannot clean up temporary sessions without leaving history, so it cannot translate thinking summaries in the background. Enable a supported agent, update {{agent}}, or check Settings › General › Model for lightweight tasks.",
+    "translateNoHiddenAgent": "None of your enabled agents can clean up temporary sessions without leaving history, so Kettu cannot translate thinking summaries in the background. Enable a supported agent or check Settings › General › Model for lightweight tasks.",
+    "translatePinnedNoHidden": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which cannot clean up temporary sessions without leaving history, and no fallback agent is available. Choose another model there or update {{agent}}.",
+    "translatePinnedUnavailable": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is turned off or unavailable, and no fallback agent is available. Turn it on or choose another model in Settings › General › Model for lightweight tasks.",
+    "translatePinnedUnavailableReason": "Settings › General › Model for lightweight tasks is pinned to {{agent}}, which is currently unavailable, and no fallback agent is available. Switch or fix it in Settings › General › Model for lightweight tasks: {{reason}}",
     "translateFailed": "{{agent}} could not translate this thinking summary: {{reason}}"
   },
   "nodeRuntime": {
@@ -2600,7 +2706,12 @@
   },
   "attachment": {
     "notText": "{{name}} is not UTF-8 text",
-    "grantExpired": "Kettu can no longer read this file. Add it again."
+    "grantExpired": "Kettu can no longer read this file. Add it again.",
+    "folderMissing": "Folder {{name}} does not exist.",
+    "notFolder": "{{name}} is not a folder.",
+    "fileMissing": "File {{name}} does not exist.",
+    "isFolder": "{{name}} is a folder, not a file.",
+    "notFile": "{{name}} is not a regular file."
   },
   "light": {
     "noModel": "it no longer offers the model {{model}}",
@@ -2883,7 +2994,11 @@
     "nameTooLong": "Project name must be at most {{max}} characters",
     "repositoryOutsideProject": "Selected folder must be inside this project",
     "repositoryNotGit": "{{path}} is not a Git repository",
-    "tooManyRepositories": "A project can remember at most {{max}} nested repositories"
+    "tooManyRepositories": "A project can remember at most {{max}} nested repositories",
+    "groupNameEmpty": "Group name cannot be empty",
+    "groupNameTooLong": "Group name must be at most {{max}} characters",
+    "tooManyGroups": "You can create at most {{max}} project groups on this host",
+    "noGroup": "Project group not found"
   },
   "paths": {
     "alreadyExists": "A folder or file named \"{{name}}\" already exists here",
@@ -2909,6 +3024,7 @@
     "textTooLarge": "text is larger than 1 MiB",
     "artifactTitle": "title must be 1 to {{max}} characters, not blank",
     "branchTemplate": "branchTemplate must be a string of at most {{max}} characters",
+    "defaultWorkspace": "defaultWorkspace must be inherit, local, or worktree",
     "copyCount": "copy must be a list of at most {{max}} paths",
     "copyPaths": "copy must list paths",
     "copyEntry": "copy: {{entry}} {{reason}}",

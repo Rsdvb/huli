@@ -286,6 +286,8 @@ describe('Huli: what else a guest sees and may do', () => {
       { type: 'bot.request', request: {} },
       { type: 'agents.signInLink', agentId: 'claude-code', url: 'https://example.com/x' },
       { type: 'agents.signInImage', agentId: 'claude-code' },
+      { type: 'projectConfig.consentsChanged', projectId: 'p' },
+      { type: 'protocolBridge.changed' },
     ] as unknown as HostEvent[]
     for (const event of dropped) {
       expect(t.guests.viewEvent(event, guestPhone), event.type).toBeNull()

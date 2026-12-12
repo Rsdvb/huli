@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest'
+import { parsePortDevice } from './device'
+import { hello } from './link'
 import {
   drawsDigests,
   LEAN_THREADS_FEATURE,
   parseClosing,
   parseHello,
   parseWelcome,
+  STRUCTURED_DIFF_FEATURE,
   TOOL_DIGESTS_FEATURE,
 } from './protocol'
 
@@ -98,5 +101,29 @@ describe("a hello's tool digests", () => {
     expect(drawsDigests({ client: web, features: [LEAN_THREADS_FEATURE] })).toBe(false)
     expect(drawsDigests({ client: ios, features: [LEAN_THREADS_FEATURE] })).toBe(false)
     expect(drawsDigests({ client: desktop })).toBe(false)
+  })
+})
+
+describe('structured-diff feature negotiation', () => {
+  it('preserves structured-diff in hello, welcome, web link hello, and PortDevice parsing', () => {
+    const parsedHello = parseHello({ ...HELLO, features: [STRUCTURED_DIFF_FEATURE] })
+    expect(parsedHello?.features).toEqual([STRUCTURED_DIFF_FEATURE])
+
+    const parsedWelcome = parseWelcome({ ...WELCOME, features: [STRUCTURED_DIFF_FEATURE] })
+    expect(parsedWelcome?.features).toEqual([STRUCTURED_DIFF_FEATURE])
+
+    const webHello = hello({ kind: 'web', version: '1.0.0', platform: 'macOS' })
+    expect(webHello.features).toContain(STRUCTURED_DIFF_FEATURE)
+
+    const id = '0123456789abcdef0123456789abcdef'
+    expect(parsePortDevice({ id, name: 'Web', structuredDiff: true })).toEqual({
+      id,
+      name: 'Web',
+      structuredDiff: true,
+    })
+    expect(parsePortDevice({ id, name: 'Legacy', structuredDiff: 'yes' })).toEqual({
+      id,
+      name: 'Legacy',
+    })
   })
 })

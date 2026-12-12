@@ -64,6 +64,11 @@ const OWNER_GROUPS: readonly string[] = [
   // shown on the computer itself.
   'fs.',
   'fileAccess.',
+  // Trusting a project's own MCP servers, hooks and config for every session of it, the owner's
+  // too; `sessions.allowProjectConfig` (below) records the same trust from one session.
+  'projectConfig.',
+  // Downloading and running the protocol bridge for the whole computer.
+  'protocolBridge.',
 ]
 
 /**
@@ -89,6 +94,9 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   'agents.cancelAgyLogin',
   'agents.probeAgyFolder',
   'agents.logout',
+  'agents.clearCredentials',
+  // Records the folder's MCP servers and hooks as trusted for every session of it.
+  'sessions.allowProjectConfig',
   'agents.providerAction',
   'agents.reinstall',
   'agents.skipUpdate',
@@ -123,6 +131,11 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   'usage.sync',
   'usage.reimport',
   'usage.clearRecord',
+  // The sidebar's project groups, the owner's arrangement; a guest reads them alone.
+  'projects.createGroup',
+  'projects.renameGroup',
+  'projects.deleteGroup',
+  'projects.reorderGroups',
   // The mobile devices agents may use on this computer without asking.
   'devices.allowed',
   'devices.forget',

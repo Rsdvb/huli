@@ -47,12 +47,14 @@ import {
   type PromptResult,
   type RewindPoint,
   type RewoundSession,
+  type SampleNextMessageResult,
   type SessionOptions,
   type SessionSetup,
   type SessionTarget,
   type SideAnswer,
   type SideAnswerEvents,
   type SideQuestion,
+  type SideTurnSteerHandle,
 } from '../connection'
 import type { AgentTransport } from '../driver'
 import type { Env } from '../find-command'
@@ -68,7 +70,7 @@ import {
 } from '../session-updates'
 import { isWebUrl } from '../elicitation'
 import { shownError } from '../session-mcp/text'
-import { SIDE_INSTRUCTIONS, sideTurnText } from '../side-chat'
+import { forkPrompt, sidePromptBlocks } from '../side-chat'
 import { projectRoots } from '../project-settings'
 import { errorStatus, isProviderQuota, providerName } from './provider-quota'
 import { workspaceWrite } from './settings'
@@ -77,8 +79,8 @@ type WorkspaceWrite = ReturnType<typeof workspaceWrite>
 import {
   chatGptPlanLabel,
   mapAccount,
-  mapPlanExtras,
-  mapRateLimits,
+  mapRateLimitsResponse,
+  mapRateLimitsSnapshot,
   planName,
   rateLimitsPlanType,
 } from './account'
@@ -120,7 +122,9 @@ import {
   resolveServiceTier,
   SERVICE_TIER_ID,
   serviceTierParam,
+  sideQuestionSettings,
   STANDARD_SERVICE_TIER,
+  suggestionSettings,
   ultrafastTier,
   type ModeId,
   type Settings,
@@ -147,6 +151,7 @@ import {
 } from './mcp-status'
 import type {
   AppsListResponse,
+  AskForApproval,
   CollaborationMode,
   ConfigReadResponse,
   ConfigWarningNotification,
@@ -372,6 +377,34 @@ const CLOSING = /is closing; retry/i
 const CLOSING_WAIT_MS = 10_000
 // `thread/closed` can come before the refusal, so it is not waited for alone.
 const CLOSING_RETRY_MS = 200
+const UNSUPPORTED_RPC_METHOD =
+  /\bmethod not found\b|\bunknown method\b|\bunhandled method\b|\bnot supported(?:\s+yet)?\b|\bunsupported\b|\bnot implemented\b/i
+const INVALID_TURN_REF =
+  /\b(?:before_?turn_?id|turn(?:_?id)?)\b.{0,48}\b(?:not found|unknown|invalid|missing|does not exist|no longer exists|not in thread|cannot be found|not belong)\b|\b(?:unknown|invalid|missing|no such|cannot find|could not find)\s+(?:before_?turn_?id|turn(?:_?id)?)\b/i
+const SCHEMA_MISMATCH_FIELD = /\b(?:unknown|unexpected|missing) field\b/i
+
+function isUnsupportedRpcError(error: unknown): boolean {
+  return (
+    error instanceof AgentRequestError &&
+    error.kind === 'agent_error' &&
+    (error.code === METHOD_NOT_FOUND || UNSUPPORTED_RPC_METHOD.test(error.message))
+  )
+}
+
+function isInvalidTurnRefError(error: unknown, ref: string): boolean {
+  if (!(error instanceof AgentRequestError) || error.kind !== 'agent_error') return false
+  if (isUnsupportedRpcError(error)) return false
+  if (NOT_FOUND.test(error.message)) return false
+  if (HELD_ELSEWHERE.test(error.message) || error.message === t('codex.heldElsewhere')) return false
+  if (INVALID_TURN_REF.test(error.message)) return true
+  if (error.code === INVALID_PARAMS && !SCHEMA_MISMATCH_FIELD.test(error.message)) return true
+  if (error.code === RESOURCE_NOT_FOUND) return true
+  return (
+    ref !== '' &&
+    error.message.includes(ref) &&
+    /\b(?:not found|unknown|invalid|missing|does not exist|no such)\b/i.test(error.message)
+  )
+}
 
 function totals(usage: TokenUsageBreakdown): TokenTotals {
   return {
@@ -426,11 +459,20 @@ export function userInputs(prompt: readonly PromptBlock[], options?: PromptOptio
         return { type: 'image', url: `data:${block.mimeType};base64,${block.data}` }
       case 'resource_link':
         return { type: 'text', text: fileLink(block.name, block.uri), text_elements: [] }
-      case 'resource': {
-        const { uri, text } = block.resource
+      case 'audio':
         return {
           type: 'text',
-          text: `${fileLink(null, uri)}\n<context ref="${uri}">\n${text}\n</context>`,
+          text: block.uri ? fileLink(null, block.uri) : block.mimeType,
+          text_elements: [],
+        }
+      case 'resource': {
+        const { uri } = block.resource
+        return {
+          type: 'text',
+          text:
+            'text' in block.resource
+              ? `${fileLink(null, uri)}\n<context ref="${uri}">\n${block.resource.text}\n</context>`
+              : fileLink(null, uri),
           text_elements: [],
         }
       }
@@ -716,6 +758,32 @@ interface ThreadRecord {
   sandbox: SessionSandbox | null
   /** Huli: the project's further folders, which are the thread's workspace roots beside its own. */
   folders: readonly string[]
+  /**
+   * Sandbox type active for the currently running turn, or null while idle. Prevents mid-turn
+   * `thread/settings/update` from flipping MCP approval policy to `never` while the running turn
+   * stays locked to a restricted sandbox.
+   */
+  activeTurnSandbox: SandboxPolicy['type'] | null
+  /** Whether a Full access `approvalPolicy: 'never'` sync was deferred until the running turn ends. */
+  deferredModeSync: boolean
+  /**
+   * True when Codex reported `approvalPolicy: 'never'` paired with a non-`dangerFullAccess`
+   * sandbox (for example, enterprise or model auto-review constraints). In that state, Codex
+   * rejects mutating MCP tool calls unless `approvalPolicy` falls back to `'on-request'`.
+   */
+  sandboxConstrained: boolean
+  /** Latest turn id that finished with `status: 'completed'`, cleared once another turn begins. */
+  lastCompletedTurnId: string | null
+}
+
+/** Wire response of Codex 0.164+ `thread/sample`. */
+interface ThreadSampleResponse {
+  responseId: string
+  sourceTurnId: string
+  text?: string | null
+  inputTokens?: number | null
+  cachedInputTokens?: number | null
+  outputTokens?: number | null
 }
 
 function threadRecord(
@@ -748,6 +816,10 @@ function threadRecord(
     asked: new Set(),
     sandbox: null,
     folders: [],
+    activeTurnSandbox: null,
+    deferredModeSync: false,
+    sandboxConstrained: false,
+    lastCompletedTurnId: null,
   }
 }
 
@@ -885,6 +957,8 @@ export class CodexConnection implements AgentConnection {
   private modelsRead: Promise<Model[]> | null = null
   /** Whether app-server accepts `includeHidden` on `model/list`; cleared if an older server rejects it. */
   private modelsIncludeHidden = true
+  /** Set once this Codex process refuses `thread/sample` (< 0.164), skipping further prediction samples. */
+  private threadSampleUnsupported = false
   private initialized = false
   /** Huli: this Codex takes back a denial of its auto-review, which a denied call offers. */
   private appeals = false
@@ -1508,9 +1582,15 @@ export class CodexConnection implements AgentConnection {
     if (!codexProvider) await this.requireSignIn()
     // A read of the agent's options has nobody waiting on it, so it lists what Codex offers now.
     if (options.hidden === 'options') await this.readModels()
-    const mode = modeOf(DEFAULT_MODE)!
     const hidden = options.hidden !== undefined
     const sandbox = await this.sandboxReady(options)
+    // Start Full access threads directly in `danger-full-access` so Codex initializes its MCP
+    // runtime and turn environment permissions unrestricted from frame 1 instead of racing a
+    // `workspace-write` startup against a follow-up `thread/settings/update`. Huli: full access
+    // runs in no sandbox, so a sandboxed session starts in the default mode.
+    const initialMode: ModeId =
+      options.fullAccess === true && !hidden && !sandbox ? 'agent-full-access' : DEFAULT_MODE
+    const mode = modeOf(initialMode)!
     const [desktop] = await Promise.all([
       this.desktopServers(cwd),
       this.setSkillRoots(options.skillRoots),
@@ -1541,9 +1621,10 @@ export class CodexConnection implements AgentConnection {
       undefined,
       options.additionalDirectories ?? [],
     )
-    record.settings = { ...record.settings, mode: DEFAULT_MODE }
+    record.settings = { ...record.settings, mode: initialMode }
     record.sandbox = sandbox
     record.folders = [...(options.folders ?? [])]
+    this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     this.keepDesktop(record.id, cwd, options, desktop, new Set())
     if (!hidden && this.startupConfigWarnings.size > 0) {
       for (const warning of this.startupConfigWarnings.values()) {
@@ -1564,7 +1645,9 @@ export class CodexConnection implements AgentConnection {
     const sandbox = await this.sandboxReady(options)
     // Huli: full access runs in no sandbox, so a sandboxed session goes on in the default mode.
     const known = seen?.known ? sandboxedSettings(seen.settings, sandbox) : undefined
-    const mode = known ? modeOf(known.mode) : null
+    const hidden = options.hidden !== undefined
+    const initialFullAccess = !known && options.fullAccess === true && !hidden && !sandbox
+    const mode = known ? modeOf(known.mode) : initialFullAccess ? modeOf('agent-full-access') : null
     const allowed = this.desktop.get(threadId)?.allowed ?? new Set<string>()
     const [desktop] = await Promise.all([
       this.desktopServers(cwd),
@@ -1598,13 +1681,17 @@ export class CodexConnection implements AgentConnection {
       threadId,
       cwd,
       response,
-      options.hidden !== undefined,
+      hidden,
       known,
       options.additionalDirectories ?? [],
     )
     record.settings = sandboxedSettings(record.settings, sandbox)
+    if (initialFullAccess) {
+      record.settings = { ...record.settings, mode: 'agent-full-access' }
+    }
     record.sandbox = sandbox
     record.folders = [...(options.folders ?? [])]
+    this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     record.prompted = true
     this.keepDesktop(threadId, cwd, options, desktop, allowed)
     return record
@@ -1683,7 +1770,9 @@ export class CodexConnection implements AgentConnection {
         threadId,
         includeTurns: true,
       })
-      return thread.turns.flatMap((turn) => turn.items.map((item) => ({ turnId: turn.id, item })))
+      return (thread.turns ?? []).flatMap((turn) =>
+        turn.items.map((item) => ({ turnId: turn.id, item })),
+      )
     }
     // Legacy rollouts store history in one file and serve turns through `thread/read`.
     if (this.threads.get(threadId)?.historyMode === 'legacy') return readTurns()
@@ -1700,7 +1789,7 @@ export class CodexConnection implements AgentConnection {
       } while (cursor)
       return entries
     } catch (error) {
-      if (error instanceof AgentRequestError && error.code === METHOD_NOT_FOUND) {
+      if (isUnsupportedRpcError(error)) {
         return readTurns()
       }
       throw error
@@ -1766,7 +1855,10 @@ export class CodexConnection implements AgentConnection {
     const hidden = options.hidden !== undefined
     const sandbox = await this.sandboxReady(options)
     const held = source ? sandboxedSettings(source, sandbox) : undefined
-    const mode = modeOf(held?.mode ?? DEFAULT_MODE)!
+    const initialMode: ModeId =
+      held?.mode ??
+      (options.fullAccess === true && !hidden && !sandbox ? 'agent-full-access' : DEFAULT_MODE)
+    const mode = modeOf(initialMode)!
     // Huli: the fork lets start what its source's session let start.
     const allowed = new Set(this.desktop.get(sessionId)?.allowed)
     const [desktop] = await Promise.all([
@@ -1796,8 +1888,12 @@ export class CodexConnection implements AgentConnection {
       held,
       options.additionalDirectories ?? [],
     )
+    if (!source && initialMode === 'agent-full-access') {
+      record.settings = { ...record.settings, mode: 'agent-full-access' }
+    }
     record.sandbox = sandbox
     record.folders = [...(options.folders ?? [])]
+    this.reconcileConstrainedSandbox(record, response.approvalPolicy, response.sandbox)
     record.prompted = true
     this.keepDesktop(record.id, cwd, options, desktop, allowed)
     return { sessionId: record.id, config: await this.config(record) }
@@ -1839,8 +1935,33 @@ export class CodexConnection implements AgentConnection {
     if (!(await this.canRewind(sessionId))) {
       throw new AgentRequestError('agent_error', t('rewind.olderThread'))
     }
-    const beforeTurnId = await this.turnStartedBy(sessionId, point)
-    await this.call<ThreadRevertResponse>('thread/revert', { threadId: sessionId, beforeTurnId })
+    const target = await this.turnStartedBy(sessionId, point)
+    try {
+      await this.call<ThreadRevertResponse>('thread/revert', {
+        threadId: sessionId,
+        beforeTurnId: target.turnId,
+      })
+    } catch (error) {
+      if (!target.unverifiedRef || !isInvalidTurnRefError(error, target.turnId)) throw error
+      let fallbackTurnId: string
+      try {
+        fallbackTurnId = await this.turnByText(sessionId, point)
+      } catch (fallbackError) {
+        if (
+          fallbackError instanceof RewindPointMissingError ||
+          this.isClosed ||
+          (fallbackError instanceof AgentRequestError && fallbackError.kind === 'closed')
+        ) {
+          throw fallbackError
+        }
+        throw error
+      }
+      if (fallbackTurnId === target.turnId) throw error
+      await this.call<ThreadRevertResponse>('thread/revert', {
+        threadId: sessionId,
+        beforeTurnId: fallbackTurnId,
+      })
+    }
     const record = this.threads.get(sessionId)
     if (record) {
       record.contextTracker.reset()
@@ -1851,11 +1972,24 @@ export class CodexConnection implements AgentConnection {
   }
 
   /**
-   * The turn a prompt started: the one `turn/start` answered with, when the thread still has it,
-   * else the turn of the nth user message with the prompt's text.
+   * The turn a prompt started: the one `turn/start` answered with, when the thread still has it
+   * (or when the server cannot list turns, to be validated directly by `thread/revert`), else the
+   * turn of the nth user message with the prompt's text.
    */
-  private async turnStartedBy(threadId: string, point: RewindPoint): Promise<string> {
-    if (point.ref !== null && (await this.turnIds(threadId)).has(point.ref)) return point.ref
+  private async turnStartedBy(
+    threadId: string,
+    point: RewindPoint,
+  ): Promise<{ turnId: string; unverifiedRef: boolean }> {
+    const ref = point.ref !== null && point.ref.trim() !== '' ? point.ref : null
+    if (ref !== null) {
+      const ids = await this.turnIds(threadId)
+      if (ids === null) return { turnId: ref, unverifiedRef: true }
+      if (ids.has(ref)) return { turnId: ref, unverifiedRef: false }
+    }
+    return { turnId: await this.turnByText(threadId, point), unverifiedRef: false }
+  }
+
+  private async turnByText(threadId: string, point: RewindPoint): Promise<string> {
     const text = point.text.trim()
     const same = text
       ? (await this.items(threadId)).filter(
@@ -1872,18 +2006,51 @@ export class CodexConnection implements AgentConnection {
     throw new RewindPointMissingError(t('rewind.noPoint'))
   }
 
-  private async turnIds(threadId: string): Promise<Set<string>> {
-    const ids = new Set<string>()
-    let cursor: string | null = null
-    do {
-      const page: ThreadTurnsListResponse = await this.call<ThreadTurnsListResponse>(
-        'thread/turns/list',
-        { threadId, cursor, limit: 200, itemsView: 'notLoaded' },
-      )
-      for (const turn of page.data) ids.add(turn.id)
-      cursor = page.nextCursor
-    } while (cursor)
-    return ids
+  /**
+   * The thread's turn ids, or null when the server does not support listing turns via either
+   * `thread/turns/list` or `thread/read` (`turns`).
+   */
+  private async turnIds(threadId: string): Promise<Set<string> | null> {
+    try {
+      const ids = new Set<string>()
+      let cursor: string | null = null
+      do {
+        const page: ThreadTurnsListResponse = await this.call<ThreadTurnsListResponse>(
+          'thread/turns/list',
+          { threadId, cursor, limit: 200, itemsView: 'notLoaded' },
+        )
+        for (const turn of page.data) ids.add(turn.id)
+        cursor = page.nextCursor
+      } while (cursor)
+      return ids
+    } catch (error) {
+      if (!isUnsupportedRpcError(error)) throw error
+      return this.readTurnIds(threadId)
+    }
+  }
+
+  private async readTurnIds(threadId: string): Promise<Set<string> | null> {
+    try {
+      const { thread } = await this.call<ThreadReadResponse>('thread/read', {
+        threadId,
+        includeTurns: true,
+      })
+      const ids = new Set<string>()
+      for (const turn of thread.turns ?? []) {
+        if (typeof turn?.id === 'string' && turn.id !== '') ids.add(turn.id)
+      }
+      return ids.size > 0 ? ids : null
+    } catch (error) {
+      if (
+        isUnsupportedRpcError(error) ||
+        (error instanceof AgentRequestError &&
+          error.kind === 'agent_error' &&
+          error.code === INVALID_PARAMS)
+      ) {
+        return null
+      }
+      throw error
+    }
   }
 
   /**
@@ -1907,35 +2074,98 @@ export class CodexConnection implements AgentConnection {
     const cwd = parent.cwd
     signal.throwIfAborted()
     const source = parent.known ? parent.settings : undefined
+    const wantedModel = typeof ask.model === 'string' && ask.model.trim() !== '' ? ask.model : null
+    const wantedEffort =
+      typeof ask.effort === 'string' && ask.effort.trim() !== '' ? ask.effort : null
+    const hasOverrides =
+      wantedModel !== null || wantedEffort !== null || typeof ask.fast === 'boolean'
+    const models = ask.lightweight || hasOverrides ? await this.listModels() : null
+    signal.throwIfAborted()
+    const forkModel = wantedModel ?? source?.model
+    const targetModel = models && forkModel ? findModel(models, forkModel) : undefined
+    let forkServiceTier: string | undefined
+    if (ask.lightweight) {
+      forkServiceTier =
+        serviceTierParam({ serviceTier: null }, targetModel) ??
+        (!targetModel && source?.serviceTier ? STANDARD_SERVICE_TIER : undefined)
+    } else if (typeof ask.fast === 'boolean') {
+      const desiredTier = ask.fast ? (fastTier(targetModel) ?? 'priority') : null
+      forkServiceTier =
+        serviceTierParam({ serviceTier: desiredTier }, targetModel) ??
+        (!targetModel && ask.fast === false && source?.serviceTier
+          ? STANDARD_SERVICE_TIER
+          : undefined)
+    }
     const options = ask.options ?? {}
     // Without auto-allowed tools every tool call asks, and a thread without a target declines it.
     const servers = (options.mcpServers ?? []).map((server) =>
       server.type === 'stdio' ? server : { ...server, autoAllow: [] },
     )
-    const own = developerInstructions(options).developerInstructions
     this.hooks.traffic('out', { method: 'sideQuestion', sessionId })
+    // Keep `developerInstructions` identical to the parent thread so OpenAI prompt caching stays
+    // warm across the entire inherited history; `SIDE_INSTRUCTIONS` goes in the tail user turn.
     const response = await this.call<ThreadResponse>('thread/fork', {
       threadId: sessionId,
       cwd,
       approvalPolicy: 'never',
       sandbox: 'read-only',
-      ...(source ? { model: source.model } : {}),
+      ...(forkModel ? { model: forkModel } : {}),
+      ...(forkServiceTier !== undefined ? { serviceTier: forkServiceTier } : {}),
       config: await this.buildSessionConfig(
         cwd,
         { ...options, mcpServers: servers },
         this.desktopOf(sessionId),
       ),
-      developerInstructions: own ? `${own}\n\n${SIDE_INSTRUCTIONS}` : SIDE_INSTRUCTIONS,
+      ...developerInstructions(options),
       ...workspaceRoots(cwd, beyondCwd(parent)),
       ephemeral: true,
       excludeTurns: true,
     })
     const record = await this.record(response.thread.id, cwd, response, true, source)
+    if (ask.lightweight) {
+      record.settings = suggestionSettings(record.settings, models ?? (await this.listModels()))
+    } else if (hasOverrides) {
+      record.settings = sideQuestionSettings(record.settings, models ?? (await this.listModels()), {
+        model: wantedModel,
+        effort: wantedEffort,
+        fast: ask.fast ?? null,
+      })
+    }
     record.prompted = true
     const threadId = record.id
     const done: string[] = []
     let current = ''
+    let activeTurnId: string | null = null
+    let closed = false
     const answer = (): string => [...done, ...(current ? [current] : [])].join('\n\n')
+    const steerHandle: SideTurnSteerHandle = {
+      steer: async (text: string, images) => {
+        if (closed || signal.aborted) return 'promptRequired'
+        const currentRecord = this.threads.get(threadId)
+        if (!currentRecord || (!currentRecord.running && !currentRecord.prompting)) {
+          return 'promptRequired'
+        }
+        const turnId = currentRecord.running?.id ?? currentRecord.prompting?.turnId ?? activeTurnId
+        if (!turnId) return 'promptRequired'
+        try {
+          await this.rpc.request('turn/steer', {
+            threadId,
+            input: userInputs(sidePromptBlocks(text, images)),
+            expectedTurnId: turnId,
+          })
+          return 'injected'
+        } catch (error) {
+          if (
+            error instanceof RpcError &&
+            (error.code === METHOD_NOT_FOUND ||
+              (error.code === INVALID_REQUEST && /turn/i.test(error.message)))
+          ) {
+            return 'promptRequired'
+          }
+          throw this.toError(error)
+        }
+      },
+    }
     this.pending.delete(threadId)
     this.collectors.set(threadId, ({ method, params }) => {
       const p = params as { item?: ThreadItem; delta?: unknown }
@@ -1951,10 +2181,23 @@ export class CodexConnection implements AgentConnection {
         if (step) events.step(step)
       }
     })
-    const stop = (): void => void this.cancel(threadId).catch(() => {})
+    const stop = (): void => {
+      closed = true
+      activeTurnId = null
+      events.steerHandle?.(null)
+      void this.cancel(threadId).catch(() => {})
+    }
     signal.addEventListener('abort', stop)
     try {
-      const result = await this.prompt(threadId, [{ type: 'text', text: sideTurnText(ask) }])
+      signal.throwIfAborted()
+      const result = await this.prompt(
+        threadId,
+        sidePromptBlocks(forkPrompt(ask), ask.images),
+        (turnId) => {
+          activeTurnId = turnId
+          if (!closed && !signal.aborted) events.steerHandle?.(steerHandle)
+        },
+      )
       return {
         text: answer(),
         synthetic: false,
@@ -1962,6 +2205,9 @@ export class CodexConnection implements AgentConnection {
         model: record.settings.model || null,
       }
     } finally {
+      closed = true
+      activeTurnId = null
+      events.steerHandle?.(null)
       signal.removeEventListener('abort', stop)
       this.collectors.delete(threadId)
       await this.removeHidden(threadId, (message) =>
@@ -2030,6 +2276,99 @@ export class CodexConnection implements AgentConnection {
       await this.removeHidden(threadId, (message) =>
         this.hooks.ignored(threadId, `review fork not removed: ${message}`),
       )
+    }
+  }
+
+  /**
+   * Samples a next-message suggestion via Codex 0.164+ native `thread/sample` without forking the
+   * thread or mutating its prompt prefix. Older servers lacking `thread/sample` degrade silently.
+   */
+  async sampleNextMessage(
+    sessionId: string,
+    prompt: string,
+    signal: AbortSignal,
+    expectedTurnId?: string | null,
+  ): Promise<SampleNextMessageResult | null> {
+    if (this.threadSampleUnsupported || this.isClosed || signal.aborted) return null
+    const record = this.threads.get(sessionId)
+    if (!record || record.hidden || record.running || record.prompting) return null
+    const turnId = expectedTurnId ?? record.lastCompletedTurnId
+    if (!turnId) return null
+    if (
+      expectedTurnId &&
+      record.lastCompletedTurnId &&
+      record.lastCompletedTurnId !== expectedTurnId
+    ) {
+      return null
+    }
+    let requestId: RequestId | null = null
+    const cancelRemote = (): void => {
+      if (requestId !== null && !this.isClosed) {
+        void this.rpc.request('thread/sample/cancel', { requestId }).catch(() => {})
+      }
+    }
+    const pending = this.rpc.request<ThreadSampleResponse>(
+      'thread/sample',
+      {
+        threadId: sessionId,
+        expectedTurnId: turnId,
+        prompt,
+        effort: 'low',
+        threadSource: 'composer_predictions',
+        turnTrigger: 'composer_predictions',
+        responsesapiClientMetadata: { generation_trigger: 'composer_prediction' },
+      },
+      (id) => {
+        requestId = id
+      },
+    )
+    // Suppress unhandled rejection if abort wins the race before the RPC settles.
+    pending.catch(() => {})
+    let onAbort: (() => void) | null = null
+    try {
+      const response = await Promise.race([
+        pending,
+        new Promise<never>((_, reject) => {
+          onAbort = () => {
+            cancelRemote()
+            reject(signal.reason ?? new Error('Aborted'))
+          }
+          if (signal.aborted) onAbort()
+          else signal.addEventListener('abort', onAbort, { once: true })
+        }),
+      ])
+      if (signal.aborted || record.running || record.prompting) return null
+      const inputTokens = typeof response.inputTokens === 'number' ? response.inputTokens : null
+      const cachedInputTokens =
+        typeof response.cachedInputTokens === 'number' ? response.cachedInputTokens : 0
+      const outputTokens = typeof response.outputTokens === 'number' ? response.outputTokens : null
+      const tokens: TokenTotals | null =
+        inputTokens !== null && outputTokens !== null
+          ? {
+              total: inputTokens + outputTokens,
+              input: Math.max(0, inputTokens - cachedInputTokens),
+              output: outputTokens,
+              thought: null,
+              cacheRead: cachedInputTokens > 0 ? cachedInputTokens : null,
+              cacheWrite: null,
+            }
+          : null
+      return {
+        text: typeof response.text === 'string' ? response.text : null,
+        sourceTurnId: response.sourceTurnId,
+        tokens,
+        model: record.settings.model || null,
+      }
+    } catch (error) {
+      if (signal.aborted) return null
+      const mapped = this.toError(error)
+      if (isUnsupportedRpcError(mapped)) {
+        this.threadSampleUnsupported = true
+        return null
+      }
+      throw mapped
+    } finally {
+      if (onAbort) signal.removeEventListener('abort', onAbort)
     }
   }
 
@@ -2256,10 +2595,66 @@ export class CodexConnection implements AgentConnection {
     return this.descendantsOf(rootId).some((childId) => (this.openApprovals.get(childId) ?? 0) > 0)
   }
 
-  /** 将变更后的权限模式推送至 Codex app-server（含其原生子代理线程），兼容不支持该 RPC 的旧版。 */
+  /**
+   * Resolves the wire `approvalPolicy` sent to Codex for `record`. Codex only auto-approves MCP
+   * tool calls under `approvalPolicy: 'never'` when the thread's effective sandbox has full disk
+   * write access; whenever the sandbox is constrained or a running turn is still locked to a
+   * non-`dangerFullAccess` sandbox, fall back to `'on-request'` so Codex routes MCP approvals to
+   * Kettu's Full-access auto-approver instead of failing with
+   * "MCP tool call requires approval, but approval policy is never".
+   */
+  private approvalPolicyFor(
+    record: ThreadRecord,
+    mode: { approvalPolicy: AskForApproval },
+    forSettingsUpdate: boolean,
+  ): AskForApproval {
+    if (mode.approvalPolicy !== 'never') return mode.approvalPolicy
+    if (record.sandboxConstrained) return 'on-request'
+    if (
+      forSettingsUpdate &&
+      record.activeTurnSandbox !== null &&
+      record.activeTurnSandbox !== 'dangerFullAccess'
+    ) {
+      return 'on-request'
+    }
+    return 'never'
+  }
+
+  /**
+   * Tracks whether Codex downgraded the thread's effective sandbox away from `dangerFullAccess`
+   * while leaving `approvalPolicy` on `'never'`, and immediately reconciles the thread to
+   * `'on-request'` so MCP tool calls route through Kettu's Full-access handler instead of failing.
+   */
+  private reconcileConstrainedSandbox(
+    record: ThreadRecord,
+    approvalPolicy: AskForApproval | null | undefined,
+    sandbox: SandboxPolicy | null | undefined,
+  ): void {
+    if (record.hidden) return
+    if (sandbox?.type === 'dangerFullAccess' || sandbox?.type === 'externalSandbox') {
+      record.sandboxConstrained = false
+      return
+    }
+    if (approvalPolicy === 'never' && sandbox) {
+      record.sandboxConstrained = true
+      if (record.settings.mode === 'agent-full-access' && !this.isClosed) {
+        void this.syncModeSettings(record)
+      }
+    }
+  }
+
+  /** Pushes updated permission settings to Codex app-server and any discovered native subagents. */
   private async syncModeSettings(record: ThreadRecord): Promise<void> {
+    const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
+    const midTurnRestrictedUpgrade =
+      mode.approvalPolicy === 'never' &&
+      !record.sandboxConstrained &&
+      record.activeTurnSandbox !== null &&
+      record.activeTurnSandbox !== 'dangerFullAccess'
+    record.deferredModeSync = midTurnRestrictedUpgrade
+    const approvalPolicy = this.approvalPolicyFor(record, mode, true)
     try {
-      await this.call('thread/settings/update', this.settingsParams(record))
+      await this.call('thread/settings/update', this.settingsParams(record, true))
     } catch (error) {
       if (this.isClosed) throw error
       this.hooks.log(
@@ -2267,14 +2662,13 @@ export class CodexConnection implements AgentConnection {
         `Could not update Codex thread settings for ${record.id}: ${(error as Error).message}`,
       )
     }
-    const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
     for (const childId of this.descendantsOf(record.id)) {
       const child = this.threads.get(childId)
       if (child) child.settings = { ...child.settings, mode: record.settings.mode }
       if (this.isClosed) break
       await this.call('thread/settings/update', {
         threadId: childId,
-        approvalPolicy: mode.approvalPolicy,
+        approvalPolicy,
         approvalsReviewer: mode.approvalsReviewer,
         // Huli: a sub-agent runs held as its parent's turns are.
         sandboxPolicy: withFolders(
@@ -2458,6 +2852,17 @@ export class CodexConnection implements AgentConnection {
           .get(threadId)
           ?.watch?.((p.status as ThreadStatus).type === 'active' ? 'active' : 'inactive')
         break
+      case 'thread/settings/updated': {
+        const settings = (p.threadSettings ?? null) as {
+          approvalPolicy?: AskForApproval | null
+          sandboxPolicy?: SandboxPolicy | null
+        } | null
+        const rec = this.threads.get(threadId)
+        if (rec && settings) {
+          this.reconcileConstrainedSandbox(rec, settings.approvalPolicy, settings.sandboxPolicy)
+        }
+        break
+      }
       case 'thread/closed':
         for (const done of [...(this.closedWaiters.get(threadId) ?? [])]) done()
         break
@@ -2552,6 +2957,7 @@ export class CodexConnection implements AgentConnection {
   private turnStarted(threadId: string, turn: Turn): void {
     const record = this.thread(threadId)
     record.running = { id: turn.id, usage: null, error: null }
+    record.lastCompletedTurnId = null
     record.plan = null
     const prompting = record.prompting
     if (prompting && prompting.turnId === null) {
@@ -2674,6 +3080,14 @@ export class CodexConnection implements AgentConnection {
     const record = this.thread(threadId)
     const running = record.running?.id === turn.id ? record.running : null
     record.running = null
+    record.activeTurnSandbox = null
+    record.lastCompletedTurnId = turn.status === 'completed' && turn.id ? turn.id : null
+    if (record.deferredModeSync) {
+      record.deferredModeSync = false
+      if (!this.isClosed && !record.hidden && record.settings.mode === 'agent-full-access') {
+        void this.syncModeSettings(record)
+      }
+    }
     const usage = running?.usage ?? null
     const tokens = usage ? totals(usage) : null
     if (this.parents.has(threadId)) {
@@ -2701,6 +3115,7 @@ export class CodexConnection implements AgentConnection {
       stopReason: turn.status === 'interrupted' ? 'cancelled' : 'end_turn',
       tokens,
       models: tokens && record.settings.model ? [{ model: record.settings.model, tokens }] : [],
+      ...(turn.id ? { turnId: turn.id } : {}),
     })
     if (plan && turn.status === 'completed' && record.settings.collaboration === 'plan') {
       // The host ends the turn, and with it the turn's requests, once the prompt has answered.
@@ -2807,15 +3222,21 @@ export class CodexConnection implements AgentConnection {
   private pushLimits(snapshot: RateLimitSnapshot | undefined): void {
     if (!snapshot) return
     this.syncPlanFromLimits(snapshot.planType)
-    const limits = mapRateLimits(snapshot, Date.now())
-    if (limits.length === 0) return
+    const mapped = mapRateLimitsSnapshot(snapshot, Date.now())
+    if (mapped.balances.length > 0 || mapped.hasCreditsField) {
+      this.hooks.balances?.(mapped.balances)
+    }
+    if (mapped.limits.length === 0) return
     // The limits are the account's, so any session can carry them; one with a turn first.
     const threadId =
       [...this.targets.keys()].find((id) => this.threads.get(id)?.running) ??
       this.targets.keys().next().value
     const target = threadId ? this.targets.get(threadId) : undefined
     if (!target) return
-    target.apply({ patches: [], effects: limits.map((limit) => ({ kind: 'limit', limit })) })
+    target.apply({
+      patches: [],
+      effects: mapped.limits.map((limit) => ({ kind: 'limit', limit })),
+    })
   }
 
   // Requests from app-server.
@@ -2933,7 +3354,7 @@ export class CodexConnection implements AgentConnection {
   // Turns.
 
   /** The session's settings as Codex takes them, for a turn or for the thread's next turns. */
-  private settingsParams(record: ThreadRecord): Record<string, unknown> {
+  private settingsParams(record: ThreadRecord, forSettingsUpdate = false): Record<string, unknown> {
     const { settings } = record
     const mode = modeOf(settings.mode) ?? modeOf(DEFAULT_MODE)!
     const collaborationMode: CollaborationMode | null = settings.model
@@ -2950,7 +3371,7 @@ export class CodexConnection implements AgentConnection {
     const serviceTier = serviceTierParam(settings, model)
     return {
       threadId: record.id,
-      approvalPolicy: mode.approvalPolicy,
+      approvalPolicy: this.approvalPolicyFor(record, mode, forSettingsUpdate),
       approvalsReviewer: mode.approvalsReviewer,
       sandboxPolicy: withFolders(
         heldPolicy(withWorkspace(mode.sandbox, this.workspace), record.sandbox),
@@ -2967,7 +3388,7 @@ export class CodexConnection implements AgentConnection {
   }
 
   private turnParams(record: ThreadRecord, input: UserInput[]): Record<string, unknown> {
-    return { ...this.settingsParams(record), input }
+    return { ...this.settingsParams(record, false), input }
   }
 
   async prompt(
@@ -2986,6 +3407,11 @@ export class CodexConnection implements AgentConnection {
     if (shell) return this.runShell(record, shell)
     return this.runTurn(record, async () => {
       await Promise.all([this.listModels(), this.readWorkspace()])
+      const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
+      record.activeTurnSandbox = record.sandboxConstrained
+        ? 'workspaceWrite'
+        : heldPolicy(mode.sandbox, record.sandbox).type
+      record.deferredModeSync = false
       const response = await this.call<{ turn: Turn }>(
         'turn/start',
         this.turnParams(record, userInputs(prompt, options)),
@@ -3003,6 +3429,7 @@ export class CodexConnection implements AgentConnection {
     record: ThreadRecord,
     start: (prompting: Prompting) => Promise<string | null>,
   ): Promise<PromptResult> {
+    record.lastCompletedTurnId = null
     const done = new Promise<PromptResult>((resolve, reject) => {
       record.prompting = { turnId: null, cancel: false, resolve, reject }
     })
@@ -3015,18 +3442,22 @@ export class CodexConnection implements AgentConnection {
         if (prompting.cancel) void this.interrupt(record.id, turnId)
       }
     } catch (error) {
-      if (record.prompting === prompting) record.prompting = null
+      if (record.prompting === prompting) {
+        record.prompting = null
+        record.activeTurnSandbox = null
+      }
       throw error
     }
     void this.closed.then(() => {
       if (record.prompting !== prompting) return
       record.prompting = null
+      record.activeTurnSandbox = null
       prompting.reject(new AgentRequestError('closed', 'The agent connection closed'))
     })
     return done
   }
 
-  async collect(sessionId: string, text: string): Promise<string[]> {
+  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
     const messages: string[] = []
     this.pending.delete(sessionId)
     this.collectors.set(sessionId, ({ method, params }) => {
@@ -3036,7 +3467,10 @@ export class CodexConnection implements AgentConnection {
       }
     })
     try {
-      await this.prompt(sessionId, [{ type: 'text', text }])
+      await this.prompt(
+        sessionId,
+        typeof prompt === 'string' ? [{ type: 'text', text: prompt }] : prompt,
+      )
     } finally {
       this.collectors.delete(sessionId)
       this.unregister(sessionId)
@@ -3996,12 +4430,12 @@ export class CodexConnection implements AgentConnection {
     const response = await this.call<GetAccountRateLimitsResponse>('account/rateLimits/read')
     this.syncPlanFromLimits(rateLimitsPlanType(response))
     const now = Date.now()
-    const byId = response.rateLimitsByLimitId
-      ? Object.values(response.rateLimitsByLimitId).filter((s) => s !== undefined)
-      : []
-    const snapshots = byId.length > 0 ? byId : response.rateLimits ? [response.rateLimits] : []
-    this.extras = mapPlanExtras(response, snapshots)
-    return snapshots.flatMap((snapshot) => mapRateLimits(snapshot, now))
+    const mapped = mapRateLimitsResponse(response, now)
+    // Huli: the balances go with the windows (`planExtras`), which keeps them for the next run.
+    const hasBalances = mapped.balances.length > 0 || mapped.hasCreditsField
+    this.extras = hasBalances ? { balances: mapped.balances } : null
+    if (hasBalances) this.hooks.balances?.(mapped.balances)
+    return mapped.limits
   }
 
   planExtras(): { balances: ProviderBalance[] } | null {

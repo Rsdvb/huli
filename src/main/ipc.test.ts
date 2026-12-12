@@ -46,8 +46,10 @@ const {
   browserFindText,
   browserTabId,
   isTrusted,
+  isValidBrowserSessionId,
   mayUse,
   notificationSoundPresetArg,
+  openSessionBrowserLink,
   registerTrayIpc,
   whenSettled,
 } = await import('./ipc')
@@ -476,6 +478,145 @@ describe('notificationSoundPresetArg', () => {
     }
     for (const bad of [undefined, null, '', 'Glass', '../glass.wav', 'beep', 42, {}]) {
       expect(() => notificationSoundPresetArg(bad)).toThrow()
+    }
+  })
+})
+
+describe('isValidBrowserSessionId', () => {
+  it('accepts persisted session ids up to 256 chars and draft keys up to 4096 chars (#4907)', () => {
+    expect(isValidBrowserSessionId('s_01abc')).toBe(true)
+    expect(isValidBrowserSessionId('a'.repeat(256))).toBe(true)
+    expect(isValidBrowserSessionId('a'.repeat(257))).toBe(false)
+
+    const longDraft = `new-session:/${'segment/'.repeat(50)}repo`
+    expect(longDraft.length).toBeGreaterThan(256)
+    expect(isValidBrowserSessionId(longDraft)).toBe(true)
+    expect(isValidBrowserSessionId(`new-session:${'x'.repeat(4_084)}`)).toBe(true)
+    expect(isValidBrowserSessionId(`new-session:${'x'.repeat(4_085)}`)).toBe(false)
+
+    for (const bad of ['', null, undefined, 123, 'new-session:/bad\0path', 's\0id']) {
+      expect(isValidBrowserSessionId(bad)).toBe(false)
+    }
+  })
+})
+
+describe('openSessionBrowserLink', () => {
+  it('routes built-in, connected external, offline external fallback, read-only, and invalid URLs (#4976)', async () => {
+    const builtinOpen = vi.fn()
+    const externalOpen = vi.fn(async () => true)
+    const systemOpen = vi.fn(async () => {})
+
+    // Built-in engine delegates to BrowserViews.openLink.
+    await expect(
+      openSessionBrowserLink('s1', 'https://example.com/a', {
+        browserViews: { isReadOnly: () => false, openLink: builtinOpen },
+        externalBrowser: { engineOf: () => 'builtin', openLink: externalOpen },
+        openExternal: systemOpen,
+      }),
+    ).resolves.toBe('builtin')
+    expect(builtinOpen).toHaveBeenCalledWith('s1', 'https://example.com/a')
+    expect(externalOpen).not.toHaveBeenCalled()
+    expect(systemOpen).not.toHaveBeenCalled()
+
+    builtinOpen.mockClear()
+
+    // Connected Desktop extension or Chrome direct opens in the external browser.
+    await expect(
+      openSessionBrowserLink('s2', 'https://example.com/b', {
+        browserViews: { isReadOnly: () => false, openLink: builtinOpen },
+        externalBrowser: { engineOf: () => 'extension', openLink: externalOpen },
+        openExternal: systemOpen,
+      }),
+    ).resolves.toBe('external')
+    expect(externalOpen).toHaveBeenCalledWith('s2', 'https://example.com/b')
+    expect(builtinOpen).not.toHaveBeenCalled()
+    expect(systemOpen).not.toHaveBeenCalled()
+
+    externalOpen.mockReset().mockResolvedValue(false)
+
+    // Offline external browser cleanly falls back to the system browser instead of a hidden built-in view.
+    await expect(
+      openSessionBrowserLink('s3', 'http://localhost:5173', {
+        browserViews: { isReadOnly: () => false, openLink: builtinOpen },
+        externalBrowser: { engineOf: () => 'autoconnect', openLink: externalOpen },
+        openExternal: systemOpen,
+      }),
+    ).resolves.toBe('system')
+    expect(externalOpen).toHaveBeenCalledWith('s3', 'http://localhost:5173/')
+    expect(systemOpen).toHaveBeenCalledWith('http://localhost:5173/')
+    expect(builtinOpen).not.toHaveBeenCalled()
+
+    externalOpen.mockClear()
+    systemOpen.mockClear()
+
+    // Read-only Bot work sessions ignore browser:open-link without touching built-in or external drivers.
+    await expect(
+      openSessionBrowserLink('bot-ro', 'https://example.com', {
+        browserViews: { isReadOnly: () => true, openLink: builtinOpen },
+        externalBrowser: { engineOf: () => 'extension', openLink: externalOpen },
+        openExternal: systemOpen,
+      }),
+    ).resolves.toBe('ignored')
+    expect(builtinOpen).not.toHaveBeenCalled()
+    expect(externalOpen).not.toHaveBeenCalled()
+    expect(systemOpen).not.toHaveBeenCalled()
+
+    // Non-http(s) URLs are rejected before touching any driver or shell.openExternal.
+    for (const bad of ['javascript:alert(1)', 'file:///etc/passwd', 'chrome://settings']) {
+      await expect(
+        openSessionBrowserLink('s4', bad, {
+          browserViews: { isReadOnly: () => false, openLink: builtinOpen },
+          externalBrowser: { engineOf: () => 'extension', openLink: externalOpen },
+          openExternal: systemOpen,
+        }),
+      ).rejects.toThrow(/http or https/)
+    }
+    expect(externalOpen).not.toHaveBeenCalled()
+    expect(systemOpen).not.toHaveBeenCalled()
+  })
+
+  it('resolves only regular files strictly inside a local Bot workspace for Save As', async () => {
+    const { mkdir, mkdtemp, realpath, rm, symlink, writeFile } = await import('node:fs/promises')
+    const { tmpdir } = await import('node:os')
+    const { join } = await import('node:path')
+    const { resolveLocalBotWorkspaceFile } = await import('./bot-export')
+
+    const userData = await mkdtemp(join(tmpdir(), 'kettu-bot-save-'))
+    const botId = 'bot-aabbcc112233'
+    const workspace = join(userData, 'bots', botId, 'workspace')
+    const outside = join(userData, 'outside')
+    try {
+      await mkdir(join(workspace, 'notes', 'sub'), { recursive: true })
+      await mkdir(outside, { recursive: true })
+      const target = join(workspace, 'notes', 'sub', 'diagram.png')
+      await writeFile(target, Buffer.from([1, 2, 3, 4]))
+      const secret = join(outside, 'secret.txt')
+      await writeFile(secret, 'secret', 'utf8')
+      await symlink(secret, join(workspace, 'escape.txt'))
+
+      const resolved = await resolveLocalBotWorkspaceFile(userData, botId, 'notes/sub/diagram.png')
+      expect(resolved).toEqual({
+        targetReal: await realpath(target),
+        fileName: 'diagram.png',
+      })
+
+      await expect(
+        resolveLocalBotWorkspaceFile(userData, '../evil', 'notes/sub/diagram.png'),
+      ).rejects.toThrow(/botId/i)
+      await expect(resolveLocalBotWorkspaceFile(userData, botId, '../bot.json')).rejects.toThrow(
+        /\.\./,
+      )
+      await expect(resolveLocalBotWorkspaceFile(userData, botId, '/etc/passwd')).rejects.toThrow(
+        /relative/i,
+      )
+      await expect(resolveLocalBotWorkspaceFile(userData, botId, 'notes/sub')).rejects.toThrow(
+        /not a file/i,
+      )
+      await expect(resolveLocalBotWorkspaceFile(userData, botId, 'escape.txt')).rejects.toThrow(
+        /symlink/i,
+      )
+    } finally {
+      await rm(userData, { recursive: true, force: true })
     }
   })
 })

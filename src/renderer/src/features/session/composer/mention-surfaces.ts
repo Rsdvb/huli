@@ -4,7 +4,7 @@
 // reference pages seamlessly. Huli: and the other sessions of its host (@ a session).
 
 import { useEffect, useMemo } from 'react'
-import type { BrowserTab, SessionBrowserTab } from '@shared/browser'
+import { isDraftBrowserSession, type BrowserTab, type SessionBrowserTab } from '@shared/browser'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { useDevicesStore } from '@renderer/stores/devices'
 import {
@@ -22,7 +22,7 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
-import { panelSession } from '@renderer/stores/view'
+import { panelBrowserSession, panelSession } from '@renderer/stores/view'
 import { surfaceMention, type MentionItem, type MentionSurfaces } from './chips'
 
 /** A browser tab row offered in the composer's `@` mention popover. */
@@ -64,16 +64,18 @@ export function effectiveBrowserTabs(
   }))
 }
 
-function browserTabsOf(sessionId: string | null): ListedBrowserTab[] {
-  if (!sessionId) return []
+function browserTabsOf(browserSessionId: string | null): ListedBrowserTab[] {
+  if (!browserSessionId) return []
   return effectiveBrowserTabs(
-    useBrowserStore.getState().bySession[sessionId],
-    useSessionBrowserTabsStore.getState().bySession[sessionId],
+    useBrowserStore.getState().bySession[browserSessionId],
+    isDraftBrowserSession(browserSessionId)
+      ? undefined
+      : useSessionBrowserTabsStore.getState().bySession[browserSessionId],
   )
 }
 
-function pagesOf(sessionId: string | null): MentionItem[] {
-  return browserTabsOf(sessionId).map((tab) => ({
+function pagesOf(browserSessionId: string | null): MentionItem[] {
+  return browserTabsOf(browserSessionId).map((tab) => ({
     id: tab.id,
     name: tab.title || tab.url || tab.id,
   }))
@@ -141,15 +143,16 @@ export function matchBrowserTabMentions(
   return rows
 }
 
-/** What a panel's session can mention now: its session's, or New session's terminals alone. */
+/** What a panel's session can mention now: its session's, or New session's terminals and browser pages. */
 export function mentionSurfacesOf(panel: string | null): MentionSurfaces {
   const sessionId = panel ? panelSession(panel) : null
+  const browserSessionId = panelBrowserSession(panel)
   const sessions = entryShown('composer.sessionMention')
     ? mentionSessionsOf(useSessionsStore.getState().byId, panel)
     : []
   return {
     terminal: mentionTerminalsOf(useTerminalsStore.getState().byId, panel),
-    page: pagesOf(sessionId),
+    page: pagesOf(browserSessionId),
     device: devicesOf(sessionId),
     session: sessions.map((s) => ({ id: s.id, name: sessionTitle(s) })),
   }
@@ -158,11 +161,12 @@ export function mentionSurfacesOf(panel: string | null): MentionSurfaces {
 /** `mentionSurfacesOf` as a hook, which changes only when what it lists changes. */
 export function useMentionSurfaces(panel: string | null): MentionSurfaces {
   const sessionId = panel ? panelSession(panel) : null
+  const browserSessionId = panelBrowserSession(panel)
   const terminals = useTerminalsStore((s) => JSON.stringify(mentionTerminalsOf(s.byId, panel)))
   const localPages = useBrowserStore((s) =>
     JSON.stringify(
-      sessionId
-        ? (s.bySession[sessionId]?.tabs ?? []).map((tab) => [
+      browserSessionId
+        ? (s.bySession[browserSessionId]?.tabs ?? []).map((tab) => [
             tab.id,
             tab.title || tab.url || tab.id,
           ])
@@ -209,32 +213,33 @@ export function useMentionSurfaces(panel: string | null): MentionSurfaces {
 const NO_TAB_ROWS: BrowserTabMentionRow[] = []
 
 /**
- * The session's open browser tabs matching the current `@` mention query, refreshing from the
- * session's host when the picker opens without local desktop tabs.
+ * The session's (or New session draft's) open browser tabs matching the current `@` mention query,
+ * refreshing from the session's host when the picker opens without local desktop tabs.
  */
 export function useMentionBrowserTabs(
-  sessionId: string | null,
+  browserSessionId: string | null,
   query: string | null,
 ): BrowserTabMentionRow[] {
-  const active = query !== null && sessionId !== null
+  const active = query !== null && browserSessionId !== null
+  const isDraft = browserSessionId !== null && isDraftBrowserSession(browserSessionId)
   const localKey = useBrowserStore((s) => {
     if (!active) return ''
-    const state = s.bySession[sessionId]
+    const state = s.bySession[browserSessionId]
     if (!state || state.tabs.length === 0) return ''
     return JSON.stringify(
       state.tabs.map((tab) => [tab.id, tab.title, tab.url, tab.id === state.selected]),
     )
   })
   const reportedKey = useSessionBrowserTabsStore((s) => {
-    if (!active) return ''
-    const tabs = s.bySession[sessionId]
+    if (!active || isDraft) return ''
+    const tabs = s.bySession[browserSessionId]
     if (!tabs || tabs.length === 0) return ''
     return JSON.stringify(tabs.map((tab) => [tab.id, tab.title, tab.url, tab.active]))
   })
   const hasLocal = localKey !== ''
   useEffect(() => {
-    if (active && !hasLocal) void loadSessionBrowserTabs(sessionId)
-  }, [active, hasLocal, sessionId])
+    if (active && !hasLocal && !isDraft) void loadSessionBrowserTabs(browserSessionId)
+  }, [active, hasLocal, isDraft, browserSessionId])
   return useMemo(() => {
     if (!active || query === null) return NO_TAB_ROWS
     const key = hasLocal ? localKey : reportedKey

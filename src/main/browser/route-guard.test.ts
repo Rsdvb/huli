@@ -37,8 +37,6 @@ function harness(allowed: string[] = ['http://localhost:5173']) {
     resize: async (_, size) => size,
     controls: new SurfaceControls({ changed: () => {} }),
     log: () => {},
-    uploadFiles: async () => [],
-    askUpload: async () => 'deny',
     mayOpen: (_, url) => allowed.includes(new URL(url).origin),
   })
   cdp.watch('t1', contents, 's1')

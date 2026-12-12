@@ -20,7 +20,10 @@ import type {
   ProgramMethod,
   VersionMoveReason,
 } from '@shared/agent-host'
+import { updateOffer } from '@shared/agent-update-offer'
 import { OWN_INTERFACE_HARNESSES } from '@shared/agents'
+import { fleetHarnessKey } from '@shared/fleet-harness-updates'
+import { isHarnessInstalled } from '@shared/harness-install-state'
 import { harnessOf, type HarnessId } from '@shared/thread'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -45,7 +48,6 @@ import { NodeInstallAction } from '@renderer/features/agents/node-install'
 import { needsNode } from '@renderer/features/agents/node-runtime'
 import {
   cliOutdated,
-  listedInstalled,
   programUnchecked,
   readiness,
   showsCurrent,
@@ -58,7 +60,6 @@ import {
 } from '@renderer/features/agents/harness-problem'
 import { adapterOnlyUpdate } from '@renderer/features/agents/updates'
 import { PANEL } from '@renderer/features/session/entries/helpers'
-import { updateOffer } from '@renderer/features/updates/agent-updates'
 import { forgetHarnessUpdate, updateHarnesses } from '@renderer/features/updates/harness-updates'
 import { mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
@@ -75,6 +76,7 @@ import { useHostScope } from '@renderer/stores/host-scope'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { openAgentSettings, openHarnessSettings } from '@renderer/stores/view'
+import { requestFleetHarnessUpdates } from '@renderer/features/updates/harness-updates'
 import {
   ConfigFrame,
   DismissButton,
@@ -227,6 +229,14 @@ function HarnessState({ status }: { status: AgentStatus }) {
   const pending = useAgentsStore((s) => s.pending[status.id])
   const uninstalling = useAgentsStore((s) => !!s.uninstalling[status.harnessId])
   const waiting = useWaitingUpdate(status)
+  const queueKey = fleetHarnessKey(hostId, status.id)
+  const queueState = useUpdatesStore((s) =>
+    s.fleetHarnessWaiting.includes(queueKey)
+      ? 'waiting'
+      : s.fleetHarnessQueued.includes(queueKey)
+        ? 'queued'
+        : null,
+  )
   const task: AgentTask | null = status.task
   const harness = status.harnessId
   if (uninstalling) {
@@ -252,6 +262,12 @@ function HarnessState({ status }: { status: AgentStatus }) {
   // A retry of a failed update waits like any other, so the failure no longer shows.
   if (waiting) {
     return <span className="k-end k-muted">{t('harnesses.cliUpdateWaiting.short')}</span>
+  }
+  if (queueState === 'waiting') {
+    return <Pill tone="warning">{t('agents.update.waitingForSessions')}</Pill>
+  }
+  if (queueState === 'queued') {
+    return <Pill>{t('agents.update.queued')}</Pill>
   }
   if (task?.state === 'failed') {
     const updating = task.kind === 'update'
@@ -456,12 +472,47 @@ export function HarnessListItem({ status }: { status: AgentStatus }) {
   )
 }
 
-/** The Installed group's own action: check every harness for updates, and when it last did. */
+/** The harnesses with an update on offer that none is already running or waiting for. */
+function useUpdatableTargets(harnesses: AgentStatus[]) {
+  const { hostId } = useHostScope()
+  const activeKeys = useUpdatesStore(
+    useShallow((s) => [
+      ...s.fleetHarnessInstalling,
+      ...s.fleetHarnessQueued,
+      ...s.fleetHarnessWaiting,
+    ]),
+  )
+  return harnesses
+    .filter(
+      (h) =>
+        updateOffer(h) !== null &&
+        h.task?.state !== 'running' &&
+        !activeKeys.includes(fleetHarnessKey(hostId, h.id)),
+    )
+    .map((h) => ({ hostId, agentId: h.id }))
+}
+
+/** Updates every harness the agents run on that has an update, from the agents list's head. */
+export function HarnessUpdateAll() {
+  const { useAgentsStore } = useHostScope()
+  const { t } = useTranslation('settings')
+  const harnesses = useAgentsStore(useShallow((s) => harnessStatuses(s.order, s.byId)))
+  const targets = useUpdatableTargets(harnesses)
+  if (targets.length === 0) return null
+  return (
+    <SetButton onClick={() => void requestFleetHarnessUpdates(targets)}>
+      {t('agents.update.updateAll', { count: targets.length })}
+    </SetButton>
+  )
+}
+
+/** The Installed group's own actions: update all outdated harnesses, check for updates, and timestamp. */
 export function HarnessGroupActions() {
   const { useAgentsStore } = useHostScope()
   const { t } = useTranslation('settings')
   const check = useAgentsStore((s) => s.updateCheck)
   const harnesses = useAgentsStore(useShallow((s) => harnessStatuses(s.order, s.byId)))
+  const updatableTargets = useUpdatableTargets(harnesses)
   const refresh = useRefresh({ busy: check.running })
   const now = useNow()
   const checkable = harnesses.some(
@@ -492,6 +543,14 @@ export function HarnessGroupActions() {
   return (
     <>
       {meta && <span className="k-muted k-head-meta">{meta}</span>}
+      {updatableTargets.length > 0 && (
+        <SetButton
+          variant="primary"
+          onClick={() => void requestFleetHarnessUpdates(updatableTargets)}
+        >
+          {t('agents.update.updateAll', { count: updatableTargets.length })}
+        </SetButton>
+      )}
       {checkable && (
         <SetButton
           loading={refresh.phase === 'turning'}
@@ -517,7 +576,7 @@ function HarnessPageHeader({ status }: { status: AgentStatus | null }) {
   const { t } = useTranslation('settings')
   return (
     <ItemPageHeader
-      back={t('sections.harnesses')}
+      back={t('sections.agents')}
       onBack={() => openHarnessSettings(null)}
       item={status?.harnessId ?? 'harness'}
       icon={status && <AgentTile agent={status.harnessId} size={42} />}
@@ -550,7 +609,7 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
   const [act, busy, error] = useAction()
   const r = readiness(status)
   const problem = harnessProblem(status)
-  const installed = listedInstalled(status) || programHere(status)
+  const installed = isHarnessInstalled(status)
   // A missing program has no version yet, nor has Kettu's package while it waits or installs;
   // only the SDK installs itself beside the user's program.
   const pkg = status.package
@@ -672,7 +731,7 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
           </Collapsible>
         )}
         {/* Huli: kept while it uninstalls, as what it installed is already forgotten. */}
-        {(uninstalling || (installed && !status.uninstalled)) && <UninstallGroup status={status} />}
+        {(uninstalling || installed) && <UninstallGroup status={status} />}
       </div>
     </div>
   )
@@ -684,6 +743,16 @@ function HarnessPageBody({ status }: { status: AgentStatus }) {
  * confirmation closes at once, and the row says it is uninstalling, or why it could not.
  */
 function UninstallGroup({ status }: { status: AgentStatus }) {
+  return (
+    <section className="k-group">
+      <RowGroup>
+        <UninstallRow status={status} />
+      </RowGroup>
+    </section>
+  )
+}
+
+function UninstallRow({ status }: { status: AgentStatus }) {
   const scope = useHostScope()
   const { useAgentsStore } = scope
   const { t } = useTranslation(['settings', 'common'])
@@ -696,35 +765,33 @@ function UninstallGroup({ status }: { status: AgentStatus }) {
     void uninstallHarness(scope, status, removeProgram)
   }
   return (
-    <section className="k-group">
-      <RowGroup>
-        <RowFrame
-          text={
-            <RowText
-              name={t('harnesses.uninstall.name', { name: status.harnessName })}
-              description={t('harnesses.uninstall.description')}
-            />
-          }
+    <>
+      <RowFrame
+        text={
+          <RowText
+            name={t('harnesses.uninstall.name', { name: status.harnessName })}
+            description={t('harnesses.uninstall.description')}
+          />
+        }
+      >
+        <DangerButton
+          busy={busy}
+          onClick={() => {
+            useAgentsStore.setState((s) => ({
+              uninstallErrors: without(s.uninstallErrors, status.harnessId),
+            }))
+            setRemoveProgram(false)
+            setOpen(true)
+          }}
         >
-          <DangerButton
-            busy={busy}
-            onClick={() => {
-              useAgentsStore.setState((s) => ({
-                uninstallErrors: without(s.uninstallErrors, status.harnessId),
-              }))
-              setRemoveProgram(false)
-              setOpen(true)
-            }}
-          >
-            {busy ? t('harnesses.uninstall.working') : t('harnesses.uninstall.button')}
-          </DangerButton>
-        </RowFrame>
-        {error && (
-          <p className="ui-sg-hint k-error" data-wrap="" data-selectable="">
-            {error}
-          </p>
-        )}
-      </RowGroup>
+          {busy ? t('harnesses.uninstall.working') : t('harnesses.uninstall.button')}
+        </DangerButton>
+      </RowFrame>
+      {error && (
+        <p className="ui-sg-hint k-error" data-wrap="" data-selectable="">
+          {error}
+        </p>
+      )}
       <AlertDialog open={open} onOpenChange={setOpen}>
         <AlertDialogContent className="sm:max-w-120">
           <AlertDialogHeader>
@@ -760,12 +827,26 @@ function UninstallGroup({ status }: { status: AgentStatus }) {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-    </section>
+    </>
   )
 }
 
 /** The harness's version, whether a newer one exists, and the check for it. */
 function VersionGroup({ status }: { status: AgentStatus }) {
+  const { t } = useTranslation('settings')
+  return (
+    <section className="k-group" aria-label={t('agents.versionGroup')}>
+      <GroupLabel group={{ id: 'version', label: t('agents.versionGroup') }} />
+      <RowGroup>
+        <VersionRow status={status} />
+        {status.automatic && !status.package?.isSdk && <AutomaticUpdatesRow status={status} />}
+      </RowGroup>
+    </section>
+  )
+}
+
+/** The version, by itself or after the harness's name, with the line on its updates. */
+function VersionRow({ status, named = false }: { status: AgentStatus; named?: boolean }) {
   const { useAgentsStore } = useHostScope()
   const { t } = useTranslation('settings')
   const check = useAgentsStore((s) => s.updateCheck)
@@ -822,40 +903,40 @@ function VersionGroup({ status }: { status: AgentStatus }) {
     </>
   )
   return (
-    <section className="k-group" aria-label={t('agents.versionGroup')}>
-      <GroupLabel group={{ id: 'version', label: t('agents.versionGroup') }} />
-      <RowGroup>
-        <RowFrame
-          text={
-            <RowText
-              name={
-                version ? (
-                  <span className="k-mono" data-selectable="">
-                    {version}
-                  </span>
-                ) : (
-                  <span className="k-muted">{t('agents.notReported')}</span>
-                )
-              }
-              description={line}
-            />
+    <RowFrame
+      text={
+        <RowText
+          name={
+            version ? (
+              named ? (
+                <span data-selectable="">
+                  {status.harnessName} <span className="k-mono">{version}</span>
+                </span>
+              ) : (
+                <span className="k-mono" data-selectable="">
+                  {version}
+                </span>
+              )
+            ) : named ? (
+              status.harnessName
+            ) : (
+              <span className="k-muted">{t('agents.notReported')}</span>
+            )
           }
+          description={line}
+        />
+      }
+    >
+      {checks && (
+        <SetButton
+          loading={refresh.phase === 'turning'}
+          disabled={updating}
+          onClick={() => void refresh.run(() => checkForUpdates(useAgentsStore)).catch(() => {})}
         >
-          {checks && (
-            <SetButton
-              loading={refresh.phase === 'turning'}
-              disabled={updating}
-              onClick={() =>
-                void refresh.run(() => checkForUpdates(useAgentsStore)).catch(() => {})
-              }
-            >
-              {t('agents.update.check')}
-            </SetButton>
-          )}
-        </RowFrame>
-        {status.automatic && !status.package?.isSdk && <AutomaticUpdatesRow status={status} />}
-      </RowGroup>
-    </section>
+          {t('agents.update.check')}
+        </SetButton>
+      )}
+    </RowFrame>
   )
 }
 
@@ -1448,7 +1529,12 @@ function ProgramGroup({ status }: { status: AgentStatus }) {
     : installed?.variable
       ? t('agents.setBy', { env: installed.variable })
       : problem?.kind === 'unsupported'
-        ? t('agents.cli.unsupported', { command })
+        ? t(
+            problem.reason === 'windows-shim'
+              ? 'agents.cli.unsupportedWindowsShim'
+              : 'agents.cli.unsupported',
+            { command },
+          )
         : problem?.kind === 'failed'
           ? problem.reason
           : kettuCopy && unused
@@ -1624,6 +1710,59 @@ function reloadLabel(environment: EnvironmentInfo | null) {
   return environment?.source === 'inherited'
     ? 'agents.environment.redetect'
     : 'agents.environment.reload'
+}
+
+/**
+ * An agent's harness on the agent's page: its version and updates, a way to its program and
+ * package, and its uninstall, which reach every agent on it.
+ */
+export function AgentHarnessGroup({ harnessId }: { harnessId: HarnessId }) {
+  const { useAgentsStore } = useHostScope()
+  const { t } = useTranslation('settings')
+  const status = useAgentsStore((s) => s.byId[harnessId])
+  const agents = useAgentsStore(
+    useShallow((s) =>
+      usableAgents(s.order, s.byId)
+        .filter((a) => a.harnessId === harnessId)
+        .map((a) => a.name),
+    ),
+  )
+  useHarnessCheck(harnessId)
+  if (!status) return null
+  const installed = isHarnessInstalled(status)
+  return (
+    <section className="k-group" aria-label={t('agents.harness')}>
+      <GroupLabel group={{ id: 'harness', label: t('agents.harness') }} />
+      {status.failedVersion && <FailedVersionNotice status={status} />}
+      {status.versionWarning && <VersionWarningNotice status={status} />}
+      <TaskNotice status={status} installed={installed} />
+      <RowGroup>
+        <VersionRow status={status} named />
+        {status.automatic && <AutomaticUpdatesRow status={status} />}
+        <RowFrame
+          text={
+            <RowText
+              name={t('agents.harnessGroup.details')}
+              description={t('agents.harnessGroup.detailsHint')}
+            />
+          }
+        >
+          <SetButton variant="ghost" onClick={() => openHarnessSettings(harnessId)}>
+            {t('agents.openHarnessButton')}
+          </SetButton>
+        </RowFrame>
+        {installed && <UninstallRow status={status} />}
+      </RowGroup>
+      <p className="ui-sg-hint">
+        {agents.length > 1
+          ? t('agents.harnessGroup.shared', {
+              name: status.harnessName,
+              agents: agents.join(t('harnesses.listSeparator')),
+            })
+          : t('agents.harnessGroup.hint', { name: status.harnessName })}
+      </p>
+    </section>
+  )
 }
 
 /** Footer for Settings > Harnesses: refreshes local detection on open alongside environment info. */

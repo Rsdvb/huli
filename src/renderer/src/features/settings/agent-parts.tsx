@@ -7,12 +7,21 @@ import {
   Cancel01Icon,
   ComputerTerminal01Icon,
   Copy01Icon,
+  Delete02Icon,
   RefreshIcon,
   Tick02Icon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
-import type { AgentAuthMethod, AgentStatus, AgentTask, PlanLimit } from '@shared/agent-host'
-import { harnessOf } from '@shared/agents'
+import type {
+  AgentAuthMethod,
+  AgentStatus,
+  AgentTask,
+  LimitsErrorAction,
+  PlanLimit,
+} from '@shared/agent-host'
+import { harnessOf, signsInWithKeyOnly } from '@shared/agents'
+import { summarizeAgentPlanLimits } from '@shared/plan-limits'
+import { resolveSignInRecovery } from '@shared/sign-in-recovery'
 import type { HarnessId } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
@@ -24,6 +33,7 @@ import { NodeInstallAction } from '@renderer/features/agents/node-install'
 import { confirmCliUpdate } from '@renderer/features/updates/command-confirm-model'
 import {
   balanceLabel,
+  exhaustedSecondaryText,
   limitLabel,
   limitWindowName,
   mediumAgo,
@@ -55,10 +65,25 @@ import { openInstall } from './harness-install'
  * percent, in fixed columns so every row's bar lines up. With no limits, an empty bar and a dash:
  * the agent reports its plan usage, which has not been read yet.
  */
-export function ListMeter({ limits, reading = false }: { limits: PlanLimit[]; reading?: boolean }) {
+export function ListMeter({
+  limits,
+  harnessId,
+  now,
+  reading = false,
+}: {
+  limits: PlanLimit[]
+  harnessId?: HarnessId
+  now?: number
+  reading?: boolean
+}) {
   const { t } = useTranslation(['settings', 'composer'])
   const view = useLimitView()
-  if (limits.length === 0) {
+  const liveNow = useNow()
+  const summary = summarizeAgentPlanLimits(limits, {
+    harnessId,
+    now: now ?? liveNow,
+  })
+  if (!summary.primary) {
     const waiting = t(reading ? 'agents.readingUsage' : 'agents.usageOnceRunning')
     return (
       <span className="k-list-meter" title={waiting} role="img" aria-label={waiting}>
@@ -70,11 +95,13 @@ export function ListMeter({ limits, reading = false }: { limits: PlanLimit[]; re
       </span>
     )
   }
-  const limit = limits.reduce((most, next) =>
-    (next.usedPercent ?? 0) > (most.usedPercent ?? 0) ? next : most,
-  )
+  const limit = summary.primary
+  const secondaryNote = !summary.primaryReached
+    ? exhaustedSecondaryText(summary.exhaustedSecondary)
+    : null
+  const title = secondaryNote ? `${limitLabel(limit)} · ${secondaryNote}` : limitLabel(limit)
   return (
-    <span className="k-list-meter" title={limitLabel(limit)}>
+    <span className="k-list-meter" title={title}>
       <span className="k-list-meter__label">{limitWindowName(limit)}</span>
       <Meter
         value={limitPercent(limit, view) ?? 0}
@@ -210,10 +237,12 @@ export function SignInNotice({
   image = null,
   pending = false,
   remote,
+  credentialsCleared = false,
   onTerminal,
   onApiKey,
   onAgyLogin,
   onAuthenticate,
+  onClearCredentials,
   onCancel,
 }: {
   status: AgentStatus
@@ -226,12 +255,16 @@ export function SignInNotice({
   pending?: boolean
   /** This window is a device of the agent's host, which sees no browser the agent opens there. */
   remote: boolean
+  /** True after the user cleared local expired credentials and is picking a sign-in method. */
+  credentialsCleared?: boolean
   onTerminal?: (command: string) => void
   /** Huli: sets the key the page keeps for the agent, for a method that asks for one in a terminal. */
   onApiKey?: () => void
   /** Opens Kettu's in-app Google OAuth login dialog for Google Antigravity. */
   onAgyLogin?: () => void
   onAuthenticate: (methodId: string) => void
+  /** Explicitly clears expired local credentials for this agent before re-signing in. */
+  onClearCredentials?: () => void
   onCancel: () => void
 }) {
   const { t } = useTranslation(['settings', 'session', 'common'])
@@ -343,12 +376,29 @@ export function SignInNotice({
       ? status.authMethods.find((m) => m.type === 'env' && m.description)
       : undefined
   const modelProviders = usesModelProviders(status)
+  const recovery = resolveSignInRecovery({
+    status,
+    methods: status.authMethods,
+    remote,
+    canRunTerminal: Boolean(onTerminal),
+    keyOnly: signsInWithKeyOnly(status.id),
+    modelProviders,
+  })
+  const showClear = recovery.canClearCredentials && Boolean(onClearCredentials)
   return (
     <Notice
       variant="warning"
-      title={t(modelProviders ? 'agents.addProviderTitle' : 'agents.signInTitle', {
-        name: status.name,
-      })}
+      title={t(
+        recovery.credentialExpired
+          ? 'session:signIn.expiredTitle'
+          : modelProviders
+            ? 'agents.addProviderTitle'
+            : 'agents.signInTitle',
+        {
+          name: status.name,
+          agent: status.name,
+        },
+      )}
       action={
         first?.command &&
         onTerminal && (
@@ -357,15 +407,21 @@ export function SignInNotice({
             icon={<Icon icon={ComputerTerminal01Icon} size={14} />}
             onClick={() => onTerminal(first.command!)}
           >
-            {t(modelProviders ? 'session:signIn.configureInTerminal' : 'session:signIn.inTerminal')}
+            {t(
+              modelProviders
+                ? 'session:signIn.configureInTerminal'
+                : recovery.credentialExpired
+                  ? 'session:signIn.reSignInInTerminal'
+                  : 'session:signIn.inTerminal',
+            )}
           </SetButton>
         )
       }
       more={
-        (first?.command || others.length > 0) && (
+        (first?.command || others.length > 0 || showClear) && (
           <>
             {first?.command && <CommandLine command={first.command} />}
-            {others.length > 0 && (
+            {(others.length > 0 || showClear) && (
               <span className="k-end k-wrap">
                 {others.map((method) =>
                   // Huli: a key typed in a terminal shows as it is typed; the page keeps it instead.
@@ -389,14 +445,41 @@ export function SignInNotice({
                     </SetButton>
                   ),
                 )}
+                {showClear && onClearCredentials && (
+                  <SetButton
+                    variant="destructive"
+                    disabled={busy}
+                    icon={<Icon icon={Delete02Icon} size={14} />}
+                    onClick={onClearCredentials}
+                  >
+                    {t('session:signIn.clearCredentialsAndReSignIn')}
+                  </SetButton>
+                )}
               </span>
             )}
           </>
         )
       }
     >
-      {(first?.description || envFallback?.description || elsewhere) && (
+      {(recovery.credentialExpired ||
+        credentialsCleared ||
+        first?.description ||
+        envFallback?.description ||
+        elsewhere) && (
         <>
+          {recovery.credentialExpired && (
+            <div>
+              {t(
+                showClear
+                  ? 'session:signIn.expiredDescriptionWithClear'
+                  : 'session:signIn.expiredDescription',
+                { agent: status.name },
+              )}
+            </div>
+          )}
+          {credentialsCleared && (
+            <div>{t('session:signIn.credentialsClearedHint', { agent: status.name })}</div>
+          )}
           {(first?.description || envFallback?.description) && (
             <div>{first?.description ?? envFallback?.description}</div>
           )}
@@ -486,6 +569,95 @@ export function LogCopyButton({ task }: { task: AgentTask }) {
  */
 const LIMITS_FROM_SESSIONS: ReadonlySet<HarnessId> = new Set(['claude-code', 'codex'])
 
+const GOOGLE_VERIFY_LEARN_MORE_URL = 'https://support.google.com/accounts?p=al_alert'
+const VERIFY_ACCOUNT_ERROR_RE = /\bVALIDATION_REQUIRED\b|verify\s+your\s+account/i
+
+function safeHttpsUrl(url: string | undefined): string | null {
+  if (!url) return null
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'https:' || parsed.username || parsed.password) return null
+    return parsed.href
+  } catch {
+    return null
+  }
+}
+
+function resolveLimitsErrorAction(
+  status: AgentStatus,
+  readError: string | null,
+  localError: string | null,
+): LimitsErrorAction | null {
+  if (!readError) return null
+  if (status.limitsErrorAction && (!localError || status.limitsError === localError)) {
+    return status.limitsErrorAction
+  }
+  if (VERIFY_ACCOUNT_ERROR_RE.test(readError)) {
+    return {
+      kind: 'verify-account',
+      ...(status.harnessId === 'antigravity' ? { learnMoreUrl: GOOGLE_VERIFY_LEARN_MORE_URL } : {}),
+    }
+  }
+  return null
+}
+
+function LimitsVerifyNotice({
+  status,
+  action,
+  error,
+}: {
+  status: AgentStatus
+  action: LimitsErrorAction
+  error: string
+}) {
+  const { t } = useTranslation('settings')
+  const isAntigravity = status.harnessId === 'antigravity'
+  const verifyUrl = safeHttpsUrl(action.url)
+  const learnMoreUrl = safeHttpsUrl(action.learnMoreUrl)
+  return (
+    <Notice
+      variant="warning"
+      title={t(
+        isAntigravity ? 'agents.verifyAccount.antigravityTitle' : 'agents.verifyAccount.title',
+      )}
+      action={
+        verifyUrl ? (
+          <LinkButton
+            href={verifyUrl}
+            variant="primary"
+            icon={<Icon icon={ArrowUpRight01Icon} size={14} />}
+          >
+            {t('agents.verifyAccount.verify')}
+          </LinkButton>
+        ) : learnMoreUrl ? (
+          <LinkButton
+            href={learnMoreUrl}
+            variant="secondary"
+            icon={<Icon icon={ArrowUpRight01Icon} size={14} />}
+          >
+            {t('agents.verifyAccount.learnMore')}
+          </LinkButton>
+        ) : undefined
+      }
+      more={
+        <p role="alert" className="k-error" data-wrap="" data-selectable="">
+          {error}
+        </p>
+      }
+    >
+      {t(isAntigravity ? 'agents.verifyAccount.antigravityBody' : 'agents.verifyAccount.body')}
+      {verifyUrl && learnMoreUrl && (
+        <>
+          {' '}
+          <a href={learnMoreUrl} target="_blank" rel="noreferrer" className="k-link">
+            {t('agents.verifyAccount.learnMore')}
+          </a>
+        </>
+      )}
+    </Notice>
+  )
+}
+
 /** Plan usage, one row per window, read afresh while the page shows. */
 export function UsageGroup({
   status,
@@ -500,10 +672,19 @@ export function UsageGroup({
   const { t } = useTranslation(['settings', 'composer'])
   const view = useLimitView()
   const now = useNow()
-  const [act, busy, error] = useAction()
+  const [checkingFor, setCheckingFor] = useState<string | null>(null)
+  const [actionFailure, setActionFailure] = useState<{
+    agentId: string
+    error: string
+    observed: number | null
+  } | null>(null)
   const [expiredRefreshing, setExpiredRefreshing] = useState(false)
   const refresh = useRefresh({ busy: reading || expiredRefreshing })
-  const [refreshError, setRefreshError] = useState<string | null>(null)
+  const [refreshFailure, setRefreshFailure] = useState<{
+    agentId: string
+    error: string
+    observed: number | null
+  } | null>(null)
   // The account's newest reading, which may be another host's. Huli: none of an account an
   // earlier run remembered shows while the sign-in is read again.
   const readings = usePlanReadings()
@@ -535,9 +716,17 @@ export function UsageGroup({
     lastExpiredRef.current = key
     let active = true
     setExpiredRefreshing(true)
-    void request('agents.refreshLimits', { agentId: status.id })
+    const targetId = status.id
+    const snapshotObserved = observed
+    void request('agents.refreshLimits', { agentId: targetId })
       .catch((e: unknown) => {
-        if (active) setRefreshError(errorMessage(e))
+        if (active) {
+          setRefreshFailure({
+            agentId: targetId,
+            error: errorMessage(e),
+            observed: snapshotObserved,
+          })
+        }
       })
       .finally(() => {
         if (active) setExpiredRefreshing(false)
@@ -545,13 +734,27 @@ export function UsageGroup({
     return () => {
       active = false
     }
-  }, [expiredKey, readable, reading, request, status.id])
+  }, [expiredKey, observed, readable, reading, request, status.id])
   const limitsReason = status.limitsReason
     ? t(`agents.usageReasons.${status.limitsReason}` as 'agents.usageReasons.vendor-disallows')
     : null
+  const busy = checkingFor === status.id
+  const actionError =
+    actionFailure &&
+    actionFailure.agentId === status.id &&
+    (status.limitsError || observed === actionFailure.observed)
+      ? actionFailure.error
+      : null
+  const refreshError =
+    refreshFailure &&
+    refreshFailure.agentId === status.id &&
+    (status.limitsError || observed === refreshFailure.observed)
+      ? refreshFailure.error
+      : null
+  const localError = actionError ?? refreshError
   // A read this page asked for, else the host's record of the last read, whoever asked for it.
-  const failed = error ?? refreshError ?? status.limitsError ?? null
-  const readError = failed && t('agents.usageReadFailed', { error: failed })
+  const readError = localError ?? status.limitsError ?? null
+  const verifyAction = resolveLimitsErrorAction(status, readError, localError)
   const actions =
     shown && readable ? (
       <>
@@ -565,12 +768,21 @@ export function UsageGroup({
           icon={RefreshIcon}
           busy={refresh.phase === 'turning'}
           onClick={() => {
-            setRefreshError(null)
+            const targetId = status.id
+            const snapshotObserved = observed
+            setActionFailure(null)
+            setRefreshFailure(null)
             void refresh
               .run(() =>
-                request('agents.refreshLimits', { agentId: status.id, force: true, ask: true }),
+                request('agents.refreshLimits', { agentId: targetId, force: true, ask: true }),
               )
-              .catch((e: unknown) => setRefreshError(errorMessage(e)))
+              .catch((e: unknown) =>
+                setRefreshFailure({
+                  agentId: targetId,
+                  error: errorMessage(e),
+                  observed: snapshotObserved,
+                }),
+              )
           }}
         />
       </>
@@ -622,17 +834,39 @@ export function UsageGroup({
 
   const checkRow = (
     <RowFrame text={<RowText name={t('agents.planLimits')} />}>
-      <ControlError error={readError} />
       <SetButton
         loading={busy}
-        onClick={() =>
-          act(() => request('agents.refreshLimits', { agentId: status.id, force: true, ask: true }))
-        }
+        onClick={() => {
+          const targetId = status.id
+          const snapshotObserved = observed
+          setCheckingFor(targetId)
+          setActionFailure(null)
+          setRefreshFailure(null)
+          void request('agents.refreshLimits', { agentId: targetId, force: true, ask: true })
+            .catch((e: unknown) =>
+              setActionFailure({
+                agentId: targetId,
+                error: errorMessage(e),
+                observed: snapshotObserved,
+              }),
+            )
+            .finally(() => setCheckingFor((current) => (current === targetId ? null : current)))
+        }}
       >
         {t('agents.checkLimits')}
       </SetButton>
     </RowFrame>
   )
+
+  const showCheckRow =
+    limits.length === 0 &&
+    !limitsReason &&
+    !(reading && status.capabilities.reports) &&
+    !(status.signIn === 'required' && status.capabilities.reports) &&
+    limitsReadable(status) &&
+    // Huli: a harness whose sessions do not report their limits offers the read while it runs.
+    (!running || Boolean(readError) || !LIMITS_FROM_SESSIONS.has(harnessOf(status.id)))
+  const showReadError = Boolean(readError) && (limits.length > 0 || showCheckRow)
 
   return (
     <section className="k-group" aria-label={t('agents.usage')}>
@@ -653,17 +887,20 @@ export function UsageGroup({
         </p>
       ) : status.signIn === 'required' && status.capabilities.reports ? (
         <p className="k-reading">{t('agents.usageAfterSignIn', { name: status.name })}</p>
-      ) : limitsReadable(status) &&
-        (!running || readError || !LIMITS_FROM_SESSIONS.has(harnessOf(status.id))) ? (
+      ) : showCheckRow ? (
         <RowGroup>{checkRow}</RowGroup>
       ) : (
         <p className="k-reading">{t('agents.usageNotReported', { name: status.name })}</p>
       )}
-      {readError && shown && (
-        <p className="ui-sg-hint k-error" data-wrap="">
-          {readError}
-        </p>
-      )}
+      {showReadError &&
+        readError &&
+        (verifyAction ? (
+          <LimitsVerifyNotice status={status} action={verifyAction} error={readError} />
+        ) : (
+          <p role="alert" className="ui-sg-hint k-error" data-wrap="" data-selectable="">
+            {t('agents.usageReadFailed', { error: readError })}
+          </p>
+        ))}
       {!readError && status.balancesStale && balances.length > 0 && (
         <p className="ui-sg-hint" data-wrap="">
           {t('agents.balance.kept')}

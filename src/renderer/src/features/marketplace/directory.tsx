@@ -33,6 +33,7 @@ import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { BundlePlan } from '@shared/market-community'
 import type { PublishKind } from '@shared/market-publish'
+import { PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import { Dropdown, EmptyState, Icon, SearchField } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
@@ -153,7 +154,11 @@ function useDiscoverSources(): DiscoverSources {
   const workflowsPending = !workflowsLoaded
   const nativeAll = useNativePlugins()
   const nativePlugins = useMemo(
-    () => (hostId === null && !isWeb ? nativeAll.plugins.filter((p) => p.compatible) : []),
+    // The protocol converter installs itself when a provider needs it, so it is never offered.
+    () =>
+      hostId === null && !isWeb
+        ? nativeAll.plugins.filter((p) => p.compatible && p.id !== PROTOCOL_BRIDGE_PLUGIN_ID)
+        : [],
     [hostId, nativeAll.plugins],
   )
   const communityPages = useMarketplaceStore((s) => s.communityPages)

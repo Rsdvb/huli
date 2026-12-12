@@ -14,7 +14,7 @@ import { useThreadsStore } from '@renderer/stores/threads'
 import { stopReasonText } from './entries/helpers'
 import { useDotLoops } from './dot-loops'
 import { BY_PHASE, CELLS, isDotCellStill } from './turn-dot-patterns'
-import { turnPhase } from './turn-phase'
+import { replicaTurnPhase } from './turn-phase'
 
 type Mark = 'idle' | 'running' | 'waiting' | 'ended' | 'failed'
 
@@ -116,7 +116,7 @@ export const JumpToLatest = memo(function JumpToLatest({
   // Hidden while the end is in view, it follows the turn only while it shows: in a burst of tool
   // calls the phase changed many times a second, and each change rewrote and restarted its dots.
   const { phase, count } = useThreadsStore(
-    useShallow((s) => (below ? turnPhase(s.replicas[sessionId]?.state) : AT_END)),
+    useShallow((s) => (below ? replicaTurnPhase(s.replicas[sessionId]) : AT_END)),
   )
   const ending = useThreadsStore(
     useShallow((s) => (below ? turnEnding(s.replicas[sessionId]?.state) : NO_ENDING)),

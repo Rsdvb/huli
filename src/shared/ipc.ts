@@ -23,6 +23,7 @@ import type {
   BrowserElementAnnotatedEvent,
   BrowserFindOptions,
   BrowserFindResult,
+  BrowserOpenLinkResult,
   BrowserOriginDecision,
   BrowserState,
   ExternalActiveSession,
@@ -123,6 +124,12 @@ import type {
   SshServerUpsertInput,
   SshVaultSnapshot,
 } from './ssh-vault'
+import type { ToggleWindowShortcutStatus } from './shortcuts'
+import type {
+  CleanableStorageCategoryId,
+  StorageCleanResult,
+  StorageScanResult,
+} from './storage-cleanup'
 import type { AgentProvidersApi } from './agent-providers'
 import type { ProvidersApi } from './providers'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
@@ -442,6 +449,8 @@ export interface IpcInvokeContract {
   }
   // `name`: the zip's file name, as the Bot's host gave it; the path written, false when cancelled.
   'dialog:export-bot': { args: [name: string, zip: ArrayBuffer]; result: string | false }
+  // Copies a file from a local Bot's workspace to where the save dialog chooses; false if cancelled.
+  'dialog:save-bot-file': { args: [botId: string, path: string]; result: boolean }
   // `defaultPath`: the folder the dialog opens in, the session's; an empty list when cancelled.
   'dialog:add-attachments': {
     args: [kind: 'files' | 'folder', defaultPath: string | null]
@@ -457,6 +466,8 @@ export interface IpcInvokeContract {
     result: GrantedAttachment[] | null
   }
   'diagnostics:clear-verbose': { args: []; result: void }
+  'storage:scan': { args: []; result: StorageScanResult }
+  'storage:clean': { args: [categories: CleanableStorageCategoryId[]]; result: StorageCleanResult }
   'debug:get': { args: []; result: DebugStatus }
   // true restarts in debug mode, false normally; through the quit flow, which may ask first.
   'debug:restart': { args: [debug: boolean]; result: void }
@@ -848,7 +859,7 @@ export interface IpcInvokeContract {
   // A URL the renderer normalised; only http(s) ever reaches the page.
   'browser:navigate': { args: [sessionId: string, url: string]; result: void }
   // Opens a session link: activates a matching tab without reloading, else opens a tab.
-  'browser:open-link': { args: [sessionId: string, url: string]; result: void }
+  'browser:open-link': { args: [sessionId: string, url: string]; result: BrowserOpenLinkResult }
   'browser:back': { args: [sessionId: string]; result: void }
   'browser:forward': { args: [sessionId: string]; result: void }
   'browser:reload': { args: [sessionId: string]; result: void }
@@ -891,6 +902,11 @@ export interface IpcInvokeContract {
   'browser:hand-back': { args: [sessionId: string]; result: void }
   /** Release takeover when the user closes the browser panel while holding the tab. */
   'browser:release-takeover': { args: [sessionId: string]; result: void }
+  /** Atomically transfers a draft New session browser context onto a newly created session. */
+  'browser:transfer': {
+    args: [fromSessionId: string, toSessionId: string, projectPath: string | null]
+    result: boolean
+  }
   /** Done or Skip on a step the agent asked the user to do on the page. */
   'browser:answer-ask': { args: [sessionId: string, outcome: ControlOutcome]; result: void }
   /** The pane's bar or the thread's card: what the user answered a new site's request. */
@@ -1028,6 +1044,10 @@ export interface IpcInvokeContract {
   'tray:switch': { args: [which: TraySwitch, action: TraySwitchAction]; result: void }
   /** Saves the menu bar panel's customized widgets to settings. */
   'tray:save-widgets': { args: [widgets: TrayWidgetItem[]]; result: void }
+  /** Current OS registration status of the desktop global toggle-window shortcut. */
+  'shortcuts:global-status': { args: []; result: ToggleWindowShortcutStatus }
+  /** Retries OS registration of the configured desktop global toggle-window shortcut after a failure. */
+  'shortcuts:retry-global': { args: []; result: ToggleWindowShortcutStatus }
   /** Of the accounts the panel finds old, the keys it may read now. */
   'tray:limits-due': { args: [keys: string[]]; result: string[] }
 }
@@ -1121,6 +1141,8 @@ export interface IpcEventContract {
   'capture:image': CaptureImage
   /** Huli: to the main window: a screenshot to attach to the session in focus. */
   'capture:shot': CaptureShot
+  /** Desktop global toggle-window shortcut registration status changed. */
+  'shortcuts:global-status-changed': ToggleWindowShortcutStatus
   /** To the menu bar panel: another connected host's agents changed. */
   'tray:host-agents-changed': TrayHostAgents[]
 }
@@ -1614,6 +1636,12 @@ export interface KettuApi {
     setAgentSharedConfig(agentId: AgentId, sharedConfig: boolean): Promise<void>
     removeAgent(agentId: AgentId, trash: boolean): Promise<void>
   }
+  /** Desktop global shortcut registration status; web clients return a disabled snapshot. */
+  shortcuts: {
+    globalStatus(): Promise<ToggleWindowShortcutStatus>
+    retryGlobal(): Promise<ToggleWindowShortcutStatus>
+    onGlobalStatusChanged(listener: (status: ToggleWindowShortcutStatus) => void): () => void
+  }
   /** The themes folder, which main reads and checks; the page never names a path. */
   themes: {
     /** Reads the folder again. */
@@ -1672,6 +1700,11 @@ export interface KettuApi {
      * browser downloaded it, or false when the user cancelled.
      */
     exportBot(name: string, zip: ArrayBuffer): Promise<string | boolean>
+    /**
+     * Asks where to save a copy of a local Bot's workspace file. Returns true when saved, or false
+     * when the user cancelled.
+     */
+    saveBotFile(botId: string, path: string): Promise<boolean>
   }
   /** Debug mode: this run's ports, and restarting into it or out of it. */
   debug: {
@@ -1703,6 +1736,11 @@ export interface KettuApi {
     clearVerbose(): Promise<void>
     /** Adds what the user did to the log, in batches. */
     recordActions(actions: ActionReport[]): void
+  }
+  /** Lossless local storage scan and safe cleanup (never modifies threads.db). */
+  storage: {
+    scan(): Promise<StorageScanResult>
+    clean(categories: CleanableStorageCategoryId[]): Promise<StorageCleanResult>
   }
   shell: {
     showDataFolder(): Promise<void>
@@ -1811,8 +1849,8 @@ export interface KettuApi {
     /** Where the pane's page sits, in device-independent pixels; null while it is not shown. */
     setBounds(sessionId: string, bounds: BrowserBounds): Promise<void>
     navigate(sessionId: string, url: string): Promise<void>
-    /** Opens a link in a matching tab without reloading it, else reuses a blank tab or opens a new one. */
-    openLink(sessionId: string, url: string): Promise<void>
+    /** Opens a link in the session's active browser (built-in or connected external), falling back to the system browser when external is offline. */
+    openLink(sessionId: string, url: string): Promise<BrowserOpenLinkResult>
     back(sessionId: string): Promise<void>
     forward(sessionId: string): Promise<void>
     reload(sessionId: string): Promise<void>
@@ -1848,6 +1886,12 @@ export interface KettuApi {
     handBack(sessionId: string): Promise<void>
     /** Release takeover when the user closes the browser panel while holding the tab. */
     releaseTakeover(sessionId: string): Promise<void>
+    /** Atomically transfers a draft New session browser context onto a newly created session. */
+    transfer(
+      fromSessionId: string,
+      toSessionId: string,
+      projectPath?: string | null,
+    ): Promise<boolean>
     /** Done or Skip on a step the agent asked the user to do on the page. */
     answerAsk(sessionId: string, outcome: ControlOutcome): Promise<void>
     /** The pane's bar or the thread's card: what the user answered a new site's request. */
