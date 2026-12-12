@@ -184,6 +184,17 @@ function mihomoNotice(root: string): Notice | null {
   return { name: 'mihomo', version, license: 'GPL-3.0', files, lines: [] }
 }
 
+/**
+ * Huli: the Go modules linked into the protocol bridge the app ships, whose notices
+ * tools/huli/build-bridge.mjs writes beside it in resources/protocol-bridge; none for a build
+ * without the bridge.
+ */
+function protocolBridgeModuleNotices(root: string): Notice[] {
+  const file = path.join(root, 'resources', 'protocol-bridge', 'notices.json')
+  if (!existsSync(file)) return []
+  return JSON.parse(readFileSync(file, 'utf8')) as Notice[]
+}
+
 /** The licenses of the adapted SVG marks shipped by the renderer. */
 export function agentMarkNotice(root: string): Notice {
   const file = 'src/renderer/src/components/agents/marks/LICENSES.txt'
@@ -234,6 +245,7 @@ export function collectNotices(root: string, bundled: Iterable<string>): Notice[
     'Chromium and the libraries it uses: see LICENSES.chromium.html, installed with Kettu.',
   )
   notices.push(notice, agentMarkNotice(root), protocolBridgeNotice(root))
+  notices.push(...protocolBridgeModuleNotices(root))
   return notices
 }
 

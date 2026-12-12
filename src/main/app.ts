@@ -62,7 +62,6 @@ import type {
   PluginRemoteInboxStatus,
 } from '@shared/plugin-remote'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
-import { protocolBridgeFile } from '@shared/protocol-bridge'
 import type { ComputerHold } from '@shared/computer-use'
 import type { SettingFacts } from '@shared/host-control'
 import { featureOn, featuresOff } from '@shared/features'
@@ -129,6 +128,7 @@ import { IslandBridge } from './island/bridge'
 import { appUpdate } from './island/notices'
 import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
+import { bundledProtocolBridgeFile } from './native-plugins/bundled-bridge'
 import { ClientNativePluginHost } from './native-plugins/host'
 import { ensureProtocolBridge, registerProtocolBridge } from './native-plugins/protocol-bridge'
 import { mainDiagnostics } from './diagnostics'
@@ -878,16 +878,22 @@ async function start(): Promise<void> {
       downloadSource: settings.get().updates.source,
       cloudEnabled: settings.get().cloud.enabled,
     }),
-    // A development run installs a bridge built by `pnpm build:bridge`; releases download it.
+    // Huli: the protocol bridge installs from the copy the app ships (a development run's
+    // `pnpm build:bridge`), as the island does from its helper.
     bundledSource: (id) =>
       id === DYNAMIC_ISLAND_PLUGIN_ID
         ? bundledIslandHelperFile()
-        : id === PROTOCOL_BRIDGE_PLUGIN_ID && !app.isPackaged
-          ? join(app.getAppPath(), 'out', 'native-plugins', protocolBridgeFile(process.platform))
+        : id === PROTOCOL_BRIDGE_PLUGIN_ID
+          ? bundledProtocolBridgeFile({
+              packaged: app.isPackaged,
+              resourcesPath: process.resourcesPath,
+              appPath: app.getAppPath(),
+              platform: process.platform,
+            })
           : null,
     legacyDynamicIslandEnabled: () => settings.get().notifications.island,
     // Huli: Kite publishes no signed native plugin manifest or binaries, so nothing is fetched;
-    // the island installs from the helper the app ships.
+    // the island and the protocol bridge install from the copies the app ships.
     fetcher: () => Promise.reject(new Error('Kite publishes no native plugins to download')),
     log: nativePluginsLog,
     onChanged: (snapshot) => broadcast('native-plugins:changed', snapshot),

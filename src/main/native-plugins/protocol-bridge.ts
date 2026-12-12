@@ -25,9 +25,10 @@ export const PROTOCOL_BRIDGE_VERSION: string = bridgeVersion.version
 // Shown before the signed manifest gives the exact size.
 const ESTIMATED_SIZE_BYTES = 18 * 1024 * 1024
 
+// Huli: Kite installs the bridge it ships (bundled-bridge.ts) instead of downloading it.
 const SUMMARY_EN =
-  'Lets agents use model providers that speak another API protocol. Downloaded the first time a provider needs it.'
-const SUMMARY_ZH = '让智能体使用 API 协议不同的模型服务商。首次需要时才下载。'
+  'Lets agents use model providers that speak another API protocol. Installed from the app the first time a provider needs it.'
+const SUMMARY_ZH = '让智能体使用 API 协议不同的模型服务商。首次需要时从应用内安装。'
 const DESCRIPTION_EN =
   'Converts requests and responses between the protocol an agent speaks and the one its provider offers. Runs only while a session uses such a provider.'
 const DESCRIPTION_ZH =

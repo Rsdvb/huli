@@ -16,7 +16,7 @@ extraResources:
   - from: resources/app-icons
     to: app-icons
   # The device host's helpers and the notch island's, which tools/install/device-helpers.mjs puts
-  # in out/helpers. The protocol bridge is downloaded when a provider needs it, never shipped.
+  # in out/helpers. The protocol bridge is never taken from there; see resources/protocol-bridge.
   - from: out/helpers
     to: helpers
     filter:
@@ -39,6 +39,14 @@ extraResources:
     filter:
       - mihomo
       - mihomo.exe
+  # Huli: the protocol bridge (native/bridge) as tools/huli/build-bridge.mjs built it for the
+  # target; the app installs it from here the first time a provider needs conversion, since Kite
+  # publishes none to download. A build without Go has no protocol conversion.
+  - from: resources/protocol-bridge
+    to: protocol-bridge
+    filter:
+      - kettu-protocol-bridge
+      - kettu-protocol-bridge.exe
 # The terminal host loads pty.node and starts spawn-helper from the real file system.
 # The session router runs on the user's Node.js, which cannot read inside app.asar.
 asarUnpack:
