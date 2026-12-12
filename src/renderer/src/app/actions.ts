@@ -171,7 +171,7 @@ import {
   useWorktreeChoice,
   writeSlug,
 } from '@renderer/stores/worktree-choice'
-import { revealSession } from '@renderer/features/sidebar/reveal'
+import { revealSession } from '@renderer/features/sidebar/reveal-session'
 
 export { usePendingSession, type PendingSession, type SubmittedNewSessionDraft }
 
@@ -509,7 +509,7 @@ export async function createSession(
         handDraftBrowserPanel(draftBrowserPanel, summary.id)
       }
       removePendingSession(pendingId)
-      revealSession(summary.id, { created: true })
+      revealSession(summary.id, { source: 'open', created: true })
     }
   } catch (error) {
     if (
@@ -854,7 +854,7 @@ export async function forkSession(
   }
   useSessionsStore.getState().upsert(summary)
   openSession(summary.id, summary.projectPath, { created: summary.origin !== 'subagent' })
-  revealSession(summary.id, { created: true })
+  revealSession(summary.id, { source: 'open', created: true })
 }
 
 export function cancelPendingSession(id?: string): void {
@@ -983,7 +983,7 @@ export async function detachSession(sessionId: string): Promise<void> {
   const summary = useSessionsStore.getState().byId[sessionId]
   if (!summary) return
   openSession(summary.id, summary.projectPath)
-  revealSession(summary.id)
+  revealSession(summary.id, { source: 'open' })
 }
 
 /**

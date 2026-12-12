@@ -31,6 +31,18 @@ import bundledPresets from './presets.json'
  */
 export const PROVIDERS_MANIFEST_URL: string | null = null
 
+/**
+ * Huli: the partner presets are Kettu's sponsors, so Kite's catalog lists none of them (the
+ * providers page's Partners section stays empty and hides). The bundled manifest keeps them, so a
+ * provider saved from one still finds its preset's hints.
+ */
+export const PARTNER_PRESETS = false
+
+/** The presets a client's catalog lists. */
+export function catalogPresets(presets: readonly ProviderPreset[]): ProviderPreset[] {
+  return presets.filter((preset) => PARTNER_PRESETS || preset.category !== 'partner')
+}
+
 const keyBag = KEYS as Record<string, { current: string; next: string } | undefined>
 const signingPair = keyBag.providers ?? keyBag.harnesses!
 

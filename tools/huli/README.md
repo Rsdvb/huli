@@ -4026,7 +4026,10 @@ And as the 2026-12-12 merge (Kettu v0.1.62 to v0.1.65) settled it:
   fails with Kettu's `protocol_conversion_failed` notice. Kite does not build or publish the bridge
   (`huli-build.yml` is unchanged); `protocolBridge.*` is refused to guests and demo devices. The
   provider page's "become a partner" link is Kettu's programme, so `PARTNER_APPLY_URL` is null and
-  the link is hidden. Headless web remote admin (#4952) is held off on the demo computer and
+  the link is hidden. The partner presets themselves (鱼鱼API) are Kettu's sponsors: the host's
+  `providers.presets` lists no `partner` preset while `PARTNER_PRESETS` (`providers/manifest.ts`)
+  is false, so the Partners section of the providers page and of Add provider stays empty and
+  hides, and search never shows one; the bundled manifest keeps them for preset hints. Headless web remote admin (#4952) is held off on the demo computer and
   `web-admin.set` refused there. Tests that named Kettu's hosts as places of their own take
   example hosts; the relay region tests keep the signed vectors' domain through one `at()` helper.
 - New host methods are on no demo allow-list. Guests are refused `projectConfig.*`,
@@ -4043,9 +4046,13 @@ And as the 2026-12-12 merge (Kettu v0.1.62 to v0.1.65) settled it:
   for Node.js. The tray's quota is Kettu's bar and reset countdown (#5133); Kite's `TrayLimit` went.
   The quota strip's Switch agent goes through `handlePickModel`.
 - `browser_upload_file` is Kettu's (#4895, an approval card in the thread, `ref` or `selector`
-  required) with Kite's extras in main: no network share paths and 100 MB a call. Main's fill of
-  the file chooser the last click opened, with neither, is unreachable since Kettu's parser asks
-  for one; Kite's on-page consent (`upload-consent.tsx`, `views.askUpload`) is unused.
+  required) with Kite's extras in main: no network share paths and 100 MB a call. Kite's own ways
+  went after the merge, since Kettu's parser asks for a `ref` or `selector` and its card asks the
+  user: main's fill of the file chooser the last click opened, and the on-page consent
+  (`upload-consent.tsx`, `views.askUpload`, the overlay's `consent` messages, `control.upload.*`
+  copy, `control-huli.test.ts`). While the agent holds its tab, main still intercepts a file
+  chooser its click opens, so no system dialog shows, and tells the agent to give the page's file
+  input to `browser_upload_file`.
 - Settings are Kettu's new sections (#4869, #5274) with Kite's recycle bin, agent network, backup
   and More options (the rows the owner moved there stay there, not in Conversation); the remote
   section is 远程与电脑, and Kettu's `hosts:<id>` items land on a computer's page. Kettu's
@@ -4055,9 +4062,17 @@ And as the 2026-12-12 merge (Kettu v0.1.62 to v0.1.65) settled it:
   still behind `general.otherAgentSuggestions`, and Kite's test of the Codex fork went. A Codex
   credits balance is labelled Balance.
 - Sidebar: Kettu's project groups, project pins, Projects and Bots subsections, drafted rows first
-  and Locate (`reveal-session.ts`) come in beside Kite's folders, parked groups, drag manager and
-  `reveal.ts`; `split/sidebar-reorder.ts` stays out. Kite's host title button went: Open, Clone and
-  New empty project are the Projects subsection's +.
+  and Locate (`reveal-session.ts`) come in beside Kite's folders, parked groups and drag manager;
+  `split/sidebar-reorder.ts` stays out. Kite's host title button went: Open, Clone and New empty
+  project are the Projects subsection's +. Locate, auto-follow and Kite's reveal of a session the
+  user created or opened from Search or Overview are one engine, `reveal-session.ts` (Kite's
+  `reveal.ts` went): Kettu's plan unfolds the computer, Projects, project group, project or No
+  project, Pinned, parents and Show more; Kite's `kitePlace` sends a snoozed or settled session to
+  its parked group and one in a folder to that folder (unfolding it) instead; the `open` source
+  (Kite's callers) lifts the computer filter, unparks a session just created and unfolds the
+  project even while the session is in front; `wantRow` draws the row in a windowed group; one
+  sequence cancels an earlier reveal's pending scroll, and auto-follow skips a session whose
+  `open` reveal already found its row, so the two never scroll twice.
 - Shortcuts: Kettu's global show or hide window (empty, so off) sits beside Kite's screenshot hotkey,
   each refusing the other's keys; the prompt stash's key is a built-in.
 - Remote: Kettu's waiting keepalive (short answers while a request waits) is ported onto Kite's

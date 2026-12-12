@@ -34,7 +34,7 @@ import {
   type OverviewRowSource,
   type OverviewStep,
 } from './model'
-import { revealSession } from '@renderer/features/sidebar/reveal'
+import { revealSession } from '@renderer/features/sidebar/reveal-session'
 
 export { formatOverviewSourceLabel }
 
@@ -81,7 +81,7 @@ export function openOverviewRow(row: OverviewRow): void {
     case 'session':
       openSession(action.sessionId, action.projectPath)
       // Huli: the sidebar scrolls to the opened session's row.
-      revealSession(action.sessionId)
+      revealSession(action.sessionId, { source: 'open' })
       return
     case 'bot_chat':
       openBotChat(action.botId, action.sessionId, action.entryId)

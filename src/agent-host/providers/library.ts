@@ -43,6 +43,7 @@ import type { ProviderLibraryService } from './index'
 import {
   PROVIDERS_MANIFEST_KEYS,
   PROVIDERS_MANIFEST_URL,
+  catalogPresets,
   fetchProviderManifest,
   loadBundledProviderManifest,
   mergePresetIntoProvider,
@@ -464,7 +465,7 @@ export class ProviderLibrary implements ProviderLibraryService {
       updatedAt: manifest.updatedAt,
       pricesAsOf: manifest.pricesAsOf,
       source,
-      presets: structuredClone(manifest.presets),
+      presets: structuredClone(catalogPresets(manifest.presets)),
     }
   }
 

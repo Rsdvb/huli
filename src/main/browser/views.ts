@@ -45,7 +45,6 @@ import {
   type BrowserTab,
   type PageSize,
   type PanePageSizeMode,
-  type UploadAnswer,
 } from '@shared/browser'
 import {
   changedEmulation,
@@ -61,7 +60,6 @@ import {
   type ControlOverlayRequest,
   type ControlPoint,
   type SurfaceControl,
-  type UploadConsent,
 } from '@shared/control'
 import type { SettingsFile } from '@shared/settings'
 import type { ThemesState } from '@shared/themes'
@@ -443,8 +441,8 @@ export interface BrowserViewsDeps {
   panelClosed?(sessionId: string): void
   /** A page opened a site, and later named its icons, which links in replies show. */
   siteOpened?(pageUrl: string, favicons?: string[]): void
-  /** An upload waits for the user's answer on the overlay: the pane should show the page. */
-  uploadAsked?(sessionId: string): void
+  /** A large download waits for the user's answer in the pane: the pane should show the page. */
+  downloadAsked?(sessionId: string): void
   /** The user picked an element in a tab while annotation mode was active. */
   annotated?(event: BrowserElementAnnotatedEvent): void
   /** Electron's findInPage reported match updates or cleared find on a tab. */
@@ -574,12 +572,6 @@ export class BrowserViews {
   private overlayLeave: ReturnType<typeof setTimeout> | null = null
   /** Lets the overlay's page go once no turn has used a page for a while. */
   private overlayDrop: ReturnType<typeof setTimeout> | null = null
-  /** The upload each session's agent waits on the user's answer for, at most one each. */
-  private readonly consents = new Map<
-    string,
-    { consent: UploadConsent; settle: (answer: UploadAnswer) => void }
-  >()
-  private nextConsent = 1
   private cover: Cover | null = null
   /** Last real pane bounds reported by any session, used as initial desktop layout hint before a new browser is framed. */
   private lastBounds: BrowserBounds | null = null
@@ -620,8 +612,7 @@ export class BrowserViews {
       themes: () => deps.themes!(),
       zoom: () => deps.settings?.().appearance.zoom ?? 1,
       request: (sessionId, request) => {
-        if (request.type === 'consent') this.answerUpload(sessionId, request.id, request.allow)
-        else if (!this.isReadOnly(sessionId)) deps.overlayRequest?.(sessionId, request)
+        if (!this.isReadOnly(sessionId)) deps.overlayRequest?.(sessionId, request)
       },
       key: (sessionId, input) => this.appKey(sessionId, input),
     })
@@ -754,7 +745,7 @@ export class BrowserViews {
       const timer = setTimeout(() => settle(false), ORIGIN_WAIT_MS)
       browser.downloadAsk = { request: { id, ...request }, settle }
       this.emit(browser)
-      this.deps.uploadAsked?.(sessionId)
+      this.deps.downloadAsked?.(sessionId)
     })
   }
 
@@ -839,47 +830,6 @@ export class BrowserViews {
   /** The pane's or the card's answer to a new origin; both show the one request. */
   answerOrigin(sessionId: string, requestId: number, decision: BrowserOriginDecision): void {
     this.origins.answer(sessionId, requestId, decision)
-  }
-
-  /**
-   * Asks the user, on the overlay over the agent's tab, whether files may be uploaded into its
-   * page, and settles with their answer: `timeout` at `deadline`, and `deny` when the turn ends,
-   * the browser goes or a newer question replaces it. Only Allow lets a file through.
-   */
-  askUpload(
-    sessionId: string,
-    ask: Omit<UploadConsent, 'id'>,
-    deadline: number,
-  ): Promise<UploadAnswer> {
-    this.consents.get(sessionId)?.settle('deny')
-    const consent: UploadConsent = { id: this.nextConsent++, ...ask }
-    return new Promise<UploadAnswer>((resolve) => {
-      const settle = (answer: UploadAnswer): void => {
-        clearTimeout(timer)
-        if (this.consents.get(sessionId)?.consent !== consent) return
-        this.consents.delete(sessionId)
-        this.sendConsent()
-        resolve(answer)
-      }
-      const timer = setTimeout(() => settle('timeout'), Math.max(0, deadline - Date.now()))
-      this.consents.set(sessionId, { consent, settle })
-      this.sendConsent()
-      if (this.overlay.sessionId !== sessionId) this.deps.uploadAsked?.(sessionId)
-    })
-  }
-
-  /** The overlay's Allow or Deny; only the question that waits now takes it. */
-  private answerUpload(sessionId: string, id: number, allow: boolean): void {
-    const waiting = this.consents.get(sessionId)
-    if (waiting?.consent.id !== id) return
-    waiting.settle(allow ? 'allow' : 'deny')
-  }
-
-  /** Tells the overlay the question of the session it covers, or that none waits. */
-  private sendConsent(): void {
-    const sessionId = this.overlay.sessionId
-    const consent = sessionId === null ? null : (this.consents.get(sessionId)?.consent ?? null)
-    this.overlay.send({ type: 'consent', consent })
   }
 
   /**
@@ -984,7 +934,6 @@ export class BrowserViews {
     browser.strip.clear()
     // Huli: the next first page chooses its profile again, as Settings say then.
     browser.profile = null
-    this.consents.get(sessionId)?.settle('deny')
     this.origins.close(sessionId)
     this.deps.ended?.(sessionId)
     this.emit(browser)
@@ -2245,7 +2194,6 @@ export class BrowserViews {
     }
     browser.strip.clear()
     // Huli: what waits on the user for the session goes with it, and so do its place and downloads.
-    this.consents.get(sessionId)?.settle('deny')
     browser.downloadAsk?.settle(false)
     this.downloads.forget(sessionId)
     this.places.delete(sessionId)
@@ -4360,7 +4308,6 @@ export class BrowserViews {
         radius: at.radius,
         ...(browser!.readOnly ? { readOnly: true } : {}),
       })
-      this.sendConsent()
       return
     }
     if (this.overlay.sessionId === null) return
@@ -4469,10 +4416,6 @@ export class BrowserViews {
 
   /** Who uses a session's browser changed: sync desktop freeze state, emit, and update overlay. */
   controlChanged(sessionId: string): void {
-    // A question outlives no turn: once nothing uses the page, nobody waits for its answer.
-    if ((this.deps.control?.(sessionId) ?? IDLE_CONTROL).kind === 'idle') {
-      this.consents.get(sessionId)?.settle('deny')
-    }
     const browser = this.browsers.get(sessionId)
     if (browser) {
       for (const tab of this.tabsOf(browser)) {

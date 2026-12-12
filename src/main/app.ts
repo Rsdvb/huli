@@ -659,7 +659,7 @@ async function start(): Promise<void> {
       browserTabsReporter.clear(sessionId)
     },
     // As for a page the agent opened: the pane shows it unless the side panel shows another pane.
-    uploadAsked: (sessionId) => broadcast('browser:opened', { sessionId }),
+    downloadAsked: (sessionId) => broadcast('browser:opened', { sessionId }),
     siteOpened: (pageUrl, favicons) => {
       if (favicons) void siteIcons.favicons(pageUrl, favicons)
       else siteIcons.visited(pageUrl)

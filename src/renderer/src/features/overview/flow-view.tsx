@@ -17,7 +17,7 @@ import {
 } from './model'
 import { Outputs, RowMark, RowSub, RowTime, StepTags } from './parts'
 import { useRowFacts } from './use-row-facts'
-import { revealSession } from '@renderer/features/sidebar/reveal'
+import { revealSession } from '@renderer/features/sidebar/reveal-session'
 
 /** Every row with its steps by name, the one in front filled, then what it does and what it made. */
 export function FlowTable({ children }: { children: ReactNode }) {
@@ -141,7 +141,7 @@ function KidRow({
         aria-label={sessionTitle(summary)}
         onClick={() => {
           openSession(summary.id, summary.projectPath)
-          revealSession(summary.id)
+          revealSession(summary.id, { source: 'open' })
         }}
       />
       <span />

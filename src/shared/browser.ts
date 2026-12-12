@@ -262,9 +262,6 @@ export function isOriginDecision(value: unknown): value is BrowserOriginDecision
   return value === 'session' || value === 'project' || value === 'deny'
 }
 
-/** The user's answer to files an agent wants to upload; `timeout` when they did not answer. */
-export type UploadAnswer = 'allow' | 'deny' | 'timeout'
-
 /** The answer to a request to open a new origin; `timeout` when the user did not answer. */
 export type BrowserOriginAnswer = BrowserOriginDecision | 'timeout'
 
