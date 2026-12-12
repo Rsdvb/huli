@@ -12,6 +12,10 @@ let package = Package(
     .target(
       name: "IslandLayout", path: "Sources",
       sources: ["Layout.swift", "Protocol.swift", "Store.swift"]),
-    .testTarget(name: "IslandLayoutTests", dependencies: ["IslandLayout"], path: "Tests"),
+    // Kettu's LayoutAndAnimationTests.swift compiles against every source, the views too, as a
+    // script of its own; this package holds only the pure files, so it leaves that one out.
+    .testTarget(
+      name: "IslandLayoutTests", dependencies: ["IslandLayout"], path: "Tests",
+      exclude: ["LayoutAndAnimationTests.swift"]),
   ]
 )
