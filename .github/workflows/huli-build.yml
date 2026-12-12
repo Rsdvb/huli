@@ -107,9 +107,11 @@ jobs:
           - name: Windows x64
             os: windows-latest
             target: --win --x64
+            bridge: --os win32 --arch x64
           - name: Linux x64
             os: ubuntu-24.04
             target: --linux --x64
+            bridge: --os linux --arch x64
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v7
@@ -130,6 +132,14 @@ jobs:
         run: node tools/install/cua-driver.mjs
       - name: Fetch mihomo
         run: node tools/install/mihomo.mjs
+      # The protocol bridge the app installs when a provider needs conversion, built from
+      # native/bridge with the Go go.mod names; before the build, whose notices list its modules.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: native/bridge/go.mod
+          cache-dependency-path: native/bridge/go.sum
+      - name: Build the protocol bridge
+        run: node tools/huli/build-bridge.mjs ${{ matrix.bridge }}
       - run: pnpm build
         env:
           # The renderer's type check outgrew Node's default heap on the smaller runners.
@@ -185,6 +195,13 @@ jobs:
       - run: node tools/install/cua-driver.mjs
       - name: Fetch mihomo
         run: node tools/install/mihomo.mjs
+      # As the desktop job; electron-builder signs the bridge with the app.
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: native/bridge/go.mod
+          cache-dependency-path: native/bridge/go.sum
+      - name: Build the protocol bridge
+        run: node tools/huli/build-bridge.mjs --os darwin --arch arm64
       # With the Developer ID certificate kept on the Mac, the app is signed and notarized and
       # installs its updates itself, from the zip Squirrel.Mac takes; without it, it stays an
       # unsigned build whose updates link to the disk image.

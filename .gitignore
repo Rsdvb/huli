@@ -13,6 +13,8 @@ dist
 resources/cua-driver/
 # mihomo for agents' network, fetched by tools/install/mihomo.mjs
 resources/mihomo/
+# The protocol bridge and its notices, built by tools/huli/build-bridge.mjs
+resources/protocol-bridge/
 
 # Huli Cloud's bundle
 cloud/dist/

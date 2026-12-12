@@ -1886,6 +1886,42 @@ windows and may read a private registry hive file in place of the user's) and ru
 environment checks, the broker and its checks end to end without elevation or touching the real
 registry.
 
+### Protocol converter shipped with the app (协议转换组件随应用安装)
+
+Kettu downloads its protocol converter (`native/bridge`, Go: `kettu-protocol-bridge`, which turns
+an agent's API protocol into the one its model provider speaks, such as Gemini's) from its own
+servers through the signed native plugin manifest. Kite publishes no such manifest and its fetcher
+refuses everything, so every desktop build ships the bridge it compiled, as it ships the island's
+helper, and installs that copy:
+
+- **Build.** `huli-build.yml`'s desktop and macOS jobs set up the Go `native/bridge/go.mod` names
+  and run `tools/huli/build-bridge.mjs` for the target (Windows x64, Linux x64, macOS arm64) before
+  `pnpm build`. It calls Kettu's `native/bridge/build.mjs` (static, `-trimpath`, stamped with
+  `version.json`'s version) into `resources/protocol-bridge/`, and writes `notices.json` there: the
+  Go standard library's license and each module `go list -deps` links in, with its license files.
+  A module without a license file or under GPL, LGPL, AGPL or MPL stops the build.
+  `tools/build/third-party-notices.ts` adds them to the app's `third-party-notices.txt`, and
+  `electron-builder.yml` copies the binary alone to the resources' `protocol-bridge/` (signed
+  with the app on macOS). A build without Go (a local `pnpm package`) ships none, and a provider
+  that needs conversion fails as before.
+- **Install.** `src/main/native-plugins/bundled-bridge.ts` names the shipped file (a development
+  run's `pnpm build:bridge` in `out/native-plugins/`), which main's `bundledSource` hands the
+  component host. Its entry's digest is Kettu's placeholder, the manifest it asks for first is
+  refused, so it installs from the shipped file and records that file's SHA-256 and size, as for
+  the island (`trustBundledDigest`): the first session whose provider needs conversion copies it
+  into `<data>/native-plugins/` and the agent host's supervisor starts it from there. An install
+  of the pinned version (`version.json`) is used as it is, so an update that keeps the version
+  keeps the copy; Kettu bumps the version when the bridge changes. Settings › model providers say
+  正在安装 rather than 下载.
+- **Network.** The bridge listens on 127.0.0.1 alone, on a port the supervisor picks, and refuses
+  any other host (`main.go`); each session holds its own lease token, and the bridge forwards only
+  to that session's provider, through the agent's proxy. Windows shows no firewall prompt for a
+  loopback listener.
+- **Who.** Guests and demo devices stay refused `protocolBridge.*`; the daemon (the demo computer
+  among them) is given no shipped bridge and still installs none.
+- **Licenses.** The bridge links CLIProxyAPI (MIT) and its modules; `huli-checks.yml`'s Protocol
+  bridge job prints each module's license.
+
 ### The island beside the menu bar (灵动岛避开菜单栏)
 
 Kettu's notch island drew wings beside the notch while something needed a mark (the agent's marks
@@ -4021,10 +4057,11 @@ And as the 2026-12-12 merge (Kettu v0.1.62 to v0.1.65) settled it:
 
 - Kettu's services stay unreached. The protocol converter (#5262, #5275: `native/bridge`, Go, for
   model providers that speak another API protocol, the new Gemini protocol among them) is a native
-  component the app downloads on demand through the native plugin host, whose fetcher refuses in
-  Kite, on the desktop and the daemon: nothing is downloaded, and a provider that needs conversion
-  fails with Kettu's `protocol_conversion_failed` notice. Kite does not build or publish the bridge
-  (`huli-build.yml` is unchanged); `protocolBridge.*` is refused to guests and demo devices. The
+  component Kettu's app downloads on demand through the native plugin host, whose fetcher refuses
+  in Kite. Since 12-12 (after the merge) Kite ships it instead, as the island's helper: see
+  Protocol converter shipped with the app below. The daemon still installs none, so a provider
+  that needs conversion fails there with Kettu's `protocol_conversion_failed` notice;
+  `protocolBridge.*` is refused to guests and demo devices. The
   provider page's "become a partner" link is Kettu's programme, so `PARTNER_APPLY_URL` is null and
   the link is hidden. The partner presets themselves (鱼鱼API) are Kettu's sponsors: the host's
   `providers.presets` lists no `partner` preset while `PARTNER_PRESETS` (`providers/manifest.ts`)
@@ -4503,8 +4540,12 @@ disables every other workflow after each merge, new ones included.
   always. A change to the workflow runs everything, and so does a comparison of 300 files or more,
   which GitHub lists no further. pnpm's and npm's downloads are cached, and Metro's transforms:
   Expo's `EXPO_METRO_CACHE_RESTORE_DIR` and `EXPO_METRO_CACHE_OUTPUT_DIR` keep only what the
-  last bundle used. A newer push to the same branch cancels the run before it. A pull request
-  from a branch here is checked by its pushes. It stands in for Kettu's `ci.yml`, which only runs
+  last bundle used. The protocol bridge's job, for `native/bridge/`, `tools/huli/build-bridge.mjs`
+  and `huli-build.yml`, runs its `go test -race`, builds it for Windows x64, macOS arm64 and Linux
+  x64 as the release does, checks the Linux build's version and that it refuses a non-loopback
+  host, and keeps the builds a day as the `protocol-bridge` artifact (public source, nothing of
+  Kite's), for trying one on a computer without Go. A newer push to the same branch cancels the
+  run before it. A pull request from a branch here is checked by its pushes. It stands in for Kettu's `ci.yml`, which only runs
   on pull requests. To see a branch's: `gh run list -R Rsdvb/huli --branch <branch>`.
 - `huli-sync.yml`, every night at 03:23 Beijing time: merges Kettu's main, checks it, pushes and
   starts `huli-build.yml`. A conflict or failed check pushes nothing and opens one issue,

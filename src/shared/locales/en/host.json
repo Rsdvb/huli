@@ -295,7 +295,7 @@
       "codex": "Codex shares your ChatGPT plan's allowance with ChatGPT, and it has run out. ChatGPT Settings › Usage says when it resets and sells more, or you can switch to an API key."
     },
     "protocolConversionFailed": "Protocol conversion failed",
-    "protocolBridgeDownloadFailed": "Couldn't download the protocol converter",
+    "protocolBridgeDownloadFailed": "Couldn't install the protocol converter",
     "protocolBridgeReason": {
       "network": "Kettu couldn't reach the download server. Check your network or proxy, then retry.",
       "integrity": "The downloaded file didn't match its signed checksum, so it wasn't installed.",
@@ -303,7 +303,7 @@
       "not_found": "This version of Kettu has no protocol converter for this computer.",
       "invalid": "The protocol converter doesn't run on this computer.",
       "io": "Kettu couldn't save the protocol converter. Check free disk space, then retry.",
-      "unknown": "Something went wrong while downloading. Retry in a moment."
+      "unknown": "Something went wrong while installing. Retry in a moment."
     },
     "protocolConversionDetailWithStatus": "HTTP {{status}} · {{detail}}",
     "protocolConversionFallback": "Could not convert the request or response for this provider.",

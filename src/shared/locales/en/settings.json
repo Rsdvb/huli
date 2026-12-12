@@ -2866,9 +2866,9 @@
       "convertedBadge": "Converted",
       "conversionFootnote": "Converted: {{agent}} speaks {{agentProto}}, so Kettu converts locally. Thinking signatures do not carry across protocols, prompt caching uses the upstream cache, and provider-specific server tools are omitted.",
       "bridge": {
-        "downloading": "Downloading the protocol converter… {{percent}}%",
+        "downloading": "Installing the protocol converter… {{percent}}%",
         "verifying": "Checking the protocol converter…",
-        "failedTitle": "Couldn't download the protocol converter",
+        "failedTitle": "Couldn't install the protocol converter",
         "retry": "Retry",
         "reason": {
           "network": "Kettu couldn't reach the download server. Check your network or proxy, then retry.",
@@ -2877,7 +2877,7 @@
           "not_found": "This version of Kettu has no protocol converter for this computer.",
           "invalid": "The protocol converter doesn't run on this computer.",
           "io": "Kettu couldn't save the protocol converter. Check free disk space, then retry.",
-          "unknown": "Something went wrong while downloading. Retry in a moment."
+          "unknown": "Something went wrong while installing. Retry in a moment."
         }
       },
       "convertToggleLabel": "Convert when protocols differ",

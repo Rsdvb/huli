@@ -2840,9 +2840,9 @@
       "convertedBadge": "经转换",
       "conversionFootnote": "经转换：{{agent}} 只接 {{agentProto}}，由 Kettu 在本机转换。思考签名不跨协议保留，缓存改用上游自动缓存，厂商内置服务端工具不发送。",
       "bridge": {
-        "downloading": "正在下载协议转换组件… {{percent}}%",
+        "downloading": "正在安装协议转换组件… {{percent}}%",
         "verifying": "正在校验协议转换组件…",
-        "failedTitle": "协议转换组件下载失败",
+        "failedTitle": "协议转换组件安装失败",
         "retry": "重试",
         "reason": {
           "network": "无法连接下载服务器。请检查网络或代理后重试。",
@@ -2851,7 +2851,7 @@
           "not_found": "此版本的 Kettu 没有适用于这台电脑的协议转换组件。",
           "invalid": "协议转换组件不支持这台电脑。",
           "io": "无法保存协议转换组件。请检查磁盘空间后重试。",
-          "unknown": "下载时出错，请稍后重试。"
+          "unknown": "安装时出错，请稍后重试。"
         }
       },
       "convertToggleLabel": "接口对不上时由 Kettu 转换",
