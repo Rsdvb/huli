@@ -1279,7 +1279,11 @@ describe('host-admin-remote', () => {
         {
           pair: vi.fn((listener) => {
             const id = ++nextCodeId
-            listener({ state: 'waiting', link: `https://pair.example/pair#${id}`, expiresAt: 10_000 })
+            listener({
+              state: 'waiting',
+              link: `https://pair.example/pair#${id}`,
+              expiresAt: 10_000,
+            })
             return id
           }),
         },
