@@ -402,8 +402,9 @@ describe('the store', () => {
     }
     expect(await store.has(SESSION, 'e:1', [folder])).toBe(false)
     expect(await store.has(SESSION, 'e:3', [folder])).toBe(true)
-    const objects = (await storeFiles()).filter((file) => file.includes('/objects/'))
-    expect(objects).toHaveLength(2)
+    const objects = async (): Promise<string[]> =>
+      (await storeFiles()).filter((file) => file.includes('/objects/'))
+    await expect.poll(objects).toHaveLength(2)
   })
 
   it('drops a deleted session and the store it alone used', async () => {
