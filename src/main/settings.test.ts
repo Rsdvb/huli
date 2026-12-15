@@ -1,4 +1,5 @@
 import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises'
+import { REMOTE_DESKTOP_OFFERED } from '@shared/native-plugins'
 import { homedir, tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -5814,8 +5815,13 @@ describe('Settings › Remote Access Remote Desktop shortcut catalog & locale pa
       modes: {},
       plugins: [],
     }
-    expect(entry.on?.({ ...baseCtx, desktop: true, platform: 'darwin' }, null)).toBe(true)
-    expect(entry.on?.({ ...baseCtx, desktop: true, platform: 'win32' }, null)).toBe(true)
+    // Huli: Kite offers no Remote Desktop while its plugin cannot be installed.
+    expect(entry.on?.({ ...baseCtx, desktop: true, platform: 'darwin' }, null)).toBe(
+      REMOTE_DESKTOP_OFFERED,
+    )
+    expect(entry.on?.({ ...baseCtx, desktop: true, platform: 'win32' }, null)).toBe(
+      REMOTE_DESKTOP_OFFERED,
+    )
     expect(entry.on?.({ ...baseCtx, desktop: true, platform: 'linux' }, null)).toBe(false)
     expect(entry.on?.({ ...baseCtx, desktop: false, platform: 'darwin' }, null)).toBe(false)
   })
