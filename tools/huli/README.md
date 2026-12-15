@@ -3526,8 +3526,9 @@ conflict, someone on a branch:
   `harnesses`.
 - `git grep` for Kettu's domain (`kettu` dot `sh`) must find no more lines than
   before: 185 after the 2026-11-23 merge and again after the 2026-11-24 and 2026-11-25 ones, 184
-  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones, 181 while Kettu's public Marketplace was read (`KETTU_MARKET_URL`), 179 after the 2026-12-10 one (190 when the pattern leaves its dot unescaped, which also matches `window.kettu.shell` and `.sharing`), and 170 after the 2026-12-12 one (182 unescaped), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
-  Kettu's services points at Kite Cloud or stays off, except the public Marketplace reads below; a test that spells out its download service
+  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones, 181 while Kettu's public Marketplace was read (`KETTU_MARKET_URL`), 179 after the 2026-12-10 one (190 when the pattern leaves its dot unescaped, which also matches `window.kettu.shell` and `.sharing`), 170 after the 2026-12-12 one (182 unescaped), and 221 after the 2026-12-15 one (236 unescaped, 112 outside tests; only the latter must not grow since, see that merge's notes), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
+  Kettu's services points at Kite Cloud or stays off, except what the owner opened on 2026-12-15
+  (the provider presets, the partner links) and the public Marketplace reads below; a test that spells out its download service
   as a place of its own takes one of its own (`downloads.example`); Kettu's own Android download
   lines stay out of the READMEs.
 - `node tools/huli/rebrand.mjs --no-update-path`, then the tree put back: a `no longer holds …`
@@ -3949,7 +3950,7 @@ And as the 2026-12-06 merge (Kettu v0.1.50 to v0.1.53) settled it:
 And as the 2026-12-09 merge (Kettu v0.1.54 to v0.1.59) settled it:
 
 - Kettu's services stay unreached. Model providers (#4617 and on) are the static library with
-  Kettu's bundled presets: `PROVIDERS_MANIFEST_URL` is null, so the signed providers manifest is
+  Kettu's bundled presets: `PROVIDERS_MANIFEST_URL` was null until 2026-12-15, so the signed providers manifest is
   never fetched. Cloud Sync (#4637 and on) runs with `officialBackend: false` in `app.ts`, so its
   Kettu Cloud backend is never offered, and Settings has no Cloud Sync section; the daemon's native
   plugin runtime gets a fetcher that refuses, as main's does. The rebuilt Marketplace (#4505 and on)
@@ -4063,7 +4064,7 @@ And as the 2026-12-12 merge (Kettu v0.1.62 to v0.1.65) settled it:
   that needs conversion fails there with Kettu's `protocol_conversion_failed` notice;
   `protocolBridge.*` is refused to guests and demo devices. The
   provider page's "become a partner" link is Kettu's programme, so `PARTNER_APPLY_URL` is null and
-  the link is hidden. The partner presets themselves (鱼鱼API) are Kettu's sponsors: the host's
+  the link is hidden (both shown since 2026-12-15, the owner's call). The partner presets themselves (鱼鱼API) are Kettu's sponsors: the host's
   `providers.presets` lists no `partner` preset while `PARTNER_PRESETS` (`providers/manifest.ts`)
   is false, so the Partners section of the providers page and of Add provider stays empty and
   hides, and search never shows one; the bundled manifest keeps them for preset hints. Headless web remote admin (#4952) is held off on the demo computer and
@@ -4127,6 +4128,75 @@ And as the 2026-12-12 merge (Kettu v0.1.62 to v0.1.65) settled it:
 - Thread database 18 (`MAINTENANCE_STATE`), usage database 8. New dependency, Kettu's:
   `@lobehub/icons-static-svg` (provider logos); an `app-builder-lib` patch came in.
 
+And as the 2026-12-15 merge (Kettu v0.1.66 to v0.1.73) settled it:
+
+- The owner's rule for this merge was "以官方的为主": a conflict takes Kettu's behavior and UI, and
+  Kite's own version stays only where it is a Kite feature Kettu lacks or one the owner listed
+  (guests, 远程与电脑 with its routes and 连接诊断, the remote-view and context fixes, the data lane,
+  the shipped protocol bridge, the update channel, signing and rebrand, the release workflows and
+  what phones read).
+- Kettu's services, as the owner opened them on 2026-12-15 ("where appropriate"): what works without
+  a Kettu account is on, what needs one or would hand over Kite's data stays off.
+  - On: the signed providers manifest (`PROVIDERS_MANIFEST_URL` is Kettu's
+    `download.kettu.sh/providers.json` again, checked with the harness keys Kite already takes from
+    Kettu), the partner presets and their section (`PARTNER_PRESETS` true, 46 bundled presets with
+    Kettu's new `infistar`), the providers page's "become a partner" link (`PARTNER_APPLY_URL`), the
+    Star Kettu action. Sponsor blocks stay out of Kite's READMEs and `.github/FUNDING.yml`.
+  - Off: the community Marketplace (`COMMUNITY_MARKETPLACE`, `KETTU_MARKET_READS` false: a version's
+    files still answer 401 without a Kettu account, checked anonymously on 2026-12-15), Cloud Sync's
+    official backend (`officialBackend: false` in `app.ts` and the daemon, whose Kettu Cloud backend
+    was taken out again), Bot webhooks through Kettu's connector (own relays only,
+    `kiteWebhookRoute`), and native plugins from Kettu's manifest: it is signed with Kettu's release
+    keys, which Kite does not trust, so main's fetcher still refuses and the island and the protocol
+    bridge install from the copies the app ships. Kettu's new Remote Desktop is such a plugin, so
+    `REMOTE_DESKTOP_OFFERED` (`shared/native-plugins.ts`) is false: the Marketplace, Settings and
+    settings search leave it out, and its sidebar entry stays hidden. P2P connections (WebRTC,
+    `node-datachannel`) serve Remote Desktop alone, so Kite opens none. Themes come from the
+    community Marketplace alone, so Discover has no Themes filter (Installed keeps it). Kite Cloud's token reaches no
+    Kettu service: the daemon's new Marketplace and theme calls go through `runPublicMarketCall`.
+- The `kettu.sh` count: 221 lines (236 unescaped), 112 outside tests. The new ones are the providers
+  manifest, the partner presets' four links, the partner programme's, a comment in `web-data-lane.ts` and Kettu's tests, which
+  name its hosts without calling them. Code outside tests may grow only by an address the owner
+  allowed above.
+- Kettu's relay groups: Kite Cloud's relays are all `official` (`remote-host/client.ts`, unless a
+  test sets `kettuGroups`), so none is held to Kettu's main-relay or community limits:
+  data lanes and device mirroring ride any of them. A connection through one is
+  accepted as `official-relay`.
+- The island: Kettu moved its helper's Swift sources out of the repository (a native plugin of its
+  own). Kite keeps `native/island` and builds its helper as before (`huli-island.yml`); Kettu's
+  `tools/build/export-island-assets.mjs` came in beside it. The helper ignores Kettu's new `style`
+  message, so Settings' island style has no effect on Kite's helper.
+- New host methods and guests: the agent inbox (`agentInbox.*`, and its `agentInbox.changed` event),
+  Gemini folder trust, the archived-session list and counts, a Bot work's visibility and
+  `computer.remoteCall`/`remoteControl` are refused to guests; `sessions.summary`,
+  `archiveCompletedSubsessions` and `dismissNotice` name a session, which must be the guest's. Guests
+  may read a theme's CSS, assets and tweaks (`themes.css`, `themes.asset`, `themes.readTweakCss`).
+  Remote Desktop is refused to guests and demo devices. None is on the demo allow-list
+  (`sessions.dismissNotice` was already).
+- `sessions.dismissNotice` is Kettu's (a recovered failed turn's notice) with Kite's case for an MCP
+  server's notice; Kite's own validator and handler went.
+- Overview is Kettu's Home workbench, which has no views, so the desktop's 看板 has no entry; the
+  board stays on the host, the phone and the sidebar's row marks. Settings has Kettu's Updates
+  section, without the download-source row. Kettu's status glint, plan cards and ring, the Files
+  pane, the changes card's disclosures, the table measuring and the agent page's balances
+  (`ProviderBalances`) replace Kite's.
+- The terminal host's prompt line is Kettu's resize-aware read; Claude Code's sign-in end notice
+  went with Kettu's, and so did Kite's restore of Claude's model aliases (Kettu's #5838 does it).
+- A folded sidebar group shows no rows, the session in front among them, and pinned sessions follow
+  Kettu's sort modes. A started session's report waits while a message of the user's is queued
+  (#5475); once that message reaches the agent, Kite steers the report in. DeepSeek Harness needs
+  Node.js 24.22.3.
+- Kite registers no `kettu://` scheme (Kettu's provider import links), which an installed Kettu
+  owns.
+- The phone: `themes.ts` now parses with `jsonc-parser` and its types reach css-tree's, so `mobile/`
+  has `jsonc-parser` and `@types/css-tree` of its own and Metro takes the parser's ES module build.
+  Run `npm ci` in `mobile/` after this merge.
+- Markdown stays Kite's chunked engine; Kettu's `stream-prefix.ts` and its test (the incremental
+  scanners) are left out, as `preprocess.ts` is.
+- The phone shows Kettu's `extension_change` entry as computer-only (安装或切换扩展).
+- Thread database 18, usage database 8 (no migrations). New dependencies, Kettu's:
+  `node-datachannel` and `css-tree`.
+
 ### Kettu's public Marketplace (社区市场)
 
 **Off since 2026-12-09.** The owner chose to turn it off again because installs need a Kettu
@@ -4137,7 +4207,7 @@ on brings it back. Kite's GitHub plugin directory is the marketplace.
 The owner decided on 2026-12-06 that the community marketplace is Kettu's public one, not one of
 Kite's own. Kite browses it with no account; the reads are intentionally allowed. Installing does
 not work yet: Kettu's service serves a version's files (`/listings/<id>/versions/<v>` and its
-`files/…`) only to a signed-in Kettu account (401 otherwise, checked 2026-12-09), so an install
+`files/…`) only to a signed-in Kettu account (401 otherwise, checked 2026-12-09 and 2026-12-15), so an install
 answers `market.kettuAccountInstall` and the browse note says so. Installs would need a Kettu
 account of the user's own, signed in apart from Kite Cloud, which is the owner's call.
 
