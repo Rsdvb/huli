@@ -143,7 +143,16 @@ export const HOST_SETTING_KEYS = {
   startedSessions: 'all',
   updates: 'all',
   diagnostics: 'all',
-  computerUse: ['enabled', 'allowedApps', 'pauseOnUse', 'stopShortcut'],
+  // Huli: the elevated helper and the foreground are the host's too, read-only to a paired device
+  // (`READ_ONLY_HOST_SETTING_KEYS`), so a change of them never lands in the device's own file.
+  computerUse: [
+    'enabled',
+    'allowedApps',
+    'pauseOnUse',
+    'stopShortcut',
+    'elevated',
+    'allowForeground',
+  ],
   remoteDesktop: 'all',
   notifications: ['botWork'],
   usage: ['fromComputer'],

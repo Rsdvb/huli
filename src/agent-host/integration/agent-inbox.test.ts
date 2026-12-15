@@ -486,6 +486,12 @@ it('auto-generates report and failed items on substantive turns and failures, de
   window.events.length = 0
 
   await window.request('sessions.delete', { sessionId: id })
+  // Huli: a deleted session goes to the recycle bin first, its items settled; purging it there
+  // drops them.
+  const binned = (await window.request('agentInbox.list', { status: 'all' })).items
+  expect(binned.filter((i) => i.sessionId === id && i.status !== 'done')).toEqual([])
+  const { items: bin } = await window.request('bin.list', undefined)
+  await window.request('bin.purge', { keys: bin.map((item) => item.key) })
   const remaining = (await window.request('agentInbox.list', { status: 'all' })).items
   expect(remaining.filter((i) => i.sessionId === id)).toEqual([])
   const removedEvents = inboxEvents(window).filter((e) => typeof e.removedId === 'string')

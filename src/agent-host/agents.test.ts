@@ -2123,7 +2123,8 @@ describe('AgentManager.cachedUsageLimits', () => {
               usedPercent: null,
               resetsAt: null,
               state: 'ok',
-              observedAt: 1_770_000_100_000,
+              // Huli: a reading without a reset that is older than its window is dropped.
+              observedAt: Date.now(),
             },
           ],
         },

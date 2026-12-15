@@ -1410,7 +1410,8 @@ describe('isThreadEntry', () => {
     ).toBe(true)
     expect(isThreadEntry({ ...mcpNotice, mcpState: 'connected' })).toBe(false)
     expect(isThreadEntry({ ...mcpNotice, mcpRecovered: 'linear' })).toBe(false)
-    expect(isThreadEntry({ ...mcpNotice, dismissed: false })).toBe(false)
+    // Huli: `dismissed` is Kettu's boolean since the 2026-12-15 merge.
+    expect(isThreadEntry({ ...mcpNotice, dismissed: 'yes' })).toBe(false)
     expect(
       isThreadEntry({
         kind: 'notice',

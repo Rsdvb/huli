@@ -64,12 +64,21 @@ export class PortServer {
     this.resting = true
   }
 
+  /** Huli: a window shows the device list. */
+  get windowsWatch(): boolean {
+    for (const id of this.listening) if (!this.devices.has(id)) return true
+    return false
+  }
+
   /**
-   * Whether a port of no window, as a paired device's, is open: its screen the host cannot tell is
-   * shown. Huli: every such port (`others`), the paired devices' among them.
+   * Huli: a client beyond the windows wants the list polled, whose screen the host cannot see: a
+   * paired device that watches it, or one that cannot say (an older client's port, which wants it
+   * as long as it is open).
    */
-  get servesDevices(): boolean {
-    return this.others.size > 0
+  get devicesWatch(): boolean {
+    for (const id of this.listening) if (this.devices.has(id)) return true
+    for (const id of this.others) if (!this.devices.has(id)) return true
+    return this.servesLegacyDevices
   }
 
   /** Whether `portId` belongs to a paired remote device rather than a local desktop window. */

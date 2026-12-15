@@ -214,6 +214,9 @@ async function createPiHarness(options: PiHarnessOptions = {}) {
     has: () => false,
     git: () => null,
     onChanged: () => () => {},
+    // Huli: a project's own sandbox setting and its further folders.
+    sandbox: () => null,
+    presentFolders: () => [],
   } as unknown as Projects
 
   const storedThreads = new Map<string, StoredThread>()

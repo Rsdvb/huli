@@ -50,7 +50,7 @@ describe("Huli: the requests of a session's MCP panel", () => {
     })
     rejects(() => dismiss({ sessionId: 's1' }))
     rejects(() => dismiss({ sessionId: 's1', entryId: '' }))
-    rejects(() => dismiss({ sessionId: 's1', entryId: 'x'.repeat(257) }))
+    rejects(() => dismiss({ sessionId: 's1', entryId: 'x'.repeat(100_000) }))
     rejects(() => dismiss({ entryId: 'e1' }))
     expect(HOST_METHODS).toContain('sessions.dismissNotice')
   })

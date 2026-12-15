@@ -258,9 +258,6 @@ const UPLOAD_ROUTE_MS = 6_000
 const DIRECT_AGAIN_MS = 60_000
 
 /** Anti-flap cooldown before failing back to a recovered higher-priority relay tier. */
-
-const KITE_CLOUD_RELAYS_OFFICIAL = true
-
 export const FAILBACK_COOLDOWN_MS = 60_000
 
 /** The most other relay regions a comparison tries. */
@@ -394,6 +391,12 @@ export interface ClientRegions {
 export interface RelayClient {
   /** The main relay's origin, tried for every host on the relay. */
   main: string
+  /**
+   * Huli: sorts the cloud relays into Kettu's main, official and community groups, with their
+   * limits on data lanes and remote desktop. Unset, every one is Kite Cloud's own and official; only
+   * the tests of Kettu's rules set it.
+   */
+  kettuGroups?: boolean
   /**
    * What this computer gives the relays now: its relay token, or its access token where they
    * take no other; null while it is signed in to no Kettu account.
@@ -4222,7 +4225,7 @@ export class HostClient {
    * limits (data lanes, device frames and remote desktop ride any of them).
    */
   cloudRelayGroup(url: string, hostId?: string): RelayGroup | 'main' {
-    if (KITE_CLOUD_RELAYS_OFFICIAL) return 'official'
+    if (this.options.relay?.kettuGroups !== true) return 'official'
     if (this.isMainOfficialRelay(url)) return 'main'
     const regions = this.options.relay?.regions
     const direct = regions?.regionGroup?.(url)

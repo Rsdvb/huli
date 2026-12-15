@@ -1071,14 +1071,12 @@ describe('user prompt priority over queued Bot subtask completion reports (#5475
     fake.prompts[0]!.done.resolve({ stopReason: 'end_turn' })
     await vi.waitFor(() => expect(fake.prompts).toHaveLength(2))
     expect(fake.prompts[1]!.text).toBe('User priority instruction')
-    expect(sessions.pendingInterSessionOf(caller.id)).toHaveLength(2)
 
-    // User turn ends -> both reports coalesce into one follow-up turn.
-    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
-    await vi.waitFor(() => expect(fake.prompts).toHaveLength(3))
-    expect(fake.prompts[2]!.text).toContain('Subtask A done')
-    expect(fake.prompts[2]!.text).toContain('Subtask B done')
+    // Huli: once the user's prompt reached the agent, Kite steers both reports into its turn.
+    await vi.waitFor(() => expect(fake.steers).toHaveLength(1))
+    expect(fake.steers[0]!.text).toContain('Subtask A done')
+    expect(fake.steers[0]!.text).toContain('Subtask B done')
     expect(sessions.pendingInterSessionOf(caller.id)).toEqual([])
-    fake.prompts[2]!.done.resolve({ stopReason: 'end_turn' })
+    fake.prompts[1]!.done.resolve({ stopReason: 'end_turn' })
   })
 })

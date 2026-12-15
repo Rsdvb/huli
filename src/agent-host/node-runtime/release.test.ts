@@ -17,8 +17,8 @@ import {
 const required = strictestRequirement(buildCatalog(null).map((def) => def.requiresNode))
 
 describe('Kite’s own Node.js release', () => {
-  it('needs what every built-in agent needs, DeepSeek’s 24.9 the highest', () => {
-    expect(required).toBe('>=24.9.0')
+  it('needs what every built-in agent needs, DeepSeek’s 24.22.3 the highest', () => {
+    expect(required).toBe('>=24.22.3')
     expect(strictestRequirement(['>=18', '>=22.13', undefined, '>=20.19'])).toBe('>=22.13.0')
     expect(strictestRequirement(['^20', 'latest'])).toBeNull()
   })

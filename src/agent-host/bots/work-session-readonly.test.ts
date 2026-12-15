@@ -2199,6 +2199,9 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       platform: 'darwin',
       agents,
       projects: {
+        // Huli: a project's own sandbox setting and its further folders.
+        sandbox: () => null,
+        presentFolders: () => [],
         has: (folder: string) => folder === proj,
         find: (folder: string) =>
           folder === proj
@@ -2394,6 +2397,9 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       platform: 'darwin',
       agents,
       projects: {
+        // Huli: a project's own sandbox setting and its further folders.
+        sandbox: () => null,
+        presentFolders: () => [],
         has: (folder: string) => folder === proj,
         list: () => [{ path: proj, name: 'proj-cu', missing: false, lastOpenedAt: 1 }],
         resolveDirectory: async (folder: string) => folder,

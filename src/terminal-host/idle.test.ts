@@ -224,12 +224,13 @@ describe('idle agent terminals', () => {
   it('checks every session once a host holds more agent terminals than the cap', async () => {
     const { manager, agentTerminal, ids } = idleHost()
     manager.setIdleMinutes(30)
-    // Named apart, so Kettu's reuse of an idle terminal opens a new one each time.
-    for (let i = 0; i < 20; i++) await agentTerminal('s1', 'pnpm test', `t${i}`)
+    // Each in a session of its own, since Kettu reuses a session's idle terminal in a folder.
+    const sessions = Array.from({ length: 20 }, (_, i) => `a${i}`)
+    for (const session of sessions) await agentTerminal(session)
     await vi.advanceTimersByTimeAsync(25 * MINUTE)
-    manager.turnEnded('s1')
+    for (const session of sessions) manager.turnEnded(session)
     await vi.advanceTimersByTimeAsync(6 * MINUTE)
-    // Long before s1's own check, the 21st terminal sets one off.
+    // Long before their own checks, the 21st terminal sets one off.
     const { id } = await agentTerminal('s2')
     await vi.advanceTimersByTimeAsync(100)
     expect(await ids()).toEqual([id])

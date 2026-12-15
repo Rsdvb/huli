@@ -398,6 +398,8 @@ describe('HostClient multi-relay priority routing, anti-flap failback, discovery
       networkCheckMs: null,
       failbackCooldownMs: options?.failbackCooldownMs ?? 60_000,
       relay: {
+        // Huli: Kettu's relay groups, which Kite leaves off (`kettuGroups`).
+        kettuGroups: true,
         main: MAIN,
         token: () => KETTU_TOKEN,
         ownRelays: () => [
@@ -577,6 +579,8 @@ describe('HostClient multi-relay priority routing, anti-flap failback, discovery
       log,
       networkCheckMs: null,
       relay: {
+        // Huli: Kettu's relay groups, which Kite leaves off (`kettuGroups`).
+        kettuGroups: true,
         main: MAIN,
         token: () => KETTU_TOKEN,
         ownRelays: () => [

@@ -83,9 +83,9 @@ export function startDeviceHost(
     const devices = manager
     if (!server || !devices || !actions) return
     const holds = devices.holdsDevices()
-    // While no window shows (Kettu's `windowsVisible`), a window's list waits; a paired device's
-    // port, whose screen the host cannot see, still counts.
-    devices.setPolling((windowsVisible ? server.wantsList : server.servesDevices) || holds)
+    // While no window shows (Kettu's `windowsVisible`), a window's list waits; a paired device that
+    // watches the list, or an older one that cannot say, still counts.
+    devices.setPolling((windowsVisible && server.windowsWatch) || server.devicesWatch || holds)
     const lasting =
       server.unused && calls === 0 && running.size === 0 && !holds && devices.leasesKnown()
     const idle = lasting && devices.settled() && actions.idle()
@@ -390,7 +390,7 @@ export function startDeviceHost(
         windowsVisible = message.visible === true
         update()
         // What changed while no window showed is listed at once, not on the next tick.
-        if (windowsVisible && server?.wantsList) void manager?.list().catch(() => undefined)
+        if (windowsVisible && server?.windowsWatch) void manager?.list().catch(() => undefined)
         break
       case 'device-host:locale':
         if (isLocale(message.locale)) setLocale(message.locale)

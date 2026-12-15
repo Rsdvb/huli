@@ -9,8 +9,6 @@ import {
   effortLevelsForModel,
   fallbackClaudeEffortOption,
   isKnownUnsupportedClaudeModel,
-  rememberAliases,
-  restoreAliases,
   modelInfo,
   resolveListedModel,
   settingsModel,
@@ -221,45 +219,12 @@ const RESUMED: ModelInfo[] = MODELS.map((model) =>
 )
 
 describe('a model Claude Code lists under the full id its session runs it by', () => {
-  const known = (): Map<string, ModelInfo> => {
-    const aliases = new Map<string, ModelInfo>()
-    rememberAliases(MODELS, aliases)
-    return aliases
-  }
-
-  it('lists it as the alias an earlier list named it by, with its full id shown as that', () => {
-    const models = restoreAliases(RESUMED, known())
-    const listed = modelChoices(models, 'claude-fable-5-2')
-    expect(listed.filter((c) => !c.shownAs).map((c) => c.value)).toEqual([
-      'opus',
-      'fable',
-      'claude-fable-5-1',
-    ])
-    expect(listed.find((c) => c.value === 'claude-fable-5-2')).toMatchObject({
-      name: 'Fable 5.2',
-      shownAs: 'fable',
-    })
-  })
-
-  it('keeps the levels of the model under either name', () => {
-    const models = restoreAliases(RESUMED, known())
-    for (const model of ['fable', 'claude-fable-5-2']) {
-      const config = buildConfig(models, { ...choices(model), effort: 'xhigh' }, ['default'])
-      expect(config.find((o) => o.id === 'effort')?.value).toBe('xhigh')
-    }
-  })
-
   it('never names an alias the list leaves out by its bare value', () => {
     const listed = modelChoices(RESUMED, 'fable')
     const fable = listed.find((c) => c.value === 'fable')
     expect(fable?.name).toBe('Fable 5.2')
     expect(fable?.shownAs).toBe('claude-fable-5-2')
     expect(listed.filter((c) => !c.shownAs && c.name === 'Fable 5.2')).toHaveLength(1)
-  })
-
-  it('leaves a list alone that names no alias it once had', () => {
-    expect(restoreAliases(MODELS, known())).toEqual(MODELS)
-    expect(restoreAliases(RESUMED, new Map())).toEqual(RESUMED)
   })
 })
 

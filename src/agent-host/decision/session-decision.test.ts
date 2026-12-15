@@ -198,6 +198,10 @@ function createHarness(
       ensureReady: async () => runtime,
     } as unknown as AgentManager,
     projects: {
+      // Huli: a project's further folders.
+      presentFolders: () => [],
+      // Huli: a project's own sandbox setting.
+      sandbox: () => null,
       list: () => [],
       resolveDirectory: async (folder: string) => folder,
       add: async () => {},

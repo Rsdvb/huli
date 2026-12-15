@@ -230,6 +230,9 @@ async function tunnelAndInbox(env: Awaited<ReturnType<typeof setup>>): Promise<v
   )
   const lane = env.client.dataLane(env.known.id)!
   expect(lane.via).toMatchObject({ relay: base })
+  // Kite Cloud's own relay, the main one included, has none of the limits of Kettu's groups.
+  expect(env.client.cloudRelayGroup(base)).toBe('official')
+  expect(lane).toMatchObject({ viaMainRelay: false, viaCommunityRelay: false })
   const payload = Buffer.alloc(300 * 1024)
   for (let i = 0; i < payload.length; i++) payload[i] = (i * 31 + 5) & 0xff
   const echoed = readAll(tunnel, payload.length)

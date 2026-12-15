@@ -929,8 +929,19 @@ const POSITION_KEYWORDS = new Set([
 ])
 const POSITION_PERCENT = /^([+-]?(?:\d+(?:\.\d*)?|\.\d+))%\s+([+-]?(?:\d+(?:\.\d*)?|\.\d+))%$/
 
-const TOP_KEYS_V1 = new Set(['kettuTheme', 'name', 'author', 'version', 'fonts', 'light', 'dark'])
+// Huli: `agentColors`, the colors an agent theme came from (`agentThemeFile`), kept for a later read.
+const TOP_KEYS_V1 = new Set([
+  'kettuTheme',
+  'name',
+  'author',
+  'version',
+  'fonts',
+  'light',
+  'dark',
+  'agentColors',
+])
 const TOP_KEYS_V2 = new Set([
+  'agentColors',
   'kettuTheme',
   'name',
   'author',

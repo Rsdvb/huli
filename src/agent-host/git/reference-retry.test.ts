@@ -185,9 +185,11 @@ describe('createExec gh pool queue wait vs execution timeout', () => {
     expect(harness.getMaxInFlight()).toBe(3)
     expect(results.every((r) => r.failure === null && r.code === 0)).toBe(true)
     // Wave 1 starts at 0ms, wave 2 at 6s, wave 3 at 12s.
-    expect(harness.startedAt.slice(0, 3)).toEqual([0, 0, 0])
-    expect(harness.startedAt.slice(3, 6)).toEqual([6_000, 6_000, 6_000])
-    expect(harness.startedAt.slice(6, 9)).toEqual([12_000, 12_000, 12_000])
+    // Huli: each start waits for the event loop to come round, a faked millisecond at a time.
+    const started = harness.startedAt.map((at) => Math.floor(at / 1_000) * 1_000)
+    expect(started.slice(0, 3)).toEqual([0, 0, 0])
+    expect(started.slice(3, 6)).toEqual([6_000, 6_000, 6_000])
+    expect(started.slice(6, 9)).toEqual([12_000, 12_000, 12_000])
 
     runner.killAll()
   })
@@ -233,7 +235,9 @@ describe('createExec gh pool queue wait vs execution timeout', () => {
 
     await vi.advanceTimersByTimeAsync(1_000) // t = 16.1s
     expect((await hanging).failure).toBe('timeout')
-    expect(hangingSettledAt).toBe(16_000)
+    // Huli: the slot's start waits a turn of the event loop, a faked millisecond.
+    expect(hangingSettledAt).toBeGreaterThanOrEqual(16_000)
+    expect(hangingSettledAt).toBeLessThan(16_100)
 
     const fillerResults = await Promise.all(fillers)
     expect(fillerResults.every((r) => r.failure === null && r.code === 0)).toBe(true)

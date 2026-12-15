@@ -371,6 +371,10 @@ describe('SessionManager prompt prefix externalization and lifecycle', () => {
         refreshLimits: async () => {},
       } as unknown as AgentManager,
       projects: {
+        // Huli: a project's further folders.
+        presentFolders: () => [],
+        // Huli: a project's own sandbox setting.
+        sandbox: () => null,
         list: () => [{ path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 }],
         find: (p: string) =>
           p === repoDir ? { path: repoDir, name: 'repo', addedAt: 1, lastOpenedAt: 1 } : undefined,

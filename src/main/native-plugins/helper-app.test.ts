@@ -116,6 +116,8 @@ describe('macOS Remote Desktop helper .app materialization & cleanup', () => {
       initialCatalog: [createRemoteDesktopManifestEntry('1.0.0', 'darwin', 'arm64')],
       bundledSource: (id) => (id === REMOTE_DESKTOP_PLUGIN_ID ? bundledSrc : null),
       route: () => ({ downloadSource: 'github', cloudEnabled: true }),
+      // Huli: as main does, so the test never reaches GitHub, whose manifest Kite does not trust.
+      fetcher: () => Promise.reject(new Error('offline')),
     })
 
     host.registerDriver({

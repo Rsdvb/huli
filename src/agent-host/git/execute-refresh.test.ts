@@ -346,7 +346,8 @@ describe('GitService execute refresh throttling and session event preservation',
       rawInput: 'cd /mock/repo && git commit -m "perf(git): coalesce refreshes"',
       output: '[main 2222222] perf(git): coalesce refreshes',
     })
-    await vi.waitFor(() => expect(received).toHaveLength(1))
+    // Huli: refreshes that tool calls ask for run at most once a second, so the first waits one.
+    await vi.waitFor(() => expect(received).toHaveLength(1), { timeout: 5_000 })
     expect(received[0]).toEqual({
       sessionId: 's1',
       events: [

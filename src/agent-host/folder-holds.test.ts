@@ -303,6 +303,8 @@ describe('ACP_FOLDERS_DRIVER with geminiFolderHold', () => {
       },
     } as unknown as HostedContext
 
+    // Huli: a driver loads its connection's code before it connects.
+    await ACP_FOLDERS_DRIVER.load?.()
     const connection = ACP_FOLDERS_DRIVER.connect(context)
     try {
       // 1. Initial shared held process gets folder hold env with Windows case variants replaced.

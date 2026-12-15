@@ -794,6 +794,8 @@ describe('Data Lane 选路优先级、bulk 节点优先、drain 切路与无 bul
       // 给予充足的直连优先窗口，避免高并发 CI 下 Noise 握手偶发超过 100ms 时提前触发中继竞速拨号
       dataLaneDirectHeadStartMs: options.directHeadStartMs ?? 2000,
       relay: {
+        // Huli: Kettu's relay groups, which Kite leaves off (`kettuGroups`).
+        kettuGroups: true,
         main: MAIN,
         token: () => 'tok-device',
         openSocket: relays.openSocket,

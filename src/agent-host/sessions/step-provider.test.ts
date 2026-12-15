@@ -247,6 +247,10 @@ async function createTestHarness(params: {
     agentProviders,
     options: optionsStore,
     projects: {
+      // Huli: a project's further folders.
+      presentFolders: () => [],
+      // Huli: a project's own sandbox setting.
+      sandbox: () => null,
       list: () => [],
       find: () => null,
       resolveDirectory: async (folder: string) => folder,
@@ -916,6 +920,10 @@ describe('Side Chat provider routing and officialDisabled (#5870)', () => {
       agentProviders,
       options: optionsStore,
       projects: {
+        // Huli: a project's further folders.
+        presentFolders: () => [],
+        // Huli: a project's own sandbox setting.
+        sandbox: () => null,
         list: () => [],
         find: () => null,
         resolveDirectory: async (folder: string) => folder,

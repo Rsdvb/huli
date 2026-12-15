@@ -456,6 +456,10 @@ async function createCodexHarness(params?: {
     agentProviders,
     options: optionsStore,
     projects: {
+      // Huli: a project's further folders.
+      presentFolders: () => [],
+      // Huli: a project's own sandbox setting.
+      sandbox: () => null,
       list: () => [],
       find: () => null,
       resolveDirectory: async (folder: string) => folder,

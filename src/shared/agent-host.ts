@@ -5379,7 +5379,6 @@ export const HOST_METHODS = [
   'sessions.mcp',
   'sessions.mcpAct',
   'sessions.mcpLogin',
-  'sessions.dismissNotice',
   'sessions.reloadPlugins',
   'sessions.toBackground',
   'sessions.cleanTasks',

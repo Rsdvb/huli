@@ -10569,7 +10569,8 @@ describe('SessionManager mid-turn full-access upgrade (#3095)', () => {
       for (const entry of rootSnap?.entries ?? []) {
         if (entry.kind === 'tool' && entry.permission !== null) {
           expect(entry.permission.risky).toBe(true)
-          expect(entry.permission.risk).toBeUndefined()
+          // Huli: the host gives every risky request Kite's level.
+          expect(entry.permission.risk?.level).toBe('high')
         }
       }
 
@@ -12277,7 +12278,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     expect(run.mcpCalls).toContainEqual({ kind: 'guide', suggests: 'marker', plan: false })
     await run.sessions.queue(personalId, [{ type: 'text', text: 'Summarize status' }])
     await vi.waitFor(async () =>
-      expect((await run.sessions.snapshot(personalId)).session.suggestion).toBe(
+      expect((await run.sessions.snapshot(personalId)).session.suggestion?.text).toBe(
         'Check failing CI job next',
       ),
     )
@@ -12595,7 +12596,10 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       runtime: () => runtime,
       ensureReady: async () => runtime,
     }
-    const { sessions } = manager({}, { agents, settings: { promptSuggestions: true } })
+    const { sessions } = manager(
+      {},
+      { agents, settings: { promptSuggestions: true, otherAgentSuggestions: true } },
+    )
     await sessions.load()
 
     const { sessionId: botMainId } = await sessions.createBotMainSession({
@@ -12652,7 +12656,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     sessions.show([botMainId], 'win-1')
     await vi.waitFor(() => expect(samples).toEqual(['turn-bg-1']))
     await vi.waitFor(async () =>
-      expect((await sessions.snapshot(botMainId)).session.suggestion).toBe(
+      expect((await sessions.snapshot(botMainId)).session.suggestion?.text).toBe(
         'Review the report details',
       ),
     )
@@ -13260,7 +13264,12 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     }
     const { sessions } = manager(
       {},
-      { agents, diagnostics, usage, settings: { promptSuggestions: true } },
+      {
+        agents,
+        diagnostics,
+        usage,
+        settings: { promptSuggestions: true, otherAgentSuggestions: true },
+      },
     )
     await sessions.load()
 
@@ -13270,7 +13279,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       prompt: [{ type: 'text', text: 'Check usage observability' }],
     })
     await vi.waitFor(async () => {
-      expect((await sessions.snapshot(created.id)).session.suggestion).toBe(secretSuggestion)
+      expect((await sessions.snapshot(created.id)).session.suggestion?.text).toBe(secretSuggestion)
     })
 
     // Usage row recorded with full token breakdown (input, output, cacheRead, cacheWrite) and model.
@@ -13396,7 +13405,7 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       ensureReady: vi.fn(async () => piRuntime),
     }
 
-    const hostSettings = { promptSuggestions: true }
+    const hostSettings = { promptSuggestions: true, otherAgentSuggestions: true }
     const { sessions } = manager({}, { agents, settings: hostSettings })
     await sessions.load()
 
@@ -13408,7 +13417,9 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
       prompt: [{ type: 'text', text: 'Turn under limit' }],
     })
     await vi.waitFor(async () => {
-      expect((await sessions.snapshot(session.id)).session.suggestion).toBe('Run targeted tests')
+      expect((await sessions.snapshot(session.id)).session.suggestion?.text).toBe(
+        'Run targeted tests',
+      )
     })
     expect((await sessions.snapshot(session.id)).session.suggestionSkippedReason ?? null).toBeNull()
     expect(piConnection.forkSession).toHaveBeenCalledTimes(1)
@@ -13428,7 +13439,9 @@ describe('Antigravity built-in plan and hidden-marker next-message route (#3185)
     nextUsed = 24_000
     await sessions.prompt(session.id, [{ type: 'text', text: 'Turn after compact' }])
     await vi.waitFor(async () => {
-      expect((await sessions.snapshot(session.id)).session.suggestion).toBe('Run targeted tests')
+      expect((await sessions.snapshot(session.id)).session.suggestion?.text).toBe(
+        'Run targeted tests',
+      )
     })
     expect((await sessions.snapshot(session.id)).session.suggestionSkippedReason).toBeNull()
     expect(piConnection.forkSession).toHaveBeenCalledTimes(2)

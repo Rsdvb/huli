@@ -244,6 +244,8 @@ async function setupOfficialRelayP2pEnv(options: { hostP2p: boolean; clientP2p: 
     log,
     networkCheckMs: null,
     relay: {
+      // Huli: Kettu's relay groups, which Kite leaves off (`kettuGroups`).
+      kettuGroups: true,
       main: MAIN,
       token: () => 'tok-device',
       openSocket: relays.openSocket,

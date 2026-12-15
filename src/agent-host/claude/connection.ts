@@ -92,8 +92,6 @@ import {
   effortLevelsForModel,
   OPTION_IDS,
   outputStyleOption,
-  rememberAliases,
-  restoreAliases,
   resolveListedModel,
   settingsModel,
   type InheritedEffort,
@@ -771,8 +769,6 @@ export class ClaudeConnection implements AgentConnection {
   private sdk: ClaudeSdk | null = null
   private cli: string | null = null
   private readonly sessions = new Map<string, Session>()
-  /** The aliases each sign-in's lists named, by profile id, '' for the agent's own sign-in. */
-  private readonly aliases = new Map<string, Map<string, ModelInfo>>()
   private readonly targets = new Map<string, SessionTarget>()
   private readonly pending = new Map<string, Pending>()
   private readonly unregistered = new Set<string>()
@@ -1825,11 +1821,7 @@ export class ClaudeConnection implements AgentConnection {
       const accountSettings = forwardedUserSettings ?? (held ? {} : settings.values)
       this.reportAccount(init.account, accountSettings)
     }
-    // A resumed session lists the model it runs under its full id, in its alias's place.
-    const aliases = this.aliases.get(provider?.profileId ?? '') ?? new Map<string, ModelInfo>()
-    this.aliases.set(provider?.profileId ?? '', aliases)
-    rememberAliases(init.models ?? [], aliases)
-    session.models = restoreAliases(init.models ?? [], aliases)
+    session.models = init.models ?? []
     // A hidden session's forwarded user settings may name the model when the files do not.
     const flagModel = typeof flags.model === 'string' ? flags.model : null
     session.choices.model = settingsModel(

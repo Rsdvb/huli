@@ -220,6 +220,8 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
     askDecision?: 'change' | 'keep'
   }) {
     let file: SettingsFile = structuredClone(DEFAULT_SETTINGS)
+    // Huli: Kite Cloud is off by default, and discovery and the relay are its settings.
+    file.cloud.enabled = true
     const askSpy = vi.fn(() => ({
       entryId: 'ask-1',
       answer: Promise.resolve({ decision: options.askDecision ?? 'change' }),
@@ -338,7 +340,7 @@ describe('SettingsTools direct-config fast-path, high-risk confirmation, and bot
       { id: 'remote.discoverable', value: false },
       { id: 'remote.relay', value: false },
       { id: 'remote.own-relay', value: true },
-      { id: 'about.source', value: 'github' },
+      // Huli: Kite has one update channel, so `about.source` is no setting of its own.
     ]
     for (const item of highRiskCases) {
       const h = makeBotSettingsTools({ directAccess: true, askDecision: 'keep' })

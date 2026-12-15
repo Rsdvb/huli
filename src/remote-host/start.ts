@@ -72,7 +72,6 @@ import {
   parseRelayInfo,
   relayHostId,
   relayInfoPath,
-  relayOrigin,
   relayTokenFamily,
   relayTokenGroups,
   type HostRelay,
@@ -186,8 +185,11 @@ async function fetchRelayJson(
   return { status: response.status, body: jsonOf(response.text) }
 }
 
-/** Huli: every cloud relay is Kite Cloud's own; see `cloudRelayGroup` in client.ts. */
-const KITE_CLOUD_RELAYS_OFFICIAL = true
+/**
+ * Huli: how a connection through any cloud relay counts. Every region is Kite Cloud's own, so none
+ * gets the limits of Kettu's main and community relays; see `cloudRelayGroup` in client.ts.
+ */
+const KITE_CLOUD_VIA: AcceptVia = 'official-relay'
 
 export interface RemoteHostDeps {
   /** A port to the agent host for a device's session, or null while the agent host is down. */
@@ -1181,7 +1183,6 @@ export function startRemoteHost(
     if (present !== null) notifications?.setPresent(present)
     const officialSwitch = new RelaySwitch(() => {
       if (!relayKey || !relayId || !relayUrl) return null
-      const mainRelayOrigin = relayOrigin(relayUrl)
       const host = new RelayHost({
         main: relayUrl,
         noMain: true,
@@ -1192,18 +1193,9 @@ export function startRemoteHost(
         fetchInfo: fetchRelayInfo,
         // Huli: Kite Cloud's relay names each device's account, which tells a guest's device from
         // the owner's.
-        accepted: (socket, origin, deviceAccount) => {
-          const normalized = relayOrigin(origin) ?? origin
-          const verifiedGroup = regions?.regionGroup(normalized)
-          // Huli: every region is Kite Cloud's own, so none gets Kettu's main or community limits.
-          const acceptedVia: AcceptVia =
-            verifiedGroup === 'official' || KITE_CLOUD_RELAYS_OFFICIAL
-              ? 'official-relay'
-              : mainRelayOrigin !== null && normalized === mainRelayOrigin
-                ? 'main-relay'
-                : 'community-relay'
+        accepted: (socket, _origin, deviceAccount) => {
           void webSocketTransport(socket, true).then(
-            (transport) => server.accept(transport, acceptedVia, null, deviceAccount ?? null),
+            (transport) => server.accept(transport, KITE_CLOUD_VIA, null, deviceAccount ?? null),
             () => {},
           )
         },
@@ -1235,7 +1227,6 @@ export function startRemoteHost(
     })
     const communitySwitch = new RelaySwitch(() => {
       if (!relayKey || !relayId || !relayUrl) return null
-      const mainRelayOrigin = relayOrigin(relayUrl)
       const host = new RelayHost({
         main: relayUrl,
         id: relayId,
@@ -1244,15 +1235,9 @@ export function startRemoteHost(
         fetchInfo: fetchRelayInfo,
         // Huli: every region of this pool is Kite Cloud's (its signed region list), which names
         // each device's account as the official pool's does.
-        accepted: (socket, origin, deviceAccount) => {
-          const normalized = relayOrigin(origin) ?? origin
-          const acceptedVia: AcceptVia = KITE_CLOUD_RELAYS_OFFICIAL
-            ? 'official-relay'
-            : mainRelayOrigin !== null && normalized === mainRelayOrigin
-              ? 'main-relay'
-              : 'community-relay'
+        accepted: (socket, _origin, deviceAccount) => {
           void webSocketTransport(socket, true).then(
-            (transport) => server.accept(transport, acceptedVia, null, deviceAccount ?? null),
+            (transport) => server.accept(transport, KITE_CLOUD_VIA, null, deviceAccount ?? null),
             () => {},
           )
         },

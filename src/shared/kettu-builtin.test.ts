@@ -18,7 +18,8 @@ describe('BUILTIN_MCP_PRESETS', () => {
     const minimalEnabled = KETTU_BUILTIN_GROUPS.filter(
       (group) => !BUILTIN_MCP_PRESETS.minimal.includes(group),
     )
-    expect(minimalEnabled).toEqual(['memory', 'plan'])
+    // Huli: Kite's own groups (secret cards, theme tools) stay on in every preset.
+    expect(minimalEnabled).toEqual(['memory', 'plan', 'secrets', 'theme'])
   })
 
   it('disables artifacts in the coding preset while keeping core coding groups enabled (#5391)', () => {
@@ -26,7 +27,16 @@ describe('BUILTIN_MCP_PRESETS', () => {
     const codingEnabled = KETTU_BUILTIN_GROUPS.filter(
       (group) => !BUILTIN_MCP_PRESETS.coding.includes(group),
     )
-    expect(codingEnabled).toEqual(['browser', 'terminal', 'memory', 'plan', 'ssh'])
+    // Huli: Kite's own groups (secret cards, theme tools) stay on in every preset.
+    expect(codingEnabled).toEqual([
+      'browser',
+      'terminal',
+      'memory',
+      'plan',
+      'ssh',
+      'secrets',
+      'theme',
+    ])
   })
 })
 

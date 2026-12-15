@@ -1757,7 +1757,8 @@ describe("agy's ACP mode", () => {
           loadSession: true,
           sessionCapabilities: { resume: {}, close: {}, fork: {} },
         },
-        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.30' },
+        // Huli: from 1.5.21 on, Kite asks side questions in a new hidden session, not a fork.
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' },
         authMethods: [],
       }))
       .onRequest(methods.agent.session.new, () => ({ sessionId: 'main-1', configOptions: [] }))
@@ -1837,7 +1838,7 @@ describe("agy's ACP mode", () => {
           loadSession: true,
           sessionCapabilities: { resume: {}, close: {}, fork: {} },
         },
-        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.30' },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.20' },
         authMethods: [],
       }))
       .onRequest(methods.agent.session.new, () => ({ sessionId: 'main-2', configOptions: [] }))

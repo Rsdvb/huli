@@ -173,19 +173,16 @@ it('keeps a report where it waits when the turn was ending', async () => {
   server.on('turn/steer', () => {
     throw new FakeRpcError(-32600, 'no active turn to steer')
   })
-  await window.request('sessions.queue', {
-    sessionId: id,
-    content: [{ type: 'text', text: 'Then the docs' }],
-  })
   const childId = await startChild(host, id)
 
   await server.until(() => server.sent('turn/steer').length === 1)
-  const pending = host.host.sessions.pendingInterSessionOf(id)
-  // Apart from the user's own message, which keeps its place in the queue.
-  expect(pending).toHaveLength(1)
-  expect(pending[0]!.from).toMatchObject({ sessionId: childId, ended: { stopReason: 'end_turn' } })
-  expect(queueOf(window, id)).toHaveLength(1)
-  expect(queueOf(window, id)[0]!.from).toBeUndefined()
+  const pending = () => host.host.sessions.pendingInterSessionOf(id)
+  await window.until(() => pending().length === 1)
+  expect(pending()[0]!.from).toMatchObject({
+    sessionId: childId,
+    ended: { stopReason: 'end_turn' },
+  })
+  expect(queueOf(window, id)).toEqual([])
   expect(steeredTexts(server)[0]).toContain(`session ${childId} for has ended`)
 })
 

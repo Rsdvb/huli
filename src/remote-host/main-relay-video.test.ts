@@ -872,6 +872,8 @@ describe('HostClient Data Lane main-relay exclusion (#5736)', () => {
       log,
       networkCheckMs: null,
       relay: {
+        // Huli: Kettu's relay groups, which Kite leaves off (`kettuGroups`).
+        kettuGroups: true,
         main: MAIN,
         token: () => 'tok-device',
         openSocket: relays.openSocket,

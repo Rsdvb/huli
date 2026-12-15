@@ -72,7 +72,10 @@ describe('Claude native side-chat boundary framing', () => {
       claudeSettingsDir: path.join(tmpDir, 'claude-settings'),
       spawn: () => new FakeChild() as never,
     }
-    const connection = claudeSdkDriver(async () => sdk).connect(context)
+    const driver = claudeSdkDriver(async () => sdk)
+    // Huli: a driver loads its connection's code before it connects.
+    await driver.load?.()
+    const connection = driver.connect(context)
     const init = await connection.initialize('1.0.0')
     const runtime = { agentId: 'claude-code' as AgentId, init, connection }
 
@@ -120,6 +123,9 @@ describe('Claude native side-chat boundary framing', () => {
         refreshLimits: async () => {},
       } as unknown as AgentManager,
       projects: {
+        // Huli: a project's own sandbox setting and its further folders.
+        sandbox: () => null,
+        presentFolders: () => [],
         list: () => [],
         resolveDirectory: async (folder: string) => folder,
         add: async () => {},

@@ -532,13 +532,16 @@ describe('独立原生插件频道清单（schema v2）与协议兼容筛选', (
     })
 
     // 解析双线路 URL 与回退拉取
+    // Huli: Kite has no download service of Kettu's, so the mirror is a place of the test's own.
+    const mirrorSources = [{ id: 'kettu' as const, url: 'https://downloads.example' }]
     const urls = resolveChannelManifestUrls(DYNAMIC_ISLAND_PLUGIN_ID, {
       downloadSource: 'auto',
       cloudEnabled: true,
+      mirrorSources,
     })
     expect(urls.map((u) => u.source)).toEqual(['mirror', 'github'])
     expect(urls[0]!.url).toBe(
-      `https://download.kettu.sh/native-plugins/${DYNAMIC_ISLAND_PLUGIN_ID}/latest/manifest.json`,
+      `https://downloads.example/native-plugins/${DYNAMIC_ISLAND_PLUGIN_ID}/latest/manifest.json`,
     )
     expect(urls[1]!.url).toBe(
       'https://github.com/KettuAI/plugins/releases/download/dynamic-island-latest/manifest.json',
@@ -547,10 +550,10 @@ describe('独立原生插件频道清单（schema v2）与协议兼容筛选', (
     const fetched = await fetchSignedChannelManifest({
       pluginId: DYNAMIC_ISLAND_PLUGIN_ID,
       appVersion: '0.1.64',
-      route: { downloadSource: 'auto', cloudEnabled: true },
+      route: { downloadSource: 'auto', cloudEnabled: true, mirrorSources },
       keys: [keys.rawPublicKey],
       fetcher: async (url) =>
-        url.includes('download.kettu.sh')
+        url.includes('downloads.example')
           ? makeJsonResponse({}, 503)
           : makeJsonResponse(signed, 200),
     })

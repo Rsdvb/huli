@@ -4830,7 +4830,6 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.mcpState === 'failed' ||
           value.mcpState === 'needs-auth') &&
         (value.mcpRecovered === undefined || isListOf(value.mcpRecovered, isString)) &&
-        (value.dismissed === undefined || value.dismissed === true) &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
         (value.configWarning === undefined || isConfigWarningDetail(value.configWarning)) &&
         (value.dismissed === undefined || typeof value.dismissed === 'boolean')

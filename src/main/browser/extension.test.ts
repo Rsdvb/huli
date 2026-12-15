@@ -4,6 +4,7 @@ import { createConnection, type Socket } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { NATIVE_MESSAGING_HOST_NAME } from '@shared/browser-host'
 import { IDLE_CONTROL } from '@shared/control'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
 import {
@@ -1253,7 +1254,8 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       browserId: 'dia',
       browserName: 'Dia',
       probeDir: diaUserData,
-      manifestPath: join(diaUserData, 'NativeMessagingHosts', 'sh.kettu.browser.json'),
+      // Huli: Kite registers its own host name, never Kettu's.
+      manifestPath: join(diaUserData, 'NativeMessagingHosts', `${NATIVE_MESSAGING_HOST_NAME}.json`),
     })
 
     const res = await registerNativeMessagingHosts({ sourceBinaryPath: sourceBin, env })
@@ -1264,7 +1266,7 @@ describe('ExtensionServer + ExternalBrowserManager (MV3 Native Messaging)', () =
       path: string
       type: string
     }
-    expect(manifest.name).toBe('sh.kettu.browser')
+    expect(manifest.name).toBe(NATIVE_MESSAGING_HOST_NAME)
     expect(manifest.type).toBe('stdio')
     expect(manifest.path).toBe(res.hostPath)
   })

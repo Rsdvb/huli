@@ -1040,7 +1040,8 @@ describe('ACP v2 connection end-to-end', () => {
     const app = v2Agent({ name: 'agy-v2-recover-and-pdf' })
       .onRequest(v2Methods.agent.initialize, () => ({
         protocolVersion: 2,
-        info: { name: 'Antigravity ACP Server', version: '1.6.0' },
+        // Huli: from 1.5.21 on, Kite asks side questions in a new hidden session, not a fork.
+        info: { name: 'Antigravity ACP Server', version: '1.5.20' },
         capabilities: {
           session: { fork: {}, prompt: { image: {}, audio: {}, embeddedContext: {} } },
         },

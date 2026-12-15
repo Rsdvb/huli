@@ -481,9 +481,10 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('browser', flags)
       ? [
-          'Browser: browser_* tools open and check your web app, a dev server or a page the user ' +
-            "asked for in Kettu's browser, which the user watches; check pages you change, unasked. " +
-            'Topic browser.',
+          "Browser: browser_* opens and checks web apps, dev servers or pages asked for in Kettu's " +
+            'browser, which the user watches; check pages you change, unasked. Reuse your tab ' +
+            '(browser_navigate), keep user-facing tabs open, close temporary ones with browser_tabs ' +
+            '(action: "close"). Topic browser.',
         ]
       : []),
     ...(flags.webReader
