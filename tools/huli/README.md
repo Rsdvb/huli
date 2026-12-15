@@ -4128,7 +4128,8 @@ And as the 2026-12-12 merge (Kettu v0.1.62 to v0.1.65) settled it:
 - Thread database 18 (`MAINTENANCE_STATE`), usage database 8. New dependency, Kettu's:
   `@lobehub/icons-static-svg` (provider logos); an `app-builder-lib` patch came in.
 
-And as the 2026-12-15 merge (Kettu v0.1.66 to v0.1.73) settled it:
+And as the 2026-12-15 merge (Kettu v0.1.66 to v0.1.73, then v0.1.74's popover-width fix, `e487e6d3`,
+which merged cleanly) settled it:
 
 - The owner's rule for this merge was "以官方的为主": a conflict takes Kettu's behavior and UI, and
   Kite's own version stays only where it is a Kite feature Kettu lacks or one the owner listed
