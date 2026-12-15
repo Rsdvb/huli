@@ -683,6 +683,7 @@ export function buildKindDiscoverSections(
   locale: string = currentLocale(),
 ): DiscoverSectionModel[] {
   if (kind === 'themes') {
+    if (!COMMUNITY_MARKETPLACE) return []
     const scope = { kind: 'theme' as const }
     const pages = src.communityPages[communityScopeKey(scope)]
     const loading = !pages || (pages.at === 0 && pages.loading)

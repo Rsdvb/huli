@@ -127,7 +127,8 @@ const DISCOVER_KINDS: readonly DiscoverKind[] = [
   'skills',
   'mcp',
   'workflow',
-  'themes',
+  // Huli: themes come from Kettu's community Marketplace alone.
+  ...(COMMUNITY_MARKETPLACE ? (['themes'] as const) : []),
 ]
 const SEARCH_DELAY_MS = 260
 
@@ -304,7 +305,11 @@ export function Directory({
           ? 'sync'
           : 'discover'
   const discoverKind: DiscoverKind =
-    tab === 'plugins' || tab === 'skills' || tab === 'mcp' || tab === 'workflow' || tab === 'themes'
+    tab === 'plugins' ||
+    tab === 'skills' ||
+    tab === 'mcp' ||
+    tab === 'workflow' ||
+    (tab === 'themes' && COMMUNITY_MARKETPLACE)
       ? tab
       : 'all'
 
