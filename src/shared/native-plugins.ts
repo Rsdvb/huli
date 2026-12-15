@@ -10,6 +10,11 @@ export const PROTOCOL_BRIDGE_PLUGIN_ID = 'sh.kettu.protocol-bridge' as const
 
 /** Official Tier 3 native plugin for cross-device Remote Desktop streaming and input. */
 export const REMOTE_DESKTOP_PLUGIN_ID = 'sh.kettu.remote-desktop' as const
+/**
+ * Huli: whether Kite offers Kettu's Remote Desktop plugin. Its manifest is signed with Kettu's
+ * release keys, which Kite does not trust, so an install could only fail.
+ */
+export const REMOTE_DESKTOP_OFFERED: boolean = false
 
 /** Built-in native plugin IDs recognized by the desktop app. */
 export type KnownNativePluginId =

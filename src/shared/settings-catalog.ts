@@ -15,6 +15,7 @@ import {
   type NotificationSoundPreset,
   type NotificationSoundScenario,
 } from './notification-sounds'
+import { REMOTE_DESKTOP_OFFERED } from './native-plugins'
 import type { Platform } from './platform'
 import { takesProfiles } from './provider-profiles'
 import { PLUGIN_SETTING_CHARS } from './plugins'
@@ -3532,7 +3533,10 @@ const ENTRIES = {
     keywords: 'remote.remoteDesktop.keywords',
     part: 'desktop',
     kind: 'action',
-    on: (ctx) => ctx.desktop && (ctx.platform === 'darwin' || ctx.platform === 'win32'),
+    on: (ctx) =>
+      REMOTE_DESKTOP_OFFERED &&
+      ctx.desktop &&
+      (ctx.platform === 'darwin' || ctx.platform === 'win32'),
   },
   'remote.devices': {
     section: 'remote',

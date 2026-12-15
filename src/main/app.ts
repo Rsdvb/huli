@@ -134,6 +134,7 @@ import type { HostBridgeAnswer, HostBridgeCall } from '@shared/host-dispatch'
 import {
   DYNAMIC_ISLAND_PLUGIN_ID,
   PROTOCOL_BRIDGE_PLUGIN_ID,
+  REMOTE_DESKTOP_OFFERED,
   REMOTE_DESKTOP_PLUGIN_ID,
 } from '@shared/native-plugins'
 import type { PortChannel } from '@shared/port-channel'
@@ -144,7 +145,11 @@ import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
 import { bundledProtocolBridgeFile } from './native-plugins/bundled-bridge'
 import { IslandSnapshotWriter, islandSnapshotPath } from './island/snapshot'
-import { ClientNativePluginHost, resolveRemoteDesktopDevBinary } from './native-plugins/host'
+import {
+  ClientNativePluginHost,
+  createDynamicIslandManifestEntry,
+  resolveRemoteDesktopDevBinary,
+} from './native-plugins/host'
 import { ensureProtocolBridge, registerProtocolBridge } from './native-plugins/protocol-bridge'
 import {
   RemoteDesktopHostService,
@@ -1136,6 +1141,13 @@ async function start(): Promise<void> {
             ? resolveRemoteDesktopDevBinary()
             : null,
     legacyDynamicIslandEnabled: () => settings.get().notifications.island,
+    // Huli: Kettu's Remote Desktop is listed only where it can be installed.
+    ...(REMOTE_DESKTOP_OFFERED
+      ? {}
+      : {
+          initialCatalog: [createDynamicIslandManifestEntry()],
+          channelPluginIds: [DYNAMIC_ISLAND_PLUGIN_ID],
+        }),
     // Huli: Kite publishes no signed native plugin manifest or binaries, so nothing is fetched;
     // the island and the protocol bridge install from the copies the app ships.
     fetcher: () => Promise.reject(new Error('Kite publishes no native plugins to download')),

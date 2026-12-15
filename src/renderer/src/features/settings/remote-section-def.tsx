@@ -15,6 +15,7 @@ import type { GroupDef, RowDef, SectionDef } from './model'
 import { useComputerRows, useWebHostRows } from './remote-computers'
 import { DevicePage } from './remote-device'
 import { GuestsPanel } from './remote-guests'
+import { REMOTE_DESKTOP_OFFERED } from '@shared/native-plugins'
 import { RemoteDesktopManageRow } from './remote-desktop-row'
 import { DirectPortField, FoundAddresses, OwnAddresses } from './remote-direct'
 import {
@@ -136,7 +137,7 @@ export function useRemoteSection(): SectionDef {
     render: () => <ReachRoutes />,
   }
   const remoteDesktopRow: RowDef | null =
-    !readOnly && !isDaemon && (isMac || isWindows)
+    REMOTE_DESKTOP_OFFERED && !readOnly && !isDaemon && (isMac || isWindows)
       ? {
           id: 'remote-desktop',
           setting: 'remote.remote-desktop',
