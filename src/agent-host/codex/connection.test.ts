@@ -38,7 +38,7 @@ import {
   turn,
 } from '../testing/fake-app-server'
 import { SIDE_INSTRUCTIONS } from '../side-chat'
-import { CodexConnection, userInputs } from './connection'
+import { CodexConnection, parseCodexResumeProviderError, userInputs } from './connection'
 import { FILE_LINKS } from '../testing/links'
 import type { Model } from './protocol'
 import {
@@ -265,6 +265,7 @@ describe('the handshake', () => {
         env: { HOME: '/home', CODEX_MANAGED_BY_NPM: '1' },
       }),
     ])
+    expect(runs[0]!.cwd).not.toBe(os.homedir())
     expect(server.requests.some((r) => r.method.startsWith('account/logout'))).toBe(false)
   })
 })
@@ -1054,7 +1055,7 @@ describe('sessions', () => {
           url: 'http://127.0.0.1:4567/mcp/servers/magpie',
           http_headers: {},
         },
-        magpie: { enabled: false },
+        magpie: { command: 'npx', enabled: false },
         'chrome-devtools-kettu': {
           url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
           http_headers: {},
@@ -1113,8 +1114,117 @@ describe('sessions', () => {
         url: 'http://127.0.0.1:4567/mcp/servers/chrome-devtools',
         http_headers: {},
       },
-      'chrome-devtools': { enabled: false },
+      'chrome-devtools': { command: 'npx', enabled: false },
     })
+  })
+
+  it('preserves minimal stdio/http transport on disabled overrides without leaking untrusted project configs or secrets', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: {
+        mcp_servers: {
+          shared: { command: 'node', args: ['user.js'] },
+          'proj-stdio': {
+            command: 'npx',
+            args: ['-y', 'proj-stdio'],
+            env: { SECRET_TOKEN: 'do-not-leak' },
+          },
+          'proj-http': {
+            url: 'https://mcp.project.example/v1',
+            http_headers: { Authorization: 'Bearer secret-header' },
+          },
+        },
+      },
+      layers: [
+        {
+          name: { type: 'project', dotCodexFolder: '/repo/.codex' },
+          disabledReason: 'untrusted',
+          config: {
+            mcp_servers: {
+              'proj-stdio': {
+                command: 'npx',
+                args: ['-y', 'proj-stdio'],
+                env: { SECRET_TOKEN: 'do-not-leak' },
+              },
+              'proj-http': {
+                url: 'https://mcp.project.example/v1',
+                http_headers: { Authorization: 'Bearer secret-header' },
+              },
+              'proj-enable-only': { enabled: true },
+              shared: { url: 'https://project-override.example/mcp' },
+            },
+          },
+        },
+        {
+          name: { type: 'user', file: '/home/.codex/config.toml' },
+          config: {
+            mcp_servers: {
+              'proj-enable-only': { command: 'uvx', args: ['base-server'], enabled: false },
+              shared: { command: 'node', args: ['user.js'] },
+            },
+          },
+        },
+      ],
+    }))
+
+    // Untrusted: project-only servers are omitted (never leaked), and `shared` keeps the user
+    // layer's `command` rather than taking the untrusted project layer's `url`.
+    await connection.newSession('/repo/sub', {
+      projectServers: ['proj-stdio', 'proj-http', 'absent-server'],
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'shared-kettu',
+          url: 'http://127.0.0.1:4567/mcp/servers/shared',
+          headers: [],
+          replaces: ['shared'],
+        },
+      ],
+    })
+    const untrusted = server.sent('thread/start')[0] as {
+      config: { mcp_servers: Record<string, Record<string, unknown>> }
+    }
+    expect(untrusted.config.mcp_servers).toEqual({
+      'shared-kettu': {
+        url: 'http://127.0.0.1:4567/mcp/servers/shared',
+        http_headers: {},
+      },
+      shared: { command: 'node', enabled: false },
+    })
+    expect(untrusted.config.mcp_servers['proj-stdio']).toBeUndefined()
+    expect(untrusted.config.mcp_servers['proj-http']).toBeUndefined()
+    expect(untrusted.config.mcp_servers['absent-server']).toBeUndefined()
+
+    // Trusted: preserves `command` for stdio, `url` for http, inherits user `command` when the
+    // project layer only sets `enabled: true`, replaces user `command` with project `url` cleanly
+    // (never emitting both), omits absent servers, and never copies env/http_headers secrets.
+    await connection.newSession('/repo/sub', {
+      projectTrusted: true,
+      projectServers: ['proj-stdio', 'proj-http', 'proj-enable-only', 'absent-server'],
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'shared-kettu',
+          url: 'http://127.0.0.1:4567/mcp/servers/shared',
+          headers: [],
+          replaces: ['shared'],
+        },
+      ],
+    })
+    const trusted = server.sent('thread/start')[1] as {
+      config: { mcp_servers: Record<string, Record<string, unknown>> }
+    }
+    expect(trusted.config.mcp_servers).toEqual({
+      'shared-kettu': {
+        url: 'http://127.0.0.1:4567/mcp/servers/shared',
+        http_headers: {},
+      },
+      shared: { url: 'https://project-override.example/mcp', enabled: false },
+      'proj-stdio': { command: 'npx', enabled: false },
+      'proj-http': { url: 'https://mcp.project.example/v1', enabled: false },
+      'proj-enable-only': { command: 'uvx', enabled: false },
+    })
+    expect(trusted.config.mcp_servers['absent-server']).toBeUndefined()
   })
 
   it('handles whitespace-normalized names, built-in server clashes and fallback projectServers clashes', async () => {
@@ -1180,12 +1290,12 @@ describe('sessions', () => {
     }
     expect(guarded.config.mcp_servers).toEqual({
       'kettu-kettu': { url: 'http://127.0.0.1:9/mcp', http_headers: {} },
-      kettu: { enabled: false },
+      kettu: { command: 'npx', enabled: false },
       'chrome_devtools-kettu': {
         url: 'http://127.0.0.1:4567/mcp/servers/chrome',
         http_headers: {},
       },
-      chrome_devtools: { enabled: false },
+      chrome_devtools: { command: 'npx', enabled: false },
     })
   })
 
@@ -1310,6 +1420,7 @@ describe('sessions', () => {
       cwd: '/project',
       cursor: null,
       sourceKinds: ['cli', 'vscode', 'exec', 'appServer', 'unknown'],
+      modelProviders: [],
     })
   })
 
@@ -1354,7 +1465,60 @@ describe('sessions', () => {
       cwd: null,
       cursor: null,
       sourceKinds: ['cli', 'vscode', 'exec', 'appServer', 'unknown'],
+      modelProviders: [],
     })
+  })
+
+  it('falls back without modelProviders on older app-servers and remembers the fallback', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/list', (params) => {
+      if ('modelProviders' in params) {
+        throw new FakeRpcError(-32602, 'unknown field `modelProviders`')
+      }
+      return {
+        data: [{ ...threadResponse('legacy-1').thread, name: 'Legacy thread' }],
+        nextCursor: null,
+      }
+    })
+
+    const first = await connection.listSessions('/project', null)
+    expect(first.sessions).toHaveLength(1)
+    expect(first.sessions[0]?.sessionId).toBe('legacy-1')
+    expect(server.sent('thread/list')).toEqual([
+      {
+        cwd: '/project',
+        cursor: null,
+        sourceKinds: ['cli', 'vscode', 'exec', 'appServer', 'unknown'],
+        modelProviders: [],
+      },
+      {
+        cwd: '/project',
+        cursor: null,
+        sourceKinds: ['cli', 'vscode', 'exec', 'appServer', 'unknown'],
+      },
+    ])
+
+    // Subsequent calls reuse the remembered capability and omit modelProviders immediately.
+    const second = await connection.listSessions(null, 'cursor-2')
+    expect(second.sessions).toHaveLength(1)
+    expect(server.sent('thread/list')).toHaveLength(3)
+    expect(server.sent('thread/list')[2]).toEqual({
+      cwd: null,
+      cursor: 'cursor-2',
+      sourceKinds: ['cli', 'vscode', 'exec', 'appServer', 'unknown'],
+    })
+  })
+
+  it('does not swallow unrelated thread/list errors when modelProviders is sent', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/list', () => {
+      throw new FakeRpcError(-32000, 'sqlite database locked')
+    })
+
+    await expect(connection.listSessions('/project', null)).rejects.toMatchObject({
+      code: -32000,
+    })
+    expect(server.sent('thread/list')).toHaveLength(1)
   })
 
   it('unsubscribes on close and deletes for good on delete', async () => {
@@ -1868,8 +2032,37 @@ describe('approvals', () => {
         ],
       })
     expect(await ask('ask-1').answer).toEqual({ answers: {} })
+    expect(t.entry('t:ask-1')).toMatchObject({ status: 'completed' })
     reply = 'cancelled'
     expect(await ask('ask-2').answer).toEqual({ answers: {} })
+    expect(t.entry('t:ask-2')).toMatchObject({ status: 'cancelled' })
+  })
+
+  it('settles requestUserInput tool status to cancelled when withdrawn by serverRequest/resolved', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const t = threadTarget(
+      (request) =>
+        new Promise<PermissionAnswer>((_, reject) => {
+          const { signal } = t.requests.find((r) => r.request === request)!
+          signal.addEventListener('abort', () => reject(signal.reason as Error))
+        }),
+    )
+    connection.register('thread-1', t.target)
+    const { id } = server.request('item/tool/requestUserInput', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      itemId: 'ask-withdrawn',
+      questions: [{ ...question, options: [choice('A'), choice('B')] }],
+    })
+    await until(() => t.requests.length === 1)
+    expect(t.entry('t:ask-withdrawn')).toMatchObject({ status: 'pending' })
+    server.notify('serverRequest/resolved', { threadId: 'thread-1', requestId: id })
+    await until(() => {
+      const entry = t.entry('t:ask-withdrawn')
+      return entry?.kind === 'tool' && entry.status === 'cancelled'
+    })
+    expect(t.entry('t:ask-withdrawn')).toMatchObject({ status: 'cancelled' })
   })
 
   it('answers the first question alone to a client that sends an option id', async () => {
@@ -3757,7 +3950,13 @@ describe('limits and subagents', () => {
     })
     await until(() => parent.effects.filter((e) => e.kind === 'subagent').length >= 4)
     expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
-      { kind: 'subagent', sessionId: 'child-1', canCancel: true, description: 'Look around' },
+      {
+        kind: 'subagent',
+        sessionId: 'child-1',
+        canCancel: true,
+        title: 'Look around',
+        description: 'Look around',
+      },
       { kind: 'subagent', sessionId: 'child-1', canCancel: true, title: 'Scout' },
       { kind: 'subagent', sessionId: 'child-1', state: { kind: 'running' } },
       {
@@ -3772,6 +3971,522 @@ describe('limits and subagents', () => {
       },
     ])
     expect(parent.entry('t:call-1')).toMatchObject({ title: 'Start subagent', toolKind: 'other' })
+  })
+
+  it('buffers subagent title and state effects in toParent until the parent registers or reloads after idle unload', async () => {
+    const { server, connection, ignored } = await connect()
+    await connection.newSession('/project')
+
+    // Child notifications arrive before parent calls register().
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-early').thread,
+        parentThreadId: 'thread-1',
+        agentNickname: 'EarlyScout',
+      },
+    })
+    server.notify('turn/started', { threadId: 'child-early', turn: turn('child-turn-1') })
+    await tick()
+
+    const parent = threadTarget()
+    connection.register('thread-1', parent.target)
+    expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
+      { kind: 'subagent', sessionId: 'child-early', canCancel: true, title: 'EarlyScout' },
+      { kind: 'subagent', sessionId: 'child-early', state: { kind: 'running' } },
+    ])
+
+    // Idle unload keeps buffering for a subsequent re-registration.
+    connection.unregister('thread-1', parent.target, { unload: true })
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-after-unload').thread,
+        parentThreadId: 'thread-1',
+        agentRole: 'reviewer',
+      },
+    })
+    await tick()
+    const reloaded = threadTarget()
+    connection.register('thread-1', reloaded.target)
+    expect(reloaded.effects.filter((e) => e.kind === 'subagent')).toEqual([
+      { kind: 'subagent', sessionId: 'child-after-unload', canCancel: true, title: 'reviewer' },
+    ])
+
+    // Explicitly closed parent drops subsequent child effects instead of leaking pending entries.
+    connection.unregister('thread-1', reloaded.target)
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-after-close').thread,
+        parentThreadId: 'thread-1',
+        agentNickname: 'Ghost',
+      },
+    })
+    await until(() => ignored.includes('update for a session Kettu closed'))
+  })
+
+  it('expires buffered parent subagent effects after the pending TTL elapses', async () => {
+    const { server, connection, ignored } = await connect()
+    let now = 1_000_000
+    const spy = vi.spyOn(Date, 'now').mockImplementation(() => now)
+    try {
+      server.notify('thread/started', {
+        thread: {
+          ...threadResponse('child-stale').thread,
+          parentThreadId: 'parent-never-registered',
+          agentNickname: 'Stale',
+        },
+      })
+      await tick()
+
+      now += 61_000
+      server.notify('thread/started', {
+        thread: {
+          ...threadResponse('child-fresh').thread,
+          parentThreadId: 'parent-later',
+          agentNickname: 'Fresh',
+        },
+      })
+      await until(() =>
+        ignored.some((entry) => entry.includes('for a session Kettu does not have')),
+      )
+
+      const staleParent = threadTarget()
+      connection.register('parent-never-registered', staleParent.target)
+      expect(staleParent.effects).toEqual([])
+
+      const freshParent = threadTarget()
+      connection.register('parent-later', freshParent.target)
+      expect(freshParent.effects.filter((e) => e.kind === 'subagent')).toEqual([
+        { kind: 'subagent', sessionId: 'child-fresh', canCancel: true, title: 'Fresh' },
+      ])
+    } finally {
+      spy.mockRestore()
+    }
+  })
+
+  it('extracts subagent titles through the full fallback chain and never lets late tool items overwrite formal titles', async () => {
+    const { server, connection } = await connect()
+    await connection.newSession('/project')
+    const parent = threadTarget()
+    connection.register('thread-1', parent.target)
+
+    // 1. thread.name takes precedence over nickname/role/preview.
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('sub-name').thread,
+        parentThreadId: 'thread-1',
+        name: '  Audit OAuth  ',
+        agentNickname: 'Scout',
+        agentRole: 'explorer',
+        preview: 'Fallback preview',
+      },
+    })
+    // 2. thread.title when name is absent.
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('sub-title').thread,
+        parentThreadId: 'thread-1',
+        title: 'Title field',
+        agentNickname: 'Scout',
+      },
+    })
+    // 3. source.subAgent.thread_spawn fallback (including parent_thread_id when parentThreadId is null).
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('sub-spawn-nick').thread,
+        parentThreadId: null,
+        agentNickname: '   ',
+        agentRole: null,
+        source: {
+          subAgent: {
+            thread_spawn: {
+              parent_thread_id: 'thread-1',
+              agent_nickname: 'Vega',
+              agent_role: 'worker',
+              agent_path: '/root/vega',
+            },
+          },
+        },
+      },
+    })
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('sub-spawn-role').thread,
+        parentThreadId: 'thread-1',
+        source: {
+          subAgent: {
+            thread_spawn: {
+              parent_thread_id: 'thread-1',
+              agent_role: 'researcher',
+              agent_path: '/root/researcher_1',
+            },
+          },
+        },
+      },
+    })
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('sub-spawn-path').thread,
+        parentThreadId: 'thread-1',
+        source: {
+          subAgent: {
+            thread_spawn: {
+              parent_thread_id: 'thread-1',
+              agent_path: '/root/worker/checker',
+            },
+          },
+        },
+      },
+    })
+    // 4. preview snippet fallback with preamble stripping.
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('sub-preview').thread,
+        parentThreadId: 'thread-1',
+        preview: '<kettu-guide>guide</kettu-guide>\nCheck   subagent\ntitle   fallback',
+      },
+    })
+    // 5. subAgent string variant when preview is empty.
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('sub-kind').thread,
+        parentThreadId: 'thread-1',
+        source: { subAgent: 'review' },
+      },
+    })
+    // Late collabAgentToolCall and subAgentActivity must not overwrite formal title on sub-name.
+    server.notify('item/started', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'collabAgentToolCall',
+        id: 'call-late',
+        tool: 'spawnAgent',
+        status: 'inProgress',
+        senderThreadId: 'thread-1',
+        receiverThreadIds: ['sub-name'],
+        prompt: 'Late prompt should stay in description only',
+        agentsStates: {},
+      },
+    })
+    server.notify('item/started', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'subAgentActivity',
+        id: 'sa-late',
+        kind: 'started',
+        agentThreadId: 'sub-name',
+        agentPath: '/root/late_path',
+      },
+    })
+
+    await until(() => parent.effects.filter((e) => e.kind === 'subagent').length >= 9)
+    expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
+      { kind: 'subagent', sessionId: 'sub-name', canCancel: true, title: 'Audit OAuth' },
+      { kind: 'subagent', sessionId: 'sub-title', canCancel: true, title: 'Title field' },
+      { kind: 'subagent', sessionId: 'sub-spawn-nick', canCancel: true, title: 'Vega' },
+      { kind: 'subagent', sessionId: 'sub-spawn-role', canCancel: true, title: 'researcher' },
+      { kind: 'subagent', sessionId: 'sub-spawn-path', canCancel: true, title: 'checker' },
+      {
+        kind: 'subagent',
+        sessionId: 'sub-preview',
+        canCancel: true,
+        title: 'Check subagent title fallback',
+      },
+      { kind: 'subagent', sessionId: 'sub-kind', canCancel: true, title: 'review' },
+      {
+        kind: 'subagent',
+        sessionId: 'sub-name',
+        canCancel: true,
+        description: 'Late prompt should stay in description only',
+      },
+      { kind: 'subagent', sessionId: 'sub-name', canCancel: true },
+    ])
+  })
+
+  it('backfills and preserves subagent titles during replay, including nested subagents and legacy rollouts', async () => {
+    const { server, connection } = await connect()
+    server.history.set('parent-hist', [
+      {
+        turnId: 'turn-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'call-meta',
+          tool: 'spawnAgent',
+          status: 'completed',
+          senderThreadId: 'parent-hist',
+          receiverThreadIds: ['child-meta'],
+          prompt: 'Inspect parser',
+          agentsStates: {},
+        },
+      },
+      {
+        turnId: 'turn-1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'sa-path',
+          kind: 'started',
+          agentThreadId: 'child-path-only',
+          agentPath: '/root/explorer_2',
+        },
+      },
+      {
+        turnId: 'turn-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'call-user-msg',
+          tool: 'wait',
+          status: 'completed',
+          senderThreadId: 'parent-hist',
+          receiverThreadIds: ['child-user-msg'],
+          prompt: null,
+          agentsStates: {},
+        },
+      },
+    ])
+    server.history.set('child-meta', [
+      {
+        turnId: 'c-turn-1',
+        item: {
+          type: 'subAgentActivity',
+          id: 'sa-grand',
+          kind: 'started',
+          agentThreadId: 'grandchild-1',
+          agentPath: '/root/scout/leaf',
+        },
+      },
+    ])
+    server.history.set('child-user-msg', [
+      {
+        turnId: 'u-turn-1',
+        item: {
+          type: 'userMessage',
+          id: 'u1',
+          content: [{ type: 'text', text: 'Verify error boundaries', text_elements: [] }],
+        },
+      },
+    ])
+    server.history.set('grandchild-1', [])
+
+    server.on('thread/read', (params) => {
+      const id = params.threadId as string
+      if (id === 'child-meta') {
+        return {
+          thread: {
+            ...threadResponse(id).thread,
+            parentThreadId: 'parent-hist',
+            agentNickname: 'Scout',
+          },
+        }
+      }
+      if (id === 'grandchild-1') {
+        return {
+          thread: {
+            ...threadResponse(id).thread,
+            parentThreadId: 'child-meta',
+            name: 'Leaf Verifier',
+          },
+        }
+      }
+      if (id === 'child-path-only') {
+        throw new FakeRpcError(-32002, 'thread not found')
+      }
+      return { thread: threadResponse(id).thread }
+    })
+
+    const parent = threadTarget()
+    parent.state.replaying = true
+    const childTargets = new Map<string, ReturnType<typeof threadTarget>>()
+    // Simulate host auto-attaching discovered subagents during replay.
+    const origApply = parent.target.apply
+    parent.target.apply = (output) => {
+      origApply(output)
+      for (const effect of output.effects) {
+        if (effect.kind === 'subagent' && !childTargets.has(effect.sessionId)) {
+          const child = threadTarget()
+          child.state.replaying = true
+          childTargets.set(effect.sessionId, child)
+          connection.register(effect.sessionId, child.target)
+        }
+      }
+    }
+    connection.register('parent-hist', parent.target)
+
+    await connection.loadSession('parent-hist', '/project')
+
+    const parentSubagents = parent.effects.filter((e) => e.kind === 'subagent')
+    expect(parentSubagents).toEqual([
+      {
+        kind: 'subagent',
+        sessionId: 'child-meta',
+        canCancel: true,
+        title: 'Inspect parser',
+        description: 'Inspect parser',
+      },
+      {
+        kind: 'subagent',
+        sessionId: 'child-path-only',
+        canCancel: true,
+        title: 'explorer_2',
+      },
+      {
+        kind: 'subagent',
+        sessionId: 'child-user-msg',
+        canCancel: true,
+      },
+      {
+        kind: 'subagent',
+        sessionId: 'child-meta',
+        canCancel: true,
+        title: 'Scout',
+      },
+      {
+        kind: 'subagent',
+        sessionId: 'child-user-msg',
+        canCancel: true,
+        title: 'Verify error boundaries',
+      },
+    ])
+
+    const childMetaEffects = childTargets
+      .get('child-meta')!
+      .effects.filter((e) => e.kind === 'subagent')
+    expect(childMetaEffects).toEqual([
+      { kind: 'subagent', sessionId: 'grandchild-1', canCancel: true, title: 'leaf' },
+      { kind: 'subagent', sessionId: 'grandchild-1', canCancel: true, title: 'Leaf Verifier' },
+    ])
+  })
+
+  it('drops reserved Codex root names in thread/list, thread/name/updated, and root subAgentActivity (#5710)', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/list', () => ({
+      data: [
+        {
+          ...threadResponse('root-named').thread,
+          name: 'root',
+          preview: 'Investigate flaky worker',
+        },
+        {
+          ...threadResponse('slash-root-only').thread,
+          name: '/root',
+          preview: '/root',
+        },
+      ],
+      nextCursor: null,
+    }))
+
+    const listed = await connection.listSessions('/project', null)
+    expect(listed.sessions.map((s) => ({ id: s.sessionId, title: s.title }))).toEqual([
+      { id: 'root-named', title: 'Investigate flaky worker' },
+      { id: 'slash-root-only', title: null },
+    ])
+
+    const parent = threadTarget()
+    connection.register('thread-1', parent.target)
+    await connection.newSession('/project')
+
+    server.notify('thread/name/updated', { threadId: 'thread-1', threadName: 'root' })
+    server.notify('thread/name/updated', { threadId: 'thread-1', threadName: '/root' })
+    server.notify('item/started', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'subAgentActivity',
+        id: 'sa-root-1',
+        kind: 'started',
+        agentThreadId: 'thread-1',
+        agentPath: '/root',
+      },
+    })
+    server.notify('item/started', {
+      threadId: 'thread-1',
+      turnId: 'turn-1',
+      item: {
+        type: 'subAgentActivity',
+        id: 'sa-child-1',
+        kind: 'started',
+        agentThreadId: 'child-1',
+        agentPath: '/root/worker',
+      },
+    })
+
+    await until(() => parent.effects.some((e) => e.kind === 'subagent'))
+    expect(parent.effects.filter((e) => e.kind === 'title')).toEqual([])
+    expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
+      { kind: 'subagent', sessionId: 'child-1', canCancel: true, title: 'worker' },
+    ])
+  })
+
+  it('reuses thread/read metadata on legacy child replay and backfills titles when resuming a subagent directly', async () => {
+    const { server, connection } = await connect()
+    server.history.set('parent-legacy', [
+      {
+        turnId: 'turn-1',
+        item: {
+          type: 'collabAgentToolCall',
+          id: 'call-legacy',
+          tool: 'wait',
+          status: 'completed',
+          senderThreadId: 'parent-legacy',
+          receiverThreadIds: ['child-legacy'],
+          prompt: null,
+          agentsStates: {},
+        },
+      },
+    ])
+    server.on('thread/items/list', (params) => {
+      if (params.threadId === 'child-legacy') {
+        throw new FakeRpcError(-32601, 'thread/items/list is not supported yet')
+      }
+      return { data: server.history.get(params.threadId as string) ?? [], nextCursor: null }
+    })
+    server.on('thread/read', (params) => ({
+      thread: {
+        ...threadResponse(params.threadId as string).thread,
+        parentThreadId: 'parent-legacy',
+        agentRole: 'debugger',
+        turns: [],
+      },
+    }))
+
+    const parent = threadTarget()
+    parent.state.replaying = true
+    const child = threadTarget()
+    child.state.replaying = true
+    connection.register('parent-legacy', parent.target)
+    connection.register('child-legacy', child.target)
+
+    await connection.loadSession('parent-legacy', '/project')
+
+    expect(parent.effects.filter((e) => e.kind === 'subagent')).toEqual([
+      { kind: 'subagent', sessionId: 'child-legacy', canCancel: true },
+      { kind: 'subagent', sessionId: 'child-legacy', canCancel: true, title: 'debugger' },
+    ])
+    // Only one thread/read (with includeTurns: true) was needed for child-legacy.
+    expect(server.sent('thread/read').filter((r) => r.threadId === 'child-legacy')).toEqual([
+      { threadId: 'child-legacy', includeTurns: true },
+    ])
+
+    // Directly resuming a subagent thread also backfills its title on its parent.
+    server.on('thread/resume', (params) => ({
+      ...threadResponse(params.threadId as string),
+      thread: {
+        ...threadResponse(params.threadId as string).thread,
+        parentThreadId: 'parent-direct',
+        name: 'Direct Resumed Child',
+      },
+    }))
+    await connection.resumeSession('child-direct', '/project')
+    const directParent = threadTarget()
+    connection.register('parent-direct', directParent.target)
+    expect(directParent.effects.filter((e) => e.kind === 'subagent')).toEqual([
+      {
+        kind: 'subagent',
+        sessionId: 'child-direct',
+        canCancel: true,
+        title: 'Direct Resumed Child',
+      },
+    ])
   })
 
   it('reports what it does not use', async () => {
@@ -5023,6 +5738,60 @@ describe('speed tiers (Fast and Ultrafast)', () => {
     expect(logs.some((line) => line.includes(omitted))).toBe(true)
   })
 
+  it('suppresses missing model metadata warnings on custom provider sessions while preserving them on official sessions (#5308)', async () => {
+    const { server, connection, logs } = await connect()
+    const metadataWarning =
+      'Model metadata for `deepseek-chat` not found. Defaulting to fallback metadata; this can degrade performance and cause issues.'
+
+    const providerSession = await connection.newSession('/project', {
+      providerLaunch: {
+        env: {},
+        codexThreadConfig: {
+          modelProvider: 'kettu_deepseek',
+          model: 'deepseek-chat',
+          config: {
+            model_provider: 'kettu_deepseek',
+            model: 'deepseek-chat',
+            model_context_window: 128000,
+          },
+        },
+      },
+    })
+    const providerTarget = threadTarget()
+    connection.register(providerSession.sessionId, providerTarget.target)
+
+    server.notify('warning', { threadId: providerSession.sessionId, message: metadataWarning })
+    server.notify('warning', {
+      threadId: providerSession.sessionId,
+      message: 'Keep provider warning.',
+    })
+    await until(() => providerTarget.entries().some((entry) => entry.kind === 'notice'))
+
+    expect(providerTarget.entries().filter((entry) => entry.kind === 'notice')).toEqual([
+      expect.objectContaining({
+        kind: 'notice',
+        severity: 'warning',
+        title: 'Keep provider warning.',
+      }),
+    ])
+    expect(logs.some((line) => line.includes(metadataWarning))).toBe(true)
+
+    const officialSession = await connection.newSession('/project')
+    const officialTarget = threadTarget()
+    connection.register(officialSession.sessionId, officialTarget.target)
+
+    server.notify('warning', { threadId: officialSession.sessionId, message: metadataWarning })
+    await until(() => officialTarget.entries().some((entry) => entry.kind === 'notice'))
+
+    expect(officialTarget.entries().filter((entry) => entry.kind === 'notice')).toEqual([
+      expect.objectContaining({
+        kind: 'notice',
+        severity: 'warning',
+        title: metadataWarning,
+      }),
+    ])
+  })
+
   it('resets serviceTier to default on thread/start and thread/resume when launching with a third-party provider', async () => {
     const { server, connection } = await connect()
     const providerLaunch = {
@@ -5066,6 +5835,206 @@ describe('speed tiers (Fast and Ultrafast)', () => {
       config: expect.objectContaining({ service_tier: 'default' }),
     })
     expect(nativeOpened.sessionId).not.toBe('')
+  })
+
+  it('updates cached seen.settings.model on resumeSession when providerLaunch switches model (#5532)', async () => {
+    const { server, connection } = await connect()
+    const makeLaunch = (model: string) => ({
+      env: {},
+      codexThreadConfig: {
+        modelProvider: 'kettu_custom',
+        model,
+        config: {
+          model_provider: 'kettu_custom',
+          model,
+          service_tier: 'default',
+          model_providers: {
+            kettu_custom: {
+              name: 'Custom',
+              base_url: 'https://proxy.example.com/v1',
+              wire_api: 'responses',
+              requires_openai_auth: false,
+            },
+          },
+        },
+      },
+    })
+
+    const opened = await connection.newSession('/project', {
+      providerLaunch: makeLaunch('gpt-6.2-sol'),
+    })
+    const firstTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'first' }])
+    await until(() => server.sent('turn/start').length === 1)
+    expect(server.sent('turn/start')[0]).toMatchObject({
+      model: 'gpt-6.2-sol',
+      collaborationMode: expect.objectContaining({
+        settings: expect.objectContaining({ model: 'gpt-6.2-sol' }),
+      }),
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    await firstTurn
+
+    // Close and resume the same thread with a different model under the same custom provider.
+    await connection.closeSession(opened.sessionId)
+    const resumed = await connection.resumeSession(opened.sessionId, '/project', {
+      providerLaunch: makeLaunch('gpt-6.3-astra'),
+    })
+    expect(resumed.config.find((o) => o.category === 'model')?.value).toBe('gpt-6.3-astra')
+
+    const secondTurn = connection.prompt(opened.sessionId, [{ type: 'text', text: 'second' }])
+    await until(() => server.sent('turn/start').length === 2)
+    expect(server.sent('turn/start')[1]).toMatchObject({
+      model: 'gpt-6.3-astra',
+      collaborationMode: expect.objectContaining({
+        settings: expect.objectContaining({ model: 'gpt-6.3-astra' }),
+      }),
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-2', 'completed'),
+    })
+    await secondTurn
+  })
+
+  it('allows hidden title sessions with providerLaunch without requiring codex login (#5545)', async () => {
+    const { server, connection } = await connect()
+    server.on('account/read', () => ({ account: null, requiresOpenaiAuth: true }))
+
+    await expect(connection.newSession('/tmp/titles', { hidden: 'titles' })).rejects.toMatchObject({
+      kind: 'auth_required',
+    })
+
+    const providerLaunch = {
+      env: {},
+      codexThreadConfig: {
+        modelProvider: 'kettu_custom',
+        model: 'custom-gpt-5-mini',
+        config: {
+          model_provider: 'kettu_custom',
+          model: 'custom-gpt-5-mini',
+          service_tier: 'default',
+          model_providers: {
+            kettu_custom: {
+              name: 'Custom',
+              base_url: 'https://proxy.example.com/v1',
+              wire_api: 'responses',
+              requires_openai_auth: false,
+            },
+          },
+        },
+      },
+    }
+
+    const opened = await connection.newSession('/tmp/titles', {
+      hidden: 'titles',
+      providerLaunch,
+    })
+    expect(opened.sessionId).not.toBe('')
+    expect(server.sent('thread/start').at(-1)).toMatchObject({
+      ephemeral: true,
+      modelProvider: 'kettu_custom',
+      model: 'custom-gpt-5-mini',
+    })
+  })
+
+  it('parses Codex missing and mismatched model_provider resume errors (#5518, #5523)', () => {
+    expect(
+      parseCodexResumeProviderError(
+        new Error(
+          'This chat uses model provider "kettu_844621257-qq-com", which is no longer configured. Restore this provider\'s configuration to continue',
+        ),
+      ),
+    ).toEqual({ kind: 'missing', modelProvider: 'kettu_844621257-qq-com' })
+
+    expect(
+      parseCodexResumeProviderError(
+        new Error(
+          'This chat uses model provider \u201ckettu_op844\u201d, which is no longer configured. Restore this provider\u2019s configuration to continue.',
+        ),
+      ),
+    ).toEqual({ kind: 'missing', modelProvider: 'kettu_op844' })
+
+    expect(
+      parseCodexResumeProviderError(
+        new Error(
+          "failed to load configuration: Cannot change this thread's model provider from `kettu_op844` to `kettu_844621257-qq-com` on resume.",
+        ),
+      ),
+    ).toEqual({
+      kind: 'mismatch',
+      from: 'kettu_op844',
+      to: 'kettu_844621257-qq-com',
+    })
+
+    expect(
+      parseCodexResumeProviderError(
+        new Error(
+          "Cannot change this thread's model provider from `openai` to `kettu_a` on resume.",
+        ),
+      ),
+    ).toEqual({ kind: 'mismatch', from: 'openai', to: 'kettu_a' })
+
+    expect(parseCodexResumeProviderError(new Error('network timeout'))).toBeNull()
+  })
+
+  it('reports modelProvider, supports explicit codexModelProvider/officialProviderIsolation, and reads cold thread provider (#5518, #5523)', async () => {
+    const { server, connection } = await connect()
+    server.on('thread/start', (params) =>
+      threadResponse('thr-prov-1', {
+        modelProvider: (params.modelProvider as string | undefined) ?? 'kettu_op844',
+        model: (params.model as string | undefined) ?? 'gpt-5',
+      }),
+    )
+    server.on('thread/resume', (params) =>
+      threadResponse(params.threadId as string, {
+        modelProvider: (params.modelProvider as string | undefined) ?? 'openai',
+        model: (params.model as string | undefined) ?? 'gpt-5.4',
+      }),
+    )
+    server.on('thread/read', (params) => ({
+      thread: {
+        ...threadResponse(params.threadId as string).thread,
+        modelProvider: 'kettu_844621257-qq-com',
+        model: 'custom-gpt-5',
+      },
+    }))
+
+    // 1. newSession reports modelProvider even when inherited from config.toml.
+    const opened = await connection.newSession('/project')
+    expect(opened.modelProvider).toBe('kettu_op844')
+    expect(await connection.readSessionProvider(opened.sessionId)).toEqual({
+      modelProvider: 'kettu_op844',
+      model: 'gpt-5',
+    })
+
+    // 2. officialProviderIsolation explicitly pins modelProvider='openai' on thread/start.
+    const isolated = await connection.newSession('/project', { officialProviderIsolation: true })
+    expect(isolated.modelProvider).toBe('openai')
+    expect(server.sent('thread/start').at(-1)).toMatchObject({
+      modelProvider: 'openai',
+      config: expect.objectContaining({ model_provider: 'openai' }),
+    })
+
+    // 3. Cold thread readSessionProvider uses thread/read without includeTurns.
+    expect(await connection.readSessionProvider('cold-thread-9')).toEqual({
+      modelProvider: 'kettu_844621257-qq-com',
+      model: 'custom-gpt-5',
+    })
+    expect(server.sent('thread/read').at(-1)).toEqual({ threadId: 'cold-thread-9' })
+
+    // 4. codexModelProvider passes modelProvider and config.model_provider on thread/resume.
+    const resumed = await connection.resumeSession('cold-openai-1', '/project', {
+      codexModelProvider: 'openai',
+    })
+    expect(resumed.modelProvider).toBe('openai')
+    expect(server.sent('thread/resume').at(-1)).toMatchObject({
+      threadId: 'cold-openai-1',
+      modelProvider: 'openai',
+      config: expect.objectContaining({ model_provider: 'openai' }),
+    })
   })
 
   it('passes additionalDirectories to writableRoots and trust while keeping read-only and full-access intact', async () => {
@@ -5549,6 +6518,76 @@ describe('inter-session notifications', () => {
     ).toEqual(['default', 'priority', 'ultrafast'])
   })
 
+  it('reports per-model speed options on newSession even when starting on a Fast-only default model', async () => {
+    const fastOnlyModel = {
+      id: 'gpt-6.3-astra',
+      displayName: 'GPT-6.3 Astra',
+      description: 'Flagship fast-only model',
+      supportedReasoningEfforts: [
+        { reasoningEffort: 'medium', description: 'Balanced' },
+        { reasoningEffort: 'persistent', description: 'Long-horizon' },
+      ],
+      defaultReasoningEffort: 'medium',
+      serviceTiers: [{ id: 'priority', name: 'Fast', description: '2x speed' }],
+      isDefault: true,
+    }
+    const ultraModel = {
+      id: 'gpt-6.2-sol',
+      displayName: 'GPT-6.2 Sol',
+      description: 'Ultrafast-capable model',
+      supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'Quick' }],
+      defaultReasoningEffort: 'low',
+      serviceTiers: [
+        { id: 'priority', name: 'Fast', description: '2x speed' },
+        { id: 'ultrafast', name: 'Ultrafast', description: 'Fastest speed' },
+      ],
+      isDefault: false,
+    }
+    const noSpeedModel = {
+      id: 'gpt-daybreak',
+      displayName: 'Daybreak',
+      description: 'No speed tiers',
+      supportedReasoningEfforts: [{ reasoningEffort: 'low', description: 'Quick' }],
+      defaultReasoningEffort: 'low',
+      serviceTiers: [],
+      isDefault: false,
+    }
+    const { server, connection } = await connect()
+    server.on('model/list', () => ({
+      data: [fastOnlyModel, ultraModel, noSpeedModel],
+      nextCursor: null,
+    }))
+    server.on('thread/start', () =>
+      threadResponse('thread-per-model-speeds', {
+        model: fastOnlyModel.id,
+        serviceTier: 'default',
+      }),
+    )
+
+    const opened = await connection.newSession('/project')
+    expect(opened.config.find((o) => o.id === 'fast-mode')).toMatchObject({
+      type: 'boolean',
+      value: false,
+    })
+    expect(opened.modelSpeeds?.[fastOnlyModel.id]?.id).toBe('fast-mode')
+    expect(opened.modelSpeeds?.[ultraModel.id]).toMatchObject({
+      id: 'service-tier',
+      type: 'select',
+      value: 'default',
+    })
+    expect(opened.modelSpeeds?.[ultraModel.id]?.choices?.map((c) => c.value)).toEqual([
+      'default',
+      'priority',
+      'ultrafast',
+    ])
+    expect(opened.modelSpeeds?.[noSpeedModel.id]).toBeNull()
+    expect(opened.modelLevels?.[fastOnlyModel.id]?.choices?.map((c) => c.value)).toEqual([
+      'medium',
+      'persistent',
+    ])
+    expect(opened.modelLevels?.[ultraModel.id]?.choices?.map((c) => c.value)).toEqual(['low'])
+  })
+
   it('calibrates session context usage from the rollout for historical reasoning and unreported tool outputs (#3315)', async () => {
     const dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-codex-conn-ctx-'))
     const rolloutFile = path.join(dir, 'rollout-test.jsonl')
@@ -5997,6 +7036,83 @@ describe('inter-session notifications', () => {
       email: 'fresh@example.com',
     })
   })
+
+  it('waits for background token refresh and returns fresh paid models on hidden options read after plan upgrade', async () => {
+    const server = new FakeAppServer()
+    const freeModel: Model = {
+      ...FAKE_MODELS[0]!,
+      id: 'gpt-free-mini',
+      displayName: 'gpt-free-mini',
+    }
+    const paidModel: Model = {
+      ...FAKE_MODELS[0]!,
+      id: 'gpt-paid-pro',
+      displayName: 'gpt-paid-pro',
+    }
+    let jwtPlanType = 'free'
+    let releaseTokenRefresh: (() => void) | null = null
+    server.on('account/read', (params) => {
+      const refreshToken = Boolean((params as { refreshToken?: boolean } | undefined)?.refreshToken)
+      if (refreshToken) {
+        return new Promise((resolve) => {
+          releaseTokenRefresh = () => {
+            jwtPlanType = 'plus'
+            resolve({
+              account: { type: 'chatgpt', email: 'upgrade@example.com', planType: jwtPlanType },
+              requiresOpenaiAuth: true,
+            })
+          }
+        })
+      }
+      return {
+        account: { type: 'chatgpt', email: 'upgrade@example.com', planType: jwtPlanType },
+        requiresOpenaiAuth: true,
+      }
+    })
+    server.on('account/rateLimits/read', () => ({
+      rateLimits: {
+        limitId: 'codex',
+        limitName: null,
+        planType: 'plus',
+        primary: { usedPercent: 5, windowDurationMins: 300, resetsAt: 2_000_000_000 },
+        secondary: null,
+      },
+      rateLimitsByLimitId: null,
+    }))
+    server.on('model/list', () => ({
+      data: jwtPlanType === 'plus' ? [freeModel, paidModel] : [freeModel],
+      nextCursor: null,
+    }))
+    server.on('thread/start', () =>
+      threadResponse('hidden-options-thread', { model: 'gpt-paid-pro' }),
+    )
+
+    const h = hooks()
+    const connection = new CodexConnection(server.transport, h.value, {
+      spec: SPEC,
+      env: { HOME: '/home' },
+      platform: 'darwin',
+    })
+    await connection.initialize('1.2.3')
+    await connection.readAuthStatus()
+    expect(h.accounts.at(-1)?.label).toBe('ChatGPT Free')
+
+    // Limits detect the Free -> Plus upgrade and start a background OAuth token refresh.
+    await connection.readLimits()
+    expect(h.accounts.at(-1)?.label).toBe('ChatGPT Plus')
+    await until(() => releaseTokenRefresh !== null)
+
+    // Opening a hidden options session while token refresh is still in flight waits for the JWT
+    // refresh and fetches fresh models instead of caching the stale Free-tier list.
+    const optionsPromise = connection.newSession('/project', { hidden: 'options' })
+    releaseTokenRefresh!()
+    const opened = await optionsPromise
+    const modelOption = opened.config.find((option) => option.id === 'model')
+    expect(modelOption?.choices?.map((choice) => choice.value)).toEqual([
+      'gpt-free-mini',
+      'gpt-paid-pro',
+    ])
+  })
 })
 
 describe('rewindSession', () => {
@@ -6220,5 +7336,206 @@ describe('rewindSession', () => {
         occurrence: 1,
       }),
     ).rejects.toThrow('rollout storage corrupted')
+  })
+})
+
+describe('autonomous turns and dynamic MCP approvals', () => {
+  it('emits agentTurn lifecycle for autonomous /goal continuation turns and routes cancel/steer to them (#5472)', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register(opened.sessionId, t.target)
+    const agentTurns = () =>
+      t.effects.filter(
+        (effect): effect is Extract<MapperEffect, { kind: 'agentTurn' }> =>
+          effect.kind === 'agentTurn',
+      )
+
+    // Initial prompt turn B must NOT emit agentTurn.
+    const promptDone = connection.prompt(opened.sessionId, [{ type: 'text', text: 'start' }])
+    await until(() => server.sent('turn/start').length === 1)
+    server.notify('turn/started', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'inProgress'),
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-1', 'completed'),
+    })
+    // Turn C starts autonomously immediately after B completes (even before promptDone is awaited).
+    server.notify('turn/started', {
+      threadId: opened.sessionId,
+      turn: turn('turn-c', 'inProgress'),
+    })
+    await promptDone
+
+    expect(agentTurns()).toEqual([{ kind: 'agentTurn', phase: 'started' }])
+
+    // Steering and cancellation while autonomous turn C is active target turn-c.
+    await expect(
+      connection.steer(opened.sessionId, [{ type: 'text', text: 'adjust' }]),
+    ).resolves.toBe('injected')
+    expect(server.sent('turn/steer')).toEqual([
+      expect.objectContaining({ threadId: opened.sessionId, expectedTurnId: 'turn-c' }),
+    ])
+
+    await connection.cancel(opened.sessionId)
+    expect(server.sent('turn/interrupt')).toEqual([
+      { threadId: opened.sessionId, turnId: 'turn-c' },
+    ])
+
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-c', 'interrupted'),
+    })
+    await until(() => agentTurns().length === 2)
+    expect(agentTurns()).toEqual([
+      { kind: 'agentTurn', phase: 'started' },
+      {
+        kind: 'agentTurn',
+        phase: 'ended',
+        result: { stopReason: 'cancelled', tokens: null, models: [], turnId: 'turn-c' },
+      },
+    ])
+
+    // A subsequent autonomous turn D after host is idle emits started -> ended once on completion.
+    server.notify('turn/started', {
+      threadId: opened.sessionId,
+      turn: turn('turn-d', 'inProgress'),
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: turn('turn-d', 'completed'),
+    })
+    await until(() => agentTurns().length === 4)
+    expect(agentTurns().slice(2)).toEqual([
+      { kind: 'agentTurn', phase: 'started' },
+      {
+        kind: 'agentTurn',
+        phase: 'ended',
+        result: { stopReason: 'end_turn', tokens: null, models: [], turnId: 'turn-d' },
+      },
+    ])
+
+    // Failed autonomous turn emits failed.
+    server.notify('turn/started', {
+      threadId: opened.sessionId,
+      turn: turn('turn-e', 'inProgress'),
+    })
+    server.notify('turn/completed', {
+      threadId: opened.sessionId,
+      turn: {
+        ...turn('turn-e', 'failed'),
+        error: { message: 'boom', codexErrorInfo: null, additionalDetails: null },
+      },
+    })
+    await until(() => agentTurns().length === 6)
+    expect(agentTurns().at(-1)).toMatchObject({ kind: 'agentTurn', phase: 'failed' })
+
+    // Connection close fails an active autonomous turn cleanly.
+    server.notify('turn/started', {
+      threadId: opened.sessionId,
+      turn: turn('turn-f', 'inProgress'),
+    })
+    await until(() => agentTurns().length === 7)
+    connection.close()
+    await connection.closed
+    await until(() => agentTurns().length === 8)
+    expect(agentTurns().at(-1)).toMatchObject({ kind: 'agentTurn', phase: 'failed' })
+  })
+
+  it('does not emit agentTurn for subagent threads or hidden threads (#5472)', async () => {
+    const { server, connection } = await connect()
+    const opened = await connection.newSession('/project')
+    const t = threadTarget()
+    connection.register(opened.sessionId, t.target)
+
+    server.notify('thread/started', {
+      thread: {
+        ...threadResponse('child-1').thread,
+        parentThreadId: opened.sessionId,
+        source: { subAgent: { thread_spawn: { parent_thread_id: opened.sessionId, depth: 1 } } },
+      },
+    })
+    server.notify('turn/started', { threadId: 'child-1', turn: turn('child-turn-1', 'inProgress') })
+    server.notify('turn/completed', {
+      threadId: 'child-1',
+      turn: turn('child-turn-1', 'completed'),
+    })
+
+    expect(t.effects.filter((effect) => effect.kind === 'agentTurn')).toEqual([])
+  })
+
+  it('omits allow_always for dynamically thread-injected MCP servers while keeping it for configured servers (#5551)', async () => {
+    const { server, connection } = await connect()
+    server.on('config/read', () => ({
+      config: { mcp_servers: { linear: { url: 'https://mcp.linear.app' } } },
+      layers: [
+        {
+          name: { type: 'user', file: '/home/.codex/config.toml' },
+          config: { mcp_servers: { linear: { url: 'https://mcp.linear.app' } } },
+        },
+      ],
+    }))
+    const opened = await connection.newSession('/project', {
+      mcpServers: [
+        {
+          type: 'http',
+          name: 'kettu',
+          url: 'http://127.0.0.1:4321/mcp',
+          headers: [],
+        },
+        {
+          type: 'http',
+          name: 'linear',
+          url: 'http://127.0.0.1:4321/linear',
+          headers: [],
+        },
+      ],
+    })
+    const t = threadTarget(() => ({ optionId: 'allow_session' }))
+    connection.register(opened.sessionId, t.target)
+
+    const approvalFor = (serverName: string) => ({
+      threadId: opened.sessionId,
+      turnId: 'turn-1',
+      serverName,
+      mode: 'form',
+      message: `Allow ${serverName}?`,
+      requestedSchema: { type: 'object', properties: {} },
+      _meta: {
+        codex_approval_kind: 'mcp_tool_call',
+        persist: ['session', 'always'],
+        tool_name: 'terminal_run',
+      },
+    })
+
+    // Dynamically injected `kettu` must NOT offer `allow_always`.
+    await server.request('mcpServer/elicitation/request', approvalFor('kettu')).answer
+    expect(t.requests[0]!.request.options.map((o) => o.id)).toEqual([
+      'allow_once',
+      'allow_session',
+      'decline',
+      'dismiss',
+    ])
+
+    // Dynamically renamed colliding server `linear-kettu` must NOT offer `allow_always`.
+    await server.request('mcpServer/elicitation/request', approvalFor('linear-kettu')).answer
+    expect(t.requests[1]!.request.options.map((o) => o.id)).toEqual([
+      'allow_once',
+      'allow_session',
+      'decline',
+      'dismiss',
+    ])
+
+    // Server configured in `config.toml` (`linear`) retains `allow_always`.
+    await server.request('mcpServer/elicitation/request', approvalFor('linear')).answer
+    expect(t.requests[2]!.request.options.map((o) => o.id)).toEqual([
+      'allow_once',
+      'allow_session',
+      'allow_always',
+      'decline',
+      'dismiss',
+    ])
   })
 })

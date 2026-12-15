@@ -158,6 +158,8 @@ export interface PortDevice {
   guest?: DeviceGuest
   /** The device natively consumes structured diff hunks (`STRUCTURED_DIFF_FEATURE`). */
   structuredDiff?: true
+  /** The device opts into explicit `devices.watchList` / `devices.unwatchList` polling (`DEVICE_LIST_WATCH_FEATURE`). */
+  deviceListWatch?: true
 }
 
 export async function deviceId(publicKey: Uint8Array): Promise<string> {
@@ -198,8 +200,17 @@ export function normalizeDeviceName(value: unknown): string | null {
 /** The device a port names, or null when the value does not name one. */
 export function parsePortDevice(value: unknown): PortDevice | null {
   if (typeof value !== 'object' || value === null) return null
-  const { id, name, browser, imageRefs, toolDigests, toolOutputAppend, structuredDiff, guest } =
-    value as Record<string, unknown>
+  const {
+    id,
+    name,
+    browser,
+    imageRefs,
+    toolDigests,
+    toolOutputAppend,
+    structuredDiff,
+    deviceListWatch,
+    guest,
+  } = value as Record<string, unknown>
   if (typeof id !== 'string' || !DEVICE_ID.test(id) || !isDeviceName(name)) return null
   // Huli: a guest that does not read is no port at all, never the owner's.
   const guestOf = guest === undefined ? null : parseDeviceGuest(guest)
@@ -213,6 +224,7 @@ export function parsePortDevice(value: unknown): PortDevice | null {
     ...(toolOutputAppend === true ? { toolOutputAppend } : {}),
     ...(guestOf ? { guest: guestOf } : {}),
     ...(structuredDiff === true ? { structuredDiff } : {}),
+    ...(deviceListWatch === true ? { deviceListWatch } : {}),
   }
 }
 

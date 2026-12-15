@@ -2,11 +2,14 @@
 // turn's reply says and changed.
 
 import path from 'node:path'
+import { diffHunkStats } from '@shared/diff-hunks'
 import type { AttentionQuestion } from '@shared/host-control'
+import type { NotificationSoundScenario } from '@shared/notification-sounds'
 import {
   previewsCommand,
   type PendingPermission,
   type PendingQuestion,
+  type SessionView,
   type ThreadEntry,
   type ThreadState,
   type ToolEntry,
@@ -84,6 +87,34 @@ export function allowOnceOption(
   return options.find((option) => option.kind === 'allow_once')?.id ?? null
 }
 
+/** Computes added/removed line counts from a tool's diff content for mobile approval cards. */
+export function permissionDiffCounts(tool: ToolEntry | undefined): {
+  diffAdded?: number
+  diffRemoved?: number
+} {
+  if (!tool) return {}
+  let added = 0
+  let removed = 0
+  let hasDiff = false
+  for (const item of tool.content) {
+    if (item.type === 'diff') {
+      // 结构化 Diff（含多 Hunk 外层空串形态）走 O(H) 精确统计，避免误算出 0 行。
+      const structured = diffHunkStats(item)
+      if (structured) {
+        added += structured.additions
+        removed += structured.deletions
+      } else {
+        const oldLines = item.oldText === null ? 0 : item.oldText.split('\n').length
+        const newLines = item.newText.split('\n').length
+        if (newLines >= oldLines) added += newLines - oldLines
+        else removed += oldLines - newLines
+      }
+      hasDiff = true
+    }
+  }
+  return hasDiff ? { diffAdded: added, diffRemoved: removed } : {}
+}
+
 /** Extracts an integer exit code from a failure message when present (e.g. "exit code 1"). */
 export function extractExitCode(message: string | undefined): number | undefined {
   if (!message) return undefined
@@ -152,4 +183,36 @@ export function changedPaths(thread: ThreadState): string[] {
     for (const item of entry.content) if (item.type === 'diff') paths.add(item.path)
   }
   return [...paths]
+}
+
+/** Resolves the notification sound scenario override for a finished turn, if any. */
+export function turnEndedSoundScenario(
+  origin: SessionView['origin'],
+  startedBy?: string,
+): NotificationSoundScenario | undefined {
+  if (origin === 'bot_main') return 'bot'
+  if (
+    origin === 'bot_work' ||
+    origin === 'subagent' ||
+    origin === 'task' ||
+    startedBy !== undefined
+  ) {
+    return 'subtask'
+  }
+  return undefined
+}
+
+/**
+ * Whether a session attention event should be suppressed before emitting `host:attention`.
+ * Bot work sessions (`bot_work`) stay silent on `turn-ended` and `error` by default because
+ * approvals and final summaries surface in the Bot's main conversation; users can opt in via
+ * `notifications.botWork`.
+ */
+export function shouldSuppressBotWorkAttention(
+  // Huli: Kite's notes, resumed limits and stalls are kinds too; they follow the permission rule.
+  kind: 'permission' | 'turn-ended' | 'error' | 'note' | 'limit-resumed' | 'stalled',
+  isBotWork: boolean,
+  notifyBotWork: boolean,
+): boolean {
+  return isBotWork && (kind === 'turn-ended' || kind === 'error') && !notifyBotWork
 }

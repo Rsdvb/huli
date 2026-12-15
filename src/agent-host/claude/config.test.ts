@@ -1,4 +1,6 @@
 import { describe, expect, it } from 'vitest'
+import type { ConfigOption } from '@shared/thread'
+import { resolveModelChoiceValue, withFreshModels } from '../agent-options'
 import {
   allowsBypassPermissions,
   buildConfig,
@@ -9,6 +11,9 @@ import {
   isKnownUnsupportedClaudeModel,
   rememberAliases,
   restoreAliases,
+  modelInfo,
+  resolveListedModel,
+  settingsModel,
   type SessionChoices,
 } from './config'
 import type { ModelInfo } from './sdk'
@@ -90,6 +95,116 @@ describe('the model choices of a Claude Code session', () => {
       name: 'group/pro',
       modelId: 'group/pro',
     })
+  })
+
+  it('normalizes bare alias fable to listed full model id claude-fable-5-2 instead of emitting lowercase fable', () => {
+    const fullIdModels: ModelInfo[] = [
+      {
+        value: 'default',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Default (recommended)',
+        description: 'Haiku 5.5',
+      },
+      {
+        value: 'haiku',
+        resolvedModel: 'claude-haiku-5-5',
+        displayName: 'Haiku 5.5',
+        description: 'Fastest',
+      },
+      {
+        value: 'claude-fable-5-2',
+        displayName: 'Fable 5.2',
+        description: 'For your toughest challenges',
+      },
+      {
+        value: 'claude-fable-5-1',
+        displayName: 'Fable 5.1',
+        description: 'Previous Fable',
+      },
+    ]
+
+    expect(resolveListedModel(fullIdModels, 'fable')?.value).toBe('claude-fable-5-2')
+    expect(resolveListedModel(fullIdModels, 'Fable')?.value).toBe('claude-fable-5-2')
+    expect(settingsModel(fullIdModels, 'fable')).toBe('claude-fable-5-2')
+    expect(modelInfo(fullIdModels, 'fable')?.displayName).toBe('Fable 5.2')
+
+    const config = buildConfig(fullIdModels, choices('fable'), ['default'])
+    const model = config.find((o) => o.id === 'model')
+    const fableChoice = model?.choices?.find((c) => c.value === 'fable')
+    expect(fableChoice).toEqual({
+      value: 'fable',
+      name: 'Fable 5.2',
+      modelId: 'claude-fable-5-2',
+      shownAs: 'claude-fable-5-2',
+    })
+    // Visible rows never show raw lowercase 'fable'.
+    expect(model?.choices?.filter((c) => !c.shownAs).map((c) => c.name)).not.toContain('fable')
+    // Effort defaults follow Fable 5.2 ('medium'), not generic fallback ('high').
+    expect(config.find((o) => o.id === 'effort')?.value).toBe('medium')
+  })
+
+  it('matches versioned full id to alias without resolvedModel and avoids collapsing older versions', () => {
+    const aliasWithoutResolved: ModelInfo[] = [
+      { value: 'default', displayName: 'Default (recommended)', description: '' },
+      { value: 'fable', displayName: 'Fable 5.2', description: 'Strongest' },
+    ]
+    expect(resolveListedModel(aliasWithoutResolved, 'claude-fable-5-2')?.value).toBe('fable')
+    expect(settingsModel(aliasWithoutResolved, 'claude-fable-5-2')).toBe('fable')
+    expect(resolveListedModel(aliasWithoutResolved, 'claude-fable-5-1')).toBeUndefined()
+  })
+
+  it('resolves aliases and full ids bidirectionally in resolveModelChoiceValue and withFreshModels', () => {
+    const fullIdOption: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'haiku',
+      choices: [
+        { value: 'haiku', name: 'Haiku 5.5', modelId: 'claude-haiku-5-5' },
+        { value: 'claude-fable-5-2', name: 'Fable 5.2', modelId: 'claude-fable-5-2' },
+        { value: 'claude-fable-5-1', name: 'Fable 5.1', modelId: 'claude-fable-5-1' },
+      ],
+    }
+    const aliasOption: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'fable',
+      choices: [
+        { value: 'haiku', name: 'Haiku 5.5', modelId: 'claude-haiku-5-5' },
+        { value: 'fable', name: 'Fable 5.2', modelId: 'claude-fable-5-2' },
+      ],
+    }
+
+    expect(resolveModelChoiceValue(fullIdOption, 'fable')).toBe('claude-fable-5-2')
+    expect(resolveModelChoiceValue(aliasOption, 'claude-fable-5-2')).toBe('fable')
+    expect(resolveModelChoiceValue(aliasOption, 'claude-fable-5-2-20261001')).toBe('fable')
+
+    // Multi-provider slash routes with duplicate canonical ids stay ambiguous (null).
+    const multiProvider: ConfigOption = {
+      id: 'model',
+      name: 'Model',
+      category: 'model',
+      type: 'select',
+      value: 'anthropic/claude-fable-5-2',
+      choices: [
+        { value: 'anthropic/claude-fable-5-2', name: 'Anthropic Fable 5.2' },
+        { value: 'openrouter/claude-fable-5-2', name: 'OpenRouter Fable 5.2' },
+      ],
+    }
+    expect(resolveModelChoiceValue(multiProvider, 'claude-fable-5-2')).toBeNull()
+    expect(resolveModelChoiceValue(multiProvider, 'fable')).toBeNull()
+
+    // Refreshing choices from alias -> full id remaps active value without leaving duplicate rows.
+    const refreshed = withFreshModels([aliasOption], [fullIdOption])
+    expect(refreshed?.config[0]?.value).toBe('claude-fable-5-2')
+    expect(refreshed?.config[0]?.choices?.map((c) => c.value)).toEqual([
+      'haiku',
+      'claude-fable-5-2',
+      'claude-fable-5-1',
+    ])
   })
 })
 
@@ -416,5 +531,23 @@ describe('Claude model effort levels and fallbacks', () => {
         modelId: 'claude-haiku-4-5',
       }),
     ).toBeUndefined()
+  })
+
+  it('exposes custom effort levels for third-party provider models in buildConfig', () => {
+    const custom = buildConfig(
+      [],
+      { ...choices('deepseek-reasoner'), effort: 'high' },
+      ['default'],
+      null,
+      {},
+      ['low', 'medium', 'high', 'max'],
+    ).find((o) => o.id === 'effort')
+    expect(custom?.value).toBe('high')
+    expect(custom?.choices?.map((c) => c.value)).toEqual(['low', 'medium', 'high', 'max'])
+
+    const disabled = buildConfig([], choices('deepseek-chat'), ['default'], null, {}, []).find(
+      (o) => o.id === 'effort',
+    )
+    expect(disabled).toBeUndefined()
   })
 })

@@ -10,10 +10,6 @@ import { useSettingsStore } from '@renderer/stores/settings'
 import { loadHosts, useHostsStore } from '@renderer/stores/hosts'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { useViewStore } from '@renderer/stores/view'
-import {
-  CheckAllUpdatesButton,
-  FleetUpdateCard,
-} from '@renderer/features/updates/fleet-update-card'
 import { GroupNote } from './rows'
 import { hostLine, mainRelayOrigin, platformName, webHostLine } from './host-text'
 import {
@@ -156,23 +152,12 @@ export function useComputerRows(): ComputerRows {
     void loadHosts()
   }, [active])
   const hosts = status?.hosts
-  const hasRemoteHosts = (hosts?.length ?? 0) > 0
   const hasSshHosts = (hosts ?? []).some((host) => Boolean(host.ssh))
   const list = group('computers', t('remote.groups.computers'), {
     count: hosts && hosts.length > 0 ? hosts.length : undefined,
     description: t('remote.groups.computersNote'),
-    actions: (
-      <>
-        {hasRemoteHosts && <CheckAllUpdatesButton />}
-        <AddHostButton />
-      </>
-    ),
-    note: (
-      <>
-        <HostsNote />
-        <FleetUpdateCard />
-      </>
-    ),
+    actions: <AddHostButton />,
+    note: <HostsNote />,
   })
   const rows: RowDef[] = [
     {

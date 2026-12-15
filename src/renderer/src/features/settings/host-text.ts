@@ -5,6 +5,8 @@ import { addressText, isLocalHost } from '@shared/remote/address'
 import { addressKind } from '@shared/remote/link-log'
 import {
   hostDisplayName,
+  hostOriginalName,
+  nextRemoteHostName,
   normalizeHostDisplayName,
   type ClientRelayNodes,
   type HostChangeFailure,
@@ -21,6 +23,13 @@ import { isRelayPage, isWeb } from '@renderer/lib/platform'
 import { useSettingsStore } from '@renderer/stores/settings'
 import type { WebHost } from '@renderer/stores/web-host'
 import { relayHostName } from './relay-text'
+import {
+  buildHostRelayChain,
+  classifyHostActiveRoute,
+  hostHasMultiRelay,
+  relayHostLabel,
+  type HostRelayChainItem,
+} from './relay-ui-model'
 
 export { platformName }
 
@@ -74,38 +83,69 @@ export function configuredRelay(
   return { kind: 'none' }
 }
 
+/** Localized short label for a host relay chain item (Official / Community / Self-hosted alias). */
+export function hostChainItemLabel(t: TFunction<'settings'>, item: HostRelayChainItem): string {
+  if (item.kind === 'official') return t('hosts.via.officialRelay')
+  if (item.kind === 'community') return t('hosts.via.communityRelay')
+  const name = item.name?.trim()
+  const host = item.origin ? relayHostLabel(item.origin) : item.slot
+  return name ? name : host
+}
+
 /**
- * How a host is reached: over SSH at the address the user typed, through the relay with its
- * region, or direct, with the address that answered while it is online. When offline, reflects
- * the host's configured relays instead of assuming direct only.
+ * How a host is reached: over SSH at the address the user typed, through Official Relay (Pro),
+ * Community Sponsored Pool, Self-hosted relay, P2P, or direct. When offline, reflects the host's
+ * configured relays instead of assuming direct only.
  */
 export function routeText(
   t: TFunction<'settings'>,
-  host: Pick<HostStatus, 'connection' | 'ssh' | 'relay'>,
+  host: Pick<HostStatus, 'connection' | 'ssh' | 'relay' | 'relayRoute'>,
   mainRelayUrl?: string | null,
+  relayNodes?: ClientRelayNodes | null,
 ): string {
   if (host.ssh) return t('hosts.via.sshAt', { target: host.ssh.target })
   const { connection } = host
   if (connection.state !== 'online') {
-    const configured = configuredRelay(host, mainRelayUrl)
-    if (configured.kind === 'both') return t('hosts.via.bothRelaysAt', { host: configured.host })
-    if (configured.kind === 'own') return t('hosts.via.ownRelayAt', { host: configured.host })
-    if (configured.kind === 'kettu') return t('hosts.via.relay')
-    return t('hosts.via.noRelay')
+    const chain = buildHostRelayChain(host, relayNodes, mainRelayUrl)
+    if (chain.length === 0) return t('hosts.via.noRelay')
+    if (chain.length === 1) {
+      const only = chain[0]!
+      if (only.kind === 'official') return t('hosts.via.officialRelay')
+      if (only.kind === 'community') return t('hosts.via.communityRelay')
+      return t('hosts.via.ownRelayAt', { host: hostChainItemLabel(t, only) })
+    }
+    return t('hosts.via.multiRelayCount', { count: chain.length })
   }
+  if ('peer' in connection) return t('hosts.via.p2p')
   if (!('relay' in connection)) return directAt(t, connection.address)
-  if (connection.own) return t('hosts.via.ownRelayAt', { host: relayHostName(connection.relay) })
-  const region = localizedRegionName(connection.region, connection.regionNames, currentLocale())
-  return region ? t('hosts.via.relayAt', { region }) : t('hosts.via.relay')
+
+  const classified = classifyHostActiveRoute(host, relayNodes, mainRelayUrl)
+  if (classified.kind === 'own') {
+    const label = classified.ownName?.trim() || relayHostName(connection.relay)
+    return t('hosts.via.ownRelayAt', { host: label })
+  }
+  const locale = currentLocale()
+  const region =
+    localizedRegionName(connection.region, connection.regionNames, locale) ??
+    (classified.cloudNode
+      ? classified.cloudNode.id === 'main'
+        ? t('remote.relay.regionMain')
+        : localizedRegionName(classified.cloudNode.name, classified.cloudNode.names, locale)
+      : null)
+  if (classified.kind === 'official') {
+    return region ? t('hosts.via.officialAt', { region }) : t('hosts.via.officialRelay')
+  }
+  return region ? t('hosts.via.communityAt', { region }) : t('hosts.via.communityRelay')
 }
 
 /** Which way a host online is reached: 内网, Tailscale, 直连, 中转, 自建中转 or SSH. */
-export type RouteWay = 'lan' | 'tailscale' | 'direct' | 'relay' | 'own' | 'ssh'
+export type RouteWay = 'lan' | 'tailscale' | 'direct' | 'p2p' | 'relay' | 'own' | 'ssh'
 
 export function routeWay(host: Pick<HostStatus, 'ssh' | 'connection'>): RouteWay {
   if (host.ssh) return 'ssh'
   const { connection } = host
   if (connection.state !== 'online') return 'direct'
+  if ('peer' in connection) return 'p2p'
   if ('relay' in connection) return connection.own ? 'own' : 'relay'
   return addressKind(connection.address.host)
 }
@@ -113,9 +153,20 @@ export function routeWay(host: Pick<HostStatus, 'ssh' | 'connection'>): RouteWay
 /** The route alone, as the sidebar and the composer's host name it beside a host online. */
 export function routeName(
   t: TFunction<'settings'>,
-  host: Pick<HostStatus, 'ssh' | 'connection'>,
+  host: Pick<HostStatus, 'ssh' | 'connection' | 'relay' | 'relayRoute'>,
+  relayNodes?: ClientRelayNodes | null,
 ): string {
-  return t(`hosts.via.short.${routeWay(host)}`)
+  const way = routeWay(host)
+  if (way === 'p2p') return t('hosts.via.p2p')
+  // A relay of the signed list's community pool is named as such; Kite Cloud's stays 中转.
+  if (
+    way === 'relay' &&
+    relayNodes &&
+    classifyHostActiveRoute(host, relayNodes, mainRelayOrigin(relayNodes)).kind === 'community'
+  ) {
+    return t('hosts.via.communityRelay')
+  }
+  return t(`hosts.via.short.${way}`)
 }
 
 /** The route in a sentence, for a tooltip: which way, where to, and what it means. */
@@ -125,35 +176,42 @@ export function routeTip(
 ): string {
   const { connection } = host
   const way = routeWay(host)
+  if (way === 'p2p') return t('hosts.via.p2p')
   const where =
     host.ssh?.target ??
     (connection.state === 'online'
       ? 'address' in connection
         ? addressText(connection.address)
-        : (localizedRegionName(connection.region, connection.regionNames, currentLocale()) ??
-          relayHostName(connection.relay))
+        : 'relay' in connection
+          ? (localizedRegionName(connection.region, connection.regionNames, currentLocale()) ??
+            relayHostName(connection.relay))
+          : ''
       : '')
   return t(`hosts.via.tip.${way}`, { where })
 }
 
 export interface HostRouteBadgeInfo {
   label: string
-  tone: 'success' | 'primary'
+  tone: 'success' | 'primary' | 'neutral'
   rtt: number | null
+  isFailover?: boolean
 }
 
 /**
  * Compact route badge for an online host in Settings › Computers and its detail page.
- * Official relays display localized region names only and never expose raw hostnames or IPs.
+ * Cloud relays display localized region names and tier labels without exposing raw domains/IPs.
  */
 export function hostRouteBadge(
   t: TFunction<'settings'>,
-  host: Pick<HostStatus, 'ssh' | 'connection'>,
+  host: Pick<HostStatus, 'ssh' | 'connection' | 'relay' | 'relayRoute'>,
   relayNodes?: ClientRelayNodes | null,
 ): HostRouteBadgeInfo | null {
   const { connection } = host
   if (connection.state !== 'online') return null
   if (host.ssh) return { label: t('hosts.via.ssh'), tone: 'success', rtt: null }
+  if ('peer' in connection) {
+    return { label: t('hosts.via.p2p'), tone: 'success', rtt: null }
+  }
   if (!('relay' in connection)) {
     return {
       label:
@@ -166,42 +224,78 @@ export function hostRouteBadge(
       rtt: null,
     }
   }
-  if (connection.own) {
-    const matchedOwn = relayNodes?.own.find((entry) => entry.origin === connection.relay)
+  const classified = classifyHostActiveRoute(host, relayNodes, mainRelayOrigin(relayNodes))
+  if (classified.kind === 'own') {
+    const label = classified.ownName?.trim()
+      ? t('hosts.via.ownRelayShort', { name: classified.ownName.trim() })
+      : t('hosts.via.ownRelay')
     return {
-      label: t('hosts.via.ownRelay'),
+      label,
       tone: 'primary',
-      rtt: matchedOwn?.rtt ?? null,
+      rtt: classified.rtt,
+      isFailover: classified.isFailover,
     }
   }
-  const matchedOfficial = relayNodes?.official.find((entry) => entry.url === connection.relay)
   const locale = currentLocale()
   const region =
     localizedRegionName(connection.region, connection.regionNames, locale) ??
-    (matchedOfficial
-      ? matchedOfficial.id === 'main'
+    (classified.cloudNode
+      ? classified.cloudNode.id === 'main'
         ? t('remote.relay.regionMain')
-        : localizedRegionName(matchedOfficial.name, matchedOfficial.names, locale)
+        : localizedRegionName(classified.cloudNode.name, classified.cloudNode.names, locale)
       : null)
+  if (classified.kind === 'official') {
+    return {
+      label: region ? t('hosts.via.officialShort', { region }) : t('hosts.via.officialRelay'),
+      tone: 'success',
+      rtt: classified.rtt,
+      isFailover: classified.isFailover,
+    }
+  }
   return {
-    label: region ? t('hosts.via.officialShort', { region }) : t('hosts.via.officialRelay'),
+    label: region ? t('hosts.via.communityShort', { region }) : t('hosts.via.communityRelay'),
     tone: 'success',
-    rtt: matchedOfficial?.rtt ?? null,
+    rtt: classified.rtt,
+    isFailover: classified.isFailover,
   }
 }
 
-/** Whether a non-SSH host has both official Kettu relay and self-hosted own relay configured. */
+/** Whether a non-SSH host has two or more relay choices configured. */
 export function hostHasDualRelay(
   host: Pick<HostStatus, 'ssh' | 'relay' | 'connection'>,
   mainRelayUrl?: string | null,
+  relayNodes?: ClientRelayNodes | null,
 ): boolean {
-  if (host.ssh) return false
-  return configuredRelay(host, mainRelayUrl).kind === 'both'
+  return hostHasMultiRelay(host, relayNodes, mainRelayUrl)
 }
 
 /** Localized label for a per-host relay route preference. */
-export function hostRelayRouteLabel(t: TFunction<'settings'>, route: HostRelayRoute): string {
-  return t(`hosts.page.relayPreference.${route}`)
+export function hostRelayRouteLabel(
+  t: TFunction<'settings'>,
+  route: HostRelayRoute,
+  host?: Pick<HostStatus, 'ssh' | 'relay' | 'connection'>,
+  relayNodes?: ClientRelayNodes | null,
+): string {
+  if (route === 'follow') return t('hosts.page.relayPreference.follow')
+  if (route === 'auto') return t('hosts.page.relayPreference.auto')
+  if (route === 'prefer:official' || route === 'official') {
+    return t('hosts.page.relayPreference.preferTarget', {
+      target: t('hosts.via.officialRelay'),
+    })
+  }
+  if (route === 'prefer:community') {
+    return t('hosts.page.relayPreference.preferTarget', {
+      target: t('hosts.via.communityRelay'),
+    })
+  }
+  if (route.startsWith('prefer:own:')) {
+    const origin = route.slice('prefer:own:'.length)
+    const chain = host ? buildHostRelayChain(host, relayNodes, mainRelayOrigin(relayNodes)) : []
+    const matched = chain.find((item) => item.origin === origin)
+    const label = matched?.name?.trim() || relayHostLabel(origin)
+    return t('hosts.page.relayPreference.preferTarget', { target: label })
+  }
+  return t('hosts.page.relayPreference.own')
 }
 
 const SEP = ' \u00b7 '
@@ -258,31 +352,71 @@ export function hostOriginalNameText(
   return trimmed ? t('hosts.hostname', { hostname: trimmed }) : null
 }
 
-/** The line under a host's name in Settings > Computers: route, version, and original hostname (if aliased). */
+/**
+ * Renames a paired computer across all platforms by updating its canonical `remote.name` via
+ * `settings.update` (so the host broadcasts `host.renamed` to every paired desktop and mobile
+ * device), then clears any legacy local `displayName` override.
+ */
+export async function renameRemoteHost(
+  t: TFunction<'settings'>,
+  host: Pick<HostStatus, 'id' | 'name' | 'displayName' | 'systemName' | 'connection'>,
+  draft: string,
+): Promise<string | null> {
+  const next = nextRemoteHostName(host, draft)
+  if (!next.changed) return null
+  if (host.connection.state !== 'online') {
+    return t('hosts.failed.not_connected', { name: hostDisplayName(host) })
+  }
+  try {
+    await window.kettu.hosts.request(host.id, 'settings.update', {
+      patch: { remote: { name: next.value } },
+    })
+    if (host.displayName !== undefined) {
+      await window.kettu.hosts.setDisplayName(host.id, null)
+    }
+    return null
+  } catch (error) {
+    return errorMessage(error)
+  }
+}
+
+/** The line under a host's name in Settings > Computers: route, version, and original hostname (if renamed). */
 export function hostRowLine(
   t: TFunction<'settings'>,
-  host: Pick<HostStatus, 'name' | 'displayName' | 'version' | 'connection' | 'ssh' | 'relay'>,
+  host: Pick<
+    HostStatus,
+    | 'name'
+    | 'displayName'
+    | 'systemName'
+    | 'version'
+    | 'connection'
+    | 'ssh'
+    | 'relay'
+    | 'relayRoute'
+  >,
   selfVersion?: string | null,
   mainRelayUrl?: string | null,
+  relayNodes?: ClientRelayNodes | null,
 ): string {
-  const original = host.displayName && host.displayName !== host.name ? host.name : null
+  const original = hostOriginalName(host)
   const version = hostVersionText(t, host.version, selfVersion, host.connection.state === 'stopped')
-  return [routeText(t, host, mainRelayUrl), version, hostOriginalNameText(t, original)]
+  return [routeText(t, host, mainRelayUrl, relayNodes), version, hostOriginalNameText(t, original)]
     .filter((part): part is string => !!part)
     .join(SEP)
 }
 
-/** The line under a host's name for search indexing: system, version, route, and original hostname (if aliased). */
+/** The line under a host's name for search indexing: system, version, route, and original hostname (if renamed). */
 export function hostLine(
   t: TFunction<'settings'>,
   host: HostStatus,
   mainRelayUrl?: string | null,
+  relayNodes?: ClientRelayNodes | null,
 ): string {
-  const original = host.displayName && host.displayName !== host.name ? host.name : null
+  const original = hostOriginalName(host)
   return [
     platformName(host.platform),
     hostVersionText(t, host.version),
-    routeText(t, host, mainRelayUrl),
+    routeText(t, host, mainRelayUrl, relayNodes),
     hostOriginalNameText(t, original),
   ]
     .filter((part): part is string => !!part)

@@ -73,14 +73,14 @@ describe('an agent theme’s palette', () => {
     expect(parsed.ok).toBe(true)
     if (!parsed.ok) return
     expect(parsed.ignored).toEqual([])
-    expect(parsed.theme.light.colors['bg-app']).toBe('#fdf6e3')
-    expect(parsed.theme.dark.colors['bg-app']).toBe('#1a1b26')
+    expect(parsed.theme.light?.colors['bg-app']).toBe('#fdf6e3')
+    expect(parsed.theme.dark?.colors['bg-app']).toBe('#1a1b26')
   })
 
   it('leaves a mode it was not given to the built-in theme', () => {
     const theme = agentTheme('Dark only', { dark: DARK[0]![1] })
-    expect(theme.light.colors).toEqual({})
-    expect(Object.keys(theme.dark.colors).length).toBeGreaterThan(40)
+    expect(theme.light?.colors).toEqual({})
+    expect(Object.keys(theme.dark?.colors ?? {}).length).toBeGreaterThan(40)
   })
 
   it('writes colors only: every value is a color the theme check takes', () => {

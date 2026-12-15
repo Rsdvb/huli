@@ -49,6 +49,10 @@ const MarketplacePage = lazy(() => import('@renderer/features/marketplace/market
 const TaskPage = lazy(() => import('@renderer/features/tasks/task-page'))
 const IssuesPage = lazy(() => import('@renderer/features/issues/issues-page'))
 const WorkflowEditorPage = lazy(() => import('@renderer/features/workflows/workflow-editor'))
+const RemoteDesktopHub = lazy(() => import('@renderer/features/remote-desktop/remote-desktop-hub'))
+const RemoteDesktopViewer = lazy(
+  () => import('@renderer/features/remote-desktop/remote-desktop-viewer'),
+)
 
 function mainResetKey(main: MainView): string {
   switch (main.kind) {
@@ -74,6 +78,10 @@ function mainResetKey(main: MainView): string {
       return `workflow:${main.hostId ?? ''}:${main.workflowId ?? 'new'}`
     case 'issues':
       return `issues:${main.projectPath}`
+    case 'remote-desktop-hub':
+      return 'remote-desktop-hub'
+    case 'remote-desktop':
+      return `remote-desktop:${main.hostId ?? 'self'}`
     default:
       return main.kind
   }
@@ -390,6 +398,28 @@ function MainAreaContent() {
       </Suspense>
     )
   }
+  if (main.kind === 'remote-desktop-hub') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <RemoteDesktopHub />
+        </Suspense>
+      </PageSheet>
+    )
+  }
+  if (main.kind === 'remote-desktop') {
+    return (
+      <PageSheet>
+        <Suspense fallback={null}>
+          <RemoteDesktopViewer
+            key={main.hostId ?? 'self'}
+            hostId={main.hostId}
+            hostName={main.hostName}
+          />
+        </Suspense>
+      </PageSheet>
+    )
+  }
   if (main.kind === 'task') {
     const page = (
       <Suspense fallback={<PageSheet>{null}</PageSheet>}>
@@ -446,5 +476,9 @@ function MainAreaContent() {
 
 /** A page alone on the main area's sheet; SidePanelArea lays out the sheets beside its pane. */
 function PageSheet({ children }: { children: ReactNode }) {
-  return <div className={cn('h-full', SHEET)}>{children}</div>
+  return (
+    <div data-kettu-region="sheet" className={cn('h-full', SHEET)}>
+      {children}
+    </div>
+  )
 }

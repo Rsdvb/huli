@@ -117,12 +117,17 @@ function attributes(label: string, popover: PopoverAria | null): Extension {
 // 用户拖拽后通过 --box-height 固定高度；未拖拽时随内容自动撑高。
 const theme = EditorView.theme({
   '&': {
+    flex: '0 1 auto',
+    minHeight: '0',
     height: 'var(--box-height, auto)',
     maxHeight: 'var(--box-height, min(40svh, 24rem))',
+    overflow: 'hidden',
     color: 'var(--text-primary)',
   },
   '&.cm-focused': { outline: 'none' },
   '.cm-scroller': {
+    flex: '1 1 auto',
+    minHeight: '0',
     overflow: 'auto',
     fontFamily: 'var(--font-sans)',
     lineHeight: 'var(--box-line-height, 1.55)',
@@ -130,7 +135,8 @@ const theme = EditorView.theme({
   '.cm-content': {
     padding: 'var(--box-padding)',
     // Fills a fixed box, so a press anywhere in it lands in the text.
-    minHeight: 'var(--box-height, var(--box-min-height))',
+    minHeight: 'var(--box-min-height)',
+    alignSelf: 'stretch',
     fontSize: 'var(--thread-prose-size, 14px)',
     caretColor: 'var(--control-on)',
     // Otherwise the content grows to its longest line, and the placeholder's 100% would be its
@@ -183,6 +189,9 @@ const theme = EditorView.theme({
     fontFamily: 'var(--font-mono)',
     fontVariantLigatures: 'none',
     fontSize: '0.8em',
+    // Lift the scaled inline-code run so glyph and pill centers align with surrounding prose.
+    verticalAlign: '0.08em',
+    boxDecorationBreak: 'clone',
   },
   '.cm-md-link': {
     color: 'var(--link)',
@@ -473,7 +482,7 @@ export function ComposerEditor({
   return (
     <div
       ref={host}
-      className="min-w-0"
+      className="flex min-h-0 min-w-0 shrink flex-col"
       onContextMenuCapture={() => focusOnContextMenu(view.current)}
       style={
         {

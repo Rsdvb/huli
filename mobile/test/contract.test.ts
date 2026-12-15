@@ -99,6 +99,7 @@ const ENTRY_KINDS = {
   bot_event: true,
   bot_handoff: true,
   decision: true,
+  extension_change: true,
   file_access: true,
   bot_notice: true,
   bot_receipt: true,

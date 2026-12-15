@@ -132,9 +132,17 @@ import {
   type McpTools,
 } from '../marketplace/mcp-tools'
 import {
+  EXTENSION_ASKING_TOOLS,
+  EXTENSION_TOOL_NAMES,
+  EXTENSION_TOOLS,
+  isExtensionToolName,
+  type ExtensionTools,
+} from '../marketplace/extension-tools'
+import {
   BOT_ASKING_TOOLS,
   BOT_TOOL_NAMES,
   BOT_TOOLS,
+  OPEN_BOT_CHAT,
   botToolsForRole,
   isBotToolAllowedForRole,
   isBotToolName,
@@ -147,6 +155,7 @@ import {
   isDecisionToolName,
   type DecisionTools,
 } from '../decision/tools'
+import { INBOX_TOOL_NAMES, INBOX_TOOLS, isInboxToolName, type InboxTools } from '../inbox/tools'
 import {
   FILE_ACCESS_TOOL,
   FILE_ACCESS_TOOL_NAMES,
@@ -170,6 +179,7 @@ import {
   SessionTools,
   isSessionToolName,
   SESSION_TOOLS,
+  sessionRoleRestrictionNote,
   sessionToolsForRole,
   type SessionToolsDeps,
   type ToolSessionOrigin,
@@ -264,6 +274,8 @@ export const SERVICE_PATH = '/mcp'
 /** A call may carry several files of up to 5 MiB of text each, escaped as JSON. */
 export const BODY_BYTES = 16 * 1024 * 1024
 const TOKEN_BYTES = 32
+const REVOKED_DELETE_GRACE_MS = 60_000
+const REVOKED_GRANTS_MAX = 256
 /** Most stateful MCP sessions kept per grant before evicting the oldest one. */
 const SESSIONS_PER_GRANT = 8
 /** A tool's description in Settings: its first sentence, at most this many characters. */
@@ -297,6 +309,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
   (
     [
       [MARKET_TOOLS, 'marketplace'],
+      [EXTENSION_TOOLS, 'marketplace'],
       [SESSION_TOOLS, 'sessions'],
       [PLAN_TOOLS, 'plan'],
       [NOTIFY_TOOLS, 'sessions'],
@@ -305,6 +318,7 @@ const TOOL_GROUPS: ReadonlyMap<string, McpToolGroup> = new Map(
       [DATA_TOOLS, 'artifacts'],
       [GENUI_TOOLS, 'genui'],
       [DECISION_TOOLS, 'sessions'],
+      [INBOX_TOOLS, 'sessions'],
       [FILE_ACCESS_TOOLS, 'sessions'],
       [BROWSER_TOOLS, 'browser'],
       [COMPUTER_TOOLS, 'computer'],
@@ -341,6 +355,7 @@ const GATED_TOOLS: ReadonlyMap<string, FeatureId> = new Map(
  */
 const TIERED_TOOLS: ReadonlySet<string> = new Set([
   ...MARKET_AUTO_ALLOW,
+  ...EXTENSION_TOOL_NAMES,
   ...SETTINGS_TOOL_NAMES,
   ...ROUTINE_TOOL_NAMES,
   ...MCP_TOOL_NAMES,
@@ -369,6 +384,7 @@ const ASKING_TOOLS: ReadonlySet<string> = new Set([
   MARKET_PUBLISH,
   MARKET_UNLIST,
   MARKET_DELETE,
+  ...EXTENSION_ASKING_TOOLS,
   CHANGE_SETTINGS,
   REQUEST_SECRETS,
   SET_THEME_COLORS,
@@ -393,6 +409,7 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   REPORT_TOOL,
   ...GENUI_TOOL_NAMES,
   ...DECISION_TOOL_NAMES,
+  ...INBOX_TOOL_NAMES,
   'open_settings',
   'browser_ask_user',
   'suggest_workflow',
@@ -403,6 +420,7 @@ const EXTERNAL_EXCLUDED_TOOLS: ReadonlySet<string> = new Set([
   'escalate_work_request',
   'report_delivery',
   'handoff_to_bot',
+  OPEN_BOT_CHAT,
   'ssh_read_file',
   SSH_LIST_PORTS,
   SSH_FORWARD_PORT,
@@ -417,8 +435,8 @@ const EXTERNAL_HTTP_SESSIONS_LIMIT = 32
 function externalInstructions(flags: GuideFlags): string {
   const notes = [
     'You are connected to Kettu over its local external MCP server.',
-    'You can orchestrate coding agents on this computer and paired hosts (list_targets, list_agents, start_session, send_message, get_session, read_session_history, list_sessions, stop_session, rename_session, archive_session, unarchive_session), read/write artifacts and project memory, and drive Kettu browser/devices/terminals when available.',
-    'Ownership boundary: send_message, stop_session, rename_session, archive_session, and unarchive_session apply only to sessions started through external MCP — never to existing user sessions.',
+    'You can orchestrate coding agents on this computer and paired hosts (list_targets, list_agents, start_session, send_message, get_session, read_session_history, list_sessions, stop_session, rename_session, archive_session, archive_completed_subsessions, unarchive_session), read/write artifacts and project memory, and drive Kettu browser/devices/terminals when available.',
+    'Ownership boundary: send_message, stop_session, rename_session, archive_session, archive_completed_subsessions, and unarchive_session apply only to sessions started through external MCP — never to existing user sessions.',
     'External MCP callers do not receive push completion callbacks; poll progress with get_session or read_session_history.',
     'Call read_kettu_guide with a topic name before using specialized tools.',
   ]
@@ -508,6 +526,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
    * services on; without them none.
    */
   market?: MarketTools
+  /** Built-in Marketplace extension tools (search, list, install, switch); available even signed out. */
+  extensions?: ExtensionTools
   /** Kettu's settings tools; without them the service lists none. */
   settings?: SettingsTools
   /** Huli: the secrets tool, which asks the user in Kettu's own card; without it none. */
@@ -531,6 +551,8 @@ export interface ArtifactServiceDeps extends ArtifactToolsDeps {
   genui?: GenUiTools
   /** Visual decision (`request_decision`) tool group. */
   decision?: DecisionTools
+  /** Non-blocking Agent inbox (`post_inbox`) tool group. */
+  inbox?: InboxTools
   /** macOS file access permission request (`request_file_access`) tool. */
   fileAccess?: FileAccessTools
   /** Managed SSH Servers tool group; exposed only while enabled with at least one server. */
@@ -719,6 +741,7 @@ function entry(
         ...SESSION_TOOLS.map((tool) => tool.name),
         ...WORKFLOW_TOOL_NAMES,
         ...MARKET_AUTO_ALLOW,
+        ...EXTENSION_TOOL_NAMES,
         ...SETTINGS_TOOL_NAMES,
         ...SECRET_TOOL_NAMES,
         ...THEME_TOOL_NAMES,
@@ -727,6 +750,7 @@ function entry(
         ...BOT_TOOL_NAMES,
         ...GENUI_TOOL_NAMES,
         ...DECISION_TOOL_NAMES,
+        ...INBOX_TOOL_NAMES,
         ...FILE_ACCESS_TOOL_NAMES,
         ...SSH_TOOL_NAMES,
         // A tiered list's gateway runs only TIERED_TOOLS, every one of which is listed above.
@@ -775,6 +799,12 @@ export class ArtifactService {
   private port: number | null = null
   /** The live tokens by their SHA-256, so a lookup compares no secret byte by byte. */
   private readonly grants = new Map<string, Grant>()
+  /**
+   * Recently revoked grant digests kept briefly so asynchronous HTTP `DELETE` cleanup requests
+   * (for example, Codex `rmcp` tearing down a session right after Kettu releases it) receive an
+   * idempotent `204 No Content` instead of `401 Unauthorized`.
+   */
+  private readonly revokedGrants = new Map<string, number>()
   /** The token each session attached with, by its digest. */
   private readonly sessions = new Map<string, string>()
   /** Each agent process's folder tokens by folder, kept until the process exits. */
@@ -936,6 +966,7 @@ export class ArtifactService {
     this.mcpSessions.clear()
     await Promise.allSettled(live.map((session) => this.closeMcpSession(session)))
     this.grants.clear()
+    this.revokedGrants.clear()
     this.sessions.clear()
     this.folders.clear()
     if (!server) return
@@ -1070,6 +1101,7 @@ export class ArtifactService {
       ...this.serviceTools,
       ...(this.memoryOn ? MEMORY_TOOLS : []),
       ...(this.marketOn ? MARKET_TOOLS : []),
+      ...(this.deps.extensions ? EXTENSION_TOOLS : []),
       ...(this.workflowTools?.enabled !== false ? WORKFLOW_TOOLS : []),
       ...(this.deps.settings ? SETTINGS_TOOLS : []),
       ...(this.deps.routines ? ROUTINE_TOOLS : []),
@@ -1252,6 +1284,7 @@ export class ArtifactService {
     return {
       computer: this.deps.computer !== undefined,
       market: this.marketOn,
+      ...(this.deps.extensions !== undefined ? { extensions: true } : {}),
       suggest: this.workflowTools?.suggests ?? false,
       workflows: this.workflowTools?.enabled ?? true,
       memory: this.memoryOn,
@@ -1321,6 +1354,25 @@ export class ArtifactService {
       delete deferred._meta
       return deferred
     })
+  }
+
+  /**
+   * Resolves the session's upfront direct MCP tool names from `answeredTools()` (tools marked
+   * `alwaysLoad`), reusing the grant's cached initial memory-empty check so the exposed set stays
+   * stable across the session's lifetime and preserves prompt cache prefixes.
+   */
+  async directToolsForSession(sessionId: string): Promise<string[] | undefined> {
+    const key = this.sessions.get(sessionId)
+    const grant = key === undefined ? undefined : this.grants.get(key)
+    if (!grant) return undefined
+    const tools = await this.answeredTools(grant)
+    return tools
+      .filter(
+        (tool) =>
+          tool._meta?.['anthropic/alwaysLoad'] === true ||
+          tool._meta?.['antigravity/alwaysLoad'] === true,
+      )
+      .map((tool) => tool.name)
   }
 
   /**
@@ -1446,6 +1498,7 @@ export class ArtifactService {
       ...(this.suggestTools && (grant ? grant.suggests : true) ? SUGGEST_TOOLS : []),
       ...(this.memoryOn ? MEMORY_TOOLS : []),
       ...(this.marketOn ? MARKET_TOOLS : []),
+      ...(this.deps.extensions ? EXTENSION_TOOLS : []),
       ...workflowTools,
       ...(this.deps.settings ? SETTINGS_TOOLS : []),
       ...(this.deps.secrets ? SECRET_TOOLS : []),
@@ -1456,6 +1509,7 @@ export class ArtifactService {
       ...botTools,
       ...(this.deps.genui ? GENUI_TOOLS : []),
       ...(this.deps.decision ? DECISION_TOOLS : []),
+      ...(this.deps.inbox ? INBOX_TOOLS : []),
       ...(this.deps.fileAccess ? FILE_ACCESS_TOOLS : []),
       ...(this.deps.ssh?.listed() ?? []),
       ...(this.deps.plugins?.listed(sessionId) ?? []),
@@ -1755,6 +1809,7 @@ export class ArtifactService {
     if (!grant) return
     if ('sessionId' in grant) {
       this.grants.delete(key)
+      this.rememberRevoked(key)
       this.closeGrantSessions(key)
       this.deps.router?.forget(key)
       return
@@ -1770,6 +1825,7 @@ export class ArtifactService {
       return
     }
     this.grants.delete(key)
+    this.rememberRevoked(key)
     this.closeGrantSessions(key)
     this.deps.router?.forget(key)
     const byFolder = this.folders.get(grant.process)
@@ -1784,6 +1840,7 @@ export class ArtifactService {
     for (const key of byFolder.values()) {
       const grant = this.grants.get(key)
       this.grants.delete(key)
+      this.rememberRevoked(key)
       this.closeGrantSessions(key)
       this.deps.router?.forget(key)
       if (!grant || 'sessionId' in grant) continue
@@ -1840,6 +1897,31 @@ export class ArtifactService {
     if (!key || !match) return false
     const given = createHash('sha256').update(match[1]!).digest()
     return timingSafeEqual(given, createHash('sha256').update(key).digest())
+  }
+
+  private rememberRevoked(key: string): void {
+    const now = Date.now()
+    for (const [oldKey, at] of this.revokedGrants) {
+      if (now - at > REVOKED_DELETE_GRACE_MS) this.revokedGrants.delete(oldKey)
+    }
+    this.revokedGrants.delete(key)
+    this.revokedGrants.set(key, now)
+    while (this.revokedGrants.size > REVOKED_GRANTS_MAX) {
+      this.revokedGrants.delete(this.revokedGrants.keys().next().value!)
+    }
+  }
+
+  private isRecentlyRevoked(header: string | undefined): boolean {
+    const match = /^Bearer ([A-Za-z0-9_-]{1,256})$/.exec(header ?? '')
+    if (!match) return false
+    const key = digest(match[1]!)
+    const at = this.revokedGrants.get(key)
+    if (at === undefined) return false
+    if (Date.now() - at > REVOKED_DELETE_GRACE_MS) {
+      this.revokedGrants.delete(key)
+      return false
+    }
+    return true
   }
 
   private grantEntryOf(header: string | undefined): { key: string; grant: Grant } | null {
@@ -2316,6 +2398,11 @@ export class ArtifactService {
     if (McpRouter.owns(path) && this.deps.router) {
       const caller = this.routerCaller(req.headers.authorization)
       if (!caller) {
+        if (req.method === 'DELETE' && this.isRecentlyRevoked(req.headers.authorization)) {
+          res.writeHead(204)
+          res.end()
+          return
+        }
         return refuse(res, 401, 'A session token is required', { 'WWW-Authenticate': 'Bearer' })
       }
       return this.deps.router.handle(req, res, caller, path)
@@ -2323,6 +2410,11 @@ export class ArtifactService {
     if (req.url !== SERVICE_PATH) return refuse(res, 404, 'Not found')
     const entry = this.grantEntryOf(req.headers.authorization)
     if (!entry) {
+      if (req.method === 'DELETE' && this.isRecentlyRevoked(req.headers.authorization)) {
+        res.writeHead(204)
+        res.end()
+        return
+      }
       return refuse(res, 401, 'A session token is required', { 'WWW-Authenticate': 'Bearer' })
     }
     const { key: grantKey, grant } = entry
@@ -2482,10 +2574,12 @@ export class ArtifactService {
     const { CallToolRequestSchema, ErrorCode, ListToolsRequestSchema, McpError } = sdk
     const grantSessionId = 'sessionId' in grant ? grant.sessionId : null
     const effectivePlan = grant.plan && !this.isToolDisabledForSession(PLAN_TOOL, grantSessionId)
+    const sessionScopeNote = sessionRoleRestrictionNote(this.sessionRoleOf(grantSessionId))
     const instructions = serviceInstructions(this.guideFlags, effectivePlan, {
       skills: grant.skills,
       tiered: grant.tiered,
       subSession: 'sessionId' in grant && this.isLeafSubSession(grant.sessionId),
+      sessionScopeNote,
     })
     const server = new sdk.Server(
       { name: SERVICE_NAME, title: 'Kettu', version: this.deps.appVersion },
@@ -2510,10 +2604,30 @@ export class ArtifactService {
       }
       if (name === FIND_TOOL && grant.gateway && grant.gated.size > 0) {
         const query = (input as { query?: unknown } | undefined)?.query
-        return findTools(query, [
-          ...this.allTools(grant, caller.sessionId).map((tool) => ({ server: null, tool })),
+        const visible = this.allTools(grant, caller.sessionId)
+        const found = findTools(query, [
+          ...visible.map((tool) => ({ server: null, tool })),
           ...(await this.gatedTools(grant)),
         ])
+        if (!found.isError && typeof query === 'string') {
+          const first = found.content[0]
+          const note = sessionRoleRestrictionNote(this.sessionRoleOf(caller.sessionId))
+          if (note && first?.type === 'text') {
+            const visibleNames = new Set(visible.map((tool) => tool.name))
+            const omitted = SESSION_TOOLS.filter((tool) => !visibleNames.has(tool.name))
+            const probe = findTools(
+              query,
+              omitted.map((tool) => ({ server: null, tool })),
+            )
+            const probeText = probe.content[0]?.type === 'text' ? probe.content[0].text : ''
+            if (!probe.isError && !probeText.startsWith('No tool has ')) {
+              return {
+                content: [{ type: 'text', text: `${first.text}\n\n${note}` }],
+              }
+            }
+          }
+        }
+        return found
       }
       return withTextFallback(await this.callTool(sdk, grant, caller, name, input, flags, signal))
     })
@@ -2656,22 +2770,26 @@ export class ArtifactService {
     const result = callGuide(input, flags)
     const topic = result.structuredContent?.topic as GuideTopic | undefined
     const group = topic === undefined ? undefined : TOPIC_GROUPS[topic]
-    if (!grant || !(grant.gateway || grant.tiered) || result.isError || group === undefined) {
-      return result
+    if (result.isError || topic === undefined) return result
+    const scopeNote =
+      topic === 'sessions' ? sessionRoleRestrictionNote(this.sessionRoleOf(callerSessionId)) : null
+    let extra = ''
+    if (grant && (grant.gateway || grant.tiered) && group !== undefined) {
+      const isStepCaller = this.workflowTools?.isStep(callerSessionId) === true
+      extra = topicTools(
+        this.allTools(grant, callerSessionId).filter(
+          (tool) =>
+            tool.name !== GUIDE_TOOL &&
+            TOOL_GROUPS.get(tool.name) === group &&
+            (grant.gateway ||
+              this.heldBack(grant, tool.name, callerSessionId) ||
+              (isStepCaller && STEP_TOOL_NAMES.includes(tool.name))),
+        ),
+      )
     }
-    const isStepCaller = this.workflowTools?.isStep(callerSessionId) === true
-    const extra = topicTools(
-      this.allTools(grant, callerSessionId).filter(
-        (tool) =>
-          tool.name !== GUIDE_TOOL &&
-          TOOL_GROUPS.get(tool.name) === group &&
-          (grant.gateway ||
-            this.heldBack(grant, tool.name, callerSessionId) ||
-            (isStepCaller && STEP_TOOL_NAMES.includes(tool.name))),
-      ),
-    )
-    if (!extra) return result
-    const text = `${result.structuredContent!.text as string}${extra}`
+    const suffix = `${scopeNote ? `\n\n${scopeNote}` : ''}${extra}`
+    if (!suffix) return result
+    const text = `${result.structuredContent!.text as string}${suffix}`
     return { content: [{ type: 'text', text }], structuredContent: { topic, text } }
   }
 
@@ -2816,6 +2934,15 @@ export class ArtifactService {
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
       }
     }
+    const extensions = this.deps.extensions
+    if (extensions && isExtensionToolName(name)) {
+      try {
+        return await extensions.call(caller, name, input)
+      } catch (error) {
+        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
+        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
+      }
+    }
     const settings = this.deps.settings
     if (settings && isSettingsToolName(name)) {
       try {
@@ -2920,6 +3047,15 @@ export class ArtifactService {
     if (decision && isDecisionToolName(name)) {
       try {
         return await decision.call(caller, name, input)
+      } catch (error) {
+        this.deps.log('error', `${name} failed: ${(error as Error).message}`)
+        throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)
+      }
+    }
+    const inbox = this.deps.inbox
+    if (inbox && isInboxToolName(name)) {
+      try {
+        return await inbox.call(caller, name, input)
       } catch (error) {
         this.deps.log('error', `${name} failed: ${(error as Error).message}`)
         throw new McpError(ErrorCode.InternalError, `${name} failed: ${(error as Error).message}`)

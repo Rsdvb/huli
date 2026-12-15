@@ -92,7 +92,7 @@ async function setup() {
   /** A device connecting: over the relay naming `account`, or directly when it names none. */
   const connect = (key: KeyPair, account: RelayDeviceAccount | null, hello?: object) => {
     const [deviceEnd, hostEnd] = memoryTransports()
-    if (account) server.accept(hostEnd, 'relay', null, account)
+    if (account) server.accept(hostEnd, 'official-relay', null, account)
     else server.accept(hostEnd, 'direct', '192.168.1.20')
     return connectDevice({
       transport: deviceEnd,
@@ -108,7 +108,7 @@ async function setup() {
       {
         dial: async () => {
           const [deviceEnd, hostEnd] = memoryTransports()
-          server.accept(hostEnd, 'relay', null, account)
+          server.accept(hostEnd, 'official-relay', null, account)
           return deviceEnd
         },
         hostKey: hostKey.publicKey,

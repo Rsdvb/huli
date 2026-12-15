@@ -10,6 +10,8 @@ import {
   type ComputerUseStatus,
   type ElevatedMode,
 } from '../computer-use'
+import { PortRequestError } from '../port-rpc'
+import { DEFAULT_REMOTE_DESKTOP_SETTINGS, isRemoteDesktopQuality } from '../remote-desktop'
 import type { DebugStatus } from '../debug'
 import type { HostToMain } from '../host-control'
 import type { AppInfo, RemotePairingEvent, ReportRecording, RunningWork } from '../ipc'
@@ -22,8 +24,12 @@ import {
   isRemotePreventSleep,
   isValidInboxMinFreeBytes,
   normalizeNewSessionWorkspace,
+  normalizeRelayOrder,
+  syncLegacyRelayFields,
   type AgentColor,
+  type OwnRelayConfig,
   type RelayChoice,
+  type RelayRoutingMode,
   type RemoteInboxSettings,
   type SettingsFile,
   type SettingsPatch,
@@ -46,18 +52,30 @@ import type {
   SshCredentialMeta,
   SshCredentialUpsertInput,
   SshImportCandidate,
+  SshKeyFileInspection,
   SshServerUpsertInput,
+  SshTrustHostKeyEntry,
   SshVaultSnapshot,
 } from '../ssh-vault'
 import type { AgentId, HarnessId } from '../thread'
 import type {
-  CatalogInstallResult,
-  CatalogState,
+  ThemePackageExportMetadata,
+  ThemeTweak,
+  ThemeTweakAssetCategory,
+  ThemeTweakRecord,
+} from '../theme-tweaks'
+import type {
+  FailedPluginTheme,
   InstalledTheme,
+  ThemeFileError,
   ThemeInstallResult,
   ThemeLoadFailure,
+  ThemeMarketplaceInstallResult,
+  ThemeMarketplaceSource,
 } from '../themes'
 import type {
+  ReleaseHighlightLang,
+  ReleaseHighlightTheme,
   ReleaseNotes,
   ReleaseNotesRange,
   UpdateConfirmationAction,
@@ -72,8 +90,13 @@ import type {
   StorageScanResult,
 } from '../storage-cleanup'
 import type { HostInboxStatus } from './inbox'
-import type { OwnRelayCheck, OwnRelayInput } from './own-relay'
-import { MAX_REGIONS } from './relay'
+import type {
+  AddOwnRelayInput,
+  OwnRelayCheck,
+  OwnRelayInput,
+  UpdateOwnRelayInput,
+} from './own-relay'
+import { isOwnRelayId, isRelayRoutingMode, MAX_REGIONS } from './relay'
 import { isRegionId } from './relay-regions'
 import type { RemoteStatus } from './status'
 import type { DiscoveredLoopbackPort, UserForwardsStatus } from './user-forwards'
@@ -90,10 +113,12 @@ export const HOST_SETTING_KEYS = {
     'promptSuggestions',
     'otherAgentSuggestions',
     'continueAfterLimit',
+    'autoResumeAfterUpdate',
     'autoSwitchAccountOnLimit',
     'autoArchiveFinishedSessions',
     'autoArchiveFinishedBotWork',
     'agentPasswords',
+    'strictPermissions',
     'documentProjectFiles',
     'lightModel',
     'lowerAgentPriority',
@@ -118,7 +143,9 @@ export const HOST_SETTING_KEYS = {
   startedSessions: 'all',
   updates: 'all',
   diagnostics: 'all',
-  computerUse: 'all',
+  computerUse: ['enabled', 'allowedApps', 'pauseOnUse', 'stopShortcut'],
+  remoteDesktop: 'all',
+  notifications: ['botWork'],
   usage: ['fromComputer'],
   remote: ['name', 'relayRegions', 'allowUserForwards', 'allowLanForwards', 'inbox'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
@@ -129,19 +156,25 @@ export const HOST_SETTING_KEYS = {
  */
 export const READ_ONLY_HOST_SETTING_KEYS = {
   cloud: ['enabled'],
+  // Huli: the elevated helper and taking the foreground are the owner's choices on the computer.
+  computerUse: ['allowRemoteAgentAutomation', 'elevated', 'allowForeground'],
   remote: [
     'enabled',
     'terminal',
     'direct',
     'relay',
+    'relayMode',
+    'officialRelay',
+    'communityRelay',
+    'ownRelays',
+    'relayOrder',
+    'webhookRelayId',
     'ownRelayEnabled',
     'ownRelay',
     'discoverable',
     'webRemoteAdmin',
     'preventSleep',
   ],
-  // Huli: the elevated helper and taking the foreground are the owner's choices on the computer.
-  computerUse: ['elevated', 'allowForeground'],
 } as const satisfies Partial<Record<keyof SettingsFile, 'all' | readonly string[]>>
 
 /**
@@ -149,7 +182,16 @@ export const READ_ONLY_HOST_SETTING_KEYS = {
  * update on a headless daemon when `webRemoteAdmin` is explicitly enabled on that host.
  */
 export const WEB_REMOTE_ADMIN_SETTING_KEYS = {
-  remote: ['relay', 'ownRelayEnabled', 'discoverable'],
+  remote: [
+    'relay',
+    'relayMode',
+    'officialRelay',
+    'communityRelay',
+    'relayOrder',
+    'webhookRelayId',
+    'ownRelayEnabled',
+    'discoverable',
+  ],
 } as const satisfies Partial<Record<keyof SettingsFile, readonly string[]>>
 
 /** Options controlling whether delegated web-admin remote settings are treated as writable. */
@@ -170,6 +212,8 @@ export interface HostSettingsPart {
     | 'lightModel'
     | 'lowerAgentPriority'
   > & {
+    /** Require confirmation cards for non-dangerous guardrails; absent from older hosts (defaults to false). */
+    strictPermissions?: SettingsFile['general']['strictPermissions']
     /** Absent from older hosts, which save no document into its project by themselves. */
     documentProjectFiles?: SettingsFile['general']['documentProjectFiles']
     /** Default agent for new sessions on this host; absent from older hosts, which ask each time. */
@@ -182,9 +226,11 @@ export interface HostSettingsPart {
     thinkingTranslationModel?: SettingsFile['general']['thinkingTranslationModel']
     /** 无项目（Scratch）会话默认根目录；旧版主机缺省时按默认目录处理。 */
     scratchRoot?: SettingsFile['general']['scratchRoot']
+    /** Whether to auto-resume interrupted sessions after an update restart; absent from older hosts. */
+    autoResumeAfterUpdate?: SettingsFile['general']['autoResumeAfterUpdate']
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；旧版主机缺省时关闭。 */
     autoSwitchAccountOnLimit?: SettingsFile['general']['autoSwitchAccountOnLimit']
-    /** 允许智能体在完成后自动归档普通顶层会话；旧版主机缺省时关闭。 */
+    /** 允许智能体在完成后自动归档普通顶层会话；旧版主机缺省时开启。 */
     autoArchiveFinishedSessions?: SettingsFile['general']['autoArchiveFinishedSessions']
     /** 允许自动归档已完成的 Bot 工作会话；旧版主机缺省时关闭。 */
     autoArchiveFinishedBotWork?: SettingsFile['general']['autoArchiveFinishedBotWork']
@@ -228,6 +274,12 @@ export interface HostSettingsPart {
   remote: Omit<
     SettingsFile['remote'],
     | 'relay'
+    | 'relayMode'
+    | 'officialRelay'
+    | 'communityRelay'
+    | 'ownRelays'
+    | 'relayOrder'
+    | 'webhookRelayId'
     | 'relayRegions'
     | 'relayPreference'
     | 'autoUpdateSshDaemons'
@@ -240,6 +292,12 @@ export interface HostSettingsPart {
     | 'inbox'
   > & {
     relay: boolean
+    relayMode?: RelayRoutingMode
+    officialRelay?: boolean
+    communityRelay?: boolean
+    ownRelays?: OwnRelayConfig[]
+    relayOrder?: string[]
+    webhookRelayId?: string | null
     relayRegions?: SettingsFile['remote']['relayRegions']
     ownRelayEnabled?: boolean
     relayChoice?: RelayChoice
@@ -264,6 +322,10 @@ export interface HostSettingsPart {
    * 主机的 Computer use 设置；在旧版主机或不支持桌面控制的无头 daemon 上缺省为关闭。
    */
   computerUse?: SettingsFile['computerUse']
+  /** Remote desktop host settings; absent from older hosts or headless daemons without desktop support. */
+  remoteDesktop?: SettingsFile['remoteDesktop']
+  /** Host-side notification filtering switches; absent from older hosts (defaults to false). */
+  notifications?: Partial<Pick<SettingsFile['notifications'], 'botWork'>>
 }
 
 type Keys = 'all' | readonly string[]
@@ -333,6 +395,12 @@ function remoteOf(
   const {
     relayChoice,
     relay,
+    relayMode,
+    officialRelay,
+    communityRelay,
+    ownRelays,
+    relayOrder,
+    webhookRelayId,
     relayRegions,
     ownRelay,
     ownRelayEnabled,
@@ -344,16 +412,43 @@ function remoteOf(
     ...rest
   } = part
   const hasDual = ownRelayEnabled !== undefined
-  const official = hasDual
+  const cloudActive = hasDual
     ? Boolean(relay)
     : relayChoice === 'kettu'
       ? true
       : relayChoice === 'own' || relayChoice === 'off'
         ? false
         : Boolean(relay)
+  const resolvedOfficial =
+    hasDual && cloudActive && typeof officialRelay === 'boolean' ? officialRelay : false
+  const resolvedCommunity = !cloudActive
+    ? false
+    : !hasDual
+      ? true
+      : typeof communityRelay === 'boolean'
+        ? communityRelay || !resolvedOfficial
+        : typeof officialRelay === 'boolean'
+          ? !resolvedOfficial
+          : true
   const ownOn = hasDual
     ? ownRelayEnabled && Boolean(ownRelay)
     : relayChoice === 'own' && Boolean(ownRelay)
+  const resolvedOwnRelays: OwnRelayConfig[] =
+    hasDual && Array.isArray(ownRelays) && ownRelays.length > 0
+      ? structuredClone(ownRelays)
+      : ownRelay
+        ? [{ id: 'default', name: null, url: ownRelay.url, pin: ownRelay.pin, enabled: ownOn }]
+        : []
+  const resolvedMode: RelayRoutingMode = isRelayRoutingMode(relayMode)
+    ? relayMode
+    : (resolvedOfficial || resolvedCommunity) && resolvedOwnRelays.some((r) => r.enabled)
+      ? 'auto'
+      : 'priority'
+  const resolvedOrder = Array.isArray(relayOrder)
+    ? normalizeRelayOrder(relayOrder, resolvedOwnRelays)
+    : normalizeRelayOrder(DEFAULT_SETTINGS.remote.relayOrder, resolvedOwnRelays)
+  const resolvedWebhookRelayId =
+    webhookRelayId === null || isOwnRelayId(webhookRelayId) ? webhookRelayId : null
   const selectedRegions: string[] | null = Array.isArray(relayRegions)
     ? [
         ...new Set(relayRegions.filter((id): id is string => isRegionId(id) && id !== 'main')),
@@ -378,10 +473,16 @@ function remoteOf(
             : DEFAULT_REMOTE_INBOX_SETTINGS.minFreeBytes,
         }
       : { ...DEFAULT_REMOTE_INBOX_SETTINGS }
-  return {
+  const out: SettingsFile['remote'] = {
     ...structuredClone(rest),
     direct,
-    relay: official,
+    relay: resolvedOfficial || resolvedCommunity,
+    relayMode: resolvedMode,
+    officialRelay: resolvedOfficial,
+    communityRelay: resolvedCommunity,
+    ownRelays: resolvedOwnRelays,
+    relayOrder: resolvedOrder,
+    webhookRelayId: resolvedWebhookRelayId,
     relayRegions: selectedRegions && selectedRegions.length > 0 ? selectedRegions : null,
     relayPreference: localPreference,
     autoUpdateSshDaemons: localAutoUpdateSshDaemons,
@@ -395,6 +496,8 @@ function remoteOf(
     allowLanForwards: allowLanForwards === true,
     inbox: resolvedInbox,
   }
+  syncLegacyRelayFields(out)
+  return out
 }
 
 /** The host's cloud section as a client keeps it, from a host of any version. */
@@ -413,6 +516,10 @@ function computerUseOf(
   }
   return {
     enabled: part.enabled,
+    allowRemoteAgentAutomation:
+      typeof part.allowRemoteAgentAutomation === 'boolean'
+        ? part.allowRemoteAgentAutomation
+        : DEFAULT_SETTINGS.computerUse.allowRemoteAgentAutomation,
     allowedApps: Array.isArray(part.allowedApps)
       ? part.allowedApps.filter(isComputerApp).map((app) => ({ id: app.id, name: app.name }))
       : [],
@@ -431,6 +538,64 @@ function computerUseOf(
     elevated: ELEVATED_MODES.includes(part.elevated as ElevatedMode)
       ? part.elevated
       : DEFAULT_SETTINGS.computerUse.elevated,
+  }
+}
+
+/** The host's remote desktop section as a client keeps it, from a host of any version. */
+function remoteDesktopOf(
+  part: HostSettingsPart['remoteDesktop'] | undefined,
+): SettingsFile['remoteDesktop'] {
+  if (!part || typeof part !== 'object') {
+    return structuredClone(DEFAULT_REMOTE_DESKTOP_SETTINGS)
+  }
+  return {
+    enabled:
+      typeof part.enabled === 'boolean' ? part.enabled : DEFAULT_REMOTE_DESKTOP_SETTINGS.enabled,
+    defaultQuality: isRemoteDesktopQuality(part.defaultQuality)
+      ? part.defaultQuality
+      : DEFAULT_REMOTE_DESKTOP_SETTINGS.defaultQuality,
+    autoLockOnDisconnect:
+      typeof part.autoLockOnDisconnect === 'boolean'
+        ? part.autoLockOnDisconnect
+        : DEFAULT_REMOTE_DESKTOP_SETTINGS.autoLockOnDisconnect,
+    smartModifierMap:
+      typeof part.smartModifierMap === 'boolean'
+        ? part.smartModifierMap
+        : DEFAULT_REMOTE_DESKTOP_SETTINGS.smartModifierMap,
+  }
+}
+
+/**
+ * Security guard for remote `settings.update` patches: a paired remote device may disable
+ * remote desktop or tune its quality, but may never transition `remoteDesktop.enabled` from
+ * `false` to `true`. Only the local desktop host itself can enable remote desktop access.
+ */
+export function assertRemoteSettingsPatchAllowed(
+  current: SettingsFile,
+  patch: Record<string, unknown>,
+): void {
+  const rd = patch.remoteDesktop
+  if (typeof rd === 'object' && rd !== null && !Array.isArray(rd)) {
+    const enabled = (rd as Record<string, unknown>).enabled
+    if (enabled === true && !current.remoteDesktop.enabled) {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: 'Remote desktop can only be enabled locally on the host computer',
+      })
+    }
+  }
+  const cu = patch.computerUse
+  if (typeof cu === 'object' && cu !== null && !Array.isArray(cu)) {
+    const allowRemote = (cu as Record<string, unknown>).allowRemoteAgentAutomation
+    if (
+      allowRemote !== undefined &&
+      allowRemote !== current.computerUse.allowRemoteAgentAutomation
+    ) {
+      throw new PortRequestError({
+        code: 'forbidden',
+        message: 'Remote Agent automation can only be changed locally on the host computer',
+      })
+    }
   }
 }
 
@@ -469,6 +634,10 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       next.computerUse = computerUseOf(value as HostSettingsPart['computerUse'] | undefined)
       continue
     }
+    if (section === 'remoteDesktop') {
+      next.remoteDesktop = remoteDesktopOf(value as HostSettingsPart['remoteDesktop'] | undefined)
+      continue
+    }
     if (keys === 'all') {
       // A host older than a section or newer field works with defaults for missing keys.
       const fallback = DEFAULT_SETTINGS[section as keyof SettingsFile]
@@ -505,6 +674,11 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
         lightModel: hostGeneral.lightModel
           ? structuredClone(hostGeneral.lightModel)
           : structuredClone(DEFAULT_SETTINGS.general.lightModel),
+        autoResumeAfterUpdate:
+          hostGeneral.autoResumeAfterUpdate ?? DEFAULT_SETTINGS.general.autoResumeAfterUpdate,
+        autoArchiveFinishedSessions:
+          hostGeneral.autoArchiveFinishedSessions ??
+          DEFAULT_SETTINGS.general.autoArchiveFinishedSessions,
         localizeUpstreamTitles:
           hostGeneral.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles,
         sessionTitleConstraints:
@@ -516,6 +690,14 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
           hostGeneral.scratchRoot !== undefined
             ? hostGeneral.scratchRoot
             : DEFAULT_SETTINGS.general.scratchRoot,
+      }
+      continue
+    }
+    if (section === 'notifications') {
+      const hostNotifications = (value as HostSettingsPart['notifications'] | undefined) ?? {}
+      next.notifications = {
+        ...own,
+        botWork: hostNotifications.botWork ?? DEFAULT_SETTINGS.notifications.botWork,
       }
       continue
     }
@@ -673,6 +855,8 @@ export interface HostInfo extends AppInfo {
   ownRelay?: boolean
   /** Supporting independent official and own relay toggles; absent from older hosts. */
   dualRelay?: boolean
+  /** Supporting multi-relay combinations (official/community pools + up to 5 own relays); absent from older hosts. */
+  multiRelay?: boolean
   /** Measuring official relay region latency and selecting host relay regions; absent from older hosts. */
   relayMeasure?: boolean
   /**
@@ -705,6 +889,8 @@ export interface HostInfo extends AppInfo {
    * it.
    */
   computerUse?: boolean
+  /** Whether this host supports optional Remote Desktop streaming (`remoteDesktop.*`); false on headless daemons. */
+  remoteDesktop?: boolean
   /**
    * Huli: the host's sessions use the host's own browser whoever watches them, which the desktop
    * app has; absent or false where a session's browser calls run on the desktop app that sent
@@ -766,11 +952,26 @@ export const ARTIFACT_RECORDS = [
 ] as const
 export type ArtifactRecord = (typeof ARTIFACT_RECORDS)[number]
 
-/** The host's themes folder: the themes it holds, and why the others fail. */
+/** The host's themes folder: the themes it holds, why others fail, and per-theme tweaks. */
 export interface HostThemes {
   installed: InstalledTheme[]
-  failed: { id: string; failure: ThemeLoadFailure }[]
+  failed: { id: string; failure: ThemeLoadFailure; marketplace?: ThemeMarketplaceSource }[]
+  /** Plugin themes that failed validation, shown to the user rather than silently dropped. */
+  failedPlugins?: FailedPluginTheme[]
+  /** Per-theme user tweaks keyed by theme id (including `kettu` for the built-in theme). */
+  tweaks?: Record<string, ThemeTweakRecord>
 }
+
+export type HostThemeTweakSaveResult =
+  { ok: true; themes: HostThemes } | { ok: false; error: ThemeFileError }
+
+export type HostThemeTweakAssetResult =
+  | { status: 'added'; asset: string; themes: HostThemes }
+  | { status: 'failed'; file: string; error: ThemeFileError | { code: 'unreadable' } }
+
+export type HostThemePackageExportResult =
+  | { status: 'exported'; fileName: string; zipBase64: string; fileCount: number }
+  | { status: 'failed'; error: ThemeFileError }
 
 /**
  * An install's answer to a device: whether the device now shows the theme, as a window does after
@@ -891,6 +1092,11 @@ export interface HostAdminContract {
   'remote.measureRelays': { params: undefined; result: null }
   /** Allowed only for authenticated web clients on headless daemons with `webRemoteAdmin` enabled. */
   'remote.useOwnRelay': { params: OwnRelayInput; result: OwnRelayCheck }
+  'remote.addOwnRelay': { params: AddOwnRelayInput; result: OwnRelayCheck }
+  'remote.updateOwnRelay': { params: UpdateOwnRelayInput; result: OwnRelayCheck }
+  'remote.removeOwnRelay': { params: { id: string }; result: null }
+  'remote.reorderRelays': { params: { order: string[] }; result: null }
+  'remote.setRelayMode': { params: { mode: RelayRoutingMode }; result: null }
   'host.info': { params: undefined; result: HostInfo }
   'host.restart': { params: { process: 'agent' | 'terminal' }; result: null }
   'sharing.status': { params: undefined; result: SharingStatus }
@@ -932,6 +1138,15 @@ export interface HostAdminContract {
     params: { version: string; fromVersion?: string | null; revalidate?: boolean; limit?: number }
     result: ReleaseNotesRange
   }
+  'updates.releaseNotesHighlight': {
+    params: {
+      version: string
+      lang: ReleaseHighlightLang
+      theme: ReleaseHighlightTheme
+      revalidate?: boolean
+    }
+    result: string | null
+  }
   /** Read-only computer use status of the host (driver and system permissions). */
   'computer.status': { params: undefined; result: ComputerUseStatus }
   /** Current diagnostics state (recording, debug mode status and supported diagnostics actions). */
@@ -948,19 +1163,51 @@ export interface HostAdminContract {
    */
   'diagnostics.restartNormally': { params: undefined; result: null }
   'themes.get': { params: undefined; result: HostThemes }
-  /** Installs a theme file the device read, named `file`, or names the theme it would replace. */
+  /** Installs a theme file or zip package the device read, named `file`, or names what it replaces. */
   'themes.add': {
-    params: { file: string; text: string }
+    params: { file: string; text?: string; zipBase64?: string }
     result: DeviceThemeInstall<ThemeInstallResult>
   }
   'themes.replace': { params: { token: string }; result: DeviceThemeInstall<ThemeInstallResult> }
   'themes.remove': { params: { id: string }; result: null }
   /** Where an installed theme's file is on the host. */
   'themes.path': { params: { id: string }; result: string }
-  'themes.catalog': { params: { refresh: boolean }; result: CatalogState }
-  'themes.installCatalog': {
-    params: { id: string }
-    result: DeviceThemeInstall<CatalogInstallResult>
+  'themes.installMarketplace': {
+    params: { listingId: string; update?: boolean; use?: boolean }
+    result: DeviceThemeInstall<ThemeMarketplaceInstallResult>
+  }
+  /** Validated `theme.css` text (base + tweak) for an installed or tweaked theme on the host. */
+  'themes.css': { params: { id: string }; result: string | null }
+  /** User's tweak `theme.css` text for `id` on the host, or empty string when absent. */
+  'themes.readTweakCss': { params: { id: string }; result: string }
+  /** Validated package or tweak asset bytes (base64) and MIME type for a theme on the host. */
+  'themes.asset': {
+    params: { id: string; asset: string }
+    result: { mimeType: string; dataBase64: string } | null
+  }
+  /** Validates and persists per-theme tweaks on the host without mutating base theme files. */
+  'themes.setTweak': {
+    params: { id: string; tweak: ThemeTweak; cssText?: string | null }
+    result: HostThemeTweakSaveResult
+  }
+  /** Clears all per-theme tweaks, CSS, and tweak assets for `id` on the host. */
+  'themes.clearTweak': { params: { id: string }; result: HostThemes }
+  /** Validates and stores a user-picked tweak asset uploaded from a client. */
+  'themes.addTweakAsset': {
+    params: {
+      id: string
+      category: ThemeTweakAssetCategory
+      fileName: string
+      dataBase64: string
+    }
+    result: HostThemeTweakAssetResult
+  }
+  /** Removes a stored tweak asset under `assets/tweaks/` on the host. */
+  'themes.removeTweakAsset': { params: { id: string; asset: string }; result: HostThemes }
+  /** Exports a theme merged with its active tweaks as a validated format 2 `.zip` package. */
+  'themes.exportPackage': {
+    params: { id: string; metadata: ThemePackageExportMetadata }
+    result: HostThemePackageExportResult
   }
   /** An artifact version's preview as a data URL; null when it cannot be captured. */
   'artifacts.thumbnail': {
@@ -1000,7 +1247,7 @@ export interface HostAdminContract {
   }
   'sshVault.deleteServers': { params: { ids: string[] }; result: SshVaultSnapshot }
   'sshVault.trustHostKeys': {
-    params: { entries: { serverId: string; algorithm: string; fingerprint: string }[] }
+    params: { entries: SshTrustHostKeyEntry[] }
     result: SshVaultSnapshot
   }
   'sshVault.upsertCredential': {
@@ -1018,6 +1265,7 @@ export interface HostAdminContract {
   }
   'sshVault.queryAudit': { params: { query?: SshAuditQuery }; result: SshAuditRecord[] }
   'sshVault.exportAudit': { params: undefined; result: string }
+  'sshVault.inspectKeyFile': { params: { filePath: string }; result: SshKeyFileInspection }
   /** Fetches a trusted GitHub or Gravatar avatar image on the host and returns a data: URL. */
   'avatars.load': { params: { url: string }; result: string | null }
   /** Remote management of port forwards and file inbox for paired owner devices. */
@@ -1081,6 +1329,11 @@ const METHODS: Record<HostAdminMethod, true> = {
   'remote.retryRelay': true,
   'remote.measureRelays': true,
   'remote.useOwnRelay': true,
+  'remote.addOwnRelay': true,
+  'remote.updateOwnRelay': true,
+  'remote.removeOwnRelay': true,
+  'remote.reorderRelays': true,
+  'remote.setRelayMode': true,
   'host.info': true,
   'host.restart': true,
   'sharing.status': true,
@@ -1105,6 +1358,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'updates.dismiss': true,
   'updates.releaseNotes': true,
   'updates.releaseNotesRange': true,
+  'updates.releaseNotesHighlight': true,
   'computer.status': true,
   'diagnostics.status': true,
   'diagnostics.startRecording': true,
@@ -1116,8 +1370,15 @@ const METHODS: Record<HostAdminMethod, true> = {
   'themes.replace': true,
   'themes.remove': true,
   'themes.path': true,
-  'themes.catalog': true,
-  'themes.installCatalog': true,
+  'themes.installMarketplace': true,
+  'themes.css': true,
+  'themes.readTweakCss': true,
+  'themes.asset': true,
+  'themes.setTweak': true,
+  'themes.clearTweak': true,
+  'themes.addTweakAsset': true,
+  'themes.removeTweakAsset': true,
+  'themes.exportPackage': true,
   'artifacts.thumbnail': true,
   'artifacts.partThumbnail': true,
   'artifacts.png': true,
@@ -1137,6 +1398,7 @@ const METHODS: Record<HostAdminMethod, true> = {
   'sshVault.importServers': true,
   'sshVault.queryAudit': true,
   'sshVault.exportAudit': true,
+  'sshVault.inspectKeyFile': true,
   'avatars.load': true,
   'forwards.status': true,
   'forwards.disconnectAll': true,

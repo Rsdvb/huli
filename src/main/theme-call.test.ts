@@ -23,7 +23,6 @@ beforeEach(async () => {
       dir: join(dir, 'themes'),
       sourcesFile: join(dir, 'theme-sources.json'),
       pluginFile: join(dir, 'plugin-themes.json'),
-      catalog: {} as never,
       select: () => {},
       changed: () => {},
     },

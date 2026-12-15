@@ -1,6 +1,7 @@
 import type { KeyboardEvent } from 'react'
 import type { BaseUIEvent } from '@base-ui/react/types'
 import type { SessionPinScope, SessionSummary } from '@shared/agent-host'
+import type { BotWorkVisibility } from '@shared/bots'
 import {
   archiveWavesForAlone,
   canArchiveSession,
@@ -41,6 +42,7 @@ export type SessionMenuItem =
   | 'openInEditor'
   | 'showInFolder'
   | 'openTerminal'
+  | 'projectScripts'
   | 'closeTerminals'
   | 'mini'
   | 'resumeInTerminal'
@@ -51,6 +53,8 @@ export type SessionMenuItem =
   | 'move'
   | 'showInParent'
   | 'detach'
+  | 'showInProject'
+  | 'moveToBotPrivate'
   | 'removeWorktree'
   | 'leave'
   | 'archive'
@@ -150,6 +154,12 @@ export interface SessionMenuContext {
   leave?: boolean
   /** True when a Bot work session's linked BotRequest is still active (running/waiting_user). */
   botWorkActive?: boolean
+  /** Effective visibility of a Bot work session (`bot_private` or `project`). */
+  botWorkVisibility?: BotWorkVisibility | null
+  /** True when this Bot work session belongs to a registered project and can toggle visibility. */
+  canToggleBotWorkVisibility?: boolean
+  /** The More menu lists the project's scripts. */
+  scripts?: boolean
 }
 
 /**
@@ -187,6 +197,9 @@ export function sessionMenuGroups(
     menuOptions = false,
     leave = false,
     botWorkActive = false,
+    botWorkVisibility = null,
+    canToggleBotWorkVisibility = false,
+    scripts = false,
   }: SessionMenuContext,
 ): SessionMenuItem[][] {
   const running = isRunning(summary)
@@ -201,8 +214,8 @@ export function sessionMenuGroups(
       running ? ['stop'] : [],
     ].filter((group) => group.length > 0) as SessionMenuItem[][]
   }
-  // Bot work sessions stay read-only to the user: offer read-only actions, Stop while active,
-  // and top-level project-side Archive (disabled with an explanation while running/active).
+  // Bot work sessions: `bot_private` stays watch-only; `project` allows collaborative editing
+  // (rename/title regeneration) and moving back to Bot-private.
   if (summary.origin === 'bot_work') {
     const canStop = running || summary.status === 'starting'
     const topLevelUnarchived = summary.parentId === null && summary.archivedAt == null
@@ -210,6 +223,14 @@ export function sessionMenuGroups(
     const canArchive = canArchiveSession(archiveCandidate)
     const showArchive =
       topLevelUnarchived && (canArchive || isBotWorkSessionActive(archiveCandidate))
+    const projectVisible = botWorkVisibility === 'project'
+    const visibilityItem: SessionMenuItem[] = !canToggleBotWorkVisibility
+      ? []
+      : projectVisible
+        ? ['moveToBotPrivate']
+        : ['showInProject']
+    const editItems: SessionMenuItem[] =
+      projectVisible && rename ? ['rename', 'regenerateTitle'] : []
     const ending: SessionMenuItem[] = [
       ...(place === 'more' && leave ? (['leave'] as const) : []),
       ...(canStop ? (['stop'] as const) : []),
@@ -217,8 +238,14 @@ export function sessionMenuGroups(
     ]
     const groups: SessionMenuItem[][] =
       place === 'more'
-        ? [['openInEditor', 'showInFolder'], ['copySessionId', 'export'], ending]
+        ? [
+            [...editItems, ...visibilityItem],
+            ['openInEditor', 'showInFolder'],
+            ['copySessionId', 'export'],
+            ending,
+          ]
         : [
+            [...editItems, ...visibilityItem],
             [
               ...(shown ? [] : (['openInSplit'] as const)),
               ...((summary.prs?.length ?? (summary.pr ? 1 : 0)) > 0
@@ -340,6 +367,7 @@ export function sessionMenuGroups(
             'openInEditor',
             'showInFolder',
             'openTerminal',
+            ...(scripts ? (['projectScripts'] as const) : []),
             'closeTerminals',
             'mini',
             'resumeInTerminal',

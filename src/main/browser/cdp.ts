@@ -828,9 +828,14 @@ export class BrowserCdp {
   /** A tab's page is gone. */
   forget(tabId: string): void {
     this.pages.get(tabId)?.trace?.(null)
-    this.unwatch.get(tabId)?.()
+    const off = this.unwatch.get(tabId)
     this.unwatch.delete(tabId)
     this.pages.delete(tabId)
+    try {
+      off?.()
+    } catch {
+      // Underlying transport may already be destroyed when the tab closes.
+    }
   }
 
   /** Huli: the session's browser is gone, and its rules with it. */

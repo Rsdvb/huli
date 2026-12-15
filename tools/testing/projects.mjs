@@ -27,10 +27,15 @@ export const INTEGRATION_TESTS = [
   'src/agent-host/ssh/ssh.test.ts',
   'src/daemon/plugin-host.test.ts',
   'src/daemon/service.test.ts',
+  // Exercises electron-updater's GenericDifferentialDownloader, which closes its file descriptor
+  // on error while an attached WriteStream may still flush a buffered chunk; isolate its OS FD
+  // table in a forked worker so recycled FDs cannot corrupt concurrent unit-thread filesystem tests.
+  'src/main/update-http.test.ts',
   'src/plugin-host/plugins.test.ts',
   'src/remote-host/client-forwards.test.ts',
   'src/remote-host/data-lane.test.ts',
   'src/remote-host/direct.test.ts',
+  'src/remote-host/p2p.test.ts',
   'src/remote-host/plugin-remote.test.ts',
   'src/remote-host/relay-net.test.ts',
   'src/remote-host/server.test.ts',
@@ -91,6 +96,8 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/browser/extension.test.ts',
   'src/main/browser/external.test.ts',
   'src/main/browser/upload.test.ts',
+  'src/main/browser/views.test.ts',
+  'src/main/computer-overlay.test.ts',
   'src/main/computer-use.test.ts',
   'src/main/host-sessions.test.ts',
   'src/main/ipc.test.ts',
@@ -99,6 +106,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/update-provider.test.ts',
   'src/remote-host/client-relay-preference.test.ts',
   'src/remote-host/relay-regions-rules.test.ts',
+  'src/renderer/src/features/remote-desktop/remote-desktop-client.test.ts',
   'src/renderer/src/stores/artifacts-isolation.test.ts',
   'src/renderer/src/stores/media-grants.test.ts',
   'src/renderer/src/stores/web-previews.test.ts',
@@ -110,6 +118,7 @@ export const ISOLATED_UNIT_TESTS = [
   'src/shared/artifact-runtime/runtime.test.ts',
   'src/shared/log/requests.test.ts',
   'src/shared/remote/noise.test.ts',
+  'src/shared/url-parse-polyfill.test.ts',
   // Huli: Kite's tests that stub globals, modules or the environment.
   'src/agent-host/computer/elevated.test.ts',
   'src/device-host/agent-huli.test.ts',

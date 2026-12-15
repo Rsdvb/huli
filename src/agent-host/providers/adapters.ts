@@ -3,7 +3,8 @@
 // 2) “同时写入终端配置”直写与精准清理（写入前强制通过 SealedConfigBackups 加密备份）；
 // 3) 只读扫描既有配置文件中的第三方服务商或本机反代（绝不因环回地址丢弃令牌）。
 
-import { readFile } from 'node:fs/promises'
+import { readFileSync } from 'node:fs'
+import { readFile, stat } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { applyEdits, modify, parse as parseJsonc, type ParseError } from 'jsonc-parser'
@@ -17,7 +18,11 @@ import type {
   DiscoveredConfigProvider,
   ProviderRoute,
 } from '@shared/agent-providers'
-import { checkHarnessProviderCompatibility, resolveProviderRoute } from '@shared/agent-providers'
+import {
+  checkHarnessProviderCompatibility,
+  providerModelEffortLevels,
+  resolveProviderRoute,
+} from '@shared/agent-providers'
 import type { Platform } from '@shared/platform'
 import {
   isLoopbackUrl,
@@ -28,6 +33,7 @@ import {
   type ProviderProtocol,
 } from '@shared/providers'
 import type { AgentId, HarnessId } from '@shared/thread'
+import { hasCustomClaudeBaseUrl, mergeClaudeSettings } from '../claude/reports'
 import {
   CODEX_CLI_ORIGINATOR,
   CODEX_ORIGINATOR_ENV,
@@ -67,6 +73,7 @@ export const CLAUDE_PROVIDER_ENV_KEYS = [
   'ANTHROPIC_DEFAULT_OPUS_MODEL',
   'CLAUDE_CODE_SUBAGENT_MODEL',
   'CLAUDE_CODE_MAX_CONTEXT_TOKENS',
+  'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
 ] as const
 
 /** Pi 扩展读取单会话模型服务商注册信息的环境变量（扩展加载后立即删除）。 */
@@ -85,17 +92,23 @@ export interface SessionProviderLaunchInput {
   apiKey: string | null
 }
 
+export type PiThinkingLevelKey = 'off' | 'minimal' | 'low' | 'medium' | 'high' | 'xhigh' | 'max'
+export type PiThinkingLevelMap = Partial<Record<PiThinkingLevelKey, string | null>>
+
 export interface PiRegisteredProviderPayload {
   providerKey: string
   name: string
   baseUrl: string
   apiKey: string
   api: 'anthropic-messages' | 'openai-completions' | 'openai-responses'
+  /** The specific model ID selected for this session (rather than always defaulting to models[0]). */
+  model: string
   headers?: Record<string, string>
   models: {
     id: string
     name: string
     reasoning: boolean
+    thinkingLevelMap?: PiThinkingLevelMap
     input: ('text' | 'image')[]
     cost: { input: number; output: number; cacheRead: number; cacheWrite: number }
     contextWindow: number
@@ -136,6 +149,8 @@ export interface SessionBridgeLease {
 export interface SessionProviderLaunchSpec {
   /** 合并到智能体进程环境的变量。 */
   env: Record<string, string>
+  /** 启动独立会话服务商进程时追加的命令行参数（如 Gemini CLI 的 `--model`）。 */
+  args?: string[]
   /** Claude Code `--settings` 标志级环境变量覆盖（优先级高于用户 settings.json）。 */
   claudeFlagEnv?: Record<string, string>
   /** Codex `thread/start` / `thread/resume` 的 `config` 覆盖与 provider 标识。 */
@@ -154,6 +169,8 @@ export interface SessionProviderLaunchSpec {
   piProvider?: PiRegisteredProviderPayload
   /** DeepSeek Harness 会话级临时 `--patch` 服务商直连负载（零侵入，不改写用户原 `cordis.patch.yml`）。 */
   dshProvider?: DshProviderLaunchPayload
+  /** Tunable reasoning effort levels for the chosen provider model on this harness (`[]` when explicitly disabled). */
+  effortLevels?: readonly string[]
   /** Present only when this launch routes through Kettu's local protocol conversion sidecar. */
   bridgeLease?: SessionBridgeLease
 }
@@ -275,6 +292,88 @@ function openCodeNpmForProtocol(protocol: ProviderProtocol): string {
   return '@ai-sdk/openai-compatible'
 }
 
+const OPENCODE_ANTHROPIC_THINKING_BUDGETS: Readonly<Record<string, number>> = {
+  minimal: 2_000,
+  low: 4_000,
+  medium: 8_000,
+  high: 16_000,
+  xhigh: 24_000,
+  max: 31_999,
+}
+
+function buildOpenCodeModelVariants(
+  levels: readonly string[],
+  protocol: ProviderProtocol,
+): Record<string, Record<string, unknown>> | undefined {
+  if (levels.length === 0) return undefined
+  const variants: Record<string, Record<string, unknown>> = {}
+  for (const level of levels) {
+    if (protocol === 'anthropic') {
+      variants[level] =
+        level === 'none'
+          ? { thinking: { type: 'disabled' } }
+          : {
+              thinking: {
+                type: 'enabled',
+                budgetTokens: OPENCODE_ANTHROPIC_THINKING_BUDGETS[level] ?? 16_000,
+              },
+            }
+    } else {
+      variants[level] = { reasoningEffort: level }
+    }
+  }
+  return variants
+}
+
+const PI_THINKING_MAP_KEYS: readonly PiThinkingLevelKey[] = [
+  'off',
+  'minimal',
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'max',
+]
+
+// Pi enables off..high by default when omitted and keeps xhigh/max opt-in unless mapped to a
+// string; setting a level to null hides it from Pi's available thinking levels.
+function buildPiThinkingLevelMap(levels: readonly string[]): PiThinkingLevelMap | undefined {
+  const allowed = new Set(levels)
+  const map: PiThinkingLevelMap = {}
+  for (const key of PI_THINKING_MAP_KEYS) {
+    if (key === 'xhigh' || key === 'max') {
+      if (allowed.has(key)) map[key] = key
+    } else if (!allowed.has(key)) {
+      map[key] = null
+    }
+  }
+  return Object.keys(map).length > 0 ? map : undefined
+}
+
+function buildPiModelEntry(
+  m: Pick<ProviderModel, 'id' | 'name' | 'reasoning' | 'reasoningLevels'> & {
+    contextWindow?: number | null
+  },
+  selectedModel: string,
+  contextWindow: number | null,
+): PiRegisteredProviderPayload['models'][number] {
+  const ctx = (m.id === selectedModel ? contextWindow : null) ?? m.contextWindow ?? 128_000
+  const hasExplicitLevels = Boolean(m.reasoningLevels && m.reasoningLevels.length > 0)
+  const piLevels =
+    m.reasoning !== false && hasExplicitLevels ? providerModelEffortLevels('pi', m) : []
+  const thinkingLevelMap = piLevels.length > 0 ? buildPiThinkingLevelMap(piLevels) : undefined
+  return {
+    id: m.id,
+    name: m.name ?? m.id,
+    reasoning: m.reasoning === true || piLevels.length > 0,
+    ...(thinkingLevelMap ? { thinkingLevelMap } : {}),
+    input: ['text', 'image'],
+    cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+    contextWindow: ctx,
+    maxTokens: Math.min(32_000, Math.max(4_096, Math.floor(ctx / 4))),
+  }
+}
+
 function findHeaderInsensitive(
   headers: Readonly<Record<string, string>>,
   target: string,
@@ -320,9 +419,12 @@ export function buildOpenCodeProviderEntry(params: {
         : m.contextWindow
           ? { context: m.contextWindow }
           : undefined
+    const levels = providerModelEffortLevels('opencode', m)
+    const variants = buildOpenCodeModelVariants(levels, params.protocol)
     modelsRecord[m.id] = {
       name: m.name ?? m.id,
       ...(limit ? { limit } : {}),
+      ...(variants ? { reasoning: true, variants } : {}),
     }
   }
   if (!modelsRecord[model]) {
@@ -386,6 +488,8 @@ export function buildSessionProviderLaunch(
   const token = input.apiKey ? validateSecretToken(input.apiKey) : null
   const baseUrl = validateBaseUrl(input.baseUrl)
   const contextWindow = resolveBindingContextWindow(input.provider, input.binding, model)
+  const modelMeta = input.provider.models.find((m) => m.id === model) ?? null
+  const effortLevels = providerModelEffortLevels(input.harnessId, modelMeta)
   const providerKey = managedProviderKey(input.provider.id)
   const customHeaders = sanitizeCustomHeaders(input.provider.headers)
 
@@ -412,18 +516,26 @@ export function buildSessionProviderLaunch(
       const claudeEnv: Record<string, string> = {
         ANTHROPIC_BASE_URL: baseUrl,
         ...authEnv,
-        ...(encodedHeaders ? { ANTHROPIC_CUSTOM_HEADERS: encodedHeaders } : {}),
+        // Always set ANTHROPIC_CUSTOM_HEADERS (empty string when unused) so headers written by
+        // external tools into ~/.claude/settings.json or shell env never leak into this session.
+        ANTHROPIC_CUSTOM_HEADERS: encodedHeaders ?? '',
         ANTHROPIC_MODEL: model,
         ANTHROPIC_SMALL_FAST_MODEL: fastModel,
         ANTHROPIC_DEFAULT_HAIKU_MODEL: fastModel,
         ANTHROPIC_DEFAULT_SONNET_MODEL: model,
         ANTHROPIC_DEFAULT_OPUS_MODEL: model,
         CLAUDE_CODE_SUBAGENT_MODEL: subagentModel,
-        ...(contextWindow ? { CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(contextWindow) } : {}),
+        ...(contextWindow
+          ? {
+              CLAUDE_CODE_MAX_CONTEXT_TOKENS: String(contextWindow),
+              CLAUDE_CODE_AUTO_COMPACT_WINDOW: String(contextWindow),
+            }
+          : {}),
       }
       return {
         env: claudeEnv,
         claudeFlagEnv: claudeEnv,
+        effortLevels,
       }
     }
 
@@ -463,6 +575,7 @@ export function buildSessionProviderLaunch(
           model,
           config,
         },
+        effortLevels,
       }
     }
 
@@ -478,6 +591,7 @@ export function buildSessionProviderLaunch(
       return {
         env: {},
         opencodeProviderEntry,
+        effortLevels,
       }
     }
 
@@ -493,29 +607,15 @@ export function buildSessionProviderLaunch(
                 reasoning: false,
               },
             ]
-      const piModels = listed.map((m) => {
-        const ctx = (m.id === model ? contextWindow : null) ?? m.contextWindow ?? 128_000
-        return {
-          id: m.id,
-          name: m.name ?? m.id,
-          reasoning: m.reasoning === true,
-          input: ['text', 'image'] as ('text' | 'image')[],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: ctx,
-          maxTokens: Math.min(32_000, Math.max(4_096, Math.floor(ctx / 4))),
-        }
-      })
+      const piModels = listed.map((m) => buildPiModelEntry(m, model, contextWindow))
       if (!piModels.some((m) => m.id === model)) {
-        const ctx = contextWindow ?? 128_000
-        piModels.unshift({
-          id: model,
-          name: model,
-          reasoning: false,
-          input: ['text', 'image'],
-          cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-          contextWindow: ctx,
-          maxTokens: Math.min(32_000, Math.max(4_096, Math.floor(ctx / 4))),
-        })
+        piModels.unshift(
+          buildPiModelEntry(
+            { id: model, name: model, contextWindow, reasoning: false },
+            model,
+            contextWindow,
+          ),
+        )
       }
       const headers: Record<string, string> = { ...customHeaders }
       if (token && input.provider.authKind === 'bearer' && input.protocol === 'anthropic') {
@@ -537,12 +637,14 @@ export function buildSessionProviderLaunch(
         baseUrl,
         apiKey: token && input.provider.authKind !== 'none' ? token : 'local-no-key',
         api: piApiForProtocol(input.protocol),
+        model,
         ...(Object.keys(headers).length > 0 ? { headers } : {}),
         models: piModels,
       }
       return {
         env: { [PI_PROVIDERS_ENV]: JSON.stringify([payload]) },
         piProvider: payload,
+        effortLevels,
       }
     }
 
@@ -652,16 +754,18 @@ export function buildSessionProviderLaunch(
       const headers = Object.entries(customHeaders)
         .map(([name, value]) => `${name}: ${value}`)
         .join(', ')
+      const trimmedModel = model.trim()
       return {
         env: {
           GOOGLE_GEMINI_BASE_URL: base,
           GOOGLE_GENAI_API_VERSION: version,
           // Set even when empty, so a key from the shell or a `.env` never reaches this endpoint.
           GEMINI_API_KEY: token ?? '',
-          GEMINI_MODEL: model,
-          // Gateway auth comes from the settings of the home Kettu gives the process (gemini-home.ts).
+          GEMINI_MODEL: trimmedModel,
+          // Gateway auth and model.name come from the settings of the home Kettu gives the process (gemini-home.ts).
           ...(headers ? { GEMINI_CLI_CUSTOM_HEADERS: headers } : {}),
         },
+        ...(trimmedModel ? { args: ['--model', trimmedModel] } : {}),
       }
     }
 
@@ -670,28 +774,95 @@ export function buildSessionProviderLaunch(
   }
 }
 
+/** Claude Code 用户原生配置端点特征：是否指向非官方 `ANTHROPIC_BASE_URL` 以及是否配置了 `apiKeyHelper`。 */
+export interface ClaudeNativeEndpointInfo {
+  customBaseUrl: boolean
+  hasApiKeyHelper: boolean
+}
+
+function readJsoncFileSyncOrEmpty(file: string): Record<string, unknown> {
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return {}
+  }
+  if (text.trim() === '') return {}
+  const errors: ParseError[] = []
+  const parsed: unknown = parseJsonc(text, errors, { allowTrailingComma: true })
+  return errors.length === 0 && isObject(parsed) ? parsed : {}
+}
+
+/**
+ * 同步检查 Claude Code 用户原生 `settings.json` + `settings.local.json` 与进程环境：
+ * 识别是否正在通过非官方 `ANTHROPIC_BASE_URL`（尤其是配合 `apiKeyHelper`）直接访问第三方端点。
+ */
+export function inspectClaudeNativeEndpoint(ctx: TerminalConfigContext): ClaudeNativeEndpointInfo {
+  if (ctx.harnessId !== 'claude-code') {
+    return { customBaseUrl: false, hasApiKeyHelper: false }
+  }
+  const settingsFile = terminalConfigPath(ctx)
+  let merged: Record<string, unknown> = {}
+  if (settingsFile) {
+    const p = pathMod(ctx.platform)
+    const localFile = p.join(p.dirname(settingsFile), 'settings.local.json')
+    merged = mergeClaudeSettings(
+      readJsoncFileSyncOrEmpty(settingsFile),
+      readJsoncFileSyncOrEmpty(localFile),
+    )
+  }
+  return {
+    customBaseUrl: hasCustomClaudeBaseUrl(ctx.env, merged, ctx.platform),
+    hasApiKeyHelper: typeof merged.apiKeyHelper === 'string' && merged.apiKeyHelper.trim() !== '',
+  }
+}
+
+/**
+ * Synchronously inspects Codex `config.toml` and returns the active `kettu_*` `model_provider`
+ * key (checking the active profile first, then top-level `model_provider`), or null otherwise.
+ */
+export function inspectCodexManagedProvider(ctx: TerminalConfigContext): string | null {
+  if (ctx.harnessId !== 'codex') return null
+  const file = terminalConfigPath(ctx)
+  if (!file) return null
+  let text: string
+  try {
+    text = readFileSync(file, 'utf8')
+  } catch {
+    return null
+  }
+  if (text.trim() === '') return null
+  let parsed: unknown
+  try {
+    parsed = parseToml(text)
+  } catch {
+    return null
+  }
+  if (!isObject(parsed)) return null
+  const profileName = nonEmpty(parsed.profile)
+  const profiles = isObject(parsed.profiles) ? parsed.profiles : null
+  const activeProfile =
+    profileName && profiles && isObject(profiles[profileName]) ? profiles[profileName] : null
+  const active = nonEmpty(activeProfile?.model_provider) ?? nonEmpty(parsed.model_provider)
+  return active && active.startsWith('kettu_') ? active : null
+}
+
 /**
  * 仅当用户显式从第三方服务商切回官方订阅时调用，用于屏蔽用户终端 `settings.json` 或 shell 中
  * 残留的第三方 `ANTHROPIC_*` 环境变量。未显式切换的默认会话严禁调用本函数。
+ * 若用户配置依赖 `apiKeyHelper` 配合非官方端点，清空 `ANTHROPIC_BASE_URL` 会导致把第三方
+ * helper 产出的密钥发往 `api.anthropic.com`（永久 401），此时返回空对象保持零侵入透传。
  */
 export function buildOfficialClaudeIsolationEnv(
   userSettings: Record<string, unknown>,
   shellEnv: Readonly<Env>,
   platform: Platform,
 ): Record<string, string> {
-  const settingsEnv = isObject(userSettings.env) ? userSettings.env : {}
-  const rawBaseUrl =
-    (typeof settingsEnv.ANTHROPIC_BASE_URL === 'string'
-      ? settingsEnv.ANTHROPIC_BASE_URL
-      : getEnv(shellEnv, 'ANTHROPIC_BASE_URL', platform)) ?? ''
-  const trimmed = rawBaseUrl.trim()
-  if (!trimmed) return {}
-  try {
-    const parsed = new URL(trimmed)
-    if (parsed.hostname.toLowerCase() === 'api.anthropic.com') return {}
-  } catch {
+  if (!hasCustomClaudeBaseUrl(shellEnv, userSettings, platform)) return {}
+  if (typeof userSettings.apiKeyHelper === 'string' && userSettings.apiKeyHelper.trim() !== '') {
     return {}
   }
+  const settingsEnv = isObject(userSettings.env) ? userSettings.env : {}
   const clear: Record<string, string> = {}
   for (const key of CLAUDE_PROVIDER_ENV_KEYS) {
     if (typeof settingsEnv[key] === 'string' || getEnv(shellEnv, key, platform) !== undefined) {
@@ -764,7 +935,7 @@ function applyJsoncChanges(
  */
 export async function writeTerminalProviderConfig(
   params: TerminalWriteParams,
-): Promise<{ file: string; backupId: string | null }> {
+): Promise<{ file: string; backupId: string | null; written: boolean }> {
   const file = terminalConfigPath(params)
   if (!file) throw new Error(`Terminal configuration is not supported for ${params.harnessId}`)
 
@@ -783,7 +954,7 @@ export async function writeTerminalProviderConfig(
   const providerKey = managedProviderKey(params.provider.id)
   const customHeaders = sanitizeCustomHeaders(params.provider.headers)
 
-  const { backupId } = await params.backups.writeFile({
+  const { backupId, written } = await params.backups.writeFile({
     agentId: params.agentId,
     file,
     reason: 'write',
@@ -805,6 +976,10 @@ export async function writeTerminalProviderConfig(
             { path: ['env', 'CLAUDE_CODE_SUBAGENT_MODEL'], value: subagentModel },
             {
               path: ['env', 'CLAUDE_CODE_MAX_CONTEXT_TOKENS'],
+              value: contextWindow ? String(contextWindow) : undefined,
+            },
+            {
+              path: ['env', 'CLAUDE_CODE_AUTO_COMPACT_WINDOW'],
               value: contextWindow ? String(contextWindow) : undefined,
             },
           ]
@@ -879,18 +1054,7 @@ export async function writeTerminalProviderConfig(
                     reasoning: false,
                   },
                 ]
-          const piModels = listed.map((m) => {
-            const ctx = (m.id === model ? contextWindow : null) ?? m.contextWindow ?? 128_000
-            return {
-              id: m.id,
-              name: m.name ?? m.id,
-              reasoning: m.reasoning === true,
-              input: ['text', 'image'],
-              cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
-              contextWindow: ctx,
-              maxTokens: Math.min(32_000, Math.max(4_096, Math.floor(ctx / 4))),
-            }
-          })
+          const piModels = listed.map((m) => buildPiModelEntry(m, model, contextWindow))
           const headers: Record<string, string> = { ...customHeaders }
           if (token && params.provider.authKind === 'bearer' && params.protocol === 'anthropic') {
             if (!findHeaderInsensitive(headers, 'authorization')) {
@@ -923,7 +1087,99 @@ export async function writeTerminalProviderConfig(
     },
   })
 
-  return { file, backupId }
+  return { file, backupId, written }
+}
+
+/**
+ * Whether an added Codex instance's isolated `configDir` can safely receive an auto-injected
+ * Kettu provider `config.toml` without overriding an explicit `codex login` (`auth.json`) or a
+ * user-authored non-Kettu `model_provider`.
+ */
+export async function canAutoInjectAddedCodexConfig(ctx: TerminalConfigContext): Promise<boolean> {
+  if (ctx.harnessId !== 'codex') return false
+  const file = terminalConfigPath(ctx)
+  if (!file) return false
+  const p = pathMod(ctx.platform)
+  const authExists = await stat(p.join(p.dirname(file), 'auth.json')).then(
+    (info) => info.isFile(),
+    () => false,
+  )
+  if (authExists) return false
+
+  let text: string
+  try {
+    text = await readFile(file, 'utf8')
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === 'ENOENT'
+  }
+  if (text.trim() === '') return true
+  let parsed: unknown
+  try {
+    parsed = parseToml(text)
+  } catch {
+    return false
+  }
+  if (!isObject(parsed)) return false
+  const active = nonEmpty(parsed.model_provider)
+  if (active === null) return true
+  return active.startsWith('kettu_')
+}
+
+/**
+ * Removes Kettu-managed `kettu_*` provider entries from a Codex `config.toml`, keeping any
+ * provider ids listed in `keepProviderIds` and leaving all non-Kettu settings untouched.
+ */
+export async function clearManagedCodexProviderConfig(
+  params: TerminalConfigContext & {
+    backups: SealedConfigBackups
+    keepProviderIds?: readonly string[]
+  },
+): Promise<boolean> {
+  if (params.harnessId !== 'codex') return false
+  const file = terminalConfigPath(params)
+  if (!file) return false
+  const keepKeys = new Set((params.keepProviderIds ?? []).map((id) => managedProviderKey(id)))
+
+  const { written } = await params.backups.writeFile({
+    agentId: params.agentId,
+    file,
+    reason: 'clear',
+    nextText: (before) => {
+      if (!before || before.trim() === '') return null
+      let parsed: unknown
+      try {
+        parsed = parseToml(before)
+      } catch {
+        return null
+      }
+      if (!isObject(parsed)) return null
+      const nextObj: Record<string, unknown> = { ...parsed }
+      let changed = false
+      if (isObject(nextObj.model_providers)) {
+        const providers = { ...(nextObj.model_providers as Record<string, unknown>) }
+        for (const key of Object.keys(providers)) {
+          if (key.startsWith('kettu_') && !keepKeys.has(key)) {
+            delete providers[key]
+            changed = true
+          }
+        }
+        if (Object.keys(providers).length === 0) delete nextObj.model_providers
+        else nextObj.model_providers = providers
+      }
+      const active = nonEmpty(nextObj.model_provider)
+      if (active && active.startsWith('kettu_') && !keepKeys.has(active)) {
+        delete nextObj.model_provider
+        delete nextObj.model
+        delete nextObj.model_context_window
+        changed = true
+      }
+      if (!changed) return null
+      const next = patchToml(before, nextObj)
+      return next.endsWith('\n') ? next : `${next}\n`
+    },
+  })
+
+  return written
 }
 
 /**
@@ -953,6 +1209,7 @@ export async function clearTerminalProviderConfig(params: TerminalClearParams): 
             'ANTHROPIC_SMALL_FAST_MODEL',
             'CLAUDE_CODE_SUBAGENT_MODEL',
             'CLAUDE_CODE_MAX_CONTEXT_TOKENS',
+            'CLAUDE_CODE_AUTO_COMPACT_WINDOW',
           ]
           if (!managedKeys.some((k) => k in (parsed.env as Record<string, unknown>))) return null
           const remaining = Object.keys(parsed.env).filter((k) => !managedKeys.includes(k))
@@ -1124,7 +1381,9 @@ export async function scanDiscoveredProvidersWithSecrets(
           nonEmpty(settings.env.ANTHROPIC_SMALL_FAST_MODEL) ??
           nonEmpty(settings.env.ANTHROPIC_DEFAULT_HAIKU_MODEL)
         const subagentModel = nonEmpty(settings.env.CLAUDE_CODE_SUBAGENT_MODEL)
-        const contextWindow = positiveInt(settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS)
+        const contextWindow =
+          positiveInt(settings.env.CLAUDE_CODE_MAX_CONTEXT_TOKENS) ??
+          positiveInt(settings.env.CLAUDE_CODE_AUTO_COMPACT_WINDOW)
         results.push({
           discovered: {
             id: `claude:${name}`,

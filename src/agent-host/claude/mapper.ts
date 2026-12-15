@@ -37,12 +37,18 @@ import {
 import {
   addEntry,
   commandDescription,
+  compactionEntryId,
+  findActiveToolEntryId,
+  findMessageEntryId,
+  findToolEntryId,
   lastEntry,
   messageEntryId,
   rateLimitEffects,
   rawInputText,
+  sessionMessageEntryId,
   toLf,
   toolEffects,
+  toolEntryId,
   withoutAhead,
   type MapperContext,
   type MapperEffect,
@@ -262,14 +268,14 @@ export class ClaudeMapper {
   private listed = false
   /** What the session was last told about `working`; null before anything ran. */
   private told: { running: boolean; listed: boolean } | null = null
-  private compacting: string | null = null
+  private compacting: { rawId: string; entryId: string | null } | null = null
   /**
    * The compaction whose `compact_result` came before its `compact_boundary`, which the boundary
    * still ends: one compaction is one entry whichever of the two comes first.
    */
-  private compacted: string | null = null
+  private compacted: { rawId: string; entryId: string | null } | null = null
   /** Huli: the compaction whose summary has not come yet. */
-  private summaryDue: string | null = null
+  private summaryDue: { rawId: string; entryId: string | null } | null = null
   /** In a replay: the subagents its history started, whose own histories follow. */
   readonly replayed: ReplayedSubagent[] = []
   /** In a subagent's replay: its parent, whose prompt its first message is. */
@@ -366,14 +372,15 @@ export class ClaudeMapper {
     for (const toolUseId of message.preceding_tool_use_ids) {
       const tool = this.tools.get(toolUseId)
       if (!tool) continue
-      bySession.set(tool.sessionId, [...(bySession.get(tool.sessionId) ?? []), `t:${toolUseId}`])
+      bySession.set(tool.sessionId, [...(bySession.get(tool.sessionId) ?? []), toolUseId])
     }
-    return [...bySession].map(([sessionId, ids]) => ({
+    return [...bySession].map(([sessionId, toolUseIds]) => ({
       sessionId,
       map: (ctx) => {
         const out = output()
-        for (const id of ids) {
-          if (ctx.thread.byId[id]?.kind === 'tool') {
+        for (const toolUseId of toolUseIds) {
+          const id = findToolEntryId(ctx, toolUseId)
+          if (id && ctx.thread.byId[id]?.kind === 'tool') {
             out.patches.push({ op: 'entry.update', id, changes: { label } })
           }
         }
@@ -490,9 +497,9 @@ export class ClaudeMapper {
    */
   private written(ctx: MapperContext, messageId: string): MapperOutput {
     const out = output()
-    const id = messageEntryId(ctx, 'agent', messageId)!
-    const entry = ctx.thread.byId[id]
-    if (entry?.kind === 'agent' && entry.streaming) {
+    const id = findMessageEntryId(ctx, 'agent', messageId)
+    const entry = id ? ctx.thread.byId[id] : undefined
+    if (id && entry?.kind === 'agent' && entry.streaming) {
       out.patches.push({ op: 'entry.update', id, changes: { streaming: false } })
     }
     return out
@@ -806,11 +813,11 @@ export class ClaudeMapper {
     if (SUBAGENT_TOOLS.has(name) && !asked) return out
     // A plan Claude Code writes into its own folder is no change of the project, so it shows no
     // row; in Plan mode a write's row waits for the path that tells.
-    if (FILE_WRITES.has(name) && !asked && !ctx.thread.byId[`t:${block.id}`]) {
+    if (FILE_WRITES.has(name) && !asked && !findActiveToolEntryId(ctx, block.id)) {
       if (!complete && planning(ctx)) return out
       if (complete && this.isPlan(block.input)) return out
     }
-    const id = `t:${block.id}`
+    const id = toolEntryId(ctx, block.id)
     if (!ctx.replaying && isSleepToolName(name)) {
       out.effects.push({ kind: 'interruptibleWait', id, active: true })
     }
@@ -885,9 +892,9 @@ export class ClaudeMapper {
   /** Moves a tool call to `status`, as a permission or Claude Code's progress tells. */
   toolStatus(ctx: MapperContext, toolUseId: string, status: ToolEntry['status']): MapperOutput {
     const out = output()
-    const id = `t:${toolUseId}`
-    const entry = ctx.thread.byId[id]
-    if (entry?.kind !== 'tool' || entry.status !== 'pending') return out
+    const id = findActiveToolEntryId(ctx, toolUseId)
+    const entry = id ? ctx.thread.byId[id] : undefined
+    if (!id || entry?.kind !== 'tool' || entry.status !== 'pending') return out
     out.patches.push({ op: 'entry.update', id, changes: { status } })
     toolEffects(out, toolUseId, id, entry.status, { ...entry, status })
     return out
@@ -931,8 +938,8 @@ export class ClaudeMapper {
    * conversation goes on from: the row of that compaction shows it, as a replayed one does.
    */
   private liveSummary(blocks: readonly ContentBlock[]): Delivery[] {
-    const id = this.summaryDue
-    if (id === null) return []
+    const due = this.summaryDue
+    if (due === null) return []
     const text = blocks
       .flatMap((block) => (block.type === 'text' ? [(block as { text: string }).text] : []))
       .join('\n')
@@ -944,6 +951,7 @@ export class ClaudeMapper {
         sessionId: this.sessionId,
         map: (ctx) => {
           const out = output()
+          const id = due.entryId ?? compactionEntryId(ctx, due.rawId)
           const entry = ctx.thread.byId[id]
           if (entry?.kind === 'compaction' && entry.summary === '') {
             out.patches.push({ op: 'entry.update', id, changes: { summary } })
@@ -985,13 +993,16 @@ export class ClaudeMapper {
       this.subagentResult(ctx, out, block, structured, tool!)
       return out
     }
-    const id = `t:${block.tool_use_id}`
+    const existingId = findActiveToolEntryId(ctx, block.tool_use_id)
     if (!ctx.replaying && isSleepToolName(name)) {
-      out.effects.push({ kind: 'interruptibleWait', id, active: false })
+      const waitId =
+        existingId ?? findToolEntryId(ctx, block.tool_use_id) ?? `t:${block.tool_use_id}`
+      out.effects.push({ kind: 'interruptibleWait', id: waitId, active: false })
     }
-    const entry = ctx.thread.byId[id]
+    const entry = existingId ? ctx.thread.byId[existingId] : undefined
     if (!entry && tool && block.is_error === true && isClaudeRowWhenFailed(name)) {
       // A memory write that failed wrote nothing, so its call shows as a failed row.
+      const id = toolEntryId(ctx, block.tool_use_id)
       const view = toolView(name, tool.input, this.cwd)
       addEntry(ctx, out, {
         kind: 'tool',
@@ -1006,7 +1017,8 @@ export class ClaudeMapper {
       })
       return out
     }
-    if (entry?.kind !== 'tool') return out
+    if (!existingId || entry?.kind !== 'tool') return out
+    const id = existingId
     const stopped =
       block.is_error === true ? stoppedCall(entry, resultText(block), structured) : null
     const status: ToolEntry['status'] =
@@ -1080,7 +1092,7 @@ export class ClaudeMapper {
     const content = resultContent(tool.name, block, structured, view.content) ?? view.content
     addEntry(ctx, out, {
       kind: 'tool',
-      id: `t:${block.tool_use_id}`,
+      id: toolEntryId(ctx, block.tool_use_id),
       title: view.title,
       toolKind: view.toolKind,
       status: failed ? 'failed' : 'completed',
@@ -1172,7 +1184,7 @@ export class ClaudeMapper {
     if (COMPACT_SUMMARY.test(joined)) {
       addEntry(ctx, out, {
         kind: 'compaction',
-        id: `c:${uuid}`,
+        id: compactionEntryId(ctx, uuid),
         status: 'completed',
         summary: toLf(joined),
       })
@@ -1184,7 +1196,7 @@ export class ClaudeMapper {
       this.prompter = null
       addEntry(ctx, out, {
         kind: 'session_message',
-        id: `sm:${prompter.messageId}`,
+        id: sessionMessageEntryId(ctx, prompter.messageId),
         senderId: ctx.sessionIdFor(prompter.parentId),
         content: [{ type: 'text', text: toLf(joined) }],
       })
@@ -1267,13 +1279,15 @@ export class ClaudeMapper {
           deliveries.push({ sessionId: parent, map: (ctx) => modeChange(ctx, mode) })
         }
         if (status === 'compacting' && !this.compacting) {
-          const id = `c:${String(message.uuid ?? Date.now())}`
-          this.compacting = id
+          const ref = { rawId: String(message.uuid ?? Date.now()), entryId: null as string | null }
+          this.compacting = ref
           this.compacted = null
           deliveries.push({
             sessionId: parent,
             map: (ctx) => {
               const out = output()
+              const id = compactionEntryId(ctx, ref.rawId)
+              ref.entryId = id
               if (!ctx.thread.byId[id]) {
                 addEntry(ctx, out, { kind: 'compaction', id, status: 'in_progress', summary: '' })
               }
@@ -1281,15 +1295,17 @@ export class ClaudeMapper {
             },
           })
         } else if (status !== 'compacting' && this.compacting && message.compact_result) {
-          const id = this.compacting
+          const ref = this.compacting
           this.compacting = null
           const failed = message.compact_result === 'failed'
-          this.compacted = failed ? null : id
+          this.compacted = failed ? null : ref
           const error = typeof message.compact_error === 'string' ? message.compact_error : ''
           deliveries.push({
             sessionId: parent,
             map: (ctx) => {
               const out = output()
+              const id = ref.entryId ?? compactionEntryId(ctx, ref.rawId)
+              ref.entryId = id
               if (ctx.thread.byId[id]?.kind !== 'compaction') return out
               out.patches.push({
                 op: 'entry.update',
@@ -1303,15 +1319,18 @@ export class ClaudeMapper {
         return deliveries
       }
       case 'compact_boundary': {
-        const id = this.compacting ?? this.compacted ?? `c:${String(message.uuid ?? Date.now())}`
+        const ref = this.compacting ??
+          this.compacted ?? { rawId: String(message.uuid ?? Date.now()), entryId: null }
         this.compacting = null
         this.compacted = null
-        this.summaryDue = id
+        this.summaryDue = ref
         return [
           {
             sessionId: parent,
             map: (ctx) => {
               const out = output()
+              const id = ref.entryId ?? compactionEntryId(ctx, ref.rawId)
+              ref.entryId = id
               const entry = ctx.thread.byId[id]
               if (entry?.kind === 'compaction') {
                 if (entry.status !== 'completed') {
@@ -1613,7 +1632,7 @@ export class ClaudeMapper {
         sessionId: taskId,
         map: (ctx) => {
           const out = output()
-          const id = `sm:${toolUseId ?? taskId}`
+          const id = sessionMessageEntryId(ctx, toolUseId ?? taskId)
           if (ctx.thread.byId[id]) return out
           addEntry(ctx, out, {
             kind: 'session_message',

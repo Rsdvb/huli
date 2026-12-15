@@ -211,7 +211,7 @@ export function ComputerSwitch({
   readOnly = false,
 }: {
   label: string
-  setting?: 'enabled' | 'pauseOnUse' | 'allowForeground'
+  setting?: 'enabled' | 'pauseOnUse' | 'allowForeground' | 'allowRemoteAgentAutomation'
   /** Huli: a choice only the computer itself makes, shown as its state on a paired host's page. */
   readOnly?: boolean
 }) {
@@ -236,6 +236,20 @@ export function ComputerSwitch({
       />
     </>
   )
+}
+
+/** Local-only switch for allowing paired computers' Agents to automate this host; read-only remotely. */
+export function RemoteAgentAutomationControl({
+  label,
+  remote,
+}: {
+  label: string
+  remote: boolean
+}) {
+  const { useSettingsStore: useScopedSettings } = useHostScope()
+  const checked = useScopedSettings((s) => s.settings.computerUse.allowRemoteAgentAutomation)
+  if (remote) return <ComputerBooleanPill value={checked} />
+  return <ComputerSwitch label={label} setting="allowRemoteAgentAutomation" />
 }
 
 /** Read-only on/off state of a host computer use boolean setting. */

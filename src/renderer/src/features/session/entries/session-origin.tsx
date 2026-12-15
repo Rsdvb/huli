@@ -14,7 +14,8 @@ import {
   Undo02Icon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { BotAvatar as BotAvatarSpec } from '@shared/bots'
 import {
   reportedTurns,
@@ -291,6 +292,28 @@ export function KettuEventLine({
       <div className={cn('ks-botevent', className)} data-selectable="">
         <HugeiconsIcon icon={Undo02Icon} strokeWidth={1.9} aria-hidden className="size-3.5" />
         <span className="min-w-0 truncate">{t('kettuEvent.decisionUndo')}</span>
+      </div>
+    )
+  }
+  if (event.kind === 'inbox_answer') {
+    const text = event.label
+      ? event.note
+        ? t('kettuEvent.inboxAnswer.withLabelAndNote', { label: event.label, note: event.note })
+        : t('kettuEvent.inboxAnswer.withLabel', { label: event.label })
+      : event.note
+        ? t('kettuEvent.inboxAnswer.withNote', { note: event.note })
+        : t('kettuEvent.inboxAnswer.bare')
+    return (
+      <div className={cn('ks-botevent', className)} data-selectable="">
+        <HugeiconsIcon
+          icon={CheckmarkCircle02Icon}
+          strokeWidth={1.9}
+          aria-hidden
+          className="size-3.5"
+        />
+        <span className="min-w-0 truncate" title={text}>
+          {text}
+        </span>
       </div>
     )
   }

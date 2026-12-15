@@ -324,6 +324,13 @@ export interface RoutineToolsDeps {
     ask: RoutineAsk,
   ): { entryId: string; answer: Promise<RoutineAnswer> } | null
   settle(sessionId: string, entryId: string, outcome: RoutineChangeOutcome): void
+  /**
+   * Whether `sessionId` may create, update, or run a Routine directly without a confirmation card
+   * (interactive / owner-direct session when Strict permissions is off). Never applies to delete.
+   */
+  directApply?(sessionId: string): boolean
+  /** Records an inline receipt entry for a Routine action applied directly without a card. */
+  recordApplied?(sessionId: string, ask: RoutineAsk, outcome: RoutineChangeOutcome): string | null
   now?(): number
 }
 
@@ -653,6 +660,9 @@ export class RoutineTools {
               ? await this.planDelete(input)
               : await this.planRun(input)
       if ('result' in plan) return plan.result
+      if (plan.ask.action !== 'delete' && this.deps.directApply?.(caller.sessionId)) {
+        return await this.applyDirectly(caller.sessionId, plan)
+      }
       return await this.open(caller.sessionId, key, plan)
     } catch (error) {
       if (error instanceof Refusal) return failed(error.message)
@@ -1231,6 +1241,20 @@ export class RoutineTools {
           data: { routine: view.id, run: run.id, status: run.status },
         }
       },
+    }
+  }
+
+  /** Executes a non-destructive Routine plan immediately and leaves a settled inline record. */
+  private async applyDirectly(sessionId: string, plan: Plan): Promise<CallToolResult> {
+    try {
+      const done = await plan.apply()
+      this.deps.recordApplied?.(sessionId, plan.ask, { kind: 'done', routineId: done.routineId })
+      const text = done.text.replace(/^The user pressed \w+\.\s*/, '')
+      return reply(text, { done: true, appliedDirectly: true, ...done.data })
+    } catch (error) {
+      const message = (error as Error).message
+      this.deps.recordApplied?.(sessionId, plan.ask, { kind: 'failed', message })
+      throw new Refusal(`Kettu could not complete it: ${message}`)
     }
   }
 

@@ -82,6 +82,17 @@ describe('Huli: what a guest may call', () => {
       'projects.reorderGroups',
       'bots.deleteRequests',
       'tasks.setAutoPool',
+      'agentInbox.list',
+      'agentInbox.answer',
+      'sessions.trustGeminiFolder',
+      'sessions.listArchived',
+      'sessions.archivedStats',
+      'sessions.setBotWorkVisibility',
+      'computer.remoteCall',
+      'computer.remoteControl',
+      'agentProviders.setOfficialDisabled',
+      'providers.refreshModels',
+      'market.answerExtensionChange',
     ]) {
       expect(guestRefusesMethod(method)).toBe(true)
     }
@@ -94,6 +105,9 @@ describe('Huli: what a guest may call', () => {
       'projects.groups',
       'projects.mcp',
       'sessions.sideSteer',
+      'sessions.summary',
+      'sessions.dismissNotice',
+      'plugins.templates',
     ]) {
       expect(guestRefusesMethod(method)).toBe(false)
     }

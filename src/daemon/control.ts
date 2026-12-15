@@ -37,7 +37,7 @@ import {
   type SshAddress,
 } from '@shared/remote/hosts'
 import { parsePairingLink, type PairingState } from '@shared/remote/pairing'
-import { isRelayHostId } from '@shared/remote/relay'
+import { isRelayHostId, isRelayRoutingMode, type RelayRoutingMode } from '@shared/remote/relay'
 import {
   parseReportRequest,
   ReportRequestError,
@@ -47,6 +47,7 @@ import {
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RelayReport } from '@shared/remote/status'
 import type { OwnRelayCheck } from '@shared/remote/own-relay'
+import { checkCustomProxyUrl, type ProxySettings } from '@shared/settings'
 import { connectPort, listenPorts } from '@shared/socket-port'
 import { publicKeyBytes } from '../remote-host/devices'
 import type { HostState } from './forked-host'
@@ -191,6 +192,16 @@ export interface ControlCalls {
   'relay.get': { params: undefined; result: RelayReport }
   /** Checks the owner's own relay from the link it printed, and uses it once the check passed. */
   'relay.use': { params: { link: string }; result: OwnRelayCheck }
+  /** Checks and adds a self-hosted relay entry (with optional display name). */
+  'relay.add': { params: { link: string; name?: string }; result: OwnRelayCheck }
+  /** Removes a saved self-hosted relay by ID or URL and purges its stored access key. */
+  'relay.remove': { params: { target: string }; result: RelayReport }
+  /** Enables or disables a relay pool (`official`, `community`) or a self-hosted relay (by ID or URL). */
+  'relay.toggle': { params: { target: string; enabled: boolean }; result: RelayReport }
+  /** Reorders the host's relay priority slots (`official`, `community`, `own:<id>`, id, or URL). */
+  'relay.order': { params: { targets: string[] }; result: RelayReport }
+  /** Switches the host's routing mode (`priority` or `auto`). */
+  'relay.mode': { params: { mode: RelayRoutingMode }; result: RelayReport }
   /** Enables or disables the official Kettu relay and/or the owner's own relay. */
   'relay.set': {
     params: { choice?: 'kettu' | 'off'; official?: boolean; own?: boolean }
@@ -262,6 +273,28 @@ export interface ControlCalls {
   'sync.setRequireExecutableGate': { params: { enabled: boolean }; result: ConfigSyncState }
   /** 重置云端 E2EE 加密库并递增代次。 */
   'sync.reset': { params: undefined; result: ConfigSyncState }
+  /** Reads the daemon's current proxy configuration and effective runtime proxy state. */
+  'proxy.get': { params: undefined; result: ProxyReport }
+  /** Updates the daemon's proxy configuration in settings.json and applies it live. */
+  'proxy.set': { params: { proxy: ProxySettings }; result: ProxyReport }
+}
+
+export interface ProxyReport {
+  mode: ProxySettings['mode']
+  /** Configured custom proxy URL with credentials redacted, or null when not in custom mode. */
+  url: string | null
+  /** Configured user bypass list (`proxy.noProxy`), or empty string when not in custom mode. */
+  noProxy: string
+  /** Effective proxy URL after applying mode & environment (credentials redacted), or null for direct. */
+  effectiveUrl: string | null
+  /** Effective `NO_PROXY` value including loopback and auto-bypassed ownRelay host, or null if no proxy active. */
+  effectiveNoProxy: string | null
+  /** Hostname/IP of the primary active self-hosted relay automatically added to `NO_PROXY`, or null if none. */
+  ownRelayHost: string | null
+  /** All active self-hosted relay hostnames/IPs automatically added to `NO_PROXY`. */
+  ownRelayHosts?: string[]
+  /** True when served by a live running daemon; false when read/written offline. */
+  live: boolean
 }
 
 /** Huli: the demo code's link, null while the demo does not serve or reach its relay. */
@@ -465,6 +498,52 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     }
     return { link }
   },
+  'relay.add': (raw) => {
+    const { link, name } = record(raw)
+    if (typeof link !== 'string' || link.length > 2048) {
+      throw new ControlError('invalid_params', 'link must be the link the relay printed')
+    }
+    if (name !== undefined && (typeof name !== 'string' || name.length > 128)) {
+      throw new ControlError('invalid_params', 'name must be a short string')
+    }
+    return { link, ...(name !== undefined ? { name } : {}) }
+  },
+  'relay.remove': (raw) => {
+    const { target } = record(raw)
+    if (typeof target !== 'string' || target.trim().length === 0 || target.length > 2048) {
+      throw new ControlError('invalid_params', 'target must be a relay id or URL')
+    }
+    return { target: target.trim() }
+  },
+  'relay.toggle': (raw) => {
+    const { target, enabled } = record(raw)
+    if (typeof target !== 'string' || target.trim().length === 0 || target.length > 2048) {
+      throw new ControlError('invalid_params', 'target must be a relay name, id, or URL')
+    }
+    if (typeof enabled !== 'boolean') {
+      throw new ControlError('invalid_params', 'enabled must be a boolean')
+    }
+    return { target: target.trim(), enabled }
+  },
+  'relay.order': (raw) => {
+    const { targets } = record(raw)
+    if (
+      !Array.isArray(targets) ||
+      targets.length === 0 ||
+      targets.length > 32 ||
+      !targets.every((t) => typeof t === 'string' && t.trim().length > 0 && t.length <= 2048)
+    ) {
+      throw new ControlError('invalid_params', 'targets must be a non-empty list of relay slots')
+    }
+    return { targets: targets.map((t) => t.trim()) }
+  },
+  'relay.mode': (raw) => {
+    const { mode } = record(raw)
+    if (!isRelayRoutingMode(mode)) {
+      throw new ControlError('invalid_params', 'mode must be priority or auto')
+    }
+    return { mode }
+  },
   'relay.set': (raw) => {
     const { choice, official, own } = record(raw)
     if (choice !== undefined && choice !== 'kettu' && choice !== 'off') {
@@ -665,6 +744,62 @@ const validators: { [M in ControlMethod]: (raw: unknown) => Params<M> } = {
     return { enabled }
   },
   'sync.reset': none,
+  'proxy.get': none,
+  'proxy.set': (raw) => {
+    const { proxy } = record(raw)
+    if (typeof proxy !== 'object' || proxy === null || Array.isArray(proxy)) {
+      throw new ControlError('invalid_params', 'proxy must be an object')
+    }
+    const value = proxy as Record<string, unknown>
+    if (value.mode === 'environment' || value.mode === 'off') {
+      const extra = Object.keys(value).find((key) => key !== 'mode')
+      if (extra) throw new ControlError('invalid_params', `Unknown proxy field "${extra}"`)
+      return { proxy: { mode: value.mode } }
+    }
+    if (value.mode !== 'custom') {
+      throw new ControlError('invalid_params', 'proxy.mode must be environment, custom, or off')
+    }
+    const extra = Object.keys(value).find(
+      (key) => !['mode', 'url', 'noProxy', 'applyToBrowser'].includes(key),
+    )
+    if (extra) throw new ControlError('invalid_params', `Unknown proxy field "${extra}"`)
+    if (typeof value.url !== 'string' || value.url.length > 2048) {
+      throw new ControlError(
+        'invalid_params',
+        'proxy.url must be a string of at most 2048 characters',
+      )
+    }
+    const issue = checkCustomProxyUrl(value.url)
+    if (issue === 'socks-credentials') {
+      throw new ControlError(
+        'invalid_params',
+        'proxy.url cannot include SOCKS credentials; use an HTTP/HTTPS proxy or an unauthenticated local SOCKS bridge',
+      )
+    }
+    if (issue === 'invalid') {
+      throw new ControlError(
+        'invalid_params',
+        'proxy.url must be a proxy URL such as http://proxy.example.com:8080',
+      )
+    }
+    if (typeof value.noProxy !== 'string' || value.noProxy.length > 4096) {
+      throw new ControlError(
+        'invalid_params',
+        'proxy.noProxy must be a string of at most 4096 characters',
+      )
+    }
+    if (value.applyToBrowser !== undefined && typeof value.applyToBrowser !== 'boolean') {
+      throw new ControlError('invalid_params', 'proxy.applyToBrowser must be a boolean')
+    }
+    return {
+      proxy: {
+        mode: 'custom',
+        url: value.url.trim(),
+        noProxy: value.noProxy.trim(),
+        ...(value.applyToBrowser ? { applyToBrowser: true } : {}),
+      },
+    }
+  },
 }
 
 export interface ControlServer {

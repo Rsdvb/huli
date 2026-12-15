@@ -10,7 +10,8 @@ import {
   type RefObject,
 } from 'react'
 import { ArrowUpRight01Icon } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { HostPairingState, HostStatus, SshAddFailure, SshAddress } from '@shared/remote/hosts'
 import type { RouteTry } from '@shared/remote/route-diag'
 import {
@@ -90,6 +91,8 @@ export function AddHostDialog({
   }
   return (
     <Dialog
+      protected
+      surface="sign-in"
       open={open}
       onOpenChange={(next, details) => {
         if (!next && closeRequest(pairing.current, details.reason) === 'stay') return

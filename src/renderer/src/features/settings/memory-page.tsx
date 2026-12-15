@@ -39,9 +39,10 @@ import { fullTime, mediumAgo } from '@renderer/lib/format'
 import { memoryErrorText } from '@renderer/lib/memory-errors'
 import { modLabel } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
+import { botKey } from '@renderer/lib/host'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useHostScope } from '@renderer/stores/host-scope'
-import { chooseMemoryProject } from '@renderer/stores/memory'
+import { ALL_MEMORY_PROJECTS, chooseMemoryProject, getMemoryProject } from '@renderer/stores/memory'
 import { sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
 import { openSession, openSettingsItem } from '@renderer/stores/view'
 import { CONFIRM, ControlError, SetButton, Skel } from './controls'
@@ -62,9 +63,15 @@ export function MemoryEntryPage({ item }: { item: string }) {
   const adding = parsed?.id === NEW_MEMORY
   const read = useMemoryEntries(parsed && !adding ? parsed.scope : null)
   const project = parsed?.scope.layer === 'project' ? parsed.scope.project : null
-  // Back on the list, the project of the entry shown is the one listed.
+  // Back on the list, keep the entry's project selected unless the user is in the all-projects view.
   useEffect(() => {
-    if (project !== null) chooseMemoryProject(hostId, project)
+    if (
+      project !== null &&
+      project !== ALL_MEMORY_PROJECTS &&
+      getMemoryProject(hostId) !== ALL_MEMORY_PROJECTS
+    ) {
+      chooseMemoryProject(hostId, project)
+    }
   }, [hostId, project])
   if (parsed && adding) {
     return (
@@ -152,7 +159,7 @@ function LayerTag({ scope }: { scope: MemoryScope }) {
   const { hostId } = useHostScope()
   const projectName = useProjectName(hostId, scope.layer === 'project' ? scope.project : null)
   const botName = useBotsStore((s) =>
-    scope.layer === 'bot' && hostId === null ? (s.byId[scope.botId]?.name ?? null) : null,
+    scope.layer === 'bot' ? (s.byId[botKey(hostId, scope.botId)]?.name ?? null) : null,
   )
   const icon =
     scope.layer === 'global' ? UserIcon : scope.layer === 'bot' ? RoboticIcon : Folder01Icon

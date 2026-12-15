@@ -2,7 +2,11 @@
 // the host's key and the settings, starts the hosts and stops them in order. It alone writes the
 // settings, so a change from the CLI comes through the control socket and applies at once.
 
-import { OWN_RELAY_SYNC_BACKEND_ID, type ConfigSyncBackendOption } from '@shared/config-sync'
+import {
+  isOwnRelaySyncBackendId,
+  parseOwnRelaySyncBackendId,
+  type ConfigSyncBackendOption,
+} from '@shared/config-sync'
 import { bundleForDevice, ReportShelf } from '@shared/log/report-bundle'
 import { chmod, readdir, realpath, rm } from 'node:fs/promises'
 import os from 'node:os'
@@ -24,21 +28,36 @@ import {
 } from '@shared/log/process-log'
 import type { DiagnosticsStatus } from '@shared/remote/host-admin'
 import { matchLocale, resolveLocale } from '@shared/locale'
-import type { MarketAccount } from '@shared/market-publish'
+import type { MarketAccount, MarketCall } from '@shared/market-publish'
 import { parsePluginSyncBackendId } from '@shared/plugin-sync'
 import { PLUGIN_THEMES_FILE } from '@shared/plugin-themes'
 import { addressKey, MAX_OWN_ADDRESSES, parsePort } from '@shared/remote/address'
+import { deviceId } from '@shared/remote/device'
+import { normalizeHostDisplayName } from '@shared/remote/hosts'
 import { PUSH_URL, PUSH_URL_ENV, pushUrlFrom } from '@shared/remote/push'
-import { RELAY_TOKENS_FEATURE, RELAY_URL, RELAY_URL_ENV, relayUrlFrom } from '@shared/remote/relay'
+import {
+  isRelayRoutingMode,
+  RELAY_TOKENS_FEATURE,
+  RELAY_URL,
+  RELAY_URL_ENV,
+  relayOrigin,
+  relayUrlFrom,
+  type RelayRoutingMode,
+} from '@shared/remote/relay'
 import {
   RELAY_LINK_ENV,
+  RELAY_LINKS_ENV,
+  RELAY_MODE_ENV,
   parseRelayLink,
+  type AddOwnRelayInput,
   type OwnRelayCheck,
   type OwnRelayInput,
+  type UpdateOwnRelayInput,
 } from '@shared/remote/own-relay'
+import { orderedEnabledOwnRelays, type OwnRelayConfig } from '@shared/settings'
 import { BUILTIN_THEME_ID } from '@shared/themes'
-import { useOwnRelay } from '../main/own-relay'
-import { loadAccessKey, saveAccessKey } from '../main/remote-identity'
+import { addOwnRelay, removeOwnRelay, updateOwnRelay, useOwnRelay } from '../main/own-relay'
+import { deleteAccessKeyFor, loadAccessKeys, setAccessKeyFor } from '../main/remote-identity'
 import { checkRelayHere, createPinnedRelayFetch } from '../remote-host/relay-net'
 import type { HostAdmin } from '../main/host-admin'
 import { Account } from '../main/account'
@@ -69,12 +88,19 @@ import {
 import { SshAuditLog, sshAuditFile } from '../main/ssh-audit'
 import { SshSecretsStore, sshSecretsFile } from '../main/ssh-secrets'
 import { SshVault, sshVaultFile } from '../main/ssh-vault'
+import { findAccounts } from '../main/sharing/cloudflare'
+import { SharingStore } from '../main/sharing/store'
 import { KettuCloudSyncBackend } from '../main/sync/cloud-backend'
 import { DesktopLocalSyncAdapter } from '../main/sync/local-adapter'
 import { PluginSyncStorageBackend } from '../main/sync/plugin-backend'
-import { ConfigSyncService, resolveOwnRelaySyncConfig } from '../main/sync/service'
-import { ThemeCatalog } from '../main/theme-catalog'
-import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../main/themes'
+import { ConfigSyncService, resolveOwnRelaySyncConfigs } from '../main/sync/service'
+import {
+  readPluginThemes,
+  readThemeFolder,
+  readThemeSources,
+  readThemeTweaksFolder,
+  ThemeStore,
+} from '../main/themes'
 import { installDiscoveredMcp } from '../main/mcp-install'
 import { watchClockJump } from '../main/clock-jump'
 import { RelayFeatures, RelayToken, readRelayFeatures } from '../main/relay-token'
@@ -82,6 +108,7 @@ import { nodeSystemNameForRun, nodeSystemReleaseForRun } from '../main/system-na
 import type { RemoteIdentity } from '../main/remote-identity'
 import { SettingsStore } from '../main/settings'
 import { answerSettingsCall } from '../main/settings-call'
+import { answerThemeCall } from '../main/theme-call'
 import { SettingsError } from '../main/settings-schema'
 import { createDaemonAccountAttacher } from './account'
 import { startDaemonAdmin } from './admin'
@@ -96,6 +123,7 @@ import {
   type DaemonBusyWorkReport,
   type DaemonStatus,
   type DirectReport,
+  type ProxyReport,
   type TerminalReport,
   type WebAdminReport,
 } from './control'
@@ -113,7 +141,8 @@ import {
   NO_SYSTEM_ENCRYPTION,
   prepareDataFolder,
 } from './key'
-import { proxiedFetch } from './proxy'
+import { applyDaemonProcessProxy, ownRelayBypassUrls, proxiedFetch } from './proxy'
+import { buildProxyReport } from './proxy-cli'
 import { createDaemonNativePlugins, type DaemonNativePlugins } from './native-plugins'
 import { keyPath } from './paths'
 import { clearReports, daemonReport, reportsFolder, submitBundle } from './problem-report'
@@ -268,8 +297,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       throw new ControlError('unavailable', error instanceof Error ? error.message : String(error))
     }
   }
-  // Set once the settings and the keys are read: checks the owner's relay and switches to it.
+  // Set once the settings and the keys are read: checks the owner's relay(s) and applies them.
   let ownRelay: ((input: OwnRelayInput) => Promise<OwnRelayCheck>) | null = null
+  let ownRelayAdd: ((input: AddOwnRelayInput) => Promise<OwnRelayCheck>) | null = null
+  let ownRelayUpdate: ((input: UpdateOwnRelayInput) => Promise<OwnRelayCheck>) | null = null
+  let ownRelayRemove: ((id: string) => Promise<boolean>) | null = null
   const useOwn = (input: OwnRelayInput): Promise<OwnRelayCheck> => {
     if (!ownRelay) throw new ControlError('unavailable', 'The daemon is starting')
     return ownRelay(input)
@@ -279,6 +311,31 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   const demoOnly = (): NonNullable<typeof demo> => {
     if (!demo) throw new ControlError('unavailable', 'This daemon is not the review demo')
     return demo
+  }
+  const addOwn = (input: AddOwnRelayInput): Promise<OwnRelayCheck> => {
+    if (!ownRelayAdd) throw new ControlError('unavailable', 'The daemon is starting')
+    return ownRelayAdd(input)
+  }
+  const updateOwn = (input: UpdateOwnRelayInput): Promise<OwnRelayCheck> => {
+    if (!ownRelayUpdate) throw new ControlError('unavailable', 'The daemon is starting')
+    return ownRelayUpdate(input)
+  }
+  const removeOwn = (id: string): Promise<boolean> => {
+    if (!ownRelayRemove) throw new ControlError('unavailable', 'The daemon is starting')
+    return ownRelayRemove(id)
+  }
+  const findOwnRelayTarget = (target: string): OwnRelayConfig | null => {
+    const trimmed = target.trim()
+    const withoutPrefix = trimmed.startsWith('own:') ? trimmed.slice('own:'.length) : trimmed
+    const normalizedUrl = relayOrigin(withoutPrefix)
+    return (
+      settings
+        .get()
+        .remote.ownRelays.find(
+          (entry) =>
+            entry.id === withoutPrefix || (normalizedUrl !== null && entry.url === normalizedUrl),
+        ) ?? null
+    )
   }
   // Only the connection that opened a code may answer for it.
   const codeOwners = new Map<number, ControlConnection>()
@@ -474,18 +531,132 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       if (!parsed) return { ok: false, problem: 'address' }
       return useOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
     },
+    'relay.add': async ({ link, name }) => {
+      starting()
+      const parsed = parseRelayLink(link)
+      if (!parsed) return { ok: false, problem: 'address' }
+      return addOwn({
+        url: parsed.url,
+        key: parsed.key,
+        pin: parsed.pin,
+        ...(name !== undefined ? { name } : {}),
+      })
+    },
+    'relay.remove': async ({ target }) => {
+      const running = starting()
+      const entry = findOwnRelayTarget(target)
+      if (!entry) throw new ControlError('not_found', `No self-hosted relay matches "${target}"`)
+      await removeOwn(entry.id)
+      syncProcessProxy()
+      return running.relayReport()
+    },
+    'relay.toggle': async ({ target, enabled }) => {
+      const running = starting()
+      const normalized = target.trim().toLowerCase()
+      if (normalized === 'official') {
+        changeSettings({ remote: { officialRelay: enabled } })
+        return running.relayReport()
+      }
+      if (normalized === 'community' || normalized === 'kettu') {
+        changeSettings({ remote: { communityRelay: enabled } })
+        return running.relayReport()
+      }
+      if (normalized === 'own') {
+        changeSettings({ remote: { ownRelayEnabled: enabled } })
+        syncProcessProxy()
+        return running.relayReport()
+      }
+      const entry = findOwnRelayTarget(target)
+      if (!entry) throw new ControlError('not_found', `No relay matches "${target}"`)
+      const result = await updateOwn({ id: entry.id, enabled })
+      if (!result.ok) {
+        throw new ControlError(
+          'invalid_params',
+          `Could not update relay "${entry.id}": ${result.problem}`,
+        )
+      }
+      syncProcessProxy()
+      return running.relayReport()
+    },
+    'relay.order': async ({ targets }) => {
+      const running = starting()
+      const slots: string[] = []
+      for (const raw of targets) {
+        const token = raw.trim()
+        if (!token) continue
+        const lower = token.toLowerCase()
+        if (lower === 'official' || lower === 'community') {
+          if (!slots.includes(lower)) slots.push(lower)
+          continue
+        }
+        const entry = findOwnRelayTarget(token)
+        if (!entry) throw new ControlError('not_found', `No relay matches "${token}"`)
+        const slot = `own:${entry.id}`
+        if (!slots.includes(slot)) slots.push(slot)
+      }
+      if (slots.length === 0) {
+        throw new ControlError('invalid_params', 'At least one relay target is required')
+      }
+      try {
+        settings.reorderRelays(slots)
+      } catch (error) {
+        if (error instanceof SettingsError) throw new ControlError('invalid_params', error.message)
+        throw error
+      }
+      running.relayChanged()
+      return running.relayReport()
+    },
+    'relay.mode': async ({ mode }) => {
+      const running = starting()
+      if (!isRelayRoutingMode(mode)) {
+        throw new ControlError('invalid_params', 'Relay mode must be "priority" or "auto"')
+      }
+      try {
+        settings.setRelayMode(mode)
+      } catch (error) {
+        if (error instanceof SettingsError) throw new ControlError('invalid_params', error.message)
+        throw error
+      }
+      running.relayChanged()
+      return running.relayReport()
+    },
     'relay.set': async ({ choice, official, own }) => {
       const running = starting()
-      const remotePatch: { relay?: boolean; ownRelayEnabled?: boolean } = {}
+      const remotePatch: {
+        relay?: boolean
+        officialRelay?: boolean
+        communityRelay?: boolean
+        ownRelayEnabled?: boolean
+      } = {}
       if (choice === 'kettu') remotePatch.relay = true
       if (choice === 'off') {
         remotePatch.relay = false
+        remotePatch.officialRelay = false
+        remotePatch.communityRelay = false
         remotePatch.ownRelayEnabled = false
       }
-      if (official !== undefined) remotePatch.relay = official
+      if (official !== undefined) {
+        remotePatch.relay = official
+        if (!official) {
+          remotePatch.officialRelay = false
+          remotePatch.communityRelay = false
+        }
+      }
       if (own !== undefined) remotePatch.ownRelayEnabled = own
       changeSettings({ remote: remotePatch })
+      syncProcessProxy()
       return running.relayReport()
+    },
+    'proxy.get': async () => {
+      starting()
+      return proxyReport()
+    },
+    'proxy.set': async ({ proxy }) => {
+      starting()
+      changeSettings({ proxy })
+      syncProcessProxy()
+      await settings.flush()
+      return proxyReport()
     },
     'report.build': async ({ request }) =>
       daemonReport(
@@ -644,6 +815,16 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         settings.update({ remote: { webRemoteAdmin: enabled } })
       }
     }
+    const wantedRelayMode = options.env[RELAY_MODE_ENV]?.trim().toLowerCase()
+    if (wantedRelayMode) {
+      if (isRelayRoutingMode(wantedRelayMode)) {
+        if (wantedRelayMode !== settings.get().remote.relayMode) {
+          settings.setRelayMode(wantedRelayMode)
+        }
+      } else {
+        log.error(`${RELAY_MODE_ENV} must be priority or auto; it is ignored`)
+      }
+    }
     sshPort = await readSshPort(options.dataPath)
     // The daemon always serves devices; the first run picks the direct connections' port, which
     // hold on while the relay is not in use.
@@ -666,8 +847,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   // The text main's modules write follows the daemon's language, as its hosts' does.
   const systemLocale = matchLocale([Intl.DateTimeFormat().resolvedOptions().locale])
   setLocale(resolveLocale(settings.get().general.language, systemLocale))
+  const syncProcessProxy = (): void => {
+    const current = settings.get()
+    applyDaemonProcessProxy(current.proxy, options.env, ownRelayBypassUrls(current))
+  }
+  syncProcessProxy()
   settings.onChange((next, changed) => {
     if (changed.has('general')) setLocale(resolveLocale(next.general.language, systemLocale))
+    if (changed.has('proxy') || changed.has('remote')) syncProcessProxy()
   })
   try {
     relayKey = await loadRelayHostKey(options.dataPath)
@@ -682,13 +869,24 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     )
   }
   const devicePlatform = await nodeSystemNameForRun().catch(() => process.platform)
-  // The own relay's key, in a file only the user can read, as the host's private key is.
-  let accessKey = await loadAccessKey(options.dataPath, NO_SYSTEM_ENCRYPTION).catch(
-    (error: unknown) => {
-      log.error(`The own relay's access key cannot be read: ${(error as Error).message}`)
-      return null
-    },
-  )
+  // Per-ID self-hosted relay access keys, in a 0600 file only the user can read.
+  let accessKeys: Record<string, string> = await loadAccessKeys(
+    options.dataPath,
+    NO_SYSTEM_ENCRYPTION,
+  ).catch((error: unknown) => {
+    log.error(`The own relay access keys cannot be read: ${(error as Error).message}`)
+    return {}
+  })
+  const primaryAccessKey = (): string | null => {
+    const remote = settings.get().remote
+    for (const entry of orderedEnabledOwnRelays(remote)) {
+      if (accessKeys[entry.id]) return accessKeys[entry.id]!
+    }
+    for (const entry of remote.ownRelays) {
+      if (accessKeys[entry.id]) return accessKeys[entry.id]!
+    }
+    return accessKeys.default ?? null
+  }
   let relayUrl = RELAY_URL
   try {
     relayUrl = relayUrlFrom(options.env[RELAY_URL_ENV])
@@ -726,7 +924,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       file: accountFile(options.dataPath),
       api: new AccountApi(
         accountBase,
-        proxiedFetch(() => settings.get().proxy, options.env),
+        proxiedFetch(
+          () => settings.get().proxy,
+          options.env,
+          () => ownRelayBypassUrls(settings.get()),
+        ),
       ),
       client: DAEMON_CLIENT,
       cipher: NO_SYSTEM_ENCRYPTION,
@@ -755,6 +957,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       changed: () => {
         relayToken?.update()
         hosts?.accountChanged()
+        hosts?.relayChanged()
         hosts?.settingsChanged(new Set(['remote']))
         hosts?.marketAccountChanged()
         demoSignIn?.check()
@@ -852,6 +1055,23 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       return undefined
     }
   })()
+  const daemonMarketCall = (call: MarketCall) => {
+    if (demo) {
+      return Promise.resolve({
+        error: { code: 'unavailable' as const, status: null, message: 'Not on the review demo.' },
+      })
+    }
+    // Huli: Kettu's public Marketplace, read with no account; Kite Cloud's token never goes there.
+    return runPublicMarketCall(
+      call,
+      proxiedFetch(
+        () => settings.get().proxy,
+        options.env,
+        () => ownRelayBypassUrls(settings.get()),
+      ),
+    )
+  }
+  let themesRef: ThemeStore | null = null
   const running = new Hosts({
     bundleDir: options.bundleDir,
     dataPath: options.dataPath,
@@ -867,6 +1087,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     sshVault: () => sshVault.snapshot(),
     sshSecrets: () => sshSecrets.pushPayload(),
     onSshAudit: (record) => void sshAudit.append(record),
+    onSshProbeResults: (results) => void sshVault.applyProbeResults(results),
     marketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
     projectSecrets: (project, values) =>
       void marketKeys.setProjectSecrets(project, values).catch(() => {}),
@@ -915,7 +1136,9 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     // Huli: no `accessToken`: Kite Cloud's token goes to no Bot or plugin (`account_context`).
     newIdentity: async () => (await newHostKey(options.dataPath)).privateKey,
     relayKey: relayKey?.privateKey ?? null,
-    accessKey: () => accessKey,
+    accessKey: primaryAccessKey,
+    accessKeys: () => accessKeys,
+    relayGroups: () => account?.relayGroups() ?? [],
     newRelayKey: async () => (await newRelayHostKey(options.dataPath)).privateKey,
     relayUrl,
     pushUrl,
@@ -939,18 +1162,18 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
               }),
             }),
         }),
-    marketCall: (call) => {
-      if (demo) {
-        return Promise.resolve({
-          error: { code: 'unavailable', status: null, message: 'Not on the review demo.' },
-        })
-      }
-      // Huli: Kettu's public Marketplace, read with no account; Kite Cloud's token never goes there.
-      return runPublicMarketCall(
-        call,
-        proxiedFetch(() => settings.get().proxy, options.env),
-      )
-    },
+    themeCall: (call) =>
+      themesRef
+        ? answerThemeCall(call, {
+            themes: themesRef,
+            chosenId: () => settings.get().appearance.colorTheme,
+            selectTheme: (id) => {
+              settings.update({ appearance: { colorTheme: id } })
+              themesRef?.choose(id)
+            },
+          })
+        : Promise.resolve({ error: 'The daemon themes store is still starting.' }),
+    marketCall: daemonMarketCall,
     hostName: os.hostname(),
     env: hostEnv,
     inspector: (name, url) => debugPorts?.setInspector(name, url),
@@ -1003,12 +1226,41 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       send: (token, relay) => running.setToken(token, relay),
     })
   }
-  ownRelay = (input) =>
-    useOwnRelay(input, {
-      key: () => accessKey,
+  const multiOwnDeps = () => ({
+    list: () => settings.get().remote.ownRelays,
+    keyOf: (id: string) => accessKeys[id] ?? null,
+    saveKeyFor: async (id: string, key: string) => {
+      accessKeys = await setAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id, key)
+    },
+    deleteKeyFor: async (id: string) => {
+      accessKeys = await deleteAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id)
+    },
+    add: (entry: Parameters<typeof settings.addOwnRelay>[0]) => settings.addOwnRelay(entry),
+    update: (patch: Parameters<typeof settings.updateOwnRelay>[0]) =>
+      settings.updateOwnRelay(patch),
+    remove: (id: string) => settings.removeOwnRelay(id),
+    changed: () => running.relayChanged(),
+    check: async (opts: Parameters<typeof checkRelayHere>[0]) => {
+      const checked = await checkRelayHere(opts)
+      if (checked.ok) running.seedOwnRelayFeatures(checked.url, checked.pin, checked.features)
+      return checked
+    },
+  })
+  ownRelay = (input) => {
+    const resolveTargetId = (): string => {
+      const list = settings.get().remote.ownRelays
+      const normalizedUrl = input.url.trim().replace(/\/+$/, '')
+      const byUrl = list.find((entry) => entry.url === normalizedUrl)
+      if (byUrl) return byUrl.id
+      const fallback =
+        list.find((entry) => entry.id === 'default') ?? (list.length === 1 ? list[0] : undefined)
+      return fallback?.id ?? 'default'
+    }
+    return useOwnRelay(input, {
+      key: () => accessKeys[resolveTargetId()] ?? primaryAccessKey(),
       saveKey: async (key) => {
-        await saveAccessKey(options.dataPath, NO_SYSTEM_ENCRYPTION, key)
-        accessKey = key
+        const targetId = resolveTargetId()
+        accessKeys = await setAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, targetId, key)
       },
       current: () => settings.get().remote.ownRelay,
       apply: (own) => settings.useOwnRelay(own),
@@ -1019,25 +1271,53 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         return checked
       },
     })
-  const updaterFetch = proxiedFetch(() => settings.get().proxy, options.env)
+  }
+  ownRelayAdd = (input) => addOwnRelay(input, multiOwnDeps())
+  ownRelayUpdate = (input) => updateOwnRelay(input, multiOwnDeps())
+  ownRelayRemove = (id) => removeOwnRelay(id, multiOwnDeps())
+  const updaterFetch = proxiedFetch(
+    () => settings.get().proxy,
+    options.env,
+    () => ownRelayBypassUrls(settings.get()),
+  )
   const themesDir = path.join(options.dataPath, 'themes')
+  const themeTweaksDir = path.join(options.dataPath, 'theme-tweaks')
   const sourcesFile = path.join(options.dataPath, 'theme-sources.json')
   const pluginThemesFile = path.join(options.dataPath, PLUGIN_THEMES_FILE)
+  const [daemonThemeFolder, daemonThemeSources, daemonPluginThemes] = await Promise.all([
+    readThemeFolder(themesDir),
+    readThemeSources(sourcesFile),
+    readPluginThemes(pluginThemesFile),
+  ])
+  const daemonThemeTweaks = await readThemeTweaksFolder(
+    themeTweaksDir,
+    (id) =>
+      daemonThemeFolder.installed.find((item) => item.id === id) ??
+      daemonPluginThemes.installed.find((item) => item.id === id) ??
+      null,
+  )
   const themes = new ThemeStore(
-    await readThemeFolder(themesDir),
-    await readThemeSources(sourcesFile),
-    await readPluginThemes(pluginThemesFile),
-    BUILTIN_THEME_ID,
+    daemonThemeFolder,
+    daemonThemeSources,
+    daemonPluginThemes,
+    settings.get().appearance.colorTheme || BUILTIN_THEME_ID,
     {
       dir: themesDir,
+      tweaksDir: themeTweaksDir,
+      initialTweaks: daemonThemeTweaks,
       sourcesFile,
       pluginFile: pluginThemesFile,
-      catalog: new ThemeCatalog(updaterFetch),
+      market: { call: daemonMarketCall, cloudEnabled: () => settings.get().cloud.enabled },
       // The daemon has no window to show a theme in; each device shows the one it chose.
       select: () => {},
       changed: () => admin?.themesChanged(themes.hostThemes()),
     },
   )
+  themesRef = themes
+  const sharingStore = await SharingStore.load(options.dataPath, {
+    encrypt: async (text) => text,
+    decrypt: async (encoded) => encoded,
+  })
   const configSyncLog = createLogger('config-sync')
   const resolvedDaemonDeviceId =
     (await loadAccountDeviceId(options.dataPath, (message) => configSyncLog.warn(message)).catch(
@@ -1050,15 +1330,25 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
   }) as typeof fetch
   // Huli: Kite Cloud's token goes to no sync backend, as in main; Kettu Cloud's backend is off.
   const configSyncAccessToken = async (): Promise<string | null> => null
-  const ownRelaySyncConfig = () => {
-    const { ownRelayEnabled, ownRelay } = settings.get().remote
-    return resolveOwnRelaySyncConfig({
-      ownRelayEnabled,
-      ownRelay,
-      accessKey,
-      features: ownRelay ? running.ownRelayFeatures(ownRelay.url, ownRelay.pin) : null,
+  const ownRelaySyncConfigs = () => {
+    const remote = settings.get().remote
+    return resolveOwnRelaySyncConfigs({
+      ownRelays: orderedEnabledOwnRelays(remote),
+      accessKeys,
+      featuresFor: (relay) => running.ownRelayFeatures(relay.url, relay.pin),
       createFetch: createPinnedRelayFetch,
     })
+  }
+  const ownRelaySyncConfigFor = (backendId: string) => {
+    const configs = ownRelaySyncConfigs()
+    const targetId = parseOwnRelaySyncBackendId(backendId)
+    if (targetId) return configs.find((item) => item.id === targetId) ?? null
+    return (
+      configs.find((item) => item.id === 'default') ??
+      configs.find((item) => item.supportsSync) ??
+      configs[0] ??
+      null
+    )
   }
   configSync = new ConfigSyncService({
     userDataPath: options.dataPath,
@@ -1078,16 +1368,98 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       sshVault,
       marketKeys,
       sshSecrets,
-      ownRelayKey: {
-        read: async () => accessKey,
-        write: async (key) => {
-          if (key) {
-            await saveAccessKey(options.dataPath, NO_SYSTEM_ENCRYPTION, key)
-            accessKey = key
-          } else {
-            accessKey = null
-          }
+      ownRelayKeys: {
+        read: async () => ({ ...accessKeys }),
+        set: async (id, key) => {
+          const normalized = key.trim()
+          if (!normalized) return
+          accessKeys = await setAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id, normalized)
           running.relayChanged()
+        },
+        delete: async (id) => {
+          accessKeys = await deleteAccessKeyFor(options.dataPath, NO_SYSTEM_ENCRYPTION, id)
+          running.relayChanged()
+        },
+      },
+      cloudflareToken: {
+        read: async () => {
+          const stored = sharingStore.account()
+          if (!stored) return null
+          if (!stored.plainText) {
+            throw new Error('Encrypted Cloudflare token cannot be decrypted in daemon mode')
+          }
+          return sharingStore.token()
+        },
+        write: async (token) => {
+          const stored = sharingStore.account()
+          if (stored && !stored.plainText) {
+            throw new Error('Encrypted Cloudflare token cannot be modified in daemon mode')
+          }
+          const trimmed = typeof token === 'string' ? token.trim() : ''
+          if (!trimmed) {
+            if (stored) {
+              sharingStore.removeAccount()
+              await sharingStore.flush()
+            }
+            return
+          }
+          const currentToken = stored ? await sharingStore.token().catch(() => null) : null
+          if (currentToken === trimmed) return
+          const accounts = await findAccounts(configSyncFetch, trimmed)
+          const preferred =
+            (stored
+              ? accounts.find((acc) => acc.id === stored.accountId && acc.subdomain !== null)
+              : undefined) ?? accounts.find((acc) => acc.subdomain !== null)
+          if (!preferred?.subdomain) {
+            configSyncLog.warn(
+              'Synced Cloudflare token matched no account with a workers.dev subdomain',
+            )
+            return
+          }
+          await sharingStore.connect(preferred.id, preferred.subdomain, trimmed, true)
+          await sharingStore.flush()
+        },
+      },
+      hostAliases: {
+        list: () => {
+          const known = running.knownHostsSnapshot()
+          if (known === null) return null
+          return known
+            .filter(
+              (host) =>
+                !host.removed &&
+                (host.displayName !== undefined ||
+                  (host.relayRoute !== undefined && host.relayRoute !== 'follow')),
+            )
+            .map((host) => ({
+              hostId: host.id,
+              ...(host.displayName !== undefined ? { displayName: host.displayName } : {}),
+              ...(host.relayRoute !== undefined && host.relayRoute !== 'follow'
+                ? { relayRoute: host.relayRoute }
+                : {}),
+            }))
+        },
+        apply: async (alias) => {
+          if (alias.displayName !== undefined) {
+            if (!running.setHostDisplayName(alias.hostId, alias.displayName)) {
+              const pub = running.publicKey()
+              const bytes = pub ? Buffer.from(pub, 'base64') : null
+              if (bytes && bytes.length === 32 && (await deviceId(bytes)) === alias.hostId) {
+                const normalized = normalizeHostDisplayName(alias.displayName)
+                const next = normalized === null || normalized === os.hostname() ? null : normalized
+                if (next !== settings.get().remote.name) {
+                  settings.update({ remote: { name: next } })
+                }
+              }
+            }
+          }
+          if (alias.relayRoute !== undefined) {
+            running.setHostRelayRoute(alias.hostId, alias.relayRoute)
+          }
+        },
+        remove: (hostId) => {
+          running.setHostDisplayName(hostId, null)
+          running.setHostRelayRoute(hostId, 'follow')
         },
       },
       agentHost: {
@@ -1096,7 +1468,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       },
       log: configSyncLog,
     }),
-    getOwnRelaySyncConfig: ownRelaySyncConfig,
+    listOwnRelaySyncConfigs: ownRelaySyncConfigs,
     ensureOwnRelaySyncCapabilities: async () => {
       await running.ensureOwnRelayCapabilities()
     },
@@ -1110,13 +1482,13 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         requiresPro: false,
       })),
     createBackend: (backendId) => {
-      if (backendId === OWN_RELAY_SYNC_BACKEND_ID) {
-        const own = ownRelaySyncConfig()
+      if (isOwnRelaySyncBackendId(backendId)) {
+        const own = ownRelaySyncConfigFor(backendId)
         if (!own || !own.supportsSync) {
           throw new Error('Self-hosted relay sync backend is not available or lacks sync support')
         }
         return new KettuCloudSyncBackend({
-          id: OWN_RELAY_SYNC_BACKEND_ID,
+          id: backendId,
           syncBaseUrl: `${own.url.replace(/\/+$/, '')}/v1/sync`,
           getAccessToken: own.getAccessKey,
           deviceId: resolvedDaemonDeviceId,
@@ -1150,6 +1522,7 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     service: options.env[SERVICE_ENV] === '1',
     env: options.env,
     proxy: () => settings.get().proxy,
+    ownRelayUrl: () => ownRelayBypassUrls(settings.get()),
     logDir: logFolder(),
     releaseOptions: () => {
       const current = settings.get()
@@ -1203,6 +1576,19 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     themes,
     sync: configSync,
     useOwnRelay: useOwn,
+    addOwnRelay: addOwn,
+    updateOwnRelay: updateOwn,
+    removeOwnRelay: async (id) => {
+      await removeOwn(id)
+    },
+    reorderRelays: async (order) => {
+      settings.reorderRelays(order)
+      running.relayChanged()
+    },
+    setRelayMode: async (mode: RelayRoutingMode) => {
+      settings.setRelayMode(mode)
+      running.relayChanged()
+    },
     updates: updater,
     runningWork: () => collectBusyWork(2_000),
     report: async (request) =>
@@ -1315,9 +1701,14 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     relayToken?.resume()
     running.resume()
   })
-  // A container names its relay in the environment, checked and applied at every start.
+  // A container names its relay(s) in the environment, checked and applied at every start.
+  const relayLinksRaw = options.env[RELAY_LINKS_ENV]?.trim()
   const relayLink = options.env[RELAY_LINK_ENV]?.trim()
-  if (relayLink) void applyRelayLink(relayLink)
+  if (relayLinksRaw) {
+    void applyRelayLinks(relayLinksRaw)
+  } else if (relayLink) {
+    void applyRelayLink(relayLink)
+  }
 
   async function applyRelayLink(link: string): Promise<void> {
     const parsed = parseRelayLink(link)
@@ -1326,17 +1717,58 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       return
     }
     const current = settings.get().remote
+    const existing = current.ownRelays.find((entry) => entry.url === parsed.url)
     if (
-      current.ownRelayEnabled &&
-      current.ownRelay?.url === parsed.url &&
-      current.ownRelay.pin === parsed.pin &&
-      accessKey === parsed.key
+      existing &&
+      existing.enabled &&
+      existing.pin === parsed.pin &&
+      accessKeys[existing.id] === parsed.key
     ) {
       return
     }
     const result = await useOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
     if (result.ok) log.info(`Using the relay at ${parsed.url}`)
     else log.error(`The relay in ${RELAY_LINK_ENV} did not pass its check: ${result.problem}`)
+  }
+
+  async function applyRelayLinks(raw: string): Promise<void> {
+    const items = raw
+      .split(/[\r\n,]+/)
+      .map((item) => item.trim())
+      .filter((item) => item.length > 0)
+    for (const item of items) {
+      const parsed = parseRelayLink(item)
+      if (!parsed?.key) {
+        log.error(`${RELAY_LINKS_ENV} contains an invalid relay link (missing key or URL)`)
+        continue
+      }
+      const existing = settings.get().remote.ownRelays.find((entry) => entry.url === parsed.url)
+      if (existing) {
+        if (
+          existing.enabled &&
+          existing.pin === parsed.pin &&
+          accessKeys[existing.id] === parsed.key
+        ) {
+          continue
+        }
+        const updated = await updateOwn({
+          id: existing.id,
+          url: parsed.url,
+          key: parsed.key,
+          pin: parsed.pin,
+          enabled: true,
+        })
+        if (updated.ok) log.info(`Updated relay at ${parsed.url}`)
+        else
+          log.error(
+            `The relay ${parsed.url} in ${RELAY_LINKS_ENV} failed check: ${updated.problem}`,
+          )
+        continue
+      }
+      const added = await addOwn({ url: parsed.url, key: parsed.key, pin: parsed.pin })
+      if (added.ok) log.info(`Added relay at ${parsed.url}`)
+      else log.error(`The relay ${parsed.url} in ${RELAY_LINKS_ENV} failed check: ${added.problem}`)
+    }
   }
   log.info(
     `Kettu daemon ${options.version} running (pid ${process.pid}), data in ${options.dataPath}`,
@@ -1408,6 +1840,11 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
     return { port, web, own: addresses, status: starting().directStatus() }
   }
 
+  function proxyReport(): ProxyReport {
+    const current = settings.get()
+    return buildProxyReport(current.proxy, options.env, ownRelayBypassUrls(current), true)
+  }
+
   /** Applies a change to the settings, refused with the store's reason when it is not valid. */
   function changeSettings(patch: unknown): void {
     try {
@@ -1432,7 +1869,12 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
         demoSignIn?.stop()
         account?.stop()
         await Promise.all([nativePlugins.dispose(), running.stop()])
-        await Promise.all([settings.flush(), marketKeys.flush(), sshAudit.flush()])
+        await Promise.all([
+          settings.flush(),
+          marketKeys.flush(),
+          sshAudit.flush(),
+          sharingStore.flush(),
+        ])
         // Held until now, so a daemon that starts meanwhile cannot run hosts beside these.
         await release(server, options.controlSocket)
         log.info('Stopped')

@@ -106,6 +106,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'settings.answerChange',
   'routines.answerChange',
   'market.answerMcpChange',
+  'market.answerExtensionChange',
   'bots.answerChange',
   'sessions.answerBotTargetAccess',
   'sessions.answerBotSshAccess',
@@ -114,6 +115,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'sessions.answerProjectMcp',
   'sessions.answerProjectHooks',
   'sessions.allowProjectConfig',
+  'sessions.trustGeminiFolder',
   'control.answerAsk',
   'browser.answerOrigin',
   'browser.tabs',
@@ -124,6 +126,7 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'computer.declineSetup',
   'fileAccess.decline',
   'fileAccess.dismissFallback',
+  'sessions.dismissNotice',
   'workflows.suggestions',
   'genui.saveState',
   'genui.submit',
@@ -131,6 +134,12 @@ const LIVE_METHODS: ReadonlySet<string> = new Set<HostMethod>([
   'genui.promote',
   'decisions.answer',
   'decisions.undo',
+  'agentInbox.answer',
+  'agentInbox.markRead',
+  'agentInbox.markAllRead',
+  'agentInbox.later',
+  'agentInbox.reopen',
+  'agentInbox.archive',
   'sessions.answerSshAccess',
   'sessions.answerSshExec',
   'sessions.answerSshRollout',
@@ -381,6 +390,14 @@ export class PortHub {
   /** The paired device an open port serves; null for a window's and for a closed port. */
   deviceOf(portId: string): PortDevice | null {
     return this.devices.get(portId) ?? null
+  }
+
+  /** Whether at least one full local desktop window port (non-device, non-panel) is connected. */
+  hasLocalWindowPort(): boolean {
+    for (const portId of this.ports.keys()) {
+      if (!this.devices.has(portId) && !this.takes.has(portId)) return true
+    }
+    return false
   }
 
   /** The latest open port of `deviceId` that runs browser calls, or null when it has none. */

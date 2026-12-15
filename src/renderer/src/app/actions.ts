@@ -68,6 +68,7 @@ import {
   contentAttachments,
   dropAttachments,
   releaseResent,
+  releaseResentDraft,
   resetAttachments,
   restoreAttachments,
 } from '@renderer/features/session/composer/attachments'
@@ -114,6 +115,11 @@ import {
   projectOwnsPath,
   useProjectsStore,
 } from '@renderer/stores/projects'
+import {
+  hostSupportsArchivedLazy,
+  hydrateSessionSummary,
+  scheduleArchivedStatsRefresh,
+} from '@renderer/stores/archived-sessions'
 import {
   hostOfSession,
   isScratchFolder,
@@ -677,7 +683,12 @@ export async function retrySession(
     setPendingSwitch(sessionId, null)
   }
   if (!retryContent || retryContent.length === 0) return
-  takeBackGiven(sessionId, retryContent)
+  clearReturnedDraft(
+    sessionId,
+    promptText(retryContent),
+    contentAttachments(retryContent).map((a) => a.id),
+    retryContent,
+  )
 }
 
 /**
@@ -695,12 +706,26 @@ export async function continueWith(
     agentId,
     content: [{ type: 'text', text: i18n.t('session:quota.continuePrompt') }],
   })
-  takeBackGiven(sessionId, content)
+  clearReturnedDraft(
+    sessionId,
+    promptText(content),
+    contentAttachments(content).map((a) => a.id),
+    content,
+  )
 }
 
-/** The draft drops a failed turn's message given back to it, while it holds only that. */
-function takeBackGiven(sessionId: string, retryContent: readonly UserContent[]): void {
-  const ids = new Set(contentAttachments(retryContent).map((a) => a.id))
+/**
+ * Clears a session's composer draft when it still holds the failed prompt untouched (matching its
+ * text and attachment ids), so retrying from this or another device never leaves a stale returned draft.
+ */
+export function clearReturnedDraft(
+  sessionId: string,
+  expectedText: string | undefined,
+  expectedAttachmentIds: readonly string[] | undefined,
+  retryContent?: readonly UserContent[],
+): void {
+  if (expectedText === undefined) return
+  const ids = new Set(expectedAttachmentIds ?? [])
   const items = draftAttachments(sessionId)
   const composed = formatAttachedArtifactsPrompt(
     formatBrowserAnnotationsPrompt(
@@ -709,13 +734,15 @@ function takeBackGiven(sessionId: string, retryContent: readonly UserContent[]):
     ),
     draftArtifactAttachments(sessionId),
   )
-  if (draftIsEmpty(sessionId) || composed.trim() !== promptText(retryContent).trim()) return
+  const normalizedExpected = stripLegacyBotContext(expectedText).trim()
+  if (draftIsEmpty(sessionId) || composed.trim() !== normalizedExpected) return
   if (!items.every((item) => item.attachment && ids.has(item.attachment.id))) return
   setDraftArtifactAttachments(sessionId, [])
   setDraftBrowserAnnotations(sessionId, [])
   setDraftQuotes(sessionId, [])
   clearDraft(sessionId)
-  releaseResent(sessionId, retryContent)
+  if (retryContent) releaseResent(sessionId, retryContent)
+  else releaseResentDraft(sessionId)
   emitAppEvent({ kind: 'draft-written', draft: sessionId })
 }
 
@@ -955,7 +982,9 @@ export async function archiveSession(sessionId: string, subSessions = true): Pro
 }
 
 export async function unarchiveSession(sessionId: string): Promise<void> {
+  const targetHost = sessionHost(sessionId)
   await host('sessions.unarchive', { sessionId })
+  scheduleArchivedStatsRefresh(targetHost)
 }
 
 /** How long a detached session's row may take to arrive as top-level before it is shown anyway. */
@@ -1083,6 +1112,7 @@ export async function deleteSession(
   sessionId: string,
   options?: { onRestore?: () => void },
 ): Promise<void> {
+  const targetHost = sessionHost(sessionId)
   const removed = treeIds(sessionId)
   const settle = useSessionsStore.getState().deleteNow(sessionId)
   try {
@@ -1093,6 +1123,7 @@ export async function deleteSession(
     throw error
   }
   settle(true)
+  scheduleArchivedStatsRefresh(targetHost)
   for (const id of removed) {
     forgetSession(id)
     forgetDraft(id)
@@ -1145,8 +1176,24 @@ export function closeUnlistedPanes(waiting: Set<string>): void {
       waiting.delete(view.sessionId)
       continue
     }
-    if (!hostListed(hostId) && goneHosts([hostId], hosts).length === 0) continue
+    const gone = goneHosts([hostId], hosts).length > 0
+    if (!hostListed(hostId) && !gone) continue
     waiting.delete(view.sessionId)
+    if (!gone && hostSupportsArchivedLazy(hostId)) {
+      const paneId = pane.id
+      const targetSessionId = view.sessionId
+      void hydrateSessionSummary(targetSessionId, hostId, { includeFamily: true }).then((found) => {
+        if (found || useSessionsStore.getState().byId[targetSessionId]) return
+        forgetSessionHost(targetSessionId)
+        const { layout, main } = useViewStore.getState()
+        if (isSplit(layout)) {
+          if (allPanes(layout).some((p) => p.id === paneId)) closeSplitPane(paneId)
+        } else if (main.kind === 'session' && main.sessionId === targetSessionId) {
+          newSessionInPlace()
+        }
+      })
+      continue
+    }
     forgetSessionHost(view.sessionId)
     const { layout, main } = useViewStore.getState()
     if (isSplit(layout)) closeSplitPane(pane.id)

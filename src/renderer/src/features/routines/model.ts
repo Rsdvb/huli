@@ -1,6 +1,8 @@
 // How routines, their schedules and their runs read in the interface.
 
 import type { AgentOptions, Project } from '@shared/agent-host'
+import { decodeProviderModelChoice, providerEffortOptionId } from '@shared/agent-providers'
+import { harnessOf } from '@shared/agents'
 import { markdownFirstLine } from '@shared/markdown-line'
 import {
   FAILED_RUN_STATUSES,
@@ -16,6 +18,7 @@ import {
   type Schedule,
 } from '@shared/routines'
 import type { GithubEvent } from '@shared/github-flow'
+import type { AgentId } from '@shared/thread'
 import { startConfig, startValues } from '@renderer/features/session/new-session/start-options'
 import { limitPhrase, shortDuration } from '@renderer/lib/format'
 import { currentLocale, i18n } from '@renderer/lib/i18n'
@@ -23,9 +26,16 @@ import type { OptionValues } from '@renderer/stores/agent-options'
 import { routineHost } from '@renderer/lib/host'
 import { agentName, agentsOn, useAgentsStore } from '@renderer/stores/agents'
 import { nextRuns, scheduleWords as sharedScheduleWords, validateSchedule } from '@shared/schedule'
-import type { RoutineSignal } from './signal'
+import { routineUnseenKind, type RoutineSignal } from './signal'
 
-export { runningRoutinesCount, strongestSignal, type RoutineSignal } from './signal'
+export {
+  routineUnseenCount,
+  routineUnseenKind,
+  runningRoutinesCount,
+  strongestSignal,
+  type RoutineSignal,
+  type RoutineUnseenKind,
+} from './signal'
 
 const MINUTE = 60_000
 const HOUR = 60 * MINUTE
@@ -353,12 +363,17 @@ export function routineState(routine: RoutineView): RoutineState {
   return { kind: 'on' }
 }
 
-/** What a row's Last run column shows: its run at work, a pause, its last run, or its next. */
+/** What a row's status metadata shows: active run, pause, last run with optional next run, or next run. */
 export type LastRunCell =
   | Extract<RoutineState, { kind: 'waiting' | 'running' | 'queued' | 'paused' }>
-  | { kind: 'failed'; at: number | null; run: RoutineRun }
-  | { kind: 'succeeded'; at: number | null }
-  | { kind: 'ended'; status: 'cancelled' | 'interrupted' | 'skipped'; at: number | null }
+  | { kind: 'failed'; at: number | null; run: RoutineRun; nextAt: number | null }
+  | { kind: 'succeeded'; at: number | null; nextAt: number | null }
+  | {
+      kind: 'ended'
+      status: 'cancelled' | 'interrupted' | 'skipped'
+      at: number | null
+      nextAt: number | null
+    }
   | { kind: 'next'; at: number }
   | { kind: 'done' }
   | { kind: 'never' }
@@ -373,19 +388,22 @@ export function lastRunCell(routine: RoutineView): LastRunCell {
   ) {
     return state
   }
+  const nextAt = state.kind === 'next' ? state.at : null
   const last = routine.lastRun
   const at = last ? (last.endedAt ?? last.startedAt ?? last.scheduledFor) : null
-  // A failure stays until a run goes well; otherwise a routine that is on looks ahead.
-  if (last && FAILED_RUN_STATUSES.includes(last.status)) return { kind: 'failed', at, run: last }
-  if (state.kind === 'next') return state
-  if (last?.status === 'succeeded') return { kind: 'succeeded', at }
+  // Preserve the last run outcome and time even when a next scheduled run exists.
+  if (last && FAILED_RUN_STATUSES.includes(last.status)) {
+    return { kind: 'failed', at, run: last, nextAt }
+  }
+  if (last?.status === 'succeeded') return { kind: 'succeeded', at, nextAt }
   if (
     last?.status === 'cancelled' ||
     last?.status === 'interrupted' ||
     last?.status === 'skipped'
   ) {
-    return { kind: 'ended', status: last.status, at }
+    return { kind: 'ended', status: last.status, at, nextAt }
   }
+  if (state.kind === 'next') return state
   return state.kind === 'done' ? { kind: 'done' } : { kind: 'never' }
 }
 
@@ -502,32 +520,50 @@ function pauseEnd(at: number, now: number): { day: string | null; time: string }
   return { day: date, time }
 }
 
-/** A run waiting for the user leads the list, then one at work, then the next runs in order. */
+function lastRunTimestamp(routine: RoutineView): number {
+  const last = routine.lastRun
+  return last ? (last.endedAt ?? last.startedAt ?? last.scheduledFor ?? 0) : 0
+}
+
+/** Waiting runs lead, then active runs, then unseen failures and unseen ended runs, then idle rows. */
 function urgency(routine: RoutineView): number {
   const status = routine.activeRun?.status
   if (status === 'waiting') return 0
   if (status === 'starting' || status === 'running' || status === 'queued') return 1
-  return 2
+  if (routine.unseen.failed > 0) return 2
+  if (routine.unseen.ended > 0) return 3
+  return 4
 }
 
-/** The routines under On, waiting and working ones first, then by their next run, then by name. */
+/** Routines under On: waiting, active, and unseen results first, then by next run, then by name. */
 export function onRoutines(routines: RoutineView[]): RoutineView[] {
   return routines
     .filter((routine) => routine.state !== 'off' && routine.state !== 'done')
-    .sort(
-      (a, b) =>
-        urgency(a) - urgency(b) ||
-        (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity) ||
-        a.name.localeCompare(b.name),
-    )
+    .sort((a, b) => {
+      const rankDiff = urgency(a) - urgency(b)
+      if (rankDiff !== 0) return rankDiff
+      if (routineUnseenKind(a) !== null) {
+        const recentDiff = lastRunTimestamp(b) - lastRunTimestamp(a)
+        if (recentDiff !== 0) return recentDiff
+      }
+      return (a.nextRunAt ?? Infinity) - (b.nextRunAt ?? Infinity) || a.name.localeCompare(b.name)
+    })
 }
 
-/** The routines under Off, by name, with done one-time routines last. */
+/** Routines under Off: active and unseen results first, then off before done, then by name. */
 export function offRoutines(routines: RoutineView[]): RoutineView[] {
   const done = (routine: RoutineView) => (routine.state === 'done' ? 1 : 0)
   return routines
     .filter((routine) => routine.state === 'off' || routine.state === 'done')
-    .sort((a, b) => done(a) - done(b) || a.name.localeCompare(b.name))
+    .sort((a, b) => {
+      const rankDiff = urgency(a) - urgency(b)
+      if (rankDiff !== 0) return rankDiff
+      if (routineUnseenKind(a) !== null) {
+        const recentDiff = lastRunTimestamp(b) - lastRunTimestamp(a)
+        if (recentDiff !== 0) return recentDiff
+      }
+      return done(a) - done(b) || a.name.localeCompare(b.name)
+    })
 }
 
 /** What the sidebar row says it shows, in words. */
@@ -550,12 +586,41 @@ export function optionValues(options: RoutineOption[]): OptionValues {
 }
 
 /** The model, model config and thought level values a routine saves for its agent. */
-export function routineOptions(entry: AgentOptions, values: OptionValues): RoutineOption[] {
+export function routineOptions(
+  entry: AgentOptions | undefined,
+  values: OptionValues,
+  agentId?: AgentId,
+): RoutineOption[] {
+  if (!entry) {
+    return Object.entries(values).map(([id, value]) => ({ id, value }))
+  }
   const wanted = startValues(entry, values)
   const kept = new Set(['model', 'model_config', 'thought_level'])
-  return startConfig(entry, values)
+  const out = startConfig(entry, values)
     .filter((option) => kept.has(option.category) && wanted[option.id] !== undefined)
     .map((option) => ({ id: option.id, value: wanted[option.id]! }))
+
+  const modelOpt = entry.config.find((o) => o.category === 'model')
+  const modelId = modelOpt?.id ?? 'model'
+  const rawModel =
+    typeof values[modelId] === 'string'
+      ? (values[modelId] as string)
+      : modelId !== 'model' && typeof values.model === 'string'
+        ? (values.model as string)
+        : null
+  if (rawModel && decodeProviderModelChoice(rawModel)) {
+    const upsert = (id: string, value: string | boolean) => {
+      const idx = out.findIndex((item) => item.id === id)
+      if (idx >= 0) out[idx] = { id, value }
+      else out.push({ id, value })
+    }
+    upsert(modelId, rawModel)
+    const effortId = providerEffortOptionId(harnessOf(agentId ?? entry.agentId))
+    if (effortId && typeof values[effortId] === 'string') {
+      upsert(effortId, values[effortId])
+    }
+  }
+  return out
 }
 
 /** The project a routine's runs work in, or null for its own scratch folder. */

@@ -73,6 +73,7 @@
       "openArtifacts": "打开产物",
       "openRoutines": "打开定时任务",
       "openMarketplace": "打开市场",
+      "openRemoteDesktop": "打开远程桌面",
       "openSettings": "打开设置",
       "showShortcuts": "显示快捷键",
       "toggleSidebar": "显示或隐藏侧边栏",
@@ -428,6 +429,8 @@
     "openPullRequest": "打开 PR #{{number}}",
     "pullRequests": "PR",
     "showIn": "在{{name}}中显示",
+    "showInProject": "移到项目列表",
+    "moveToBotPrivate": "收回到仅 Bot 可见",
     "archive": "归档",
     "archiveBotWorkRunningHint": "需先停止",
     "archiveBotWorkRunningTooltip": "请先停止这段正在运行的 Bot 工作会话，再进行归档。",
@@ -504,10 +507,6 @@
     "mini": "在小窗中打开",
     "guest": "访客 {{name}}",
     "guestTitle": "{{name}} 开的会话（访客）",
-    "swarmLabel": "Swarm",
-    "swarmActive": "Swarm · {{count}}",
-    "swarmUntitled": "未命名 Swarm",
-    "swarmTooltip": "{{title}} · {{active}}/{{total}} 活跃 · {{posts}} 条留言",
     "botBadgeFallback": "Bot",
     "botWorkTooltip": "由 {{bot}} 执行",
     "draft": "草稿",
@@ -679,6 +678,7 @@
     "waiting_other": "{{count}} 个会话等待确认",
     "failed_other": "{{count}} 个会话出错",
     "running_other": "{{count}} 个会话运行中",
+    "background_other": "{{count}} 个会话后台运行中",
     "interrupted_other": "{{count}} 个会话已中断",
     "starting_other": "{{count}} 个会话正在启动",
     "unread_other": "{{count}} 个会话有未读回复",
@@ -687,6 +687,7 @@
       "waiting_other": "{{count}} 个等待确认",
       "failed_other": "{{count}} 个出错",
       "running_other": "{{count}} 个运行中",
+      "background_other": "{{count}} 个后台运行中",
       "interrupted_other": "{{count}} 个已中断",
       "starting_other": "{{count}} 个正在启动",
       "unread_other": "{{count}} 个未读",
@@ -711,14 +712,6 @@
     "noticesName": "通知：{{list}}",
     "listSeparator": "，"
   },
-  "signInEnds": {
-    "inDays_other": "{{name}} 登录 {{count}} 天后到期",
-    "anyDay": "{{name}} 登录随时可能到期",
-    "ended": "{{name}} 登录可能已过期",
-    "detail": "登录最晚 {{latest}}到期，最早可能 {{earliest}}。重新登录即可续期。",
-    "endedDetail": "登录最晚应在 {{latest}}到期，现在可能已经失效。重新登录后才能继续使用。",
-    "signIn": "重新登录"
-  },
   "countdown": {
     "minutes": "{{count}} 分钟",
     "hours": "{{count}} 小时",
@@ -728,7 +721,12 @@
   },
   "pinned": {
     "label": "已置顶",
-    "sortLabel": "已置顶排序方式"
+    "sortLabel": "已置顶排序方式",
+    "placementLabel": "多电脑置顶位置",
+    "placement": {
+      "byHost": "按电脑",
+      "global": "全局顶部"
+    }
   },
   "sort": {
     "pin": "置顶顺序",
@@ -753,17 +751,21 @@
     "waiting": "等你处理",
     "interrupted": "已中断",
     "running": "运行中",
-    "completed": "刚完成",
+    "completed": "已完成",
     "dismissAll": "全部忽略",
     "continue": "继续执行",
     "continuing": "正在继续…",
     "dismiss": "忽略",
     "markAllRead": "全部已读",
+    "archiveAll": "全部归档",
+    "archiveAllCompleted": "归档全部已完成",
+    "archivedCompleted_other": "已归档 {{count}} 个已完成项",
+    "archivedSome": "{{total}} 个已完成项中已归档 {{done}} 个。{{error}}",
     "waitingCount_other": "{{count}} 个等你处理",
     "interruptedCount_other": "{{count}} 个已中断",
     "runningCount_other": "{{count}} 个运行中",
     "backgroundCount_other": "{{count}} 个后台运行",
-    "completedCount_other": "{{count}} 个刚完成",
+    "completedCount_other": "{{count}} 个已完成",
     "workflowNeedsApproval": "待确认",
     "workflowNeedsApprovalStep": "待确认：{{step}}（{{completed}}/{{total}} 步）",
     "workflowNeedsApprovalProgress": "待确认（{{completed}}/{{total}} 步）",
@@ -772,7 +774,7 @@
     "separator": " · ",
     "botLabel": "Bot",
     "emptyTitle": "当前没有活跃会话",
-    "emptyBody": "运行中、已中断、等你处理或刚完成的未读会话（含项目与 Bot）会集中显示在这里。"
+    "emptyBody": "运行中、已中断、等你处理或已完成待归档的会话（含项目与 Bot）会集中显示在这里。"
   },
   "hosts": {
     "all": "全部电脑",
@@ -791,7 +793,11 @@
       "only": "只显示 {{host}}。",
       "hiding_other": "只显示 {{host}}，本机的 {{count}} 个会话已隐藏。",
       "showAll": "显示全部"
-    }
+    },
+    "new": "新建",
+    "newOn": "在{{name, cjkSpaced}}上",
+    "foldAll": "折叠全部项目",
+    "settings": "电脑设置…"
   },
   "account": {
     "menuLabel": "账号与电脑",

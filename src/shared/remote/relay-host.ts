@@ -16,6 +16,7 @@ import {
   SIGN_IN_TIMEOUT_MS,
   acceptSocketPath,
   hostSocketPath,
+  isRelayGroup,
   parseRelayInfo,
   parseRelayToHost,
   relayInfoPath,
@@ -26,6 +27,7 @@ import {
   relaySocketUrl,
   signInMessage,
   type RelayDeviceAccount,
+  type RelayGroup,
   type RelayHostProfile,
   type RelayKey,
   type RelayRefusal,
@@ -159,6 +161,11 @@ export interface RelayHostOptions {
    * regions are read and no plan applies. `main` is its origin.
    */
   own?: RelayRegion
+  /**
+   * When true, never implicitly fall back to `main` or `GET /v1` regions; only sign in to regions
+   * explicitly provided via `setPlan()`. Used for dedicated tier pools (e.g. official-only switch).
+   */
+  noMain?: boolean
   timings?: Partial<RelayHostTimings>
   now?: () => number
 }
@@ -715,6 +722,7 @@ export class RelayHost {
     this.now = options.now ?? Date.now
     this.listed = options.regions ?? []
     if (options.own) this.plan = [options.own]
+    else if (options.noMain) this.plan = []
     this.apply()
   }
 
@@ -743,7 +751,7 @@ export class RelayHost {
   start(): void {
     if (this.started || this.stopped) return
     this.started = true
-    if (!this.options.own) void this.readRegions()
+    if (!this.options.own && !this.options.noMain) void this.readRegions()
     for (const control of this.controls) control.start()
   }
 
@@ -865,8 +873,9 @@ export class RelayHost {
       }, next - now)
     }
     const main = relayOrigin(this.options.main)
-    const wanted = (this.plan ?? relayList(this.options.main, this.listed)).filter(
-      (region) => region.url === main || !this.draining.has(region.url),
+    const base = this.plan ?? (this.options.noMain ? [] : relayList(this.options.main, this.listed))
+    const wanted = base.filter(
+      (region) => (!this.options.noMain && region.url === main) || !this.draining.has(region.url),
     )
     const next = wanted.slice(0, MAX_REGIONS)
     const kept: Control[] = []
@@ -892,7 +901,8 @@ export class RelayHost {
           next[i]!.id === control.region.id &&
           next[i]!.name === control.region.name &&
           sameRegionNames(next[i]!.names, control.region.names) &&
-          next[i]!.pin === control.region.pin,
+          next[i]!.pin === control.region.pin &&
+          next[i]!.group === control.region.group,
       )
     if (same) return
     for (const control of this.controls) {
@@ -939,16 +949,17 @@ const isValidRtt = (value: unknown): value is number =>
 
 /** The relays as the remote host reports them, checked where they cross a process; null if not. */
 export function parseRelayStatuses(value: unknown): RelayStatus[] | null {
-  if (!Array.isArray(value) || value.length > MAX_REGIONS) return null
+  if (!Array.isArray(value) || value.length > MAX_REGIONS * 2) return null
   const kept: RelayStatus[] = []
   for (const entry of value) {
     if (typeof entry !== 'object' || entry === null) return null
-    const { id, url, name, names, connection, rtt } = entry as Record<string, unknown>
+    const { id, url, name, names, group, connection, rtt } = entry as Record<string, unknown>
     const { state, error } = (connection ?? {}) as Record<string, unknown>
     if (typeof id !== 'string' || id.length > 32 || typeof url !== 'string') return null
     if (name !== undefined && !isRegionName(name)) return null
     const parsedNames = parseRegionNames(names)
     if (parsedNames === null) return null
+    if (group !== undefined && !isRelayGroup(group)) return null
     if (relayOrigin(url) !== url || !CONNECTIONS.includes(state as string)) return null
     const failed = state === 'retrying' || state === 'refused'
     if (failed && !ERRORS.includes(error as string)) return null
@@ -958,6 +969,7 @@ export function parseRelayStatuses(value: unknown): RelayStatus[] | null {
       url,
       ...(name !== undefined ? { name } : {}),
       ...(parsedNames ? { names: parsedNames } : {}),
+      ...(group !== undefined ? { group: group as RelayGroup } : {}),
       connection: (failed ? { state, error } : { state }) as RelayConnection,
       ...(rtt !== undefined ? { rtt: rtt as number | null } : {}),
     })
@@ -973,12 +985,13 @@ export function parseRelayRegionStatuses(value: unknown): RelayRegionStatus[] | 
   const kept: RelayRegionStatus[] = []
   for (const entry of value) {
     if (typeof entry !== 'object' || entry === null) return null
-    const { id, url, name, names, connection, rtt } = entry as Record<string, unknown>
+    const { id, url, name, names, group, connection, rtt } = entry as Record<string, unknown>
     const { state, error } = (connection ?? {}) as Record<string, unknown>
     if (typeof id !== 'string' || id.length > 32 || typeof url !== 'string') return null
     if (name !== undefined && !isRegionName(name)) return null
     const parsedNames = parseRegionNames(names)
     if (parsedNames === null) return null
+    if (group !== undefined && !isRelayGroup(group)) return null
     if (relayOrigin(url) !== url || !REGION_CONNECTIONS.includes(state as string)) return null
     const failed = state === 'retrying' || state === 'refused'
     if (failed && !ERRORS.includes(error as string)) return null
@@ -988,6 +1001,7 @@ export function parseRelayRegionStatuses(value: unknown): RelayRegionStatus[] | 
       url,
       ...(name !== undefined ? { name } : {}),
       ...(parsedNames ? { names: parsedNames } : {}),
+      ...(group !== undefined ? { group: group as RelayGroup } : {}),
       connection: (failed ? { state, error } : { state }) as RelayRegionConnection,
       rtt,
     })

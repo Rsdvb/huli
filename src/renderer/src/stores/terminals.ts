@@ -1,6 +1,6 @@
 import { useMemo } from 'react'
 import { create } from 'zustand'
-import { isBotWorkSession } from '@shared/bots'
+import { isSummaryBotWorkReadOnly } from '@renderer/stores/bots'
 import { IDLE_CONTROL, type ActiveControl } from '@shared/control'
 import type { PortConnectionState } from '@shared/port-rpc'
 import type {
@@ -376,7 +376,7 @@ export function finishTerminalLoad(
   }
   if (options.explicitOpen) {
     const sid = panelSession(panel)
-    if (sid && isBotWorkSession(useSessionsStore.getState().byId[sid])) return
+    if (sid && isSummaryBotWorkReadOnly(useSessionsStore.getState().byId[sid])) return
     void createTerminal(projectPath, panel)
     return
   }

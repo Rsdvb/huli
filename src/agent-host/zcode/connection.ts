@@ -35,15 +35,13 @@ import {
   zcodeProviderForMethod,
 } from './auth'
 import {
-  ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
   applyZCodeEnvCompat,
   ensureZCodeIsolatedSecret,
   inspectZCodeSignIn,
-  isZCodeIsolatedDir,
   readZCodeModelCatalog,
+  resolveZCodeConfigEnv,
   zcodeAccountCacheFile,
   zcodeCredentialsFile,
-  zcodeProviderConfigFile,
 } from './credentials'
 import { ZCodeTurnMapper } from './mapper'
 
@@ -95,6 +93,35 @@ function modeConfigOption(current: ZCodeMode): ConfigOption {
       { value: 'yolo', name: t('zcode.mode.yolo'), description: t('zcode.mode.yoloDescription') },
     ],
   }
+}
+
+/** Builds ZCode's mode option and active default model option directly from `provider_config.json`. */
+export async function buildZCodeConfigOptions(input: {
+  env: Env
+  home: string
+  platform: Platform
+  mode?: ZCodeMode
+}): Promise<ConfigOption[]> {
+  const catalog = await readZCodeModelCatalog({
+    env: input.env,
+    home: input.home,
+    platform: input.platform,
+  })
+  const options: ConfigOption[] = [modeConfigOption(input.mode ?? 'build')]
+  // Standalone ZCode CLI has no --model flag; show only the active default model from provider_config.json.
+  if (catalog.defaultModelId) {
+    const matched = catalog.models.find((item) => item.id === catalog.defaultModelId)
+    const label = matched?.name ?? catalog.defaultModelId
+    options.push({
+      id: 'model',
+      name: t('zcode.model.name'),
+      category: 'model',
+      type: 'select',
+      value: catalog.defaultModelId,
+      choices: [{ value: catalog.defaultModelId, name: label }],
+    })
+  }
+  return options
 }
 
 /** 将 Kettu PromptBlock 列表序列化为 ZCode `--prompt` 文本与临时图片附件。 */
@@ -209,55 +236,28 @@ export class ZCodeConnection implements AgentConnection {
    */
   private launchEnv(): Env {
     const specEnv = this.context.spec.env ?? {}
-    const merged: Env = { ...specEnv, ...this.context.env }
+    const merged = resolveZCodeConfigEnv({
+      env: this.context.env,
+      specEnv,
+      home: this.home,
+      platform: this.platform,
+    })
     // ZCode Desktop 自带 CLI 必须保留 Electron Node 运行时标志，避免意外拉起桌面 GUI 窗口。
     const specElectronAsNode = getEnv(specEnv, 'ELECTRON_RUN_AS_NODE', this.platform)?.trim()
     if (specElectronAsNode) {
       deleteEnv(merged, 'ELECTRON_RUN_AS_NODE', this.platform)
       merged.ELECTRON_RUN_AS_NODE = specElectronAsNode
     }
-    const explicitPersonal = getEnv(
-      this.context.env,
-      ZCODE_PERSONAL_PROVIDER_CONFIG_VAR,
-      this.platform,
-    )?.trim()
-    const specPersonal = getEnv(specEnv, ZCODE_PERSONAL_PROVIDER_CONFIG_VAR, this.platform)?.trim()
-    if (
-      !explicitPersonal &&
-      specPersonal &&
-      isZCodeIsolatedDir(this.context.env, this.home, this.platform)
-    ) {
-      deleteEnv(merged, ZCODE_PERSONAL_PROVIDER_CONFIG_VAR, this.platform)
-      merged[ZCODE_PERSONAL_PROVIDER_CONFIG_VAR] = zcodeProviderConfigFile(
-        this.context.env,
-        this.home,
-        this.platform,
-      )
-    }
     return applyZCodeEnvCompat(merged, this.platform)
   }
 
-  private async buildConfig(mode: ZCodeMode): Promise<ConfigOption[]> {
-    const catalog = await readZCodeModelCatalog({
-      env: this.context.env,
+  private buildConfig(mode: ZCodeMode): Promise<ConfigOption[]> {
+    return buildZCodeConfigOptions({
+      env: this.launchEnv(),
       home: this.home,
       platform: this.platform,
+      mode,
     })
-    const options: ConfigOption[] = [modeConfigOption(mode)]
-    // ZCode 独立 CLI 无 --model 命令行参数，模型由 provider_config.json 决定；仅展示当前活跃模型避免误导。
-    if (catalog.defaultModelId) {
-      const matched = catalog.models.find((item) => item.id === catalog.defaultModelId)
-      const label = matched?.name ?? catalog.defaultModelId
-      options.push({
-        id: 'model',
-        name: t('zcode.model.name'),
-        category: 'model',
-        type: 'select',
-        value: catalog.defaultModelId,
-        choices: [{ value: catalog.defaultModelId, name: label }],
-      })
-    }
-    return options
   }
 
   async initialize(): Promise<AgentInit> {
@@ -496,6 +496,7 @@ export class ZCodeConnection implements AgentConnection {
       const mapper = new ZCodeTurnMapper()
       const target = this.targets.get(sessionId)
       let stdoutBuffer = ''
+      let nonJsonStdout = ''
       let stderr = ''
 
       const processLine = (rawLine: string): void => {
@@ -505,6 +506,7 @@ export class ZCodeConnection implements AgentConnection {
         try {
           parsed = JSON.parse(line)
         } catch {
+          nonJsonStdout += `${line}\n`
           return
         }
         this.context.hooks.traffic('in', parsed)
@@ -565,7 +567,13 @@ export class ZCodeConnection implements AgentConnection {
         return { stopReason: 'cancelled', tokens: mapper.finalTokens, models: [] }
       }
 
-      const failureText = mapper.error ?? (exitCode !== 0 ? stderr.trim() : null)
+      const failureText =
+        mapper.error ??
+        (exitCode !== 0
+          ? stderr.trim() ||
+            nonJsonStdout.trim() ||
+            `zcode exited with code ${exitCode ?? 'unknown'}`
+          : null)
       if (failureText) {
         if (isZCodeAuthError(failureText)) {
           this.context.hooks.authState?.('unauthenticated')
@@ -614,19 +622,32 @@ export class ZCodeConnection implements AgentConnection {
         args.push('--attach', file)
       }
       let stdout = ''
+      let stderr = ''
       await new Promise<void>((resolve, reject) => {
         const child = this.context.spawn({ command, args, cwd: session.cwd, env })
         child.stdin?.end()
         child.stdout?.on('data', (chunk: Buffer | string) => {
           stdout += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
         })
-        child.once('error', reject)
+        child.stderr?.on('data', (chunk: Buffer | string) => {
+          stderr += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+        })
+        child.once('error', (error) => {
+          reject(new AgentRequestError('agent_error', formatZCodeError(error.message)))
+        })
         child.once('close', (code) => {
-          if (code === 0) resolve()
-          else
-            reject(
-              new AgentRequestError('agent_error', `zcode exited with code ${code ?? 'unknown'}`),
-            )
+          if (code === 0) {
+            resolve()
+            return
+          }
+          const detail =
+            stderr.trim() || stdout.trim() || `zcode exited with code ${code ?? 'unknown'}`
+          if (isZCodeAuthError(detail)) {
+            this.context.hooks.authState?.('unauthenticated')
+            reject(new AgentRequestError('auth_required', formatZCodeError(detail)))
+            return
+          }
+          reject(new AgentRequestError('agent_error', formatZCodeError(detail)))
         })
       })
       try {

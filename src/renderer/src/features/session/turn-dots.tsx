@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, type RefObject } from 'react'
 import { cn } from 'cn'
 import type { TurnDotPatternName } from '@shared/turn-dots'
 import { stepLoops } from '@renderer/app/window-front'
+import { useStatusGlint } from './dot-loops'
 import { BY_PHASE, CELLS, turnDotLoops, type RunningPhase } from './turn-dot-patterns'
 
 /**
@@ -103,4 +104,11 @@ export function BackgroundDots({ className }: { className?: string }) {
       <Dots />
     </span>
   )
+}
+
+/** Status label glint driven on the shared 60 ms dot-loop beat. */
+export function StatusGlint({ text }: { text: string }) {
+  const glintRef = useRef<HTMLSpanElement | null>(null)
+  useStatusGlint(glintRef)
+  return <span ref={glintRef} className="ks-status__glint" aria-hidden="true" data-text={text} />
 }

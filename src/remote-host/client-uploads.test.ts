@@ -574,7 +574,7 @@ describe('a large upload on the relay', () => {
       fetchInfo: relays.fetchInfo,
       accepted: (socket) =>
         void webSocketTransport(socket, true).then((transport) =>
-          server.accept(transport, 'relay'),
+          server.accept(transport, 'official-relay'),
         ),
       profile: () => null,
       changed: () => {},

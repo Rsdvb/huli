@@ -2,7 +2,7 @@
 // reads and changes, and what agents may do with it. The page draws its rows' words from here, and
 // Kettu's settings tools read the same entries, so a row added to the page is one agents see.
 
-import { isFullAccessMode } from './agents'
+import { isFullAccessMode, takesOptionalPermissionModes } from './agents'
 import { ELEVATED_MODES } from './computer-use'
 import { FEATURE_IDS, featureOn, type FeatureId } from './features'
 import { AUTOFIX_FAILURES_MAX, AUTOFIX_FAILURES_MIN } from './autofix'
@@ -29,6 +29,7 @@ import {
   CONVERSATION_WIDTHS,
   isBackupTime,
   DEFAULT_TRAY_ICON_COLOR,
+  EFFORT_STYLES,
   isFontFamilyName,
   isSessionTitleConstraints,
   isTrayIconColor,
@@ -40,6 +41,8 @@ import {
   NEW_SESSION_WORKSPACES,
   REMOTE_PREVENT_SLEEP_MODES,
   RUNNING_SENDS,
+  SIDEBAR_PINS_MODES,
+  THIS_COMPUTER_NAMES,
   THOUGHT_EXPAND_MODES,
   TOKEN_UNITS,
   TRAY_ICON_STYLES,
@@ -80,6 +83,7 @@ export const SETTINGS_SECTIONS = [
   // Huli: remote access and the computers this one connects to, once two sections (远程与电脑).
   'remote',
   'agents',
+  'harnesses',
   'providers',
   'memory',
   'workflows',
@@ -97,6 +101,7 @@ export const SETTINGS_SECTIONS = [
   // Huli: More options: the General rows few change, and the switches of Kite's optional features.
   'features',
   'advanced',
+  'updates',
   'about',
 ] as const
 export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
@@ -106,7 +111,6 @@ export type SettingsSection = (typeof SETTINGS_SECTIONS)[number]
  * now. Links, catalog rows and saved places still name them, so they open that part of it.
  */
 export const SETTINGS_PARTS = {
-  harnesses: 'agents',
   hosts: 'remote',
   devices: 'permissions',
   sync: 'account',
@@ -557,13 +561,9 @@ function notificationSoundScenario(scenario: NotificationSoundScenario): Catalog
 /** An optional guardrail limit on the sessions agents start (null = unlimited). */
 function startedLimit(
   key: StartedLimitKey,
-): Pick<
-  CatalogEntry,
-  'access' | 'warning' | 'kind' | 'min' | 'max' | 'nullable' | 'get' | 'patch'
-> {
+): Pick<CatalogEntry, 'access' | 'kind' | 'min' | 'max' | 'nullable' | 'get' | 'patch'> {
   return {
-    access: 'raise',
-    warning: 'agentSettings.warning.startedLimits',
+    access: 'change',
     kind: 'number',
     min: STARTED_LIMIT_MIN,
     max: STARTED_LIMIT_MAX,
@@ -666,6 +666,17 @@ const ENTRIES = {
     access: 'change',
     ...flag('general', 'restoreLastSession', (file) => file.general.restoreLastSession),
   },
+  'general.auto-resume-after-update': {
+    section: 'general',
+    row: 'auto-resume-after-update',
+    group: 'general.groups.startup',
+    name: 'general.autoResumeAfterUpdate.name',
+    description: 'general.autoResumeAfterUpdate.description',
+    keywords: 'general.autoResumeAfterUpdate.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('general', 'autoResumeAfterUpdate', (file) => file.general.autoResumeAfterUpdate),
+  },
   'general.confirm-quit': {
     section: 'general',
     row: 'confirm-quit',
@@ -710,6 +721,17 @@ const ENTRIES = {
     part: 'host',
     access: 'change',
     ...flag('general', 'otherAgentSuggestions', (file) => file.general.otherAgentSuggestions),
+  },
+  'general.strict-permissions': {
+    section: 'permissions',
+    row: 'strict-permissions',
+    name: 'general.strictPermissions.name',
+    description: 'general.strictPermissions.description',
+    keywords: 'general.strictPermissions.keywords',
+    part: 'host',
+    access: 'ask',
+    warning: 'agentSettings.warning.strictPermissions',
+    ...flag('general', 'strictPermissions', (file) => file.general.strictPermissions),
   },
   'general.agent-passwords': {
     section: 'permissions',
@@ -951,8 +973,7 @@ const ENTRIES = {
     description: 'general.cloud.note',
     keywords: 'general.cloud.keywords',
     part: 'desktop',
-    access: 'ask',
-    warning: 'agentSettings.warning.cloud',
+    access: 'change',
     ...flag('cloud', 'enabled', (file) => file.cloud.enabled),
   },
   'general.other-connections': {
@@ -1163,6 +1184,33 @@ const ENTRIES = {
       },
     }),
   },
+  'appearance.effort-style': {
+    section: 'appearance',
+    row: 'effort-style',
+    group: 'appearance.groups.modelPicker',
+    name: 'appearance.effortStyle.name',
+    description: 'appearance.effortStyle.description',
+    keywords: 'appearance.effortStyle.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'appearance',
+      'effortStyle',
+      (file) => file.appearance.effortStyle,
+      choices(EFFORT_STYLES, (style) => `appearance.effortStyle.options.${style}`),
+    ),
+  },
+  'appearance.effort-glow': {
+    section: 'appearance',
+    row: 'effort-glow',
+    group: 'appearance.groups.modelPicker',
+    name: 'appearance.effortGlow.name',
+    description: 'appearance.effortGlow.description',
+    keywords: 'appearance.effortGlow.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...flag('appearance', 'effortGlow', (file) => file.appearance.effortGlow),
+  },
   'appearance.zoom': {
     section: 'appearance',
     row: 'zoom',
@@ -1339,11 +1387,28 @@ const ENTRIES = {
     access: 'change',
     ...flag('appearance', 'sidebarQuickAllow', (file) => file.appearance.sidebarQuickAllow),
   },
+  'appearance.sidebar-pins': {
+    section: 'appearance',
+    row: 'sidebar-pins',
+    group: 'appearance.groups.sidebar',
+    name: 'appearance.sidebarPins.name',
+    description: 'appearance.sidebarPins.description',
+    keywords: 'appearance.sidebarPins.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'appearance',
+      'sidebarPins',
+      (file) => file.appearance.sidebarPins,
+      choices(SIDEBAR_PINS_MODES, (mode) => `appearance.sidebarPins.${mode}`),
+    ),
+  },
   'appearance.sidebar-overview': sidebarPage('overview'),
   'appearance.sidebar-artifacts': sidebarPage('artifacts'),
   'appearance.sidebar-routines': sidebarPage('routines'),
   'appearance.sidebar-marketplace': sidebarPage('marketplace'),
   'appearance.sidebar-usage': sidebarPage('usage'),
+  'appearance.sidebar-remoteDesktop': sidebarPage('remoteDesktop'),
   'appearance.reduce-motion': {
     section: 'appearance',
     row: 'reduce-motion',
@@ -1455,6 +1520,17 @@ const ENTRIES = {
     part: 'desktop',
     access: 'change',
     ...flag('notifications', 'error', (file) => file.notifications.error),
+  },
+  'notifications.bot-work': {
+    section: 'notifications',
+    row: 'bot-work',
+    group: 'notifications.groups.when',
+    name: 'notifications.botWork.name',
+    description: 'notifications.botWork.description',
+    keywords: 'notifications.botWork.keywords',
+    part: 'host',
+    access: 'change',
+    ...flag('notifications', 'botWork', (file) => file.notifications.botWork),
   },
   'notifications.updates': {
     section: 'notifications',
@@ -1948,6 +2024,22 @@ const ENTRIES = {
     part: 'desktop',
     kind: 'info',
   },
+  'hosts.this-computer-name': {
+    section: 'hosts',
+    row: 'this-computer-name',
+    group: 'hosts.naming.group',
+    name: 'hosts.naming.name',
+    description: 'hosts.naming.description',
+    keywords: 'hosts.naming.keywords',
+    part: 'desktop',
+    access: 'change',
+    ...pick(
+      'appearance',
+      'thisComputerName',
+      (file) => file.appearance.thisComputerName,
+      choices(THIS_COMPUTER_NAMES, (name) => `hosts.naming.${name}`),
+    ),
+  },
   'hosts.auto-update-ssh-daemons': {
     section: 'remote',
     row: 'auto-update-ssh-daemons',
@@ -2084,8 +2176,7 @@ const ENTRIES = {
     description: 'browser.proxy.catalogDescription',
     keywords: 'browser.proxy.keywords',
     part: 'desktop',
-    access: 'ask',
-    warning: 'agentSettings.warning.browserProxy',
+    access: 'change',
     kind: 'text',
     chars: 2048,
     normalize: normalizeBrowserProxyCatalogValue,
@@ -2260,6 +2351,17 @@ const ENTRIES = {
     access: 'ask',
     warning: 'agentSettings.warning.computer',
     ...flag('computerUse', 'enabled', (file) => file.computerUse.enabled),
+  },
+  'computer-use.allow-remote-agent-automation': {
+    section: 'computer-use',
+    row: 'allow-remote-agent-automation',
+    group: 'sections.computer-use',
+    name: 'computer.allowRemoteAgentAutomation.name',
+    description: 'computer.allowRemoteAgentAutomation.description',
+    keywords: 'computer.allowRemoteAgentAutomation.keywords',
+    part: 'desktop',
+    kind: 'info',
+    get: (file) => file.computerUse.allowRemoteAgentAutomation,
   },
   'computer-use.pause-on-use': {
     section: 'computer-use',
@@ -2466,8 +2568,7 @@ const ENTRIES = {
     name: 'agents.enable.name',
     description: 'agents.enable.on',
     part: 'host',
-    access: 'ask',
-    warning: 'agentSettings.warning.agentOff',
+    access: 'change',
     item: 'agent',
     on: isAgent,
     kind: 'switch',
@@ -2477,6 +2578,22 @@ const ENTRIES = {
       const others = file.disabledAgents.filter((id) => id !== item)
       return { disabledAgents: value === true ? others : [...others, item as AgentId] }
     },
+  },
+  'agents.pi-permission-modes': {
+    section: 'agents',
+    row: 'pi-permission-modes',
+    name: 'agents.piPermissionModes.name',
+    description: 'agents.piPermissionModes.description',
+    keywords: 'agents.piPermissionModes.keywords',
+    part: 'host',
+    access: 'ask',
+    warning: 'agentSettings.warning.piPermissionModes',
+    item: 'agent',
+    on: (ctx, item) => isAgent(ctx, item) && takesOptionalPermissionModes(item as AgentId),
+    kind: 'switch',
+    options: ON_OFF,
+    get: (file) => file.agents.pi?.permissionModes === true,
+    patch: (value) => ({ agents: { pi: { permissionModes: value === true } } }),
   },
   'agents.start-mode': {
     section: 'agents',
@@ -2506,8 +2623,7 @@ const ENTRIES = {
     description: 'agents.proxy.catalogDescription',
     keywords: 'agents.proxy.keywords',
     part: 'host',
-    access: 'ask',
-    warning: 'agentSettings.warning.agentProxy',
+    access: 'change',
     item: 'agent',
     on: isAgent,
     kind: 'text',
@@ -2556,8 +2672,7 @@ const ENTRIES = {
     name: 'agentSettings.agent.kettuMcp',
     description: 'agents.mcpServers.description',
     part: 'host',
-    access: 'ask',
-    warning: 'agentSettings.warning.kettuMcp',
+    access: 'change',
     item: 'agent',
     on: isAgent,
     kind: 'switch',
@@ -2892,8 +3007,7 @@ const ENTRIES = {
     description: 'agents.bots.maxConcurrent.description',
     keywords: 'agents.bots.keywords',
     part: 'host',
-    access: 'raise',
-    warning: 'agentSettings.warning.startedLimits',
+    access: 'change',
     kind: 'number',
     min: 1,
     max: 50,
@@ -3205,6 +3319,16 @@ const ENTRIES = {
   },
 
   // ---- Artifacts
+  'artifacts.builtin-mcp': {
+    section: 'artifacts',
+    row: 'builtin-mcp',
+    group: 'artifacts.builtinMcp.group',
+    name: 'artifacts.builtinMcp.name',
+    description: 'artifacts.builtinMcp.description',
+    keywords: 'artifacts.builtinMcp.keywords',
+    part: 'host',
+    kind: 'action',
+  },
   'artifacts.document-project-files': {
     section: 'artifacts',
     row: 'document-project-files',
@@ -3400,6 +3524,16 @@ const ENTRIES = {
       choices(REMOTE_PREVENT_SLEEP_MODES, (mode) => `remote.preventSleep.${mode}`),
     ),
   },
+  'remote.remote-desktop': {
+    section: 'remote',
+    row: 'remote-desktop',
+    name: 'remote.remoteDesktop.name',
+    description: 'remote.remoteDesktop.description',
+    keywords: 'remote.remoteDesktop.keywords',
+    part: 'desktop',
+    kind: 'action',
+    on: (ctx) => ctx.desktop && (ctx.platform === 'darwin' || ctx.platform === 'win32'),
+  },
   'remote.devices': {
     section: 'remote',
     row: 'add-device',
@@ -3465,8 +3599,7 @@ const ENTRIES = {
     description: 'remote.direct.port.description',
     keywords: 'remote.direct.keywords',
     part: 'host',
-    access: 'ask',
-    warning: 'agentSettings.warning.direct',
+    access: 'change',
     kind: 'number',
     min: 1024,
     max: 65535,
@@ -3670,8 +3803,7 @@ const ENTRIES = {
     description: 'advanced.proxy.description',
     keywords: 'advanced.proxy.keywords',
     part: 'host',
-    access: 'ask',
-    warning: 'agentSettings.warning.proxy',
+    access: 'change',
     kind: 'text',
     chars: 2048,
     // A proxy with a password is set on the page, so none goes through an agent or its thread.
@@ -3814,7 +3946,7 @@ const ENTRIES = {
     on: () => false,
   },
   'about.update': {
-    section: 'about',
+    section: 'updates',
     row: 'update',
     group: 'about.groups.updates',
     name: 'about.updates.name',
@@ -3823,7 +3955,7 @@ const ENTRIES = {
     kind: 'info',
   },
   'about.automatic': {
-    section: 'about',
+    section: 'updates',
     row: 'automatic',
     group: 'about.groups.updates',
     name: 'about.automatic.name',
@@ -3838,7 +3970,7 @@ const ENTRIES = {
     ),
   },
   'about.source': {
-    section: 'about',
+    section: 'updates',
     row: 'source',
     group: 'about.groups.updates',
     name: 'about.source.name',

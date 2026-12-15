@@ -146,6 +146,13 @@ describe('drivers', () => {
         drivers: { 'cline-sdk': failing },
       })
       const window = host.connect()
+      const before = await window.request('agents.list', undefined)
+      expect(before.find((a) => a.id === 'cline')?.protocol).toBe('cline-sdk')
+      expect(before.find((a) => a.id === 'pi')?.protocol).toBe('pi-rpc')
+      expect(before.find((a) => a.id === 'deepseek')?.protocol).toBe('dsh-sdk')
+      expect(before.find((a) => a.id === 'zcode')?.protocol).toBe('zcode-cli')
+      expect(before.find((a) => a.id === 'opencode')?.protocol).toBeNull()
+
       const { id } = await window.request('sessions.create', {
         agentId: 'cline',
         projectPath: host.project,
@@ -154,6 +161,8 @@ describe('drivers', () => {
       await window.untilStatus(id, 'ready')
       // The launch named a version the SDK was checked on, so the start tried it first.
       expect(tries).toBe(1)
+      const after = await window.request('agents.list', undefined)
+      expect(after.find((a) => a.id === 'cline')?.protocol).toBe('acp')
     })
 
     it('falls back to the harness’s protocol when it fails, and the session opens all the same', async () => {
@@ -181,6 +190,10 @@ describe('drivers', () => {
         drivers: { 'opencode-server': failing },
       })
       const window = host.connect()
+      const before = await window.request('agents.list', undefined)
+      expect(before.find((a) => a.id === 'opencode')?.protocol).toBe('opencode-server')
+      expect(before.find((a) => a.id === 'cline')?.protocol).toBeNull()
+
       const { id } = await window.request('sessions.create', {
         agentId: 'opencode',
         projectPath: host.project,
@@ -188,6 +201,8 @@ describe('drivers', () => {
       await window.open(id)
       await window.untilStatus(id, 'ready')
       expect(tries).toBe(1)
+      const after = await window.request('agents.list', undefined)
+      expect(after.find((a) => a.id === 'opencode')?.protocol).toBe('acp')
 
       // The fake agent answers over ACP, as the harness's own protocol.
       await window.request('sessions.prompt', {
@@ -726,6 +741,69 @@ describe('tool-output-append', () => {
           newText: 'line12\nLINE13\nline14',
         },
       ])
+    })
+  })
+
+  describe('Bot first-turn failure returned draft routing and retry clearing (#5607)', () => {
+    it('returns a failed Bot first message only to the sending port and clears returned drafts on retry', async () => {
+      const host = await startTestHost()
+      hosts.push(host)
+      const mac = host.connect()
+      const win = host.connect({ id: 'win-paired-1', name: 'Windows PC' })
+
+      const bot = await mac.request('bots.create', {
+        name: 'Draft Bot',
+        handle: 'draft-bot',
+        agentId: 'fake-agent',
+      })
+
+      // 1. Send first Bot message from Mac that fails silently before producing agent output.
+      const { sessionId } = await mac.request('bots.sendMain', {
+        botId: bot.id,
+        text: '/error --silent --hold 200',
+      })
+      await mac.open(sessionId)
+      await mac.untilEntry(
+        sessionId,
+        (entry) => entry.kind === 'notice' && entry.cause === 'turn_failed',
+      )
+
+      // Mac (the sender) receives session.returned; Windows (other online device) does NOT.
+      await mac.until(() =>
+        mac.events.some(
+          (event) => event.type === 'session.returned' && event.sessionId === sessionId,
+        ),
+      )
+      expect(
+        win.events.some(
+          (event) => event.type === 'session.returned' && event.sessionId === sessionId,
+        ),
+      ).toBe(false)
+      expect(await win.request('sessions.takeReturned', { sessionId })).toEqual([])
+
+      // 2. Retrying from Mac drops the unclaimed returned record immediately and broadcasts session.returnedCleared.
+      win.events.length = 0
+      await mac.request('sessions.retry', { sessionId })
+      // While the retried turn is still running (--hold 200), the prior unclaimed returned record is already gone.
+      expect(await mac.request('sessions.takeReturned', { sessionId })).toEqual([])
+      await win.until(() =>
+        win.events.some(
+          (event) =>
+            event.type === 'session.returnedCleared' &&
+            event.sessionId === sessionId &&
+            event.text === '/error --silent --hold 200',
+        ),
+      )
+      expect(
+        win.events.find(
+          (event) => event.type === 'session.returnedCleared' && event.sessionId === sessionId,
+        ),
+      ).toMatchObject({
+        type: 'session.returnedCleared',
+        sessionId,
+        text: '/error --silent --hold 200',
+        attachmentIds: [],
+      })
     })
   })
 })

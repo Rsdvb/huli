@@ -268,7 +268,7 @@ export function planResult(
   context: Pick<ToolPermissionContext, 'toolUseID'>,
 ): PermissionResult {
   const { toolUseID } = context
-  if (answer === null) return { behavior: 'deny', message: CANCELLED, toolUseID }
+  if (answer === null) return { behavior: 'deny', message: CANCELLED, interrupt: true, toolUseID }
   if (EXIT_PLAN_MODES[answer.optionId]) return permissionResult(answer.optionId, input, context)
   const message = answer.note ? keepPlanningWith(answer.note) : KEEP_PLANNING
   return { behavior: 'deny', message, toolUseID }
@@ -282,7 +282,7 @@ export function permissionResult(
   note?: string,
 ): PermissionResult {
   const { toolUseID } = context
-  if (optionId === null) return { behavior: 'deny', message: CANCELLED, toolUseID }
+  if (optionId === null) return { behavior: 'deny', message: CANCELLED, interrupt: true, toolUseID }
   const mode = EXIT_PLAN_MODES[optionId]
   if (mode) {
     return {

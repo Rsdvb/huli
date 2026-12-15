@@ -13,8 +13,10 @@ const GUEST_ADMIN: ReadonlySet<string> = new Set<HostAdminMethod>([
   'settings.get',
   'host.info',
   'themes.get',
-  'themes.catalog',
   'themes.path',
+  'themes.css',
+  'themes.asset',
+  'themes.readTweakCss',
   'artifacts.png',
   'artifacts.thumbnail',
   'artifacts.partThumbnail',
@@ -69,6 +71,8 @@ const OWNER_GROUPS: readonly string[] = [
   'projectConfig.',
   // Downloading and running the protocol bridge for the whole computer.
   'protocolBridge.',
+  // The agents' inbox gathers what every session's agents asked or reported.
+  'agentInbox.',
 ]
 
 /**
@@ -97,6 +101,16 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   'agents.clearCredentials',
   // Records the folder's MCP servers and hooks as trusted for every session of it.
   'sessions.allowProjectConfig',
+  // Trusts a folder for Gemini CLI, for every session of it.
+  'sessions.trustGeminiFolder',
+  // Every session's archived rows and their counts, which the agent host does not filter by guest.
+  'sessions.listArchived',
+  'sessions.archivedStats',
+  // A Bot's work, the owner's.
+  'sessions.setBotWorkVisibility',
+  // Another computer's agent using this computer's screen, keyboard and mouse.
+  'computer.remoteCall',
+  'computer.remoteControl',
   'agents.providerAction',
   'agents.reinstall',
   'agents.skipUpdate',

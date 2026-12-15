@@ -243,6 +243,24 @@ export interface ReleaseNotesRequestOptions {
   revalidate?: boolean
 }
 
+export type ReleaseHighlightLang = 'zh' | 'en'
+export type ReleaseHighlightTheme = 'light' | 'dark'
+
+export interface ReleaseHighlightRequestOptions {
+  lang: ReleaseHighlightLang
+  theme: ReleaseHighlightTheme
+  /** Bypass negative miss cache when retrying. */
+  revalidate?: boolean
+}
+
+export function isReleaseHighlightLang(value: unknown): value is ReleaseHighlightLang {
+  return value === 'zh' || value === 'en'
+}
+
+export function isReleaseHighlightTheme(value: unknown): value is ReleaseHighlightTheme {
+  return value === 'light' || value === 'dark'
+}
+
 /** 跨版本区间聚合更新日志结果，按版本号倒序排列（最新在前）。 */
 export interface ReleaseNotesRange {
   /** 起始版本（不含）；单版本查看或未提供有效旧版本时为 null。 */
@@ -368,4 +386,24 @@ export function releaseApiUrl(version: string): string {
 
 export function releaseIssueUrl(number: number | string): string {
   return `https://github.com/Rsdvb/huli/issues/${number}`
+}
+
+/** Where the in-app release notes modal was opened from, controlling header badges and footer CTAs. */
+export type ReleaseNotesContext = 'updated' | 'pending' | 'about'
+
+/**
+ * Returns whether closing the in-app release notes modal should mark the post-update sidebar
+ * notice as read and dismiss it. Only `'updated'` sessions for the currently running updated
+ * version auto-dismiss the notice; Settings > About and pending-update previews stay untouched.
+ */
+export function shouldDismissUpdatedNoticeOnReleaseNotesClose(
+  target: { version: string; context: ReleaseNotesContext } | null,
+  status: Pick<UpdateStatus, 'current' | 'updatedFrom'> | null,
+): boolean {
+  if (!target || target.context !== 'updated') return false
+  if (!status?.updatedFrom) return false
+  const targetVersion = normalizeReleaseVersion(target.version) ?? target.version.replace(/^v/i, '')
+  const currentVersion =
+    normalizeReleaseVersion(status.current) ?? status.current.replace(/^v/i, '')
+  return targetVersion === currentVersion
 }

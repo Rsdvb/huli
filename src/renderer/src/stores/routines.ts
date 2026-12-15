@@ -112,6 +112,7 @@ interface RoutinesStore {
   markSeen(routineId: string): Promise<void>
   /** Huli: a new secret for a webhook routine of this computer, shown once. */
   webhookSecret(routineId: string): Promise<{ secret: string }>
+  markAllSeen(routineIds: readonly string[]): Promise<void>
 }
 
 const UNREAD: OtherRoutines = { loaded: false, read: false, problem: null, error: null, ids: [] }
@@ -365,6 +366,19 @@ export const useRoutinesStore = create<RoutinesStore>()((set, get) => ({
         byId: { ...state.byId, [routineId]: { ...shown, unseen: { failed: 0, ended: 0 } } },
       }
     })
+  },
+
+  async markAllSeen(routineIds) {
+    const unique = Array.from(new Set(routineIds)).filter((id) => {
+      const routine = get().byId[id]
+      return routine !== undefined && (routine.unseen.ended > 0 || routine.unseen.failed > 0)
+    })
+    if (unique.length === 0) return
+    const results = await Promise.allSettled(unique.map((id) => get().markSeen(id)))
+    const failed = results.find(
+      (result): result is PromiseRejectedResult => result.status === 'rejected',
+    )
+    if (failed) throw failed.reason
   },
 }))
 

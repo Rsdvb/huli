@@ -6,6 +6,7 @@ import {
   ArrowRight01Icon,
   BrowserIcon,
   Clock01Icon,
+  ComputerIcon,
   File01Icon,
   FlashIcon,
   FolderOpenIcon,
@@ -43,16 +44,18 @@ import { openPluginPage } from '@renderer/features/marketplace/plugin-landing'
 import { PluginTile } from '@renderer/features/plugin-views/plugin-tile'
 import { runPluginAction } from '@renderer/features/plugin-views/run-action'
 import { Button } from '@renderer/components/ui/button'
-import { Dialog } from '@renderer/components/ui/dialog'
+import { Dialog, DialogPortal } from '@renderer/components/ui/dialog'
 import { Skeleton } from '@renderer/components/ui/skeleton'
 import type { ArtifactKind } from '@renderer/features/artifacts/model'
 import { keyCaps } from '@renderer/features/shell/shortcuts'
 import { ProjectMark } from '@renderer/features/shell/project-icon'
+import { hydrateSessionSummary } from '@renderer/stores/archived-sessions'
 import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts'
 import { useBotsStore } from '@renderer/stores/bots'
 import { useLocalHostLabel, useOtherHosts } from '@renderer/stores/hosts'
 import { revealMessage } from '@renderer/stores/reveal'
 import { useRoutinesStore } from '@renderer/stores/routines'
+import { useSessionsStore } from '@renderer/stores/sessions'
 import { useTasksStore } from '@renderer/stores/tasks'
 import {
   openArtifact,
@@ -61,6 +64,7 @@ import {
   openBotEditor,
   openMarketplace,
   openOverview,
+  openRemoteDesktopHub,
   openRoutine,
   openRoutines,
   openSession,
@@ -101,7 +105,7 @@ export function SearchDialog() {
   const open = useViewStore((s) => s.searchOpen)
   return (
     <Dialog open={open} onOpenChange={showSearch}>
-      <DialogPrimitive.Portal>
+      <DialogPortal>
         <DialogPrimitive.Backdrop className="kettu-search-scrim app-region-no-drag" />
         <DialogPrimitive.Popup
           data-overlay-layer=""
@@ -111,7 +115,7 @@ export function SearchDialog() {
           <DialogPrimitive.Title className="sr-only">{t('nav.search')}</DialogPrimitive.Title>
           {open && <SearchPalette />}
         </DialogPrimitive.Popup>
-      </DialogPrimitive.Portal>
+      </DialogPortal>
     </Dialog>
   )
 }
@@ -145,6 +149,9 @@ function runAction(action: SearchAction): void {
     case 'openMarketplace':
       openMarketplace()
       break
+    case 'openRemoteDesktop':
+      openRemoteDesktopHub()
+      break
     case 'openSettings':
       openSettings()
       break
@@ -163,8 +170,17 @@ function runAction(action: SearchAction): void {
 function openEntry(entry: SearchEntry): void {
   switch (entry.kind) {
     case 'session':
+      if (entry.summary && !useSessionsStore.getState().byId[entry.sessionId]) {
+        useSessionsStore.getState().upsert(entry.summary, { hydrated: true })
+      }
       openSession(entry.sessionId, entry.projectPath)
       revealSession(entry.sessionId, { source: 'open' })
+      if (entry.archived) {
+        void hydrateSessionSummary(entry.sessionId, entry.hostId, {
+          includeFamily: true,
+          force: true,
+        })
+      }
       break
     case 'bot':
       openBot(entry.botId)
@@ -183,9 +199,18 @@ function openEntry(entry: SearchEntry): void {
       }
       break
     case 'conversation':
+      if (entry.summary && !useSessionsStore.getState().byId[entry.sessionId]) {
+        useSessionsStore.getState().upsert(entry.summary, { hydrated: true })
+      }
       revealMessage({ sessionId: entry.sessionId, entryId: entry.entryId, pos: entry.pos })
       openSession(entry.sessionId, entry.projectPath)
       revealSession(entry.sessionId, { source: 'open' })
+      if (entry.archived) {
+        void hydrateSessionSummary(entry.sessionId, entry.hostId, {
+          includeFamily: true,
+          force: true,
+        })
+      }
       break
     case 'artifact':
       openArtifact(entry.artifactId)
@@ -246,7 +271,7 @@ function SearchPalette() {
   )
   const [includeArchived, setIncludeArchived] = useState(() => init?.includeArchived === true)
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
-  const found = useSearchEntries({ includeArchived })
+  const found = useSearchEntries({ includeArchived, query })
   const conversations = useConversationHits(query, includeArchived)
   const others = useOtherHosts()
   const said = useConversationEntries(conversations.hits, includeArchived)
@@ -504,6 +529,7 @@ const ACTION_ICON: Record<SearchAction, IconSvgElement> = {
   openArtifacts: StackStarIcon,
   openRoutines: TimeScheduleIcon,
   openMarketplace: Store01Icon,
+  openRemoteDesktop: ComputerIcon,
   openSettings: Settings02Icon,
   showShortcuts: KeyboardIcon,
   toggleSidebar: SidebarLeftIcon,

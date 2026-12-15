@@ -27,6 +27,7 @@ import {
 import { t, translate, type HostMessage } from './i18n'
 import { runTool } from './process-tree'
 import { quotePosix } from './quote'
+import { withWindowsGitBashEnv, type WindowsGitBashFs } from './windows-git-bash'
 import { withWindowsToolchainPaths, type WindowsToolchainFs } from './windows-toolchain-path'
 
 export const SHELL_ENV_TIMEOUT_MS = 10_000
@@ -131,13 +132,60 @@ export function stripProxyEnv(env: Env): Env {
   return out
 }
 
+export interface ApplyProxyOptions {
+  /** Legacy primary self-hosted relay URL whose hostname/IP should automatically bypass the proxy. */
+  ownRelayUrl?: string | null
+  /** All active self-hosted relay URLs whose hostnames/IPs should automatically bypass the proxy. */
+  ownRelayUrls?: readonly string[]
+  /** Additional hostnames or IPs to merge into NO_PROXY when a proxy is active. */
+  extraNoProxy?: readonly string[]
+}
+
 /**
- * 合并用户原有绕过列表与本机回环地址（`localhost`、`127.0.0.1`、`::1`）：
+ * Extracts a bare, lowercased hostname or IP suitable for `NO_PROXY` from a URL (stripping
+ * IPv6 brackets and trailing dots), or returns `null` when the input is empty or invalid.
+ */
+export function extractNoProxyHost(rawUrl: string | null | undefined): string | null {
+  if (typeof rawUrl !== 'string') return null
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return null
+  const parsed = URL.parse(trimmed)
+  if (!parsed || !parsed.hostname) return null
+  const normalized = parsed.hostname
+    .replace(/^\[|\]$/g, '')
+    .replace(/\.$/, '')
+    .toLowerCase()
+  return normalized || null
+}
+
+function extraNoProxyHosts(options?: ApplyProxyOptions): string[] {
+  const hosts: string[] = []
+  const relayHost = extractNoProxyHost(options?.ownRelayUrl)
+  if (relayHost) hosts.push(relayHost)
+  if (options?.ownRelayUrls) {
+    for (const url of options.ownRelayUrls) {
+      const host = extractNoProxyHost(url)
+      if (host && !hosts.includes(host)) hosts.push(host)
+    }
+  }
+  if (options?.extraNoProxy) {
+    for (const entry of options.extraNoProxy) {
+      if (typeof entry === 'string' && entry.trim() !== '') hosts.push(entry)
+    }
+  }
+  return hosts
+}
+
+/**
+ * 合并用户原有绕过列表与本机回环地址（`localhost`、`127.0.0.1`、`::1`）以及额外直连主机：
  * - 兼容逗号、Windows 分号与换行分隔，并统一规范化为标准逗号分隔；
  * - 保留用户原有项与 Windows `<local>` 标记，按大小写无关去重；
- * - 保证本地 MCP、回调等回环流量在任意代理环境下始终直连。
+ * - 保证本地 MCP、回调等回环流量与自建中继在任意代理环境下始终直连。
  */
-export function mergeLoopbackNoProxy(noProxy: string | readonly string[]): string {
+export function mergeLoopbackNoProxy(
+  noProxy: string | readonly string[],
+  extraHosts: readonly string[] = [],
+): string {
   const inputs = typeof noProxy === 'string' ? [noProxy] : noProxy
   const entries: string[] = []
   const seen = new Set<string>()
@@ -153,6 +201,9 @@ export function mergeLoopbackNoProxy(noProxy: string | readonly string[]): strin
     for (const item of raw.split(/[,;\r\n]+/)) add(item)
   }
   for (const loopback of LOOPBACK_NO_PROXY) add(loopback)
+  for (const extra of extraHosts) {
+    for (const item of extra.split(/[,;\r\n]+/)) add(item)
+  }
   return entries.join(',')
 }
 
@@ -190,9 +241,13 @@ function collectNoProxyValues(env: Env): string[] {
  * - Windows 下清除所有大小写变体后仅写入 `NO_PROXY`，避免大小写不敏感环境键冲突；
  * - 非 Windows 平台同时写入 `NO_PROXY` 与 `no_proxy`，兼容不同 HTTP 客户端。
  */
-export function ensureLoopbackNoProxy(env: Env, platform: Platform): Env {
+export function ensureLoopbackNoProxy(
+  env: Env,
+  platform: Platform,
+  extraHosts: readonly string[] = [],
+): Env {
   if (!hasProxyEnv(env)) return env
-  const merged = mergeLoopbackNoProxy(collectNoProxyValues(env))
+  const merged = mergeLoopbackNoProxy(collectNoProxyValues(env), extraHosts)
   const out = { ...env }
   deleteEnv(out, 'NO_PROXY', platform)
   if (platform !== 'win32') deleteEnv(out, 'no_proxy', platform)
@@ -201,7 +256,13 @@ export function ensureLoopbackNoProxy(env: Env, platform: Platform): Env {
   return out
 }
 
-function applyCustomProxy(env: Env, rawUrl: string, rawNoProxy: string, platform: Platform): Env {
+function applyCustomProxy(
+  env: Env,
+  rawUrl: string,
+  rawNoProxy: string,
+  platform: Platform,
+  extraHosts: readonly string[] = [],
+): Env {
   const out = stripProxyEnv(env)
   const url = rawUrl.trim()
   const values: [string, string][] = []
@@ -214,17 +275,25 @@ function applyCustomProxy(env: Env, rawUrl: string, rawNoProxy: string, platform
     out[name] = value
     if (platform !== 'win32') out[name.toLowerCase()] = value
   }
-  return ensureLoopbackNoProxy(out, platform)
+  return ensureLoopbackNoProxy(out, platform, extraHosts)
 }
 
 /**
- * 应用 Kettu 代理设置并确保代理生效时本机回环地址始终绕过代理：
+ * 应用 Kettu 代理设置并确保代理生效时本机回环地址与自建中继始终绕过代理：
+ * - `off` 模式清除所有代理环境变量以强制直连；
  * - 自定义代理覆盖大小写代理变量（Windows 仅写大写键防止冲突）；
- * - 继承环境代理时同样为任意大小写代理变量强制补全回环 `NO_PROXY`。
+ * - 继承环境代理时同样为任意大小写代理变量强制补全回环及自建中继 `NO_PROXY`。
  */
-export function applyProxy(env: Env, proxy: ProxySettings, platform: Platform): Env {
-  if (proxy.mode !== 'custom') return ensureLoopbackNoProxy(env, platform)
-  return applyCustomProxy(env, proxy.url, proxy.noProxy, platform)
+export function applyProxy(
+  env: Env,
+  proxy: ProxySettings,
+  platform: Platform,
+  options?: ApplyProxyOptions,
+): Env {
+  if (proxy.mode === 'off') return stripProxyEnv(env)
+  const extra = extraNoProxyHosts(options)
+  if (proxy.mode !== 'custom') return ensureLoopbackNoProxy(env, platform, extra)
+  return applyCustomProxy(env, proxy.url, proxy.noProxy, platform, extra)
 }
 
 /**
@@ -238,13 +307,15 @@ export function applyAgentProxy(
   globalProxy: ProxySettings,
   agentProxy: AgentProxySettings | undefined,
   platform: Platform,
+  options?: ApplyProxyOptions,
 ): Env {
   const effective = resolveEffectiveAgentProxy(globalProxy, agentProxy)
   if (effective.kind === 'direct') return stripProxyEnv(env)
+  const extra = extraNoProxyHosts(options)
   if (effective.kind === 'custom') {
-    return applyCustomProxy(env, effective.url, effective.noProxy, platform)
+    return applyCustomProxy(env, effective.url, effective.noProxy, platform, extra)
   }
-  return ensureLoopbackNoProxy(env, platform)
+  return ensureLoopbackNoProxy(env, platform, extra)
 }
 
 const NODE_PROXY_NAMES = ['HTTP_PROXY', 'HTTPS_PROXY', 'ALL_PROXY', 'NO_PROXY'] as const
@@ -328,8 +399,14 @@ export interface ResolveOptions {
   readRegistryOnStart?: boolean
   /** The registry's environment values; read through PowerShell when not given. */
   readRegistry?(env: Env, timeoutMs: number): Promise<RegistryEnvironment>
-  /** Windows 工具链目录探测所用的文件系统实现，默认读取本机磁盘，供测试注入。 */
+  /** Windows toolchain directory probe filesystem implementation (injectable for tests). */
   toolchainFs?: WindowsToolchainFs
+  /** Configured Kettu terminal shell path (`terminal.shellPath`), used on Windows for Git Bash. */
+  terminalShellPath?: string | null
+  /** Windows Git Bash probe filesystem implementation (injectable for tests). */
+  gitBashFs?: WindowsGitBashFs
+  /** Called when a configured Windows Git Bash path is invalid or missing. */
+  onGitBashWarning?: (warning: string) => void
 }
 
 /** A value of the user's or the system's environment as the registry keeps it, unexpanded. */
@@ -517,10 +594,18 @@ export async function resolveShellEnvironment(options: ResolveOptions): Promise<
       durationMs: Date.now() - started,
       warning,
     })
-    // 日常冷启动直接沿用继承环境；刷新或全新安装首次启动时读取注册表最新 PATH，再低优先级补齐工具链目录。
+    const finishWindows = async (env: Env, warning: HostMessage): Promise<ShellEnvironment> => {
+      const { env: withBash, resolution } = await withWindowsGitBashEnv(env, {
+        terminalShellPath: options.terminalShellPath,
+        fs: options.gitBashFs,
+      })
+      if (resolution.warning) options.onGitBashWarning?.(resolution.warning)
+      return result(withBash, warning)
+    }
+    // Reuse inherited env on routine cold starts; refresh registry PATH on reload or fresh install.
     if (!options.again && !options.readRegistryOnStart) {
       const env = await withWindowsToolchainPaths(inherited, options.toolchainFs)
-      return result(env, { key: 'environment.inherited' })
+      return await finishWindows(env, { key: 'environment.inherited' })
     }
     try {
       const read = options.readRegistry ?? readRegistryEnvironment
@@ -532,11 +617,11 @@ export async function resolveShellEnvironment(options: ResolveOptions): Promise<
         options.toolchainFs,
         lookupEnv,
       )
-      return result(env, { key: 'environment.inherited' })
+      return await finishWindows(env, { key: 'environment.inherited' })
     } catch (error) {
       const params = { error: (error as Error).message }
       const env = await withWindowsToolchainPaths(inherited, options.toolchainFs)
-      return result(env, { key: 'environment.registryFailed', params })
+      return await finishWindows(env, { key: 'environment.registryFailed', params })
     }
   }
   const shell = defaultShell(platform, baseEnv)
@@ -674,6 +759,12 @@ export interface EnvironmentServiceDeps {
   baseEnv: Env
   /** Windows 首次全新安装启动时读取注册表最新 PATH，确保不遗漏刚写入系统/用户环境的 CLI。 */
   readRegistryOnStart?: boolean
+  /** Configured Kettu terminal shell path (`terminal.shellPath`), forwarded on Windows. */
+  terminalShellPath?: string | null
+  /** Windows Git Bash probe filesystem implementation (injectable for tests). */
+  gitBashFs?: WindowsGitBashFs
+  /** Called when a configured Windows Git Bash path is invalid or missing. */
+  onGitBashWarning?: (warning: string) => void
   resolve?: (options: ResolveOptions) => Promise<ShellEnvironment>
   probe?: (env: Env, platform: Platform) => Promise<NodeProbe>
 }
@@ -707,6 +798,8 @@ export class EnvironmentService {
   private installStatus: () => NodeInstallStatus = () => ({ installable: false, task: null })
   private current: Promise<void> | null = null
   private proxy: ProxySettings = { mode: 'environment' }
+  private ownRelayUrls: string[] = []
+  private terminalShellPath: string | null = null
   private agentProxies: Partial<Record<AgentId, AgentProxySettings>> = {}
   private configFolders: Partial<Record<AgentId, ConfigFolder>> = {}
   /** The port of an agent's node listener; null while it uses the system's network. */
@@ -717,7 +810,9 @@ export class EnvironmentService {
   private retryTimer: ReturnType<typeof setTimeout> | null = null
   private retries = 0
 
-  constructor(private readonly deps: EnvironmentServiceDeps) {}
+  constructor(private readonly deps: EnvironmentServiceDeps) {
+    this.terminalShellPath = deps.terminalShellPath ?? null
+  }
 
   /** Starts resolving if nothing has yet; returns when the environment is known. */
   ready(): Promise<void> {
@@ -739,6 +834,9 @@ export class EnvironmentService {
       baseEnv: this.deps.baseEnv,
       ...(again ? { again } : {}),
       ...(!again && this.deps.readRegistryOnStart ? { readRegistryOnStart: true } : {}),
+      ...(this.terminalShellPath !== null ? { terminalShellPath: this.terminalShellPath } : {}),
+      ...(this.deps.gitBashFs ? { gitBashFs: this.deps.gitBashFs } : {}),
+      ...(this.deps.onGitBashWarning ? { onGitBashWarning: this.deps.onGitBashWarning } : {}),
     })
     await this.probeNodes()
     this.resolvedAt = Date.now()
@@ -823,6 +921,25 @@ export class EnvironmentService {
     this.nodePort = port
   }
 
+  setOwnRelayUrl(url: string | null): void {
+    this.ownRelayUrls = url ? [url] : []
+  }
+
+  setOwnRelayUrls(urls: readonly string[]): void {
+    this.ownRelayUrls = urls.filter((url) => typeof url === 'string' && url.trim().length > 0)
+  }
+
+  /** Updates the configured terminal shell path and re-normalizes Windows Git Bash env live. */
+  setTerminalShellPath(shellPath: string | null): Promise<void> {
+    if (this.terminalShellPath === shellPath) return Promise.resolve()
+    this.terminalShellPath = shellPath
+    if (this.deps.platform === 'win32' && this.current !== null) {
+      this.current = this.run(false)
+      return this.current
+    }
+    return Promise.resolve()
+  }
+
   setAgentProxies(proxies: Partial<Record<AgentId, AgentProxySettings>>): void {
     this.agentProxies = proxies
   }
@@ -844,12 +961,16 @@ export class EnvironmentService {
     const managed = this.usingNode === 'kite' ? this.nodeSetup.managed : null
     const base = managed ? withNodeBin(resolved, managed.binDir, platform) : resolved
     const port = agentId ? this.nodePort(agentId) : null
+    const proxyOptions =
+      this.ownRelayUrls.length > 0
+        ? { ownRelayUrl: this.ownRelayUrls[0], ownRelayUrls: this.ownRelayUrls }
+        : undefined
     const proxied =
       port !== null
         ? applyNodeProxy(base, port, platform)
         : agentId
-          ? applyAgentProxy(base, this.proxy, this.agentProxies[agentId], platform)
-          : applyProxy(base, this.proxy, platform)
+          ? applyAgentProxy(base, this.proxy, this.agentProxies[agentId], platform, proxyOptions)
+          : applyProxy(base, this.proxy, platform, proxyOptions)
     // Worktrees sit a level deeper than their projects, which passes MAX_PATH sooner on Windows.
     const env = withLongPaths(proxied, platform)
     return agentId ? applyConfigFolder(env, this.configFolders[agentId], platform) : env

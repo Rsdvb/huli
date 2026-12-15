@@ -5,6 +5,7 @@ import type { CaptureImage, CaptureRegion, CaptureShot } from './capture'
 import type { MiniTarget } from './mini-window'
 import type { AccountDevicesResult, RevokeTarget } from './huli-cloud'
 import type { AgentsApi, HostMethod } from './agent-host'
+import type { ProviderImportLink, ProviderImportLinkErrorReason } from './provider-links'
 import type {
   ArtifactImportKind,
   ArtifactImportResult,
@@ -93,8 +94,13 @@ import type {
   RemoteTransferItem,
   UploadRemoteFileInput,
 } from './remote/transfers'
-import type { OwnRelayCheck, OwnRelayInput } from './remote/own-relay'
-import type { AgentColor, SettingsFile, SettingsPatch } from './settings'
+import type {
+  AddOwnRelayInput,
+  OwnRelayCheck,
+  OwnRelayInput,
+  UpdateOwnRelayInput,
+} from './remote/own-relay'
+import type { AgentColor, RelayRoutingMode, SettingsFile, SettingsPatch } from './settings'
 import type {
   BroughtSite,
   SignInChoice,
@@ -121,7 +127,9 @@ import type {
   SshCredentialMeta,
   SshCredentialUpsertInput,
   SshImportCandidate,
+  SshKeyFileInspection,
   SshServerUpsertInput,
+  SshTrustHostKeyEntry,
   SshVaultSnapshot,
 } from './ssh-vault'
 import type { ToggleWindowShortcutStatus } from './shortcuts'
@@ -134,8 +142,21 @@ import type { AgentProvidersApi } from './agent-providers'
 import type { ProvidersApi } from './providers'
 import type { TerminalMethod, TerminalsApi } from './terminal-host'
 import type { DeviceCaptureKind, DevicesApi } from './device-host'
+import type {
+  RemoteDesktopApi,
+  RemoteDesktopBinaryViewerOpenParams,
+  RemoteDesktopRemoteMethod,
+} from './remote-desktop'
 import type { PreparedReport, ReportFileView, ReportRequest, ReportSubmitResult } from './report'
-import type { CatalogInstallResult, CatalogState, ThemeInstallResult, ThemesState } from './themes'
+import type {
+  ThemePackageExportOptions,
+  ThemePackageExportResult,
+  ThemeTweakAssetCategory,
+  ThemeTweakAssetResult,
+  ThemeTweakSaveInput,
+  ThemeTweakSaveResult,
+} from './theme-tweaks'
+import type { ThemeInstallResult, ThemeMarketplaceInstallResult, ThemesState } from './themes'
 import type { IslandState } from './island'
 import type { NativePluginId, NativePluginRecord, NativePluginsSnapshot } from './native-plugins'
 import type { AgentId, HarnessId } from './thread'
@@ -147,6 +168,7 @@ import type {
   TrayWidgetItem,
 } from './tray'
 import type {
+  ReleaseHighlightRequestOptions,
   ReleaseNotes,
   ReleaseNotesRange,
   ReleaseNotesRangeRequestOptions,
@@ -300,6 +322,10 @@ export type AppCommand =
   | { kind: 'window-hidden' }
   /** 主窗口恢复可见，重新上报当前前台会话。 */
   | { kind: 'window-shown' }
+  /** External `kettu://provider/import` link opened the app to prefill a model provider. */
+  | { kind: 'import-provider'; draft: ProviderImportLink }
+  /** External `kettu://provider/import` link was malformed and could not be imported. */
+  | { kind: 'import-provider-invalid'; reason: ProviderImportLinkErrorReason }
 
 /**
  * `artifact:open`: the artifact's origin URL, without a query, or why it cannot be shown:
@@ -379,6 +405,16 @@ export interface PageRect {
   height: number
 }
 
+export interface ThemeAssetPayload {
+  mimeType: string
+  dataBase64: string
+}
+
+export interface PowerState {
+  onBattery: boolean
+  lowPower: boolean
+}
+
 /** Request/response contract of every `ipcRenderer.invoke` channel, keyed by channel name. */
 export interface IpcInvokeContract {
   'app:get-info': { args: []; result: AppInfo }
@@ -395,6 +431,7 @@ export interface IpcInvokeContract {
   'login-item:status': { args: []; result: LoginItemStatus }
   'themes:get': { args: []; result: ThemesState }
   'themes:install': { args: []; result: ThemeInstallResult }
+  'themes:install-folder': { args: []; result: ThemeInstallResult }
   // `token`: from the `conflict` answer of the last `themes:install`.
   'themes:replace': { args: [token: string]; result: ThemeInstallResult }
   'themes:remove': { args: [id: string]; result: void }
@@ -402,9 +439,31 @@ export interface IpcInvokeContract {
   // when cancelled.
   'themes:export': { args: [text: string]; result: string | null }
   'themes:reveal': { args: [id: string]; result: void }
-  // `refresh`: read the index from GitHub again rather than the copy main kept.
-  'themes:catalog': { args: [refresh: boolean]; result: CatalogState }
-  'themes:install-catalog': { args: [id: string]; result: CatalogInstallResult }
+  // Downloads and validates a theme package from the Kettu Marketplace before writing anything.
+  'themes:install-marketplace': {
+    args: [listingId: string, options?: { update?: boolean; use?: boolean }]
+    result: ThemeMarketplaceInstallResult
+  }
+  'themes:read-css': { args: [id: string]; result: string | null }
+  'themes:read-tweak-css': { args: [id: string]; result: string }
+  'themes:read-code-theme': { args: [id: string, asset: string]; result: string | null }
+  'themes:set-tweak': {
+    args: [id: string, input: ThemeTweakSaveInput]
+    result: ThemeTweakSaveResult
+  }
+  'themes:clear-tweak': { args: [id: string]; result: ThemesState }
+  'themes:pick-tweak-asset': {
+    args: [id: string, category: ThemeTweakAssetCategory]
+    result: ThemeTweakAssetResult
+  }
+  'themes:remove-tweak-asset': { args: [id: string, asset: string]; result: ThemesState }
+  'themes:export-package': {
+    args: [options: ThemePackageExportOptions]
+    result: ThemePackageExportResult
+  }
+  'themes:enter-safe-mode': { args: []; result: ThemesState }
+  'themes:exit-safe-mode': { args: [keepBuiltin: boolean]; result: ThemesState }
+  'power:get': { args: []; result: PowerState }
   // `url`: a trusted GitHub or Gravatar avatar URL; null when it is none or did not load.
   'avatars:load': { args: [url: string]; result: string | null }
   'dialog:open-project': { args: []; result: string | null }
@@ -512,6 +571,12 @@ export interface IpcInvokeContract {
     result: NativePluginRecord
   }
   'native-plugins:restart': { args: [id: NativePluginId]; result: NativePluginRecord }
+  'native-plugins:check-updates': {
+    args: [id?: NativePluginId | null]
+    result: NativePluginRecord[]
+  }
+  'native-plugins:update': { args: [id: NativePluginId]; result: NativePluginRecord }
+  'native-plugins:rollback': { args: [id: NativePluginId]; result: NativePluginRecord }
   'update:get-status': { args: []; result: UpdateStatus }
   'update:check': { args: []; result: UpdateStatus }
   'update:download': { args: []; result: void }
@@ -529,6 +594,10 @@ export interface IpcInvokeContract {
   'update:release-notes-range': {
     args: [version: string, options?: ReleaseNotesRangeRequestOptions]
     result: ReleaseNotesRange
+  }
+  'update:release-notes-highlight': {
+    args: [version: string, options: ReleaseHighlightRequestOptions]
+    result: string | null
   }
   'agent-host:restart': { args: []; result: void }
   'terminal-host:restart': { args: []; result: void }
@@ -639,7 +708,7 @@ export interface IpcInvokeContract {
   }
   'ssh-vault:delete-servers': { args: [ids: string[]]; result: SshVaultSnapshot }
   'ssh-vault:trust-host-keys': {
-    args: [entries: { serverId: string; algorithm: string; fingerprint: string }[]]
+    args: [entries: SshTrustHostKeyEntry[]]
     result: SshVaultSnapshot
   }
   'ssh-vault:upsert-credential': {
@@ -657,6 +726,9 @@ export interface IpcInvokeContract {
   }
   'ssh-vault:query-audit': { args: [query?: SshAuditQuery]; result: SshAuditRecord[] }
   'ssh-vault:export-audit': { args: []; result: string }
+  'ssh-vault:open-config': { args: [serverId?: string]; result: void }
+  'ssh-vault:choose-key-file': { args: [defaultPath?: string]; result: string | null }
+  'ssh-vault:inspect-key-file': { args: [filePath: string]; result: SshKeyFileInspection }
   'remote:status': { args: []; result: RemoteStatus }
   // A pairing code for this page, voiding any other; null while remote access is not on. Its
   // progress comes as `remote:pairing` under the id.
@@ -698,6 +770,11 @@ export interface IpcInvokeContract {
   // Measures latency to every official relay region and refreshes host region status.
   'remote:measure-relays': { args: []; result: void }
   'remote:use-own-relay': { args: [input: OwnRelayInput]; result: OwnRelayCheck }
+  'remote:add-own-relay': { args: [input: AddOwnRelayInput]; result: OwnRelayCheck }
+  'remote:update-own-relay': { args: [input: UpdateOwnRelayInput]; result: OwnRelayCheck }
+  'remote:remove-own-relay': { args: [id: string]; result: void }
+  'remote:reorder-relays': { args: [order: string[]]; result: void }
+  'remote:set-relay-mode': { args: [mode: RelayRoutingMode]; result: void }
   /** 查询本机受控回环端口转发实时状态与活跃隧道列表。 */
   'remote:user-forwards-status': { args: []; result: UserForwardsStatus }
   /** 一键断开本机当前所有活跃的受控回环端口转发隧道。 */
@@ -1004,6 +1081,11 @@ export interface IpcInvokeContract {
     args: [sessionId: string, engine: SessionBrowserEngine]
     result: ExternalBrowserSessionState
   }
+  /** Switches a session directly to a specific connected browser extension profile. */
+  'browser:set-session-extension-instance': {
+    args: [sessionId: string, instanceId: string]
+    result: ExternalBrowserSessionState
+  }
   /** Lists open Chrome tabs for the user's own share-tab picker UI (never exposed to agents). */
   'browser:external-chrome-tabs': {
     args: [sessionId: string]
@@ -1060,6 +1142,7 @@ export type IpcInvokeResult<C extends IpcInvokeChannel> = IpcInvokeContract[C]['
 export interface IpcEventContract {
   'settings:changed': SettingsFile
   'themes:changed': ThemesState
+  'power:changed': PowerState
   'update:changed': UpdateStatus
   'app:confirm-quit': QuitRequest
   /** Dismisses an open quit confirmation dialog when resolved remotely or cancelled by main. */
@@ -1164,6 +1247,13 @@ export interface IpcSendContract {
   'agent-host:connect': []
   'terminal-host:connect': []
   'device-host:connect': []
+  'remote-desktop:connect': []
+  /** Opens a zero-base64 binary Data Lane viewer MessagePort to a paired remote host. */
+  'remote-desktop:open-viewer': [
+    sessionId: number,
+    hostId: string,
+    params?: RemoteDesktopBinaryViewerOpenParams,
+  ]
   /** The window's port to the sessions on other hosts, as `host-sessions:port`. */
   'host-sessions:connect': []
   'perf:interactive': []
@@ -1178,6 +1268,8 @@ export interface IpcSendContract {
   'window:color-mode': [mode: 'light' | 'dark']
   /** Closes the sender's window, as the menu's Close Window does. */
   'app:close-window': []
+  /** Reloads the sender's own main window, allowed even while subframe revocation refuses normal IPC. */
+  'app:reload-window': []
   /** Windows/Linux 桌面端按 Ctrl+Q 请求二次按键退出提示或执行退出。 */
   'app:quit-shortcut': []
   /** The sessions the renderer still lists, so a page closes once its session leaves the host. */
@@ -1220,6 +1312,9 @@ export interface PreloadEventContract {
   'terminal-host:reset': HostResetEvent
   'device-host:port': []
   'device-host:reset': HostResetEvent
+  'remote-desktop:port': []
+  'remote-desktop:viewer-port': [sessionId: number]
+  'remote-desktop:reset': HostResetEvent
   'host-sessions:port': []
   /** remote-host 到渲染窗口的高频远端事件直连端口。 */
   'host-events:port': []
@@ -1257,6 +1352,8 @@ export interface KettuApi {
     /** 渲染端在主题翻转帧通知主进程对齐原生窗口主题色（仅 Windows 桌面端生效）。 */
     syncColorMode?(mode: 'light' | 'dark'): void
     closeWindow(): void
+    /** Reloads the current app window without restarting background hosts. */
+    reloadWindow(): void
     /** Windows/Linux 桌面端通过 Ctrl+Q 触发与 macOS Cmd+Q 一致的二次按键退出流程。 */
     quitByShortcut(): void
     onCommand(listener: (command: AppCommand) => void): () => void
@@ -1430,9 +1527,7 @@ export interface KettuApi {
     upsertServer(input: SshServerUpsertInput): Promise<ManagedSshServer>
     bulkUpdateServers(ids: string[], patch: SshBulkUpdatePatch): Promise<SshVaultSnapshot>
     deleteServers(ids: string[]): Promise<SshVaultSnapshot>
-    trustHostKeys(
-      entries: { serverId: string; algorithm: string; fingerprint: string }[],
-    ): Promise<SshVaultSnapshot>
+    trustHostKeys(entries: SshTrustHostKeyEntry[]): Promise<SshVaultSnapshot>
     upsertCredential(input: SshCredentialUpsertInput): Promise<SshCredentialMeta>
     deleteCredential(id: string): Promise<SshVaultSnapshot>
     discoverConfig(): Promise<
@@ -1444,6 +1539,9 @@ export interface KettuApi {
     ): Promise<{ imported: ManagedSshServer[]; skipped: string[] }>
     queryAudit(query?: SshAuditQuery): Promise<SshAuditRecord[]>
     exportAudit(): Promise<string>
+    openConfig(serverId?: string): Promise<void>
+    chooseKeyFile(defaultPath?: string): Promise<string | null>
+    inspectKeyFile(filePath: string): Promise<SshKeyFileInspection>
     onChanged(listener: (snapshot: SshVaultSnapshot) => void): () => void
   }
   /** Remote access: devices paired with this computer, and pairing more. */
@@ -1503,6 +1601,16 @@ export interface KettuApi {
      * key is written to the host alone and never read back.
      */
     useOwnRelay(input: OwnRelayInput): Promise<OwnRelayCheck>
+    /** Validates and adds a new self-hosted relay entry, storing its access key under its own ID. */
+    addOwnRelay(input: AddOwnRelayInput): Promise<OwnRelayCheck>
+    /** Updates an existing self-hosted relay entry (name, URL, pin, key, or enabled toggle). */
+    updateOwnRelay(input: UpdateOwnRelayInput): Promise<OwnRelayCheck>
+    /** Removes a saved self-hosted relay entry and immediately purges its access key. */
+    removeOwnRelay(id: string): Promise<void>
+    /** Updates the host's priority order across `'official'`, `'community'`, and `'own:<id>'` slots. */
+    reorderRelays(order: string[]): Promise<void>
+    /** Switches the host's relay routing mode between `'priority'` and `'auto'`. */
+    setRelayMode(mode: RelayRoutingMode): Promise<void>
     /** 读取本机端口隧道开关与当前活跃隧道列表。 */
     userForwardsStatus(): Promise<UserForwardsStatus>
     /** 一键断开本机全部活跃端口隧道。 */
@@ -1604,7 +1712,7 @@ export interface KettuApi {
      */
     request(
       hostId: string,
-      method: HostMethod | HostAdminMethod | TerminalMethod,
+      method: HostMethod | HostAdminMethod | TerminalMethod | RemoteDesktopRemoteMethod,
       params: unknown,
       options?: HostRequestOptions,
     ): Promise<unknown>
@@ -1648,6 +1756,8 @@ export interface KettuApi {
     get(): Promise<ThemesState>
     /** Asks for a theme file and installs it, or names the installed theme it would replace. */
     install(): Promise<ThemeInstallResult>
+    /** Asks for a theme package folder and installs it, or names the theme it would replace. */
+    installFolder(): Promise<ThemeInstallResult>
     /** Installs the file a `conflict` answer named, in place of the installed theme. */
     replace(token: string): Promise<ThemeInstallResult>
     remove(id: string): Promise<void>
@@ -1655,11 +1765,39 @@ export interface KettuApi {
     export(text: string): Promise<string | null>
     /** Shows an installed theme's file in the file manager. */
     reveal(id: string): Promise<void>
-    /** The online catalog's themes, read from GitHub when `refresh` is set or the first time. */
-    catalog(refresh: boolean): Promise<CatalogState>
-    /** Downloads a catalog theme and installs it, or names the file theme it would replace. */
-    installCatalog(id: string): Promise<CatalogInstallResult>
+    /** Downloads a theme package from the Marketplace, checks it in full, and installs it. */
+    installMarketplace(
+      listingId: string,
+      options?: { update?: boolean; use?: boolean },
+    ): Promise<ThemeMarketplaceInstallResult>
+    /** Validated `theme.css` text (merged base + tweak) for an active theme, or null when absent. */
+    readCss(id: string): Promise<string | null>
+    /** User's custom CSS tweak layer for `id`, or empty string when absent. */
+    readTweakCss(id: string): Promise<string>
+    /** Validated package or tweak TextMate code theme JSON text for an active theme, or null. */
+    readCodeTheme(id: string, asset: string): Promise<string | null>
+    /** Validates and saves per-theme tweaks (and optional tweak CSS) without mutating base files. */
+    setTweak(id: string, input: ThemeTweakSaveInput): Promise<ThemeTweakSaveResult>
+    /** Clears all tweaks, custom CSS, and tweak assets for `id` in one step. */
+    clearTweak(id: string): Promise<ThemesState>
+    /** Picks, validates, and stores a local asset file for a theme tweak. */
+    pickTweakAsset(id: string, category: ThemeTweakAssetCategory): Promise<ThemeTweakAssetResult>
+    /** Removes a stored tweak asset under `assets/tweaks/`. */
+    removeTweakAsset(id: string, asset: string): Promise<ThemesState>
+    /** Exports the theme merged with its active tweaks as a validated format 2 folder or `.zip`. */
+    exportPackage(options: ThemePackageExportOptions): Promise<ThemePackageExportResult>
+    /** Web-only host asset fetch (desktop loads img/font/media through `kettu-theme:`). */
+    readAsset?(id: string, asset: string): Promise<ThemeAssetPayload | null>
+    /** Switches the app into theme safe mode (built-in Kettu theme). */
+    enterSafeMode(): Promise<ThemesState>
+    /** Leaves safe mode, optionally keeping the built-in theme as the saved choice. */
+    exitSafeMode(keepBuiltin: boolean): Promise<ThemesState>
     onChanged(listener: (state: ThemesState) => void): () => void
+  }
+  /** Battery and low-power state used to pause animated theme backgrounds. */
+  power?: {
+    get(): Promise<PowerState>
+    onChanged(listener: (state: PowerState) => void): () => void
   }
   /** Pull request authors' avatars, which main fetches from GitHub's avatar host. */
   avatars: {
@@ -1782,13 +1920,16 @@ export interface KettuApi {
     retry(): Promise<void>
     onChanged(listener: (state: IslandState) => void): () => void
   }
-  /** 客户端原生插件（Tier 3）：按需装卸、启停与运行状态订阅。 */
+  /** 客户端原生插件（Tier 3）：按需装卸、启停、独立更新与运行状态订阅。 */
   nativePlugins: {
     list(): Promise<NativePluginRecord[]>
     install(id: NativePluginId): Promise<NativePluginRecord>
     uninstall(id: NativePluginId): Promise<NativePluginRecord>
     setEnabled(id: NativePluginId, enabled: boolean): Promise<NativePluginRecord>
     restart(id: NativePluginId): Promise<NativePluginRecord>
+    checkUpdates(id?: NativePluginId | null): Promise<NativePluginRecord[]>
+    update(id: NativePluginId): Promise<NativePluginRecord>
+    rollback(id: NativePluginId): Promise<NativePluginRecord>
     onChanged(listener: (snapshot: NativePluginsSnapshot) => void): () => void
   }
   updates: {
@@ -1816,6 +1957,11 @@ export interface KettuApi {
       version: string,
       options?: ReleaseNotesRangeRequestOptions,
     ): Promise<ReleaseNotesRange>
+    /** Fetches the validated highlight screenshot for `(version, lang, theme)` as a `data:` URL, or null. */
+    releaseNotesHighlight(
+      version: string,
+      options: ReleaseHighlightRequestOptions,
+    ): Promise<string | null>
     onChanged(listener: (status: UpdateStatus) => void): () => void
   }
   /** Agents using the desktop apps of this computer. */
@@ -1948,6 +2094,11 @@ export interface KettuApi {
       sessionId: string,
       engine: SessionBrowserEngine,
     ): Promise<ExternalBrowserSessionState>
+    /** Switches a session directly to a specific connected browser extension profile. */
+    setSessionExtensionInstance(
+      sessionId: string,
+      instanceId: string,
+    ): Promise<ExternalBrowserSessionState>
     /** Lists open user Chrome tabs strictly for the user's share-tab picker UI. */
     externalChromeTabs(sessionId: string): Promise<ExternalChromeTabChoice[]>
     /** Explicitly shares a user Chrome tab into `sessionId`. */
@@ -2048,4 +2199,6 @@ export interface KettuApi {
     list(): Promise<MoveProgress[]>
     onProgress(listener: (progress: MoveProgress) => void): () => void
   }
+  /** Local Remote Desktop host controls and permission probes (`sh.kettu.remote-desktop`). */
+  remoteDesktop: RemoteDesktopApi
 }

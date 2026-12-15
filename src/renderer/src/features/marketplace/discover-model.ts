@@ -44,7 +44,7 @@ import {
   workflowName,
 } from './workflow-model'
 
-export type DiscoverKind = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow'
+export type DiscoverKind = 'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes'
 
 export type DiscoverUseGroup = 'development' | 'design' | 'documents' | 'bots'
 
@@ -111,7 +111,10 @@ export interface DiscoverSectionModel {
   pending: number
   /** Whether the community backing this section has more pages on the server. */
   hasMorePages?: boolean
-  communityScope?: { kind?: 'agent-plugin' | 'skill' | 'mcp-server' | 'workflow'; q?: string }
+  communityScope?: {
+    kind?: 'agent-plugin' | 'skill' | 'mcp-server' | 'workflow' | 'theme'
+    q?: string
+  }
 }
 
 export const mcpEntry = (server: CatalogServer): DiscoverEntry => ({
@@ -333,6 +336,7 @@ function skillUseGroup(skill: CatalogSkill): DiscoverUseGroup {
 
 /** Maps a community listing to a Discover use group, or null when uncategorized. */
 function communityUseGroup(item: CommunityItem): DiscoverUseGroup | null {
+  if (item.kind === 'theme') return 'design'
   const cat = (item.category ?? '').toLowerCase()
   const text =
     `${item.slug} ${item.name} ${item.description} ${(item.tags ?? []).join(' ')}`.toLowerCase()
@@ -412,13 +416,16 @@ function buildFeatured(
   const officialWorkflows = allCommunity
     .filter((i) => i.kind === 'workflow' && i.official)
     .map((item) => communityEntry(item, locale))
+  const officialThemes = allCommunity
+    .filter((i) => i.kind === 'theme' && i.official)
+    .map((item) => communityEntry(item, locale))
   const officialSkills = (src.skills?.catalog ?? [])
     .filter((s) => s.official || s.trust === 'official')
     .map(skillEntry)
 
   // Interleave real entries from each kind so Featured reflects the whole Marketplace.
-  const buckets = [featuredMcp, officialPlugins, officialSkills, officialWorkflows]
-  const indices = [0, 0, 0, 0]
+  const buckets = [featuredMcp, officialPlugins, officialSkills, officialWorkflows, officialThemes]
+  const indices = [0, 0, 0, 0, 0]
   while (picks.length < 6) {
     let progressed = false
     for (let b = 0; b < buckets.length && picks.length < 6; b++) {
@@ -669,12 +676,65 @@ export function buildWorkflowDiscoverSections(
   return sections
 }
 
-/** Single-kind Discover views (Plugins, Skills, MCP servers). */
+/** Single-kind Discover views (Plugins, Skills, MCP servers, Themes). */
 export function buildKindDiscoverSections(
   src: DiscoverSources,
   kind: Exclude<DiscoverKind, 'all' | 'workflow'>,
   locale: string = currentLocale(),
 ): DiscoverSectionModel[] {
+  if (kind === 'themes') {
+    const scope = { kind: 'theme' as const }
+    const pages = src.communityPages[communityScopeKey(scope)]
+    const loading = !pages || (pages.at === 0 && pages.loading)
+    if (loading) {
+      return [
+        {
+          id: 'themes-kettu',
+          titleKey: 'redesign.workflows.fromKettu',
+          entries: [],
+          pending: 6,
+        },
+      ]
+    }
+    const official: DiscoverEntry[] = []
+    const community: DiscoverEntry[] = []
+    for (const item of pages.items) {
+      if (item.official) official.push(communityEntry(item, locale))
+      else community.push(communityEntry(item, locale))
+    }
+    const sections: DiscoverSectionModel[] = []
+    if (official.length > 0) {
+      sections.push({
+        id: 'themes-kettu',
+        titleKey: 'redesign.workflows.fromKettu',
+        showCount: true,
+        entries: official,
+        pending: 0,
+      })
+    }
+    if (community.length > 0 || pages.next) {
+      sections.push({
+        id: 'themes-community',
+        titleKey: 'redesign.sections.community',
+        showCount: true,
+        entries: community,
+        pending: 0,
+        hasMorePages: pages.next !== null,
+        communityScope: scope,
+      })
+    }
+    if (pages.yours.length > 0) {
+      sections.push({
+        id: 'themes-yours',
+        titleKey: 'sections.yours',
+        showCount: true,
+        entries: pages.yours.map((item) => communityEntry(item, locale)),
+        pending: 0,
+      })
+    }
+    return sections
+  }
+
   if (kind === 'plugins') {
     const scope = { kind: 'agent-plugin' as const }
     const pages = src.communityPages[communityScopeKey(scope)]
@@ -945,8 +1005,19 @@ export function buildSearchBuckets(
     workflow.push(workflowEntry(wf, locale))
   }
 
+  const seenTheme = new Set<string>()
+  const themes: DiscoverEntry[] = []
+  for (const item of allCommunityItems) {
+    if (item.kind !== 'theme') continue
+    const entry = communityEntry(item, locale)
+    if (!seenTheme.has(entry.key)) {
+      seenTheme.add(entry.key)
+      themes.push(entry)
+    }
+  }
+
   // Order all matches: verified/official first within each kind, interleaved cleanly
-  const all = [...mcp, ...plugins, ...skills, ...workflow].sort(
+  const all = [...mcp, ...plugins, ...skills, ...workflow, ...themes].sort(
     (a, b) => Number(isVerifiedPublisher(b)) - Number(isVerifiedPublisher(a)),
   )
 
@@ -955,7 +1026,7 @@ export function buildSearchBuckets(
     Boolean(allCommunitySearch?.loading && allCommunitySearch.at === 0 && all.length === 0)
 
   return {
-    byKind: { plugins, skills, mcp, workflow },
+    byKind: { plugins, skills, mcp, workflow, themes },
     all,
     counts: {
       all: all.length,
@@ -963,6 +1034,7 @@ export function buildSearchBuckets(
       skills: skills.length,
       mcp: mcp.length,
       workflow: workflow.length,
+      themes: themes.length,
     },
     pending,
   }

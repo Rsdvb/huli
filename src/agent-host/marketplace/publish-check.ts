@@ -17,10 +17,16 @@ import {
   toHandle,
   type MarketProblem,
   type PublishAdds,
-  type PublishKind,
+  type PublishableKind,
 } from '@shared/market-publish'
 import type { ConvertFrom } from '@shared/plugin-convert'
-import type { PluginContents } from '@shared/plugins'
+import {
+  PLUGIN_NAMESPACE,
+  type PluginContents,
+  type PluginLocaleEntry,
+  type PluginLocales,
+} from '@shared/plugins'
+import { validateThemePackage } from '@shared/theme-package'
 import type { HostKey } from '../i18n'
 import { HARNESS_MANIFESTS } from '../plugins/convert'
 import { checkIcon, ICON_FILES } from '../plugins/icon'
@@ -43,7 +49,7 @@ export interface CheckedFile {
 export interface FolderCheck {
   /** The folder, or the MCP bundle, as it was found. */
   path: string
-  kind: PublishKind | null
+  kind: PublishableKind | null
   /** The file it was told from, such as `SKILL.md`. */
   manifest: string | null
   slug: string | null
@@ -59,6 +65,14 @@ export interface FolderCheck {
   runs: string[]
   /** For a Kettu plugin: what its package holds, as the plugin reader reads it. */
   plugin: PluginContents | null
+  /** Optional Marketplace category extracted from the package manifest. */
+  category: string | null
+  /** Keyword tags extracted from the package manifest. */
+  tags: string[]
+  /** Localized metadata extracted from the package manifest; null when absent. */
+  locales: PluginLocales | null
+  /** Whether the package declares a Tier 3 native plugin (`sh.kettu.native` or `native.json`). */
+  native: boolean
   /**
    * For a Kettu plugin: whether the Marketplace would show its icon, and why not. It never keeps a
    * version from publishing; one without an icon shows the puzzle glyph.
@@ -91,6 +105,7 @@ const HARNESS_NAMES: Record<ConvertFrom, string> = { 'claude-code': 'Claude Code
 const SKILL_FILE = 'SKILL.md'
 const SERVER_FILE = 'server.json'
 export const WORKFLOW_FILE = 'workflow.yaml'
+const THEME_FILE = 'theme.json'
 const README = 'README.md'
 
 /**
@@ -365,6 +380,16 @@ function readWorkflow(check: FolderCheck, file: CheckedFile): void {
   check.name = workflow.name
   if (workflow.description.trim()) Object.assign(check, describe(workflow.description))
   else check.problems.push(missing(WORKFLOW_FILE, 'description'))
+  const locales: PluginLocales = {}
+  for (const [lang, entry] of Object.entries(workflow.locales)) {
+    const localized: PluginLocaleEntry = {}
+    const title = entry.name?.trim()
+    const description = entry.description?.trim()
+    if (title) localized.title = title
+    if (description) localized.description = description
+    if (Object.keys(localized).length > 0) locales[lang] = localized
+  }
+  check.locales = Object.keys(locales).length > 0 ? locales : null
   const readme = check.files.find((item) => item.path === README)
   const about = readme?.text ? readme.data.toString('utf8').trim() : ''
   if (about.length > LISTING_ABOUT_CHARS) {
@@ -527,6 +552,15 @@ function readPlugin(check: FolderCheck, appVersion: string): void {
     return
   }
   check.plugin = contents
+  check.category = contents.category ?? null
+  check.tags = contents.tags ?? []
+  check.locales =
+    contents.locales && Object.keys(contents.locales).length > 0 ? contents.locales : null
+  check.native = contents.native === true
+  const nativeFile = check.files.find(
+    (file) => file.path === 'native.json' || file.path === `${PLUGIN_NAMESPACE}/native.json`,
+  )
+  if (nativeFile) json(nativeFile, check.problems)
   check.slug = toHandle(contents.name)
   // The listing's one name is the plugin's own title in English, else its display name or name.
   check.name = contents.titles.en ?? contents.title
@@ -559,6 +593,43 @@ function readPlugin(check: FolderCheck, appVersion: string): void {
   check.adds = pluginAdds(contents)
   check.runs = contents.servers.map((server) => server.runs)
   check.icon = iconNote(check.files)
+}
+
+/** A Kettu theme package: checked by the theme validator, so it publishes as it installs. */
+function readTheme(check: FolderCheck): void {
+  const checked = validateThemePackage(
+    check.files.map((file) => ({ path: file.path, data: file.data })),
+  )
+  if (!checked.ok) {
+    const file = checked.error.file ?? THEME_FILE
+    const reason =
+      'path' in checked.error
+        ? `${checked.error.code} (${checked.error.path})`
+        : 'asset' in checked.error
+          ? `${checked.error.code} (${checked.error.asset})`
+          : checked.error.code
+    check.problems.push(problem(file, 'marketPublish.check.pluginRead', { reason }))
+    return
+  }
+  const { theme } = checked.pkg
+  check.slug = toHandle(theme.name)
+  check.name = theme.name
+  if (check.name.length > LISTING_NAME_CHARS) {
+    check.problems.push(
+      problem(THEME_FILE, 'marketPublish.check.pluginTitle', { count: LISTING_NAME_CHARS }),
+    )
+  }
+  if (theme.description) Object.assign(check, describe(theme.description))
+  else check.problems.push(missing(THEME_FILE, 'description'))
+  if (theme.version) {
+    if (!VERSION.test(theme.version)) {
+      check.problems.push(
+        problem(THEME_FILE, 'marketPublish.check.badVersion', { version: theme.version }),
+      )
+    } else {
+      check.version = theme.version
+    }
+  }
 }
 
 async function exists(file: string): Promise<boolean> {
@@ -601,6 +672,10 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     adds: [],
     runs: [],
     plugin: null,
+    category: null,
+    tags: [],
+    locales: null,
+    native: false,
     icon: null,
     convertible: null,
     files: [],
@@ -642,8 +717,10 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     return check
   }
   const at = (file: string) => path.join(target, ...file.split('/'))
-  const [kettuPlugin, skill, server, workflow] = await Promise.all(
-    [MANIFEST_FILE, SKILL_FILE, SERVER_FILE, WORKFLOW_FILE].map((file) => exists(at(file))),
+  const [kettuPlugin, skill, server, workflow, theme] = await Promise.all(
+    [MANIFEST_FILE, SKILL_FILE, SERVER_FILE, WORKFLOW_FILE, THEME_FILE].map((file) =>
+      exists(at(file)),
+    ),
   )
   if (kettuPlugin) {
     check.files = await walk(target, check.problems)
@@ -707,6 +784,14 @@ export async function checkFolder(target: string, appVersion: string): Promise<F
     check.manifest = WORKFLOW_FILE
     const file = check.files.find((item) => item.path === WORKFLOW_FILE)
     if (file) readWorkflow(check, file)
+    return finish(check)
+  }
+  if (theme) {
+    check.files = await walk(target, check.problems)
+    check.bytes = check.files.reduce((sum, file) => sum + file.size, 0)
+    check.kind = 'theme'
+    check.manifest = THEME_FILE
+    readTheme(check)
     return finish(check)
   }
   check.problems.push(problem(undefined, 'marketPublish.check.unknownFolder'))

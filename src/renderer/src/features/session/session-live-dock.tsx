@@ -14,20 +14,17 @@ import {
   ArrowTurnBackwardIcon,
   ArrowUp01Icon,
   ComputerIcon,
-  ComputerTerminal01Icon,
   Cursor02Icon,
   DashboardSquare01Icon,
   Globe02Icon,
-  Key01Icon,
   KeyboardIcon,
   Layers01Icon,
-  LockPasswordIcon,
   Shield01Icon,
-  SmartPhone01Icon,
   StopCircleIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
 import { activeBrowserControl } from '@shared/browser'
 import { stopShortcutText } from '@shared/computer-use'
@@ -36,18 +33,13 @@ import type { AgentId, ComputerUseView } from '@shared/thread'
 import { useControlAgent } from '@renderer/components/control/use-control-agent'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { usePane } from '@renderer/features/split/pane-context'
-import { SWARM_ICON } from '@renderer/features/swarm/swarm-icon'
-import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
-import '@renderer/features/swarm/swarm.css'
 import { errorMessage, host } from '@renderer/lib/host'
 import { isWeb, platform } from '@renderer/lib/platform'
-import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { useSeconds } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
 import { openBotBrowser } from '@renderer/stores/bot-panel'
 import { useBrowserStore } from '@renderer/stores/browser'
 import { controlDevice, useDevicesStore } from '@renderer/stores/devices'
-import { useProjectsStore } from '@renderer/stores/projects'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
@@ -59,8 +51,10 @@ import {
 } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
 import {
+  addSideTab,
   focusPane,
   isBotBoardPanel,
+  openRemoteDesktop,
   shownPanel,
   toggleBoard,
   toggleSidePane,
@@ -80,7 +74,6 @@ import {
   type DockGroupItem,
   type DockGroupKind,
   type DockPopoverMode,
-  type DockSwarmInput,
   type ScheduleHint,
 } from './live-dock-model'
 import { TurnDots } from './turn-dots'
@@ -232,6 +225,7 @@ interface DockHandlers {
   onComputerStop: () => void
   /** Huli: ends the elevated helper, not the turn. */
   onComputerStopElevated: () => void
+  onOpenRemoteScreen: (remoteHost: { hostId: string; hostName: string }) => void
   onBrowserTakeOver: () => void
   onBrowserHandBack: () => void
   onBrowserDone: () => void
@@ -242,7 +236,6 @@ interface DockHandlers {
   onTerminalHandBack: (id: string) => void
   onTerminalPassword: (id: string) => void
   onOpenBoard?: () => void
-  onOpenSwarm: () => void
 }
 
 function GroupSubList({ entry, handlers }: { entry: DockGroupEntry; handlers: DockHandlers }) {
@@ -273,7 +266,7 @@ function GroupSubList({ entry, handlers }: { entry: DockGroupEntry; handlers: Do
           </span>
           <button
             type="button"
-            className="ks-tray-btn ks-tray-btn--quiet"
+            className="ks-tray-btn ks-tray-btn--agent"
             onClick={() => takeOver(item)}
           >
             <HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.9} className="size-3.5" aria-hidden />
@@ -309,7 +302,6 @@ function DockEntryRow({
   const { t: tSession } = useTranslation('session')
   const { t: tTerminal } = useTranslation('terminal')
   const { t: tBots } = useTranslation('bots')
-  const swarmShortcut = useFormattedShortcut('toggleSwarm')
   const textId = useId()
   const agentName = handlers.agent?.name ?? tControl('agent')
   const b = <b dir="auto" />
@@ -343,11 +335,10 @@ function DockEntryRow({
     const isTerminals = entry.groupKind === 'terminals'
     const count = entry.items.length
     const titleKey = isTerminals ? 'dock.groupTerminals' : 'dock.groupDevices'
-    const icon = isTerminals ? ComputerTerminal01Icon : SmartPhone01Icon
     const inner = (
       <>
         <span className="ks-row__mark" aria-hidden>
-          <HugeiconsIcon icon={icon} strokeWidth={1.9} className="size-3.75" />
+          <TurnDots phase="working" className="ks-row__dots" />
         </span>
         {error ? (
           <span role="alert" className="ks-row__text ks-row__error" title={error}>
@@ -409,12 +400,10 @@ function DockEntryRow({
 
   switch (entry.kind) {
     case 'computer-waiting':
-      mark = (
-        <HugeiconsIcon
-          icon={entry.admin ? Shield01Icon : DashboardSquare01Icon}
-          strokeWidth={1.9}
-          className="size-3.75"
-        />
+      mark = entry.admin ? (
+        <HugeiconsIcon icon={Shield01Icon} strokeWidth={1.9} className="size-3.75" />
+      ) : (
+        <TurnDots phase="edit" className="ks-row__dots" />
       )
       title = entry.app
       text = (
@@ -453,7 +442,7 @@ function DockEntryRow({
       break
 
     case 'terminal-password':
-      mark = <HugeiconsIcon icon={LockPasswordIcon} strokeWidth={1.9} className="size-3.5" />
+      mark = <TurnDots phase="edit" className="ks-row__dots" />
       title = entry.name
       text = (
         <Trans
@@ -466,7 +455,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--amber"
+          className="ks-tray-btn ks-tray-btn--asks"
           aria-describedby={textId}
           onClick={() => handlers.onTerminalPassword(entry.id)}
         >
@@ -477,7 +466,7 @@ function DockEntryRow({
       break
 
     case 'browser-asks':
-      mark = <HugeiconsIcon icon={Key01Icon} strokeWidth={1.9} className="size-3.5" />
+      mark = <TurnDots phase="edit" className="ks-row__dots" />
       title = entry.ask.target ?? tControl('target.browser')
       text = <AskText ask={entry.ask} agentName={agentName} fallback={tControl('target.browser')} />
       actions = (
@@ -500,7 +489,7 @@ function DockEntryRow({
           )}
           <button
             type="button"
-            className="ks-tray-btn ks-tray-btn--amber"
+            className="ks-tray-btn ks-tray-btn--asks"
             aria-describedby={textId}
             onClick={handlers.onBrowserDone}
           >
@@ -511,13 +500,13 @@ function DockEntryRow({
       break
 
     case 'device-asks':
-      mark = <HugeiconsIcon icon={Key01Icon} strokeWidth={1.9} className="size-3.5" />
+      mark = <TurnDots phase="edit" className="ks-row__dots" />
       title = entry.ask.target ?? entry.name
       text = <AskText ask={entry.ask} agentName={agentName} fallback={entry.name} />
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--amber"
+          className="ks-tray-btn ks-tray-btn--asks"
           aria-describedby={textId}
           onClick={() => handlers.onDeviceHandBack(entry.id)}
         >
@@ -527,13 +516,13 @@ function DockEntryRow({
       break
 
     case 'terminal-asks':
-      mark = <HugeiconsIcon icon={Key01Icon} strokeWidth={1.9} className="size-3.5" />
+      mark = <TurnDots phase="edit" className="ks-row__dots" />
       title = entry.ask.target ?? entry.name
       text = <AskText ask={entry.ask} agentName={agentName} fallback={entry.name} />
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--amber"
+          className="ks-tray-btn ks-tray-btn--asks"
           aria-describedby={textId}
           onClick={() => handlers.onTerminalHandBack(entry.id)}
         >
@@ -541,6 +530,43 @@ function DockEntryRow({
         </button>
       )
       break
+
+    case 'computer-asks': {
+      const target = entry.ask.target ?? entry.app ?? tControl('target.computer')
+      const remoteHost = entry.remoteHost
+      mark = <TurnDots phase="edit" className="ks-row__dots" />
+      title = remoteHost ? `${remoteHost.hostName} · ${target}` : target
+      text = (
+        <AskText
+          ask={entry.ask}
+          agentName={agentName}
+          fallback={remoteHost ? `${remoteHost.hostName} · ${target}` : target}
+        />
+      )
+      actions = (
+        <>
+          {remoteHost && (
+            <button
+              type="button"
+              className="ks-tray-btn ks-tray-btn--quiet"
+              aria-describedby={textId}
+              onClick={() => handlers.onOpenRemoteScreen(remoteHost)}
+            >
+              {tSession('computerBar.viewRemoteScreen')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="ks-tray-btn ks-tray-btn--asks"
+            aria-describedby={textId}
+            onClick={handlers.onComputerHandBack}
+          >
+            {tControl('actions.done')}
+          </button>
+        </>
+      )
+      break
+    }
 
     case 'computer-stopping':
       mark = <Spinner className="size-3.5" />
@@ -550,18 +576,52 @@ function DockEntryRow({
 
     case 'computer-agent': {
       const target = entry.app ?? tControl('target.computer')
-      mark = <AppMark icon={handlers.computerIcon} app={entry.app} />
-      title = target
-      text = (
+      const remoteHost = entry.remoteHost
+      mark = <AppMark icon={remoteHost ? null : handlers.computerIcon} app={entry.app} />
+      title = remoteHost ? `${remoteHost.hostName} · ${target}` : target
+      text = remoteHost ? (
+        entry.looking ? (
+          <Trans
+            t={tControl}
+            i18nKey="label.computer.remoteHostLooking"
+            values={{ agent: agentName, target, host: remoteHost.hostName }}
+            components={{ b }}
+          />
+        ) : (
+          <Trans
+            t={tControl}
+            i18nKey="label.computer.remoteHostAgent"
+            values={{ agent: agentName, target, host: remoteHost.hostName }}
+            components={{ b }}
+          />
+        )
+      ) : entry.looking ? (
         <Trans
           t={tControl}
-          i18nKey={entry.looking ? 'label.computer.looking' : 'label.computer.agent'}
+          i18nKey="label.computer.looking"
+          values={{ agent: agentName, target }}
+          components={{ b }}
+        />
+      ) : (
+        <Trans
+          t={tControl}
+          i18nKey="label.computer.agent"
           values={{ agent: agentName, target }}
           components={{ b }}
         />
       )
       actions = (
         <>
+          {remoteHost && (
+            <button
+              type="button"
+              className="ks-tray-btn ks-tray-btn--on-fox"
+              aria-describedby={textId}
+              onClick={() => handlers.onOpenRemoteScreen(remoteHost)}
+            >
+              {tSession('computerBar.viewRemoteScreen')}
+            </button>
+          )}
           <button
             type="button"
             className="ks-tray-btn ks-tray-btn--on-fox"
@@ -593,9 +653,17 @@ function DockEntryRow({
 
     case 'computer-you': {
       const held = entry.app ?? tControl('held.computer')
+      const remoteHost = entry.remoteHost
       mark = <HugeiconsIcon icon={Cursor02Icon} strokeWidth={1.9} className="size-3.5" />
-      title = held
-      text = (
+      title = remoteHost ? `${remoteHost.hostName} · ${held}` : held
+      text = remoteHost ? (
+        <Trans
+          t={tControl}
+          i18nKey="label.computer.remoteHostYou"
+          values={{ agent: agentName, held, host: remoteHost.hostName }}
+          components={{ b, i: <i aria-hidden /> }}
+        />
+      ) : (
         <Trans
           t={tControl}
           i18nKey="label.computer.you"
@@ -604,20 +672,32 @@ function DockEntryRow({
         />
       )
       actions = (
-        <button
-          type="button"
-          className="ks-tray-btn ks-tray-btn--ink"
-          aria-describedby={textId}
-          onClick={handlers.onComputerHandBack}
-        >
-          <HugeiconsIcon
-            icon={ArrowTurnBackwardIcon}
-            strokeWidth={1.9}
-            className="size-3.5"
-            aria-hidden
-          />
-          {tControl('actions.handBack')}
-        </button>
+        <>
+          {remoteHost && (
+            <button
+              type="button"
+              className="ks-tray-btn ks-tray-btn--quiet"
+              aria-describedby={textId}
+              onClick={() => handlers.onOpenRemoteScreen(remoteHost)}
+            >
+              {tSession('computerBar.viewRemoteScreen')}
+            </button>
+          )}
+          <button
+            type="button"
+            className="ks-tray-btn ks-tray-btn--ink"
+            aria-describedby={textId}
+            onClick={handlers.onComputerHandBack}
+          >
+            <HugeiconsIcon
+              icon={ArrowTurnBackwardIcon}
+              strokeWidth={1.9}
+              className="size-3.5"
+              aria-hidden
+            />
+            {tControl('actions.handBack')}
+          </button>
+        </>
       )
       break
     }
@@ -713,7 +793,7 @@ function DockEntryRow({
 
     case 'browser-agent': {
       const target = tControl('target.browser')
-      mark = <HugeiconsIcon icon={Globe02Icon} strokeWidth={1.9} className="size-3.5" />
+      mark = <TurnDots phase="working" className="ks-row__dots" />
       title = target
       text = (
         <Trans
@@ -726,7 +806,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--quiet"
+          className="ks-tray-btn ks-tray-btn--agent"
           aria-describedby={textId}
           onClick={handlers.onBrowserTakeOver}
         >
@@ -738,7 +818,7 @@ function DockEntryRow({
     }
 
     case 'device-agent':
-      mark = <HugeiconsIcon icon={SmartPhone01Icon} strokeWidth={1.9} className="size-3.5" />
+      mark = <TurnDots phase="working" className="ks-row__dots" />
       title = entry.name
       text = (
         <Trans
@@ -751,7 +831,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--quiet"
+          className="ks-tray-btn ks-tray-btn--agent"
           aria-describedby={textId}
           onClick={() => handlers.onDeviceTakeOver(entry.id)}
         >
@@ -762,7 +842,7 @@ function DockEntryRow({
       break
 
     case 'terminal-agent':
-      mark = <HugeiconsIcon icon={ComputerTerminal01Icon} strokeWidth={1.9} className="size-3.5" />
+      mark = <TurnDots phase="working" className="ks-row__dots" />
       title = entry.name
       text = (
         <Trans
@@ -775,7 +855,7 @@ function DockEntryRow({
       actions = (
         <button
           type="button"
-          className="ks-tray-btn ks-tray-btn--quiet"
+          className="ks-tray-btn ks-tray-btn--agent"
           aria-describedby={textId}
           onClick={() => handlers.onTerminalTakeOver(entry.id)}
         >
@@ -784,57 +864,14 @@ function DockEntryRow({
         </button>
       )
       break
-
-    case 'swarm': {
-      const info = entry.swarm
-      const statusText =
-        info.waitingApprovalCount > 0
-          ? tSession('swarm.dock.waitingApproval', { count: info.waitingApprovalCount })
-          : info.activeCount > 0
-            ? tSession('swarm.dock.active', { active: info.activeCount, total: info.totalCount })
-            : tSession('swarm.dock.idle', { total: info.totalCount })
-      const preview = info.latestPost
-        ? `#${info.latestPost.seq} @${info.latestPost.agent}: ${info.latestPost.preview}`
-        : tSession('swarm.dock.postCount', { count: info.postCount })
-      mark = <HugeiconsIcon icon={SWARM_ICON} strokeWidth={1.9} className="size-3.5" />
-      title = `${info.title} · ${statusText} · ${preview}`
-      text = (
-        <>
-          <b dir="auto">{tSession('swarm.dock.title', { title: info.title })}</b>
-          <i aria-hidden>·</i>
-          <span className="ks-row__sub">{statusText}</span>
-          <i aria-hidden>·</i>
-          <span className="ks-row__sub" dir="auto">
-            {preview}
-          </span>
-        </>
-      )
-      actions = (
-        <>
-          <kbd className="ksw-dock-kbd">{swarmShortcut}</kbd>
-          <button
-            type="button"
-            className="ks-tray-btn ks-tray-btn--quiet"
-            aria-describedby={textId}
-            onClick={handlers.onOpenSwarm}
-          >
-            {tSession('swarm.dock.open')}
-            <HugeiconsIcon icon={ArrowRight01Icon} strokeWidth={2} className="size-3" aria-hidden />
-          </button>
-        </>
-      )
-      break
-    }
   }
 
-  const you = entry.kind.endsWith('-you')
   return (
     <div
       className="ks-row"
       data-entry-key={entry.key}
       data-priority={entry.priority}
       data-tone={entry.tone}
-      data-you={you ? '' : undefined}
       data-item={item ? '' : undefined}
     >
       <span className="ks-row__mark" aria-hidden>
@@ -907,15 +944,10 @@ export const SessionLiveDock = memo(function SessionLiveDock({
   const computerIcon = useAppIcon(computerView?.appPath ?? null)
   const waitingApp = useWaitingApp(sessionId, !!computerView)
   const stopShortcut = useSettingsStore((s) => s.settings.computerUse.stopShortcut)
-  const projects = useProjectsStore((s) => s.projects)
-  const swarm = useSwarmContext(sessionId)
   const sidePanelAvailable = useViewStore(
     (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
   const browserOpen = useViewStore((s) => s.sidePane[sessionId] === 'browser')
-  const swarmPaneOpen = useViewStore(
-    (s) => shownPanel(s, projects) === sessionId && s.sidePane[sessionId] === 'swarm',
-  )
 
   const browser = useBrowserStore((s) =>
     showSurfaces ? activeBrowserControl(s.bySession[sessionId]) : null,
@@ -985,39 +1017,6 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     [rawTerminals],
   )
 
-  const dockSwarm = useMemo<DockSwarmInput | null>(() => {
-    if (!sidePanelAvailable || !swarm.hasSwarm || swarmPaneOpen) return null
-    const snapshot = swarm.snapshot
-    const badge = swarm.badge
-    const latest = snapshot?.posts.at(-1)
-    const firstLine = latest
-      ? (latest.text
-          .split(/\r?\n/)
-          .find((line) => line.trim().length > 0)
-          ?.trim() ?? '')
-      : ''
-    const activeCount = snapshot
-      ? snapshot.members.filter((m) => m.state === 'working').length
-      : (badge?.activeCount ?? 0)
-    const totalCount = snapshot
-      ? snapshot.members.filter((m) => m.state !== 'killed').length
-      : (badge?.totalCount ?? 0)
-    return {
-      title: snapshot?.title || badge?.title || tSession('swarm.untitled'),
-      activeCount,
-      totalCount,
-      postCount: snapshot?.posts.length ?? badge?.postCount ?? 0,
-      waitingApprovalCount: badge?.waitingApprovalCount ?? 0,
-      latestPost: latest
-        ? {
-            seq: latest.seq,
-            agent: latest.agent,
-            preview: firstLine.length > 72 ? `${firstLine.slice(0, 71)}…` : firstLine,
-          }
-        : null,
-    }
-  }, [sidePanelAvailable, swarm.hasSwarm, swarm.snapshot, swarm.badge, swarmPaneOpen, tSession])
-
   const entries = useMemo(
     () =>
       buildDockEntries({
@@ -1030,9 +1029,8 @@ export const SessionLiveDock = memo(function SessionLiveDock({
         terminals,
         background,
         hasAgent: agent !== null,
-        swarm: dockSwarm,
       }),
-    [computerView, waitingApp, stopping, browser, devices, terminals, background, agent, dockSwarm],
+    [computerView, waitingApp, stopping, browser, devices, terminals, background, agent],
   )
 
   const primary = entries[0] ?? null
@@ -1061,12 +1059,6 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     // Bot 主对话禁用悬浮看板，点击后台运行提示时直接在右侧边面板打开可关闭的看板标签。
     if (isBotMain) toggleBoard(sessionId, true, { allowFloating: false })
     else toggleBoard(sessionId, true)
-  }, [close, pane, sessionId])
-
-  const openSwarm = useCallback(() => {
-    close()
-    if (pane && !pane.focused) focusPane(pane.paneId)
-    toggleSidePane(sessionId, 'swarm', true)
   }, [close, pane, sessionId])
 
   const stopTitle =
@@ -1108,6 +1100,23 @@ export const SessionLiveDock = memo(function SessionLiveDock({
     [onError, sessionId],
   )
 
+  const onOpenRemoteScreen = useCallback(
+    (remoteHost: { hostId: string; hostName: string }) => {
+      close()
+      const state = useViewStore.getState()
+      const isBotMain = useSessionsStore.getState().byId[sessionId]?.origin === 'bot_main'
+      const computerPaneOpen =
+        shownPanel(state) === sessionId && state.sidePane[sessionId] === 'computer'
+      if (!isWeb && sidePanelAvailable && hostId === null && !isBotMain && !computerPaneOpen) {
+        addSideTab(sessionId, 'computer')
+        toggleSidePane(sessionId, 'computer', true)
+        return
+      }
+      openRemoteDesktop(remoteHost.hostId, remoteHost.hostName)
+    },
+    [close, hostId, sessionId, sidePanelAvailable],
+  )
+
   const handlers: DockHandlers = useMemo(
     () => ({
       agent,
@@ -1118,6 +1127,7 @@ export const SessionLiveDock = memo(function SessionLiveDock({
       onComputerHandBack: () => onComputerControl('computer.handBack'),
       onComputerStop: () => void onComputerStop(),
       onComputerStopElevated,
+      onOpenRemoteScreen,
       onBrowserTakeOver: () => {
         onError(null)
         if (!isWeb && !sidePanelAvailable) openBotBrowser(sessionId)
@@ -1148,7 +1158,6 @@ export const SessionLiveDock = memo(function SessionLiveDock({
         revealTerminal(id)
       },
       ...(sidePanelAvailable ? { onOpenBoard: openBoard } : {}),
-      onOpenSwarm: openSwarm,
     }),
     [
       agent,
@@ -1160,8 +1169,8 @@ export const SessionLiveDock = memo(function SessionLiveDock({
       onComputerStop,
       onComputerStopElevated,
       onError,
+      onOpenRemoteScreen,
       openBoard,
-      openSwarm,
       scheduleHint,
       sessionId,
       sidePanelAvailable,

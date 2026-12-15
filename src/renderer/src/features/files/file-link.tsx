@@ -6,6 +6,7 @@ import {
   useState,
   type MouseEvent,
   type ReactElement,
+  type ReactNode,
 } from 'react'
 import {
   BrowserIcon,
@@ -30,7 +31,6 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { SessionIdContext } from '@renderer/features/session/media/grants'
 import { BrowserIcon as DefaultBrowserIcon } from '@renderer/features/session/markdown/web-link'
-import { useNoHover } from '@renderer/hooks/use-no-hover'
 import { hostPath } from '@renderer/lib/host-paths'
 import { fileManagerName, isMod, isWeb } from '@renderer/lib/platform'
 import { openFile, revealFolder } from '@renderer/stores/files'
@@ -212,6 +212,7 @@ function FileChip({
   line,
   endLine = null,
   folder = false,
+  label: customLabel,
   previewSource,
   onOpen,
   onOpenEntry = null,
@@ -225,13 +226,14 @@ function FileChip({
   endLine?: number | null
   /** Drawn and handled as a folder: its icon, its listing on hover, the Files tree to reveal it. */
   folder?: boolean
+  /** Optional custom display text from a Markdown link; falls back to filename and line suffix. */
+  label?: ReactNode
   previewSource: FilePreviewSource
   onOpen: (() => void) | null
   onOpenEntry?: ((path: string, folder: boolean) => void) | null
   onDetectedFolder?: () => void
 } & IconGapProps) {
   const { t } = useTranslation('files')
-  const noHover = useNoHover()
   const [menuOpen, setMenuOpen] = useState(false)
   const [hoverOpen, setHoverOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement>(null)
@@ -283,7 +285,7 @@ function FileChip({
           data-folder-ref={folder ? '' : undefined}
           data-icon-gap-start={!menu.page ? iconGapStart : undefined}
           data-icon-gap-end={!menu.page ? iconGapEnd : undefined}
-          title={noHover ? target : undefined}
+          title={hoverOpen || menuOpen ? undefined : target}
           aria-label={t('link.open', { target })}
           onClick={handleClick}
         />
@@ -311,7 +313,7 @@ function FileChip({
             anchor={firstLine}
             trigger={trigger}
           >
-            <LinkBody path={path} folder={folder} lineLabel={lineLabel} />
+            <LinkBody path={path} folder={folder} lineLabel={lineLabel} customLabel={customLabel} />
           </FileHoverPreview>
           <FileMenuContent {...menu} folder={folder} onOpen={onOpen ?? undefined} />
         </ContextMenu>
@@ -324,22 +326,30 @@ function LinkBody({
   path,
   folder,
   lineLabel,
+  customLabel,
 }: {
   path: string
   folder: boolean
   lineLabel: string | null
+  customLabel?: ReactNode
 }) {
   // A button lays out as an inline block, so the line is drawn by an inline span inside it, at
   // the same depth as a link's.
   return (
-    <span className="thread-link">
+    <span data-kettu-slot="link" className="thread-link">
       <FileTypeIcon
         path={path}
         folder={folder}
         className="relative -top-[1.5px] mr-1.5 inline-block size-4 align-middle"
       />
-      {nameOf(path)}
-      {lineLabel && <span className="text-tertiary">:{lineLabel}</span>}
+      {customLabel !== undefined ? (
+        customLabel
+      ) : (
+        <>
+          {nameOf(path)}
+          {lineLabel && <span className="text-tertiary">:{lineLabel}</span>}
+        </>
+      )}
     </span>
   )
 }
@@ -395,9 +405,10 @@ function WithPagePreview({
  */
 export function FileLink({
   file,
+  label,
   'data-icon-gap-start': iconGapStart,
   'data-icon-gap-end': iconGapEnd,
-}: { file: FileRef & { projectPath: string } } & IconGapProps) {
+}: { file: FileRef & { projectPath: string }; label?: ReactNode } & IconGapProps) {
   const sessionId = useContext(SessionIdContext)
   const fileRoot = file.root ?? file.projectPath
   const htmlPreviewAllowed = useHtmlPreview(sessionId, fileRoot)
@@ -423,6 +434,7 @@ export function FileLink({
       line={file.line}
       endLine={file.endLine ?? null}
       folder={isFolder}
+      label={label}
       projectPath={fileRoot}
       absolute={hostFilePath(fileRoot, file.path)}
       relative={file.path}
@@ -461,9 +473,10 @@ export function FileLink({
 /** A link to a file or folder of the session agent's own folder, drawn the same; files open read-only. */
 export function AgentFileLink({
   file,
+  label,
   'data-icon-gap-start': iconGapStart,
   'data-icon-gap-end': iconGapEnd,
-}: { file: AgentFileRef } & IconGapProps) {
+}: { file: AgentFileRef; label?: ReactNode } & IconGapProps) {
   const targetKey = `${file.sessionId}\0${file.path}`
   const [detectedFolderKey, setDetectedFolderKey] = useState<string | null>(null)
   const previewSource = useMemo<FilePreviewSource>(
@@ -478,6 +491,7 @@ export function AgentFileLink({
       line={file.line}
       endLine={file.endLine ?? null}
       folder={isFolder}
+      label={label}
       projectPath={file.projectPath}
       absolute={hostPath(file.path)}
       relative={null}

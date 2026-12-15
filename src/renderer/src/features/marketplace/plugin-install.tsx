@@ -399,6 +399,8 @@ export function PluginConsent({
   }
   return (
     <Dialog
+      protected
+      surface="plugin-consent"
       open
       onOpenChange={(open) => {
         if (!open && !busy) close()
@@ -537,6 +539,8 @@ export function PluginUpdateDialog({
   }
   return (
     <Dialog
+      protected
+      surface="plugin-consent"
       open={open}
       onOpenChange={(value) => {
         if (!busy) onOpenChange(value)
@@ -644,7 +648,7 @@ export function AddPluginGithubDialog({
   install: PluginInstall
 }) {
   return (
-    <Dialog open={open} onOpenChange={onOpenChange}>
+    <Dialog protected surface="plugin-consent" open={open} onOpenChange={onOpenChange}>
       <SettingsDialogContent>
         {open && <AddPluginGithubForm install={install} onDone={() => onOpenChange(false)} />}
       </SettingsDialogContent>

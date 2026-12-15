@@ -73,6 +73,7 @@
       "openArtifacts": "Open Artifacts",
       "openRoutines": "Open Routines",
       "openMarketplace": "Open Marketplace",
+      "openRemoteDesktop": "Open Remote Desktop",
       "openSettings": "Open Settings",
       "showShortcuts": "Show keyboard shortcuts",
       "toggleSidebar": "Toggle sidebar",
@@ -443,6 +444,8 @@
     "openPullRequest": "Open pull request #{{number}}",
     "pullRequests": "Pull requests",
     "showIn": "Show in {{name}}",
+    "showInProject": "Show in project",
+    "moveToBotPrivate": "Move back to Bot private",
     "archive": "Archive",
     "archiveBotWorkRunningHint": "Stop first",
     "archiveBotWorkRunningTooltip": "Stop this Bot work session before archiving it.",
@@ -533,10 +536,6 @@
     "mini": "Open in mini window",
     "guest": "Guest {{name}}",
     "guestTitle": "Started by {{name}}, a guest",
-    "swarmLabel": "Swarm",
-    "swarmActive": "Swarm · {{count}}",
-    "swarmUntitled": "Untitled Swarm",
-    "swarmTooltip": "{{title}} · {{active}}/{{total}} active · {{posts}} posts",
     "botBadgeFallback": "Bot",
     "botWorkTooltip": "Run by {{bot}}",
     "draft": "Draft",
@@ -736,6 +735,8 @@
     "failed_other": "{{count}} sessions with errors",
     "running_one": "{{count}} session running",
     "running_other": "{{count}} sessions running",
+    "background_one": "{{count}} session running in the background",
+    "background_other": "{{count}} sessions running in the background",
     "interrupted_one": "{{count}} interrupted session",
     "interrupted_other": "{{count}} interrupted sessions",
     "starting_one": "{{count}} session starting",
@@ -751,6 +752,8 @@
       "failed_other": "{{count}} errors",
       "running_one": "{{count}} running",
       "running_other": "{{count}} running",
+      "background_one": "{{count}} in background",
+      "background_other": "{{count}} in background",
       "interrupted_one": "{{count}} interrupted",
       "interrupted_other": "{{count}} interrupted",
       "starting_one": "{{count}} starting",
@@ -783,15 +786,6 @@
     "noticesName": "Notices: {{list}}",
     "listSeparator": ", "
   },
-  "signInEnds": {
-    "inDays_one": "{{name}} sign-in ends in {{count}} day",
-    "inDays_other": "{{name}} sign-in ends in {{count}} days",
-    "anyDay": "{{name}} sign-in may end any day now",
-    "ended": "{{name}} sign-in probably ended",
-    "detail": "The sign-in ends by {{latest}}, as early as {{earliest}}. Signing in again renews it.",
-    "endedDetail": "The sign-in was due to end by {{latest}}, so it has probably ended. Sign in again to keep using it.",
-    "signIn": "Sign in again"
-  },
   "countdown": {
     "minutes": "{{count}}m",
     "hours": "{{count}}h",
@@ -801,7 +795,12 @@
   },
   "pinned": {
     "label": "Pinned",
-    "sortLabel": "Sort pinned items"
+    "sortLabel": "Sort pinned items",
+    "placementLabel": "Pinned items",
+    "placement": {
+      "byHost": "By computer",
+      "global": "Global top"
+    }
   },
   "sort": {
     "pin": "Pin order",
@@ -826,12 +825,17 @@
     "waiting": "Waiting for you",
     "interrupted": "Interrupted",
     "running": "Running",
-    "completed": "Recently completed",
+    "completed": "Completed",
     "dismissAll": "Dismiss all",
     "continue": "Continue",
     "continuing": "Continuing…",
     "dismiss": "Dismiss",
     "markAllRead": "Mark all read",
+    "archiveAll": "Archive all",
+    "archiveAllCompleted": "Archive all completed",
+    "archivedCompleted_one": "Archived {{count}} completed item",
+    "archivedCompleted_other": "Archived {{count}} completed items",
+    "archivedSome": "Archived {{done}} of {{total}} completed items. {{error}}",
     "waitingCount_one": "{{count}} waiting for you",
     "waitingCount_other": "{{count}} waiting for you",
     "interruptedCount_one": "{{count}} interrupted",
@@ -840,8 +844,8 @@
     "runningCount_other": "{{count}} running",
     "backgroundCount_one": "{{count}} in background",
     "backgroundCount_other": "{{count}} in background",
-    "completedCount_one": "{{count}} recently completed",
-    "completedCount_other": "{{count}} recently completed",
+    "completedCount_one": "{{count}} completed",
+    "completedCount_other": "{{count}} completed",
     "workflowNeedsApproval": "Needs approval",
     "workflowNeedsApprovalStep": "Needs approval: {{step}} ({{completed}}/{{total}})",
     "workflowNeedsApprovalProgress": "Needs approval ({{completed}}/{{total}})",
@@ -850,7 +854,7 @@
     "separator": " · ",
     "botLabel": "Bot",
     "emptyTitle": "No active sessions",
-    "emptyBody": "Active, interrupted, waiting, or recently completed unread sessions across projects and Bots appear here."
+    "emptyBody": "Active, interrupted, waiting, or unarchived completed sessions across projects and Bots appear here."
   },
   "hosts": {
     "all": "All hosts",
@@ -870,7 +874,11 @@
       "hiding_one": "Showing {{host}} only. This computer's session is hidden.",
       "hiding_other": "Showing {{host}} only. This computer's {{count}} sessions are hidden.",
       "showAll": "Show all"
-    }
+    },
+    "new": "New",
+    "newOn": "On {{name}}",
+    "foldAll": "Collapse all projects",
+    "settings": "Host settings…"
   },
   "account": {
     "menuLabel": "Account and hosts",

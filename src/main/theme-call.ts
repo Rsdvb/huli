@@ -1,14 +1,17 @@
-// Huli: an agent's theme tools reach the themes through the desktop app's main, which keeps the
-// themes folder and the setting that chooses one: a read, or a state to put in place. Every call
-// comes from the agent host, so each is checked in full before anything is written.
+// An agent's extension tools reach the host's ThemeStore through whoever keeps the themes folder,
+// the desktop app's main process or the daemon. Huli: the agent theme tools (read or set the agent
+// theme and the chosen theme) come the same way; every call comes from the agent host, so each is
+// checked in full before anything is written.
 
+import type { HostThemeSummary, ThemeCallAnswer } from '@shared/host-control'
+import { LISTING_ID } from '@shared/market-publish'
 import {
   AGENT_THEME_ID,
   agentColorsOf,
   agentThemeFile,
   MAX_AGENT_THEME_NAME,
   type AgentThemeInstalled,
-  type ThemeCallAnswer,
+  type ThemeCallAnswer as AgentThemeCallAnswer,
   type ThemeSnapshot,
 } from '@shared/theme-palette'
 import { BUILTIN_THEME_ID, THEME_ID } from '@shared/themes'
@@ -16,9 +19,26 @@ import type { SettingsStore } from './settings'
 import type { ThemeStore } from './themes'
 
 export interface ThemeOwner {
-  themes: Pick<ThemeStore, 'putOwn' | 'ownText' | 'nameOf'>
-  settings: Pick<SettingsStore, 'get' | 'update'>
+  themes: Pick<
+    ThemeStore,
+    | 'refresh'
+    | 'state'
+    | 'installMarketplace'
+    | 'remove'
+    | 'chosenId'
+    | 'putOwn'
+    | 'ownText'
+    | 'nameOf'
+  >
+  /** Huli: the settings that choose a theme, for the agent theme tools. */
+  settings?: Pick<SettingsStore, 'get' | 'update'>
+  /** Currently active color theme id from settings (reflects daemon settings as well as desktop). */
+  chosenId?(): string
+  /** Optional callback invoked when a Marketplace theme is installed with `use: true` on headless hosts. */
+  selectTheme?(id: string): void
 }
+
+type AgentThemeOwner = ThemeOwner & Required<Pick<ThemeOwner, 'settings'>>
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -34,7 +54,7 @@ function agentOf(raw: unknown): AgentThemeInstalled | null | undefined {
   return colors ? { name, colors } : undefined
 }
 
-async function snapshot(owner: ThemeOwner): Promise<ThemeSnapshot> {
+async function snapshot(owner: AgentThemeOwner): Promise<ThemeSnapshot> {
   const appearance = owner.settings.get().appearance
   let agent: AgentThemeInstalled | null = null
   const text = await owner.themes.ownText(AGENT_THEME_ID)
@@ -56,10 +76,11 @@ async function snapshot(owner: ThemeOwner): Promise<ThemeSnapshot> {
   }
 }
 
-export async function answerThemeCall(call: unknown, owner: ThemeOwner): Promise<ThemeCallAnswer> {
-  if (!isRecord(call) || (call.kind !== 'read' && call.kind !== 'set')) {
-    return { error: 'Not a theme call.' }
-  }
+/** Huli: the agent theme tools' read or set (`read_theme`, `set_theme_colors`). */
+async function answerAgentThemeCall(
+  call: Record<string, unknown>,
+  owner: AgentThemeOwner,
+): Promise<AgentThemeCallAnswer> {
   try {
     if (call.kind === 'set') {
       const agent = agentOf(call.agent)
@@ -85,4 +106,78 @@ export async function answerThemeCall(call: unknown, owner: ThemeOwner): Promise
   } catch (error) {
     return { error: (error as Error).message }
   }
+}
+
+export async function answerThemeCall(call: unknown, owner: ThemeOwner): Promise<ThemeCallAnswer> {
+  if (!isRecord(call)) return { error: 'Not a theme call.' }
+  if (call.kind === 'read' || call.kind === 'set') {
+    const { settings } = owner
+    if (!settings) return { error: 'This computer takes no agent theme; it shows no window.' }
+    return answerAgentThemeCall(call, { ...owner, settings })
+  }
+  const currentChosen = (): string => owner.chosenId?.() ?? owner.themes.chosenId()
+
+  if (call.kind === 'list') {
+    try {
+      const state = await owner.themes.refresh()
+      const chosen = currentChosen()
+      const list: HostThemeSummary[] = [
+        {
+          id: BUILTIN_THEME_ID,
+          name: 'Kettu',
+          active: chosen === BUILTIN_THEME_ID,
+          source: 'builtin',
+        },
+        ...state.installed.map((item): HostThemeSummary => ({
+          id: item.id,
+          name: item.theme.name,
+          active: chosen === item.id,
+          source: item.plugin ? 'plugin' : item.marketplace ? 'marketplace' : 'file',
+          ...(item.marketplace?.listingId ? { listingId: item.marketplace.listingId } : {}),
+          ...(item.plugin?.id ? { pluginId: item.plugin.id } : {}),
+          ...(item.marketplace?.handle ? { handle: item.marketplace.handle } : {}),
+          ...(item.marketplace?.official ? { official: true } : {}),
+        })),
+      ]
+      return { result: { kind: 'list', chosen, themes: list } }
+    } catch (error) {
+      return { error: (error as Error).message }
+    }
+  }
+
+  if (call.kind === 'installMarketplace') {
+    const listingId = call.listingId
+    const use = call.use !== false
+    if (typeof listingId !== 'string' || !LISTING_ID.test(listingId)) {
+      return { error: 'Not a theme listing id.' }
+    }
+    try {
+      const result = await owner.themes.installMarketplace(listingId, { use })
+      if (result.status === 'installed' && use && owner.selectTheme) {
+        owner.selectTheme(result.id)
+      }
+      return { result: { kind: 'installMarketplace', result, chosen: currentChosen() } }
+    } catch (error) {
+      return { error: (error as Error).message }
+    }
+  }
+
+  if (call.kind === 'remove') {
+    const id = call.id
+    if (typeof id !== 'string' || !THEME_ID.test(id) || id === BUILTIN_THEME_ID) {
+      return { error: 'Not a removable theme id.' }
+    }
+    try {
+      await owner.themes.remove(id)
+      return { result: { kind: 'remove', removed: true } }
+    } catch (error) {
+      const message = (error as Error).message
+      if (message === 'Not an installed theme') {
+        return { result: { kind: 'remove', removed: false } }
+      }
+      return { error: message }
+    }
+  }
+
+  return { error: 'Not a theme call.' }
 }

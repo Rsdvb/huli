@@ -7,13 +7,17 @@ import {
   checkHarnessProviderCompatibility,
   HARNESS_SUPPORTED_PROTOCOLS,
   supportsModelProviders,
+  supportsTerminalProviderConfig,
 } from '@shared/agent-providers'
+import type { HarnessId } from '@shared/thread'
 import type { ModelProvider } from '@shared/providers'
+import { compactWindows, contextWindow } from '../claude/compact-window'
 import { configBackupsLedgerFile, SealedConfigBackups } from '../config-backup'
 import {
   buildOfficialClaudeIsolationEnv,
   buildSessionProviderLaunch,
   clearTerminalProviderConfig,
+  inspectClaudeNativeEndpoint,
   mergeOpenCodeConfigContent,
   scanDiscoveredProvidersWithSecrets,
   terminalConfigPath,
@@ -104,6 +108,31 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ANTHROPIC_CUSTOM_HEADERS: 'X-Tenant: acme',
       ANTHROPIC_MODEL: 'deepseek-chat',
       CLAUDE_CODE_MAX_CONTEXT_TOKENS: '128000',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
+    })
+    // Passing CLAUDE_CODE_AUTO_COMPACT_WINDOW ensures Claude Code and Kettu's context meter
+    // cap unknown third-party models instead of assuming a 1M window.
+    const windows = compactWindows({ env: bearerSpec.claudeFlagEnv }, bearerSpec.env)
+    expect(windows.env).toBe(128_000)
+    expect(contextWindow(windows, 'deepseek-chat', 1_000_000)).toBe(128_000)
+
+    // Binding contextWindow override takes precedence over model metadata.
+    const overrideSpec = buildSessionProviderLaunch({
+      harnessId: 'claude-code',
+      provider: makeProvider(),
+      binding: {
+        providerId: 'deepseek',
+        mainModel: 'deepseek-chat',
+        contextWindow: 64_000,
+      },
+      protocol: 'anthropic',
+      model: 'deepseek-chat',
+      baseUrl: 'https://api.deepseek.com/anthropic',
+      apiKey: 'sk-ds-bearer-secret',
+    })
+    expect(overrideSpec.claudeFlagEnv).toMatchObject({
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '64000',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '64000',
     })
 
     const xApiKeySpec = buildSessionProviderLaunch({
@@ -123,6 +152,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
       ANTHROPIC_API_KEY: 'sk-ant-real-key',
       ANTHROPIC_AUTH_TOKEN: '',
+      ANTHROPIC_CUSTOM_HEADERS: '',
     })
 
     // 本机反代（如 Magpie）携带短令牌时必须完整保留，绝不清空。
@@ -305,7 +335,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         authKind: 'bearer',
         headers: { 'X-Client': 'kettu' },
       }),
-      binding: { providerId: 'magpie', mainModel: 'claude-sonnet-4-5' },
+      binding: { providerId: 'magpie', mainModel: 'claude-sonnet-4-5', contextWindow: 128_000 },
       protocol: 'anthropic',
       baseUrl: 'http://127.0.0.1:3425',
       token: 'magpie-secret-token',
@@ -320,6 +350,8 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ANTHROPIC_AUTH_TOKEN: 'magpie-secret-token',
       ANTHROPIC_CUSTOM_HEADERS: 'X-Client: kettu',
       ANTHROPIC_MODEL: 'claude-sonnet-4-5',
+      CLAUDE_CODE_MAX_CONTEXT_TOKENS: '128000',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
     })
     expect(written.env.ANTHROPIC_API_KEY).toBeUndefined()
 
@@ -353,6 +385,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
             ANTHROPIC_BASE_URL: 'http://127.0.0.1:3425',
             ANTHROPIC_AUTH_TOKEN: 'magpie',
             ANTHROPIC_CUSTOM_HEADERS: 'X-A: 1',
+            CLAUDE_CODE_AUTO_COMPACT_WINDOW: '128000',
           },
         },
         {},
@@ -362,7 +395,71 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       ANTHROPIC_BASE_URL: '',
       ANTHROPIC_AUTH_TOKEN: '',
       ANTHROPIC_CUSTOM_HEADERS: '',
+      CLAUDE_CODE_AUTO_COMPACT_WINDOW: '',
     })
+
+    // 原生使用 apiKeyHelper + 非官方 ANTHROPIC_BASE_URL 时，严禁清空 BASE_URL 而保留 apiKeyHelper（会致 401）
+    expect(
+      buildOfficialClaudeIsolationEnv(
+        {
+          apiKeyHelper: '/usr/local/bin/company-key-helper',
+          env: {
+            ANTHROPIC_BASE_URL: 'https://gateway.company.example/anthropic',
+            ANTHROPIC_MODEL: 'custom-sonnet',
+            ANTHROPIC_DEFAULT_HAIKU_MODEL: 'custom-haiku',
+            ANTHROPIC_DEFAULT_SONNET_MODEL: 'custom-sonnet',
+            ANTHROPIC_DEFAULT_OPUS_MODEL: 'custom-opus',
+            CLAUDE_CODE_SUBAGENT_MODEL: 'custom-subagent',
+          },
+        },
+        {},
+        'darwin',
+      ),
+    ).toEqual({})
+  })
+
+  it('inspectClaudeNativeEndpoint 合并 settings.json 与 settings.local.json 识别非官方端点与 apiKeyHelper', async () => {
+    const root = await makeTempDir()
+    const claudeDir = path.join(root, '.claude')
+    await mkdir(claudeDir, { recursive: true })
+    await writeFile(
+      path.join(claudeDir, 'settings.json'),
+      JSON.stringify({
+        apiKeyHelper: '/usr/local/bin/get-key.sh',
+        env: {
+          ANTHROPIC_BASE_URL: 'https://gateway.company.example/anthropic',
+        },
+      }),
+    )
+
+    expect(
+      inspectClaudeNativeEndpoint({
+        agentId: 'claude-code',
+        harnessId: 'claude-code',
+        env: {},
+        platform: 'darwin',
+        home: root,
+      }),
+    ).toEqual({ customBaseUrl: true, hasApiKeyHelper: true })
+
+    // settings.local.json 覆写回官方域名后不再视为自定义端点
+    await writeFile(
+      path.join(claudeDir, 'settings.local.json'),
+      JSON.stringify({
+        env: {
+          ANTHROPIC_BASE_URL: 'https://api.anthropic.com',
+        },
+      }),
+    )
+    expect(
+      inspectClaudeNativeEndpoint({
+        agentId: 'claude-code',
+        harnessId: 'claude-code',
+        env: {},
+        platform: 'darwin',
+        home: root,
+      }),
+    ).toEqual({ customBaseUrl: false, hasApiKeyHelper: true })
   })
 
   it('DeepSeek 正式注册原生三协议支持并按 chat > responses > anthropic 优先级匹配', () => {
@@ -581,6 +678,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       GEMINI_MODEL: 'gemini-3-pro-preview',
       GEMINI_CLI_CUSTOM_HEADERS: 'X-Tenant: acme',
     })
+    expect(direct.args).toEqual(['--model', 'gemini-3-pro-preview'])
 
     // Through the local bridge: the session token stands in for the key.
     const bridged = buildSessionProviderLaunch({
@@ -598,6 +696,7 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
       GEMINI_API_KEY: 'bridge-session-token',
       GEMINI_MODEL: 'deepseek-chat',
     })
+    expect(bridged.args).toEqual(['--model', 'deepseek-chat'])
 
     // A gateway without a key gets an empty one, so no key from the shell reaches it.
     const keyless = buildSessionProviderLaunch({
@@ -640,5 +739,238 @@ describe('静态模型服务商 adapters（直连、本机反代、终端直写�
         backups: makeBackups(root),
       }),
     ).rejects.toThrow(/Terminal configuration is not supported for gemini/)
+  })
+
+  it('matches supportsTerminalProviderConfig with terminalConfigPath for every provider harness', async () => {
+    const root = await makeTempDir()
+    const harnesses = Object.keys(HARNESS_SUPPORTED_PROTOCOLS) as HarnessId[]
+    for (const harnessId of harnesses) {
+      const pathForHarness = terminalConfigPath({
+        agentId: harnessId,
+        harnessId,
+        env: {},
+        platform: 'darwin',
+        home: root,
+      })
+      expect(supportsTerminalProviderConfig(harnessId)).toBe(pathForHarness !== null)
+    }
+    expect(supportsTerminalProviderConfig('deepseek')).toBe(false)
+    expect(supportsTerminalProviderConfig('gemini')).toBe(false)
+    expect(supportsTerminalProviderConfig('claude-code')).toBe(true)
+    expect(supportsTerminalProviderConfig('codex')).toBe(true)
+    expect(supportsTerminalProviderConfig('opencode')).toBe(true)
+    expect(supportsTerminalProviderConfig('pi')).toBe(true)
+  })
+
+  it('sets PiRegisteredProviderPayload.model to the selected model on multi-model providers', () => {
+    const provider = makeProvider({
+      id: 'deepseek',
+      name: 'DeepSeek',
+      models: [
+        {
+          id: 'deepseek-chat',
+          name: 'DeepSeek Chat',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+        },
+        {
+          id: 'deepseek-reasoner',
+          name: 'DeepSeek Reasoner',
+          contextWindow: 128_000,
+          price: null,
+          enabled: true,
+          source: 'preset',
+          reasoning: true,
+        },
+      ],
+    })
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: 'deepseek', mainModel: 'deepseek-chat' },
+      protocol: 'anthropic',
+      model: 'deepseek-reasoner',
+      baseUrl: 'https://api.deepseek.com/anthropic',
+      apiKey: 'sk-ds-pi',
+    })
+    expect(spec.piProvider?.model).toBe('deepseek-reasoner')
+    expect(spec.piProvider?.models.map((m) => m.id)).toEqual(['deepseek-chat', 'deepseek-reasoner'])
+    expect(spec.effortLevels).toEqual(['off', 'minimal', 'low', 'medium', 'high'])
+  })
+
+  it('populates OpenCode model variants, reasoning flag, and effortLevels across protocols', () => {
+    const provider = makeProvider({
+      id: 'ollama-cloud',
+      name: 'Ollama Cloud',
+      models: [
+        {
+          id: 'deepseek-v4.1-flash:1017',
+          name: 'DeepSeek V4.1 Flash',
+          contextWindow: 128_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'high', 'max'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'deepseek-reasoner',
+          name: 'DeepSeek Reasoner',
+          contextWindow: 128_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'plain-chat',
+          name: 'Plain Chat',
+          contextWindow: 64_000,
+          reasoning: false,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    const chatSpec = buildSessionProviderLaunch({
+      harnessId: 'opencode',
+      provider,
+      binding: { providerId: 'ollama-cloud', mainModel: 'deepseek-v4.1-flash:1017' },
+      protocol: 'chat',
+      model: 'deepseek-v4.1-flash:1017',
+      baseUrl: 'https://ollama.example.com/v1',
+      apiKey: 'sk-ollama-key',
+    })
+    expect(chatSpec.effortLevels).toEqual(['low', 'high', 'max'])
+    const chatModels = chatSpec.opencodeProviderEntry?.config.models as Record<
+      string,
+      Record<string, unknown>
+    >
+    expect(chatModels['deepseek-v4.1-flash:1017']).toMatchObject({
+      name: 'DeepSeek V4.1 Flash',
+      reasoning: true,
+      variants: {
+        low: { reasoningEffort: 'low' },
+        high: { reasoningEffort: 'high' },
+        max: { reasoningEffort: 'max' },
+      },
+    })
+    expect(chatModels['deepseek-reasoner']).toMatchObject({
+      reasoning: true,
+      variants: {
+        low: { reasoningEffort: 'low' },
+        medium: { reasoningEffort: 'medium' },
+        high: { reasoningEffort: 'high' },
+        max: { reasoningEffort: 'max' },
+      },
+    })
+    expect(chatModels['plain-chat']).toEqual({
+      name: 'Plain Chat',
+      limit: { context: 64_000 },
+    })
+
+    const anthropicSpec = buildSessionProviderLaunch({
+      harnessId: 'opencode',
+      provider,
+      binding: { providerId: 'ollama-cloud', mainModel: 'deepseek-v4.1-flash:1017' },
+      protocol: 'anthropic',
+      model: 'deepseek-v4.1-flash:1017',
+      baseUrl: 'https://ollama.example.com/anthropic',
+      apiKey: 'sk-ollama-key',
+    })
+    const anthropicModels = anthropicSpec.opencodeProviderEntry?.config.models as Record<
+      string,
+      Record<string, unknown>
+    >
+    expect(anthropicModels['deepseek-v4.1-flash:1017']).toMatchObject({
+      reasoning: true,
+      variants: {
+        low: { thinking: { type: 'enabled', budgetTokens: 4_000 } },
+        high: { thinking: { type: 'enabled', budgetTokens: 16_000 } },
+        max: { thinking: { type: 'enabled', budgetTokens: 31_999 } },
+      },
+    })
+  })
+
+  it('passes configured Pi thinkingLevelMap with max/xhigh opt-in for session launch and terminal models.json', async () => {
+    const provider = makeProvider({
+      id: 'relay',
+      name: 'Relay',
+      models: [
+        {
+          id: 'DeepSeek-V4-Pro',
+          name: 'DeepSeek V4 Pro',
+          contextWindow: 128_000,
+          reasoning: true,
+          reasoningLevels: ['low', 'high', 'max'],
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+        {
+          id: 'deepseek-default-reasoning',
+          name: 'DeepSeek Default Reasoning',
+          contextWindow: 128_000,
+          reasoning: true,
+          price: null,
+          enabled: true,
+          source: 'custom',
+        },
+      ],
+    })
+
+    const spec = buildSessionProviderLaunch({
+      harnessId: 'pi',
+      provider,
+      binding: { providerId: 'relay', mainModel: 'DeepSeek-V4-Pro' },
+      protocol: 'chat',
+      model: 'DeepSeek-V4-Pro',
+      baseUrl: 'https://relay.example.com/v1',
+      apiKey: 'sk-relay',
+    })
+    expect(spec.effortLevels).toEqual(['low', 'high', 'max'])
+    const proModel = spec.piProvider?.models.find((m) => m.id === 'DeepSeek-V4-Pro')
+    expect(proModel?.reasoning).toBe(true)
+    expect(proModel?.thinkingLevelMap).toEqual({
+      off: null,
+      minimal: null,
+      medium: null,
+      max: 'max',
+    })
+    const defaultReasoning = spec.piProvider?.models.find(
+      (m) => m.id === 'deepseek-default-reasoning',
+    )
+    expect(defaultReasoning?.reasoning).toBe(true)
+    expect(defaultReasoning?.thinkingLevelMap).toBeUndefined()
+
+    const root = await makeTempDir()
+    const backups = makeBackups(root)
+    const { file } = await writeTerminalProviderConfig({
+      agentId: 'pi',
+      harnessId: 'pi',
+      env: {},
+      platform: 'darwin',
+      home: root,
+      provider,
+      binding: { providerId: 'relay', mainModel: 'DeepSeek-V4-Pro' },
+      protocol: 'chat',
+      baseUrl: 'https://relay.example.com/v1',
+      token: 'sk-relay',
+      backups,
+    })
+    const written = JSON.parse(await readFile(file, 'utf8'))
+    const writtenPro = written.providers.kettu_relay.models.find(
+      (m: { id: string }) => m.id === 'DeepSeek-V4-Pro',
+    )
+    expect(writtenPro.thinkingLevelMap).toEqual({
+      off: null,
+      minimal: null,
+      medium: null,
+      max: 'max',
+    })
   })
 })

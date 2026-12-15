@@ -77,6 +77,11 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
     'terminal.set': stub,
     'relay.get': stub,
     'relay.use': stub,
+    'relay.add': stub,
+    'relay.remove': stub,
+    'relay.toggle': stub,
+    'relay.order': stub,
+    'relay.mode': stub,
     'relay.set': stub,
     'ssh.setup': stub,
     'report.build': stub,
@@ -103,6 +108,8 @@ async function startControl(overrides: Partial<ControlHandlers>): Promise<string
     'sync.setAutoTrustHandoff': stub,
     'sync.setRequireExecutableGate': stub,
     'sync.reset': stub,
+    'proxy.get': stub,
+    'proxy.set': stub,
     ...overrides,
   }
   const server = await serveControl(socketPath, handlers, () => {})

@@ -1,10 +1,12 @@
 // The daemon's build: the `kettu` CLI and the hosts it forks, for Node.js, into out/daemon/. Every
-// package is bundled except node-pty, which is native and loads from beside the bundle.
+// package is bundled except node-pty and node-datachannel, which are native and load from beside
+// the bundle.
 
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { fileURLToPath } from 'node:url'
 import { defineConfig, type Plugin } from 'vite'
+import { csstreeInlineData } from './tools/build/csstree-inline-data'
 import { pageRuntime } from './tools/build/page-runtime'
 import { ssh2PureJs } from './tools/build/ssh2-pure-js'
 import {
@@ -47,8 +49,13 @@ export default defineConfig({
   plugins: [
     noElectron(),
     ssh2PureJs(),
+    csstreeInlineData(),
     pluginEngine(),
-    standaloneThirdPartyNotices(root, ['node-pty'], [protocolBridgeNotice(root)]),
+    standaloneThirdPartyNotices(
+      root,
+      ['node-pty', 'node-datachannel'],
+      [protocolBridgeNotice(root)],
+    ),
     pageRuntime(source('src/shared/artifact-runtime/runtime.ts')),
   ],
   build: {
@@ -69,7 +76,7 @@ export default defineConfig({
         'session-router': source('src/agent-host/session-router/router.ts'),
         'cline-host': source('src/agent-host/cline/cline-host.ts'),
       },
-      external: [/^node:/, 'node-pty'],
+      external: [/^node:/, 'node-pty', /^node-datachannel(\/|$)/],
       output: {
         format: 'cjs',
         entryFileNames: '[name].cjs',

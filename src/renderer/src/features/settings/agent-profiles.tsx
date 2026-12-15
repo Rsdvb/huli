@@ -4,7 +4,8 @@
 
 import { useState, type FormEvent } from 'react'
 import { Add01Icon, Delete02Icon, Edit02Icon, RefreshIcon } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { AgentStatus } from '@shared/agent-host'
 import {
   PROVIDER_PRESET_IDS,

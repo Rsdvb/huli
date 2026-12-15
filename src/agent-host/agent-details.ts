@@ -493,21 +493,40 @@ export function configLocations(
       ]
     }
     case 'hermes': {
-      // hermes_constants.py: HERMES_HOME, else `%LOCALAPPDATA%\hermes` on Windows, `~/.hermes`.
-      const moved = variable('HERMES_HOME')
+      const hermesHome = variable('HERMES_HOME')
+      const hermesConfigDir = variable('HERMES_CONFIG_DIR')
+      const moved = chosen ?? hermesHome ?? hermesConfigDir
+      const envName =
+        chosen !== null
+          ? null
+          : hermesHome
+            ? 'HERMES_HOME'
+            : hermesConfigDir
+              ? 'HERMES_CONFIG_DIR'
+              : null
+      const defaultFolder = p.join(home, '.hermes')
       const localAppData = platform === 'win32' ? variable('LOCALAPPDATA') : null
-      const folder =
-        moved ??
-        (platform === 'win32'
+      const winFallback =
+        platform === 'win32'
           ? p.join(localAppData ?? p.join(home, 'AppData', 'Local'), 'hermes')
-          : p.join(home, '.hermes'))
+          : null
+      const folders = moved
+        ? [moved]
+        : winFallback && winFallback !== defaultFolder
+          ? [defaultFolder, winFallback]
+          : [defaultFolder]
+      const configFile = variable('HERMES_CONFIG')
       return [
+        chosen !== null && folders[0] === chosen
+          ? { id: 'folder', candidates: folders, env: null, chosen: true }
+          : { id: 'folder', candidates: folders, env: envName },
         {
-          id: 'folder',
-          candidates: [folder],
-          env: moved ? 'HERMES_HOME' : localAppData ? 'LOCALAPPDATA' : null,
+          id: 'settings',
+          candidates: configFile
+            ? [configFile]
+            : folders.flatMap((dir) => [p.join(dir, 'config.yaml'), p.join(dir, 'config.yml')]),
+          env: configFile ? 'HERMES_CONFIG' : null,
         },
-        { id: 'settings', candidates: [p.join(folder, 'config.yaml')], env: null },
       ]
     }
     case 'muse': {

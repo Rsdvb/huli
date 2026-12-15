@@ -19,6 +19,7 @@ import { cn } from '@renderer/lib/utils'
 import { useFindRevealGroupNonce } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useEntryAnimation } from '../use-thread'
+import { NoticeEntry } from './basic'
 import { runLabels, runSummary, type RunStep, type SummaryPart } from './helpers'
 import { RowThumbs } from './row-thumbs'
 import {
@@ -301,7 +302,7 @@ export const RunGroup = memo(function RunGroup({
         const startedAt = item.facts?.startedAt
         if (duration !== undefined) total += duration
         else if (!summary.running || startedAt === undefined) known = false
-      } else if (item.kind !== 'memory') {
+      } else if (item.kind !== 'memory' && item.kind !== 'notice') {
         known = false
       }
     }
@@ -332,6 +333,14 @@ export const RunGroup = memo(function RunGroup({
   // element lets React pass over the steps that did not change instead of rendering all of them.
   const [stubs] = useState(() => new Map<string, { facts: StepFacts; stub: ReactElement }>())
   const card = (item: RunItemSnapshot, index: number, folded: boolean) => {
+    if (item.kind === 'notice') {
+      if (folded) return null
+      return (
+        <div key={item.id} data-entry-id={item.id} className="ks-fold-note" data-kind="other">
+          <NoticeEntry sessionId={sessionId} entryId={item.id} projectPath={projectPath} />
+        </div>
+      )
+    }
     const { facts } = item
     if (!facts) return null
     const { glyph, ...rest } = facts

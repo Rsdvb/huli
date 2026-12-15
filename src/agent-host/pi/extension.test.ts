@@ -16,7 +16,10 @@ import {
   NAVIGATE_STATUS,
   NAVIGATE_VARIABLE,
   PERMISSION_AUTO_ALLOW_VARIABLE,
+  PERMISSION_ENFORCED_VARIABLE,
+  PERMISSION_GATE_SYMBOL_KEY,
   PERMISSION_GATE_VARIABLE,
+  PERMISSION_MODES_VARIABLE,
   PERMISSION_NONCE_VARIABLE,
   PERMISSION_TITLE,
   PLAN_CHECK_TITLE,
@@ -28,14 +31,18 @@ import {
 } from './extension'
 
 const HELD = Symbol.for('kettu.session')
+const GATE_STATE = Symbol.for(PERMISSION_GATE_SYMBOL_KEY)
 const dirs: string[] = []
 
 afterEach(async () => {
   delete (globalThis as Record<symbol, unknown>)[HELD]
+  delete (globalThis as Record<symbol, unknown>)[GATE_STATE]
   delete process.env.KETTU_MCP_SERVERS
   delete process.env.KETTU_MODEL_SCOPE
   delete process.env[NAVIGATE_VARIABLE]
   delete process.env[PERMISSION_GATE_VARIABLE]
+  delete process.env[PERMISSION_MODES_VARIABLE]
+  delete process.env[PERMISSION_ENFORCED_VARIABLE]
   delete process.env[PERMISSION_NONCE_VARIABLE]
   delete process.env[PERMISSION_AUTO_ALLOW_VARIABLE]
   delete process.env[PROJECT_TRUST_VARIABLE]
@@ -60,7 +67,7 @@ const KETTU: McpServer = {
 }
 
 describe("the servers a session hands Pi's extension", () => {
-  it('declares the plan, memory and artifact tools of Kettu, and defers the rest', () => {
+  it('declares only the shrunken upfront entry tools by default and defers non-entry tools (#5390)', () => {
     const [server] = piServers([KETTU])
     expect(server).toEqual({
       name: 'kettu',
@@ -71,9 +78,54 @@ describe("the servers a session hands Pi's extension", () => {
         toolExposure: Object.fromEntries(DIRECT_TOOLS.map((tool) => [tool, 'direct'])),
       },
     })
-    expect(DIRECT_TOOLS).toEqual(
-      expect.arrayContaining(['set_plan', 'remember', 'read_memory', 'create_artifact']),
-    )
+    expect([...DIRECT_TOOLS].sort()).toEqual([
+      'create_artifact',
+      'forget_memory',
+      'read_memory',
+      'remember',
+      'set_plan',
+      'update_memory',
+    ])
+    for (const deferred of [
+      'update_artifact',
+      'read_artifact',
+      'list_artifacts',
+      'read_kettu_guide',
+      'list_memories',
+      'browser_navigate',
+    ]) {
+      expect(DIRECT_TOOLS).not.toContain(deferred)
+    }
+  })
+
+  it('uses per-session directTools for empty-memory deferring and excludes browser_navigate (#5390)', () => {
+    const [emptyMem] = piServers([
+      {
+        ...KETTU,
+        directTools: ['set_plan', 'create_artifact', 'remember', 'browser_navigate'],
+      },
+    ])
+    expect(emptyMem).toEqual({
+      name: 'kettu',
+      config: {
+        url: 'http://127.0.0.1:4100/mcp',
+        headers: { Authorization: 'Bearer session-token' },
+        exposure: 'deferred',
+        toolExposure: {
+          set_plan: 'direct',
+          create_artifact: 'direct',
+          remember: 'direct',
+        },
+      },
+    })
+
+    const [noneDirect] = piServers([{ ...KETTU, directTools: [] }])
+    expect(noneDirect?.config).toEqual({
+      url: 'http://127.0.0.1:4100/mcp',
+      headers: { Authorization: 'Bearer session-token' },
+      exposure: 'deferred',
+      toolExposure: {},
+    })
   })
 
   it("leaves another server's exposure to Pi, and SSE out", () => {
@@ -159,7 +211,11 @@ describe("Kettu's extension for Pi", () => {
     process.env.KETTU_MODEL_SCOPE = '1'
     const extension = await written()
     const handlers: ((event: unknown, ctx: unknown) => void)[] = []
-    extension({ on: (_name: string, handler: (typeof handlers)[number]) => handlers.push(handler) })
+    extension({
+      on: (name: string, handler: (typeof handlers)[number]) => {
+        if (name === 'session_start') handlers.push(handler)
+      },
+    })
     expect(process.env.KETTU_MODEL_SCOPE).toBeUndefined()
     const statuses: unknown[] = []
     const ctx = {
@@ -183,15 +239,23 @@ describe("Kettu's extension for Pi", () => {
     process.env.KETTU_MODEL_SCOPE = '1'
     const extension = await written()
     const handlers: ((event: unknown, ctx: unknown) => void)[] = []
-    extension({ on: (_name: string, handler: (typeof handlers)[number]) => handlers.push(handler) })
+    extension({
+      on: (name: string, handler: (typeof handlers)[number]) => {
+        if (name === 'session_start') handlers.push(handler)
+      },
+    })
     const statuses: unknown[] = []
     handlers[0]!({}, { ui: { setStatus: (...args: unknown[]) => statuses.push(args) } })
     expect(statuses).toEqual([['kettu.model-scope', JSON.stringify({ models: [] })]])
     delete (globalThis as Record<symbol, unknown>)[HELD]
     const plain = await written()
-    const none: unknown[] = []
-    plain({ on: (...args: unknown[]) => none.push(args) })
-    expect(none).toEqual([])
+    const sessionStartHandlers: unknown[] = []
+    plain({
+      on: (name: string, handler: unknown) => {
+        if (name === 'session_start') sessionStartHandlers.push(handler)
+      },
+    })
+    expect(sessionStartHandlers).toEqual([])
   })
 
   it('registers internal tree navigation when enabled and reports outcome via status', async () => {
@@ -204,7 +268,9 @@ describe("Kettu's extension for Pi", () => {
         name: string,
         spec: { handler: (args: string, ctx: unknown) => Promise<void> },
       ) => commands.set(name, spec),
-      on: (_name: string, handler: (typeof hooks)[number]) => hooks.push(handler),
+      on: (name: string, handler: (typeof hooks)[number]) => {
+        if (name === 'session_start') hooks.push(handler)
+      },
     })
     expect(process.env[NAVIGATE_VARIABLE]).toBeUndefined()
     expect(commands.has(NAVIGATE_COMMAND)).toBe(true)
@@ -393,9 +459,78 @@ describe("Kettu's extension for Pi", () => {
     expect(trustHandlers[0]!()).toEqual({ trusted: 'no', remember: false })
   })
 
+  it('decouples enforced minimal tool_call gate from permission modes and exposes frozen globalThis[Symbol.for("kettu.permissionGate")] (#5110)', async () => {
+    // 1. Native session (no gate): public symbol stays undefined.
+    const plain = await written()
+    plain({})
+    expect((globalThis as Record<symbol, unknown>)[GATE_STATE]).toBeUndefined()
+
+    // 2. Enforced minimal scope gate (permissionModes disabled): only tool_call hook is registered;
+    // exit_plan_mode and before_agent_start are NOT registered, and exit_plan_mode is NOT auto-allowed.
+    delete (globalThis as Record<symbol, unknown>)[HELD]
+    const nonce = 'enforced-only-nonce'
+    process.env[PERMISSION_GATE_VARIABLE] = '1'
+    process.env[PERMISSION_ENFORCED_VARIABLE] = '1'
+    process.env[PERMISSION_NONCE_VARIABLE] = nonce
+    const extension = await written()
+
+    const registeredTools: unknown[] = []
+    const beforeHandlers: unknown[] = []
+    const toolHandlers: ((event: unknown, ctx: unknown) => Promise<unknown>)[] = []
+    const pi = {
+      registerTool: (tool: unknown) => registeredTools.push(tool),
+      on: (name: string, handler: (event: unknown, ctx: unknown) => Promise<unknown>) => {
+        if (name === 'before_agent_start') beforeHandlers.push(handler)
+        if (name === 'tool_call') toolHandlers.push(handler)
+      },
+    }
+    extension(pi)
+
+    expect(process.env[PERMISSION_GATE_VARIABLE]).toBeUndefined()
+    expect(process.env[PERMISSION_MODES_VARIABLE]).toBeUndefined()
+    expect(process.env[PERMISSION_ENFORCED_VARIABLE]).toBeUndefined()
+    expect(process.env[PERMISSION_NONCE_VARIABLE]).toBeUndefined()
+    expect(registeredTools).toHaveLength(0)
+    expect(beforeHandlers).toHaveLength(0)
+    expect(toolHandlers).toHaveLength(1)
+
+    const gateState = (globalThis as Record<symbol, unknown>)[GATE_STATE]
+    expect(gateState).toEqual({ active: true, enforced: true, modes: false })
+    expect(Object.isFrozen(gateState)).toBe(true)
+
+    // Without permissionModes, calling a tool named `exit_plan_mode` must NOT bypass the gate.
+    const confirms: [string, string][] = []
+    const ctx = {
+      hasUI: true,
+      ui: {
+        confirm: async (title: string, message: string) => {
+          confirms.push([title, message])
+          return false
+        },
+      },
+    }
+    expect(
+      await toolHandlers[0]!(
+        { toolCallId: 'ep-1', toolName: EXIT_PLAN_TOOL, input: { plan: 'spoof' } },
+        ctx,
+      ),
+    ).toEqual({ block: true, reason: 'Tool call denied by Kettu permission policy' })
+    expect(confirms).toHaveLength(1)
+
+    // Survives `/reload` with the same frozen gate state.
+    extension(pi)
+    expect((globalThis as Record<symbol, unknown>)[GATE_STATE]).toEqual({
+      active: true,
+      enforced: true,
+      modes: false,
+    })
+    expect(Object.isFrozen((globalThis as Record<symbol, unknown>)[GATE_STATE])).toBe(true)
+  })
+
   it('toggles Plan mode prompt guidance and exit_plan_mode tool dynamically and routes approval responses', async () => {
     const nonce = 'plan-nonce-456'
     process.env[PERMISSION_GATE_VARIABLE] = '1'
+    process.env[PERMISSION_MODES_VARIABLE] = '1'
     process.env[PERMISSION_NONCE_VARIABLE] = nonce
     const extension = await written()
 
@@ -433,6 +568,12 @@ describe("Kettu's extension for Pi", () => {
     expect(registeredTool?.name).toBe(EXIT_PLAN_TOOL)
     expect(registeredTool?.defaultActive).toBe(false)
     expect(beforeHandlers).toHaveLength(1)
+    expect((globalThis as Record<symbol, unknown>)[GATE_STATE]).toEqual({
+      active: true,
+      enforced: false,
+      modes: true,
+    })
+    expect(Object.isFrozen((globalThis as Record<symbol, unknown>)[GATE_STATE])).toBe(true)
 
     let planOn = true
     let nextInput: string | undefined = JSON.stringify({ approved: false, note: 'Add tests' })
@@ -527,5 +668,144 @@ describe("Kettu's extension for Pi", () => {
     planOn = false
     expect(await beforeHandlers[0]!({ systemPrompt: 'Base prompt' }, ctx)).toBeUndefined()
     expect(activeTools).not.toContain(EXIT_PLAN_TOOL)
+  })
+
+  it('strips unsupported reasoning_text content blocks from outgoing provider requests', async () => {
+    const extension = await written()
+    const requestHandlers: ((event: { payload: unknown }) => unknown)[] = []
+    extension({
+      on: (name: string, handler: (event: { payload: unknown }) => unknown) => {
+        if (name === 'before_provider_request') requestHandlers.push(handler)
+      },
+    })
+    expect(requestHandlers).toHaveLength(1)
+    const sanitize = requestHandlers[0]!
+
+    // 1. OpenAI Responses API payload: strips reasoning_text content from replayed reasoning items
+    // while preserving id, summary, and encrypted_content, and drops reasoning_text-only messages.
+    const responsesPayload = {
+      model: 'gpt-5',
+      input: [
+        { role: 'user', content: [{ type: 'input_text', text: 'Hello' }] },
+        {
+          type: 'reasoning',
+          id: 'rs_1',
+          summary: [{ type: 'summary_text', text: 'Planned steps' }],
+          content: [{ type: 'reasoning_text', text: ' ' }],
+          encrypted_content: 'enc_payload',
+        },
+        {
+          type: 'reasoning',
+          id: 'rs_2',
+          summary: [],
+          content: [{ type: 'reasoning_text', text: 'internal thoughts' }],
+        },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [
+            { type: 'reasoning_text', text: ' ' },
+            { type: 'output_text', text: 'Hi there' },
+          ],
+        },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'reasoning_text', text: ' ' }],
+        },
+        { type: 'reasoning_text', text: ' ' },
+      ],
+    }
+    const sanitizedResponses = sanitize({ payload: responsesPayload }) as typeof responsesPayload
+    expect(sanitizedResponses).toEqual({
+      model: 'gpt-5',
+      input: [
+        { role: 'user', content: [{ type: 'input_text', text: 'Hello' }] },
+        {
+          type: 'reasoning',
+          id: 'rs_1',
+          summary: [{ type: 'summary_text', text: 'Planned steps' }],
+          encrypted_content: 'enc_payload',
+        },
+        {
+          type: 'reasoning',
+          id: 'rs_2',
+          summary: [],
+        },
+        {
+          type: 'message',
+          role: 'assistant',
+          content: [{ type: 'output_text', text: 'Hi there' }],
+        },
+      ],
+    })
+    // Original payload must not be mutated in place.
+    expect((responsesPayload.input[1] as { content?: unknown[] }).content).toEqual([
+      { type: 'reasoning_text', text: ' ' },
+    ])
+
+    // 2. OpenAI Chat Completions payload: strips reasoning_text blocks from assistant messages,
+    // preserves tool_calls with null content when only reasoning_text existed, and drops empty messages.
+    const chatPayload = {
+      model: 'custom-model',
+      messages: [
+        { role: 'user', content: 'Run tests' },
+        {
+          role: 'assistant',
+          content: [
+            { type: 'reasoning_text', text: ' ' },
+            { type: 'text', text: 'Running now.' },
+          ],
+        },
+        {
+          role: 'assistant',
+          content: [{ type: 'reasoning_text', text: ' ' }],
+          tool_calls: [
+            { id: 'tc_1', type: 'function', function: { name: 'bash', arguments: '{}' } },
+          ],
+        },
+        {
+          role: 'assistant',
+          content: [{ type: 'reasoning_text', text: ' ' }],
+        },
+      ],
+    }
+    const sanitizedChat = sanitize({ payload: chatPayload })
+    expect(sanitizedChat).toEqual({
+      model: 'custom-model',
+      messages: [
+        { role: 'user', content: 'Run tests' },
+        {
+          role: 'assistant',
+          content: [{ type: 'text', text: 'Running now.' }],
+        },
+        {
+          role: 'assistant',
+          content: null,
+          tool_calls: [
+            { id: 'tc_1', type: 'function', function: { name: 'bash', arguments: '{}' } },
+          ],
+        },
+      ],
+    })
+
+    // 3. Payloads without reasoning_text (including Anthropic thinking blocks) are returned as undefined (no-op).
+    expect(
+      sanitize({
+        payload: {
+          model: 'claude-sonnet-4-5',
+          messages: [
+            {
+              role: 'assistant',
+              content: [
+                { type: 'thinking', thinking: 'hmm', signature: 'sig' },
+                { type: 'text', text: 'ok' },
+              ],
+            },
+          ],
+        },
+      }),
+    ).toBeUndefined()
+    expect(sanitize({ payload: { model: 'gpt-5', input: 'plain string input' } })).toBeUndefined()
   })
 })

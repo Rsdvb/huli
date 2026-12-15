@@ -13,6 +13,7 @@ import type {
   UserContent,
 } from '@shared/thread'
 import { addSpeedSample, latestTime, timeRequest } from '@shared/output-speed'
+import { patchFiles } from '../cline/mapper'
 import { fenced } from '../session-updates'
 import { t } from '../i18n'
 import { isClaudeRowlessCall, isClaudeRowWhenFailed } from '../plan-tool'
@@ -21,9 +22,14 @@ import { EMBEDDED_FILE } from './history'
 import {
   addEntry,
   commandDescription,
+  compactionEntryId,
+  findActiveToolEntryId,
+  findToolEntryId,
+  messageEntryId,
   toLf,
   toolEffects,
   withoutAhead,
+  toolEntryId,
   type MapperContext,
   type MapperOutput,
 } from '../session-updates'
@@ -73,6 +79,28 @@ function str(value: unknown): string | null {
 
 function absolute(cwd: string, file: string): string {
   return path.isAbsolute(file) ? file : path.resolve(cwd, file)
+}
+
+/** A file as a title names it: within the session's folder, by its path from there. */
+function shown(cwd: string, file: string): string {
+  const inside = path.relative(cwd, absolute(cwd, file))
+  return inside === '' || inside.startsWith('..') || path.isAbsolute(inside) ? file : inside
+}
+
+/** Every file an `apply_patch` payload touches, in order without duplicates. */
+function patchPaths(patch: string, cwd: string): string[] {
+  const paths: string[] = []
+  const seen = new Set<string>()
+  for (const line of toLf(patch).split('\n')) {
+    const match = /^\*\*\* (?:(?:Add|Update|Delete) File|Move to): (.+)$/.exec(line)
+    if (!match) continue
+    const file = absolute(cwd, match[1]!.trim())
+    if (!seen.has(file)) {
+      seen.add(file)
+      paths.push(file)
+    }
+  }
+  return paths
 }
 
 /** The text of a message's blocks of `type`, joined. */
@@ -135,6 +163,21 @@ export function toolFacts(name: string, args: Record<string, unknown>, cwd: stri
         facts.content = [{ type: 'diff', path: absolute(cwd, file), oldText, newText }]
       }
       return facts
+    }
+    case 'apply_patch': {
+      const input = str(args.input) ?? ''
+      const files = patchFiles(input, cwd)
+      const paths = patchPaths(input, cwd)
+      const title =
+        paths.length === 1
+          ? t('dsh.tool.editFile', { path: shown(cwd, paths[0]!) })
+          : t('codex.tool.editFiles')
+      return {
+        title,
+        toolKind: 'edit',
+        locations: paths.map((entry) => ({ path: entry })),
+        content: files.map((entry) => ({ type: 'diff', ...entry })),
+      }
     }
     case 'glob': {
       const pattern = str(args.pattern) ?? ''
@@ -235,7 +278,10 @@ function fileUri(file: string): string {
 function isFileChange(meta: unknown): meta is FileChangeMeta {
   if (typeof meta !== 'object' || meta === null) return false
   const value = meta as Record<string, unknown>
-  return typeof value.path === 'string' && Array.isArray(value.diffs)
+  return (
+    Array.isArray(value.diffs) &&
+    (typeof value.path === 'string' || typeof value.stopped === 'boolean')
+  )
 }
 
 /** A result's text as the tool's output: a shell's printed text fenced, others as written. */
@@ -306,7 +352,8 @@ export class SessionMapper {
     let found: string | null = null
     for (const [callId, call] of this.calls) {
       if (call.name !== name) continue
-      const entry = ctx.thread.byId[`t:${callId}`]
+      const entryId = findToolEntryId(ctx, callId)
+      const entry = entryId ? ctx.thread.byId[entryId] : undefined
       if (entry?.kind === 'tool' && entry.status !== 'completed' && entry.status !== 'failed') {
         found = callId
       }
@@ -531,14 +578,14 @@ export class SessionMapper {
     const thought = blockText(message.content, 'reasoning')
     if (thought) {
       // Both come in one event, so each gets an id of its own up front.
-      const id = `m:${message.id}#thought`
+      const id = messageEntryId(ctx, 'thought', message.id, { preferSuffix: true })!
       if (!ctx.thread.byId[id]) {
         addEntry(ctx, out, { kind: 'thought', id, markdown: thought, streaming: false })
       }
     }
     const text = blockText(message.content, 'text')
     if (text) {
-      const id = `m:${message.id}`
+      const id = messageEntryId(ctx, 'agent', message.id)!
       if (!ctx.thread.byId[id]) {
         addEntry(ctx, out, {
           kind: 'agent',
@@ -580,7 +627,7 @@ export class SessionMapper {
     const args = parseArgs(data.arguments)
     this.calls.set(data.callId, { name: data.name, args })
     if (hidden(data.name) || SUBAGENT_TOOLS.has(data.name)) return
-    const id = `t:${data.callId}`
+    const id = toolEntryId(ctx, data.callId)
     if (ctx.thread.byId[id]) return
     const entry: ToolEntry = {
       kind: 'tool',
@@ -599,25 +646,30 @@ export class SessionMapper {
     if (!callId) return
     const call = this.calls.get(callId)
     if (!call) return
-    const id = `t:${callId}`
+    const existingId = findActiveToolEntryId(ctx, callId)
+    const existing = existingId ? ctx.thread.byId[existingId] : undefined
     const text = data.message.content
       .flatMap((block) => (block.type === 'text' ? [block.text] : []))
       .join('\n')
     const failed = data.message.isError === true
     if (hidden(call.name)) {
       // A memory write that failed wrote nothing, so its call shows as a failed row.
-      if (failed && isClaudeRowWhenFailed(call.name) && !ctx.thread.byId[id]) {
-        this.failedCall(ctx, out, callId, call, data, text)
+      if (failed && isClaudeRowWhenFailed(call.name) && !existing) {
+        const id = toolEntryId(ctx, callId)
+        this.failedCall(ctx, out, callId, id, call, data, text)
       }
       return
     }
     if (SUBAGENT_TOOLS.has(call.name)) {
       // No subagent started, so the call shows as a row with its reason.
-      if (failed && !ctx.thread.byId[id]) this.failedCall(ctx, out, callId, call, data, text)
+      if (failed && !existing) {
+        const id = toolEntryId(ctx, callId)
+        this.failedCall(ctx, out, callId, id, call, data, text)
+      }
       return
     }
-    const existing = ctx.thread.byId[id]
-    if (existing?.kind !== 'tool') return
+    if (!existingId || existing?.kind !== 'tool') return
+    const id = existingId
     if (SHELL_TOOLS.has(call.name)) this.moved(out, text)
     const content: ToolContent[] = []
     const change = isFileChange(data.meta) ? data.meta : null
@@ -630,14 +682,19 @@ export class SessionMapper {
       for (const diff of diffs) {
         content.push({
           type: 'diff',
-          // dsh before format 4 wrote an edit's path as the model gave it.
           path: absolute(this.cwd, diff.path),
           oldText: diff.oldText,
           newText: diff.newText,
         })
       }
+      if (change?.stopped === true) content.push(...resultContent(call.name, text))
     } else if (call.name === 'write' || call.name === 'edit') {
       content.push(...existing.content)
+    } else if (call.name === 'apply_patch') {
+      if (existing.content.length > 0) content.push(...existing.content)
+      if (existing.content.length === 0 || change?.stopped === true) {
+        content.push(...resultContent(call.name, text))
+      }
     } else {
       content.push(...resultContent(call.name, text))
     }
@@ -654,13 +711,14 @@ export class SessionMapper {
     ctx: MapperContext,
     out: MapperOutput,
     callId: string,
+    id: string,
     call: Call,
     data: EventData['tool/result'],
     text: string,
   ): void {
     const entry: ToolEntry = {
       kind: 'tool',
-      id: `t:${callId}`,
+      id,
       status: 'failed',
       permission: null,
       permissionResult: null,
@@ -687,7 +745,7 @@ export class SessionMapper {
     data: { compactionId: string },
     status: 'in_progress' | 'completed' | 'failed',
   ): void {
-    const id = `c:${data.compactionId}`
+    const id = compactionEntryId(ctx, data.compactionId)
     const existing = ctx.thread.byId[id]
     if (existing?.kind === 'compaction') {
       if (existing.status !== status)

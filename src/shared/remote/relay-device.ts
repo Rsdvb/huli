@@ -19,8 +19,11 @@ import {
   type RelayRefusal,
 } from './relay'
 
-/** How long a relay has to join before the next one is asked too. */
+/** How long a relay has to join before the next one is asked too (auto mode). */
 export const RELAY_STAGGER_MS = 2000
+
+/** How long a priority tier waits on blackhole silence before advancing to the next tier. */
+export const PRIORITY_TIER_STAGGER_MS = 1800
 
 /** How long after a relay's name its address is dialed too, when the name spells one. */
 export const RELAY_ALIAS_MS = 500
@@ -57,6 +60,12 @@ export interface RelayEndpoint {
   pin?: string
   /** Overrides `options.token` for this endpoint (e.g. `null` for an own relay). */
   token?: string | null
+  /** Explicit self-hosted relay flag: guarantees `token: null` is always sent. */
+  own?: boolean
+  /** Priority tier index (0 = highest) used when `mode === 'priority'`. */
+  tier?: number
+  /** True when this endpoint is currently cooling down after recent failures. */
+  coolingDown?: boolean
 }
 
 /** How one relay's try ended, for the day's report. */
@@ -78,6 +87,15 @@ export interface RelayDialOptions {
   /** The relay that joined says its region drains; the session should move. */
   drained?(relay: string): void
   /**
+   * Dialing strategy: `'priority'` dials tier by tier, cooling-down endpoints last; `'auto'`
+   * (default) staggers across all relays. Huli: both go through Kite's engine (names and their
+   * addresses, hedged sockets); priority orders the relays by tier and starts the next tier after
+   * `tierStaggerMs` instead of `staggerMs`.
+   */
+  mode?: 'priority' | 'auto'
+  /** Optional predicate identifying endpoints currently cooling down (deferred in `'priority'` mode). */
+  isCoolingDown?(url: string): boolean
+  /**
    * Huli: the certificate pin of the address a relay's sslip.io name spells, as a verified signed
    * list gives it; without one that address is checked by the system's trust store as any name.
    * Null turns the address off, as for tests that count sockets.
@@ -88,6 +106,8 @@ export interface RelayDialOptions {
   /** How long the whole try has. */
   timeoutMs: number
   staggerMs?: number
+  /** Blackhole stagger delay between priority tiers (defaults to `staggerMs` or 1800ms). */
+  tierStaggerMs?: number
   /** How long after a name its address is dialed; RELAY_ALIAS_MS by default. */
   aliasMs?: number
   /** How long a socket waits to join before a fresh one is opened beside it; 0 never. */
@@ -107,13 +127,38 @@ interface Entry {
 /** Joins the host through the first relay that can, or says why none did. */
 export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
   const { id, token, openSocket, timeoutMs, signal } = options
-  const relays = options.relays.map((relay) => (typeof relay === 'string' ? { url: relay } : relay))
-  const stagger = options.staggerMs ?? RELAY_STAGGER_MS
+  const listed: RelayEndpoint[] = options.relays.map((relay) =>
+    typeof relay === 'string' ? { url: relay } : relay,
+  )
+  const priority = options.mode === 'priority'
+  const cooling = (endpoint: RelayEndpoint): boolean =>
+    endpoint.coolingDown === true || options.isCoolingDown?.(endpoint.url) === true
+  // Priority: healthy tiers first, then cooling-down ones, each by tier, keeping the given order.
+  const relays = priority
+    ? listed
+        .map((endpoint, index) => ({ endpoint, index }))
+        .sort(
+          (a, b) =>
+            Number(cooling(a.endpoint)) - Number(cooling(b.endpoint)) ||
+            (a.endpoint.tier ?? a.index) - (b.endpoint.tier ?? b.index) ||
+            a.index - b.index,
+        )
+        .map(({ endpoint }) => endpoint)
+    : listed
+  const stagger = priority
+    ? (options.tierStaggerMs ?? options.staggerMs ?? PRIORITY_TIER_STAGGER_MS)
+    : (options.staggerMs ?? RELAY_STAGGER_MS)
   const aliasMs = options.aliasMs ?? RELAY_ALIAS_MS
   const hedgeMs = options.hedgeMs ?? RELAY_HEDGE_MS
   const addressOf = (endpoint: RelayEndpoint): RelayEndpoint | null => {
     // An own relay takes no token and an IP region is one already.
-    if (options.addressPin === null || endpoint.token === null || endpoint.pin) return null
+    if (
+      options.addressPin === null ||
+      endpoint.token === null ||
+      endpoint.own === true ||
+      endpoint.pin
+    )
+      return null
     const url = relayIpAlias(endpoint.url)
     if (!url) return null
     const pin = options.addressPin?.(endpoint.url)
@@ -216,7 +261,9 @@ export function dialRelay(options: RelayDialOptions): Promise<RelayDialResult> {
       }
       const onOpen = (): void => {
         opened = true
-        const endpointToken = endpoint.token !== undefined ? endpoint.token : token
+        // Self-hosted endpoints never receive the cloud relay's token.
+        const endpointToken =
+          endpoint.own === true ? null : endpoint.token !== undefined ? endpoint.token : token
         socket.send(JSON.stringify(connectMessage(endpointToken, options.role)))
       }
       const onClose = (event: CloseEvent): void => {

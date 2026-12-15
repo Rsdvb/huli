@@ -7,7 +7,8 @@ import {
   ViewIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { agentTheme, type AgentColors } from '@shared/theme-palette'
 import { BUILTIN_THEME_ID, THEME_MODES, type Theme, type ThemeMode } from '@shared/themes'
 import type { ThemeChangeEntry as Entry, ThemeState } from '@shared/thread'
@@ -64,7 +65,7 @@ function Swatch({
   colors: AgentColors | null
 }) {
   const { t } = useTranslation('session')
-  const palette = theme?.[mode].colors ?? {}
+  const palette = theme?.[mode]?.colors ?? {}
   const own = colors?.[mode]
   const style = own
     ? {

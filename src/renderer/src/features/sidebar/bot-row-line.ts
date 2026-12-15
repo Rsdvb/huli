@@ -14,8 +14,14 @@ import {
 } from '@shared/bots'
 import type { Platform } from '@shared/platform'
 import { isMultiVendorAgent, type AgentId, type ConfigOption } from '@shared/thread'
-import { splitChoiceName, splitQualifier } from '@renderer/features/session/composer/model-list'
-import { collapsedFolderStatus } from './folder-status'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
+import type { ModelProvider } from '@shared/providers'
+import {
+  resolveProviderModelName,
+  splitChoiceName,
+  splitQualifier,
+} from '@renderer/features/session/composer/model-list'
+import { folderStatusCounts } from './folder-status'
 import type { RowStatus } from './row-status'
 
 /** Bot 侧边栏卡片的缩放密度档位：紧凑 S(30px)、舒适 M(38px)、详览 L(44px)。 */
@@ -313,9 +319,17 @@ export function formatBotModelShort(
   model: string | null,
   agentDisplayName: string,
   choices: NonNullable<ConfigOption['choices']> = [],
+  providers: readonly ModelProvider[] = [],
 ): string {
   const raw = model?.trim()
   if (!raw) return agentDisplayName
+  const decoded = decodeProviderModelChoice(raw)
+  if (decoded) {
+    const provider = providers.find((p) => p.id === decoded.providerId)
+    const entry = provider?.models.find((m) => m.id === decoded.modelId)
+    const resolved = resolveProviderModelName(decoded.modelId, entry?.name)
+    return splitQualifier(resolved)[0].trim() || resolved || agentDisplayName
+  }
   const matched = choices.find((c) => c.value === raw || c.modelId === raw)
   const withoutProvider = matched
     ? splitQualifier(splitChoiceName(matched)[1])[0].trim()
@@ -334,12 +348,12 @@ export function formatBotModelShort(
  */
 export function botStatus(
   bot: BotView,
-  tree: Parameters<typeof collapsedFolderStatus>[0],
+  tree: Parameters<typeof folderStatusCounts>[0],
   unreadState: Pick<BotUnreadState, 'hasUnread'>,
   away: boolean,
   live?: BotLiveSidebarState,
 ): RowStatus {
-  const work = collapsedFolderStatus(tree, { collapsed: true, away })?.row
+  const counts = folderStatusCounts(tree, { away })
   if (away) {
     return {
       waiting: 0,
@@ -352,15 +366,15 @@ export function botStatus(
     }
   }
   return {
-    waiting: Math.max(work?.waiting ?? 0, bot.needsYouCount, live?.liveWaitingCount ?? 0),
-    failed: work?.failed ?? false,
-    // 已暂停的 Bot 头像自显暂停态，主状态不再显示运行中。
+    waiting: Math.max(counts?.waiting ?? 0, bot.needsYouCount, live?.liveWaitingCount ?? 0),
+    failed: (counts?.failed ?? 0) > 0,
+    // Paused Bot avatars show their own paused state; the primary slot does not show running.
     running:
       !bot.paused &&
-      ((work?.running ?? false) || bot.status === 'running' || Boolean(live?.isLiveWorking)),
-    interrupted: work?.interrupted ?? false,
+      ((counts?.running ?? 0) > 0 || bot.status === 'running' || Boolean(live?.isLiveWorking)),
+    interrupted: (counts?.interrupted ?? 0) > 0,
     background: null,
-    starting: work?.starting ?? false,
+    starting: (counts?.starting ?? 0) > 0,
     unread: unreadState.hasUnread,
   }
 }

@@ -41,6 +41,7 @@ import {
 } from '@renderer/features/split/layout'
 import { newSessionFolder, newSessionProject } from '@renderer/features/split/new-session-project'
 import { isFolderMissing } from '@renderer/stores/projects'
+import { getReenterableRemoteDesktopSession } from '@renderer/stores/remote-desktop-sessions'
 import type { RoutineExampleId } from '@renderer/features/routines/examples'
 import type { RoutineDuplicateDraft } from '@renderer/features/routines/model'
 import type { BotAvatar, BotCreatedBy, BotExampleId, BotGrant, BotLimits } from '@shared/bots'
@@ -130,6 +131,10 @@ type PageView =
   | { kind: 'issues'; projectPath: string }
   // Hybrid dual-mode workflow editor (visual canvas <-> YAML <-> AI rewrite), opened on demand.
   | { kind: 'workflow-editor'; workflowId: string | null; hostId?: string | null }
+  // Unified Remote Desktop hub listing active/paused connections, paired desktop hosts, and local status.
+  | { kind: 'remote-desktop-hub' }
+  // Built-in desktop & web Remote Desktop viewer targeting a paired host (or connected host on web).
+  | { kind: 'remote-desktop'; hostId: string | null; hostName?: string }
 
 /** A session as a place to return to. */
 export type SessionView = Extract<PaneView, { kind: 'session' }>
@@ -152,11 +157,11 @@ export type RoutinesSectionView = Extract<PageView, { kind: 'routines' | 'routin
 
 /** The Marketplace directory's tabs. */
 export type MarketplaceTab =
-  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'installed' | 'sync' | 'published'
+  'all' | 'plugins' | 'skills' | 'mcp' | 'workflow' | 'themes' | 'installed' | 'sync' | 'published'
 
 /** Installed 空间下的二级子页签。 */
 export type MarketplaceInstalledTab =
-  'overview' | 'plugins' | 'mcp' | 'skills' | 'workflows' | 'commands' | 'builtin'
+  'overview' | 'plugins' | 'mcp' | 'skills' | 'workflows' | 'themes' | 'commands' | 'builtin'
 
 // An artifact in the viewer, which Back leaves for what the main area showed before; `history`
 // opens it with its version history.
@@ -1515,32 +1520,19 @@ export function shownLayoutSessions(state: ViewStore): string[] {
   )
 }
 
-export const EMPTY_OPEN_SESSIONS: string[] = []
-
-/** Session IDs currently shown in visible split panes beside `main`. */
-export function openSplitSessionIds(
-  state: Pick<ViewStore, 'main' | 'layout' | 'visiblePanes'>,
-): string[] {
-  if (!sessionsShown(state.main) || state.visiblePanes.length <= 1) return EMPTY_OPEN_SESSIONS
-  const primary = state.main.kind === 'session' ? state.main.sessionId : null
-  const ids: string[] = []
-  for (const pane of allPanes(state.layout)) {
-    if (
-      state.visiblePanes.includes(pane.id) &&
-      pane.view.kind === 'session' &&
-      pane.view.sessionId &&
-      pane.view.sessionId !== primary
-    ) {
-      ids.push(pane.view.sessionId)
-    }
-  }
-  return ids.length === 0 ? EMPTY_OPEN_SESSIONS : ids
-}
-
 /** The Bot whose workbench is currently shown in front, or null when viewing another page. */
 export function shownBotId(state: Pick<ViewStore, 'main' | 'settings'>): string | null {
   if (state.settings.open) return null
   return state.main.kind === 'bot' ? state.main.botId : null
+}
+
+type OpenSessionHydrator = (sessionId: string, projectPath: string) => void
+
+let openSessionHydrator: OpenSessionHydrator | null = null
+
+/** Registers on-demand summary hydration triggered whenever `openSession` targets an uncached session. */
+export function registerOpenSessionHydrator(hydrator: OpenSessionHydrator): void {
+  openSessionHydrator = hydrator
 }
 
 export function openSession(
@@ -1548,6 +1540,7 @@ export function openSession(
   projectPath: string,
   options?: { created?: boolean },
 ): void {
+  openSessionHydrator?.(sessionId, projectPath)
   const before = useViewStore.getState()
   if (
     before.sidebarDrawer ||
@@ -2183,30 +2176,6 @@ export function toggleBotsGroup(hostId: string | null): void {
   })
 }
 
-/** Generates the `collapsedProjects` persistence key for a host's nested Projects subsection. */
-export function projectsGroupKey(hostId: string | null): string {
-  return `projects:${hostId ?? THIS_COMPUTER}`
-}
-
-/** Whether a host's nested Projects subsection is currently expanded (expanded by default). */
-export function isProjectsGroupOpen(
-  collapsedProjects: Readonly<Record<string, true>>,
-  hostId: string | null,
-): boolean {
-  return !collapsedProjects[projectsGroupKey(hostId)]
-}
-
-/** Toggles a host's nested Projects subsection and persists it in `collapsedProjects`. */
-export function toggleProjectsGroup(hostId: string | null): void {
-  const key = projectsGroupKey(hostId)
-  useViewStore.setState((s) => {
-    const collapsedProjects = { ...s.collapsedProjects }
-    if (collapsedProjects[key]) delete collapsedProjects[key]
-    else collapsedProjects[key] = true
-    return { collapsedProjects }
-  })
-}
-
 /** 切换侧边栏某个 Bot 卡片下的多对话子列表展开/收起状态。 */
 export function toggleBotExpanded(botId: string): void {
   useViewStore.setState((s) => {
@@ -2499,6 +2468,68 @@ export function openWorkflowEditor(workflowId: string | null, hostId?: string | 
       hostId !== undefined
         ? { kind: 'workflow-editor', workflowId, hostId }
         : { kind: 'workflow-editor', workflowId },
+    settings: { ...s.settings, open: false },
+  }))
+}
+
+/** Opens the built-in Remote Desktop viewer targeting `hostId` (`null` on web client). */
+export function openRemoteDesktop(hostId: string | null, hostName?: string): void {
+  useViewStore.setState((s) => ({
+    main:
+      hostName !== undefined
+        ? { kind: 'remote-desktop', hostId, hostName }
+        : { kind: 'remote-desktop', hostId },
+    settings: { ...s.settings, open: false },
+  }))
+}
+
+/**
+ * Exits the built-in Remote Desktop viewer when it is currently showing `hostId`, returning to the
+ * previous view in history or falling back to the waiting session layout when history cannot leave.
+ */
+export function closeRemoteDesktop(hostId: string | null, canShow: CanShow): void {
+  const current = useViewStore.getState()
+  if (current.main.kind !== 'remote-desktop' || current.main.hostId !== hostId) return
+  goBack(canShow)
+  const after = useViewStore.getState()
+  if (after.main.kind === 'remote-desktop' && after.main.hostId === hostId) {
+    useViewStore.setState((s) => {
+      const focused = focusedPane(s.layout).view
+      if (canShow(focused)) {
+        return {
+          ...withLayout(s, s.layout, true),
+          settings: { ...s.settings, open: false },
+        }
+      }
+      const nextLayout = showViewInLayout(s.layout, newSessionView(s, s.projectPath, null, false))
+      return {
+        ...withLayout(s, nextLayout, true),
+        settings: { ...s.settings, open: false },
+      }
+    })
+  }
+}
+
+/**
+ * Opens the unified Remote Desktop hub, or smartly re-enters the last active/suspended viewer when
+ * navigating from another page/session (unless `forceList` is set or already inside a viewer).
+ */
+export function openRemoteDesktopHub(options?: { forceList?: boolean }): void {
+  const before = useViewStore.getState()
+  const forceList = options?.forceList === true
+  const inViewer = before.main.kind === 'remote-desktop' && !before.settings.open
+  const inHub = before.main.kind === 'remote-desktop-hub' && !before.settings.open
+
+  if (!forceList && !inViewer && !inHub) {
+    const active = getReenterableRemoteDesktopSession()
+    if (active) {
+      openRemoteDesktop(active.hostId, active.hostName || undefined)
+      return
+    }
+  }
+
+  useViewStore.setState((s) => ({
+    main: { kind: 'remote-desktop-hub' },
     settings: { ...s.settings, open: false },
   }))
 }
@@ -3061,20 +3092,31 @@ export function showPanelSidePane(panel: string, pane: SidePane): void {
   })
 }
 
+/** Clears the active side pane without running floating-board auto-hide reconciliation. */
+function closedPanelWithoutBoardAutoHide(
+  s: ViewStore,
+  panel: string,
+): Pick<ViewStore, 'sidePane' | 'sideLast' | 'sidePaneMaximized'> &
+  Partial<Pick<ViewStore, 'retainedSidePanel'>> {
+  const shown = s.sidePane[panel]
+  return {
+    sidePane: withPane(s.sidePane, panel, null),
+    sideLast: shown ? withPane(s.sideLast, panel, shown) : s.sideLast,
+    sidePaneMaximized: false,
+    ...clearedRetained(s, panel, false),
+  }
+}
+
 /** The state with the panel closed, remembering what it showed for its button. */
 function closedPanel(
   s: ViewStore,
   panel: string,
 ): Pick<ViewStore, 'sidePane' | 'sideLast' | 'sidePaneMaximized'> &
   Partial<Pick<ViewStore, 'retainedSidePanel' | 'floatingBoardOpen' | 'floatingBoardAutoHidden'>> {
-  const shown = s.sidePane[panel]
-  const sidePane = withPane(s.sidePane, panel, null)
+  const closed = closedPanelWithoutBoardAutoHide(s, panel)
   return {
-    sidePane,
-    sideLast: shown ? withPane(s.sideLast, panel, shown) : s.sideLast,
-    sidePaneMaximized: false,
-    ...clearedRetained(s, panel, false),
-    ...withFloatingBoardAutoHide(s, sidePane, { panels: [panel] }),
+    ...closed,
+    ...withFloatingBoardAutoHide(s, closed.sidePane, { panels: [panel] }),
   }
 }
 
@@ -3235,20 +3277,28 @@ export function toggleBoard(
   open?: boolean,
   options?: { allowFloating?: boolean },
 ): void {
-  if (options?.allowFloating !== false && isBoardFloatingNow(useViewStore.getState(), sessionId)) {
+  const phone = isPhoneViewport()
+  if (
+    options?.allowFloating !== false &&
+    isBoardFloatingNow(useViewStore.getState(), sessionId, phone)
+  ) {
+    const autoHideEnabled = isAutoHideFloatingBoardEnabled()
     useViewStore.setState((s) => {
+      const sidePanelOpen = visibleSidePane(s, sessionId, { phone }) !== undefined
       const result = applyManualFloatingBoardChange(
         { open: s.floatingBoardOpen, autoHidden: s.floatingBoardAutoHidden },
         sessionId,
         open,
+        { enabled: autoHideEnabled, sidePanelOpen },
       )
-      if (!result.changed) {
+      if (!result.changed && !result.shouldCollapseSidePanel) {
         if (isNewSessionPanel(sessionId) && s.boardDraftChoice[sessionId] !== result.nextOpen) {
           return { boardDraftChoice: { ...s.boardDraftChoice, [sessionId]: result.nextOpen } }
         }
         return s
       }
       return {
+        ...(result.shouldCollapseSidePanel ? closedPanelWithoutBoardAutoHide(s, sessionId) : {}),
         ...(result.open !== s.floatingBoardOpen ? { floatingBoardOpen: result.open } : {}),
         ...(result.autoHidden !== s.floatingBoardAutoHidden
           ? { floatingBoardAutoHidden: result.autoHidden }
@@ -4191,6 +4241,10 @@ export function viewKey(view: HistoryView): string {
       return `issues:${view.projectPath}`
     case 'workflow-editor':
       return `workflow-editor:${view.hostId ?? ''}:${view.workflowId ?? 'new'}`
+    case 'remote-desktop-hub':
+      return 'remote-desktop-hub'
+    case 'remote-desktop':
+      return `remote-desktop:${view.hostId ?? 'self'}`
     default:
       return view.kind
   }

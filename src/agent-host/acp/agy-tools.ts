@@ -16,6 +16,7 @@ import { SERVICE_NAME } from '../service-name'
 import {
   descriptionLine,
   fenced,
+  findActiveToolEntryId,
   toLf,
   type MapperContext,
   type TurnScope,
@@ -725,7 +726,7 @@ export function agyPlanUpdate(
  * shows no row and changes nothing in the project. A call whose row the thread has keeps it.
  */
 export function onAgyOwnFiles(update: acp.ToolCallUpdate, ctx: MapperContext): boolean {
-  if (ctx.thread.byId[`t:${update.toolCallId}`]) return false
+  if (findActiveToolEntryId(ctx, update.toolCallId) !== null) return false
   let calls = ownFileCalls.get(ctx.scope)
   if (calls?.has(update.toolCallId)) return true
   const paths = (update.locations ?? []).map((location) => location.path.replace(/\\/g, '/'))

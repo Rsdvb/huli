@@ -2,6 +2,7 @@
 // It never imports ACP types; only the mapper in src/agent-host/acp/ does.
 
 import { isAgentId, type AgentId } from './agents'
+import { AGENT_INBOX_LIMITS, isAgentInboxKind, type AgentInboxKind } from './agent-inbox'
 import {
   normalizeBotAvatar,
   isBotCardFields,
@@ -28,6 +29,7 @@ import type { WorkflowPermissionMode } from './permission-modes'
 import type { LastRequest } from './model-requests'
 import type { PermissionRisk } from './risk'
 import type { PromptCacheDrop, TurnCacheTotals } from './prompt-cache'
+import type { SuggestionSkippedReason } from './prompt-suggestions'
 import type { ProviderProtocol } from './providers'
 import type {
   HighRiskMatch,
@@ -41,6 +43,7 @@ import {
   isControlOutcome,
   isControlStep,
   isControlSurface,
+  type ControlAsk,
   type ControlOutcome,
   type ControlStep,
   type ControlSurface,
@@ -261,6 +264,11 @@ export interface SessionView {
    * the prior comparable baseline; null once the next turn starts or when no drop occurred.
    */
   cacheDrop?: PromptCacheDrop | null
+  /**
+   * Ephemeral: why next-message suggestion generation was skipped after the latest eligible turn
+   * (such as exceeding the fork-route context threshold); null once cleared or a suggestion arrives.
+   */
+  suggestionSkippedReason?: SuggestionSkippedReason | null
   /** Questions asked beside the session, never part of its conversation. Absent for subagents. */
   sideChat?: SideChatView
   /**
@@ -535,6 +543,8 @@ export interface BackgroundTaskView {
   stopCapability?: BackgroundTaskStopCapability
   /** 是否支持通过 sessions.taskOutput 读取任务实时输出；缺失时按历史约定推断（无 entryId 为 true）。 */
   outputReadable?: boolean
+  /** Whether this task is a passive daemon (e.g. dev/preview server or daemon cron) that outlives its turn without reporting completion back. */
+  daemon?: boolean
   /** Optional timer, cron, or timeout-watch metadata. */
   schedule?: BackgroundTaskSchedule
   /** Huli: a workflow's phases and the agents it runs, as far as its run reported them. */
@@ -644,12 +654,18 @@ export interface ComputerUseView {
   action?: 'read' | 'act' | null
   /** The agent, or the user once they took the app over: the agent's calls then wait. */
   control?: ComputerControl
+  /** Set when the agent asked the user to do a human-only step (sign-in, 2FA, approval). */
+  ask?: ControlAsk | null
+  /** Whether the active hold uses window-level AX tree or full-screen Remote Desktop vision. */
+  surface?: 'window' | 'screen'
   /** The window it last read or drove, for the Computer pane; null before its first. */
   window?: { id: number; title: string | null } | null
   /** Its latest action in that window, where the pane draws its pointer. */
   act?: ComputerAct | null
   /** Huli: the app an elevated helper drives for it as administrator, which a badge shows. */
   elevated?: string | null
+  /** When this local session is automating a paired remote computer via `host`, that target host. */
+  remoteHost?: { hostId: string; hostName: string } | null
 }
 
 /** Maximum code points kept in a pending inter-session task preview summary. */
@@ -811,6 +827,14 @@ export type FromKettuEvent =
       decisionId: string
       title?: string
     }
+  | {
+      kind: 'inbox_answer'
+      inboxId: string
+      inboxKind: AgentInboxKind
+      title?: string
+      label?: string
+      note?: string
+    }
 
 /** Whether a Kettu event renders as a full-width divider rather than an inline event line. */
 export function isKettuDividerEvent(event: FromKettuEvent): event is KettuDividerEvent {
@@ -919,6 +943,30 @@ export function parseFromKettuEvent(value: unknown): FromKettuEvent | undefined 
       kind: 'decision_undo',
       decisionId: raw.decisionId.slice(0, DECISION_LIMITS.maxIdChars),
       ...(title !== undefined ? { title } : {}),
+    }
+  }
+  if (raw.kind === 'inbox_answer') {
+    if (typeof raw.inboxId !== 'string' || raw.inboxId === '') return undefined
+    if (!isAgentInboxKind(raw.inboxKind)) return undefined
+    const title =
+      typeof raw.title === 'string' && raw.title !== ''
+        ? raw.title.slice(0, FROM_EVENT_LABEL_CHARS)
+        : undefined
+    const label =
+      typeof raw.label === 'string' && raw.label !== ''
+        ? raw.label.slice(0, FROM_EVENT_LABEL_CHARS)
+        : undefined
+    const note =
+      typeof raw.note === 'string' && raw.note !== ''
+        ? raw.note.slice(0, FROM_EVENT_LABEL_CHARS)
+        : undefined
+    return {
+      kind: 'inbox_answer',
+      inboxId: raw.inboxId.slice(0, AGENT_INBOX_LIMITS.maxIdChars),
+      inboxKind: raw.inboxKind,
+      ...(title !== undefined ? { title } : {}),
+      ...(label !== undefined ? { label } : {}),
+      ...(note !== undefined ? { note } : {}),
     }
   }
   return undefined
@@ -1592,14 +1640,17 @@ export type ThreadEntry =
       mcpServers?: string[]
       mcpState?: McpNoticeState
       mcpRecovered?: string[]
-      // Huli: the user dismissed it; the thread no longer shows it.
-      dismissed?: true
       // The agent's entry before it, to put it back after a replay: set on the notices Kettu
       // adds itself, never on an agent's, which its replay sends again.
       after?: string | null
       // Structured metadata for an agent configuration warning; optional so older clients still
       // render `title` and `description` cleanly.
       configWarning?: ConfigWarningDetail
+      /**
+       * True when the user permanently dismissed a recovered `turn_failed` notice. Huli: or an MCP
+       * server's notice, which the thread then no longer shows.
+       */
+      dismissed?: boolean
     }
   | {
       kind: 'compaction'
@@ -1637,6 +1688,7 @@ export type ThreadEntry =
   | SettingsChangeEntry // Kettu's own record of an agent's change to Kettu's settings, and its answer
   | RoutineChangeEntry // Kettu's own record of an agent's change to a Routine, and its answer
   | McpChangeEntry // Kettu's own record of an agent adding or switching an MCP server, and its answer
+  | ExtensionChangeEntry // Kettu's own record of an agent installing or toggling an extension (plugin, skill, theme)
   | BotChangeEntry // Confirmation card for an agent proposing to create, update or delete a Bot
   | BotTargetAccessEntry // Just-in-time target computer/project authorization card for a Bot
   | BotDispatchEntry // Status card for a local or cross-computer session dispatched by a Bot
@@ -1996,6 +2048,9 @@ export interface ComputerAppEntry {
   ask?: ComputerAppAsk
   /** Set when a paired device gave the answer; the host's own windows give none. */
   device?: FromDevice
+  /** Set when escalated from a local `bot_work` session into its Bot's main conversation. */
+  workSessionId?: string
+  workSessionTitle?: string
   /** The agent's entry before it, to put it back after a replay. */
   after: string | null
 }
@@ -2016,6 +2071,9 @@ export interface ComputerSetupEntry {
   outcome: ComputerSetupOutcome | null
   /** Set when a paired device said Not now; the host's own windows give none. */
   device?: FromDevice
+  /** Set when escalated from a local `bot_work` session into its Bot's main conversation. */
+  workSessionId?: string
+  workSessionTitle?: string
   /** The agent's entry before it, to put it back after a replay. */
   after: string | null
 }
@@ -2555,8 +2613,8 @@ export type McpChangeOutcome =
 
 /**
  * An agent's addition of a server to Kettu's MCP library, or its switches of library servers: a
- * card while it waits for the user (`outcome` null), then the line it leaves. Every one asks, in
- * Full access too.
+ * card while it waits for the user (`outcome` null), or directly the line it leaves when an
+ * interactive session applies a library switch without asking. Adding a server always asks.
  */
 export interface McpChangeEntry {
   kind: 'mcp_change'
@@ -2574,6 +2632,99 @@ export interface McpChangeEntry {
   /** Set when a paired device gave the answer; the host's own windows give none. */
   device?: FromDevice
   /** The agent's entry before it, to put it back after a replay. */
+  after: string | null
+}
+
+/** Extension kinds manageable by built-in Marketplace extension tools. */
+export type ExtensionKind = 'plugin' | 'skill' | 'theme'
+export type ExtensionTrust = 'official' | 'verified' | 'community' | 'private' | 'external'
+export type ExtensionRiskLevel = 'low' | 'caution' | 'high'
+
+/** Preview of a plugin, skill, or theme an agent asks to install or just installed. */
+export interface ExtensionInstallPreview {
+  kind: ExtensionKind
+  /** Installed id once installed (pluginId, skill id, or theme id); null before confirmation. */
+  installedId: string | null
+  /** Marketplace listing id (or catalog skill id); null for external GitHub/local sources. */
+  listingId: string | null
+  name: string
+  title: string
+  /** Publisher handle or display name; null when unattributed. */
+  publisher: string | null
+  trust: ExtensionTrust
+  sourceKind: 'kettu' | 'catalog' | 'github' | 'local'
+  /** Human-readable origin label (e.g. `@kettu-labs/foo`, `github.com/a/b`, `/path/to/dir`). */
+  sourceLabel: string
+  risk: ExtensionRiskLevel
+  /** Theme-only: whether to activate immediately on install. */
+  activate?: boolean
+  /** Skill-only: target agents (`'all'` or explicit agent ids). */
+  agents?: 'all' | AgentId[]
+  /** Plugin runtime tier (1 content-only, 2 sandbox script, 3 native binary). */
+  runtimeTier?: 1 | 2 | 3
+  counts?: {
+    skills?: number
+    servers?: number
+    commands?: number
+    roles?: number
+    workflows?: number
+    themes?: number
+    templates?: number
+  }
+  servers?: { name: string; type: 'stdio' | 'streamable-http' | 'sse'; runs: string }[]
+  hasScript?: boolean
+  permissions?: { permission: string; risk: 'normal' | 'caution' | 'high' }[]
+  hasHooks?: boolean
+  /** Skill allowed-tools list when declared in SKILL.md. */
+  allowedTools?: string[]
+}
+
+/** One atomic change item inside `switch_extension`. */
+export interface ExtensionSwitchItem {
+  kind: ExtensionKind
+  id: string
+  title: string
+  field: 'enabled' | 'agents' | 'theme'
+  from: string | boolean
+  to: string | boolean
+}
+
+/** Snapshot recorded after `install_extension` or `switch_extension` for one-click Undo. */
+export type ExtensionRestore =
+  | { kind: 'uninstall_plugin'; pluginId: string; installedAt: number }
+  | { kind: 'uninstall_skill'; skillId: string; skillName: string; agents: 'all' | AgentId[] }
+  | { kind: 'uninstall_theme'; themeId: string; previousThemeId: string | null }
+  | { kind: 'plugin_enabled'; pluginId: string; from: boolean; to: boolean }
+  | { kind: 'plugin_agents'; pluginId: string; from: 'all' | AgentId[]; to: 'all' | AgentId[] }
+  | { kind: 'skill_enabled'; skillId: string; from: boolean; to: boolean }
+  | { kind: 'skill_agents'; skillId: string; from: 'all' | AgentId[]; to: 'all' | AgentId[] }
+  | { kind: 'builtin_skill_enabled'; skillName: string; from: boolean; to: boolean }
+  | { kind: 'theme_active'; from: string; to: string }
+
+/** What became of an extension install or switch entry. */
+export type ExtensionChangeOutcome =
+  | { kind: 'done'; needsSetup?: string[]; undone?: true; stale?: true }
+  | { kind: 'declined' | 'expired' | 'ended' }
+  | { kind: 'failed'; message: string }
+
+/**
+ * An agent's installation or toggle of a Marketplace extension (plugin, skill, or theme): a card
+ * while waiting for user approval (`outcome` null), or a settled inline receipt with Open & Undo.
+ */
+export interface ExtensionChangeEntry {
+  kind: 'extension_change'
+  id: string
+  action: 'install' | 'switch'
+  /** For an install, the extension preview; else null. */
+  install: ExtensionInstallPreview | null
+  /** For switches, each atomic change; else empty. */
+  items: ExtensionSwitchItem[]
+  /** Undo snapshot recorded once applied; else null. */
+  restore: ExtensionRestore[] | null
+  /** When an unanswered card counts as declined, in the host's milliseconds. */
+  expiresAt: number
+  outcome: ExtensionChangeOutcome | null
+  device?: FromDevice
   after: string | null
 }
 
@@ -2618,6 +2769,12 @@ export interface BotTargetAccessEntry {
   requestedFolder?: boolean
   /** True when the card specifically proposes registering an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
+  /**
+   * Present when the requested registered project already has an exact same-path permanent `folder`
+   * grant on this host (for example, a paired remote directory later registered as a project),
+   * carrying that folder grant's level so the card can offer one-click migration to a project grant.
+   */
+  existingFolderGrantLevel?: BotGrantLevel
   /** Registered projects on the target computer loaded by Home Host for local UI picking only. */
   availableProjects: { path: string; name: string }[]
   /** Project paths already authorized on this computer prior to this request. */
@@ -2978,10 +3135,10 @@ export type MarketPublishAsk = Omit<
 >
 
 /**
- * An agent's write to Kettu's memory, at its tool call. A direct project or Bot write is done when
- * it appears and `undo` names the record that takes it back, null once undone; a global write or a
- * confirmation-gated Bot write is only proposed, `draft` holding what would be written until the
- * user answers.
+ * An agent's write to Kettu's memory, at its tool call. A direct write is done when it appears and
+ * `undo` names the record that takes it back, null once undone; a confirmation-gated write
+ * (read-only/plan/delegated/external global write or external Bot write) is proposed, with `draft`
+ * holding what would be written until the user answers.
  */
 export interface MemoryWriteEntry {
   kind: 'memory'
@@ -3001,24 +3158,34 @@ export interface MemoryWriteEntry {
 }
 
 /**
- * Whether a memory thread entry is a user-confirmation proposal (any global memory entry, or a Bot
- * memory entry with a proposal status) rather than an immediate write step.
+ * Whether a memory thread entry is a user-confirmation proposal (`proposed`, `accepted`, or
+ * `declined`) rather than an immediate write step (`written` or `undone`).
  */
 export function isMemoryProposal(entry: Pick<MemoryWriteEntry, 'layer' | 'status'>): boolean {
-  return (
-    entry.layer === 'global' ||
-    entry.status === 'proposed' ||
-    entry.status === 'accepted' ||
-    entry.status === 'declined'
-  )
+  return entry.status === 'proposed' || entry.status === 'accepted' || entry.status === 'declined'
 }
 
 /**
- * Whether a memory thread entry is an immediate write step (`written` or `undone` in project or
- * Bot memory) that renders as a step card and folds into a work run.
+ * Whether a memory thread entry is an immediate write step (`written` or `undone`) that renders as
+ * a step card and folds into a work run.
  */
 export function isMemoryStep(entry: Pick<MemoryWriteEntry, 'layer' | 'status'>): boolean {
   return !isMemoryProposal(entry)
+}
+
+/**
+ * Whether a notice entry is an agent/extension informational status note (such as a Pi extension's
+ * `info` `notify` call) that folds into adjacent turn steps instead of breaking the thread as a
+ * top-level alert. Warnings, errors, and Kettu's own anchored/causal notices stay top-level.
+ */
+export function isStepInfoNotice(entry: ThreadEntry): boolean {
+  return (
+    entry.kind === 'notice' &&
+    entry.severity === 'info' &&
+    entry.cause === undefined &&
+    entry.after === undefined &&
+    entry.configWarning === undefined
+  )
 }
 
 export type ToolKind =
@@ -3385,6 +3552,16 @@ const AGY_INLINE_WARNING = /^\n\u26a0 ([^\n]+)\n$/
  * ordinary `agent_message_chunk` (`"\n⚠ <message>\n"` without an emoji variation selector).
  */
 export function parseAgyInlineWarning(text: string): string | null {
+  // Fast prefix/suffix guard to skip regex execution on ordinary replies.
+  if (
+    text.length < 5 ||
+    text.charCodeAt(0) !== 10 ||
+    text.charCodeAt(1) !== 0x26a0 ||
+    text.charCodeAt(2) !== 32 ||
+    text.charCodeAt(text.length - 1) !== 10
+  ) {
+    return null
+  }
   const match = AGY_INLINE_WARNING.exec(text)
   const message = match?.[1]?.trim()
   return message ? message : null
@@ -3695,6 +3872,7 @@ function turnEndedOn(
     if (!entry) continue
     if (entry.kind === 'user' && !entry.steered) return notice && { notice, prompt: entry }
     if (notice) continue
+    if (entry.kind === 'notice' && entry.dismissed) continue
     if (entry.kind === 'notice' && entry.cause && causes.includes(entry.cause)) notice = entry
     // A retry runs under the same prompt, so work after the notice means it went through.
     else if (entry.kind !== 'notice' && entry.kind !== 'git') return null
@@ -3726,6 +3904,7 @@ export function trailingRetryableNotice(state: Pick<ThreadState, 'order' | 'byId
     if (!entry) continue
     if (entry.kind === 'user' && !entry.steered) return null
     if (notice) continue
+    if (entry.kind === 'notice' && entry.dismissed) continue
     if (
       entry.kind === 'notice' &&
       entry.cause &&
@@ -3762,6 +3941,7 @@ export function lastVisibleEntry(state: Pick<ThreadState, 'order' | 'byId'>): Th
     if (!entry) continue
     if (entry.kind === 'plan') continue
     if (entry.kind === 'user' && entry.approval) continue
+    if (entry.kind === 'notice' && entry.dismissed) continue
     return entry
   }
   return null
@@ -3786,13 +3966,72 @@ export function trailingSameErrorNotice(
   return existing === expected ? entry : null
 }
 
-/** 倒序查找线程中最后一条错误级别（`severity === 'error'`）的提示卡。 */
+/** 倒序查找线程中最后一条未关闭的错误级别（`severity === 'error'`）提示卡。 */
 export function latestErrorNotice(state: Pick<ThreadState, 'order' | 'byId'>): Notice | null {
   for (let i = state.order.length - 1; i >= 0; i--) {
     const entry = state.byId[state.order[i]!]
-    if (entry?.kind === 'notice' && entry.severity === 'error') return entry
+    if (entry?.kind === 'notice' && entry.severity === 'error' && !entry.dismissed) return entry
   }
   return null
+}
+
+/** Presentation state of a `turn_failed` notice entry. */
+export type TurnFailedNoticeState = 'active' | 'recovered' | 'dismissed'
+
+const TURN_ENDING_NOTICE_CAUSES: ReadonlySet<NonNullable<Notice['cause']>> = new Set([
+  'agent_stopped',
+  'out_of_credit',
+  'turn_failed',
+  'protocol_conversion_failed',
+  'update_resume_blocked',
+])
+
+/**
+ * Returns the trailing unrecovered `turn_failed` notice at the end of a thread, or `null` when
+ * subsequent user input, agent output, tool/thought/turn_end work, or another terminal notice
+ * followed it. Trailing `git` events, dismissed notices, and non-causal notices do not mark the
+ * failure recovered, matching `turnEndedOn`.
+ */
+export function trailingTurnFailedNotice(
+  state: Pick<ThreadState, 'order' | 'byId'>,
+): Notice | null {
+  for (let i = state.order.length - 1; i >= 0; i--) {
+    const entry = state.byId[state.order[i]!]
+    if (!entry) continue
+    if (entry.kind === 'notice') {
+      if (entry.dismissed) continue
+      if (entry.cause === 'turn_failed') return entry
+      if (entry.cause && TURN_ENDING_NOTICE_CAUSES.has(entry.cause)) return null
+      continue
+    }
+    if (entry.kind === 'git') continue
+    return null
+  }
+  return null
+}
+
+/**
+ * Classifies a `turn_failed` notice as still trailing/active (`'active'`), recovered or superseded
+ * by subsequent activity (`'recovered'`), or permanently dismissed (`'dismissed'`). Returns `null`
+ * when `entryId` is missing or not a `turn_failed` notice.
+ */
+export function turnFailedNoticeState(
+  state: Pick<ThreadState, 'order' | 'byId'> | null | undefined,
+  entryId: string,
+): TurnFailedNoticeState | null {
+  if (!state) return null
+  const entry = state.byId[entryId]
+  if (entry?.kind !== 'notice' || entry.cause !== 'turn_failed') return null
+  if (entry.dismissed) return 'dismissed'
+  return trailingTurnFailedNotice(state)?.id === entryId ? 'active' : 'recovered'
+}
+
+/** Whether a notice entry can be permanently dismissed via `sessions.dismissNotice`. */
+export function canDismissTurnFailedNotice(
+  state: Pick<ThreadState, 'order' | 'byId'> | null | undefined,
+  entryId: string,
+): boolean {
+  return turnFailedNoticeState(state, entryId) === 'recovered'
 }
 
 /** 分页截断导致起始用户消息在页外时，供失败卡片重试按钮使用的稳定空内容引用。 */
@@ -3854,7 +4093,7 @@ export function failedAfterTurnEnd(
 export function entryMessageId(id: string | null | undefined): string | null {
   // A transcript whose assistant records lack `message.id` gives entries no id to read.
   if (typeof id !== 'string') return null
-  return id.startsWith('m:') ? id.slice(2).replace(/#(agent|thought|user)$/, '') : null
+  return id.startsWith('m:') ? id.slice(2).replace(/#(agent|thought|user)(?:#\d+)?$/, '') : null
 }
 
 /** Puts older entries before the thread's own, skipping any it already has. */
@@ -3956,6 +4195,7 @@ export function applyPatches(
           delete merged.rawInputDigest
         }
         if (merged.kind === 'tool' && 'title' in patch.changes) delete merged.titleSize
+        preserveUnchangedTextLineage(entry, merged, patch.changes)
         writableById()[patch.id] = merged
         break
       }
@@ -4022,7 +4262,9 @@ export function applyPatchInPlace(state: ThreadState, patch: Patch): ThreadState
     case 'entry.update': {
       const entry = state.byId[patch.id]
       if (!entry) throw new UnknownEntryError(patch.id)
-      state.byId[patch.id] = { ...entry, ...patch.changes } as ThreadEntry
+      const merged = { ...entry, ...patch.changes } as ThreadEntry
+      preserveUnchangedTextLineage(entry, merged, patch.changes)
+      state.byId[patch.id] = merged
       return state
     }
     case 'session.update':
@@ -4156,16 +4398,55 @@ export function appendToolOutput(entry: ThreadEntry, text: string): ThreadEntry 
   return { ...entry, content: [...entry.content, item] }
 }
 
+const textLineages = new WeakMap<ThreadEntry, symbol>()
+
+/**
+ * Returns a token shared across consecutive `entry.appendText` updates of the same entry.
+ * Replacements (`entry.update` changing text, `entry.add`, or snapshots) produce a new token.
+ */
+export function entryTextLineage(entry: ThreadEntry): symbol {
+  let token = textLineages.get(entry)
+  if (!token) {
+    token = Symbol('entry-text-lineage')
+    textLineages.set(entry, token)
+  }
+  return token
+}
+
+function preserveUnchangedTextLineage(
+  prev: ThreadEntry,
+  next: ThreadEntry,
+  changes: EntryChanges,
+): void {
+  if (
+    (prev.kind === 'agent' || prev.kind === 'thought') &&
+    (!('markdown' in changes) || changes.markdown === prev.markdown)
+  ) {
+    textLineages.set(next, entryTextLineage(prev))
+  } else if (
+    prev.kind === 'compaction' &&
+    (!('summary' in changes) || changes.summary === prev.summary)
+  ) {
+    textLineages.set(next, entryTextLineage(prev))
+  }
+}
+
 function appendText(entry: ThreadEntry, text: string): ThreadEntry {
+  const lineage = entryTextLineage(entry)
+  let next: ThreadEntry
   switch (entry.kind) {
     case 'agent':
     case 'thought':
-      return { ...entry, markdown: entry.markdown + text }
+      next = { ...entry, markdown: entry.markdown + text }
+      break
     case 'compaction':
-      return { ...entry, summary: entry.summary + text }
+      next = { ...entry, summary: entry.summary + text }
+      break
     default:
       throw new Error(`entry.appendText does not apply to ${entry.kind} entries`)
   }
+  textLineages.set(next, lineage)
+  return next
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -4551,7 +4832,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.mcpRecovered === undefined || isListOf(value.mcpRecovered, isString)) &&
         (value.dismissed === undefined || value.dismissed === true) &&
         (value.after === undefined || value.after === null || typeof value.after === 'string') &&
-        (value.configWarning === undefined || isConfigWarningDetail(value.configWarning))
+        (value.configWarning === undefined || isConfigWarningDetail(value.configWarning)) &&
+        (value.dismissed === undefined || typeof value.dismissed === 'boolean')
       )
     case 'compaction':
       return typeof value.status === 'string' && typeof value.summary === 'string'
@@ -4652,6 +4934,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.decision === 'always' ||
           value.decision === 'deny' ||
           value.decision === 'timeout') &&
+        (value.workSessionId === undefined || typeof value.workSessionId === 'string') &&
+        (value.workSessionTitle === undefined || typeof value.workSessionTitle === 'string') &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'memory':
@@ -4707,6 +4991,8 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
           value.outcome === 'ready' ||
           value.outcome === 'declined' ||
           value.outcome === 'timeout') &&
+        (value.workSessionId === undefined || typeof value.workSessionId === 'string') &&
+        (value.workSessionTitle === undefined || typeof value.workSessionTitle === 'string') &&
         (value.after === null || typeof value.after === 'string')
       )
     case 'file_access':
@@ -4749,6 +5035,16 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.outcome === null || isMcpChangeOutcome(value.outcome)) &&
         (value.after === null || typeof value.after === 'string')
       )
+    case 'extension_change':
+      return (
+        (value.action === 'install' || value.action === 'switch') &&
+        (value.install === null || isExtensionInstallPreview(value.install)) &&
+        isListOf(value.items, isExtensionSwitchItem) &&
+        (value.restore === null || isListOf(value.restore, isExtensionRestore)) &&
+        typeof value.expiresAt === 'number' &&
+        (value.outcome === null || isExtensionChangeOutcome(value.outcome)) &&
+        (value.after === null || typeof value.after === 'string')
+      )
     case 'bot_change':
       return (
         (value.action === 'create' ||
@@ -4777,6 +5073,9 @@ export function isThreadEntry(value: unknown): value is ThreadEntry {
         (value.requestedProjectPath === null || typeof value.requestedProjectPath === 'string') &&
         (value.requestedProjectName === null || typeof value.requestedProjectName === 'string') &&
         (value.requestedFolder === undefined || typeof value.requestedFolder === 'boolean') &&
+        (value.registerProjectOnly === undefined || value.registerProjectOnly === true) &&
+        (value.existingFolderGrantLevel === undefined ||
+          isBotGrantLevel(value.existingFolderGrantLevel)) &&
         Array.isArray(value.availableProjects) &&
         value.availableProjects.every(
           (item) =>
@@ -5221,6 +5520,180 @@ function isMcpChangeOutcome(value: unknown): value is McpChangeOutcome {
     case 'done':
       return (
         (value.check === undefined || isMcpCheckSummary(value.check)) &&
+        (value.undone === undefined || value.undone === true) &&
+        (value.stale === undefined || value.stale === true)
+      )
+    case 'declined':
+    case 'expired':
+    case 'ended':
+      return true
+    case 'failed':
+      return typeof value.message === 'string'
+    default:
+      return false
+  }
+}
+
+function isExtensionKind(value: unknown): value is ExtensionKind {
+  return value === 'plugin' || value === 'skill' || value === 'theme'
+}
+
+function isExtensionAgents(value: unknown): value is 'all' | AgentId[] {
+  return value === 'all' || (Array.isArray(value) && value.every(isAgentId))
+}
+
+function isExtensionInstallPreview(value: unknown): value is ExtensionInstallPreview {
+  if (!isRecord(value)) return false
+  if (
+    !isExtensionKind(value.kind) ||
+    (value.installedId !== null && typeof value.installedId !== 'string') ||
+    (value.listingId !== null && typeof value.listingId !== 'string') ||
+    typeof value.name !== 'string' ||
+    typeof value.title !== 'string' ||
+    (value.publisher !== null && typeof value.publisher !== 'string') ||
+    !(
+      value.trust === 'official' ||
+      value.trust === 'verified' ||
+      value.trust === 'community' ||
+      value.trust === 'private' ||
+      value.trust === 'external'
+    ) ||
+    !(
+      value.sourceKind === 'kettu' ||
+      value.sourceKind === 'catalog' ||
+      value.sourceKind === 'github' ||
+      value.sourceKind === 'local'
+    ) ||
+    typeof value.sourceLabel !== 'string' ||
+    !(value.risk === 'low' || value.risk === 'caution' || value.risk === 'high')
+  ) {
+    return false
+  }
+  if (value.activate !== undefined && typeof value.activate !== 'boolean') return false
+  if (value.agents !== undefined && !isExtensionAgents(value.agents)) return false
+  if (
+    value.runtimeTier !== undefined &&
+    value.runtimeTier !== 1 &&
+    value.runtimeTier !== 2 &&
+    value.runtimeTier !== 3
+  ) {
+    return false
+  }
+  if (value.counts !== undefined) {
+    if (!isRecord(value.counts)) return false
+    for (const v of Object.values(value.counts)) {
+      if (v !== undefined && typeof v !== 'number') return false
+    }
+  }
+  if (
+    value.servers !== undefined &&
+    (!Array.isArray(value.servers) ||
+      !value.servers.every(
+        (s) =>
+          isRecord(s) &&
+          typeof s.name === 'string' &&
+          (s.type === 'stdio' || s.type === 'streamable-http' || s.type === 'sse') &&
+          typeof s.runs === 'string',
+      ))
+  ) {
+    return false
+  }
+  if (value.hasScript !== undefined && typeof value.hasScript !== 'boolean') return false
+  if (
+    value.permissions !== undefined &&
+    (!Array.isArray(value.permissions) ||
+      !value.permissions.every(
+        (p) =>
+          isRecord(p) &&
+          typeof p.permission === 'string' &&
+          (p.risk === 'normal' || p.risk === 'caution' || p.risk === 'high'),
+      ))
+  ) {
+    return false
+  }
+  if (value.hasHooks !== undefined && typeof value.hasHooks !== 'boolean') return false
+  if (
+    value.allowedTools !== undefined &&
+    (!Array.isArray(value.allowedTools) || !value.allowedTools.every((t) => typeof t === 'string'))
+  ) {
+    return false
+  }
+  return true
+}
+
+function isExtensionSwitchItem(value: unknown): value is ExtensionSwitchItem {
+  return (
+    isRecord(value) &&
+    isExtensionKind(value.kind) &&
+    typeof value.id === 'string' &&
+    typeof value.title === 'string' &&
+    (value.field === 'enabled' || value.field === 'agents' || value.field === 'theme') &&
+    (typeof value.from === 'string' || typeof value.from === 'boolean') &&
+    (typeof value.to === 'string' || typeof value.to === 'boolean')
+  )
+}
+
+function isExtensionRestore(value: unknown): value is ExtensionRestore {
+  if (!isRecord(value)) return false
+  switch (value.kind) {
+    case 'uninstall_plugin':
+      return typeof value.pluginId === 'string' && typeof value.installedAt === 'number'
+    case 'uninstall_skill':
+      return (
+        typeof value.skillId === 'string' &&
+        typeof value.skillName === 'string' &&
+        isExtensionAgents(value.agents)
+      )
+    case 'uninstall_theme':
+      return (
+        typeof value.themeId === 'string' &&
+        (value.previousThemeId === null || typeof value.previousThemeId === 'string')
+      )
+    case 'plugin_enabled':
+      return (
+        typeof value.pluginId === 'string' &&
+        typeof value.from === 'boolean' &&
+        typeof value.to === 'boolean'
+      )
+    case 'plugin_agents':
+      return (
+        typeof value.pluginId === 'string' &&
+        isExtensionAgents(value.from) &&
+        isExtensionAgents(value.to)
+      )
+    case 'skill_enabled':
+      return (
+        typeof value.skillId === 'string' &&
+        typeof value.from === 'boolean' &&
+        typeof value.to === 'boolean'
+      )
+    case 'skill_agents':
+      return (
+        typeof value.skillId === 'string' &&
+        isExtensionAgents(value.from) &&
+        isExtensionAgents(value.to)
+      )
+    case 'builtin_skill_enabled':
+      return (
+        typeof value.skillName === 'string' &&
+        typeof value.from === 'boolean' &&
+        typeof value.to === 'boolean'
+      )
+    case 'theme_active':
+      return typeof value.from === 'string' && typeof value.to === 'string'
+    default:
+      return false
+  }
+}
+
+function isExtensionChangeOutcome(value: unknown): value is ExtensionChangeOutcome {
+  if (!isRecord(value)) return false
+  switch (value.kind) {
+    case 'done':
+      return (
+        (value.needsSetup === undefined ||
+          (Array.isArray(value.needsSetup) &&
+            value.needsSetup.every((k) => typeof k === 'string'))) &&
         (value.undone === undefined || value.undone === true) &&
         (value.stale === undefined || value.stale === true)
       )

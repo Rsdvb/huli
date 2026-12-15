@@ -63,7 +63,7 @@ import {
   type WorkflowPermissionMode,
 } from '@shared/permission-modes'
 import type { Platform } from '@shared/platform'
-import type { AgentId } from '@shared/thread'
+import type { AgentId, SessionProviderView } from '@shared/thread'
 import { HostError, invalidParams, notFound } from '../errors'
 import { t } from '../i18n'
 import { pathKey } from '../paths'
@@ -137,6 +137,8 @@ export interface TaskStepStart {
   /** The worktree is new, so the session prepares it before its first message. */
   prepare: boolean
   options: Record<string, string | boolean>
+  /** Optional explicit model provider override (or null for official). */
+  provider?: SessionProviderView | null
   /** Task-level permission policy resolved at task start, applied safely to this step's harness. */
   permission?: TaskPermissionPolicy | null
   prompt: string
@@ -160,6 +162,18 @@ export interface StepSendOptions {
   onDropped?: () => void
 }
 
+/** Summary of a live pending user request blocking a workflow step session. */
+export interface PendingSessionRequest {
+  /** Pending request id (e.g. `p1`), or entry id when no request id is exposed. */
+  id: string
+  /** Tool entry id in the session thread, when available. */
+  entryId?: string
+  /** Short human-readable question or tool title for diagnostics. */
+  summary?: string
+  /** True when the request is a non-blocking async question card. */
+  nonBlocking?: boolean
+}
+
 export interface TaskSessions {
   createStep(params: TaskStepStart): Promise<SessionSummary>
   /**
@@ -181,6 +195,8 @@ export interface TaskSessions {
   withdrawPending(sessionId: string): void
   /** 检查会话在内存中是否仍有活跃的待答请求卡片（用于强对账 round.asking 防止死锁）。 */
   hasPending?(sessionId: string): boolean
+  /** Lists live pending permission/question requests for asking reconciliation and diagnostics. */
+  pendingRequests?(sessionId: string): readonly PendingSessionRequest[]
   /** Huli: into the recycle bin with `group`, the bin item of the task it worked for. */
   delete(sessionId: string, group?: string): Promise<void>
   has(sessionId: string): boolean
@@ -278,6 +294,8 @@ export interface TaskEngineDeps {
   resolveProject(projectPath: string): Promise<string>
   /** The host's agents as picks are checked against them. */
   agents(): WorkflowAgent[]
+  /** Probes an agent's options on demand when a pick names a model before its cache is populated. */
+  readAgentOptions?(agentId: AgentId): Promise<void>
   /** The option values that start an agent's session with a pick's model and effort. */
   optionsOf(pick: StepPick): Record<string, string | boolean>
   /** The pick the tray's option values stand for. */
@@ -1741,6 +1759,7 @@ export class TaskEngine implements TaskSessionHooks {
       if (
         pick.model === null &&
         pick.effort === null &&
+        (pick.fast ?? null) === null &&
         pick.agentId === task.first.agentId &&
         previous?.by &&
         previous.pickedBy.kind === kind &&
@@ -2413,7 +2432,11 @@ export class TaskEngine implements TaskSessionHooks {
             })
             return
           }
-          if (concrete.model !== round.by.model || concrete.effort !== round.by.effort) {
+          if (
+            concrete.model !== round.by.model ||
+            concrete.effort !== round.by.effort ||
+            (concrete.fast ?? null) !== (round.by.fast ?? null)
+          ) {
             round.by = concrete
           }
         }
@@ -2422,7 +2445,8 @@ export class TaskEngine implements TaskSessionHooks {
           round.pickedBy.kind === 'first' &&
           round.by!.agentId === task.first.agentId &&
           round.by!.model === inherited.model &&
-          round.by!.effort === inherited.effort
+          round.by!.effort === inherited.effort &&
+          (round.by!.fast ?? null) === (inherited.fast ?? null)
         const stepPermission = this.stepPermissionOf(task, round.stepId)
         const options = useFirstOptions ? { ...task.first.options } : this.deps.optionsOf(round.by!)
         const summary = await this.deps.sessions.createStep({
@@ -4122,9 +4146,7 @@ export class TaskEngine implements TaskSessionHooks {
               : undefined
             : outcomeOf(snapStep, input.outcome)
         const snapSplits = (snapOutcome?.to.length ?? 0) > 1
-        const askingBlocks =
-          snapRound.asking &&
-          (this.deps.sessions.hasPending === undefined || this.deps.sessions.hasPending(sessionId))
+        const askingBlocks = snapRound.asking && this.pendingForAsking(sessionId, false).blocked
 
         // 阶段 2：在全局锁之外执行所有只读 I/O 校验（文档元数据/版本、交付文件 stat、只读 git 状态）。
         const prechecked: PrecheckedReport = {}
@@ -4189,10 +4211,7 @@ export class TaskEngine implements TaskSessionHooks {
 
           // 复核轮次在锁外校验期间是否发生变化，若只读预检缓存缺失或过期则释放锁重检，严禁锁内等待只读 I/O。
           const step = stepOf(task.workflow, round.stepId)!
-          const stillAskingBlocks =
-            round.asking &&
-            (this.deps.sessions.hasPending === undefined ||
-              this.deps.sessions.hasPending(sessionId))
+          const stillAskingBlocks = round.asking && this.pendingForAsking(sessionId, false).blocked
           if (!stillAskingBlocks) {
             const latestSince = round.startedAt ?? round.queuedAt
             const latestLane = task.lanes.find((l) => l.id === round.lane)
@@ -4267,6 +4286,21 @@ export class TaskEngine implements TaskSessionHooks {
     }
   }
 
+  private pendingForAsking(
+    sessionId: string | null,
+    remote: boolean,
+  ): { blocked: boolean; items: readonly PendingSessionRequest[] } {
+    if (remote || sessionId === null) return { blocked: true, items: [] }
+    if (this.deps.sessions.pendingRequests !== undefined) {
+      const items = this.deps.sessions.pendingRequests(sessionId)
+      return { blocked: items.length > 0, items }
+    }
+    if (this.deps.sessions.hasPending !== undefined) {
+      return { blocked: this.deps.sessions.hasPending(sessionId), items: [] }
+    }
+    return { blocked: true, items: [] }
+  }
+
   /** Unified report validation and advancement shared by MCP `report_step` and structured reports. */
   private async applyReport(
     task: TaskRecord,
@@ -4296,21 +4330,15 @@ export class TaskEngine implements TaskSessionHooks {
     if (closed) return closed
     line('step_open', true)
     if (round.asking) {
-      // 与内存活待答卡片强对账：防止不可见或已失效的异步待答永久阻塞 report_step（KR-P4SZS2）。
-      const hasLivePending =
-        !mode.remote && round.sessionId !== null && this.deps.sessions.hasPending !== undefined
-          ? this.deps.sessions.hasPending(round.sessionId)
-          : true
-      if (!hasLivePending) {
+      // Reconcile against live pending requests in memory so already-settled or empty-answer
+      // questions never deadlock report_step, and include actionable details when a real one blocks.
+      const pending = this.pendingForAsking(round.sessionId, mode.remote)
+      if (!pending.blocked) {
         round.asking = false
         this.pausedByQuestion.delete(round.id)
         this.save(task)
       } else {
-        line(
-          'answered',
-          false,
-          'A question or request is still waiting for the user. End your turn and wait for their reply before calling report_step.',
-        )
+        line('answered', false, formatAskingRejection(pending.items))
         return refused()
       }
     }
@@ -4559,7 +4587,27 @@ export class TaskEngine implements TaskSessionHooks {
         round.picks.refusals = 0
       }
       const owed = round.picks.needed.filter((id) => !round.picks!.made.includes(id))
-      const agents = this.deps.agents()
+      let agents = this.deps.agents()
+      if (this.deps.readAgentOptions) {
+        const missingIds = new Set<AgentId>()
+        for (const input of picks) {
+          if (!owed.includes(input.step) || !input.model) continue
+          const matched = agents.find(
+            (agent) =>
+              agent.id === input.agent &&
+              !agent.disabled &&
+              !agent.missing &&
+              agent.models === null,
+          )
+          if (matched) missingIds.add(matched.id)
+        }
+        if (missingIds.size > 0) {
+          for (const id of missingIds) {
+            await this.deps.readAgentOptions(id).catch(() => {})
+          }
+          agents = this.deps.agents()
+        }
+      }
       const inherited = this.inheritedPick(task)
       const pool = effectiveAutoPool(task)
       const allowed = (agent: WorkflowAgent) =>
@@ -6117,6 +6165,7 @@ function samePick(a: StepPick | null, b: StepPick): boolean {
     a?.agentId === b.agentId &&
     a.model === b.model &&
     a.effort === b.effort &&
+    (a.fast ?? null) === (b.fast ?? null) &&
     (a.host ?? null) === (b.host ?? null) &&
     (a.project ?? null) === (b.project ?? null) &&
     (a.permissionMode ?? null) === (b.permissionMode ?? null)
@@ -6138,4 +6187,21 @@ function isPickStuck(round: RoundRecord): boolean {
     round.picks !== null &&
     (round.stuck?.reason === 'no_pick' || round.stuck?.reason === 'picks_refused')
   )
+}
+
+function formatPendingRequest(item: PendingSessionRequest): string {
+  const ref = item.entryId ? `${item.id} (${item.entryId})` : item.id
+  const summary = item.summary?.replace(/\s+/g, ' ').trim()
+  if (!summary) return ref
+  const clipped = summary.length > 80 ? `${summary.slice(0, 77)}...` : summary
+  return `${ref}: "${clipped}"`
+}
+
+function formatAskingRejection(items: readonly PendingSessionRequest[]): string {
+  if (items.length === 0) {
+    return 'A question or request is still waiting for the user. End your turn and wait for their reply before calling report_step.'
+  }
+  const listed = items.slice(0, 3).map(formatPendingRequest).join('; ')
+  const more = items.length > 3 ? ` (+${items.length - 3} more)` : ''
+  return `A question or request is still waiting for the user (${listed}${more}). End your turn and wait for their reply before calling report_step.`
 }

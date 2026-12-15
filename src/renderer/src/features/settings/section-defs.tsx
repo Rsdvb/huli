@@ -12,6 +12,7 @@ import {
   PackageIcon,
   PaintBoardIcon,
   PieChartIcon,
+  RefreshIcon,
   Settings02Icon,
   Share08Icon,
   StackStarIcon,
@@ -46,6 +47,7 @@ import { artifactListShown, useArtifactsStore } from '@renderer/stores/artifacts
 import { findProjectForPath, useProjectsStore } from '@renderer/stores/projects'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useUpdatesStore } from '@renderer/stores/updates'
 import { openAgentSettings, openHarnessSettings, useViewStore } from '@renderer/stores/view'
 import { useAgentHistoryRow } from '@renderer/features/agent-history/settings-row'
@@ -53,12 +55,13 @@ import { canCustomizeToolbarPin, toolbarRow } from '@renderer/features/shell/too
 import { pageRow } from '@renderer/features/sidebar/sidebar-pages'
 import {
   AboutHero,
+  AboutUpdatesSummaryRow,
   AutomaticUpdates,
   NewIssue,
-  NoUpdates,
   RefreshWebCache,
-  UpdateRow,
 } from './about-section'
+import { UpdatesHero, UpdatesOverview } from './updates-section'
+import { EffortStyleSection } from './effort-style-section'
 import { useIdleSessionRows } from './idle-sessions'
 import { useTrafficRows } from './traffic-rows'
 import { useAutoApproveRows } from './auto-approve'
@@ -168,6 +171,7 @@ import {
   SidebarAutoFollow,
   SidebarHover,
   SidebarQuickAllow,
+  SidebarPins,
   TerminalCtrlCopyPaste,
   WebNotificationsNote,
   TextSize,
@@ -180,9 +184,10 @@ import {
 import { BrowserProfiles, SavedStateRow, SavedStatesEmpty } from './browser-data-rows'
 import { useSavedStates } from '@renderer/features/browser/saved-states'
 import { useAllowedSites } from './allowed-sites'
+import { useRemoteDesktopAvailability } from '@renderer/features/remote-desktop/remote-desktop-availability'
 import { SidebarCard } from './sidebar-pages'
 import { ToolbarCard } from './toolbar-settings'
-import { ThemeTiles } from './theme-section'
+import { ThemeRow } from './theme-section'
 import {
   ClearRecord,
   FromComputer,
@@ -282,6 +287,17 @@ export function useGeneralSection(): SectionDef {
         group: sessions,
         render: () => (
           <GeneralSwitch field="restoreLastSession" label={t('general.restore.name')} />
+        ),
+      },
+      {
+        id: 'auto-resume-after-update',
+        setting: 'general.auto-resume-after-update',
+        group: sessions,
+        render: () => (
+          <GeneralSwitch
+            field="autoResumeAfterUpdate"
+            label={t('general.autoResumeAfterUpdate.name')}
+          />
         ),
       },
       {
@@ -518,6 +534,7 @@ export function useConversationSection(): SectionDef {
 
 export function useAppearanceSection(): SectionDef {
   const { t } = useTranslation('settings')
+  const themeGroup = group('theme', t('appearance.groups.theme'))
   const scale = group('scale', t('appearance.groups.scale'))
   const fonts = group('fonts', t('appearance.groups.fonts'), {
     card: () => <FontsCard />,
@@ -534,6 +551,10 @@ export function useAppearanceSection(): SectionDef {
     card: (rows) => <SidebarCard rows={rows} />,
   })
   const sidebarOrder = useHostScope().useSettingsStore((s) => s.settings.appearance.sidebarOrder)
+  const remoteDesktopAvailable = useRemoteDesktopAvailability().available
+  const visibleSidebarOrder = remoteDesktopAvailable
+    ? sidebarOrder
+    : sidebarOrder.filter((page) => page !== 'remoteDesktop')
   const toolbarLeft = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarLeft)
   const toolbarRight = useHostScope().useSettingsStore((s) => s.settings.appearance.toolbarRight)
   const zoomKeys = [formatShortcut('Mod+='), formatShortcut('Mod+-')] as const
@@ -554,16 +575,29 @@ export function useAppearanceSection(): SectionDef {
       {
         id: 'theme',
         setting: 'appearance.theme',
-        group: group('theme', t('appearance.groups.theme'), {
-          actions: <ColorMode />,
-          plain: true,
-        }),
+        group: themeGroup,
         layout: 'custom',
-        render: () => <ThemeTiles />,
+        render: () => <ThemeRow />,
       },
       {
         id: 'color-mode',
         setting: 'appearance.color-mode',
+        group: themeGroup,
+        render: () => <ColorMode />,
+      },
+      {
+        id: 'effort-style',
+        setting: 'appearance.effort-style',
+        group: group('model-picker', t('appearance.groups.modelPicker'), {
+          description: t('appearance.effortStyle.description'),
+          plain: true,
+        }),
+        layout: 'custom',
+        render: () => <EffortStyleSection />,
+      },
+      {
+        id: 'effort-glow',
+        setting: 'appearance.effort-glow',
         searchOnly: true,
         render: () => null,
       },
@@ -674,8 +708,14 @@ export function useAppearanceSection(): SectionDef {
           <CloseSidePanelWithLastTab label={t('appearance.closeSidePanelWithLastTab.name')} />
         ),
       },
+      {
+        id: 'sidebar-pins',
+        setting: 'appearance.sidebar-pins',
+        group: sidebar,
+        render: () => <SidebarPins label={t('appearance.sidebarPins.name')} />,
+      },
       // Drawn by the group's card, which puts them in the sidebar's order.
-      ...sidebarOrder.map((page) => ({
+      ...visibleSidebarOrder.map((page) => ({
         id: pageRow(page),
         setting: `appearance.sidebar-${page}` as const,
         group: sidebar,
@@ -764,6 +804,12 @@ export function useNotificationsSection(): SectionDef {
       setting: 'notifications.error',
       group: when,
       render: () => <NotificationSwitch field="error" label={t('notifications.error.name')} />,
+    },
+    {
+      id: 'bot-work',
+      setting: 'notifications.bot-work',
+      group: when,
+      render: () => <NotificationSwitch field="botWork" label={t('notifications.botWork.name')} />,
     },
     // Kettu's own update and the agents' plan limits are the desktop app's to say.
     ...(isWeb
@@ -1043,6 +1089,14 @@ export function useAgentsSection(): SectionDef {
       setting: 'general.other-agent-suggestions',
       group: sessions,
       render: () => <OtherAgentSuggestions label={t('general.otherAgentSuggestions.name')} />,
+    },
+    {
+      id: 'strict-permissions',
+      setting: 'general.strict-permissions',
+      group: sessions,
+      render: () => (
+        <GeneralSwitch field="strictPermissions" label={t('general.strictPermissions.name')} />
+      ),
     },
     {
       id: 'agent-passwords',
@@ -1550,12 +1604,78 @@ export function useBrowserSection(): SectionDef {
   }
 }
 
+export function useUpdatesSection(): SectionDef {
+  const { t } = useTranslation(['settings', 'updates'])
+  const status = useUpdatesStore((s) => s.status)
+  const fleet = useFleetCombinedView()
+  const updatable = useHostHas('updates')
+  const onHost = useHostContext()
+
+  const attentionCount = !isWeb
+    ? fleet.combined.totalAttention +
+      fleet.harnesses.counts.manual +
+      fleet.summary.skippedNodes.filter(
+        (n) => (n.skipReason === 'old_daemon' || n.skipReason === 'link_only') && n.targetVersion,
+      ).length
+    : 0
+  const availableCount = !isWeb
+    ? fleet.combined.totalTriggerable
+    : status?.state.kind === 'available' || status?.state.kind === 'ready'
+      ? 1
+      : 0
+  const badge =
+    attentionCount > 0 ? attentionCount : availableCount > 0 ? availableCount : undefined
+  const badgeTone: 'attention' | 'info' | undefined =
+    attentionCount > 0 ? 'attention' : availableCount > 0 ? 'info' : undefined
+
+  const overview = group('updates-overview', t('settings:about.groups.updates'), {
+    unlabeled: true,
+    plain: true,
+  })
+  const preferences = group('updates-preferences', t('settings:about.groups.preferences'))
+
+  return {
+    id: 'updates',
+    title: t('settings:sections.updates'),
+    description: t('settings:pages.updates', onHost),
+    icon: RefreshIcon,
+    hero: <UpdatesHero />,
+    ...(badge !== undefined ? { badge, badgeTone } : {}),
+    ...(badge !== undefined
+      ? {
+          mark:
+            attentionCount > 0
+              ? t('settings:about.updates.summaryAttention', { count: attentionCount })
+              : t('settings:about.updates.summaryAvailable', { count: availableCount }),
+        }
+      : {}),
+    rows: [
+      {
+        id: 'update',
+        setting: 'about.update',
+        group: overview,
+        layout: 'custom',
+        render: () => <UpdatesOverview />,
+      },
+      ...(updatable === false || status?.state.kind === 'off'
+        ? []
+        : ([
+            {
+              id: 'automatic',
+              setting: 'about.automatic',
+              group: preferences,
+              render: () => <AutomaticUpdates />,
+            },
+            // Huli: one channel of its own, so no choice of download source.
+          ] satisfies RowDef[])),
+    ],
+  }
+}
+
 export function useAboutSection(): SectionDef {
   const { t } = useTranslation('settings')
   const status = useUpdatesStore((s) => s.status)
   const info = useAppInfo()
-  // A host whose Kettu Settings cannot update, as the daemon's, says so in the row.
-  const updatable = useHostHas('updates')
   const web = group('web', t('about.groups.web'))
   const updates = group('updates', t('about.groups.updates'))
   const contact = group('contact', t('about.groups.contact'))
@@ -1577,23 +1697,13 @@ export function useAboutSection(): SectionDef {
           ] satisfies RowDef[])
         : []),
       {
-        id: 'update',
+        id: 'about-updates-summary',
         setting: 'about.update',
         group: updates,
         layout: 'block',
-        render: () => (updatable === false ? <NoUpdates /> : <UpdateRow status={status} />),
+        unsearched: true,
+        render: () => <AboutUpdatesSummaryRow status={status} />,
       },
-      ...(updatable === false || status?.state.kind === 'off'
-        ? []
-        : ([
-            {
-              id: 'automatic',
-              setting: 'about.automatic',
-              group: updates,
-              render: () => <AutomaticUpdates />,
-            },
-            // Huli: one channel of its own, so no choice of download source.
-          ] satisfies RowDef[])),
       // Huli: issues go to Kite's own repository; Kettu's email, X and WeChat group are its own.
       { id: 'issues', setting: 'about.issues', group: contact, render: () => <NewIssue /> },
       {
@@ -1791,7 +1901,7 @@ export function useSharingSection(): SectionDef {
 /** What the user allowed the artifacts' pages on the host, read again whenever it changes. */
 function useConsents() {
   const { request } = useHostScope()
-  const active = useViewStore((s) => s.settings.open && s.settings.section === 'artifacts')
+  const active = useViewStore((s) => s.settings.open && s.settings.section === 'permissions')
   const [rows, setRows] = useState<ArtifactConsentRow[] | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [attempt, setAttempt] = useState(0)

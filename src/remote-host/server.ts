@@ -6,7 +6,7 @@
 // sessions to the host's parent. From protocol version 2 a session outlives its connection for a
 // while, what it sends waiting in its outbox, and the device's next connection may take it over.
 
-import { addLogSecret } from '@shared/log/process-log'
+import { addLogSecret, logLevel, writeLog } from '@shared/log/process-log'
 import { randomBytes } from 'node:crypto'
 import { open, realpath, stat, type FileHandle } from 'node:fs/promises'
 import path from 'node:path'
@@ -73,15 +73,25 @@ import {
   type Pong,
 } from '@shared/remote/keepalive'
 import { Handshake, type KeyPair, type TransportCiphers } from '@shared/remote/noise'
+import {
+  isP2pMessage,
+  P2P_DATA_FEATURE,
+  P2P_FEATURE,
+  parseP2p,
+  PeerAnswers,
+  type PeerSystem,
+} from '@shared/remote/p2p'
 import { pairingCode } from '@shared/remote/pairing'
 import { bytesOf, findPlaces, isBinary, type Place } from '@shared/remote/places'
 import {
   ACCOUNT_ATTACH_FEATURE,
   AGENT_LIST_KNOWN_FEATURE,
+  ARCHIVED_SESSIONS_LAZY_FEATURE,
   BACKGROUND_PACE_MS,
   BACKGROUND_RESUME_MS,
   BROWSER_FEATURE,
   drawsDigests,
+  DEVICE_LIST_WATCH_FEATURE,
   IMAGE_REFS_FEATURE,
   isClientId,
   LEAN_THREADS_FEATURE,
@@ -167,6 +177,7 @@ import type { ActivityLog } from './activity'
 import type { DemoPairing } from './demo-pairing'
 import { DataLaneRouter, HostDataLane } from './data-lane'
 import { DeviceDevices, isDeviceMethod } from './device-devices'
+import { DeviceRemoteDesktop, isRemoteDesktopRpcMethod } from './device-remote-desktop'
 import type { DiscoveryRequests, DiscoverySlot } from './discovery'
 import { DeviceTerminal, isTerminalMethod, notAllowed } from './device-terminal'
 import type { DeviceStore, RemovedDevice } from './devices'
@@ -178,7 +189,7 @@ import { listListeningPorts, type ListOptions } from './listening-ports'
 import { ArtifactFrames, FRAME_PATH } from './frames'
 import { DevPreviews, PreviewError } from './previews'
 import type { DeviceNotifications } from './notifications'
-import { logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
+import { isReadMethod, logDeviceDelivery, logDeviceLiveUpdate } from '@shared/log/requests'
 import {
   IN_FLIGHT_BYTES,
   Outbox,
@@ -333,12 +344,19 @@ export interface RemoteServerOptions {
   regions?: ServerRegions
   /** The devices' notifications, which a host without its signing key has none of. */
   notifications?(): DeviceNotifications | null
+  /** WebRTC peer-to-peer backend; null or absent disables P2P signaling on this host. */
+  peers?(): PeerSystem | null
   /** A port to the terminal host for a device's terminals, or null while it cannot have one. */
   openTerminalPort?(device: PortDevice): Promise<PortChannel | null>
   /** Huli: the ports this host's user's programs listen on; tests give their own. */
   listPorts?(options: ListOptions): Promise<ListeningPort[] | null>
   /** A port to the device host for a device's mobile devices, or null while it cannot have one. */
   openDevicePort?(device: PortDevice): Promise<PortChannel | null>
+  /** A port to the Remote Desktop host service in main, or null where unsupported. */
+  openRemoteDesktopPort?(
+    device: PortDevice,
+    via: 'direct' | 'p2p' | 'relay',
+  ): Promise<PortChannel | null>
   /**
    * Hands an owner's call beyond its sessions to the host's parent, which answers it; without it
    * devices are refused these calls.
@@ -366,6 +384,41 @@ export interface RemoteServerOptions {
   /** 数据面连接零活跃流时的空闲回收超时（毫秒），默认 60 秒。 */
   dataLaneIdleMs?: number
   now?: () => number
+}
+
+/** Authoritative 7-way inbound transport classification for a device connection. */
+export type AcceptVia =
+  | 'lan-direct'
+  | 'direct'
+  | 'ssh'
+  | 'p2p'
+  | 'own-relay'
+  | 'official-relay'
+  | 'community-relay'
+  | 'main-relay'
+
+/** True when a connection arrived through any relay (self-hosted or cloud). */
+export function isViaRelay(via: AcceptVia): boolean {
+  return (
+    via === 'own-relay' ||
+    via === 'official-relay' ||
+    via === 'community-relay' ||
+    via === 'main-relay'
+  )
+}
+
+/** True when a connection arrived through any Kettu cloud relay (official, community, or main). */
+export function isViaOfficialRelay(via: AcceptVia): boolean {
+  return via === 'official-relay' || via === 'community-relay' || via === 'main-relay'
+}
+
+/**
+ * True when Remote Desktop streaming is blocked on `via`.
+ * Paid `official-relay`, `own-relay`, `p2p`, `ssh`, `direct`, and `lan-direct` are allowed;
+ * `community-relay` and `main-relay` are blocked.
+ */
+export function isRemoteDesktopBlockedVia(via: AcceptVia): boolean {
+  return via === 'community-relay' || via === 'main-relay'
 }
 
 /** The host's side of every device connection. */
@@ -413,14 +466,16 @@ export class RemoteServer {
    */
   accept(
     transport: Transport,
-    via: 'direct' | 'relay' = 'direct',
+    via: AcceptVia = 'direct',
     local: string | null = null,
     account: RelayDeviceAccount | null = null,
   ): void {
     if (this.stopped) return transport.close()
-    const bind = via === 'relay' ? null : local
-    const named = via === 'relay' ? account : null
-    this.connections.add(new DeviceConnection(transport, this, via === 'relay', bind, named))
+    const bind = isViaRelay(via) || via === 'p2p' ? null : local
+    // Huli: only Kite Cloud's relays (main, official and community regions, all from its signed
+    // region list) name a device's account; an own relay, a direct or a peer connection never does.
+    const named = isViaOfficialRelay(via) ? account : null
+    this.connections.add(new DeviceConnection(transport, this, via, bind, named))
   }
 
   /**
@@ -464,6 +519,11 @@ export class RemoteServer {
   /** The host's Kettu account now, null while it is signed in to none. */
   get account(): string | null {
     return this.options.account?.() ?? null
+  }
+
+  /** WebRTC peer-to-peer backend when loaded on this host. */
+  peers(): PeerSystem | null {
+    return this.options.peers?.() ?? null
   }
 
   /**
@@ -949,6 +1009,8 @@ class DeviceConnection {
   readsRegions = false
   /** 客户端是否在 hello 中声明支持超过 64 KiB 的大响应走字节流分块传输。 */
   responseStream = false
+  /** Whether the device's hello advertised explicit device list watch polling. */
+  deviceListWatch = false
   /** The removed device whose key the handshake named, told why at its hello. */
   private removed: RemovedDevice | null = null
   private state: ConnectionState = 'handshake'
@@ -978,19 +1040,39 @@ class DeviceConnection {
   /** The discovery messages before the welcome, each handled after the one before. */
   private steps: Promise<void> = Promise.resolve()
 
+  readonly acceptVia: AcceptVia
+  readonly viaRelay: boolean
+  readonly viaOfficialRelay: boolean
+  readonly viaCommunityRelay: boolean
+  readonly viaMainRelay: boolean
+  readonly viaBlockedRdRelay: boolean
+
   constructor(
     readonly transport: Transport,
     private readonly server: RemoteServer,
-    readonly viaRelay: boolean,
+    via: AcceptVia,
     /** The address of this computer a direct connection came in on, or null. */
     readonly local: string | null = null,
     /** Huli: the account the official relay named for a connection it joined, or null. */
     readonly relayAccount: RelayDeviceAccount | null = null,
   ) {
+    this.acceptVia = via
+    this.viaRelay = isViaRelay(via)
+    this.viaOfficialRelay = isViaOfficialRelay(via)
+    this.viaCommunityRelay = via === 'community-relay'
+    this.viaMainRelay = via === 'main-relay'
+    this.viaBlockedRdRelay = isRemoteDesktopBlockedVia(via)
     const { options } = server
     // A direct connection names the address of this computer it came in on, which tells the
     // local network from Tailscale; the loopback's, from SSH or this computer, names none.
-    this.route = viaRelay ? 'relay' : local === null ? 'loopback' : addressKind(local)
+    this.route =
+      via === 'p2p'
+        ? 'direct'
+        : this.viaRelay
+          ? 'relay'
+          : local === null
+            ? 'loopback'
+            : addressKind(local)
     this.timer = setTimeout(() => this.end(), options.helloTimeoutMs ?? HELLO_TIMEOUT_MS)
     transport.onClose(() => this.end())
     transport.onMessage((message) => {
@@ -1283,6 +1365,7 @@ class DeviceConnection {
     clearTimeout(this.timer)
     this.readsRegions = hello.features?.includes(REGIONS_CHANNEL_FEATURE) === true
     this.responseStream = hello.features?.includes(RESPONSE_STREAM_FEATURE) === true
+    this.deviceListWatch = hello.features?.includes(DEVICE_LIST_WATCH_FEATURE) === true
     const version = negotiate(hello.protocol)
     if (typeof version !== 'number') return this.failPairing(version)
     const joining = this.pairing !== null || this.discovery !== null
@@ -1353,6 +1436,10 @@ class DeviceConnection {
       const lane = new HostDataLane({
         device: this.device,
         via: this.viaRelay ? 'relay' : 'direct',
+        acceptVia: this.acceptVia,
+        viaOfficialRelay: this.viaOfficialRelay,
+        viaCommunityRelay: this.viaCommunityRelay,
+        viaMainRelay: this.viaMainRelay,
         version,
         channel: this.channel!,
         transport: this.transport,
@@ -1660,6 +1747,7 @@ class DeviceSession {
   private port: PortChannel | null
   private terminal: DeviceTerminal | null = null
   private devices: DeviceDevices | null = null
+  private remoteDesktop: DeviceRemoteDesktop | null = null
   /** Requests to note in the device's activity once they succeed, by id, with the title then. */
   private readonly noted = new Map<
     number,
@@ -1685,6 +1773,14 @@ class DeviceSession {
   private readingPaused = false
   /** The sessions the device last said it shows in front, and the pace it last asked for. */
   private shown = new Set<string>()
+  /** The last explicit focus flag reported with `sessions.show`, if any. */
+  private shownFocused: boolean | undefined = undefined
+  /** Whether a non-empty `sessions.show` list is currently active on the agent host port. */
+  private hostShown = false
+  /** The Bot workbench view the device last reported in front. */
+  private shownBot: { botId: string; chatSessionId?: string | null } | null = null
+  /** Whether a non-null `bots.show` selection is currently active on the agent host port. */
+  private hostShownBot = false
   private paceMs = 0
   /** Whether the last welcome named the regions, and whether the device reads them. */
   private regionsOffered = false
@@ -1694,9 +1790,12 @@ class DeviceSession {
   /** What the device last heard of the regions, and when; and the send held back meanwhile. */
   private regionsSent: { shape: string; rtts: string; at: number } | null = null
   private regionsTimer: ReturnType<typeof setTimeout> | null = null
-  /** What the device last heard of the host's own relay, and any deferred RTT update timer. */
-  private ownRelaySent: { key: string; rtt: number | null; at: number } | null = null
+  /** What the device last heard of the host's own relays and routing policy, plus deferred RTT timer. */
+  private ownRelaySent: { key: string; rtts: string; at: number } | null = null
   private ownRelayTimer: ReturnType<typeof setTimeout> | null = null
+  /** Whether the latest welcome advertised P2P signaling, and this session's responder state. */
+  private offersP2p = false
+  private p2p: PeerAnswers | null = null
 
   constructor(
     private readonly server: RemoteServer,
@@ -1798,12 +1897,35 @@ class DeviceSession {
     this.terminal = this.deviceTerminal(this.device)
     const { server } = this
     this.devices = new DeviceDevices({
-      device: { id: this.device.id, name: this.device.name },
+      device: {
+        id: this.device.id,
+        name: this.device.name,
+        ...(connection.deviceListWatch ? { deviceListWatch: true as const } : {}),
+      },
+      viaMainRelay: () => this.connection?.viaMainRelay === true,
       open: (portDevice) => server.options.openDevicePort?.(portDevice) ?? Promise.resolve(null),
       send: (value) => this.send(value),
       ...(this.device.guest ? { owns: (sessionId) => this.guestOwns(sessionId) } : {}),
       log: server.options.log,
     })
+    // Huli: the owner's screen is never a guest's or a demo device's.
+    this.remoteDesktop =
+      this.device.guest || server.options.demo
+        ? null
+        : new DeviceRemoteDesktop({
+            device: { id: this.device.id, name: this.device.name },
+            via: () =>
+              this.connection?.acceptVia === 'p2p'
+                ? 'p2p'
+                : this.connection?.viaRelay
+                  ? 'relay'
+                  : 'direct',
+            viaBlockedRelay: () => this.connection?.viaBlockedRdRelay === true,
+            open: (portDevice, via) =>
+              server.options.openRemoteDesktopPort?.(portDevice, via) ?? Promise.resolve(null),
+            send: (value) => this.send(value),
+            log: server.options.log,
+          })
     port.onMessage((data) => {
       if (this.answered(data)) return
       this.handedBack(data)
@@ -1821,12 +1943,20 @@ class DeviceSession {
    */
   resume(connection: DeviceConnection, received: number, keep = false): boolean {
     if (!this.live || !this.resumable || !this.outbox.canResume(received)) return false
+    const wasForeground = this.foreground
     if (this.awayTimer) clearTimeout(this.awayTimer)
     this.awayTimer = null
     const previous = this.connection
     this.connection = connection
     this.state = 'open'
     if (this.standby === connection) this.standby = null
+    if (connection.viaBlockedRdRelay) {
+      this.remoteDesktop?.movedToBlockedRelay()
+    }
+    if (connection.viaMainRelay) {
+      this.devices?.movedToMainRelay()
+    }
+    if (!wasForeground && this.foreground) this.syncHostShown()
     // After the switch, so its end is not taken for this session's. The device stopped using the
     // previous one, even when it is this one, so what it had half sent there it sends again.
     if (previous) {
@@ -1863,14 +1993,31 @@ class DeviceSession {
     if (this.state !== 'open') return
     const message = this.server.options.regions?.ownMessage?.() ?? null
     if (!message) return
-    if (initial && message.own === null) return
-    if (!message.own && !this.ownRelaySent) return
-    const key = message.own ? `${message.own.url} ${message.own.pin ?? ''}` : 'none'
-    const rtt = message.own?.rtt ?? null
+    const hasContent = Boolean(
+      message.own ||
+      (message.owns && message.owns.length > 0) ||
+      message.groups !== undefined ||
+      message.policy !== undefined,
+    )
+    if (initial && !hasContent) return
+    if (!hasContent && !this.ownRelaySent) return
+    const key = JSON.stringify({
+      own: message.own ? [message.own.url, message.own.pin ?? ''] : null,
+      owns: (message.owns ?? []).map((entry) => [
+        entry.id ?? '',
+        entry.name ?? '',
+        entry.url,
+        entry.pin ?? '',
+        entry.connected ?? null,
+      ]),
+      groups: message.groups ?? null,
+      policy: message.policy ?? null,
+    })
+    const rtts = `${message.own?.rtt ?? ''}|${(message.owns ?? []).map((entry) => entry.rtt ?? '').join(',')}`
     const now = (this.server.options.now ?? Date.now)()
     const sent = this.ownRelaySent
     if (sent?.key === key) {
-      if (sent.rtt === rtt || this.ownRelayTimer) return
+      if (sent.rtts === rtts || this.ownRelayTimer) return
       const wait = sent.at + REGIONS_RTT_MS - now
       if (wait > 0) {
         this.ownRelayTimer = setTimeout(() => {
@@ -1882,7 +2029,7 @@ class DeviceSession {
     }
     if (this.ownRelayTimer) clearTimeout(this.ownRelayTimer)
     this.ownRelayTimer = null
-    this.ownRelaySent = message.own ? { key, rtt, at: now } : null
+    this.ownRelaySent = hasContent ? { key, rtts, at: now } : null
     this.send(message)
   }
 
@@ -1971,6 +2118,7 @@ class DeviceSession {
       `Device ${this.device.id} went away after ${duration(now - connection.upAt)} over ${connection.route}: ${connection.endCause ?? 'closed'} (${wasForeground ? 'front' : 'background'}); its session waits ${duration(waitMs)}`,
     )
     this.frontChanged(wasForeground)
+    if (wasForeground && !this.foreground) this.syncHostShown()
     // Their bytes on the way are lost; the device sends them again in uploads of their own.
     this.uploads.dropUnfinished()
     this.forwards.dropConnections()
@@ -1991,6 +2139,7 @@ class DeviceSession {
     port?.close()
     this.terminal?.close(null)
     this.devices?.close(null)
+    this.remoteDesktop?.close(null)
     const connections = [this.connection, this.standby].filter((kept) => kept !== null)
     this.closing = Promise.all(connections.map((kept) => kept.sayClosing(reason))).then(() =>
       this.end(),
@@ -2024,6 +2173,8 @@ class DeviceSession {
     this.uploads.closeAll()
     this.downloads.closeAll()
     this.forwards.close()
+    this.p2p?.close()
+    this.p2p = null
     for (const asked of this.asking.values()) asked.reject(ended())
     this.asking.clear()
     const port = this.port
@@ -2031,6 +2182,7 @@ class DeviceSession {
     port?.close()
     this.terminal?.close(null)
     this.devices?.close(null)
+    this.remoteDesktop?.close(null)
     const connection = this.connection
     const standby = this.standby
     this.connection = null
@@ -2125,6 +2277,7 @@ class DeviceSession {
     this.regionsOffered = this.server.options.regions?.offered() === true
     this.readsRegions = this.regionsOffered && connection.readsRegions
     this.responseStream = connection.responseStream
+    this.offersP2p = this.server.peers() !== null
     const clientId =
       this.server.account !== null ? (this.server.options.clientId?.() ?? null) : null
     // Huli: a demo device may not attach an account, so it hears nothing of the daemon's own.
@@ -2142,6 +2295,10 @@ class DeviceSession {
         SESSION_LIST_DELTA_FEATURE,
         SESSION_LIST_EPOCH_FEATURE,
         AGENT_LIST_KNOWN_FEATURE,
+        // Huli: a guest lists its archived sessions with sessions.list, which the agent host
+        // filters; sessions.listArchived and archivedStats are every session's.
+        ...(this.device.guest ? [] : [ARCHIVED_SESSIONS_LAZY_FEATURE]),
+        DEVICE_LIST_WATCH_FEATURE,
         SESSION_SCOPE_FEATURE,
         RESPONSE_STREAM_FEATURE,
         REMOVE_SELF_ONLY_FEATURE,
@@ -2157,6 +2314,7 @@ class DeviceSession {
           : []),
         ...(this.regionsOffered ? [REGIONS_CHANNEL_FEATURE] : []),
         ...(this.standbys ? [STANDBY_FEATURE] : []),
+        ...(this.offersP2p ? [P2P_FEATURE, P2P_DATA_FEATURE] : []),
         ...(this.server.options.reverseHosts?.() ? [REVERSE_HOST_FEATURE] : []),
         ...(daemon ? [ACCOUNT_ATTACH_FEATURE] : []),
       ],
@@ -2179,6 +2337,7 @@ class DeviceSession {
   /** A message from the device once welcomed. */
   private fromDevice(value: unknown): void {
     if (typeof value !== 'object' || value === null) return
+    if (isP2pMessage(value)) return this.signalP2p(value)
     const { type, id, method, name, stream, size, received, ms } = value as Record<string, unknown>
     if (type === 'request' && typeof id === 'number' && Number.isSafeInteger(id)) {
       this.lastRequest = Math.max(this.lastRequest, id)
@@ -2209,7 +2368,9 @@ class DeviceSession {
         const before = this.foreground
         if (typeof ms === 'number' && Number.isFinite(ms)) this.paceMs = ms
         this.frontChanged(before)
-        return this.outbox.pace(ms)
+        const paced = this.outbox.pace(ms)
+        if (before !== this.foreground) this.syncHostShown()
+        return paced
       }
       case 'relay.prefer':
         if (this.regionsOffered) this.server.options.regions?.preferred(this.device.id, value)
@@ -2264,6 +2425,26 @@ class DeviceSession {
       if (++this.linkLogLines > LINK_LOG_HOURLY) return
       this.server.options.log('info', `Device ${this.device.id} link: ${line}`)
     }
+  }
+
+  /** Handles authenticated `p2p.*` signaling without forwarding it to the agent host. */
+  private signalP2p(value: unknown): void {
+    const message = parseP2p(value)
+    if (!message || !this.offersP2p) return
+    const system = this.server.peers()
+    if (!system) {
+      if (message.type === 'p2p.offer') {
+        this.send({ type: 'p2p.close', id: message.id, reason: 'unsupported' })
+      }
+      return
+    }
+    this.p2p ??= new PeerAnswers({
+      system,
+      send: (answer) => this.send(answer),
+      accept: (transport) => this.server.accept(transport, 'p2p'),
+      now: this.now,
+    })
+    this.p2p.signal(message)
   }
 
   /** The device's terminals, whose port to the terminal host opens at its first request. */
@@ -2341,6 +2522,10 @@ class DeviceSession {
       this.devices?.request({ type, id, method, params })
       return
     }
+    if (isRemoteDesktopRpcMethod(method)) {
+      this.remoteDesktop?.request({ type, id, method, params })
+      return
+    }
     if (method === NOTIFICATIONS_GET || method === NOTIFICATIONS_SET) {
       return void this.notificationsRequest(id, method, params)
     }
@@ -2389,6 +2574,8 @@ class DeviceSession {
   private guestRefuses(method: string, params: unknown): boolean {
     if (!this.device.guest) return false
     if (isHostAdminMethod(method)) return !guestAllowsAdmin(method)
+    // The owner's screen is the owner's alone.
+    if (isRemoteDesktopRpcMethod(method)) return true
     // Any file of the host's beyond a project is the owner's, as the agent host's `fs.*` are.
     if (HOST_FILE_METHODS.has(method)) return true
     // The terminals and mobile devices of its own sessions alone; their hosts know no guests.
@@ -2602,16 +2789,74 @@ class DeviceSession {
     this.uploads.settled(files)
   }
 
+  /**
+   * Keeps the agent host's front-shown state aligned with whether this device is actually
+   * connected and in the foreground, without forgetting `this.shown` for Live Activity.
+   */
+  private syncHostShown(): void {
+    this.devices?.setForeground(this.foreground)
+    if (!this.port) return
+    if (this.foreground) {
+      if (!this.hostShown && this.shown.size > 0) {
+        this.hostShown = true
+        void this.ask('sessions.show', {
+          sessionIds: [...this.shown],
+          ...(this.shownFocused !== undefined ? { focused: this.shownFocused } : {}),
+        }).catch(() => {})
+      }
+      if (!this.hostShownBot && this.shownBot !== null) {
+        this.hostShownBot = true
+        void this.ask('bots.show', this.shownBot).catch(() => {})
+      }
+      return
+    }
+    if (this.hostShown) {
+      this.hostShown = false
+      void this.ask('sessions.show', { sessionIds: [] }).catch(() => {})
+    }
+    if (this.hostShownBot) {
+      this.hostShownBot = false
+      void this.ask('bots.show', { botId: null }).catch(() => {})
+    }
+  }
+
   private forward(request: object): void {
     const { id, method, params } = request as Record<string, unknown>
     this.titles.request(id, method)
+    let outgoing: object = request
     if (method === 'sessions.show') {
       const ids = (params as { sessionIds?: unknown } | null)?.sessionIds
+      const focused = (params as { focused?: unknown } | null)?.focused
       const list = Array.isArray(ids)
         ? [...new Set(ids.filter((value): value is string => typeof value === 'string'))]
         : []
       // The agent host refuses a list that is not one, and the device then shows nothing.
       this.shown = new Set(list)
+      this.shownFocused = typeof focused === 'boolean' ? focused : undefined
+      if (!this.foreground) {
+        this.hostShown = false
+        if (list.length > 0) outgoing = { ...request, params: { sessionIds: [] } }
+      } else {
+        this.hostShown = list.length > 0
+      }
+    } else if (method === 'bots.show') {
+      const botParams = params as { botId?: unknown; chatSessionId?: unknown } | null
+      const botId =
+        typeof botParams?.botId === 'string' && botParams.botId.length > 0 ? botParams.botId : null
+      const chatSessionId =
+        typeof botParams?.chatSessionId === 'string'
+          ? botParams.chatSessionId
+          : botParams?.chatSessionId === null
+            ? null
+            : undefined
+      this.shownBot =
+        botId !== null ? { botId, ...(chatSessionId !== undefined ? { chatSessionId } : {}) } : null
+      if (!this.foreground) {
+        this.hostShownBot = false
+        if (this.shownBot !== null) outgoing = { ...request, params: { botId: null } }
+      } else {
+        this.hostShownBot = this.shownBot !== null
+      }
     }
     // Huli: a turn the device starts itself and soon sees end is not pushed to it.
     if (PROMPTS.has(method as string) && this.device) {
@@ -2626,7 +2871,7 @@ class DeviceSession {
       const title = this.titles.get(sessionId) ?? null
       if (this.noted.size < MAX_NOTED) this.noted.set(id, { kind, sessionId, title })
     }
-    this.port?.send(request)
+    this.port?.send(outgoing)
   }
 
   /**
@@ -3132,34 +3377,67 @@ class DeviceSession {
     return undefined
   }
 
-  /** 将发件箱最后一帧写出完成时的送达耗时写入 request 日志。 */
+  /** Thresholds above which routine read/sync/paced deliveries still log at info level. */
+  private static readonly ROUTINE_SLOW_DELIVERY_MS = 2_000
+  private static readonly ROUTINE_SLOW_WRITE_MS = 1_000
+  private static readonly ROUTINE_BACKLOG_BYTES = 512 * 1024
+
+  /** Logs outbox delivery timing, keeping routine read/sync/paced updates at debug level. */
   private recordTiming(timing: OutboxWriteTiming): void {
     const { trace, enqueuedAt, sendStartedAt, writtenAt, queuedBytes, bytes, merged } = timing
+    const ms = Math.max(0, Math.round(writtenAt - trace.startedAt))
     const queueMs = Math.max(0, Math.round(sendStartedAt - enqueuedAt))
     const writeMs = Math.max(0, Math.round(writtenAt - sendStartedAt))
     if (trace.kind === 'answer') {
-      logDeviceDelivery(trace.method, {
+      const hostMs = Math.max(0, Math.round(enqueuedAt - trace.startedAt))
+      const payload = {
         device: this.device.id,
-        ms: Math.max(0, Math.round(writtenAt - trace.startedAt)),
-        hostMs: Math.max(0, Math.round(enqueuedAt - trace.startedAt)),
+        ms,
+        hostMs,
         queueMs,
         writeMs,
         queuedBytes,
         bytes,
         ...(trace.error ? { error: trace.error } : {}),
-      })
+      }
+      const routine =
+        trace.error === undefined &&
+        (isReadMethod(trace.method) ||
+          trace.method === 'sessions.show' ||
+          trace.method.startsWith('sync.'))
+      if (
+        routine &&
+        ms < DeviceSession.ROUTINE_SLOW_DELIVERY_MS &&
+        queuedBytes < DeviceSession.ROUTINE_BACKLOG_BYTES
+      ) {
+        if (logLevel() === 'debug')
+          writeLog('debug', 'request', `${trace.method} delivered`, payload)
+        return
+      }
+      logDeviceDelivery(trace.method, payload)
       return
     }
-    logDeviceLiveUpdate(trace.eventType, {
+    const unpacedMs = trace.eventType === 'session.patches' ? Math.max(0, ms - this.paceMs) : ms
+    const payload = {
       device: this.device.id,
-      ms: Math.max(0, Math.round(writtenAt - trace.startedAt)),
+      ms,
       queueMs,
       writeMs,
       queuedBytes,
       bytes,
       ...(merged > 1 ? { merged } : {}),
       ...(trace.sessionId ? { sessionId: trace.sessionId } : {}),
-    })
+    }
+    if (
+      unpacedMs < DeviceSession.ROUTINE_SLOW_DELIVERY_MS &&
+      writeMs < DeviceSession.ROUTINE_SLOW_WRITE_MS &&
+      queuedBytes < DeviceSession.ROUTINE_BACKLOG_BYTES
+    ) {
+      if (logLevel() === 'debug')
+        writeLog('debug', 'request', `${trace.eventType} written`, payload)
+      return
+    }
+    logDeviceLiveUpdate(trace.eventType, payload)
   }
 
   private send(value: unknown): void {

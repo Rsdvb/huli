@@ -11,6 +11,8 @@ export interface MarkdownProps {
   /** How an entry's text came to be, so a streamed one reads only what each update appended. */
   step?: TextStep
   streaming?: boolean
+  /** Stable lineage token from the thread store across pure `entry.appendText` updates. */
+  textLineage?: symbol
   className?: string
   components?: import('streamdown').Components
   remarkPlugins?: import('streamdown').StreamdownProps['remarkPlugins']

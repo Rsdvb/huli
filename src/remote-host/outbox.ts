@@ -728,6 +728,7 @@ const WHOLE_STATES: ReadonlySet<string> = new Set([
   'usage.changed',
   'usage.status',
   'idleRelease.changed',
+  'providers.changed',
   'protocolBridge.changed',
   'artifacts.changed',
   'memory.changed',
@@ -772,6 +773,8 @@ function stateKey(value: unknown): string | null {
       return idKey('session', fields.sessionId)
     case 'session.returned':
       return fields.sessionId === null ? 'returned' : idKey('returned', fields.sessionId)
+    case 'session.returnedCleared':
+      return idKey('returnedCleared', fields.sessionId)
     case 'session.viewers':
       return idKey('viewers', fields.sessionId)
     case 'browser.tabs':
@@ -782,6 +785,8 @@ function stateKey(value: unknown): string | null {
       return idKey('agent', fields.agentId)
     case 'agent.options':
       return idKey('agent.options', of('options').agentId)
+    case 'agentProviders.changed':
+      return idKey('agentProviders', fields.agentId)
     case 'git.changed':
       return idKey('git', of('status').projectPath)
     case 'git.pr':
@@ -808,6 +813,12 @@ function stateKey(value: unknown): string | null {
       return idKey('task', fields.taskId)
     case 'workflows.suggestion':
       return idKey('workflows.suggestion', of('suggestion').id)
+    case 'agentInbox.changed': {
+      const itemId = of('item').id
+      if (typeof itemId === 'string') return idKey('agentInbox', itemId)
+      if (typeof fields.removedId === 'string') return idKey('agentInbox', fields.removedId)
+      return null
+    }
     default:
       return typeof kind === 'string' && WHOLE_STATES.has(kind) ? kind : null
   }

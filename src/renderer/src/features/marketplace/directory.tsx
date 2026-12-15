@@ -32,7 +32,7 @@ import {
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { BundlePlan } from '@shared/market-community'
-import type { PublishKind } from '@shared/market-publish'
+import type { PublishableKind } from '@shared/market-publish'
 import { PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
 import { Dropdown, EmptyState, Icon, SearchField } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
@@ -121,10 +121,17 @@ const AddFromLocalChooserDialog = lazy(() =>
 // Huli: Agent sync's page and its parsers' views load only when its space opens.
 const SyncView = lazy(() => import('./sync/sync-view'))
 
-const DISCOVER_KINDS: readonly DiscoverKind[] = ['all', 'plugins', 'skills', 'mcp', 'workflow']
+const DISCOVER_KINDS: readonly DiscoverKind[] = [
+  'all',
+  'plugins',
+  'skills',
+  'mcp',
+  'workflow',
+  'themes',
+]
 const SEARCH_DELAY_MS = 260
 
-const tabToPublishKind = (tab: MarketplaceTab): PublishKind | null =>
+const tabToPublishKind = (tab: MarketplaceTab): PublishableKind | null =>
   tab === 'plugins'
     ? 'agent-plugin'
     : tab === 'skills'
@@ -133,7 +140,9 @@ const tabToPublishKind = (tab: MarketplaceTab): PublishKind | null =>
         ? 'mcp-server'
         : tab === 'workflow'
           ? 'workflow'
-          : null
+          : tab === 'themes'
+            ? 'theme'
+            : null
 
 function communityScopeFor(tab: MarketplaceTab, query: string): CommunityScope {
   const kind = tabToPublishKind(tab)
@@ -295,7 +304,9 @@ export function Directory({
           ? 'sync'
           : 'discover'
   const discoverKind: DiscoverKind =
-    tab === 'plugins' || tab === 'skills' || tab === 'mcp' || tab === 'workflow' ? tab : 'all'
+    tab === 'plugins' || tab === 'skills' || tab === 'mcp' || tab === 'workflow' || tab === 'themes'
+      ? tab
+      : 'all'
 
   const prefetchInstalled = useCallback(() => {
     void loadInstalledView()
@@ -304,7 +315,7 @@ export function Directory({
     void loadPublishedView()
   }, [])
 
-  // 空闲时预加载已安装与个人页分包，消除首次点击时的骨架闪跳与二次高度重排。
+  // Prefetch the Installed and Published bundles while idle to avoid skeleton flashes on first switch.
   useEffect(() => {
     const prefetch = () => {
       void loadInstalledView()
@@ -318,7 +329,7 @@ export function Directory({
     return () => window.clearTimeout(timer)
   }, [])
 
-  // 仅在跨空间切换时播放微模糊上浮过渡，首次打开与历史返回保持零额外动画。
+  // Animate the stage only when switching between spaces, not on initial mount or history back.
   const stageRef = useRef<HTMLDivElement>(null)
   const prevSpaceRef = useRef<MarketSpace>(space)
   useLayoutEffect(() => {
@@ -578,6 +589,7 @@ export function Directory({
               onPickPluginFolder={() => void addPluginFolder()}
               onPickWorkflowFile={() => addWorkflowFromFile(scope)}
               onPickMcpbFile={() => void pickLocalMcpbFile()}
+              onPickTheme={() => setMarketplaceTab('installed', 'themes')}
             />
           </Suspense>
         )}
@@ -738,7 +750,13 @@ function DiscoverBody({
           </div>
           <div className="mx-grid">
             {expandedSection.entries.map((entry) => (
-              <DiscoverCard key={entry.key} entry={entry} tab={kind} hideKind={kind !== 'all'} />
+              <DiscoverCard
+                key={entry.key}
+                entry={entry}
+                tab={kind}
+                hideKind={kind !== 'all'}
+                themeCard={kind === 'themes' ? 'rich' : 'compact'}
+              />
             ))}
           </div>
           {expandedSection.hasMorePages && expandedSection.communityScope && (
@@ -776,7 +794,9 @@ function DiscoverBody({
                       ? t('empty.pluginsTitle')
                       : kind === 'workflow'
                         ? t('page.tabs.workflow')
-                        : t('catalog.emptyTitle')
+                        : kind === 'themes'
+                          ? t('empty.themesTitle')
+                          : t('catalog.emptyTitle')
                 }
                 text={
                   kind === 'skills'
@@ -785,7 +805,20 @@ function DiscoverBody({
                       ? t(isWeb ? 'empty.pluginsWeb' : 'empty.plugins')
                       : kind === 'workflow'
                         ? t('workflow.communityEmpty')
-                        : t('catalog.emptyText')
+                        : kind === 'themes'
+                          ? t('empty.themes')
+                          : t('catalog.emptyText')
+                }
+                action={
+                  kind === 'themes' ? (
+                    <Button
+                      size="sm"
+                      variant="secondary"
+                      onClick={() => setMarketplaceTab('installed', 'themes')}
+                    >
+                      {t('themes.manageInstalled')}
+                    </Button>
+                  ) : undefined
                 }
               />
             </div>
@@ -852,10 +885,18 @@ function DiscoverSection({
 
       <div className="mx-grid">
         {shown.map((entry) => (
-          <DiscoverCard key={entry.key} entry={entry} tab={kind} hideKind={kind !== 'all'} />
+          <DiscoverCard
+            key={entry.key}
+            entry={entry}
+            tab={kind}
+            hideKind={kind !== 'all'}
+            themeCard={kind === 'themes' ? 'rich' : 'compact'}
+          />
         ))}
         {shown.length === 0 &&
-          Array.from({ length: section.pending }, (_, i) => <MarketCardSkeleton key={i} />)}
+          Array.from({ length: section.pending }, (_, i) => (
+            <MarketCardSkeleton key={i} variant={kind === 'themes' ? 'rich' : 'compact'} />
+          ))}
       </div>
 
       {!limit && section.hasMorePages && section.communityScope && (
@@ -899,13 +940,19 @@ function SearchResultsView({
       {entries.length > 0 ? (
         <div className="mx-grid">
           {entries.map((entry) => (
-            <DiscoverCard key={entry.key} entry={entry} tab={kind} hideKind={kind !== 'all'} />
+            <DiscoverCard
+              key={entry.key}
+              entry={entry}
+              tab={kind}
+              hideKind={kind !== 'all'}
+              themeCard={kind === 'themes' ? 'rich' : 'compact'}
+            />
           ))}
         </div>
       ) : buckets.pending ? (
         <div className="mx-grid">
           {Array.from({ length: 6 }, (_, i) => (
-            <MarketCardSkeleton key={i} />
+            <MarketCardSkeleton key={i} variant={kind === 'themes' ? 'rich' : 'compact'} />
           ))}
         </div>
       ) : (

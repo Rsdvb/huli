@@ -39,19 +39,30 @@ export function electronCdpTarget(contents: WebContents): CdpTarget {
   let target = electronTargets.get(contents)
   if (!target) {
     target = {
-      getURL: () => contents.getURL(),
-      getTitle: () => contents.getTitle(),
+      getURL: () => (contents.isDestroyed() ? '' : contents.getURL()),
+      getTitle: () => (contents.isDestroyed() ? '' : contents.getTitle()),
       isDestroyed: () => contents.isDestroyed(),
-      isCrashed: () => contents.isCrashed(),
+      isCrashed: () => !contents.isDestroyed() && contents.isCrashed(),
       sendCommand: <T = unknown>(
         method: string,
         params?: Record<string, unknown>,
         session?: string,
-      ) =>
-        (session === undefined
-          ? contents.debugger.sendCommand(method, params)
-          : contents.debugger.sendCommand(method, params, session)) as Promise<T>,
+      ) => {
+        if (contents.isDestroyed()) {
+          return Promise.reject(new Error('Object has been destroyed'))
+        }
+        try {
+          return (
+            session === undefined
+              ? contents.debugger.sendCommand(method, params)
+              : contents.debugger.sendCommand(method, params, session)
+          ) as Promise<T>
+        } catch (error) {
+          return Promise.reject(error)
+        }
+      },
       onMessage: (listener) => {
+        if (contents.isDestroyed()) return () => {}
         const handler = (
           _event: Electron.Event,
           method: string,
@@ -60,9 +71,23 @@ export function electronCdpTarget(contents: WebContents): CdpTarget {
         ): void => {
           listener(method, params, session || null)
         }
-        contents.debugger.on('message', handler)
+        let debuggerRef: Electron.Debugger
+        try {
+          debuggerRef = contents.debugger
+          debuggerRef.on('message', handler)
+        } catch {
+          return () => {}
+        }
+        let detached = false
         return () => {
-          contents.debugger.removeListener?.('message', handler)
+          if (detached) return
+          detached = true
+          if (contents.isDestroyed()) return
+          try {
+            debuggerRef.removeListener?.('message', handler)
+          } catch {
+            // Electron tears down WebContents and its debugger wrapper when a tab closes.
+          }
         }
       },
     }

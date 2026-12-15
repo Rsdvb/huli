@@ -26,9 +26,10 @@ import {
   Tick02Icon,
   UnavailableIcon,
 } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { useShallow } from 'zustand/react/shallow'
-import { isBotWorkSession } from '@shared/bots'
+import { useSessionBotWorkReadOnly } from '@renderer/stores/bots'
 import type { SurfaceControl } from '@shared/control'
 import { terminalTabTooltip } from '@shared/terminal-tab-tooltip'
 import type { AgentId } from '@shared/thread'
@@ -234,6 +235,7 @@ export function TerminalBottomDock({
       </div>
       <div
         ref={dockRef}
+        data-kettu-region="bottom-dock"
         data-bottom-terminal={panel}
         className={cn('kp-pane kp-bottom-dock', SHEET)}
         style={{ height }}
@@ -327,9 +329,7 @@ function TerminalBottomHeader({
   const { t } = useTranslation(['terminal', 'shell', 'browser', 'common'])
   const toggleTerminalShortcut = useFormattedShortcut('toggleTerminal')
   const sessionId = panelSession(panel)
-  const readOnly = useSessionsStore((s) =>
-    isBotWorkSession(sessionId ? s.byId[sessionId] : undefined),
-  )
+  const readOnly = useSessionBotWorkReadOnly(sessionId)
   const items = useTerminalTabItems(panel, projectPath)
   const split = useTerminalsStore((s) => !!s.split[panel])
   const [closing, setClosing] = useState<TerminalTabItem[]>([])
@@ -439,6 +439,7 @@ function TerminalBottomHeader({
           <div
             ref={stripRef}
             role="tablist"
+            data-kettu-slot="tabs"
             aria-label={t('terminal:panel.tabs')}
             className="kp-stabs"
             data-tight={tight || undefined}
@@ -610,6 +611,7 @@ function BottomTerminalTab({
     >
       <ContextMenuTrigger
         ref={ref}
+        data-kettu-slot="tab"
         className="kp-stab"
         data-kind="terminal"
         data-selected={item.selected || undefined}
@@ -646,6 +648,8 @@ function BottomTerminalTab({
             <span
               role="img"
               aria-label={item.dot.label}
+              data-kettu-slot="status-dot"
+              data-status={item.dot.tone === 'live' ? 'live' : 'active'}
               className="kp-stab__dot"
               data-tone={item.dot.tone}
             />

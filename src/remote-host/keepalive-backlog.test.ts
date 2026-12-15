@@ -99,7 +99,7 @@ describe("the host's keepalive behind its own large send", () => {
     const key = await generateKeyPair()
     const host = await startHost(key, timings)
     const link = slowTransports(RATE)
-    host.server.accept(link.host, 'relay')
+    host.server.accept(link.host, 'official-relay')
     // A device that only answers: it says nothing more while a message is still coming.
     const device = await connectDevice({
       transport: link.device,
@@ -126,7 +126,7 @@ describe("the host's keepalive behind its own large send", () => {
     const key = await generateKeyPair()
     const host = await startHost(key, timings)
     const link = slowTransports(RATE)
-    host.server.accept(link.host, 'relay')
+    host.server.accept(link.host, 'official-relay')
     const device = await connectDevice({
       transport: link.device,
       hostKey: host.hostKey.publicKey,
@@ -150,7 +150,7 @@ describe("the host's keepalive behind its own large send", () => {
     const key = await generateKeyPair()
     const host = await startHost(key, timings)
     const link = slowTransports(RATE)
-    host.server.accept(link.host, 'relay')
+    host.server.accept(link.host, 'official-relay')
     const device = await connectDevice({
       transport: link.device,
       hostKey: host.hostKey.publicKey,
@@ -179,7 +179,7 @@ describe("a device's keepalive while a large message from its host comes", () =>
       dial: async () => {
         const link = slowTransports(RATE)
         links.push(link)
-        host.server.accept(link.host, 'relay')
+        host.server.accept(link.host, 'official-relay')
         return link.device
       },
     }
@@ -218,7 +218,7 @@ describe("a device's keepalive while a large message from its host comes", () =>
       relay: true,
       dial: async () => {
         const link = slowTransports(RATE)
-        host.server.accept({ ...link.host, buffered: () => 0 }, 'relay')
+        host.server.accept({ ...link.host, buffered: () => 0 }, 'official-relay')
         return link.device
       },
     }

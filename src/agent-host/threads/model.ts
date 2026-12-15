@@ -311,6 +311,8 @@ export interface ThreadWrite {
   setAside?: PositionedEntry[]
   /** The bytes of attachments the entries name by hash: a sent image or pasted text. */
   blobs?: StoredBlob[]
+  /** Extra session blob hashes kept across a `replace` write (e.g. non-blocking inbox previews). */
+  keepBlobs?: string[]
 }
 
 export interface StoredBlob {
@@ -463,7 +465,8 @@ export function settled(entry: ThreadEntry, now?: number): ThreadEntry {
     case 'theme_change':
     case 'routine_change':
     case 'mcp_change':
-      // And a theme, Routine or MCP card, which changed nothing.
+    case 'extension_change':
+      // And a theme, Routine, MCP or extension card, which changed nothing.
       return entry.outcome === null ? { ...entry, outcome: { kind: 'ended' } } : entry
     case 'bot_change':
       // Unanswered Bot confirmation cards end with the turn without applying changes.

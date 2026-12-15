@@ -13,7 +13,7 @@ import { deviceInUse, useDevicesStore } from '@renderer/stores/devices'
 import { useSessionsStore } from '@renderer/stores/sessions'
 import { terminalInUse, useTerminalsStore } from '@renderer/stores/terminals'
 import { useThreadsStore } from '@renderer/stores/threads'
-import { TurnDots } from './turn-dots'
+import { StatusGlint, TurnDots } from './turn-dots'
 import {
   askedStep,
   replicaTurnDoing,
@@ -275,6 +275,7 @@ export const TurnStatus = memo(function TurnStatus({
         className="ks-status__label min-w-0 truncate"
       >
         {text}
+        {!waiting && <StatusGlint text={text} />}
       </span>
       {stale
         ? awaySince !== null && (

@@ -188,8 +188,9 @@ export function parseAttention(value: unknown): Attention | null {
   // Huli: the agent host marks the turns of sub-sessions, sub-agents and workflow steps so.
   if (kind === 'turn-ended' && soundScenario === 'subtask') attention.subtask = true
   if (typeof front === 'object' && front !== null) {
-    const { any, devices } = front as Record<string, unknown>
+    const { any, local, devices } = front as Record<string, unknown>
     attention.inFront = any === true
+    if (typeof local === 'boolean') attention.localInFront = local
     if (Array.isArray(devices)) {
       attention.devices = devices.slice(0, MAX_FRONT_DEVICES).filter(isId)
     }

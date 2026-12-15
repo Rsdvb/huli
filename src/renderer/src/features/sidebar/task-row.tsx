@@ -366,13 +366,7 @@ export const TaskRow = memo(function TaskRow({
           </span>
         )}
         {remoteHostPill && <RemoteHostPill host={remoteHostPill} />}
-        {!away && (
-          <SessionIndicator
-            status={status}
-            expiring={null}
-            collapseEmpty={hasDraft || Boolean(botBadgeLabel) || Boolean(remoteHostPill)}
-          />
-        )}
+        {!away && <SessionIndicator status={status} expiring={null} collapseEmpty />}
       </RowEnd>
     </RowBody>
   )
@@ -462,7 +456,7 @@ export const TaskRow = memo(function TaskRow({
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
-        data-has-tools={!rename.renaming ? '' : undefined}
+        data-has-tools={!rename.renaming ? '2' : undefined}
         data-has-badges={hasBadges || inlineStepsToggle ? '' : undefined}
         data-badge-open={activeBadgeOpen ? '' : undefined}
       >
@@ -712,9 +706,7 @@ function OriginRowItem({
                     {t('sidebar:row.draft')}
                   </span>
                 )}
-                {!away && (
-                  <SessionIndicator status={status} expiring={expiring} collapseEmpty={hasDraft} />
-                )}
+                {!away && <SessionIndicator status={status} expiring={expiring} collapseEmpty />}
               </RowEnd>
             </RowBody>
           </button>
@@ -908,13 +900,7 @@ function StepRowItem({
                     {hostName}
                   </span>
                 )}
-                {!away && (
-                  <SessionIndicator
-                    status={status}
-                    expiring={expiring}
-                    collapseEmpty={hasDraft || Boolean(hostName)}
-                  />
-                )}
+                {!away && <SessionIndicator status={status} expiring={expiring} collapseEmpty />}
               </RowEnd>
             </RowBody>
           </button>
@@ -1018,7 +1004,7 @@ function NestedSessionRow({
         className="ui-as-chat-row"
         data-indent={indent || undefined}
         data-menu={menuOpen || moreOpen || undefined}
-        data-has-tools=""
+        data-has-tools="1"
       >
         <TreeLine last={last} left={base + 7} />
         <ContextMenu

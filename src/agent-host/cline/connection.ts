@@ -34,7 +34,7 @@ import { messageStream, RpcClosed, RpcError, RpcPeer } from '../codex/rpc'
 import type { HostedContext } from '../driver'
 import { t } from '../i18n'
 import { samePath } from '../paths'
-import type { MapperContext, MapperOutput } from '../session-updates'
+import { toolEntryId, type MapperContext, type MapperOutput } from '../session-updates'
 import { mcpTool, SessionMapper, tokenTotals } from './mapper'
 import { configOptions, currentModel, settingsChange, type Choices } from './options'
 import {
@@ -867,16 +867,13 @@ export class ClineConnection implements AgentConnection {
     const asking = this.asking(session, signal)
     try {
       const mcpOrigin = mcpTool(params.toolName)
+      const ctx = target.context()
+      const output = session.mapper.announce(params.toolCallId, params.toolName, params.input, ctx)
       const answer = await target.requestPermission(
         {
           toolCallId: params.toolCallId,
-          toolEntryId: `t:${params.toolCallId}`,
-          output: session.mapper.announce(
-            params.toolCallId,
-            params.toolName,
-            params.input,
-            target.context(),
-          ),
+          toolEntryId: toolEntryId(ctx, params.toolCallId),
+          output,
           options: [
             { id: OPTION.allow, name: t('permission.allowOnce'), kind: 'allow_once' },
             { id: OPTION.always, name: t('cline.permission.allowAlways'), kind: 'allow_always' },
@@ -913,7 +910,7 @@ export class ClineConnection implements AgentConnection {
       const answer = await target.requestPermission(
         {
           toolCallId: params.toolCallId,
-          toolEntryId: `t:${params.toolCallId}`,
+          toolEntryId: toolEntryId(target.context(), params.toolCallId),
           output: { patches: [], effects: [] },
           options: [
             ...params.options.map((option, index) => ({

@@ -1,4 +1,13 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react'
 import {
   Alert02Icon,
   Archive02Icon,
@@ -21,8 +30,9 @@ import type {
 } from '@shared/agent-host'
 import { harnessOf } from '@shared/agents'
 import {
-  resolveProviderRoute,
-  routeUpstreamProtocol,
+  providerEffortOptionId,
+  resolveAgentDefaultProviderView,
+  resolveProviderEffortOption,
   supportsModelProviders,
 } from '@shared/agent-providers'
 import {
@@ -98,6 +108,7 @@ import { hostOfPath } from '@renderer/lib/host-paths'
 import { newestLimits } from '@renderer/lib/plan-readings'
 import { isMod } from '@renderer/lib/platform'
 import { useClock, useNow } from '@renderer/lib/use-now'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { cn } from '@renderer/lib/utils'
 import { useAccountStore } from '@renderer/stores/account'
 import { draftAttachments } from '@renderer/stores/attachments'
@@ -109,7 +120,7 @@ import {
   preparedFor,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
-import { useAgentProviderConfig } from '@renderer/stores/agent-providers'
+import { hasUsableBoundProvider, useAgentProviderConfig } from '@renderer/stores/agent-providers'
 import {
   agentName,
   agentsOn,
@@ -209,6 +220,7 @@ import {
   setOption,
   settleOptions,
 } from './new-session/prepared'
+import { useArchivedStatsStore } from '@renderer/stores/archived-sessions'
 import {
   greetingMoment,
   greetingPeriod,
@@ -242,10 +254,13 @@ import {
 } from './new-session/workflow-choice'
 import { TaskWorktreeNote, TaskWorktreeTag } from './new-session/workflow-menu'
 import { WorkflowComposerCap } from './new-session/workflow-composer-cap'
-import { WorkflowLaunchCard } from './new-session/workflow-launch-card'
 import { ModeSwitch } from './new-session/mode-switch'
 import { runsSteps, workflowName } from './new-session/workflow-picks'
 import { COMMUNITY_MARKETPLACE } from '@renderer/stores/marketplace'
+
+const WorkflowLaunchCard = lazy(() =>
+  import('./new-session/workflow-launch-card').then((m) => ({ default: m.WorkflowLaunchCard })),
+)
 import { WorktreeTrayTag } from './worktree/worktree-tag'
 import {
   currentBase,
@@ -261,7 +276,7 @@ import {
 import { FoldersWorktreeNote, WorktreeMenu, WorktreeNote } from './new-session/worktree-menu'
 import { ParentLink } from './session-header'
 import { ColumnScroller } from './session-states'
-import { TurnDots } from './turn-dots'
+import { StatusGlint, TurnDots } from './turn-dots'
 import { useSessionView } from './use-thread'
 import { isPhoneWindow } from '@renderer/features/shell/narrow'
 
@@ -357,9 +372,9 @@ export function NewSessionView({
   return (
     <div className="relative flex h-full min-h-0 flex-col" {...drop.handlers}>
       {/* The screen's own bar names nothing and draws no line: the heading below says where you
-          are. A sub-session still leads with its parent. The scroller below pads its end by the
-          bar's height, so the start centers in the whole main area as in App Shell while menus
-          opened in it stay clear of the bar. */}
+          are. A sub-session still leads with its parent. The start section pins from a fixed top
+          offset inside the scroller so menus stay clear of the bar and typing does not create
+          phantom bottom overflow. */}
       <TopBar className="shadow-none" cornered={cornered}>
         {parent && (
           <NoDrag className="min-w-0 gap-0.5">
@@ -372,7 +387,7 @@ export function NewSessionView({
         <span className="flex-1" />
         <HeaderTools projectPath={toolsPath} panel={panel} />
       </TopBar>
-      <ColumnScroller className="flex flex-col pb-(--top-bar)">
+      <ColumnScroller className="flex flex-col">
         <section className="ui-as-start kettu-start" data-phase="start">
           <StartStyles />
           <WelcomeHeading />
@@ -407,11 +422,13 @@ function WelcomeHeading() {
   )
   // Self-hosted, there is no account to name.
   const name = cloudOff ? null : account
-  // 仅在会话列表首次加载完成时计算一次 lastStartedAt，不跟随每次后台心跳全表扫描数百会话。
+  // Compute lastStartedAt once sessions load (including archived host stats) without scanning on every tick.
   const loaded = useSessionsStore((s) => s.loaded)
+  const archivedStatsByHost = useArchivedStatsStore((s) => s.byHost)
   const lastStarted = useMemo(
-    () => (loaded ? lastStartedAt(useSessionsStore.getState().byId) : undefined),
-    [loaded],
+    () =>
+      loaded ? lastStartedAt(useSessionsStore.getState().byId, archivedStatsByHost) : undefined,
+    [loaded, archivedStatsByHost],
   )
   // A primitive, so the heading re-renders only when the period or the moment changes.
   const key = useClock(
@@ -756,34 +773,36 @@ ${parent?.projectPath ?? project?.path ?? ''}`
   } | null>(null)
   const draftProvider =
     draftProviderState?.key === providerScopeKey ? draftProviderState.value : undefined
-  const defaultProviderView = useMemo<SessionProviderView | null>(() => {
-    if (!agentId) return null
-    const harnessId = harnessOf(agentId)
-    if (!supportsModelProviders(harnessId)) return null
-    const def = agentProviderConfig.defaultSelection
-    if (!def || def.kind !== 'provider') return null
-    const binding = agentProviderConfig.bindings.find((b) => b.providerId === def.providerId)
-    const provider = hostProviders.find((p) => p.id === def.providerId)
-    if (!binding || !provider) return null
-    const protocol = routeUpstreamProtocol(resolveProviderRoute(harnessId, provider, binding))
-    if (!protocol) return null
-    const chosenModel =
-      def.model ??
-      binding.mainModel ??
-      provider.models.find((m) => m.enabled)?.id ??
-      provider.models[0]?.id ??
-      ''
-    if (!chosenModel) return null
-    return {
-      providerId: provider.id,
-      protocol,
-      model: chosenModel,
-    }
-  }, [agentId, agentProviderConfig, hostProviders])
-  // 用于界面高亮展示的当前来源；提交给后端时，未手选且无默认第三方服务商须传 undefined 而非 null。
-  const displayProvider = draftProvider !== undefined ? draftProvider : defaultProviderView
+  const agentOfficialDisabled = Boolean(
+    agentId &&
+    supportsModelProviders(harnessOf(agentId)) &&
+    agentProviderConfig.officialDisabled === true,
+  )
+  const agentHasUsableProvider = Boolean(
+    agentId && hasUsableBoundProvider(agentId, agentProviderConfig, hostProviders),
+  )
+  const agentMissingNativeSignIn = Boolean(
+    status && (status.signIn === 'required' || status.account?.kind === 'none'),
+  )
+  const defaultProviderView = useMemo<SessionProviderView | null>(
+    () =>
+      resolveAgentDefaultProviderView({
+        harnessId: agentId ? harnessOf(agentId) : null,
+        providerConfig: agentProviderConfig,
+        providers: hostProviders,
+        missingNativeSignIn: agentMissingNativeSignIn,
+      }),
+    [agentId, agentProviderConfig, hostProviders, agentMissingNativeSignIn],
+  )
+  // Display the active source; pass undefined (not null) to backend unless user explicitly chose official.
+  const effectiveDraftProvider =
+    agentOfficialDisabled && draftProvider === null ? undefined : draftProvider
+  const displayProvider =
+    effectiveDraftProvider !== undefined ? effectiveDraftProvider : defaultProviderView
   const providerArg: SessionProviderView | null | undefined =
-    draftProvider !== undefined ? draftProvider : (defaultProviderView ?? undefined)
+    effectiveDraftProvider !== undefined
+      ? effectiveDraftProvider
+      : (defaultProviderView ?? undefined)
   // The role chosen for the next session, which a workflow's steps replace with their own.
   const roles = useKettuRoles(hostId)
   useEffect(() => {
@@ -796,9 +815,32 @@ ${parent?.projectPath ?? project?.path ?? ''}`
     if (role) applyRole(role, agentId, roleAgents, hostId, config)
   }, [role, agentId, roleAgents, hostId, config])
   const model = config?.find((o): o is SelectOption => o.category === 'model' && isSelect(o))
-  const effort = agentId
+  const activePicks = useAgentOptionsStore((s) =>
+    agentId ? picksOf(s, hostId, agentId) : undefined,
+  )
+  const rawEffort = agentId
     ? config?.find((o): o is SelectOption => o.category === 'thought_level' && isSelect(o))
     : undefined
+  const effort = useMemo<SelectOption | undefined>(() => {
+    if (!agentId) return undefined
+    const harnessId = harnessOf(agentId)
+    const providerRecord = displayProvider
+      ? hostProviders.find((p) => p.id === displayProvider.providerId)
+      : undefined
+    const effortOptId = providerEffortOptionId(harnessId)
+    const picked =
+      effortOptId && typeof activePicks?.[effortOptId] === 'string'
+        ? (activePicks[effortOptId] as string)
+        : undefined
+    return resolveProviderEffortOption({
+      harnessId,
+      providerView: displayProvider,
+      providerRecord,
+      knownLevels: cachedEntry?.levels,
+      fallbackOption: rawEffort,
+      pickedValue: picked,
+    })
+  }, [agentId, displayProvider, rawEffort, hostProviders, activePicks, cachedEntry?.levels])
   // 供 Workflow 执行蓝图实时展示当前所选 Agent、Model 与思考力度（所见即所得）。
   const sessionPick = useMemo<StepPick | null>(() => {
     if (!agentId) return null
@@ -815,7 +857,10 @@ ${parent?.projectPath ?? project?.path ?? ''}`
     }
   }, [agentId, model, effort])
   // A used-up window of another model does not hold the picked one back.
-  const tightest = limits ? tightestLimit(limitsForModel(limits, model), now) : null
+  const tightest =
+    !displayProvider && !agentOfficialDisabled && limits
+      ? tightestLimit(limitsForModel(limits, model), now)
+      : null
   const reached = tightest?.state === 'reached' ? tightest : null
   // A used-up plan with another agent to pick in its place; the user may keep this one.
   const quota = status && limits ? planQuota(status, now, limitsForModel(limits, model)) : null
@@ -826,7 +871,7 @@ ${parent?.projectPath ?? project?.path ?? ''}`
   // An agent that must sign in first opens no session until it has, which is known once this
   // computer's agents are read after launch.
   const agentsRead = useAgentsStore((s) => hostId !== null || s.loaded)
-  const signIn = signedOut
+  const signIn = signedOut && !(agentOfficialDisabled && agentHasUsableProvider)
   const parentId = parent?.id ?? null
   // The commands the session will list once it starts, as its agent reported them to the session
   // the first message will use.
@@ -995,7 +1040,7 @@ ${parent?.projectPath ?? project?.path ?? ''}`
       const picks = picksOf(optionsState, hostId, activeAgentId)
       // Include the prepared session's effective values under any unsettled picks so sessions that
       // cannot adopt it (such as new worktrees or roles) keep one-off choices like permission mode.
-      const options =
+      const baseOptions =
         entry || preparedList
           ? startValues(entry, picks, {
               startMode: true,
@@ -1003,6 +1048,12 @@ ${parent?.projectPath ?? project?.path ?? ''}`
               prepared: preparedList,
             })
           : null
+      const providerEffortId = providerArg ? providerEffortOptionId(harnessOf(activeAgentId)) : null
+      const providerEffortPick = providerEffortId ? picks?.[providerEffortId] : undefined
+      const options =
+        providerEffortId && typeof providerEffortPick === 'string'
+          ? { ...(baseOptions ?? {}), [providerEffortId]: providerEffortPick }
+          : baseOptions
       if (startingTask && (workflow || marketTarget)) {
         const sourceConfig = preparedList ?? entry?.config ?? config ?? undefined
         const settledConfig = sourceConfig
@@ -1444,10 +1495,12 @@ ${parent?.projectPath ?? project?.path ?? ''}`
       {noAgent && guide && <AgentGuide statuses={guide} />}
       <div
         className="ui-as-start__composer kettu-composer"
+        data-kettu-region="composer"
         data-composer=""
         data-composer-session={draftKey}
         data-variant="new"
       >
+        <ThemeRegionBackground region="composer" />
         <ChatComposer
           top={
             workflowMode && taskPath && selection ? (
@@ -1708,20 +1761,24 @@ ${parent?.projectPath ?? project?.path ?? ''}`
       </div>
       {workflowMode && taskPath && (
         <div className="w-full">
-          <WorkflowLaunchCard
-            hostId={hostId}
-            projectPath={taskPath}
-            sessionPick={sessionPick}
-            onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
-          />
+          <Suspense fallback={null}>
+            <WorkflowLaunchCard
+              hostId={hostId}
+              projectPath={taskPath}
+              sessionPick={sessionPick}
+              onSelectChange={() => requestAnimationFrame(() => editor.current?.focus())}
+            />
+          </Suspense>
         </div>
       )}
       <div className="kettu-start__notes">
         {submitting && (
           <div role="status" className="ks-status mt-0 px-[11px]">
             <TurnDots phase="working" />
-            {/* Huli: no glint, which repaints the label all along. */}
-            <span className="ks-status__label min-w-0 truncate">{t('agentStart.sending')}</span>
+            <span className="ks-status__label ks-status__label--shimmer min-w-0 truncate">
+              {t('agentStart.sending')}
+              <StatusGlint text={t('agentStart.sending')} />
+            </span>
           </div>
         )}
         {(projectError || folderMissing) && (
@@ -2090,31 +2147,33 @@ function PickUp({ hidden }: { hidden: boolean }) {
       className="kettu-pickup"
       data-hidden={hidden || undefined}
     >
-      <h2 id="new-session-pickup" className="kettu-pickup__label">
-        {t('newSession.pickup.title')}
-      </h2>
-      {sessions.map((session) => (
-        <button
-          key={session.id}
-          type="button"
-          onClick={() => openSession(session.id, session.projectPath)}
-          className="kettu-pickup__row"
-        >
-          <AgentMark
-            agent={session.agentId}
-            size={16}
-            className="shrink-0"
-            hostId={hostOfSession(session)}
-          />
-          <span className="kettu-pickup__title">{sessionTitle(session)}</span>
-          <PickupStatus session={session} now={now} />
-          <span className="kettu-pickup__project">
-            {session.scratch
-              ? t('newSession.noProject')
-              : (findProjectForSession(projects, session)?.name ?? basename(session.projectPath))}
-          </span>
-        </button>
-      ))}
+      <div className="kettu-pickup__body">
+        <h2 id="new-session-pickup" className="kettu-pickup__label">
+          {t('newSession.pickup.title')}
+        </h2>
+        {sessions.map((session) => (
+          <button
+            key={session.id}
+            type="button"
+            onClick={() => openSession(session.id, session.projectPath)}
+            className="kettu-pickup__row"
+          >
+            <AgentMark
+              agent={session.agentId}
+              size={16}
+              className="shrink-0"
+              hostId={hostOfSession(session)}
+            />
+            <span className="kettu-pickup__title">{sessionTitle(session)}</span>
+            <PickupStatus session={session} now={now} />
+            <span className="kettu-pickup__project">
+              {session.scratch
+                ? t('newSession.noProject')
+                : (findProjectForSession(projects, session)?.name ?? basename(session.projectPath))}
+            </span>
+          </button>
+        ))}
+      </div>
     </section>
   )
 }

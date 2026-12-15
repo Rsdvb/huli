@@ -67,6 +67,8 @@ const OWNER_EVENT_GROUPS: readonly string[] = [
   'bot.',
   'projectConfig.',
   'protocolBridge.',
+  // What every session's agents asked or reported.
+  'agentInbox.',
 ]
 const OWNER_EVENTS: ReadonlySet<string> = new Set(['agents.signInLink', 'agents.signInImage'])
 

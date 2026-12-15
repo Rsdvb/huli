@@ -743,6 +743,68 @@ export function isBotPrivate(bot: { collab?: Partial<BotCollab> | null }): boole
   return bot.collab?.private === true
 }
 
+/** Placement/visibility state of a Bot work session: private to the Bot, or visible & collaborative in its Project. */
+export type BotWorkVisibility = 'bot_private' | 'project'
+
+export function isBotWorkVisibility(value: unknown): value is BotWorkVisibility {
+  return value === 'bot_private' || value === 'project'
+}
+
+/** Whether a Bot's project work sessions default to appearing in their projects; defaults to false (`bot_private`) when absent. */
+export function botShowsWorkInProjects(
+  bot: Pick<Bot, 'showWorkInProjects'> | null | undefined,
+): boolean {
+  return bot?.showWorkInProjects === true
+}
+
+/** Default visibility for a Bot's new project work sessions. */
+export function botDefaultWorkVisibility(
+  bot: Pick<Bot, 'showWorkInProjects'> | null | undefined,
+): BotWorkVisibility {
+  return botShowsWorkInProjects(bot) ? 'project' : 'bot_private'
+}
+
+/**
+ * Resolves the effective visibility of a `bot_work` session: explicit `session.bot.visibility`
+ * wins, falling back to the owning Bot's default (`showWorkInProjects === true ? 'project' : 'bot_private'`).
+ */
+export function botWorkVisibility(
+  session:
+    | { origin?: string; bot?: { role?: string; visibility?: BotWorkVisibility } | null }
+    | null
+    | undefined,
+  bot?: Pick<Bot, 'showWorkInProjects'> | null,
+): BotWorkVisibility {
+  const explicit = session?.bot?.visibility
+  if (explicit === 'project' || explicit === 'bot_private') return explicit
+  return botDefaultWorkVisibility(bot)
+}
+
+/** Whether a `bot_work` session is currently surfaced in the outer Project UI (sidebar/overview/search) and collaborative. */
+export function isBotWorkProjectVisible(
+  session:
+    | { origin?: string; bot?: { role?: string; visibility?: BotWorkVisibility } | null }
+    | null
+    | undefined,
+  bot?: Pick<Bot, 'showWorkInProjects'> | null,
+): boolean {
+  return isBotWorkSession(session) && botWorkVisibility(session, bot) === 'project'
+}
+
+/**
+ * Whether a `bot_work` session is read-only for the user: true for `bot_private` work sessions,
+ * false for `project` visibility work sessions where the user can collaborate directly.
+ */
+export function isBotWorkReadOnly(
+  session:
+    | { origin?: string; bot?: { role?: string; visibility?: BotWorkVisibility } | null }
+    | null
+    | undefined,
+  bot?: Pick<Bot, 'showWorkInProjects'> | null,
+): boolean {
+  return isBotWorkSession(session) && botWorkVisibility(session, bot) !== 'project'
+}
+
 /** Where the work a Bot holds began: the user in person, the user's own Routine, or outside. */
 export type BotWorkOrigin = 'owner' | 'routine' | 'outside'
 
@@ -1392,6 +1454,8 @@ export interface Bot {
   notify?: BotNotify
   /** Hand-offs from other Bots and privacy; absent means the defaults. */
   collab?: BotCollab
+  /** Whether project work sessions appear under their projects in the sidebar; defaults to true when absent. */
+  showWorkInProjects?: boolean
   /** When ROLE.md was last changed; absent on a Bot saved before it was recorded. */
   roleChangedAt?: number
   /** Persisted unread flag set when background work completes while this Bot is not viewed. */
@@ -1497,6 +1561,8 @@ export interface BotGrantAsk {
   expiresAt: number
   /** True when this card asks to register an unregistered local folder as a sidebar project. */
   registerProjectOnly?: true
+  /** Existing exact same-path permanent folder grant level when migrating to a project grant. */
+  existingFolderGrantLevel?: BotGrantLevel
   /** An ask for an SSH server instead, `hostName` being its endpoint. */
   ssh?: { alias: string; level: BotSshGrantLevel }
 }
@@ -1540,6 +1606,8 @@ export interface BotDraft {
   createdBy?: BotCreatedBy
   /** The level new chats start at. */
   chatLevel?: BotGrantLevel
+  /** Whether project work sessions appear under their projects in the sidebar; defaults to true. */
+  showWorkInProjects?: boolean
 }
 
 /** Partial update payload for an existing Bot. */
@@ -1571,6 +1639,8 @@ export interface BotChanges {
   notify?: Partial<BotNotify>
   /** The collaboration switches given replace the kept ones. */
   collab?: Partial<BotCollab>
+  /** Whether project work sessions appear under their projects in the sidebar; true restores the default. */
+  showWorkInProjects?: boolean
 }
 
 /** Lifecycle status of a single Bot dispatch / offline pending request. */
@@ -1722,6 +1792,8 @@ export interface BotRequest {
   requestedMode?: string | null
   /** Optional speed tier forwarded from `start_session(service_tier: ...)`. */
   serviceTier?: string | null
+  /** Placement/visibility of this work session (`bot_private` or `project`); absent inherits Bot default. */
+  visibility?: BotWorkVisibility
   worktree: boolean
   /** Optional explicit sub-repository paths or names selected for a multi-repo worktree. */
   repositories?: string[]
@@ -2043,6 +2115,8 @@ export interface BotSessionRef {
   botHandle?: string
   /** Source kind of this Bot session (external sessions trigger memory write confirmation). */
   sourceKind?: BotRequestSourceKind
+  /** Visibility state for `bot_work` sessions (`bot_private` vs `project`). */
+  visibility?: BotWorkVisibility
 }
 
 /**
@@ -2078,6 +2152,8 @@ export interface BotCardFields {
   targets: BotTargetRef[]
   scope: PermissionScope
   limits: BotLimits
+  /** Whether this Bot's new project work sessions default to appearing in outer Projects. */
+  showWorkInProjects?: boolean
   roleMarkdown?: string
   /** Delete action only: keep historical work sessions as normal project sessions (default true). */
   keepSessions?: boolean
@@ -2329,7 +2405,9 @@ export type BotWorkDeliveryOp =
 
 /** What a work session on another computer answers about its delivery. */
 export type BotWorkDeliveryAnswer =
-  { delivery: BotDelivery | null } | { result: 'removed' | 'kept' | 'gone' } | Record<string, never>
+  | { delivery: BotDelivery | null }
+  | { result: 'removed' | 'kept' | 'gone'; merged?: boolean }
+  | Record<string, never>
 
 /** Resolved Bot webhook ingress route (official connectors or self-hosted relay). */
 export interface BotWebhookRoute {
@@ -3060,6 +3138,7 @@ export function isBotSessionRef(value: unknown): value is BotSessionRef {
     'botName',
     'botHandle',
     'sourceKind',
+    'visibility',
   ])
   for (const key of Object.keys(o)) {
     if (!knownKeys.has(key)) return false
@@ -3079,7 +3158,8 @@ export function isBotSessionRef(value: unknown): value is BotSessionRef {
     (o.botName === undefined ||
       (typeof o.botName === 'string' && o.botName.length <= BOT_NAME_CHARS)) &&
     (o.botHandle === undefined || isBotHandle(o.botHandle)) &&
-    (o.sourceKind === undefined || isBotRequestSourceKind(o.sourceKind))
+    (o.sourceKind === undefined || isBotRequestSourceKind(o.sourceKind)) &&
+    (o.visibility === undefined || isBotWorkVisibility(o.visibility))
   )
 }
 

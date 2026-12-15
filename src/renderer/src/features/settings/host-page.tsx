@@ -6,12 +6,15 @@ import {
   FolderOpenIcon,
   QrCodeIcon,
   Shield01Icon,
+  Tick02Icon,
 } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import { addressKey, addressText, parseAddress } from '@shared/remote/address'
 import { DEVICE_NAME_CHARS } from '@shared/remote/device'
 import {
   hostDisplayName,
+  hostOriginalName,
   MAX_HOST_ADDRESSES,
   type HostPairingState,
   type HostRelayRoute,
@@ -47,8 +50,9 @@ import { openHostPage, openRemote } from './remote-places'
 import { HostDiagnosticsGroup } from './route-list'
 import { PortsPanel } from '@renderer/features/ports/ports-panel'
 import { HostFileBrowserDialog } from '@renderer/features/files/host-file-browser'
+import { RemoteDesktopHostRow } from '@renderer/features/remote-desktop/remote-desktop-entry'
+import { PairedHostKettuRow } from '@renderer/features/updates/remote-host-update'
 import { uploadHostFiles } from '@renderer/stores/transfers'
-import { Fact } from './agent-parts'
 import {
   CONFIRM,
   ControlError,
@@ -70,17 +74,26 @@ import {
 import { openHostSettings } from './host-sections'
 import {
   changeHost,
-  configuredRelay,
+  hostChainItemLabel,
   hostHasDualRelay,
   hostOriginalNameText,
   hostVersionText,
-  isOlderHostVersion,
   mainRelayOrigin,
-  nextHostDisplayName,
   platformName,
+  renameRemoteHost,
   routeName,
   routeText,
 } from './host-text'
+import { relayLatencyTier } from './relay-latency'
+import {
+  buildHostRelayChain,
+  classifyHostActiveRoute,
+  hostRelayRouteFromSlot,
+  hostRemoteDesktopPath,
+  parseHostRelayRouteUi,
+  relayHostLabel,
+  type HostRelayPreferenceMode,
+} from './relay-ui-model'
 import { HostLoadGroup } from './host-load'
 import { HostRoutePill, HostState, InlineHostName } from './hosts-section'
 import { PairDialog } from './remote-pairing'
@@ -150,19 +163,17 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
   const { t } = useTranslation('settings')
   const portsOn = useEntry('settings.hostPorts')
   const name = hostDisplayName(host)
-  const original = host.displayName && host.displayName !== host.name ? host.name : null
+  const original = hostOriginalName(host)
+  const online = host.connection.state === 'online'
   const version = useHostsStore((s) => s.status?.self.version ?? null)
-  const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
+  const mainRelayUrl = mainRelayOrigin(relayNodes)
   const sshHost = host.ssh ? (host as HostStatus & { ssh: SshRoute }) : null
-  const dualRelay = hostHasDualRelay(host, mainRelayUrl)
-  const remoteVersion = host.version.trim()
-  const pairedOlder = isOlderHostVersion(remoteVersion, version)
+  const multiRelay = hostHasDualRelay(host, mainRelayUrl, relayNodes)
+  const activeRoute = classifyHostActiveRoute(host, relayNodes, mainRelayUrl)
+  const rdPath = hostRemoteDesktopPath(host, relayNodes, mainRelayUrl)
   const [browserOpen, setBrowserOpen] = useState(false)
-  const saveDisplayName = async (draft: string): Promise<string | null> => {
-    const next = nextHostDisplayName(host.displayName, host.name, draft)
-    if (!next.changed) return null
-    return changeHost(t, host, () => window.kettu.hosts.setDisplayName(host.id, next.value))
-  }
+  const saveHostName = (draft: string): Promise<string | null> => renameRemoteHost(t, host, draft)
   return (
     <>
       <ItemPageHeader
@@ -173,9 +184,12 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
         title={
           <InlineHostName
             value={name}
-            placeholder={host.name}
-            label={t('hosts.rename.host', { name })}
-            onSave={saveDisplayName}
+            placeholder={host.systemName || host.name}
+            label={
+              online ? t('hosts.rename.host', { name }) : t('hosts.failed.not_connected', { name })
+            }
+            disabled={!online}
+            onSave={saveHostName}
           />
         }
         subtitle={[
@@ -232,20 +246,70 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                     <RowText
                       name={t('hosts.page.route')}
                       description={
-                        host.connection.state === 'online'
-                          ? routeText(t, host, mainRelayUrl)
-                          : t('hosts.page.notConnected')
+                        host.connection.state === 'online' ? (
+                          <>
+                            {routeText(t, host, mainRelayUrl, relayNodes)}
+                            {activeRoute.isFailover && activeRoute.primarySlot && (
+                              <>
+                                {' · '}
+                                {t('hosts.page.failoverFrom', {
+                                  primary: hostChainItemLabel(t, activeRoute.primarySlot),
+                                })}
+                              </>
+                            )}
+                          </>
+                        ) : (
+                          t('hosts.page.notConnected')
+                        )
                       }
                     />
                   }
                 >
                   {host.connection.state === 'online' ? (
-                    <HostRoutePill host={host} showDual={false} />
+                    <span className="ks-inline-actions">
+                      {activeRoute.isFailover && (
+                        <Pill tone="warning">{t('hosts.page.failoverBadge')}</Pill>
+                      )}
+                      <HostRoutePill host={host} showDual={false} />
+                    </span>
                   ) : (
                     <Pill>{t('hosts.page.notConnected')}</Pill>
                   )}
                 </RowFrame>
-                {dualRelay && <HostRelayPreferenceRow host={host} />}
+                <RowFrame
+                  text={
+                    <RowText
+                      name={t('hosts.page.rdPath.name')}
+                      description={
+                        rdPath.directOrP2pOnly
+                          ? t(
+                              rdPath.skipsCommunity
+                                ? 'hosts.page.rdPath.directOnlySkipCommunity'
+                                : 'hosts.page.rdPath.directOnly',
+                            )
+                          : t(
+                              rdPath.skipsCommunity
+                                ? 'hosts.page.rdPath.withFallbackSkipCommunity'
+                                : 'hosts.page.rdPath.withFallback',
+                              {
+                                relays: rdPath.relayFallbacks
+                                  .map((item) => hostChainItemLabel(t, item))
+                                  .join(' → '),
+                              },
+                            )
+                      }
+                    />
+                  }
+                >
+                  <Pill tone={rdPath.directOrP2pOnly ? 'neutral' : 'success'}>
+                    {t(
+                      rdPath.directOrP2pOnly
+                        ? 'hosts.page.rdPath.badgeDirectP2p'
+                        : 'hosts.page.rdPath.badgeRelayReady',
+                    )}
+                  </Pill>
+                </RowFrame>
+                {multiRelay && <HostRelayPreferenceRow host={host} />}
                 <RowFrame
                   text={
                     <RowText
@@ -274,13 +338,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
                 >
                   <EditAddresses host={host} />
                 </RowFrame>
-                {remoteVersion && (
-                  <Fact name={t('hosts.page.kettu.name')}>
-                    {pairedOlder
-                      ? t('hosts.page.kettu.older', { version: remoteVersion })
-                      : remoteVersion}
-                  </Fact>
-                )}
+                {!isWeb && <PairedHostKettuRow host={host} />}
               </>
             )}
           </RowGroup>
@@ -288,7 +346,7 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
           <GroupNote>
             {host.ssh
               ? t('hosts.page.sshNote', { name, target: host.ssh.target })
-              : dualRelay
+              : multiRelay
                 ? `${t('hosts.page.dualRelayNote')} ${t('hosts.page.addressesNote', { name })}`
                 : t('hosts.page.addressesNote', { name })}
           </GroupNote>
@@ -327,6 +385,11 @@ function HostPageBody({ host, onAddAgain }: { host: HostStatus; onAddAgain: () =
         )}
         <section aria-label={t('hostPicker.label')} className="k-group">
           <RowGroup>
+            <RemoteDesktopHostRow
+              hostId={host.id}
+              hostName={name}
+              online={!isAway(host.connection)}
+            />
             <RowFrame
               text={
                 <RowText
@@ -520,13 +583,16 @@ function DeviceNameField({ host }: { host: HostStatus }) {
 }
 
 /**
- * Per-host 3-way relay route preference shown only for hosts configured with both official
- * and self-hosted relays: Auto / Prefer own / Official only.
+ * Per-host relay preference override shown whenever a non-SSH host advertises >= 2 relays:
+ * Follow host policy / Auto (fastest) / Prefer a specific relay in the host's configured chain.
  */
 function HostRelayPreferenceRow({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
   const name = hostDisplayName(host)
-  const persisted: HostRelayRoute = host.relayRoute ?? 'auto'
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
+  const mainRelayUrl = mainRelayOrigin(relayNodes)
+  const chain = buildHostRelayChain(host, relayNodes, mainRelayUrl)
+  const persisted: HostRelayRoute = host.relayRoute ?? 'follow'
   const [optimistic, setOptimistic] = useState<HostRelayRoute | null>(null)
   const [error, setError] = useState<string | null>(null)
   const [seenHost, setSeenHost] = useState(persisted)
@@ -535,6 +601,7 @@ function HostRelayPreferenceRow({ host }: { host: HostStatus }) {
     setOptimistic(null)
   }
   const value = optimistic ?? persisted
+  const ui = parseHostRelayRouteUi(value, chain)
 
   const choose = async (next: HostRelayRoute): Promise<void> => {
     setError(null)
@@ -546,12 +613,31 @@ function HostRelayPreferenceRow({ host }: { host: HostStatus }) {
     }
   }
 
+  const chooseMode = (nextMode: HostRelayPreferenceMode): void => {
+    if (nextMode === 'follow') {
+      void choose('follow')
+      return
+    }
+    if (nextMode === 'auto') {
+      void choose('auto')
+      return
+    }
+    const defaultSlot = ui.preferredSlot ?? chain[0]?.slot
+    if (defaultSlot) void choose(hostRelayRouteFromSlot(defaultSlot))
+  }
+
+  const preferredItem = chain.find((item) => item.slot === ui.preferredSlot) ?? null
   const explain =
-    value === 'own'
-      ? t('hosts.page.relayPreference.noteOwn', { name })
-      : value === 'official'
-        ? t('hosts.page.relayPreference.noteOfficial')
-        : t('hosts.page.relayPreference.noteAuto')
+    ui.mode === 'follow'
+      ? t('hosts.page.relayPreference.noteFollow', { name })
+      : ui.mode === 'auto'
+        ? t('hosts.page.relayPreference.noteAuto')
+        : preferredItem
+          ? t('hosts.page.relayPreference.notePrefer', {
+              name,
+              target: hostChainItemLabel(t, preferredItem),
+            })
+          : t('hosts.page.relayPreference.noteAuto')
 
   return (
     <RowShell id="relay-route">
@@ -560,23 +646,85 @@ function HostRelayPreferenceRow({ host }: { host: HostStatus }) {
           text={
             <RowText
               name={t('hosts.page.relayPreference.name')}
-              description={t('hosts.page.relayPreference.description')}
+              description={t('hosts.page.relayPreference.descriptionMulti')}
             />
           }
         >
           <ControlError error={error} />
-          <Segmented<HostRelayRoute>
+          <Segmented<HostRelayPreferenceMode>
             size="md"
             label={t('hosts.page.relayPreference.name')}
-            value={value}
+            value={ui.mode}
             options={[
+              { value: 'follow', label: t('hosts.page.relayPreference.follow') },
               { value: 'auto', label: t('hosts.page.relayPreference.auto') },
-              { value: 'own', label: t('hosts.page.relayPreference.own') },
-              { value: 'official', label: t('hosts.page.relayPreference.official') },
+              { value: 'prefer', label: t('hosts.page.relayPreference.prefer') },
             ]}
-            onChange={(next) => void choose(next)}
+            onChange={chooseMode}
           />
         </BlockLine>
+        {ui.mode === 'prefer' && chain.length > 0 && (
+          <ul
+            className="k-inset k-list k-relay-nodes"
+            role="radiogroup"
+            aria-label={t('hosts.page.relayPreference.preferList')}
+          >
+            {chain.map((item) => {
+              const selected = ui.preferredSlot === item.slot
+              const tier = relayLatencyTier(item.rtt)
+              const ms = tier !== null && item.rtt !== null ? Math.round(item.rtt) || 0 : null
+              const label = hostChainItemLabel(t, item)
+              const sub =
+                item.kind === 'own' && item.origin
+                  ? item.pinned
+                    ? `${relayHostLabel(item.origin)} · ${t('remote.relay.own.state.pinned')}`
+                    : relayHostLabel(item.origin)
+                  : item.kind === 'official'
+                    ? t('remote.relay.combo.supportsRd')
+                    : t('hosts.page.rdPath.communitySkippedShort')
+              return (
+                <li key={item.slot} className="k-relay-node-item">
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selected}
+                    className="k-list__row k-relay-node"
+                    data-selected={selected || undefined}
+                    onClick={() => void choose(hostRelayRouteFromSlot(item.slot))}
+                  >
+                    <span className="k-relay-node__check k-relay-node__check--radio" aria-hidden>
+                      {selected && <Icon icon={Tick02Icon} size={11} />}
+                    </span>
+                    <span className="k-relay-node__text">
+                      <span className="k-list__name k-relay-node__title">
+                        <span>{label}</span>
+                        {item.kind === 'official' && (
+                          <Pill className="ks-badge-pro">{t('remote.relay.combo.proBadge')}</Pill>
+                        )}
+                        {item.kind === 'community' && (
+                          <Pill>{t('remote.relay.combo.freeBadge')}</Pill>
+                        )}
+                        {item.kind === 'own' && (
+                          <Pill>{t('remote.relay.combo.selfHostedBadge')}</Pill>
+                        )}
+                      </span>
+                      <span className="k-relay-node__sub">{sub}</span>
+                    </span>
+                    {ms !== null && tier !== null ? (
+                      <Pill tone={item.active ? 'success' : undefined}>
+                        <span className="k-num k-relay-node__latency" data-latency-tier={tier}>
+                          {t('remote.relay.rtt', { ms })}
+                        </span>
+                      </Pill>
+                    ) : item.active ? (
+                      <Pill tone="success">{t('hosts.relayNodes.state.inUse')}</Pill>
+                    ) : null}
+                  </button>
+                </li>
+              )
+            })}
+          </ul>
+        )}
         <div className="k-inset k-inset--callout k-inset--info">
           <Icon icon={Shield01Icon} size={15} />
           <span>{explain}</span>
@@ -586,27 +734,41 @@ function HostRelayPreferenceRow({ host }: { host: HostStatus }) {
   )
 }
 
-/** Available relay channel pills for a non-SSH host; never leaks raw official relay domains/IPs. */
+/** Synced host relay chain summary pills in host priority order; never leaks cloud relay hostnames. */
 function ConfiguredRelayPills({ host }: { host: HostStatus }) {
   const { t } = useTranslation('settings')
-  const mainRelayUrl = useHostsStore((s) => mainRelayOrigin(s.status?.relayNodes))
-  const configured = configuredRelay(host, mainRelayUrl)
-  const pinned = Boolean(host.relay?.own?.pin)
-  if (configured.kind === 'none') return t('hosts.via.noRelay')
+  const relayNodes = useHostsStore((s) => s.status?.relayNodes ?? null)
+  const mainRelayUrl = mainRelayOrigin(relayNodes)
+  const chain = buildHostRelayChain(host, relayNodes, mainRelayUrl)
+  if (chain.length === 0) return t('hosts.via.noRelay')
+  const mode = host.relay?.policy?.mode
   return (
     <span className="k-relay-channels">
-      {(configured.kind === 'kettu' || configured.kind === 'both') && (
-        <Pill tone="success">
-          <Icon icon={CloudIcon} size={12} />
-          {t('hosts.page.channelOfficial')}
-        </Pill>
-      )}
-      {(configured.kind === 'own' || configured.kind === 'both') && (
-        <Pill tone="primary">
-          <Icon icon={Shield01Icon} size={12} />
-          {t(pinned ? 'hosts.page.channelOwnPinned' : 'hosts.page.channelOwn', {
-            host: configured.host,
-          })}
+      {chain.map((item) => {
+        const label =
+          item.kind === 'official'
+            ? t('hosts.page.channelOfficialPro')
+            : item.kind === 'community'
+              ? t('hosts.page.channelCommunity')
+              : t(item.pinned ? 'hosts.page.channelOwnPinned' : 'hosts.page.channelOwn', {
+                  host: hostChainItemLabel(t, item),
+                })
+        return (
+          <Pill
+            key={item.slot}
+            tone={item.active ? 'success' : item.kind === 'own' ? 'primary' : 'neutral'}
+          >
+            <Icon icon={item.kind === 'own' ? Shield01Icon : CloudIcon} size={12} />
+            {item.rank !== null && <span className="k-num">#{item.rank}</span>}
+            <span>{label}</span>
+          </Pill>
+        )
+      })}
+      {mode && chain.length >= 2 && (
+        <Pill>
+          {t(
+            mode === 'priority' ? 'remote.relay.combo.modePriority' : 'remote.relay.combo.modeAuto',
+          )}
         </Pill>
       )}
     </span>

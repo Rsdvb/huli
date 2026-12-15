@@ -33,10 +33,6 @@ export function hostGroupKey(hostId: string | null): string {
   return `host:${hostId ?? SIDEBAR_THIS_COMPUTER}`
 }
 
-export function projectsSubgroupKey(hostId: string | null): string {
-  return `projects:${hostId ?? SIDEBAR_THIS_COMPUTER}`
-}
-
 export function noProjectStoreKey(hostId: string | null): string {
   return hostId ?? ''
 }
@@ -73,7 +69,6 @@ export interface SidebarRevealKeyBuilders {
   pinnedGroup?: string
   noProjectGroup?: (hostId: string | null) => string
   hostGroup?: (hostId: string | null) => string
-  projectsGroup?: (hostId: string | null) => string
   noProjectKey?: (hostId: string | null) => string
 }
 
@@ -90,21 +85,15 @@ export interface SidebarRevealInput {
    * reported as `'host-filtered'` so user-selected host filters are never silently overwritten.
    */
   hosts?: readonly (string | null)[] | null
-  /** Remote hosts currently offline; collapsed folders on away hosts never surface rows. */
-  away?: readonly string[]
-  /** Current collapsed folder keys, used when `preserveCollapsedFolder` keeps a leaf folder folded. */
-  collapsedProjects?: Readonly<Record<string, true>>
-  /**
-   * When true, leaves an already-collapsed online project or No-project folder collapsed (and
-   * omits `showAllRowsKey`) because the open session row is already surfaced beneath its header,
-   * while still expanding collapsed outer containers and ancestor parent/task rows.
-   */
-  preserveCollapsedFolder?: boolean
+  /** Collect pinned items from all shown hosts into one top-level Pinned group. */
+  globalPins?: boolean
   /**
    * Session IDs holding unsent composer drafts: drafted rows stay visible past `rowsShown` and
    * sort below project-pinned rows in non-`custom` modes.
    */
   draftedIds?: ReadonlySet<string>
+  /** Bot IDs whose project work sessions default to visible in the project sidebar (`showWorkInProjects === true`). */
+  shownBotIds?: ReadonlySet<string>
   rowsShown?: number
   fallbackTitle?: string
   locale?: string
@@ -135,13 +124,15 @@ function isListedOrigin(summary: Pick<SessionSummary, 'origin'>): boolean {
 }
 
 function isProjectListedSession(
-  summary: Pick<SessionSummary, 'origin' | 'status' | 'lastTurn'>,
+  summary: Pick<SessionSummary, 'origin' | 'bot'>,
+  shownBotIds?: ReadonlySet<string>,
 ): boolean {
   if (isListedOrigin(summary)) return true
-  return (
-    summary.origin === 'bot_work' &&
-    (summary.status === 'ready' || summary.status === 'closed' || summary.lastTurn != null)
-  )
+  if (summary.origin !== 'bot_work') return false
+  if (summary.bot?.visibility === 'project') return true
+  if (summary.bot?.visibility === 'bot_private') return false
+  const botId = summary.bot?.botId
+  return Boolean(botId && shownBotIds?.has(botId))
 }
 
 function isSessionArchived(
@@ -437,7 +428,10 @@ function resolveRevealContext(input: SidebarRevealInput): ResolvedRevealContext 
     }
   }
 
-  if (!isProjectListedSession(rootSession) || !isProjectListedSession(displaySession)) {
+  if (
+    !isProjectListedSession(rootSession, input.shownBotIds) ||
+    !isProjectListedSession(displaySession, input.shownBotIds)
+  ) {
     return { ok: false, reason: 'unlisted' }
   }
 
@@ -463,8 +457,9 @@ function sessionBelongsToProject(
   session: SessionSummary,
   project: Project,
   allProjects: readonly Project[],
+  shownBotIds?: ReadonlySet<string>,
 ): boolean {
-  if (session.scratch || !isProjectListedSession(session)) return false
+  if (session.scratch || !isProjectListedSession(session, shownBotIds)) return false
   if (projectOwnsFolder(project, session.projectPath)) return true
   if (session.projectOwner !== project.path) return false
   return (
@@ -519,6 +514,7 @@ function isTopRowTruncatedInProject(params: {
   sessionsById: Readonly<Record<string, SessionSummary>>
   tasks: Readonly<Record<string, TaskSummary>>
   draftedIds?: ReadonlySet<string>
+  shownBotIds?: ReadonlySet<string>
   rowsShown: number
   fallbackTitle: string
   locale?: string
@@ -530,6 +526,7 @@ function isTopRowTruncatedInProject(params: {
     sessionsById,
     tasks,
     draftedIds,
+    shownBotIds,
     rowsShown,
     fallbackTitle,
     locale,
@@ -537,7 +534,7 @@ function isTopRowTruncatedInProject(params: {
   const roots = new Map<string, SessionSummary>()
   for (const summary of Object.values(sessionsById)) {
     if (summary.archivedAt != null) continue
-    if (!sessionBelongsToProject(summary, project, allProjects)) continue
+    if (!sessionBelongsToProject(summary, project, allProjects, shownBotIds)) continue
     if (summary.parentId && sessionsById[summary.parentId]) continue
     if (summary.origin === 'subagent' || isGloballyPinned(summary)) continue
     roots.set(summary.id, summary)
@@ -687,32 +684,27 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
   const pinnedGroup = input.keys?.pinnedGroup ?? SIDEBAR_PINNED_GROUP
   const getNoProjectGroup = input.keys?.noProjectGroup ?? noProjectGroupKey
   const getHostGroup = input.keys?.hostGroup ?? hostGroupKey
-  const getProjectsGroup = input.keys?.projectsGroup ?? projectsSubgroupKey
   const getNoProjectKey = input.keys?.noProjectKey ?? noProjectStoreKey
   const hasHostHeadings = (input.hosts?.length ?? 0) > 1
+  const pinsUnderHost = hasHostHeadings && !input.globalPins
 
   const expandCollapsedKeys: string[] = []
   const expandParentIds: string[] = []
   let showAllRowsKey: string | null = null
 
-  const shouldKeepLeafCollapsed = (folderKey: string, hostId: string | null): boolean => {
-    if (!input.preserveCollapsedFolder) return false
-    if (hostId !== null && input.away?.includes(hostId)) return false
-    return Boolean(input.collapsedProjects?.[folderKey])
+  const openHost = (hostId: string | null) => {
+    if (hasHostHeadings) pushUnique(expandCollapsedKeys, getHostGroup(hostId))
+  }
+  // With host headings and per-host pins, pins live under their host heading; otherwise under Pinned.
+  const openPins = (hostId: string | null) => {
+    pushUnique(expandCollapsedKeys, pinsUnderHost ? getHostGroup(hostId) : pinnedGroup)
   }
 
-  const expandProjectFolder = (
-    project: Project,
-    hostId: string | null,
-    keepLeafCollapsed: boolean,
-  ) => {
+  const expandProjectFolder = (project: Project, hostId: string | null) => {
     if (project.pinnedAt != null) {
-      pushUnique(expandCollapsedKeys, pinnedGroup)
+      openPins(hostId)
     } else {
-      if (hasHostHeadings) {
-        pushUnique(expandCollapsedKeys, getHostGroup(hostId))
-        pushUnique(expandCollapsedKeys, getProjectsGroup(hostId))
-      }
+      openHost(hostId)
       if (project.groupId) {
         const groups = projectGroups[getNoProjectKey(hostId)] ?? []
         if (groups.some((group) => group.id === project.groupId)) {
@@ -720,23 +712,17 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
         }
       }
     }
-    if (!keepLeafCollapsed) {
-      pushUnique(expandCollapsedKeys, project.path)
-    }
+    pushUnique(expandCollapsedKeys, project.path)
   }
 
   switch (resolved.kind) {
     case 'task-step': {
       pushUnique(expandParentIds, resolved.task.id)
       if (resolved.task.pinnedAt != null) {
-        pushUnique(expandCollapsedKeys, pinnedGroup)
+        openPins(resolved.hostId)
       } else if (resolved.project) {
-        const keepLeafCollapsed =
-          !resolved.resolvedViaParent &&
-          shouldKeepLeafCollapsed(resolved.project.path, resolved.hostId)
-        expandProjectFolder(resolved.project, resolved.hostId, keepLeafCollapsed)
+        expandProjectFolder(resolved.project, resolved.hostId)
         if (
-          !keepLeafCollapsed &&
           isTopRowTruncatedInProject({
             topRowId: resolved.task.id,
             project: resolved.project,
@@ -755,7 +741,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
       break
     }
     case 'pinned-session': {
-      pushUnique(expandCollapsedKeys, pinnedGroup)
+      openPins(resolved.hostId)
       if (resolved.adoptingTask) pushUnique(expandParentIds, resolved.adoptingTask.id)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
       break
@@ -763,19 +749,11 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
     case 'scratch-session': {
       const noProject = noProjects[getNoProjectKey(resolved.hostId)]
       const groupKey = getNoProjectGroup(resolved.hostId)
-      const keepLeafCollapsed = shouldKeepLeafCollapsed(groupKey, resolved.hostId)
-      if (noProject?.pinnedAt != null) {
-        pushUnique(expandCollapsedKeys, pinnedGroup)
-      } else if (hasHostHeadings) {
-        pushUnique(expandCollapsedKeys, getHostGroup(resolved.hostId))
-        pushUnique(expandCollapsedKeys, getProjectsGroup(resolved.hostId))
-      }
-      if (!keepLeafCollapsed) {
-        pushUnique(expandCollapsedKeys, groupKey)
-      }
+      if (noProject?.pinnedAt != null) openPins(resolved.hostId)
+      else openHost(resolved.hostId)
+      pushUnique(expandCollapsedKeys, groupKey)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
       if (
-        !keepLeafCollapsed &&
         isTopRowTruncatedInNoProject({
           topRowId: resolved.rootSession.id,
           hostId: resolved.hostId,
@@ -793,13 +771,11 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
       break
     }
     case 'project-session': {
-      const keepLeafCollapsed = shouldKeepLeafCollapsed(resolved.project.path, resolved.hostId)
-      expandProjectFolder(resolved.project, resolved.hostId, keepLeafCollapsed)
+      expandProjectFolder(resolved.project, resolved.hostId)
       if (resolved.adoptingTask) pushUnique(expandParentIds, resolved.adoptingTask.id)
       for (const parentId of resolved.ancestorSessionIds) pushUnique(expandParentIds, parentId)
       const topRowId = resolved.adoptingTask?.id ?? resolved.rootSession.id
       if (
-        !keepLeafCollapsed &&
         isTopRowTruncatedInProject({
           topRowId,
           project: resolved.project,
@@ -807,6 +783,7 @@ export function computeSessionRevealPlan(input: SidebarRevealInput): SidebarReve
           sessionsById: input.sessionsById,
           tasks,
           draftedIds: input.draftedIds,
+          shownBotIds: input.shownBotIds,
           rowsShown,
           fallbackTitle,
           locale: input.locale,

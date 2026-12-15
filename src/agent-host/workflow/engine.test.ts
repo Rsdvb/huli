@@ -19,12 +19,14 @@ import { createWorktreeGit } from '../worktrees/git'
 import {
   ReportAbortError,
   TaskEngine,
+  type PendingSessionRequest,
   type StepSendOptions,
   type TaskEngineDeps,
   type TaskSessions,
   type TaskStepStart,
 } from './engine'
 import { createTaskGit, type MergeResult, type TaskGit } from './git'
+import { optionsOfPick, pickOfOptions } from './host-agents'
 import { emptyWorkflowsFile, WorkflowLibrary } from './library'
 import { taskRecordOf, type TaskRecord } from './model'
 import type { RoleHint, WorkflowAgent } from './picks'
@@ -264,10 +266,12 @@ async function harness(
     /** 为 true 时使用宿主真实默认策略（Follow session），否则沿用 Auto 兼容既有测试矩阵。 */
     useRealDefault?: boolean
     hasPending?: (sessionId: string) => boolean
+    pendingRequests?: (sessionId: string) => readonly PendingSessionRequest[]
     /** Marks step sessions that report via structured fenced JSON instead of MCP tools. */
     usesStructuredReport?: (sessionId: string) => boolean
     optionsOf?: TaskEngineDeps['optionsOf']
     pickOf?: TaskEngineDeps['pickOf']
+    readAgentOptions?: TaskEngineDeps['readAgentOptions']
     now?: () => number
   } = {},
 ) {
@@ -367,6 +371,7 @@ async function harness(
         withdrawn.push(sessionId)
       },
       ...(options.hasPending ? { hasPending: options.hasPending } : {}),
+      ...(options.pendingRequests ? { pendingRequests: options.pendingRequests } : {}),
       delete: async (sessionId, group) => {
         sessions.delete(sessionId)
         binnedWith.set(sessionId, group)
@@ -407,6 +412,7 @@ async function harness(
     resolveProject: async (value) => value,
     agents: () =>
       options.agents ?? [agent('claude-code', ['opus', 'sonnet']), agent('codex', ['gpt'])],
+    ...(options.readAgentOptions ? { readAgentOptions: options.readAgentOptions } : {}),
     optionsOf:
       options.optionsOf ??
       ((pick): Record<string, string> => ({
@@ -646,6 +652,35 @@ describe('the task engine', () => {
       'kettu/task-front',
       'kettu/task-back',
     ])
+  })
+
+  it('probes an agent on demand during pick when an explicit model is requested for a cold cache', async () => {
+    const cursorAgent = { ...agent('cursor', []), models: null as WorkflowAgent['models'] }
+    const agents = [agent('claude-code', ['opus', 'sonnet']), cursorAgent]
+    const probed: AgentId[] = []
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      agents,
+      readAgentOptions: async (agentId) => {
+        probed.push(agentId)
+        if (agentId === 'cursor') {
+          cursorAgent.models = [
+            { value: 'auto', name: 'Auto', note: null, efforts: null },
+            { value: 'composer-2-fast', name: 'Composer 2 Fast', note: null, efforts: null },
+          ]
+        }
+      },
+    })
+    const task = await h.start('parallel')
+    const session = h.sessionOf(task.id, 'split')
+    await h.engine.report(session, done)
+
+    const picked = await h.engine.pick(session, [
+      { step: 'front', agent: 'cursor', model: 'composer-2-fast', effort: null, reason: 'fast' },
+      { step: 'back', agent: 'claude-code', model: 'sonnet', effort: null, reason: 'review' },
+    ])
+    expect(probed).toEqual(['cursor'])
+    expect(picked).toMatchObject({ accepted: true, next: { kind: 'start' } })
   })
 
   it('stops the task for the user after three refused picks in a row', async () => {
@@ -3641,6 +3676,47 @@ describe('Workflow v2 P0: Follow session default, custom models and deadlock rec
     expect(cleared.rounds.find((r) => r.id === frontRound.id)?.asking).toBe(false)
     expect(h.withdrawn).toContain(frontSid)
     expect(roundId).toBeTruthy()
+  })
+
+  it('reconciles empty-answer settled questions in report_step and reports live blocking request diagnostics', async () => {
+    let liveRequests: PendingSessionRequest[] = [
+      { id: 'p7', entryId: 't:ask-empty', summary: 'Which deployment target should be used?' },
+    ]
+    const h = await harness({
+      workflows: { parallel: PARALLEL },
+      useRealDefault: true,
+      pendingRequests: () => liveRequests,
+    })
+    const task = await h.start('parallel', { model: 'opus' })
+    const sid = h.sessionOf(task.id, 'split')
+    h.engine.waiting(sid, true)
+    await h.settle()
+
+    // While a genuine live pending question exists, report_step fails with actionable context.
+    const blocked = await h.engine.report(sid, {
+      outcome: 'done',
+      note: 'premature report',
+      artifactId: null,
+    })
+    expect(blocked.accepted).toBe(false)
+    const answeredCheck = blocked.checks.find((c) => c.check === 'answered')
+    expect(answeredCheck).toMatchObject({ ok: false })
+    expect(answeredCheck?.detail).toContain('p7')
+    expect(answeredCheck?.detail).toContain('t:ask-empty')
+    expect(answeredCheck?.detail).toContain('Which deployment target should be used?')
+    expect(answeredCheck?.detail).toContain('report_step')
+    expect(h.engine.get(task.id).rounds[0]?.asking).toBe(true)
+
+    // Once the empty-answer request_user_input settles (no live pending requests remain),
+    // report_step reconciles stale asking automatically and accepts the report.
+    liveRequests = []
+    const accepted = await h.engine.report(sid, {
+      outcome: 'done',
+      note: 'settled after empty answers',
+      artifactId: null,
+    })
+    expect(accepted.accepted).toBe(true)
+    expect(h.engine.get(task.id).rounds[0]?.asking).toBe(false)
   })
 
   it('KR-N4KHC3 回归：已结束轮次调用 report_step 返回 stop 阻止死循环，且支持 isActiveStepSession 与 reopenRound', async () => {
@@ -6666,5 +6742,133 @@ steps:
       effort: null,
     })
     hs.engine.close()
+  })
+
+  it('propagates workflow pin StepPick.fast (true, false, omitted) into step session launch options (#5218)', async () => {
+    const THREE_STEPS = `format: 1
+name: Three steps
+description: Three sequential steps for fast-mode pin propagation.
+steps:
+  - id: first
+    name: First
+    prompt: First step.
+    outcomes:
+      - name: Next
+        to: second
+  - id: second
+    name: Second
+    prompt: Second step.
+    outcomes:
+      - name: Next
+        to: third
+  - id: third
+    name: Third
+    prompt: Third step.
+    outcomes:
+      - name: Done
+        end: done
+`
+    const codexOpts = {
+      agentId: 'codex' as const,
+      config: [
+        {
+          id: 'model',
+          name: 'Model',
+          type: 'select' as const,
+          category: 'model' as const,
+          value: '6-luna',
+          choices: [{ value: '6-luna', name: '6 Luna' }],
+        },
+        {
+          id: 'reasoning_effort',
+          name: 'Effort',
+          type: 'select' as const,
+          category: 'thought_level' as const,
+          value: 'high',
+          choices: [{ value: 'high', name: 'High' }],
+        },
+        {
+          id: 'fast-mode',
+          name: 'Fast mode',
+          type: 'boolean' as const,
+          category: 'model_config' as const,
+          value: true,
+        },
+      ],
+      levels: {},
+      remembered: {},
+      observedAt: 0,
+    }
+
+    const h = await harness({
+      workflows: { three: THREE_STEPS },
+      agents: [agent('codex', ['6-luna'])],
+      optionsOf: (pick) => optionsOfPick(pick.agentId === 'codex' ? codexOpts : null, pick),
+      pickOf: (agentId, values) =>
+        pickOfOptions(agentId === 'codex' ? codexOpts : null, agentId, values),
+    })
+    const [wf] = await h.library.list()
+    const workflowId = wf!.id
+    await h.library.setPin(workflowId, 'first', {
+      agentId: 'codex',
+      model: '6-luna',
+      effort: 'high',
+      fast: false,
+    })
+    await h.library.setPin(workflowId, 'second', {
+      agentId: 'codex',
+      model: '6-luna',
+      effort: 'high',
+      fast: true,
+    })
+    await h.library.setPin(workflowId, 'third', {
+      agentId: 'codex',
+      model: '6-luna',
+      effort: 'high',
+    })
+
+    const task = await h.engine.start({
+      projectPath: '/repo',
+      workflowId,
+      text: 'Verify per-step fast mode pins',
+      agentId: 'codex',
+      options: { model: '6-luna', reasoning_effort: 'high' },
+    })
+    await h.settle()
+
+    const firstStart = h.created.find((c) => c.task.stepId === 'first')
+    expect(firstStart?.options).toEqual({
+      model: '6-luna',
+      reasoning_effort: 'high',
+      'fast-mode': false,
+    })
+
+    await h.engine.report(h.sessionOf(task.id, 'first'), {
+      outcome: 'Next',
+      note: 'done first',
+      artifactId: null,
+    })
+    await h.settle()
+
+    const secondStart = h.created.find((c) => c.task.stepId === 'second')
+    expect(secondStart?.options).toEqual({
+      model: '6-luna',
+      reasoning_effort: 'high',
+      'fast-mode': true,
+    })
+
+    await h.engine.report(h.sessionOf(task.id, 'second'), {
+      outcome: 'Next',
+      note: 'done second',
+      artifactId: null,
+    })
+    await h.settle()
+
+    const thirdStart = h.created.find((c) => c.task.stepId === 'third')
+    expect(thirdStart?.options).toEqual({
+      model: '6-luna',
+      reasoning_effort: 'high',
+    })
+    h.engine.close()
   })
 })

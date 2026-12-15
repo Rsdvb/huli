@@ -130,6 +130,21 @@ export const SESSION_LIST_EPOCH_FEATURE = 'session-list-epoch'
 export const AGENT_LIST_KNOWN_FEATURE = 'agent-list-known'
 
 /**
+ * Lazy archived session loading capability: hosts advertising this in `welcome.features` accept
+ * `excludeArchived` on `sessions.list` and serve `sessions.listArchived`, `sessions.archivedStats`,
+ * and `sessions.summary` for on-demand hydration and aggregate counts.
+ */
+export const ARCHIVED_SESSIONS_LAZY_FEATURE = 'archived-sessions-lazy'
+
+/**
+ * Explicit device list polling capability: hosts advertise this in `welcome.features` to indicate
+ * support for `devices.watchList` / `devices.unwatchList`, and clients advertising it in
+ * `hello.features` only trigger periodic device discovery while actively watching the list.
+ * Legacy clients omitting it keep polling while their device port is open.
+ */
+export const DEVICE_LIST_WATCH_FEATURE = 'device-list-watch'
+
+/**
  * The welcome's feature of a host whose `sessions.create` enforces `scope` and records `bot`
  * ownership metadata for cross-host Bot work dispatches.
  */

@@ -22,11 +22,16 @@ import {
 import { t } from '../main/i18n'
 import type { SettingsStore } from '../main/settings'
 import { nodeSystemNameForRun } from '../main/system-name'
-import { ThemeCatalog } from '../main/theme-catalog'
-import { readPluginThemes, readThemeFolder, readThemeSources, ThemeStore } from '../main/themes'
+import {
+  readPluginThemes,
+  readThemeFolder,
+  readThemeSources,
+  readThemeTweaksFolder,
+  ThemeStore,
+} from '../main/themes'
 import { ControlError } from './control'
 import type { Hosts } from './hosts'
-import { proxiedFetch } from './proxy'
+import { ownRelayBypassUrls, proxiedFetch } from './proxy'
 
 /** What of the hosts the owner's calls and the settings reach. */
 export type DaemonHosts = Pick<
@@ -90,6 +95,11 @@ export interface DaemonAdminOptions {
   sync?: HostAdminDeps['sync']
   /** Checks the owner's own relay and switches to it once it passed. */
   useOwnRelay: AdminRemote['useOwnRelay']
+  addOwnRelay?: AdminRemote['addOwnRelay']
+  updateOwnRelay?: AdminRemote['updateOwnRelay']
+  removeOwnRelay?: AdminRemote['removeOwnRelay']
+  reorderRelays?: AdminRemote['reorderRelays']
+  setRelayMode?: AdminRemote['setRelayMode']
 }
 
 /** A server has no trash, so a folder Kettu made moves into one of the daemon's own. */
@@ -129,31 +139,50 @@ export async function startDaemonAdmin({
   themes: sharedThemes,
   sync = null,
   useOwnRelay,
+  addOwnRelay,
+  updateOwnRelay,
+  removeOwnRelay,
+  reorderRelays,
+  setRelayMode,
 }: DaemonAdminOptions): Promise<HostAdmin> {
   const canUpdate = Boolean(updates && updates.supported !== false)
   const themesDir = path.join(dataPath, 'themes')
+  const themeTweaksDir = path.join(dataPath, 'theme-tweaks')
   const sourcesFile = path.join(dataPath, 'theme-sources.json')
   const pluginFile = path.join(dataPath, PLUGIN_THEMES_FILE)
   let admin: HostAdmin | null = null
-  const avatarFetch = proxiedFetch(() => settings.get().proxy, env)
+  const avatarFetch = proxiedFetch(
+    () => settings.get().proxy,
+    env,
+    () => ownRelayBypassUrls(settings.get()),
+  )
   const avatars = new Avatars(avatarFetch)
   const themes =
     sharedThemes ??
-    new ThemeStore(
-      await readThemeFolder(themesDir),
-      await readThemeSources(sourcesFile),
-      await readPluginThemes(pluginFile),
-      BUILTIN_THEME_ID,
-      {
+    (await (async () => {
+      const [themeFolder, themeSources, pluginThemes] = await Promise.all([
+        readThemeFolder(themesDir),
+        readThemeSources(sourcesFile),
+        readPluginThemes(pluginFile),
+      ])
+      const initialTweaks = await readThemeTweaksFolder(
+        themeTweaksDir,
+        (id) =>
+          themeFolder.installed.find((item) => item.id === id) ??
+          pluginThemes.installed.find((item) => item.id === id) ??
+          null,
+      )
+      return new ThemeStore(themeFolder, themeSources, pluginThemes, BUILTIN_THEME_ID, {
         dir: themesDir,
+        tweaksDir: themeTweaksDir,
+        initialTweaks,
         sourcesFile,
         pluginFile,
-        catalog: new ThemeCatalog(avatarFetch),
         // The daemon has no window to show a theme in; each device shows the one it chose.
         select: () => {},
         changed: () => admin?.themesChanged(themes.hostThemes()),
-      },
-    )
+      })
+    })())
   const removed = path.join(dataPath, 'removed-agent-config')
   const agentFolders = new AgentFolders(
     settings,
@@ -199,6 +228,11 @@ export async function startDaemonAdmin({
       retryRelay: () => hosts.retryRelay(),
       measureRelays: () => hosts.measureRelays(),
       useOwnRelay,
+      ...(addOwnRelay ? { addOwnRelay } : {}),
+      ...(updateOwnRelay ? { updateOwnRelay } : {}),
+      ...(removeOwnRelay ? { removeOwnRelay } : {}),
+      ...(reorderRelays ? { reorderRelays } : {}),
+      ...(setRelayMode ? { setRelayMode } : {}),
     },
     remoteStatus: () => hosts.remoteAccess(),
     info: async () => {
@@ -219,6 +253,7 @@ export async function startDaemonAdmin({
         remoteReset: true,
         ownRelay: true,
         dualRelay: true,
+        multiRelay: true,
         relayMeasure: true,
         thumbnails: false,
         partThumbnails: false,
@@ -229,6 +264,7 @@ export async function startDaemonAdmin({
         fileAttachments: true,
         computerUse: false,
         ownBrowser: false,
+        remoteDesktop: false,
         diagnostics: Boolean(diagnostics),
         artifactRecords: [...ARTIFACT_RECORDS],
         recycleBin: true,
@@ -244,6 +280,7 @@ export async function startDaemonAdmin({
     updates: canUpdate ? updates : null,
     runningWork,
     computerStatus: null,
+    remoteDesktopSupported: false,
     diagnostics: diagnostics ?? null,
     storage,
     themes,

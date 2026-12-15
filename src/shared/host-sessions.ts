@@ -6,9 +6,14 @@ import type { FromPort, ToPort } from './port-rpc'
 import { isHostAdminMethod } from './remote/host-admin'
 import type { TerminalsRestarted } from './remote/protocol'
 import type { UploadProgress } from './remote/upload-progress'
+import { REMOTE_DESKTOP_REMOTE_METHODS, type RemoteDesktopEvent } from './remote-desktop'
 import { TERMINAL_METHODS, type TerminalEvent } from './terminal-host'
 
-const METHODS: ReadonlySet<string> = new Set([...HOST_METHODS, ...TERMINAL_METHODS])
+const METHODS: ReadonlySet<string> = new Set([
+  ...HOST_METHODS,
+  ...TERMINAL_METHODS,
+  ...REMOTE_DESKTOP_REMOTE_METHODS,
+])
 
 /**
  * What a window may ask another host: its agent host's and terminal host's methods, and its
@@ -53,7 +58,7 @@ export interface HostRequestOptions {
  * and the terminals that ended when its terminal host did.
  */
 export type HostSessionMessage =
-  | FromPort<HostEvent | TerminalEvent>
+  | FromPort<HostEvent | TerminalEvent | RemoteDesktopEvent>
   | { type: 'resync' }
   | TerminalsRestarted
   /** How far a file of the window's request `id` got. */
@@ -73,6 +78,6 @@ export type HostSessionChange =
   | { kind: 'closed' }
   /** The host dropped patches for this computer, which fell behind: what it shows is read again. */
   | { kind: 'resync' }
-  | { kind: 'event'; event: HostEvent | TerminalEvent }
+  | { kind: 'event'; event: HostEvent | TerminalEvent | RemoteDesktopEvent }
   /** The host's terminal host stopped or restarted, ending these terminals of this computer's. */
   | { kind: 'terminals-restarted'; ids: string[] }

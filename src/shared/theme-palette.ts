@@ -402,8 +402,8 @@ export function agentTheme(name: string, colors: AgentColors): Theme {
 export function agentThemeFile(name: string, colors: AgentColors): string {
   const theme = agentTheme(name, colors)
   const issues = contrastIssues({
-    light: theme.light.colors as Record<string, string>,
-    dark: theme.dark.colors as Record<string, string>,
+    light: (theme.light?.colors ?? {}) as Record<string, string>,
+    dark: (theme.dark?.colors ?? {}) as Record<string, string>,
   })
   if (issues.length > 0) {
     const first = issues[0]!

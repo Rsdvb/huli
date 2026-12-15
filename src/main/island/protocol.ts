@@ -3,6 +3,7 @@
 // back only what the user did, which main checks against what it sent before acting on it.
 
 import type { LimitLevel } from '@shared/plan-limits'
+import type { IslandStyle } from '@shared/settings'
 import type { ToolKind } from '@shared/thread'
 
 /** Raised whenever either side's messages change in a way the other must know. */
@@ -165,6 +166,8 @@ export type MainToIsland =
       locale: string
       strings: Record<string, string>
       colorMode: ColorMode
+      /** Cutout style preference; omitted on older main processes (helper defaults to `'auto'`). */
+      style?: IslandStyle
       stuckAfterMs: number
       sides: IslandSides
     }
@@ -199,6 +202,7 @@ export type MainToIsland =
   | ({ type: 'answered'; id: string } & AnswerResult)
   | { type: 'strings'; locale: string; strings: Record<string, string> }
   | { type: 'appearance'; colorMode: ColorMode; sides: IslandSides }
+  | { type: 'style'; style: IslandStyle }
   | { type: 'quit' }
 
 export type IslandToMain =

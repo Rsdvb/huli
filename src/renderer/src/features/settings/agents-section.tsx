@@ -11,6 +11,7 @@ import {
   CommandLineIcon,
   ComputerTerminal01Icon,
   Edit02Icon,
+  Exchange01Icon,
   FolderOpenIcon,
   Link01Icon,
   RefreshIcon,
@@ -22,6 +23,12 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentAccount, AgentStatus, AgyFolderProbe } from '@shared/agent-host'
 import { apiKeyProblem } from '@shared/api-key'
 import {
+  formatProviderBalance,
+  isProviderKeyQuota,
+  resolveProviderRoute,
+  supportsModelProviders,
+} from '@shared/agent-providers'
+import {
   CODEBUDDY_SITES,
   isFullAccessMode,
   KEY_ONLY_ADDED_HARNESSES,
@@ -29,12 +36,11 @@ import {
   takesClaudeSettings,
   takesCodebuddySettings,
   takesCodexSettings,
+  takesOptionalPermissionModes,
   takesStartMode,
   type CodebuddySite,
 } from '@shared/agents'
 import { takesAutoCompact } from '@shared/auto-compact'
-import { updateOffer } from '@shared/agent-update-offer'
-import { isHarnessInstalled } from '@shared/harness-install-state'
 import { summarizeAgentPlanLimits } from '@shared/plan-limits'
 import {
   AGENT_COLORS,
@@ -43,6 +49,7 @@ import {
   checkCustomProxyUrl,
   DEFAULT_SETTINGS,
   isAgentColor,
+  piPermissionModesEnabled,
   type AgentColor,
   type AgentProxyMode,
   type AgentProxySettings,
@@ -52,6 +59,7 @@ import { redactProxyCredentials } from '@shared/settings-catalog'
 import { MULTI_AGENT_HARNESSES, type AgentId, type HarnessId } from '@shared/thread'
 import { onAppEvent } from '@renderer/app/events'
 import { AgentMark, AgentTile } from '@renderer/components/agents/agent-mark'
+import { ProviderMark } from '@renderer/components/providers/provider-mark'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { useRefresh } from '@renderer/components/refresh'
 import { joinPlanTier } from '@renderer/features/account/model'
@@ -66,6 +74,7 @@ import {
   AlertDialogTitle,
 } from '@renderer/components/ui/alert-dialog'
 import { Dialog, DialogClose, DialogDescription, DialogTitle } from '@renderer/components/ui/dialog'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { RadioGroup, RadioGroupItem } from '@renderer/components/ui/radio-group'
 import { toast } from '@renderer/components/ui/toast'
 import { signInTerminal as openSignInTerminal } from '@renderer/features/agents/agent-sign-in'
@@ -79,7 +88,6 @@ import {
   type AgentReadiness,
 } from '@renderer/features/agents/readiness'
 import { useHostLabel } from '@renderer/features/sidebar/host-label'
-import { agentSignInEnd, signInEndValue } from '@renderer/features/agents/sign-in-end'
 import { exhaustedSecondaryText } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { newestLimits } from '@renderer/lib/plan-readings'
@@ -99,7 +107,6 @@ import {
   addableHarnesses,
   cancelAgentSignIn,
   clearAgentCredentials,
-  harnessStatuses,
   signInAgent,
   useAgentsStore,
   usePlanReadings,
@@ -108,7 +115,15 @@ import {
   useSignInStarted,
   type AgentsStoreHook,
 } from '@renderer/stores/agents'
+import {
+  setAgentOfficialDisabled,
+  setAgentProviderConfig,
+  usableBoundProvidersFor,
+  useAgentProviderConfig,
+  useHostModelProviders,
+} from '@renderer/stores/agent-providers'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { ensureProtocolBridge } from '@renderer/stores/protocol-bridge'
 import { hostOfSession, useSessionsStore } from '@renderer/stores/sessions'
 import { openAgentSettings, openHarnessSettings, openMarketplace } from '@renderer/stores/view'
 import {
@@ -123,10 +138,11 @@ import {
 import { NetworkChoiceRow } from './agent-network-rows'
 import { RemoveAgentDialog } from './agent-remove'
 import { ResetRow } from './agent-reset'
-import { BalanceGroup } from './agent-balance'
 import { ProfilesGroup } from './agent-profiles'
-import { AgentProviders, ModelProviders } from './agent-providers'
+import { AgentProviders, ModelProviders, ProviderBalances } from './agent-providers'
 import { AgentModelProvidersSection } from './agent-model-providers'
+import { enabledModelsCount, formatNameList } from './providers/helpers'
+import { ProviderStatusDot } from './providers/providers-rows'
 import {
   currentLimits,
   FOLLOW_AGENT,
@@ -138,6 +154,7 @@ import {
   useAgentReads,
   useHasOtherAgents,
   useSignInRead,
+  VENDORS,
 } from './agent-helpers'
 import {
   CONFIRM,
@@ -164,8 +181,6 @@ import { ClaudeSettingsRows } from './claude-settings-rows'
 import { CodebuddySettingsRows } from './codebuddy-settings-rows'
 import { CodexSettingsRows } from './codex-settings-rows'
 import { FavoriteModelsGroup } from './favorite-models'
-import { AgentHarnessGroup, HarnessUpdateAll } from './harness-section'
-import { openInstall } from './harness-install'
 import { PlaceRow } from './places'
 import {
   Choice,
@@ -270,14 +285,6 @@ function useAddable(): AgentStatus[] {
   return useAgentsStore(useShallow((s) => addableHarnesses(s.order, s.byId)))
 }
 
-/** Harnesses not on the machine yet, which adding an agent installs first. */
-function useInstallable(): AgentStatus[] {
-  const { useAgentsStore } = useHostScope()
-  return useAgentsStore(
-    useShallow((s) => harnessStatuses(s.order, s.byId).filter((h) => !isHarnessInstalled(h))),
-  )
-}
-
 /**
  * What the account line says. A missing program or a failed start comes first. An email is shown
  * as itself; an account without one is named by how it signs in or its plan, and an agent that
@@ -315,15 +322,22 @@ function accountIdentity(
 
 /** One agent in the list: its name, then its account and plan, and its plan usage at the end. */
 export function AgentListItem({ status }: { status: AgentStatus }) {
-  const { useAgentsStore } = useHostScope()
   const { t } = useTranslation('settings')
-  const harness = useAgentsStore((s) => s.byId[status.harnessId])
-  const updatable = !!harness && harness.task?.state !== 'running' && updateOffer(harness) !== null
+  const { hostId } = useHostScope()
+  const { providers: hostProviders, config: providerConfig } = useAgentProviderConfig(
+    hostId,
+    status.id,
+  )
   const dot = useScopedDot(status)
   const hasOthers = useHasOtherAgents(status)
   const now = useNow()
   const ready = readiness(status)
-  const reading = useAgentReads(status)
+  const officialDisabled =
+    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
+  const usableProviders = officialDisabled
+    ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
+    : []
+  const reading = useAgentReads(status, { skipAccount: officialDisabled })
   const account = status.account?.kind === 'none' ? null : status.account
   const limits = currentLimits(newestLimits(usePlanReadings(), status), now)
   const limitSummary = summarizeAgentPlanLimits(limits, {
@@ -337,21 +351,31 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
   const label = account?.label.trim() ?? ''
   // The plan follows the email; without one, the plan or sign-in method is the account itself.
   const plan = !blocked && email && label ? joinPlanTier(label, account?.tier) : ''
-  const line = [identity?.text, plan].filter(Boolean).join(' · ')
+  const line =
+    officialDisabled && !blocked
+      ? usableProviders.length > 0
+        ? t('agents.modelProviders.onlyApiLine', {
+            names: formatNameList(usableProviders.map((u) => u.provider.name)),
+          })
+        : t('agents.modelProviders.noSourcesLine')
+      : [identity?.text, plan].filter(Boolean).join(' · ')
   const secondaryNote =
-    !off && ready.kind !== 'sign-in' && !limitSummary.primaryReached
+    !off && !officialDisabled && ready.kind !== 'sign-in' && !limitSummary.primaryReached
       ? exhaustedSecondaryText(limitSummary.exhaustedSecondary)
       : null
-  const end: ReactNode =
-    ready.kind === 'sign-in' ? (
-      <Pill tone="attention">
-        {t(usesModelProviders(status) ? 'agents.addProviderPill' : 'agents.signInPill')}
-      </Pill>
-    ) : limitSummary.primary ? (
-      <ListMeter limits={limits} harnessId={status.harnessId} now={now} />
-    ) : status.capabilities.reports ? (
-      <ListMeter limits={[]} harnessId={status.harnessId} now={now} reading={reading} />
+  const end: ReactNode = officialDisabled ? (
+    usableProviders.length === 0 && !blocked ? (
+      <Pill tone="attention">{t('agents.modelProviders.noSourcesPill')}</Pill>
     ) : null
+  ) : ready.kind === 'sign-in' ? (
+    <Pill tone="attention">
+      {t(usesModelProviders(status) ? 'agents.addProviderPill' : 'agents.signInPill')}
+    </Pill>
+  ) : limitSummary.primary ? (
+    <ListMeter limits={limits} harnessId={status.harnessId} now={now} />
+  ) : status.capabilities.reports ? (
+    <ListMeter limits={[]} harnessId={status.harnessId} now={now} reading={reading} />
+  ) : null
   return (
     <ItemRow
       item={status.id}
@@ -367,7 +391,6 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
           <span className="k-name">{status.name}</span>
           {status.isDefault && hasOthers && <Pill>{t('agents.default')}</Pill>}
           {off && <Pill>{t('agents.turnedOff')}</Pill>}
-          {updatable && <Pill tone="primary">{t('agents.update.available')}</Pill>}
         </>
       }
       right={off ? null : end}
@@ -386,41 +409,32 @@ export function AgentListItem({ status }: { status: AgentStatus }) {
   )
 }
 
-/** The list's own actions: update the harnesses that have an update, and add an agent. */
+/** The list's own action: add an agent. */
 export function AgentsGroupActions() {
-  return (
-    <>
-      <HarnessUpdateAll />
-      <AddAgentButton primary />
-    </>
-  )
+  return <AddAgentButton primary />
 }
 
-/** Adding stays discoverable before the first harness is installed: the dialog installs it. */
+/** Adding stays discoverable before the first harness is installed. */
 function AddAgentButton({ primary = false }: { primary?: boolean }) {
   const { t } = useTranslation('settings')
   const [open, setOpen] = useState(false)
   const trigger = useRef<HTMLButtonElement>(null)
   const addable = useAddable()
-  const installable = useInstallable()
+  const add = (): void => {
+    if (addable.length === 0) openHarnessSettings(null)
+    else setOpen(true)
+  }
   return (
     <>
       <SetButton
         ref={trigger}
         variant={primary ? 'primary' : 'ghost'}
         icon={<Icon icon={Add01Icon} size={14} />}
-        disabled={addable.length === 0 && installable.length === 0}
-        onClick={() => setOpen(true)}
+        onClick={add}
       >
         {t('agents.add.button')}
       </SetButton>
-      <AddAgentDialog
-        open={open}
-        onOpenChange={setOpen}
-        harnesses={addable}
-        installable={installable}
-        finalFocus={trigger}
-      />
+      <AddAgentDialog open={open} onOpenChange={setOpen} harnesses={addable} finalFocus={trigger} />
     </>
   )
 }
@@ -442,7 +456,11 @@ export function AgentsFooter() {
   const { t } = useTranslation('settings')
   return (
     <p className="ui-sg-hint">
-      {t('agents.footer')}
+      {t('agents.footerBefore')}
+      <button type="button" onClick={() => openHarnessSettings(null)} className="k-link">
+        {t('sections.harnesses')}
+      </button>
+      {t('agents.footerAfter')}
       <span className="block">{t('agents.registrationNote')}</span>
     </p>
   )
@@ -477,22 +495,17 @@ function AddAgentDialog({
   open,
   onOpenChange,
   harnesses,
-  installable,
   finalFocus,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   harnesses: AgentStatus[]
-  /** Harnesses to install first; picking one offers its install in place of the form. */
-  installable: AgentStatus[]
   /** Takes focus on close: the dialog's autofocused field is taken for the opener otherwise. */
   finalFocus: RefObject<HTMLElement | null>
 }) {
   const { api, hostId, request, useAgentsStore, useSettingsStore } = useHostScope()
   const { t } = useTranslation(['settings', 'common'])
-  const [harness, setHarness] = useState<HarnessId>(
-    harnesses[0]?.harnessId ?? installable[0]?.harnessId ?? 'claude-code',
-  )
+  const [harness, setHarness] = useState<HarnessId>(harnesses[0]?.harnessId ?? 'claude-code')
   const [name, setName] = useState('')
   const [pickedColor, setPickedColor] = useState<AgentColor>('teal')
   const [colorTouched, setColorTouched] = useState(false)
@@ -508,17 +521,17 @@ function AddAgentDialog({
   const [proxyTouched, setProxyTouched] = useState(false)
   const [folderProbe, setFolderProbe] = useState<AgyFolderProbe | null>(null)
   const [probingFolder, setProbingFolder] = useState(false)
+  const [officialEnabled, setOfficialEnabled] = useState(true)
+  const [selectedProviderIds, setSelectedProviderIds] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  const folderProbeSeq = useRef(0)
+  const { providers: hostProviders } = useHostModelProviders(hostId)
+  const globalProxy = useSettingsStore((s) => s.settings.proxy ?? DEFAULT_SETTINGS.proxy)
   // Huli: the agent a try made before a later step failed, which a retry goes on with instead of
   // making another; its harness and folder stay as they were.
   const [made, setMade] = useState<Made | null>(null)
-  const folderProbeSeq = useRef(0)
-  const globalProxy = useSettingsStore((s) => s.settings.proxy ?? DEFAULT_SETTINGS.proxy)
-  const toInstall = made ? null : (installable.find((h) => h.harnessId === harness) ?? null)
-  const chosen =
-    made?.harness ??
-    (toInstall ? undefined : (harnesses.find((h) => h.harnessId === harness) ?? harnesses[0]))
+  const chosen = made?.harness ?? harnesses.find((h) => h.harnessId === harness) ?? harnesses[0]
   const canUseDefault = made ? made.folder === 'default' : chosen?.registered === false
   const multiple = !!chosen && MULTI_AGENT_HARNESSES.includes(chosen.harnessId)
   const selectedFolder = made?.folder ?? (folder === 'default' && !canUseDefault ? 'new' : folder)
@@ -529,11 +542,25 @@ function AddAgentDialog({
     isAddedAgy && selectedFolder === 'existing' && picked !== null && folderProbe?.usable === true
   const trimmed = useDefault ? (chosen?.harnessName ?? '') : name.trim()
   const tooLong = [...trimmed].length > AGENT_NAME_CHARS
+  const supportsProviders = !!chosen && supportsModelProviders(chosen.harnessId)
+  const usableSelectedProviderIds = supportsProviders
+    ? selectedProviderIds.filter((providerId) => {
+        const provider = hostProviders.find((p) => p.id === providerId)
+        return (
+          provider !== undefined &&
+          resolveProviderRoute(chosen.harnessId, provider, null).kind !== 'unavailable'
+        )
+      })
+    : []
+  const deepseekSkipApiKey =
+    chosen?.harnessId === 'deepseek' && (!officialEnabled || usableSelectedProviderIds.length > 0)
   // An added agent of such a harness has no other sign-in, and picks the site its key is from.
   const keyOnly = !useDefault && !!chosen && KEY_ONLY_ADDED_HARNESSES.includes(chosen.harnessId)
   // A harness Kettu hands no key to, such as Google Antigravity, signs in on the agent's page.
   const takesKey = !!chosen?.apiKey
   const loginMode: Login = keyOnly ? 'api-key' : takesKey ? login : 'terminal'
+  const showLoginField =
+    !useDefault && (takesKey || keyOnly) && (!supportsProviders || officialEnabled)
   const trimmedProxyUrl = proxyUrl.trim()
   const proxyUrlIssue = proxyMode === 'custom' ? checkCustomProxyUrl(trimmedProxyUrl) : null
   const shownProxyIssue =
@@ -549,7 +576,11 @@ function AddAgentDialog({
     !tooLong &&
     (useDefault || multiple) &&
     (selectedFolder !== 'existing' || picked !== null) &&
-    (useDefault || loginMode === 'terminal' || key.key.trim().length > 0) &&
+    (useDefault ||
+      !showLoginField ||
+      loginMode === 'terminal' ||
+      deepseekSkipApiKey ||
+      key.key.trim().length > 0) &&
     (proxyMode !== 'custom' || proxyUrlIssue === null)
 
   const runFolderProbe = (folderPath: string): void => {
@@ -575,6 +606,7 @@ function AddAgentDialog({
     setColorTouched(false)
     setFolder('default')
     setPicked(null)
+    setMade(null)
     setLogin('terminal')
     setSite('international')
     setKey({ key: '' })
@@ -585,9 +617,17 @@ function AddAgentDialog({
     setProxyTouched(false)
     setFolderProbe(null)
     setProbingFolder(false)
+    setOfficialEnabled(true)
+    setSelectedProviderIds([])
     setError(null)
     setBusy(false)
-    setMade(null)
+  }
+
+  const toggleProviderSelection = (providerId: string, nextOn: boolean): void => {
+    setSelectedProviderIds((prev) => {
+      if (nextOn) return prev.includes(providerId) ? prev : [...prev, providerId]
+      return prev.filter((id) => id !== providerId)
+    })
   }
 
   const pick = async (): Promise<void> => {
@@ -652,10 +692,29 @@ function AddAgentDialog({
         }
       }
       await listed(useAgentsStore, id, trimmed)
+      if (supportsProviders) {
+        if (usableSelectedProviderIds.length > 0) {
+          const nextCfg = await request('agentProviders.setSelected', {
+            agentId: id,
+            selections: usableSelectedProviderIds.map((providerId) => ({ providerId })),
+          })
+          setAgentProviderConfig(hostId, id, nextCfg)
+          const needsBridge = usableSelectedProviderIds.some((providerId) => {
+            const provider = hostProviders.find((p) => p.id === providerId)
+            if (!provider) return false
+            const binding = nextCfg.bindings.find((b) => b.providerId === providerId) ?? null
+            return resolveProviderRoute(chosen.harnessId, provider, binding).kind === 'convert'
+          })
+          if (needsBridge) ensureProtocolBridge(hostId)
+        }
+        if (!officialEnabled) {
+          await setAgentOfficialDisabled(hostId, id, true)
+        }
+      }
       if (keyOnly) {
         await request('agents.setCodebuddySite', { agentId: id, change: { site } })
       }
-      if (!useDefault && loginMode === 'api-key') {
+      if (!useDefault && showLoginField && loginMode === 'api-key' && key.key.trim().length > 0) {
         await request('agents.setApiKey', {
           agentId: id,
           key: key.key.trim(),
@@ -682,6 +741,8 @@ function AddAgentDialog({
 
   return (
     <Dialog
+      protected
+      surface="secret-entry"
       open={open}
       onOpenChange={(next) => {
         onOpenChange(next)
@@ -696,7 +757,6 @@ function AddAgentDialog({
           <div className="k-agy-head">
             <div className="k-agy-head__row">
               <div className="k-agy-head__lead">
-                {toInstall && <AgentTile agent={toInstall.harnessId} size={36} />}
                 {chosen && (
                   <AgentTile
                     agent={chosen.harnessId}
@@ -740,464 +800,600 @@ function AddAgentDialog({
               <SettingSelect
                 label={t('agents.add.harness')}
                 fullWidth
-                value={toInstall?.harnessId ?? chosen?.harnessId ?? harness}
+                value={chosen?.harnessId ?? harness}
                 disabled={made !== null}
-                options={[
-                  ...(made ? [made.harness] : harnesses).map((h) => {
-                    const ver = harnessVersion(h)
-                    return {
-                      value: h.harnessId,
-                      label: h.harnessName,
-                      icon: <AgentMark agent={h.harnessId} size={16} />,
-                      meta: ver ? `v${ver}` : undefined,
-                      hint:
-                        h.harnessId === 'antigravity'
-                          ? t('agents.antigravity.harnessMenuHint')
-                          : MULTI_AGENT_HARNESSES.includes(h.harnessId)
-                            ? t('agents.add.harnessMultiHint')
-                            : undefined,
-                    }
-                  }),
-                  ...(made ? [] : installable).map((h) => ({
+                options={(made ? [made.harness] : harnesses).map((h) => {
+                  const ver = harnessVersion(h)
+                  return {
                     value: h.harnessId,
                     label: h.harnessName,
                     icon: <AgentMark agent={h.harnessId} size={16} />,
-                    meta: t('harnesses.groups.notInstalled'),
-                    hint: t('agents.add.installHint'),
-                  })),
-                ]}
+                    meta: ver ? `v${ver}` : undefined,
+                    hint:
+                      h.harnessId === 'antigravity'
+                        ? t('agents.antigravity.harnessMenuHint')
+                        : MULTI_AGENT_HARNESSES.includes(h.harnessId)
+                          ? t('agents.add.harnessMultiHint')
+                          : undefined,
+                  }
+                })}
                 onChange={(next) => {
                   setHarness(next)
                   setPicked(null)
                   setFolder('default')
                   setAgyConfigMode('isolated')
                   setFolderProbe(null)
+                  if (!supportsModelProviders(next)) {
+                    setOfficialEnabled(true)
+                    setSelectedProviderIds([])
+                  } else {
+                    setSelectedProviderIds((prev) =>
+                      prev.filter((providerId) => {
+                        const provider = hostProviders.find((p) => p.id === providerId)
+                        return (
+                          provider !== undefined &&
+                          resolveProviderRoute(next, provider, null).kind !== 'unavailable'
+                        )
+                      }),
+                    )
+                  }
                   setError(null)
                 }}
               />
             </div>
 
-            {toInstall ? (
-              <p className="ui-sg-hint" data-wrap="">
-                {t('agents.add.installFirst', { name: toInstall.harnessName })}
-              </p>
-            ) : (
-              <>
-                {!useDefault && (
-                  <div className="kettu-sd__field">
-                    <div className="k-agy-field-head">
-                      <label htmlFor="agent-name">{t('agents.add.nameAndColor')}</label>
-                      <span className="k-agy-field-head__aux">
-                        {t('agents.add.nameAndColorHint')}
-                      </span>
-                    </div>
-                    <div className="k-agy-name-row">
-                      <input
-                        id="agent-name"
-                        value={name}
-                        autoFocus
-                        autoComplete="off"
-                        spellCheck={false}
-                        placeholder={t('agents.add.namePlaceholder')}
-                        aria-invalid={tooLong || undefined}
-                        className="ui-sg-input k-agy-input"
-                        onChange={(event) => setName(event.target.value)}
+            {!useDefault && (
+              <div className="kettu-sd__field">
+                <div className="k-agy-field-head">
+                  <label htmlFor="agent-name">{t('agents.add.nameAndColor')}</label>
+                  <span className="k-agy-field-head__aux">{t('agents.add.nameAndColorHint')}</span>
+                </div>
+                <div className="k-agy-name-row">
+                  <input
+                    id="agent-name"
+                    value={name}
+                    autoFocus
+                    autoComplete="off"
+                    spellCheck={false}
+                    placeholder={t('agents.add.namePlaceholder')}
+                    aria-invalid={tooLong || undefined}
+                    className="ui-sg-input k-agy-input"
+                    onChange={(event) => setName(event.target.value)}
+                  />
+                  <RadioGroup
+                    aria-label={t('agents.color.name')}
+                    value={pickedColor}
+                    onValueChange={(next) => {
+                      if (isAgentColor(next)) {
+                        setPickedColor(next)
+                        setColorTouched(true)
+                      }
+                    }}
+                    className="k-agy-swatches"
+                  >
+                    {AGENT_COLORS.map((option) => (
+                      <RadioGroupItem
+                        key={option}
+                        value={option}
+                        aria-label={t(`agents.color.${option}`)}
+                        title={t(`agents.color.${option}`)}
+                        style={{ backgroundColor: `var(--agent-${option})` }}
+                        className="size-4 shadow-none data-checked:border-0 data-checked:shadow-[0_0_0_2px_var(--bg-surface),0_0_0_3.5px_var(--control-on)]"
                       />
-                      <RadioGroup
-                        aria-label={t('agents.color.name')}
-                        value={pickedColor}
-                        onValueChange={(next) => {
-                          if (isAgentColor(next)) {
-                            setPickedColor(next)
-                            setColorTouched(true)
-                          }
-                        }}
-                        className="k-agy-swatches"
-                      >
-                        {AGENT_COLORS.map((option) => (
-                          <RadioGroupItem
-                            key={option}
-                            value={option}
-                            aria-label={t(`agents.color.${option}`)}
-                            title={t(`agents.color.${option}`)}
-                            style={{ backgroundColor: `var(--agent-${option})` }}
-                            className="size-4 shadow-none data-checked:border-0 data-checked:shadow-[0_0_0_2px_var(--bg-surface),0_0_0_3.5px_var(--control-on)]"
-                          />
-                        ))}
-                      </RadioGroup>
-                    </div>
-                    {tooLong && (
-                      <span className="kettu-sd__error">
-                        {t('agents.add.nameTooLong', { count: AGENT_NAME_CHARS })}
-                      </span>
-                    )}
-                  </div>
+                    ))}
+                  </RadioGroup>
+                </div>
+                {tooLong && (
+                  <span className="kettu-sd__error">
+                    {t('agents.add.nameTooLong', { count: AGENT_NAME_CHARS })}
+                  </span>
                 )}
+              </div>
+            )}
 
-                {isAddedAgy ? (
+            {isAddedAgy ? (
+              <>
+                {agyTooOld && chosen?.isolation ? (
+                  <div className="k-agy-slot flex-col items-stretch gap-3" data-tone="warn">
+                    <div className="k-agy-slot__lead items-start">
+                      <span className="mt-0.5 text-warning">
+                        <Icon icon={Alert02Icon} size={15} />
+                      </span>
+                      <div className="k-agy-slot__text">
+                        <span className="k-agy-slot__title">
+                          {t('agents.antigravity.versionTooOldTitle', {
+                            version: chosen.version ?? '',
+                          })}
+                        </span>
+                        <span className="k-agy-slot__sub">
+                          {t('agents.antigravity.versionTooOld', {
+                            version: chosen.version ?? '',
+                            minVersion: chosen.isolation.minVersion,
+                          })}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex justify-end">
+                      <SetButton
+                        size="sm"
+                        variant="primary"
+                        onClick={() => {
+                          onOpenChange(false)
+                          openHarnessSettings(chosen.harnessId)
+                        }}
+                      >
+                        {t('agents.antigravity.updateHarnessButton')}
+                      </SetButton>
+                    </div>
+                  </div>
+                ) : (
                   <>
-                    {agyTooOld && chosen?.isolation ? (
-                      <div className="k-agy-slot flex-col items-stretch gap-3" data-tone="warn">
-                        <div className="k-agy-slot__lead items-start">
-                          <span className="mt-0.5 text-warning">
-                            <Icon icon={Alert02Icon} size={15} />
+                    <div className="kettu-sd__field">
+                      <div className="k-agy-field-head">
+                        <span className="k-agy-field-head__label">
+                          {t('agents.antigravity.configModeLabel')}
+                        </span>
+                        <span className="k-agy-field-head__aux">
+                          {t('agents.antigravity.configModeAux')}
+                        </span>
+                      </div>
+                      <div
+                        role="radiogroup"
+                        aria-label={t('agents.antigravity.configModeLabel')}
+                        className="k-agy-cards-2"
+                      >
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={agyConfigMode === 'isolated'}
+                          data-active={agyConfigMode === 'isolated' || undefined}
+                          className="k-agy-card"
+                          onClick={() => setAgyConfigMode('isolated')}
+                        >
+                          <span className="k-agy-card__top">
+                            <span className="k-agy-card__title">
+                              <Icon icon={Shield01Icon} size={14} />
+                              {t('agents.antigravity.configIsolatedTitle')}
+                            </span>
+                            <span className="k-agy-radio" aria-hidden="true" />
                           </span>
-                          <div className="k-agy-slot__text">
-                            <span className="k-agy-slot__title">
-                              {t('agents.antigravity.versionTooOldTitle', {
-                                version: chosen.version ?? '',
-                              })}
+                          <span className="k-agy-card__desc">
+                            {t('agents.antigravity.configIsolatedHint')}
+                          </span>
+                        </button>
+                        <button
+                          type="button"
+                          role="radio"
+                          aria-checked={agyConfigMode === 'shared'}
+                          data-active={agyConfigMode === 'shared' || undefined}
+                          className="k-agy-card"
+                          onClick={() => setAgyConfigMode('shared')}
+                        >
+                          <span className="k-agy-card__top">
+                            <span className="k-agy-card__title">
+                              <Icon icon={Link01Icon} size={14} />
+                              {t('agents.antigravity.configSharedTitle')}
                             </span>
-                            <span className="k-agy-slot__sub">
-                              {t('agents.antigravity.versionTooOld', {
-                                version: chosen.version ?? '',
-                                minVersion: chosen.isolation.minVersion,
-                              })}
-                            </span>
-                          </div>
-                        </div>
-                        <div className="flex justify-end">
-                          <SetButton
-                            size="sm"
-                            variant="primary"
+                            <span className="k-agy-radio" aria-hidden="true" />
+                          </span>
+                          <span className="k-agy-card__desc">
+                            {t('agents.antigravity.configSharedHint')}
+                          </span>
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="kettu-sd__field">
+                      <div className="k-agy-field-head">
+                        <span className="k-agy-field-head__label">
+                          {t('agents.antigravity.storageLabel')}
+                        </span>
+                        <div className="flex items-center gap-2">
+                          {canUseDefault && (
+                            <button
+                              type="button"
+                              className="k-agy-link-btn"
+                              onClick={() => {
+                                setFolder('default')
+                                setPicked(null)
+                                setFolderProbe(null)
+                              }}
+                            >
+                              {t('agents.add.folderDefault')}
+                            </button>
+                          )}
+                          <button
+                            type="button"
+                            className="k-agy-link-btn"
                             onClick={() => {
-                              onOpenChange(false)
-                              openHarnessSettings(chosen.harnessId)
+                              if (selectedFolder === 'existing') {
+                                setFolder('new')
+                                setPicked(null)
+                                setFolderProbe(null)
+                              } else {
+                                void pick()
+                              }
                             }}
                           >
-                            {t('agents.antigravity.updateHarnessButton')}
-                          </SetButton>
+                            {selectedFolder === 'existing'
+                              ? t('agents.antigravity.restoreAutoFolder')
+                              : t('agents.antigravity.switchExistingFolder')}
+                          </button>
                         </div>
                       </div>
-                    ) : (
-                      <>
-                        <div className="kettu-sd__field">
-                          <div className="k-agy-field-head">
-                            <span className="k-agy-field-head__label">
-                              {t('agents.antigravity.configModeLabel')}
-                            </span>
-                            <span className="k-agy-field-head__aux">
-                              {t('agents.antigravity.configModeAux')}
-                            </span>
-                          </div>
-                          <div
-                            role="radiogroup"
-                            aria-label={t('agents.antigravity.configModeLabel')}
-                            className="k-agy-cards-2"
-                          >
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={agyConfigMode === 'isolated'}
-                              data-active={agyConfigMode === 'isolated' || undefined}
-                              className="k-agy-card"
-                              onClick={() => setAgyConfigMode('isolated')}
-                            >
-                              <span className="k-agy-card__top">
-                                <span className="k-agy-card__title">
-                                  <Icon icon={Shield01Icon} size={14} />
-                                  {t('agents.antigravity.configIsolatedTitle')}
-                                </span>
-                                <span className="k-agy-radio" aria-hidden="true" />
-                              </span>
-                              <span className="k-agy-card__desc">
-                                {t('agents.antigravity.configIsolatedHint')}
-                              </span>
-                            </button>
-                            <button
-                              type="button"
-                              role="radio"
-                              aria-checked={agyConfigMode === 'shared'}
-                              data-active={agyConfigMode === 'shared' || undefined}
-                              className="k-agy-card"
-                              onClick={() => setAgyConfigMode('shared')}
-                            >
-                              <span className="k-agy-card__top">
-                                <span className="k-agy-card__title">
-                                  <Icon icon={Link01Icon} size={14} />
-                                  {t('agents.antigravity.configSharedTitle')}
-                                </span>
-                                <span className="k-agy-radio" aria-hidden="true" />
-                              </span>
-                              <span className="k-agy-card__desc">
-                                {t('agents.antigravity.configSharedHint')}
-                              </span>
-                            </button>
-                          </div>
-                        </div>
 
-                        <div className="kettu-sd__field">
-                          <div className="k-agy-field-head">
-                            <span className="k-agy-field-head__label">
-                              {t('agents.antigravity.storageLabel')}
-                            </span>
-                            <div className="flex items-center gap-2">
-                              {canUseDefault && (
-                                <button
-                                  type="button"
-                                  className="k-agy-link-btn"
-                                  onClick={() => {
-                                    setFolder('default')
-                                    setPicked(null)
-                                    setFolderProbe(null)
-                                  }}
-                                >
-                                  {t('agents.add.folderDefault')}
-                                </button>
-                              )}
-                              <button
-                                type="button"
-                                className="k-agy-link-btn"
-                                onClick={() => {
-                                  if (selectedFolder === 'existing') {
-                                    setFolder('new')
-                                    setPicked(null)
-                                    setFolderProbe(null)
-                                  } else {
-                                    void pick()
-                                  }
-                                }}
-                              >
-                                {selectedFolder === 'existing'
-                                  ? t('agents.antigravity.restoreAutoFolder')
-                                  : t('agents.antigravity.switchExistingFolder')}
-                              </button>
+                      {selectedFolder === 'existing' && picked ? (
+                        <div
+                          className="k-agy-slot"
+                          data-tone={folderProbe?.usable ? 'ok' : undefined}
+                        >
+                          <div className="k-agy-slot__lead">
+                            {probingFolder ? (
+                              <LoadingDots decorative className="size-3.5" />
+                            ) : folderProbe?.usable ? (
+                              <Icon icon={CheckmarkCircle02Icon} size={15} />
+                            ) : (
+                              <Icon icon={FolderOpenIcon} size={15} />
+                            )}
+                            <div className="k-agy-slot__text">
+                              <span className="k-agy-slot__title">
+                                {probingFolder
+                                  ? t('agents.antigravity.folderProbing')
+                                  : folderProbe?.usable
+                                    ? folderProbe.email
+                                      ? t('agents.antigravity.folderHasToken', {
+                                          email: folderProbe.email,
+                                        })
+                                      : t('agents.antigravity.folderHasTokenUnknown')
+                                    : t('agents.antigravity.folderEmpty')}
+                              </span>
+                              <span className="k-agy-slot__sub k-mono">{picked}</span>
                             </div>
                           </div>
-
-                          {selectedFolder === 'existing' && picked ? (
-                            <div
-                              className="k-agy-slot"
-                              data-tone={folderProbe?.usable ? 'ok' : undefined}
-                            >
-                              <div className="k-agy-slot__lead">
-                                {probingFolder ? (
-                                  <LoadingDots decorative className="size-3.5" />
-                                ) : folderProbe?.usable ? (
-                                  <Icon icon={CheckmarkCircle02Icon} size={15} />
-                                ) : (
-                                  <Icon icon={FolderOpenIcon} size={15} />
-                                )}
-                                <div className="k-agy-slot__text">
-                                  <span className="k-agy-slot__title">
-                                    {probingFolder
-                                      ? t('agents.antigravity.folderProbing')
-                                      : folderProbe?.usable
-                                        ? folderProbe.email
-                                          ? t('agents.antigravity.folderHasToken', {
-                                              email: folderProbe.email,
-                                            })
-                                          : t('agents.antigravity.folderHasTokenUnknown')
-                                        : t('agents.antigravity.folderEmpty')}
-                                  </span>
-                                  <span className="k-agy-slot__sub k-mono">{picked}</span>
-                                </div>
-                              </div>
-                              <SetButton size="sm" onClick={() => void pick()}>
-                                {t('agents.antigravity.changeFolder')}
-                              </SetButton>
-                            </div>
-                          ) : (
-                            <div className="k-agy-slot">
-                              <div className="k-agy-slot__lead">
-                                <Icon icon={FolderOpenIcon} size={15} />
-                                <span className="k-agy-slot__title k-mono font-normal text-secondary">
-                                  {agySlugPreview(name)}
-                                </span>
-                              </div>
-                              <span className="k-agy-tag">
-                                {t('agents.antigravity.autoManaged')}
-                              </span>
-                            </div>
-                          )}
+                          <SetButton size="sm" onClick={() => void pick()}>
+                            {t('agents.antigravity.changeFolder')}
+                          </SetButton>
                         </div>
-                      </>
-                    )}
+                      ) : (
+                        <div className="k-agy-slot">
+                          <div className="k-agy-slot__lead">
+                            <Icon icon={FolderOpenIcon} size={15} />
+                            <span className="k-agy-slot__title k-mono font-normal text-secondary">
+                              {agySlugPreview(name)}
+                            </span>
+                          </div>
+                          <span className="k-agy-tag">{t('agents.antigravity.autoManaged')}</span>
+                        </div>
+                      )}
+                    </div>
                   </>
-                ) : (
-                  <SettingsField label={t('agents.add.folder')}>
-                    <RadioGroup
-                      aria-label={t('agents.add.folder')}
-                      value={selectedFolder}
-                      disabled={made !== null}
-                      onValueChange={(next) => setFolder(next as typeof folder)}
-                      className="kettu-sd__choices"
-                    >
-                      {canUseDefault && (
-                        <Choice
-                          value="default"
-                          checked={useDefault}
-                          title={t('agents.add.folderDefault')}
-                          description={t('agents.add.folderDefaultHint', {
-                            name: chosen?.harnessName ?? '',
-                          })}
-                          // Huli: which folder that is, where the harness keeps one.
-                          extra={
-                            useDefault &&
-                            chosen?.configDir?.runs && <PathText path={chosen.configDir.runs} />
-                          }
-                        />
-                      )}
-                      {multiple && (
-                        <>
-                          <Choice
-                            value="new"
-                            checked={selectedFolder === 'new'}
-                            title={t('agents.add.folderNew')}
-                            description={t('agents.add.folderNewHint')}
-                          />
-                          <Choice
-                            value="existing"
-                            checked={selectedFolder === 'existing'}
-                            title={t('agents.add.folderExisting')}
-                            description={t('agents.add.folderExistingHint')}
-                            extra={
-                              selectedFolder === 'existing' && (
-                                <span className="k-end k-shrink">
-                                  {picked && <PathText path={picked} />}
-                                  <SetButton
-                                    icon={<Icon icon={FolderOpenIcon} size={14} />}
-                                    onClick={() => void pick()}
-                                  >
-                                    {t('agents.add.choose')}
-                                  </SetButton>
-                                </span>
-                              )
-                            }
-                          />
-                        </>
-                      )}
-                    </RadioGroup>
-                  </SettingsField>
                 )}
-
-                {keyOnly && (
-                  <SettingsField label={t('agents.add.site')} hint={t('agents.add.siteHint')}>
-                    <SettingSelect
-                      label={t('agents.add.site')}
-                      fullWidth
-                      value={site}
-                      options={CODEBUDDY_SITES.map((value) => ({
-                        value,
-                        label: t(`agents.codebuddy.site.${value}`),
-                      }))}
-                      onChange={setSite}
+              </>
+            ) : (
+              <SettingsField label={t('agents.add.folder')}>
+                <RadioGroup
+                  aria-label={t('agents.add.folder')}
+                  value={selectedFolder}
+                  disabled={made !== null}
+                  onValueChange={(next) => setFolder(next as typeof folder)}
+                  className="kettu-sd__choices"
+                >
+                  {canUseDefault && (
+                    <Choice
+                      value="default"
+                      checked={useDefault}
+                      title={t('agents.add.folderDefault')}
+                      description={t('agents.add.folderDefaultHint', {
+                        name: chosen?.harnessName ?? '',
+                      })}
+                      // Huli: which folder that is, where the harness keeps one.
+                      extra={
+                        useDefault &&
+                        chosen?.configDir?.runs && <PathText path={chosen.configDir.runs} />
+                      }
                     />
-                  </SettingsField>
-                )}
-
-                {!useDefault && (takesKey || keyOnly) && (
-                  <SettingsField
-                    label={t('agents.add.login')}
-                    hint={keyOnly && t('agents.keyOnly.note', { name: chosen?.harnessName ?? '' })}
-                  >
-                    <RadioGroup
-                      aria-label={t('agents.add.login')}
-                      value={loginMode}
-                      onValueChange={(next) => setLogin(next as Login)}
-                      className="kettu-sd__choices"
-                    >
-                      {!keyOnly && (
-                        <Choice
-                          value="terminal"
-                          checked={loginMode === 'terminal'}
-                          title={t('agents.add.loginTerminal')}
-                          description={t('agents.add.loginTerminalHint', {
-                            name: chosen?.harnessName ?? '',
-                          })}
-                        />
-                      )}
+                  )}
+                  {multiple && (
+                    <>
                       <Choice
-                        value="api-key"
-                        checked={loginMode === 'api-key'}
-                        title={t('agents.add.loginKey')}
-                        description={t(
-                          chosen?.harnessId === 'deepseek'
-                            ? 'agents.add.loginKeyHintDeepSeek'
-                            : chosen?.harnessId === 'codebuddy'
-                              ? 'agents.add.loginKeyHintCodebuddy'
-                              : chosen?.harnessId === 'glm'
-                                ? 'agents.add.loginKeyHintGlm'
-                                : 'agents.add.loginKeyHintOpenAi',
-                        )}
+                        value="new"
+                        checked={selectedFolder === 'new'}
+                        title={t('agents.add.folderNew')}
+                        description={t('agents.add.folderNewHint')}
+                      />
+                      <Choice
+                        value="existing"
+                        checked={selectedFolder === 'existing'}
+                        title={t('agents.add.folderExisting')}
+                        description={t('agents.add.folderExistingHint')}
                         extra={
-                          loginMode === 'api-key' &&
-                          chosen && <ApiKeyFields status={chosen} value={key} onChange={setKey} />
+                          selectedFolder === 'existing' && (
+                            <span className="k-end k-shrink">
+                              {picked && <PathText path={picked} />}
+                              <SetButton
+                                icon={<Icon icon={FolderOpenIcon} size={14} />}
+                                onClick={() => void pick()}
+                              >
+                                {t('agents.add.choose')}
+                              </SetButton>
+                            </span>
+                          )
                         }
                       />
-                    </RadioGroup>
-                  </SettingsField>
-                )}
+                    </>
+                  )}
+                </RadioGroup>
+              </SettingsField>
+            )}
 
-                {!agyTooOld && (
-                  <SettingsField
-                    label={t('agents.proxy.name')}
-                    hint={
-                      shownProxyIssue ? (
-                        <span className="kettu-sd__error">
-                          {t(
-                            shownProxyIssue === 'socks-credentials'
-                              ? 'agents.proxy.socksCredentials'
-                              : 'agents.proxy.invalid',
-                          )}
-                        </span>
-                      ) : proxyMode === 'follow' ? (
-                        globalProxy.mode === 'custom' ? (
-                          t('agents.proxy.addFollowCustomHint', {
-                            url: redactProxyCredentials(globalProxy.url),
+            {supportsProviders &&
+              chosen &&
+              (() => {
+                const isNativeProviders = usesModelProviders(chosen)
+                const officialTitle = t(
+                  isNativeProviders
+                    ? 'agents.modelProviders.officialRow.nativeTitle'
+                    : 'agents.modelProviders.officialRow.officialTitle',
+                )
+                const officialBadge = t(
+                  isNativeProviders
+                    ? 'agents.modelProviders.officialRow.nativeBadge'
+                    : 'agents.modelProviders.officialRow.officialBadge',
+                )
+                const officialSubtitle = officialEnabled
+                  ? t(
+                      isNativeProviders
+                        ? 'agents.add.modelSources.nativeEnabledHint'
+                        : 'agents.add.modelSources.officialEnabledHint',
+                    )
+                  : t(
+                      isNativeProviders
+                        ? 'agents.modelProviders.officialRow.disabledNativeSubtitle'
+                        : 'agents.modelProviders.officialRow.disabledSubtitle',
+                    )
+                const effectHint =
+                  !officialEnabled && usableSelectedProviderIds.length > 0
+                    ? t('agents.add.modelSources.effectProviderOnly', {
+                        count: usableSelectedProviderIds.length,
+                      })
+                    : !officialEnabled
+                      ? t('agents.add.modelSources.effectNone')
+                      : usableSelectedProviderIds.length > 0
+                        ? t('agents.add.modelSources.effectBoth', {
+                            count: usableSelectedProviderIds.length,
                           })
-                        ) : (
-                          t('agents.proxy.addFollowEnvironmentHint')
-                        )
-                      ) : proxyMode === 'direct' ? (
-                        t('agents.proxy.addDirectHint')
+                        : undefined
+                return (
+                  <SettingsField label={t('agents.add.modelSources.label')} hint={effectHint}>
+                    <div className="kmp-card">
+                      <div className="kmp-arow" data-off={!officialEnabled ? '' : undefined}>
+                        <div className="kmp-arow__main kmp-arow__main--compact">
+                          <span className="kmp-arow__mark" aria-hidden="true">
+                            <AgentMark agent={chosen.harnessId} size={18} hostId={hostId} />
+                          </span>
+                          <b>{officialTitle}</b>
+                          <span className="kmp-tag">{officialBadge}</span>
+                          <span className="kmp-arow__models" title={officialSubtitle}>
+                            {officialSubtitle}
+                          </span>
+                          <span className="kmp-arow__end">
+                            <SettingSwitch
+                              label={officialTitle}
+                              checked={officialEnabled}
+                              onChange={setOfficialEnabled}
+                            />
+                          </span>
+                        </div>
+                      </div>
+                      {hostProviders.length === 0 ? (
+                        <p className="kmp-add-sources-empty">
+                          {t('agents.add.modelSources.emptyProvidersHint')}
+                        </p>
                       ) : (
-                        t('agents.proxy.addCustomHint')
-                      )
-                    }
-                  >
-                    <div className="kettu-sd__stack">
-                      <Segmented<AgentProxyMode>
-                        label={t('agents.proxy.name')}
-                        value={proxyMode}
-                        options={[
-                          { value: 'follow', label: t('agents.proxy.follow') },
-                          { value: 'direct', label: t('agents.proxy.direct') },
-                          { value: 'custom', label: t('agents.proxy.custom') },
-                        ]}
-                        onChange={(next) => {
-                          setProxyMode(next)
-                          setProxyTouched(false)
-                        }}
-                      />
-                      {proxyMode === 'custom' && (
-                        <>
-                          <input
-                            value={proxyUrl}
-                            autoComplete="off"
-                            spellCheck={false}
-                            aria-label={t('agents.proxy.url')}
-                            aria-invalid={shownProxyIssue !== null || undefined}
-                            placeholder="http://proxy.example.com:8080"
-                            className={DIALOG_MONO_FIELD}
-                            onChange={(event) => setProxyUrl(event.target.value)}
-                            onBlur={() => setProxyTouched(true)}
-                          />
-                          <input
-                            value={proxyNoProxy}
-                            autoComplete="off"
-                            spellCheck={false}
-                            aria-label={t('agents.proxy.noProxyFor')}
-                            placeholder="localhost, 127.0.0.1, .internal"
-                            className={DIALOG_MONO_FIELD}
-                            onChange={(event) => setProxyNoProxy(event.target.value)}
-                          />
-                        </>
+                        hostProviders.map((provider) => {
+                          const route = resolveProviderRoute(chosen.harnessId, provider, null)
+                          const needsConvert = route.kind === 'convert'
+                          const isUnavailable = route.kind === 'unavailable'
+                          const checked =
+                            !isUnavailable && selectedProviderIds.includes(provider.id)
+                          const enabledCount =
+                            enabledModelsCount(provider.models) || provider.models.length
+                          const modelsSummary =
+                            provider.models.length === 0
+                              ? t('agents.modelProviders.noModelsHint')
+                              : t('agents.modelProviders.modelCount', { count: enabledCount })
+                          const balance = provider.isLocal
+                            ? null
+                            : formatProviderBalance(
+                                provider.balance,
+                                t('providers.detail.balance.unlimited'),
+                              )
+                          const balanceTitle =
+                            !provider.isLocal && provider.balance && !provider.balance.error
+                              ? provider.balance.unlimited
+                                ? t('providers.detail.balance.keyUnlimitedTooltip')
+                                : isProviderKeyQuota(provider.balance, provider.balanceSpec)
+                                  ? t('providers.detail.balance.keyQuotaGroup')
+                                  : undefined
+                              : undefined
+                          const hasIssue =
+                            provider.status.state === 'auth_error' ||
+                            provider.status.state === 'unreachable' ||
+                            provider.status.state === 'error'
+                          return (
+                            <div
+                              key={provider.id}
+                              className="kmp-arow"
+                              data-unavail={isUnavailable ? '' : undefined}
+                            >
+                              <div className="kmp-arow__main kmp-arow__main--compact">
+                                <ProviderMark
+                                  id={provider.icon || provider.presetId || provider.id}
+                                  name={provider.name}
+                                  isLocal={provider.isLocal}
+                                  size={18}
+                                  boxSize={18}
+                                />
+                                <b>{provider.name}</b>
+                                {needsConvert && (
+                                  <span className="kmp-via">
+                                    <Icon icon={Exchange01Icon} size={11} />
+                                    {t('agents.modelProviders.convertedBadge')}
+                                  </span>
+                                )}
+                                <span className="kmp-arow__models" title={modelsSummary}>
+                                  {modelsSummary}
+                                </span>
+                                <span className="kmp-arow__end">
+                                  {hasIssue ? (
+                                    <ProviderStatusDot provider={provider} />
+                                  ) : balance ? (
+                                    <span className="kmp-num kmp-muted" title={balanceTitle}>
+                                      {balance}
+                                    </span>
+                                  ) : null}
+                                  <SettingSwitch
+                                    label={provider.name}
+                                    checked={checked}
+                                    disabled={isUnavailable}
+                                    onChange={(next) => toggleProviderSelection(provider.id, next)}
+                                  />
+                                </span>
+                              </div>
+                            </div>
+                          )
+                        })
                       )}
                     </div>
                   </SettingsField>
-                )}
-              </>
+                )
+              })()}
+
+            {keyOnly && (
+              <SettingsField label={t('agents.add.site')} hint={t('agents.add.siteHint')}>
+                <SettingSelect
+                  label={t('agents.add.site')}
+                  fullWidth
+                  value={site}
+                  options={CODEBUDDY_SITES.map((value) => ({
+                    value,
+                    label: t(`agents.codebuddy.site.${value}`),
+                  }))}
+                  onChange={setSite}
+                />
+              </SettingsField>
+            )}
+
+            {showLoginField && (
+              <SettingsField
+                label={t('agents.add.login')}
+                hint={keyOnly && t('agents.keyOnly.note', { name: chosen?.harnessName ?? '' })}
+              >
+                <RadioGroup
+                  aria-label={t('agents.add.login')}
+                  value={loginMode}
+                  onValueChange={(next) => setLogin(next as Login)}
+                  className="kettu-sd__choices"
+                >
+                  {!keyOnly && (
+                    <Choice
+                      value="terminal"
+                      checked={loginMode === 'terminal'}
+                      title={t('agents.add.loginTerminal')}
+                      description={t('agents.add.loginTerminalHint', {
+                        name: chosen?.harnessName ?? '',
+                      })}
+                    />
+                  )}
+                  <Choice
+                    value="api-key"
+                    checked={loginMode === 'api-key'}
+                    title={t('agents.add.loginKey')}
+                    description={t(
+                      chosen?.harnessId === 'deepseek'
+                        ? 'agents.add.loginKeyHintDeepSeek'
+                        : chosen?.harnessId === 'codebuddy'
+                          ? 'agents.add.loginKeyHintCodebuddy'
+                          : chosen?.harnessId === 'glm'
+                            ? 'agents.add.loginKeyHintGlm'
+                            : 'agents.add.loginKeyHintOpenAi',
+                    )}
+                    extra={
+                      loginMode === 'api-key' &&
+                      chosen && <ApiKeyFields status={chosen} value={key} onChange={setKey} />
+                    }
+                  />
+                </RadioGroup>
+              </SettingsField>
+            )}
+
+            {!agyTooOld && (
+              <SettingsField
+                label={t('agents.proxy.name')}
+                hint={
+                  shownProxyIssue ? (
+                    <span className="kettu-sd__error">
+                      {t(
+                        shownProxyIssue === 'socks-credentials'
+                          ? 'agents.proxy.socksCredentials'
+                          : 'agents.proxy.invalid',
+                      )}
+                    </span>
+                  ) : proxyMode === 'follow' ? (
+                    globalProxy.mode === 'custom' ? (
+                      t('agents.proxy.addFollowCustomHint', {
+                        url: redactProxyCredentials(globalProxy.url),
+                      })
+                    ) : (
+                      t('agents.proxy.addFollowEnvironmentHint')
+                    )
+                  ) : proxyMode === 'direct' ? (
+                    t('agents.proxy.addDirectHint')
+                  ) : (
+                    t('agents.proxy.addCustomHint')
+                  )
+                }
+              >
+                <div className="kettu-sd__stack">
+                  <Segmented<AgentProxyMode>
+                    label={t('agents.proxy.name')}
+                    value={proxyMode}
+                    options={[
+                      { value: 'follow', label: t('agents.proxy.follow') },
+                      { value: 'direct', label: t('agents.proxy.direct') },
+                      { value: 'custom', label: t('agents.proxy.custom') },
+                    ]}
+                    onChange={(next) => {
+                      setProxyMode(next)
+                      setProxyTouched(false)
+                    }}
+                  />
+                  {proxyMode === 'custom' && (
+                    <>
+                      <input
+                        value={proxyUrl}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-label={t('agents.proxy.url')}
+                        aria-invalid={shownProxyIssue !== null || undefined}
+                        placeholder="http://proxy.example.com:8080"
+                        className={DIALOG_MONO_FIELD}
+                        onChange={(event) => setProxyUrl(event.target.value)}
+                        onBlur={() => setProxyTouched(true)}
+                      />
+                      <input
+                        value={proxyNoProxy}
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-label={t('agents.proxy.noProxyFor')}
+                        placeholder="localhost, 127.0.0.1, .internal"
+                        className={DIALOG_MONO_FIELD}
+                        onChange={(event) => setProxyNoProxy(event.target.value)}
+                      />
+                    </>
+                  )}
+                </div>
+              </SettingsField>
             )}
 
             {error && <p className="kettu-sd__error">{error}</p>}
@@ -1216,29 +1412,15 @@ function AddAgentDialog({
               <DialogClose render={<SetButton size="md" variant="secondary" />}>
                 {t('common:actions.cancel')}
               </DialogClose>
-              {toInstall ? (
-                <SetButton
-                  size="md"
-                  variant="primary"
-                  onClick={() => {
-                    onOpenChange(false)
-                    reset()
-                    void openInstall(toInstall.harnessId, hostId)
-                  }}
-                >
-                  {t('agents.install.button')}
-                </SetButton>
-              ) : (
-                <SetButton
-                  size="md"
-                  variant="primary"
-                  type="submit"
-                  loading={busy}
-                  disabled={!valid && !busy}
-                >
-                  {submitLabel}
-                </SetButton>
-              )}
+              <SetButton
+                size="md"
+                variant="primary"
+                type="submit"
+                loading={busy}
+                disabled={!valid && !busy}
+              >
+                {submitLabel}
+              </SetButton>
             </div>
           </div>
         </form>
@@ -1354,7 +1536,18 @@ function AgentTitle({ status }: { status: AgentStatus }) {
 /** The line under it: the agent's state and the harness it runs on. */
 function AgentPageLine({ status }: { status: AgentStatus }) {
   const { t } = useTranslation(['settings', 'agents'])
-  const ready = readiness(status).kind === 'ready'
+  const { hostId } = useHostScope()
+  const { providers: hostProviders, config: providerConfig } = useAgentProviderConfig(
+    hostId,
+    status.id,
+  )
+  const r = readiness(status)
+  const ready = r.kind === 'ready'
+  const officialDisabled =
+    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
+  const usableProviders = officialDisabled
+    ? usableBoundProvidersFor(status.harnessId, providerConfig, hostProviders)
+    : []
   const version = harnessVersion(status)
   const copy = programCopy(status)
   const harness = [
@@ -1382,6 +1575,29 @@ function AgentPageLine({ status }: { status: AgentStatus }) {
         <LoadingDots decorative className="size-3" />
         <span className="k-name">
           {t('agents:state.checkingSignIn')} · {harness}
+        </span>
+      </>
+    )
+  }
+  if (officialDisabled && r.kind !== 'missing' && r.kind !== 'failed') {
+    if (usableProviders.length > 0) {
+      return (
+        <>
+          <span aria-hidden className="k-dot" data-tone="ok" />
+          <span className="k-name">
+            {t('agents.modelProviders.onlyApiLine', {
+              names: formatNameList(usableProviders.map((u) => u.provider.name)),
+            })}{' '}
+            · {harness}
+          </span>
+        </>
+      )
+    }
+    return (
+      <>
+        <span aria-hidden className="k-dot" data-tone="attention" />
+        <span className="k-name">
+          {t('agents.modelProviders.noSourcesLine')} · {harness}
         </span>
       </>
     )
@@ -1428,59 +1644,41 @@ function AgentEnvKeyRow({
     }
   }
   return (
-    <RowFrame
-      text={
-        <RowText
-          name={variable.name}
-          description={variable.set ? t('agents.key.envSet', { name: agentName }) : ''}
-        />
-      }
-    >
-      <ControlError error={error} />
-      <SetInput
-        type="password"
-        value={value}
-        autoComplete="off"
-        spellCheck={false}
-        aria-label={variable.name}
-        placeholder={variable.name}
-        className="k-mono"
-        onChange={(event) => setValue(event.target.value)}
-        onKeyDown={(event) => {
-          if (event.key === 'Enter' && !event.nativeEvent.isComposing && value.trim() && !busy) {
-            void save(value)
-          }
-        }}
-      />
-      <SetButton loading={busy} disabled={busy || !value.trim()} onClick={() => void save(value)}>
-        {t('agents.key.save')}
-      </SetButton>
-      {variable.set && (
-        <SetButton variant="ghost" disabled={busy} onClick={() => void save(null)}>
-          {t('agents.key.clear')}
-        </SetButton>
-      )}
-    </RowFrame>
-  )
-}
-
-/** When the subscription sign-in ends; nothing for an agent that reports no end. */
-function SignInEndRow({ status }: { status: AgentStatus }) {
-  const { t } = useTranslation('settings')
-  const now = useNow()
-  const end = agentSignInEnd(status, now)
-  if (!end) return null
-  return (
-    <RowFrame text={<RowText name={t('agents.signInEnds.name')} />}>
-      <span
-        className="k-fact"
-        data-wide=""
-        data-tone={end.phase === 'ended' ? 'warning' : undefined}
-        data-selectable=""
+    <ProtectedSurface surface="secret-entry" scope="settings">
+      <RowFrame
+        text={
+          <RowText
+            name={variable.name}
+            description={variable.set ? t('agents.key.envSet', { name: agentName }) : ''}
+          />
+        }
       >
-        {signInEndValue(end, now)}
-      </span>
-    </RowFrame>
+        <ControlError error={error} />
+        <SetInput
+          type="password"
+          value={value}
+          autoComplete="off"
+          spellCheck={false}
+          aria-label={variable.name}
+          placeholder={variable.name}
+          className="k-mono"
+          onChange={(event) => setValue(event.target.value)}
+          onKeyDown={(event) => {
+            if (event.key === 'Enter' && !event.nativeEvent.isComposing && value.trim() && !busy) {
+              void save(value)
+            }
+          }}
+        />
+        <SetButton loading={busy} disabled={busy || !value.trim()} onClick={() => void save(value)}>
+          {t('agents.key.save')}
+        </SetButton>
+        {variable.set && (
+          <SetButton variant="ghost" disabled={busy} onClick={() => void save(null)}>
+            {t('agents.key.clear')}
+          </SetButton>
+        )}
+      </RowFrame>
+    </ProtectedSurface>
   )
 }
 
@@ -1489,8 +1687,16 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const { t } = useTranslation(['settings', 'common'])
   const hostLabel = useHostLabel(hostId)
   const [act, busy, error, clearError] = useAction()
+  const { config: providerConfig } = useAgentProviderConfig(hostId, status.id)
+  const officialDisabled =
+    supportsModelProviders(status.harnessId) && providerConfig.officialDisabled === true
+  const [expandedAccountFor, setExpandedAccountFor] = useState<AgentId | null>(null)
+  const accountExpanded = officialDisabled && expandedAccountFor === status.id
   const r = readiness(status)
-  const reading = useAgentReads(status, { force: status.signIn === 'required' })
+  const reading = useAgentReads(status, {
+    force: !officialDisabled && status.signIn === 'required',
+    skipAccount: officialDisabled,
+  })
   const signInReading = useSignInRead(status)
   const refreshAccount = useRefresh()
   const [accountError, setAccountError] = useState<string | null>(null)
@@ -1501,7 +1707,7 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
   const [agyLoginOpen, setAgyLoginOpen] = useState(
     () => isAntigravity && consumePendingAgyLogin(status.id),
   )
-  useAgentOptionsRead(status, { paused: agyLoginOpen })
+  useAgentOptionsRead(status, { paused: agyLoginOpen || officialDisabled })
   const signOut = () => act(() => request('agents.logout', { agentId: status.id }))
   const running = status.state === 'ready'
   const providerMode = status.providers !== undefined
@@ -1608,13 +1814,16 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
           </p>
         )}
         {r.kind === 'missing' && r.node && <NodeInstallAction className="mb-3" />}
-        {status.movedAccounts?.refused && <MovedAccountsNotice status={status} />}
-        {signsInWithKeyOnly(status.id) && (
+        {(!officialDisabled || accountExpanded) && status.movedAccounts?.refused && (
+          <MovedAccountsNotice status={status} />
+        )}
+        {(!officialDisabled || accountExpanded) && signsInWithKeyOnly(status.id) && (
           <p className="ui-sg-hint" data-wrap="">
             {t('agents.keyOnly.note', { name: status.harnessName })}
           </p>
         )}
-        {!providerMode &&
+        {(!officialDisabled || accountExpanded) &&
+          !providerMode &&
           !off &&
           (r.kind === 'sign-in' || waiting) &&
           (status.authMethods.length > 0 || isAntigravity || status.credentialExpired) && (
@@ -1670,218 +1879,283 @@ function AgentPageBody({ status }: { status: AgentStatus }) {
           </p>
         )}
 
-        {providerMode ? (
-          <AgentProviders
-            status={status}
-            reading={reading}
-            running={running}
-            onSignIn={(command) => signInTerminal(status, command)}
-          />
-        ) : modelProviderMode ? (
-          <ModelProviders
-            status={status}
-            reading={reading}
-            onSignIn={hostId === null ? (command) => signInTerminal(status, command) : null}
-          />
-        ) : hasAccountRows ? (
+        {officialDisabled && !accountExpanded ? (
           <section className="k-group" aria-label={t('agents.account')}>
             <GroupLabel
               group={{
                 id: 'account',
                 label: t('agents.account'),
-                actions: status.capabilities.account ? (
-                  <IconAction
-                    label={t('agents.refreshAccount')}
-                    icon={RefreshIcon}
-                    busy={refreshAccount.phase === 'turning'}
-                    onClick={() => {
-                      setAccountError(null)
-                      void refreshAccount
-                        .run(() =>
-                          request('agents.refreshAccount', { agentId: status.id, force: true }),
-                        )
-                        .catch((e: unknown) => setAccountError(errorMessage(e)))
-                    }}
-                  />
-                ) : undefined,
+                actions: (
+                  <SetButton
+                    variant="ghost"
+                    size="sm"
+                    onClick={() => setExpandedAccountFor(status.id)}
+                  >
+                    {t('agents.modelProviders.expandAccount')}
+                  </SetButton>
+                ),
               }}
             />
-            {accountError && (
-              <p className="ui-sg-hint k-error" data-wrap="">
-                {accountError}
-              </p>
-            )}
             <RowGroup>
-              {/* A subscription's label is its plan; the other kinds, and a DeepSeek account,
-                  which has none, name how the agent signs in. */}
-              {(accountLabel || readingMethods || status.signIn === 'required') && (
-                <Fact
-                  name={t(
-                    status.account?.kind === 'account' && !dshAccount && !readingMethods
-                      ? 'agents.plan'
-                      : 'agents.loginMethod',
-                  )}
-                  pending={
-                    readingMethods
-                      ? t('agents.readingSignIn')
-                      : status.signIn === 'required'
-                        ? t('agents.notSignedIn')
-                        : null
-                  }
-                >
-                  {readingMethods ? null : accountLabel || null}
-                </Fact>
-              )}
-              {status.account?.email && !readingMethods && (
-                <Fact
-                  name={t(status.account.email.includes('@') ? 'agents.email' : 'agents.phone')}
-                >
-                  {status.account.email}
-                </Fact>
-              )}
-              {status.apiKey && (
-                <ApiKeyRow status={status} open={keyOpen} onOpenChange={setKeyOpen} />
-              )}
-              {status.isolation && (
-                <RowFrame
-                  text={
-                    <RowText
-                      name={t('agents.antigravity.isolationRow')}
-                      description={t(
-                        status.isolation.mode === 'file'
-                          ? 'agents.antigravity.isolationFileHint'
-                          : 'agents.antigravity.isolationKeychainHint',
-                      )}
-                    />
-                  }
-                >
-                  <span
-                    className="k-agy-tag"
-                    data-tone={status.isolation.mode === 'file' ? 'ok' : undefined}
-                  >
-                    {status.isolation.mode === 'file' && <Icon icon={SquareLock02Icon} size={11} />}
-                    {t(
-                      status.isolation.mode === 'file'
-                        ? 'agents.antigravity.isolationBadgeFile'
-                        : 'agents.antigravity.isolationBadgeKeychain',
-                    )}
-                  </span>
-                </RowFrame>
-              )}
-              {status.authMethods
-                .filter((method) => method.type === 'env')
-                .flatMap((method) =>
-                  (method.envVars ?? []).map((variable) => (
-                    <AgentEnvKeyRow
-                      key={`${method.id}:${variable.name}`}
-                      agentId={status.id}
-                      agentName={status.name}
-                      variable={variable}
-                    />
-                  )),
-                )}
-              <SignInEndRow status={status} />
-              {!off &&
-                (isAntigravity ||
-                  (terminalSignIn && hostId === null) ||
-                  pageSignIns.length > 0 ||
-                  (status.canLogout && status.signIn === 'signed-in')) && (
-                  <RowFrame
-                    text={
-                      <RowText
-                        name={t('agents.signInRow')}
-                        description={
-                          isAntigravity
-                            ? t(
-                                status.isolation?.mode === 'file'
-                                  ? 'agents.antigravity.signInHintFile'
-                                  : 'agents.antigravity.signInHintKeychain',
-                              )
-                            : t(
-                                unsure
-                                  ? 'agents.signInUnknownHint'
-                                  : signsInItself
-                                    ? 'agents.signInRowHintItself'
-                                    : 'agents.signInRowHint',
-                                { name: status.name },
-                              )
-                        }
-                      />
-                    }
-                  >
-                    {!waiting &&
-                      !isAntigravity &&
-                      pageSignIns.map((method) => (
-                        <SetButton
-                          key={method.id}
-                          disabled={busy}
-                          title={method.description}
-                          onClick={() => act(() => signInAgent(hostId, status.id, method.id))}
-                        >
-                          {method.name}
-                        </SetButton>
-                      ))}
-                    {status.canLogout && status.signIn === 'signed-in' && !off && (
-                      <SetButton variant="destructive" disabled={busy} onClick={askSignOut}>
-                        {t('agents.signOut')}
-                      </SetButton>
-                    )}
-                    {isAntigravity ? (
-                      <SetButton
-                        variant={status.signIn === 'required' ? 'primary' : 'secondary'}
-                        disabled={
-                          busy ||
-                          (!status.isDefault && !!status.isolation && !status.isolation.supported)
-                        }
-                        onClick={() => setAgyLoginOpen(true)}
-                      >
-                        {t(
-                          status.signIn === 'signed-in'
-                            ? 'agents.antigravity.switchAccountButton'
-                            : 'agents.antigravity.signInButton',
-                        )}
-                      </SetButton>
-                    ) : (
-                      terminalSignIn?.command &&
-                      hostId === null && (
-                        <SetButton
-                          icon={<Icon icon={ComputerTerminal01Icon} size={14} />}
-                          onClick={() => signInTerminal(status, terminalSignIn.command!)}
-                        >
-                          {t(
-                            status.signIn === 'signed-in'
-                              ? 'agents.signInAgain'
-                              : 'agents.signInInTerminal',
-                          )}
-                        </SetButton>
-                      )
-                    )}
-                  </RowFrame>
-                )}
+              <RowFrame
+                text={
+                  <RowText
+                    name={t('agents.modelProviders.accountBypassedTitle')}
+                    description={t('agents.modelProviders.accountBypassedDesc')}
+                  />
+                }
+              >
+                <Pill>{t('agents.modelProviders.officialDisabledPill')}</Pill>
+              </RowFrame>
             </RowGroup>
           </section>
-        ) : null}
+        ) : (
+          <>
+            {officialDisabled && accountExpanded && (
+              <div className="mb-1 flex justify-end">
+                <SetButton variant="ghost" size="sm" onClick={() => setExpandedAccountFor(null)}>
+                  {t('agents.modelProviders.collapseAccount')}
+                </SetButton>
+              </div>
+            )}
+            {providerMode ? (
+              <AgentProviders
+                status={status}
+                reading={reading}
+                running={running}
+                onSignIn={(command) => signInTerminal(status, command)}
+              />
+            ) : modelProviderMode ? (
+              <ModelProviders
+                status={status}
+                reading={reading}
+                onSignIn={hostId === null ? (command) => signInTerminal(status, command) : null}
+              />
+            ) : hasAccountRows ? (
+              <section className="k-group" aria-label={t('agents.account')}>
+                <GroupLabel
+                  group={{
+                    id: 'account',
+                    label: t('agents.account'),
+                    actions: status.capabilities.account ? (
+                      <IconAction
+                        label={t('agents.refreshAccount')}
+                        icon={RefreshIcon}
+                        busy={refreshAccount.phase === 'turning'}
+                        onClick={() => {
+                          setAccountError(null)
+                          void refreshAccount
+                            .run(() =>
+                              request('agents.refreshAccount', { agentId: status.id, force: true }),
+                            )
+                            .catch((e: unknown) => setAccountError(errorMessage(e)))
+                        }}
+                      />
+                    ) : undefined,
+                  }}
+                />
+                {accountError && (
+                  <p className="ui-sg-hint k-error" data-wrap="">
+                    {accountError}
+                  </p>
+                )}
+                {/* A balance read that failed before any balance was shown, as an expired sign-in. */}
+                {!status.disabled &&
+                  status.balance?.state === 'error' &&
+                  status.balance.balances.length === 0 &&
+                  status.balance.error && (
+                    <p className="ui-sg-hint k-error" data-wrap="">
+                      {status.balance.error}
+                    </p>
+                  )}
+                <RowGroup>
+                  {/* A subscription's label is its plan; the other kinds, and a DeepSeek account,
+                      which has none, name how the agent signs in. */}
+                  {(accountLabel || readingMethods || status.signIn === 'required') && (
+                    <Fact
+                      name={t(
+                        status.account?.kind === 'account' && !dshAccount && !readingMethods
+                          ? 'agents.plan'
+                          : 'agents.loginMethod',
+                      )}
+                      pending={
+                        readingMethods
+                          ? t('agents.readingSignIn')
+                          : status.signIn === 'required'
+                            ? t('agents.notSignedIn')
+                            : null
+                      }
+                    >
+                      {readingMethods ? null : accountLabel || null}
+                    </Fact>
+                  )}
+                  {status.account?.email && !readingMethods && (
+                    <Fact
+                      name={t(status.account.email.includes('@') ? 'agents.email' : 'agents.phone')}
+                    >
+                      {status.account.email}
+                    </Fact>
+                  )}
+                  {status.isolation && (
+                    <RowFrame
+                      text={
+                        <RowText
+                          name={t('agents.antigravity.isolationRow')}
+                          description={t(
+                            status.isolation.mode === 'file'
+                              ? 'agents.antigravity.isolationFileHint'
+                              : 'agents.antigravity.isolationKeychainHint',
+                          )}
+                        />
+                      }
+                    >
+                      <span
+                        className="k-agy-tag"
+                        data-tone={status.isolation.mode === 'file' ? 'ok' : undefined}
+                      >
+                        {status.isolation.mode === 'file' && (
+                          <Icon icon={SquareLock02Icon} size={11} />
+                        )}
+                        {t(
+                          status.isolation.mode === 'file'
+                            ? 'agents.antigravity.isolationBadgeFile'
+                            : 'agents.antigravity.isolationBadgeKeychain',
+                        )}
+                      </span>
+                    </RowFrame>
+                  )}
+                  {status.apiKey && (
+                    <ApiKeyRow status={status} open={keyOpen} onOpenChange={setKeyOpen} />
+                  )}
+                  {status.authMethods
+                    .filter((method) => method.type === 'env')
+                    .flatMap((method) =>
+                      (method.envVars ?? []).map((variable) => (
+                        <AgentEnvKeyRow
+                          key={`${method.id}:${variable.name}`}
+                          agentId={status.id}
+                          agentName={status.name}
+                          variable={variable}
+                        />
+                      )),
+                    )}
+                  {!off &&
+                    (isAntigravity ||
+                      (terminalSignIn && hostId === null) ||
+                      pageSignIns.length > 0 ||
+                      (status.canLogout && status.signIn === 'signed-in')) && (
+                      <RowFrame
+                        text={
+                          <RowText
+                            name={t('agents.signInRow')}
+                            description={
+                              isAntigravity
+                                ? t(
+                                    status.isolation?.mode === 'file'
+                                      ? 'agents.antigravity.signInHintFile'
+                                      : 'agents.antigravity.signInHintKeychain',
+                                  )
+                                : t(
+                                    unsure
+                                      ? 'agents.signInUnknownHint'
+                                      : signsInItself
+                                        ? 'agents.signInRowHintItself'
+                                        : 'agents.signInRowHint',
+                                    { name: status.name },
+                                  )
+                            }
+                          />
+                        }
+                      >
+                        {!waiting &&
+                          !isAntigravity &&
+                          pageSignIns.map((method) => (
+                            <SetButton
+                              key={method.id}
+                              disabled={busy}
+                              title={method.description}
+                              onClick={() => act(() => signInAgent(hostId, status.id, method.id))}
+                            >
+                              {method.name}
+                            </SetButton>
+                          ))}
+                        {status.canLogout && status.signIn === 'signed-in' && !status.disabled && (
+                          <SetButton variant="destructive" disabled={busy} onClick={askSignOut}>
+                            {t('agents.signOut')}
+                          </SetButton>
+                        )}
+                        {isAntigravity ? (
+                          <SetButton
+                            variant={status.signIn === 'required' ? 'primary' : 'secondary'}
+                            disabled={
+                              busy ||
+                              status.disabled ||
+                              (!status.isDefault &&
+                                !!status.isolation &&
+                                !status.isolation.supported)
+                            }
+                            onClick={() => setAgyLoginOpen(true)}
+                          >
+                            {t(
+                              status.signIn === 'signed-in'
+                                ? 'agents.antigravity.switchAccountButton'
+                                : 'agents.antigravity.signInButton',
+                            )}
+                          </SetButton>
+                        ) : (
+                          terminalSignIn?.command &&
+                          hostId === null && (
+                            <SetButton
+                              icon={<Icon icon={ComputerTerminal01Icon} size={14} />}
+                              onClick={() => signInTerminal(status, terminalSignIn.command!)}
+                            >
+                              {t(
+                                status.signIn === 'signed-in'
+                                  ? 'agents.signInAgain'
+                                  : 'agents.signInInTerminal',
+                              )}
+                            </SetButton>
+                          )
+                        )}
+                      </RowFrame>
+                    )}
+                </RowGroup>
+              </section>
+            ) : null}
+          </>
+        )}
 
+        {!officialDisabled && status.balance && !status.disabled && (
+          <ProviderBalances
+            providers={[
+              {
+                id: status.harnessId,
+                name: VENDORS[status.harnessId] ?? status.harnessName,
+                methods: [],
+                accounts: [],
+                loginCommand: '',
+                usage: status.balance,
+              },
+            ]}
+          />
+        )}
         {!providerMode && status.profiles && <ProfilesGroup status={status} />}
 
         <AgentModelProvidersSection status={status} />
 
         {/* Spending is a usage statistic, shown on the Usage page; what is billed by use, as an
-            API key, a gateway, a provider or a DeepSeek account, has no plan limits to show here.
-            Huli: a DeepSeek balance shows in its own group. */}
-        {status.disabled ? null : status.balance !== undefined ? (
-          <BalanceGroup status={status} reading={reading} />
-        ) : providerMode ||
-          modelProviderMode ||
-          status.account?.kind === 'api_key' ||
-          status.account?.kind === 'gateway' ||
-          dshAccount ? null : (
+            API key, a gateway, a provider or a DeepSeek account, has no plan limits to show here. */}
+        {status.disabled ||
+        officialDisabled ||
+        providerMode ||
+        modelProviderMode ||
+        status.account?.kind === 'api_key' ||
+        status.account?.kind === 'gateway' ||
+        dshAccount ? null : (
           <UsageGroup status={status} reading={reading} running={running} />
         )}
 
         <FavoriteModelsGroup key={status.id} status={status} />
-
-        <AgentHarnessGroup harnessId={status.harnessId} />
 
         <ConfigurationGroup status={status} />
 
@@ -2177,7 +2451,12 @@ function ApiKeyDialog({
     }
   }
   return (
-    <Dialog open={open} onOpenChange={(next) => (next ? onOpenChange(true) : close())}>
+    <Dialog
+      protected
+      surface="secret-entry"
+      open={open}
+      onOpenChange={(next) => (next ? onOpenChange(true) : close())}
+    >
       <SettingsDialogContent>
         <form className="contents" onSubmit={(event) => void submit(event)}>
           <SettingsDialogHeader title={t('agents.key.title', { name: status.name })}>
@@ -2215,17 +2494,30 @@ function ApiKeyDialog({
 
 /** Where the agent reads its configuration, and the harness it runs on. */
 function ConfigurationGroup({ status }: { status: AgentStatus }) {
-  const { hostId, useAgentsStore } = useHostScope()
+  const { hostId, useAgentsStore, useSettingsStore } = useHostScope()
   const { t } = useTranslation('settings')
   const details = useAgentsStore((s) => s.details[status.id])
+  const piModesEnabled = useSettingsStore((s) => piPermissionModesEnabled(s.settings))
+  const version = harnessVersion(status)
+  const optionalModes = takesOptionalPermissionModes(status.id)
+  const showStartMode = takesStartMode(status.id) && (!optionalModes || piModesEnabled)
   return (
     <section className="k-group" aria-label={t('agents.configuration')}>
       <GroupLabel group={{ id: 'configuration', label: t('agents.configuration') }} />
       <RowGroup>
         {/* Keyed by the agent, so another agent's page starts afresh, each row by its own name. */}
-        {takesStartMode(status.id) && (
-          <StartModeRow key={`start-mode-${status.id}`} status={status} />
+        <RowFrame text={<RowText name={t('agents.harness')} />}>
+          <span className="k-fact">
+            {version ? `${status.harnessName} ${version}` : status.harnessName}
+          </span>
+          <SetButton variant="ghost" onClick={() => openHarnessSettings(status.harnessId)}>
+            {t('agents.openHarnessButton')}
+          </SetButton>
+        </RowFrame>
+        {optionalModes && (
+          <PiPermissionModesRow key={`pi-permission-modes-${status.id}`} status={status} />
         )}
+        {showStartMode && <StartModeRow key={`start-mode-${status.id}`} status={status} />}
         <AgentProxyRow key={`proxy-${status.id}`} status={status} />
         {takesAutoCompact(status.id) && (
           <AutoCompactRows key={`auto-compact-${status.id}`} status={status} />
@@ -2357,6 +2649,31 @@ function AntigravityIsolationRows({ status }: { status: AgentStatus }) {
         </RowShell>
       )}
     </>
+  )
+}
+
+/** Opt-in toggle for Kettu-managed permission modes on Pi (off by default to keep Pi native). */
+function PiPermissionModesRow({ status }: { status: AgentStatus }) {
+  const { useSettingsStore } = useHostScope()
+  const enabled = useSettingsStore((s) => piPermissionModesEnabled(s.settings))
+  const [apply, error] = useApply()
+  const { name, description } = entryText('agents.pi-permission-modes')
+  return (
+    <RowShell id="pi-permission-modes">
+      <RowLine text={<RowText name={name} description={description} />}>
+        <SettingSwitch
+          label={name}
+          checked={enabled}
+          disabled={status.disabled}
+          onChange={(on) => apply({ agents: { pi: { permissionModes: on } } })}
+        />
+      </RowLine>
+      {error && (
+        <p role="status" className="k-row-note k-error" data-wrap="">
+          {error}
+        </p>
+      )}
+    </RowShell>
   )
 }
 

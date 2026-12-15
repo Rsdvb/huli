@@ -9,7 +9,7 @@ import type { AdminAnswer, HostToMain } from '@shared/host-control'
 import type { RunningWork } from '@shared/ipc'
 import type { Platform } from '@shared/platform'
 import type { MarketKeyState } from '@shared/marketplace'
-import type { PortErrorCode } from '@shared/port-rpc'
+import { PortRequestError, type PortErrorCode } from '@shared/port-rpc'
 import type { DeviceActivity } from '@shared/remote/activity'
 import {
   DEVICE_ID,
@@ -26,6 +26,7 @@ import {
   type ReverseHost,
 } from '@shared/remote/discovery'
 import {
+  assertRemoteSettingsPatchAllowed,
   hostSettingsPart,
   isHostAdminMethod,
   readOnlyHostKeys,
@@ -68,7 +69,22 @@ import type {
   SharingResult,
   SharingStatus,
 } from '@shared/sharing'
-import type { CatalogInstallResult, CatalogState, ThemeInstallResult } from '@shared/themes'
+import type { ThemePackageResult } from '@shared/theme-package'
+import type {
+  ThemePackageExportMetadata,
+  ThemeTweak,
+  ThemeTweakAssetCategory,
+  ThemeTweakAssetResult,
+  ThemeTweakSaveInput,
+  ThemeTweakSaveResult,
+} from '@shared/theme-tweaks'
+import {
+  THEME_ID,
+  THEME_PACKAGE_MAX_BYTES,
+  themeSlug,
+  type ThemeInstallResult,
+  type ThemeMarketplaceInstallResult,
+} from '@shared/themes'
 import { isHarnessId } from '@shared/thread'
 import type {
   SshAuditQuery,
@@ -77,11 +93,15 @@ import type {
   SshCredentialUpsertInput,
   SshImportCandidate,
   SshServerUpsertInput,
+  SshTrustHostKeyEntry,
   SshVaultSnapshot,
 } from '@shared/ssh-vault'
 import {
+  isReleaseHighlightLang,
+  isReleaseHighlightTheme,
   isUpdateConfirmationAction,
   normalizeReleaseVersion,
+  type ReleaseHighlightRequestOptions,
   type ReleaseNotes,
   type ReleaseNotesRange,
   type ReleaseNotesRangeRequestOptions,
@@ -100,11 +120,30 @@ import { createLogger } from './log'
 import { MarketKeysError } from './market-keys'
 import type { SettingsStore } from './settings'
 import { assertSafeScratchRootOnDisk, SettingsError } from './settings-schema'
-import { parseOwnRelayInput } from './own-relay'
-import type { OwnRelayCheck, OwnRelayInput } from '@shared/remote/own-relay'
+import {
+  parseAddOwnRelayInput,
+  parseOwnRelayInput,
+  parseRelayModeInput,
+  parseRelayOrderInput,
+  parseUpdateOwnRelayInput,
+} from './own-relay'
+import type {
+  AddOwnRelayInput,
+  OwnRelayCheck,
+  OwnRelayInput,
+  UpdateOwnRelayInput,
+} from '@shared/remote/own-relay'
+import { isOwnRelayId, type RelayRoutingMode } from '@shared/remote/relay'
 import type { SshAuditLog } from './ssh-audit'
+import { inspectLocalSshKeyFile } from './ssh-key-file'
 import type { SshVault } from './ssh-vault'
-import { checkThemeText, type ThemeReadResult, type ThemeSelect } from './themes'
+import {
+  checkThemeText,
+  checkThemeZipBytes,
+  zipThemePackageFiles,
+  type ThemeReadResult,
+  type ThemeSelect,
+} from './themes'
 
 const log = createLogger('host-admin')
 
@@ -206,6 +245,16 @@ export interface AdminRemote {
   measureRelays(): Promise<void>
   /** Checks the owner's own relay and switches to it once it passed; the key is never answered. */
   useOwnRelay(input: OwnRelayInput): Promise<OwnRelayCheck>
+  /** Adds a new verified self-hosted relay entry under its own ID. */
+  addOwnRelay?(input: AddOwnRelayInput): Promise<OwnRelayCheck>
+  /** Updates an existing self-hosted relay entry by ID. */
+  updateOwnRelay?(input: UpdateOwnRelayInput): Promise<OwnRelayCheck>
+  /** Removes a saved self-hosted relay entry and purges its key. */
+  removeOwnRelay?(id: string): Promise<void>
+  /** Updates the host relay slot priority order. */
+  reorderRelays?(order: string[]): Promise<void>
+  /** Updates the host relay routing mode (`'priority'` or `'auto'`). */
+  setRelayMode?(mode: RelayRoutingMode): Promise<void>
 }
 
 /** Publishing artifacts, whose methods check their own arguments. */
@@ -233,8 +282,30 @@ export interface AdminThemes {
   replace(token: unknown): Promise<ThemeInstallResult>
   remove(id: unknown): Promise<void>
   fileOf(id: unknown): string
-  catalog(refresh: unknown): Promise<CatalogState>
-  installCatalog(id: unknown, select: ThemeSelect): Promise<CatalogInstallResult>
+  installMarketplace(
+    listingId: unknown,
+    options: { update?: boolean; use?: boolean } | undefined,
+    select: ThemeSelect,
+  ): Promise<ThemeMarketplaceInstallResult>
+  readPackageCss?(id: string): Promise<string | null>
+  readTweakCss?(id: string): Promise<string>
+  readPackageAssetBytes?(
+    id: string,
+    assetPath: string,
+  ): Promise<{ bytes: Buffer; mimeType: string } | null>
+  setTweak?(id: unknown, input: ThemeTweakSaveInput): Promise<ThemeTweakSaveResult>
+  clearTweak?(id: unknown): Promise<unknown>
+  addTweakAssetBytes?(
+    id: unknown,
+    category: ThemeTweakAssetCategory,
+    fileName: string,
+    data: Uint8Array,
+  ): Promise<ThemeTweakAssetResult>
+  removeTweakAsset?(id: unknown, assetPath: unknown): Promise<unknown>
+  buildMergedPackage?(
+    id: unknown,
+    metadata: ThemePackageExportMetadata,
+  ): Promise<ThemePackageResult>
 }
 
 export interface AdminUpdates {
@@ -257,6 +328,10 @@ export interface AdminUpdates {
     version: unknown,
     options?: ReleaseNotesRangeRequestOptions,
   ): Promise<ReleaseNotesRange>
+  releaseNotesHighlight?(
+    version: unknown,
+    options: ReleaseHighlightRequestOptions,
+  ): Promise<string | null>
 }
 
 /**
@@ -295,6 +370,8 @@ export interface HostAdminDeps {
   runningWork?: () => Promise<RunningWork>
   /** Read-only computer use status of this host; null where unavailable, as under the daemon. */
   computerStatus?: (() => Promise<ComputerUseStatus>) | null
+  /** Whether this host supports Remote Desktop (false on headless daemons). Defaults to true when omitted. */
+  remoteDesktopSupported?: boolean
   /** Host diagnostics actions and live status; null where unavailable. */
   diagnostics?: AdminDiagnostics | null
   /** Lossless local storage scan and safe cleanup; null where unavailable. */
@@ -398,6 +475,9 @@ export class HostAdmin {
       return { result: await this.run(deviceId, method, params) }
     } catch (error) {
       if (error instanceof AdminError) {
+        return { error: { code: error.code, message: error.message } }
+      }
+      if (error instanceof PortRequestError) {
         return { error: { code: error.code, message: error.message } }
       }
       if (error instanceof SettingsError) {
@@ -576,6 +656,7 @@ export class HostAdmin {
     if (!this.deps.allowWebRemoteAdmin) part.remote.webRemoteAdmin = false
     if (this.deps.cloudAlwaysOn) part.cloud = { enabled: true }
     if (!this.deps.computerStatus) delete part.computerUse
+    if (this.deps.remoteDesktopSupported === false) delete part.remoteDesktop
     return part
   }
 
@@ -684,10 +765,17 @@ export class HostAdmin {
         if (this.deps.remoteAlwaysOn && (record as SettingsPatch).remote?.enabled === false) {
           throw invalid(t('hostAdmin.remoteAlwaysOn'))
         }
-        // 无头 daemon 没有桌面环境与 computerStatus，不允许远程写入 computerUse 设置
+        // Headless daemons have no desktop session and do not accept remote computerUse writes.
         if (!this.deps.computerStatus && (record as SettingsPatch).computerUse !== undefined) {
           throw invalid('Computer use is not supported on this host')
         }
+        if (
+          this.deps.remoteDesktopSupported === false &&
+          (record as SettingsPatch).remoteDesktop !== undefined
+        ) {
+          throw invalid('Remote desktop is not supported on this host')
+        }
+        assertRemoteSettingsPatchAllowed(settings.get(), record)
         const generalPatch = record.general
         if (
           typeof generalPatch === 'object' &&
@@ -880,6 +968,68 @@ export class HostAdmin {
         }
         return remote.useOwnRelay(input)
       }
+      case 'remote.addOwnRelay': {
+        if (!this.canWebAdminDevice(deviceId)) {
+          throw new AdminError('forbidden', t('hostAdmin.ownRelayHostOnly'))
+        }
+        if (!remote.addOwnRelay) {
+          throw new AdminError('unavailable', 'Multi-relay management is unavailable on this host')
+        }
+        const input = parseAddOwnRelayInput(params)
+        if (!input) {
+          throw invalid('Add own relay input must specify a relay URL and valid key/pin/name')
+        }
+        return remote.addOwnRelay(input)
+      }
+      case 'remote.updateOwnRelay': {
+        if (!this.canWebAdminDevice(deviceId)) {
+          throw new AdminError('forbidden', t('hostAdmin.ownRelayHostOnly'))
+        }
+        if (!remote.updateOwnRelay) {
+          throw new AdminError('unavailable', 'Multi-relay management is unavailable on this host')
+        }
+        const input = parseUpdateOwnRelayInput(params)
+        if (!input) {
+          throw invalid('Update own relay input must specify a valid own relay id and fields')
+        }
+        return remote.updateOwnRelay(input)
+      }
+      case 'remote.removeOwnRelay': {
+        if (!this.canWebAdminDevice(deviceId)) {
+          throw new AdminError('forbidden', t('hostAdmin.ownRelayHostOnly'))
+        }
+        if (!remote.removeOwnRelay) {
+          throw new AdminError('unavailable', 'Multi-relay management is unavailable on this host')
+        }
+        const id = fields(params).id
+        if (!isOwnRelayId(id)) throw invalid('"id" must be a valid own relay identifier')
+        await remote.removeOwnRelay(id)
+        return null
+      }
+      case 'remote.reorderRelays': {
+        if (!this.canWebAdminDevice(deviceId)) {
+          throw new AdminError('forbidden', t('hostAdmin.ownRelayHostOnly'))
+        }
+        if (!remote.reorderRelays) {
+          throw new AdminError('unavailable', 'Multi-relay management is unavailable on this host')
+        }
+        const order = parseRelayOrderInput(fields(params).order)
+        if (!order) throw invalid('"order" must be an array of relay slot identifiers')
+        await remote.reorderRelays(order)
+        return null
+      }
+      case 'remote.setRelayMode': {
+        if (!this.canWebAdminDevice(deviceId)) {
+          throw new AdminError('forbidden', t('hostAdmin.ownRelayHostOnly'))
+        }
+        if (!remote.setRelayMode) {
+          throw new AdminError('unavailable', 'Multi-relay management is unavailable on this host')
+        }
+        const mode = parseRelayModeInput(fields(params).mode)
+        if (!mode) throw invalid('"mode" must be "priority" or "auto"')
+        await remote.setRelayMode(mode)
+        return null
+      }
       case 'host.info':
         return this.deps.info()
       case 'host.restart': {
@@ -1055,6 +1205,27 @@ export class HostAdmin {
           ...(fromVersion ? { partial: true } : {}),
         }
       }
+      case 'updates.releaseNotesHighlight': {
+        const record = fields(params)
+        const version = normalizeReleaseVersion(record.version)
+        if (!version) throw invalid('"version" must be a valid release version')
+        if (!isReleaseHighlightLang(record.lang)) {
+          throw invalid('"lang" must be "zh" or "en"')
+        }
+        if (!isReleaseHighlightTheme(record.theme)) {
+          throw invalid('"theme" must be "light" or "dark"')
+        }
+        if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
+          throw invalid('"revalidate" must be a boolean')
+        }
+        const updates = this.updates()
+        if (!updates.releaseNotesHighlight) return null
+        return updates.releaseNotesHighlight(version, {
+          lang: record.lang,
+          theme: record.theme,
+          ...(record.revalidate ? { revalidate: true } : {}),
+        })
+      }
       case 'computer.status': {
         if (!this.deps.computerStatus) {
           throw new AdminError('unavailable', t('hostAdmin.noComputerUse'))
@@ -1104,7 +1275,7 @@ export class HostAdmin {
         await this.deps.themes.refresh()
         return this.deps.themes.hostThemes()
       case 'themes.add': {
-        const { file, text } = fields(params)
+        const { file, text, zipBase64 } = fields(params)
         if (
           typeof file !== 'string' ||
           file.length === 0 ||
@@ -1113,10 +1284,20 @@ export class HostAdmin {
         ) {
           throw invalid(`"file" must be a name of 1 to ${FILE_NAME_CHARS} characters`)
         }
-        if (typeof text !== 'string') throw invalid('"text" must be a theme file\'s text')
-        return this.answered(
-          await this.deps.themes.add(file, checkThemeText(text), this.showOnDevice),
-        )
+        let read: ThemeReadResult
+        if (typeof zipBase64 === 'string') {
+          const estimated = Math.floor((zipBase64.length * 3) / 4)
+          if (estimated > THEME_PACKAGE_MAX_BYTES + 4) {
+            read = { ok: false, error: { code: 'too-large', file, line: 1 } }
+          } else {
+            read = await checkThemeZipBytes(Buffer.from(zipBase64, 'base64'))
+          }
+        } else if (typeof text === 'string') {
+          read = checkThemeText(text, file)
+        } else {
+          throw invalid('"text" or "zipBase64" must be provided')
+        }
+        return this.answered(await this.deps.themes.add(file, read, this.showOnDevice))
       }
       case 'themes.replace':
         return this.answered(await this.deps.themes.replace(fields(params).token))
@@ -1125,12 +1306,151 @@ export class HostAdmin {
         return null
       case 'themes.path':
         return this.deps.themes.fileOf(fields(params).id)
-      case 'themes.catalog':
-        return this.deps.themes.catalog(fields(params).refresh === true)
-      case 'themes.installCatalog':
+      case 'themes.installMarketplace': {
+        const { listingId, update, use } = fields(params)
         return this.answered(
-          await this.deps.themes.installCatalog(fields(params).id, this.showOnDevice),
+          await this.deps.themes.installMarketplace(
+            listingId,
+            { update: update === true, use: use === true },
+            this.showOnDevice,
+          ),
         )
+      }
+      case 'themes.css': {
+        const { id } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        return (await this.deps.themes.readPackageCss?.(id)) ?? null
+      }
+      case 'themes.readTweakCss': {
+        const { id } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        return (await this.deps.themes.readTweakCss?.(id)) ?? ''
+      }
+      case 'themes.asset': {
+        const { id, asset } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        if (typeof asset !== 'string' || asset.length === 0 || asset.length > 512) {
+          throw invalid('Not a theme asset path')
+        }
+        const loaded = (await this.deps.themes.readPackageAssetBytes?.(id, asset)) ?? null
+        if (!loaded) return null
+        return {
+          mimeType: loaded.mimeType,
+          dataBase64: loaded.bytes.toString('base64'),
+        }
+      }
+      case 'themes.setTweak': {
+        const { id, tweak, cssText } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        if (!tweak || typeof tweak !== 'object' || Array.isArray(tweak)) {
+          throw invalid('"tweak" must be an object')
+        }
+        if (cssText !== undefined && cssText !== null && typeof cssText !== 'string') {
+          throw invalid('"cssText" must be a string or null')
+        }
+        if (!this.deps.themes.setTweak) {
+          return {
+            ok: false,
+            error: { code: 'invalid-field', path: 'id', file: 'tweak.json', line: 1 },
+          }
+        }
+        const res = await this.deps.themes.setTweak(id, {
+          tweak: tweak as ThemeTweak,
+          ...(cssText !== undefined ? { cssText: cssText as string | null } : {}),
+        })
+        if (!res.ok) return res
+        return { ok: true, themes: this.deps.themes.hostThemes() }
+      }
+      case 'themes.clearTweak': {
+        const { id } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        await this.deps.themes.clearTweak?.(id)
+        return this.deps.themes.hostThemes()
+      }
+      case 'themes.addTweakAsset': {
+        const { id, category, fileName, dataBase64 } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        const allowedCategories: readonly ThemeTweakAssetCategory[] = [
+          'background',
+          'font',
+          'icon',
+          'sound',
+          'code',
+          'cssImage',
+        ]
+        if (
+          typeof category !== 'string' ||
+          !allowedCategories.includes(category as ThemeTweakAssetCategory)
+        ) {
+          throw invalid('Invalid tweak asset category')
+        }
+        if (
+          typeof fileName !== 'string' ||
+          fileName.length === 0 ||
+          fileName.length > FILE_NAME_CHARS ||
+          fileName.includes('\0')
+        ) {
+          throw invalid(`"fileName" must be a name of 1 to ${FILE_NAME_CHARS} characters`)
+        }
+        if (typeof dataBase64 !== 'string') throw invalid('"dataBase64" must be a string')
+        const estimated = Math.floor((dataBase64.length * 3) / 4)
+        if (estimated > THEME_PACKAGE_MAX_BYTES + 4) {
+          return {
+            status: 'failed',
+            file: fileName,
+            error: { code: 'too-large', file: fileName, line: 1 },
+          }
+        }
+        if (!this.deps.themes.addTweakAssetBytes) {
+          return { status: 'failed', file: fileName, error: { code: 'unreadable' } }
+        }
+        const added = await this.deps.themes.addTweakAssetBytes(
+          id,
+          category as ThemeTweakAssetCategory,
+          fileName,
+          Buffer.from(dataBase64, 'base64'),
+        )
+        if (added.status === 'added') {
+          return { status: 'added', asset: added.asset, themes: this.deps.themes.hostThemes() }
+        }
+        if (added.status === 'failed') return added
+        return { status: 'failed', file: fileName, error: { code: 'unreadable' } }
+      }
+      case 'themes.removeTweakAsset': {
+        const { id, asset } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        if (typeof asset !== 'string' || asset.length === 0 || asset.length > 512) {
+          throw invalid('Not a tweak asset path')
+        }
+        await this.deps.themes.removeTweakAsset?.(id, asset)
+        return this.deps.themes.hostThemes()
+      }
+      case 'themes.exportPackage': {
+        const { id, metadata } = fields(params)
+        if (typeof id !== 'string' || !THEME_ID.test(id)) throw invalid('Not a theme id')
+        if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) {
+          throw invalid('"metadata" must be an object')
+        }
+        if (!this.deps.themes.buildMergedPackage) {
+          return {
+            status: 'failed',
+            error: { code: 'invalid-field', path: 'id', file: 'theme.json', line: 1 },
+          }
+        }
+        const built = await this.deps.themes.buildMergedPackage(
+          id,
+          metadata as ThemePackageExportMetadata,
+        )
+        if (!built.ok) return { status: 'failed', error: built.error }
+        const zipBytes = await zipThemePackageFiles(built.pkg.files)
+        const slug = themeSlug(built.pkg.theme.name) || 'theme'
+        return {
+          status: 'exported',
+          fileName: `${slug}.zip`,
+          zipBase64: zipBytes.toString('base64'),
+          fileCount: built.pkg.files.length,
+        }
+      }
       case 'artifacts.thumbnail': {
         if (!this.deps.thumbnail) {
           throw new AdminError('unavailable', t('hostAdmin.noPreviews'))
@@ -1258,20 +1578,22 @@ export class HostAdmin {
         const { entries } = fields(params)
         if (
           !Array.isArray(entries) ||
-          !entries.every(
-            (e) =>
-              typeof e === 'object' &&
-              e !== null &&
-              typeof (e as Record<string, unknown>).serverId === 'string' &&
-              typeof (e as Record<string, unknown>).algorithm === 'string' &&
-              typeof (e as Record<string, unknown>).fingerprint === 'string',
-          )
+          !entries.every((e) => {
+            if (typeof e !== 'object' || e === null) return false
+            const rec = e as Record<string, unknown>
+            return (
+              typeof rec.serverId === 'string' &&
+              typeof rec.algorithm === 'string' &&
+              typeof rec.fingerprint === 'string' &&
+              (rec.publicKeyBase64 === undefined || typeof rec.publicKeyBase64 === 'string') &&
+              (rec.hostPattern === undefined || typeof rec.hostPattern === 'string') &&
+              (rec.replace === undefined || typeof rec.replace === 'boolean')
+            )
+          })
         ) {
           throw invalid('entries must be a list of host key records')
         }
-        return this.deps.sshVault.trustHostKeys(
-          entries as { serverId: string; algorithm: string; fingerprint: string }[],
-        )
+        return this.deps.sshVault.trustHostKeys(entries as SshTrustHostKeyEntry[])
       }
       case 'sshVault.upsertCredential': {
         if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
@@ -1317,6 +1639,12 @@ export class HostAdmin {
       case 'sshVault.exportAudit': {
         if (!this.deps.sshAudit) throw new AdminError('unavailable', 'Managed SSH is unavailable')
         return this.deps.sshAudit.exportJsonl()
+      }
+      case 'sshVault.inspectKeyFile': {
+        if (!this.deps.sshVault) throw new AdminError('unavailable', 'Managed SSH is unavailable')
+        const { filePath } = fields(params)
+        if (typeof filePath !== 'string') throw invalid('filePath must be a string')
+        return inspectLocalSshKeyFile(filePath)
       }
       case 'avatars.load': {
         const { url } = fields(params)

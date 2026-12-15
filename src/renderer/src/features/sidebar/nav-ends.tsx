@@ -25,31 +25,21 @@ import { costText } from './usage-row'
 // What the sidebar menu's rows end with: New session's shortcut, and the Routines and Usage marks.
 
 /**
- * Overview nav row end: solid attention pill while requests wait for the user, falling back to
- * the muted ready-to-deliver count; the collapsed rail swaps the pill for a quiet dot.
+ * Home nav row end: solid attention pill counting ONLY blocking requests (`Needs you`) across
+ * all connected hosts; the collapsed rail swaps the pill for an orange dot.
  */
-export function OverviewBadge({ waiting, ready }: { waiting: number; ready: number }) {
+export function OverviewBadge({ waiting }: { waiting: number }) {
   const { t } = useTranslation('overview')
-  if (waiting > 0) {
-    const label = t('badge.waiting', { count: waiting })
-    return (
-      <>
-        <span className="kettu-overview-badge__pill" title={label}>
-          {formatBadgeCount(waiting)}
-        </span>
-        <span aria-hidden className="kettu-overview-badge__dot" />
-      </>
-    )
-  }
-  if (ready > 0) {
-    const label = t('badge.ready', { count: ready })
-    return (
-      <span className="ui-as-side__count" title={label}>
-        {formatBadgeCount(ready)}
+  if (waiting <= 0) return null
+  const label = t('badge.waiting', { count: waiting })
+  return (
+    <>
+      <span className="kettu-overview-badge__pill" title={label}>
+        {formatBadgeCount(waiting)}
       </span>
-    )
-  }
-  return null
+      <span aria-hidden className="kettu-overview-badge__dot" />
+    </>
+  )
 }
 
 /**
@@ -139,6 +129,48 @@ export function RoutineSignalMark({
       )}
     </span>
   )
+}
+
+/** Remote Desktop nav row end: agent nine-dot matrix > live green dot > paused hollow ring. */
+export function RemoteDesktopSignalMark({
+  liveCount,
+  pausedCount,
+  agentCount,
+}: {
+  liveCount: number
+  pausedCount: number
+  agentCount: number
+}) {
+  const { t } = useTranslation('remoteDesktop')
+  const total = liveCount + pausedCount
+  if (agentCount > 0) {
+    const label = t('hub.nav.agentActive', { count: agentCount })
+    return (
+      <span className="k-rd-nav-signal" title={label} aria-label={label}>
+        <TurnDots phase="working" />
+        <span>{Math.max(total, agentCount)}</span>
+      </span>
+    )
+  }
+  if (liveCount > 0) {
+    const label = t('hub.nav.liveCount', { count: liveCount })
+    return (
+      <span className="k-rd-nav-signal" title={label} aria-label={label}>
+        <span aria-hidden className="size-1.5 rounded-full bg-success" />
+        <span>{total}</span>
+      </span>
+    )
+  }
+  if (pausedCount > 0) {
+    const label = t('hub.nav.pausedCount', { count: pausedCount })
+    return (
+      <span className="k-rd-nav-signal" title={label} aria-label={label}>
+        <span aria-hidden className="size-1.5 rounded-full ring-[1.5px] ring-success" />
+        <span>{pausedCount}</span>
+      </span>
+    )
+  }
+  return null
 }
 
 const ROW_END = 'ml-auto shrink-0 text-[12px] font-normal text-(--faint) tabular-nums'

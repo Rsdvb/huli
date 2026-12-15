@@ -5,6 +5,15 @@ import type { AppCommand, KettuApi, QuitRequest } from '@shared/ipc'
 import { isLocale, type Locale } from '@shared/locale'
 import { TERMINAL_METHODS, type TerminalEvent, type TerminalsApi } from '@shared/terminal-host'
 import { DEVICE_METHODS, type DeviceEvent } from '@shared/device-host'
+import {
+  REMOTE_DESKTOP_METHODS,
+  type RemoteDesktopBinaryViewerHandle,
+  type RemoteDesktopBinaryViewerOpenParams,
+  type RemoteDesktopEvent,
+  type RemoteDesktopViewerInbound,
+  type RemoteDesktopViewerOutbound,
+  type RemoteDesktopViewerToHostControl,
+} from '@shared/remote-desktop'
 import { hostRequestLimit } from '@shared/host-request-limits'
 import { filePaths } from './attachments'
 import { HostsClient } from './hosts-client'
@@ -57,6 +66,127 @@ const devices = new PortClient<DeviceEvent>({
   lazy: true,
 })
 
+const remoteDesktop = new PortClient<RemoteDesktopEvent>({
+  label: 'remote desktop',
+  methods: REMOTE_DESKTOP_METHODS,
+  transport: hostTransport('remote-desktop'),
+  lazy: true,
+})
+
+let nextRdViewerSessionId = 1
+const pendingRdViewerSessions = new Map<
+  number,
+  {
+    closed: boolean
+    attach: (port: ClientPort) => void
+  }
+>()
+
+ipcRenderer.on('remote-desktop:viewer-port', (event, sessionId: number) => {
+  const [port] = event.ports as unknown as ClientPort[]
+  const entry = pendingRdViewerSessions.get(sessionId)
+  pendingRdViewerSessions.delete(sessionId)
+  if (!port) return
+  if (!entry || entry.closed) {
+    port.close()
+    return
+  }
+  entry.attach(port)
+})
+
+function openRemoteDesktopBinaryViewer(
+  hostId: string | null,
+  params?: RemoteDesktopBinaryViewerOpenParams,
+): RemoteDesktopBinaryViewerHandle {
+  const sessionId = nextRdViewerSessionId++
+  const listeners = new Set<(message: RemoteDesktopViewerInbound) => void>()
+  const queuedInbound: RemoteDesktopViewerInbound[] = []
+  const queuedOutbound: RemoteDesktopViewerToHostControl[] = []
+  let port: ClientPort | null = null
+  let closed = false
+
+  const deliver = (message: RemoteDesktopViewerInbound): void => {
+    if (closed) return
+    if (listeners.size === 0) {
+      if (queuedInbound.length < 256) queuedInbound.push(message)
+      return
+    }
+    for (const listener of [...listeners]) listener(message)
+  }
+
+  const entry = {
+    closed: false,
+    attach: (nextPort: ClientPort): void => {
+      if (closed) {
+        nextPort.close()
+        return
+      }
+      port = nextPort
+      nextPort.onmessage = (ev: { data: unknown }) => {
+        if (closed || !ev.data || typeof ev.data !== 'object') return
+        deliver(ev.data as RemoteDesktopViewerInbound)
+      }
+      nextPort.start()
+      for (const msg of queuedOutbound.splice(0)) {
+        nextPort.postMessage({
+          type: 'control',
+          message: msg,
+        } satisfies RemoteDesktopViewerOutbound)
+      }
+    },
+  }
+
+  if (typeof hostId !== 'string' || hostId.length === 0) {
+    queueMicrotask(() => {
+      deliver({ type: 'fallback-rpc', routeKind: 'local' })
+    })
+  } else {
+    pendingRdViewerSessions.set(sessionId, entry)
+    send('remote-desktop:open-viewer', sessionId, hostId, params)
+  }
+
+  return {
+    send(message) {
+      if (closed) return
+      if (port) {
+        port.postMessage({ type: 'control', message } satisfies RemoteDesktopViewerOutbound)
+      } else if (queuedOutbound.length < 128) {
+        queuedOutbound.push(message)
+      }
+    },
+    onMessage(listener) {
+      listeners.add(listener)
+      if (queuedInbound.length > 0) {
+        for (const msg of queuedInbound.splice(0)) {
+          if (closed || !listeners.has(listener)) break
+          listener(msg)
+        }
+      }
+      return () => {
+        listeners.delete(listener)
+      }
+    },
+    close() {
+      if (closed) return
+      closed = true
+      entry.closed = true
+      pendingRdViewerSessions.delete(sessionId)
+      listeners.clear()
+      queuedInbound.length = 0
+      queuedOutbound.length = 0
+      if (port) {
+        try {
+          port.postMessage({ type: 'close' } satisfies RemoteDesktopViewerOutbound)
+        } catch {
+          // Ignore close send errors.
+        }
+        port.close()
+        port = null
+      }
+    },
+  }
+}
+
 // Without a listener, main falls back to a native dialog instead of waiting forever.
 const quitListeners = new Set<(request: QuitRequest) => void>()
 ipcRenderer.on('app:confirm-quit', (_, request: QuitRequest) => {
@@ -98,6 +228,7 @@ ipcRenderer.on('window:focus', (_, focused: boolean) => {
 const onSettingsChanged = subscribe('settings:changed')
 const onGlobalShortcutStatusChanged = subscribe('shortcuts:global-status-changed')
 const onThemesChanged = subscribe('themes:changed')
+const onPowerChanged = subscribe('power:changed')
 
 function systemLocale(): Locale {
   const prefix = '--kettu-system-locale='
@@ -204,6 +335,7 @@ const api: KettuApi = {
     setPageVisibility: (hidden) => send('app:page-visibility', Boolean(hidden)),
     syncColorMode: (mode) => send('window:color-mode', mode),
     closeWindow: () => send('app:close-window'),
+    reloadWindow: () => send('app:reload-window'),
     quitByShortcut: () => send('app:quit-shortcut'),
     onShortcut,
   },
@@ -260,6 +392,11 @@ const api: KettuApi = {
     retryRelay: () => invoke('remote:retry-relay'),
     measureRelays: () => invoke('remote:measure-relays'),
     useOwnRelay: (input) => invoke('remote:use-own-relay', input),
+    addOwnRelay: (input) => invoke('remote:add-own-relay', input),
+    updateOwnRelay: (input) => invoke('remote:update-own-relay', input),
+    removeOwnRelay: (id) => invoke('remote:remove-own-relay', id),
+    reorderRelays: (order) => invoke('remote:reorder-relays', order),
+    setRelayMode: (mode) => invoke('remote:set-relay-mode', mode),
     userForwardsStatus: () => invoke('remote:user-forwards-status'),
     disconnectAllUserForwards: () => invoke('remote:user-forwards-disconnect-all'),
     inboxStatus: () => invoke('remote:inbox-status'),
@@ -390,6 +527,9 @@ const api: KettuApi = {
     importServers: (candidates, options) => invoke('ssh-vault:import-servers', candidates, options),
     queryAudit: (query) => invoke('ssh-vault:query-audit', query),
     exportAudit: () => invoke('ssh-vault:export-audit'),
+    openConfig: (serverId) => invoke('ssh-vault:open-config', serverId),
+    chooseKeyFile: (defaultPath) => invoke('ssh-vault:choose-key-file', defaultPath),
+    inspectKeyFile: (filePath) => invoke('ssh-vault:inspect-key-file', filePath),
     onChanged: onSshVaultChanged,
   },
   settings: {
@@ -412,13 +552,28 @@ const api: KettuApi = {
   themes: {
     get: () => invoke('themes:get'),
     install: () => invoke('themes:install'),
+    installFolder: () => invoke('themes:install-folder'),
     replace: (token) => invoke('themes:replace', token),
     remove: (id) => invoke('themes:remove', id),
     export: (text) => invoke('themes:export', text),
     reveal: (id) => invoke('themes:reveal', id),
-    catalog: (refresh) => invoke('themes:catalog', refresh),
-    installCatalog: (id) => invoke('themes:install-catalog', id),
+    installMarketplace: (listingId, options) =>
+      invoke('themes:install-marketplace', listingId, options ?? {}),
+    readCss: (id) => invoke('themes:read-css', id),
+    readTweakCss: (id) => invoke('themes:read-tweak-css', id),
+    readCodeTheme: (id, asset) => invoke('themes:read-code-theme', id, asset),
+    setTweak: (id, input) => invoke('themes:set-tweak', id, input),
+    clearTweak: (id) => invoke('themes:clear-tweak', id),
+    pickTweakAsset: (id, category) => invoke('themes:pick-tweak-asset', id, category),
+    removeTweakAsset: (id, asset) => invoke('themes:remove-tweak-asset', id, asset),
+    exportPackage: (options) => invoke('themes:export-package', options),
+    enterSafeMode: () => invoke('themes:enter-safe-mode'),
+    exitSafeMode: (keepBuiltin) => invoke('themes:exit-safe-mode', keepBuiltin),
     onChanged: onThemesChanged,
+  },
+  power: {
+    get: () => invoke('power:get'),
+    onChanged: onPowerChanged,
   },
   avatars: {
     load: (url) => invoke('avatars:load', url),
@@ -501,6 +656,9 @@ const api: KettuApi = {
     uninstall: (id) => invoke('native-plugins:uninstall', id),
     setEnabled: (id, enabled) => invoke('native-plugins:set-enabled', id, enabled),
     restart: (id) => invoke('native-plugins:restart', id),
+    checkUpdates: (id) => invoke('native-plugins:check-updates', id ?? null),
+    update: (id) => invoke('native-plugins:update', id),
+    rollback: (id) => invoke('native-plugins:rollback', id),
     onChanged: onNativePluginsChanged,
   },
   computer: {
@@ -576,6 +734,8 @@ const api: KettuApi = {
     externalDisconnect: () => invoke('browser:external-disconnect'),
     externalSessionState: (id) => invoke('browser:external-session-state', id),
     setSessionEngine: (id, engine) => invoke('browser:set-session-engine', id, engine),
+    setSessionExtensionInstance: (id, instanceId) =>
+      invoke('browser:set-session-extension-instance', id, instanceId),
     externalChromeTabs: (id) => invoke('browser:external-chrome-tabs', id),
     externalShareTab: (id, targetId) => invoke('browser:external-share-tab', id, targetId),
     externalRevokeTab: (id, targetId) => invoke('browser:external-revoke-tab', id, targetId),
@@ -626,6 +786,8 @@ const api: KettuApi = {
     dismiss: () => invoke('update:dismiss'),
     releaseNotes: (version, options) => invoke('update:release-notes', version, options),
     releaseNotesRange: (version, options) => invoke('update:release-notes-range', version, options),
+    releaseNotesHighlight: (version, options) =>
+      invoke('update:release-notes-highlight', version, options),
     onChanged: onUpdateChanged,
   },
   agents: {
@@ -647,6 +809,7 @@ const api: KettuApi = {
     refreshBalance: (providerId) => requestHost('providers.refreshBalance', { providerId }),
     syncModels: (providerId) => requestHost('providers.syncModels', { providerId }),
     applyModelSync: (input) => requestHost('providers.applyModelSync', input),
+    refreshModels: (input) => requestHost('providers.refreshModels', input),
     discover: (input) => requestHost('providers.discover', input),
     import: (input) => requestHost('providers.import', input),
     onChanged: (listener) =>
@@ -664,6 +827,8 @@ const api: KettuApi = {
     disconnect: (agentId, providerId) =>
       requestHost('agentProviders.disconnect', { agentId, providerId }),
     setDefault: (agentId, choice) => requestHost('agentProviders.setDefault', { agentId, choice }),
+    setOfficialDisabled: (agentId, disabled) =>
+      requestHost('agentProviders.setOfficialDisabled', { agentId, disabled }),
     discover: (agentId) => requestHost('agentProviders.discover', { agentId }),
     importDiscovered: (input) => requestHost('agentProviders.import', input),
     onChanged: (listener) =>
@@ -707,6 +872,12 @@ const api: KettuApi = {
     list: () => invoke('sessions:moves'),
     onProgress: subscribe('sessions:move-progress'),
   },
+  remoteDesktop: {
+    request: (method, params) => remoteDesktop.request(method, params),
+    onEvent: (listener) => remoteDesktop.onEvent(listener),
+    onConnection: (listener) => remoteDesktop.onConnection(listener),
+    openBinaryViewer: (hostId, params) => openRemoteDesktopBinaryViewer(hostId, params),
+  } as KettuApi['remoteDesktop'],
 }
 
 contextBridge.exposeInMainWorld('kettu', api)

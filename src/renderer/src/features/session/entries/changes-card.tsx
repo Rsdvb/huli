@@ -12,7 +12,6 @@ import {
 import { useTranslation } from 'react-i18next'
 import { useShallow } from 'zustand/react/shallow'
 import type { ProjectRepository } from '@shared/agent-host'
-import { isBotWorkSession } from '@shared/bots'
 import { isDiffContentItem, toolContentItems, type ToolEntry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/ui/button'
@@ -35,7 +34,7 @@ import { Glyph } from '@renderer/features/shell/glyph'
 import { shownPath } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
-import { useBotsStore } from '@renderer/stores/bots'
+import { useBotsStore, useBotWorkReadOnly } from '@renderer/stores/bots'
 import { openDiff, openFile } from '@renderer/stores/files'
 import { useGitStore } from '@renderer/stores/git'
 import { findProjectForRepoPath, repoPathBasename } from '@renderer/stores/project-repos'
@@ -58,7 +57,6 @@ import {
 import { changeRowMenuModel, isChangeDeleted } from './change-row-menu'
 import { DiffBlock } from './diff-block'
 import { PANEL } from './helpers'
-import { OpenPanel } from './open-panel'
 import { TurnUndoDialog } from './turn-undo-dialog'
 import { cachedStats, diffsSettled, useDiffStats } from './use-diff-stats'
 
@@ -111,7 +109,7 @@ export const ChangesCard = memo(function ChangesCard({
   const [undoOpen, setUndoOpen] = useState(false)
   const [undoneLocally, setUndoneLocally] = useState(false)
   const summary = useSessionsStore((s) => s.byId[sessionId])
-  const botWork = isBotWorkSession(summary)
+  const botWork = useBotWorkReadOnly(summary)
   const sidePanelAvailable = useViewStore(
     (s) => s.main.kind !== 'bot' && !isBotBoardPanel(s, sessionId),
   )
@@ -216,6 +214,7 @@ export const ChangesCard = memo(function ChangesCard({
       }),
     [ordered, projectPath, sessionFolders, projectRepositories, repoSummaries, statusHints],
   )
+  const orderedPaths = useMemo(() => ordered.map((change) => change.path), [ordered])
   const undone = undoneLocally || undoneFromEntries
   const busy =
     sessionStatus === 'running' ||
@@ -329,46 +328,48 @@ export const ChangesCard = memo(function ChangesCard({
           )}
         </div>
 
-        <OpenPanel open={cardOpen} className={PANEL} data-changes-body="">
-          <div className="ks-changes__groups">
-            {grouping.groups.map((group) => {
-              const groupOpen = expandedGroups[group.key] === true
-              const groupCollapsed = collapsedGroups[group.key] === true
-              const actions = resolveTurnChangeGroupActions({
-                group,
-                projectPath,
-                projectGitRoot: root,
-                canCommitRepo,
-                isDeleted: deletedOf,
-                grouped: true,
-              })
-              return (
-                <ChangeGroupSection
-                  key={group.key}
-                  group={group}
-                  sessionId={sessionId}
-                  projectPath={projectPath}
-                  settled={settled}
-                  pages={pages}
-                  groupOpen={groupOpen}
-                  groupCollapsed={groupCollapsed}
-                  onToggleAllShown={() =>
-                    setExpandedGroups((prev) => ({ ...prev, [group.key]: !groupOpen }))
-                  }
-                  onToggleCollapsed={() =>
-                    setCollapsedGroups((prev) => ({ ...prev, [group.key]: !groupCollapsed }))
-                  }
-                  primaryAction={actions.primary}
-                  commitAction={actions.commit}
-                  onPrimaryAction={runPrimaryAction}
-                  onCommitAction={runCommitAction}
-                  deletedOf={deletedOf}
-                  page={page}
-                />
-              )
-            })}
-          </div>
-        </OpenPanel>
+        <Collapsible open={cardOpen}>
+          <CollapsibleContent className={PANEL} keepMounted={false} data-changes-body="">
+            <div className="ks-changes__groups">
+              {grouping.groups.map((group) => {
+                const groupOpen = expandedGroups[group.key] === true
+                const groupCollapsed = collapsedGroups[group.key] === true
+                const actions = resolveTurnChangeGroupActions({
+                  group,
+                  projectPath,
+                  projectGitRoot: root,
+                  canCommitRepo,
+                  isDeleted: deletedOf,
+                  grouped: true,
+                })
+                return (
+                  <ChangeGroupSection
+                    key={group.key}
+                    group={group}
+                    sessionId={sessionId}
+                    projectPath={projectPath}
+                    settled={settled}
+                    pages={pages}
+                    groupOpen={groupOpen}
+                    groupCollapsed={groupCollapsed}
+                    onToggleAllShown={() =>
+                      setExpandedGroups((prev) => ({ ...prev, [group.key]: !groupOpen }))
+                    }
+                    onToggleCollapsed={() =>
+                      setCollapsedGroups((prev) => ({ ...prev, [group.key]: !groupCollapsed }))
+                    }
+                    primaryAction={actions.primary}
+                    commitAction={actions.commit}
+                    onPrimaryAction={runPrimaryAction}
+                    onCommitAction={runCommitAction}
+                    deletedOf={deletedOf}
+                    page={page}
+                  />
+                )
+              })}
+            </div>
+          </CollapsibleContent>
+        </Collapsible>
 
         {!botWork && (
           <TurnUndoDialog
@@ -471,36 +472,39 @@ export const ChangesCard = memo(function ChangesCard({
           )}
         </span>
       </div>
-      <OpenPanel open={cardOpen} className={PANEL} data-changes-body="">
-        <div className="ks-changes__list">
-          {(allShown ? ordered : ordered.slice(0, SHOWN)).map((change) => (
-            <ChangeRow
-              key={change.path}
-              sessionId={sessionId}
-              change={change}
-              projectPath={projectPath}
-              panelProjectPath={projectPath}
-              groupRoot={singleGroup.repoRoot}
-              local={local}
-              deleted={deletedOf(change, singleGroup.gitRoot)}
-              counting={!settled}
-              onPage={page(change)}
-              pages={pages}
-            />
-          ))}
-          {hidden > 0 && (
-            <button
-              type="button"
-              className={cn('ks-file ks-changes__more focus-ring', !settled && 'invisible')}
-              aria-expanded={allShown}
-              onClick={() => setAllShown(!allShown)}
-            >
-              <Icon icon={ArrowDown01Icon} size={16} />
-              {allShown ? t('changes.fewer') : t('changes.more', { count: hidden })}
-            </button>
-          )}
-        </div>
-      </OpenPanel>
+      <Collapsible open={cardOpen}>
+        <CollapsibleContent className={PANEL} keepMounted={false} data-changes-body="">
+          <div className="ks-changes__list">
+            {(allShown ? ordered : ordered.slice(0, SHOWN)).map((change) => (
+              <ChangeRow
+                key={change.path}
+                sessionId={sessionId}
+                change={change}
+                projectPath={projectPath}
+                panelProjectPath={projectPath}
+                groupRoot={singleGroup.repoRoot}
+                contextPaths={orderedPaths}
+                local={local}
+                deleted={deletedOf(change, singleGroup.gitRoot)}
+                counting={!settled}
+                onPage={page(change)}
+                pages={pages}
+              />
+            ))}
+            {hidden > 0 && (
+              <button
+                type="button"
+                className={cn('ks-file ks-changes__more focus-ring', !settled && 'invisible')}
+                aria-expanded={allShown}
+                onClick={() => setAllShown(!allShown)}
+              >
+                <Icon icon={ArrowDown01Icon} size={16} />
+                {allShown ? t('changes.fewer') : t('changes.more', { count: hidden })}
+              </button>
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
       {!botWork && (
         <TurnUndoDialog
           open={undoOpen}
@@ -550,6 +554,7 @@ function ChangeGroupSection({
 }) {
   const { t } = useTranslation('session')
   const groupDiffs = useMemo(() => group.items.flatMap((item) => item.change.diffs), [group.items])
+  const groupPaths = useMemo(() => group.items.map((item) => item.change.path), [group.items])
   const groupTotals = useDiffStats(groupDiffs)
   const visible: GroupedTurnChange[] = groupOpen ? group.items : group.items.slice(0, SHOWN)
   const hiddenInGroup = group.items.length - SHOWN
@@ -644,38 +649,41 @@ function ChangeGroupSection({
         </span>
       </div>
 
-      <OpenPanel open={!groupCollapsed} className={PANEL} data-changes-repo-body={repoKey}>
-        <div className="ks-changes__group-body">
-          {visible.map((item) => (
-            <ChangeRow
-              key={item.change.path}
-              sessionId={sessionId}
-              change={item.change}
-              projectPath={rowProjectPath}
-              panelProjectPath={projectPath}
-              groupRoot={group.repoRoot}
-              displayPath={item.displayPath}
-              local={isLocalProject(rowProjectPath)}
-              deleted={deletedOf(item.change, group.gitRoot)}
-              counting={!settled}
-              onPage={page(item.change)}
-              pages={pages}
-            />
-          ))}
+      <Collapsible open={!groupCollapsed}>
+        <CollapsibleContent className={PANEL} keepMounted={false} data-changes-repo-body={repoKey}>
+          <div className="ks-changes__group-body">
+            {visible.map((item) => (
+              <ChangeRow
+                key={item.change.path}
+                sessionId={sessionId}
+                change={item.change}
+                projectPath={rowProjectPath}
+                panelProjectPath={projectPath}
+                groupRoot={group.repoRoot}
+                contextPaths={groupPaths}
+                displayPath={item.displayPath}
+                local={isLocalProject(rowProjectPath)}
+                deleted={deletedOf(item.change, group.gitRoot)}
+                counting={!settled}
+                onPage={page(item.change)}
+                pages={pages}
+              />
+            ))}
 
-          {hiddenInGroup > 0 && (
-            <button
-              type="button"
-              className={cn('ks-file ks-changes__more focus-ring', !settled && 'invisible')}
-              aria-expanded={groupOpen}
-              onClick={onToggleAllShown}
-            >
-              <Icon icon={ArrowDown01Icon} size={16} />
-              {groupOpen ? t('changes.fewer') : t('changes.more', { count: hiddenInGroup })}
-            </button>
-          )}
-        </div>
-      </OpenPanel>
+            {hiddenInGroup > 0 && (
+              <button
+                type="button"
+                className={cn('ks-file ks-changes__more focus-ring', !settled && 'invisible')}
+                aria-expanded={groupOpen}
+                onClick={onToggleAllShown}
+              >
+                <Icon icon={ArrowDown01Icon} size={16} />
+                {groupOpen ? t('changes.fewer') : t('changes.more', { count: hiddenInGroup })}
+              </button>
+            )}
+          </div>
+        </CollapsibleContent>
+      </Collapsible>
     </div>
   )
 }
@@ -700,6 +708,7 @@ function ChangeRow({
   projectPath,
   panelProjectPath,
   groupRoot,
+  contextPaths,
   displayPath,
   local,
   deleted,
@@ -712,6 +721,7 @@ function ChangeRow({
   projectPath: string
   panelProjectPath: string
   groupRoot: string | null
+  contextPaths?: readonly string[]
   displayPath?: string
   local: boolean
   deleted: boolean
@@ -753,7 +763,12 @@ function ChangeRow({
       className={cn('ks-file focus-ring', counting && !pages && 'invisible')}
       title={shown}
     >
-      <FileTypeIcon path={change.path} className="size-4" />
+      <FileTypeIcon
+        path={change.path}
+        projectPath={projectPath}
+        contextPaths={contextPaths}
+        className="size-4"
+      />
       <span className="ks-file__name">
         <span className="ks-file__dir">{shown.slice(0, cut)}</span>
         {shown.slice(cut)}

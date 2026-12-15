@@ -69,6 +69,8 @@ export interface Attention {
   actionKind?: 'execute' | 'edit' | 'review' | 'question'
   /** The session was in front of a window or a device when this happened. */
   inFront: boolean
+  /** Whether a local desktop window (non-device port) had the session in front then. */
+  localInFront?: boolean
   /** The devices that had it in front then. */
   devices: string[]
   /** Huli: a sub-session's, sub-agent's or workflow step's turn, not one the user started. */
@@ -406,8 +408,8 @@ export class Notifier {
   attention(attention: Attention): void {
     if (ofAgent(attention.kind) ? !attention.agentId : !attention.sessionId) return
     if (attention.kind === 'plan-limit' && !attention.window) return
-    // A turn that ended in front of someone was seen there.
-    if (attention.kind === 'turn-ended' && attention.inFront) return
+    // A turn that ended in front of a local window or an actively foregrounded device was seen there.
+    if (attention.kind === 'turn-ended' && this.seenInFront(attention)) return
     // Huli: one notice per turn of the user's: a sub-session's or sub-agent's end reports to it.
     if (attention.kind === 'turn-ended' && attention.subtask) return
     const subject = subjectOf(attention)
@@ -686,6 +688,34 @@ export class Notifier {
       if (state.timer) clearTimeout(state.timer)
     }
     this.progressActivities.clear()
+  }
+
+  /**
+   * Whether the session was genuinely in front of a local desktop window or an actively
+   * foregrounded device when `attention` happened (ignoring stale backgrounded device ports
+   * kept open by `agent-host` for quick resume).
+   */
+  private seenInFront(attention: Attention): boolean {
+    if (attention.localInFront === true) return true
+    if (
+      attention.localInFront === undefined &&
+      attention.inFront &&
+      attention.devices.length === 0
+    ) {
+      return true
+    }
+    const { sessionId } = attention
+    if (sessionId === undefined) return false
+    if (
+      attention.devices.some((deviceId) =>
+        this.options.foreground
+          ? this.options.foreground(deviceId)
+          : this.options.showing(deviceId, sessionId),
+      )
+    ) {
+      return true
+    }
+    return this.options.devices().some((device) => this.options.showing(device.id, sessionId))
   }
 
   private held(choices: NotificationChoices): boolean {

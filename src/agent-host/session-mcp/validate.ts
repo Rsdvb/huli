@@ -12,11 +12,7 @@ import type { Validators } from '../rpc'
 type Fields = Record<string, unknown>
 
 export type SessionMcpMethod =
-  | 'sessions.mcp'
-  | 'sessions.mcpAct'
-  | 'sessions.mcpLogin'
-  | 'sessions.reloadPlugins'
-  | 'sessions.dismissNotice'
+  'sessions.mcp' | 'sessions.mcpAct' | 'sessions.mcpLogin' | 'sessions.reloadPlugins'
 
 const ID_CHARS = 256
 // eslint-disable-next-line no-control-regex
@@ -73,10 +69,6 @@ export const sessionMcpValidators: Pick<Validators, SessionMcpMethod> = {
   'sessions.mcpLogin': (params) => {
     const o = fields(params)
     return { sessionId: sessionId(o), server: serverName(o.server) }
-  },
-  'sessions.dismissNotice': (params) => {
-    const o = fields(params)
-    return { sessionId: sessionId(o), entryId: id(o, 'entryId') }
   },
   'sessions.reloadPlugins': (params) => {
     if (params === undefined || params === null) return {}

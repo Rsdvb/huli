@@ -2,22 +2,27 @@
 // Which way each agent answers, the words every way gives it, the hidden session that answers
 // for an agent without a side question of its own, and the side chat as the thread stores it.
 
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { harnessOf } from '@shared/agents'
 import { carriedLevel, loweredLevel } from '@shared/effort'
 import {
   booleanConfigValue,
   type AgentId,
   type ConfigOption,
+  type SessionProviderView,
   type SideChatEntry,
   type SideChatQueuedItem,
   type SideChatRoute,
   type SideChatSaw,
+  type TokenTotals,
 } from '@shared/thread'
 import { asksSideInHidden, removesHiddenSessionsForVersion } from './acp/hidden-sessions'
 import type { CarriedContext } from './carried-context'
 import {
   SideQuestionUnsupported,
   type AgentConnection,
+  type CollectedTurn,
+  type ModelTokens,
   type OpenedSession,
   type PromptBlock,
   type PromptImageBlock,
@@ -25,6 +30,7 @@ import {
   type SideQuestionOverrides,
 } from './connection'
 import { LocalizedError } from './localized-error'
+import type { SessionProviderLaunchSpec } from './providers/adapters'
 import type { HiddenRuntime } from './reports'
 
 /** An answer's text at most, as stored and sent to clients. */
@@ -89,11 +95,12 @@ export const SIDE_INSTRUCTIONS = [
     'interrupted, or an approval it shows as aborted, may be running on or waiting, whatever an ' +
     'interruption marker says. Never run again a command or tool call that the history shows, ' +
     'finished or interrupted: the session is running or waiting on it, and its result will not ' +
-    'come from you. Run a command only to read something new, and answer from the history when ' +
-    'it already says.',
-  'Answer it directly and briefly. Do not modify files, git state or any other state, do not ' +
-    'start or message subagents or sessions, and do not call Kettu tools. If answering needs more ' +
-    'than reading, say so and suggest asking in the main conversation.',
+    'come from you. Answer from the history when it already says; use only read-only file, ' +
+    'search, or web-search tools when you need to look something up.',
+  'Answer it directly and briefly. Do not run shell commands, call MCP or Kettu tools, modify ' +
+    'files, git state or any other state, or start or message subagents or sessions. If ' +
+    'answering requires running commands, calling external or MCP tools, or making changes, ' +
+    'reply in plain text explaining that limitation and suggest asking in the main conversation.',
 ].join('\n')
 
 /** The whole prompt of a fork of the session: what it is for, then the turn. */
@@ -124,6 +131,20 @@ export const HIDDEN_INSTRUCTIONS = [
 export const SIDE_TURN_REMINDER =
   'The session may still be running. Nothing above is yours to run or finish again; a step ' +
   'shown as interrupted is still running there.'
+
+/**
+ * Lightweight boundary placed before a native side question so the model does not answer or
+ * continue an unanswered user message still pending in the main conversation.
+ */
+export const NATIVE_SIDE_BOUNDARY =
+  'Use the main conversation strictly as read-only background context. Answer ONLY the side ' +
+  'question below; do not answer, continue, or respond to any pending or unanswered message in ' +
+  'the main conversation.'
+
+/** Frames a question for an agent's native side-question endpoint without altering the main thread. */
+export function nativeSidePrompt(question: string): string {
+  return `${NATIVE_SIDE_BOUNDARY}\n\nSide question:\n${question}`
+}
 
 /** Thrown when a session's side-chat queue already holds `SIDE_QUEUE_MAX` pending questions. */
 export class SideChatQueueFullError extends Error {
@@ -351,15 +372,29 @@ export function fastOf(config: readonly ConfigOption[]): boolean | null {
 export function sideOverridesDiffer(
   config: readonly ConfigOption[],
   overrides: SideQuestionOverrides | undefined,
+  sessionProvider?: SessionProviderView | null,
 ): boolean {
   if (!overrides) return false
   const wantedModel =
     typeof overrides.model === 'string' && overrides.model.trim() !== '' ? overrides.model : null
   if (wantedModel !== null) {
-    const modelOption = config.find((o) => o.category === 'model' && o.type === 'select')
-    if (!modelOption || typeof modelOption.value !== 'string') return true
-    const activeChoice = modelOption.choices?.find((choice) => choice.value === modelOption.value)
-    if (wantedModel !== modelOption.value && wantedModel !== activeChoice?.shownAs) return true
+    const decoded = decodeProviderModelChoice(wantedModel)
+    if (decoded) {
+      if (
+        !sessionProvider ||
+        sessionProvider.providerId !== decoded.providerId ||
+        sessionProvider.model !== decoded.modelId
+      ) {
+        return true
+      }
+    } else if (sessionProvider) {
+      return true
+    } else {
+      const modelOption = config.find((o) => o.category === 'model' && o.type === 'select')
+      if (!modelOption || typeof modelOption.value !== 'string') return true
+      const activeChoice = modelOption.choices?.find((choice) => choice.value === modelOption.value)
+      if (wantedModel !== modelOption.value && wantedModel !== activeChoice?.shownAs) return true
+    }
   }
   const wantedEffort =
     typeof overrides.effort === 'string' && overrides.effort.trim() !== '' ? overrides.effort : null
@@ -516,6 +551,8 @@ export interface HiddenAnswerRequest {
   effort?: string | null
   /** Optional fast mode to apply on the hidden session when offered. */
   fast?: boolean | null
+  /** Optional Model API provider launch spec for this hidden session. */
+  providerLaunch?: SessionProviderLaunchSpec
   signal: AbortSignal
   text(answer: string): void
   log(message: string): void
@@ -551,6 +588,7 @@ export async function answerHidden(
           ? { effort: request.effort }
           : {}),
         ...(typeof request.fast === 'boolean' ? { fast: request.fast } : {}),
+        ...(request.providerLaunch ? { providerLaunch: request.providerLaunch } : {}),
       }
       return Object.keys(overrides).length > 0
         ? await connection.answerQuestion(request.dir, blocks, grow, signal, overrides)
@@ -572,7 +610,10 @@ export async function answerHidden(
     connection.removeHidden(sessionId, (message) =>
       request.log(`Could not remove the session of a side question: ${message}`),
     )
-  const opening = connection.newSession(request.dir, { hidden: 'side' })
+  const opening = connection.newSession(request.dir, {
+    hidden: 'side',
+    ...(request.providerLaunch ? { providerLaunch: request.providerLaunch } : {}),
+  })
   let sessionId: string | null = null
   const stop = (): void => {
     if (sessionId) void connection.cancel(sessionId).catch(() => {})
@@ -675,16 +716,37 @@ function raceAbort<T>(promise: Promise<T>, signal: AbortSignal): Promise<T> {
   })
 }
 
+export interface ForkAnswerResult {
+  text: string
+  tokens: TokenTotals | null
+  model: string | null
+  models: ModelTokens[]
+  /** End-to-end wall-clock duration from fork open through collect completion, in milliseconds. */
+  durationMs: number
+  /** Subprocess cold-start / handshake duration in milliseconds, when reported by the adapter. */
+  coldStartMs: number | null
+  /** Wall-clock duration spent opening the fork session, in milliseconds. */
+  forkOpenMs: number
+  /** Wall-clock duration spent running the collect turn, in milliseconds. */
+  collectDurationMs: number
+}
+
+function selectedModelOf(config: readonly ConfigOption[]): string | null {
+  const option = config.find((o) => o.category === 'model' && o.type === 'select')
+  return typeof option?.value === 'string' && option.value !== '' ? option.value : null
+}
+
 /**
  * Answers in a fork of the session the agent makes, then removes the fork, however the answer
- * ended. Rejects with `SideQuestionUnsupported` when the agent cannot remove a hidden session
- * without a trace or the fork cannot be made, so the question can go another way; any other
- * failure, a stop or a time-out rejects as it is.
+ * ended, returning text along with collected token usage, model, and timing metrics. Rejects with
+ * `SideQuestionUnsupported` when the agent cannot remove a hidden session without a trace or the
+ * fork cannot be made, so the question can go another way; any other failure, a stop or a time-out
+ * rejects as it is.
  */
-export async function answerFork(
+export async function answerForkWithUsage(
   runtime: HiddenRuntime,
   request: ForkAnswerRequest,
-): Promise<string> {
+): Promise<ForkAnswerResult> {
   const { connection } = runtime
   if (!asksSide(connection)) {
     throw new SideQuestionUnsupported(
@@ -704,6 +766,7 @@ export async function answerFork(
     if (sessionId) void connection.cancel(sessionId).catch(() => {})
   }
   signal.addEventListener('abort', stop)
+  const startedAt = performance.now()
   const opening = request.open(signal)
   // Avoid an unhandled rejection if abort or timeout settles before `opening` rejects.
   opening.catch(() => {})
@@ -723,6 +786,7 @@ export async function answerFork(
         `the session could not be forked: ${error instanceof Error ? error.message : String(error)}`,
       )
     }
+    const forkOpenMs = Math.max(0, Math.round(performance.now() - startedAt))
     sessionId = setup.sessionId
     signal.throwIfAborted()
     const afterModel = await useModel(connection, setup, request.model)
@@ -758,19 +822,55 @@ export async function answerFork(
       throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
     }
     signal.throwIfAborted()
-    const messages = await connection.collect(
-      setup.sessionId,
+    const promptInput =
       request.images && request.images.length > 0
         ? sidePromptBlocks(request.prompt, request.images)
-        : request.prompt,
-    )
+        : request.prompt
+    const collectStartedAt = performance.now()
+    let collected: CollectedTurn
+    if (connection.collectWithUsage) {
+      collected = await connection.collectWithUsage(setup.sessionId, promptInput)
+    } else {
+      const texts = await connection.collect(setup.sessionId, promptInput)
+      collected = {
+        texts,
+        tokens: null,
+        model: null,
+        models: [],
+        durationMs: Math.max(0, Math.round(performance.now() - collectStartedAt)),
+        coldStartMs: null,
+      }
+    }
+    const collectDurationMs =
+      typeof collected.durationMs === 'number' && Number.isFinite(collected.durationMs)
+        ? Math.max(0, Math.round(collected.durationMs))
+        : Math.max(0, Math.round(performance.now() - collectStartedAt))
     if (timeout.aborted) {
       throw new LocalizedError({ key: 'light.noAnswer', params: { seconds: timeoutMs / 1000 } })
     }
     signal.throwIfAborted()
-    const answer = messages.join('\n\n')
+    const answer = collected.texts.join('\n\n')
     request.text(answer)
-    return answer
+    const durationMs = Math.max(0, Math.round(performance.now() - startedAt))
+    const resolvedModel =
+      collected.model ??
+      collected.models?.[0]?.model ??
+      selectedModelOf(currentConfig) ??
+      request.model ??
+      null
+    return {
+      text: answer,
+      tokens: collected.tokens ?? null,
+      model: resolvedModel,
+      models: collected.models ?? [],
+      durationMs,
+      coldStartMs:
+        typeof collected.coldStartMs === 'number' && Number.isFinite(collected.coldStartMs)
+          ? Math.max(0, Math.round(collected.coldStartMs))
+          : null,
+      forkOpenMs,
+      collectDurationMs,
+    }
   } finally {
     signal.removeEventListener('abort', stop)
     if (sessionId) await remove(sessionId)
@@ -781,4 +881,17 @@ export async function answerFork(
         () => {},
       )
   }
+}
+
+/**
+ * Answers in a fork of the session the agent makes, then removes the fork, however the answer
+ * ended. Rejects with `SideQuestionUnsupported` when the agent cannot remove a hidden session
+ * without a trace or the fork cannot be made, so the question can go another way; any other
+ * failure, a stop or a time-out rejects as it is.
+ */
+export async function answerFork(
+  runtime: HiddenRuntime,
+  request: ForkAnswerRequest,
+): Promise<string> {
+  return (await answerForkWithUsage(runtime, request)).text
 }

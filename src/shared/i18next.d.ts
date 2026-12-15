@@ -17,11 +17,10 @@ import type host from './locales/en/host.json'
 import type huliAccount from './locales/en/huliAccount.json'
 import type agentHistory from './locales/en/agentHistory.json'
 import type hosts from './locales/en/hosts.json'
-import type island from './locales/en/island.json'
-import type main from './locales/en/main.json'
 import type marketplace from './locales/en/marketplace.json'
 import type onboarding from './locales/en/onboarding.json'
 import type pluginViews from './locales/en/plugin-views.json'
+import type remoteDesktop from './locales/en/remoteDesktop.json'
 import type report from './locales/en/report.json'
 import type overview from './locales/en/overview.json'
 import type routines from './locales/en/routines.json'
@@ -31,6 +30,7 @@ import type settings from './locales/en/settings.json'
 import type requests from './locales/en/requests.json'
 import type shell from './locales/en/shell.json'
 import type sidebar from './locales/en/sidebar.json'
+import type ssh from './locales/en/ssh.json'
 import type star from './locales/en/star.json'
 import type tasks from './locales/en/tasks.json'
 import type terminal from './locales/en/terminal.json'
@@ -61,11 +61,10 @@ declare module 'i18next' {
       huliAccount: typeof huliAccount
       agentHistory: typeof agentHistory
       hosts: typeof hosts
-      island: typeof island
-      main: typeof main
       marketplace: typeof marketplace
       onboarding: typeof onboarding
       'plugin-views': typeof pluginViews
+      remoteDesktop: typeof remoteDesktop
       report: typeof report
       overview: typeof overview
       routines: typeof routines
@@ -75,6 +74,7 @@ declare module 'i18next' {
       requests: typeof requests
       shell: typeof shell
       sidebar: typeof sidebar
+      ssh: typeof ssh
       star: typeof star
       tasks: typeof tasks
       terminal: typeof terminal

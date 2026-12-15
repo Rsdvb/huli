@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Cancel01Icon, Tick02Icon, TickDouble02Icon } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { FromDevice } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import {
@@ -11,6 +12,7 @@ import {
   type PermissionPreviewItem,
 } from '@renderer/components/affect/permission-request'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -126,89 +128,91 @@ export function AccessCard({
 
   return (
     <div ref={card} data-entry-id={entryId} className={cn('min-w-0', className)}>
-      <PermissionRequest
-        className="ks-permission"
-        agent={{
-          name: agentName,
-          avatar: agentId ? <AgentMark agent={agentId} size={14} hostId={hostId} /> : undefined,
-        }}
-        action={action}
-        target={target}
-        toolIcon={<Icon icon={glyph} size={12} />}
-        risk={risk}
-        reason={reason}
-        {...(preview ? { preview, previewTitle, previewLimit: preview.length } : {})}
-        scopes={['once']}
-        decision={decision}
-        onDecisionChange={(next) => {
-          if (next) void send(next.allow ? 'session' : 'deny')
-        }}
-        revocable={false}
-        disabled={answering !== null}
-        trailingActions={
-          trailing === null ? undefined : trailing ? (
-            <button
-              type="button"
-              className="ui-prc__btn"
-              disabled={answering !== null}
-              onClick={trailing.onClick}
-            >
-              {trailing.glyph ? <Icon icon={trailing.glyph} size={14} /> : trailing.mark}
-              {trailing.label}
-            </button>
-          ) : (
-            <button
-              type="button"
-              className="ui-prc__btn ks-permission__always"
-              disabled={answering !== null}
-              onClick={() => void send('always')}
-            >
-              <Icon icon={TickDouble02Icon} size={14} />
-              {words.allow.always}
-            </button>
-          )
-        }
-        labels={{
-          risk: (level) => t(`permission.card.${level}`),
-          title: (name, what) =>
-            title ? (
-              title(name, what)
+      <ProtectedSurface surface="permission" scope="thread" elevated={waiting}>
+        <PermissionRequest
+          className="ks-permission"
+          agent={{
+            name: agentName,
+            avatar: agentId ? <AgentMark agent={agentId} size={14} hostId={hostId} /> : undefined,
+          }}
+          action={action}
+          target={target}
+          toolIcon={<Icon icon={glyph} size={12} />}
+          risk={risk}
+          reason={reason}
+          {...(preview ? { preview, previewTitle, previewLimit: preview.length } : {})}
+          scopes={['once']}
+          decision={decision}
+          onDecisionChange={(next) => {
+            if (next) void send(next.allow ? 'session' : 'deny')
+          }}
+          revocable={false}
+          disabled={answering !== null}
+          trailingActions={
+            trailing === null ? undefined : trailing ? (
+              <button
+                type="button"
+                className="ui-prc__btn"
+                disabled={answering !== null}
+                onClick={trailing.onClick}
+              >
+                {trailing.glyph ? <Icon icon={trailing.glyph} size={14} /> : trailing.mark}
+                {trailing.label}
+              </button>
             ) : (
-              <Trans
-                t={t}
-                i18nKey="permission.card.title"
-                values={{ agent: name, action: what }}
-                components={{ b: <b dir="auto" /> }}
-              />
+              <button
+                type="button"
+                className="ui-prc__btn ks-permission__always"
+                disabled={answering !== null}
+                onClick={() => void send('always')}
+              >
+                <Icon icon={TickDouble02Icon} size={14} />
+                {words.allow.always}
+              </button>
+            )
+          }
+          labels={{
+            risk: (level) => t(`permission.card.${level}`),
+            title: (name, what) =>
+              title ? (
+                title(name, what)
+              ) : (
+                <Trans
+                  t={t}
+                  i18nKey="permission.card.title"
+                  values={{ agent: name, action: what }}
+                  components={{ b: <b dir="auto" /> }}
+                />
+              ),
+            allow: () => (
+              <>
+                <Icon icon={Tick02Icon} size={14} />
+                {words.allow.session}
+              </>
             ),
-          allow: () => (
-            <>
-              <Icon icon={Tick02Icon} size={14} />
-              {words.allow.session}
-            </>
-          ),
-          deny: (
-            <>
-              <Icon icon={Cancel01Icon} size={14} />
-              {words.deny}
-            </>
-          ),
-          result: () => {
-            const headline = words.answer(answer ?? '')
-            return {
-              headline,
-              note: device
-                ? t('permission.answer.onDevice', { answer: target, device: device.name })
-                : target,
-            }
-          },
-        }}
-      />
-      {error && (
-        <p role="alert" className="ks-card-error">
-          {error}
-        </p>
-      )}
+            deny: (
+              <>
+                <Icon icon={Cancel01Icon} size={14} />
+                {words.deny}
+              </>
+            ),
+            result: () => {
+              const headline = words.answer(answer ?? '')
+              return {
+                headline,
+                note: device
+                  ? t('permission.answer.onDevice', { answer: target, device: device.name })
+                  : target,
+              }
+            },
+          }}
+        />
+        {error && (
+          <p role="alert" className="ks-card-error">
+            {error}
+          </p>
+        )}
+      </ProtectedSurface>
     </div>
   )
 }

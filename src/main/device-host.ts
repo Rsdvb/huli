@@ -13,12 +13,14 @@ import { createLogger } from './log'
 import { UtilityHost, type UtilityHostEvent, type UtilityHostState } from './utility-host'
 
 const log = createLogger('device-host')
+const DEVICE_HOST_IDLE_MS = 5 * 60 * 1000
+const DEVICE_HOST_EXEC_ARGV = ['--max-old-space-size=256']
 
 /**
  * Huli: how long the host runs on with nothing using it, as after the side panel's + menu read
  * the devices once; the next request starts it again.
  */
-export const DEVICE_HOST_IDLE_MS = 2 * 60_000
+export const DEVICE_HOST_REST_MS = 2 * 60_000
 
 export interface DeviceHostDeps {
   /** Whether paired devices may use this computer's mobile devices. */
@@ -34,6 +36,10 @@ export interface DeviceHostDeps {
 export class DeviceHost {
   private readonly host: UtilityHost<MainToDeviceHost, DeviceHostToMain>
   private readonly calls = new Map<number, (answer: DeviceCallAnswer) => void>()
+  private readonly pending: { callId: number; call: DeviceCall }[] = []
+  private readonly pendingDevicePorts: { device: PortDevice; port: MessagePortMain }[] = []
+  private readonly activeAgentLeases = new Map<string, Set<string>>()
+  private devicePortOpened = false
   private nextCall = 1
   /** Huli: mobile devices are on in Settings > Features. */
   private enabled = true
@@ -51,6 +57,13 @@ export class DeviceHost {
       channel: 'device-host',
       modulePath: deviceHostPath,
       serviceName: 'Kettu Device Host',
+      execArgv: DEVICE_HOST_EXEC_ARGV,
+      idleTimeoutMs: DEVICE_HOST_IDLE_MS,
+      isIdle: () =>
+        this.calls.size === 0 &&
+        this.pending.length === 0 &&
+        !this.devicePortOpened &&
+        this.activeAgentLeases.size === 0,
       initMessage: () => ({
         type: 'device-host:init',
         platform: process.platform,
@@ -68,10 +81,22 @@ export class DeviceHost {
       stoppedType: 'device-host:stopped',
       onMessage: (message) => this.receive(message, deps),
       onReady: () => this.flushPending(),
-      onExit: () => {
+      onExit: (_clean, reason) => {
         this.clearIdle()
+        this.devicePortOpened = false
+        this.activeAgentLeases.clear()
         const rested = this.resting
         this.resting = false
+        if (reason === 'idle') {
+          const queuedIds = new Set(this.pending.map((item) => item.callId))
+          for (const [callId, resolve] of [...this.calls]) {
+            if (queuedIds.has(callId)) continue
+            this.calls.delete(callId)
+            resolve({ error: { code: 'unavailable', message: t('deviceHost.stopped') } })
+          }
+          this.sent.clear()
+          return
+        }
         // Huli: calls waiting to be sent go to the next process after a rest.
         const lost = rested ? [...this.sent.keys()] : [...this.calls.keys()]
         for (const callId of lost) {
@@ -81,7 +106,10 @@ export class DeviceHost {
           this.calls.delete(callId)
         }
         this.sent.clear()
-        if (!rested) this.pending.length = 0
+        if (!rested) {
+          this.pending.length = 0
+          for (const entry of this.pendingDevicePorts.splice(0)) entry.port.close()
+        }
       },
     })
   }
@@ -104,9 +132,18 @@ export class DeviceHost {
 
   /** A port for a paired device, starting the host if it has not run yet; null while it cannot run. */
   connectDevice(device: PortDevice): MessagePortMain | null {
+    this.host.touch()
     this.host.start()
     const { port1, port2 } = new MessageChannelMain()
-    if (this.host.post({ type: 'device-host:connect', windowId: -1, device }, [port1])) return port2
+    if (this.host.post({ type: 'device-host:connect', windowId: -1, device }, [port1])) {
+      this.devicePortOpened = true
+      return port2
+    }
+    if (this.host.state === 'stopping') {
+      this.devicePortOpened = true
+      this.pendingDevicePorts.push({ device, port: port1 })
+      return port2
+    }
     port1.close()
     port2.close()
     return null
@@ -117,6 +154,10 @@ export class DeviceHost {
   }
 
   setAllowDevices(allowed: boolean): void {
+    if (!allowed) {
+      this.devicePortOpened = false
+      this.host.touch()
+    }
     this.host.post({ type: 'device-host:allow-devices', allowed })
   }
 
@@ -133,6 +174,8 @@ export class DeviceHost {
   }
 
   endSessions(sessionIds: string[]): void {
+    for (const sessionId of sessionIds) this.activeAgentLeases.delete(sessionId)
+    this.host.touch()
     this.host.post({ type: 'device-host:sessions-ended', sessionIds })
   }
 
@@ -160,6 +203,7 @@ export class DeviceHost {
       })
     }
     this.clearIdle()
+    this.host.touch()
     this.host.start()
     const callId = this.nextCall++
     return new Promise((resolve) => {
@@ -168,10 +212,13 @@ export class DeviceHost {
         this.sent.delete(callId)
         const at = this.pending.findIndex((entry) => entry.callId === callId)
         if (at >= 0) this.pending.splice(at, 1)
+        this.host.touch()
         resolve({ error: { code: 'failed', message: t('deviceHost.silent') } })
       }, DEVICE_CALL_TIMEOUT_MS)
       this.calls.set(callId, (answer) => {
         clearTimeout(timer)
+        this.trackLease(call, answer)
+        this.host.touch()
         resolve(answer)
       })
       if (this.host.post({ type: 'device-host:call', callId, call })) this.sent.set(callId, call)
@@ -180,9 +227,38 @@ export class DeviceHost {
     })
   }
 
-  private readonly pending: { callId: number; call: DeviceCall }[] = []
+  private trackLease(call: DeviceCall, answer: DeviceCallAnswer): void {
+    if (call.kind === 'open' && 'result' in answer) {
+      const value = answer.result.value as { device?: { id?: unknown } } | undefined
+      const openedId = typeof value?.device?.id === 'string' ? value.device.id : call.deviceId
+      let set = this.activeAgentLeases.get(call.sessionId)
+      if (!set) {
+        set = new Set()
+        this.activeAgentLeases.set(call.sessionId, set)
+      }
+      set.add(openedId)
+      return
+    }
+    if (call.kind === 'close') {
+      const set = this.activeAgentLeases.get(call.sessionId)
+      if (!set) return
+      set.delete(call.deviceId)
+      if (set.size === 0) this.activeAgentLeases.delete(call.sessionId)
+    }
+  }
 
   flushPending(): void {
+    for (const entry of this.pendingDevicePorts.splice(0)) {
+      if (
+        this.host.post({ type: 'device-host:connect', windowId: -1, device: entry.device }, [
+          entry.port,
+        ])
+      ) {
+        this.devicePortOpened = true
+      } else {
+        entry.port.close()
+      }
+    }
     for (const { callId, call } of this.pending.splice(0)) {
       if (this.host.post({ type: 'device-host:call', callId, call })) this.sent.set(callId, call)
       else this.pending.push({ callId, call })
@@ -207,7 +283,7 @@ export class DeviceHost {
           if (this.calls.size === 0 && this.pending.length === 0) {
             this.host.post({ type: 'device-host:rest' })
           }
-        }, DEVICE_HOST_IDLE_MS)
+        }, DEVICE_HOST_REST_MS)
       }
       return
     }

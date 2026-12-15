@@ -110,7 +110,7 @@ async function setup(
   cleanups.push(() => server.stop('stopping'))
   const pairWith = (code: Uint8Array, key: KeyPair, name = 'iPhone') => {
     const [deviceEnd, hostEnd] = memoryTransports()
-    server.accept(hostEnd, 'relay')
+    server.accept(hostEnd, 'official-relay')
     return connectDevice({
       transport: deviceEnd,
       hostKey: hostKey.publicKey,
@@ -124,7 +124,7 @@ async function setup(
   }
   const connect = (key: KeyPair) => {
     const [deviceEnd, hostEnd] = memoryTransports()
-    server.accept(hostEnd, 'relay')
+    server.accept(hostEnd, 'official-relay')
     return connectDevice({ transport: deviceEnd, hostKey: hostKey.publicKey, key })
   }
   return {

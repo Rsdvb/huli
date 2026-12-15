@@ -44,8 +44,14 @@ import {
   SHORT_PAIRING,
   type ShortPairingFetch,
 } from '@shared/remote/short-pairing'
-import { isRelayHostId } from '@shared/remote/relay'
-import { parseOwnRelayInput } from './own-relay'
+import { isOwnRelayId, isRelayHostId } from '@shared/remote/relay'
+import {
+  parseAddOwnRelayInput,
+  parseOwnRelayInput,
+  parseRelayModeInput,
+  parseRelayOrderInput,
+  parseUpdateOwnRelayInput,
+} from './own-relay'
 import type { DirectAddress } from '@shared/remote/protocol'
 import type { RemoteStatus } from '@shared/remote/status'
 import type { HostInboxStatus } from '@shared/remote/inbox'
@@ -81,10 +87,18 @@ import type {
   IpcInvokeResult,
   IpcSendContract,
   PageRect,
+  PowerState,
   ReportPrepareResult,
   UnsavedFile,
 } from '@shared/ipc'
-import type { ReleaseNotesRangeRequestOptions, ReleaseNotesRequestOptions } from '@shared/updates'
+import { THEME_ID, type ThemesState } from '@shared/themes'
+import {
+  isReleaseHighlightLang,
+  isReleaseHighlightTheme,
+  type ReleaseHighlightRequestOptions,
+  type ReleaseNotesRangeRequestOptions,
+  type ReleaseNotesRequestOptions,
+} from '@shared/updates'
 import { parseReportRequest, type PreparedReport } from '@shared/report'
 import { isHarnessId, type HarnessId } from '@shared/thread'
 import { isTraySwitch, isTraySwitchAction, isTrayTarget, isTrayWidgetList } from '@shared/tray'
@@ -146,6 +160,7 @@ import type { TrayPanel } from './tray-panel'
 import type { SettingsStore } from './settings'
 import type { Sharing } from './sharing'
 import { listSshConfigHosts } from './ssh-config'
+import { inspectLocalSshKeyFile, resolveSshKeyDialogDefaultPath } from './ssh-key-file'
 import type { SshAuditLog } from './ssh-audit'
 import type { SshVault } from './ssh-vault'
 import type {
@@ -155,6 +170,7 @@ import type {
   SshCredentialUpsertInput,
   SshImportCandidate,
   SshServerUpsertInput,
+  SshTrustHostKeyEntry,
 } from '@shared/ssh-vault'
 import type { ToggleWindowShortcutStatus } from '@shared/shortcuts'
 import type { MarketKeys } from './market-keys'
@@ -165,7 +181,19 @@ import { systemNameForRun } from './system-name'
 import type { TerminalHost } from './terminal-host'
 import { saveCapture } from './device-captures'
 import type { DeviceHost } from './device-host'
-import { exportThemeFile, installThemeFile, revealThemeFile } from './theme-dialogs'
+import type {
+  ThemePackageExportOptions,
+  ThemeTweakAssetCategory,
+  ThemeTweakSaveInput,
+} from '@shared/theme-tweaks'
+import {
+  exportThemeFile,
+  exportThemePackage,
+  installThemeFile,
+  installThemeFolder,
+  pickThemeTweakAsset,
+  revealThemeFile,
+} from './theme-dialogs'
 import { exportConversationFile } from './conversation-export'
 import { exportUsageFile } from './usage-export'
 import { exportBotFile, saveBotWorkspaceFile } from './bot-export'
@@ -179,6 +207,7 @@ import {
   isOverlay,
   isPanel,
   ownPageOf,
+  reloadMainWindow,
   syncWindowColorMode,
 } from './window'
 import { folderArgs, forwardArgs, type PortForwards } from './port-forwards'
@@ -198,10 +227,15 @@ export interface IpcDeps {
   accountFetch: ShortPairingFetch
   agentFolders: AgentFolders
   themes: ThemeStore
+  allowedThemeIds(): ReadonlySet<string>
+  enterThemeSafeMode(): ThemesState
+  exitThemeSafeMode(keepBuiltin: boolean): ThemesState
+  powerState(): PowerState
   avatars: Avatars
   agentHost: AgentHost
   terminalHost: TerminalHost
   deviceHost: DeviceHost
+  connectRemoteDesktop(sender: WebContents): void
   artifacts: Artifacts
   genUiFrames: GenUiFrames
   browserViews: BrowserViews
@@ -270,6 +304,50 @@ export function isTrusted(event: IpcMainInvokeEvent | IpcMainEvent): boolean {
     !isRevoked(event.sender) &&
     BrowserWindow.fromWebContents(event.sender) !== null
   )
+}
+
+/**
+ * Whether `event` comes from an app main window's own main frame on the index page, even while
+ * subframe revocation refuses normal IPC. Reloading the caller's own window exposes no data and
+ * lets `did-navigate` restore trust cleanly once a fresh document commits.
+ */
+export function canReloadWindow(event: IpcMainInvokeEvent | IpcMainEvent): boolean {
+  const frame = event.senderFrame
+  if (frame === null || frame !== event.sender.mainFrame) return false
+  if (
+    isOverlay(event.sender) ||
+    isComputerOverlay(event.sender) ||
+    isDevToolsContents(event.sender)
+  ) {
+    return false
+  }
+  if (!isRendererUrl(frame.url) || rendererPage(frame.url) !== 'index') return false
+  const window = BrowserWindow.fromWebContents(event.sender)
+  if (
+    window === null ||
+    (typeof window.isDestroyed === 'function' && window.isDestroyed()) ||
+    isPanel(event.sender)
+  ) {
+    return false
+  }
+  return window.webContents === event.sender
+}
+
+/**
+ * Registers the narrow zero-argument `app:reload-window` recovery trigger. It bypasses subframe
+ * revocation and pending-frame holds so a revoked or stalled main window can always reload itself.
+ */
+export function registerWindowReloadIpc(reloadWindow: (window: BrowserWindow) => void): void {
+  ipcMain.on('app:reload-window', (event, ...args: unknown[]) => {
+    if (args.length !== 0 || !canReloadWindow(event)) {
+      log.warn('Rejected "app:reload-window" message from untrusted sender')
+      return
+    }
+    const window = BrowserWindow.fromWebContents(event.sender)
+    if (!window) return
+    log.info(`Reloading window ${window.id} at renderer request`)
+    reloadWindow(window)
+  })
 }
 
 /**
@@ -374,6 +452,27 @@ function on<C extends keyof IpcSendContract>(
 function harnessId(value: unknown): HarnessId {
   if (!isHarnessId(value)) throw new Error(`Unknown harness "${String(value)}"`)
   return value
+}
+
+function releaseHighlightOptions(value: unknown): ReleaseHighlightRequestOptions {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new Error('Release highlight options must be an object')
+  }
+  const record = value as { lang?: unknown; theme?: unknown; revalidate?: unknown }
+  if (!isReleaseHighlightLang(record.lang)) {
+    throw new Error('Release highlight "lang" must be "zh" or "en"')
+  }
+  if (!isReleaseHighlightTheme(record.theme)) {
+    throw new Error('Release highlight "theme" must be "light" or "dark"')
+  }
+  if (record.revalidate !== undefined && typeof record.revalidate !== 'boolean') {
+    throw new Error('Release highlight "revalidate" must be a boolean')
+  }
+  return {
+    lang: record.lang,
+    theme: record.theme,
+    ...(record.revalidate ? { revalidate: true } : {}),
+  }
 }
 
 function releaseNotesOptions(value: unknown): ReleaseNotesRequestOptions | undefined {
@@ -780,10 +879,15 @@ export function registerIpcHandlers({
   accountFetch,
   agentFolders,
   themes,
+  allowedThemeIds,
+  enterThemeSafeMode,
+  exitThemeSafeMode,
+  powerState,
   avatars,
   agentHost,
   terminalHost,
   deviceHost,
+  connectRemoteDesktop,
   artifacts,
   genUiFrames,
   browserViews,
@@ -882,12 +986,78 @@ export function registerIpcHandlers({
 
   handle('themes:get', 0, () => themes.refresh())
   handle('themes:install', 0, ({ window }) => installThemeFile(themes, window))
+  handle('themes:install-folder', 0, ({ window }) => installThemeFolder(themes, window))
   handle('themes:replace', 1, (_, token) => themes.replace(token))
   handle('themes:remove', 1, (_, id) => themes.remove(id))
   handle('themes:export', 1, ({ window }, text) => exportThemeFile(themes, window, text))
   handle('themes:reveal', 1, (_, id) => revealThemeFile(themes, id))
-  handle('themes:catalog', 1, (_, refresh) => themes.catalog(refresh))
-  handle('themes:install-catalog', 1, (_, id) => themes.installCatalog(id))
+  handle('themes:install-marketplace', 2, (_, listingId, options) => {
+    const parsed =
+      options && typeof options === 'object'
+        ? {
+            update: (options as { update?: unknown }).update === true,
+            use: (options as { use?: unknown }).use === true,
+          }
+        : undefined
+    return themes.installMarketplace(listingId, parsed)
+  })
+  handle('themes:read-css', 1, async (_, id) => {
+    if (typeof id !== 'string' || !THEME_ID.test(id)) return null
+    if (!allowedThemeIds().has(id)) return null
+    return themes.readPackageCss(id)
+  })
+  handle('themes:read-tweak-css', 1, async (_, id) => {
+    if (typeof id !== 'string' || !THEME_ID.test(id)) return ''
+    return themes.readTweakCss(id)
+  })
+  handle('themes:read-code-theme', 2, async (_, id, asset) => {
+    if (typeof id !== 'string' || !THEME_ID.test(id)) return null
+    if (typeof asset !== 'string' || !asset.toLowerCase().endsWith('.json')) return null
+    if (!allowedThemeIds().has(id)) return null
+    const loaded = await themes.readPackageAssetBytes(id, asset)
+    return loaded ? loaded.bytes.toString('utf8') : null
+  })
+  handle('themes:set-tweak', 2, (_, id, input) => {
+    if (!input || typeof input !== 'object' || Array.isArray(input)) {
+      throw new Error('Invalid theme tweak payload')
+    }
+    return themes.setTweak(id, input as ThemeTweakSaveInput)
+  })
+  handle('themes:clear-tweak', 1, (_, id) => themes.clearTweak(id))
+  handle('themes:pick-tweak-asset', 2, ({ window }, id, category) => {
+    const allowed: readonly ThemeTweakAssetCategory[] = [
+      'background',
+      'font',
+      'icon',
+      'sound',
+      'code',
+      'cssImage',
+    ]
+    if (typeof category !== 'string' || !allowed.includes(category as ThemeTweakAssetCategory)) {
+      throw new Error('Invalid theme tweak asset category')
+    }
+    return pickThemeTweakAsset(themes, window, id, category as ThemeTweakAssetCategory)
+  })
+  handle('themes:remove-tweak-asset', 2, (_, id, asset) => themes.removeTweakAsset(id, asset))
+  handle('themes:export-package', 1, ({ window }, options) => {
+    if (!options || typeof options !== 'object' || Array.isArray(options)) {
+      throw new Error('Invalid theme export options')
+    }
+    const raw = options as Record<string, unknown>
+    const format = raw['format'] === 'folder' ? 'folder' : raw['format'] === 'zip' ? 'zip' : null
+    if (
+      typeof raw['id'] !== 'string' ||
+      !format ||
+      !raw['metadata'] ||
+      typeof raw['metadata'] !== 'object'
+    ) {
+      throw new Error('Invalid theme export options')
+    }
+    return exportThemePackage(themes, window, options as ThemePackageExportOptions)
+  })
+  handle('themes:enter-safe-mode', 0, () => enterThemeSafeMode())
+  handle('themes:exit-safe-mode', 1, (_, keepBuiltin) => exitThemeSafeMode(keepBuiltin === true))
+  handle('power:get', 0, () => powerState())
   handle('avatars:load', 1, (_, url) => {
     if (typeof url !== 'string' || url.length > URL_MAX_CHARS) {
       throw new Error(`An avatar URL must be a string of at most ${URL_MAX_CHARS} characters`)
@@ -1172,6 +1342,9 @@ export function registerIpcHandlers({
   handle('update:release-notes-range', 2, (_, version, options) =>
     updater.releaseNotesRange(version, releaseNotesRangeOptions(options)),
   )
+  handle('update:release-notes-highlight', 2, (_, version, options) =>
+    updater.releaseNotesHighlight(version, releaseHighlightOptions(options)),
+  )
 
   handle('agent-host:restart', 0, () => {
     agentHost.restart()
@@ -1294,14 +1467,21 @@ export function registerIpcHandlers({
     const short = (value: unknown): value is string =>
       typeof value === 'string' && value.length > 0 && value.length <= 512
     for (const entry of entries as unknown[]) {
-      const { serverId, algorithm, fingerprint } = (entry ?? {}) as Record<string, unknown>
+      const { serverId, algorithm, fingerprint, publicKeyBase64, hostPattern, replace } = (entry ??
+        {}) as Record<string, unknown>
       if (!short(serverId) || !short(algorithm) || !short(fingerprint)) {
         throw new TypeError('each entry needs a serverId, algorithm and fingerprint')
       }
+      if (
+        (publicKeyBase64 !== undefined &&
+          (typeof publicKeyBase64 !== 'string' || publicKeyBase64.length > 16_384)) ||
+        (hostPattern !== undefined && !short(hostPattern)) ||
+        (replace !== undefined && typeof replace !== 'boolean')
+      ) {
+        throw new TypeError('an entry has an invalid publicKeyBase64, hostPattern or replace')
+      }
     }
-    return sshVault.trustHostKeys(
-      entries as { serverId: string; algorithm: string; fingerprint: string }[],
-    )
+    return sshVault.trustHostKeys(entries as SshTrustHostKeyEntry[])
   })
   handle('ssh-vault:upsert-credential', 1, (_, input) => {
     if (typeof input !== 'object' || input === null || Array.isArray(input)) {
@@ -1339,6 +1519,35 @@ export function registerIpcHandlers({
     return sshAudit.query((query ?? undefined) as SshAuditQuery | undefined)
   })
   handle('ssh-vault:export-audit', 0, () => sshAudit.exportJsonl())
+  handle('ssh-vault:open-config', 1, async (_, serverId) => {
+    if (serverId !== undefined && typeof serverId !== 'string') {
+      throw new TypeError('serverId must be a string')
+    }
+    const target = sshVault.configFileFor(serverId)
+    const err = await shell.openPath(target)
+    if (err) shell.showItemInFolder(target)
+  })
+  handle('ssh-vault:choose-key-file', 1, async ({ window }, currentPath) => {
+    if (currentPath !== undefined && typeof currentPath !== 'string') {
+      throw new TypeError('defaultPath must be a string')
+    }
+    const defaultPath = await resolveSshKeyDialogDefaultPath(currentPath)
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseSshKey'),
+      defaultPath,
+      properties: ['openFile', 'showHiddenFiles', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+  handle('ssh-vault:inspect-key-file', 1, (_, filePath) => {
+    if (typeof filePath !== 'string') {
+      throw new TypeError('filePath must be a string')
+    }
+    return inspectLocalSshKeyFile(filePath)
+  })
 
   handle('remote:status', 0, () => remoteStatus())
   // Each code belongs to the page that opened it, which alone hears it and answers it.
@@ -1447,6 +1656,31 @@ export function registerIpcHandlers({
     const parsed = parseOwnRelayInput(input)
     if (!parsed) throw new Error('"remote:use-own-relay" takes an address, a key and a pin')
     return remoteHost.useOwnRelay(parsed)
+  })
+  handle('remote:add-own-relay', 1, (_, input) => {
+    const parsed = parseAddOwnRelayInput(input)
+    if (!parsed)
+      throw new Error('"remote:add-own-relay" takes an address, a key, a pin and optional name')
+    return remoteHost.addOwnRelay(parsed)
+  })
+  handle('remote:update-own-relay', 1, (_, input) => {
+    const parsed = parseUpdateOwnRelayInput(input)
+    if (!parsed) throw new Error('"remote:update-own-relay" takes an own relay id and valid fields')
+    return remoteHost.updateOwnRelay(parsed)
+  })
+  handle('remote:remove-own-relay', 1, async (_, id) => {
+    if (!isOwnRelayId(id)) throw new Error('"remote:remove-own-relay" takes a valid own relay id')
+    await remoteHost.removeOwnRelay(id)
+  })
+  handle('remote:reorder-relays', 1, async (_, order) => {
+    const parsed = parseRelayOrderInput(order)
+    if (!parsed) throw new Error('"remote:reorder-relays" takes an array of relay slot identifiers')
+    await remoteHost.reorderRelays(parsed)
+  })
+  handle('remote:set-relay-mode', 1, async (_, mode) => {
+    const parsed = parseRelayModeInput(mode)
+    if (!parsed) throw new Error('"remote:set-relay-mode" takes "priority" or "auto"')
+    await remoteHost.setRelayMode(parsed)
   })
   handle('remote:user-forwards-status', 0, () => userForwardsStatus())
   handle('remote:user-forwards-disconnect-all', 0, () => disconnectAllUserForwards())
@@ -1917,7 +2151,18 @@ export function registerIpcHandlers({
     if (!(SESSION_BROWSER_ENGINES as readonly unknown[]).includes(engine)) {
       throw new Error('A session browser engine must be builtin, extension or autoconnect')
     }
-    return externalBrowser.setSessionEngine(page, engine as SessionBrowserEngine)
+    const state = externalBrowser.setSessionEngine(page, engine as SessionBrowserEngine)
+    if (state.engine === 'builtin') {
+      browserViews.reattachVisibleWindow(page)
+    }
+    return state
+  })
+  handle('browser:set-session-extension-instance', 2, (_, id, instanceId) => {
+    const page = sessionId(id)
+    if (browserViews.isReadOnly(page)) {
+      throw new Error('Isolated Bot sessions must use Kettu built-in browser')
+    }
+    return externalBrowser.setSessionExtensionInstance(page, externalInstanceId(instanceId))
   })
   handle('browser:external-chrome-tabs', 1, (_, id) =>
     externalBrowser.listUserChromeTabs(sessionId(id)),
@@ -1951,6 +2196,23 @@ export function registerIpcHandlers({
   on('agent-host:connect', (event) => agentHost.connect(event.sender))
   on('terminal-host:connect', (event) => terminalHost.connect(event.sender))
   on('device-host:connect', (event) => deviceHost.connect(event.sender))
+  on('remote-desktop:connect', (event) => connectRemoteDesktop(event.sender))
+  on('remote-desktop:open-viewer', (event, sessionId, hostId, params) => {
+    if (
+      !Number.isSafeInteger(sessionId) ||
+      typeof hostId !== 'string' ||
+      hostId.trim().length === 0 ||
+      hostId.length > 128
+    ) {
+      return
+    }
+    remoteHost.openRemoteDesktopViewer(
+      event.sender,
+      sessionId as number,
+      hostId,
+      params && typeof params === 'object' ? (params as Record<string, unknown>) : undefined,
+    )
+  })
   on('host-sessions:connect', (event) => {
     hostSessions.connect(event.sender)
     remoteHost.connectWindowEvents(event.sender)
@@ -1982,6 +2244,10 @@ export function registerIpcHandlers({
   })
 
   on('app:close-window', (event) => BrowserWindow.fromWebContents(event.sender)?.close())
+
+  registerWindowReloadIpc((window) => {
+    reloadMainWindow(window, (target) => browserViews.hideWindow(target))
+  })
 
   on('app:quit-shortcut', (event) => {
     if (process.platform === 'darwin') return

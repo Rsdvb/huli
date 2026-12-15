@@ -18,6 +18,7 @@ import { useAdvancedSection } from './advanced-section'
 import { useAgentNetworkSection } from './agent-network-section'
 import { useBackupSection } from './backup-section'
 import { useFeaturesSection } from './features-section'
+import { ArtifactsBuiltinMcpControl } from './artifacts-section'
 import { useComputerUseSection } from './computer-section'
 import { useDevicesSection } from './devices-section'
 import { useMemorySection } from './memory-section'
@@ -43,6 +44,7 @@ import {
   useRemoteSection,
   useSharingSection,
   useTerminalSection,
+  useUpdatesSection,
   useUsageSection,
 } from './section-defs'
 import { useShortcutsSection } from './shortcuts-section'
@@ -211,6 +213,7 @@ export function useClientParts() {
     agentNetwork: useAgentNetworkSection(),
     backup: useBackupSection(),
     features: useFeaturesSection(),
+    updates: useUpdatesSection(),
     about: useAboutSection(),
   }
 }
@@ -218,12 +221,12 @@ export function useClientParts() {
 export type ClientParts = ReturnType<typeof useClientParts>
 
 /**
- * Settings' sections, in clusters: this client's, the host's, then About. Each section gathers
- * the parts that set one thing, so the rows of a former section keep their own hooks. Read under
- * the host the picker chose, as the host's parts are.
+ * Settings' sections, in clusters: this client's, the host's, then Updates & About. Each section
+ * gathers the parts that set one thing, so the rows of a former section keep their own hooks. Read
+ * under the host the picker chose, as the host's parts are.
  */
 export function useSettingsSections(client: ClientParts): SectionDef[][] {
-  const { t } = useTranslation('settings')
+  const { t } = useTranslation(['settings', 'updates'])
   const onHost = useHostContext()
   const {
     cloudOff,
@@ -241,6 +244,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     agentNetwork,
     backup,
     features,
+    updates,
     about,
   } = client
   const remote = useRemoteSection()
@@ -279,7 +283,13 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
           id: 'startup',
           label: t('general.groups.startup'),
         },
-        take(general, ['open-at-login', 'restore', 'background', 'confirm-quit']),
+        take(general, [
+          'open-at-login',
+          'restore',
+          'auto-resume-after-update',
+          'background',
+          'confirm-quit',
+        ]),
       ),
     ],
   }
@@ -382,6 +392,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     (r) =>
       !r.id.startsWith('workflow-') &&
       !r.id.startsWith('bots-') &&
+      r.id !== 'strict-permissions' &&
       r.id !== 'agent-passwords' &&
       r.id !== 'continue-after-limit',
   )
@@ -403,11 +414,8 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
         ...take(agents, ['continue-after-limit']),
         ...take(conversation, ['auto-switch-account-on-limit']),
       ]),
-      // A harness is set on its agents' pages; search still finds it and opens its own page.
-      ...harnesses.rows.map((row) => ({ ...row, searchOnly: true })),
-      ...edge(harnesses, 'footer'),
     ],
-    [agents, harnesses],
+    [agents],
   )
 
   const workflowsPage: SectionDef = {
@@ -463,6 +471,10 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       icon: SquareLock02Icon,
     },
     [
+      ...under(
+        group('strict-permissions', t('general.strictPermissions.name'), { unlabeled: true }),
+        take(agents, ['strict-permissions']),
+      ),
       ...(systemPermissions
         ? part(systemPermissions, headed(systemPermissions.rows, 'system', systemPermissions.title))
         : []),
@@ -491,7 +503,16 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       description: t('pages.artifactsSection'),
       icon: artifacts.icon,
     },
-    [...take(artifacts, ['document-project-files']), ...part(sharing)],
+    [
+      {
+        id: 'builtin-mcp',
+        setting: 'artifacts.builtin-mcp',
+        group: { id: 'builtin-mcp', label: t('artifacts.builtinMcp.group') },
+        render: () => <ArtifactsBuiltinMcpControl />,
+      },
+      ...take(artifacts, ['document-project-files']),
+      ...part(sharing),
+    ],
     [artifacts, sharing],
   )
 
@@ -558,6 +579,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
     [
       remotePage,
       agentsPage,
+      harnesses,
       providers,
       memory,
       workflowsPage,
@@ -570,6 +592,6 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
       recycleBin,
       advancedPage,
     ],
-    [about],
+    [updates, about],
   ]
 }

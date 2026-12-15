@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react'
 import { Globe02Icon } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { IconGapProps } from '@shared/markdown-icon-link-gap'
 import type { LinkDestination } from '@shared/settings'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
@@ -110,7 +111,7 @@ export function LinkConfirm({
           ? t('link.alwaysSiteSession', { site })
           : t('link.alwaysSite', { site, browser: browserName })
   return (
-    <AlertDialog open={open} onOpenChange={(next) => !next && onClose()}>
+    <AlertDialog surface="permission" open={open} onOpenChange={(next) => !next && onClose()}>
       <AlertDialogContent
         initialFocus={userinfo ? cancel : confirm}
         className="gap-0 p-0 data-[size=default]:sm:max-w-105"

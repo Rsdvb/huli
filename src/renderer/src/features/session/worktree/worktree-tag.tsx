@@ -1,5 +1,6 @@
 import { useState } from 'react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { SessionWorktree } from '@shared/git'
 import { lastPort, type PortBlock } from '@shared/worktree-ports'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
@@ -48,30 +49,6 @@ export function WorktreeTrayTag({
       >
         <Glyph icon={WORKTREE_ICON} size={13} />
         <span className="kettu-tray-link__text">{worktree.branch}</span>
-      </TooltipTrigger>
-      <TooltipContent>
-        <WorktreeHint worktree={worktree} />
-      </TooltipContent>
-    </Tooltip>
-  )
-}
-
-/** The same on the session's top bar, as a chip beside its pull request. */
-export function WorktreeBarChip({ worktree }: { worktree: SessionWorktree }) {
-  const { t } = useTranslation('session')
-  return (
-    <Tooltip>
-      <TooltipTrigger
-        render={
-          <span
-            role="img"
-            aria-label={t('worktree.inWorktree', { branch: worktree.branch })}
-            className="ks-chip ks-worktree-chip app-region-no-drag"
-          />
-        }
-      >
-        <Glyph icon={WORKTREE_ICON} size={13} className="shrink-0" />
-        <span className="ks-chip__text">{worktree.branch}</span>
       </TooltipTrigger>
       <TooltipContent>
         <WorktreeHint worktree={worktree} />

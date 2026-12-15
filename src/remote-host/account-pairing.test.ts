@@ -142,7 +142,9 @@ async function setup(
     openSocket: relays.openSocket,
     fetchInfo: relays.fetchInfo,
     accepted: (socket) =>
-      void webSocketTransport(socket, true).then((transport) => server.accept(transport, 'relay')),
+      void webSocketTransport(socket, true).then((transport) =>
+        server.accept(transport, 'official-relay'),
+      ),
     profile: () =>
       discovery.on ? hostProfile(hostKey.publicKey, server.options.host.name, 'darwin') : null,
     changed: () => {},
@@ -390,6 +392,7 @@ describe('pairing with a host of the account through the relay', () => {
     const known = t.client.list().filter((host) => !host.removed)
     expect(known[0]).toMatchObject({
       name: 'mini',
+      systemName: 'Miyuu-mini.local',
       clientId: family,
       aliases: ['Miyuu-mini.local'],
     })
@@ -416,6 +419,36 @@ describe('pairing with a host of the account through the relay', () => {
     expect(computers).toEqual([{ name: 'mini', platform: 'darwin', state: 'added' }])
   })
 
+  it('clears a stale local displayName when a host broadcasts host.renamed and preserves systemName', async () => {
+    const t = await setup('laptop-token', {
+      hostName: 'AmigoerdeMac-Mini.local',
+      systemName: 'AmigoerdeMac-Mini.local',
+    })
+    t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
+    await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
+    t.client.matchPairing(1, true)
+    t.discovery.answer(1, true, 'Laptop')
+    await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('added')
+
+    const hostId = t.client.list()[0].id
+    expect(t.client.list()[0].systemName).toBe('AmigoerdeMac-Mini.local')
+
+    // Simulate a legacy desktop-only local alias, then receive a canonical host.renamed broadcast.
+    expect(t.client.setDisplayName(hostId, 'Old Local Alias')).toBe(true)
+    expect(t.client.list()[0].displayName).toBe('Old Local Alias')
+
+    t.server.setHostName('amigoer')
+    await expect.poll(() => t.client.list()[0]?.name, POLL).toBe('amigoer')
+    expect(t.client.list()[0]).toMatchObject({
+      name: 'amigoer',
+      systemName: 'AmigoerdeMac-Mini.local',
+    })
+    expect(t.client.list()[0].displayName).toBeUndefined()
+    expect(t.client.list()[0].aliases).toEqual(
+      expect.arrayContaining(['AmigoerdeMac-Mini.local', 'Old Local Alias']),
+    )
+  })
+
   it('converges without a ghost computer when a host was renamed before pairing', async () => {
     const family = '660e8400-e29b-41d4-a716-446655440000'
     const t = await setup('laptop-token', {
@@ -432,6 +465,7 @@ describe('pairing with a host of the account through the relay', () => {
     const known = t.client.list().filter((host) => !host.removed)
     expect(known[0]).toMatchObject({
       name: 'mini',
+      systemName: 'Miyuu-mini.local',
       clientId: family,
       aliases: ['Miyuu-mini.local'],
     })
@@ -576,7 +610,7 @@ describe('pairing with a host of the account through the relay', () => {
       fetchInfo: relays.fetchInfo,
       accepted: (socket) =>
         void webSocketTransport(socket, true).then((transport) =>
-          daemonServer.accept(transport, 'relay'),
+          daemonServer.accept(transport, 'official-relay'),
         ),
       profile: () =>
         daemonDiscovery.on
@@ -701,7 +735,7 @@ describe('pairing with a host of the account through the relay', () => {
       fetchInfo: relays.fetchInfo,
       accepted: (socket) =>
         void webSocketTransport(socket, true).then(
-          (transport) => server.accept(transport, 'relay'),
+          (transport) => server.accept(transport, 'official-relay'),
           () => {},
         ),
       profile: () => (discovery.on ? hostProfile(hostKey.publicKey, 'HomeNAS', 'linux') : null),

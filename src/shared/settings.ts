@@ -1,6 +1,12 @@
 import { DEFAULT_AGENT_NETWORK, type AgentNetworkSettings } from './agent-network'
 import type { BrowserEngineMode, BrowserIdleDetachMode } from './browser'
 import type { ComputerUseSettings } from './computer-use'
+import {
+  DEFAULT_REMOTE_DESKTOP_SETTINGS,
+  REMOTE_DESKTOP_QUALITIES,
+  type RemoteDesktopQuality,
+  type RemoteDesktopSettings,
+} from './remote-desktop'
 import { DEFAULT_EXTERNAL_MCP_SETTINGS, type ExternalMcpSettings } from './external-mcp'
 import { AUTOFIX_MAX_FAILURES } from './autofix'
 import { DEFAULT_BOT_GLOBAL_SETTINGS, type BotGlobalSettings } from './bots'
@@ -23,9 +29,18 @@ import { DEFAULT_IDLE_TERMINAL_MINUTES, type IdleTerminalMinutes } from './termi
 import { DEFAULT_TIDY, type TidySettings } from './session-tidy'
 import { DEFAULT_RECYCLE_BIN, type RecycleBinSettings } from './recycle-bin'
 import type { ToolCallView } from './zen-view'
+import {
+  isOwnRelayId,
+  isRelayRoutingMode,
+  MAX_ENABLED_OWN_RELAYS,
+  MAX_SAVED_OWN_RELAYS,
+  type RelayRoutingMode,
+} from './remote/relay'
 import type { CustomShortcutOverrides } from './shortcuts'
+
+export { MAX_ENABLED_OWN_RELAYS, MAX_SAVED_OWN_RELAYS, type RelayRoutingMode }
 import { DEFAULT_STARTED_LIMITS, type StartedSessionLimits } from './started-sessions'
-import { BUILTIN_THEME_ID } from './themes'
+import { BUILTIN_THEME_ID, THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart } from './themes'
 import type { AgentId, HarnessId } from './thread'
 import {
   DEFAULT_TOOLBAR_HIDDEN,
@@ -93,7 +108,14 @@ export {
   TRAY_ICON_STYLES,
   type TrayIconStyle,
 }
+export {
+  DEFAULT_REMOTE_DESKTOP_SETTINGS,
+  REMOTE_DESKTOP_QUALITIES,
+  type RemoteDesktopQuality,
+  type RemoteDesktopSettings,
+}
 export { DEFAULT_WORKFLOW_STEP_AGENT, type WorkflowDefaultStepAgent }
+export { THEME_MIX_PARTS, type ThemeMix, type ThemeMixPart }
 export {
   DEFAULT_NEW_SESSION_WORKSPACE,
   isNewSessionWorkspace,
@@ -199,6 +221,22 @@ export function isSessionTitleConstraints(value: unknown): value is string {
   )
 }
 
+/** macOS Dynamic Island cutout style: auto-detect, top-attached notch, or floating pill. */
+export const ISLAND_STYLES = ['auto', 'notch', 'pill'] as const
+export type IslandStyle = (typeof ISLAND_STYLES)[number]
+
+/** How the model picker presents adjustable thinking effort levels. */
+export const EFFORT_STYLES = ['morph', 'vernier', 'spectrum', 'harmonic', 'classic'] as const
+export type EffortStyle = (typeof EFFORT_STYLES)[number]
+
+export function isEffortStyle(value: unknown): value is EffortStyle {
+  return typeof value === 'string' && (EFFORT_STYLES as readonly string[]).includes(value)
+}
+
+export function normalizeEffortStyle(value: unknown): EffortStyle | null {
+  return isEffortStyle(value) ? value : null
+}
+
 export interface SettingsFile {
   version: 1
   agentRegistrationVersion?: 1
@@ -230,13 +268,16 @@ export interface SettingsFile {
     // Huli: other agents' suggestions too, each a request of the user's plan; off by default.
     otherAgentSuggestions: boolean
     continueAfterLimit: boolean // a session carries on when the window that stopped it resets
+    /** Automatically resume interrupted sessions after an app update restart (on by default). */
+    autoResumeAfterUpdate: boolean
     /** 遇限额时自动切换至同 Harness 同模型就绪备用账号（默认关闭）。 */
     autoSwitchAccountOnLimit: boolean
-    /** 允许智能体在完成后自动归档普通顶层会话（默认关闭；正处于打开视野内的会话永不自动归档）。 */
+    /** 允许智能体按需归档普通顶层会话（默认开启，授予归档权限而非做完直接归档）。 */
     autoArchiveFinishedSessions: boolean
     /** 允许自动归档已完成的 Bot 工作会话（默认关闭；关闭后保留在侧栏并由用户手动归档）。 */
     autoArchiveFinishedBotWork: boolean
     agentPasswords: boolean // agents type passwords and codes the user gave them or the project holds
+    strictPermissions: boolean // require confirmation cards for non-dangerous actions (off by default)
     documentProjectFiles: boolean // a document an agent makes in a project is saved there and kept in sync
     lightModel: LightModel // replaced whole
     // Huli: the agent host runs below normal priority, and so does every program it starts.
@@ -282,9 +323,12 @@ export interface SettingsFile {
   appearance: {
     theme: 'system' | 'light' | 'dark' // the color mode, which picks a theme's variant
     colorTheme: string // an installed theme's id, or BUILTIN_THEME_ID
+    themeMix: ThemeMix // replaced whole; absent part follows the chosen theme
     appIcon: AppIcon // the app's icon in the Dock, taskbar, windows and in-app brand marks
     trayIconStyle: TrayIconStyle | null // null resolves per platform: brand on Windows, auto on macOS/Linux
     trayIconColor: string // #RRGGBB hex tint used when trayIconStyle is 'color'
+    effortStyle: EffortStyle // how the model picker draws adjustable effort levels
+    effortGlow: boolean // ambient depth glow at the bottom of the model picker card
     textSize: 'small' | 'default' | 'large' // the composer: 14, 15 or 16 px; thread prose a pixel less
     codeSize: CodeSize // step for code blocks, inline code, the editor and diffs (-1, 0 or +1 px)
     conversationWidth: ConversationWidth // default column width preset for the thread and composer
@@ -298,6 +342,8 @@ export interface SettingsFile {
     closeSidePanelWithLastTab: boolean // closing the last tab in the side panel collapses it instead of showing the panel list
     // Huli: a waiting row of the sidebar offers 允许 and a parent's row 全部允许 (一键允许)
     sidebarQuickAllow: boolean
+    sidebarPins: SidebarPinsMode // where pinned items appear in the all-computers sidebar
+    thisComputerName: ThisComputerName // this computer's label without a custom name: "This computer" or its system name
     sidebarOrder: SidebarPage[] // every page once, as the sidebar lists them; replaced whole
     sidebarHidden: SidebarPage[] // pages the sidebar leaves out; replaced whole
     toolbarLeft: ToolbarItem[] // optional title bar buttons in the left group, in order; replaced whole
@@ -312,6 +358,7 @@ export interface SettingsFile {
     agentNotes: boolean // Huli: an agent's own notification (the notify tool)
     error: boolean
     routines: boolean // a routine's run ended, or its routines paused at a plan limit
+    botWork: boolean // a Bot's background work session finished a turn or failed
     updates: boolean // Kettu's new version downloaded, or waiting for a step of the user's
     planLimits: boolean // a plan limit window at 90%, used up, or reset after it was used up
     sound: boolean
@@ -324,11 +371,14 @@ export interface SettingsFile {
     // Huli: what the island shows beside the notch: wings only where the menu bar leaves room
     // (auto), or nothing beside it (notch)
     islandSides: 'auto' | 'notch'
+    // macOS: cutout presentation style — auto-detect, top-attached notch, or floating pill
+    islandStyle: IslandStyle
   }
   // 按 Harness 存储：所选可执行文件、默认 Agent 的自定义名称/目录与可见性。
   // name: 默认 Agent 的自定义展示名，缺省时回退为 Harness 原名。
   // configDir: 历史遗留的默认 Agent 自定义配置目录。
   // autoUpdate: 设为 false 时不再自动跟随 Registry 更新内置安装。
+  // permissionModes: when true, inject Kettu-managed permission modes into interactive Pi sessions (off by default).
   agents: Partial<
     Record<
       HarnessId,
@@ -340,6 +390,7 @@ export interface SettingsFile {
         enabled?: boolean
         uninstalled?: true
         autoUpdate?: false
+        permissionModes?: true
       }
     >
   >
@@ -431,18 +482,31 @@ export interface SettingsFile {
     // Kept for older files and clients' handshakes: paired devices may always use the terminal
     // (Kettu #3543), so it is on.
     terminal: boolean
-    // Whether the official relay (Huli Cloud's) is enabled while signed in to Huli Cloud.
+    // Whether any cloud relay pool (official or community; Huli Cloud's) is enabled while signed in.
+    // Kept synchronized with `officialRelay || communityRelay` for backward compatibility.
     relay: boolean
+    // Host-level routing mode across configured relays (`'priority'` or `'auto'`).
+    relayMode: RelayRoutingMode
+    // Whether the paid official relay pool is enabled in the host chain (default false).
+    officialRelay: boolean
+    // Whether the free community relay pool is enabled in the host chain (default true).
+    communityRelay: boolean
+    // Saved self-hosted relays (up to MAX_SAVED_OWN_RELAYS, up to MAX_ENABLED_OWN_RELAYS enabled).
+    // Access keys are stored separately per entry ID and never in this file.
+    ownRelays: OwnRelayConfig[]
+    // Ordered routing slots (`'official'`, `'community'`, `'own:<id>'`), normalized without duplicates.
+    relayOrder: string[]
+    // Optional explicit self-hosted relay ID bound for Bot webhooks (null = auto first with `webhooks`).
+    webhookRelayId: string | null
     // Host-selected official relay region ids; null picks automatically by measured latency.
     relayRegions: string[] | null
     // Client-side preferred relay node for connecting to remote hosts ('auto', 'official:<id>', or 'own:<origin>').
     relayPreference: string
     // Client-side toggle: automatically update connected SSH host daemons when Kettu Desktop updates.
     autoUpdateSshDaemons: boolean
-    // Whether the owner's own relay is enabled alongside or instead of the Kettu relay.
+    // Whether at least one saved self-hosted relay is enabled (synced with `ownRelays`).
     ownRelayEnabled: boolean
-    // The owner's own relay, kept while turned off; its access key is kept apart, like the host's
-    // private key, and never in this file.
+    // Primary saved self-hosted relay (first enabled in priority order, or first saved; synced with `ownRelays`).
     ownRelay: OwnRelaySettings | null
     // Devices of the same Kettu account find this computer on the official relay and ask to be added.
     discoverable: boolean
@@ -463,6 +527,8 @@ export interface SettingsFile {
   // Huli: agents' network through a node of the user's subscriptions; a paired device can neither
   // see nor change it. The subscriptions' addresses are the agent host's, never in this file.
   agentNetwork: AgentNetworkSettings
+  // Local host settings for optional remote desktop access (enabling is restricted to the local host).
+  remoteDesktop: RemoteDesktopSettings
   // Local/client customizable shortcut overrides and desktop global toggle-window shortcut (off by default).
   shortcuts: { overrides: CustomShortcutOverrides; toggleWindow: string }
   // Kettu's own services: the account, relay, push, sharing to Kettu and problem reports. Off is
@@ -571,6 +637,107 @@ export interface OwnRelaySettings {
   pin: string | null
 }
 
+/** Maximum character length for a self-hosted relay display name. */
+export const MAX_OWN_RELAY_NAME_CHARS = 64
+
+/** Default slot ordering across cloud relay tiers. */
+export const DEFAULT_RELAY_ORDER: readonly string[] = ['official', 'community']
+
+/** One saved self-hosted relay entry in `settings.remote.ownRelays` (access keys live in secure storage). */
+export interface OwnRelayConfig {
+  id: string
+  name: string | null
+  url: string
+  pin: string | null
+  enabled: boolean
+}
+
+/**
+ * Normalizes a host's `relayOrder` so every present slot (`'official'`, `'community'`, and
+ * `'own:<id>'` for each saved own relay) appears exactly once without duplicates.
+ */
+export function normalizeRelayOrder(
+  order: readonly string[],
+  ownRelays: readonly Pick<OwnRelayConfig, 'id'>[],
+): string[] {
+  const valid = new Set<string>(['official', 'community'])
+  for (const entry of ownRelays) {
+    if (isOwnRelayId(entry.id)) valid.add(`own:${entry.id}`)
+  }
+  const out: string[] = []
+  const seen = new Set<string>()
+  for (const slot of order) {
+    if (typeof slot !== 'string' || !valid.has(slot) || seen.has(slot)) continue
+    seen.add(slot)
+    out.push(slot)
+  }
+  for (const slot of ['official', 'community']) {
+    if (!seen.has(slot)) {
+      seen.add(slot)
+      out.push(slot)
+    }
+  }
+  for (const entry of ownRelays) {
+    const slot = `own:${entry.id}`
+    if (valid.has(slot) && !seen.has(slot)) {
+      seen.add(slot)
+      out.push(slot)
+    }
+  }
+  return out
+}
+
+/** Returns enabled self-hosted relays ordered by their slot position in `remote.relayOrder`. */
+export function orderedEnabledOwnRelays(
+  remote: Pick<SettingsFile['remote'], 'ownRelays' | 'relayOrder'> &
+    Partial<Pick<SettingsFile['remote'], 'ownRelayEnabled' | 'ownRelay'>>,
+): OwnRelayConfig[] {
+  if (remote.ownRelays.length === 0 && remote.ownRelayEnabled && remote.ownRelay?.url) {
+    return [
+      {
+        id: 'default',
+        name: null,
+        url: remote.ownRelay.url,
+        pin: remote.ownRelay.pin,
+        enabled: true,
+      },
+    ]
+  }
+  const byId = new Map<string, OwnRelayConfig>()
+  for (const entry of remote.ownRelays) {
+    if (entry.enabled) byId.set(entry.id, entry)
+  }
+  const ordered: OwnRelayConfig[] = []
+  for (const slot of remote.relayOrder) {
+    if (!slot.startsWith('own:')) continue
+    const id = slot.slice('own:'.length)
+    const found = byId.get(id)
+    if (found) {
+      ordered.push(found)
+      byId.delete(id)
+    }
+  }
+  for (const remaining of byId.values()) ordered.push(remaining)
+  return ordered
+}
+
+/** Keeps legacy single-relay fields (`relay`, `ownRelayEnabled`, `ownRelay`) synchronized with multi-relay fields. */
+export function syncLegacyRelayFields(remote: SettingsFile['remote']): void {
+  if (!isRelayRoutingMode(remote.relayMode)) remote.relayMode = 'priority'
+  remote.relayOrder = normalizeRelayOrder(remote.relayOrder, remote.ownRelays)
+  remote.relay = remote.officialRelay || remote.communityRelay
+  const enabledOwn = orderedEnabledOwnRelays(remote)
+  const primary = enabledOwn[0] ?? remote.ownRelays[0] ?? null
+  remote.ownRelayEnabled = enabledOwn.length > 0
+  remote.ownRelay = primary ? { url: primary.url, pin: primary.pin } : null
+  if (
+    remote.webhookRelayId !== null &&
+    !remote.ownRelays.some((entry) => entry.id === remote.webhookRelayId)
+  ) {
+    remote.webhookRelayId = null
+  }
+}
+
 /** Devices connecting over TCP on the same network or a VPN, without the relay. */
 export interface DirectSettings {
   enabled: boolean
@@ -587,7 +754,14 @@ export type LinkDestination = 'browser' | 'session'
 export type OpenLinksIn = LinkDestination | 'ask'
 
 /** The pages under New session in the sidebar, in their default order. */
-export const SIDEBAR_PAGES = ['overview', 'artifacts', 'routines', 'marketplace', 'usage'] as const
+export const SIDEBAR_PAGES = [
+  'overview',
+  'artifacts',
+  'routines',
+  'marketplace',
+  'usage',
+  'remoteDesktop',
+] as const
 export type SidebarPage = (typeof SIDEBAR_PAGES)[number]
 
 export function isSidebarPage(value: unknown): value is SidebarPage {
@@ -715,6 +889,14 @@ export function isCodeSize(value: unknown): value is CodeSize {
 }
 
 /** The default width presets for the conversation column (thread and composer). */
+/** Where pinned projects and sessions appear when the sidebar shows multiple computers. */
+export const SIDEBAR_PINS_MODES = ['byHost', 'global'] as const
+export type SidebarPinsMode = (typeof SIDEBAR_PINS_MODES)[number]
+
+/** How this computer is labeled when it has no custom name. */
+export const THIS_COMPUTER_NAMES = ['thisComputer', 'systemName'] as const
+export type ThisComputerName = (typeof THIS_COMPUTER_NAMES)[number]
+
 export const CONVERSATION_WIDTHS = ['standard', 'wide'] as const
 export type ConversationWidth = (typeof CONVERSATION_WIDTHS)[number]
 
@@ -757,6 +939,7 @@ export type ZoomStep = -1 | 0 | 1
 
 export type ProxySettings =
   | { mode: 'environment' }
+  | { mode: 'off' }
   | {
       mode: 'custom'
       url: string
@@ -902,6 +1085,7 @@ export function resolveEffectiveAgentProxy(
       noProxy: agentProxy.noProxy,
     }
   }
+  if (globalProxy.mode === 'off') return { kind: 'direct' }
   if (globalProxy.mode === 'custom') {
     return {
       kind: 'custom',
@@ -1000,6 +1184,7 @@ export function resolveEffectiveBrowserProxy(
       noProxy: browserProxy.noProxy,
     }
   }
+  if (globalProxy.mode === 'off') return { kind: 'direct' }
   if (appliesCustomProxyToBrowser(globalProxy)) {
     return {
       kind: 'custom',
@@ -1036,10 +1221,12 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     promptSuggestions: true,
     otherAgentSuggestions: false,
     continueAfterLimit: true,
+    autoResumeAfterUpdate: true,
     autoSwitchAccountOnLimit: false,
-    autoArchiveFinishedSessions: false,
+    autoArchiveFinishedSessions: true,
     autoArchiveFinishedBotWork: false,
     agentPasswords: false,
+    strictPermissions: false,
     documentProjectFiles: false,
     lightModel: { mode: 'small' },
     lowerAgentPriority: true,
@@ -1078,9 +1265,12 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   appearance: {
     theme: 'system',
     colorTheme: BUILTIN_THEME_ID,
+    themeMix: {},
     appIcon: 'kettu',
     trayIconStyle: null,
     trayIconColor: DEFAULT_TRAY_ICON_COLOR,
+    effortStyle: 'morph',
+    effortGlow: false,
     textSize: 'default',
     codeSize: 'default',
     conversationWidth: 'standard',
@@ -1094,6 +1284,8 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     sidebarAutoFollow: true,
     closeSidePanelWithLastTab: true,
     sidebarQuickAllow: true,
+    sidebarPins: 'byHost',
+    thisComputerName: 'thisComputer',
     sidebarOrder: [...SIDEBAR_PAGES],
     sidebarHidden: [],
     toolbarLeft: [...DEFAULT_TOOLBAR_LEFT],
@@ -1108,6 +1300,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     agentNotes: true,
     error: true,
     routines: true,
+    botWork: false,
     updates: true,
     planLimits: true,
     sound: false,
@@ -1116,6 +1309,7 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     badge: true,
     island: true,
     islandSides: 'auto',
+    islandStyle: 'auto',
   },
   agents: {},
   addedAgents: [],
@@ -1166,6 +1360,12 @@ export const DEFAULT_SETTINGS: SettingsFile = {
     // Huli Cloud's own relay, used only while Huli Cloud is on and signed in; the account's phones
     // and browsers may ask to be added through it, which the owner still allows here each time.
     relay: true,
+    relayMode: 'priority',
+    officialRelay: false,
+    communityRelay: true,
+    ownRelays: [],
+    relayOrder: [...DEFAULT_RELAY_ORDER],
+    webhookRelayId: null,
     relayRegions: null,
     relayPreference: 'auto',
     autoUpdateSshDaemons: false,
@@ -1180,12 +1380,14 @@ export const DEFAULT_SETTINGS: SettingsFile = {
   },
   computerUse: {
     enabled: false,
+    allowRemoteAgentAutomation: false,
     allowedApps: [],
     pauseOnUse: true,
     stopShortcut: '',
     allowForeground: true,
     elevated: 'off',
   },
+  remoteDesktop: { ...DEFAULT_REMOTE_DESKTOP_SETTINGS },
   agentNetwork: DEFAULT_AGENT_NETWORK,
   // Personal fork: the self-hosted mode, in which nothing reaches Kettu's services; paired devices
   // connect directly over the network or a VPN such as Tailscale.
@@ -1253,6 +1455,7 @@ export interface SettingsPatch {
         enabled?: boolean
         uninstalled?: boolean
         autoUpdate?: boolean
+        permissionModes?: boolean
       }
     >
   >
@@ -1299,6 +1502,7 @@ export interface SettingsPatch {
   diagnostics?: Partial<SettingsFile['diagnostics']>
   computerUse?: Partial<SettingsFile['computerUse']> // allowedApps is replaced whole
   agentNetwork?: Partial<SettingsFile['agentNetwork']> // agents is replaced whole
+  remoteDesktop?: Partial<SettingsFile['remoteDesktop']>
   shortcuts?: Partial<SettingsFile['shortcuts']> // overrides is replaced whole
   cloud?: Partial<SettingsFile['cloud']>
   onboarding?: Partial<OnboardingState>
@@ -1309,8 +1513,18 @@ export interface SettingsPatch {
     // `port` from 1024: below it a port may need privileges; the list is replaced whole.
     direct?: { enabled?: boolean; web?: boolean; port?: number; addresses?: DirectAddress[] }
     terminal?: boolean
-    // Boolean switches the official relay independently; legacy choice strings remain accepted.
+    // Boolean switches cloud relay pools; legacy choice strings remain accepted.
     relay?: RelayChoice | boolean
+    // Host-level routing mode across configured relays ('priority' | 'auto').
+    relayMode?: RelayRoutingMode
+    // Whether the paid official relay pool is enabled in the host chain.
+    officialRelay?: boolean
+    // Whether the free community relay pool is enabled in the host chain.
+    communityRelay?: boolean
+    // Ordered routing slots ('official', 'community', 'own:<id>').
+    relayOrder?: string[]
+    // Optional explicit self-hosted relay ID bound for Bot webhooks (null = auto).
+    webhookRelayId?: string | null
     // Explicit official relay region ids for the host, or null for automatic selection.
     relayRegions?: string[] | null
     // Client-side preferred relay node ('auto', 'official:<id>', or 'own:<origin>').
@@ -1358,6 +1572,10 @@ export interface HostSettings {
   addedAgents: AddedAgent[]
   disabledAgents: AgentId[]
   proxy: ProxySettings
+  /** Active primary self-hosted relay URL when enabled, kept for compatibility. */
+  ownRelayUrl?: string | null
+  /** All enabled self-hosted relay URLs in host priority order, auto-bypassed in NO_PROXY. */
+  ownRelayUrls?: string[]
   /** Per-agent proxy overrides; absent from older hosts or test fixtures, which follow global. */
   agentProxies?: SettingsFile['agentProxies']
   git: SettingsFile['git']
@@ -1385,13 +1603,19 @@ export interface HostSettings {
   // absent from a parent older than it, which gives them none.
   otherAgentSuggestions?: boolean
   continueAfterLimit: boolean // carry a session on when the window that stopped it resets
+  /** Automatically resume interrupted sessions after an app update restart; omitted/true means enabled. */
+  autoResumeAfterUpdate?: boolean
   /** 遇限额时自动切换至同 Harness 同模型就绪备用账号；缺省或 false 表示不自动切换。 */
   autoSwitchAccountOnLimit?: boolean
-  /** 允许智能体在完成后自动归档普通顶层会话；缺省或 false 表示关闭。 */
+  /** 允许智能体按需归档普通顶层会话；缺省或 true 表示授予归档权限，false 表示禁止。 */
   autoArchiveFinishedSessions?: boolean
   /** 允许自动归档已完成的 Bot 工作会话；缺省或 false 表示关闭。 */
   autoArchiveFinishedBotWork?: boolean
+  /** Notify when a Bot's background work session (`bot_work`) finishes a turn or fails; off by default. */
+  botWorkNotifications?: boolean
   agentPasswords: boolean // agents may type passwords and codes, at a terminal's password prompt too
+  /** Require confirmation cards for non-dangerous guardrails; defaults to false when omitted. */
+  strictPermissions?: boolean
   documentProjectFiles?: boolean // a new document of an agent's is saved into its project and synced
   lightModel: LightModel // which model Kettu's own requests ask
   localizeUpstreamTitles?: boolean // localize upstream English session titles for non-English UI
@@ -1399,6 +1623,8 @@ export interface HostSettings {
   thinkingTranslationModel?: ThinkingTranslationModel // optional dedicated model override for thinking translations
   /** 无项目（Scratch）会话自定义默认根目录；缺省或 null 表示使用默认 scratch 目录。 */
   scratchRoot?: string | null
+  /** Configured side-panel terminal shell path (`terminal.shellPath`), or null for default. */
+  terminalShellPath?: string | null
   defaultAgent: AgentId | null // the agent new sessions start with, which answers artifacts' questions
   computerUse: ComputerUseSettings
   agentNetwork: AgentNetworkSettings
@@ -1415,6 +1641,13 @@ export interface HostSettings {
   sandbox?: SandboxSettings
   // Huli: which optional features are on; absent from a parent older than it, which has all on.
   features?: FeatureSettings
+}
+
+/** Whether Kettu injects its managed permission modes into interactive Pi sessions (off by default). */
+export function piPermissionModesEnabled(
+  settings: Partial<Pick<SettingsFile, 'agents'>> | Partial<Pick<HostSettings, 'agents'>>,
+): boolean {
+  return settings.agents?.pi?.permissionModes === true
 }
 
 /** The part of the settings the terminal host receives. */

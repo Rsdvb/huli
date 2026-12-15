@@ -14,15 +14,18 @@ import {
   PlugSocketIcon,
 } from '@hugeicons/core-free-icons'
 import { HugeiconsIcon } from '@hugeicons/react'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { RoutineRef } from '@shared/routines'
 import { parseGenUiActionNotice } from '@shared/genui'
 import { parseReplyRunNotice } from '@shared/terminal-agent'
 import {
+  entryTextLineage,
   isKettuDividerEvent,
   parseAgyInlineWarning,
   sessionReportFrom,
   textStep,
+  turnFailedNoticeState,
 } from '@shared/thread'
 import { Alert, AlertDescription, AlertTitle } from '@renderer/components/ui/alert'
 import { Button } from '@renderer/components/ui/button'
@@ -63,6 +66,7 @@ import {
   FailedTurnActions,
   LimitContinueLine,
   ProtocolConversionFailedActions,
+  RecoveredTurnFailedNotice,
 } from './failed-turn'
 import { OutOfCreditEnd } from './out-of-credit'
 import { UpdateResumeBlockedNotice } from './update-resume-notice'
@@ -98,7 +102,6 @@ export const UserEntry = memo(function UserEntry({
   entryId,
   endId,
 }: EntryProps & { endId?: string }) {
-  const { t } = useTranslation('session')
   const entry = useEntry(sessionId, entryId, 'user')
   const end = useEntry(sessionId, endId ?? '', 'turn_end')
   const animation = useEntryAnimation(sessionId, entryId)
@@ -155,7 +158,7 @@ export const UserEntry = memo(function UserEntry({
       : null
   const externalInput = Boolean(entry.from || entry.kettu || fallbackBot)
   return (
-    <div className={cn('ks-user', animation)}>
+    <div data-kettu-slot="message-user" className={cn('ks-user', animation)}>
       {entry.channel && (
         <ChannelSource sessionId={sessionId} channel={entry.channel} at={entry.at} />
       )}
@@ -182,7 +185,11 @@ export const UserEntry = memo(function UserEntry({
         ) : genuiNotice ? (
           <GenUiActionRow notice={genuiNotice} />
         ) : (
-          <div className="ks-user__bubble" data-run-notice={runNotice ? '' : undefined}>
+          <div
+            data-kettu-slot="message-user-bubble"
+            className="ks-user__bubble"
+            data-run-notice={runNotice ? '' : undefined}
+          >
             {runNotice ? (
               <ReplyRunChip terminalId={runNotice.terminalId} command={runNotice.command} />
             ) : (
@@ -194,18 +201,13 @@ export const UserEntry = memo(function UserEntry({
       {entry.attached?.map((attached) => (
         <AttachedNote key={attached.pluginId} attached={attached} />
       ))}
-      {/* A message from a paired device names it; the host's own windows send unmarked ones. */}
-      {entry.device && (
-        <span className="ks-user__note">
-          {t('userEntry.device', { device: entry.device.name })}
-        </span>
-      )}
       {first && routine && <RoutineSent routine={routine} />}
       <UserActions
         sessionId={sessionId}
         entryId={entryId}
         content={entry.content}
         at={entry.at}
+        device={entry.device}
         steered={entry.steered}
         end={end?.stopReason === 'refusal' ? undefined : end}
       />
@@ -268,8 +270,11 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   if (writing && !wrote) setWrote(true)
   if (!entry) return null
   // Legacy threads recorded before host-side interception kept agy's inline warnings as agent text.
+  // Skip while streaming so growing cons-strings are not flattened on every chunk.
   const inlineWarning =
-    entry.attachments.length === 0 ? parseAgyInlineWarning(entry.markdown) : null
+    !entry.streaming && entry.attachments.length === 0
+      ? parseAgyInlineWarning(entry.markdown)
+      : null
   if (inlineWarning) {
     return (
       <Alert variant="error" className={cn('ks-notice', animation)} data-entry-id={entryId}>
@@ -283,6 +288,7 @@ export const AgentEntry = memo(function AgentEntry({ sessionId, entryId }: Entry
   const writingLabel = t('thread.phase.writing', { count: 1 })
   return (
     <div
+      data-kettu-slot="message-agent"
       className={cn('ks-answer min-w-0', animation)}
       data-selectable=""
       data-agent-message=""
@@ -352,6 +358,7 @@ export const ThoughtEntry = memo(function ThoughtEntry({ sessionId, entryId }: E
       markdown={entry.markdown}
       step={textStep(entry)}
       streaming={entry.streaming}
+      textLineage={entryTextLineage(entry)}
       maxHeight={90}
       defaultOpen={thoughtExpand === 'expanded'}
       resetKey={thoughtExpand}
@@ -411,13 +418,28 @@ export const NoticeEntry = memo(function NoticeEntry({
 }: EntryProps & { projectPath?: string }) {
   const entry = useEntry(sessionId, entryId, 'notice')
   const animation = useEntryAnimation(sessionId, entryId)
+  const turnFailedState = useThreadsStore((s) =>
+    entry?.cause === 'turn_failed'
+      ? turnFailedNoticeState(s.replicas[sessionId]?.state, entryId)
+      : null,
+  )
   // Huli: while the session waits for the sign-in, its card under the thread says so and offers it.
   const waitsForSignIn = useThreadsStore(
     (s) => s.replicas[sessionId]?.state?.session.status === 'auth_required',
   )
-  if (!entry) return null
+  if (!entry || entry.dismissed) return null
   if (entry.cause === 'sign_in' && waitsForSignIn) return null
-  if (entry.dismissed) return null
+  if (entry.cause === 'turn_failed' && turnFailedState === 'recovered') {
+    return (
+      <RecoveredTurnFailedNotice
+        sessionId={sessionId}
+        entryId={entryId}
+        title={entry.title}
+        description={entry.description}
+        className={animation}
+      />
+    )
+  }
   if (entry.cause === 'agent_stopped') {
     return (
       <CutTurnEnd
@@ -606,7 +628,11 @@ export const CompactionEntry = memo(function CompactionEntry({ sessionId, entryI
           <div className="mb-1 text-[10px] leading-4 font-medium tracking-[0.5px] uppercase">
             {t('compaction.summary')}
           </div>
-          <Markdown markdown={entry.summary} className="markdown-muted" />
+          <Markdown
+            markdown={entry.summary}
+            textLineage={entryTextLineage(entry)}
+            className="markdown-muted"
+          />
         </div>
       </CollapsibleContent>
     </Collapsible>

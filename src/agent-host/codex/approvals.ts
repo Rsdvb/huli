@@ -16,7 +16,7 @@ import type { RiskSubject } from '../risk/classify'
 import { formFields, isWebUrl } from '../elicitation'
 import { hasMessage, t } from '../i18n'
 import { answerWords } from '../question-answers'
-import type { MapperContext, MapperOutput } from '../session-updates'
+import { findActiveToolEntryId, type MapperContext, type MapperOutput } from '../session-updates'
 import { replyText, type AsyncQuestionItem, type QuestionReply } from './async-questions'
 import { fenced } from '../session-updates'
 import { commandFacts, type ThreadMapper } from './mapper'
@@ -271,7 +271,7 @@ export function commandApproval(
       : []),
     ...permissionsText(params.additionalPermissions),
   ]
-  const started = ctx.thread.byId[`t:${params.itemId}`]?.kind === 'tool'
+  const started = findActiveToolEntryId(ctx, params.itemId) !== null
   const entryId = mapper.tool(ctx, out, params.itemId, {
     ...(started
       ? {}
@@ -376,7 +376,7 @@ export function fileChangeApproval(
   ctx: MapperContext,
 ): Approval {
   const out = output()
-  const started = ctx.thread.byId[`t:${params.itemId}`]?.kind === 'tool'
+  const started = findActiveToolEntryId(ctx, params.itemId) !== null
   const entryId = mapper.tool(ctx, out, params.itemId, {
     ...(started ? {} : { title: t('codex.tool.editFiles'), toolKind: 'edit', status: 'pending' }),
     ...(params.reason ? { description: params.reason } : {}),
@@ -521,6 +521,8 @@ export function userInputApproval(
       }
       return { answers: given }
     },
+    // Codex sends no item/completed for requestUserInput; settle the entry once answered or skipped.
+    settled: (answer) => (answer === 'cancelled' ? 'cancelled' : 'completed'),
   }
 }
 
@@ -652,11 +654,21 @@ export function isMcpToolCallApproval(params: McpServerElicitationRequestParams)
  * An MCP server's request: a form to fill in, a page to open, or a message to confirm. Null for a
  * form Kettu cannot show, and for a page that is not a web page, which are declined unasked.
  */
+export interface ElicitationApprovalOptions {
+  /**
+   * Whether Codex can persist an `allow_always` approval for this server (requires the server to be
+   * configured in `config.toml` or an enabled plugin; dynamically thread-injected MCP servers such
+   * as `kettu` only support session-scoped persistence).
+   */
+  allowAlways?: boolean
+}
+
 export function elicitationApproval(
   params: McpServerElicitationRequestParams,
   requestId: RequestId,
   mapper: ThreadMapper,
   ctx: MapperContext,
+  approvalOptions?: ElicitationApprovalOptions,
 ): Approval | null {
   const server = params.serverName
   const toolCallId = `elicitation:${String(requestId)}`
@@ -735,7 +747,8 @@ export function elicitationApproval(
         ? meta[TOOL_TITLE_KEY].trim()
         : null
   const allowSession = supportsPersistMode(meta, PERSIST_SESSION)
-  const allowAlways = supportsPersistMode(meta, PERSIST_ALWAYS)
+  const allowAlways =
+    (approvalOptions?.allowAlways ?? true) && supportsPersistMode(meta, PERSIST_ALWAYS)
   const out = output()
   const entryId = mapper.tool(ctx, out, toolCallId, {
     title:

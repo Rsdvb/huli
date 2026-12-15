@@ -4,6 +4,7 @@ import { randomBytes } from 'node:crypto'
 import { mkdir } from 'node:fs/promises'
 import path from 'node:path'
 import type { AgentStatus, PlanLimit, RoutineList, SessionSummary } from '@shared/agent-host'
+import { decodeProviderModelChoice } from '@shared/agent-providers'
 import { isAgentId } from '@shared/agents'
 import type { BotSessionRef } from '@shared/bots'
 import type { HostSyncRoutineItem } from '@shared/config-sync-bridge'
@@ -106,6 +107,8 @@ export interface RoutineAgents {
   name(agentId: AgentId): string
   /** Every agent's status, to find one whose plan has room when a routine's is used up. */
   statuses(): readonly AgentStatus[]
+  /** Whether the agent's official/native source is disabled (bypassing official plan limits). */
+  isOfficialDisabled?(agentId: AgentId): boolean
 }
 
 export interface RoutineBotBridge {
@@ -834,6 +837,7 @@ export class RoutinesManager {
       this.deps.log('warn', `Could not stop the run's turn: ${messageOf(error)}`)
       this.finish(live, 'cancelled', {})
     })
+    this.finishIfSessionIdle(live, sessionId, 'cancelled')
   }
 
   async runsOf(routineId: string, before?: number): Promise<RunPage> {
@@ -886,6 +890,7 @@ export class RoutinesManager {
    */
   private held(routine: Routine): boolean {
     const model = this.modelOf(routine)
+    if (this.bypassesOfficialLimits(routine.agentId, model)) return false
     if (this.scheduler.pauseOf(routine.agentId, model)) return true
     return (
       !this.limitsStale(routine.agentId) && this.scheduler.check(routine.agentId, model) !== null
@@ -923,16 +928,28 @@ export class RoutinesManager {
     )
   }
 
+  /** Whether this routine bypasses official plan-limit checks (third-party Model API or officialDisabled). */
+  private bypassesOfficialLimits(agentId: AgentId, model: string | null): boolean {
+    if (this.deps.agents.isOfficialDisabled?.(agentId) === true) return true
+    return model !== null && decodeProviderModelChoice(model) !== null
+  }
+
   /** The model a routine runs on: its own model option, else the agent's; null when unknown. */
   private modelOf(routine: Routine): string | null {
     const option = this.deps.agents.modelOption(routine.agentId)
-    if (!option) return null
-    const own = routine.options.find((o) => o.id === option.id)?.value ?? option.value
+    const own =
+      (option ? routine.options.find((o) => o.id === option.id)?.value : undefined) ??
+      routine.options.find((o) => o.id === 'model')?.value ??
+      routine.options.find(
+        (o) => typeof o.value === 'string' && decodeProviderModelChoice(o.value) !== null,
+      )?.value ??
+      option?.value
     return typeof own === 'string' ? own : null
   }
 
   /** The agent's plan limits that hold back `model`. */
   private limitsFor(agentId: AgentId, model: string | null): readonly PlanLimit[] {
+    if (this.bypassesOfficialLimits(agentId, model)) return []
     const limits = this.deps.agents.limits(agentId)
     const option = modelOptionForValue(this.deps.agents.modelOption(agentId), model)
     return option ? limitsForModel(limits, option) : limits
@@ -1352,17 +1369,20 @@ export class RoutinesManager {
     this.emit(live.run)
     void this.publish(routine.id)
     this.setWorking()
-    if (scheduled && !live.run.switched && this.limitsStale(routine.agentId)) {
+    const routineModel = this.modelOf(routine)
+    if (
+      scheduled &&
+      !live.run.switched &&
+      !this.bypassesOfficialLimits(routine.agentId, routineModel) &&
+      this.limitsStale(routine.agentId)
+    ) {
       await this.readLimits(routine.agentId)
       if (this.runs.get(live.run.id) !== live || this.stopped) return
       if (live.intent) {
         this.finish(live, 'cancelled', {})
         return
       }
-      if (
-        this.scheduler.check(routine.agentId, this.modelOf(routine)) &&
-        !this.switchRun(live, routine)
-      ) {
+      if (this.scheduler.check(routine.agentId, routineModel) && !this.switchRun(live, routine)) {
         this.announceWait(routine)
         this.skipHeld(live)
         return
@@ -1713,6 +1733,30 @@ export class RoutinesManager {
       this.deps.log('warn', `Could not stop the run at its time limit: ${messageOf(error)}`)
       this.finish(live, 'timed_out', {})
     })
+    this.finishIfSessionIdle(live, sessionId, 'timed_out')
+  }
+
+  /**
+   * Settles a timed-out or cancelled run immediately when `sessions.cancel()` returned without an
+   * active turn (so `turnEnded` will never arrive to close the run).
+   */
+  private finishIfSessionIdle(
+    live: LiveRun,
+    sessionId: string,
+    status: 'timed_out' | 'cancelled',
+  ): void {
+    if (this.runs.get(live.run.id) !== live) return
+    const exists = this.deps.sessions.has(sessionId)
+    const summary = exists ? this.deps.sessions.summary(sessionId) : null
+    const idleOrGone =
+      !exists ||
+      (summary !== null &&
+        summary.status !== 'running' &&
+        summary.status !== 'starting' &&
+        summary.status !== 'awaiting_permission')
+    if (idleOrGone) {
+      this.finish(live, status, {})
+    }
   }
 
   private liveOfSession(sessionId: string): LiveRun | null {

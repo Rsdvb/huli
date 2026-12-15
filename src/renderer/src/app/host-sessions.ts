@@ -14,6 +14,7 @@ import {
   fromHostTerminalEvent,
   hostAt,
   learnSessionHosts,
+  qualifySessionBot,
 } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { readJson, writeRaw } from '@renderer/lib/storage'
@@ -21,6 +22,7 @@ import { forgetHostAgentOptions, readHostAgentOptions } from '@renderer/stores/a
 import { forgetHostAgents, readHostAgents, useAgentsStore } from '@renderer/stores/agents'
 import { clearHostFileClipboard } from '@renderer/stores/files'
 import { forgetHostGit } from '@renderer/stores/git'
+import { forgetArchivedHost, refreshHostSessions } from '@renderer/stores/archived-sessions'
 import { useHostsStore } from '@renderer/stores/hosts'
 import { useProjectsStore } from '@renderer/stores/projects'
 import { clearHostSessionBrowserTabs } from '@renderer/stores/session-browser-tabs'
@@ -88,7 +90,8 @@ export function hostListed(hostId: string): boolean {
 
 function forget(hostId: string): void {
   listed.delete(hostId)
-  useSessionsStore.getState().setAll([], hostId)
+  forgetArchivedHost(hostId)
+  useSessionsStore.getState().setAll([], hostId, { clearHydrated: true })
   useProjectsStore.getState().setAll([], hostId)
   useProjectsStore.getState().setNoProject(hostId, undefined)
   useProjectsStore.getState().setProjectGroups(hostId, undefined)
@@ -102,15 +105,14 @@ function forget(hostId: string): void {
 
 async function readLists(hostId: string): Promise<void> {
   try {
-    const [sessions, projects, noProject, projectGroups] = await Promise.all([
-      hostAt(hostId, 'sessions.list', {}),
+    const [, projects, noProject, projectGroups] = await Promise.all([
+      refreshHostSessions(hostId),
       hostAt(hostId, 'projects.list', undefined),
       // A host from before No project pins has no such call, and offers no Pin for it.
       hostAt(hostId, 'projects.noProject', undefined).catch(() => undefined),
       // A host from before project groups has no such call, and hides group management.
       hostAt(hostId, 'projects.groups', undefined).catch(() => undefined),
     ])
-    useSessionsStore.getState().setAll(sessions, hostId)
     useProjectsStore.getState().setAll(projects, hostId)
     useProjectsStore.getState().setNoProject(hostId, noProject)
     useProjectsStore.getState().setProjectGroups(hostId, projectGroups)
@@ -245,6 +247,7 @@ export function initHostSessions(handlers: HostSessionHandlers): void {
   const kept = readJson<HostLists>(CACHE_KEY, {})
   for (const [hostId, lists] of Object.entries(kept)) {
     if (!Array.isArray(lists?.sessions) || !Array.isArray(lists.projects)) continue
+    for (const summary of lists.sessions) qualifySessionBot(hostId, summary)
     learnSessionHosts(
       hostId,
       lists.sessions.map((summary) => summary.id),

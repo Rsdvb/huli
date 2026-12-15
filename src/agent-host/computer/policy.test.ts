@@ -152,3 +152,29 @@ describe('Huli: startsPrograms', () => {
     expect(startsPrograms('hwinfo64.exe')).toBe(false)
   })
 })
+
+describe('Computer Use & Bot guide boundaries (Module 4)', () => {
+  it('clarifies Codex uses Kettu built-in computer_* MCP tools and Kettu/System Settings are denylisted', async () => {
+    const { guideText } = await import('../guide/guide')
+    const flags = {
+      computer: true,
+      market: false,
+      suggest: false,
+      memory: true,
+      passwords: false,
+      board: false,
+      secrets: false,
+      theme: false,
+    }
+    const computerDoc = guideText('computer', flags) ?? ''
+    expect(computerDoc).toContain('computer_*')
+    expect(computerDoc).toContain('@Computer')
+    expect(computerDoc).toContain('change_settings')
+    expect(computerDoc).toMatch(/Kettu.*System Settings|System Settings.*Kettu/i)
+
+    const botsDoc = guideText('bots', flags) ?? ''
+    expect(botsDoc).toContain('change_settings')
+    expect(botsDoc).toContain('set_session_visibility')
+    expect(botsDoc).toContain('bot_private')
+  })
+})

@@ -4,7 +4,11 @@ import type { AgentId } from '@shared/thread'
 import {
   compareReleaseVersions,
   normalizeReleaseVersion,
+  shouldDismissUpdatedNoticeOnReleaseNotesClose,
+  type ReleaseHighlightLang,
+  type ReleaseHighlightTheme,
   type ReleaseNotes,
+  type ReleaseNotesContext,
   type ReleaseNotesRange,
   type UpdateStatus,
 } from '@shared/updates'
@@ -19,8 +23,7 @@ export interface HarnessBatchEntry {
   ended: 'updated' | 'failed' | null
 }
 
-/** Where the in-app release notes modal was opened from, controlling header badges and footer CTAs. */
-export type ReleaseNotesContext = 'updated' | 'pending' | 'about'
+export type { ReleaseNotesContext }
 
 export interface ReleaseNotesTarget {
   version: string
@@ -99,17 +102,70 @@ export function openReleaseNotes(target: ReleaseNotesTarget): void {
   useUpdatesStore.setState({ releaseNotesTarget: target })
 }
 
-/** Closes the in-app release notes modal while preserving underlying context. */
+/** Marks the current version's post-update sidebar notice as read so it stays hidden. */
+export function dismissUpdatedNotice(): void {
+  const { status, updatedDismissed } = useUpdatesStore.getState()
+  if (status?.current) {
+    writeJson(UPDATED_NOTICE_KEY, status.current)
+  }
+  if (!updatedDismissed) {
+    useUpdatesStore.setState({ updatedDismissed: true })
+  }
+}
+
+/** Closes the in-app release notes modal and marks the post-update notice read when opened from it. */
 export function closeReleaseNotes(): void {
-  useUpdatesStore.setState({ releaseNotesTarget: null })
+  const { releaseNotesTarget, status } = useUpdatesStore.getState()
+  const shouldDismiss = shouldDismissUpdatedNoticeOnReleaseNotesClose(releaseNotesTarget, status)
+  if (shouldDismiss && status?.current) {
+    writeJson(UPDATED_NOTICE_KEY, status.current)
+  }
+  useUpdatesStore.setState(
+    shouldDismiss
+      ? { releaseNotesTarget: null, updatedDismissed: true }
+      : { releaseNotesTarget: null },
+  )
 }
 
 // Renderer-side memory cache so revisiting a release renders synchronously without flicker.
 const releaseNotesCache = new Map<string, ReleaseNotes>()
 const releaseNotesRangeCache = new Map<string, ReleaseNotesRange>()
+const releaseHighlightCache = new Map<string, string | null>()
 let releaseNotesRevalidatePending = false
 const revalidatedReleaseNotes = new Set<string>()
 const revalidatedReleaseNotesRanges = new Set<string>()
+
+export function releaseHighlightCacheKey(
+  version: string,
+  lang: ReleaseHighlightLang,
+  theme: ReleaseHighlightTheme,
+): string {
+  return `${releaseNotesCacheKey(version)}:${lang}:${theme}`
+}
+
+export function getCachedReleaseHighlight(
+  version: string,
+  lang: ReleaseHighlightLang,
+  theme: ReleaseHighlightTheme,
+): string | null | undefined {
+  return releaseHighlightCache.get(releaseHighlightCacheKey(version, lang, theme))
+}
+
+export function setCachedReleaseHighlight(
+  version: string,
+  lang: ReleaseHighlightLang,
+  theme: ReleaseHighlightTheme,
+  url: string | null,
+): void {
+  releaseHighlightCache.set(releaseHighlightCacheKey(version, lang, theme), url)
+}
+
+export function deleteCachedReleaseHighlights(version: string): void {
+  const prefix = `${releaseNotesCacheKey(version)}:`
+  for (const key of [...releaseHighlightCache.keys()]) {
+    if (key.startsWith(prefix)) releaseHighlightCache.delete(key)
+  }
+}
 
 export function releaseNotesCacheKey(version: string): string {
   return normalizeReleaseVersion(version) ?? version.replace(/^v/i, '')
@@ -170,6 +226,7 @@ export function deleteCachedReleaseNotesRange(
 export function clearReleaseNotesCache(): void {
   releaseNotesCache.clear()
   releaseNotesRangeCache.clear()
+  releaseHighlightCache.clear()
   releaseNotesRevalidatePending = false
   revalidatedReleaseNotes.clear()
   revalidatedReleaseNotesRanges.clear()

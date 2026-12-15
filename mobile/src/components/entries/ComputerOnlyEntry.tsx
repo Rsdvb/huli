@@ -31,6 +31,7 @@ const KIND_NAME: Partial<Record<ThreadEntry['kind'], string>> = {
   ssh_alert: 'SSH 提醒',
   decision: '方案选择',
   file_access: '访问文件',
+  extension_change: '安装或切换扩展',
 }
 
 export function kindName(kind: ThreadEntry['kind']): string {

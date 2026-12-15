@@ -2,9 +2,9 @@
 
 import { createContext, useContext, type MouseEvent } from 'react'
 import { create } from 'zustand'
-import { isBotWorkSession } from '@shared/bots'
 import { isDraftBrowserSession } from '@shared/browser'
 import type { LinkDestination } from '@shared/settings'
+import { isSummaryBotWorkReadOnly } from '@renderer/stores/bots'
 import { toast } from '@renderer/components/ui/toast'
 import { hostOwnBrowser } from '@renderer/features/browser/browser-place'
 import { errorMessage } from '@renderer/lib/host'
@@ -112,7 +112,7 @@ function hasSessionTarget(sessionId: string | null): boolean {
   const summary = useSessionsStore.getState().byId[sessionId]
   // Huli: a session whose agent uses another computer's browser has none in this window.
   if (summary && hostOwnBrowser(hostOfPath(summary.projectPath)) !== false) return false
-  if (isBotWorkSession(summary)) return false
+  if (isSummaryBotWorkReadOnly(summary)) return false
   if (summary?.origin === 'bot_main') {
     return summary.archivedAt === null
   }

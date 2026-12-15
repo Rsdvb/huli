@@ -7,6 +7,7 @@ import {
   isPinnedSessionSortMode,
   isSessionPinScope,
   isSessionSortMode,
+  MAX_ARCHIVED_LIST_LIMIT,
   MAX_PINNED_MODELS,
   MAX_STATS_SESSIONS,
   MAX_PINNED_PROJECT_ORDER,
@@ -74,6 +75,7 @@ import {
   isBotTargetMode,
   isBotTargetRef,
   isBotUnassignedTargetPolicy,
+  isBotWorkVisibility,
   normalizeBotChannelConfig,
   BOT_CHANNEL_REPLY_CHARS,
   BOT_CHAT_TITLE_CHARS,
@@ -109,7 +111,12 @@ import {
   parseBotChannelKey,
 } from '@shared/plugin-bot-channels'
 import { isControlOutcome, isSurfaceAccessDecision } from '@shared/control'
-import { isComputerAppDecision } from '@shared/computer-use'
+import {
+  isComputerAppDecision,
+  isComputerToolName,
+  type RemoteComputerCaller,
+  type RemoteComputerControlAction,
+} from '@shared/computer-use'
 import {
   FILE_BYTES_LIMIT,
   FILE_BYTES_PART,
@@ -126,6 +133,7 @@ import {
 } from '@shared/folder-name'
 import { GENUI_KEY_PATTERN, GENUI_LIMITS, validateGenUiState } from '@shared/genui'
 import { DECISION_LIMITS } from '@shared/decision'
+import { AGENT_INBOX_LIMITS, validateAgentInboxAnswer } from '@shared/agent-inbox'
 import type { TurnUndoFileDigest } from '@shared/turn-undo'
 import {
   isMemoryScope,
@@ -155,6 +163,7 @@ import {
   LISTING_NAME_CHARS,
   LISTING_NOTES_CHARS,
   VERSION,
+  isPublishableKind,
   type ListingChange,
   type ListingVisibility,
   type MarketDirectorySort,
@@ -338,6 +347,7 @@ import {
   validateApiKeyValue,
   validateProviderCreate,
   validateProviderId,
+  validateProviderRefreshModels,
   validateProviderSyncApply,
   validateProviderTest,
   validateProviderUpdate,
@@ -347,6 +357,7 @@ import {
   validateAgentProviderDisconnect,
   validateAgentProviderImport,
   validateAgentProviderSetDefault,
+  validateAgentProviderSetOfficialDisabled,
   validateAgentProvidersSetSelected,
   validateAgentProviderUpdateBinding,
   validateOptionalSessionProvider,
@@ -1212,6 +1223,7 @@ function stepPickOf(value: unknown): StepPick | null {
     agentId: value.agentId,
     model: value.model,
     effort: value.effort,
+    ...(value.fast !== undefined ? { fast: value.fast } : {}),
     ...(host !== undefined ? { host } : {}),
     ...(project !== undefined ? { project } : {}),
     ...(value.permissionMode !== undefined ? { permissionMode: value.permissionMode } : {}),
@@ -1989,6 +2001,9 @@ function botDraft(value: unknown): BotDraft {
       ? {}
       : { effort: o.effort === null ? null : string(o, 'effort', 200) }),
     ...(o.chatLevel === undefined ? {} : { chatLevel: grantLevel(o.chatLevel) }),
+    ...(o.showWorkInProjects === undefined
+      ? {}
+      : { showWorkInProjects: flag(o, 'showWorkInProjects') }),
     ...(o.grants === undefined ? {} : { grants: botGrants(o.grants) }),
     ...(o.authorizedHosts === undefined ? {} : { authorizedHosts: o.authorizedHosts }),
     ...(o.unassignedTargetPolicy === undefined
@@ -2029,6 +2044,7 @@ function botChanges(value: unknown): BotChanges {
     'chatLevel',
     'notify',
     'collab',
+    'showWorkInProjects',
   ])
   for (const key of Object.keys(o)) {
     if (!known.has(key)) throw invalidParams(`Unknown Bot change "${key}"`)
@@ -2159,6 +2175,9 @@ function botChanges(value: unknown): BotChanges {
         return id
       })
     }
+  }
+  if (o.showWorkInProjects !== undefined) {
+    changes.showWorkInProjects = flag(o, 'showWorkInProjects')
   }
   return changes
 }
@@ -3589,6 +3608,21 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
     },
+    'market.answerExtensionChange': (params) => {
+      const o = fields(params)
+      if (o.decision !== 'confirm' && o.decision !== 'decline') {
+        throw invalidParams('decision must be confirm or decline')
+      }
+      return {
+        sessionId: sessionId(o),
+        entryId: string(o, 'entryId', ID_CHARS),
+        decision: o.decision,
+      }
+    },
+    'market.undoExtensionChange': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
+    },
     'settings.undoChange': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
@@ -3662,6 +3696,71 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
     },
+    'agentInbox.list': (params) => {
+      const o = params === undefined || params === null ? {} : fields(params)
+      const result: HostParams<'agentInbox.list'> = {}
+      if (o.status !== undefined) {
+        if (o.status !== 'open' && o.status !== 'done' && o.status !== 'all') {
+          throw invalidParams('status must be open, done, or all')
+        }
+        result.status = o.status
+      }
+      if (o.limit !== undefined) {
+        if (
+          typeof o.limit !== 'number' ||
+          !Number.isSafeInteger(o.limit) ||
+          o.limit < 1 ||
+          o.limit > AGENT_INBOX_LIMITS.maxListLimit
+        ) {
+          throw invalidParams(
+            `limit must be an integer between 1 and ${AGENT_INBOX_LIMITS.maxListLimit}`,
+          )
+        }
+        result.limit = o.limit
+      }
+      return result
+    },
+    'agentInbox.answer': (params) => {
+      const o = fields(params)
+      const id = string(o, 'id', AGENT_INBOX_LIMITS.maxIdChars)
+      const checked = validateAgentInboxAnswer(o.answer)
+      if (!checked.ok) throw invalidParams(checked.error)
+      const label = optionalString(o, 'label', AGENT_INBOX_LIMITS.maxLabelChars)
+      return {
+        id,
+        answer: checked.value,
+        ...(label !== undefined ? { label } : {}),
+      }
+    },
+    'agentInbox.markRead': (params) => {
+      const o = fields(params)
+      const id = string(o, 'id', AGENT_INBOX_LIMITS.maxIdChars)
+      const unread = optionalFlag(o, 'unread')
+      return unread === undefined ? { id } : { id, unread }
+    },
+    'agentInbox.markAllRead': (params) => {
+      fields(params ?? {})
+      return {}
+    },
+    'agentInbox.later': (params) => {
+      const o = fields(params)
+      const id = string(o, 'id', AGENT_INBOX_LIMITS.maxIdChars)
+      if (o.until !== undefined) {
+        if (typeof o.until !== 'number' || !Number.isFinite(o.until) || o.until <= 0) {
+          throw invalidParams('until must be a positive timestamp')
+        }
+        return { id, until: o.until }
+      }
+      return { id }
+    },
+    'agentInbox.reopen': (params) => {
+      const o = fields(params)
+      return { id: string(o, 'id', AGENT_INBOX_LIMITS.maxIdChars) }
+    },
+    'agentInbox.archive': (params) => {
+      const o = fields(params)
+      return { id: string(o, 'id', AGENT_INBOX_LIMITS.maxIdChars) }
+    },
     'market.answerPublish': (params) => {
       const o = fields(params)
       if (o.decision !== 'confirm' && o.decision !== 'later') {
@@ -3696,15 +3795,8 @@ export function createValidators(platform: Platform): Validators {
       const q = optionalString(o, 'q', MARKET_QUERY_MAX)?.trim()
       if (q !== undefined && /\p{Cc}/u.test(q)) throw invalidParams('q must be on one line')
       const kind = o.kind
-      if (
-        kind !== undefined &&
-        kind !== 'skill' &&
-        kind !== 'workflow' &&
-        kind !== 'plugin' &&
-        kind !== 'mcp-server' &&
-        kind !== 'agent-plugin'
-      ) {
-        throw invalidParams('kind must be skill, workflow, plugin, mcp-server or agent-plugin')
+      if (kind !== undefined && !isPublishableKind(kind)) {
+        throw invalidParams('kind must be skill, workflow, mcp-server, agent-plugin or theme')
       }
       const cursor = optionalString(o, 'cursor', 256)
       if (cursor !== undefined && !DIRECTORY_CURSOR.test(cursor)) {
@@ -4249,7 +4341,67 @@ export function createValidators(platform: Platform): Validators {
         if (result.since === undefined) throw invalidParams('epoch needs since')
         result.epoch = string(o, 'epoch', EPOCH_CHARS)
       }
+      const excludeArchived = optionalFlag(o, 'excludeArchived')
+      if (excludeArchived !== undefined) result.excludeArchived = excludeArchived
       return result
+    },
+    'sessions.listArchived': (params) => {
+      const o = params === undefined || params === null ? {} : fields(params)
+      const result: HostParams<'sessions.listArchived'> = {}
+      if (o.cursor !== undefined) {
+        const cursor = string(o, 'cursor', ID_CHARS + 32)
+        const sep = cursor.indexOf(':')
+        const tsPart = sep > 0 ? cursor.slice(0, sep) : ''
+        const idPart = sep > 0 ? cursor.slice(sep + 1) : ''
+        if (
+          sep <= 0 ||
+          !/^\d{1,16}$/.test(tsPart) ||
+          idPart.length === 0 ||
+          idPart.length > ID_CHARS ||
+          idPart.includes('\0')
+        ) {
+          throw invalidParams('cursor is invalid')
+        }
+        result.cursor = cursor
+      }
+      if (o.limit !== undefined) {
+        if (
+          typeof o.limit !== 'number' ||
+          !Number.isSafeInteger(o.limit) ||
+          o.limit < 1 ||
+          o.limit > MAX_ARCHIVED_LIST_LIMIT
+        ) {
+          throw invalidParams(`limit must be an integer between 1 and ${MAX_ARCHIVED_LIST_LIMIT}`)
+        }
+        result.limit = o.limit
+      }
+      if (o.projectPath !== undefined) {
+        result.projectPath =
+          o.projectPath === null ? null : absolutePath(o, 'projectPath', platform)
+      }
+      if (o.agentId !== undefined) {
+        result.agentId = agentId(o)
+      }
+      if (o.query !== undefined) {
+        if (typeof o.query !== 'string') throw invalidParams('query must be a string')
+        if (o.query.includes('\0')) throw invalidParams('query cannot contain NUL')
+        if (o.query.length > SEARCH_QUERY_CHARS) {
+          throw invalidParams(t('validate.tooLong', { key: 'query', max: SEARCH_QUERY_CHARS }))
+        }
+        if (o.query.length > 0) result.query = o.query
+      }
+      const includeDescendants = optionalFlag(o, 'includeDescendants')
+      if (includeDescendants !== undefined) result.includeDescendants = includeDescendants
+      return result
+    },
+    'sessions.archivedStats': none,
+    'sessions.summary': (params) => {
+      const o = fields(params)
+      const includeFamily = optionalFlag(o, 'includeFamily')
+      return {
+        sessionId: sessionId(o),
+        ...(includeFamily !== undefined ? { includeFamily } : {}),
+      }
     },
     'sessions.create': (params) => {
       const o = fields(params)
@@ -4488,8 +4640,12 @@ export function createValidators(platform: Platform): Validators {
       if (o.sessionIds.length > SHOWN_SESSIONS) {
         throw invalidParams(`sessionIds holds more than ${SHOWN_SESSIONS}`)
       }
+      if (o.focused !== undefined && typeof o.focused !== 'boolean') {
+        throw invalidParams('focused must be a boolean')
+      }
       return {
         sessionIds: o.sessionIds.map((value) => sessionId({ sessionId: value })),
+        ...(o.focused !== undefined ? { focused: o.focused } : {}),
       }
     },
     'sessions.prompt': (params) => {
@@ -4591,6 +4747,10 @@ export function createValidators(platform: Platform): Validators {
     'sessions.cancelContinue': session,
     'sessions.resumeInterrupted': session,
     'sessions.dismissInterrupted': session,
+    'sessions.dismissNotice': (params) => {
+      const o = fields(params)
+      return { sessionId: sessionId(o), entryId: string(o, 'entryId', ACP_ID_CHARS) }
+    },
     'sessions.rewind': (params) => {
       const o = fields(params)
       // An empty composer keeps nothing for Put back.
@@ -4930,7 +5090,15 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       const from = parseFromSession(o.from)
       if (!from?.bot) throw invalidParams('from must be a valid session origin naming its Bot')
-      return { sessionId: sessionId(o), text: string(o, 'text', PROMPT_BYTES), from }
+      if (o.now !== undefined && typeof o.now !== 'boolean') {
+        throw invalidParams('now must be a boolean')
+      }
+      return {
+        sessionId: sessionId(o),
+        text: string(o, 'text', PROMPT_BYTES),
+        from,
+        ...(o.now !== undefined ? { now: o.now } : {}),
+      }
     },
     'sessions.toolStop': (params) => {
       const o = fields(params)
@@ -5134,6 +5302,13 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       return { sessionId: sessionId(o), title: o.title === null ? null : string(o, 'title', 200) }
     },
+    'sessions.setBotWorkVisibility': (params) => {
+      const o = fields(params)
+      if (!isBotWorkVisibility(o.visibility)) {
+        throw invalidParams('visibility must be bot_private or project')
+      }
+      return { sessionId: sessionId(o), visibility: o.visibility }
+    },
     'sessions.regenerateTitle': (params) => {
       const o = fields(params)
       const language = optionalLanguageTag(o)
@@ -5198,6 +5373,27 @@ export function createValidators(platform: Platform): Validators {
       const o = fields(params)
       const subSessions = optionalFlag(o, 'subSessions')
       return { sessionId: sessionId(o), ...(subSessions === undefined ? {} : { subSessions }) }
+    },
+    'sessions.archiveCompletedSubsessions': (params) => {
+      const o = fields(params)
+      const includeFailed = optionalFlag(o, 'includeFailed')
+      let excludeIds: string[] | undefined
+      if (o.excludeIds !== undefined) {
+        if (!Array.isArray(o.excludeIds) || o.excludeIds.length > 50) {
+          throw invalidParams('excludeIds must be an array of at most 50 session ids')
+        }
+        excludeIds = o.excludeIds.map((item) => {
+          if (typeof item !== 'string' || item.trim() === '' || item.length > 200) {
+            throw invalidParams('excludeIds entries must be non-empty session ids')
+          }
+          return item.trim()
+        })
+      }
+      return {
+        sessionId: sessionId(o),
+        ...(includeFailed === undefined ? {} : { includeFailed }),
+        ...(excludeIds === undefined ? {} : { excludeIds }),
+      }
     },
     'sessions.unarchive': session,
     'sessions.detach': session,
@@ -5868,6 +6064,7 @@ export function createValidators(platform: Platform): Validators {
       }
       return { kind }
     },
+    'plugins.templates': none,
     'commands.list': none,
     'roles.list': none,
     'workflows.list': none,
@@ -7059,6 +7256,19 @@ export function createValidators(platform: Platform): Validators {
       }
     },
     'sessions.allowProjectConfig': (params) => ({ sessionId: sessionId(fields(params)) }),
+    'sessions.trustGeminiFolder': (params) => {
+      const o = fields(params)
+      const id = sessionId(o)
+      if (o.optionId === undefined && o.value === undefined) return { sessionId: id }
+      const value = o.value
+      if (typeof value !== 'boolean' && typeof value !== 'string') {
+        throw invalidParams('value must be a string or a boolean')
+      }
+      if (typeof value === 'string' && (value.length === 0 || value.length > TEXT_CHARS)) {
+        throw invalidParams(`value must be 1 to ${TEXT_CHARS} characters`)
+      }
+      return { sessionId: id, optionId: string(o, 'optionId', ID_CHARS), value }
+    },
     'projectConfig.consents': none,
     'projectConfig.allow': (params) => ({
       folder: absolutePath(fields(params), 'folder', platform),
@@ -7376,6 +7586,40 @@ export function createValidators(platform: Platform): Validators {
     ...nodeRuntimeValidators,
     ...moveValidators(platform),
     ...sessionMcpValidators,
+    'computer.remoteCall': (params) => {
+      const o = fields(params)
+      const tool = o.tool
+      if (typeof tool !== 'string' || !isComputerToolName(tool)) {
+        throw invalidParams('tool must be a computer_* tool name')
+      }
+      const rawCaller = fields(o.caller)
+      const caller: RemoteComputerCaller = {
+        sourceHostName: string(rawCaller, 'sourceHostName', 200),
+        sourceSessionId: string(rawCaller, 'sourceSessionId', ID_CHARS),
+        agentId: optionalString(rawCaller, 'agentId', 120) ?? '',
+        agentName: string(rawCaller, 'agentName', 200),
+        sessionTitle: optionalString(rawCaller, 'sessionTitle', 300) ?? '',
+      }
+      const rawInput = o.input
+      if (typeof rawInput !== 'object' || rawInput === null || Array.isArray(rawInput)) {
+        throw invalidParams('input must be an object')
+      }
+      return { caller, tool, input: rawInput as Record<string, unknown> }
+    },
+    'computer.remoteControl': (params) => {
+      const o = fields(params)
+      const sourceSessionId = string(o, 'sourceSessionId', ID_CHARS)
+      const action = o.action
+      if (
+        action !== 'take-over' &&
+        action !== 'hand-back' &&
+        action !== 'stop' &&
+        action !== 'release'
+      ) {
+        throw invalidParams('action must be "take-over", "hand-back", "stop", or "release"')
+      }
+      return { sourceSessionId, action: action as RemoteComputerControlAction }
+    },
     'fileAccess.decline': (params) => {
       const o = fields(params)
       return { sessionId: sessionId(o), entryId: string(o, 'entryId', ID_CHARS) }
@@ -7454,6 +7698,7 @@ export function createValidators(platform: Platform): Validators {
       providerId: validateProviderId(fields(params).providerId),
     }),
     'providers.applyModelSync': validateProviderSyncApply,
+    'providers.refreshModels': validateProviderRefreshModels,
     'providers.discover': validateProvidersDiscover,
     'providers.import': validateAgentProviderImport,
     'agentProviders.listAll': none,
@@ -7462,6 +7707,7 @@ export function createValidators(platform: Platform): Validators {
     'agentProviders.updateBinding': validateAgentProviderUpdateBinding,
     'agentProviders.disconnect': validateAgentProviderDisconnect,
     'agentProviders.setDefault': validateAgentProviderSetDefault,
+    'agentProviders.setOfficialDisabled': validateAgentProviderSetOfficialDisabled,
     'agentProviders.discover': validateAgentProviderAgentParam,
     'agentProviders.import': validateAgentProviderImport,
     'protocolBridge.ensure': none,

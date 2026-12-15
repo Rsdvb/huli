@@ -14,7 +14,12 @@ import {
   type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { nextModelPickerFillState, type ModelPickerFillState } from "@shared/model-picker-fill";
 import { useComposerMenuOpen } from "@renderer/lib/composer-menu-state";
+import { useProtectedContainer } from "@renderer/components/ui/protected-surface-context";
+import { useHostModalLayerId } from "@renderer/components/ui/top-layer-context";
+import { activateTopLayer, deactivateTopLayer, nextTopLayerId } from "@renderer/lib/top-layer";
+import { activeElementInRoot, eventOriginTarget, eventTargetsContainer } from "../../lib/affect-popover";
 
 /*
  * Model Picker (clean style) – the model menu of an AI chat, in a single self-contained file.
@@ -56,6 +61,10 @@ export type PickerModel = {
   caption?: string;
   /** Kettu: the name its row shows; the trigger and the row's tooltip keep `name` */
   short?: string;
+  /** Kettu: subtle secondary badge after the model name, e.g. "Current" for an unpinned active row */
+  tag?: string;
+  /** Kettu: render a hairline separator above this row */
+  separated?: boolean;
 };
 
 // Kettu: an agent's own levels, such as max, so any id
@@ -186,6 +195,8 @@ export type ModelPickerProps = {
   effortUnavailableHint?: string;
   /** Kettu: your own effort control in place of the levels */
   effortSlot?: ReactNode;
+  /** Kettu: ambient floor effect behind the card, such as effort depth glow */
+  ambientEffect?: ReactNode;
   /** Kettu: the agent's switches in place of Extended thinking and Web search */
   toggles?: PickerToggle[];
   onToggle?: (id: string, on: boolean) => void;
@@ -435,7 +446,7 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
       role="option"
       aria-selected={selected}
       aria-disabled={m.disabled || undefined}
-      aria-label={`${m.name}${m.description ? `, ${m.description}` : ""}${rated ? `. ${labels.speed} ${clamp(m.speed ?? 0)}/5, ${labels.quality} ${clamp(m.quality ?? 0)}/5, ${labels.cost} ${clamp(m.cost ?? 0)}/5` : ""}`}
+      aria-label={`${m.name}${m.tag ? `, ${m.tag}` : ""}${m.description ? `, ${m.description}` : ""}${rated ? `. ${labels.speed} ${clamp(m.speed ?? 0)}/5, ${labels.quality} ${clamp(m.quality ?? 0)}/5, ${labels.cost} ${clamp(m.cost ?? 0)}/5` : ""}`}
       className="ui-mdpc__option"
       data-opt-index={i}
       data-disabled={m.disabled ? "true" : undefined}
@@ -455,6 +466,7 @@ const Option = memo(function Option({ model: m, index: i, optionId, selected, ac
           <span className="ui-mdpc__title-name" dir="auto" title={m.name}>
             {m.short ?? m.name}
           </span>
+          {m.tag && <span className="ui-mdpc__tag">{m.tag}</span>}
           {selected && <CheckIcon />}
         </span>
         {m.description && (
@@ -656,6 +668,7 @@ export function ModelPicker({
   effortUnavailable,
   effortUnavailableHint,
   effortSlot,
+  ambientEffect,
   toggles,
   onToggle,
   selects,
@@ -727,10 +740,10 @@ export function ModelPicker({
   const modelIds = models.map((m) => m.id).join("\n");
   const moreIds = more.map((m) => m.id).join("\n");
   const fillSig = `${openGen}:${cardKey ?? ""}:${fillList ? 1 : 0}:${busy ? 1 : 0}:${cardBody ? 1 : 0}:${modelIds}:${moreIds}`;
-  const [fillState, setFillState] = useState<{ sig: string; count: number; done: boolean }>({
+  const [fillState, setFillState] = useState<ModelPickerFillState>({
     sig: "",
     count: 0,
-    done: false,
+    phase: "done",
   });
   const promoted =
     fillList && isOpen && !busy && !cardBody && fillState.sig === fillSig
@@ -761,8 +774,10 @@ export function ModelPicker({
 
   /* ---------- Opening and closing ---------- */
 
+  const wasOpen = useRef(isOpen);
   const setOpen = (next: boolean, focus?: "list" | "trigger") => {
     if (next !== isOpen) {
+      wasOpen.current = next;
       if (next) {
         setOpenGen((g) => g + 1);
         setActive(startIndex);
@@ -781,7 +796,6 @@ export function ModelPicker({
     if (focus === "trigger") triggerRef.current?.focus({ preventScroll: true });
   };
   // The parent may open the menu itself – start on the chosen row
-  const wasOpen = useRef(isOpen);
   useEffect(() => {
     if (isOpen && !wasOpen.current) {
       setOpenGen((g) => g + 1);
@@ -824,6 +838,17 @@ export function ModelPicker({
 
   // Near the edge of the screen the menu slides in just enough to stay whole
   const popRef = useRef<HTMLDivElement>(null);
+  const protectedContainer = useProtectedContainer();
+  const ownerModalId = useHostModalLayerId();
+  const useTopLayer = protectedContainer === null;
+  const [layerId] = useState(() => nextTopLayerId("model-picker"));
+  const topLayerActiveRef = useRef(false);
+  const [anchorPos, setAnchorPos] = useState<{
+    top: string;
+    bottom: string;
+    left: string;
+    right: string;
+  } | null>(null);
   const openMinHeightRef = useRef(0);
   const baselineHeightRef = useRef(0);
   const [shift, setShift] = useState(0);
@@ -845,7 +870,39 @@ export function ModelPicker({
   }, [glowId]);
   const [flySide, setFlySide] = useState<"right" | "left">("right");
 
+  // Kettu: promote into the controlled host Top Layer while open (and through its close
+  // transition) so the menu cleanly covers inline protected approval cards with zero idle exposure.
+  useLayoutEffect(() => {
+    const pop = popRef.current;
+    if (!useTopLayer || !pop) return;
+    if (isOpen) {
+      topLayerActiveRef.current = true;
+      activateTopLayer({ id: layerId, element: pop, tier: "popover", ownerId: ownerModalId });
+      return;
+    }
+    if (!topLayerActiveRef.current) return;
+    const timer = window.setTimeout(
+      () => {
+        topLayerActiveRef.current = false;
+        deactivateTopLayer(layerId);
+        setAnchorPos(null);
+      },
+      reduced() ? 0 : 240,
+    );
+    return () => window.clearTimeout(timer);
+  }, [useTopLayer, isOpen, layerId, ownerModalId]);
+  useEffect(
+    () => () => {
+      if (topLayerActiveRef.current) {
+        topLayerActiveRef.current = false;
+        deactivateTopLayer(layerId);
+      }
+    },
+    [layerId],
+  );
+
   // Kettu: grow-only popover height while open + fill-the-list-first promotion from More models
+  const hasRail = Boolean(rail);
   useLayoutEffect(() => {
     const pop = popRef.current;
     if (!isOpen) {
@@ -859,50 +916,47 @@ export function ModelPicker({
     const cardOverflow = card ? card.scrollHeight > card.clientHeight + 1 : false;
 
     if (!fillList || busy || cardBody || more.length === 0) {
-      if (rail) {
+      if (hasRail) {
         const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
         openMinHeightRef.current = nextMin;
         pop.style.minHeight = `${nextMin}px`;
       }
       return;
     }
-
-    if (fillState.sig === fillSig && fillState.done) {
-      if (rail) {
-        const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
-        openMinHeightRef.current = nextMin;
-        pop.style.minHeight = `${nextMin}px`;
-      }
-      return;
-    }
-
-    const spare = () =>
-      (springRef.current?.offsetHeight ?? 0) +
-      (remainingMore.length === 1 ? (moreRef.current?.offsetHeight ?? 0) : 0);
 
     if (fillState.sig !== fillSig) {
       const base = Math.max(openMinHeightRef.current, pop.offsetHeight);
-      if (rail) {
+      if (hasRail) {
         openMinHeightRef.current = base;
         pop.style.minHeight = `${base}px`;
       }
       baselineHeightRef.current = pop.offsetHeight;
-      if (!cardOverflow && remainingMore.length > 0 && spare() >= 24) {
-        setFillState({ sig: fillSig, count: 1, done: false });
-      } else {
-        setFillState({ sig: fillSig, count: 0, done: true });
-      }
-      return;
     }
 
-    if (pop.offsetHeight > baselineHeightRef.current || cardOverflow) {
-      setFillState({ sig: fillSig, count: Math.max(0, promoted - 1), done: true });
-    } else if (remainingMore.length > 0 && spare() >= 24) {
-      setFillState({ sig: fillSig, count: promoted + 1, done: false });
-    } else {
-      setFillState({ sig: fillSig, count: promoted, done: true });
+    const spareHeight =
+      (springRef.current?.offsetHeight ?? 0) +
+      (remainingMore.length === 1 ? (moreRef.current?.offsetHeight ?? 0) : 0);
+
+    const next = nextModelPickerFillState({
+      state: fillState,
+      sig: fillSig,
+      promoted,
+      remainingMoreCount: remainingMore.length,
+      spareHeight,
+      popHeight: pop.offsetHeight,
+      baselineHeight: baselineHeightRef.current,
+      cardOverflow,
+    });
+    if (next) {
+      setFillState(next);
+      return;
     }
-  }, [isOpen, rail, fillList, busy, cardBody, more.length, fillSig, promoted, remainingMore.length, fillState.sig, fillState.done]);
+    if (hasRail) {
+      const nextMin = Math.max(openMinHeightRef.current, pop.offsetHeight);
+      openMinHeightRef.current = nextMin;
+      pop.style.minHeight = `${nextMin}px`;
+    }
+  }, [isOpen, hasRail, fillList, busy, cardBody, more.length, fillSig, promoted, remainingMore.length, fillState.sig, fillState.phase]);
 
   useLayoutEffect(() => {
     if (!isOpen) return;
@@ -942,11 +996,39 @@ export function ModelPicker({
       setShift(next);
       // The More models card (260px) goes right of the menu when it fits, else left; its row's chevron points there
       setFlySide(flySideFor(left + next, left + next + width, start, end, 260));
+      if (useTopLayer) {
+        const vw = document.documentElement.clientWidth || window.innerWidth;
+        const vh = document.documentElement.clientHeight || window.innerHeight;
+        const nextPos = {
+          top: placed === "bottom" ? `${trigger.bottom + 6}px` : "auto",
+          bottom: placed === "top" ? `${vh - trigger.top + 6}px` : "auto",
+          left: align === "start" ? `${trigger.left}px` : "auto",
+          right: align === "end" ? `${vw - trigger.right}px` : "auto",
+        };
+        setAnchorPos((prev) =>
+          prev &&
+          prev.top === nextPos.top &&
+          prev.bottom === nextPos.bottom &&
+          prev.left === nextPos.left &&
+          prev.right === nextPos.right
+            ? prev
+            : nextPos,
+        );
+      }
+    };
+    const onScroll = (event: Event) => {
+      const target = event.target;
+      if (target instanceof Node && popRef.current?.contains(target)) return;
+      measure();
     };
     measure();
     window.addEventListener("resize", measure);
-    return () => window.removeEventListener("resize", measure);
-  }, [isOpen, align, side, levelIds, cardKey, busy, cardBody, modelIds, promoted]);
+    if (useTopLayer) window.addEventListener("scroll", onScroll, true);
+    return () => {
+      window.removeEventListener("resize", measure);
+      if (useTopLayer) window.removeEventListener("scroll", onScroll, true);
+    };
+  }, [isOpen, useTopLayer, align, side, levelIds, cardKey, busy, cardBody, modelIds, promoted]);
 
   // Kettu: glide the trigger to its new width when a pick changes what it shows
   const lastTriggerWidthRef = useRef(0);
@@ -1064,13 +1146,15 @@ export function ModelPicker({
   useEffect(() => {
     if (!isOpen) return;
     const down = (e: globalThis.PointerEvent) => {
-      if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+      const origin = eventOriginTarget(e);
+      if (origin instanceof Element && origin.closest("[data-kettu-keep-picker-open]")) return;
+      if (!eventTargetsContainer(e, rootRef.current)) setOpen(false);
     };
     document.addEventListener("pointerdown", down);
     return () => document.removeEventListener("pointerdown", down);
   }); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const focusInside = () => rootRef.current?.contains(document.activeElement) ?? false;
+  const focusInside = () => rootRef.current?.contains(activeElementInRoot(rootRef.current)) ?? false;
 
   /* ---------- Changing things ---------- */
 
@@ -1116,7 +1200,7 @@ export function ModelPicker({
   const closeFlySoon = () => {
     window.clearTimeout(flyTimer.current);
     flyTimer.current = window.setTimeout(() => {
-      if (!flyRef.current?.contains(document.activeElement)) closeFly();
+      if (!flyRef.current?.contains(activeElementInRoot(flyRef.current))) closeFly();
     }, 220);
   };
   useEffect(() => () => window.clearTimeout(flyTimer.current), []);
@@ -1497,12 +1581,18 @@ export function ModelPicker({
       <div
         id={`${uid}-menu`}
         ref={popRef}
+        popover={useTopLayer ? "manual" : undefined}
+        data-kettu-top-layer={useTopLayer ? "popover" : undefined}
         className="ui-mdpc__pop"
         data-overlay-layer={isOpen ? "" : undefined}
         data-tight={room ? "" : undefined}
         style={
-          shift || lift || room
-            ? ({ ...(shift || lift ? { translate: `${shift}px ${lift}px` } : {}), ...(room ? { "--ui-mdpc-room": `${room}px` } : {}) } as CSSProperties)
+          (useTopLayer && anchorPos) || shift || lift || room
+            ? ({
+                ...(useTopLayer && anchorPos ? anchorPos : {}),
+                ...(shift || lift ? { translate: `${shift}px ${lift}px` } : {}),
+                ...(room ? { "--ui-mdpc-room": `${room}px` } : {}),
+              } as CSSProperties)
             : undefined
         }
         role="dialog"
@@ -1511,6 +1601,11 @@ export function ModelPicker({
         data-rail={rail ? "" : undefined}
       >
         {rail}
+        {ambientEffect && (
+          <div className="ui-mdpc__glow ui-mdpc__glow--ambient" aria-hidden="true">
+            {ambientEffect}
+          </div>
+        )}
         {glow && (
           <div className="ui-mdpc__glow" data-leaving={glow.leaving ? "" : undefined} aria-hidden="true">
             {toggles?.find((t) => t.id === glow.id)?.effect}
@@ -1575,18 +1670,20 @@ export function ModelPicker({
               >
                 <span ref={listFillRef} className="ui-mdpc__fill" aria-hidden="true" />
                 {visibleModels.map((m, i) => (
-                  <Option
-                    key={m.id}
-                    model={m}
-                    index={i}
-                    optionId={`${uid}-opt-${i}`}
-                    selected={i === chosenIndex}
-                    active={i === active}
-                    lit={m.id === lit?.id}
-                    labels={labels}
-                    onPoint={onPoint}
-                    onPick={onPick}
-                  />
+                  <Fragment key={m.id}>
+                    {m.separated && i > 0 && <div className="ui-mdpc__sep" aria-hidden="true" />}
+                    <Option
+                      model={m}
+                      index={i}
+                      optionId={`${uid}-opt-${i}`}
+                      selected={i === chosenIndex}
+                      active={i === active}
+                      lit={m.id === lit?.id}
+                      labels={labels}
+                      onPoint={onPoint}
+                      onPick={onPick}
+                    />
+                  </Fragment>
                 ))}
               </div>
               {!busy && listFooter}
@@ -1618,14 +1715,17 @@ export function ModelPicker({
               )}
               {rail && <div ref={springRef} className="ui-mdpc__spring" aria-hidden="true" />}
 
-              {toggles || selects ? (
+              {toggles || selects || effortSlot || efforts || effortUnavailable ? (
                 hasCustomSettings ? (
                   // Kettu: the agent's effort, segmented settings and switches in the same rows, and actions after them
                   <div className="ui-mdpc__settings">
                     {effortSlot ? (
                       <div
                         className="ui-mdpc__effort-slot"
-                        onPointerEnter={(e) => e.pointerType === "mouse" && setHint("effort")}
+                        onPointerEnter={(e) =>
+                          e.pointerType === "mouse" &&
+                          setHint(effortUnavailable && !ownEffort ? "effortUnavailable" : "effort")
+                        }
                         onPointerLeave={() => setHint(null)}
                       >
                         {effortSlot}
@@ -1990,6 +2090,8 @@ const css = /* css */ `
 .ui-mdpc[data-side="top"] .ui-mdpc__pop { top: auto; bottom: calc(100% + 6px); transform-origin: bottom left; transform: translateY(4px) scale(0.96); }
 .ui-mdpc[data-side="top"][data-align="end"] .ui-mdpc__pop { transform-origin: bottom right; }
 .ui-mdpc[data-open] .ui-mdpc__pop { opacity: 1; visibility: visible; transform: none; transition: opacity 200ms ease, transform 320ms var(--ui-mdpc-ease), visibility 0s; }
+:where(.ui-mdpc__pop[popover]) { inset: auto; margin: 0; padding: 0; border: 0; overflow: visible; color: inherit; max-width: none; }
+.ui-mdpc__pop[popover]:popover-open { position: fixed; }
 
 .ui-mdpc__card { padding: 4px; }
 .ui-mdpc__head { display: flex; align-items: center; justify-content: space-between; gap: 12px; height: 28px; padding: 4px 8px 0; font-size: 10px; font-weight: 500; line-height: 16px; letter-spacing: 0.5px; text-transform: uppercase; color: var(--ui-mdpc-muted); }
@@ -2126,6 +2228,9 @@ const css = /* css */ `
 .ui-mdpc__option, .ui-mdpc__fly-row { position: relative; z-index: 1; }
 .ui-mdpc__list[data-pointing] .ui-mdpc__option[data-active],
 .ui-mdpc__fly-list[data-pointing] .ui-mdpc__fly-row[data-active] { background: transparent; }
+/* Subtle inline tag and hairline separator for a temporary unpinned active row */
+.ui-mdpc__tag { flex: none; height: 16px; padding: 0 5px; border-radius: calc(var(--aui-radius-sm, 5px) - 1px); font-size: 10.5px; line-height: 16px; font-weight: 500; color: var(--ui-mdpc-muted); box-shadow: inset 0 0 0 0.5px var(--ui-mdpc-line-strong); white-space: nowrap; }
+.ui-mdpc__sep { height: 0; margin: 4px 8px; border-top: 0.5px solid var(--ui-mdpc-line); }
 /* Side-by-side switches when an agent has two or more toggles */
 .ui-mdpc__toggle-row { display: grid; grid-template-columns: 1fr 1fr; gap: 4px; }
 .ui-mdpc__toggle-row .ui-mdpc__toggle { min-width: 0; gap: 8px; }

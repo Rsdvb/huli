@@ -1,5 +1,4 @@
 import {
-  Fragment,
   memo,
   startTransition,
   useCallback,
@@ -23,16 +22,16 @@ import {
   useMessageScrollerScrollable,
   MessageScrollerViewport,
 } from '@renderer/components/ui/message-scroller'
+import { ThemeRegionBackground } from '@renderer/components/theme-region-background'
 import { Button } from '@renderer/components/ui/button'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { BotLastSyncLine } from '@renderer/features/bots/bot-last-sync-line'
 import { GroupChatIntro } from '@renderer/features/bots/group-chat-intro'
-import { findSwarmReceiptAnchor } from '@renderer/features/swarm/swarm-model'
-import { SwarmReceiptCard } from '@renderer/features/swarm/swarm-receipt-card'
+import { SwarmThreadApprovals } from '@renderer/features/swarm/swarm-thread-approval'
 import { cn } from '@renderer/lib/utils'
 import { DEFAULT_SETTINGS } from '@shared/settings'
+import { useFindStore } from '@renderer/stores/find'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
-import { useSessionsStore } from '@renderer/stores/sessions'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { loadOlder, loadThrough, useThreadsStore } from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
@@ -216,6 +215,7 @@ interface ThreadItemProps {
   isLatestRun: boolean
   /** Huli: opens a turn whose steps the 简洁视图 hides. */
   openTurn: (turn: string) => void
+  isReturnTarget: boolean
 }
 
 function sameThreadItem(a: ThreadItemProps, b: ThreadItemProps): boolean {
@@ -231,6 +231,7 @@ function sameThreadItem(a: ThreadItemProps, b: ThreadItemProps): boolean {
     a.isTail === b.isTail &&
     a.isLatestRun === b.isLatestRun &&
     a.openTurn === b.openTurn &&
+    a.isReturnTarget === b.isReturnTarget &&
     sameItem(a.item, b.item)
   )
 }
@@ -248,6 +249,7 @@ const ThreadItem = memo(function ThreadItem({
   isTail,
   isLatestRun,
   openTurn,
+  isReturnTarget,
 }: ThreadItemProps) {
   if (gapPlaceholder) {
     return (
@@ -271,6 +273,7 @@ const ThreadItem = memo(function ThreadItem({
     <MessageScrollerItem
       messageId={item.key}
       data-reply-key={replyKey ?? undefined}
+      data-return-item={isReturnTarget ? '' : undefined}
       style={estimateStyleFor(estimate)}
       className={cn(
         // content-visibility's paint containment clips at the item's edge, but fold
@@ -875,6 +878,7 @@ export const Thread = memo(function Thread({
   const content = useRef<HTMLDivElement | null>(null)
   const selected = useSelectedText(viewport)
   useSidewaysWheel(viewport)
+  const findActive = useFindStore((s) => Boolean(s.shown[sessionId]))
   // 仅订阅分屏总数（标量），分屏拖拽或焦点切换不会触发重渲染；多屏时自动收紧离屏挂载阈值。
   const paneCount = useViewStore((s) => allPanes(s.layout).length)
   const windowConfig = windowConfigForPanes(paneCount, isWebClient())
@@ -1246,16 +1250,6 @@ export const Thread = memo(function Thread({
 
   // Read, not watched: an estimate matters only until its item first lays out.
   const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
-  const swarmSnapshot = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.swarm ?? null)
-  const isSubagent = useSessionsStore((s) => s.byId[sessionId]?.origin === 'subagent')
-  const showSwarmReceipt = !isSubagent && swarmSnapshot !== null
-  const swarmReceiptItemIndex = useMemo(() => {
-    if (!showSwarmReceipt || !byId) return -1
-    const anchorEntryId = findSwarmReceiptAnchor(order, byId)
-    if (!anchorEntryId) return -1
-    return findItemForEntry(items, anchorEntryId)
-  }, [showSwarmReceipt, byId, order, items])
-  const swarmReceiptInline = showSwarmReceipt && swarmReceiptItemIndex >= shownFrom
   const renderedCount = items.length - shownFrom
   const canVirtualize = windowState !== null && renderedCount > windowConfig.windowThreshold
   const tailCutoff = items.length - windowConfig.pinTail
@@ -1279,7 +1273,11 @@ export const Thread = memo(function Thread({
         content={content}
         jumps={jumps}
       />
-      <MessageScroller className="ks-thread min-h-0 flex-1 scroll-fade-y-overlay">
+      <MessageScroller
+        data-kettu-region="thread"
+        className="ks-thread min-h-0 flex-1 scroll-fade-y-overlay"
+      >
+        <ThemeRegionBackground region="thread" />
         <MessageScrollerViewport
           ref={viewport}
           onScroll={onViewportScroll}
@@ -1298,6 +1296,7 @@ export const Thread = memo(function Thread({
           <div className="ks-thread__slot min-h-full w-full">
             <MessageScrollerContent
               ref={content}
+              data-find-active={findActive ? '' : undefined}
               className="ks-thread__column relative mx-auto w-full gap-0 px-8 pt-8 pb-14"
               onPointerOver={onContentPointerOver}
               onPointerLeave={onContentPointerLeave}
@@ -1322,35 +1321,27 @@ export const Thread = memo(function Thread({
                 const isTail =
                   index === items.length - 1 || (statusLast && index === items.length - 2)
                 const isLatestRun = statusLast && index === items.length - 2
+                const isReturnTarget = returnTo !== null && returnAt === index
                 return (
-                  <Fragment key={item.key}>
-                    <ThreadItem
-                      item={item}
-                      sessionId={sessionId}
-                      projectPath={projectPath}
-                      agentName={agentName}
-                      spacingClass={spacingClass}
-                      replyKey={replies[index] ?? null}
-                      estimate={estimate}
-                      gapPlaceholder={gapPlaceholder}
-                      virtualizedHeight={virtualizedHeight}
-                      isTail={isTail}
-                      isLatestRun={isLatestRun}
-                      openTurn={openTurn}
-                    />
-                    {swarmReceiptInline && index === swarmReceiptItemIndex && swarmSnapshot && (
-                      <div className="pt-3.5">
-                        <SwarmReceiptCard sessionId={sessionId} snapshot={swarmSnapshot} />
-                      </div>
-                    )}
-                  </Fragment>
+                  <ThreadItem
+                    key={item.key}
+                    item={item}
+                    sessionId={sessionId}
+                    projectPath={projectPath}
+                    agentName={agentName}
+                    spacingClass={spacingClass}
+                    replyKey={replies[index] ?? null}
+                    estimate={estimate}
+                    gapPlaceholder={gapPlaceholder}
+                    virtualizedHeight={virtualizedHeight}
+                    isTail={isTail}
+                    isLatestRun={isLatestRun}
+                    isReturnTarget={isReturnTarget}
+                    openTurn={openTurn}
+                  />
                 )
               })}
-              {showSwarmReceipt && !swarmReceiptInline && swarmSnapshot && (
-                <div className="pt-3.5">
-                  <SwarmReceiptCard sessionId={sessionId} snapshot={swarmSnapshot} />
-                </div>
-              )}
+              <SwarmThreadApprovals sessionId={sessionId} />
               <LimitReachedNotice sessionId={sessionId} agentName={agentName} locked={locked} />
               <BotLastSyncLine sessionId={sessionId} />
               <ReplyMarks

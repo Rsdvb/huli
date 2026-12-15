@@ -11,6 +11,7 @@ import { tmpdir } from 'node:os'
 import path from 'node:path'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  agentProvidersFile,
   agentsFile,
   agentUpdatesFile,
   corruptName,
@@ -1134,6 +1135,31 @@ describe('the host files', () => {
       { acpSessionId: 'acp-1', memory: null, botContext: null, systemPromptAppend: 123 },
     ]) {
       expect(parseSessionsFile({ sessions: [{ ...session, promptPrefixSnapshot: bad }] })).toEqual({
+        version: 1,
+        sessions: [session],
+      })
+    }
+  })
+
+  it('keeps valid externalized prompt prefix refs and drops malformed values', () => {
+    const ref = { acpSessionId: 'acp-1', hash: 'a'.repeat(64) }
+    expect(parseSessionsFile({ sessions: [{ ...session, promptPrefixRef: ref }] })).toEqual({
+      version: 1,
+      sessions: [{ ...session, promptPrefixRef: ref }],
+    })
+
+    for (const bad of [
+      null,
+      'invalid',
+      { acpSessionId: '', hash: 'a'.repeat(64) },
+      { acpSessionId: 'acp-1', hash: '' },
+      { acpSessionId: 'acp-1', hash: 'a'.repeat(63) },
+      { acpSessionId: 'acp-1', hash: 'a'.repeat(65) },
+      { acpSessionId: 'acp-1', hash: 'A'.repeat(64) },
+      { acpSessionId: 'acp-1', hash: '../' + 'a'.repeat(61) },
+      { acpSessionId: 'acp-1', hash: 123 },
+    ]) {
+      expect(parseSessionsFile({ sessions: [{ ...session, promptPrefixRef: bad }] })).toEqual({
         version: 1,
         sessions: [session],
       })
@@ -2653,7 +2679,7 @@ describe('the host files', () => {
       version: 1,
       agents: { 'claude-code': { account: { ...account, tier: '5x' }, limits: [] } },
     })
-    // When a subscription sign-in ends is kept as a time, and dropped as anything else.
+    // Legacy signInEnds fields from older state files are dropped on read.
     const ends = Date.parse('2026-12-02T13:46:01.033Z')
     expect(
       parseAgentsFile({
@@ -2665,7 +2691,7 @@ describe('the host files', () => {
     ).toEqual({
       version: 1,
       agents: {
-        'claude-code': { account: { ...account, signInEnds: ends }, limits: [] },
+        'claude-code': { account, limits: [] },
         codex: { account, limits: [] },
       },
     })
@@ -3029,6 +3055,66 @@ describe('the host files', () => {
       await reloaded.flush()
       const raw = await projectsFile(dir, log).load()
       expect(raw.projects[0]?.worktree).toBeUndefined()
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('persists officialDisabled in agent-providers.json only when true and keeps older configs compatible', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'kettu-agent-providers-storage-'))
+    const log = () => {}
+    try {
+      const store = agentProvidersFile(dir, log)
+      store.save({
+        version: 1,
+        legacyMigrated: true,
+        agents: {
+          'claude-code': {
+            bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }],
+            defaultSelection: {
+              kind: 'provider',
+              providerId: 'deepseek',
+              model: 'deepseek-chat',
+            },
+            officialDisabled: true,
+          },
+          codex: {
+            bindings: [],
+            officialDisabled: false,
+          },
+        },
+      })
+      await store.flush()
+
+      const reloaded = await agentProvidersFile(dir, log).load()
+      expect(reloaded.agents['claude-code']).toEqual({
+        bindings: [{ providerId: 'deepseek', mainModel: 'deepseek-chat' }],
+        defaultSelection: {
+          kind: 'provider',
+          providerId: 'deepseek',
+          model: 'deepseek-chat',
+        },
+        officialDisabled: true,
+      })
+      expect(reloaded.agents.codex).toEqual({ bindings: [] })
+      expect('officialDisabled' in (reloaded.agents.codex ?? {})).toBe(false)
+
+      // Older files without officialDisabled parse cleanly without setting the field.
+      const legacyPath = path.join(dir, 'state', 'agent-providers.json')
+      await writeFile(
+        legacyPath,
+        JSON.stringify({
+          version: 1,
+          legacyMigrated: true,
+          agents: {
+            gemini: { bindings: [{ providerId: 'my-gemini' }] },
+          },
+        }),
+        'utf8',
+      )
+      const legacyLoaded = await agentProvidersFile(dir, log).load()
+      expect(legacyLoaded.agents.gemini).toEqual({ bindings: [{ providerId: 'my-gemini' }] })
+      expect(legacyLoaded.agents.gemini?.officialDisabled).toBeUndefined()
     } finally {
       await rm(dir, { recursive: true, force: true })
     }

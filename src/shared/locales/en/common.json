@@ -45,7 +45,9 @@
     "hostOffline": "The host is not connected. Try again once it is back.",
     "hostTimeout": "Kettu got no answer in time. Try again.",
     "terminalNotAllowed": "This computer does not allow devices to use its terminal.",
-    "windowRevoked": "This window lost access to Kettu and needs to reload.",
+    "windowRevoked": "This window lost access to Kettu and needs to reload. Background tasks are not affected.",
+    "windowRevokedTitle": "This window lost access to Kettu",
+    "windowRevokedHint": "Reload the window to reconnect. Background tasks are not affected.",
     "viewCrashedTitle": "This view ran into a problem",
     "viewCrashedBody": "Something went wrong while displaying this view. You can retry or switch to another item.",
     "reloadWindow": "Reload window",
@@ -147,6 +149,17 @@
     "collapseSection": "Collapse section",
     "popMove": "move",
     "popGo": "jump",
-    "closesOnPick": "closes on pick"
+    "closesOnPick": "closes on pick",
+    "resize": "Resize table of contents",
+    "resizeHint": "Drag to resize. Double-click to reset width."
+  },
+  "themeRecovery": {
+    "title": "Built-in theme active (Safe Mode).",
+    "flagMessage": "Kettu started with the built-in theme.",
+    "shortcutMessage": "Switched to the built-in theme via safe-mode shortcut.",
+    "crashMessage": "Switched back to the built-in theme after \"{{name}}\" crashed repeatedly.",
+    "hangMessage": "Switched back to the built-in theme after \"{{name}}\" stopped responding repeatedly.",
+    "keepBuiltin": "Keep built-in theme",
+    "restoreTheme": "Restore theme"
   }
 }

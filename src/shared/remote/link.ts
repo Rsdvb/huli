@@ -30,6 +30,18 @@ import {
 import type { LinkEnd, LinkEvent } from './link-log'
 import type { KeyPair } from './noise'
 import {
+  isP2pMessage,
+  P2P_DATA_FEATURE,
+  P2P_DATA_LABEL,
+  P2P_FEATURE,
+  P2pBackoff,
+  P2pPunchError,
+  parseP2p,
+  PeerOffer,
+  type P2pFailureReason,
+  type PeerSystem,
+} from './p2p'
+import {
   CompareTimer,
   PathTimes,
   PROBE_TIMEOUT_MS,
@@ -41,6 +53,7 @@ import { bytesOf, isBinary } from './places'
 import {
   BACKGROUND_PACE_MS,
   BACKGROUND_RESUME_MS,
+  DEVICE_LIST_WATCH_FEATURE,
   IMAGE_REFS_FEATURE,
   LEAN_THREADS_FEATURE,
   MIN_PROTOCOL_VERSION,
@@ -352,14 +365,16 @@ export function hello(
     client,
     ...(device ? { device } : {}),
     // The web client loads stored images by hash, expands digested tool calls on demand,
-    // applies incremental tool outputs, and renders structured diff hunks natively. Huli: so does
-    // the phone, which draws every digest of a lean page too.
+    // applies incremental tool outputs, renders structured diff hunks natively, and watches
+    // the device list only while a device list view is visible. Huli: so does the phone, which
+    // draws every digest of a lean page too.
     features: [
       IMAGE_REFS_FEATURE,
       TOOL_DIGESTS_FEATURE,
       LEAN_THREADS_FEATURE,
       TOOL_OUTPUT_APPEND_FEATURE,
       STRUCTURED_DIFF_FEATURE,
+      DEVICE_LIST_WATCH_FEATURE,
     ],
     ...(account ? { account } : {}),
   }
@@ -400,6 +415,10 @@ export interface HostLinkOptions {
   /** How long a connection lasts before the backoff starts over; STABLE_MS unless a test says. */
   stableMs?: number
   now?: () => number
+  /** WebRTC peer-to-peer backend for direct NAT traversal; null/absent disables P2P. */
+  peers?: PeerSystem | null
+  /** Reports anonymous aggregate P2P punch outcomes for the daily relay report. */
+  punched?: (opened: boolean, reason?: P2pFailureReason) => void
 }
 
 /** The host protocol over the channel, kept connected. */
@@ -438,6 +457,7 @@ export class HostLink {
   private readonly hostListeners = new Set<(event: unknown) => void>()
   private readonly terminalListeners = new Set<(event: unknown) => void>()
   private readonly deviceListeners = new Set<(event: unknown) => void>()
+  private readonly remoteDesktopListeners = new Set<(event: unknown) => void>()
   private readonly adminListeners = new Set<(event: HostAdminEvent) => void>()
   private readonly stateListeners = new Set<(state: LinkState) => void>()
   private readonly messageListeners = new Set<(message: Record<string, unknown>) => void>()
@@ -460,6 +480,12 @@ export class HostLink {
   private movingFrom: string | null = null
   /** Huli: tries that failed since the last welcome, for the connection log. */
   private failedTries = 0
+  /** Active outbound P2P offers keyed by attempt id. */
+  private readonly p2pOffers = new Map<string, PeerOffer>()
+  /** Reusable established RTCPeerConnection for single-PC dual-channel sharing. */
+  private activePeer: PeerOffer | null = null
+  /** Exponential backoff after failed P2P punches. */
+  private readonly p2pBackoff = new P2pBackoff()
 
   constructor(private readonly options: HostLinkOptions) {}
 
@@ -486,6 +512,109 @@ export class HostLink {
   /** The route carrying the active session, or null while disconnected. */
   get currentRoute(): LinkRoute | null {
     return this.session?.route ?? null
+  }
+
+  /** Features advertised in the host's latest welcome (empty while disconnected). */
+  get welcomeFeatures(): readonly string[] {
+    return this.session?.welcome.features ?? []
+  }
+
+  /** Credentials needed to open a companion `role: 'data'` channel to the same host. */
+  get dataCredentials(): {
+    hostKey: Uint8Array
+    key: KeyPair
+    hello: Hello
+  } {
+    return {
+      hostKey: this.options.hostKey,
+      key: this.options.key,
+      hello: { ...this.options.hello, role: 'data' },
+    }
+  }
+
+  /**
+   * Opens a WebRTC `kettu-data` DataChannel transport over this active Control Lane session.
+   * Reuses an already-open `RTCPeerConnection` when possible (single-PC dual-channel) and reports
+   * anonymous punch outcomes via `options.punched`.
+   */
+  async openP2pDataTransport(
+    signal?: AbortSignal,
+    options?: { bypassBackoff?: boolean },
+  ): Promise<Transport> {
+    const session = this.session
+    if (this.stopped || !session) {
+      throw new P2pPunchError('closed', 'Host session is offline')
+    }
+    const features = session.welcome.features
+    if (!features.includes(P2P_DATA_FEATURE) && !features.includes(P2P_FEATURE)) {
+      throw new P2pPunchError('unsupported', 'Host does not support WebRTC P2P')
+    }
+    const system = this.options.peers ?? null
+    if (!system) {
+      throw new P2pPunchError('unsupported', 'Browser WebRTC is unavailable')
+    }
+    if (signal?.aborted) throw aborted()
+
+    if (this.activePeer?.isReusable) {
+      try {
+        const transport = await this.activePeer.openChannel(P2P_DATA_LABEL)
+        if (signal?.aborted) {
+          transport.close()
+          throw aborted()
+        }
+        this.p2pBackoff.recordSuccess()
+        this.options.punched?.(true)
+        return transport
+      } catch {
+        this.activePeer = null
+      }
+    }
+
+    if (options?.bypassBackoff) {
+      this.p2pBackoff.reset()
+    } else if (!this.p2pBackoff.canAttempt()) {
+      const waitMs = this.p2pBackoff.retryAfterMs()
+      const err = new P2pPunchError('rate_limited', `P2P punch cooling down (${waitMs}ms)`)
+      throw Object.assign(err, { retryAfterMs: waitMs })
+    }
+
+    const offer = new PeerOffer({
+      system,
+      label: P2P_DATA_LABEL,
+      send: (message) => {
+        if (this.session === session) this.send({ ...message })
+      },
+    })
+    this.p2pOffers.set(offer.id, offer)
+    const onAbort = (): void => offer.close()
+    signal?.addEventListener('abort', onAbort, { once: true })
+
+    try {
+      const transport = await offer.opened
+      if (signal?.aborted) {
+        transport.close()
+        throw aborted()
+      }
+      this.activePeer = offer
+      this.p2pBackoff.recordSuccess()
+      this.options.punched?.(true)
+      return transport
+    } catch (error) {
+      if (signal?.aborted) throw aborted()
+      const reason: P2pFailureReason = error instanceof P2pPunchError ? error.reason : 'ice_failed'
+      this.p2pBackoff.recordFailure(reason)
+      this.options.punched?.(false, reason)
+      throw error instanceof P2pPunchError ? error : new P2pPunchError(reason)
+    } finally {
+      signal?.removeEventListener('abort', onAbort)
+      this.p2pOffers.delete(offer.id)
+    }
+  }
+
+  private closeP2pOffers(): void {
+    for (const offer of [...this.p2pOffers.values()]) offer.close()
+    this.p2pOffers.clear()
+    this.activePeer = null
   }
 
   /** Triggers an immediate route comparison (or reconnect try) after a relay preference change. */
@@ -515,6 +644,7 @@ export class HostLink {
    * pings the host, so a connection that went is noticed soon, and compares the routes again.
    */
   wake(): void {
+    this.p2pBackoff.reset()
     if (this.restartable()) return this.restart()
     if (this.stopped || this.connecting || this.taking) return
     const session = this.session
@@ -590,6 +720,7 @@ export class HostLink {
   stop(): void {
     this.stopped = true
     this.disposed = true
+    this.closeP2pOffers()
     if (this.timer) clearTimeout(this.timer)
     this.timer = null
     this.compares.stop()
@@ -672,6 +803,14 @@ export class HostLink {
     this.deviceListeners.add(listener)
     return () => {
       this.deviceListeners.delete(listener)
+    }
+  }
+
+  /** Remote desktop events pushed from the host, with frame bytes base64-encoded on JSON links. */
+  onRemoteDesktopEvent(listener: (event: unknown) => void): () => void {
+    this.remoteDesktopListeners.add(listener)
+    return () => {
+      this.remoteDesktopListeners.delete(listener)
     }
   }
 
@@ -1342,6 +1481,7 @@ export class HostLink {
    * never went wait for the next.
    */
   private lose(error: LinkError): void {
+    this.closeP2pOffers()
     this.acks.reset()
     for (const outgoing of [...this.outgoing]) {
       if (outgoing.id !== null) this.settle(outgoing).reject(error)
@@ -1496,6 +1636,11 @@ export class HostLink {
     }
     const message = value as Record<string, unknown>
     if (message.type !== 'closing' && resumable(session)) this.acks.counted()
+    if (isP2pMessage(message)) {
+      const signal = parseP2p(message)
+      if (signal) this.p2pOffers.get(signal.id)?.signal(signal)
+      return
+    }
     switch (message.type) {
       case 'response': {
         const outgoing = this.takeOutgoing(message.id)
@@ -1530,6 +1675,9 @@ export class HostLink {
         if (isHostAdminEvent(event)) return emit(this.adminListeners, event)
         if (event.type.startsWith('device.') || event.type.startsWith('devices.')) {
           return emit(this.deviceListeners, event)
+        }
+        if (event.type.startsWith('remoteDesktop.')) {
+          return emit(this.remoteDesktopListeners, event)
         }
         const terminal = event.type.startsWith('terminal.')
         return emit(terminal ? this.terminalListeners : this.hostListeners, event)

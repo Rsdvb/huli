@@ -20,7 +20,8 @@ import {
   MinusSignCircleIcon,
   SquareLock02Icon,
 } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import {
   describeFileAccessPath,
   FILE_ACCESS_POLL_MS,
@@ -32,6 +33,7 @@ import {
 import type { FileAccessEntry as FileAccessEntryModel, ThreadEntry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
 import { ApprovalCard } from '@renderer/components/affect/approval-card'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { BrandIcon } from '@renderer/components/brand'
 import { Spinner } from '@renderer/components/ui/spinner'
 import { errorMessage, host } from '@renderer/lib/host'
@@ -797,26 +799,30 @@ export const FileAccessEntry = memo(function FileAccessEntry({
       data-elsewhere={here ? undefined : ''}
       className={cn('min-w-0', animation)}
     >
-      <ApprovalCard
-        className={cn('ks-setup fa-card', isQuiet && 'fa-card--quiet')}
-        title={cardTitle(t, entry, agentName)}
-        icon={<Icon icon={FileLockedIcon} size={15} />}
-        badge={isQuiet ? undefined : <WaitingTag />}
-        approveLabel={approveLabel}
-        denyLabel={denyLabel}
-        allowAlways={false}
-        shortcuts
-        status="pending"
-        approveDisabled={!here || busy}
-        onApprove={() => onContinue()}
-        onDeny={() => void decline()}
-        preview={preview}
-      />
-      {error && (
-        <p role="alert" className="ks-card-error">
-          {error}
-        </p>
-      )}
+      <ProtectedSurface surface="permission" scope="thread" elevated>
+        <div data-elsewhere={here ? undefined : ''}>
+          <ApprovalCard
+            className={cn('ks-setup fa-card', isQuiet && 'fa-card--quiet')}
+            title={cardTitle(t, entry, agentName)}
+            icon={<Icon icon={FileLockedIcon} size={15} />}
+            badge={isQuiet ? undefined : <WaitingTag />}
+            approveLabel={approveLabel}
+            denyLabel={denyLabel}
+            allowAlways={false}
+            shortcuts
+            status="pending"
+            approveDisabled={!here || busy}
+            onApprove={() => onContinue()}
+            onDeny={() => void decline()}
+            preview={preview}
+          />
+          {error && (
+            <p role="alert" className="ks-card-error">
+              {error}
+            </p>
+          )}
+        </div>
+      </ProtectedSurface>
     </div>
   )
 })

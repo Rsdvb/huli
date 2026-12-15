@@ -66,6 +66,7 @@ export const BUILTIN_MCP_PRESETS: Readonly<
 > = {
   full: [],
   coding: [
+    'artifacts',
     'devices',
     'computer',
     'bots',

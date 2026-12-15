@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { Cancel01Icon, Tick02Icon, TickDouble02Icon } from '@hugeicons/core-free-icons'
-import { Trans, useTranslation } from 'react-i18next'
+import { useTranslation } from 'react-i18next'
+import { Trans } from '@renderer/components/trans'
 import type { DeviceAccessDecision } from '@shared/device-agent'
 import type { DeviceAccessEntry } from '@shared/thread'
 import { Icon } from '@renderer/components/affect/app-shell'
@@ -9,6 +10,7 @@ import {
   type PermissionDecision,
 } from '@renderer/components/affect/permission-request'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
+import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
 import { toast } from '@renderer/components/ui/toast'
 import { errorMessage, host } from '@renderer/lib/host'
 import { answeredBy } from '@renderer/features/session/entries/helpers'
@@ -91,7 +93,7 @@ function Request({ sessionId, entry }: { sessionId: string; entry: DeviceAccessE
         { allow: true, scope: always ? 'always' : 'timed', at: 0 }
 
   return (
-    <div className="kp-device-ask">
+    <ProtectedSurface surface="permission" scope="device" elevated={entry.decision === null}>
       <PermissionRequest
         className="ks-permission"
         agent={{
@@ -151,6 +153,6 @@ function Request({ sessionId, entry }: { sessionId: string; entry: DeviceAccessE
           revoke: t('request.revoke'),
         }}
       />
-    </div>
+    </ProtectedSurface>
   )
 }

@@ -1,5 +1,5 @@
 import { useState, type ReactNode } from 'react'
-import { GithubIcon, RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
+import { ArrowRight01Icon, GithubIcon, RefreshIcon, Tick02Icon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { AppInfo } from '@shared/ipc'
 import type { SettingsFile } from '@shared/settings'
@@ -12,6 +12,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { useHostContext } from '@renderer/lib/host-features'
 import { isWeb, webMode, webVersion } from '@renderer/lib/platform'
 import { useNow } from '@renderer/lib/use-now'
+import { useFleetCombinedView } from '@renderer/stores/fleet-updates'
 import { useSettingsStore } from '@renderer/stores/settings'
 import {
   checkForUpdates,
@@ -20,6 +21,7 @@ import {
   useUpdatesStore,
   type ReleaseNotesContext,
 } from '@renderer/stores/updates'
+import { openSettings } from '@renderer/stores/view'
 import { useWebHostStore } from '@renderer/stores/web-host'
 import { AboutStarButton } from '@renderer/features/github-star/star-prompts'
 import { AboutCrossHostBanner } from '@renderer/features/updates/fleet-update-card'
@@ -111,7 +113,15 @@ export function RefreshWebCache() {
   )
 }
 
-export function UpdateRow({ status }: { status: UpdateStatus | null }) {
+export function UpdateRow({
+  status,
+  hideCrossHost = false,
+  hideCheck = false,
+}: {
+  status: UpdateStatus | null
+  hideCrossHost?: boolean
+  hideCheck?: boolean
+}) {
   const { t } = useTranslation('settings')
   const justChecked = useUpdatesStore((s) => s.justChecked)
   const now = useNow()
@@ -152,7 +162,7 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
   )
   // While a check runs the button stays, busy, so the row does not change shape. It stays beside
   // an update already found or downloaded too, since a newer release replaces it.
-  const check = (
+  const check = hideCheck ? null : (
     <SetButton
       loading={refresh.phase === 'turning'}
       onClick={() => {
@@ -300,6 +310,8 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
         state.reason === 'development'
           ? t('about.updates.offDevelopment')
           : t('about.updates.offPackageManager')
+      action = whatsNew(status.current, 'about', null)
+      break
   }
   // What the updater is doing is the row's name, as it is the news; the group says it is updates.
   return (
@@ -312,8 +324,65 @@ export function UpdateRow({ status }: { status: UpdateStatus | null }) {
         <ControlError error={error} />
         {action && <span className="ui-sg-control">{action}</span>}
       </div>
-      {!isWeb && <AboutCrossHostBanner />}
+      {!isWeb && !hideCrossHost && <AboutCrossHostBanner />}
     </>
+  )
+}
+
+/** Compact summary line in Settings › About linking cleanly to the dedicated Settings › Updates page. */
+export function AboutUpdatesSummaryRow({ status }: { status: UpdateStatus | null }) {
+  const { t } = useTranslation('settings')
+  const fleet = useFleetCombinedView()
+  const attentionCount = !isWeb ? fleet.combined.totalAttention : 0
+  const availableCount = !isWeb
+    ? fleet.combined.totalTriggerable
+    : status?.state.kind === 'available' || status?.state.kind === 'ready'
+      ? 1
+      : 0
+
+  const title =
+    attentionCount > 0
+      ? t('about.updates.summaryAttention', { count: attentionCount })
+      : availableCount > 0
+        ? t('about.updates.summaryAvailable', { count: availableCount })
+        : t('about.updates.upToDate')
+  const detail = status?.current
+    ? t('about.updates.summaryVersion', { version: status.current })
+    : null
+
+  return (
+    <div className="k-line">
+      <span className="ui-sg-label">
+        <b className="k-row-title">
+          {attentionCount > 0 && <span className="k-dot" data-tone="warn" aria-hidden="true" />}
+          {title}
+        </b>
+        {detail && <small className="k-num">{detail}</small>}
+      </span>
+      <span className="ui-sg-control">
+        {status?.current && (
+          <SetButton
+            onClick={() =>
+              openReleaseNotes({
+                version: status.current,
+                fromVersion: null,
+                context: 'about',
+                overDialog: true,
+              })
+            }
+          >
+            {t('about.updates.whatsNew')}
+          </SetButton>
+        )}
+        <SetButton
+          variant={attentionCount > 0 || availableCount > 0 ? 'primary' : 'secondary'}
+          iconRight={<Icon icon={ArrowRight01Icon} size={13} />}
+          onClick={() => openSettings('updates')}
+        >
+          {t('about.updates.viewUpdates')}
+        </SetButton>
+      </span>
+    </div>
   )
 }
 

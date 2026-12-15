@@ -30,7 +30,6 @@ import {
   type OnLimit,
   type PermissionScope,
   type RoutineChanges,
-  type RoutineOption,
   type RoutineTrigger,
   type RoutineView,
   type Schedule,
@@ -64,7 +63,10 @@ import {
   readHostDefaultAgent,
   resolveHostDefaultAgent,
 } from '@renderer/features/session/new-session/default-agent'
-import { startValues } from '@renderer/features/session/new-session/start-options'
+import {
+  applyMenuModelChoice,
+  startValues,
+} from '@renderer/features/session/new-session/start-options'
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { basename } from '@renderer/lib/format'
@@ -165,7 +167,7 @@ function ExistingRoutine({ routineId }: { routineId: string }) {
     (s) => s.loaded && Object.values(s.others).every((other) => other.loaded),
   )
   const loadError = useRoutinesStore((s) => s.error)
-  const unseen = routine?.unseen.ended ?? 0
+  const unseen = routine ? routine.unseen.ended + routine.unseen.failed : 0
 
   useBackOnEscape()
   useEffect(() => {
@@ -358,7 +360,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
       <Notice
         key="waiting"
         tone="amber"
-        mark={<span className="k-rs__dot" />}
+        mark={<span data-kettu-slot="status-dot" className="k-rs__dot" />}
         title={t('routine.waitingTitle')}
         action={
           routine.activeRun?.sessionId && (
@@ -430,7 +432,14 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
               <RunningBadge status={state.status} since={state.since} />
             ) : (
               <>
-                {state.kind === 'waiting' && <span aria-hidden className="k-rs__dot" />}
+                {state.kind === 'waiting' && (
+                  <span
+                    aria-hidden
+                    data-kettu-slot="status-dot"
+                    data-status="waiting"
+                    className="k-rs__dot"
+                  />
+                )}
                 <span>{stateText(routine, now)}</span>
               </>
             )}
@@ -542,25 +551,23 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
                 agentId === routine.agentId
                   ? optionValues(routine.options)
                   : { ...(picksOf(useAgentOptionsStore.getState(), hostId, agentId) ?? {}) }
-              const modelOption = entry?.config.find((option) => option.category === 'model')
-              const next = { ...seed }
-              if (modelOption) {
-                if (model === null) delete next[modelOption.id]
-                else next[modelOption.id] = model
-              }
+              const next = applyMenuModelChoice(entry, agentId, seed, model)
               save({
                 agentId,
-                options: entry ? routineOptions(entry, next) : optionsFrom(next),
+                options: routineOptions(entry, next, agentId),
               })
             }}
             onValues={(optionId, value) => {
               const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[routine.agentId]
-              if (!entry) return
               save({
-                options: routineOptions(entry, {
-                  ...optionValues(routine.options),
-                  [optionId]: value,
-                }),
+                options: routineOptions(
+                  entry,
+                  {
+                    ...optionValues(routine.options),
+                    [optionId]: value,
+                  },
+                  routine.agentId,
+                ),
               })
             }}
             timeLimit={routine.timeLimitMinutes}
@@ -854,7 +861,7 @@ function NewRoutine({
           agentId,
           projectPath,
           ...(readRoots.length > 0 ? { readRoots } : {}),
-          options: entry ? routineOptions(entry, values) : optionsFrom(values),
+          options: routineOptions(entry, values, agentId),
           trigger,
           scope,
           ...(permissionMode !== null ? { permissionMode } : {}),
@@ -972,16 +979,11 @@ function NewRoutine({
               userPickedAgentRef.current = true
               setAgentId(id)
               const entry = optionsOn(useAgentOptionsStore.getState(), hostId)[id]
-              const next =
+              const seed =
                 id === agentId
                   ? { ...values }
                   : { ...(picksOf(useAgentOptionsStore.getState(), hostId, id) ?? {}) }
-              const modelOption = entry?.config.find((option) => option.category === 'model')
-              if (modelOption) {
-                if (model === null) delete next[modelOption.id]
-                else next[modelOption.id] = model
-              }
-              setValues(entry ? startValues(entry, next) : next)
+              setValues(applyMenuModelChoice(entry, id, seed, model))
             }}
             onValues={(optionId, value) =>
               setValues((current) => ({ ...current, [optionId]: value }))
@@ -1364,9 +1366,4 @@ function initialValues(agentId: AgentId | null, hostId: string | null): OptionVa
   const store = useAgentOptionsStore.getState()
   const entry = optionsOn(store, hostId)[agentId]
   return entry ? startValues(entry, picksOf(store, hostId, agentId)) : {}
-}
-
-/** Values for an agent whose options are not known yet; the run uses only known ids. */
-function optionsFrom(values: OptionValues): RoutineOption[] {
-  return Object.entries(values).map(([id, value]) => ({ id, value }))
 }

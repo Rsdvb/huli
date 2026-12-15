@@ -25,6 +25,8 @@ import type { Fetch } from '../proxy-fetch'
 import { readLimited } from '../registry'
 
 const PROBE_TIMEOUT_MS = 15_000
+const LOCAL_MODELS_REFRESH_TIMEOUT_MS = 5_000
+const REMOTE_MODELS_REFRESH_TIMEOUT_MS = 10_000
 const MAX_MODELS_RESPONSE_BYTES = 2 * 1024 * 1024
 const MAX_ERROR_BODY_BYTES = 4 * 1024
 const ANTHROPIC_VERSION = '2023-06-01'
@@ -235,6 +237,9 @@ function extractDiscoveredModels(body: unknown): ProviderDiscoveredModel[] {
   return out
 }
 
+const INSUFFICIENT_BALANCE_BODY_RE =
+  /insufficient[_\s-]?(?:account[_\s-]?)?(?:balance|quota|credit)|quota[_\s-]?exceeded|out of credits|pre-?deduct.*quota|余额不足|额度不足|预扣费额度失败/i
+
 function classifyHttpError(
   status: number,
   bodyText: string,
@@ -243,8 +248,13 @@ function classifyHttpError(
   errorKind: ProviderErrorKind
 } {
   if (status === 401) return { outcome: 'auth_error', errorKind: 'auth_invalid' }
-  if (status === 403) return { outcome: 'auth_error', errorKind: 'auth_forbidden' }
   if (status === 402) return { outcome: 'error', errorKind: 'insufficient_balance' }
+  if (status === 403) {
+    if (INSUFFICIENT_BALANCE_BODY_RE.test(bodyText)) {
+      return { outcome: 'error', errorKind: 'insufficient_balance' }
+    }
+    return { outcome: 'auth_error', errorKind: 'auth_forbidden' }
+  }
   if (status === 429) return { outcome: 'error', errorKind: 'rate_limited' }
   if (status === 404) return { outcome: 'no_models_endpoint', errorKind: 'invalid_address' }
   if (status === 400 || status === 422) {
@@ -255,7 +265,7 @@ function classifyHttpError(
     ) {
       return { outcome: 'auth_error', errorKind: 'auth_invalid' }
     }
-    if (/insufficient[_\s-]?(?:balance|quota|credit)/i.test(bodyText)) {
+    if (INSUFFICIENT_BALANCE_BODY_RE.test(bodyText)) {
       return { outcome: 'error', errorKind: 'insufficient_balance' }
     }
   }
@@ -263,12 +273,60 @@ function classifyHttpError(
 }
 
 function isAbortiveErrorKind(kind: ProviderErrorKind | null | undefined): boolean {
-  return kind === 'auth_invalid' || kind === 'auth_forbidden' || kind === 'insufficient_balance'
+  // 403 (`auth_forbidden`) is often scoped to a single protocol, group, or model whitelist on
+  // API relays, so keep probing the remaining protocols instead of short-circuiting them.
+  return kind === 'auth_invalid' || kind === 'insufficient_balance'
 }
 
+const NON_CHAT_MODEL_RE =
+  /(?:^|[/:_-])(?:text-embedding|embedding|embed|rerank|whisper|tts|dall-e|moderation|omni-moderation|sora|suno|midjourney|flux|bge-|m3e-|jina-embeddings)/i
+
+/**
+ * Picks a discovered model id suited to the target protocol for zero-token inference probing.
+ * Sending `{ model }` (still missing `messages`/`input`) avoids 403/503 rejections from relays
+ * whose token/group middleware validates the requested model before schema validation.
+ */
+function pickProbeModelForProtocol(
+  protocol: ProviderProtocol,
+  models: readonly ProviderDiscoveredModel[],
+): string | undefined {
+  if (models.length === 0) return undefined
+  const explicit = models.find((m) => m.protocols?.includes(protocol))
+  if (explicit) return explicit.id
+  const generative = models.filter((m) => !NON_CHAT_MODEL_RE.test(m.id))
+  const pool = generative.length > 0 ? generative : models
+  if (protocol === 'anthropic') {
+    return pool.find((m) => /claude/i.test(m.id))?.id ?? pool[0]!.id
+  }
+  if (protocol === 'responses') {
+    return (
+      pool.find((m) => /(?:^|\/)(?:gpt-|o[1-9](?:[-.]|$)|codex)/i.test(m.id))?.id ?? pool[0]!.id
+    )
+  }
+  if (protocol === 'gemini') {
+    return pool.find((m) => /gemini/i.test(m.id))?.id ?? pool[0]!.id
+  }
+  return pool.find((m) => !/claude/i.test(m.id))?.id ?? pool[0]!.id
+}
+
+const UNSUPPORTED_ENDPOINT_EN_RE =
+  /\b(?:404|not found|(?:unknown|unsupported|invalid|disabled|deprecated|removed|unavailable)\s+(?:path|endpoint|route|api|protocol|interface)|(?:endpoint|path|route|api|protocol|interface)\s+(?:is\s+|has\s+been\s+)?(?:not\s+supported|unsupported|disabled|deprecated|removed|unavailable|closed)|(?:does\s+not|doesn't|do\s+not)\s+support\s+(?:this\s+|the\s+)?(?:endpoint|path|route|api|protocol|\/v\d+\/\S+)|\/v\d+\/(?:chat\/completions|responses|messages)\b[^.\n]{0,60}\b(?:not\s+supported|unsupported|disabled|deprecated|removed|unavailable))\b/i
+
+const UNSUPPORTED_ENDPOINT_ZH_PREFIX_RE =
+  /(?:已停用|停用|已禁用|禁用|已关闭|已關閉|已下线|已下線|已废弃|已廢棄|不支持|不支援|暂不支持|暫不支援|未开放|未開放|未启用|未啟用|无效|無效|未知)[^\n。！？；;,.，]{0,24}(?:接口|介面|端点|端點|路径|路徑|路由|协议|協議|API|\/v\d+\/(?:chat\/completions|responses|messages)|chat\/completions|\/responses|\/messages)/i
+
+const UNSUPPORTED_ENDPOINT_ZH_SUFFIX_RE =
+  /(?:接口|介面|端点|端點|路径|路徑|路由|协议|協議|API|\/v\d+\/(?:chat\/completions|responses|messages)|chat\/completions|\/responses|\/messages)[^\n。！？；;,.，]{0,24}(?:已停用|已禁用|已关闭|已關閉|已下线|已下線|已废弃|已廢棄|不可用|不存在|不支持|不支援|暂不支持|暫不支援|未开放|未開放|未启用|未啟用|未实现|未實現)/i
+
+const UNSUPPORTED_ENDPOINT_ZH_REDIRECT_RE =
+  /(?:请改用|請改用|请使用|請使用|改用|仅支持|僅支援|仅开放|僅開放)\s*`?\/(?:v\d+\/)?(?:chat\/completions|responses|messages)\b/i
+
 function looksUnsupportedBody(bodyText: string): boolean {
-  return /\b(?:404|not found|unknown (?:path|endpoint|route)|unsupported (?:endpoint|path|route))\b/i.test(
-    bodyText,
+  return (
+    UNSUPPORTED_ENDPOINT_EN_RE.test(bodyText) ||
+    UNSUPPORTED_ENDPOINT_ZH_PREFIX_RE.test(bodyText) ||
+    UNSUPPORTED_ENDPOINT_ZH_SUFFIX_RE.test(bodyText) ||
+    UNSUPPORTED_ENDPOINT_ZH_REDIRECT_RE.test(bodyText)
   )
 }
 
@@ -406,7 +464,13 @@ async function runMinimalProbe(
         message: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options.apiKey),
       }
     }
-    if (response.ok || (response.status === 400 && !looksLikeAuthBody(bodyText))) {
+    if (
+      response.ok ||
+      (response.status === 400 &&
+        !looksLikeAuthBody(bodyText) &&
+        !INSUFFICIENT_BALANCE_BODY_RE.test(bodyText) &&
+        !looksUnsupportedBody(bodyText))
+    ) {
       return {
         outcome: 'ok',
         errorKind: null,
@@ -458,27 +522,30 @@ interface SingleProbeOutcome {
 }
 
 /**
- * Probes an inference endpoint with a zero-token empty JSON payload `{}` to detect whether the
- * protocol route exists and accepts credentials without generating tokens.
+ * Probes an inference endpoint with a zero-token payload (`{}` or `{ model }` without messages/input)
+ * to detect whether the protocol route exists and accepts credentials without generating tokens.
  */
 async function probeInferenceRoute(
   protocol: ProviderProtocol,
   baseUrl: string,
   options: ProbeProviderOptions,
   isLocal: boolean,
+  probeModelId?: string,
 ): Promise<SingleProbeOutcome> {
   const started = Date.now()
-  const url = inferenceEndpointUrl(baseUrl, protocol)
+  const url = inferenceEndpointUrl(baseUrl, protocol, probeModelId)
   const effectiveAuthKind = isLocal && !options.apiKey ? 'none' : options.authKind
   const headers: Record<string, string> = {
     ...buildProviderAuthHeaders(protocol, effectiveAuthKind, options.apiKey, options.headers),
     'content-type': 'application/json',
   }
+  const body =
+    probeModelId && protocol !== 'gemini' ? JSON.stringify({ model: probeModelId }) : '{}'
   try {
     const response = await (options.fetch ?? fetch)(url, {
       method: 'POST',
       headers,
-      body: '{}',
+      body,
       signal: AbortSignal.timeout(options.timeoutMs ?? PROBE_TIMEOUT_MS),
     })
     const latencyMs = Date.now() - started
@@ -517,7 +584,7 @@ async function probeInferenceRoute(
       }
     }
     if (response.ok || response.status === 400 || response.status === 422) {
-      if (looksLikeAuthBody(bodyText)) {
+      if (!response.ok && looksLikeAuthBody(bodyText)) {
         return {
           models: [],
           result: {
@@ -531,7 +598,22 @@ async function probeInferenceRoute(
           },
         }
       }
-      if (looksUnsupportedBody(bodyText)) {
+      if (!response.ok && INSUFFICIENT_BALANCE_BODY_RE.test(bodyText)) {
+        return {
+          models: [],
+          result: {
+            protocol,
+            status: 'error',
+            url: baseUrl,
+            latencyMs,
+            httpStatus: response.status,
+            error: sanitizeErrorText(bodyText || `HTTP ${response.status}`, options.apiKey),
+            errorKind: 'insufficient_balance',
+          },
+        }
+      }
+      if (!response.ok && looksUnsupportedBody(bodyText)) {
+        const error = sanitizeErrorText(bodyText, options.apiKey)
         return {
           models: [],
           result: {
@@ -540,6 +622,7 @@ async function probeInferenceRoute(
             url: baseUrl,
             latencyMs,
             httpStatus: response.status,
+            ...(error ? { error } : {}),
             errorKind: 'invalid_address',
           },
         }
@@ -736,7 +819,9 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
   let modelsOk = false
   let modelsLatency: number | null = null
 
-  // Step 1: Try reading `/v1/models` once to fetch models and catch auth/network failures early.
+  // Step 1: Try reading `/v1/models` once to fetch models and catch network / balance failures early.
+  // Do not abort on 401 here: Anthropic-only servers often reject OpenAI-style `/v1/models`
+  // with 401 while `/v1/messages` succeeds.
   const modelsProbe = await probeModelsRoute('chat', derived.chat, options, isLocal)
   if (modelsProbe.networkFailed) {
     for (const proto of DETECTED_PROTOCOLS) {
@@ -762,7 +847,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
       detectedEndpoints,
     }
   }
-  if (isAbortiveErrorKind(modelsProbe.result.errorKind)) {
+  if (modelsProbe.result.errorKind === 'insufficient_balance') {
     for (const proto of DETECTED_PROTOCOLS) {
       protocols[proto] =
         proto === 'anthropic'
@@ -775,7 +860,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
             }
     }
     return {
-      outcome: modelsProbe.result.errorKind === 'insufficient_balance' ? 'error' : 'auth_error',
+      outcome: 'error',
       errorKind: modelsProbe.result.errorKind,
       isLocal,
       latencyMs: modelsProbe.result.latencyMs,
@@ -786,16 +871,20 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
       detectedEndpoints,
     }
   }
+  const modelsAuthInvalid = modelsProbe.result.errorKind === 'auth_invalid'
   if (modelsProbe.result.status === 'ok') {
     modelsOk = true
     models = modelsProbe.models
     modelsLatency = modelsProbe.result.latencyMs
   }
 
-  // Step 2: Probe each of the 3 inference routes with a zero-token empty POST to detect support.
+  // Step 2: Probe each of the 3 inference routes with a zero-token POST to detect support.
   let abortive: ProviderProtocolTestResult | null = null
+  let firstAuthInvalid: ProviderProtocolTestResult | null = null
+  let firstForbidden: ProviderProtocolTestResult | null = null
   let firstError: ProviderProtocolTestResult | null = null
   let anyNetworkFailed = false
+  let anyOk = false
 
   for (const proto of DETECTED_PROTOCOLS) {
     if (abortive) {
@@ -807,12 +896,25 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
       }
       continue
     }
-    const probe = await probeInferenceRoute(proto, derived[proto], options, isLocal)
+    const probeModelId = pickProbeModelForProtocol(proto, models)
+    const probe = await probeInferenceRoute(proto, derived[proto], options, isLocal, probeModelId)
     protocols[proto] = probe.result
     if (probe.result.status === 'ok') {
+      anyOk = true
       detectedEndpoints[proto] = derived[proto]
-    } else if (isAbortiveErrorKind(probe.result.errorKind)) {
+    } else if (probe.result.errorKind === 'insufficient_balance') {
       abortive = probe.result
+    } else if (probe.result.errorKind === 'auth_invalid') {
+      if (!firstAuthInvalid) firstAuthInvalid = probe.result
+      if (!firstError) firstError = probe.result
+      // Short-circuit only when `/v1/models` already returned 401 and no protocol has succeeded;
+      // otherwise keep probing so Anthropic-only or OpenAI-only servers with protocol-specific auth still pass.
+      if (!anyOk && modelsAuthInvalid) {
+        abortive = probe.result
+      }
+    } else if (probe.result.errorKind === 'auth_forbidden') {
+      if (!firstForbidden) firstForbidden = probe.result
+      if (!firstError) firstError = probe.result
     } else if (probe.networkFailed) {
       anyNetworkFailed = true
       if (!firstError) firstError = probe.result
@@ -821,33 +923,20 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
     }
   }
 
-  // Fallback: if `/v1/models` succeeded with 200 but none of the POST {} probes returned ok,
-  // assume standard OpenAI Chat compatibility so valid OpenAI-compatible gateways still work.
-  if (Object.keys(detectedEndpoints).length === 0 && modelsOk && !abortive) {
-    detectedEndpoints.chat = derived.chat
-    protocols.chat = {
-      protocol: 'chat',
-      status: 'ok',
-      url: derived.chat,
-      latencyMs: modelsLatency,
-      httpStatus: 200,
-    }
-  }
-
   const okProtocols = DETECTED_PROTOCOLS.map((p) => protocols[p]).filter(
     (r): r is ProviderProtocolTestResult => r?.status === 'ok',
   )
 
   if (okProtocols.length > 0) {
-    const bestLatency = okProtocols.reduce<number | null>((acc, r) => {
+    const inferenceLatency = okProtocols.reduce<number | null>((acc, r) => {
       if (r.latencyMs === null) return acc
       return acc === null ? r.latencyMs : Math.min(acc, r.latencyMs)
-    }, modelsLatency)
+    }, null)
     return {
       outcome: 'ok',
       errorKind: null,
       isLocal,
-      latencyMs: bestLatency,
+      latencyMs: inferenceLatency ?? modelsLatency,
       models,
       httpStatus: 200,
       message: null,
@@ -856,15 +945,30 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
     }
   }
 
-  if (abortive) {
+  const authFailure = abortive ?? firstAuthInvalid
+  if (authFailure) {
     return {
-      outcome: abortive.errorKind === 'insufficient_balance' ? 'error' : 'auth_error',
-      errorKind: abortive.errorKind ?? 'auth_invalid',
+      outcome: authFailure.errorKind === 'insufficient_balance' ? 'error' : 'auth_error',
+      errorKind: authFailure.errorKind ?? 'auth_invalid',
       isLocal,
-      latencyMs: abortive.latencyMs,
+      latencyMs: authFailure.latencyMs,
       models: [],
-      httpStatus: abortive.httpStatus ?? null,
-      message: abortive.error ?? null,
+      httpStatus: authFailure.httpStatus ?? null,
+      message: authFailure.error ?? null,
+      protocols,
+      detectedEndpoints,
+    }
+  }
+
+  if (firstForbidden) {
+    return {
+      outcome: 'auth_error',
+      errorKind: 'auth_forbidden',
+      isLocal,
+      latencyMs: firstForbidden.latencyMs,
+      models: [],
+      httpStatus: firstForbidden.httpStatus ?? 403,
+      message: firstForbidden.error ?? null,
       protocols,
       detectedEndpoints,
     }
@@ -876,7 +980,7 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
       errorKind: firstError?.errorKind ?? (isLocal ? 'not_running' : 'timeout'),
       isLocal,
       latencyMs: firstError?.latencyMs ?? null,
-      models: [],
+      models: modelsOk ? models : [],
       httpStatus: null,
       message: firstError?.error ?? null,
       protocols,
@@ -886,11 +990,11 @@ async function probeSingleBaseUrl(options: ProbeProviderOptions): Promise<Provid
 
   const primary = firstError ?? protocols.chat ?? protocols.anthropic ?? null
   return {
-    outcome: primary?.errorKind === 'invalid_address' ? 'no_models_endpoint' : 'error',
+    outcome: primary?.errorKind === 'invalid_address' && !modelsOk ? 'no_models_endpoint' : 'error',
     errorKind: primary?.errorKind ?? 'invalid_address',
     isLocal,
     latencyMs: primary?.latencyMs ?? null,
-    models: [],
+    models: modelsOk ? models : [],
     httpStatus: primary?.httpStatus ?? 404,
     message: primary?.error ?? 'No supported protocol endpoint was detected at this address.',
     protocols,
@@ -926,9 +1030,11 @@ export async function testProviderConnection(
   const protocols: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>> = {}
   let models: ProviderDiscoveredModel[] = []
   let abortive: ProviderProtocolTestResult | null = null
+  let firstForbidden: ProviderProtocolTestResult | null = null
   let firstError: ProviderProtocolTestResult | null = null
   let anyNetworkFailed = false
   let anyNoModelsOnly = false
+  let anyOk = false
   const probedModelsUrls = new Map<string, SingleProbeOutcome>()
 
   for (const proto of PROVIDER_PROTOCOLS) {
@@ -957,14 +1063,32 @@ export async function testProviderConnection(
     if (proto === 'responses' && probedModelsUrls.has(modelsUrl)) {
       // When `responses` shares the exact same base URL as `chat` (e.g. OpenAI `/v1`),
       // probe `/responses` directly so we verify Responses support separately without double-listing models.
-      probe = await probeInferenceRoute('responses', rawUrl, options, isLocal)
+      probe = await probeInferenceRoute(
+        'responses',
+        rawUrl,
+        options,
+        isLocal,
+        pickProbeModelForProtocol('responses', models),
+      )
     } else {
       probe = await probeModelsRoute(proto, rawUrl, options, isLocal)
       probedModelsUrls.set(modelsUrl, probe)
-      if (probe.noModelsEndpoint && (proto === 'anthropic' || proto === 'responses')) {
-        // Some Anthropic/Responses endpoints do not serve `/v1/models` even though inference works.
-        const fallback = await probeInferenceRoute(proto, rawUrl, options, isLocal)
-        if (fallback.result.status === 'ok' || isAbortiveErrorKind(fallback.result.errorKind)) {
+      if (probe.noModelsEndpoint || probe.result.errorKind === 'auth_forbidden') {
+        // Endpoints may omit `/v1/models` (returning 404/405/501/HTML or 403) while inference works,
+        // or omit both `/v1/models` and the inference route (`unsupported`).
+        const fallback = await probeInferenceRoute(
+          proto,
+          rawUrl,
+          options,
+          isLocal,
+          pickProbeModelForProtocol(proto, models),
+        )
+        if (
+          fallback.result.status === 'ok' ||
+          fallback.result.status === 'unsupported' ||
+          isAbortiveErrorKind(fallback.result.errorKind) ||
+          fallback.result.errorKind === 'auth_forbidden'
+        ) {
           probe = fallback
         }
       }
@@ -972,14 +1096,26 @@ export async function testProviderConnection(
 
     protocols[proto] = probe.result
     if (probe.result.status === 'ok') {
+      anyOk = true
       models = mergeDiscoveredModels(models, probe.models)
-    } else if (isAbortiveErrorKind(probe.result.errorKind)) {
+    } else if (probe.result.errorKind === 'insufficient_balance') {
       abortive = probe.result
+    } else if (probe.result.errorKind === 'auth_invalid') {
+      if (!anyOk) {
+        abortive = probe.result
+      } else if (!firstError) {
+        firstError = probe.result
+      }
+    } else if (probe.result.errorKind === 'auth_forbidden') {
+      if (!firstForbidden) firstForbidden = probe.result
+      if (!firstError) firstError = probe.result
     } else if (probe.networkFailed) {
       anyNetworkFailed = true
       if (!firstError) firstError = probe.result
     } else {
-      if (probe.noModelsEndpoint) anyNoModelsOnly = true
+      if (probe.noModelsEndpoint || probe.result.status === 'unsupported') {
+        anyNoModelsOnly = true
+      }
       if (!firstError) firstError = probe.result
     }
   }
@@ -1013,6 +1149,145 @@ export async function testProviderConnection(
       models: [],
       httpStatus: abortive.httpStatus ?? null,
       message: abortive.error ?? null,
+      protocols,
+    }
+  }
+
+  if (firstForbidden) {
+    return {
+      outcome: 'auth_error',
+      errorKind: 'auth_forbidden',
+      isLocal,
+      latencyMs: firstForbidden.latencyMs,
+      models: [],
+      httpStatus: firstForbidden.httpStatus ?? 403,
+      message: firstForbidden.error ?? null,
+      protocols,
+    }
+  }
+
+  if (anyNetworkFailed) {
+    return {
+      outcome: 'unreachable',
+      errorKind: firstError?.errorKind ?? (isLocal ? 'not_running' : 'timeout'),
+      isLocal,
+      latencyMs: firstError?.latencyMs ?? null,
+      models: [],
+      httpStatus: null,
+      message: firstError?.error ?? null,
+      protocols,
+    }
+  }
+
+  return {
+    outcome: anyNoModelsOnly ? 'no_models_endpoint' : 'error',
+    errorKind: firstError?.errorKind ?? 'error',
+    isLocal,
+    latencyMs: firstError?.latencyMs ?? null,
+    models: [],
+    httpStatus: firstError?.httpStatus ?? null,
+    message: firstError?.error ?? null,
+    protocols,
+  }
+}
+
+/**
+ * Fetches upstream `/v1/models` (or Gemini `/v1beta/models`) for configured protocol endpoints
+ * without invoking any inference probe. Deduplicates identical model-list URLs once reached or
+ * confirmed unreachable so multi-protocol providers only issue the minimum GET requests needed.
+ */
+export async function fetchProviderModels(
+  options: ProbeProviderOptions,
+): Promise<ProviderTestResult> {
+  const endpoints = options.endpoints ?? {}
+  const isLocal = isLocalEndpoints(endpoints)
+  const target = pickProbeTarget(endpoints)
+  if (!target) {
+    return {
+      outcome: 'error',
+      errorKind: 'invalid_address',
+      isLocal,
+      latencyMs: null,
+      models: [],
+      httpStatus: null,
+      message: 'No protocol endpoint is configured.',
+    }
+  }
+
+  const effectiveOptions: ProbeProviderOptions = {
+    ...options,
+    timeoutMs:
+      options.timeoutMs ??
+      (isLocal ? LOCAL_MODELS_REFRESH_TIMEOUT_MS : REMOTE_MODELS_REFRESH_TIMEOUT_MS),
+  }
+
+  const protocols: Partial<Record<ProviderProtocol, ProviderProtocolTestResult>> = {}
+  let models: ProviderDiscoveredModel[] = []
+  let firstAuthError: ProviderProtocolTestResult | null = null
+  let firstError: ProviderProtocolTestResult | null = null
+  let anyNetworkFailed = false
+  let anyNoModelsOnly = false
+  let bestLatency: number | null = null
+  let okHttpStatus: number | null = null
+  const succeededUrls = new Set<string>()
+  const unreachableUrls = new Set<string>()
+
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const rawUrl = endpoints[proto]?.trim()
+    if (!rawUrl) continue
+    const modelsUrl = modelsEndpointUrl(rawUrl, proto)
+    if (succeededUrls.has(modelsUrl) || unreachableUrls.has(modelsUrl)) continue
+
+    const probe = await probeModelsRoute(proto, rawUrl, effectiveOptions, isLocal)
+    protocols[proto] = probe.result
+    if (probe.result.status === 'ok') {
+      succeededUrls.add(modelsUrl)
+      models = mergeDiscoveredModels(models, probe.models)
+      if (probe.result.latencyMs !== null) {
+        bestLatency =
+          bestLatency === null
+            ? probe.result.latencyMs
+            : Math.min(bestLatency, probe.result.latencyMs)
+      }
+      if (okHttpStatus === null) okHttpStatus = probe.result.httpStatus ?? 200
+    } else if (probe.networkFailed) {
+      unreachableUrls.add(modelsUrl)
+      anyNetworkFailed = true
+      if (!firstError) firstError = probe.result
+    } else if (
+      probe.result.errorKind === 'auth_invalid' ||
+      probe.result.errorKind === 'auth_forbidden'
+    ) {
+      if (!firstAuthError) firstAuthError = probe.result
+      if (!firstError) firstError = probe.result
+    } else {
+      if (probe.noModelsEndpoint) anyNoModelsOnly = true
+      if (!firstError) firstError = probe.result
+    }
+  }
+
+  if (succeededUrls.size > 0) {
+    return {
+      outcome: 'ok',
+      errorKind: null,
+      isLocal,
+      latencyMs: bestLatency,
+      models,
+      httpStatus: okHttpStatus ?? 200,
+      message: null,
+      protocols,
+    }
+  }
+
+  if (firstAuthError) {
+    return {
+      outcome: 'auth_error',
+      errorKind: firstAuthError.errorKind ?? 'auth_invalid',
+      isLocal,
+      latencyMs: firstAuthError.latencyMs,
+      models: [],
+      httpStatus: firstAuthError.httpStatus ?? null,
+      message: firstAuthError.error ?? null,
       protocols,
     }
   }

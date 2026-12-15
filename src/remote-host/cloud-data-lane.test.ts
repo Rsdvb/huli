@@ -151,7 +151,9 @@ async function setup(carriesDataLanes: () => Promise<boolean>) {
     openSocket,
     fetchInfo: async (url) => (await fetch(url)).json(),
     accepted: (socket) => {
-      void webSocketTransport(socket, true).then((transport) => server.accept(transport, 'relay'))
+      void webSocketTransport(socket, true).then((transport) =>
+        server.accept(transport, 'official-relay'),
+      )
     },
     changed: () => {},
     log: () => {},

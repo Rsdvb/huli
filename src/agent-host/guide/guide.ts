@@ -95,7 +95,7 @@ export function isGuideGroupEnabled(group: KettuBuiltinGroup, flags: GuideFlags)
     case 'devices':
       return flags.devices !== false
     case 'marketplace':
-      return flags.market
+      return Boolean(flags.market || flags.extensions)
     case 'workflows':
       return flags.workflows !== false
     case 'memory':
@@ -240,6 +240,9 @@ export function guidePrompt(
   if (topicVisible('mcp')) {
     uses.push(['add, check or turn on or off an MCP server', ['mcp']])
   }
+  if (flags.extensions && topicVisible('marketplace')) {
+    uses.push(['search, install or toggle Marketplace extensions', ['marketplace']])
+  }
   if (topicVisible('bots')) {
     uses.push(['work with or manage Kettu Bots across computers', ['bots']])
   }
@@ -342,6 +345,8 @@ export interface InstructionsFor {
   tiered?: boolean
   /** Huli: another session started it, so the depth limit keeps it from starting sessions. */
   subSession?: boolean
+  /** Role-specific explanation when session dispatch tools are intentionally omitted. */
+  sessionScopeNote?: string | null
 }
 
 /**
@@ -365,7 +370,12 @@ export const SUB_SESSION_RULE =
 export function serviceInstructions(
   flags: GuideFlags,
   plan = true,
-  { skills = false, tiered = false, subSession = false }: InstructionsFor = {},
+  {
+    skills = false,
+    tiered = false,
+    subSession = false,
+    sessionScopeNote = null,
+  }: InstructionsFor = {},
 ): string {
   // Huli: worded tightly, since Claude Code keeps only the first 4096 characters, with every
   // feature on.
@@ -415,6 +425,7 @@ export function serviceInstructions(
       ...fileAccess,
       ...(artifactsOn ? [artifacts] : []),
       ...(onDemandParts ? [`Use the tools for ${onDemandParts} only when the user asks.`] : []),
+      ...(sessionScopeNote ? [sessionScopeNote] : []),
       ...reach,
       ...(reportsOn ? [problems] : []),
     ].join('\n')
@@ -438,15 +449,17 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('sessions', flags)
       ? [
-          "Sessions: start_session hands work to another Kettu session, on another of the user's " +
-            'agents (list_agents) if it fits, e.g. a read-only review, when the user asks for a ' +
-            'review or parallel work; offer one after a substantial change. Kettu tells you when ' +
-            'its turn ends: never wait in a loop; stop_session halts one and its subagents. Page ' +
-            "long replies with get_session's next_reply_offset; never ask for a resend. " +
-            'request_decision lets the user pick between 2-4 visual previews. Topic sessions.' +
-            (flags.board
-              ? ' Done work for the user to check: set_board_status moves you to review.'
-              : ''),
+          sessionScopeNote ??
+            "Sessions: start_session hands work to another Kettu session, on another of the user's " +
+              'agents (list_agents) if it fits, e.g. a read-only review, when the user asks for a ' +
+              'review or parallel work; offer one after a substantial change. Kettu tells you when ' +
+              'its turn ends: never wait in a loop; stop_session halts one and its subagents. Page ' +
+              "long replies with get_session's next_reply_offset; never ask for a resend. " +
+              'request_decision lets the user pick between 2-4 visual previews; post_inbox sends ' +
+              'non-blocking inbox updates. Topic sessions.' +
+              (flags.board
+                ? ' Done work for the user to check: set_board_status moves you to review.'
+                : ''),
         ]
       : []),
     ...(isGuideGroupEnabled('workflows', flags)
@@ -488,8 +501,10 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('terminal', flags)
       ? [
-          'Terminals: terminal_run runs servers, long or password commands visibly (not one-shot ' +
-            'shell calls; reuse or close with terminal_stop). Topic terminals.',
+          'Terminals: terminal_run runs servers, watchers, long or password commands visibly (use your ' +
+            'own shell tool for one-shot commands; reuse idle terminals instead of opening new tabs, ' +
+            'keep user-facing terminals open, and close temporary ones with terminal_stop close: true). ' +
+            'Topic terminals.',
         ]
       : []),
     ...(computerOn
@@ -506,9 +521,16 @@ export function serviceInstructions(
       : []),
     ...(isGuideGroupEnabled('marketplace', flags)
       ? [
-          "Marketplace: marketplace_* tools publish the user's skills, workflows and MCP " +
-            "servers to the Kettu Marketplace only when asked, each after the user's card. Topic " +
-            'marketplace.',
+          flags.extensions && flags.market
+            ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
+              'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
+              'always ask); marketplace_* publishes only when asked. Topic marketplace.'
+            : flags.extensions
+              ? 'Marketplace: search_marketplace and list_extensions browse/list plugins, skills and themes; ' +
+                'install_extension and switch_extension act only when asked (sensitive plugins/external sources ' +
+                'always ask). Topic marketplace.'
+              : "Marketplace: marketplace_* publishes the user's skills, workflows and MCP servers to the Kettu " +
+                'Marketplace only when asked, always waiting for a card. Topic marketplace.',
         ]
       : []),
     ...(isGuideGroupEnabled('settings', flags)
@@ -570,7 +592,7 @@ const GUIDE_TOPIC_DESC: ReadonlyArray<readonly [GuideTopic, string]> = [
   ['devices', 'devices'],
   ['terminals', 'terminals'],
   ['computer', 'computer (the user’s desktop apps)'],
-  ['marketplace', 'marketplace (publishing)'],
+  ['marketplace', 'marketplace (extensions and publishing)'],
   ['settings', "settings (Kettu's settings)"],
   ['routines', 'routines (scheduled prompts)'],
   ['mcp', 'mcp (MCP servers)'],

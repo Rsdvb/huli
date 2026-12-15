@@ -155,8 +155,6 @@ export interface ConnectionHooks {
   account(account: AgentAccount): void
   /** The account's balances read alongside its plan limits (such as Codex credits). */
   balances?(balances: ProviderBalance[]): void
-  /** When the agent's stored subscription sign-in ends at the latest, as a turn's result says. */
-  signInEnds?(at: number): void
   /** The providers an agent that signs in to each one itself lists models from (Pi). */
   modelProviders?(providers: ModelProvider[]): void
   /**
@@ -278,6 +276,26 @@ export interface SessionSetup {
    * Code's `init.models`); `null` marks a model known to offer no effort levels.
    */
   modelLevels?: Record<string, ConfigOption | null>
+  /**
+   * Per-model speed tier options (`fast-mode` / `service-tier`) reported up front for every
+   * listed model (e.g. Codex's `model/list`); `null` marks a model known to offer no speed tiers.
+   */
+  modelSpeeds?: Record<string, ConfigOption | null>
+  /**
+   * Model provider key reported by the agent for this session (for example, Codex's
+   * `modelProvider`, such as `'openai'` or `'kettu_<id>'`).
+   */
+  modelProvider?: string
+  /**
+   * Set when loading or resuming a session whose recorded model was deleted fell back to another
+   * model or a local history replay without attaching a live remote session.
+   */
+  modelFallback?: {
+    missingModel: string
+    fallbackModel: string | null
+    /** True when history was loaded locally without attaching a live remote session. */
+    detached?: true
+  }
 }
 
 /** A session the agent opened, with its own id for it. */
@@ -341,6 +359,8 @@ export interface SideQuestionOverrides {
   effort?: string | null
   /** Optional fast-mode override (unset follows the session's fast mode or target default). */
   fast?: boolean | null
+  /** Optional Model API provider launch spec injected for hidden/forked side-chat sessions. */
+  providerLaunch?: SessionProviderLaunchSpec
 }
 
 /** A side question as a connection answers it. */
@@ -388,6 +408,16 @@ export interface SideAnswer {
   /** What answering it took, where the agent reports it. */
   tokens?: TokenTotals | null
   model?: string | null
+  /** Per-model token breakdown when multiple models participated in the turn. */
+  models?: ModelTokens[]
+  /** End-to-end wall-clock duration of the request in milliseconds. */
+  durationMs?: number | null
+  /** Subprocess cold-start / handshake duration in milliseconds, when applicable. */
+  coldStartMs?: number | null
+  /** Wall-clock duration spent opening the fork session in milliseconds. */
+  forkOpenMs?: number | null
+  /** Wall-clock duration spent collecting the turn response in milliseconds. */
+  collectDurationMs?: number | null
 }
 
 /** The agent's version has no side question of its own, so another way must answer. */
@@ -417,6 +447,14 @@ export interface RewindPoint {
   text: string
   /** 1-based, among the session's user messages up to it whose text holds the same. */
   occurrence: number
+  /** True when this prompt is the first user turn in the current underlying agent session. */
+  isFirst?: boolean
+  /**
+   * Native fork point of the latest completed agent reply before this prompt, for agents that
+   * rewind via per-turn `session/fork` (e.g. Antigravity 1.5.28+). Null when prior turns exist in
+   * the current underlying session without a native message anchor.
+   */
+  previousForkPoint?: ForkPoint | null
 }
 
 /** The agent's session an edit from a message carries on in. */
@@ -448,6 +486,11 @@ export type McpServer =
       autoAllow?: string[]
       /** 仅在 Auto 权限模式下自动放行的可回滚内置工具（不涉及不可逆破坏操作）。 */
       autoModeAllow?: string[]
+      /**
+       * Tools to declare eagerly (`direct`) when a harness defaults the server to deferred
+       * exposure (e.g. Pi). Omitted when the harness uses its own default set.
+       */
+      directTools?: string[]
       /** A paragraph for the agent's own instructions, where it takes one. */
       prompt?: string
       /** Holds a token or a value from the key store, so it must never reach a command line. */
@@ -584,6 +627,19 @@ export interface SampleNextMessageResult {
   model?: string | null
 }
 
+/** Text, token usage, model, and timing collected from a single hidden turn. */
+export interface CollectedTurn {
+  texts: string[]
+  tokens: TokenTotals | null
+  model: string | null
+  /** Per-model token breakdown when the adapter reports per-model totals. */
+  models?: ModelTokens[]
+  /** Total wall-clock duration of the collect turn in milliseconds. */
+  durationMs: number
+  /** Subprocess cold-start / handshake duration in milliseconds, when a fresh process started. */
+  coldStartMs?: number | null
+}
+
 /** Per-send options for `prompt` and `steer`. */
 export interface PromptOptions {
   /**
@@ -709,8 +765,21 @@ export interface SessionOptions {
    * 默认透传会话严禁设置此项。
    */
   officialProviderIsolation?: boolean
+  /**
+   * Explicit Codex `model_provider` override when launching or resuming without a full Kettu
+   * `providerLaunch` (for example, pinning official `'openai'` or preserving an existing thread's
+   * original non-Kettu provider across external `config.toml` changes).
+   */
+  codexModelProvider?: string
   /** Aborts starting or forking a session before it finishes opening, such as a hidden fork. */
   signal?: AbortSignal
+  /** Preferred available model to use when a stored session's recorded model was deleted. */
+  fallbackModel?: string
+  /**
+   * When true, allow loading/opening a session whose recorded model was deleted in a detached
+   * readable state if the harness cannot reattach live on a fallback model.
+   */
+  allowDetachedModelFallback?: boolean
 }
 
 /** Huli: the MCP servers a session's agent has, as it reports them, and what it can do with them. */
@@ -808,6 +877,13 @@ export interface AgentConnection {
   ensureSubagentLoaded?(childId: string, parentId: string, quiet?: boolean): Promise<void>
   /** Opens a session again without replaying its history. */
   resumeSession(sessionId: string, cwd: string, options?: SessionOptions): Promise<SessionSetup>
+  /**
+   * Reads a persisted session's native model provider metadata without loading its runtime config
+   * (for example, Codex `thread/read`). Returns null when unavailable.
+   */
+  readSessionProvider?(
+    sessionId: string,
+  ): Promise<{ modelProvider: string; model?: string | null } | null>
   /** A new session that starts from this one, up to `point` for an agent with `forkAtMessage`. */
   forkSession(
     sessionId: string,
@@ -896,6 +972,14 @@ export interface AgentConnection {
    */
   collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]>
   /**
+   * Like `collect`, while also returning token usage, model, and timing metrics when the adapter
+   * observes them during the turn.
+   */
+  collectWithUsage?(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+  ): Promise<CollectedTurn>
+  /**
    * Sends a message into the running turn. An agent with no turn running answers
    * `promptRequired` instead of starting one, and the message stays Kettu's. Huli: `notice`
    * marks news the agent should read without stopping the work in progress, such as a report that
@@ -973,6 +1057,11 @@ export interface AgentConnection {
     optionId: string,
     value: string | boolean,
   ): Promise<ConfigOption[]>
+  /**
+   * Returns true when an Antigravity (`agy acp`) session subprocess has been observed with an
+   * empty model table or model lookup failure and should be evicted before the next retry.
+   */
+  isAgySessionPoisoned?(sessionId: string): boolean
   /** Pauses or resumes agent-side post-turn prompt suggestions when the session is out of view. */
   setPromptSuggestionsPaused?(sessionId: string, paused: boolean): Promise<void>
   /**

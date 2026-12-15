@@ -30,8 +30,6 @@ import {
   ResizablePanelGroup,
 } from '@renderer/components/ui/resizable'
 import { useToastArea } from '@renderer/components/ui/toast'
-import { TerminalBottomDock } from '@renderer/features/terminal/terminal-bottom-dock'
-import { TerminalPanel } from '@renderer/features/terminal/terminal-panel'
 import { terminalFolderOptions } from '@renderer/features/terminal/terminal-folders'
 import { LinkSessionContext } from '@renderer/features/session/open-link'
 import { hostOfPath } from '@renderer/lib/host-paths'
@@ -93,6 +91,16 @@ import { PaneBody, PaneEmpty, PaneIcon } from './panel-button'
 import { SURFACE_ICON } from './surface-rows'
 import { SurfacesPane, SurfaceTabs } from './surface-tabs'
 
+const TerminalBottomDock = lazy(() =>
+  import('@renderer/features/terminal/terminal-bottom-dock').then((module) => ({
+    default: module.TerminalBottomDock,
+  })),
+)
+const TerminalPanel = lazy(() =>
+  import('@renderer/features/terminal/terminal-panel').then((module) => ({
+    default: module.TerminalPanel,
+  })),
+)
 const FilesPanel = lazy(() => import('@renderer/features/files/files-panel'))
 const DocPane = lazy(() => import('@renderer/features/files/doc-pane'))
 const PreviewFloatingChat = lazy(() =>
@@ -198,6 +206,8 @@ const ARTIFACT_PANEL: Record<ArtifactKind, number | null> = {
   document: null,
   sheet: 648,
 }
+// The Swarm lanes + board view opens at 640px by default when room allows.
+const SWARM_PANEL_WIDTH = 640
 const CONTENT_ROOM = 560
 
 /**
@@ -375,14 +385,17 @@ export function SidePanelArea({
     const shown = artifactId ? s.list?.find((a) => a.id === artifactId) : undefined
     return shown ? ARTIFACT_PANEL[artifactKind(shown)] : null
   })
-  const fits = artifactWidth !== null && lastAreaWidth - artifactWidth >= CONTENT_ROOM
+  const desiredWidth = held === 'swarm' ? SWARM_PANEL_WIDTH : artifactWidth
+  const minContentRoom = held === 'swarm' ? MIN_WIDTH : CONTENT_ROOM
+  const fits =
+    desiredWidth !== null && (lastAreaWidth === 0 || lastAreaWidth - desiredWidth >= minContentRoom)
   // Huli: the remembered width, kept clear of the content's room in a window too small for it.
   const remembered = savedWidth()
   const roomy =
     remembered === null || lastAreaWidth === 0
       ? remembered
       : Math.max(MIN_WIDTH, Math.min(remembered, lastAreaWidth - CONTENT_ROOM))
-  const openSize = fits ? `${artifactWidth}px` : roomy !== null ? `${roomy}px` : PANEL.defaultSize
+  const openSize = fits ? `${desiredWidth}px` : roomy !== null ? `${roomy}px` : PANEL.defaultSize
   // Taken once as the panel opens; what it shows next keeps the width it has.
   const [opensAt, setOpensAt] = useState({ open: !!held, size: openSize })
   if (opensAt.open !== !!held) {
@@ -531,9 +544,10 @@ export function SidePanelArea({
     })
   }
 
-  // rAF-coalesced direct DOM resize on the outer divider, mirroring AppShell's sidebar resizer:
-  // marks `.ui-as-app[data-resizing]` synchronously so ResizeObservers, xterm refits, and native
-  // BrowserView bounds defer until release, and commits to react-resizable-panels + storage once.
+  // Direct synchronous DOM resize on the outer divider, mirroring AppShell's sidebar resizer:
+  // marks `.ui-as-app[data-resizing]` synchronously so layout ResizeObservers and xterm refits
+  // defer until release while active native browser views keep syncing bounds per frame, and
+  // commits to react-resizable-panels + storage once without per-frame rAF or ARIA-attribute lag.
   const onResizerPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button !== 0 || maximized) return
     if (glide) cancelGlide()
@@ -572,8 +586,6 @@ export function SidePanelArea({
     const releaseShellResize = beginShellResize(area)
     handle.setAttribute('data-dragging', '')
 
-    let rafId = 0
-    let pendingContentPx: number | null = null
     let lastAppliedContentPx = startContentW
     let lastAppliedLayout: Layout = startLayout
     let moved = false
@@ -588,7 +600,6 @@ export function SidePanelArea({
       liveDragLayoutRef.current = nextLayout
       contentEl.style.flexGrow = String(nextLayout.content)
       sideEl.style.flexGrow = String(nextLayout[PANEL.id])
-      handle.setAttribute('aria-valuenow', String(nextLayout.content))
       const nextFolded = contentPx === 0
       if (nextFolded !== foldedRef.current) {
         foldedRef.current = nextFolded
@@ -599,12 +610,6 @@ export function SidePanelArea({
     const finish = (commit: boolean): void => {
       if (finished) return
       finished = true
-      if (rafId !== 0) {
-        cancelAnimationFrame(rafId)
-        rafId = 0
-      }
-      const queued = pendingContentPx
-      pendingContentPx = null
 
       handle.removeEventListener('pointermove', onMove)
       handle.removeEventListener('pointerup', onUp)
@@ -618,10 +623,6 @@ export function SidePanelArea({
         handle.releasePointerCapture?.(pointerId)
       }
 
-      if (commit && queued !== null) {
-        applyPreview(queued)
-      }
-
       liveDragLayoutRef.current = null
       handle.removeAttribute('data-dragging')
 
@@ -631,6 +632,7 @@ export function SidePanelArea({
           settled.current = restoreLayout
           contentEl.style.flexGrow = String(restoreLayout.content ?? '')
           sideEl.style.flexGrow = String(restoreLayout[PANEL.id] ?? '')
+          handle.setAttribute('aria-valuenow', String(restoreLayout.content ?? ''))
           groupRef.current?.setLayout(restoreLayout)
           if (foldedRef.current) {
             foldedRef.current = false
@@ -641,6 +643,7 @@ export function SidePanelArea({
           const applied = groupRef.current?.setLayout(lastAppliedLayout) ?? lastAppliedLayout
           contentEl.style.flexGrow = String(applied.content ?? '')
           sideEl.style.flexGrow = String(applied[PANEL.id] ?? '')
+          handle.setAttribute('aria-valuenow', String(applied.content ?? ''))
           settled.current = applied
           keepWidth()
         } else {
@@ -673,21 +676,7 @@ export function SidePanelArea({
         available,
         MIN_WIDTH,
       )
-      if (
-        nextPx === pendingContentPx ||
-        (pendingContentPx === null && nextPx === lastAppliedContentPx)
-      ) {
-        return
-      }
-      pendingContentPx = nextPx
-      if (rafId === 0) {
-        rafId = requestAnimationFrame(() => {
-          rafId = 0
-          const queued = pendingContentPx
-          pendingContentPx = null
-          if (queued !== null) applyPreview(queued)
-        })
-      }
+      applyPreview(nextPx)
     }
 
     const onUp = () => finish(true)
@@ -911,11 +900,13 @@ export function SidePanelArea({
             <div className="kp-main-col__body">{children}</div>
           </OverlayBoundaryContext>
           {bottomOpen && dockPanel && dockProjectPath && (
-            <TerminalBottomDock
-              panel={dockPanel}
-              projectPath={dockProjectPath}
-              containerRef={mainColRef}
-            />
+            <Suspense fallback={null}>
+              <TerminalBottomDock
+                panel={dockPanel}
+                projectPath={dockProjectPath}
+                containerRef={mainColRef}
+              />
+            </Suspense>
           )}
         </div>
         {glide === 'open' && !overlayGlide && (
@@ -929,6 +920,9 @@ export function SidePanelArea({
           {/* The desk between the two sheets, with a thin fading line and wider hit strip. */}
           <ResizableHandle
             elementRef={resizerRef}
+            onMouseDown={(event) => {
+              if (event.button === 0) event.preventDefault()
+            }}
             onPointerDown={onResizerPointerDown}
             onDoubleClick={onResizerDoubleClick}
             onKeyDown={onResizerKeyDown}
@@ -953,6 +947,7 @@ export function SidePanelArea({
                 <PreviewFloatingChatContext value={floatingChatHost}>
                   <div
                     ref={paneShellRef}
+                    data-kettu-region="side-panel"
                     data-side-panel={renderPanel}
                     data-pane={held}
                     data-maximized={maximized || (glide === 'close' && wasMaximized) || undefined}
@@ -1012,7 +1007,9 @@ const SidePaneContent = memo(function SidePaneContent({
   const session = panelSession(panel)
   if (slot === 'terminal') {
     return projectPath ? (
-      <TerminalPanel projectPath={projectPath} panel={panel} />
+      <Suspense fallback={<div className="min-h-0 flex-1" />}>
+        <TerminalPanel projectPath={projectPath} panel={panel} />
+      </Suspense>
     ) : (
       <UnavailablePane kind="terminal" reason="noProject" />
     )
@@ -1071,7 +1068,7 @@ const SidePaneContent = memo(function SidePaneContent({
         )
       ) : slot === 'swarm' ? (
         session ? (
-          <SwarmPane panel={panel} maximized={maximized} />
+          <SwarmPane key={panel} panel={panel} maximized={maximized} />
         ) : (
           <UnavailablePane kind="swarm" reason="firstMessage" />
         )

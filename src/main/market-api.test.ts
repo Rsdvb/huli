@@ -680,6 +680,152 @@ describe('runMarketCall', () => {
     const dir = await api(fetch).directory({})
     expect(dir.items[0]?.locales).toEqual(listing.locales)
   })
+
+  it('maps workflow locale name keys to title while preferring explicit title (#5700)', async () => {
+    const rawWorkflowListing = {
+      id: 'wf23456723',
+      handle: 'community',
+      slug: 'code-review',
+      name: 'Code Review',
+      kind: 'workflow',
+      description: 'Review changes safely.',
+      locales: {
+        'zh-CN': {
+          name: '代码审查',
+          description: '安全审查改动。',
+        },
+        ja: {
+          title: 'コードレビュー',
+          name: 'fallback-should-not-win',
+          description: '変更をレビューします。',
+        },
+        ko: {
+          title: '   ',
+          name: '코드 리뷰',
+        },
+        fr: {
+          name: 42,
+        },
+      },
+      visibility: 'public',
+      official: false,
+      version: '1.0.0',
+      versions: ['1.0.0'],
+      installs: 3,
+      updatedAt: '2026-12-14T00:00:00Z',
+      mine: false,
+    }
+    const { fetch } = fake((sent) =>
+      sent.url.includes('/directory')
+        ? json(200, { items: [rawWorkflowListing], next: null })
+        : json(200, { listing: rawWorkflowListing }),
+    )
+
+    const listing = await api(fetch).listing('wf23456723')
+    expect(listing.locales).toEqual({
+      'zh-CN': {
+        title: '代码审查',
+        description: '安全审查改动。',
+      },
+      ja: {
+        title: 'コードレビュー',
+        description: '変更をレビューします。',
+      },
+      ko: {
+        title: '코드 리뷰',
+      },
+    })
+
+    const dir = await api(fetch).directory({ kind: 'workflow' })
+    expect(dir.items[0]?.locales).toEqual(listing.locales)
+  })
+
+  it('parses theme listings and sanitizes MarketThemeSummary fields', async () => {
+    const rawThemeListing = {
+      id: 'themeaaa23',
+      handle: 'kettu-labs',
+      slug: 'aurora',
+      name: 'Aurora',
+      kind: 'theme',
+      description: 'Soft northern lights palette.',
+      visibility: 'public',
+      official: true,
+      version: '1.0.0',
+      versions: ['1.0.0'],
+      installs: 25,
+      updatedAt: '2026-12-12T00:00:00Z',
+      mine: false,
+      theme: {
+        modes: ['light', 'dark', 'invalid'],
+        preview: {
+          light: {
+            'bg-app': '#ffffff',
+            'primary-to': '#112233',
+            'not-a-token': '#000000',
+            'bg-sidebar': 'javascript:alert(1)',
+          },
+          dark: {
+            'bg-app': '#101218',
+          },
+        },
+        image: {
+          url: ICON_PATH,
+          type: 'image/png',
+          sha256: 'a'.repeat(64),
+        },
+        parts: ['colors', 'fonts', 'css', 'unknown-part'],
+        contrast: { light: 0, dark: 2, other: 5 },
+        css: true,
+      },
+    }
+    const { fetch } = fake((sent) =>
+      sent.url.includes('/directory')
+        ? json(200, { items: [rawThemeListing], next: null })
+        : json(200, { listing: rawThemeListing }),
+    )
+
+    const listing = await api(fetch).listing('themeaaa23')
+    expect(listing.kind).toBe('theme')
+    expect(listing.theme).toEqual({
+      modes: ['light', 'dark'],
+      preview: {
+        light: { 'bg-app': '#ffffff', 'primary-to': '#112233' },
+        dark: { 'bg-app': '#101218' },
+      },
+      image: {
+        url: ICON_PATH,
+        type: 'image/png',
+        sha256: 'a'.repeat(64),
+      },
+      parts: ['colors', 'fonts', 'css'],
+      contrast: { light: 0, dark: 2 },
+      css: true,
+    })
+
+    const dir = await api(fetch).directory({ kind: 'theme' })
+    expect(dir.items[0]?.theme).toEqual(listing.theme)
+  })
+
+  it('fetches theme preview images up to 5 MiB while keeping plugin icons capped at 512 KB', async () => {
+    const previewUrl = '/api/v1/marketplace/listings/themeaaa23/versions/1.0.0/preview'
+    const bigPreview = new Uint8Array(600 * 1024)
+    bigPreview.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const { fetch } = fake(() => new Response(bigPreview, { status: 200 }))
+
+    const asPreview = await runMarketCall(
+      { kind: 'icon', url: previewUrl, preview: true },
+      { base: BASE, fetch, withToken: (run) => run('t'), signedOut: () => false },
+    )
+    expect('result' in asPreview).toBe(true)
+
+    const asIcon = await runMarketCall(
+      { kind: 'icon', url: previewUrl },
+      { base: BASE, fetch, withToken: (run) => run('t'), signedOut: () => false },
+    )
+    expect(asIcon).toMatchObject({ error: { code: 'too_large' } })
+    expect(marketCallOf({ kind: 'icon', url: previewUrl, preview: true })).not.toBeNull()
+    expect(marketCallOf({ kind: 'icon', url: previewUrl, preview: 'yes' })).toBeNull()
+  })
 })
 
 // Huli: Kite reads Kettu's public Marketplace with no account; Kite Cloud's token never goes there.

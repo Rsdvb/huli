@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react'
+import type { IconSvgElement } from '@hugeicons/react'
 import {
   Alert02Icon,
   ArrowRight01Icon,
@@ -14,9 +15,11 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { SessionSummary } from '@shared/agent-host'
-import type { GitStatus, PullRequest } from '@shared/git'
+import { evaluateBoardPrAction, type GitStatus, type PullRequest } from '@shared/git'
 import { emitAppEvent } from '@renderer/app/events'
 import { HoverCard, HoverCardContent, HoverCardTrigger } from '@renderer/components/ui/hover-card'
+import { Spinner } from '@renderer/components/ui/spinner'
+import { Tooltip, TooltipContent, TooltipTrigger } from '@renderer/components/ui/tooltip'
 import { currentComposerTarget } from '@renderer/features/files/mention-lines'
 import { BranchPopover } from '@renderer/features/git/branch-popover'
 import { BranchSwitcher } from '@renderer/features/git/branch-switcher'
@@ -44,6 +47,14 @@ import {
   useGitStore,
 } from '@renderer/stores/git'
 import { isNewSessionPanel } from '@renderer/stores/view'
+
+function GitTransferIcon({ icon, busy }: { icon: IconSvgElement; busy: boolean }) {
+  return busy ? (
+    <Spinner aria-hidden className="size-3 shrink-0" />
+  ) : (
+    <PaneIcon icon={icon} size={12} />
+  )
+}
 
 /**
  * Compact Git status and quick-action block rendered inside the Board's `git` section:
@@ -132,8 +143,7 @@ export function BoardGitSectionContent({
       ? `${t('git.pull')} ${t('git.behind', { count: behind })}`
       : t('git.pull')
 
-  const prEnabled =
-    !!branchPr || (!status.head.detached && !!status.head.oid && !!status.remote && !busy)
+  const prAction = evaluateBoardPrAction(status, branchPr, busy)
   const diffLabel = dirtyCount > 0 ? t('git.diffCount', { count: dirtyCount }) : t('git.diff')
 
   const opName = status.operation
@@ -150,6 +160,35 @@ export function BoardGitSectionContent({
     }
     return tg(`reason.${reason}`)
   }
+
+  const prLabel = branchPr ? t('git.openPr', { number: branchPr.number }) : t('git.createPr')
+  const prTooltip = (() => {
+    switch (prAction.kind) {
+      case 'open-existing':
+        return prLabel
+      case 'open-create':
+        return prAction.unpublished ? t('git.createPrUnpublishedHint') : t('git.createPr')
+      case 'default-branch-guide':
+        return t('git.createPrDefaultBranchGuideHint', { branch: prAction.defaultBranch })
+      case 'disabled':
+        switch (prAction.reason) {
+          case 'busy':
+            return tg('sync.waiting')
+          case 'noBranch':
+            return tg('reason.noBranch')
+          case 'noRemote':
+            return tg('reason.noRemote')
+          case 'operation':
+            return tg('reason.operation', { operation: opName })
+          case 'defaultBranchClean':
+            return t('git.createPrDefaultBranchCleanHint', {
+              branch: status.defaultBranch ?? currentBranch,
+            })
+          case 'defaultBranch':
+            return t('git.createPrDefaultBranchHint')
+        }
+    }
+  })()
 
   const openPane = (request: Omit<OpenGitPane, 'panel'>): void => {
     setHoverOpen(false)
@@ -293,10 +332,11 @@ export function BoardGitSectionContent({
           className="kb-git-btn"
           data-highlight={sync.pull.next ? 'true' : undefined}
           disabled={!sync.pull.enabled || busy}
+          aria-busy={pulling || undefined}
           title={reasonText(sync.pull.reason) ?? pullLabel}
           onClick={() => void runStep(repoKey, { kind: 'pull' })}
         >
-          <PaneIcon icon={Download04Icon} size={12} spin={pulling ? 'kb-icon-spin' : undefined} />
+          <GitTransferIcon icon={Download04Icon} busy={pulling} />
           <span>{pullLabel}</span>
         </button>
 
@@ -305,36 +345,48 @@ export function BoardGitSectionContent({
           className="kb-git-btn"
           data-highlight={sync.push.next ? 'true' : undefined}
           disabled={!sync.push.enabled || busy}
+          aria-busy={pushing || undefined}
           title={reasonText(sync.push.reason) ?? pushLabel}
           onClick={() => void pushNow(repoKey)}
         >
-          <PaneIcon
+          <GitTransferIcon
             icon={
               sync.push.kind === 'publishBranch' || sync.push.kind === 'publishRepo'
                 ? CloudUploadIcon
                 : Upload04Icon
             }
-            size={12}
-            spin={pushing ? 'kb-icon-spin' : undefined}
+            busy={pushing}
           />
           <span>{pushLabel}</span>
         </button>
 
-        <button
-          type="button"
-          className="kb-git-btn"
-          disabled={!prEnabled}
-          onClick={() =>
-            openGitPane(repoKey, {
-              tab: 'pr',
-              panel: sessionId,
-              repoRoot: status.repo?.root,
-            })
-          }
-        >
-          <PaneIcon icon={GitPullRequestIcon} size={12} />
-          <span>{branchPr ? t('git.openPr', { number: branchPr.number }) : t('git.createPr')}</span>
-        </button>
+        {prAction.enabled ? (
+          <button
+            type="button"
+            className="kb-git-btn"
+            title={prTooltip}
+            onClick={() =>
+              openGitPane(repoKey, {
+                tab: 'pr',
+                panel: sessionId,
+                repoRoot: status.repo?.root,
+              })
+            }
+          >
+            <PaneIcon icon={GitPullRequestIcon} size={12} />
+            <span>{prLabel}</span>
+          </button>
+        ) : (
+          <Tooltip>
+            <TooltipTrigger render={<span className="kb-git-btn-wrap" />}>
+              <button type="button" className="kb-git-btn" disabled title={prTooltip}>
+                <PaneIcon icon={GitPullRequestIcon} size={12} />
+                <span>{prLabel}</span>
+              </button>
+            </TooltipTrigger>
+            <TooltipContent>{prTooltip}</TooltipContent>
+          </Tooltip>
+        )}
 
         <button
           type="button"

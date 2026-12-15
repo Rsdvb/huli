@@ -26,7 +26,7 @@ import {
   type WorktreeRepositoryRecord,
 } from '@shared/git'
 import { parseBotDelivery, type BotDelivery } from '@shared/bot-delivery'
-import { isBotRequestSourceKind, type BotSessionRef } from '@shared/bots'
+import { isBotRequestSourceKind, isBotWorkVisibility, type BotSessionRef } from '@shared/bots'
 import { isGithubEvent } from '@shared/github-flow'
 import type { Platform } from '@shared/platform'
 import { isProfileId } from '@shared/provider-profiles'
@@ -93,7 +93,7 @@ import {
   type Routine,
   type RoutineRef,
 } from '@shared/routines'
-import type { AgentInit, RewindPoint } from './connection'
+import type { AgentInit, ForkPoint, RewindPoint } from './connection'
 import type { StoredTidy } from './session-tidy'
 import { isAbsolutePath, pathKey } from './paths'
 import type { StorageWriteOutcome } from './disk-full'
@@ -562,6 +562,8 @@ export interface SessionRecord {
   customTitle?: string // the user's own title, which wins over the agent's
   cache?: PromptCache // the main thread's prompt cache as its last turn left it, for the sidebar
   model?: string // the model option as its last turn left it, which an estimate of the cache needs
+  /** Confirmed active reasoning effort (`thought_level`) from the agent's session config. */
+  effort?: string
   /** 本会话显式选用的第三方模型服务商；缺省表示不注入服务商覆盖。 */
   provider?: SessionProviderView
   /** 仅当用户显式从第三方服务商切回官方订阅时置为 true，此时允许隔离终端第三方配置。 */
@@ -604,8 +606,14 @@ export interface SessionRecord {
    */
   systemPromptSentTo?: string
   /**
-   * 按底层 acpSessionId 冻结的静态系统提示词前缀快照，防止空闲释放重连或宿主重启后
-   * 因动态 memory / botContext 变动改写 system prompt 前缀而击穿提示词缓存。
+   * Compact pointer to an externalized, content-addressed static prompt prefix payload keyed by
+   * `acpSessionId`, keeping prompt caches intact across idle releases and restarts without
+   * bloating `sessions.json`.
+   */
+  promptPrefixRef?: PromptPrefixRef
+  /**
+   * Legacy inline prompt prefix snapshot kept only for backward-compatible migration when loading
+   * older `sessions.json` files; migrated to `promptPrefixRef` or dropped on startup.
    */
   promptPrefixSnapshot?: PromptPrefixSnapshot
   /**
@@ -747,12 +755,24 @@ export interface RewoundRecord {
   lastTurn?: LastTurn
 }
 
-/** 按底层 acpSessionId 冻结的静态提示词前缀快照（仅新建、renew 或 compaction 后刷新）。 */
-export interface PromptPrefixSnapshot {
-  acpSessionId: string
+export const PROMPT_PREFIX_HASH_RE = /^[0-9a-f]{64}$/
+
+/** Content-addressed static prompt prefix payload stored outside `sessions.json`. */
+export interface PromptPrefixPayload {
   memory: { text: string } | null
   botContext: string | null
   systemPromptAppend?: string | null
+}
+
+/** Compact reference stored in `sessions.json` pointing to a deduplicated prefix payload on disk. */
+export interface PromptPrefixRef {
+  acpSessionId: string
+  hash: string
+}
+
+/** Legacy inline prompt prefix snapshot (migrated to `PromptPrefixRef` at load time). */
+export interface PromptPrefixSnapshot extends PromptPrefixPayload {
+  acpSessionId: string
 }
 
 /** The values of the last request a session made outside Kettu, as its agent recorded them. */
@@ -1557,6 +1577,7 @@ function botRefOf(value: unknown): { bot?: BotSessionRef } {
       ...(isString(value.botName) ? { botName: value.botName } : {}),
       ...(isString(value.botHandle) ? { botHandle: value.botHandle } : {}),
       ...(isBotRequestSourceKind(value.sourceKind) ? { sourceKind: value.sourceKind } : {}),
+      ...(isBotWorkVisibility(value.visibility) ? { visibility: value.visibility } : {}),
     },
   }
 }
@@ -1596,34 +1617,60 @@ function configValuesOf(value: unknown): { config?: Record<string, string | bool
   return Object.keys(config).length > 0 ? { config } : {}
 }
 
-function promptPrefixSnapshotOf(value: unknown): {
-  promptPrefixSnapshot?: PromptPrefixSnapshot
-} {
-  if (!isRecord(value) || !isString(value.acpSessionId) || value.acpSessionId === '') return {}
+export function isPromptPrefixHash(value: unknown): value is string {
+  return isString(value) && PROMPT_PREFIX_HASH_RE.test(value)
+}
+
+export function parsePromptPrefixPayload(value: unknown): PromptPrefixPayload | null {
+  if (!isRecord(value)) return null
   let memory: { text: string } | null
   if (value.memory === null) {
     memory = null
   } else if (isRecord(value.memory) && isString(value.memory.text)) {
     memory = { text: value.memory.text }
   } else {
-    return {}
+    return null
   }
   let botContext: string | null
   if (value.botContext === null || isString(value.botContext)) {
     botContext = value.botContext
   } else {
-    return {}
+    return null
   }
   const hasAppend = 'systemPromptAppend' in value && value.systemPromptAppend !== undefined
   if (hasAppend && value.systemPromptAppend !== null && !isString(value.systemPromptAppend)) {
-    return {}
+    return null
   }
+  return {
+    memory,
+    botContext,
+    ...(hasAppend ? { systemPromptAppend: value.systemPromptAppend as string | null } : {}),
+  }
+}
+
+function promptPrefixRefOf(value: unknown): {
+  promptPrefixRef?: PromptPrefixRef
+} {
+  if (!isRecord(value) || !isString(value.acpSessionId) || value.acpSessionId === '') return {}
+  if (!isPromptPrefixHash(value.hash)) return {}
+  return {
+    promptPrefixRef: {
+      acpSessionId: value.acpSessionId,
+      hash: value.hash,
+    },
+  }
+}
+
+function promptPrefixSnapshotOf(value: unknown): {
+  promptPrefixSnapshot?: PromptPrefixSnapshot
+} {
+  if (!isRecord(value) || !isString(value.acpSessionId) || value.acpSessionId === '') return {}
+  const payload = parsePromptPrefixPayload(value)
+  if (!payload) return {}
   return {
     promptPrefixSnapshot: {
       acpSessionId: value.acpSessionId,
-      memory,
-      botContext,
-      ...(hasAppend ? { systemPromptAppend: value.systemPromptAppend as string | null } : {}),
+      ...payload,
     },
   }
 }
@@ -1642,6 +1689,26 @@ function outsideOf(value: unknown): { outside?: OutsideValues } {
 
 const isContentList = (value: unknown): value is UserContent[] =>
   Array.isArray(value) && value.every(isUserContent)
+
+function forkPointOf(value: unknown): ForkPoint | null | undefined {
+  if (value === null) return null
+  if (
+    !isRecord(value) ||
+    !isString(value.messageId) ||
+    value.messageId === '' ||
+    !isString(value.text) ||
+    typeof value.occurrence !== 'number' ||
+    !Number.isInteger(value.occurrence) ||
+    value.occurrence < 1
+  ) {
+    return undefined
+  }
+  return {
+    messageId: value.messageId,
+    text: value.text,
+    occurrence: value.occurrence,
+  }
+}
 
 function rewoundOf(value: unknown): { rewound?: RewoundRecord } {
   if (
@@ -1662,6 +1729,7 @@ function rewoundOf(value: unknown): { rewound?: RewoundRecord } {
   ) {
     return {}
   }
+  const previousForkPoint = forkPointOf(value.point.previousForkPoint)
   const { carry } = carryOf(value.carry)
   return {
     rewound: {
@@ -1673,6 +1741,8 @@ function rewoundOf(value: unknown): { rewound?: RewoundRecord } {
         ref: value.point.ref,
         text: value.point.text,
         occurrence: value.point.occurrence,
+        ...(typeof value.point.isFirst === 'boolean' ? { isFirst: value.point.isFirst } : {}),
+        ...(previousForkPoint !== undefined ? { previousForkPoint } : {}),
       },
       ...(carry ? { carry } : {}),
       ...lastTurnOf(value.lastTurn),
@@ -2057,6 +2127,7 @@ export function parseSessionsFile(data: Record<string, unknown>): SessionsFile |
       ...(isString(item.systemPromptSentTo) && item.systemPromptSentTo !== ''
         ? { systemPromptSentTo: item.systemPromptSentTo }
         : {}),
+      ...promptPrefixRefOf(item.promptPrefixRef),
       ...promptPrefixSnapshotOf(item.promptPrefixSnapshot),
       ...(item.suggestRoute === 'marker' ||
       item.suggestRoute === 'tool' ||
@@ -2189,7 +2260,6 @@ function accountOf(value: unknown): AgentAccount | null {
     label: value.label,
     email: isString(value.email) ? value.email : null,
     ...(isString(value.tier) ? { tier: value.tier } : {}),
-    ...(isTime(value.signInEnds) ? { signInEnds: value.signInEnds } : {}),
   }
 }
 
@@ -2915,6 +2985,7 @@ function parseAgentProvidersConfig(value: unknown): AgentProvidersConfig | null 
   return {
     bindings,
     ...(defaultSelection ? { defaultSelection } : {}),
+    ...(value.officialDisabled === true ? { officialDisabled: true } : {}),
   }
 }
 

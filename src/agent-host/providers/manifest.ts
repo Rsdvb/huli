@@ -3,11 +3,13 @@
 
 import {
   PROVIDER_ID_RE,
+  PROVIDER_MAX_BALANCE_SCALE,
   PROVIDER_PROTOCOLS,
   isLoopbackUrl,
   isModelReasoningLevel,
   isProviderAuthKind,
   isProviderProtocol,
+  parseBalanceJsonPath,
   type ModelPrice,
   type ModelProvider,
   type ProviderBalanceSpec,
@@ -18,6 +20,7 @@ import {
   type ProviderPresetCategory,
   type ProviderPresetManifest,
   type ProviderPresetModel,
+  type ProviderPresetRoute,
 } from '@shared/providers'
 import { verifySignature } from '../../main/update-sources'
 import KEYS from '../../main/update-keys.json'
@@ -26,17 +29,16 @@ import { readLimited } from '../registry'
 import bundledPresets from './presets.json'
 
 /**
- * Huli: Kite reads no preset manifest from Kettu's download service, so the library keeps the
- * presets it ships (`presets.json`) unless a caller names a manifest of its own.
+ * Huli: since 2026-12-15 Kite reads Kettu's signed preset manifest anonymously, as Kettu does (the
+ * owner's call); null would keep the presets it ships (`presets.json`).
  */
-export const PROVIDERS_MANIFEST_URL: string | null = null
+export const PROVIDERS_MANIFEST_URL: string | null = 'https://download.kettu.sh/providers.json'
 
 /**
- * Huli: the partner presets are Kettu's sponsors, so Kite's catalog lists none of them (the
- * providers page's Partners section stays empty and hides). The bundled manifest keeps them, so a
- * provider saved from one still finds its preset's hints.
+ * Huli: the partner presets are Kettu's sponsors; since 2026-12-15 Kite lists them as Kettu does
+ * (the owner's call). False would leave the providers page's Partners section empty and hidden.
  */
-export const PARTNER_PRESETS = false
+export const PARTNER_PRESETS = true
 
 /** The presets a client's catalog lists. */
 export function catalogPresets(presets: readonly ProviderPreset[]): ProviderPreset[] {
@@ -65,6 +67,7 @@ const BASE64URL = /^[A-Za-z0-9_-]+$/
 const CURRENCY_RE = /^[A-Z]{3,8}$/
 const MAX_PRESETS = 200
 const MAX_MODELS = 200
+const MAX_ROUTES = 16
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -193,12 +196,91 @@ function readBalanceSpec(value: unknown): ProviderBalanceSpec | null | 'invalid'
   if (!isRecord(value) || typeof value.reader !== 'string' || !PROVIDER_ID_RE.test(value.reader)) {
     return 'invalid'
   }
+  const spec: ProviderBalanceSpec = { reader: value.reader }
   if (value.url !== undefined) {
     const url = readHttpsUrl(value.url)
     if (!url) return 'invalid'
-    return { reader: value.reader, url }
+    spec.url = url
   }
-  return { reader: value.reader }
+  if (value.jsonPath !== undefined) {
+    if (typeof value.jsonPath !== 'string' || !parseBalanceJsonPath(value.jsonPath)) {
+      return 'invalid'
+    }
+    spec.jsonPath = value.jsonPath.trim()
+  }
+  if (value.currency !== undefined) {
+    if (
+      typeof value.currency !== 'string' ||
+      !/^[A-Z]{3,8}$/.test(value.currency.trim().toUpperCase())
+    ) {
+      return 'invalid'
+    }
+    spec.currency = value.currency.trim().toUpperCase()
+  }
+  if (value.scale !== undefined) {
+    if (
+      typeof value.scale !== 'number' ||
+      !Number.isFinite(value.scale) ||
+      value.scale <= 0 ||
+      value.scale > PROVIDER_MAX_BALANCE_SCALE
+    ) {
+      return 'invalid'
+    }
+    spec.scale = value.scale
+  }
+  if (spec.reader === 'custom' && (!spec.url || !spec.jsonPath)) return 'invalid'
+  return spec
+}
+
+function readEndpointsMap(value: unknown, allowLoopbackHttp: boolean): ProviderEndpoints | null {
+  if (!isRecord(value)) return null
+  const endpoints: ProviderEndpoints = {}
+  let count = 0
+  for (const protocol of PROVIDER_PROTOCOLS) {
+    const raw = value[protocol]
+    if (raw === undefined || raw === null || raw === '') continue
+    const url = readPresetEndpointUrl(raw, allowLoopbackHttp)
+    if (!url) return null
+    endpoints[protocol] = url
+    count++
+  }
+  return count > 0 ? endpoints : null
+}
+
+function readPresetRoutes(
+  value: unknown,
+  allowLoopbackHttp: boolean,
+): ProviderPresetRoute[] | undefined | 'invalid' {
+  if (value === undefined || value === null) return undefined
+  if (!Array.isArray(value) || value.length > MAX_ROUTES) return 'invalid'
+  const routes: ProviderPresetRoute[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (!isRecord(item)) return 'invalid'
+    if (typeof item.id !== 'string' || !PROVIDER_ID_RE.test(item.id) || seen.has(item.id)) {
+      return 'invalid'
+    }
+    if (typeof item.name !== 'string' || item.name.trim().length === 0 || item.name.length > 128) {
+      return 'invalid'
+    }
+    const endpoints = readEndpointsMap(item.endpoints, allowLoopbackHttp)
+    if (!endpoints) return 'invalid'
+    seen.add(item.id)
+    const route: ProviderPresetRoute = {
+      id: item.id,
+      name: item.name.trim(),
+      endpoints,
+    }
+    if (
+      typeof item.zhName === 'string' &&
+      item.zhName.trim().length > 0 &&
+      item.zhName.length <= 128
+    ) {
+      route.zhName = item.zhName.trim()
+    }
+    routes.push(route)
+  }
+  return routes.length > 0 ? routes : undefined
 }
 
 function readPreset(value: unknown): ProviderPreset | null {
@@ -210,20 +292,13 @@ function readPreset(value: unknown): ProviderPreset | null {
   if (typeof value.icon !== 'string' || !PROVIDER_ID_RE.test(value.icon)) return null
   if (!isCategory(value.category)) return null
   if (!isProviderAuthKind(value.authKind)) return null
-  if (!isRecord(value.endpoints)) return null
 
   const allowLoopbackHttp = value.category === 'local'
-  const endpoints: ProviderEndpoints = {}
-  let endpointCount = 0
-  for (const protocol of PROVIDER_PROTOCOLS) {
-    const raw = value.endpoints[protocol]
-    if (raw === undefined || raw === null || raw === '') continue
-    const url = readPresetEndpointUrl(raw, allowLoopbackHttp)
-    if (!url) return null
-    endpoints[protocol] = url
-    endpointCount++
-  }
-  if (endpointCount === 0) return null
+  const endpoints = readEndpointsMap(value.endpoints, allowLoopbackHttp)
+  if (!endpoints) return null
+
+  const routes = readPresetRoutes(value.routes, allowLoopbackHttp)
+  if (routes === 'invalid') return null
 
   const balance = readBalanceSpec(value.balance)
   if (balance === 'invalid') return null
@@ -254,6 +329,7 @@ function readPreset(value: unknown): ProviderPreset | null {
     icon: value.icon,
     category: value.category,
     endpoints,
+    ...(routes ? { routes } : {}),
     authKind: value.authKind,
     balance,
     models,
@@ -472,15 +548,98 @@ export function presetModelsToProviderModels(
   }))
 }
 
+function endpointHostOf(rawUrl: string | undefined): string | null {
+  if (!rawUrl) return null
+  try {
+    return new URL(rawUrl).host.toLowerCase()
+  } catch {
+    return null
+  }
+}
+
+/** True when `endpoints` still points at the legacy placeholder `yuyuapi.com` domain. */
+export function hasLegacyYuyuEndpoints(endpoints: ProviderEndpoints): boolean {
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const host = endpointHostOf(endpoints[proto])
+    if (host === 'yuyuapi.com' || host?.endsWith('.yuyuapi.com')) return true
+  }
+  return false
+}
+
+export function endpointsMatchRoute(
+  current: ProviderEndpoints,
+  candidate: ProviderEndpoints,
+): boolean {
+  let compared = 0
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const a = current[proto]?.trim().replace(/\/+$/, '') || ''
+    const b = candidate[proto]?.trim().replace(/\/+$/, '') || ''
+    if (a !== b) return false
+    if (a) compared++
+  }
+  return compared > 0
+}
+
+export function inferPresetRoute(
+  preset: Pick<ProviderPreset, 'routes'>,
+  endpoints: ProviderEndpoints,
+  preferredRouteId?: string | null,
+): ProviderPresetRoute | null {
+  const routes = preset.routes
+  if (!routes || routes.length === 0) return null
+  if (preferredRouteId) {
+    const byId = routes.find((r) => r.id === preferredRouteId)
+    if (byId) return byId
+  }
+  for (const route of routes) {
+    if (endpointsMatchRoute(endpoints, route.endpoints)) return route
+  }
+  const currentHosts = new Set<string>()
+  for (const proto of PROVIDER_PROTOCOLS) {
+    const h = endpointHostOf(endpoints[proto])
+    if (h) currentHosts.add(h)
+  }
+  if (currentHosts.size === 1) {
+    const [onlyHost] = currentHosts
+    const byHost = routes.find((r) =>
+      PROVIDER_PROTOCOLS.some((proto) => endpointHostOf(r.endpoints[proto]) === onlyHost),
+    )
+    if (byHost) return byHost
+  }
+  return null
+}
+
 /**
  * Merges updated preset definitions into a provider that opted into `followPresetUpdates`.
- * Preserves user-modified models, custom models, and enabled/disabled choices.
+ * Preserves user-selected preset routes, custom endpoint overrides, user-modified models, and toggles.
  */
 export function mergePresetIntoProvider(
   provider: ModelProvider,
   preset: ProviderPreset,
-): { changed: boolean; endpoints: ProviderEndpoints; models: ProviderModel[] } {
-  const endpoints: ProviderEndpoints = { ...preset.endpoints, ...provider.endpoints }
+  options?: { endpointsModified?: boolean },
+): {
+  changed: boolean
+  endpoints: ProviderEndpoints
+  routeId: string | null
+  models: ProviderModel[]
+} {
+  const matchedRoute = inferPresetRoute(preset, provider.endpoints, provider.routeId)
+  const targetBaseEndpoints = matchedRoute ? matchedRoute.endpoints : preset.endpoints
+  const nextRouteId = matchedRoute
+    ? matchedRoute.id
+    : preset.routes && preset.routes.length > 0 && !options?.endpointsModified
+      ? (preset.routes.find((r) => endpointsMatchRoute(preset.endpoints, r.endpoints))?.id ??
+        preset.routes[0]!.id)
+      : null
+
+  const preserveExistingEndpoints =
+    (provider.isLocal || options?.endpointsModified === true) &&
+    !hasLegacyYuyuEndpoints(provider.endpoints)
+
+  const endpoints: ProviderEndpoints = preserveExistingEndpoints
+    ? { ...targetBaseEndpoints, ...provider.endpoints }
+    : { ...targetBaseEndpoints }
+
   const existingById = new Map(provider.models.map((model) => [model.id, model]))
   const merged: ProviderModel[] = []
   const handled = new Set<string>()
@@ -511,8 +670,10 @@ export function mergePresetIntoProvider(
     if (!handled.has(model.id)) merged.push(model)
   }
 
+  const prevRouteId = provider.routeId ?? null
   const changed =
     JSON.stringify(endpoints) !== JSON.stringify(provider.endpoints) ||
+    nextRouteId !== prevRouteId ||
     JSON.stringify(merged) !== JSON.stringify(provider.models)
-  return { changed, endpoints, models: merged }
+  return { changed, endpoints, routeId: nextRouteId, models: merged }
 }

@@ -3,6 +3,13 @@
 
 import type { SessionAttention, SessionSummary } from './agent-host'
 import type { AgentId, HarnessId } from './agents'
+import type { BotWorkVisibility } from './bots'
+import type {
+  ComputerScreenToolName,
+  ComputerToolName,
+  RemoteComputerCaller,
+  RemoteComputerControlAction,
+} from './computer-use'
 import type { Platform } from './platform'
 import type { WorkflowPermissionMode } from './permission-modes'
 import type { FromSession, SessionStatus, UserContent } from './thread'
@@ -56,6 +63,8 @@ export interface RemoteAgentCatalogEntry {
   harnessName: string
   status: 'ready' | 'needs_sign_in' | 'installing' | 'not_installed' | 'failed'
   offersFullAccess: boolean
+  /** Whether optional Kettu-managed permission modes are turned on for this agent (Pi). */
+  permissionModes?: boolean
   startMode?: string
   defaultMode?: string | null
   /** Optional native mode choices for unranked harnesses that expose a select mode option. */
@@ -206,7 +215,41 @@ export type HostBridgeCall =
   | { kind: 'archive_session'; hostId: string; sessionId: string; byAgent?: string }
   | { kind: 'unarchive_session'; hostId: string; sessionId: string }
   | { kind: 'rename_session'; hostId: string; sessionId: string; title: string }
+  | {
+      kind: 'set_session_visibility'
+      hostId: string
+      sessionId: string
+      visibility: BotWorkVisibility
+    }
   | { kind: 'mark_session_read'; hostId: string; sessionId: string }
+  | {
+      kind: 'computer_call'
+      hostId: string
+      caller: RemoteComputerCaller
+      tool: ComputerToolName
+      input: Record<string, unknown>
+    }
+  | {
+      kind: 'computer_control'
+      hostId: string
+      sourceSessionId: string
+      action: RemoteComputerControlAction
+    }
+  | {
+      kind: 'remote_desktop_agent_call'
+      /** `'local'` for this computer's own sessions, or the paired calling device id. */
+      deviceId: string
+      caller: RemoteComputerCaller
+      tool: ComputerScreenToolName
+      input: Record<string, unknown>
+    }
+  | {
+      kind: 'remote_desktop_agent_control'
+      /** `'local'` for this computer's own sessions, or the paired calling device id. */
+      deviceId: string
+      sourceSessionId: string
+      action: RemoteComputerControlAction
+    }
 
 /** The answer to a cross-host bridge call. */
 export type HostBridgeAnswer =

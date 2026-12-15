@@ -490,7 +490,11 @@ export function attachMention(
   displayName?: string,
 ): number {
   if (attachmentRoom(draft) === 0) return 1
-  const item = addingTile(displayName ?? path.slice(path.lastIndexOf('/') + 1), null, folder)
+  const normalizedPath = path.replace(/\\/g, '/').replace(/\/+$/, '')
+  const normalizedDisplay = displayName?.replace(/\\/g, '/').replace(/\/+$/, '')
+  const isCurrentRootPath = !normalizedDisplay || normalizedDisplay === normalizedPath
+  const tile = addingTile(displayName ?? path.slice(path.lastIndexOf('/') + 1), null, folder)
+  const item: DraftAttachment = isCurrentRootPath ? { ...tile, path: normalizedPath } : tile
   setDraftAttachments(draft, [...draftAttachments(draft), item])
   void addFromHost(draft, item, { projectPath, path }, null)
   return 0
@@ -1021,6 +1025,16 @@ export function releaseResent(draft: string, content: readonly UserContent[]): v
   const items = draftAttachments(draft)
   setDraftAttachments(draft, [])
   for (const item of items) if (item.attachment && sent.has(item.attachment.id)) removeRecord(item)
+}
+
+/**
+ * Empties a draft whose returned message was retried from another client: removes records of
+ * attachments already sent while keeping unsent records for the retried turn to read.
+ */
+export function releaseResentDraft(draft: string): void {
+  const items = draftAttachments(draft)
+  setDraftAttachments(draft, [])
+  for (const item of items) if (item.attachment?.sent) removeRecord(item)
 }
 
 /**
