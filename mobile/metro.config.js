@@ -17,10 +17,15 @@ config.watchFolders = [shared]
 config.resolver.nodeModulesPaths = [path.resolve(projectRoot, 'node_modules')]
 config.resolver.blockList = [/src[\\/]shared[\\/]node_modules[\\/].*/]
 
+// themes.ts parses theme files with jsonc-parser, whose main file is a UMD wrapper that hides its
+// requires from Metro; its ES module build is the same code.
+const jsoncParser = path.join(projectRoot, 'node_modules/jsonc-parser/lib/esm/main.js')
+
 const upstream = config.resolver.resolveRequest
 config.resolver.resolveRequest = (context, moduleName, platform) => {
   const resolve = upstream ?? context.resolveRequest
   if (moduleName === 'virtual:kettu-page-runtime') return resolve(context, pageRuntime, platform)
+  if (moduleName === 'jsonc-parser') return resolve(context, jsoncParser, platform)
   if (moduleName.startsWith('@shared/')) {
     const target = path.join(shared, moduleName.slice('@shared/'.length))
     return resolve(context, target, platform)

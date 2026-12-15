@@ -10,7 +10,9 @@
       "virtual:kettu-page-runtime": ["./src/artifact-view/page-runtime.generated.ts"],
       "@noble/*": ["./node_modules/@noble/*"],
       "@lezer/*": ["./node_modules/@lezer/*"],
-      "i18next": ["./node_modules/i18next"]
+      "i18next": ["./node_modules/i18next"],
+      "jsonc-parser": ["./node_modules/jsonc-parser"],
+      "css-tree": ["./node_modules/@types/css-tree"]
     }
   },
   "include": ["**/*.ts", "**/*.tsx"],
