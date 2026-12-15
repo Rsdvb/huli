@@ -420,15 +420,27 @@ jobs:
         env:
           HULI_UPDATE_PATH: ${{ secrets.HULI_UPDATE_PATH }}
       - run: CI=1 npx expo prebuild --platform android --no-install
+      # Plugins and libraries once downloaded come from here, so an outage of the plugin portal no
+      # longer costs a release its APK.
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.gradle/caches/modules-2
+            ~/.gradle/wrapper
+          key: huli-gradle-${{ runner.os }}-${{ hashFiles('mobile/package-lock.json') }}
+          restore-keys: huli-gradle-${{ runner.os }}-
       - name: Build
         working-directory: mobile/android
-        # The Gradle plugin portal sometimes fails to resolve a settings plugin for one try; a
-        # failed release then ships without the APK, so the build is tried up to three times.
+        # The Gradle plugin portal has failed to resolve the foojay settings plugin for minutes at a
+        # time; each retry waits longer and asks again for what it could not find.
         run: |
-          for attempt in 1 2 3; do
-            ./gradlew --no-daemon assembleRelease -PreactNativeArchitectures=arm64-v8a && exit 0
-            echo "::warning::Gradle failed (attempt $attempt); retrying in 30 s."
-            sleep 30
+          refresh=''
+          for attempt in 1 2 3 4 5; do
+            ./gradlew --no-daemon $refresh assembleRelease -PreactNativeArchitectures=arm64-v8a && exit 0
+            refresh='--refresh-dependencies'
+            [ "$attempt" = 5 ] && break
+            echo "::warning::Gradle failed (attempt $attempt); retrying in $((attempt * 60)) s."
+            sleep $((attempt * 60))
           done
           exit 1
       - name: Sign
