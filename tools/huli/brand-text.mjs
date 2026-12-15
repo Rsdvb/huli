@@ -122,7 +122,24 @@ export const CODE = {
   'src/renderer/src/features/settings/about-section.tsx': [
     ['<b>Kettu</b>', "<b>{t('about.version.name')}</b>"],
   ],
-  'src/renderer/src/features/settings/theme-section.tsx': ["theme?.name ?? 'Kettu'"],
+  // The built-in theme and the app's own tools, by the app's name.
+  'src/renderer/src/features/settings/theme-section.tsx': [
+    "failed ? 'Kettu' : (active?.theme.name ?? 'Kettu')",
+  ],
+  'src/renderer/src/features/marketplace/installed-themes.tsx': [
+    "matchesText(['Kettu'], query)",
+    '<span>Kettu</span>',
+    "{ name: 'Kettu' }",
+    "label: 'Kettu'",
+  ],
+  'src/renderer/src/features/marketplace/installed.tsx': [
+    "matchesText(['Kettu'], q)",
+    "        'Kettu',",
+    '<b>Kettu</b>',
+    "{ name: 'Kettu' }",
+  ],
+  'src/renderer/src/features/marketplace/model.ts': ["=== BUILTIN_THEME_ID) return 'Kettu'"],
+  'src/renderer/src/features/marketplace/theme-home.tsx': ["baseTheme?.name ?? 'Kettu'"],
   'src/renderer/src/features/marketplace/builtin.tsx': ['<h1>Kettu</h1>'],
   'src/renderer/src/features/marketplace/published-keys.ts': ["return 'Kettu'"],
   'src/renderer/src/features/session/entries/computer-setup-entry.tsx': ['label="Kettu"'],
