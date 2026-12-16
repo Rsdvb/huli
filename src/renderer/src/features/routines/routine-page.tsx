@@ -87,6 +87,7 @@ import { useProjectsStore } from '@renderer/stores/projects'
 import {
   clearNewRoutineDraft,
   clearRoutineEditingDraft,
+  hostTimeZoneOf,
   loadRoutinePage,
   routinesRead,
   setNewRoutineDraft,
@@ -213,6 +214,7 @@ function ExistingRoutine({ routineId }: { routineId: string }) {
 function RoutineBody({ routine }: { routine: RoutineView }) {
   const { t } = useTranslation('routines')
   const hostId = routineHost(routine.id)
+  const hostTimeZone = useRoutinesStore((s) => hostTimeZoneOf(s, hostId))
   const away = useWindowHostAway()?.id === hostId && hostId !== null
   const read = useRoutinesStore((s) => routinesRead(s, hostId).read)
   const [error, setError] = useState<string | null>(null)
@@ -593,6 +595,7 @@ function RoutineBody({ routine }: { routine: RoutineView }) {
             schedule={routine.trigger.schedule}
             savedSchedule={routine.trigger.schedule}
             done={routine.state === 'done'}
+            {...(hostTimeZone ? { timeZone: hostTimeZone } : {})}
             onSchedule={(schedule) => save({ trigger: { kind: 'schedule', schedule } })}
           />
           <RunHistory routine={routine} />
@@ -1129,6 +1132,7 @@ function RoutineFields({
   schedule,
   savedSchedule,
   done = false,
+  timeZone,
   onSchedule,
   onScheduleProblem,
   routine,
@@ -1179,6 +1183,8 @@ function RoutineFields({
   savedSchedule: Schedule | null
   /** A one-time routine that has run. */
   done?: boolean
+  /** Host fallback IANA time zone for existing legacy schedules that store none. */
+  timeZone?: string
   onSchedule: (schedule: Schedule) => void
   onScheduleProblem?: (problem: ScheduleProblem | null) => void
   /** Huli: the saved routine, whose webhook card shows its address; absent while it is new. */
@@ -1289,6 +1295,7 @@ function RoutineFields({
             schedule={schedule}
             saved={savedSchedule}
             done={done}
+            {...(timeZone ? { timeZone } : {})}
             onSchedule={onSchedule}
             {...(onScheduleProblem ? { onProblem: onScheduleProblem } : {})}
           />

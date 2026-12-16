@@ -223,15 +223,57 @@ export function loadContext(sessionId: string, key: string, force = false, resta
 }
 
 /**
- * Asks the agent for the current use of its plan limits; they arrive in its status. `ask` when the
- * user opened a view or pressed a button for them, which some agents' limits are only read for.
+ * Asks the agent for the current use of its plan limits; they arrive in its status. Huli: `ask`
+ * when the user opened a view or pressed a button for them, which some agents' limits are only
+ * read for.
  */
 export function refreshLimits(
   agentId: AgentId,
   hostId: string | null = null,
-  ask = false,
+  options?: { force?: boolean; ask?: boolean },
 ): Promise<void> {
-  return hostAt(hostId, 'agents.refreshLimits', ask ? { agentId, ask } : { agentId })
+  return hostAt(hostId, 'agents.refreshLimits', {
+    agentId,
+    ...(options?.force ? { force: true } : {}),
+    ...(options?.ask ? { ask: true } : {}),
+  })
+}
+
+/**
+ * Refreshes configured OpenCode agents' provider usage on network reconnect or window focus so
+ * failed or empty readings recover automatically without visiting Settings > Agents > Providers.
+ */
+export function refreshOpenCodeLimits(options?: {
+  force?: boolean
+  onlyWhenNeedsRecovery?: boolean
+  includeRemote?: boolean
+}): void {
+  const state = useAgentsStore.getState()
+  const hosts: (string | null)[] = options?.includeRemote
+    ? [null, ...otherHosts(useHostsStore.getState()).map((h) => h.id)]
+    : [null]
+  for (const hostId of hosts) {
+    if (!reachable(hostId)) continue
+    for (const agent of listedAgents(agentsOn(state, hostId))) {
+      if (
+        agent.harnessId !== 'opencode' ||
+        agent.registered === false ||
+        agent.disabled ||
+        (agent.state !== 'ready' && agent.state !== 'available')
+      ) {
+        continue
+      }
+      if (options?.onlyWhenNeedsRecovery) {
+        const needsRecovery =
+          agent.providersError !== null ||
+          (agent.providers?.length ?? 0) === 0 ||
+          agent.providers?.some((provider) => provider.usage?.state === 'error') === true ||
+          (agent.account !== null && agent.limits.length === 0)
+        if (!needsRecovery) continue
+      }
+      void refreshLimits(agent.id, hostId, { force: options?.force }).catch(() => {})
+    }
+  }
 }
 
 /** Spends one of an account's reset credits through `hostId`'s agent; it cannot be undone. */
@@ -259,7 +301,7 @@ export async function readLimitsThrough(ways: readonly LimitWay[], ask = false):
   let error: unknown = new Error('No host to read the plan limits through')
   for (const way of ways) {
     try {
-      await refreshLimits(way.agentId, way.hostId, ask)
+      await refreshLimits(way.agentId, way.hostId, { ask })
       return
     } catch (failed) {
       error = failed

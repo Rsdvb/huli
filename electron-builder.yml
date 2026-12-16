@@ -100,6 +100,8 @@ mac:
   identity: '-'
   hardenedRuntime: false
   notarize: false
+  # Huli: Kettu's Dock tile plug-in (native/dock-tile-plugin) is not shipped: it keeps a picked app
+  # icon in the Dock after quitting, and Kite offers no other icon and has another data folder.
   # Chromium's licenses, which the Windows and Linux builds ship beside the app from Electron's own
   # files but the macOS app bundle leaves out.
   extraResources:
@@ -125,6 +127,7 @@ mac:
     - '!out/daemon{,/**/*}'
     # Helpers are shipped outside app.asar via extraResources.
     - '!out/helpers{,/**/*}'
+    - '!out/dock-tile{,/**/*}'
     - '!node_modules/node-pty/prebuilds/win32-*{,/**/*}'
 dmg:
   artifactName: ${productName}-${version}-${arch}.${ext}
@@ -160,6 +163,7 @@ win:
     - '!out/daemon{,/**/*}'
     # Helpers are shipped outside app.asar via extraResources.
     - '!out/helpers{,/**/*}'
+    - '!out/dock-tile{,/**/*}'
     - '!node_modules/node-pty/prebuilds/darwin-*{,/**/*}'
 nsis:
   artifactName: ${productName}-${version}-${arch}-setup.${ext}
@@ -196,6 +200,7 @@ linux:
     - '!out/daemon{,/**/*}'
     # Helpers are shipped outside app.asar via extraResources.
     - '!out/helpers{,/**/*}'
+    - '!out/dock-tile{,/**/*}'
     - '!node_modules/node-pty/prebuilds{,/**/*}'
 appImage:
   # No version in the name: an update replaces the file a launcher already points at.

@@ -11,6 +11,7 @@ import {
   MessageChannelMain,
   nativeTheme,
   powerMonitor,
+  powerSaveBlocker,
   protocol,
   safeStorage,
   session,
@@ -94,7 +95,14 @@ import { RemoteArtifacts } from './artifacts/remote'
 import { GenUiFrames, genUiScheme, guardGenUiFrames, serveGenUiFrames } from './genui/frames'
 import { renderDecisionHtmlPng } from './genui/render-png'
 import { AppStateStore } from './app-state'
-import { applyAppIcon, applyThemeAppIcon, initAppIcon } from './app-icon'
+import { BetaVerificationService } from './beta-verification'
+import {
+  applyAppIcon,
+  applyThemeAppIcon,
+  flushAppIconSync,
+  initAppIcon,
+  syncAppIconShortcuts,
+} from './app-icon'
 import { accountAvatarRequestUrl, Avatars } from './avatars'
 import { applyBadgeTo, setBadgeCount, setBadgeEnabled } from './badge'
 import { botRemoteSessionUpdateEvent, handleBotRemoteCall } from './bot-remote-dispatch'
@@ -140,6 +148,7 @@ import {
 import type { PortChannel } from '@shared/port-channel'
 import { locale as currentLocale, islandHelperStrings, islandT, setLocale, t } from './i18n'
 import { IslandBridge } from './island/bridge'
+import { ISLAND_HOST_EVENTS } from './island/host-feed'
 import { appUpdate } from './island/notices'
 import { bundledIslandHelperFile, spawnIslandHelper } from './island/helper'
 import { IslandHostPort } from './island/host-port'
@@ -288,12 +297,14 @@ import { devUserDataPath, PACKAGED_DATA_FOLDER } from './user-data'
 import {
   applyVerbose,
   cancelPendingSessionEnd,
+  checkWindowsUpdateRelaunchGuard,
   clearVerboseRecords,
   logsFolder,
   markCleanExit,
   markPendingSessionEnd,
   markRunning,
   openAppLog,
+  waitForRunningMarked,
   watchConsole,
   watchProcesses,
 } from './app-log'
@@ -414,6 +425,17 @@ async function start(): Promise<void> {
   })
 
   await app.whenReady()
+  const relaunchGuard = await checkWindowsUpdateRelaunchGuard()
+  if (relaunchGuard.action === 'defer-exit') {
+    log.info('Deferring relaunch while Windows update installer is active', {
+      currentVersion: app.getVersion(),
+      targetVersion: relaunchGuard.toVersion,
+      reason: relaunchGuard.reason,
+    })
+    markCleanExit()
+    app.quit()
+    return
+  }
   // Huli: Kite registers no `kettu://` handler, which is Kettu's own (an installed Kettu keeps its
   // provider links); a link pasted into Kite still reaches the dispatcher through argv.
   watchProcesses()
@@ -421,10 +443,6 @@ async function start(): Promise<void> {
   electronApp.setAppUserModelId(APP_USER_MODEL_ID)
   const wasOpenedAtLogin =
     process.platform === 'darwin' ? app.getLoginItemSettings().wasOpenedAtLogin : false
-  initAppIcon(appWindows, {
-    appUserModelId: APP_USER_MODEL_ID,
-    onWindowTaskbarChanged: applyBadgeTo,
-  })
   // The session holding the computer, which the overlay draws and the Computer pane shows.
   let computerHold: ComputerHold | null = null
   // The window's page only: the menu bar panel's needs no clipboard.
@@ -454,7 +472,13 @@ async function start(): Promise<void> {
   const localeOf = (file: SettingsFile): Locale =>
     resolveLocale(file.general.language, systemLocale)
   setLocale(localeOf(settings.get()))
-  applyAppIcon(settings.get().appearance.appIcon)
+  initAppIcon(appWindows, {
+    appUserModelId: APP_USER_MODEL_ID,
+    onWindowTaskbarChanged: applyBadgeTo,
+    initialPinnedAppId: appState.get().windowsPinnedAppId,
+    onPinnedAppIdChanged: (windowsPinnedAppId) => appState.update({ windowsPinnedAppId }),
+  })
+  applyAppIcon(settings.get().appearance.appIcon, { deferShortcutSync: true })
   applyTheme(settings.get().appearance.theme)
   applyZoom(settings.get().appearance.zoom)
   applyAlwaysOnTop(settings.get().appearance.alwaysOnTop)
@@ -1189,7 +1213,7 @@ async function start(): Promise<void> {
         resolveBinary: () => nativePlugins.getInstalledBinaryPath(DYNAMIC_ISLAND_PLUGIN_ID),
       }),
     connectLocal: (onEvent, onClose) => {
-      const port = agentHost.connectMain()
+      const port = agentHost.connectMain(ISLAND_HOST_EVENTS)
       if (!port) return null
       const client = new IslandHostPort(port, onEvent, onClose)
       return {
@@ -1289,6 +1313,7 @@ async function start(): Promise<void> {
     supported: remoteDesktopSupported,
     platform: process.platform,
     getSettings: () => settings.get().remoteDesktop,
+    getComputerUseEnabled: () => settings.get().computerUse.enabled,
     getAllowRemoteAgentAutomation: () => settings.get().computerUse.allowRemoteAgentAutomation,
     getHostName: () => settings.get().remote.name?.trim() || hostname(),
     disableRemoteDesktopSetting: () => {
@@ -1311,6 +1336,11 @@ async function start(): Promise<void> {
       agentHost.computerControl(sessionId, 'take-over')
     },
     onIndicatorChange: (indicator) => computerOverlay.setRemoteDesktop(indicator),
+    displaySleepBlocker: {
+      start: () => powerSaveBlocker.start('prevent-display-sleep'),
+      stop: (id) => powerSaveBlocker.stop(id),
+      isStarted: (id) => powerSaveBlocker.isStarted(id),
+    },
     socketDir: join(app.getPath('userData'), 'native-plugins', '.sockets'),
     log: createLogger('remote-desktop'),
   })
@@ -1332,14 +1362,22 @@ async function start(): Promise<void> {
   const nativePluginsReady = nativePlugins.init().catch((error: unknown) => {
     nativePluginsLog.error('初始化客户端原生插件宿主失败', error)
   })
-  // 启动后延迟静默检查独立频道原生插件更新，避免拖慢冷启动。
-  const nativePluginsUpdateTimer = setTimeout(() => {
+  // 启动后延迟静默检查独立频道原生插件更新，之后每 6 小时周期复查，避免拖慢冷启动。
+  const NATIVE_PLUGINS_UPDATE_INTERVAL_MS = 6 * 60 * 60_000
+  const checkNativePluginUpdates = (): void => {
     void nativePluginsReady.then(() => nativePlugins.checkForUpdates().catch(() => undefined))
-  }, 30_000)
+  }
+  const nativePluginsUpdateTimer = setTimeout(checkNativePluginUpdates, 30_000)
   nativePluginsUpdateTimer.unref?.()
+  const nativePluginsUpdateInterval = setInterval(
+    checkNativePluginUpdates,
+    NATIVE_PLUGINS_UPDATE_INTERVAL_MS,
+  )
+  nativePluginsUpdateInterval.unref?.()
   nativeTheme.on('updated', () => island.appearanceChanged())
   app.on('will-quit', () => {
     clearTimeout(nativePluginsUpdateTimer)
+    clearInterval(nativePluginsUpdateInterval)
     island.quit()
     void nativePlugins.dispose()
     screenCapture.stop()
@@ -1866,6 +1904,7 @@ async function start(): Promise<void> {
     remoteChanged()
     void remoteOffers.check()
     void configSyncRef?.onAccountChanged()
+    betaVerificationRef?.onAccountOrCloudChanged()
   }
   const remoteStatus = (): RemoteStatus => {
     const status = remoteHost.status
@@ -2290,11 +2329,14 @@ async function start(): Promise<void> {
     newRelayKey: () => newRelayKey(userDataPath, identityCipher),
     relayUrl,
     pushUrl,
-    relay: () => ({
-      ...relayComboInit(settings.get().remote, cloudOn(), ownRelayKeys),
-      relayGroups: account.relayGroups(),
-      regions: settings.get().remote.relayRegions,
-    }),
+    relay: () => {
+      const relayGroups = account.knownRelayGroups()
+      return {
+        ...relayComboInit(settings.get().remote, cloudOn(), ownRelayKeys),
+        ...(relayGroups !== null ? { relayGroups } : {}),
+        regions: settings.get().remote.relayRegions,
+      }
+    },
     relayPreference: () => settings.get().remote.relayPreference,
     useOwnRelay: (input) => {
       const resolveTargetId = (): string => {
@@ -2513,6 +2555,11 @@ async function start(): Promise<void> {
     userDataPath,
     getDeviceId: () => resolvedAccountDeviceId,
     getDeviceName: hostName,
+    getHostId: async () => {
+      const pub = remoteHost.publicKey
+      const bytes = pub ? Buffer.from(pub, 'base64') : null
+      return bytes && bytes.length === 32 ? deviceId(bytes) : null
+    },
     getAccountStatus: () => account.status(),
     isCloudEnabled: cloudOn,
     getAccessToken: async () => null,
@@ -2765,14 +2812,22 @@ async function start(): Promise<void> {
     requestRestart: (confirmed, resumeAfterUpdate = true, options) =>
       quit?.request('update', confirmed, resumeAfterUpdate, options) ?? false,
     clearUpdateResume: () => clearUpdateResume(userDataPath),
-    waitableSessions: async () => (await agentHost.busy(2000)).filter(restartWaitsFor).length,
-    busyTerminals: async () => (await terminalHost.busy(2000)).length,
+    waitableSessions: async () => {
+      const result = await agentHost.queryBusy(2000)
+      return result.ok ? result.items.filter(restartWaitsFor).length : null
+    },
+    busyTerminals: async () => {
+      const result = await terminalHost.queryBusy(2000)
+      return result.ok ? result.items.length : null
+    },
     requestMove: (options) => quit?.request('move', false, false, options),
     respondUpdateConfirmation: (requestId, action, by) =>
       quit?.respondUpdate(requestId, action, by) ?? false,
     cancelPendingUpdateConfirmation: (requestId, code) =>
       quit?.cancelPendingUpdate(requestId, code) ?? false,
     flushRemoteEvents: () => remoteHost.flushEvents(1500),
+    userDataDir: userDataPath,
+    beforeCacheCleanup: waitForRunningMarked,
     releaseNotesCachePath: join(userDataPath, RELEASE_NOTES_CACHE_FILE),
     fetchReleaseNotes: async (url, init) => {
       await releaseNotesProxy
@@ -2806,6 +2861,7 @@ async function start(): Promise<void> {
   }
   let windowsSessionEnd: WindowsSessionEndWatcher | null = null
   let clockJump: ClockJumpWatcher | null = null
+  let betaVerificationRef: BetaVerificationService | null = null
   quit = new QuitFlow({
     settings: () => settings.get(),
     busySessions: (timeoutMs) => agentHost.busy(timeoutMs),
@@ -2822,6 +2878,7 @@ async function start(): Promise<void> {
       notificationSoundPlayer.dispose()
       browserTabsReporter.dispose()
       clockJump?.stop()
+      betaVerificationRef?.stop()
       configSync.stop()
       account.stop()
       relayToken.stop()
@@ -2849,8 +2906,10 @@ async function start(): Promise<void> {
         signIns.store.flush(),
         siteIcons.flush(),
         backup.flush(),
+        flushAppIconSync(),
       ])
     },
+    onBeforeHideWindows: () => windowState.captureAll(),
     onExitCommitted: () => {
       clearThemeStabilityTimer()
       themeSafeGuard.markCleanExit()
@@ -2865,6 +2924,7 @@ async function start(): Promise<void> {
       clearThemeStabilityTimer()
       themeSafeGuard.markCleanExit()
       windowsSessionEnd?.stop()
+      updater.recordPendingQuitInstall()
       markCleanExit()
     },
     installUpdate: () => updater.installNow(),
@@ -2935,6 +2995,34 @@ async function start(): Promise<void> {
     reportsFolder,
   )
   void reports.clearFolder()
+
+  // Huli: Kite has no beta builds to vote on and Kite Cloud no votes, so this is never started
+  // (its ticker would run all day) and answers as in Local mode, without a request.
+  const betaVerification = new BetaVerificationService({
+    appState,
+    currentVersion: () => app.getVersion(),
+    isSignedIn: signedIn,
+    isCloudEnabled: () => false,
+    fetchStatus: (version) => account.betaStatus(version),
+    submitVote: (input) => account.betaVote(input),
+    submitDiagnosticReport: async (description) => {
+      const prepared = await reports.prepare(null, {
+        description,
+        range: { kind: 'hour' },
+        extras: [],
+        context: null,
+      })
+      try {
+        const submitted = await reports.submit(prepared.id)
+        return submitted.ok ? submitted.id : null
+      } finally {
+        reports.discard(prepared.id)
+      }
+    },
+    onChanged: (snapshot) => broadcast('update:beta-changed', snapshot),
+    log: createLogger('beta-verification'),
+  })
+  betaVerificationRef = betaVerification
 
   const diagnosticsStatus = (): DiagnosticsStatus => ({
     recording: reports.recordingState(),
@@ -3213,6 +3301,7 @@ async function start(): Promise<void> {
       void remoteOffers.check()
       agentHost.pushMarketAccount(marketAccount())
       void configSync.onAccountChanged()
+      betaVerification.onAccountOrCloudChanged()
     }
     if (changed.has('terminal')) {
       terminalHost.pushSettings(terminalSettings(next))
@@ -3336,6 +3425,7 @@ async function start(): Promise<void> {
     },
     computerModel: readComputerModel,
     updater,
+    betaVerification,
     quit: quitFlow,
     reports,
     storage: storageCleanup,
@@ -3570,6 +3660,7 @@ async function start(): Promise<void> {
   let suspended = false
   powerMonitor.on('suspend', () => {
     suspended = true
+    account.onSuspend()
     agentHost.power('suspend')
     remoteHost.suspend()
   })
@@ -3590,12 +3681,13 @@ async function start(): Promise<void> {
   powerMonitor.on('thermal-state-change', () => {
     broadcastPowerState()
   })
-  const resumeConnections = (): void => {
+  const resumeConnections = (jumpMs?: number): void => {
     idleSleepBlocker.setOnBattery(readOnBattery())
     broadcastPowerState()
     agentHost.power('resume')
     avatars.resetRetryState()
     accountAvatars.resetRetryState()
+    account.onResume(jumpMs)
     account.retryAvatar()
     relayToken.resume()
     remoteHost.resume()
@@ -3606,7 +3698,7 @@ async function start(): Promise<void> {
     // only 'resume' or the user (unlock, focus) brings the links back.
     if (suspended) return
     log.info(`Wall clock jumped forward by ${Math.round(jumpMs / 1000)}s; resuming connections`)
-    resumeConnections()
+    resumeConnections(jumpMs)
   })
   powerMonitor.on('resume', () => {
     suspended = false
@@ -3631,8 +3723,27 @@ async function start(): Promise<void> {
   const window = createMainWindow(start)
   // Read while the page loads, so its first focused field finds it.
   void caretBlinkForRun()
+  let shortcutSyncScheduled = false
+  let hiddenShortcutSyncTimer: ReturnType<typeof setTimeout> | null = null
+  const scheduleShortcutSync = (): void => {
+    if (shortcutSyncScheduled) return
+    shortcutSyncScheduled = true
+    if (hiddenShortcutSyncTimer !== null) {
+      clearTimeout(hiddenShortcutSyncTimer)
+      hiddenShortcutSyncTimer = null
+    }
+    setImmediate(() => syncAppIconShortcuts())
+  }
+  if (start === 'hidden') {
+    hiddenShortcutSyncTimer = setTimeout(() => {
+      hiddenShortcutSyncTimer = null
+      scheduleShortcutSync()
+    }, 5_000)
+    hiddenShortcutSyncTimer.unref?.()
+  }
   window.once('show', () => {
     updater.start()
+    scheduleShortcutSync()
     void nativePluginsReady.finally(() => island.firstWindowShown())
   })
   ready = true

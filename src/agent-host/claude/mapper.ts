@@ -255,6 +255,11 @@ export class ClaudeMapper {
   private readonly taskInputs = new Map<string, Record<string, unknown>>()
   /** The commands and monitors the agent left running and those that ended since, oldest first. */
   private readonly background = new Map<string, BackgroundTaskView>()
+  /**
+   * Tasks whose `completed` status was inferred only because they disappeared from
+   * `background_tasks_changed`; a later explicit terminal report may still correct them.
+   */
+  private readonly inferredEnded = new Set<string>()
   /** Commands still blocking their tool call, which join `background` once they move there. */
   private readonly foreground = new Map<string, BackgroundTaskView>()
   /** Background work still running, background subagents among it, by task id; ambient left out. */
@@ -827,6 +832,9 @@ export class ClaudeMapper {
     const description = complete ? commandDescription(block.input) : undefined
     if (existing?.kind === 'tool') {
       if (!complete) return out
+      if (existing.status === 'pending' || existing.status === 'in_progress') {
+        this.noteBackgroundStart(ctx, out, block)
+      }
       const changes = {
         title: view.title,
         toolKind: view.toolKind,
@@ -841,11 +849,7 @@ export class ClaudeMapper {
       out.patches.push({ op: 'entry.update', id, changes })
       return out
     }
-    // Once Claude Code lists its background work, the list says when this command runs.
-    if (complete && !ctx.replaying && !this.listed && startsBackgroundWork(name, block.input)) {
-      this.unreported.add(block.id)
-      out.effects.push({ kind: 'background' })
-    }
+    if (complete) this.noteBackgroundStart(ctx, out, block)
     const entry: ToolEntry = {
       kind: 'tool',
       id,
@@ -882,6 +886,21 @@ export class ClaudeMapper {
     out.patches.push({ op: 'entry.update', id, changes })
     toolEffects(out, block.tool_use_id, id, entry.status, { ...entry, ...changes })
     return out
+  }
+
+  /** Records fallback background work once complete input arrives, before Claude Code lists tasks. */
+  private noteBackgroundStart(ctx: MapperContext, out: MapperOutput, block: ToolUseBlock): void {
+    // Once Claude Code lists its background work, the list says when this command runs.
+    if (
+      ctx.replaying ||
+      this.listed ||
+      this.unreported.has(block.id) ||
+      !startsBackgroundWork(block.name, block.input)
+    ) {
+      return
+    }
+    this.unreported.add(block.id)
+    out.effects.push({ kind: 'background' })
   }
 
   /** The tool entry a permission request belongs to, added first if the thread has none. */
@@ -1989,6 +2008,7 @@ export class ClaudeMapper {
       this.foreground.set(taskId, view)
       return []
     }
+    this.inferredEnded.delete(taskId)
     this.background.delete(taskId)
     this.background.set(taskId, view)
     return this.backgroundDelivery()
@@ -2008,6 +2028,7 @@ export class ClaudeMapper {
     const view = this.foreground.get(taskId)
     if (!view) return []
     this.foreground.delete(taskId)
+    this.inferredEnded.delete(taskId)
     this.background.set(taskId, view)
     return this.backgroundDelivery()
   }
@@ -2029,6 +2050,7 @@ export class ClaudeMapper {
       live.add(id)
       if (entry.ambient !== true) this.working.add(id)
       if (entry.ambient === true) {
+        this.inferredEnded.delete(id)
         changed = this.background.delete(id) || changed
         this.foreground.delete(id)
         this.workflows.delete(id)
@@ -2050,6 +2072,7 @@ export class ClaudeMapper {
       }
       const held = this.foreground.get(id)
       this.foreground.delete(id)
+      this.inferredEnded.delete(id)
       const command = this.taskCommand(kind, entry.tool_use_id)
       const run = kind === 'workflow' ? this.workflows.get(id) : undefined
       this.background.set(
@@ -2074,6 +2097,7 @@ export class ClaudeMapper {
     for (const [id, task] of this.background) {
       if (task.status !== 'running' || live.has(id)) continue
       this.background.set(id, { ...task, status: 'completed', endedAt: now })
+      this.inferredEnded.add(id)
       changed = true
     }
     return [...(changed ? this.backgroundDelivery() : []), ...this.workChanged()]
@@ -2130,6 +2154,7 @@ export class ClaudeMapper {
       if (task.status !== 'running') {
         changed = this.background.delete(id) || changed
         this.workflows.delete(id)
+        this.inferredEnded.delete(id)
       }
     }
     return changed ? this.backgroundDelivery() : []
@@ -2140,7 +2165,10 @@ export class ClaudeMapper {
     return this.working.delete(taskId) ? this.workChanged() : []
   }
 
-  /** A listed task ended; one that ended already only learns how, from a later report. */
+  /**
+   * A listed task ended; an explicit report corrects a status inferred from list removal, while a
+   * task already ended explicitly only learns its summary from a later report.
+   */
   private backgroundEnded(
     taskId: string,
     status: 'completed' | 'failed' | 'stopped',
@@ -2156,22 +2184,34 @@ export class ClaudeMapper {
     const run = task.kind === 'workflow' ? this.workflows.get(taskId) : undefined
     run?.settle()
     const workflow = run ? { workflow: run.view } : {}
-    if (task.status !== 'running') {
+    const inferred = this.inferredEnded.delete(taskId)
+    if (task.status !== 'running' && !inferred) {
       const told = task.summary === null && how !== null
       if (!told && (!run || task.workflow === run.view)) return []
       this.background.set(taskId, { ...task, ...(told ? { summary: how } : {}), ...workflow })
       return this.backgroundDelivery()
     }
-    const endedAt = endTime ?? Date.now()
+    const endedAt = endTime ?? (inferred ? task.endedAt : null) ?? Date.now()
     const ended: BackgroundTaskView = { ...task, ...workflow }
     delete ended.progress
-    this.background.set(taskId, {
+    const next: BackgroundTaskView = {
       ...ended,
       status,
       endedAt,
       startedAt: duration === null ? task.startedAt : Math.min(task.startedAt, endedAt - duration),
-      summary: how,
-    })
+      summary: how ?? task.summary,
+    }
+    if (
+      inferred &&
+      next.status === task.status &&
+      next.endedAt === task.endedAt &&
+      next.startedAt === task.startedAt &&
+      next.summary === task.summary &&
+      next.workflow === task.workflow
+    ) {
+      return []
+    }
+    this.background.set(taskId, next)
     return this.backgroundDelivery()
   }
 
@@ -2185,6 +2225,7 @@ export class ClaudeMapper {
     for (const { task } of ended.slice(ENDED_TASKS_KEPT)) {
       this.background.delete(task.id)
       this.workflows.delete(task.id)
+      this.inferredEnded.delete(task.id)
     }
     const tasks = [...this.background.values()].map((task) => ({ ...task }))
     return [
@@ -2202,6 +2243,7 @@ export class ClaudeMapper {
     const held = this.endBlocking()
     this.working.clear()
     this.unreported.clear()
+    this.inferredEnded.clear()
     this.listed = false
     const wasRunning = this.told?.running === true
     this.told = null

@@ -23,7 +23,7 @@ import {
   readHostAgentOptions,
   useAgentOptionsStore,
 } from '@renderer/stores/agent-options'
-import { isInstalled, type AgentsStoreHook } from '@renderer/stores/agents'
+import { isInstalled, isRunnableHarness, type AgentsStoreHook } from '@renderer/stores/agents'
 import { useHostScope } from '@renderer/stores/host-scope'
 
 export const VENDORS: Partial<Record<HarnessId, string>> = {
@@ -72,7 +72,7 @@ export function asksForKey(status: AgentStatus, method: AgentAuthMethod): boolea
 }
 
 export function limitsReadable(status: AgentStatus): boolean {
-  return status.capabilities.reports && isInstalled(status) && status.signIn !== 'required'
+  return status.capabilities.reports && isRunnableHarness(status) && status.signIn !== 'required'
 }
 
 /**

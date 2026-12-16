@@ -109,7 +109,7 @@ export function AccountChip({ active, onPrefetch }: { active: boolean; onPrefetc
         {hideAccount ? (
           <Icon icon={UserCircleIcon} size={14} />
         ) : avatar ? (
-          <img src={avatar} alt="" draggable={false} />
+          <img src={avatar} alt="" loading="lazy" decoding="async" draggable={false} />
         ) : (
           initial
         )}
@@ -123,17 +123,22 @@ export function AccountChip({ active, onPrefetch }: { active: boolean; onPrefetc
 /** 发现 / 已安装分段滑块：带前缘领先拉伸、按住横拖切换，以及进出个人页的原地淡隐/弹入。 */
 function MarketSpaceSwitcher({
   space,
-  count,
+  attentionCount,
+  updatesCount,
   syncOn = false,
   onPrefetchInstalled,
 }: {
   space: MarketSpace
-  count: number
+  attentionCount: number
+  updatesCount: number
   /** Huli: Agent sync as a third tab, while Settings › Features has it on. */
   syncOn?: boolean
   onPrefetchInstalled?: () => void
 }) {
   const { t } = useTranslation('marketplace')
+  const badgeCount = attentionCount > 0 ? attentionCount : updatesCount
+  const badgeTone: 'attention' | 'updates' | null =
+    attentionCount > 0 ? 'attention' : updatesCount > 0 ? 'updates' : null
   const trackRef = useRef<HTMLDivElement>(null)
   const pillRef = useRef<HTMLSpanElement>(null)
   const discoverRef = useRef<HTMLButtonElement>(null)
@@ -213,7 +218,7 @@ function MarketSpaceSwitcher({
 
   useLayoutEffect(() => {
     placePill(false)
-  }, [count, placePill])
+  }, [badgeCount, placePill])
 
   // 监听轨道、按钮尺寸及字体就绪变化，确保缩放或角标变化后滑块始终贴合。
   useLayoutEffect(() => {
@@ -399,12 +404,16 @@ function MarketSpaceSwitcher({
         }}
       >
         <span>{t('v2.spaces.installed')}</span>
-        {count > 0 && (
+        {badgeCount > 0 && badgeTone && (
           <span
-            className="mx-count"
-            aria-label={t('redesign.installed.needsAttentionCount', { count })}
+            className={badgeTone === 'updates' ? 'mx-count mx-count--blue' : 'mx-count'}
+            aria-label={
+              badgeTone === 'attention'
+                ? t('redesign.installed.needsAttentionCount', { count: badgeCount })
+                : t('redesign.installed.updatesCount', { count: badgeCount })
+            }
           >
-            {count}
+            {badgeCount}
           </span>
         )}
       </button>
@@ -441,7 +450,8 @@ export function MarketShellHeader({
 }) {
   const { t } = useTranslation('marketplace')
   const attention = useAttentionSummary()
-  const count = attention.needsAttention
+  const attentionCount = attention.needsAttention
+  const updatesCount = attention.updatesCount
   const endRef = useRef<HTMLDivElement>(null)
   const prevSpaceRef = useRef<MarketSpace>(space)
 
@@ -469,7 +479,8 @@ export function MarketShellHeader({
       <div className="mx-bar">
         <MarketSpaceSwitcher
           space={space}
-          count={count}
+          attentionCount={attentionCount}
+          updatesCount={updatesCount}
           syncOn={syncOn}
           onPrefetchInstalled={onPrefetchInstalled}
         />

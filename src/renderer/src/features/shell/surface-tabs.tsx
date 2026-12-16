@@ -97,7 +97,6 @@ import { browserMarkId, shortBrowserName } from '@renderer/features/browser/sign
 import { SiteMark } from '@renderer/features/browser/site-mark'
 import { markOf, rowOf, statusOf, useAddable } from '@renderer/features/devices/device-marks'
 import { DeviceRow } from '@renderer/features/devices/device-row'
-import { useSessionView } from '@renderer/features/session/use-thread'
 import { markSwarmAutoOpenDismissed } from '@renderer/features/swarm/swarm-store'
 import { useSwarmContext } from '@renderer/features/swarm/use-swarm'
 import { useSwarmApprovals } from '@renderer/features/swarm/use-swarm-approvals'
@@ -445,16 +444,14 @@ function useSingleItems(
     swarmApprovals,
     swarm.badge,
   )
-  const computerView = useSessionView(sessionId ?? '')?.computer
-  const computerControlKind: SurfaceItem['control'] = !computerView
-    ? null
-    : computerView.ask
-      ? 'asks'
-      : computerView.control === 'you'
-        ? 'you'
-        : 'agent'
-  const summary = useSessionsStore((s) => (sessionId ? s.byId[sessionId] : undefined))
-  const sessionAgent = summary?.agentId ?? null
+  const computerControlKind = useThreadsStore((s): SurfaceItem['control'] => {
+    const computerView = sessionId ? s.replicas[sessionId]?.state?.session.computer : undefined
+    if (!computerView) return null
+    return computerView.ask ? 'asks' : computerView.control === 'you' ? 'you' : 'agent'
+  })
+  const sessionAgent = useSessionsStore((s) =>
+    sessionId ? (s.byId[sessionId]?.agentId ?? null) : null,
+  )
 
   return useMemo(() => {
     const agent = sessionAgent ? agentName(sessionAgent, hostId) : ''
@@ -1232,7 +1229,7 @@ export function SurfaceTabs({
             const open = useFilesStore
               .getState()
               .open[projectPath]?.find((f) => f.path === activeFile.id)
-            if (open?.dirty && !open.changedOnDisk && !open.agent) {
+            if ((open?.dirty || open?.saving) && !open.changedOnDisk && !open.agent) {
               void autoSaveFile(projectPath, activeFile.id).then((saved) => {
                 if (saved) closeFileTab(panel, projectPath, activeFile.id)
                 else if (!asksBeforeClose(panel, projectPath, activeFile.id)) {

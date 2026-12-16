@@ -34,7 +34,7 @@ import { toolMedia } from '../media/named'
 import { toolTime } from '../tool-times'
 import { toolInputFields, toolLabel } from './helpers'
 import { entryPictures, type RowPicture } from './row-pictures'
-import { extractCommandContent } from './shell'
+import { hasCommandContent } from './shell'
 
 export const KIND_GLYPH: Record<ToolKind, IconSvgElement> = {
   read: File01Icon,
@@ -119,8 +119,9 @@ export function stackedGlyphs(
   return stack
 }
 
-/** Whether a call has details to open. */
-export function toolHasBody(entry: ToolEntry, projectPath: string): boolean {
+const toolHasBodyCache = new WeakMap<ToolEntry, { projectPath: string; value: boolean }>()
+
+function computeToolHasBody(entry: ToolEntry, projectPath: string): boolean {
   if (hasToolDigest(entry)) return true
   const label = toolLabel(entry, projectPath)
   const command = label.kind === 'command' ? label.target : null
@@ -132,15 +133,9 @@ export function toolHasBody(entry: ToolEntry, projectPath: string): boolean {
     !!entry.review?.appeal ||
     toolInputFields(entry) !== null
   if (command) {
-    const { output, rest } = extractCommandContent(toolContentItems(entry), command)
-    return (
-      output !== null ||
-      rest.length > 0 ||
-      toolMedia(entry, projectPath).length > 0 ||
-      command.length > 60 ||
-      command.includes('\n') ||
-      extra
-    )
+    if (command.length > 60 || command.includes('\n') || extra) return true
+    if (hasCommandContent(toolContentItems(entry), command)) return true
+    return toolMedia(entry, projectPath).length > 0
   }
   return (
     entry.content.length > 0 ||
@@ -148,6 +143,15 @@ export function toolHasBody(entry: ToolEntry, projectPath: string): boolean {
     !!entry.description ||
     extra
   )
+}
+
+/** Whether a call has details to open. */
+export function toolHasBody(entry: ToolEntry, projectPath: string): boolean {
+  const cached = toolHasBodyCache.get(entry)
+  if (cached && cached.projectPath === projectPath) return cached.value
+  const value = computeToolHasBody(entry, projectPath)
+  toolHasBodyCache.set(entry, { projectPath, value })
+  return value
 }
 
 /** The pictures of a run's steps, in thread order. */

@@ -3,9 +3,15 @@ import { useShallow } from 'zustand/react/shallow'
 import { MAX_STATS_SESSIONS, type SessionStats, type SessionSummary } from '@shared/agent-host'
 import { subagentRunning } from '@shared/session-groups'
 import type { StopReason, ThreadEntry, ToolEntry } from '@shared/thread'
+import { createConcurrencyQueue } from '@renderer/lib/async-queue'
 import { errorCode, errorMessage, host, hostAt, sessionHost } from '@renderer/lib/host'
 import { secondsTime, subscribeSeconds } from '@renderer/lib/use-now'
-import { focusSession, readsLean, useThreadsStore } from '@renderer/stores/threads'
+import {
+  focusSession,
+  readsLean,
+  registerLiveViewer,
+  useThreadsStore,
+} from '@renderer/stores/threads'
 
 export { subagentRunning }
 
@@ -98,6 +104,8 @@ const READS_KEPT = 100
 // keeps them all: past 100, the reads kept pushed each other out and every return to the parent
 // read most of them again.
 const LIGHT_READS_KEPT = 2000
+const MAX_CONCURRENT_READS = 4
+const subagentReadQueue = createConcurrencyQueue(MAX_CONCURRENT_READS)
 const reads = new Map<string, Read>()
 const reading = new Map<string, Promise<void>>()
 const listeners = new Set<() => void>()
@@ -141,9 +149,11 @@ export function readSubagent(
   if (pending) return pending
   const hostId = sessionHost(child.id)
   const run = (
-    hostId !== null && !noStats.has(hostId)
-      ? readStats(hostId, child.id, key)
-      : readThread(child.id, key, hostId)
+    hostId === null
+      ? subagentReadQueue.enqueue(() => readThread(child.id, key, null)).promise
+      : noStats.has(hostId)
+        ? readThread(child.id, key, hostId)
+        : readStats(hostId, child.id, key)
   ).finally(() => reading.delete(child.id))
   reading.set(child.id, run)
   return run
@@ -353,7 +363,9 @@ export function useLoadSubagent(child: SessionSummary | undefined, visible: bool
   // Once per change, never again when the replica goes: blocks in view would otherwise take
   // turns pushing each other out of the few sessions kept watched.
   useEffect(() => {
-    if (id && visible && running) void focusSession(id)
+    if (!id || !visible || !running) return
+    void focusSession(id)
+    return registerLiveViewer(id)
   }, [id, visible, running])
 
   useEffect(() => {

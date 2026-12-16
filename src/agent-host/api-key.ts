@@ -4,7 +4,7 @@
 import { apiKeyProblem, type ApiKeyInput } from '@shared/api-key'
 import { invalidParams } from './errors'
 import { t } from './i18n'
-import { isObject, readSettings, writeSettings } from './settings-file'
+import { isObject, readSettings, withSettingsFileLock, writeSettings } from './settings-file'
 
 export type { ApiKeyInput }
 
@@ -44,10 +44,12 @@ const CODEBUDDY = 'Codebuddy Code'
 
 /** Sets Codebuddy Code's key in the settings file, keeping everything else in it. */
 export async function writeCodebuddyKey(file: string, input: ApiKeyInput): Promise<void> {
-  const settings = await readSettings(file, CODEBUDDY)
-  const env = isObject(settings.env) ? { ...settings.env } : {}
-  env.CODEBUDDY_API_KEY = input.key
-  await writeSettings(file, { ...settings, env })
+  await withSettingsFileLock(file, async () => {
+    const settings = await readSettings(file, CODEBUDDY)
+    const env = isObject(settings.env) ? { ...settings.env } : {}
+    env.CODEBUDDY_API_KEY = input.key
+    await writeSettings(file, { ...settings, env })
+  })
 }
 
 /** 清理 writeCodebuddyKey 写入的变量；若 env 变空则一并移除 env 键。 */
@@ -56,13 +58,15 @@ export async function clearCodebuddyKey(file: string): Promise<void> {
 }
 
 async function clearEnvKeys(file: string, names: readonly string[], agent: string): Promise<void> {
-  const settings = await readSettings(file, agent)
-  if (!isObject(settings.env)) return
-  const env = { ...settings.env }
-  if (!names.some((name) => name in env)) return
-  for (const name of names) delete env[name]
-  const next = { ...settings }
-  if (Object.keys(env).length > 0) next.env = env
-  else delete next.env
-  await writeSettings(file, next)
+  await withSettingsFileLock(file, async () => {
+    const settings = await readSettings(file, agent)
+    if (!isObject(settings.env)) return
+    const env = { ...settings.env }
+    if (!names.some((name) => name in env)) return
+    for (const name of names) delete env[name]
+    const next = { ...settings }
+    if (Object.keys(env).length > 0) next.env = env
+    else delete next.env
+    await writeSettings(file, next)
+  })
 }

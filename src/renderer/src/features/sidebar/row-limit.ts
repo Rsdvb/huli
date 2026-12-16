@@ -4,6 +4,7 @@ import {
   rowInSight as sidebarRowInSight,
 } from '@shared/sidebar-drafts'
 import { SIDEBAR_ROWS_SHOWN } from '@shared/sidebar-reveal'
+import { allTaskStepSessionIds } from '@shared/workflow-step-rows'
 import type { SessionNode, SidebarRow } from '@renderer/stores/sessions'
 
 /** How many of a project's sessions show before "Show N more". */
@@ -61,7 +62,7 @@ export function sightIds(rows: readonly SidebarRow[]): Set<string> {
     }
     ids.add(row.task.id)
     if (row.origin) node(row.origin)
-    for (const step of row.task.steps) if (step.sessionId !== null) ids.add(step.sessionId)
+    for (const id of allTaskStepSessionIds(row.task)) ids.add(id)
   }
   return ids
 }

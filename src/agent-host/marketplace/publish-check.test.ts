@@ -375,7 +375,7 @@ steps:
       await put({
         'workflow.yaml': WORKFLOW.replace('to: draft', 'to: review').replace(
           'format: 1',
-          'format: 2',
+          'format: 3',
         ),
       })
       const check = await checkFolder(root, APP)

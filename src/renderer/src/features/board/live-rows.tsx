@@ -1,4 +1,4 @@
-import { useId, useState } from 'react'
+import { memo, useId, useMemo, useState } from 'react'
 import {
   AiChat02Icon,
   Clock01Icon,
@@ -50,7 +50,7 @@ const OPEN_MS = 2_000
  * - Row 1：代理图标（待答时橙点）、标题与角色标签、运行计时与状态徽标
  * - Row 2：当前步骤或待答提示，右侧常驻显性停止按钮（不再隐藏于 hover）
  */
-export function AgentLive({
+export const AgentLive = memo(function AgentLive({
   child,
   digest,
   compact = false,
@@ -162,7 +162,7 @@ export function AgentLive({
       )}
     </div>
   )
-}
+})
 
 /** Huli: To background, which lets the turn go on while what holds up its call runs. */
 function MoveButton({ moving, onMove }: { moving: boolean; onMove: () => void }) {
@@ -239,7 +239,7 @@ function taskSubinfo(task: BackgroundTaskView): string | undefined {
  * - 所有后台任务统一可点击原地展开详情（不再按 entryId 退化为只读不可点击行）；
  * - Row 2 右侧常驻显性停止按钮，按后端停止能力分级显示「停止」「请求取消」或禁用态「不可直停」。
  */
-export function TaskLive({
+export const TaskLive = memo(function TaskLive({
   sessionId,
   task,
   compact = false,
@@ -268,7 +268,7 @@ export function TaskLive({
       onOpenLogs={onOpenLogs}
     />
   )
-}
+})
 
 function TaskRow({
   sessionId,
@@ -375,9 +375,13 @@ function TaskRow({
   }
 
   // Huli: what the task says of its progress comes before its output's last line.
-  const liveLine = open
-    ? null
-    : (task.progress ?? (outputReadable && output.text ? lastLine(output.text) : null))
+  const liveLine = useMemo(
+    () =>
+      open
+        ? null
+        : (task.progress ?? (outputReadable && output.text ? lastLine(output.text) : null)),
+    [open, outputReadable, output.text, task.progress],
+  )
 
   return (
     <div className="kb-item" data-open={open || undefined}>

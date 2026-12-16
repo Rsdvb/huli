@@ -283,8 +283,8 @@ export interface HostsOptions {
   accessKey(): string | null
   /** Per-entry self-hosted relay access keys keyed by `OwnRelayConfig.id`. */
   accessKeys?(): Readonly<Record<string, string>>
-  /** Account relay groups currently granted (e.g. `['official', 'community']`). */
-  relayGroups?(): RelayGroup[]
+  /** Account relay groups currently granted (e.g. `['official', 'community']`), or undefined until learned. */
+  relayGroups?(): RelayGroup[] | undefined
   /** Replaces the relay key, as resetting remote access does; its seed. */
   newRelayKey(): Promise<string>
   /** The main relay's origin. */
@@ -445,7 +445,10 @@ export class Hosts {
       log: agentLog,
       modulePath: bundle('agent-host.cjs'),
       socketName: 'agent-host',
-      env: options.env,
+      env: {
+        ...options.env,
+        UV_THREADPOOL_SIZE: options.env.UV_THREADPOOL_SIZE || '16',
+      },
       inspector: (url) => options.inspector?.('agent-host', url),
       timings: options.timings,
       initMessage: (socketPath) => ({
@@ -458,6 +461,7 @@ export class Hosts {
         fakeAgentPath: options.env.KETTU_FAKE_AGENT || null,
         threadWorkerPath: bundle('thread-worker.cjs'),
         usageWorkerPath: bundle('usage-worker.cjs'),
+        agyWorkerPath: bundle('agy-worker.cjs'),
         sessionRouterPath: bundle('session-router.cjs'),
         clineHostPath: bundle('cline-host.cjs'),
         // The package keeps the helpers beside the daemon's own folder, as out/ does.
@@ -901,13 +905,14 @@ export class Hosts {
     order: string[]
     own: OwnRelayInit | null
     owns: OwnRelayInit[]
-    relayGroups: RelayGroup[]
+    relayGroups?: RelayGroup[]
     regions: string[] | null
   } {
     const remote = this.settings().remote
+    const relayGroups = this.options.relayGroups?.()
     return {
       ...relayComboInit(remote, true, this.ownRelayKeys()),
-      relayGroups: this.options.relayGroups?.() ?? [],
+      ...(relayGroups !== undefined ? { relayGroups } : {}),
       regions: remote.relayRegions,
     }
   }
@@ -1193,7 +1198,7 @@ export class Hosts {
           order: relay.order,
           own: relay.own,
           owns: relay.owns,
-          relayGroups: relay.relayGroups,
+          ...(relay.relayGroups !== undefined ? { relayGroups: relay.relayGroups } : {}),
           regions: relay.regions,
         })
       ) {
@@ -2343,7 +2348,7 @@ export class Hosts {
       order: relay.order,
       own: relay.own,
       owns: relay.owns,
-      relayGroups: relay.relayGroups,
+      ...(relay.relayGroups !== undefined ? { relayGroups: relay.relayGroups } : {}),
       regions: relay.regions,
       preference,
       token: this.token,

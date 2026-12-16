@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useLayoutEffect, useRef } from 'react'
 import {
   DragDropProvider,
   DragOverlay,
@@ -12,6 +12,7 @@ import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { DragFeedback, lightPlugins } from '@renderer/components/drag-feedback'
 import { dropIntoFolder } from '@renderer/features/session-folders/drag'
 import { rowDragEnded, rowDragMoved, rowDragStarted } from '@renderer/features/sidebar/row-drag'
+import { notifyOverlayGeometryChange } from '@renderer/features/browser/overlay-cover'
 import { SUBAGENT_ICON } from '@renderer/features/session/subagent/icon'
 import {
   dropIntoComposer,
@@ -121,6 +122,12 @@ function SessionChip({ sessionId }: { sessionId: string | undefined }) {
   const count = useSessionSelection((s) =>
     sessionId ? (selectionFor(sessionId, s.ids)?.length ?? 1) : 1,
   )
+  const visible = Boolean(summary)
+  useLayoutEffect(() => {
+    if (!visible) return
+    notifyOverlayGeometryChange()
+    return () => notifyOverlayGeometryChange()
+  }, [visible])
   if (!summary) return null
   return (
     <div
@@ -147,14 +154,22 @@ export function DropHint() {
   const drop = useSessionDragStore((s) => s.drop)
   const ref = useRef<HTMLDivElement>(null)
   const box: Box | null = drop?.box ?? null
-  useEffect(() => {
+  const visible = box !== null
+  useLayoutEffect(() => {
+    if (!box) return
     const element = ref.current
     const parent = element?.offsetParent?.getBoundingClientRect()
-    if (!element || !parent || !box) return
-    element.style.transform = `translate(${box.left - parent.left}px, ${box.top - parent.top}px)`
-    element.style.width = `${box.right - box.left}px`
-    element.style.height = `${box.bottom - box.top}px`
+    if (element && parent) {
+      element.style.transform = `translate(${box.left - parent.left}px, ${box.top - parent.top}px)`
+      element.style.width = `${box.right - box.left}px`
+      element.style.height = `${box.bottom - box.top}px`
+    }
+    notifyOverlayGeometryChange()
   }, [box])
+  useLayoutEffect(() => {
+    if (!visible) return
+    return () => notifyOverlayGeometryChange()
+  }, [visible])
   if (!box) return null
   return (
     <div

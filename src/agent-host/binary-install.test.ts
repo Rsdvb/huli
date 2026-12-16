@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest'
 import { ANTIGRAVITY } from './agents/antigravity'
-import { CLAUDE_CODE } from './agents/claude-code'
+import { CLAUDE_CODE, claudeReleaseUrl, claudeUpdateChannel } from './agents/claude-code'
 import { CODEX } from './agents/codex'
+import { GROK } from './agents/grok'
 import { PI } from './agents/pi'
 import {
   installMethodOf,
@@ -447,5 +448,116 @@ describe('CODEX and PI native selfUpdate & managed install detection (#5191)', (
       command: 'pi update --self',
       run: { program: '/Users/alice/.local/bin/pi', args: ['update', '--self'] },
     })
+  })
+})
+
+describe('CLAUDE_CODE update channel URLs and version-pinned selfUpdate (#6044)', () => {
+  it('resolves latest and stable release URLs from Claude settings channel', () => {
+    expect(claudeUpdateChannel({})).toBe('latest')
+    expect(claudeUpdateChannel({ autoUpdatesChannel: 'latest' })).toBe('latest')
+    expect(claudeUpdateChannel({ autoUpdatesChannel: 'stable' })).toBe('stable')
+    expect(claudeUpdateChannel({ autoUpdatesChannel: 'unknown' })).toBe('latest')
+
+    expect(claudeReleaseUrl('latest')).toBe(
+      'https://downloads.claude.ai/claude-code-releases/latest',
+    )
+    expect(claudeReleaseUrl('stable')).toBe(
+      'https://downloads.claude.ai/claude-code-releases/stable',
+    )
+    expect(CLAUDE_CODE.installs?.versionCheck?.urls('linux', 'x64')).toEqual([
+      'https://downloads.claude.ai/claude-code-releases/latest',
+    ])
+    expect(CLAUDE_CODE.installs?.versionCheck?.urls('linux', 'x64', 'stable')).toEqual([
+      'https://downloads.claude.ai/claude-code-releases/stable',
+    ])
+  })
+
+  it('pins claude install <version> when a valid target version is supplied and ignores unsafe values', async () => {
+    const installs = CLAUDE_CODE.installs!
+    const linuxPinned = await updatePlan(installs, 'script', {
+      ...planContext({ platform: 'linux' }),
+      program: '/home/alice/.local/bin/claude',
+      version: '2.1.347',
+    })
+    expect(linuxPinned).toEqual({
+      command: 'claude install 2.1.347',
+      run: { program: '/home/alice/.local/bin/claude', args: ['install', '2.1.347'] },
+    })
+
+    const winPinned = await updatePlan(installs, 'script', {
+      ...planContext({ platform: 'win32' }),
+      program: 'C:\\Users\\alice\\.local\\bin\\claude.exe',
+      version: '2.1.345',
+    })
+    expect(winPinned).toEqual({
+      command: 'claude.exe install 2.1.345',
+      run: { program: 'C:\\Users\\alice\\.local\\bin\\claude.exe', args: ['install', '2.1.345'] },
+    })
+
+    const customPinned = selfUpdatePlan(
+      installs,
+      '/opt/custom/bin/claude',
+      'linux',
+      true,
+      '2.1.345',
+    )
+    expect(customPinned).toEqual({
+      command: '/opt/custom/bin/claude install 2.1.345',
+      run: { program: '/opt/custom/bin/claude', args: ['install', '2.1.345'] },
+    })
+
+    // Rejects non-semver strings and falls back safely to `claude update`.
+    const unsafeFallback = selfUpdatePlan(
+      installs,
+      '/home/alice/.local/bin/claude',
+      'linux',
+      false,
+      '2.1.347; rm -rf /',
+    )
+    expect(unsafeFallback).toEqual({
+      command: 'claude update',
+      run: { program: '/home/alice/.local/bin/claude', args: ['update'] },
+    })
+  })
+})
+
+describe('GROK installer and script update URLs (#6133)', () => {
+  it('uses https://x.ai/cli/install.ps1 on Windows and https://x.ai/cli/install.sh on Unix', async () => {
+    const pwsh = 'C:\\Program Files\\PowerShell\\7\\pwsh.exe'
+    const winCtx = planContext({ platform: 'win32', agentId: 'grok', executables: [pwsh] })
+
+    const winInstall = await installPlans(GROK.installs!, winCtx)
+    expect(winInstall).toHaveLength(1)
+    expect(winInstall[0]).toMatchObject({
+      id: 'script',
+      label: 'irm https://x.ai/cli/install.ps1 | iex',
+      command: 'irm https://x.ai/cli/install.ps1 | iex',
+      available: true,
+      tool: pwsh,
+    })
+    expect(winInstall[0]?.run?.args.at(-1)).toContain('https://x.ai/cli/install.ps1')
+
+    const winUpdate = await updatePlan(GROK.installs!, 'script', {
+      ...winCtx,
+      program: 'C:\\Users\\alice\\.grok\\bin\\grok.exe',
+    })
+    expect(winUpdate?.command).toBe('irm https://x.ai/cli/install.ps1 | iex')
+    expect(winUpdate?.run?.args.at(-1)).toContain('https://x.ai/cli/install.ps1')
+
+    for (const platform of ['darwin', 'linux'] as const) {
+      const unixCtx = planContext({
+        platform,
+        agentId: 'grok',
+        executables: ['/bin/bash', '/usr/bin/curl'],
+      })
+      const unixInstall = await installPlans(GROK.installs!, unixCtx)
+      expect(unixInstall[0]?.command).toBe('curl -fsSL https://x.ai/cli/install.sh | bash')
+
+      const unixUpdate = await updatePlan(GROK.installs!, 'script', {
+        ...unixCtx,
+        program: '/Users/alice/.grok/bin/grok',
+      })
+      expect(unixUpdate?.command).toBe('curl -fsSL https://x.ai/cli/install.sh | bash')
+    }
   })
 })

@@ -43,9 +43,21 @@ export const TakeoverEntry = memo(function TakeoverEntry({ sessionId, entryId }:
     ? entry.turns > 0
       ? t('takeover.rewoundCarried', { agent: name, count: entry.turns })
       : t('takeover.rewound', { agent: name })
-    : entry.turns > 0
-      ? t('takeover.carried', { agent: name, count: entry.turns })
-      : t('takeover.title', { agent: name })
+    : entry.roleTitle
+      ? entry.turns > 0
+        ? t('takeover.roleCarried', { agent: name, role: entry.roleTitle, count: entry.turns })
+        : t('takeover.roleTitle', { agent: name, role: entry.roleTitle })
+      : entry.clearedRoleTitle
+        ? entry.turns > 0
+          ? t('takeover.roleClearedCarried', {
+              agent: name,
+              role: entry.clearedRoleTitle,
+              count: entry.turns,
+            })
+          : t('takeover.roleClearedTitle', { agent: name, role: entry.clearedRoleTitle })
+        : entry.turns > 0
+          ? t('takeover.carried', { agent: name, count: entry.turns })
+          : t('takeover.title', { agent: name })
   const icon = (
     <HugeiconsIcon
       icon={entry.rewound ? ArrowTurnBackwardIcon : ArrowDataTransferHorizontalIcon}

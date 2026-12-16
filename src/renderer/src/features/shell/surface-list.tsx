@@ -1,4 +1,11 @@
-import { Fragment, useEffect, useRef, type KeyboardEvent, type ReactNode } from 'react'
+import {
+  Fragment,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  type KeyboardEvent,
+  type ReactNode,
+} from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   DropdownMenuGroup,
@@ -8,6 +15,7 @@ import {
   DropdownMenuShortcut,
 } from '@renderer/components/ui/dropdown-menu'
 import { PluginTile } from '@renderer/features/plugin-views/plugin-tile'
+import { attachGlideFill, supportsFineHover } from '@renderer/lib/glide-fill'
 import { cn } from '@renderer/lib/utils'
 import { PaneIcon } from './panel-button'
 import {
@@ -58,6 +66,20 @@ export function SurfaceList({
   const onPick = (id: SurfaceRowId) => startSurface(panel, projectPath, id)
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => takePendingSurfaceListFocus(panel), [panel])
+  useLayoutEffect(() => {
+    const list = ref.current
+    if (!list || !supportsFineHover()) return
+    return attachGlideFill(list, {
+      resolve: (target) => {
+        const row = target.closest('[role="menuitem"]')
+        if (row && list.contains(row)) {
+          return row.getAttribute('aria-disabled') === 'true' ? null : row
+        }
+        return undefined
+      },
+      followFocus: true,
+    })
+  }, [])
 
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.nativeEvent.isComposing || event.metaKey || event.ctrlKey || event.altKey) return
@@ -84,8 +106,10 @@ export function SurfaceList({
       data-surface-list={panel}
       onKeyDown={onKeyDown}
       className={cn(
-        'text-menu',
-        flat ? 'w-full max-w-80' : 'w-75 rounded-xl bg-popover p-1.25 shadow-menu',
+        'relative isolate text-menu',
+        flat
+          ? 'w-full max-w-80'
+          : 'w-75 rounded-xl bg-popover p-1.25 shadow-menu [--glide-fill-bg:var(--bg-hover)]',
       )}
     >
       {grouped(rows).map((group, index) => (

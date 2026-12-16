@@ -6,6 +6,7 @@ import type * as acp from '@agentclientprotocol/sdk/unstable'
 import type { AgentAccount } from '@shared/agent-host'
 import { compactDiffItem } from '@shared/diff-hunks'
 import { WORKFLOW_CARD_TOOLS, workflowToolOfCall } from '@shared/mcp-call'
+import type { Platform } from '@shared/platform'
 import {
   isToolContent,
   type ConfigOption,
@@ -26,6 +27,7 @@ import {
 } from '@shared/thread'
 import type { ModelTokens } from '../connection'
 import { currentLocale, t } from '../i18n'
+import { normalizeLocalPath } from '../paths'
 import { parseAutoReview } from './agy-auto-review'
 import {
   appendContent,
@@ -264,6 +266,7 @@ function blocksText(blocks: readonly acp.ContentBlock[]): string {
  * waits on, shows by that: its card stands in the thread, which `ctx` tells known from not.
  */
 export function toolContent(item: acp.ToolCallContent, ctx?: MapperContext): ToolContent {
+  const platform = ctx?.platform ?? (process.platform as Platform)
   switch (item.type) {
     case 'content': {
       if (item.content.type === 'text') {
@@ -278,7 +281,12 @@ export function toolContent(item: acp.ToolCallContent, ctx?: MapperContext): Too
       const raw = item as acp.ToolCallContent & Partial<DiffContent>
       const oldText = raw.oldText == null ? null : toLf(raw.oldText)
       const newText = toLf(raw.newText)
-      const plain: DiffContent = { type: 'diff', path: raw.path, oldText, newText }
+      const plain: DiffContent = {
+        type: 'diff',
+        path: normalizeLocalPath(raw.path, platform),
+        oldText,
+        newText,
+      }
       const hasStructured =
         raw.oldStart !== undefined ||
         raw.newStart !== undefined ||
@@ -331,10 +339,14 @@ export function toolContent(item: acp.ToolCallContent, ctx?: MapperContext): Too
   }
 }
 
-function toolLocations(locations: readonly acp.ToolCallLocation[]): ToolEntry['locations'] {
-  return locations.map((location) =>
-    location.line == null ? { path: location.path } : { path: location.path, line: location.line },
-  )
+function toolLocations(
+  locations: readonly acp.ToolCallLocation[],
+  platform: Platform = process.platform as Platform,
+): ToolEntry['locations'] {
+  return locations.map((location) => {
+    const path = normalizeLocalPath(location.path, platform)
+    return location.line == null ? { path } : { path, line: location.line }
+  })
 }
 
 const TOOL_KINDS: ReadonlySet<string> = new Set([
@@ -613,6 +625,7 @@ function mapToolCall(
   if (update.title != null) changes.title = update.title
   if (update.kind != null) changes.toolKind = toolKind(update.kind)
   if (update.status != null) changes.status = update.status
+  const platform = ctx.platform ?? (process.platform as Platform)
   if (update.content != null) {
     const effectiveToolKind =
       changes.toolKind ?? (existing?.kind === 'tool' ? existing.toolKind : undefined)
@@ -623,7 +636,7 @@ function mapToolCall(
         : mapped
     })
   }
-  if (update.locations != null) changes.locations = toolLocations(update.locations)
+  if (update.locations != null) changes.locations = toolLocations(update.locations, platform)
   const raw = rawInputText(update.rawInput)
   if (raw !== undefined) changes.rawInput = raw
   const description = commandDescription(update.rawInput)

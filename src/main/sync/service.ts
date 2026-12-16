@@ -4,10 +4,11 @@
 // 并发冲突处理、本地回滚快照及状态实时广播。
 
 import { createHash, randomBytes } from 'node:crypto'
-import { mkdir } from 'node:fs/promises'
-import { join } from 'node:path'
+import { access, mkdir, rename } from 'node:fs/promises'
+import { dirname, join } from 'node:path'
 import type { AccountStatus } from '@shared/account'
 import { ACCOUNT_URL } from '@shared/account-api'
+import { DEFAULT_BOT_LIMITS } from '@shared/bots'
 import {
   CONFIG_SYNC_CORE_DOMAINS,
   CONFIG_SYNC_OPTIONAL_KEYS,
@@ -18,6 +19,7 @@ import {
   parseOwnRelaySyncBackendId,
   SYNC_MAX_BACKUPS,
   type ConfigSyncBackendOption,
+  type ConfigSyncBotTakeoverFallback,
   type ConfigSyncConflictItem,
   type ConfigSyncCoreDomain,
   type ConfigSyncDomain,
@@ -29,6 +31,7 @@ import {
   type ConfigSyncResolveConflictInput,
   type ConfigSyncResolveGateInput,
   type ConfigSyncState,
+  type ConfigSyncTakeoverBotResult,
   type SyncBackendUnavailableReason,
   type SyncConflictCopy,
   type SyncOptionalDomains,
@@ -54,6 +57,8 @@ import {
   type SyncKeyStore,
 } from './crypto'
 import { ConfigSyncManager, type LocalSyncAdapter } from './manager'
+import type { DesktopBotSyncContext } from './local-adapter'
+import type { LocalBotOwnerIdentity } from './provider'
 
 const CONFIG_FILE_VERSION = 1
 const CONFIG_FILE_MODE = 0o600
@@ -90,6 +95,7 @@ interface PersistedSyncConfig {
   enabled: boolean
   coreDomains: Record<ConfigSyncCoreDomain, boolean>
   optionalDomains: SyncOptionalDomains
+  botPersonasBackupOnly: boolean
   relayPushEnabled: boolean
   autoTrustPairedKeyHandoff: boolean
   requireExecutableGate: boolean
@@ -189,6 +195,18 @@ export function resolveOwnRelaySyncConfig(input: {
   }
 }
 
+function normalizeSyncEndpointUrl(rawUrl: string): string {
+  const trimmed = rawUrl.trim()
+  if (!trimmed) return ''
+  try {
+    const parsed = new URL(trimmed)
+    const pathname = parsed.pathname.replace(/\/+$/, '')
+    return `${parsed.protocol}//${parsed.host}${pathname}${parsed.search}`
+  } catch {
+    return trimmed.replace(/\/+$/, '')
+  }
+}
+
 function unavailableBackendErrorMessage(option: ConfigSyncBackendOption): string {
   switch (option.unavailableReason) {
     case 'missing_access_key':
@@ -209,6 +227,8 @@ export interface ConfigSyncServiceDeps {
   getDeviceId: () => string
   /** 当前设备的友好显示名（用于冲突双栏对比中的本机名称）。 */
   getDeviceName: () => string
+  /** Optional paired host ID derived from this computer's remote-host public key. */
+  getHostId?: () => Promise<string | null> | string | null
   /** 返回当前账号登录态。 */
   getAccountStatus: () => AccountStatus
   /** 是否开启 Kettu 云服务（false 表示本地模式）。 */
@@ -223,6 +243,7 @@ export interface ConfigSyncServiceDeps {
   keyStore?: SyncKeyStore
   /** 本机工作区同步读写适配器。 */
   adapter: LocalSyncAdapter & {
+    setBotSyncContext?: (context: DesktopBotSyncContext) => void
     writeConflictBothCopy?: (params: {
       domain: 'commands-roles' | 'workflows'
       itemId: string
@@ -286,6 +307,7 @@ function defaultPersistedConfig(): PersistedSyncConfig {
     enabled: false,
     coreDomains: { ...DEFAULT_CORE_DOMAINS },
     optionalDomains: { ...DEFAULT_SERVICE_OPTIONAL_DOMAINS },
+    botPersonasBackupOnly: false,
     relayPushEnabled: true,
     autoTrustPairedKeyHandoff: true,
     requireExecutableGate: false,
@@ -391,6 +413,23 @@ export class ConfigSyncService {
     } else {
       throw new Error('ConfigSyncService requires either keyStore or identityCipher')
     }
+    deps.adapter.setBotSyncContext?.({
+      getSelf: () => this.resolveLocalBotOwner(),
+      isBackupOnly: () => this.config.botPersonasBackupOnly,
+    })
+  }
+
+  private async resolveLocalBotOwner(): Promise<LocalBotOwnerIdentity> {
+    const rawHostId = this.deps.getHostId ? await this.deps.getHostId() : null
+    const hostId =
+      typeof rawHostId === 'string' && rawHostId.trim().length > 0 ? rawHostId.trim() : null
+    const rawName = this.deps.getDeviceName()
+    const hostName =
+      typeof rawName === 'string' && rawName.trim().length > 0 ? rawName.trim() : null
+    const rawDeviceId = this.deps.getDeviceId()
+    const deviceId =
+      typeof rawDeviceId === 'string' && rawDeviceId.trim().length > 0 ? rawDeviceId.trim() : null
+    return { hostId, hostName, deviceId }
   }
 
   /** 启动时加载持久化配置并初始化当前账号上下文的同步管理器（未登录/Free 均安全降级）。 */
@@ -446,7 +485,7 @@ export class ConfigSyncService {
 
   /** 接收来自 remote-host 的在线热推变更通知并触发本地同步合并。 */
   handleIncomingPeerNotification(wire: RemoteSyncPeerNotificationWire): void {
-    if (this.stopped || !this.config.relayPushEnabled) return
+    if (this.stopped || !this.config.enabled || !this.config.relayPushEnabled) return
     const notification: SyncPeerChangeNotification = {
       accountId: wire.accountId,
       sourceDeviceId: wire.sourceDeviceId,
@@ -621,6 +660,7 @@ export class ConfigSyncService {
     this.config.enabled = true
     this.config.lastKeyVerifiedAt = verifiedAt
     this.lastError = null
+    this.reconcilePeerListening(manager)
     await this.saveConfig()
 
     await this.runSyncInternal(manager)
@@ -645,6 +685,7 @@ export class ConfigSyncService {
     this.config.enabled = true
     this.config.lastKeyVerifiedAt = this.now()
     this.lastError = null
+    this.reconcilePeerListening(manager)
     await this.saveConfig()
 
     await this.runSyncInternal(manager)
@@ -734,6 +775,7 @@ export class ConfigSyncService {
         this.config.enabled = true
         this.config.lastKeyVerifiedAt = this.now()
         this.lastError = null
+        this.reconcilePeerListening(manager)
         await this.saveConfig()
         this.activeHandoff = { ...this.activeHandoff, status: 'completed' }
         await this.runSyncInternal(manager)
@@ -797,7 +839,10 @@ export class ConfigSyncService {
   async setEnabled(enabled: boolean): Promise<ConfigSyncState> {
     await this.ensureLoaded()
     this.config.enabled = enabled
-    if (!enabled) this.lastError = null
+    if (!enabled) {
+      this.lastError = null
+      this.manager?.stopPeerListening()
+    }
     await this.saveConfig()
     const manager = await this.reconcileManager()
     if (enabled && manager) {
@@ -828,6 +873,85 @@ export class ConfigSyncService {
     return this.emitChanged()
   }
 
+  /** Toggles backup-only mode for Bot personas (never auto-instantiates remote Bots locally). */
+  async setBotPersonasBackupOnly(backupOnly: boolean): Promise<ConfigSyncState> {
+    await this.ensureLoaded()
+    this.config.botPersonasBackupOnly = backupOnly
+    await this.saveConfig()
+    if (!backupOnly) {
+      const manager = await this.reconcileManager()
+      if (manager) {
+        await manager.retryBackupOnlyBots()
+        if (this.config.enabled && (await this.keyStore.hasKey(this.storageAccountId()))) {
+          await this.runSyncInternal(manager)
+        }
+      }
+    }
+    return this.emitChanged()
+  }
+
+  /**
+   * Explicitly takes over a single-host or backed-up Bot onto this computer, restoring its persona
+   * and synced Bot memory locally and publishing the new Home Host claim to the sync vault.
+   */
+  async takeoverBot(
+    botId: string,
+    fallback?: ConfigSyncBotTakeoverFallback,
+  ): Promise<ConfigSyncTakeoverBotResult> {
+    await this.ensureLoaded()
+    const owner = await this.resolveLocalBotOwner()
+    const manager = await this.reconcileManager()
+    if (manager) {
+      await manager.takeoverBotPersona(botId, owner, fallback)
+      if (this.config.enabled && (await this.keyStore.hasKey(this.storageAccountId()))) {
+        await this.runSyncInternal(manager).catch((error: unknown) => {
+          this.deps.log?.warn(`Post-takeover sync failed for Bot "${botId}": ${String(error)}`)
+        })
+      }
+    } else if (fallback) {
+      const now = this.now()
+      const applyResult = await this.deps.adapter.applyRemoteChanges({
+        settings: {},
+        upserts: [
+          {
+            domain: 'optional',
+            itemId: `bot-persona:${botId}`,
+            value: {
+              kind: 'bot_persona',
+              id: botId,
+              name: fallback.name,
+              handle: fallback.handle,
+              description: fallback.description,
+              avatar: structuredClone(fallback.avatar),
+              agentId: fallback.agentId,
+              model: fallback.model,
+              effort: fallback.effort,
+              roleMarkdown: fallback.roleMarkdown,
+              limits: structuredClone(fallback.limits ?? DEFAULT_BOT_LIMITS),
+              syncMode: 'single_host',
+              homeHostId: owner.hostId,
+              homeHostName: owner.hostName,
+              homeDeviceId: owner.deviceId,
+              homeClaimedAt: now,
+              forceInstantiate: true,
+            },
+          },
+        ],
+        deletes: [],
+      })
+      const outcome = applyResult?.upserts?.find(
+        (u) => u.domain === 'optional' && u.itemId === `bot-persona:${botId}`,
+      )
+      if (outcome && outcome.status === 'failed') {
+        throw new Error(outcome.reason || `Failed to take over Bot "${botId}"`)
+      }
+    } else {
+      throw new Error(`No synced backup found for Bot "${botId}"`)
+    }
+    const state = await this.emitChanged()
+    return { botId, state }
+  }
+
   /** 切换已配对设备高信任自动密钥转交策略（默认开启）。 */
   async setAutoTrustKeyHandoff(enabled: boolean): Promise<ConfigSyncState> {
     await this.ensureLoaded()
@@ -850,13 +974,7 @@ export class ConfigSyncService {
     await this.ensureLoaded()
     this.config.relayPushEnabled = enabled
     await this.saveConfig()
-    if (enabled) {
-      this.manager?.startPeerListening((error) => {
-        this.deps.log?.warn(`Peer-triggered config sync failed: ${String(error)}`)
-      })
-    } else {
-      this.manager?.stopPeerListening()
-    }
+    this.reconcilePeerListening(this.manager)
     return this.emitChanged()
   }
 
@@ -893,6 +1011,7 @@ export class ConfigSyncService {
   /** 立即触发一轮端到端加密双向同步。 */
   async syncNow(): Promise<ConfigSyncState> {
     await this.ensureLoaded()
+    if (!this.config.enabled) return this.buildState()
     const manager = await this.requireManager()
     await this.runSyncInternal(manager)
     return this.emitChanged()
@@ -986,6 +1105,7 @@ export class ConfigSyncService {
               ? parsed.optionalDomains
               : {}),
           },
+          botPersonasBackupOnly: parsed.botPersonasBackupOnly === true,
           relayPushEnabled: parsed.relayPushEnabled !== false,
           autoTrustPairedKeyHandoff: parsed.autoTrustPairedKeyHandoff !== false,
           requireExecutableGate: parsed.requireExecutableGate === true,
@@ -1082,10 +1202,32 @@ export class ConfigSyncService {
     return out
   }
 
+  private shouldListenForPeerNotifications(): boolean {
+    return !this.stopped && this.config.enabled && this.config.relayPushEnabled
+  }
+
+  private reconcilePeerListening(manager: ConfigSyncManager | null): void {
+    if (!manager) return
+    if (this.shouldListenForPeerNotifications()) {
+      manager.startPeerListening((error) => {
+        this.deps.log?.warn(`Peer-triggered config sync failed: ${String(error)}`)
+      })
+    } else {
+      manager.stopPeerListening()
+    }
+  }
+
   private createPeerNotifier(): SyncPeerNotifier {
     return {
       notify: async (notification) => {
-        if (!this.config.relayPushEnabled || !this.deps.sendPeerNotification) return
+        if (
+          this.stopped ||
+          !this.config.enabled ||
+          !this.config.relayPushEnabled ||
+          !this.deps.sendPeerNotification
+        ) {
+          return
+        }
         const wire: RemoteSyncPeerNotificationWire = {
           accountId: notification.accountId,
           sourceDeviceId: notification.sourceDeviceId,
@@ -1130,9 +1272,11 @@ export class ConfigSyncService {
       this.managerKey = null
       return null
     }
+    const normalizedOwnRelayUrl =
+      targetsOwnRelay && ownRelay ? normalizeSyncEndpointUrl(ownRelay.url) : ''
     const ownRelaySuffix =
       targetsOwnRelay && ownRelay
-        ? `\0${ownRelay.id ?? 'default'}\0${ownRelay.url}\0${ownRelay.pin ?? ''}`
+        ? `\0${ownRelay.id ?? 'default'}\0${normalizedOwnRelayUrl}\0${ownRelay.pin ?? ''}`
         : ''
     const key = `${accountId}\0${backendId}${ownRelaySuffix}`
     if (!forceRebuild && this.manager && this.managerKey === key) {
@@ -1140,6 +1284,7 @@ export class ConfigSyncService {
         enabledDomainsFromConfig(this.config),
         this.config.optionalDomains,
       )
+      this.reconcilePeerListening(this.manager)
       return this.manager
     }
 
@@ -1172,15 +1317,28 @@ export class ConfigSyncService {
       this.syncDir,
       accountId === LOCAL_ACCOUNT_FALLBACK ? 'local' : accountId,
     )
-    // 为非官方第三方插件后端隔离游标、ETag 与快照目录，避免切换存储后端时产生游标或代次串扰。
+    // Isolate cursor, ETag, and backup state per storage endpoint so editing a self-hosted relay's
+    // URL under the same relay ID never reuses a stale cursor against a different vault.
+    const backendIdentity =
+      targetsOwnRelay && normalizedOwnRelayUrl
+        ? `${backendId}\0${normalizedOwnRelayUrl}`
+        : backendId
     const backendDir =
       backendId === OFFICIAL_BACKEND_ID
         ? accountDir
         : join(
             accountDir,
             'backends',
-            createHash('sha256').update(backendId).digest('hex').slice(0, 16),
+            createHash('sha256').update(backendIdentity).digest('hex').slice(0, 16),
           )
+    if (backendId !== OFFICIAL_BACKEND_ID && backendIdentity !== backendId) {
+      const legacyDir = join(
+        accountDir,
+        'backends',
+        createHash('sha256').update(backendId).digest('hex').slice(0, 16),
+      )
+      await this.migrateLegacyBackendDirIfNeeded(legacyDir, backendDir)
+    }
     const nextManager = new ConfigSyncManager({
       accountId,
       deviceId: this.deps.getDeviceId(),
@@ -1192,19 +1350,42 @@ export class ConfigSyncService {
       enabledDomains: enabledDomainsFromConfig(this.config),
       optionalDomains: this.config.optionalDomains,
       requireExecutableGate: this.config.requireExecutableGate,
+      isSyncEnabled: () => !this.stopped && this.config.enabled,
       maxBackups: SYNC_MAX_BACKUPS,
       now: this.now,
     })
 
-    if (this.config.relayPushEnabled) {
-      nextManager.startPeerListening((error) => {
-        this.deps.log?.warn(`Peer-triggered config sync failed: ${String(error)}`)
-      })
-    }
+    this.reconcilePeerListening(nextManager)
 
     this.manager = nextManager
     this.managerKey = key
     return nextManager
+  }
+
+  private async migrateLegacyBackendDirIfNeeded(
+    legacyDir: string,
+    targetDir: string,
+  ): Promise<void> {
+    if (legacyDir === targetDir) return
+    try {
+      await access(targetDir)
+      return
+    } catch {
+      // Target endpoint directory does not exist yet; check for legacy ID-only state to migrate.
+    }
+    try {
+      await access(legacyDir)
+    } catch {
+      return
+    }
+    try {
+      await mkdir(dirname(targetDir), { recursive: true, mode: 0o700 })
+      await rename(legacyDir, targetDir)
+    } catch (error: unknown) {
+      const code = (error as NodeJS.ErrnoException).code
+      if (code === 'ENOENT' || code === 'EEXIST' || code === 'ENOTEMPTY') return
+      this.deps.log?.warn(`Failed to migrate legacy sync backend directory: ${String(error)}`)
+    }
   }
 
   private async requireManager(): Promise<ConfigSyncManager> {
@@ -1214,7 +1395,7 @@ export class ConfigSyncService {
   }
 
   private async runSyncInternal(manager: ConfigSyncManager): Promise<void> {
-    if (this.syncing) return
+    if (this.stopped || !this.config.enabled || this.syncing) return
     this.syncing = true
     await this.emitChanged()
     try {
@@ -1249,6 +1430,7 @@ export class ConfigSyncService {
     const pendingApprovals = manager ? await manager.listPendingApprovals() : []
     const rawConflicts = manager ? await manager.listConflicts() : []
     const snapshots = manager ? await manager.listBackups() : []
+    const remoteBotBackups = manager ? await manager.listRemoteBotBackups() : []
     const localDeviceName = this.deps.getDeviceName()
 
     const conflicts: ConfigSyncConflictItem[] = rawConflicts.map((c) => ({
@@ -1310,6 +1492,8 @@ export class ConfigSyncService {
       quotaBytes,
       coreDomains: { ...this.config.coreDomains },
       optionalDomains: { ...this.config.optionalDomains },
+      botPersonasBackupOnly: this.config.botPersonasBackupOnly,
+      remoteBotBackups,
       backendId: this.config.backendId,
       availableBackends: this.listAvailableBackends(),
       relayPushEnabled: this.config.relayPushEnabled,

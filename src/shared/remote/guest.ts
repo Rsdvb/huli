@@ -175,6 +175,13 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   'workflows.pin',
   'workflows.setEnabled',
   'workflows.setSettings',
+  // Plans a workflow with the owner's agent, for a task a guest cannot start.
+  'workflows.plan',
+  // The owner's own roles, with their whole instructions and where they lie on the computer; a
+  // guest picks from `roles.list`.
+  'roles.listEditable',
+  'roles.save',
+  'roles.delete',
 ])
 
 /**

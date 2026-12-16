@@ -68,7 +68,7 @@ import {
   isOwnRelayId,
   isRelayHostId,
   isRelayRoutingMode,
-  parseRelayGroups,
+  parseAccountRelayGroups,
   parseRelayInfo,
   relayHostId,
   relayInfoPath,
@@ -301,6 +301,81 @@ interface ServeOptions {
   relayKey?: string
 }
 
+export interface BuildHostRelayInput {
+  relayId: string | null
+  cloudUrls: string[]
+  ownEndpoints: OwnRelayEndpoint[]
+  groups: RelayGroup[]
+  officialEnabled: boolean
+  communityEnabled: boolean
+  ownRelayCount: number
+  relayMode: RelayRoutingMode
+  policy: RelayPolicy
+  /** When true, keeps binary pairing payloads on v2/v3/v4 whenever v5 is not required. */
+  forPairing?: boolean
+}
+
+/**
+ * Builds the `HostRelay` payload for JSON welcomes/`relay.moved` (`forPairing: false`) or binary
+ * pairing codes (`forPairing: true`). Keeps returning a valid `HostRelay` whenever cloud groups
+ * are active even if `cloudUrls` is empty (e.g., bare-IP pinned official nodes).
+ */
+export function buildHostRelayPayload(input: BuildHostRelayInput): HostRelay | null {
+  const {
+    relayId,
+    cloudUrls,
+    ownEndpoints,
+    groups,
+    officialEnabled,
+    communityEnabled,
+    ownRelayCount,
+    relayMode,
+    policy,
+    forPairing = false,
+  } = input
+  if (!relayId) return null
+  const cloudUsable = groups.length > 0
+  const primaryOwn = ownEndpoints[0]
+  if (!officialEnabled && !communityEnabled && ownEndpoints.length === 0) return null
+  const isLegacySimple =
+    !officialEnabled &&
+    ownRelayCount < 2 &&
+    (communityEnabled && ownRelayCount === 1 ? relayMode === 'auto' : relayMode === 'priority')
+  const includeExtended = forPairing ? officialEnabled || ownRelayCount >= 2 : !isLegacySimple
+  // Expose own relay in `urls` only when no cloud relay is usable and there is a single
+  // legacy own relay so older clients never send Kettu tokens to a self-hosted endpoint.
+  if (!cloudUsable && primaryOwn) {
+    if (!includeExtended && ownEndpoints.length === 1) {
+      return {
+        id: relayId,
+        urls: [primaryOwn.url],
+        ...(primaryOwn.pin ? { pin: primaryOwn.pin } : {}),
+        own: primaryOwn,
+      }
+    }
+    return {
+      id: relayId,
+      urls: [],
+      own: primaryOwn,
+      owns: ownEndpoints,
+      groups: [],
+      policy,
+    }
+  }
+  if (cloudUsable) {
+    return {
+      id: relayId,
+      urls: cloudUrls,
+      ...(primaryOwn ? { own: primaryOwn } : {}),
+      ...(ownEndpoints.length > 0 && (includeExtended || ownEndpoints.length > 1)
+        ? { owns: ownEndpoints }
+        : {}),
+      ...(includeExtended ? { groups, policy } : {}),
+    }
+  }
+  return null
+}
+
 type Init = Extract<MainToRemoteHost, { type: 'remote-host:init' }>
 
 /** Huli: the demo code's secret, as main sent it in base64, or null when it is not 32 bytes. */
@@ -339,7 +414,9 @@ export function startRemoteHost(
         }
       : null
   const dataLaneRouter = new DataLaneRouter()
-  const windowEvents = new DirectWindowEvents()
+  const windowEvents = new DirectWindowEvents({
+    forwardRequest: (hostId, message) => client?.sendDirectRequest(hostId, message) ?? false,
+  })
   let hostName = ''
   let systemName = ''
   // Whether devices may use the terminal; each server starts with it and hears when it changes.
@@ -400,12 +477,8 @@ export function startRemoteHost(
     `${own.id ?? 'default'}\0${own.url}\0${own.pin ?? ''}`
   const ownTargetKey = (own: OwnRelayInit): string =>
     JSON.stringify({ id: own.id ?? 'default', url: own.url, pin: own.pin, key: own.key })
-  const officialTarget = (): string =>
-    JSON.stringify(
-      officialEnabled && effectiveRelayGroups().includes('official') ? (relayUrl ?? 'kettu') : null,
-    )
-  const communityTarget = (): string =>
-    JSON.stringify(communityEnabled ? (relayUrl ?? 'kettu') : null)
+  const officialTarget = (): string => JSON.stringify(officialPoolActive() ? relayUrl : null)
+  const communityTarget = (): string => JSON.stringify(communityPoolActive() ? relayUrl : null)
   const ownTargets = (): string =>
     JSON.stringify(
       ownRelays.map((entry) => ({ id: entry.id, url: entry.url, pin: entry.pin, key: entry.key })),
@@ -498,16 +571,6 @@ export function startRemoteHost(
     if (officialPoolActive()) groups.push('official')
     if (communityPoolActive()) groups.push('community')
     return groups
-  }
-  /** True when the host uses only legacy single-own or community-only default config (keeps v1-v4 pairing codes compact). */
-  const isLegacySimpleRelayConfig = (): boolean => {
-    if (officialEnabled) return false
-    if (ownRelays.length >= 2) return false
-    if (communityEnabled && ownRelays.length === 1) {
-      // Legacy dual-relay (community + single own) uses `auto` mode by default.
-      return relayMode === 'auto'
-    }
-    return relayMode === 'priority'
   }
   // The region list, the host's regions, this computer's leg to each and the day's report.
   let regions: RemoteRegions | null = null
@@ -888,66 +951,57 @@ export function startRemoteHost(
       }
       return out
     }
-    const buildHostRelay = (
-      cloudUrls: string[],
-      ownEndpoints: OwnRelayEndpoint[],
-    ): HostRelay | null => {
-      if (!relayId) return null
-      const groups = activeCloudGroups()
-      const cloudUsable = groups.length > 0
-      const primaryOwn = ownEndpoints[0]
-      if (!anyCloudEnabled() && ownEndpoints.length === 0) return null
-      const includeExtended = !isLegacySimpleRelayConfig()
-      // Expose own relay in `urls` only when no cloud relay is usable and there is a single
-      // legacy own relay so older clients never send Kettu tokens to a self-hosted endpoint.
-      if (!cloudUsable && primaryOwn) {
-        if (!includeExtended && ownEndpoints.length === 1) {
-          return {
-            id: relayId,
-            urls: [primaryOwn.url],
-            ...(primaryOwn.pin ? { pin: primaryOwn.pin } : {}),
-            own: primaryOwn,
-          }
-        }
-        return {
-          id: relayId,
-          urls: [],
-          own: primaryOwn,
-          owns: ownEndpoints,
-          groups: [],
-          policy: wirePolicy(),
-        }
-      }
-      if (cloudUsable && (cloudUrls.length > 0 || ownEndpoints.length > 0)) {
-        return {
-          id: relayId,
-          urls: cloudUrls,
-          ...(primaryOwn ? { own: primaryOwn } : {}),
-          ...(includeExtended || ownEndpoints.length > 1 ? { owns: ownEndpoints } : {}),
-          ...(includeExtended ? { groups, policy: wirePolicy() } : {}),
-        }
-      }
-      return null
-    }
-    // The host's relay while it uses it, for welcomes and pairing codes: domain-only cloud origins
-    // (bare-IP regions come only via signed lists) plus enabled self-hosted relays with their pins.
-    const onRelay = (): HostRelay | null => {
-      if (!relayId) return null
+    const collectActiveCloud = (): { cloudUrls: string[]; groups: RelayGroup[] } => {
       const cloudUrls: string[] = []
+      const groups: RelayGroup[] = []
       const addUrl = (url: string): void => {
         if (!cloudUrls.includes(url)) cloudUrls.push(url)
       }
       if (officialPoolActive() && officialSwitch.current) {
+        groups.push('official')
         for (const r of officialSwitch.current.relays) {
           if (!r.pin) addUrl(r.url)
         }
       }
       if (communityPoolActive() && communitySwitch.current) {
+        groups.push('community')
         for (const r of communitySwitch.current.relays) {
           if (!r.pin) addUrl(r.url)
         }
       }
-      return buildHostRelay(cloudUrls, activeOwnEndpoints())
+      return { cloudUrls, groups }
+    }
+    const buildHostRelay = (
+      cloudUrls: string[],
+      ownEndpoints: OwnRelayEndpoint[],
+      groups: RelayGroup[],
+      forPairing = false,
+    ): HostRelay | null =>
+      buildHostRelayPayload({
+        relayId,
+        cloudUrls,
+        ownEndpoints,
+        groups,
+        officialEnabled,
+        communityEnabled,
+        ownRelayCount: ownRelays.length,
+        relayMode,
+        policy: wirePolicy(),
+        forPairing,
+      })
+    // The host's relay while it uses it, for JSON welcomes and relay.moved: domain-only cloud
+    // origins (bare-IP regions come via signed lists) plus enabled self-hosted relays and policy.
+    const onRelay = (): HostRelay | null => {
+      if (!relayId) return null
+      const { cloudUrls, groups } = collectActiveCloud()
+      return buildHostRelay(cloudUrls, activeOwnEndpoints(), groups, false)
+    }
+    // Binary pairing payload: emits v4 for community + single own regardless of relayMode so older
+    // clients can decode and pair while welcome.relay and relay.own deliver policy after handshake.
+    const pairingRelay = (): HostRelay | null => {
+      if (!relayId) return null
+      const { cloudUrls, groups } = collectActiveCloud()
+      return buildHostRelay(cloudUrls, activeOwnEndpoints(), groups, true)
     }
     const discovery = new DiscoveryRequests({
       send: (event) => {
@@ -958,7 +1012,7 @@ export function startRemoteHost(
     const pairing = new PairingCodes({
       hostKey: staticKey.publicKey,
       addresses: () => server.addresses,
-      relay: onRelay,
+      relay: pairingRelay,
       send: (codeId, state) => send({ type: 'remote-host:pairing', codeId, pairing: state }),
     })
     const allCloudLegs = (): (RelayStatus & { hostRtt: number | null })[] => {
@@ -1346,11 +1400,8 @@ export function startRemoteHost(
     const loopback =
       sshPort === undefined || demoInit ? null : await LoopbackListener.start(server, sshPort, log)
     server.startSweeping()
-    officialSwitch.set(
-      officialEnabled && relayUrl !== null && effectiveRelayGroups().includes('official'),
-      relayCredential(),
-    )
-    communitySwitch.set(communityEnabled && relayUrl !== null, relayCredential())
+    officialSwitch.set(officialPoolActive(), relayCredential())
+    communitySwitch.set(communityPoolActive(), relayCredential())
     syncOwnSwitches()
     officialFor = officialTarget()
     communityFor = communityTarget()
@@ -1425,37 +1476,18 @@ export function startRemoteHost(
       url: entry.url,
       ...(entry.pin ? { pin: entry.pin } : {}),
     }))
-    const primaryOwn = ownEndpoints[0]
-    if (!anyCloudEnabled() && ownEndpoints.length === 0) return null
-    const includeExtended = !isLegacySimpleRelayConfig()
-    if (groups.length === 0 && primaryOwn) {
-      if (!includeExtended && ownEndpoints.length === 1) {
-        return {
-          id: relayId,
-          urls: [primaryOwn.url],
-          ...(primaryOwn.pin ? { pin: primaryOwn.pin } : {}),
-          own: primaryOwn,
-        }
-      }
-      return {
-        id: relayId,
-        urls: [],
-        own: primaryOwn,
-        owns: ownEndpoints,
-        groups: [],
-        policy: wirePolicy(),
-      }
-    }
-    if (groups.length > 0 && (cloudUrls.length > 0 || ownEndpoints.length > 0)) {
-      return {
-        id: relayId,
-        urls: cloudUrls,
-        ...(primaryOwn ? { own: primaryOwn } : {}),
-        ...(includeExtended || ownEndpoints.length > 1 ? { owns: ownEndpoints } : {}),
-        ...(includeExtended ? { groups, policy: wirePolicy() } : {}),
-      }
-    }
-    return null
+    return buildHostRelayPayload({
+      relayId,
+      cloudUrls,
+      ownEndpoints,
+      groups,
+      officialEnabled,
+      communityEnabled,
+      ownRelayCount: ownRelays.length,
+      relayMode,
+      policy: wirePolicy(),
+      forPairing: false,
+    })
   }
 
   /**
@@ -1501,11 +1533,8 @@ export function startRemoteHost(
           if (targetOfficial !== officialFor) current.officialSwitch.stop()
           if (targetCommunity !== communityFor) current.communitySwitch.stop()
         }
-        current.officialSwitch.set(
-          officialEnabled && relayUrl !== null && effectiveRelayGroups().includes('official'),
-          relayCredential(),
-        )
-        current.communitySwitch.set(communityEnabled && relayUrl !== null, relayCredential())
+        current.officialSwitch.set(officialPoolActive(), relayCredential())
+        current.communitySwitch.set(communityPoolActive(), relayCredential())
         current.syncOwnSwitches()
         officialFor = officialTarget()
         communityFor = communityTarget()
@@ -1618,6 +1647,7 @@ export function startRemoteHost(
       ...(device.browser !== undefined ? { browser: device.browser } : {}),
       name: () => hostName,
       account: () => account,
+      ownKey,
       openMainPort: deps.openMainPort,
       dispatchToMain: (hostId, message, toMain) => windowEvents.dispatch(hostId, message, toMain),
       hostPortClosed: (hostId) => windowEvents.hostClosed(hostId),
@@ -1760,7 +1790,7 @@ export function startRemoteHost(
       communityEnabled = hasExplicitPools
         ? message.relay.communityEnabled === true
         : message.relay.enabled === true
-      relayGroupsFromMain = parseRelayGroups(message.relay.relayGroups) ?? null
+      relayGroupsFromMain = parseAccountRelayGroups(message.relay.relayGroups) ?? null
       relayMode = isRelayRoutingMode(message.relay.mode)
         ? message.relay.mode
         : !hasExplicitPools && communityEnabled && ownRelays.length === 1
@@ -1773,9 +1803,13 @@ export function startRemoteHost(
         ? message.relay.regions.filter((id): id is string => typeof id === 'string')
         : null
       relayPreference = serializeRelayPreference(parseRelayPreference(message.relay.preference))
-      relayToken = typeof message.relay.token === 'string' ? message.relay.token : null
+      relayToken =
+        typeof message.relay.token === 'string' && message.relay.token.length > 0
+          ? message.relay.token
+          : null
       const relayOnly = message.relay.relayToken
-      relayOnlyToken = relayToken && typeof relayOnly === 'string' ? relayOnly : null
+      relayOnlyToken =
+        relayToken && typeof relayOnly === 'string' && relayOnly.length > 0 ? relayOnly : null
       regions = await loadRegions(message, relayUrl)
     }
     // Without its own key the app still serves devices, and the other way round.
@@ -1958,9 +1992,11 @@ export function startRemoteHost(
         )
         break
       case 'remote-host:relay': {
+        const prevOwnTargets = ownTargets()
         if (message.owns !== undefined || message.own !== undefined) {
           ownRelays = parseOwnRelayList(message.owns, message.own)
         }
+        const ownRelaysUpdated = ownTargets() !== prevOwnTargets
         const hasExplicitPools =
           message.officialEnabled !== undefined || message.communityEnabled !== undefined
         if (hasExplicitPools) {
@@ -1971,7 +2007,7 @@ export function startRemoteHost(
           communityEnabled = message.enabled === true
         }
         if (message.relayGroups !== undefined) {
-          relayGroupsFromMain = parseRelayGroups(message.relayGroups) ?? null
+          relayGroupsFromMain = parseAccountRelayGroups(message.relayGroups) ?? null
         }
         if (isRelayRoutingMode(message.mode)) {
           relayMode = message.mode
@@ -1987,6 +2023,9 @@ export function startRemoteHost(
         }
         regions?.update()
         withServing(applyRelay)
+        if (ownRelaysUpdated) {
+          withRunning(() => client?.ownRelaysChanged())
+        }
         break
       }
       case 'remote-host:discoverable':
@@ -2037,8 +2076,13 @@ export function startRemoteHost(
         const had = relayCredential()
         const hadOfficial = officialPoolActive()
         const hadCommunity = communityPoolActive()
-        relayToken = typeof message.token === 'string' ? message.token : null
-        relayOnlyToken = relayToken && typeof message.relay === 'string' ? message.relay : null
+        relayToken =
+          typeof message.token === 'string' && message.token.length > 0 ? message.token : null
+        relayOnlyToken =
+          relayToken && typeof message.relay === 'string' && message.relay.length > 0
+            ? message.relay
+            : null
+        if (relayToken === null) relayGroupsFromMain = null
         const now = relayCredential()
         const nowOfficial = officialPoolActive()
         const nowCommunity = communityPoolActive()
@@ -2047,21 +2091,21 @@ export function startRemoteHost(
           hadOfficial !== nowOfficial || hadCommunity !== nowCommunity
         withRunning(() => regions?.update())
         withServing((current) => {
-          if (hadOfficial !== nowOfficial) {
-            current.officialSwitch.set(nowOfficial, now)
-          } else {
-            current.officialSwitch.current?.setToken(nowOfficial ? now : null)
-          }
-          if (hadCommunity !== nowCommunity) {
-            current.communitySwitch.set(nowCommunity, now)
-          } else {
-            current.communitySwitch.current?.setToken(nowCommunity ? now : null)
-          }
+          const credential = relayCredential()
+          const officialActive = officialPoolActive()
+          const communityActive = communityPoolActive()
+          current.officialSwitch.set(officialActive, credential)
+          current.communitySwitch.set(communityActive, credential)
           officialFor = officialTarget()
           communityFor = communityTarget()
           applyDiscovery(current)
-          if (cloudAvailabilityChanged && (ownRelays.length > 0 || nowOfficial || nowCommunity)) {
-            void current.server.relayMoved(nextRelay(current))
+          if (cloudAvailabilityChanged) {
+            current.server.ownRelayChanged()
+            current.server.options.changed()
+            notifyRelayNodes()
+            if (ownRelays.length > 0 || officialActive || communityActive) {
+              void current.server.relayMoved(nextRelay(current))
+            }
           }
         })
         // Hosts not reached for want of a sign-in (or after a stale token was refused) are tried now.
@@ -2087,6 +2131,7 @@ export function startRemoteHost(
         const next = isAccountId(message.account) ? message.account : null
         if (next === account) break
         account = next
+        relayGroupsFromMain = null
         withServing(({ server: s }) => s.accountChanged())
         withRunning(() => client?.accountChanged())
         break
@@ -2467,6 +2512,7 @@ export function startRemoteHost(
       case 'remote-host:plugin-tunnels-close': {
         if (typeof message.pluginId === 'string' && message.pluginId.length > 0) {
           remoteBridge.closePluginTunnels(message.pluginId, 'Plugin disabled or uninstalled')
+          remoteBridge.abortPluginInboxTransfers(message.pluginId, 'Plugin disabled or uninstalled')
         }
         break
       }

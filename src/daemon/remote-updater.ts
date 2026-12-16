@@ -23,10 +23,12 @@ import type { BusySession, BusyTerminal } from '@shared/host-control'
 import type { Platform } from '@shared/platform'
 import type { ProxySettings } from '@shared/settings'
 import {
+  releaseChannel,
   restartWaitsFor,
   summarizeBusyTerminalDetails,
   updateConfirmationChoices,
   type UpdateBusySummary,
+  type UpdateChannel,
   type UpdateConfirmationAction,
   type UpdateInitiator,
   type UpdateOutcome,
@@ -61,6 +63,7 @@ import {
   RELEASES,
   RELEASES_ENV,
   resolveReleaseSources,
+  type GitHubBetaCache,
   type ReleaseSourceOptions,
 } from './update'
 
@@ -623,6 +626,7 @@ export class DaemonUpdater implements AdminUpdates {
   private idleChecking = false
   private restartTimer: ReturnType<typeof setTimeout> | null = null
   private activeInstallLogFile: string | undefined = undefined
+  private readonly githubBetaCache: GitHubBetaCache = { etag: null, version: null }
   private stopped = false
 
   constructor(private readonly deps: DaemonUpdaterDeps) {
@@ -673,7 +677,7 @@ export class DaemonUpdater implements AdminUpdates {
   }
 
   getStatus(): UpdateStatus {
-    return structuredClone(this.status)
+    return structuredClone({ ...this.status, channel: this.channel() })
   }
 
   /** 读取当前守护进程上受重启/更新影响的活跃会话、终端与 cgroup 后台进程摘要。 */
@@ -912,6 +916,10 @@ export class DaemonUpdater implements AdminUpdates {
     return resolveReleaseSources(this.deps.env[RELEASES_ENV], this.deps.releaseOptions())
   }
 
+  private channel(): UpdateChannel {
+    return releaseChannel(this.deps.releaseOptions().channel)
+  }
+
   private userAgent(): string {
     return daemonUserAgent(this.deps.version, this.platform(), this.arch())
   }
@@ -927,8 +935,9 @@ export class DaemonUpdater implements AdminUpdates {
   }
 
   private setStatus(next: UpdateStatus): void {
-    this.status = next
-    if (!this.stopped) this.deps.onChanged(structuredClone(next))
+    const withChannel: UpdateStatus = { ...next, channel: this.channel() }
+    this.status = withChannel
+    if (!this.stopped) this.deps.onChanged(structuredClone(withChannel))
   }
 
   private abortActiveDownload(): void {
@@ -971,6 +980,8 @@ export class DaemonUpdater implements AdminUpdates {
       try {
         const version = await latestVersion({
           releases: source,
+          channel: this.channel(),
+          githubBetaCache: this.githubBetaCache,
           userAgent: ua,
           fetch: this.deps.fetch,
         })
@@ -1083,6 +1094,8 @@ export class DaemonUpdater implements AdminUpdates {
       const result = await latestRelease({
         version: this.deps.version,
         releases: sources,
+        channel: this.channel(),
+        githubBetaCache: this.githubBetaCache,
         userAgent: ua,
         fetch: this.deps.fetch,
         keys: this.deps.keys,

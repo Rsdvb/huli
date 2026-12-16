@@ -554,8 +554,8 @@ export function ContextButton({
     const targetLimitAgentId = limitAgentId === undefined ? agentId : limitAgentId
     if (targetLimitAgentId) {
       // The user opened the popover: a read they asked for.
-      refreshLimits(targetLimitAgentId, sessionHost(sessionId), true).catch((error: unknown) =>
-        console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
+      refreshLimits(targetLimitAgentId, sessionHost(sessionId), { ask: true }).catch(
+        (error: unknown) => console.warn(`Could not read the plan limits: ${errorMessage(error)}`),
       )
     }
     if (pending) return

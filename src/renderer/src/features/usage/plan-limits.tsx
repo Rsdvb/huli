@@ -41,9 +41,14 @@ import {
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { shownPercent } from '@renderer/lib/plan-limit'
-import type { LimitWay } from '@renderer/lib/plan-readings'
+import { ownKey, type LimitWay } from '@renderer/lib/plan-readings'
 import { useNow } from '@renderer/lib/use-now'
-import { agentsOn, isInstalled, useAgentsStore, usePlanReadings } from '@renderer/stores/agents'
+import {
+  agentsOn,
+  isRunnableHarness,
+  useAgentsStore,
+  usePlanReadings,
+} from '@renderer/stores/agents'
 import {
   planLimitWays,
   readLimitsThrough,
@@ -105,7 +110,27 @@ function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly Agent
     const shownKeys = new Set(
       usageCards(shownHosts, readings, {}, {}, Date.now()).cards.map((c) => c.key),
     )
-    return new Map([...planLimitWays()].filter(([key]) => shownKeys.has(key)))
+    const openCodeKeys = new Set<string>()
+    for (const { hostId, agents } of shownHosts) {
+      for (const agent of agents) {
+        if (
+          agent.harnessId === 'opencode' &&
+          agent.registered !== false &&
+          !agent.disabled &&
+          (agent.state === 'ready' || agent.state === 'available')
+        ) {
+          openCodeKeys.add(ownKey(hostId, agent.id))
+        }
+      }
+    }
+    return new Map(
+      [...planLimitWays()].filter(
+        ([key]) =>
+          shownKeys.has(key) ||
+          openCodeKeys.has(key) ||
+          [...shownKeys].some((cardKey) => cardKey.startsWith(`${key}:`)),
+      ),
+    )
   })
   const [reads, setReads] = useState<Partial<Record<string, LimitRead>>>(() =>
     Object.fromEntries([...toRead.keys()].map((key) => [key, 'reading' as const])),
@@ -124,7 +149,7 @@ function HostPlanLimits({ used }: { used: Readonly<Record<string, readonly Agent
   )
   useEffect(() => {
     for (const { hostId, agentId } of profileReads) {
-      refreshLimits(agentId, hostId, true).catch((error: unknown) =>
+      refreshLimits(agentId, hostId, { ask: true }).catch((error: unknown) =>
         console.warn(`Could not read the API profiles' balances: ${errorMessage(error)}`),
       )
     }
@@ -379,7 +404,7 @@ function PlanCard({ card, named, now }: { card: UsageCard; named: boolean; now: 
   const host = hostName(card.hostId)
   const installed = useAgentsStore((s) => {
     const agent = agentsOn(s, card.hostId).byId[card.agentId]
-    return agent ? isInstalled(agent) : true
+    return agent ? isRunnableHarness(agent) : true
   })
   const failed = card.state === 'failed'
   const [spending, setSpending] = useState(false)

@@ -3,6 +3,7 @@
 
 import type { PlanLimit } from '@shared/agent-host'
 import { laterReading, windowParts } from '@shared/plan-limits'
+import type { Platform } from '@shared/platform'
 import type { SwarmMemberInfo } from '@shared/swarm'
 import {
   stripLegacyBotContextFromContent,
@@ -75,6 +76,8 @@ export interface MapperContext {
   sessionIdFor(sessionId: string): string | null
   /** Whether the session already holds `id` in memory or in an earlier trimmed window. */
   readonly hasEntry?: (id: string) => boolean
+  /** Host OS platform used when normalizing reported local file paths; defaults to `process.platform`. */
+  readonly platform?: Platform
 }
 
 export type SubagentState =

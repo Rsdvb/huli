@@ -105,7 +105,7 @@ import { cn } from '@renderer/lib/utils'
 import {
   agentName,
   agentsOn,
-  isInstalled,
+  isRunnableHarness,
   usableAgents,
   useAgentsStore,
 } from '@renderer/stores/agents'
@@ -120,6 +120,7 @@ import {
   sessionTitle,
   useSessionsStore,
 } from '@renderer/stores/sessions'
+import { extractEditableStepSuffix } from '@shared/workflow-step-title'
 import {
   allPanes,
   canSplit,
@@ -320,7 +321,9 @@ export function SessionMenuItems({
   const agents = useAgentsStore(
     useShallow((s) => {
       const { order, byId } = agentsOn(s, hostId)
-      return usableAgents(order, byId).filter((a) => isInstalled(a) && !a.hidden && !a.disabled)
+      return usableAgents(order, byId).filter(
+        (a) => isRunnableHarness(a) && !a.hidden && !a.disabled,
+      )
     }),
   )
   // Huli: every agent forks, one that cannot do it itself from Kettu's copy of the thread.
@@ -1373,8 +1376,8 @@ export function SessionTitleField({
   style?: CSSProperties
   suggest?: boolean
 }) {
-  const { t } = useTranslation('sidebar')
-  const current = sessionTitle(summary)
+  const { t } = useTranslation(['sidebar', 'tasks'])
+  const current = summary.task ? extractEditableStepSuffix(summary) : sessionTitle(summary)
   const [error, setError] = useState<string | null>(null)
   const [writing, setWriting] = useState(false)
   const field = useRef<HTMLInputElement>(null)
@@ -1421,7 +1424,8 @@ export function SessionTitleField({
       autoFocus
       aria-label={t('row.renameTitle')}
       aria-invalid={error !== null}
-      title={error ?? undefined}
+      title={error ?? (summary.task ? t('tasks:stepTitle.renameSuffixHint') : undefined)}
+      placeholder={summary.task ? t('tasks:stepTitle.renameSuffixHint') : undefined}
       defaultValue={current}
       maxLength={200}
       autoComplete="off"

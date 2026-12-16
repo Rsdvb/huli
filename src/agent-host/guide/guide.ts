@@ -455,8 +455,8 @@ export function serviceInstructions(
               'review or parallel work; offer one after a substantial change. Kettu tells you when ' +
               'its turn ends: never wait in a loop; stop_session halts one and its subagents. Page ' +
               "long replies with get_session's next_reply_offset; never ask for a resend. " +
-              'request_decision lets the user pick between 2-4 visual previews; post_inbox sends ' +
-              'non-blocking inbox updates. Topic sessions.' +
+              'request_decision lets the user pick between 2-4 visual previews; post_inbox posts ' +
+              'non-blocking review items to Overview. Topic sessions.' +
               (flags.board
                 ? ' Done work for the user to check: set_board_status moves you to review.'
                 : ''),

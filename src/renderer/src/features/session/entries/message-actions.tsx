@@ -331,7 +331,9 @@ export const ReplyFooter = memo(
       ) : undefined
     return (
       <>
-        <ChangesCard sessionId={sessionId} projectPath={projectPath} toolIds={toolIds} />
+        {toolIds.length > 0 && (
+          <ChangesCard sessionId={sessionId} projectPath={projectPath} toolIds={toolIds} />
+        )}
         {end && endId && end.stopReason === 'refusal' ? (
           <RefusalEnd
             sessionId={sessionId}

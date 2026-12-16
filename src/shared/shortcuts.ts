@@ -755,7 +755,6 @@ export function toAriaKeyShortcuts(shortcut: string, platform: string): string {
 export type BuiltinReservedShortcutId =
   | 'close'
   | 'filesSearch'
-  | 'togglePromptStash'
   | 'stashPrompt'
   | 'focusPane'
   | 'zoomIn'
@@ -783,7 +782,6 @@ export function builtinReservedShortcuts(
     // shortcuts (CUSTOMIZABLE_SHORTCUTS), with the same default keys.
     { id: 'close', keys: 'Mod+W' },
     { id: 'filesSearch', keys: 'Mod+P' },
-    { id: 'togglePromptStash', keys: 'Mod+Shift+S' },
     { id: 'stashPrompt', keys: 'Alt+Shift+S' },
     { id: 'back', keys: mac ? 'Mod+[' : 'Alt+Left' },
     { id: 'forward', keys: mac ? 'Mod+]' : 'Alt+Right' },

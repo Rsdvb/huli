@@ -91,6 +91,7 @@ import agentHostPath from '../agent-host/entry?modulePath'
 import clineHostPath from '../agent-host/cline/cline-host?modulePath'
 import { mcpBridgeFile } from '@shared/mcp-bridge'
 import sessionRouterPath from '../agent-host/session-router/router?modulePath'
+import agyWorkerPath from '../agent-host/acp/agy-worker?modulePath'
 import threadWorkerPath from '../agent-host/threads/worker?modulePath'
 import usageWorkerPath from '../agent-host/usage/worker?modulePath'
 import { processControl, stopTrees, type ProcessId } from '../agent-host/process-tree'
@@ -105,7 +106,13 @@ import { t } from './i18n'
 import { createLogger } from './log'
 import { protocolBridgeFailure } from './native-plugins/protocol-bridge'
 import { updaterUserAgent } from './update-sources'
-import { UtilityHost, type UtilityHostEvent, type UtilityHostState } from './utility-host'
+import {
+  queryUtilityHostBusy,
+  UtilityHost,
+  type BusyQueryResult,
+  type UtilityHostEvent,
+  type UtilityHostState,
+} from './utility-host'
 
 const log = createLogger('agent-host')
 
@@ -508,7 +515,7 @@ function isBackgroundWork(value: unknown): value is BackgroundWork {
 export class AgentHost {
   private readonly host: UtilityHost<MainToHost, HostToMain>
   private agentProcesses: ProcessId[] = []
-  private readonly busyRequests = new Map<number, (sessions: BusySession[]) => void>()
+  private readonly busyRequests = new Map<number, (result: BusyQueryResult<BusySession>) => void>()
   private nextBusyId = 1
   private readonly updateResumeRequests = new Map<
     number,
@@ -581,6 +588,9 @@ export class AgentHost {
       channel: 'agent-host',
       modulePath: agentHostPath,
       serviceName: 'Kettu Agent Host',
+      env: {
+        UV_THREADPOOL_SIZE: process.env.UV_THREADPOOL_SIZE || '16',
+      },
       initMessage: () => ({
         type: 'host:init',
         userDataPath: app.getPath('userData'),
@@ -594,6 +604,7 @@ export class AgentHost {
           (app.isPackaged ? null : join(app.getAppPath(), 'tools/fake-agent/main.ts')),
         threadWorkerPath,
         usageWorkerPath,
+        agyWorkerPath,
         // The router runs on the user's Node.js, which cannot read inside app.asar.
         sessionRouterPath: unpackedPath(sessionRouterPath),
         clineHostPath,
@@ -706,10 +717,13 @@ export class AgentHost {
    * A port of main's own, served as a window's, for the notch island; null while the host is not
    * running. Main calls only the island's methods on it.
    */
-  connectMain(): MessagePortMain | null {
+  connectMain(events?: readonly string[]): MessagePortMain | null {
     if (this.host.state !== 'ready') return null
     const { port1, port2 } = new MessageChannelMain()
-    if (this.host.post({ type: 'host:connect', windowId: -1 }, [port1])) return port2
+    const message: MainToHost = events
+      ? { type: 'host:connect', windowId: -1, events }
+      : { type: 'host:connect', windowId: -1 }
+    if (this.host.post(message, [port1])) return port2
     port1.close()
     port2.close()
     return null
@@ -808,25 +822,25 @@ export class AgentHost {
     this.host.post({ type: 'host:log-level', level, verbose })
   }
 
-  /** The sessions that are working, or none if the host does not answer within `timeoutMs`. */
-  busy(timeoutMs: number): Promise<BusySession[]> {
-    if (this.host.state !== 'ready') return Promise.resolve([])
-    const requestId = this.nextBusyId++
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.busyRequests.delete(requestId)
-        log.warn(`No busy answer within ${timeoutMs} ms`)
-        resolve([])
-      }, timeoutMs)
-      this.busyRequests.set(requestId, (sessions) => {
-        clearTimeout(timer)
-        resolve(sessions)
-      })
-      if (!this.host.post({ type: 'host:busy-request', requestId })) {
-        this.busyRequests.get(requestId)?.([])
-        this.busyRequests.delete(requestId)
-      }
+  /**
+   * Queries working sessions from the host, preserving whether the host explicitly confirmed the
+   * result (`ok: true`) or timed out / was unavailable (`ok: false`).
+   */
+  queryBusy(timeoutMs: number): Promise<BusyQueryResult<BusySession>> {
+    return queryUtilityHostBusy({
+      state: this.host.state,
+      timeoutMs,
+      nextRequestId: () => this.nextBusyId++,
+      pending: this.busyRequests,
+      post: (requestId) => this.host.post({ type: 'host:busy-request', requestId }),
+      onTimeout: (ms) => log.warn(`No busy answer within ${ms} ms`),
     })
+  }
+
+  /** The sessions that are working, or none if the host does not answer within `timeoutMs`. */
+  async busy(timeoutMs: number): Promise<BusySession[]> {
+    const result = await this.queryBusy(timeoutMs)
+    return result.ok ? result.items : []
   }
 
   /**
@@ -1798,7 +1812,10 @@ export class AgentHost {
         const resolve = this.busyRequests.get(message.requestId)
         if (!resolve) break
         this.busyRequests.delete(message.requestId)
-        resolve(Array.isArray(message.sessions) ? message.sessions.filter(isBusySession) : [])
+        resolve({
+          ok: true,
+          items: Array.isArray(message.sessions) ? message.sessions.filter(isBusySession) : [],
+        })
         break
       }
       case 'host:update-resume': {
@@ -2050,7 +2067,9 @@ export class AgentHost {
     this.hostBridgeEventsNeeded = false
     // The plugins it woke are gone with it; its next process asks again.
     this.deps.pluginHost?.(false)
-    for (const resolve of this.busyRequests.values()) resolve([])
+    for (const resolve of this.busyRequests.values()) {
+      resolve({ ok: false, reason: 'unavailable' })
+    }
     this.busyRequests.clear()
     for (const resolve of this.updateResumeRequests.values()) resolve([])
     this.updateResumeRequests.clear()

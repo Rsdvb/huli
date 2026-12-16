@@ -3,12 +3,13 @@
 // `refs.DEEPSEEK_API_KEY` and leaves what else the file holds as it was. The key and the account
 // grant are read only for DeepSeek's own balance and account requests (vendor-usage/deepseek.ts).
 
-import { chmod, mkdir, readFile, rename, stat, writeFile } from 'node:fs/promises'
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from 'node:fs/promises'
 import os from 'node:os'
 import path from 'node:path'
 import { isMap, parseDocument } from 'yaml'
 import type { Env } from '../find-command'
 import { t } from '../i18n'
+import { uniqueAtomicTempPath, withSettingsFileLock } from '../settings-file'
 
 export const API_KEY = 'DEEPSEEK_API_KEY'
 const FILE = '.credentials.yaml'
@@ -122,28 +123,35 @@ export async function readAccountGrant(
 /** Sets or removes the key in the file, keeping the rest; the file stays readable by its owner alone. */
 async function changeKey(home: string, key: string | null): Promise<void> {
   const file = path.join(home, FILE)
-  const text = await readText(file)
-  const doc = parseDocument(text ?? 'version: 1\n')
-  if (text !== null && doc.errors.length > 0) {
-    throw new Error(t('dsh.credentialsInvalid', { file }))
-  }
-  if (!isMap(doc.contents)) {
-    if (key === null) return
-    throw new Error(t('dsh.credentialsNotMap', { file }))
-  }
-  if (key === null) {
-    if (!doc.hasIn(['refs', API_KEY])) return
-    doc.deleteIn(['refs', API_KEY])
-  } else {
-    if (!doc.has('version')) doc.set('version', 1)
-    doc.setIn(['refs', API_KEY], key)
-  }
-  await mkdir(home, { recursive: true, mode: 0o700 })
-  // Written beside it and moved over, so dsh never reads half a file.
-  const temporary = `${file}.${process.pid}.tmp`
-  await writeFile(temporary, doc.toString(), { mode: 0o600 })
-  await chmod(temporary, 0o600)
-  await rename(temporary, file)
+  await withSettingsFileLock(file, async () => {
+    const text = await readText(file)
+    const doc = parseDocument(text ?? 'version: 1\n')
+    if (text !== null && doc.errors.length > 0) {
+      throw new Error(t('dsh.credentialsInvalid', { file }))
+    }
+    if (!isMap(doc.contents)) {
+      if (key === null) return
+      throw new Error(t('dsh.credentialsNotMap', { file }))
+    }
+    if (key === null) {
+      if (!doc.hasIn(['refs', API_KEY])) return
+      doc.deleteIn(['refs', API_KEY])
+    } else {
+      if (!doc.has('version')) doc.set('version', 1)
+      doc.setIn(['refs', API_KEY], key)
+    }
+    await mkdir(home, { recursive: true, mode: 0o700 })
+    // Written beside it and moved over, so dsh never reads half a file.
+    const temporary = uniqueAtomicTempPath(file)
+    try {
+      await writeFile(temporary, doc.toString(), { mode: 0o600 })
+      await chmod(temporary, 0o600)
+      await rename(temporary, file)
+    } catch (error) {
+      await rm(temporary, { force: true }).catch(() => {})
+      throw error
+    }
+  })
 }
 
 export function writeApiKey(home: string, key: string): Promise<void> {

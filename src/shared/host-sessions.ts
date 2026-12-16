@@ -37,6 +37,32 @@ export function isOtherHostMethod(method: unknown): method is string {
 }
 
 /**
+ * Remote RPC methods that must stay on Electron main's `HostSessions` relay:
+ * - Media-grant intercepted methods whose responses main rewrites into `kettu-media://` grants.
+ * - Multi-session discovery and creation methods whose responses main walks to learn session hosts.
+ * - Huli: an attachment, whose bytes may name a file main granted and which a window may give up.
+ */
+export const MAIN_ONLY_REMOTE_METHODS: ReadonlySet<string> = new Set([
+  'media.open',
+  'files.read',
+  'bots.workspaceRead',
+  'attachments.add',
+  'sessions.list',
+  'sessions.listArchived',
+  'sessions.summary',
+  'sessions.search',
+  'sessions.create',
+  'sessions.fork',
+  'sessions.import',
+  'sessions.prepare',
+])
+
+/** Whether a remote RPC method may bypass Electron main via the direct window <-> remote-host port. */
+export function isDirectRemoteMethod(method: unknown): method is string {
+  return isOtherHostMethod(method) && !MAIN_ONLY_REMOTE_METHODS.has(method)
+}
+
+/**
  * What a window sends: a request for the host it names, or giving up its request `id`, whose file
  * stops streaming.
  */

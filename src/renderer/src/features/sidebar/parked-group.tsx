@@ -19,7 +19,6 @@ import {
   useSessionsStore,
   type ParkedKind,
   type SessionNode,
-  type SidebarTabStop,
 } from '@renderer/stores/sessions'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
 import { SETTLED_GROUP, SNOOZED_GROUP, showAllRows, useViewStore } from '@renderer/stores/view'
@@ -27,6 +26,7 @@ import { GroupRenameHints } from './rename-hints'
 import { RenameScope } from './rename-scope'
 import { limitRows, rowInSight, ROWS_SHOWN } from './row-limit'
 import { SessionRow } from './session-row'
+import { useIsGroupTabStop } from './tab-stop-store'
 
 const KEY: Record<ParkedKind, string> = { snoozed: SNOOZED_GROUP, settled: SETTLED_GROUP }
 
@@ -57,15 +57,14 @@ function useKeptNodes(next: SessionNode[]): SessionNode[] {
 /** One parked group across the projects of the hosts shown; nothing while it holds no session. */
 export function ParkedGroup({
   kind,
-  stop,
   hosts,
 }: {
   kind: ParkedKind
-  stop: SidebarTabStop | null
   hosts?: readonly (string | null)[]
 }) {
   const { t } = useTranslation('sidebar')
   const key = KEY[kind]
+  const groupStop = useIsGroupTabStop(key)
   const open = useViewStore((s) => parkedOpen(s, kind))
   const allShown = useViewStore((s) => !!s.allRowsShown[key])
   const shownId = useViewStore((s) => (s.main.kind === 'session' ? s.main.sessionId : null))
@@ -87,14 +86,13 @@ export function ParkedGroup({
   const rows = useMemo(() => sidebarRows(tree, [], byParked(kind)), [tree, kind])
   if (rows.length === 0) return null
   const limited = limitRows(rows, allShown, (row) => rowInSight(row, shownId))
-  const tabStopId = stop?.kind === 'session' ? stop.id : null
   const label = t(kind === 'snoozed' ? 'tidy.snoozedGroup' : 'tidy.settledGroup')
   return (
     <div className="ui-as-side__group" role="group" aria-label={label}>
       <button
         type="button"
         data-sidebar-row=""
-        tabIndex={stop?.kind === 'group' && stop.key === key ? 0 : -1}
+        tabIndex={groupStop ? 0 : -1}
         aria-expanded={open}
         onClick={() => toggle(kind)}
         onKeyDown={(event) => {
@@ -115,12 +113,7 @@ export function ParkedGroup({
             <AnimatePresence initial={false}>
               {limited.rows.map((row) =>
                 row.kind === 'session' ? (
-                  <SessionRow
-                    key={row.id}
-                    node={row.node}
-                    tabStopId={tabStopId}
-                    showHost={!!hosts}
-                  />
+                  <SessionRow key={row.id} node={row.node} showHost={!!hosts} />
                 ) : null,
               )}
             </AnimatePresence>

@@ -26,6 +26,7 @@ import {
   type ReportSubmitFailure,
 } from '@shared/report'
 import type { ProxySettings } from '@shared/settings'
+import { BETA_CHANNEL, releaseChannel } from '@shared/updates'
 import { version } from '../../package.json'
 import { applyProxy } from '../agent-host/shell-env'
 import { AccountApi, accountBaseUrl, clientInfo } from '../main/account/service'
@@ -1320,6 +1321,9 @@ async function run(
     }
 
     case 'update': {
+      if (command.channel === 'beta' && !BETA_CHANNEL) {
+        throw new Failure('Kite has no beta channel; run kettu update without it')
+      }
       const running = await statusOf(socket)
       const serviceInstalled = await access(serviceFile(service)).then(
         () => true,
@@ -1348,6 +1352,7 @@ async function run(
         version,
         bundleDir: __dirname,
         releases,
+        channel: releaseChannel(command.channel ?? settings.updates.channel),
         userAgent: ua,
         fetch: fetchFn,
         service: serviceInstalled,

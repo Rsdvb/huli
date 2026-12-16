@@ -77,7 +77,12 @@ function fromPane(layout: Layout, data: SessionDragData): string | null {
  * The room the hint covers: half the pane on that side, or the pane; at the split's edge, the
  * strip of its whole side that the new pane takes.
  */
-function hintBox(base: Layout, place: Place, area: Box): Box | null {
+function hintBox(
+  base: Layout,
+  place: Place,
+  area: Box,
+  measured: readonly (Box & { paneId: string })[],
+): Box | null {
   if (place.paneId === null) {
     const share = edgeShare(base, place.side)
     const width = (area.right - area.left) * share
@@ -87,9 +92,12 @@ function hintBox(base: Layout, place: Place, area: Box): Box | null {
     if (place.side === 'top') return { ...area, bottom: area.top + height }
     return { ...area, top: area.bottom - height }
   }
-  const own = paneElements.get(place.paneId)
-  if (!own) return null
-  const box = rectOf(own)
+  const match = measured.find((entry) => entry.paneId === place.paneId)
+  const own = match ? null : paneElements.get(place.paneId)
+  if (!match && !own) return null
+  const box: Box = match
+    ? { left: match.left, top: match.top, right: match.right, bottom: match.bottom }
+    : rectOf(own!)
   const middleX = (box.left + box.right) / 2
   const middleY = (box.top + box.bottom) / 2
   if (place.side === 'left') return { ...box, right: middleX }
@@ -104,18 +112,26 @@ export function placeUnderPointer(
   data: SessionDragData,
   point: { x: number; y: number },
 ): { place: Place; box: Box } | null {
-  const { layout, visiblePanes } = useViewStore.getState()
   if (!splitElement) return null
+  const area = rectOf(splitElement)
+  if (
+    point.x < area.left ||
+    point.x >= area.right ||
+    point.y < area.top ||
+    point.y >= area.bottom
+  ) {
+    return null
+  }
+  const { layout, visiblePanes } = useViewStore.getState()
   const from = fromPane(layout, data)
   const shown = visiblePanes.length ? visiblePanes : allPanes(layout).map((pane) => pane.id)
   const measured = shown.flatMap((paneId) => {
     const element = paneElements.get(paneId)
     return element && findPane(layout, paneId) ? [{ paneId, ...rectOf(element) }] : []
   })
-  const area = rectOf(splitElement)
   const place = dropPlace(point, measured, layout, from, area)
   if (!place) return null
-  const box = hintBox(dropBase(layout, from), place, area)
+  const box = hintBox(dropBase(layout, from), place, area, measured)
   return box ? { place, box } : null
 }
 
@@ -151,6 +167,22 @@ export function usePaneDragSource(paneId: string, sessionId: string, disabled = 
   return useDraggable({ id: `pane:${paneId}`, data, disabled })
 }
 
+function sameDrop(
+  a: { place: Place; box: Box } | null,
+  b: { place: Place; box: Box } | null,
+): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return (
+    a.place.paneId === b.place.paneId &&
+    a.place.side === b.place.side &&
+    a.box.left === b.box.left &&
+    a.box.top === b.box.top &&
+    a.box.right === b.box.right &&
+    a.box.bottom === b.box.bottom
+  )
+}
+
 /** Opens the drag: the chip shows, the browser pane takes its still, and the hint finds its pane. */
 export function dragStarted(data: SessionDragData, point: { x: number; y: number }): void {
   useSessionDragStore.setState({ dragging: data, drop: placeUnderPointer(data, point) })
@@ -162,7 +194,7 @@ export function dragMoved(point: { x: number; y: number }, elsewhere = false): v
   const { dragging, drop } = useSessionDragStore.getState()
   if (!dragging) return
   const next = elsewhere ? null : placeUnderPointer(dragging, point)
-  if (next !== drop) useSessionDragStore.setState({ drop: next })
+  if (!sameDrop(next, drop)) useSessionDragStore.setState({ drop: next })
 }
 
 /** Ends the drag with the drop it made, or with nothing when it was canceled or left the panes. */

@@ -1,4 +1,4 @@
-import { Activity, useState } from 'react'
+import { Activity, memo, useState } from 'react'
 import { NewSessionView } from '@renderer/features/session/new-session'
 import { PendingSessionView } from '@renderer/features/session/pending-session'
 import { ColumnScroller, HostAway, ThreadSkeleton } from '@renderer/features/session/session-states'
@@ -16,11 +16,12 @@ import { newSessionFolder, newSessionProject } from './new-session-project'
 import { usePane } from './pane-context'
 
 /** What a pane shows: a session, a session being created, or New session. */
-export function PaneContent({ paneId }: { paneId: string }) {
+export const PaneContent = memo(function PaneContent({ paneId }: { paneId: string }) {
   const view = useViewStore((s) => findPane(s.layout, paneId)?.view)
-  const pending = usePendingSession((s) => pendingForPane(s, paneId))
-  const projects = useProjectsStore((s) => s.projects)
-  const selected = useViewStore((s) => s.projectPath)
+  const isNew = view?.kind === 'new'
+  const pending = usePendingSession((s) => (isNew ? pendingForPane(s, paneId) : undefined))
+  const projects = useProjectsStore((s) => (isNew ? s.projects : null))
+  const selected = useViewStore((s) => (isNew ? s.projectPath : null))
   const listed = useSessionsStore((s) => view?.kind === 'session' && !!s.byId[view.sessionId])
   const hostId = view?.kind === 'session' ? hostOfPath(view.projectPath) : null
   const shown = view?.kind === 'session' && (listed || hostId === null) ? view.sessionId : null
@@ -51,7 +52,7 @@ export function PaneContent({ paneId }: { paneId: string }) {
     }
     return sessions
   }
-  const project = newSessionProject(view, selected, projects)
+  const project = newSessionProject(view, selected, projects ?? [])
   const folder = newSessionFolder(view, selected, project)
   return (
     <>
@@ -67,7 +68,7 @@ export function PaneContent({ paneId }: { paneId: string }) {
       />
     </>
   )
-}
+})
 
 const BUSY = new Set(['starting', 'running', 'awaiting_permission'])
 

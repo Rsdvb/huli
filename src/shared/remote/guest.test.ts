@@ -93,6 +93,18 @@ describe('Huli: what a guest may call', () => {
       'agentProviders.setOfficialDisabled',
       'providers.refreshModels',
       'market.answerExtensionChange',
+      'workflows.plan',
+      'roles.listEditable',
+      'roles.save',
+      'roles.delete',
+      'memory.query',
+      'memory.get',
+      'memory.setProviders',
+      'memory.backendStatus',
+      'tasks.triggerInput',
+      'tasks.completeStep',
+      'tasks.retriggerStep',
+      'agentInbox.archiveReports',
     ]) {
       expect(guestRefusesMethod(method)).toBe(true)
     }
@@ -108,6 +120,8 @@ describe('Huli: what a guest may call', () => {
       'sessions.summary',
       'sessions.dismissNotice',
       'plugins.templates',
+      'roles.list',
+      'git.stashApply',
     ]) {
       expect(guestRefusesMethod(method)).toBe(false)
     }

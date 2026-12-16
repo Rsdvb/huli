@@ -23,6 +23,7 @@ import {
   StarIcon,
   Store01Icon,
   TimeScheduleIcon,
+  UserStar01Icon,
 } from '@hugeicons/core-free-icons'
 import type { IconSvgElement } from '@hugeicons/react'
 import { useTranslation } from 'react-i18next'
@@ -69,6 +70,7 @@ import {
   openRoutines,
   openSession,
   openSettings,
+  openSettingsItem,
   openTask,
   openUsage,
   openWorkflowEditor,
@@ -77,6 +79,7 @@ import {
   toggleSidebar,
   useViewStore,
 } from '@renderer/stores/view'
+import { ROLE_EDITOR_ITEM_NEW } from '@renderer/features/settings/roles/role-templates'
 import {
   markParts,
   runSearch,
@@ -130,6 +133,12 @@ function runAction(action: SearchAction): void {
       break
     case 'newWorkflow':
       openWorkflowEditor(null)
+      break
+    case 'manageRoles':
+      openSettings('roles')
+      break
+    case 'newRole':
+      openSettingsItem('roles', ROLE_EDITOR_ITEM_NEW)
       break
     case 'openProject':
       void openProjectDialog()
@@ -523,6 +532,8 @@ const ACTION_ICON: Record<SearchAction, IconSvgElement> = {
   newSession: PencilEdit02Icon,
   newBot: Add01Icon,
   newWorkflow: WORKFLOW_ICON,
+  manageRoles: UserStar01Icon,
+  newRole: Add01Icon,
   openProject: FolderOpenIcon,
   openOverview: KanbanIcon,
   openUsage: PieChartIcon,

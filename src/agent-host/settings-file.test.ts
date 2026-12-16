@@ -1,66 +1,184 @@
-// An agent's settings file that Kettu edits: never rewritten when it cannot be read, and its
-// error says which file and which line.
-
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import os from 'node:os'
+import { mkdtemp, readdir, readFile, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { jsonErrorLine, readSettings } from './settings-file'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
-describe('the line of a JSON error', () => {
-  it('is null for valid JSON of any kind', () => {
-    for (const text of [
-      '{}',
-      '[1, 2.5e3, -0, "a\\u00e9\\n"]',
-      ' { "a": { "b": [true, null] } } ',
-    ]) {
-      expect(jsonErrorLine(text), text).toBeNull()
-      JSON.parse(text)
-    }
-  })
+interface Deferred {
+  promise: Promise<void>
+  resolve: () => void
+}
 
-  it('is where the text stops being JSON, whatever JSON.parse says of it', () => {
-    expect(jsonErrorLine('{\n  "a": 1,\n  "b": \n}')).toBe(4)
-    expect(jsonErrorLine('{\n  "a": 1\n  "b": 2\n}')).toBe(3)
-    expect(jsonErrorLine('{\n "a": 1,\n}\n')).toBe(3)
-    expect(jsonErrorLine('{\n "a": tru\n}')).toBe(2)
-    expect(jsonErrorLine('{ "modelSettings": ')).toBe(1)
-    expect(jsonErrorLine('{\n "a": "line\nbreak"\n}')).toBe(2)
-    expect(jsonErrorLine('{ "a": "\\x" }')).toBe(1)
-    expect(jsonErrorLine('{}\n\n{}')).toBe(3)
-    expect(jsonErrorLine('// comment\n{}')).toBe(1)
+function deferred(): Deferred {
+  let resolve!: () => void
+  const promise = new Promise<void>((r) => {
+    resolve = r
   })
+  return { promise, resolve }
+}
+
+const hooks = vi.hoisted(() => ({
+  onWriteFile: null as
+    | ((
+        realWriteFile: typeof import('node:fs/promises').writeFile,
+        target: Parameters<typeof import('node:fs/promises').writeFile>[0],
+        data: Parameters<typeof import('node:fs/promises').writeFile>[1],
+        options: Parameters<typeof import('node:fs/promises').writeFile>[2],
+      ) => Promise<void>)
+    | null,
+}))
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    writeFile: async (
+      target: Parameters<typeof actual.writeFile>[0],
+      data: Parameters<typeof actual.writeFile>[1],
+      options?: Parameters<typeof actual.writeFile>[2],
+    ) => {
+      if (hooks.onWriteFile) {
+        await hooks.onWriteFile(actual.writeFile, target, data, options)
+        return
+      }
+      await actual.writeFile(target, data, options)
+    },
+  }
 })
 
-describe('reading a settings file', () => {
+import {
+  uniqueAtomicTempPath,
+  withSettingsFileLock,
+  writeSettings,
+  writeTextAtomic,
+} from './settings-file'
+import { CONNECT_FILE, writeConnectFile } from './marketplace/mcp-terminal'
+
+describe('settings-file atomic writes (#6159)', () => {
   let dir: string
-  let file: string
 
   beforeEach(async () => {
-    dir = await mkdtemp(path.join(os.tmpdir(), 'kettu-settings-file-'))
-    file = path.join(dir, 'settings.json')
+    hooks.onWriteFile = null
+    dir = await mkdtemp(path.join(tmpdir(), 'kettu-settings-file-'))
   })
 
   afterEach(async () => {
+    hooks.onWriteFile = null
     await rm(dir, { recursive: true, force: true })
   })
 
-  it('names the agent, the file and the line of what is not JSON', async () => {
-    await writeFile(file, '{\n  "env": {\n    "A": "1",\n  }\n}\n')
-    await expect(readSettings(file)).rejects.toThrow(
-      `Claude Code’s settings file ${file} is not valid JSON (line 4).`,
-    )
-    await expect(readSettings(file, 'Codebuddy Code')).rejects.toThrow(/^Codebuddy Code’s/)
+  it('gives every concurrent writeSettings call its own temp file and commits its own snapshot', async () => {
+    const file = path.join(dir, 'settings.json')
+    const firstWritten = deferred()
+    const secondWritten = deferred()
+    const firstMayRename = deferred()
+    const secondMayRename = deferred()
+    const tempTargets: string[] = []
+
+    hooks.onWriteFile = async (realWriteFile, target, data, options) => {
+      tempTargets.push(String(target))
+      await realWriteFile(target, data, options)
+      const parsed = JSON.parse(String(data)) as { marker: string }
+      if (parsed.marker === 'A') {
+        firstWritten.resolve()
+        await firstMayRename.promise
+      } else if (parsed.marker === 'B') {
+        secondWritten.resolve()
+        await secondMayRename.promise
+      }
+    }
+
+    const writeA = writeSettings(file, { marker: 'A' })
+    await firstWritten.promise
+
+    const writeB = writeSettings(file, { marker: 'B' })
+    await secondWritten.promise
+
+    // Both concurrent writes staged into distinct temporary files.
+    expect(tempTargets).toHaveLength(2)
+    expect(tempTargets[0]).not.toBe(tempTargets[1])
+
+    // Writer A renames first and must commit A's snapshot rather than B's.
+    firstMayRename.resolve()
+    await writeA
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ marker: 'A' })
+
+    // Writer B renames next without ENOENT and commits B's snapshot cleanly.
+    secondMayRename.resolve()
+    await writeB
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ marker: 'B' })
+    expect(await readdir(dir)).toEqual(['settings.json'])
   })
 
-  it('reads a file a Windows editor started with a byte order mark', async () => {
-    await writeFile(file, '\uFEFF{ "model": "opus" }\n')
-    expect(await readSettings(file)).toEqual({ model: 'opus' })
+  it('produces distinct temp paths within the same tick and leaves no stale temp files', async () => {
+    const file = path.join(dir, 'config.json')
+    const paths = new Set(Array.from({ length: 20 }, () => uniqueAtomicTempPath(file)))
+    expect(paths.size).toBe(20)
+
+    await Promise.all([
+      writeTextAtomic(file, 'first\n'),
+      writeTextAtomic(file, 'second\n'),
+      writeTextAtomic(file, 'third\n'),
+    ])
+    expect(await readdir(dir)).toEqual(['config.json'])
   })
 
-  it('reads a missing or empty file as empty', async () => {
-    expect(await readSettings(file)).toEqual({})
-    await writeFile(file, '  \n')
-    expect(await readSettings(file)).toEqual({})
+  it('uses distinct temp files for concurrent sibling writeConnectFile calls', async () => {
+    const firstWritten = deferred()
+    const secondWritten = deferred()
+    const firstMayRename = deferred()
+    const secondMayRename = deferred()
+    const tempTargets: string[] = []
+
+    hooks.onWriteFile = async (realWriteFile, target, data, options) => {
+      tempTargets.push(String(target))
+      await realWriteFile(target, data, options)
+      const text = String(data)
+      if (text.includes('key=key-a')) {
+        firstWritten.resolve()
+        await firstMayRename.promise
+      } else if (text.includes('key=key-b')) {
+        secondWritten.resolve()
+        await secondMayRename.promise
+      }
+    }
+
+    const writeA = writeConnectFile(dir, 'http://127.0.0.1:1001', 'key-a')
+    await firstWritten.promise
+    const writeB = writeConnectFile(dir, 'http://127.0.0.1:1002', 'key-b')
+    await secondWritten.promise
+
+    expect(tempTargets).toHaveLength(2)
+    expect(tempTargets[0]).not.toBe(tempTargets[1])
+
+    firstMayRename.resolve()
+    await writeA
+    expect(await readFile(path.join(dir, CONNECT_FILE), 'utf8')).toContain('key=key-a')
+
+    secondMayRename.resolve()
+    await writeB
+    expect(await readFile(path.join(dir, CONNECT_FILE), 'utf8')).toContain('key=key-b')
+    expect(await readdir(dir)).toEqual([CONNECT_FILE])
+  })
+
+  it('serializes per-file read-modify-write work with withSettingsFileLock without poisoning after errors', async () => {
+    const file = path.join(dir, 'locked.json')
+    const order: string[] = []
+    const gate = deferred()
+
+    const first = withSettingsFileLock(file, async () => {
+      order.push('first-start')
+      await gate.promise
+      order.push('first-fail')
+      throw new Error('boom')
+    })
+    const second = withSettingsFileLock(file, async () => {
+      order.push('second-run')
+      return 'ok'
+    })
+
+    gate.resolve()
+    await expect(first).rejects.toThrow('boom')
+    expect(await second).toBe('ok')
+    expect(order).toEqual(['first-start', 'first-fail', 'second-run'])
   })
 })

@@ -265,6 +265,7 @@ export async function dispatchRemoteBotSession(params: {
       ...(useWorktree && call.context ? { botContext: call.context } : {}),
       ...(call.extraFolder ? { registerProject: false } : {}),
       ...(Object.keys(options).length > 0 ? { options } : {}),
+      ...(call.role ? { role: call.role } : {}),
       ...(useWorktree
         ? {
             worktree: {
@@ -280,7 +281,7 @@ export async function dispatchRemoteBotSession(params: {
       isPortError(error) &&
       error.code === 'invalid_params' &&
       isRestrictedBotScope(call.scope) &&
-      !/worktree|repositor|工作树|仓库/i.test(error.message)
+      !/worktree|repositor|role|工作树|仓库|角色/i.test(error.message)
     ) {
       return {
         ok: false,
@@ -475,20 +476,21 @@ export async function sendRemoteBotSession(params: {
 }): Promise<BotRemoteAnswer> {
   const { call, callHost } = params
   try {
-    await callHost(call.hostId, 'sessions.toolSend', {
+    const delivery = await callHost(call.hostId, 'sessions.toolSend', {
       sessionId: call.sessionId,
       text: call.text,
       ...(call.from ? { from: call.from } : {}),
-      now: false,
+      now: call.now === true,
     })
+    return { ok: true, data: delivery ?? null }
   } catch (error) {
     if (!isUnknownRemoteMethod(error)) throw error
     await callHost(call.hostId, 'sessions.queue', {
       sessionId: call.sessionId,
       content: [{ type: 'text', text: call.text }],
     })
+    return { ok: true, data: null }
   }
-  return { ok: true, data: null }
 }
 
 /** Archives a remote Bot work session through the tool RPC, falling back on older hosts. */

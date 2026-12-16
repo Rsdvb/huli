@@ -20,6 +20,7 @@ import { useFindRevealGroupNonce } from '@renderer/stores/find'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useEntryAnimation } from '../use-thread'
 import { NoticeEntry } from './basic'
+import { GeneratedImageGallery } from './generated-images'
 import { runLabels, runSummary, type RunStep, type SummaryPart } from './helpers'
 import { RowThumbs } from './row-thumbs'
 import {
@@ -145,6 +146,12 @@ function useRunSnapshot(
           pictures: samePictures(prev.snapshot.pictures, candidate.pictures)
             ? prev.snapshot.pictures
             : candidate.pictures,
+          generatedPictures: samePictures(
+            prev.snapshot.generatedPictures,
+            candidate.generatedPictures,
+          )
+            ? prev.snapshot.generatedPictures
+            : candidate.generatedPictures,
           lastThoughtTitle: candidate.lastThoughtTitle,
         }
       : candidate
@@ -413,22 +420,33 @@ export const RunGroup = memo(function RunGroup({
   })
   children.push(...(rowsBefore.get(null) ?? []))
 
+  const showGeneratedGallery = !groupOpen && snapshot.generatedPictures.length > 0
+
   return (
-    <ToolCallGroup
-      className={cn('min-w-0', animation, opening && 'ks-run-opening')}
-      label={label}
-      runningLabel={label}
-      chevron="before"
-      labels={labels}
-      time={computed.known}
-      duration={computed.summary.running ? undefined : computed.total}
-      icons={computed.icons}
-      trail={trail}
-      open={groupOpen}
-      onOpenChange={open}
-    >
-      {children}
-    </ToolCallGroup>
+    <>
+      <ToolCallGroup
+        className={cn('min-w-0', animation, opening && 'ks-run-opening')}
+        label={label}
+        runningLabel={label}
+        chevron="before"
+        labels={labels}
+        time={computed.known}
+        duration={computed.summary.running ? undefined : computed.total}
+        icons={computed.icons}
+        trail={trail}
+        open={groupOpen}
+        onOpenChange={open}
+      >
+        {children}
+      </ToolCallGroup>
+      {showGeneratedGallery && (
+        <GeneratedImageGallery
+          sessionId={sessionId}
+          pictures={snapshot.generatedPictures}
+          className={animation}
+        />
+      )}
+    </>
   )
 }, sameRun)
 

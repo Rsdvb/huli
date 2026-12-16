@@ -1008,6 +1008,22 @@
           "thread"
         ]
       },
+      "ThreadArchiveParams": {
+        "type": "object",
+        "properties": { "threadId": { "type": "string" } },
+        "required": ["threadId"]
+      },
+      "ThreadArchiveResponse": { "type": "object" },
+      "ThreadUnarchiveParams": {
+        "type": "object",
+        "properties": { "threadId": { "type": "string" } },
+        "required": ["threadId"]
+      },
+      "ThreadUnarchiveResponse": {
+        "type": "object",
+        "properties": { "thread": { "$ref": "#/definitions/v2/Thread" } },
+        "required": ["thread"]
+      },
       "ThreadDeleteParams": {
         "type": "object",
         "properties": { "threadId": { "type": "string" } },
@@ -3092,6 +3108,26 @@
             "method": { "type": "string", "enum": ["thread/fork"] },
             "params": { "$ref": "#/definitions/v2/ThreadForkParams" },
             "result": { "$ref": "#/definitions/v2/ThreadForkResponse" }
+          },
+          "required": ["id", "method", "params"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "#/definitions/v2/RequestId" },
+            "method": { "type": "string", "enum": ["thread/archive"] },
+            "params": { "$ref": "#/definitions/v2/ThreadArchiveParams" },
+            "result": { "$ref": "#/definitions/v2/ThreadArchiveResponse" }
+          },
+          "required": ["id", "method", "params"]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "id": { "$ref": "#/definitions/v2/RequestId" },
+            "method": { "type": "string", "enum": ["thread/unarchive"] },
+            "params": { "$ref": "#/definitions/v2/ThreadUnarchiveParams" },
+            "result": { "$ref": "#/definitions/v2/ThreadUnarchiveResponse" }
           },
           "required": ["id", "method", "params"]
         },

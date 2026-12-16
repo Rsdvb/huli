@@ -18,6 +18,7 @@ import type { PortDevice } from '@shared/remote/device'
 import type { HostSettings } from '@shared/settings'
 import { parseClosedTerminals } from '@shared/terminal-idle'
 import { recordedSecretStore } from './agent-reset/secrets'
+import { configureAgyWorker } from './acp/agy-worker-client'
 import type { ProtocolBridgeAnswer } from './bridge'
 import { createGitService } from './git'
 import { AgentHost } from './host'
@@ -99,6 +100,7 @@ export function startAgentHost(control: ControlChannel<MainToHost, HostToMain>):
     }
     // Before the host starts anything, so every program it starts inherits it.
     applyPriority(message.settings)
+    configureAgyWorker(message.agyWorkerPath ?? null)
     host = AgentHost.start({
       userDataPath: message.userDataPath,
       appVersion: message.appVersion,

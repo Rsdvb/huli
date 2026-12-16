@@ -1,4 +1,4 @@
-import type { ReactNode } from 'react'
+import { useMemo, type ReactNode } from 'react'
 import {
   BotIcon,
   ComputerTerminal01Icon,
@@ -25,6 +25,7 @@ import { useMemorySection } from './memory-section'
 import { entryText, type GroupDef, type RowDef, type SectionDef } from './model'
 import { useProjectConfigSection } from './project-config-section'
 import { useProvidersSection } from './providers/providers-section'
+import { useRolesSection } from './roles/roles-section'
 import { PartPage } from './part-page'
 import { ItemLine, ItemRow } from './rows'
 import {
@@ -195,27 +196,64 @@ function joined(
  */
 export function useClientParts() {
   const cloudOff = useCloudOff()
-  return {
-    cloudOff,
-    // Huli: Cloud Sync stores on Kettu's cloud, which Kite uses none of, so it has no page.
-    showSync: false,
-    general: useGeneralSection(),
-    conversation: useConversationSection(),
-    appearance: useAppearanceSection(),
-    notifications: useNotificationsSection(),
-    shortcuts: useShortcutsSection(),
-    account: useAccountSection(),
-    sync: useSyncSection(),
-    browser: useBrowserSection(),
-    devices: useDevicesSection(),
-    // Huli: Settings > Features can leave the mobile devices out.
-    devicesOn: useEntry('settings.devices'),
-    agentNetwork: useAgentNetworkSection(),
-    backup: useBackupSection(),
-    features: useFeaturesSection(),
-    updates: useUpdatesSection(),
-    about: useAboutSection(),
-  }
+  const general = useGeneralSection()
+  const conversation = useConversationSection()
+  const appearance = useAppearanceSection()
+  const notifications = useNotificationsSection()
+  const shortcuts = useShortcutsSection()
+  const account = useAccountSection()
+  const sync = useSyncSection()
+  const browser = useBrowserSection()
+  const devices = useDevicesSection()
+  // Huli: Settings > Features can leave the mobile devices out.
+  const devicesOn = useEntry('settings.devices')
+  const agentNetwork = useAgentNetworkSection()
+  const backup = useBackupSection()
+  const features = useFeaturesSection()
+  const updates = useUpdatesSection()
+  const about = useAboutSection()
+  // Huli: Cloud Sync stores on Kettu's cloud, which Kite uses none of, so it has no page.
+  const showSync = false
+  return useMemo(
+    () => ({
+      cloudOff,
+      showSync,
+      general,
+      conversation,
+      appearance,
+      notifications,
+      shortcuts,
+      account,
+      sync,
+      browser,
+      devices,
+      devicesOn,
+      agentNetwork,
+      backup,
+      features,
+      updates,
+      about,
+    }),
+    [
+      cloudOff,
+      showSync,
+      general,
+      conversation,
+      appearance,
+      notifications,
+      shortcuts,
+      account,
+      sync,
+      browser,
+      devices,
+      devicesOn,
+      agentNetwork,
+      backup,
+      features,
+      updates,
+      about,
+    ],
+  )
 }
 
 export type ClientParts = ReturnType<typeof useClientParts>
@@ -249,6 +287,7 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
   } = client
   const remote = useRemoteSection()
   const agents = useAgentsSection()
+  const roles = useRolesSection()
   const harnesses = useHarnessesSection()
   const providers = useProvidersSection()
   const memory = useMemorySection()
@@ -260,338 +299,390 @@ export function useSettingsSections(client: ClientParts): SectionDef[][] {
   const systemPermissions = useSystemPermissionsSection()
   const projectConfig = useProjectConfigSection()
   const archived = useArchivedSection()
+  const recycleBin = useRecycleBinSection()
   const artifacts = useArtifactsSection()
   const sharing = useSharingSection()
   const advanced = useAdvancedSection()
-  const recycleBin = useRecycleBinSection()
 
-  const group = (id: string, label: string, extra?: Omit<GroupDef, 'id' | 'label'>): GroupDef => ({
-    id,
-    label,
-    ...extra,
-  })
+  return useMemo(() => {
+    const group = (
+      id: string,
+      label: string,
+      extra?: Omit<GroupDef, 'id' | 'label'>,
+    ): GroupDef => ({
+      id,
+      label,
+      ...extra,
+    })
 
-  // ---- This client
-  const generalPage: SectionDef = {
-    ...general,
-    rows: [
-      ...under(group('language', t('general.groups.language')), take(general, ['language'])),
-      ...under(
-        // Keeps the note that remote access holds Kettu on in the background.
-        {
-          ...general.rows.find((r) => r.id === 'background')?.group,
-          id: 'startup',
-          label: t('general.groups.startup'),
-        },
-        take(general, [
-          'open-at-login',
-          'restore',
-          'auto-resume-after-update',
-          'background',
-          'confirm-quit',
-        ]),
-      ),
-    ],
-  }
-
-  const trayRow = take(general, ['tray-icon'])
-  const trayStyle = appearance.rows.find((r) => r.id === 'tray-icon-style')
-  const appearancePage: SectionDef = {
-    ...appearance,
-    rows: appearance.rows.flatMap((row) => {
-      if (['conversation-width', 'code-block-wrap', 'code-block-expand'].includes(row.id)) return []
-      if (row.id === 'tray-icon-style' && trayStyle?.group) {
-        return [...under(trayStyle.group, trayRow), row]
-      }
-      return [row]
-    }),
-  }
-
-  const display = group('display', t('conversation.groups.display'))
-  const composer = conversation.rows.find((r) => r.id === 'restore-prompt-on-cancel')?.group
-  const conversationPage: SectionDef = {
-    ...conversation,
-    rows: [
-      ...(composer
-        ? under(composer, [
-            ...take(general, ['send-key', 'running-send']),
-            ...take(conversation, ['restore-prompt-on-cancel', 'restore-attachments-on-cancel']),
-            ...take(general, ['new-session-list']),
-          ])
-        : []),
-      ...under(display, [
-        ...take(general, [
-          'thought-expand',
-          'auto-expand-tools',
-          'auto-expand-depth',
-          'auto-collapse-after-turn',
-          'outline-summaries',
-          'web-link-previews',
-        ]),
-        ...take(appearance, ['conversation-width', 'code-block-wrap', 'code-block-expand']),
-      ]),
-      ...take(conversation, [
-        'board-placement',
-        'auto-hide-floating-board',
-        'new-session-board',
-        'guided-questions',
-      ]),
-      ...under(group('prompt-cache', t('conversation.groups.promptCache')), [
-        ...take(general, ['prompt-cache-drop-notice']),
-        ...take(conversation, ['prompt-cache-expiry-notice']),
-      ]),
-    ],
-  }
-
-  // Pushing sync through the relay to devices online is set with the other ways to reach them.
-  const isRelayPush = (row: RowDef) => row.id === 'relay-push' && row.group?.id === 'backend'
-  const syncPage: SectionDef = { ...sync, rows: sync.rows.filter((row) => !isRelayPush(row)) }
-
-  const storageGroup = group('cloud-storage', t('account.groups.storage'))
-  const accountPage = joined(
-    {
-      id: 'account',
-      title: account.title,
-      description: account.description,
-      icon: account.icon,
-    },
-    [
-      ...(cloudOff ? [] : without(account, ['storage'])),
-      ...(cloudOff ? [] : under(storageGroup, take(account, ['storage']))),
-      ...(cloudOff ? [] : edge(account, 'footer')),
-      ...take(general, ['cloud', 'other-connections']),
-      ...(showSync
-        ? [
-            linkRow(
-              'sync',
-              'account.sync',
-              'account',
-              sync,
-              group('sync', t('sections.sync'), { unlabeled: true }),
-            ),
-            ...pageRows('account', syncPage),
-          ]
-        : []),
-    ],
-    [account],
-    showSync ? [syncPage] : [],
-  )
-
-  const browserPage: SectionDef = {
-    ...browser,
-    rows: without(browser, ['proxy', 'allowed-sites']),
-  }
-
-  // ---- The host's
-  // Huli: 远程与电脑 holds the computers this one connects to too (remote-section-def.tsx).
-  const remotePage = remote
-
-  const limits = group('limits', t('agents.groups.limits'))
-  const started = agents.rows.find((r) => r.id === 'started-working')?.group
-  const agentRows = agents.rows.filter(
-    (r) =>
-      !r.id.startsWith('workflow-') &&
-      !r.id.startsWith('bots-') &&
-      r.id !== 'strict-permissions' &&
-      r.id !== 'agent-passwords' &&
-      r.id !== 'continue-after-limit',
-  )
-  const agentsPage = joined(
-    {
-      id: 'agents',
-      title: agents.title,
-      description: agents.description,
-      icon: agents.icon,
-      ...(agents.footer ? { footer: agents.footer } : {}),
-    },
-    [
-      ...agentRows.flatMap((row) =>
-        row.id === 'started-unarchived' && started
-          ? [row, ...under(started, take(conversation, ['auto-archive-finished-sessions']))]
-          : [row],
-      ),
-      ...under(limits, [
-        ...take(agents, ['continue-after-limit']),
-        ...take(conversation, ['auto-switch-account-on-limit']),
-      ]),
-    ],
-    [agents],
-  )
-
-  const workflowsPage: SectionDef = {
-    id: 'workflows',
-    title: t('sections.workflows'),
-    description: t('pages.workflows', onHost),
-    icon: WorkflowSquare03Icon,
-    rows: agents.rows.filter((r) => r.id.startsWith('workflow-')),
-  }
-
-  const botsPage: SectionDef = {
-    id: 'bots',
-    title: t('sections.bots'),
-    description: t('pages.bots', onHost),
-    icon: BotIcon,
-    rows: [
-      ...agents.rows.filter((r) => r.id.startsWith('bots-')),
-      ...under(
-        group('work', t('bots.groups.work')),
-        take(conversation, ['auto-archive-finished-bot-work']),
-      ),
-    ],
-  }
-
-  const worktrees = group('worktrees', t('git.groups.worktrees'))
-  const devtoolsPage = joined(
-    {
-      id: 'devtools',
-      title: t('sections.devtools'),
-      description: t('pages.devtools', onHost),
-      icon: ComputerTerminal01Icon,
-    },
-    [
-      ...under(
-        group('git', git.title, { description: git.description }),
-        take(git, ['git', 'gh', 'fetch']),
-      ),
-      ...under(
-        worktrees,
-        take(git, ['new-session-workspace', 'worktree-root', 'autofix-max-failures']),
-      ),
-      ...headed(terminal.rows, 'terminal', terminal.title),
-      ...part(sshServers, headed(sshServers.rows, 'ssh-servers', sshServers.title)),
-    ],
-    [git, terminal, sshServers],
-  )
-
-  const permissionsPage = joined(
-    {
-      id: 'permissions',
-      title: t('sections.permissions'),
-      description: t('pages.permissions', onHost),
-      icon: SquareLock02Icon,
-    },
-    [
-      ...under(
-        group('strict-permissions', t('general.strictPermissions.name'), { unlabeled: true }),
-        take(agents, ['strict-permissions']),
-      ),
-      ...(systemPermissions
-        ? part(systemPermissions, headed(systemPermissions.rows, 'system', systemPermissions.title))
-        : []),
-      ...part(
-        computerUse,
-        headed(
-          // A Mac lists its permissions once, above.
-          without(computerUse, systemPermissions ? ['accessibility', 'screen-recording'] : []),
-          'computer-use',
-          computerUse.title,
+    // ---- This client
+    const generalPage: SectionDef = {
+      ...general,
+      rows: [
+        ...under(group('language', t('general.groups.language')), take(general, ['language'])),
+        ...under(
+          // Keeps the note that remote access holds Kettu on in the background.
+          {
+            ...general.rows.find((r) => r.id === 'background')?.group,
+            id: 'startup',
+            label: t('general.groups.startup'),
+          },
+          take(general, [
+            'open-at-login',
+            'restore',
+            'auto-resume-after-update',
+            'background',
+            'confirm-quit',
+          ]),
         ),
-      ),
-      ...under(group('agents', t('permissions.groups.agents')), take(agents, ['agent-passwords'])),
-      ...part(projectConfig),
-      ...here(take(browser, ['allowed-sites'])),
-      ...(devicesOn ? here(part(devices)) : []),
-      ...part(artifacts, without(artifacts, ['document-project-files'])),
-    ],
-    [systemPermissions, computerUse, projectConfig, ...(devicesOn ? [devices] : []), artifacts],
-  )
+      ],
+    }
 
-  const artifactsPage = joined(
-    {
-      id: 'artifacts',
-      title: artifacts.title,
-      description: t('pages.artifactsSection'),
-      icon: artifacts.icon,
-    },
-    [
+    const trayRow = take(general, ['tray-icon'])
+    const trayStyle = appearance.rows.find((r) => r.id === 'tray-icon-style')
+    const appearancePage: SectionDef = {
+      ...appearance,
+      rows: appearance.rows.flatMap((row) => {
+        if (['conversation-width', 'code-block-wrap', 'code-block-expand'].includes(row.id))
+          return []
+        if (row.id === 'tray-icon-style' && trayStyle?.group) {
+          return [...under(trayStyle.group, trayRow), row]
+        }
+        return [row]
+      }),
+    }
+
+    const display = group('display', t('conversation.groups.display'))
+    const composer = conversation.rows.find((r) => r.id === 'restore-prompt-on-cancel')?.group
+    const conversationPage: SectionDef = {
+      ...conversation,
+      rows: [
+        ...(composer
+          ? under(composer, [
+              ...take(general, ['send-key', 'running-send']),
+              ...take(conversation, ['restore-prompt-on-cancel', 'restore-attachments-on-cancel']),
+              ...take(general, ['new-session-list']),
+            ])
+          : []),
+        ...under(display, [
+          ...take(general, [
+            'thought-expand',
+            'auto-expand-tools',
+            'auto-expand-depth',
+            'auto-collapse-after-turn',
+            'outline-summaries',
+            'web-link-previews',
+          ]),
+          ...take(appearance, ['conversation-width', 'code-block-wrap', 'code-block-expand']),
+        ]),
+        ...take(conversation, [
+          'board-placement',
+          'auto-hide-floating-board',
+          'new-session-board',
+          'guided-questions',
+        ]),
+        ...under(group('prompt-cache', t('conversation.groups.promptCache')), [
+          ...take(general, ['prompt-cache-drop-notice']),
+          ...take(conversation, ['prompt-cache-expiry-notice']),
+        ]),
+      ],
+    }
+
+    // Pushing sync through the relay to devices online is set with the other ways to reach them.
+    const isRelayPush = (row: RowDef) => row.id === 'relay-push' && row.group?.id === 'backend'
+    const syncPage: SectionDef = { ...sync, rows: sync.rows.filter((row) => !isRelayPush(row)) }
+
+    const storageGroup = group('cloud-storage', t('account.groups.storage'))
+    const accountPage = joined(
       {
-        id: 'builtin-mcp',
-        setting: 'artifacts.builtin-mcp',
-        group: { id: 'builtin-mcp', label: t('artifacts.builtinMcp.group') },
-        render: () => <ArtifactsBuiltinMcpControl />,
+        id: 'account',
+        title: account.title,
+        description: account.description,
+        icon: account.icon,
       },
-      ...take(artifacts, ['document-project-files']),
-      ...part(sharing),
-    ],
-    [artifacts, sharing],
-  )
+      [
+        ...(cloudOff ? [] : without(account, ['storage'])),
+        ...(cloudOff ? [] : under(storageGroup, take(account, ['storage']))),
+        ...(cloudOff ? [] : edge(account, 'footer')),
+        ...take(general, ['cloud', 'other-connections']),
+        ...(showSync
+          ? [
+              linkRow(
+                'sync',
+                'account.sync',
+                'account',
+                sync,
+                group('sync', t('sections.sync'), { unlabeled: true }),
+              ),
+              ...pageRows('account', syncPage),
+            ]
+          : []),
+      ],
+      [account],
+      showSync ? [syncPage] : [],
+    )
 
-  const sessionsGroup = group('sessions', t('storage.groups.sessions'))
-  const storagePage = joined(
-    {
-      id: 'storage',
-      title: t('sections.storage'),
-      description: t('pages.storage', onHost),
-      icon: HardDriveIcon,
-    },
-    [
-      linkRow('archived-sessions', 'storage.archived', 'storage', archived, sessionsGroup),
-      ...pageRows('storage', archived),
-      ...under(sessionsGroup, take(advanced, ['scratch-root'])),
-      // The space Kettu takes heads itself; the data folder sits under it.
-      ...take(advanced, ['storage', 'storage-parts']),
-      ...under(
-        group('space', t('storage.groups.space'), { unlabeled: true }),
-        take(advanced, ['data-folder']),
-      ),
-      ...take(advanced, ['remove-sessions']),
-    ],
-    [archived],
-    [archived],
-  )
+    const browserPage: SectionDef = {
+      ...browser,
+      rows: without(browser, ['proxy', 'allowed-sites']),
+    }
 
-  const advancedPage: SectionDef = {
-    ...advanced,
-    rows: [
-      ...take(advanced, ['proxy']),
-      ...here(
-        take(browser, ['proxy']).map((row) => ({
-          ...row,
-          id: 'browser-proxy',
-          group: advanced.rows.find((r) => r.id === 'proxy')?.group,
-        })),
-      ),
-      ...without(advanced, [
-        'proxy',
-        'scratch-root',
-        'data-folder',
-        'storage',
-        'storage-parts',
-        'remove-sessions',
-      ]),
-    ],
-  }
+    // ---- The host's
+    // Huli: 远程与电脑 holds the computers this one connects to too (remote-section-def.tsx).
+    const remotePage = remote
 
-  return [
-    [
-      generalPage,
-      appearancePage,
-      conversationPage,
-      notifications,
-      // Huli: this computer's keys, which a browser's page has none of.
-      ...(isWeb ? [] : [shortcuts]),
-      accountPage,
-      browserPage,
-      agentNetwork,
-      backup,
-      features,
-    ],
-    [
-      remotePage,
-      agentsPage,
-      harnesses,
-      providers,
-      memory,
-      workflowsPage,
-      botsPage,
-      devtoolsPage,
-      permissionsPage,
-      artifactsPage,
-      usage,
-      storagePage,
-      recycleBin,
-      advancedPage,
-    ],
-    [updates, about],
-  ]
+    const limits = group('limits', t('agents.groups.limits'))
+    const started = agents.rows.find((r) => r.id === 'started-working')?.group
+    const agentRows = agents.rows.filter(
+      (r) =>
+        !r.id.startsWith('workflow-') &&
+        !r.id.startsWith('bots-') &&
+        r.id !== 'strict-permissions' &&
+        r.id !== 'agent-passwords' &&
+        r.id !== 'continue-after-limit',
+    )
+    const agentsPage = joined(
+      {
+        id: 'agents',
+        title: agents.title,
+        description: agents.description,
+        icon: agents.icon,
+        ...(agents.footer ? { footer: agents.footer } : {}),
+      },
+      [
+        ...agentRows.flatMap((row) =>
+          row.id === 'started-unarchived' && started
+            ? [row, ...under(started, take(conversation, ['auto-archive-finished-sessions']))]
+            : [row],
+        ),
+        ...under(limits, [
+          ...take(agents, ['continue-after-limit']),
+          ...take(conversation, ['auto-switch-account-on-limit']),
+        ]),
+      ],
+      [agents],
+    )
+
+    const workflowsPage: SectionDef = {
+      id: 'workflows',
+      title: t('sections.workflows'),
+      description: t('pages.workflows', onHost),
+      icon: WorkflowSquare03Icon,
+      rows: agents.rows.filter((r) => r.id.startsWith('workflow-')),
+    }
+
+    const botsPage: SectionDef = {
+      id: 'bots',
+      title: t('sections.bots'),
+      description: t('pages.bots', onHost),
+      icon: BotIcon,
+      rows: [
+        ...agents.rows.filter((r) => r.id.startsWith('bots-')),
+        ...under(
+          group('work', t('bots.groups.work')),
+          take(conversation, ['auto-archive-finished-bot-work']),
+        ),
+      ],
+    }
+
+    const worktrees = group('worktrees', t('git.groups.worktrees'))
+    const devtoolsPage = joined(
+      {
+        id: 'devtools',
+        title: t('sections.devtools'),
+        description: t('pages.devtools', onHost),
+        icon: ComputerTerminal01Icon,
+      },
+      [
+        ...under(
+          group('git', git.title, { description: git.description }),
+          take(git, ['git', 'gh', 'fetch']),
+        ),
+        ...under(
+          worktrees,
+          take(git, ['new-session-workspace', 'worktree-root', 'autofix-max-failures']),
+        ),
+        ...headed(terminal.rows, 'terminal', terminal.title),
+        ...part(sshServers, headed(sshServers.rows, 'ssh-servers', sshServers.title)),
+      ],
+      [git, terminal, sshServers],
+    )
+
+    const permissionsPage = joined(
+      {
+        id: 'permissions',
+        title: t('sections.permissions'),
+        description: t('pages.permissions', onHost),
+        icon: SquareLock02Icon,
+      },
+      [
+        ...under(
+          group('strict-permissions', t('general.strictPermissions.name'), { unlabeled: true }),
+          take(agents, ['strict-permissions']),
+        ),
+        ...(systemPermissions
+          ? part(
+              systemPermissions,
+              headed(systemPermissions.rows, 'system', systemPermissions.title),
+            )
+          : []),
+        ...part(
+          computerUse,
+          headed(
+            // A Mac lists its permissions once, above.
+            without(computerUse, systemPermissions ? ['accessibility', 'screen-recording'] : []),
+            'computer-use',
+            computerUse.title,
+          ),
+        ),
+        ...under(
+          group('agents', t('permissions.groups.agents')),
+          take(agents, ['agent-passwords']),
+        ),
+        ...part(projectConfig),
+        ...here(take(browser, ['allowed-sites'])),
+        ...(devicesOn ? here(part(devices)) : []),
+        ...part(artifacts, without(artifacts, ['document-project-files'])),
+      ],
+      [systemPermissions, computerUse, projectConfig, ...(devicesOn ? [devices] : []), artifacts],
+    )
+
+    const artifactsPage = joined(
+      {
+        id: 'artifacts',
+        title: artifacts.title,
+        description: t('pages.artifactsSection'),
+        icon: artifacts.icon,
+      },
+      [
+        {
+          id: 'builtin-mcp',
+          setting: 'artifacts.builtin-mcp',
+          group: { id: 'builtin-mcp', label: t('artifacts.builtinMcp.group') },
+          render: () => <ArtifactsBuiltinMcpControl />,
+        },
+        ...take(artifacts, ['document-project-files']),
+        ...part(sharing),
+      ],
+      [artifacts, sharing],
+    )
+
+    const sessionsGroup = group('sessions', t('storage.groups.sessions'))
+    const storagePage = joined(
+      {
+        id: 'storage',
+        title: t('sections.storage'),
+        description: t('pages.storage', onHost),
+        icon: HardDriveIcon,
+      },
+      [
+        linkRow('archived-sessions', 'storage.archived', 'storage', archived, sessionsGroup),
+        ...pageRows('storage', archived),
+        ...under(sessionsGroup, take(advanced, ['scratch-root'])),
+        // The space Kettu takes heads itself; the data folder sits under it.
+        ...take(advanced, ['storage', 'storage-parts']),
+        ...under(
+          group('space', t('storage.groups.space'), { unlabeled: true }),
+          take(advanced, ['data-folder']),
+        ),
+        ...take(advanced, ['remove-sessions']),
+      ],
+      [archived],
+      [archived],
+    )
+
+    const advancedPage: SectionDef = {
+      ...advanced,
+      rows: [
+        ...take(advanced, ['proxy']),
+        ...here(
+          take(browser, ['proxy']).map((row) => ({
+            ...row,
+            id: 'browser-proxy',
+            group: advanced.rows.find((r) => r.id === 'proxy')?.group,
+          })),
+        ),
+        ...without(advanced, [
+          'proxy',
+          'scratch-root',
+          'data-folder',
+          'storage',
+          'storage-parts',
+          'remove-sessions',
+        ]),
+      ],
+    }
+
+    return [
+      [
+        generalPage,
+        appearancePage,
+        conversationPage,
+        notifications,
+        // Huli: this computer's keys, which a browser's page has none of.
+        ...(isWeb ? [] : [shortcuts]),
+        accountPage,
+        browserPage,
+        agentNetwork,
+        backup,
+        features,
+      ],
+      [
+        remotePage,
+        agentsPage,
+        roles,
+        harnesses,
+        providers,
+        memory,
+        workflowsPage,
+        botsPage,
+        devtoolsPage,
+        permissionsPage,
+        artifactsPage,
+        usage,
+        storagePage,
+        recycleBin,
+        advancedPage,
+      ],
+      [updates, about],
+    ]
+  }, [
+    t,
+    onHost,
+    cloudOff,
+    showSync,
+    general,
+    conversation,
+    appearance,
+    notifications,
+    shortcuts,
+    account,
+    sync,
+    browser,
+    devices,
+    devicesOn,
+    agentNetwork,
+    backup,
+    features,
+    updates,
+    about,
+    remote,
+    agents,
+    roles,
+    harnesses,
+    providers,
+    memory,
+    usage,
+    git,
+    terminal,
+    sshServers,
+    computerUse,
+    systemPermissions,
+    projectConfig,
+    archived,
+    recycleBin,
+    artifacts,
+    sharing,
+    advanced,
+  ])
 }

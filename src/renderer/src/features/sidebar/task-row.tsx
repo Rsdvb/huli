@@ -1,5 +1,6 @@
 import {
   memo,
+  useCallback,
   useEffect,
   useMemo,
   useRef,
@@ -47,9 +48,10 @@ import {
   latestRound,
   openStepSession,
   stepRowStatus,
-  stepTitle,
   taskRowStatus,
 } from '@renderer/features/tasks/model'
+import { StepTitleDisplay } from '@renderer/features/tasks/step-title'
+import { useStepTitleParts } from '@renderer/features/tasks/use-step-title'
 import { TaskCard } from '@renderer/features/tasks/task-card'
 import { badgeInUse } from './row-badges'
 import { hasSessionIndicator, joinBackground, rowStatus, type RowStatus } from './row-status'
@@ -86,42 +88,30 @@ import { runSessionMenuAccelerator } from './session-menu-model'
 import { sessionPullRequests } from './session-prs'
 import { INDENT_PAD, NESTED_STEP, ROW_PAD, TreeLine } from './session-row'
 import { PullRequestsBadge } from './pr-badge'
+import { useIsSessionTabStop } from './tab-stop-store'
 import { useHoverOutputsPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
 
 const NOOP = () => {}
+const openNestedSession = (session: SessionSummary) => openSession(session.id, session.projectPath)
+
+function subscribeViewAndSessions(listener: () => void): () => void {
+  const unsubView = useViewStore.subscribe(listener)
+  const unsubSessions = useSessionsStore.subscribe(listener)
+  return () => {
+    unsubView()
+    unsubSessions()
+  }
+}
 
 /** Ring segments grow in this long after a task starts, as its row takes its session's place. */
 const FRESH_MS = 2_000
 
-const onViewOrSessions = (changed: () => void): (() => void) => {
-  const stopView = useViewStore.subscribe(changed)
-  const stopSessions = useSessionsStore.subscribe(changed)
-  return () => {
-    stopView()
-    stopSessions()
-  }
-}
-
-/**
- * Whether the session in front is the task's origin or one of its steps'. A yes or no from both
- * stores: selecting the front session's id rendered every task row whenever a session opened.
- */
-function useSessionInFront(taskId: string, originId: string | undefined): boolean {
-  return useSyncExternalStore(onViewOrSessions, () => {
-    const { main, settings } = useViewStore.getState()
-    if (settings.open || main.kind !== 'session') return false
-    return (
-      main.sessionId === originId ||
-      useSessionsStore.getState().byId[main.sessionId]?.task?.taskId === taskId
-    )
-  })
-}
-
 interface TaskRowProps {
   task: TaskSummary
   origin?: SessionNode
-  tabStopId: string | null
+  /** Prevents this duplicate row (e.g. Needs you) from claiming the list's single Tab stop. */
+  tabStopDisabled?: boolean
   showHost?: boolean
   /** 标题下方的次级上下文行（如活动视图中的项目与主机名）。 */
   context?: string
@@ -134,26 +124,6 @@ interface TaskRowProps {
   flat?: boolean
 }
 
-/** Whether the list's Tab stop is the task's row, its conversation's or one of its steps'. */
-const holdsStop = ({ task, origin }: TaskRowProps, id: string | null): boolean =>
-  id !== null &&
-  (id === task.id || id === origin?.summary.id || startedSteps(task).some((row) => row.id === id))
-
-/**
- * The Tab stop follows the session shown, so it moves on every open; only the rows it leaves and
- * reaches render for it, not every task's.
- */
-const sameTaskRow = (a: TaskRowProps, b: TaskRowProps): boolean =>
-  a.task === b.task &&
-  a.origin === b.origin &&
-  a.showHost === b.showHost &&
-  a.context === b.context &&
-  a.footer === b.footer &&
-  a.onOpen === b.onOpen &&
-  a.indent === b.indent &&
-  a.flat === b.flat &&
-  (a.tabStopId === b.tabStopId || (!holdsStop(a, a.tabStopId) && !holdsStop(b, b.tabStopId)))
-
 /**
  * A task in its project, as a session's row: the caret, its progress ring in place of an agent's
  * mark, its title, the pull requests of its branch and the session row's one status slot over the
@@ -165,7 +135,7 @@ const sameTaskRow = (a: TaskRowProps, b: TaskRowProps): boolean =>
 export const TaskRow = memo(function TaskRow({
   task,
   origin,
-  tabStopId,
+  tabStopDisabled = false,
   showHost = false,
   context,
   footer,
@@ -184,11 +154,19 @@ export const TaskRow = memo(function TaskRow({
     remoteHost: otherHost,
     away,
   })
+  const originId = flat ? undefined : origin?.summary.id
   const current = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'task' && s.main.taskId === task.id,
   )
-  const originId = flat ? undefined : origin?.summary.id
-  const inFront = useSessionInFront(task.id, originId) || current
+  const getInFront = useCallback((): boolean => {
+    const view = useViewStore.getState()
+    if (view.settings.open) return false
+    if (view.main.kind === 'task') return view.main.taskId === task.id
+    if (view.main.kind !== 'session') return false
+    const id = view.main.sessionId
+    return id === originId || useSessionsStore.getState().byId[id]?.task?.taskId === task.id
+  }, [task.id, originId])
+  const inFront = useSyncExternalStore(subscribeViewAndSessions, getInFront, getInFront)
   const userExpanded = useViewStore((s) => s.expandedParents[task.id])
   const steps = useMemo(() => startedSteps(task), [task])
   const hasSteps = (steps.length > 0 || originId !== undefined) && !flat
@@ -266,7 +244,7 @@ export const TaskRow = memo(function TaskRow({
     folded && task.status === 'running' && task.at !== null
       ? { at: task.at, total: task.steps.length }
       : null
-  const tabStop = tabStopId === task.id
+  const tabStop = useIsSessionTabStop(task.id, !tabStopDisabled)
   const pinned = !!task.pinnedAt
 
   // 无项目文件夹缩进的顶层任务行（paddingLeft 仅 6px，如置顶分组与活动视图）左伸的折角箭头会被侧栏滚动盒裁切，
@@ -566,7 +544,7 @@ export const TaskRow = memo(function TaskRow({
               <OriginRowItem
                 key={originId}
                 node={origin}
-                tabStopId={tabStopId}
+                tabStopDisabled={tabStopDisabled}
                 base={base}
                 indent={indent}
                 last={steps.length === 0}
@@ -580,7 +558,7 @@ export const TaskRow = memo(function TaskRow({
                 view={view}
                 row={step}
                 summary={step.sessionId ? sessions[sessionIds.indexOf(step.sessionId)] : undefined}
-                tabStopId={tabStopId}
+                tabStopDisabled={tabStopDisabled}
                 base={base}
                 indent={indent}
                 last={i === steps.length - 1}
@@ -594,7 +572,7 @@ export const TaskRow = memo(function TaskRow({
       <DeleteTaskDialog task={task} open={deleting} onOpenChange={setDeleting} />
     </motion.li>
   )
-}, sameTaskRow)
+})
 
 /** A folded task's status with its conversation's, the loudest of each. */
 function withOrigin(own: RowStatus, origin: RowStatus | null): RowStatus {
@@ -614,16 +592,16 @@ function withOrigin(own: RowStatus, origin: RowStatus | null): RowStatus {
  * The conversation a task started from, under the task as Started here: a speech mark, the
  * session's own status, hover card, and row management menu; it opens the conversation beside it.
  */
-function OriginRowItem({
+const OriginRowItem = memo(function OriginRowItem({
   node,
-  tabStopId,
+  tabStopDisabled = false,
   base,
   indent,
   last,
   away,
 }: {
   node: SessionNode
-  tabStopId: string | null
+  tabStopDisabled?: boolean
   base: number
   indent: boolean
   last: boolean
@@ -634,6 +612,7 @@ function OriginRowItem({
   const current = useViewStore(
     (s) => !s.settings.open && s.main.kind === 'session' && s.main.sessionId === summary.id,
   )
+  const tabStop = useIsSessionTabStop(summary.id, !tabStopDisabled)
   const variants = useMemo(() => rowVariants(summary.id), [summary.id])
   const cache = useSessionCache(summary)
   const gone = useGoneLabel(cache)
@@ -668,7 +647,7 @@ function OriginRowItem({
             className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
             data-sidebar-row=""
             data-session-id={summary.id}
-            tabIndex={tabStopId === summary.id ? 0 : -1}
+            tabIndex={tabStop ? 0 : -1}
             aria-current={current ? 'page' : undefined}
             onClick={() => {
               onBeforeClick()
@@ -720,8 +699,8 @@ function OriginRowItem({
               <SessionRow
                 key={child.summary.id}
                 node={child}
-                tabStopId={tabStopId}
-                onOpen={(session) => openSession(session.id, session.projectPath)}
+                tabStopDisabled={tabStopDisabled}
+                onOpen={openNestedSession}
                 indent={indent}
                 branch={i === children.length - 1 ? 'last' : 'middle'}
               />
@@ -731,7 +710,7 @@ function OriginRowItem({
       )}
     </motion.li>
   )
-}
+})
 
 /** A task's pull requests: those its steps' sessions opened or found on its branch, once each. */
 function pullRequestsOf(sessions: readonly (SessionSummary | undefined)[]): {
@@ -757,12 +736,12 @@ function pullRequestsOf(sessions: readonly (SessionSummary | undefined)[]): {
  * its own session's status, hover card, and row management menu. It opens its session; a person's
  * step, which has none, opens the task.
  */
-function StepRowItem({
+const StepRowItem = memo(function StepRowItem({
   task,
   view,
   row,
   summary,
-  tabStopId,
+  tabStopDisabled = false,
   base,
   indent,
   last,
@@ -772,7 +751,7 @@ function StepRowItem({
   view: TaskView | undefined
   row: StepRow
   summary: SessionSummary | undefined
-  tabStopId: string | null
+  tabStopDisabled?: boolean
   base: number
   indent: boolean
   last: boolean
@@ -791,17 +770,27 @@ function StepRowItem({
       Boolean(sessionId) &&
       s.main.sessionId === sessionId,
   )
+  const tabStop = useIsSessionTabStop(row.id, !tabStopDisabled)
   const variants = useMemo(() => rowVariants(row.id), [row.id])
   const cache = useSessionCache(summary)
   const gone = useGoneLabel(cache)
   const expiring = cache?.state === 'ending' ? cache.cache : null
+  const latestStepRound = row.isLatestRound ? latestRound(view, step.id) : undefined
   const status = stepRowStatus(
     row.isLatestRound ? step : { ...step, state: 'done' },
     summary,
-    row.isLatestRound ? latestRound(view, step.id) : undefined,
+    latestStepRound,
   )
-  const baseName = stepTitle(view?.workflow, step.id, step.name)
-  const name = row.roundNumber !== null ? `${baseName} #${row.roundNumber}` : baseName
+  const titleParts = useStepTitleParts({
+    density: 'tree',
+    summary,
+    step,
+    round: latestStepRound,
+    task,
+    view,
+    roundNumber: row.roundNumber,
+  })
+  const name = titleParts.full
   const hasDraft = useDraftedSelector((ids) => Boolean(sessionId && ids.has(sessionId)), false)
   const hasEndContent =
     hasDraft || Boolean(hostName) || (!away && hasSessionIndicator(status, expiring))
@@ -841,7 +830,7 @@ function StepRowItem({
             className={cn('ui-as-side__item ui-as-chat-row__link', away && 'text-(--faint)!')}
             data-sidebar-row=""
             data-session-id={sessionId ?? undefined}
-            tabIndex={tabStopId === row.id ? 0 : -1}
+            tabIndex={tabStop ? 0 : -1}
             aria-current={current ? 'page' : undefined}
             aria-label={t('row.step', { step: name, task: task.title })}
             aria-description={gone ?? undefined}
@@ -878,8 +867,11 @@ function StepRowItem({
                   )
                 })()}
               </span>
-              <span className="ui-as-side__text" dir="auto">
-                {name}
+              <span className="ui-as-side__text min-w-0 flex-1 overflow-hidden">
+                <StepTitleDisplay
+                  parts={titleParts}
+                  badgeClassName={current ? 'bg-surface text-primary' : undefined}
+                />
               </span>
               {gone && <span className="sr-only">{gone}</span>}
               <RowEnd empty={!hasEndContent}>
@@ -908,7 +900,7 @@ function StepRowItem({
       />
     </motion.li>
   )
-}
+})
 
 /**
  * Shared row chrome for a workflow task's nested rows (origin session and step sessions): adds the

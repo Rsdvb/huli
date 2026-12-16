@@ -55,7 +55,6 @@ import {
   sidebarRows,
   useSessionsStore,
   type SessionNode,
-  type SidebarTabStop,
 } from '@renderer/stores/sessions'
 import { isSessionInArchivedProject, useProjectsStore } from '@renderer/stores/projects'
 import { showAllRows, useViewStore } from '@renderer/stores/view'
@@ -75,30 +74,14 @@ import {
  * list has one slot above its projects and one below, and only the chosen one shows. Nothing shows
  * for a host without folders.
  */
-export function FolderSection({
-  hostId,
-  at,
-  stop,
-}: {
-  hostId: string | null
-  at: FolderPlace
-  stop: SidebarTabStop | null
-}) {
+export function FolderSection({ hostId, at }: { hostId: string | null; at: FolderPlace }) {
   const place = useSessionFoldersStore((s) => s.place)
   const folders = useHostFolders(hostId)
   if (place !== at || !folders) return null
-  return <FolderList hostId={hostId} folders={folders} stop={stop} />
+  return <FolderList hostId={hostId} folders={folders} />
 }
 
-function FolderList({
-  hostId,
-  folders,
-  stop,
-}: {
-  hostId: string | null
-  folders: SessionFolder[]
-  stop: SidebarTabStop | null
-}) {
+function FolderList({ hostId, folders }: { hostId: string | null; folders: SessionFolder[] }) {
   const { t } = useTranslation('sessionFolders')
   const key = hostKey(hostId)
   const shown = useMemo(() => shownFolders(folders), [folders])
@@ -204,7 +187,7 @@ function FolderList({
         {shown.length === 0 && <span className="ui-as-side__empty block">{t('empty')}</span>}
       </div>
       {shown.map((folder) => (
-        <FolderGroup key={folder.id} folder={folder} hostId={hostId} roots={roots} stop={stop} />
+        <FolderGroup key={folder.id} folder={folder} hostId={hostId} roots={roots} />
       ))}
       {dragging && (
         <div
@@ -226,12 +209,10 @@ function FolderGroup({
   folder,
   hostId,
   roots,
-  stop,
 }: {
   folder: SessionFolder
   hostId: string | null
   roots: ReadonlyMap<string, SessionNode>
-  stop: SidebarTabStop | null
 }) {
   const { t } = useTranslation(['sessionFolders', 'sidebar'])
   const key = `huli-folder:${hostKey(hostId)}:${folder.id}`
@@ -273,7 +254,6 @@ function FolderGroup({
     ),
   )
   const limited = limitRows(rows, allShown, (row) => rowInSight(row, shownId))
-  const tabStopId = stop?.kind === 'session' ? stop.id : null
   const toggle = () => void updateFolder(hostId, folder.id, { collapsed: open })
   const icon = folder.pinned ? FolderPinIcon : open ? FolderOpenIcon : Folder01Icon
 
@@ -349,9 +329,7 @@ function FolderGroup({
           <RenameScope value={key}>
             <AnimatePresence initial={false}>
               {limited.rows.map((row) =>
-                row.kind === 'session' ? (
-                  <SessionRow key={row.id} node={row.node} tabStopId={tabStopId} indent />
-                ) : null,
+                row.kind === 'session' ? <SessionRow key={row.id} node={row.node} indent /> : null,
               )}
             </AnimatePresence>
           </RenameScope>

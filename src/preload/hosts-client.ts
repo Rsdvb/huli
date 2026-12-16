@@ -1,7 +1,9 @@
-// The page's end of its port to the sessions on other hosts, which main relays. It asks for the
-// port on first use and never hands the port itself to the page.
+// The page's end of its ports to the sessions on other hosts: Electron main's relay port for
+// lifecycle, media-grant and discovery calls, and the direct remote-host MessagePort for live
+// events and eligible high-volume RPC requests. Never hands either port itself to the page.
 
 import {
+  isDirectRemoteMethod,
   isOtherHostMethod,
   type FromHosts,
   type HostRequestOptions,
@@ -15,7 +17,7 @@ import { portError, toError, type PortRejection } from './port-client'
 export interface HostsTransport {
   requestPort(): void
   onPort(listener: (port: ClientPort) => void): void
-  /** 可选：接收来自 remote-host 的高频事件直连端口，支持随进程重启无缝替换。 */
+  /** Optional direct MessagePort to remote-host for live events and eligible direct RPCs. */
   onEventPort?(listener: (port: ClientPort) => void): void
 }
 
@@ -24,6 +26,11 @@ interface Pending {
   reject(error: PortRejection): void
   progress?: HostRequestOptions['progress']
   key?: string
+}
+
+interface InFlight extends Pending {
+  hostId: string
+  via: 'main' | 'direct'
 }
 
 interface Queued extends Pending {
@@ -35,13 +42,15 @@ interface Queued extends Pending {
 /** A request given up before it reached main. */
 const cancelled = (): PortRejection =>
   portError('invalid_params', 'The upload was given up', { upload: 'cancelled' })
+const offlineError = (): PortRejection => portError('host_offline', 'The host is not connected')
 
 export class HostsClient {
   private port: ClientPort | null = null
   private eventPort: ClientPort | null = null
   private requested = false
   private nextId = 1
-  private readonly inFlight = new Map<number, Pending>()
+  private readonly openHosts = new Set<string>()
+  private readonly inFlight = new Map<number, InFlight>()
   private queued: Queued[] = []
   /** The requests a page named, for it to give them up. */
   private readonly keyed = new Map<string, { hostId: string; id: number }>()
@@ -68,8 +77,16 @@ export class HostsClient {
       ...(typeof key === 'string' ? { key } : {}),
     }
     return new Promise((resolve, reject) => {
-      if (this.port) this.post(this.port, hostId, method, params, { resolve, reject, ...follow })
-      else this.queued.push({ hostId, method, params, resolve, reject, ...follow })
+      // Huli: main forwards an upload's progress and cancel, so a request that names either goes
+      // through it.
+      const direct = Object.keys(follow).length === 0 && isDirectRemoteMethod(method)
+      if (this.eventPort && this.openHosts.has(hostId) && direct) {
+        this.post(this.eventPort, 'direct', hostId, method, params, { resolve, reject })
+      } else if (this.port) {
+        this.post(this.port, 'main', hostId, method, params, { resolve, reject, ...follow })
+      } else {
+        this.queued.push({ hostId, method, params, resolve, reject, ...follow })
+      }
     })
   }
 
@@ -101,13 +118,14 @@ export class HostsClient {
 
   private post(
     port: ClientPort,
+    via: 'main' | 'direct',
     hostId: string,
     method: string,
     params: unknown,
     pending: Pending,
   ): void {
     const id = this.nextId++
-    this.inFlight.set(id, pending)
+    this.inFlight.set(id, { ...pending, hostId, via })
     if (pending.key !== undefined) this.keyed.set(pending.key, { hostId, id })
     try {
       port.postMessage({ hostId, message: { type: 'request', id, method, params } })
@@ -130,12 +148,12 @@ export class HostsClient {
       return
     }
     this.port = port
-    port.onmessage = (message) => this.receive(message.data)
+    port.onmessage = (message) => this.receive(port, message.data)
     port.start()
     const queued = this.queued
     this.queued = []
     for (const { hostId, method, params, ...pending } of queued) {
-      this.post(port, hostId, method, params, pending)
+      this.post(port, 'main', hostId, method, params, pending)
     }
   }
 
@@ -144,17 +162,44 @@ export class HostsClient {
       port.close()
       return
     }
-    this.eventPort?.close()
+    if (this.eventPort) this.dropEventPort(this.eventPort)
     this.eventPort = port
-    port.onmessage = (message) => this.receive(message.data)
+    port.onmessage = (message) => this.receive(port, message.data)
+    port.onclose = () => this.dropEventPort(port)
     port.start()
   }
 
-  private receive(data: unknown): void {
+  private dropEventPort(port: ClientPort): void {
+    if (this.eventPort !== port) return
+    this.eventPort = null
+    port.onmessage = null
+    port.onclose = null
+    port.close()
+    this.failDirectInFlight()
+  }
+
+  private failDirectInFlight(hostId?: string): void {
+    for (const [id, pending] of [...this.inFlight]) {
+      if (pending.via !== 'direct') continue
+      if (hostId !== undefined && pending.hostId !== hostId) continue
+      this.settle(id, pending)
+      pending.reject(offlineError())
+    }
+  }
+
+  private receive(sourcePort: ClientPort, data: unknown): void {
+    if (sourcePort !== this.port && sourcePort !== this.eventPort) return
     if (typeof data !== 'object' || data === null) return
     const message = data as FromHosts
     if (typeof message.hostId !== 'string') return
     if (message.kind === 'open' || message.kind === 'closed') {
+      if (sourcePort !== this.port) return
+      if (message.kind === 'open') {
+        this.openHosts.add(message.hostId)
+      } else {
+        this.openHosts.delete(message.hostId)
+        this.failDirectInFlight(message.hostId)
+      }
       return this.emit(message.hostId, { kind: message.kind })
     }
     if (message.kind !== 'message') return
@@ -168,6 +213,8 @@ export class HostsClient {
       return this.emit(message.hostId, { kind: 'event', event: inner.event })
     const pending = this.inFlight.get(inner.id)
     if (!pending) return
+    const expectedPort = pending.via === 'direct' ? this.eventPort : this.port
+    if (sourcePort !== expectedPort || pending.hostId !== message.hostId) return
     if (inner.type === 'progress') {
       if (isUploadProgress(inner.progress)) pending.progress?.(inner.progress)
       return

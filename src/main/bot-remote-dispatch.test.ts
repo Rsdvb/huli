@@ -175,6 +175,7 @@ describe('dispatchRemoteBotSession', () => {
         permissionMode: 'full-access',
         mode: 'agent-full-access',
         serviceTier: 'fast',
+        role: 'reviewer',
       }),
       host: makeHost([LOAD_FEATURE, SESSION_SCOPE_FEATURE]),
       callHost,
@@ -185,6 +186,7 @@ describe('dispatchRemoteBotSession', () => {
       'sessions.create',
       expect.objectContaining({
         permissionMode: 'full-access',
+        role: 'reviewer',
         options: { model: 'o3', mode: 'agent-full-access', service_tier: 'fast' },
       }),
     )
@@ -1321,5 +1323,30 @@ describe('handleBotRemoteCall exhaustive dispatcher', () => {
       interrupted: { reason: 'restart', at: 4500 },
       deliveryAt: 6000,
     })
+  })
+
+  it('forwards now=true and returns ToolDelivery on sendRemoteBotSession (#6061)', async () => {
+    const callHost = vi.fn(async () => ({ delivered: 'interrupted' }))
+    const answer = await handleBotRemoteCall({
+      call: {
+        kind: 'send_session',
+        hostId: HOST_ID,
+        sessionId: 'work-1',
+        text: 'Stop and deliver',
+        from: { sessionId: 'orch-1', title: 'Orchestrator', report: false },
+        now: true,
+      },
+      hosts: [makeHost([SESSION_SCOPE_FEATURE])],
+      openHostIds: new Set([HOST_ID]),
+      getAccountContext: async () => ({ hostId: 'home', accessToken: null }),
+      callHost,
+    })
+    expect(callHost).toHaveBeenCalledWith(HOST_ID, 'sessions.toolSend', {
+      sessionId: 'work-1',
+      text: 'Stop and deliver',
+      from: { sessionId: 'orch-1', title: 'Orchestrator', report: false },
+      now: true,
+    })
+    expect(answer).toEqual({ ok: true, data: { delivered: 'interrupted' } })
   })
 })

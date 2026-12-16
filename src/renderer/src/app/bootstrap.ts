@@ -41,6 +41,7 @@ import {
 import { entryShown, whenEntryOn } from '@renderer/lib/features'
 import { whenHostHas } from '@renderer/lib/host-features'
 import { hostOfPath } from '@renderer/lib/host-paths'
+import { syncPlatformStyles } from '@renderer/lib/conditional-styles'
 import { isHosted, isWeb, platform } from '@renderer/lib/platform'
 import {
   followPageVisibility,
@@ -210,6 +211,7 @@ import {
   loadToday,
   loadUsageStatus,
   receiveUsageStatus,
+  refreshOpenCodeLimits,
   usageChanged,
 } from '@renderer/stores/usage'
 import {
@@ -573,6 +575,44 @@ function loadAgents(): Promise<void> {
     .catch((error: unknown) => console.warn(`Could not read the agents: ${errorMessage(error)}`))
 }
 
+const MARKETPLACE_WARMUP_DELAY_MS = 4_000
+const MARKETPLACE_WARMUP_INTERVAL_MS = 6 * 60 * 60_000
+let marketplaceWarmupTimer: ReturnType<typeof setTimeout> | null = null
+let marketplaceWarmupInterval: ReturnType<typeof setInterval> | null = null
+
+/**
+ * Lightweight background warmup of installed Marketplace state (plugins, workflows, community
+ * standings, managed skill updates, and MCP statuses) so Sidebar badges and Settings › Updates
+ * reflect pending reviews and available updates without opening Marketplace first.
+ */
+function runMarketplaceWarmup(): void {
+  const market = useMarketplaceStore.getState()
+  const settings = useSettingsStore.getState().settings
+  const tasks: Promise<unknown>[] = [
+    market.loadPlugins(),
+    market.loadCommunityInstalled(false),
+    useWorkflowsStore.getState().load(null),
+  ]
+  if (settings.marketplace.skills.length > 0) {
+    tasks.push(market.checkSkillUpdates())
+  }
+  if (settings.marketplace.mcp.length > 0) {
+    tasks.push(market.loadConnections(), market.loadMcpChecks(), market.loadMcpToolChanges())
+  }
+  void Promise.allSettled(tasks)
+}
+
+function scheduleMarketplaceWarmup(): void {
+  if (marketplaceWarmupTimer !== null) clearTimeout(marketplaceWarmupTimer)
+  marketplaceWarmupTimer = setTimeout(() => {
+    marketplaceWarmupTimer = null
+    runMarketplaceWarmup()
+  }, MARKETPLACE_WARMUP_DELAY_MS)
+  if (marketplaceWarmupInterval === null) {
+    marketplaceWarmupInterval = setInterval(runMarketplaceWarmup, MARKETPLACE_WARMUP_INTERVAL_MS)
+  }
+}
+
 /** Loads everything the shell shows; also runs after the agent host comes back. */
 export async function loadHostState(): Promise<void> {
   useIdleReleaseStore.getState().reload(null)
@@ -589,6 +629,7 @@ export async function loadHostState(): Promise<void> {
     loadHostModelProviders(null),
     loadHostSshForwards(null),
   ])
+  scheduleMarketplaceWarmup()
 }
 
 /**
@@ -847,6 +888,7 @@ let wasDisconnected = false
 export function bootstrap(): Promise<unknown> {
   // Platform styles, such as the Windows scrollbars, key off these.
   document.documentElement.dataset.platform = platform
+  syncPlatformStyles(platform)
   document.documentElement.dataset.client = window.kettu.client
   followWindowFront()
   followCaretHold()
@@ -1092,7 +1134,10 @@ export function bootstrap(): Promise<unknown> {
   // Leaving the launch view waits for the session list, not for the agents or git tools, whose
   // detection and `gh auth status` can take seconds.
   void Promise.allSettled([settingsReady, sessionState]).then(() =>
-    hydrateSavedLaunchSessions().finally(finishLaunch),
+    hydrateSavedLaunchSessions().finally(() => {
+      finishLaunch()
+      scheduleMarketplaceWarmup()
+    }),
   )
 
   // 同步页面遮挡/隐藏态到 DOM 属性及主进程，驱动按窗口独立的流式补丁节流。
@@ -1108,10 +1153,14 @@ export function bootstrap(): Promise<unknown> {
       ? (listener) => onDesktopWindowFocus.call(window.kettu.app, listener)
       : undefined,
   )
+  window.addEventListener('online', () => {
+    refreshOpenCodeLimits({ force: true, onlyWhenNeedsRecovery: true, includeRemote: true })
+  })
   window.addEventListener('focus', () => {
     showFront()
     refreshShownProject()
     refreshWatchedFiles()
+    refreshOpenCodeLimits({ force: false, onlyWhenNeedsRecovery: false, includeRemote: false })
   })
   // 窗口短时隐藏时延迟 15s 再向宿主发送空引用列表，避免快速切窗造成 <1 items>/<0 items> 震荡。
   let hideReferencesTimer: ReturnType<typeof setTimeout> | null = null

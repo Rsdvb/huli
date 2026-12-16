@@ -143,6 +143,10 @@ export interface ToolSession {
   error?: string | null
   /** 会话关联的工作树及分支已被删除，无法继续在原工作树执行。 */
   worktreeGone?: boolean
+  /** Active Git worktree working directory when this session runs inside a worktree. */
+  worktreePath?: string
+  /** Active Git worktree branch name when this session runs inside a worktree. */
+  worktreeBranch?: string
   updatedAt: number
   createdAt: number
   parentId: string | null
@@ -394,7 +398,8 @@ export interface SessionToolsDeps {
     callerSessionId: string,
     targetSessionId: string,
     text: string,
-  ): Promise<true | null>
+    now?: boolean,
+  ): Promise<ToolDelivery | null>
   /**
    * 显式重新武装处于终态或已归档的 Bot 工作任务，供 `send_message` 返工使用；
    * 返回幂等回滚句柄，供后续消息投递失败时恢复任务原状态。
@@ -428,6 +433,8 @@ export interface SessionToolsDeps {
     effort?: string | null
     mode?: string
     serviceTier?: string
+    /** Optional explicit role reference forwarded from `start_session(role: ...)`. */
+    role?: string
     worktree?: boolean
     repositories?: string[]
     /** Optional visibility override (`bot_private` or `project`). */
@@ -879,6 +886,8 @@ const INFO: Record<string, Schema> = {
   status: { type: 'string', enum: [...TOOL_STATUSES] },
   error: { type: 'string' },
   worktree_gone: { type: 'boolean' },
+  worktree_path: { type: 'string' },
+  branch: { type: 'string' },
   updated_at: TIME,
   parent_id: { type: ['string', 'null'] },
   started_by_you: { type: 'boolean' },
@@ -1350,7 +1359,7 @@ export const SESSION_TOOLS: Tool[] = [
     name: 'send_message',
     title: 'Send message',
     description:
-      'Sends a prompt to a local/remote session (queues if busy; now=true steers). Reports on turn end.',
+      'Sends a prompt to a local/remote session (queues if busy; now=true steers or interrupts; check delivered/reason). Reports on turn end.',
     inputSchema: object({ id: ID, host: HOST, text: TEXT, report: REPORT, now: NOW }, [
       'id',
       'text',
@@ -1994,6 +2003,13 @@ function choicesText(choices: ToolChoices | undefined): string {
   )
 }
 
+function worktreeText(session: Pick<ToolSession, 'worktreePath' | 'worktreeBranch'>): string {
+  if (!session.worktreePath) return ''
+  return session.worktreeBranch
+    ? ` in worktree ${session.worktreePath} (branch: ${session.worktreeBranch})`
+    : ` in worktree ${session.worktreePath}`
+}
+
 function modelsText(models: readonly OfferedModel[]): string {
   return models
     .map((model) => (model.efforts ? `${model.id} [${model.efforts.join(', ')}]` : model.id))
@@ -2037,6 +2053,8 @@ function infoOf(
     status: toolStatus(session.status),
     ...(session.error ? { error: session.error } : {}),
     ...(session.worktreeGone ? { worktree_gone: true } : {}),
+    ...(session.worktreePath ? { worktree_path: session.worktreePath } : {}),
+    ...(session.worktreeBranch ? { branch: session.worktreeBranch } : {}),
     updated_at: iso(session.updatedAt),
     parent_id: session.parentId,
     started_by_you: session.startedBy === callerId,
@@ -2067,6 +2085,10 @@ function summaryToToolSession(
   callerId: string,
 ): ToolSession {
   const worktreeGone = summary.worktree?.state === 'gone'
+  const activeWorktree =
+    summary.worktree && summary.worktree.path !== '' && summary.worktree.state !== 'gone'
+      ? summary.worktree
+      : null
   const turnError =
     summary.lastTurn?.reason === 'failed' || summary.lastTurn?.reason === 'limit'
       ? (summary.lastTurn.error ?? null)
@@ -2085,6 +2107,8 @@ function summaryToToolSession(
     status: summary.status,
     ...(error ? { error } : {}),
     ...(worktreeGone ? { worktreeGone: true } : {}),
+    ...(activeWorktree ? { worktreePath: activeWorktree.cwd ?? activeWorktree.path } : {}),
+    ...(activeWorktree?.branch ? { worktreeBranch: activeWorktree.branch } : {}),
     updatedAt: summary.updatedAt,
     createdAt: summary.createdAt,
     parentId: summary.parentId,
@@ -2099,11 +2123,137 @@ function summaryToToolSession(
   }
 }
 
+interface ChildSlotReservation {
+  ownerId: string
+  kind: 'start' | 'unarchive'
+  replacingIds: Set<string>
+}
+
 export class SessionTools {
   private readonly now: () => number
+  private readonly childSlotReservations = new Map<string, Set<ChildSlotReservation>>()
 
   constructor(private readonly deps: SessionToolsDeps) {
     this.now = deps.now ?? Date.now
+  }
+
+  private inFlightStartCandidates(ownerId: string): StartCandidate[] {
+    const active = this.childSlotReservations.get(ownerId)
+    if (!active || active.size === 0) return []
+    const out: StartCandidate[] = []
+    for (const reservation of active) {
+      out.push({
+        status: reservation.kind === 'start' ? 'starting' : 'ready',
+        startedBy: ownerId,
+        archived: false,
+      })
+    }
+    return out
+  }
+
+  private claimedReplaceIds(ownerId: string): Set<string> {
+    const out = new Set<string>()
+    const active = this.childSlotReservations.get(ownerId)
+    if (!active) return out
+    for (const reservation of active) {
+      for (const id of reservation.replacingIds) out.add(id)
+    }
+    return out
+  }
+
+  private addChildSlotReservation(reservation: ChildSlotReservation): void {
+    let set = this.childSlotReservations.get(reservation.ownerId)
+    if (!set) {
+      set = new Set()
+      this.childSlotReservations.set(reservation.ownerId, set)
+    }
+    set.add(reservation)
+  }
+
+  private releaseChildSlot(reservation: ChildSlotReservation): void {
+    const set = this.childSlotReservations.get(reservation.ownerId)
+    if (!set) return
+    set.delete(reservation)
+    if (set.size === 0) this.childSlotReservations.delete(reservation.ownerId)
+  }
+
+  /**
+   * Synchronously checks child limits (including in-flight reservations for the same owner) and
+   * reserves a slot before any further async preparation or session creation runs.
+   */
+  private async reserveStartSlot(
+    ownerId: string,
+    replaceableLocalIds: ReadonlySet<string>,
+  ): Promise<ChildSlotReservation> {
+    const localStarted = this.localStartedChildren(ownerId)
+    const alreadyClaimed = this.claimedReplaceIds(ownerId)
+    const claimedNow = new Set<string>()
+    for (const item of localStarted) {
+      if (
+        replaceableLocalIds.has(item.id) &&
+        !alreadyClaimed.has(item.id) &&
+        !item.archived &&
+        !WORKING.has(item.status)
+      ) {
+        claimedNow.add(item.id)
+      }
+    }
+    const candidates: StartCandidate[] = [
+      ...localStarted.map((item) =>
+        claimedNow.has(item.id) || alreadyClaimed.has(item.id) ? { ...item, archived: true } : item,
+      ),
+      ...(this.deps.dispatcher?.remoteStartedCandidates?.(ownerId) ?? []),
+      ...this.inFlightStartCandidates(ownerId),
+    ]
+    const limit = startLimit(ownerId, candidates, this.deps.limits())
+    if (limit) {
+      if (limit.kind === 'unarchived') {
+        throw await this.unarchivedLimitError(localStarted, limit)
+      }
+      throw limitError(limit)
+    }
+    const reservation: ChildSlotReservation = {
+      ownerId,
+      kind: 'start',
+      replacingIds: claimedNow,
+    }
+    this.addChildSlotReservation(reservation)
+    return reservation
+  }
+
+  private async reserveUnarchiveSlot(
+    starterId: string,
+    options: { ownerIsSelf: boolean; parentId?: string },
+  ): Promise<ChildSlotReservation | null> {
+    const unarchivedLimit = this.deps.limits().unarchived
+    if (unarchivedLimit === null) return null
+    const localStarted = this.localStartedChildren(starterId)
+    const alreadyClaimed = this.claimedReplaceIds(starterId)
+    const candidates: StartCandidate[] = [
+      ...localStarted.map((item) =>
+        alreadyClaimed.has(item.id) ? { ...item, archived: true } : item,
+      ),
+      ...(this.deps.dispatcher?.remoteStartedCandidates?.(starterId) ?? []),
+      ...this.inFlightStartCandidates(starterId),
+    ]
+    const limit = startLimit(starterId, candidates, {
+      working: null,
+      unarchived: unarchivedLimit,
+    })
+    if (limit && limit.kind === 'unarchived') {
+      throw await this.unarchivedLimitError(localStarted, limit, {
+        action: 'unarchive',
+        ownerIsSelf: options.ownerIsSelf,
+        ...(options.parentId ? { parentId: options.parentId } : {}),
+      })
+    }
+    const reservation: ChildSlotReservation = {
+      ownerId: starterId,
+      kind: 'unarchive',
+      replacingIds: new Set(),
+    }
+    this.addChildSlotReservation(reservation)
+    return reservation
   }
 
   /** Serves a call; a refusal becomes a tool error, anything else a failure of the request. */
@@ -3271,7 +3421,7 @@ export class SessionTools {
     const header =
       `${titleOf(session)} (id: ${session.id}, agent: ${session.agentId}${hostSuffix}), ` +
       `${toolStatus(session.status)}${session.archived ? ', archived' : ''}` +
-      `${modeText(current)}${choicesText(choices)}, updated ${iso(session.updatedAt)}.` +
+      `${modeText(current)}${choicesText(choices)}${worktreeText(session)}, updated ${iso(session.updatedAt)}.` +
       `${errorSuffix}${worktreeSuffix}` +
       (session.ports
         ? ` Its worktree holds ports ${session.ports.first} to ${lastPort(session.ports)}.`
@@ -3928,11 +4078,21 @@ export class SessionTools {
         }
         await this.guardBot(caller, botId, session, remoteHost, 'manage')
       }
+      let remoteUnarchiveSlot: ChildSlotReservation | null = null
       const unarchivedLimit = this.deps.limits().unarchived
       if (unarchivedLimit !== null) {
         const localStarted = this.localStartedChildren(ownerId)
-        const unarchivedCount = localStarted.filter((item) => !item.archived).length
-        if (unarchivedCount >= unarchivedLimit) {
+        const alreadyClaimed = this.claimedReplaceIds(ownerId)
+        const candidates: StartCandidate[] = [
+          ...localStarted.map((item) =>
+            alreadyClaimed.has(item.id) ? { ...item, archived: true } : item,
+          ),
+          ...(this.deps.dispatcher?.remoteStartedCandidates?.(ownerId) ?? []),
+          ...this.inFlightStartCandidates(ownerId),
+        ]
+        const atLimit =
+          startLimit(ownerId, candidates, { working: null, unarchived: unarchivedLimit }) !== null
+        if (atLimit) {
           if (
             !this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, resolvedTargetId)
           ) {
@@ -3950,17 +4110,13 @@ export class SessionTools {
               inspectedSession ??
               (await this.inspectRemoteSessionInfo(remoteHost, resolvedTargetId, ownerId))
             if (remoteSession.archived) {
-              throw await this.unarchivedLimitError(
-                localStarted,
-                {
-                  kind: 'unarchived',
-                  limit: unarchivedLimit,
-                  count: unarchivedCount,
-                },
-                { action: 'unarchive', ownerIsSelf: true },
-              )
+              remoteUnarchiveSlot = await this.reserveUnarchiveSlot(ownerId, { ownerIsSelf: true })
             }
           }
+        } else if (
+          this.deps.dispatcher!.isRemoteStartedBy(ownerId, remoteHost.hostId, resolvedTargetId)
+        ) {
+          remoteUnarchiveSlot = await this.reserveUnarchiveSlot(ownerId, { ownerIsSelf: true })
         }
       }
       let outcome: RemoteToolUnarchiveResult
@@ -3975,6 +4131,8 @@ export class SessionTools {
         outcome = res.value
       } catch (error) {
         mapHostError(error)
+      } finally {
+        if (remoteUnarchiveSlot) this.releaseChildSlot(remoteUnarchiveSlot)
       }
       const message = outcome.unarchived
         ? `Unarchived session ${resolvedTargetId} on "${remoteHost.name}".`
@@ -3997,27 +4155,20 @@ export class SessionTools {
         unarchived: false,
       })
     }
-    const unarchivedLimit = this.deps.limits().unarchived
-    if (unarchivedLimit !== null && session.startedBy !== null && session.origin !== 'subagent') {
+    let localUnarchiveSlot: ChildSlotReservation | null = null
+    if (session.startedBy !== null && session.origin !== 'subagent') {
       const starterId = session.startedBy
-      const localStarted = this.localStartedChildren(starterId)
-      const unarchivedCount = localStarted.filter((item) => !item.archived).length
-      if (unarchivedCount >= unarchivedLimit) {
-        throw await this.unarchivedLimitError(
-          localStarted,
-          {
-            kind: 'unarchived',
-            limit: unarchivedLimit,
-            count: unarchivedCount,
-          },
-          { action: 'unarchive', ownerIsSelf: starterId === ownerId, parentId: starterId },
-        )
-      }
+      localUnarchiveSlot = await this.reserveUnarchiveSlot(starterId, {
+        ownerIsSelf: starterId === ownerId,
+        parentId: starterId,
+      })
     }
     try {
       await this.deps.unarchive(session.id)
     } catch (error) {
       mapHostError(error)
+    } finally {
+      if (localUnarchiveSlot) this.releaseChildSlot(localUnarchiveSlot)
     }
     const updated = this.deps.info(session.id) ?? session
     return result(`Unarchived "${titleOf(updated)}" (id: ${updated.id}).`, {
@@ -4253,6 +4404,7 @@ export class SessionTools {
         effort: pick.effort ?? null,
         mode: rawWantedMode,
         serviceTier: pick.serviceTier,
+        ...(named !== undefined ? { roleRef: named } : {}),
         worktree: useWorktree,
         explicitWorktreeFalse,
         ...(repositories ? { repositories } : {}),
@@ -4289,7 +4441,6 @@ export class SessionTools {
     // Check optional working concurrency and unarchived child limits.
     // Idle owned children named in `replaces` will be archived right after the replacement starts,
     // so exclude them from the pre-flight unarchived count only when they are actually eligible.
-    const localStarted = this.localStartedChildren(ownerId)
     const replaceableLocalIds = new Set<string>()
     if (replaces && replaces.length > 0) {
       for (const targetId of replaces) {
@@ -4297,151 +4448,166 @@ export class SessionTools {
         if (check.ok) replaceableLocalIds.add(check.session.id)
       }
     }
-    const candidates: StartCandidate[] = [
-      ...localStarted.map((item) =>
-        replaceableLocalIds.has(item.id) ? { ...item, archived: true } : item,
-      ),
-      ...(this.deps.dispatcher?.remoteStartedCandidates(ownerId) ?? []),
-    ]
-    const limit = startLimit(ownerId, candidates, this.deps.limits())
-    if (limit) {
-      if (limit.kind === 'unarchived') {
-        throw await this.unarchivedLimitError(localStarted, limit)
-      }
-      throw limitError(limit)
-    }
+    const startSlot = await this.reserveStartSlot(ownerId, replaceableLocalIds)
 
     if (remoteHost && remoteHost.hostId) {
-      return this.startRemote(caller, callerInfo, remoteHost, {
-        projectParam,
-        prompt,
-        title: value,
-        askedAgent: asked,
-        pick,
-        rawWantedMode,
-        roleRef: named,
-        worktree: effectiveWorktree,
-        ...(repositories ? { repositories } : {}),
-        ...(replaces ? { replaces } : {}),
-        report: reported,
-      })
-    }
-
-    // Local start, in this project or another local one.
-    let targetProjectPath: string | null | undefined = undefined
-    if (projectParam !== undefined) {
-      if (projectParam === null) {
-        targetProjectPath = null
-      } else if (this.deps.dispatcher) {
-        try {
-          const targets = await this.deps.dispatcher.listTargets()
-          const local = targets[0]!
-          const resolved = this.deps.dispatcher.resolveProject(local, projectParam, caller.project)
-          targetProjectPath = resolved.path
-        } catch (error) {
-          mapHostError(error)
-        }
-      } else {
-        targetProjectPath = projectParam
-      }
-    } else if (external) {
-      if (caller.project !== '') {
-        targetProjectPath = caller.project
-      } else {
-        throw invalid(
-          'project is required when calling start_session from external MCP without a project ' +
-            'directory. Pass a registered project path or name from list_targets, or null for a ' +
-            'no-project scratch session.',
-        )
-      }
-    }
-
-    const role = named === undefined ? null : await this.deps.role(named)
-    if (named !== undefined && !role) {
-      throw new SessionToolError(
-        'not_found',
-        `No role ${named}. list_agents lists the roles you can name.`,
-      )
-    }
-    // What the role suggests applies where the caller named nothing, and only when it can be used.
-    const set: string[] = []
-    const left: string[] = []
-    let agentId = asked
-    const wantedAgent = role?.suggests.agent
-    const suggested = wantedAgent === undefined ? null : this.startableAgent(wantedAgent)
-    if (asked === undefined && wantedAgent !== undefined) {
-      if (suggested) {
-        agentId = suggested.id
-        if (suggested.id !== callerInfo?.agentId) set.push(`the agent ${suggested.name}`)
-      } else {
-        left.push(`the agent ${wantedAgent}`)
-      }
-    }
-    if (agentId !== undefined && agentId !== callerInfo?.agentId) this.checkAgent(agentId)
-    let target = agentId ?? callerInfo?.agentId
-    if (!target) {
-      const configuredDefault = this.deps.defaultAgent?.()
-      const defaultUsable = configuredDefault ? this.startableAgent(configuredDefault) : null
-      const fallback =
-        defaultUsable ??
-        this.deps.agents().find((status) => toolAgentStatus(status) === 'ready') ??
-        this.deps.agents().find((status) => {
-          const state = toolAgentStatus(status)
-          return state !== null && state !== 'not_installed'
-        })
-      if (!fallback) {
-        throw new SessionToolError(
-          'not_allowed',
-          'No installed agent is available on this computer. Call list_agents to inspect agents.',
-        )
-      }
-      target = fallback.id
-      agentId = target
-    }
-    const resolvedWanted =
-      rawWantedMode === undefined ? undefined : await this.resolveWantedMode(target, rawWantedMode)
-    const wanted = resolvedWanted?.kind === 'ranked' ? resolvedWanted.mode : undefined
-    const carried = external ? {} : this.deps.carried(caller.sessionId, target)
-    const fits = role !== null && (wantedAgent === undefined || suggested?.id === target)
-    const wished = fits ? await this.wishedPick(target, role.suggests, pick) : null
-    let options: Record<string, string | boolean>
-    if (wished && (wished.pick.model !== pick.model || wished.pick.effort !== pick.effort)) {
       try {
-        options = await this.picked(target, carried, wished.pick)
-        set.push(...wished.set)
-      } catch (error) {
-        if (!(error instanceof SessionToolError)) throw error
-        left.push(...wished.set)
-        options = await this.pickedOrCarried(target, carried, pick)
+        return await this.startRemote(caller, callerInfo, remoteHost, {
+          projectParam,
+          prompt,
+          title: value,
+          askedAgent: asked,
+          pick,
+          rawWantedMode,
+          roleRef: named,
+          worktree: effectiveWorktree,
+          ...(repositories ? { repositories } : {}),
+          ...(replaces ? { replaces } : {}),
+          report: reported,
+          onStarted: () => this.releaseChildSlot(startSlot),
+        })
+      } finally {
+        this.releaseChildSlot(startSlot)
       }
-    } else {
-      options = await this.pickedOrCarried(target, carried, pick)
     }
-    if (resolvedWanted?.kind === 'unranked') {
-      options = { ...options, [resolvedWanted.optionId]: resolvedWanted.value }
-    }
-    left.push(...(wished?.left ?? []))
 
+    let role: KettuRole | null
+    let set: string[]
+    let left: string[]
+    let target: AgentId
+    let wanted: string | undefined
     let started: string
     try {
-      started = await this.deps.start(ownerId, {
-        prompt,
-        ...(value === undefined ? {} : { title: value }),
-        ...(agentId === undefined ? {} : { agentId }),
-        ...(wanted === undefined ? {} : { mode: wanted }),
-        ...(role ? { role: role.ref } : {}),
-        ...(targetProjectPath === undefined ? {} : { projectPath: targetProjectPath }),
-        ...(effectiveWorktree ? { worktree: true } : {}),
-        ...(repositories ? { repositories } : {}),
-        ...(caller.external ? { externalTitle: caller.external.label } : {}),
-        options,
-        report: reported,
-      })
-    } catch (error) {
-      if (error instanceof HostError && error.code === 'invalid_params') {
-        throw new SessionToolError('invalid', error.message)
+      // Local start, in this project or another local one.
+      let targetProjectPath: string | null | undefined = undefined
+      if (projectParam !== undefined) {
+        if (projectParam === null) {
+          targetProjectPath = null
+        } else if (this.deps.dispatcher) {
+          try {
+            const targets = await this.deps.dispatcher.listTargets()
+            const local = targets[0]!
+            const resolved = this.deps.dispatcher.resolveProject(
+              local,
+              projectParam,
+              caller.project,
+            )
+            targetProjectPath = resolved.path
+          } catch (error) {
+            mapHostError(error)
+          }
+        } else {
+          targetProjectPath = projectParam
+        }
+      } else if (external) {
+        if (caller.project !== '') {
+          targetProjectPath = caller.project
+        } else {
+          throw invalid(
+            'project is required when calling start_session from external MCP without a project ' +
+              'directory. Pass a registered project path or name from list_targets, or null for a ' +
+              'no-project scratch session.',
+          )
+        }
       }
-      throw error
+
+      role = named === undefined ? null : await this.deps.role(named)
+      if (named !== undefined && !role) {
+        throw new SessionToolError(
+          'not_found',
+          `No role ${named}. list_agents lists the roles you can name.`,
+        )
+      }
+
+      set = []
+      left = []
+      let agentId = asked
+      const wantedAgent = role?.suggests.agent
+      const suggested = wantedAgent === undefined ? null : this.startableAgent(wantedAgent)
+      if (asked === undefined && wantedAgent !== undefined) {
+        if (suggested) {
+          agentId = suggested.id
+          if (suggested.id !== callerInfo?.agentId) set.push(`the agent ${suggested.name}`)
+        } else {
+          left.push(`the agent ${wantedAgent}`)
+        }
+      }
+      if (agentId !== undefined && agentId !== callerInfo?.agentId) this.checkAgent(agentId)
+      const resolvedTarget = agentId ?? callerInfo?.agentId
+      if (!resolvedTarget) {
+        const configuredDefault = this.deps.defaultAgent?.()
+        const defaultUsable = configuredDefault ? this.startableAgent(configuredDefault) : null
+        const fallback =
+          defaultUsable ??
+          this.deps.agents().find((status) => toolAgentStatus(status) === 'ready') ??
+          this.deps.agents().find((status) => {
+            const state = toolAgentStatus(status)
+            return state !== null && state !== 'not_installed'
+          })
+        if (!fallback) {
+          throw new SessionToolError(
+            'not_allowed',
+            'No installed agent is available on this computer. Call list_agents to inspect agents.',
+          )
+        }
+        target = fallback.id
+        agentId = target
+      } else {
+        target = resolvedTarget
+      }
+      const resolvedWanted =
+        rawWantedMode === undefined
+          ? undefined
+          : await this.resolveWantedMode(target, rawWantedMode)
+      wanted = resolvedWanted?.kind === 'ranked' ? resolvedWanted.mode : undefined
+      const carried = external ? {} : this.deps.carried(caller.sessionId, target)
+      const wished =
+        role !== null && (wantedAgent === undefined || suggested?.id === target)
+          ? await this.wishedPick(target, role.suggests, pick)
+          : null
+      let options: Record<string, string | boolean>
+      if (wished && (wished.pick.model !== pick.model || wished.pick.effort !== pick.effort)) {
+        try {
+          options = await this.picked(target, carried, wished.pick)
+          set.push(...wished.set)
+        } catch (error) {
+          if (!(error instanceof SessionToolError)) throw error
+          left.push(...wished.set)
+          options = await this.pickedOrCarried(target, carried, pick)
+        }
+      } else {
+        options = await this.pickedOrCarried(target, carried, pick)
+      }
+      if (resolvedWanted?.kind === 'unranked') {
+        options = { ...options, [resolvedWanted.optionId]: resolvedWanted.value }
+      }
+      left.push(...(wished?.left ?? []))
+
+      try {
+        started = await this.deps.start(ownerId, {
+          prompt,
+          ...(value === undefined ? {} : { title: value }),
+          ...(agentId === undefined ? {} : { agentId }),
+          ...(wanted === undefined ? {} : { mode: wanted }),
+          ...(role ? { role: role.ref } : {}),
+          ...(targetProjectPath === undefined ? {} : { projectPath: targetProjectPath }),
+          ...(effectiveWorktree ? { worktree: true } : {}),
+          ...(repositories ? { repositories } : {}),
+          ...(caller.external ? { externalTitle: caller.external.label } : {}),
+          options,
+          report: reported,
+        })
+      } catch (error) {
+        if (
+          error instanceof HostError &&
+          (error.code === 'invalid_params' || error.code === 'git_error')
+        ) {
+          throw new SessionToolError('invalid', error.message)
+        }
+        throw error
+      }
+    } finally {
+      this.releaseChildSlot(startSlot)
     }
     const session = this.deps.info(started)
     if (!session) throw notFound(started)
@@ -4449,11 +4615,12 @@ export class SessionTools {
     const choices = await this.deps.choices(started)
     const scope = this.scopeOf(caller, { projectPath: session.projectPath })
     const lowered = wanted !== undefined && current !== null && current.id !== wanted
-    const loweredNote = lowered ? await this.loweredText(caller, target, wanted, scope) : ''
+    const loweredNote =
+      lowered && wanted !== undefined ? await this.loweredText(caller, target, wanted, scope) : ''
     const held = this.deps.held(started)
     const replaced = await this.archiveReplacedSubsessions(caller, ownerId, replaces, started, null)
     return result(
-      `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId})${modeText(current)}${choicesText(choices)}.` +
+      `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId})${modeText(current)}${choicesText(choices)}${worktreeText(session)}.` +
         (role && set.length > 0 ? ` The role ${role.title} set ${listed(set)}.` : '') +
         (role && left.length > 0
           ? ` The role ${role.title} suggested ${listed(left)}, which is not available here, ` +
@@ -4552,6 +4719,7 @@ export class SessionTools {
       effort: string | null
       mode?: string
       serviceTier?: string
+      roleRef?: string
       worktree: boolean
       explicitWorktreeFalse: boolean
       repositories?: string[]
@@ -4640,6 +4808,123 @@ export class SessionTools {
     } else {
       projectPath = cleanParam
     }
+    let resolvedAgentId = params.agentId
+    let resolvedModel = params.model
+    let resolvedEffort = params.effort
+    let resolvedRoleRef: string | undefined
+    let resolvedRoleTitle: string | undefined
+    const roleSet: string[] = []
+    const roleLeft: string[] = []
+    if (params.roleRef !== undefined) {
+      if (targetHost.hostId === null) {
+        const role = await this.deps.role(params.roleRef)
+        if (!role) {
+          throw new SessionToolError(
+            'not_found',
+            `No role ${params.roleRef}. list_agents lists the roles you can name.`,
+          )
+        }
+        resolvedRoleRef = role.ref
+        resolvedRoleTitle = role.title
+        const wantedAgent = role.suggests.agent
+        const suggested =
+          wantedAgent === undefined || typeof this.deps.agents !== 'function'
+            ? null
+            : this.startableAgent(wantedAgent)
+        if (resolvedAgentId === undefined && wantedAgent !== undefined) {
+          if (suggested) {
+            resolvedAgentId = suggested.id
+            roleSet.push(`the agent ${suggested.name}`)
+          } else {
+            roleLeft.push(`the agent ${wantedAgent}`)
+          }
+        }
+        const effectiveTarget = resolvedAgentId ?? this.deps.info(caller.sessionId)?.agentId
+        const fits = wantedAgent === undefined || suggested?.id === effectiveTarget
+        if (fits && effectiveTarget && typeof this.deps.agentOptions === 'function') {
+          const wished = await this.wishedPick(effectiveTarget, role.suggests, {
+            model: resolvedModel ?? undefined,
+            effort: resolvedEffort ?? undefined,
+          })
+          resolvedModel = wished.pick.model ?? null
+          resolvedEffort = wished.pick.effort ?? null
+          roleSet.push(...wished.set)
+          roleLeft.push(...wished.left)
+        }
+      } else if (
+        targetHost.online &&
+        this.deps.dispatcher &&
+        typeof this.deps.dispatcher.listRemoteAgents === 'function'
+      ) {
+        let catalog: Awaited<ReturnType<SessionDispatcher['listRemoteAgents']>>
+        try {
+          catalog = await this.deps.dispatcher.listRemoteAgents(targetHost.hostId, resolvedAgentId)
+        } catch (error) {
+          mapHostError(error)
+        }
+        const remoteRole = catalog.roles?.find((entry) => entry.id === params.roleRef)
+        if (!remoteRole) {
+          throw new SessionToolError(
+            'not_found',
+            `No role ${params.roleRef} on "${targetHost.name}". list_agents(host: "${targetHost.hostId}") lists the roles you can name.`,
+          )
+        }
+        resolvedRoleRef = remoteRole.id
+        resolvedRoleTitle = remoteRole.name
+        const usable = catalog.agents.filter((entry) => entry.status !== 'not_installed')
+        const suggested =
+          remoteRole.agent === undefined
+            ? null
+            : (usable.find((entry) => entry.id === remoteRole.agent) ??
+              usable.find((entry) => harnessOf(entry.id) === remoteRole.agent) ??
+              null)
+        if (resolvedAgentId === undefined && remoteRole.agent !== undefined) {
+          if (suggested) {
+            resolvedAgentId = suggested.id
+            roleSet.push(`the agent ${suggested.name}`)
+          } else {
+            roleLeft.push(`the agent ${remoteRole.agent}`)
+          }
+        }
+        const targetEntry = resolvedAgentId
+          ? usable.find((entry) => entry.id === resolvedAgentId)
+          : undefined
+        const fits = remoteRole.agent === undefined || suggested?.id === targetEntry?.id
+        if (fits) {
+          let chosenModel: { id: string; name: string; efforts: string[] | null } | undefined
+          if (resolvedModel === null && remoteRole.model !== undefined) {
+            const wantedModel = remoteRole.model.toLowerCase()
+            chosenModel = targetEntry?.models?.find(
+              (m) =>
+                m.id === remoteRole.model ||
+                [m.id, m.name].some((v) => v.toLowerCase() === wantedModel),
+            )
+            if (chosenModel) {
+              resolvedModel = chosenModel.id
+              roleSet.push(`the model ${chosenModel.name}`)
+            } else if (!targetEntry?.models) {
+              resolvedModel = remoteRole.model
+              roleSet.push(`the model ${remoteRole.model}`)
+            } else {
+              roleLeft.push(`the model ${remoteRole.model}`)
+            }
+          }
+          if (resolvedEffort === null && remoteRole.effort !== undefined) {
+            const knownEfforts = chosenModel?.efforts ?? targetEntry?.efforts ?? null
+            const wantedEffort = remoteRole.effort.toLowerCase()
+            const matchedEffort = knownEfforts?.find((e) => e.toLowerCase() === wantedEffort)
+            if (knownEfforts && !matchedEffort) {
+              roleLeft.push(`the effort ${remoteRole.effort}`)
+            } else {
+              resolvedEffort = matchedEffort ?? remoteRole.effort
+              roleSet.push(`the effort ${resolvedEffort}`)
+            }
+          }
+        }
+      } else {
+        resolvedRoleRef = params.roleRef
+      }
+    }
     const dispatchTitle = params.title ?? params.prompt.replace(/\s+/g, ' ').trim().slice(0, 80)
     const outcome = await this.deps.botDispatch!({
       botId,
@@ -4648,11 +4933,12 @@ export class SessionTools {
       ...(dispatchWorkspace ? { workspace: true } : {}),
       title: dispatchTitle,
       prompt: params.prompt,
-      ...(params.agentId ? { agentId: params.agentId } : {}),
-      ...(params.model ? { model: params.model } : {}),
-      ...(params.effort ? { effort: params.effort } : {}),
+      ...(resolvedAgentId ? { agentId: resolvedAgentId } : {}),
+      ...(resolvedModel ? { model: resolvedModel } : {}),
+      ...(resolvedEffort ? { effort: resolvedEffort } : {}),
       ...(params.mode ? { mode: params.mode } : {}),
       ...(params.serviceTier ? { serviceTier: params.serviceTier } : {}),
+      ...(resolvedRoleRef ? { role: resolvedRoleRef } : {}),
       worktree: dispatchWorkspace ? false : params.worktree,
       ...(params.repositories ? { repositories: params.repositories } : {}),
       ...(params.visibility ? { visibility: params.visibility } : {}),
@@ -4695,11 +4981,19 @@ export class SessionTools {
       outcome.sessionId,
       params.remoteHost,
     )
-    return result(`${baseMessage}${worktreeNote}${replaced.textNote}`, {
+    const roleNote =
+      (resolvedRoleTitle && roleSet.length > 0
+        ? ` The role ${resolvedRoleTitle} set ${listed(roleSet)}.`
+        : '') +
+      (resolvedRoleTitle && roleLeft.length > 0
+        ? ` The role ${resolvedRoleTitle} suggested ${listed(roleLeft)}, which is not available here, ` +
+          'so the usual values apply.'
+        : '')
+    return result(`${baseMessage}${roleNote}${worktreeNote}${replaced.textNote}`, {
       id: sessionId,
       request_id: outcome.requestId,
       title: dispatchTitle,
-      agent: params.agentId ?? 'auto',
+      agent: resolvedAgentId ?? 'auto',
       status: isPending ? 'starting' : 'running',
       updated_at: nowIso,
       parent_id: null,
@@ -4709,6 +5003,7 @@ export class SessionTools {
       host_id: targetHost.hostId,
       host_name: outcome.targetHostName,
       project: outcome.projectPath ?? projectPath,
+      ...(resolvedRoleTitle ? { role: resolvedRoleTitle } : {}),
       ...(worktreeForced ? { worktree_forced: true } : {}),
       ...(replaced.archived.length > 0 ? { archived_replaced: replaced.archived } : {}),
       ...(replaced.skipped.length > 0 ? { skipped_replaced: replaced.skipped } : {}),
@@ -4732,6 +5027,7 @@ export class SessionTools {
       repositories?: string[]
       replaces?: string[]
       report: boolean
+      onStarted?: () => void
     },
   ): Promise<CallToolResult> {
     const ownerId = this.ownerId(caller)
@@ -4888,6 +5184,7 @@ export class SessionTools {
         report: params.report,
       })
       created = started.summary
+      params.onStarted?.()
     } catch (error) {
       mapHostError(error)
     }
@@ -4912,7 +5209,7 @@ export class SessionTools {
     )
     const text =
       `Started "${titleOf(session)}" (id: ${session.id}, agent: ${session.agentId}) ` +
-      `on "${remoteHost.name}"${whereProject}${modeText(resolvedMode)}. ` +
+      `on "${remoteHost.name}"${whereProject}${modeText(resolvedMode)}${worktreeText(session)}. ` +
       (external
         ? 'Use get_session or read_session_history to check progress and read the reply.'
         : 'Kettu will report back when its turn ends; do not poll in a loop.') +
@@ -5305,18 +5602,31 @@ export class SessionTools {
       throw notAllowed('Use handoff_to_bot instead of sending directly to a Bot main conversation.')
     }
     if (session.origin === 'bot_work' && this.deps.handoffFollowUp) {
-      let followed: true | null
+      let delivery: ToolDelivery | null
       try {
-        followed = await this.deps.handoffFollowUp(caller.sessionId, session.id, value)
+        delivery = await this.deps.handoffFollowUp(caller.sessionId, session.id, value, urgent)
       } catch (error) {
         mapHostError(error)
       }
-      if (followed) {
-        return result(
-          `Passed on to "${titleOf(session)}" (id: ${session.id}) as a follow-up for the job you ` +
-            'handed over; its answer still comes back here as one report.',
-          { id: session.id },
-        )
+      if (delivery) {
+        const label = `"${titleOf(session)}" (id: ${session.id})`
+        const suffix =
+          'as a follow-up for the job you handed over; its answer still comes back here as one report.'
+        const message =
+          delivery.delivered === 'sent'
+            ? `Sent to ${label} ${suffix}`
+            : delivery.delivered === 'steered'
+              ? `Sent into the running turn of ${label} ${suffix}`
+              : delivery.delivered === 'interrupted'
+                ? `Stopped the running turn of ${label}; your message goes first in its next one ${suffix}`
+                : delivery.reason
+                  ? `Could not send it now (${delivery.reason}); queued for ${label} ${suffix}`
+                  : `Queued for ${label}; it goes when its turn ends, ${suffix}`
+        return result(message, {
+          id: session.id,
+          delivered: delivery.delivered,
+          ...(delivery.reason ? { reason: delivery.reason } : {}),
+        })
       }
     }
     if (botId) {
@@ -5511,7 +5821,9 @@ export class SessionTools {
         : delivery.delivered === 'interrupted'
           ? `Stopped the running turn of ${label}; the Bot's message goes first in its next turn, ${at}.`
           : delivery.delivered === 'queued'
-            ? `Queued for the user's session ${label}; it starts a turn of its own once the session is idle, ${at}.`
+            ? reason
+              ? `Could not send it now (${reason}); queued for the user's session ${label}; it starts a turn of its own once the session is idle, ${at}.`
+              : `Queued for the user's session ${label}; it starts a turn of its own once the session is idle, ${at}.`
             : `Sent to the user's session ${label}; its turn runs ${at}.`
     return result(message, {
       id: targetId,

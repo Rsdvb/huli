@@ -397,7 +397,11 @@ function DropStashDialog({
             onClick={() => {
               if (!entry) return
               onClose()
-              void runStep(status.projectPath, { kind: 'stashDrop', ref: entry.ref })
+              void runStep(status.projectPath, {
+                kind: 'stashDrop',
+                ref: entry.ref,
+                oid: entry.oid,
+              })
             }}
           >
             {t('dialog.dropStash.action')}

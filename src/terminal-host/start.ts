@@ -6,7 +6,6 @@ import type { MainToTerminalHost, TerminalHostToMain } from '@shared/host-contro
 import { setLocale, t } from '@shared/hosts-text'
 import { isLocale } from '@shared/locale'
 import { writeLog } from '@shared/log/process-log'
-import type { Platform } from '@shared/platform'
 import type { ControlChannel, PortChannel } from '@shared/port-channel'
 import type { FromPort } from '@shared/port-rpc'
 import type { PortDevice } from '@shared/remote/device'
@@ -17,9 +16,10 @@ import { readCommandLine } from './command-title'
 import { readTtyModes } from './password'
 import { listProcesses } from './processes'
 import { ProjectRegistry } from './projects'
+import { loadNodePty } from './pty-loader'
 import { PortServer } from './server'
 import { type PtySpawn, TerminalManager } from './terminals'
-import { disableWindowsConsoleListKill, killWindowsProcessTree } from './windows-kill'
+import { killWindowsProcessTree } from './windows-kill'
 
 export interface StartedTerminalHost {
   /**
@@ -44,14 +44,6 @@ function warn(message: string): void {
 
 function logShell(level: 'info' | 'warn', message: string, data?: Record<string, unknown>): void {
   writeLog(level, 'shell', message, data)
-}
-
-async function loadPty(platform: Platform): Promise<PtySpawn> {
-  const pty = await import('node-pty')
-  return (file, args, options) => {
-    const spawned = pty.spawn(file, args, options)
-    return platform === 'win32' ? disableWindowsConsoleListKill(spawned) : spawned
-  }
 }
 
 // A CIM query took 22 to 34 s on a loaded Windows runner; a check for idle terminals waits it out.
@@ -81,7 +73,7 @@ export function startTerminalHost(
       appVersion: message.appVersion,
       env: process.env,
       projects,
-      loadPty: options.loadPty ?? (() => loadPty(message.platform)),
+      loadPty: options.loadPty ?? (() => loadNodePty(message.platform)),
       listProcesses: () => listProcesses(message.platform, LIST_PROCESSES_MS),
       idleClosed: (sessionId, terminals) =>
         send({ type: 'terminal-host:idle-closed', sessionId, terminals }),
@@ -92,6 +84,7 @@ export function startTerminalHost(
       warn,
       log: logShell,
       isDevicePort: (port) => server?.isDevice(port) ?? false,
+      isPortOpen: (port) => server?.isOpen(port) ?? false,
       handedBack: (sessionId, durationMs) =>
         send({ type: 'terminal-host:handed-back', sessionId, durationMs: Math.round(durationMs) }),
       commandLine: (pty) => readCommandLine(message.platform, pty.pid, pty.ptsName),
