@@ -3526,7 +3526,7 @@ conflict, someone on a branch:
   `harnesses`.
 - `git grep` for Kettu's domain (`kettu` dot `sh`) must find no more lines than
   before: 185 after the 2026-11-23 merge and again after the 2026-11-24 and 2026-11-25 ones, 184
-  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones, 181 while Kettu's public Marketplace was read (`KETTU_MARKET_URL`), 179 after the 2026-12-10 one (190 when the pattern leaves its dot unescaped, which also matches `window.kettu.shell` and `.sharing`), 170 after the 2026-12-12 one (182 unescaped), and 221 after the 2026-12-15 one (236 unescaped, 112 outside tests; only the latter must not grow since, see that merge's notes), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
+  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones, 181 while Kettu's public Marketplace was read (`KETTU_MARKET_URL`), 179 after the 2026-12-10 one (190 when the pattern leaves its dot unescaped, which also matches `window.kettu.shell` and `.sharing`), 170 after the 2026-12-12 one (182 unescaped), 221 after the 2026-12-15 one (236 unescaped, 112 outside tests; only the latter must not grow since, see that merge's notes) and 245 after the 2026-12-16 one (265 unescaped, 113 outside tests, the new one a `window.kettu.shell` call), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
   Kettu's services points at Kite Cloud or stays off, except what the owner opened on 2026-12-15
   (the provider presets, the partner links) and the public Marketplace reads below; a test that spells out its download service
   as a place of its own takes one of its own (`downloads.example`); Kettu's own Android download
@@ -4197,6 +4197,51 @@ which merged cleanly) settled it:
 - The phone shows Kettu's `extension_change` entry as computer-only (安装或切换扩展).
 - Thread database 18, usage database 8 (no migrations). New dependencies, Kettu's:
   `node-datachannel` and `css-tree`.
+
+And as the 2026-12-16 merge (Kettu v0.1.75 to v0.1.77, `e403713c7`) settled it, under the same rule
+("以官方的为主"):
+
+- Nothing new of Kettu's services is on. Off: the beta channel with its votes and points
+  (`BETA_CHANNEL` false in `shared/updates.ts`: a stored `beta` reads as stable, `kettu update`
+  refuses it, `BetaVerificationService` is never started and `BetaVerifyCard` has no place). The new
+  low-risk extension updates (`autoUpdateSafeExtensions`) reach only plugins from GitHub and the
+  like, since the community Marketplace's reads stay off. Kettu's Docker job runs only
+  in its own repository, and its release workflow only when started by hand. Outside tests the `kettu.sh` count grew by one line,
+  `window.kettu.shell.showItem` in `agent-model-picker.tsx`.
+- Two six-hourly checks upstream added are dropped, since nothing new runs while the app is idle:
+  native plugin updates (`app.ts`, once 30 s after launch) and the Marketplace's warm-up
+  (`bootstrap.ts`, once 4 s after launch).
+- Left out: Kettu's Live Activity host code (Kite's own island takes `host:progress`), and the macOS
+  Dock tile plug-in: `tools/build`'s script came in, but neither `pnpm package` nor the device
+  install builds it and `electron-builder.yml` does not pack it. `build-pty-linux.mjs` (a node-pty
+  for glibc 2.28) is not part of Kite's build either.
+- New host methods and guests: `workflows.plan`, `roles.listEditable`, `roles.save` and
+  `roles.delete` are refused to guests; `roles.list` and `git.stashApply` stay allowed. The rest
+  fall in groups already refused (`tasks.`, `memory.`, `agentInbox.`). The admin calls
+  `sync.setBotPersonasBackupOnly` and `sync.takeoverBot` are not on the guests' or demo's list.
+- Kettu's memory drivers (plugin memory providers) hold Kite's recycle bin in the built-in driver
+  alone (`removeWithRaw`); a plugin's backend deletes at once, so `memory.remove` then gives nothing
+  to restore. Kite's import of Codex's memories stays.
+- Sessions: `promptDispatched` replaces Kite's `prompted`. Kettu's new check that a connection
+  belongs to the session's runtime skips container sessions (`contained(live)`), whose connection is
+  their own. Deleting a session still goes to the bin, so Codex's refusal to delete a thread
+  (#6240) is logged at the purge and keeps nothing; archiving and unarchiving do reach Codex.
+- Routines keep Kite's GitHub and webhook triggers around Kettu's `assertValidSchedule`
+  (`assertValidTrigger`); workflow tasks keep the bin around #6015's delete (`store.put` with
+  `deletedAt`, then `purge`).
+- Kettu's prompt stash tray (Alt+Shift+S) replaces the stash drawer, its Overview and workflow
+  editor (the AI planner, step titles) their older forms.
+- The hosted client's cold-start regions come from the signed list through `isOfficialUrl`:
+  `trustedRelay` with two arguments vouches for Kite's main relay alone, so a new call of Kettu's
+  with a region's address needs the list.
+- Codex: `buildModelLevels` and `modelLevels` are kept. A model named in `config.toml` that Codex's
+  catalog no longer lists still has no effort option until another model is picked
+  (`resolvedModelEfforts` gives null for it); Kettu's changes do not touch that.
+- Tests: Kite's own settings-file cases are in `settings-file-read.test.ts`, the other file being
+  Kettu's. Kettu's beta, rollout and two-source update cases are skipped where Kite has one channel.
+  A new SessionManager test needs `presentFolders`, `sandbox` and `autoApprove` in its `projects`.
+- Thread database 18, usage database 8 (no migrations). New patch: `react-resizable-panels@4.14.7`.
+  Run `pnpm install` after this merge.
 
 ### Kettu's public Marketplace (社区市场)
 
