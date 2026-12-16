@@ -753,6 +753,8 @@ describe('HostClient multi-relay priority routing, anti-flap failback, discovery
       networkCheckMs: null,
       autoHealMs: null,
       relay: {
+        // Huli: Kettu's relay groups, which Kite leaves off (`kettuGroups`).
+        kettuGroups: true,
         main: MAIN,
         token: () => KETTU_TOKEN,
         openSocket: relays.openSocket,

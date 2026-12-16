@@ -1779,7 +1779,8 @@ describe('killPosixTree', () => {
   })
 })
 
-describe('sh.kettu/reuse-child guest sessions', () => {
+// Huli: a folder per session runs a `#!/bin/sh` program, which Windows cannot start.
+describe.skipIf(process.platform === 'win32')('sh.kettu/reuse-child guest sessions', () => {
   it('reuses an active session child without spawning a new process and closes cleanly', async () => {
     const { dir, request } = await startRouter({ folderPerSession: true })
     await request('initialize', { protocolVersion: 1 })

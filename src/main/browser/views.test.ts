@@ -59,6 +59,11 @@ class FakeWebContents extends EventEmitter {
     this.url = url
   }
 
+  // Huli: the page's user agent, which a phone or tablet size rewrites.
+  readonly session = {
+    getUserAgent: () => 'Mozilla/5.0 Electron/44.0.0 Chrome/144.0.0.0',
+  }
+
   async loadFile(path: string): Promise<void> {
     this.loadedUrls.push(path)
   }

@@ -413,12 +413,11 @@ describe('AgySuggestionStripper', () => {
       status: 'hit',
     })
 
-    // Unclosed fence protects comments until EOF.
-    const unclosed = '```html\n<!--kettu-next: Unclosed fence-->'
-    expect(runStreaming(unclosed, 1)).toEqual({
-      text: unclosed,
-      suggestion: null,
-      status: 'miss',
+    // A fence left open still gives up a complete trailing marker.
+    expect(runStreaming('```html\n<!--kettu-next: Unclosed fence-->', 1)).toEqual({
+      text: '```html',
+      suggestion: 'Unclosed fence',
+      status: 'hit',
     })
   })
 

@@ -1362,22 +1362,15 @@ async function start(): Promise<void> {
   const nativePluginsReady = nativePlugins.init().catch((error: unknown) => {
     nativePluginsLog.error('初始化客户端原生插件宿主失败', error)
   })
-  // 启动后延迟静默检查独立频道原生插件更新，之后每 6 小时周期复查，避免拖慢冷启动。
-  const NATIVE_PLUGINS_UPDATE_INTERVAL_MS = 6 * 60 * 60_000
-  const checkNativePluginUpdates = (): void => {
+  // 启动后延迟静默检查独立频道原生插件更新，避免拖慢冷启动。
+  // Huli: once, not every six hours too: Kite's native plugins change only with the app.
+  const nativePluginsUpdateTimer = setTimeout(() => {
     void nativePluginsReady.then(() => nativePlugins.checkForUpdates().catch(() => undefined))
-  }
-  const nativePluginsUpdateTimer = setTimeout(checkNativePluginUpdates, 30_000)
+  }, 30_000)
   nativePluginsUpdateTimer.unref?.()
-  const nativePluginsUpdateInterval = setInterval(
-    checkNativePluginUpdates,
-    NATIVE_PLUGINS_UPDATE_INTERVAL_MS,
-  )
-  nativePluginsUpdateInterval.unref?.()
   nativeTheme.on('updated', () => island.appearanceChanged())
   app.on('will-quit', () => {
     clearTimeout(nativePluginsUpdateTimer)
-    clearInterval(nativePluginsUpdateInterval)
     island.quit()
     void nativePlugins.dispose()
     screenCapture.stop()

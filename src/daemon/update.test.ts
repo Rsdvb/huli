@@ -2,7 +2,7 @@ import { existsSync, mkdtempSync, writeFileSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { describe, expect, it } from 'vitest'
-import { GITHUB_RELEASES_LIST_API_URL } from '@shared/updates'
+import { BETA_CHANNEL, GITHUB_RELEASES_LIST_API_URL } from '@shared/updates'
 import { parseCommand } from './args'
 import {
   checksumForFile,
@@ -264,101 +264,105 @@ describe('kettu update', () => {
     expect(t.requests.some((url) => url.startsWith(RELEASES))).toBe(false)
   })
 
-  it('discovers beta prereleases via GitHub Releases API in GitHub-only mode with ETag caching and signature verification', async () => {
-    const betaFiles = signed(release.privateKey, '0.2.2')
-    const baseFetch = releasesFetch({ [RELEASES]: { latest: '0.1.0', files: betaFiles } })
-    const apiHeaders: Array<string | null> = []
-    let apiCalls = 0
-    const customFetch = (async (input: string | URL | Request, init?: RequestInit) => {
-      const url = String(input)
-      if (url === `${GITHUB_RELEASES_LIST_API_URL}?per_page=10`) {
-        apiCalls++
-        const headers = new Headers(init?.headers)
-        apiHeaders.push(headers.get('if-none-match'))
-        if (apiCalls === 1) {
-          return new Response(
-            JSON.stringify([
-              { tag_name: 'v0.2.9', draft: true, prerelease: true },
-              { tag_name: 'v0.2.2', draft: false, prerelease: true },
-              { tag_name: 'v0.1.5', draft: false, prerelease: false },
-            ]),
-            { status: 200, headers: { etag: '"daemon-beta-1"' } },
-          )
+  // Huli: no beta channel, and none of its builds is a GitHub release.
+  it.runIf(BETA_CHANNEL)(
+    'discovers beta prereleases via GitHub Releases API in GitHub-only mode with ETag caching and signature verification',
+    async () => {
+      const betaFiles = signed(release.privateKey, '0.2.2')
+      const baseFetch = releasesFetch({ [RELEASES]: { latest: '0.1.0', files: betaFiles } })
+      const apiHeaders: Array<string | null> = []
+      let apiCalls = 0
+      const customFetch = (async (input: string | URL | Request, init?: RequestInit) => {
+        const url = String(input)
+        if (url === `${GITHUB_RELEASES_LIST_API_URL}?per_page=10`) {
+          apiCalls++
+          const headers = new Headers(init?.headers)
+          apiHeaders.push(headers.get('if-none-match'))
+          if (apiCalls === 1) {
+            return new Response(
+              JSON.stringify([
+                { tag_name: 'v0.2.9', draft: true, prerelease: true },
+                { tag_name: 'v0.2.2', draft: false, prerelease: true },
+                { tag_name: 'v0.1.5', draft: false, prerelease: false },
+              ]),
+              { status: 200, headers: { etag: '"daemon-beta-1"' } },
+            )
+          }
+          return new Response(null, { status: 304, headers: { etag: '"daemon-beta-1"' } })
         }
-        return new Response(null, { status: 304, headers: { etag: '"daemon-beta-1"' } })
-      }
-      return baseFetch.fetch(input, init)
-    }) as typeof fetch
+        return baseFetch.fetch(input, init)
+      }) as typeof fetch
 
-    const cache: GitHubBetaCache = { etag: null, version: null }
-    const installs: Array<{ args: string[]; env: Record<string, string> }> = []
-    const code1 = await update({
-      version: '0.1.0',
-      bundleDir: '/home/me/.local/share/kettu/versions/0.1.0/daemon',
-      releases: [RELEASES],
-      channel: 'beta',
-      githubBetaCache: cache,
-      userAgent: 'test',
-      fetch: customFetch,
-      keys: [release.raw],
-      service: true,
-      foreground: false,
-      install: (_script, args, env) => {
-        installs.push({ args, env })
-        return Promise.resolve(0)
-      },
-      write: () => {},
-    })
-    expect(code1).toBe(0)
-    expect(installs[0]).toEqual({ args: ['--version', '0.2.2'], env: { [CHECKSUMS_ENV]: SUMS } })
-    expect(apiHeaders[0]).toBeNull()
-    expect(cache).toEqual({ etag: '"daemon-beta-1"', version: '0.2.2' })
-
-    // Second check sends If-None-Match and reuses cached version on 304.
-    const code2 = await update({
-      version: '0.2.2',
-      bundleDir: '/home/me/.local/share/kettu/versions/0.2.2/daemon',
-      releases: [RELEASES],
-      channel: 'beta',
-      githubBetaCache: cache,
-      userAgent: 'test',
-      fetch: customFetch,
-      keys: [release.raw],
-      service: true,
-      foreground: false,
-      install: () => Promise.resolve(0),
-      write: () => {},
-    })
-    expect(code2).toBe(0)
-    expect(apiHeaders[1]).toBe('"daemon-beta-1"')
-
-    // Tampered install script is rejected identically in GitHub-only beta mode.
-    const tamperedFiles = signed(release.privateKey, '0.2.2')
-    tamperedFiles[`0.2.2/${INSTALL_SCRIPT}`] = '#!/bin/sh\necho tampered\n'
-    const tamperedFetch = releasesFetch({ [RELEASES]: { latest: '0.1.0', files: tamperedFiles } })
-    await expect(
-      update({
+      const cache: GitHubBetaCache = { etag: null, version: null }
+      const installs: Array<{ args: string[]; env: Record<string, string> }> = []
+      const code1 = await update({
         version: '0.1.0',
         bundleDir: '/home/me/.local/share/kettu/versions/0.1.0/daemon',
         releases: [RELEASES],
         channel: 'beta',
+        githubBetaCache: cache,
         userAgent: 'test',
-        fetch: (async (input: string | URL | Request, init?: RequestInit) => {
-          const url = String(input)
-          if (url === `${GITHUB_RELEASES_LIST_API_URL}?per_page=10`) {
-            return new Response(
-              JSON.stringify([{ tag_name: 'v0.2.2', draft: false, prerelease: true }]),
-              { status: 200 },
-            )
-          }
-          return tamperedFetch.fetch(input, init)
-        }) as typeof fetch,
+        fetch: customFetch,
+        keys: [release.raw],
+        service: true,
+        foreground: false,
+        install: (_script, args, env) => {
+          installs.push({ args, env })
+          return Promise.resolve(0)
+        },
+        write: () => {},
+      })
+      expect(code1).toBe(0)
+      expect(installs[0]).toEqual({ args: ['--version', '0.2.2'], env: { [CHECKSUMS_ENV]: SUMS } })
+      expect(apiHeaders[0]).toBeNull()
+      expect(cache).toEqual({ etag: '"daemon-beta-1"', version: '0.2.2' })
+
+      // Second check sends If-None-Match and reuses cached version on 304.
+      const code2 = await update({
+        version: '0.2.2',
+        bundleDir: '/home/me/.local/share/kettu/versions/0.2.2/daemon',
+        releases: [RELEASES],
+        channel: 'beta',
+        githubBetaCache: cache,
+        userAgent: 'test',
+        fetch: customFetch,
         keys: [release.raw],
         service: true,
         foreground: false,
         install: () => Promise.resolve(0),
         write: () => {},
-      }),
-    ).rejects.toThrow(/does not hold/)
-  })
+      })
+      expect(code2).toBe(0)
+      expect(apiHeaders[1]).toBe('"daemon-beta-1"')
+
+      // Tampered install script is rejected identically in GitHub-only beta mode.
+      const tamperedFiles = signed(release.privateKey, '0.2.2')
+      tamperedFiles[`0.2.2/${INSTALL_SCRIPT}`] = '#!/bin/sh\necho tampered\n'
+      const tamperedFetch = releasesFetch({ [RELEASES]: { latest: '0.1.0', files: tamperedFiles } })
+      await expect(
+        update({
+          version: '0.1.0',
+          bundleDir: '/home/me/.local/share/kettu/versions/0.1.0/daemon',
+          releases: [RELEASES],
+          channel: 'beta',
+          userAgent: 'test',
+          fetch: (async (input: string | URL | Request, init?: RequestInit) => {
+            const url = String(input)
+            if (url === `${GITHUB_RELEASES_LIST_API_URL}?per_page=10`) {
+              return new Response(
+                JSON.stringify([{ tag_name: 'v0.2.2', draft: false, prerelease: true }]),
+                { status: 200 },
+              )
+            }
+            return tamperedFetch.fetch(input, init)
+          }) as typeof fetch,
+          keys: [release.raw],
+          service: true,
+          foreground: false,
+          install: () => Promise.resolve(0),
+          write: () => {},
+        }),
+      ).rejects.toThrow(/does not hold/)
+    },
+  )
 })

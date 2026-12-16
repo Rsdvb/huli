@@ -7117,6 +7117,9 @@ steps:
     // Delete the completed task while background cleanLanes is still awaiting worktree removal.
     const changedCountBeforeDelete = h.events.changed.length
     await h.engine.delete(task.id)
+    // Huli: into the recycle bin, and deleted for good there.
+    expect(h.store.get(task.id)?.deletedAt).toEqual(expect.any(Number))
+    await h.engine.purge([task.id])
     expect(h.store.has(task.id)).toBe(false)
     expect(h.engine.list()).toEqual([])
 
@@ -7173,6 +7176,9 @@ steps:
     releasePut()
     await deleting
 
+    // Huli: the recycle bin's copy is written last, after the one already in flight.
+    expect(h.store.get(task.id)?.deletedAt).toEqual(expect.any(Number))
+    await h.engine.purge([task.id])
     expect(h.store.has(task.id)).toBe(false)
     expect(h.engine.list()).toEqual([])
     h.engine.close()
@@ -7300,151 +7306,160 @@ steps:
     h.engine.close()
   })
 
-  it('#6014: relocates multi-repo nested and same-basename deliverables by repo identity and checks destination', async () => {
-    const repoA = '/ws/team-a/service'
-    const repoSub = '/ws/team-a/service/sub'
-    const repoB = '/ws/team-b/service'
-    const existingFiles = new Set<string>([
-      '/wt-a/service/summary.md',
-      '/wt-a/service/sub/nested.txt',
-      '/wt-a/service/dist/ignored.bin',
-      '/wt-b/service-2/summary.md',
-      // Main worktree swaps flat folder names to verify repo-identity pairing rather than basename.
-      '/wt-main/service-2/summary.md',
-      '/wt-main/service-2/sub/nested.txt',
-      '/wt-main/service/summary.md',
-      // Deliberately omit /wt-main/service-2/dist/ignored.bin to verify destination check.
-    ])
+  // Huli: the folders are POSIX paths, which the engine resolves with a drive on Windows.
+  it.skipIf(process.platform === 'win32')(
+    '#6014: relocates multi-repo nested and same-basename deliverables by repo identity and checks destination',
+    async () => {
+      const repoA = '/ws/team-a/service'
+      const repoSub = '/ws/team-a/service/sub'
+      const repoB = '/ws/team-b/service'
+      const existingFiles = new Set<string>([
+        '/wt-a/service/summary.md',
+        '/wt-a/service/sub/nested.txt',
+        '/wt-a/service/dist/ignored.bin',
+        '/wt-b/service-2/summary.md',
+        // Main worktree swaps flat folder names to verify repo-identity pairing rather than basename.
+        '/wt-main/service-2/summary.md',
+        '/wt-main/service-2/sub/nested.txt',
+        '/wt-main/service/summary.md',
+        // Deliberately omit /wt-main/service-2/dist/ignored.bin to verify destination check.
+      ])
 
-    const h = await harness({
-      workflows: { parallel: AGENT_JOIN },
-      useRealDefault: true,
-      exists: async (file) => existingFiles.has(file),
-      createWorktree: async (_project, req) => {
-        const branch = req.branch ?? 'kettu/main'
-        if (!req.branch) {
+      const h = await harness({
+        workflows: { parallel: AGENT_JOIN },
+        useRealDefault: true,
+        exists: async (file) => existingFiles.has(file),
+        createWorktree: async (_project, req) => {
+          const branch = req.branch ?? 'kettu/main'
+          if (!req.branch) {
+            return {
+              path: '/wt-main',
+              cwd: '/wt-main/service-2',
+              branch,
+              base: req.base,
+              baseOid: 'c0ffee',
+              repositories: [
+                { repo: repoB, path: '/wt-main/service', base: req.base, baseOid: 'c0ffee' },
+                { repo: repoA, path: '/wt-main/service-2', base: req.base, baseOid: 'c0ffee' },
+                {
+                  repo: repoSub,
+                  path: '/wt-main/service-2/sub',
+                  base: req.base,
+                  baseOid: 'c0ffee',
+                },
+              ],
+            }
+          }
+          const root = branch.endsWith('-a') ? '/wt-a' : '/wt-b'
           return {
-            path: '/wt-main',
-            cwd: '/wt-main/service-2',
+            path: root,
+            cwd: `${root}/service`,
             branch,
             base: req.base,
             baseOid: 'c0ffee',
             repositories: [
-              { repo: repoB, path: '/wt-main/service', base: req.base, baseOid: 'c0ffee' },
-              { repo: repoA, path: '/wt-main/service-2', base: req.base, baseOid: 'c0ffee' },
-              { repo: repoSub, path: '/wt-main/service-2/sub', base: req.base, baseOid: 'c0ffee' },
+              { repo: repoA, path: `${root}/service`, base: req.base, baseOid: 'c0ffee' },
+              { repo: repoSub, path: `${root}/service/sub`, base: req.base, baseOid: 'c0ffee' },
+              { repo: repoB, path: `${root}/service-2`, base: req.base, baseOid: 'c0ffee' },
             ],
           }
-        }
-        const root = branch.endsWith('-a') ? '/wt-a' : '/wt-b'
-        return {
-          path: root,
-          cwd: `${root}/service`,
-          branch,
-          base: req.base,
-          baseOid: 'c0ffee',
-          repositories: [
-            { repo: repoA, path: `${root}/service`, base: req.base, baseOid: 'c0ffee' },
-            { repo: repoSub, path: `${root}/service/sub`, base: req.base, baseOid: 'c0ffee' },
-            { repo: repoB, path: `${root}/service-2`, base: req.base, baseOid: 'c0ffee' },
-          ],
-        }
-      },
-    })
+        },
+      })
 
-    const task = await h.start('parallel')
-    await waitFor(() =>
-      h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
-    )
-    await h.engine.report(h.sessionOf(task.id, 'split'), {
-      outcome: 'Done',
-      note: 'split',
-      artifactId: null,
-    })
-    await waitFor(
-      () =>
-        h.engine.get(task.id).rounds.some((r) => r.stepId === 'a' && r.state === 'working') &&
-        h.engine.get(task.id).rounds.some((r) => r.stepId === 'b' && r.state === 'working'),
-    )
+      const task = await h.start('parallel')
+      await waitFor(() =>
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'split' && r.state === 'working'),
+      )
+      await h.engine.report(h.sessionOf(task.id, 'split'), {
+        outcome: 'Done',
+        note: 'split',
+        artifactId: null,
+      })
+      await waitFor(
+        () =>
+          h.engine.get(task.id).rounds.some((r) => r.stepId === 'a' && r.state === 'working') &&
+          h.engine.get(task.id).rounds.some((r) => r.stepId === 'b' && r.state === 'working'),
+      )
 
-    await h.engine.report(h.sessionOf(task.id, 'a'), {
-      outcome: 'Done',
-      note: 'a',
-      artifactId: null,
-      deliverables: [
+      await h.engine.report(h.sessionOf(task.id, 'a'), {
+        outcome: 'Done',
+        note: 'a',
+        artifactId: null,
+        deliverables: [
+          {
+            kind: 'file',
+            title: 'Service A Summary',
+            detail: null,
+            path: '/wt-a/service/summary.md',
+          },
+          { kind: 'file', title: 'Nested Sub', detail: null, path: '/wt-a/service/sub/nested.txt' },
+          {
+            kind: 'file',
+            title: 'Ignored Build',
+            detail: null,
+            path: '/wt-a/service/dist/ignored.bin',
+          },
+        ],
+      })
+      await h.engine.report(h.sessionOf(task.id, 'b'), {
+        outcome: 'Done',
+        note: 'b',
+        artifactId: null,
+        deliverables: [
+          {
+            kind: 'file',
+            title: 'Service B Summary',
+            detail: null,
+            path: '/wt-b/service-2/summary.md',
+          },
+        ],
+      })
+      await waitFor(() =>
+        h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
+      )
+
+      await h.engine.report(h.sessionOf(task.id, 'join'), {
+        outcome: 'Done',
+        note: 'done',
+        artifactId: null,
+      })
+      await waitFor(() =>
+        h.store
+          .get(task.id)!
+          .lanes.filter((lane) => lane.id !== 'main')
+          .every((lane) => lane.state === 'removed'),
+      )
+
+      const deliverables = h.engine.get(task.id).deliverables ?? []
+      expect(deliverables).toEqual([
         {
           kind: 'file',
           title: 'Service A Summary',
           detail: null,
-          path: '/wt-a/service/summary.md',
+          path: '/wt-main/service-2/summary.md',
         },
-        { kind: 'file', title: 'Nested Sub', detail: null, path: '/wt-a/service/sub/nested.txt' },
+        {
+          kind: 'file',
+          title: 'Nested Sub',
+          detail: null,
+          path: '/wt-main/service-2/sub/nested.txt',
+        },
         {
           kind: 'file',
           title: 'Ignored Build',
           detail: null,
           path: '/wt-a/service/dist/ignored.bin',
         },
-      ],
-    })
-    await h.engine.report(h.sessionOf(task.id, 'b'), {
-      outcome: 'Done',
-      note: 'b',
-      artifactId: null,
-      deliverables: [
         {
           kind: 'file',
           title: 'Service B Summary',
           detail: null,
-          path: '/wt-b/service-2/summary.md',
+          path: '/wt-main/service/summary.md',
         },
-      ],
-    })
-    await waitFor(() =>
-      h.engine.get(task.id).rounds.some((r) => r.stepId === 'join' && r.state === 'working'),
-    )
-
-    await h.engine.report(h.sessionOf(task.id, 'join'), {
-      outcome: 'Done',
-      note: 'done',
-      artifactId: null,
-    })
-    await waitFor(() =>
-      h.store
-        .get(task.id)!
-        .lanes.filter((lane) => lane.id !== 'main')
-        .every((lane) => lane.state === 'removed'),
-    )
-
-    const deliverables = h.engine.get(task.id).deliverables ?? []
-    expect(deliverables).toEqual([
-      {
-        kind: 'file',
-        title: 'Service A Summary',
-        detail: null,
-        path: '/wt-main/service-2/summary.md',
-      },
-      {
-        kind: 'file',
-        title: 'Nested Sub',
-        detail: null,
-        path: '/wt-main/service-2/sub/nested.txt',
-      },
-      {
-        kind: 'file',
-        title: 'Ignored Build',
-        detail: null,
-        path: '/wt-a/service/dist/ignored.bin',
-      },
-      {
-        kind: 'file',
-        title: 'Service B Summary',
-        detail: null,
-        path: '/wt-main/service/summary.md',
-      },
-    ])
-    h.engine.close()
-  })
+      ])
+      h.engine.close()
+    },
+  )
 
   it('#6012: human join done merges all pending branch worktrees and relocates deliverables before cleanup', async () => {
     const gitFixture = makeGitRepoFixture('kettu-wf-human-join-')

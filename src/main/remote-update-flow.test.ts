@@ -7,7 +7,7 @@ import type { BusySession, BusyTerminal } from '@shared/host-control'
 import type { HostAdminEvent } from '@shared/remote/host-admin'
 import type { RemoteStatus } from '@shared/remote/status'
 import { DEFAULT_SETTINGS, type SettingsFile } from '@shared/settings'
-import type { UpdateStatus } from '@shared/updates'
+import { BETA_CHANNEL, type UpdateStatus } from '@shared/updates'
 import type { AppStateStore } from './app-state'
 import { readUpdateHandoff } from './update-handoff'
 import type { WindowsInstallOptions, WindowsInstallResult } from './windows-installer'
@@ -1548,42 +1548,46 @@ describe('Remote update lifecycle & authorization flow (#2786)', () => {
     }
   })
 
-  it('tracks status.channel, checks automatically on stable -> beta switch, and never downgrades on beta -> stable', async () => {
-    let currentSettings = makeSettings()
-    const updater = new Updater({
-      appState: makeAppState(),
-      settings: () => currentSettings,
-      requestRestart: () => false,
-      waitableSessions: async () => 0,
-      requestMove: () => {},
-    })
+  // Huli: no beta channel, so a stored one reads as stable.
+  it.runIf(BETA_CHANNEL)(
+    'tracks status.channel, checks automatically on stable -> beta switch, and never downgrades on beta -> stable',
+    async () => {
+      let currentSettings = makeSettings()
+      const updater = new Updater({
+        appState: makeAppState(),
+        settings: () => currentSettings,
+        requestRestart: () => false,
+        waitableSessions: async () => 0,
+        requestMove: () => {},
+      })
 
-    expect(updater.getStatus().channel).toBe('stable')
+      expect(updater.getStatus().channel).toBe('stable')
 
-    // Switching stable -> beta updates status.channel and triggers a check immediately.
-    currentSettings = {
-      ...currentSettings,
-      updates: { ...currentSettings.updates, channel: 'beta' },
-    }
-    updater.settingsChanged(currentSettings, new Set(['updates']))
-    await vi.waitFor(() => {
+      // Switching stable -> beta updates status.channel and triggers a check immediately.
+      currentSettings = {
+        ...currentSettings,
+        updates: { ...currentSettings.updates, channel: 'beta' },
+      }
+      updater.settingsChanged(currentSettings, new Set(['updates']))
+      await vi.waitFor(() => {
+        expect(mockState.autoUpdater!.checkForUpdates).toHaveBeenCalledTimes(1)
+      })
+
+      expect(updater.getStatus().channel).toBe('beta')
+      expect(mockState.autoUpdater).not.toBeNull()
+      expect(mockState.autoUpdater!.allowDowngrade).toBe(false)
+
+      // Switching beta -> stable updates status.channel without triggering a downgrade check.
+      currentSettings = {
+        ...currentSettings,
+        updates: { ...currentSettings.updates, channel: 'stable' },
+      }
+      updater.settingsChanged(currentSettings, new Set(['updates']))
+      await flushMicrotasks()
+
+      expect(updater.getStatus().channel).toBe('stable')
+      expect(mockState.autoUpdater!.allowDowngrade).toBe(false)
       expect(mockState.autoUpdater!.checkForUpdates).toHaveBeenCalledTimes(1)
-    })
-
-    expect(updater.getStatus().channel).toBe('beta')
-    expect(mockState.autoUpdater).not.toBeNull()
-    expect(mockState.autoUpdater!.allowDowngrade).toBe(false)
-
-    // Switching beta -> stable updates status.channel without triggering a downgrade check.
-    currentSettings = {
-      ...currentSettings,
-      updates: { ...currentSettings.updates, channel: 'stable' },
-    }
-    updater.settingsChanged(currentSettings, new Set(['updates']))
-    await flushMicrotasks()
-
-    expect(updater.getStatus().channel).toBe('stable')
-    expect(mockState.autoUpdater!.allowDowngrade).toBe(false)
-    expect(mockState.autoUpdater!.checkForUpdates).toHaveBeenCalledTimes(1)
-  })
+    },
+  )
 })

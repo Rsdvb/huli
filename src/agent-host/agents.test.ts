@@ -3192,7 +3192,12 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
       // allows immediate non-forced recovery once online again.
       credentialId = 'cred_oc_2'
       usageMode = 'error'
-      await agents.refreshLimits('opencode', { force: true })
+      // Huli: a forced read repeats one only after a short gap.
+      const forcedLater = async (gapMs: number): Promise<void> => {
+        const clock = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + gapMs)
+        await agents.refreshLimits('opencode', { force: true }).finally(() => clock.mockRestore())
+      }
+      await forcedLater(60_000)
       expect(integrationCalls).toBe(3)
       expect(agents.status('opencode').limits).toEqual([])
 
@@ -3203,7 +3208,7 @@ describe('OpenCode usage cold-start preservation and error retry recovery (#6054
 
       // 5. Logging out (needsAuth) does not retain old limits.
       usageMode = 'logged-out'
-      await agents.refreshLimits('opencode', { force: true })
+      await forcedLater(120_000)
       expect(agents.status('opencode').limits).toEqual([])
     } finally {
       await agents.stopAll()

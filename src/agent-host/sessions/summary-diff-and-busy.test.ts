@@ -177,6 +177,11 @@ describe('SessionManager incremental running and waiting sets', () => {
         refreshLimits: async () => {},
       } as unknown as AgentManager,
       projects: {
+        // Huli: a project's further folders.
+        presentFolders: () => [],
+        // Huli: a project's own sandbox setting.
+        sandbox: () => null,
+        autoApprove: () => null,
         list: () => [],
         resolveDirectory: async (folder: string) => folder,
         add: async () => {},

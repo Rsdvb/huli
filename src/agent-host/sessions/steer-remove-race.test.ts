@@ -155,6 +155,10 @@ async function createRaceHarness(options?: { deferSteer?: boolean }) {
       signedIn: () => {},
     } as unknown as AgentManager,
     projects: {
+      // Huli: a project's further folders.
+      presentFolders: () => [],
+      // Huli: a project's own sandbox setting.
+      sandbox: () => null,
       list: () => [],
       find: () => null,
       resolveDirectory: async (folder: string) => folder,

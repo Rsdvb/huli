@@ -6916,7 +6916,7 @@
       "plugins": "来自插件的角色"
     },
     "custom": {
-      "description": "以 Markdown 文件保存在本机 marketplace/roles/*.md 中，支持通过云同步在多设备间同步。",
+      "description": "以 Markdown 文件保存在本机 marketplace/roles/*.md 中。",
       "empty": "还没有自定义角色。你可以点击右上角新建，或从下方常用模板快速开始。",
       "templates": "常用模板："
     },

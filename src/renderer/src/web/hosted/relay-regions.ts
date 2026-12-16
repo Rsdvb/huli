@@ -411,7 +411,7 @@ export class HostedRelay {
             region.state === 'active' &&
             !region.pin &&
             region.url !== this.main &&
-            trustedRelay(region.url, this.main) &&
+            this.isOfficialUrl(region.url) &&
             groupPermitted(region.url, region.id, region.group),
         )
         .map((region, idx) => {

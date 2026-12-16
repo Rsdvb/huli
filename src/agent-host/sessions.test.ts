@@ -36299,7 +36299,7 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
     }
   })
 
-  it('propagates Codex thread/delete failures without dropping local state and syncs thread/archive & thread/unarchive (#6240)', async () => {
+  it('syncs thread/archive & thread/unarchive, and asks Codex to delete a thread only at the purge (#6240)', async () => {
     const server = new FakeAppServer()
     const connection = new CodexConnection(server.transport, {
       log: () => {},
@@ -36385,23 +36385,23 @@ describe('Codex lifecycle sync, root title protection, and OMP model fallback (#
       server.on('thread/unarchive', () => threadResponse(threadId))
       await sessions.unarchive(created.id)
 
-      // 4. Failed thread/delete propagates HostError, preserves local record & thread, and skips ended().
+      // Huli: 4. a delete goes to the recycle bin and asks Codex for nothing; the purge asks it, and
+      // a refusal is logged without keeping the session.
       endedBatches.length = 0
       server.on('thread/delete', () => {
         throw new FakeRpcError(-32600, `thread ${threadId} already has an active writer`)
       })
-      await expect(sessions.delete(created.id)).rejects.toBeInstanceOf(HostError)
-      expect(sessions.has(created.id)).toBe(true)
-      expect(endedBatches).toEqual([])
-      expect(db.load(created.id)).not.toBeNull()
-
-      // 5. Missing rollout on thread/delete succeeds idempotently and removes local state.
-      server.on('thread/delete', () => {
-        throw new FakeRpcError(-32600, `no rollout found for thread id ${threadId}`)
-      })
-      await expect(sessions.delete(created.id)).resolves.toBeUndefined()
+      await sessions.delete(created.id)
       expect(sessions.has(created.id)).toBe(false)
       expect(endedBatches).toEqual([[created.id]])
+      expect(server.sent('thread/delete')).toEqual([])
+      expect(db.load(created.id)).not.toBeNull()
+
+      const binned = sessions.binnedItems().map((item) => item.record)
+      expect(binned.map((record) => record.id)).toEqual([created.id])
+      await sessions.purgeBinned(binned)
+      expect(server.sent('thread/delete').length).toBeGreaterThan(0)
+      expect(sessions.binnedItems()).toEqual([])
       expect(db.load(created.id)).toBeNull()
     } finally {
       connection.close()

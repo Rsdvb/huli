@@ -576,14 +576,13 @@ function loadAgents(): Promise<void> {
 }
 
 const MARKETPLACE_WARMUP_DELAY_MS = 4_000
-const MARKETPLACE_WARMUP_INTERVAL_MS = 6 * 60 * 60_000
 let marketplaceWarmupTimer: ReturnType<typeof setTimeout> | null = null
-let marketplaceWarmupInterval: ReturnType<typeof setInterval> | null = null
 
 /**
  * Lightweight background warmup of installed Marketplace state (plugins, workflows, community
  * standings, managed skill updates, and MCP statuses) so Sidebar badges and Settings › Updates
- * reflect pending reviews and available updates without opening Marketplace first.
+ * reflect pending reviews and available updates without opening Marketplace first. Huli: after a
+ * launch only, with no interval of its own, so an idle window asks nothing.
  */
 function runMarketplaceWarmup(): void {
   const market = useMarketplaceStore.getState()
@@ -608,9 +607,6 @@ function scheduleMarketplaceWarmup(): void {
     marketplaceWarmupTimer = null
     runMarketplaceWarmup()
   }, MARKETPLACE_WARMUP_DELAY_MS)
-  if (marketplaceWarmupInterval === null) {
-    marketplaceWarmupInterval = setInterval(runMarketplaceWarmup, MARKETPLACE_WARMUP_INTERVAL_MS)
-  }
 }
 
 /** Loads everything the shell shows; also runs after the agent host comes back. */

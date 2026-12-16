@@ -7035,7 +7035,7 @@
       "plugins": "Roles from plugins"
     },
     "custom": {
-      "description": "Stored as Markdown files in marketplace/roles/*.md on this host and synced with Cloud Sync.",
+      "description": "Stored as Markdown files in marketplace/roles/*.md on this host.",
       "empty": "You haven’t created any custom roles yet. Create one from scratch or start from a template below.",
       "templates": "Starter templates:"
     },
