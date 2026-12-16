@@ -4237,7 +4237,7 @@ And as the 2026-12-16 merge (Kettu v0.1.75 to v0.1.77, `e403713c7`) settled it, 
 - Codex: `buildModelLevels` and `modelLevels` are kept. A model named in `config.toml` that Codex's
   catalog no longer lists still has no effort option until another model is picked
   (`resolvedModelEfforts` gives null for it); Kettu's changes do not touch that.
-- Tests: Kite's own settings-file cases are in `settings-file-read.test.ts`, the other file being
+- Tests: Kite's own settings-file cases are in `integration/settings-file-read.test.ts`, the other file being
   Kettu's. Kettu's beta, rollout and two-source update cases are skipped where Kite has one channel.
   A new SessionManager test needs `presentFolders`, `sandbox` and `autoApprove` in its `projects`.
 - Thread database 18, usage database 8 (no migrations). New patch: `react-resizable-panels@4.14.7`.

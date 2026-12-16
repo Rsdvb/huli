@@ -110,7 +110,6 @@ export const ISOLATED_UNIT_TESTS = [
   'src/main/host-sessions.test.ts',
   'src/main/ipc.test.ts',
   'src/main/open-file.test.ts',
-  'src/main/remote-host.test.ts',
   'src/main/remote-update-flow.test.ts',
   'src/main/update-provider.test.ts',
   'src/remote-host/client-relay-preference.test.ts',
