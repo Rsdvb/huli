@@ -779,7 +779,9 @@ it('silences bot_work turn-ended and error attention by default, restores with o
     sessionId: userId,
     content: [{ type: 'text', text: '/error' }],
   })
-  await vi.waitFor(() => expect(attentionsFor(mark, userId).some((m) => m.kind === 'error')).toBe(true))
+  await vi.waitFor(() =>
+    expect(attentionsFor(mark, userId).some((m) => m.kind === 'error')).toBe(true),
+  )
   await window.untilStatus(userId, 'ready')
 
   // 2. Bot main conversation (bot_main): turn-ended (soundScenario: 'bot') and error stay active.
@@ -805,7 +807,9 @@ it('silences bot_work turn-ended and error attention by default, restores with o
     sessionId: mainId,
     content: [{ type: 'text', text: '/error' }],
   })
-  await vi.waitFor(() => expect(attentionsFor(mark, mainId).some((m) => m.kind === 'error')).toBe(true))
+  await vi.waitFor(() =>
+    expect(attentionsFor(mark, mainId).some((m) => m.kind === 'error')).toBe(true),
+  )
   await window.untilStatus(mainId, 'ready')
 
   // 3. Bot work session (bot_work) with default botWorkNotifications: false -> turn-ended and error stay silent.
@@ -870,7 +874,9 @@ it('silences bot_work turn-ended and error attention by default, restores with o
   })
   const workOptInErrId = workOptInErr.sessionId!
   await window.open(workOptInErrId)
-  await vi.waitFor(() => expect(attentionsFor(mark, workOptInErrId).some((m) => m.kind === 'error')).toBe(true))
+  await vi.waitFor(() =>
+    expect(attentionsFor(mark, workOptInErrId).some((m) => m.kind === 'error')).toBe(true),
+  )
 
   // 5. Even with botWorkNotifications: true, per-Bot notify switches (done/failed) are still respected.
   await window.request('bots.update', {
