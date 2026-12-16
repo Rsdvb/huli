@@ -235,7 +235,8 @@ function Head(props: { task: TaskSummary; view: TaskView }) {
       icon: 'flow',
       text: progress ? `${workflowTitle(task, view)} · ${progress}` : workflowTitle(task, view),
     },
-    { icon: 'sparkles', text: `Pace：${PACE_TEXT[view.pace]}` },
+    // Tasks from hosts since Kettu v0.1.75 may carry no pace.
+    ...(view.pace ? [{ icon: 'sparkles' as IconName, text: `Pace：${PACE_TEXT[view.pace]}` }] : []),
     { icon: 'folder', text: project },
     ...(task.branch ? [{ icon: 'branch' as IconName, text: task.branch }] : []),
   ]
