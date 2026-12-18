@@ -273,11 +273,14 @@ export class QuitFlow {
   watchWindow(window: BrowserWindow): void {
     // Coming back to a window ends a choice to keep running: closing it goes as the setting says.
     this.background = false
-    // A page that lost its process lost its edits with it.
-    window.webContents.on('render-process-gone', () => {
-      this.unsaved.delete(window.webContents.id)
-      this.unsavedGuards.delete(window.webContents.id)
-    })
+    // Register once per window. A recovered renderer can report edits again.
+    const id = window.webContents.id
+    const forgetEdits = (): void => {
+      this.unsaved.delete(id)
+      this.unsavedGuards.delete(id)
+    }
+    window.webContents.on('render-process-gone', forgetEdits)
+    window.once('closed', forgetEdits)
     const confirmUnsaved = (event: Electron.Event): void => {
       if (this.hasUnsavedForWindow(window.webContents.id)) {
         event.preventDefault()
@@ -315,17 +318,11 @@ export class QuitFlow {
 
   /** A page's files with unsaved edits; they count until it changes them or goes away. */
   setUnsaved(webContents: WebContents, files: UnsavedFile[]): void {
-    if (!this.unsaved.has(webContents.id)) {
-      webContents.once('destroyed', () => this.unsaved.delete(webContents.id))
-    }
     this.unsaved.set(webContents.id, files)
   }
 
   /** A page's dirty shared unsaved-guard editor names; they count until cleared or the page goes away. */
   setUnsavedGuards(webContents: WebContents, names: string[]): void {
-    if (!this.unsavedGuards.has(webContents.id)) {
-      webContents.once('destroyed', () => this.unsavedGuards.delete(webContents.id))
-    }
     this.unsavedGuards.set(webContents.id, names)
   }
 

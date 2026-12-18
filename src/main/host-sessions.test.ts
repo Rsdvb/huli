@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { HOST_REQUEST_LIMITS } from '@shared/host-request-limits'
 import { isOtherHostMethod } from '@shared/host-sessions'
 import { forbiddenToDevices } from '@shared/remote/allow-list'
+import { bindPagePort } from './page-ports'
 
 vi.mock('electron', () => ({
   MessageChannelMain: class {
@@ -47,6 +48,59 @@ const { HostSessions } = await import('./host-sessions')
 
 const HOST_A = 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa'
 const HOST_OFFLINE = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb'
+
+describe('HostSessions renderer ports', () => {
+  it('shares lifecycle hooks and ignores delayed closes from the old remote desktop port', () => {
+    const page = new EventEmitter()
+    const first = vi.fn()
+    const current = vi.fn()
+    const events = vi.fn()
+    const lateClose = bindPagePort(page as never, 'remote-desktop', first)
+    bindPagePort(page as never, 'host-events', events)
+    bindPagePort(page as never, 'remote-desktop', current)
+    expect(first).toHaveBeenCalledOnce()
+    lateClose()
+    page.emit('did-navigate-in-page')
+    expect(page.listenerCount('destroyed')).toBe(1)
+    expect(current).not.toHaveBeenCalled()
+    expect(events).not.toHaveBeenCalled()
+    page.emit('did-navigate')
+    page.emit('destroyed')
+    expect(current).toHaveBeenCalledOnce()
+    expect(events).toHaveBeenCalledOnce()
+    expect(page.listenerCount('render-process-gone')).toBe(0)
+  })
+
+  it('retires old RPC ports on replacement, reload, crash and destruction', () => {
+    const ports: FakePort[] = []
+    const relay = new HostSessions({
+      channel: () => {
+        const [port1, port2] = portPair()
+        ports.push(port1)
+        return { port1, port2 }
+      },
+    })
+    const page = Object.assign(new EventEmitter(), {
+      isDestroyed: () => false,
+      postMessage: vi.fn(),
+    })
+    for (let i = 0; i < 20; i++) {
+      relay.connect(page as never)
+      relay.connect(page as never)
+      expect(ports.at(-2)?.closed).toBe(true)
+      expect(page.listenerCount('destroyed')).toBe(1)
+      if (i % 3 === 0) ports.at(-1)?.close()
+      else page.emit(i % 3 === 1 ? 'did-navigate' : 'render-process-gone')
+      expect(ports.at(-1)?.closed).toBe(true)
+      for (const event of ['destroyed', 'did-navigate', 'render-process-gone']) {
+        expect(page.listenerCount(event)).toBe(0)
+      }
+    }
+    relay.connect(page as never)
+    page.emit('destroyed')
+    expect(ports.at(-1)?.closed).toBe(true)
+  })
+})
 
 describe('HostSessions remote harness update proxy', () => {
   it('allows every harness check, update, skip, cancel, and session guard RPC across remote hosts', () => {

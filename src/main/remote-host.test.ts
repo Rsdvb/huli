@@ -1,3 +1,4 @@
+import { EventEmitter } from 'node:events'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import type { MainToRemoteHost, RemoteHostToMain } from '@shared/host-control'
 import type { ClientRelayNodes } from '@shared/remote/hosts'
@@ -84,7 +85,7 @@ vi.mock('./utility-host', () => ({
 }))
 
 vi.mock('electron', () => ({
-  BrowserWindow: { getAllWindows: () => [] },
+  BrowserWindow: { getAllWindows: () => [], fromWebContents: () => ({ id: 17 }) },
   MessageChannelMain: FakeMessageChannelMain,
   app: { isPackaged: false, getPath: () => '/tmp', getAppPath: () => '/app' },
   ipcMain: { handle: vi.fn(), on: vi.fn() },
@@ -606,6 +607,20 @@ describe('RemoteHost relayNodes lifecycle (#6810)', () => {
     await running.host.stop()
     expect(child2.stops).toEqual([{ type: 'remote-host:shutdown', reason: 'stopping' }])
     expect(running.host.relayNodes).toBeUndefined()
+  })
+})
+
+describe('RemoteHost direct event ports', () => {
+  it('keeps only the current page registered across reloads while the host is idle', () => {
+    const { host } = createRemoteHost()
+    const page = Object.assign(new EventEmitter(), { isDestroyed: () => false })
+    for (let i = 0; i < 20; i++) {
+      host.connectWindowEvents(page as never)
+      host.connectWindowEvents(page as never)
+      expect(page.listenerCount('destroyed')).toBe(1)
+      page.emit('did-navigate')
+      expect(page.listenerCount('destroyed')).toBe(0)
+    }
   })
 })
 

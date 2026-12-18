@@ -182,6 +182,7 @@ import {
   registerMiniIpc,
   registerCaptureIpc,
 } from './ipc'
+import { bindPagePort } from './page-ports'
 import { configurePageRecovery } from './page-recovery'
 import { RELEASE_NOTES_CACHE_FILE } from './release-notes-cache'
 import { Reports } from './report'
@@ -3465,9 +3466,17 @@ async function start(): Promise<void> {
     connectRemoteDesktop: (sender) => {
       if (sender.isDestroyed()) return
       const { port1, port2 } = new MessageChannelMain()
-      remoteDesktop.connectLocalPort(portChannelOf(port1))
-      sender.postMessage('remote-desktop:port', null, [port2])
-      sender.once('destroyed', () => port1.close())
+      const release = bindPagePort(sender, 'remote-desktop', () => port1.close())
+      port1.once('close', release)
+      try {
+        remoteDesktop.connectLocalPort(portChannelOf(port1))
+        sender.postMessage('remote-desktop:port', null, [port2])
+      } catch (error) {
+        release()
+        port1.close()
+        port2.close()
+        throw error
+      }
     },
     artifacts,
     genUiFrames,

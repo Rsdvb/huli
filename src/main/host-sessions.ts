@@ -19,6 +19,7 @@ import type { MediaReadParams } from '@shared/remote/streams'
 import { isUploadProgress, type UploadFailureData } from '@shared/remote/upload-progress'
 import { t } from './i18n'
 import { createLogger } from './log'
+import { bindPagePort } from './page-ports'
 
 const log = createLogger('host-sessions')
 
@@ -148,8 +149,20 @@ export class HostSessions {
     if (webContents.isDestroyed()) return
     const { port1, port2 } = this.channel()
     const window = this.attach(port1)
-    webContents.postMessage('host-sessions:port', null, [port2 as MessagePortMain])
-    webContents.once('destroyed', () => this.detach(window))
+    const dispose = (): void => {
+      this.detach(window)
+      port1.close()
+    }
+    const release = bindPagePort(webContents, 'host-sessions', dispose)
+    port1.on('close', release)
+    try {
+      webContents.postMessage('host-sessions:port', null, [port2 as MessagePortMain])
+    } catch (error) {
+      release()
+      dispose()
+      port2.close()
+      throw error
+    }
   }
 
   /** A window's end: what tests and `connect` share. */
@@ -294,7 +307,7 @@ export class HostSessions {
   }
 
   private fromWindow(window: Window, data: unknown): void {
-    if (typeof data !== 'object' || data === null) return
+    if (!this.windows.has(window) || typeof data !== 'object' || data === null) return
     const { hostId, message } = data as { hostId?: unknown; message?: unknown }
     const { type, id, method, params } = (message ?? {}) as Record<string, unknown>
     if (type === 'cancel' && typeof hostId === 'string') return this.cancel(window, hostId, id)
