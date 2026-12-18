@@ -12,6 +12,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import { SidebarRightIcon } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
@@ -82,10 +83,11 @@ import {
   clearPaneGlideDom,
   finishPaneGlideState,
   initialPaneGlideState,
+  isPaneGlideEndAnimation,
   nextPaneGlideState,
   preparePaneGlideDom,
   readTranslateX,
-  SIDE_PANEL_GLIDE_MS,
+  SIDE_PANEL_GLIDE_FALLBACK_MS,
 } from './side-panel-glide'
 import { PaneBody, PaneEmpty, PaneIcon } from './panel-button'
 import { SURFACE_ICON } from './surface-rows'
@@ -136,9 +138,20 @@ const PANEL = { id: 'side-panel', defaultSize: '440px', minSize: MIN_WIDTH } as 
 // The width the user last dragged the panel to, in pixels, for every session and window size.
 const WIDTH_KEY = 'side-panel:width'
 
+// Cached in memory so renders do not hit localStorage synchronously on every update.
+let cachedSavedWidth: number | null | undefined
+
 function savedWidth(): number | null {
+  if (cachedSavedWidth !== undefined) return cachedSavedWidth
   const width = Number(layoutStorage.getItem(WIDTH_KEY))
-  return Number.isFinite(width) && width >= MIN_WIDTH ? Math.round(width) : null
+  cachedSavedWidth = Number.isFinite(width) && width >= MIN_WIDTH ? Math.round(width) : null
+  return cachedSavedWidth
+}
+
+function persistSavedWidth(width: number): void {
+  const rounded = Math.round(width)
+  cachedSavedWidth = rounded
+  layoutStorage.setItem(WIDTH_KEY, String(rounded))
 }
 
 // How many panes a panel keeps mounted while another tab shows, the shown one included. Switching
@@ -216,6 +229,7 @@ const CONTENT_ROOM = 560
  * resizing the window do not glide.
  */
 function usePaneGlide(
+  areaRef: RefObject<HTMLDivElement | null>,
   panel: string | null,
   projectPath: string | null,
   pane: SidePane | undefined,
@@ -273,14 +287,27 @@ function usePaneGlide(
   }, [])
   useEffect(() => {
     if (!glide) return
-    const timer = setTimeout(() => {
+    const finish = () => {
       setState((current) => {
         const finished = finishPaneGlideState(current.glide)
         return finished === current.glide ? current : { ...current, glide: finished }
       })
-    }, SIDE_PANEL_GLIDE_MS)
-    return () => clearTimeout(timer)
-  }, [glide])
+    }
+    const area = areaRef.current
+    const onAnimationDone = (event: AnimationEvent) => {
+      if (!area) return
+      const mode = area.dataset.glideReady === 'overlay' ? 'overlay' : 'split'
+      if (isPaneGlideEndAnimation(event.animationName, glide, mode)) finish()
+    }
+    area?.addEventListener('animationend', onAnimationDone)
+    area?.addEventListener('animationcancel', onAnimationDone)
+    const timer = setTimeout(finish, SIDE_PANEL_GLIDE_FALLBACK_MS)
+    return () => {
+      clearTimeout(timer)
+      area?.removeEventListener('animationend', onAnimationDone)
+      area?.removeEventListener('animationcancel', onAnimationDone)
+    }
+  }, [areaRef, glide])
   return {
     held,
     heldPanel,
@@ -367,7 +394,9 @@ export function SidePanelArea({
   const terminalPanel = placement === 'bottom' ? dockPanel : panel
   const terminalProjectPath = placement === 'bottom' ? dockProjectPath : projectPath
   const terminalOpen = placement === 'bottom' ? bottomOpen : pane === 'terminal'
+  const areaRef = useRef<HTMLDivElement>(null)
   const { held, heldPanel, heldProjectPath, glide, wasMaximized, cancelGlide } = usePaneGlide(
+    areaRef,
     panel,
     projectPath,
     pane,
@@ -402,7 +431,6 @@ export function SidePanelArea({
     setOpensAt({ open: !!held, size: held ? openSize : opensAt.size })
   }
   const groupRef = useGroupRef()
-  const areaRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const area = areaRef.current
     if (!area) return
@@ -508,7 +536,7 @@ export function SidePanelArea({
   // Huli: the pane's width is what is kept, not the library's layout.
   const keepWidth = () => {
     const width = paneRef.current?.getSize().inPixels
-    if (width && width >= MIN_WIDTH) layoutStorage.setItem(WIDTH_KEY, String(Math.round(width)))
+    if (width && width >= MIN_WIDTH) persistSavedWidth(width)
   }
   // Layout changes made here wait a frame, out of the library's own callback.
   const onLayoutChanged = (next: Layout, meta: LayoutChangedMeta) => {
@@ -522,7 +550,7 @@ export function SidePanelArea({
       settled.current = next
       const width = paneRef.current?.getSize().inPixels
       if (meta.isUserInteraction && width && width >= MIN_WIDTH) {
-        layoutStorage.setItem(WIDTH_KEY, String(Math.round(width)))
+        persistSavedWidth(width)
       }
       return
     }

@@ -241,6 +241,12 @@ export function openTerminalLink(
   return openSessionLink(uri, readOnly ? null : sessionId, { other: readOnly })
 }
 
+/** Returns an already-created live xterm instance synchronously so hot tab switches skip an async blank frame. */
+export function getReadyInstance(id: string): Instance | null {
+  const cached = ready.get(id)
+  return cached && !cached.disposed ? cached : null
+}
+
 export function getInstance(id: string): Promise<Instance> {
   const existing = instances.get(id)
   if (existing) return existing
@@ -524,7 +530,15 @@ function finishMount(
   if (typeof instance.term.refresh === 'function' && instance.term.rows > 0) {
     instance.term.refresh(0, instance.term.rows - 1)
   }
-  if (typeof requestAnimationFrame === 'function') {
+  // When a hot tab remounts into an already-laid-out container at the exact same dimensions, skip
+  // scheduling a second fit pass on the next animation frame.
+  const settled =
+    !resized &&
+    instance.element.clientWidth > 0 &&
+    instance.element.clientHeight > 0 &&
+    !isGlidingClosed(instance) &&
+    !isShellResizing(instance.element)
+  if (!settled && typeof requestAnimationFrame === 'function') {
     requestAnimationFrame(() => {
       if (instance.disposed || !instance.visible || instance.container !== container) return
       if (fitNow(instance) || resized) restoreScroll(instance.term, scroll)

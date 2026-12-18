@@ -48,10 +48,10 @@ import {
   resolveBrowserSurfaceStripMode,
   shouldFoldBrowserSurface,
 } from '@shared/browser'
-import type { SurfaceControl } from '@shared/control'
+import type { ActiveControl, SurfaceControl } from '@shared/control'
 import { countSwarmActivity } from '@shared/swarm'
 import type { TerminalActivity } from '@shared/terminal-host'
-import type { AgentId } from '@shared/thread'
+import type { AgentId, ThreadState } from '@shared/thread'
 import { SESSION_DEVICE_LIMIT, type DeviceInfo } from '@shared/device-host'
 import { useEntry } from '@renderer/lib/features'
 import { emitAppEvent, onAppEvent } from '@renderer/app/events'
@@ -159,6 +159,7 @@ import {
   renameTerminal,
   showTerminal,
   terminalActivity,
+  terminalPanel,
   terminalsOf,
   toggleSplit,
   useTerminalsStore,
@@ -259,15 +260,21 @@ interface SurfaceItem {
 
 // How far back from the thread's end a card asking for a tab is looked for: it waits at the end.
 const ASKING_LOOKBACK = 60
+const askedTabsCache = new WeakMap<ThreadState, string>()
+const EMPTY_TERMINALS: TerminalState[] = []
+const EMPTY_CONTROLS: Record<string, ActiveControl> = {}
+const EMPTY_DEVICES: DeviceInfo[] = []
+const EMPTY_STREAMS: ReturnType<typeof useDevicesStore.getState>['streams'] = {}
 
 /** The browser tabs a card in the thread asks the user to let the agent use, by id. */
-function askedTabs(sessionId: string | null): string {
-  if (!sessionId) return ''
-  const state = useThreadsStore.getState().replicas[sessionId]?.state
-  if (!state) return ''
+function askedTabs(state: ThreadState | null | undefined): string {
+  if (!state || state.order.length === 0) return ''
+  const cached = askedTabsCache.get(state)
+  if (cached !== undefined) return cached
   const ids: string[] = []
-  for (const id of state.order.slice(-ASKING_LOOKBACK)) {
-    const entry = state.byId[id]
+  const start = Math.max(0, state.order.length - ASKING_LOOKBACK)
+  for (let i = start; i < state.order.length; i++) {
+    const entry = state.byId[state.order[i]!]
     if (
       entry?.kind === 'surface_access' &&
       entry.surface === 'browser' &&
@@ -278,7 +285,9 @@ function askedTabs(sessionId: string | null): string {
       ids.push(entry.targetId)
     }
   }
-  return ids.join('\n')
+  const key = ids.join('\n')
+  askedTabsCache.set(state, key)
+  return key
 }
 
 const MENTION_OF = { terminal: 'terminal', browser: 'page', devices: 'device' } as const
@@ -538,12 +547,27 @@ function useSurfaceItems(
   const shown = useViewStore((s) => s.sidePane[panel])
   const terminals = useTerminalsStore(
     useShallow((s) =>
-      includeTerminals && kinds.terminal ? terminalsOf(s.byId, panel, s.order[panel]) : [],
+      includeTerminals && kinds.terminal
+        ? terminalsOf(s.byId, panel, s.order[panel])
+        : EMPTY_TERMINALS,
     ),
   )
   const activeId = useTerminalsStore((s) => s.active[panel])
   const rightId = useTerminalsStore((s) => s.split[panel] ?? null)
-  const controls = useTerminalsStore((s) => s.controls)
+  const controls = useTerminalsStore(
+    useShallow((s) => {
+      if (!includeTerminals || !kinds.terminal) return EMPTY_CONTROLS
+      let scoped: Record<string, ActiveControl> | null = null
+      for (const [id, control] of Object.entries(s.controls)) {
+        const terminal = s.byId[id]
+        if (terminal && terminalPanel(terminal) === panel) {
+          scoped ??= {}
+          scoped[id] = control
+        }
+      }
+      return scoped ?? EMPTY_CONTROLS
+    }),
+  )
   const browser = useBrowserStore((s) =>
     kinds.browser && browserSessionId ? s.bySession[browserSessionId] : undefined,
   )
@@ -553,14 +577,21 @@ function useSurfaceItems(
   const externalTabOpen = useBrowserStore((s) =>
     kinds.browser && browserSessionId ? s.externalTabOpen[browserSessionId] === true : false,
   )
-  const devices = useDevicesStore((s) => s.devices)
-  const deviceId = useDevicesStore((s) => (sessionId ? s.selected[sessionId] : undefined))
-  const opening = useDevicesStore((s) => (sessionId ? s.opening[sessionId] : undefined))
-  const streams = useDevicesStore((s) => s.streams)
-  const recording = useDevicesStore((s) => s.recording?.deviceId ?? null)
+  const devices = useDevicesStore((s) => (kinds.devices ? s.devices : EMPTY_DEVICES))
+  const deviceId = useDevicesStore((s) =>
+    kinds.devices && sessionId ? s.selected[sessionId] : undefined,
+  )
+  const opening = useDevicesStore((s) =>
+    kinds.devices && sessionId ? s.opening[sessionId] : undefined,
+  )
+  const streams = useDevicesStore((s) => (kinds.devices ? s.streams : EMPTY_STREAMS))
+  const recording = useDevicesStore((s) => (kinds.devices ? (s.recording?.deviceId ?? null) : null))
   const sessionAgent = useSessionsStore((s) => (sessionId ? s.byId[sessionId]?.agentId : null))
-  // Read on each thread change from the end only, where a card that waits sits.
-  const askingTabs = useThreadsStore(() => askedTabs(sessionId))
+  // Only inspect pending browser access cards while this panel actually shows browser tabs.
+  const hasBrowserTabs = kinds.browser && !!browserSessionId && (browser?.tabs.length ?? 0) > 0
+  const askingTabs = useThreadsStore((s) =>
+    hasBrowserTabs && sessionId ? askedTabs(s.replicas[sessionId]?.state) : '',
+  )
   const order = useViewStore((s) => s.sideOrder[panel])
   const singles = useSingleItems(panel, hostId, includeBoard)
   const docs = useDocItems(panel, hostId)
@@ -1018,10 +1049,12 @@ export function SurfaceTabs({
   }, [sessionId, kinds.terminal, projectPath])
   const [starting, setStarting] = useState(false)
   const sheetRef = useRef<HTMLElement | null>(null)
+  // Exclude pure color/tone changes (`control`, `dot.tone`) so status transitions do not force a
+  // full `data-measuring` reflow of the tab strip.
   const signature = items
     .map(
       (item) =>
-        `${item.key}|${item.name}|${item.note}|${item.preview}|${item.selected}|${item.control}|${item.dot?.tone}|${item.code}|${item.needs}`,
+        `${item.key}|${item.name}|${item.note}|${item.preview}|${item.selected}|${item.dot !== null ? 1 : 0}|${item.code}|${item.needs}`,
     )
     .join('\n')
   const { stripRef, tight } = useRowFit(`${signature}|${starting}`)

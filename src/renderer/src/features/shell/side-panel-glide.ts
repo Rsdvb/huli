@@ -1,7 +1,10 @@
 import type { SidePane, TerminalPlacement } from '@renderer/stores/view'
 
-/** Matches App Shell's column glide duration. */
-export const SIDE_PANEL_GLIDE_MS = 420
+/** Matches the right-hand side panel glide duration (`--duration-slow`, 220ms). */
+export const SIDE_PANEL_GLIDE_MS = 220
+
+/** Fallback margin past `SIDE_PANEL_GLIDE_MS` when finishing via `animationend` is unavailable. */
+export const SIDE_PANEL_GLIDE_FALLBACK_MS = SIDE_PANEL_GLIDE_MS + 40
 
 /** Selector matching any descendant inside a gliding right-hand side panel. */
 export const SIDE_PANEL_GLIDE_SELECTOR = '.kettu-pane-area[data-glide] > [data-panel]:not(#content)'
@@ -151,7 +154,26 @@ export function nextPaneGlideState(
   return current
 }
 
-/** Finalizes or cancels the active glide once its timer elapses or user interaction interrupts. */
+/**
+ * Whether `animationName` is the primary CSS keyframe whose completion ends the active glide,
+ * allowing native views (e.g. Browser WebContentsView) to settle on the exact final frame.
+ */
+export function isPaneGlideEndAnimation(
+  animationName: string,
+  glide: PaneGlideDirection,
+  mode: PaneGlideMode,
+): boolean {
+  if (mode === 'overlay') {
+    return glide === 'open'
+      ? animationName === 'kp-glide-overlay-in'
+      : animationName === 'kp-glide-overlay-out'
+  }
+  return glide === 'open'
+    ? animationName === 'kp-glide-open-panel'
+    : animationName === 'kp-glide-close-panel'
+}
+
+/** Finalizes or cancels the active glide once its animation/timer elapses or interaction interrupts. */
 export function finishPaneGlideState(current: PaneGlideState): PaneGlideState {
   if (!current.glide) return current
   if (current.glide === 'close') {

@@ -275,6 +275,12 @@ interface Tab {
   devtoolsHostWindow: BrowserWindow | null
   /** Whether `devtoolsView` is currently marked visible on its host window. */
   devtoolsShown: boolean
+  /** Whether `view` still holds stale pane bounds deferred while this tab was hidden. */
+  boundsDirty: boolean
+  /** Last native bounds/radius applied to `view`, avoiding duplicate Electron IPC/layout calls. */
+  lastAppliedBounds: BrowserBounds | null
+  /** Last native docked bounds/radius applied to `devtoolsView`. */
+  lastAppliedDevToolsBounds: BrowserBounds | null
   /** Recent console errors and uncaught exceptions captured over CDP. */
   consoleErrors: BrowserConsoleError[]
   /** Monotonic id counter for console errors captured on this tab. */
@@ -602,6 +608,11 @@ export class BrowserViews {
   private lastBounds: BrowserBounds | null = null
   /** 桌面无可见窗口时按需创建的隐藏宿主窗口 */
   private hiddenHostWindow: BrowserWindow | null = null
+  /**
+   * Fast-path cache: when non-null and `hiddenHostWindow === null`, every live page view and
+   * docked DevTools view across all sessions is already attached to this window.
+   */
+  private lastReattachedWindow: BrowserWindow | null = null
   /** 当前处于 HTML 全屏态的主窗口集合，用于暂隐其上的内置浏览器视图避免压盖视频全屏。 */
   private readonly htmlFullscreenWindows = new Set<BrowserWindow>()
   /** Focus ownership tracked per visible host window so background/reloading views never steal focus. */
@@ -1090,7 +1101,17 @@ export class BrowserViews {
       // clearing any stale pre-frame lock so the tab recovers cleanly once settled.
       if (first) tab.frozenDesktopWidth = null
       this.freezeDesktopIfNeeded(tab)
-      this.place(tab)
+      const needsImmediatePlace =
+        first ||
+        tab.id === browser.strip.selected ||
+        (tab.id === browser.strip.agent && this.agentDrives(sessionId)) ||
+        tab.frameSubscribers.size > 0 ||
+        tab.pending !== null
+      if (needsImmediatePlace) {
+        this.place(tab)
+      } else if (tab.view) {
+        tab.boundsDirty = true
+      }
     }
     if (first || moved) {
       this.present(browser)
@@ -1240,6 +1261,7 @@ export class BrowserViews {
     const created = this.deps.ensureWindow!()
     if (!created || created.isDestroyed()) return null
     this.hiddenHostWindow = created
+    this.lastReattachedWindow = null
     if (typeof created.once === 'function') {
       created.once('closed', () => {
         if (this.hiddenHostWindow === created) this.hiddenHostWindow = null
@@ -1296,6 +1318,8 @@ export class BrowserViews {
       const prev = tab.hostWindow
       if (prev && !prev.isDestroyed()) prev.contentView.removeChildView(tab.view)
       tab.hostWindow = window
+      if (this.lastReattachedWindow !== window) this.lastReattachedWindow = null
+      tab.lastAppliedBounds = null
       const visible = this.isShown(tab)
       if (defer || !visible) this.setVisible(tab, false)
       window.contentView.addChildView(tab.view)
@@ -1309,6 +1333,8 @@ export class BrowserViews {
         prevDtHost.contentView.removeChildView(tab.devtoolsView)
       }
       tab.devtoolsHostWindow = window
+      if (this.lastReattachedWindow !== window) this.lastReattachedWindow = null
+      tab.lastAppliedDevToolsBounds = null
       const dtVisible = this.isDevToolsShown(tab)
       if (defer || !dtVisible) this.setDevToolsVisible(tab, false)
       window.contentView.addChildView(tab.devtoolsView)
@@ -1330,8 +1356,14 @@ export class BrowserViews {
     options?: { deferBrowser?: Browser },
   ): Set<string> {
     const affected = new Set<string>()
-    if (window.isDestroyed()) return affected
+    if (window.isDestroyed()) {
+      if (this.lastReattachedWindow === window) this.lastReattachedWindow = null
+      return affected
+    }
     const hidden = this.liveHiddenWindow()
+    if (hidden === null && this.lastReattachedWindow === window) {
+      return affected
+    }
     const targets = new Set<Tab>()
     if (browser) {
       for (const tab of this.tabsOf(browser)) {
@@ -1359,6 +1391,7 @@ export class BrowserViews {
     }
     if (targets.size === 0) {
       this.reclaimHiddenWindowIfIdle()
+      if (this.hiddenHostWindow === null) this.lastReattachedWindow = window
       return affected
     }
     this.syncHostFocus(window)
@@ -1372,6 +1405,7 @@ export class BrowserViews {
       }
     })
     this.reclaimHiddenWindowIfIdle()
+    if (this.hiddenHostWindow === null) this.lastReattachedWindow = window
     return affected
   }
 
@@ -1448,6 +1482,7 @@ export class BrowserViews {
     if (toPark.length === 0) return
     const hidden = this.acquireHiddenWindow()
     if (!hidden) return
+    this.lastReattachedWindow = null
     for (const { browser, tab } of toPark) {
       const view = tab.view
       if (!view) continue
@@ -1480,6 +1515,7 @@ export class BrowserViews {
    * 可见窗口关闭后清理仍绑定在该窗口上的非驱动浏览器，保留已停靠在隐藏宿主窗口的后台会话。
    */
   detachWindow(closedWindow: BrowserWindow): void {
+    if (this.lastReattachedWindow === closedWindow) this.lastReattachedWindow = null
     this.hostFocus.get(closedWindow)?.dispose()
     this.hostFocus.delete(closedWindow)
     const hidden = this.liveHiddenWindow()
@@ -1628,6 +1664,7 @@ export class BrowserViews {
     if (!this.hasWindow()) throw new NoBrowserWindowError()
     const tab = this.agentTabOf(sessionId)
     if (!tab) return
+    if (tab.boundsDirty) this.place(tab)
     await this.fix(tab)
     if (tab.released && !tab.view && tab.lastUrl) {
       const result = await this.navigateAndWait(tab, tab.lastUrl)
@@ -1659,6 +1696,7 @@ export class BrowserViews {
   async steady<T>(tabId: string, capture: () => Promise<T>, options?: SteadyOptions): Promise<T> {
     const tab = this.tabs.get(tabId)
     if (!tab) return capture()
+    if (tab.boundsDirty) this.place(tab)
     const signal = options?.signal
     if (signal?.aborted) throw abortReason(signal)
 
@@ -1824,6 +1862,7 @@ export class BrowserViews {
     }
     this.syncThrottling(browser)
     this.syncDesktopFreeze(browser)
+    if (tab.boundsDirty) this.place(tab)
     this.present(browser)
     this.emit(browser)
     this.syncOverlay()
@@ -2777,6 +2816,9 @@ export class BrowserViews {
       devtoolsWindow: null,
       devtoolsHostWindow: null,
       devtoolsShown: false,
+      boundsDirty: false,
+      lastAppliedBounds: null,
+      lastAppliedDevToolsBounds: null,
       consoleErrors: [],
       consoleErrorSeq: 0,
       consoleErrorFlushTimer: null,
@@ -2845,6 +2887,8 @@ export class BrowserViews {
         } else if (!shownPageTab.shown) {
           this.place(shownPageTab)
           this.setVisible(shownPageTab, true)
+        } else if (shownPageTab.boundsDirty) {
+          this.place(shownPageTab)
         }
       }
       if (shownDevToolsTab && !shownDevToolsTab.devtoolsShown) {
@@ -3063,6 +3107,9 @@ export class BrowserViews {
         new WebContentsView({ webPreferences: { ...BROWSER_WEB_PREFERENCES, partition } })
     tab.view = view
     tab.hostWindow = window
+    if (this.lastReattachedWindow !== window) this.lastReattachedWindow = null
+    tab.boundsDirty = false
+    tab.lastAppliedBounds = null
     tab.released = false
     tab.intercepting = false
     this.syncHostFocus(window)
@@ -3204,9 +3251,22 @@ export class BrowserViews {
   private place(tab: Tab): void {
     const { view } = tab
     if (!view) return
-    const { x, y, width, height, radius } = this.boundsOf(tab)
-    view.setBounds({ x, y, width, height })
-    view.setBorderRadius(radius)
+    tab.boundsDirty = false
+    const next = this.boundsOf(tab)
+    const prev = tab.lastAppliedBounds
+    if (
+      !prev ||
+      prev.x !== next.x ||
+      prev.y !== next.y ||
+      prev.width !== next.width ||
+      prev.height !== next.height
+    ) {
+      view.setBounds({ x: next.x, y: next.y, width: next.width, height: next.height })
+    }
+    if (!prev || prev.radius !== next.radius) {
+      view.setBorderRadius(next.radius)
+    }
+    tab.lastAppliedBounds = next
     this.size(tab)
     const at = this.overlayParent(tab)
     if (at && this.overlayTab === tab.id) this.overlay.move(at)
@@ -3240,6 +3300,7 @@ export class BrowserViews {
   private syncDesktopFreeze(browser: Browser): void {
     for (const tab of this.tabsOf(browser)) {
       if (this.shouldFreezeDesktop(tab)) {
+        if (tab.boundsDirty) this.place(tab)
         if (this.freezeDesktopIfNeeded(tab)) this.size(tab)
       } else if (tab.frozenDesktopWidth !== null) {
         tab.frozenDesktopWidth = null
@@ -3776,6 +3837,8 @@ export class BrowserViews {
     const wasTabFocused = view ? this.isContentsFocused(view.webContents) : false
     tab.view = null
     tab.hostWindow = null
+    tab.boundsDirty = false
+    tab.lastAppliedBounds = null
     tab.loading = false
     tab.asking = false
     tab.told = null
@@ -4221,8 +4284,20 @@ export class BrowserViews {
     const browser = this.browsers.get(tab.sessionId)
     const bounds = browser?.devtoolsBounds
     if (!dtView || !bounds || tab.devtoolsMode !== 'docked') return
-    dtView.setBounds({ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height })
-    dtView.setBorderRadius(bounds.radius)
+    const prev = tab.lastAppliedDevToolsBounds
+    if (
+      !prev ||
+      prev.x !== bounds.x ||
+      prev.y !== bounds.y ||
+      prev.width !== bounds.width ||
+      prev.height !== bounds.height
+    ) {
+      dtView.setBounds({ x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height })
+    }
+    if (!prev || prev.radius !== bounds.radius) {
+      dtView.setBorderRadius(bounds.radius)
+    }
+    tab.lastAppliedDevToolsBounds = bounds
   }
 
   private setDevToolsVisible(tab: Tab, visible: boolean): void {
@@ -4268,6 +4343,7 @@ export class BrowserViews {
       tab.devtoolsView = null
       tab.devtoolsHostWindow = null
       tab.devtoolsShown = false
+      tab.lastAppliedDevToolsBounds = null
       tab.devtoolsFrameSubscribers.clear()
       const browser = this.browsers.get(tab.sessionId)
       if (browser && browser.strip.selected === tab.id) {
@@ -4287,7 +4363,9 @@ export class BrowserViews {
   private mountDevToolsView(tab: Tab, dtView: WebContentsView, hostWindow: BrowserWindow): void {
     tab.devtoolsView = dtView
     tab.devtoolsHostWindow = hostWindow
+    if (this.lastReattachedWindow !== hostWindow) this.lastReattachedWindow = null
     tab.devtoolsShown = false
+    tab.lastAppliedDevToolsBounds = null
     this.preservingHostFocus(hostWindow, () => {
       hostWindow.contentView.addChildView(dtView)
     })
@@ -4299,7 +4377,9 @@ export class BrowserViews {
     const previous = tab.devtoolsHostWindow
     if (previous && !previous.isDestroyed()) previous.contentView.removeChildView(dtView)
     tab.devtoolsHostWindow = targetWindow
+    if (this.lastReattachedWindow !== targetWindow) this.lastReattachedWindow = null
     tab.devtoolsShown = false
+    tab.lastAppliedDevToolsBounds = null
     targetWindow.contentView.addChildView(dtView)
   }
 
@@ -4384,6 +4464,7 @@ export class BrowserViews {
     tab.devtoolsView = null
     tab.devtoolsHostWindow = null
     tab.devtoolsShown = false
+    tab.lastAppliedDevToolsBounds = null
     tab.devtoolsFrameSubscribers.clear()
     const browser = this.browsers.get(tab.sessionId)
     if (browser && browser.strip.selected === tab.id) {

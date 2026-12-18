@@ -205,9 +205,10 @@ export function TerminalBottomDock({
       return parent ? Math.max(0, parent.clientHeight - gap) : 0
     }
     const dockRooms = new Map<HTMLElement, number>()
-    for (const element of document.querySelectorAll<HTMLElement>(
-      '[data-kettu-region="bottom-dock"]',
-    )) {
+    const dockElements = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-kettu-region="bottom-dock"]'),
+    )
+    for (const element of dockElements) {
       dockRooms.set(element, element === ownDock ? room : measureOtherDockRoom(element))
     }
     const releaseShellResize = beginShellResize(containerRef.current ?? ownDock)
@@ -218,15 +219,8 @@ export function TerminalBottomDock({
     setDragging(true)
 
     const applyLiveHeight = (targetHeight: number) => {
-      const elements = Array.from(
-        document.querySelectorAll<HTMLElement>('[data-kettu-region="bottom-dock"]'),
-      )
-      for (const element of elements) {
-        if (!dockRooms.has(element)) {
-          dockRooms.set(element, element === ownDock ? room : measureOtherDockRoom(element))
-        }
-      }
-      for (const element of elements) {
+      for (const element of dockElements) {
+        if (!element.isConnected) continue
         const dockRoom = dockRooms.get(element) ?? 0
         const applied =
           element === ownDock || dockRoom <= 0

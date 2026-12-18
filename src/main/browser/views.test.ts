@@ -181,6 +181,8 @@ class FakeWebContentsView {
   visible = false
   bounds = { x: 0, y: 0, width: 0, height: 0 }
   radius = 0
+  setBoundsCalls = 0
+  setBorderRadiusCalls = 0
 
   setVisible(visible: boolean): void {
     this.visible = visible
@@ -188,10 +190,12 @@ class FakeWebContentsView {
   }
 
   setBounds(bounds: { x: number; y: number; width: number; height: number }): void {
+    this.setBoundsCalls += 1
     this.bounds = bounds
   }
 
   setBorderRadius(radius: number): void {
+    this.setBorderRadiusCalls += 1
     this.radius = radius
   }
 
@@ -907,5 +911,51 @@ describe('BrowserViews host window re-attachment across engine switches (#5852)'
     views.setDevToolsBounds(sessionId, null)
     views.setDevToolsBounds(sessionId, dtBounds)
     expect(dtView.visible).toBe(true)
+  })
+
+  it('defers hidden background tab bounds during resizes, skips identical bounds, and flushes lazily on selectTab', async () => {
+    const win = new FakeBrowserWindow()
+    const { views } = await setup(win)
+    const sessionId = 'sess-lazy-bounds'
+    const initial: BrowserBounds = { x: 400, y: 80, width: 640, height: 500, radius: 10 }
+
+    views.show(sessionId, null, false)
+    views.setBounds(sessionId, initial)
+    const tab1 = views.newTab(sessionId)
+    views.navigate(sessionId, 'https://one.example.com')
+    const tab2 = views.newTab(sessionId)
+    views.navigate(sessionId, 'https://two.example.com')
+
+    expect(tab1).toBeTruthy()
+    expect(tab2).toBeTruthy()
+    const view1 = createdViews[0]!
+    const view2 = createdViews[1]!
+
+    // Reset counters after initial open and placement.
+    view1.setBoundsCalls = 0
+    view1.setBorderRadiusCalls = 0
+    view2.setBoundsCalls = 0
+    view2.setBorderRadiusCalls = 0
+
+    // Resizing while tab2 is selected only updates tab2; hidden tab1 stays untouched.
+    const drag1: BrowserBounds = { x: 420, y: 80, width: 620, height: 500, radius: 10 }
+    const drag2: BrowserBounds = { x: 460, y: 80, width: 580, height: 500, radius: 10 }
+    views.setBounds(sessionId, drag1)
+    views.setBounds(sessionId, drag2)
+    // Repeating identical bounds should skip native view.setBounds and view.setBorderRadius.
+    views.setBounds(sessionId, drag2)
+
+    expect(view2.setBoundsCalls).toBe(2)
+    expect(view2.setBorderRadiusCalls).toBe(0)
+    expect(view2.bounds).toEqual({ x: 460, y: 80, width: 580, height: 500 })
+    expect(view1.setBoundsCalls).toBe(0)
+    expect(view1.setBorderRadiusCalls).toBe(0)
+
+    // Switching back to tab1 flushes its deferred bounds before showing it.
+    views.selectTab(sessionId, tab1!)
+    expect(view1.setBoundsCalls).toBe(1)
+    expect(view1.bounds).toEqual({ x: 460, y: 80, width: 580, height: 500 })
+    expect(view1.visible).toBe(true)
+    expect(view2.visible).toBe(false)
   })
 })

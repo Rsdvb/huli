@@ -53,6 +53,15 @@ function isUnpositionedOverlay(overlay: Element, root: ParentNode): boolean {
   return false
 }
 
+function collectOverlayCandidates(root: ParentNode): Element[] {
+  const doc = typeof document === 'undefined' ? null : document
+  const includeProtected =
+    doc !== null ? root === doc || root === doc.body : (root as Partial<Document>).nodeType === 9
+  return includeProtected
+    ? [...root.querySelectorAll(OVERLAY_SELECTOR), ...queryProtectedOverlayLayers(OVERLAY_SELECTOR)]
+    : [...root.querySelectorAll(OVERLAY_SELECTOR)]
+}
+
 /** Whether any open overlay layer currently overlaps the browser page area. */
 export function covers(
   area: Element,
@@ -61,18 +70,49 @@ export function covers(
   if (!root) return false
   const bounds = area.getBoundingClientRect()
   if (bounds.width <= 0 || bounds.height <= 0) return false
-  const doc = typeof document === 'undefined' ? null : document
-  const includeProtected =
-    doc !== null ? root === doc || root === doc.body : (root as Partial<Document>).nodeType === 9
-  const candidates = includeProtected
-    ? [...root.querySelectorAll(OVERLAY_SELECTOR), ...queryProtectedOverlayLayers(OVERLAY_SELECTOR)]
-    : [...root.querySelectorAll(OVERLAY_SELECTOR)]
-  for (const overlay of candidates) {
+  for (const overlay of collectOverlayCandidates(root)) {
     if (overlay.closest('[data-closed]')) continue
     if (isUnpositionedOverlay(overlay, root)) continue
     if (rectOverlaps(overlay.getBoundingClientRect(), bounds)) return true
   }
   return false
+}
+
+/**
+ * Evaluates overlay coverage for multiple target elements in one DOM query and one overlay rect
+ * snapshot, avoiding redundant `querySelectorAll` and layout reads when page and DevTools coexist.
+ */
+export function coversAll(
+  areas: readonly (Element | null | undefined)[],
+  root: ParentNode | undefined = typeof document === 'undefined' ? undefined : document,
+): boolean[] {
+  const results = areas.map(() => false)
+  if (!root) return results
+  const boundsList = areas.map((area) => {
+    if (!area) return null
+    const rect = area.getBoundingClientRect()
+    return rect.width > 0 && rect.height > 0 ? rect : null
+  })
+  let remaining = 0
+  for (const bounds of boundsList) {
+    if (bounds) remaining += 1
+  }
+  if (remaining === 0) return results
+  for (const overlay of collectOverlayCandidates(root)) {
+    if (overlay.closest('[data-closed]')) continue
+    if (isUnpositionedOverlay(overlay, root)) continue
+    const overlayRect = overlay.getBoundingClientRect()
+    for (let i = 0; i < boundsList.length; i++) {
+      if (results[i]) continue
+      const bounds = boundsList[i]
+      if (bounds && rectOverlaps(overlayRect, bounds)) {
+        results[i] = true
+        remaining -= 1
+        if (remaining === 0) return results
+      }
+    }
+  }
+  return results
 }
 
 function isDocumentContainer(node: Element, root: ParentNode): boolean {

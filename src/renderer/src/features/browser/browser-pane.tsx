@@ -82,7 +82,7 @@ import { useBrowserHostOf } from './browser-place'
 import { attachBrowserGlideController } from './browser-glide'
 import { BrowserEngineSwitcher, ExternalBrowserPanel } from './external-browser-panel'
 import { OriginBar } from './origin-bar'
-import { covers, observeOverlayGeometry } from './overlay-cover'
+import { covers, coversAll, observeOverlayGeometry } from './overlay-cover'
 import { PortsButton } from '@renderer/features/ports/ports-button'
 import { openOnHost } from '@renderer/features/ports/ports'
 import { useEntry } from '@renderer/lib/features'
@@ -354,6 +354,9 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
   // Cache the last integer bounds sent to main so identical rounded frames skip IPC.
   const lastReportedBounds = useRef<ReportedBounds | null>(null)
   const lastReportedDevToolsBounds = useRef<ReportedBounds | null>(null)
+  // Cache element corner radius outside drag so divider drags skip per-frame getComputedStyle.
+  const cachedPageRadius = useRef<{ element: HTMLElement; radius: number } | null>(null)
+  const cachedDevToolsRadius = useRef<{ element: HTMLElement; radius: number } | null>(null)
   const hasViewport = Boolean(state?.viewport)
 
   // The page's frame, in the window's own pixels: the renderer's zoom scales CSS pixels. Main
@@ -364,13 +367,20 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
     const rect = element.getBoundingClientRect()
     // With no page or a transient mount/collapse strip there is no settled frame; keep the last one.
     if (rect.width === 0 || rect.height === 0) return
-    const radius = parseFloat(getComputedStyle(element).borderBottomLeftRadius) || 0
+    const resizing = isShellResizing(element)
+    let radius: number
+    if (resizing && cachedPageRadius.current?.element === element) {
+      radius = cachedPageRadius.current.radius
+    } else {
+      radius = parseFloat(getComputedStyle(element).borderBottomLeftRadius) || 0
+      cachedPageRadius.current = { element, radius }
+    }
     const width = Math.round(rect.width * zoom)
     const height = Math.round(rect.height * zoom)
     if (!isUsableBrowserFrame({ width, height })) return
     // Defer frameSize state updates during divider drags in fit mode to avoid per-frame React
     // re-renders, while still updating letterboxed viewports and settling on drag end.
-    if (!isShellResizing(element) || hasViewport) {
+    if (!resizing || hasViewport) {
       setFrameSize((last) =>
         last && last.width === width && last.height === height ? last : { width, height },
       )
@@ -438,8 +448,9 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
     coverCheck.current = requestAnimationFrame(() => {
       const area = page.current
       const dtArea = devtoolsBody.current
-      const pageCovered = Boolean(area && covers(area))
-      const dtCovered = Boolean(dtArea && covers(dtArea))
+      const [pageCovered, dtCovered] = dtArea
+        ? coversAll([area, dtArea])
+        : [Boolean(area && covers(area)), false]
 
       if (!pageCovered) {
         thawPage()
@@ -520,7 +531,14 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
     if (!element || !sessionId || isInGlidingSidePanel(element)) return
     const rect = element.getBoundingClientRect()
     if (rect.width === 0 || rect.height === 0) return
-    const radius = parseFloat(getComputedStyle(element).borderBottomLeftRadius) || 0
+    const resizing = isShellResizing(element)
+    let radius: number
+    if (resizing && cachedDevToolsRadius.current?.element === element) {
+      radius = cachedDevToolsRadius.current.radius
+    } else {
+      radius = parseFloat(getComputedStyle(element).borderBottomLeftRadius) || 0
+      cachedDevToolsRadius.current = { element, radius }
+    }
     const bounds = {
       x: Math.max(0, Math.round(rect.left * zoom)),
       y: Math.max(0, Math.round(rect.top * zoom)),
@@ -578,8 +596,6 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
       element: body.current,
       reportBounds: onReportBounds,
       show: () => {
-        lastReportedBounds.current = null
-        lastReportedDevToolsBounds.current = null
         freezeOp.current += 1
         frozenSession.current = null
         freezingSession.current = null
@@ -685,20 +701,25 @@ function LocalBrowserPane({ panel, maximized }: { panel: string; maximized: bool
 
   // The frame is another element once the pane has a page. Also observe the enclosing main column
   // so left-sidebar resizes that shift the browser slot's x-coordinate without changing its width
-  // still report updated bounds on the same frame.
+  // still report updated bounds on the same frame. While a divider drag is active on a live native
+  // page, `startDragSync` already drives one bounds sync per animation frame and settles on end.
   useLayoutEffect(() => {
     const element = page.current
     if (!element) return
-    const observer = new ResizeObserver(frameChanged)
+    const onResize = () => {
+      if (!externalMode && showsPage && isShellResizing(body.current)) return
+      frameChanged()
+    }
+    const observer = new ResizeObserver(onResize)
     observer.observe(element)
     const main = element.closest('.ui-as-main')
     if (main && main !== element) observer.observe(main)
-    window.addEventListener('resize', frameChanged)
+    window.addEventListener('resize', onResize)
     return () => {
       observer.disconnect()
-      window.removeEventListener('resize', frameChanged)
+      window.removeEventListener('resize', onResize)
     }
-  }, [frameChanged, showsPage])
+  }, [frameChanged, showsPage, externalMode])
 
   useEffect(() => {
     checkCover()

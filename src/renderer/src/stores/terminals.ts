@@ -184,10 +184,55 @@ export function terminalsOf(
   )
 }
 
-/** Adds or updates a terminal as its host describes it. */
-function upsert(info: TerminalInfo, announceArrival = true): void {
+function sameOwner(a: TerminalInfo['owner'], b: TerminalInfo['owner']): boolean {
+  if (a === b) return true
+  if (!a || !b) return false
+  return a.agentId === b.agentId && a.sessionId === b.sessionId && a.fromReply === b.fromReply
+}
+
+function sameControl(a: TerminalInfo['control'], b: TerminalInfo['control']): boolean {
+  if (a === b) return true
+  if (a.kind !== b.kind) return false
+  if (a.kind === 'agent' && b.kind === 'agent') return a.acting === b.acting
+  if (a.kind === 'you' && b.kind === 'you') return a.since === b.since
+  if (a.kind === 'asks' && b.kind === 'asks') {
+    return (
+      a.ask.id === b.ask.id &&
+      a.ask.step === b.ask.step &&
+      a.ask.target === b.ask.target &&
+      a.ask.reason === b.ask.reason
+    )
+  }
+  return true
+}
+
+function sameTerminalState(a: TerminalState, b: TerminalState): boolean {
+  return (
+    a.id === b.id &&
+    a.projectPath === b.projectPath &&
+    a.sessionId === b.sessionId &&
+    a.shell === b.shell &&
+    a.title === b.title &&
+    a.name === b.name &&
+    a.namedBy === b.namedBy &&
+    a.busy === b.busy &&
+    a.exitCode === b.exitCode &&
+    a.createdAt === b.createdAt &&
+    sameOwner(a.owner, b.owner) &&
+    a.agentAllowed === b.agentAllowed &&
+    a.agentAsks === b.agentAsks &&
+    sameControl(a.control, b.control) &&
+    a.waiting === b.waiting &&
+    a.waitingSource === b.waitingSource &&
+    a.localUrl === b.localUrl &&
+    a.activity === b.activity &&
+    a.stale === b.stale
+  )
+}
+
+function normalizeTerminalInfo(info: TerminalInfo): TerminalInfo {
   // A host before terminals had sessions, owners, control or password prompts sends none of them.
-  info = {
+  return {
     ...info,
     sessionId: info.sessionId ?? null,
     owner: info.owner ?? null,
@@ -195,45 +240,77 @@ function upsert(info: TerminalInfo, announceArrival = true): void {
     control: info.control ?? IDLE_CONTROL,
     waiting: info.waiting ?? null,
   }
-  const panel = terminalPanel(info)
-  const before = useTerminalsStore.getState().byId[info.id]
-  const known = before !== undefined
-  if (info.owner?.fromReply) replyRunTerminal(info.id)
+}
+
+/** Adds or updates a batch of terminals in a single store update, reusing identical snapshots. */
+function upsertMany(rawList: readonly TerminalInfo[], announceArrival = true): void {
+  if (rawList.length === 0) return
+  const list = rawList.map(normalizeTerminalInfo)
+  const snapshot = useTerminalsStore.getState().byId
+  const beforeById = new Map<string, TerminalState | undefined>()
+  for (const info of list) {
+    if (!beforeById.has(info.id)) beforeById.set(info.id, snapshot[info.id])
+    if (info.owner?.fromReply) replyRunTerminal(info.id)
+  }
   useTerminalsStore.setState((s) => {
-    const previous = s.byId[info.id]
+    let nextById = s.byId
+    let nextActive = s.active
+    let nextControls = s.controls
+    for (const info of list) {
+      const panel = terminalPanel(info)
+      const previous = nextById[info.id]
+      const candidate: TerminalState = {
+        ...info,
+        activity: previous?.activity ?? false,
+        stale: false,
+        // A host from before tab names sends none, so the name given in this window stays.
+        name: info.name !== undefined ? info.name : (previous?.name ?? null),
+        namedBy: info.namedBy !== undefined ? info.namedBy : (previous?.namedBy ?? null),
+        localUrl: info.localUrl !== undefined ? info.localUrl : (previous?.localUrl ?? null),
+      }
+      if (!previous || !sameTerminalState(previous, candidate)) {
+        if (nextById === s.byId) nextById = { ...s.byId }
+        nextById[info.id] = candidate
+      }
+      if (!nextActive[panel]) {
+        if (nextActive === s.active) nextActive = { ...s.active }
+        nextActive[panel] = info.id
+      }
+      nextControls = withControl(nextControls, info.id, info.control)
+    }
+    if (nextById === s.byId && nextActive === s.active && nextControls === s.controls) return s
     return {
-      byId: {
-        ...s.byId,
-        [info.id]: {
-          ...info,
-          activity: previous?.activity ?? false,
-          stale: false,
-          // A host from before tab names sends none, so the name given in this window stays.
-          name: info.name !== undefined ? info.name : (previous?.name ?? null),
-          namedBy: info.namedBy !== undefined ? info.namedBy : (previous?.namedBy ?? null),
-          localUrl: info.localUrl !== undefined ? info.localUrl : (previous?.localUrl ?? null),
-        },
-      },
-      active: s.active[panel] ? s.active : { ...s.active, [panel]: info.id },
-      controls: withControl(s.controls, info.id, info.control),
+      byId: nextById,
+      active: nextActive,
+      controls: nextControls,
     }
   })
-  if (!known && showOnArrival.delete(panel)) showTerminal(panel, info.id)
-  else if (!known && info.owner && (announceArrival || info.control.kind !== 'idle')) {
-    agentTerminalArrived(panel, info.id, info.owner.sessionId)
-  }
-  if (isAgentPasswordWaiting(info) && (!before || !isAgentPasswordWaiting(before))) {
-    passwordAsked(panel, info)
-  }
-  replyRunInfo(info.id, info.busy, info.exitCode)
-  const signIn = signIns.get(info.id)
-  if (signIn) {
-    if (info.busy) signIn.sawBusy = true
-    else if (signIn.sawBusy || info.exitCode !== null) {
-      signIns.delete(info.id)
-      emitAppEvent({ kind: 'sign-in-finished', agentId: signIn.agentId, hostId: signIn.hostId })
+  for (const info of list) {
+    const panel = terminalPanel(info)
+    const before = beforeById.get(info.id)
+    const known = before !== undefined
+    if (!known && showOnArrival.delete(panel)) showTerminal(panel, info.id)
+    else if (!known && info.owner && (announceArrival || info.control.kind !== 'idle')) {
+      agentTerminalArrived(panel, info.id, info.owner.sessionId)
+    }
+    if (isAgentPasswordWaiting(info) && (!before || !isAgentPasswordWaiting(before))) {
+      passwordAsked(panel, info)
+    }
+    replyRunInfo(info.id, info.busy, info.exitCode)
+    const signIn = signIns.get(info.id)
+    if (signIn) {
+      if (info.busy) signIn.sawBusy = true
+      else if (signIn.sawBusy || info.exitCode !== null) {
+        signIns.delete(info.id)
+        emitAppEvent({ kind: 'sign-in-finished', agentId: signIn.agentId, hostId: signIn.hostId })
+      }
     }
   }
+}
+
+/** Adds or updates a terminal as its host describes it. */
+function upsert(info: TerminalInfo, announceArrival = true): void {
+  upsertMany([info], announceArrival)
 }
 
 function withControl(
@@ -247,7 +324,8 @@ function withControl(
     delete next[id]
     return next
   }
-  return controls[id] === control ? controls : { ...controls, [id]: control }
+  const existing = controls[id]
+  return existing && sameControl(existing, control) ? controls : { ...controls, [id]: control }
 }
 
 /**
@@ -510,14 +588,29 @@ export function initTerminals(): void {
   })
 }
 
+// Coalesce overlapping `terminals.list` polls per project while switching panes/tabs rapidly.
+const inFlightTerminalLoads = new Map<string, Promise<void>>()
+
 /**
  * Lists a project's terminals, for example after a reload of the window. False when the list
  * fails, which the side panel that asked, if any, shows.
  */
 export async function loadTerminals(projectPath: string, panel?: string): Promise<boolean> {
+  let pending = inFlightTerminalLoads.get(projectPath)
+  if (!pending) {
+    pending = terminals('terminals.list', { projectPath })
+      .then((list) => {
+        upsertMany(list)
+      })
+      .finally(() => {
+        if (inFlightTerminalLoads.get(projectPath) === pending) {
+          inFlightTerminalLoads.delete(projectPath)
+        }
+      })
+    inFlightTerminalLoads.set(projectPath, pending)
+  }
   try {
-    const list = await terminals('terminals.list', { projectPath })
-    for (const info of list) upsert(info)
+    await pending
     return true
   } catch (error) {
     if (panel !== undefined) setError([panel], error)

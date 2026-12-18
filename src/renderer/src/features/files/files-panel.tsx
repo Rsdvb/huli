@@ -183,16 +183,19 @@ function turnPathsKey(replica: ThreadState | null | undefined, projectPath: stri
 }
 
 function turnPaths(replica: ThreadState, projectPath: string): Set<string> {
-  const entries = replica.order.map((id) => replica.byId[id])
-  // Walk back to the last user prompt so "This turn" focuses on the latest agent work.
+  // Walk back along `order` before mapping entries so long threads only materialize the last turn.
   let start = 0
-  for (let i = entries.length - 1; i >= 0; i--) {
-    if (entries[i]?.kind === 'user') {
+  for (let i = replica.order.length - 1; i >= 0; i--) {
+    if (replica.byId[replica.order[i]!]?.kind === 'user') {
       start = i
       break
     }
   }
-  const touched = turnChanges(entries.slice(start))
+  const latestEntries: Array<ThreadState['byId'][string] | undefined> = []
+  for (let i = start; i < replica.order.length; i++) {
+    latestEntries.push(replica.byId[replica.order[i]!])
+  }
+  const touched = turnChanges(latestEntries)
   return projectTurnPaths(touched, projectPath)
 }
 

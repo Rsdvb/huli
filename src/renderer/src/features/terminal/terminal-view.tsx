@@ -42,6 +42,7 @@ import {
   copySelection,
   fitNow,
   getInstance,
+  getReadyInstance,
   mount,
   pasteClipboard,
   unmount,
@@ -86,7 +87,10 @@ export function TerminalView({
   const { t } = useTranslation(['terminal', 'common'])
   const screenRef = useRef<HTMLDivElement>(null)
   const container = useRef<HTMLDivElement>(null)
-  const [instance, setInstance] = useState<Instance | null>(null)
+  const readyInstance = getReadyInstance(terminal.id)
+  const [asyncInstance, setAsyncInstance] = useState<Instance | null>(null)
+  const instance =
+    readyInstance ?? (asyncInstance && asyncInstance.id === terminal.id ? asyncInstance : null)
   const [selection, setSelection] = useState<{ x: number; y: number } | null>(null)
   const selectionRef = useRef<{ x: number; y: number } | null>(null)
   const [searchOpen, setSearchOpen] = useState(false)
@@ -108,14 +112,21 @@ export function TerminalView({
 
   useEffect(() => {
     const target = container.current
+    if (!target) return
     let live = true
     let attached: Instance | null = null
-    void getInstance(terminal.id).then((inst) => {
-      if (!live || !target) return
-      attached = inst
-      mount(inst, target, true)
-      setInstance(inst)
-    })
+    const cached = getReadyInstance(terminal.id)
+    if (cached) {
+      attached = cached
+      mount(cached, target, true)
+    } else {
+      void getInstance(terminal.id).then((inst) => {
+        if (!live || !target) return
+        attached = inst
+        mount(inst, target, true)
+        setAsyncInstance(inst)
+      })
+    }
     return () => {
       live = false
       if (attached) unmount(attached, target)
@@ -186,10 +197,12 @@ export function TerminalView({
       }, 50)
     })
     observer.observe(el)
-    // The side panel marks its glide while it opens or closes, and no fit happens until it ends.
+    // The side panel marks its glide while it opens or closes; only refit once the glide clears.
     const inSidePanel = el.closest('[data-side-panel]') !== null
     const area = inSidePanel ? el.closest('.kettu-pane-area') : null
-    const glide = new MutationObserver(() => fitNow(instance))
+    const glide = new MutationObserver(() => {
+      if (area && !area.hasAttribute('data-glide')) fitNow(instance)
+    })
     if (area) glide.observe(area, { attributes: true, attributeFilter: ['data-glide'] })
     return () => {
       clearTimeout(timer)

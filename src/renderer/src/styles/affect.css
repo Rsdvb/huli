@@ -2993,25 +2993,25 @@ li[data-row-exit='dust'] > * {
   will-change: transform;
 }
 .kettu-pane-area[data-glide='open'][data-glide-ready='split'] .kp-glide-wing {
-  animation: kp-glide-open-wing calc(420ms * var(--motion-scale)) var(--ease) both;
+  animation: kp-glide-open-wing var(--duration-slow) var(--ease) both;
 }
 .kettu-pane-area[data-glide='open'][data-glide-ready='split'] > [data-panel]:not(#content) {
   position: relative;
   z-index: 2;
   will-change: transform;
-  animation: kp-glide-open-panel calc(420ms * var(--motion-scale)) var(--ease) both;
+  animation: kp-glide-open-panel var(--duration-slow) var(--ease) both;
 }
 .kettu-pane-area[data-glide='open'][data-glide-ready='split']
   > [data-panel]:not(#content)
   .kp-pane {
   transition: none;
   will-change: opacity;
-  animation: kp-glide-open-fade var(--duration-lg) ease both;
+  animation: kp-glide-open-fade var(--duration-slow) ease both;
 }
 .kettu-pane-area[data-glide='close'][data-glide-ready='split'] > #content {
   flex: 1 1 0% !important;
   will-change: clip-path;
-  animation: kp-glide-close-content calc(420ms * var(--motion-scale)) var(--ease) both;
+  animation: kp-glide-close-content var(--duration-slow) var(--ease) both;
 }
 .kettu-pane-area[data-glide='close'][data-glide-ready='split'] > .kp-resizer {
   position: absolute;
@@ -3028,7 +3028,7 @@ li[data-row-exit='dust'] > * {
   width: var(--kp-glide-w, 0px) !important;
   pointer-events: none;
   will-change: transform;
-  animation: kp-glide-close-panel calc(420ms * var(--motion-scale)) var(--ease) both;
+  animation: kp-glide-close-panel var(--duration-slow) var(--ease) both;
 }
 .kettu-pane-area[data-glide='close'][data-glide-ready='split']
   > [data-panel]:not(#content)
@@ -3043,7 +3043,7 @@ li[data-row-exit='dust'] > * {
   transition: none;
   will-change: transform, opacity;
   animation:
-    kp-glide-overlay-in var(--duration-lg) var(--ease) both,
+    kp-glide-overlay-in var(--duration-slow) var(--ease) both,
     kp-glide-open-fade var(--duration-slow) ease both;
 }
 .kettu-pane-area[data-glide='close'][data-glide-ready='overlay'] > #content {
@@ -3068,7 +3068,7 @@ li[data-row-exit='dust'] > * {
   transition: none;
   will-change: transform, opacity;
   animation:
-    kp-glide-overlay-out var(--duration-lg) var(--ease) both,
+    kp-glide-overlay-out var(--duration-slow) var(--ease) both,
     kp-glide-close-fade var(--duration-frame-rise) ease both;
 }
 @keyframes kp-glide-open-wing {
