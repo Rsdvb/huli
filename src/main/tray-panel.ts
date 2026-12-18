@@ -2,7 +2,7 @@
 // on the system's popover material, gone as soon as it loses focus. It costs nothing while closed:
 // hidden, it takes no broadcasts and no host events, and a minute later its window and renderer go.
 
-import { join } from 'node:path'
+import { desktopFile } from './desktop-output'
 import { BrowserWindow, screen, type Rectangle, type WebContents } from 'electron'
 import type { Locale } from '@shared/locale'
 import {
@@ -298,7 +298,7 @@ export class TrayPanel {
       roundedCorners: true,
       hasShadow: true,
       webPreferences: {
-        preload: join(__dirname, '../preload/tray.js'),
+        preload: desktopFile('preload', 'tray.js'),
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,

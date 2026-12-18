@@ -13,7 +13,7 @@ import {
   type NativeImage,
   type WebContents,
 } from 'electron'
-import { join } from 'node:path'
+import { desktopFile } from './desktop-output'
 import { parseCaptureRegion, type CaptureShot } from '@shared/capture'
 import { screenshotAccelerator } from '@shared/shortcuts'
 import { sendEvent } from './events'
@@ -129,7 +129,7 @@ export class ScreenCapture {
       hasShadow: false,
       enableLargerThanScreen: true,
       webPreferences: {
-        preload: join(__dirname, '../preload/capture.js'),
+        preload: desktopFile('preload', 'capture.js'),
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,

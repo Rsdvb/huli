@@ -2,7 +2,7 @@
 // Agent 接管期间覆盖整个网页区域，彻底拦截用户的点击、滚动、触控与按键输入，防止误操作干扰 Agent；
 // 用户接管后仅收缩至胶囊区域，放行底层页面交互。该视图仅通过专属通道与主进程通信。
 
-import { join } from 'node:path'
+import { desktopFile } from '../desktop-output'
 import { View, WebContentsView, type BrowserWindow, type Input, type Rectangle } from 'electron'
 import {
   OVERLAY_CHANNELS,
@@ -241,7 +241,7 @@ export class PageOverlay {
   private create(): WebContentsView {
     const view = new WebContentsView({
       webPreferences: {
-        preload: join(__dirname, '../preload/overlay.js'),
+        preload: desktopFile('preload', 'overlay.js'),
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,

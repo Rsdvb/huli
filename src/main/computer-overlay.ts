@@ -4,7 +4,7 @@
 // windows over it cover the light too. Both go when one of Kettu's windows comes to the front.
 // The stop shortcut works from anywhere while a session holds the computer.
 
-import { join } from 'node:path'
+import { desktopFile } from './desktop-output'
 import {
   app,
   BrowserWindow,
@@ -478,7 +478,7 @@ export class ComputerOverlay {
         ? { alwaysOnTop: true, acceptFirstMouse: true, ...(mac ? { type: 'panel' } : {}) }
         : { enableLargerThanScreen: true, roundedCorners: false }),
       webPreferences: {
-        preload: join(__dirname, '../preload/computer-overlay.js'),
+        preload: desktopFile('preload', 'computer-overlay.js'),
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,

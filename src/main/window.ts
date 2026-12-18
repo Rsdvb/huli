@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { desktopFile } from './desktop-output'
 import {
   app,
   BaseWindow,
@@ -623,7 +624,7 @@ export function createMainWindow(start: StartMode = 'window'): BrowserWindow {
       ? { trafficLightPosition: trafficLightPosition(zoom) }
       : { titleBarOverlay: titleBarOverlay(initialMode) }),
     webPreferences: {
-      preload: join(__dirname, '../preload/index.js'),
+      preload: desktopFile('preload', 'index.js'),
       sandbox: true,
       contextIsolation: true,
       nodeIntegration: false,

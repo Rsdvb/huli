@@ -5,7 +5,7 @@
 
 import { parseHostRouteReport, type HostRouteReport } from '@shared/remote/route-diag'
 import { hostname } from 'node:os'
-import { join } from 'node:path'
+import { desktopFile } from './desktop-output'
 import { BrowserWindow, MessageChannelMain, type MessagePortMain, type WebContents } from 'electron'
 import type { DaemonDelegationMode } from '@shared/account-api'
 import type {
@@ -92,7 +92,7 @@ import { UtilityHost } from './utility-host'
 const log = createLogger('remote-host')
 
 /** The web client's build, beside main's bundle in out/. */
-const WEB_ROOT = join(__dirname, '../web')
+const WEB_ROOT = desktopFile('web')
 
 const MAX_DEVICES = 1000
 const MAX_HOSTS = 100

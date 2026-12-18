@@ -1,7 +1,7 @@
-import { join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import type { BrowserWindow } from 'electron'
 import { is } from '@electron-toolkit/utils'
+import { desktopFile } from './desktop-output'
 
 /** Where the renderer loads from: the dev server in development, else the built index.html. */
 export type RendererEntry = { kind: 'dev-server'; url: string } | { kind: 'file'; path: string }
@@ -25,7 +25,7 @@ const PAGES: readonly RendererPage[] = [
 const devServerUrl = is.dev ? process.env['ELECTRON_RENDERER_URL'] : undefined
 
 function entryOf(page: RendererPage): RendererEntry {
-  if (!devServerUrl) return { kind: 'file', path: join(__dirname, `../renderer/${page}.html`) }
+  if (!devServerUrl) return { kind: 'file', path: desktopFile('renderer', `${page}.html`) }
   if (page === 'index') return { kind: 'dev-server', url: devServerUrl }
   return { kind: 'dev-server', url: URL.parse(`${page}.html`, devServerUrl)?.href ?? devServerUrl }
 }

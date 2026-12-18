@@ -4,7 +4,7 @@
 // its own channels; it may go nowhere else.
 
 import { BrowserWindow, screen, type WebContents } from 'electron'
-import { join } from 'node:path'
+import { desktopFile } from './desktop-output'
 import type { Locale } from '@shared/locale'
 import { sendEvent } from './events'
 import { createLogger } from './log'
@@ -72,7 +72,7 @@ export class MiniWindow {
       alwaysOnTop: true,
       backgroundColor: backgroundColor(),
       webPreferences: {
-        preload: join(__dirname, '../preload/mini.js'),
+        preload: desktopFile('preload', 'mini.js'),
         sandbox: true,
         contextIsolation: true,
         nodeIntegration: false,

@@ -262,6 +262,7 @@ import { caretBlinkForRun } from './caret'
 import { ComputerOverlay } from './computer-overlay'
 import { computerAppIcon, computerUseStatus, serveComputerCapture } from './computer-use'
 import { devicePlatformForRun, systemReleaseForRun } from './system-name'
+import { desktopFile } from './desktop-output'
 import { rendererPage } from './renderer'
 import { SettingsStore } from './settings'
 import { answerSettingsCall } from './settings-call'
@@ -2761,7 +2762,7 @@ async function start(): Promise<void> {
         ? agentHost.artifactRuntime(id, message, answer)
         : remoteArtifacts.runtime(hostId, id, message, answer)
     },
-    viewersDir: join(__dirname, '../viewers'),
+    viewersDir: desktopFile('viewers'),
     shortcuts: () => settings.get().shortcuts.overrides,
     exportVersion: (ref, version, format, sheet, results) => {
       const { hostId, id } = artifactOn(ref)
