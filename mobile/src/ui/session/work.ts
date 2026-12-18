@@ -17,6 +17,7 @@ import {
 import { turnDoing, type TurnDoing, type TurnPhaseName } from '@shared/turn-phase'
 
 export { writingId } from '@shared/turn-phase'
+import { changedTools } from '../../threadChanges'
 import { diffTexts } from '../../diff'
 import { baseName, durationText, relativePath } from './format'
 import { toolTitle } from './toolNames'
@@ -436,8 +437,10 @@ export function observeTools(sessionId: string, state: ThreadState): void {
   if (known?.state === state) return
   const tools = known?.tools ?? left.get(sessionId) ?? new Map<string, Seen>()
   left.delete(sessionId)
-  const { order, byId } = state
-  const from = known ? Math.max(0, order.length - LOOKBACK) : 0
+  const delta = known ? changedTools(known.state, state) : null
+  const { byId } = state
+  const order = delta ?? state.order
+  const from = known && !delta ? Math.max(0, order.length - LOOKBACK) : 0
   const now = Date.now()
   for (let i = from; i < order.length; i++) {
     const entry = byId[order[i]!]

@@ -19,6 +19,7 @@ import {
   applyPatches,
   prependEntries,
   shareEntries,
+  sameEntries,
   threadFromSnapshot,
   type OlderPage,
   type PatchBatch,
@@ -33,6 +34,7 @@ import { useComputerId } from './host'
 import { hostErrorText } from './hostErrors'
 import { createStore, useSelector, type Store } from './select'
 import { viewsOf } from './sessionViews'
+import { noteToolChanges } from './threadChanges'
 import { keepOlderPages } from './threadMerge'
 import { GONE_TEXT, readRetryWait } from './threadRetry'
 
@@ -83,10 +85,6 @@ const APPLY_EVERY = 50
  * rather than once a batch.
  */
 const REQUESTS_AFTER = 250
-/** Whether two answers of what waits hold the same entries, so the screen keeps its own. */
-function sameEntries(a: readonly ThreadEntry[], b: readonly ThreadEntry[]): boolean {
-  return a.length === b.length && a.every((e, i) => JSON.stringify(e) === JSON.stringify(b[i]))
-}
 
 export function useThread(link: HostLink, sessionId: string, state: LinkState): ThreadView {
   const computer = useComputerId()
@@ -165,12 +163,18 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
   // A session deleted on the computer is dropped from the cache (host.tsx); this screen's last
   // write must not put it back.
   const dropped = useRef(false)
-  const stopSaving = useCallback(() => {
-    dropped.current = true
-    latest.current = null
+  const idle = useRef<number | null>(null)
+  const cancelSave = useCallback(() => {
+    if (idle.current !== null) cancelIdleCallback(idle.current)
+    idle.current = null
     if (saveTimer.current) clearTimeout(saveTimer.current)
     saveTimer.current = null
   }, [])
+  const stopSaving = useCallback(() => {
+    dropped.current = true
+    latest.current = null
+    cancelSave()
+  }, [cancelSave])
   useEffect(
     () =>
       link.onHostEvent((raw) => {
@@ -185,10 +189,17 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
       const thread = store.get()
       if (cachedRef.current || dropped.current || !thread) return
       latest.current = thread
-      if (saveTimer.current) return
+      if (saveTimer.current || idle.current !== null) return
       saveTimer.current = setTimeout(() => {
         saveTimer.current = null
-        if (latest.current) void writeThread(computer, latest.current)
+        idle.current = requestIdleCallback(
+          () => {
+            idle.current = null
+            if (latest.current) void writeThread(computer, latest.current)
+            latest.current = null
+          },
+          { timeout: 1000 },
+        )
       }, SAVE_EVERY)
     }
     save()
@@ -196,11 +207,11 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
   }, [computer, store])
   useEffect(
     () => () => {
-      if (saveTimer.current) clearTimeout(saveTimer.current)
-      saveTimer.current = null
+      cancelSave()
       if (computer && latest.current) void writeThread(computer, latest.current)
+      latest.current = null
     },
-    [computer],
+    [computer, cancelSave],
   )
 
   const requestsTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -230,7 +241,12 @@ export function useThread(link: HostLink, sessionId: string, state: LinkState): 
     if (batches.length === 0) return
     queued.current = []
     const patches = batches.length === 1 ? batches[0]!.patches : batches.flatMap((b) => b.patches)
-    setThread((current) => (current ? applyPatches(current, patches, { partial: true }) : current))
+    setThread((current) => {
+      if (!current) return current
+      const next = applyPatches(current, patches, { partial: true })
+      noteToolChanges(current, next, patches)
+      return next
+    })
     if (patches.some((p) => p.op === 'entry.add' || p.op === 'entry.update')) reloadRequests()
   }, [reloadRequests, setThread])
 

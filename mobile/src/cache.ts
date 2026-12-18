@@ -16,15 +16,13 @@ import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import type { SessionListCursor } from '@shared/remote/host-lists'
 import type { SessionFolder } from '@shared/session-folders'
 import type { SessionView, ThreadEntry, ThreadState } from '@shared/thread'
+import { pageEncoder } from './threadPage'
 import { isRemoved } from './removedComputers'
 
 const VERSION = 1
 /** Threads kept per computer, the least recently opened dropped first. */
 const THREADS_KEPT = 20
-/** Entries kept per thread: about a screen and a half of a conversation. */
-const ENTRIES_KEPT = 60
-/** One entry larger than this (an inline image, a long tool output) is left out. */
-const ENTRY_MAX = 64 * 1024
+let encodePage = pageEncoder()
 
 export interface CachedLists {
   savedAt: number
@@ -73,10 +71,10 @@ async function readJson<T>(file: File): Promise<T | null> {
   }
 }
 
-async function writeJson(file: File, value: object): Promise<void> {
+async function writeJson(file: File, value: object | string): Promise<void> {
   ensure(file.parentDirectory)
   if (!file.exists) file.create({ intermediates: true })
-  await file.write(JSON.stringify({ v: VERSION, ...value }))
+  await file.write(typeof value === 'string' ? value : JSON.stringify({ v: VERSION, ...value }))
 }
 
 // Writes for one computer go one after another, so the threads index is never written twice at once.
@@ -125,6 +123,7 @@ function remember(computer: string, sessionId: string, thread: CachedThread): vo
 /** Huli: forgets the copies in memory, as when the system runs short of it; the files stay. */
 export function dropRecentThreads(): void {
   recent.clear()
+  encodePage = pageEncoder()
 }
 
 /** The copy read or saved latest in this run, at once; null when there is none in memory. */
@@ -148,11 +147,11 @@ export async function cachedThreadIds(computer: string): Promise<string[]> {
   return Array.isArray(index?.ids) ? index.ids : []
 }
 
-function newest(thread: ThreadState, count: number, maxSize = Infinity): ThreadEntry[] {
+function newest(thread: ThreadState, count: number): ThreadEntry[] {
   const kept: ThreadEntry[] = []
   for (let i = thread.order.length - 1; i >= 0 && kept.length < count; i--) {
     const entry = thread.byId[thread.order[i]!]
-    if (entry && (maxSize === Infinity || JSON.stringify(entry).length <= maxSize)) kept.push(entry)
+    if (entry) kept.push(entry)
   }
   return kept.reverse()
 }
@@ -164,10 +163,12 @@ export function writeThread(computer: string, thread: ThreadState): Promise<void
   const savedAt = Date.now()
   // A predicted prompt is for the moment it came; the computer sends it again if it holds.
   const session = { ...thread.session, suggestion: undefined }
-  const copy: CachedThread = { savedAt, session, entries: newest(thread, ENTRIES_KEPT, ENTRY_MAX) }
   remember(computer, sessionId, { savedAt, session, entries: newest(thread, RECENT_ENTRIES) })
   return serial(computer, async () => {
-    await writeJson(threadFile(computer, sessionId), copy)
+    await writeJson(
+      threadFile(computer, sessionId),
+      encodePage(thread, { v: VERSION, savedAt, session }),
+    )
     const ids = [sessionId, ...(await cachedThreadIds(computer)).filter((id) => id !== sessionId)]
     for (const gone of ids.splice(THREADS_KEPT)) {
       const file = threadFile(computer, gone)

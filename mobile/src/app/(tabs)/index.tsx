@@ -43,7 +43,7 @@ import { UpdateBanner } from '../../components/UpdateBanner'
 import { fleetLink, useFleet, useFleetLinks, wakeFleet } from '../../fleet'
 import { moveToFolderNodes, useFolderActions } from '../../folders'
 import {
-  homeItems,
+  homeRows,
   placedKey,
   projectKey,
   type Group,
@@ -67,7 +67,8 @@ import {
   useSessions,
   type HostData,
 } from '../../host'
-import { linkProblem, linkStatusOf, platformOf } from '../../linkInfo'
+import { useCurrentRoute } from '../../system/route'
+import { linkProblem, linkStatusOf, platformOf, routeName } from '../../linkInfo'
 import { openLink } from '../../links'
 import { setPrefs, usePrefs } from '../../prefs'
 import { useMuted } from '../../push/muted'
@@ -439,9 +440,13 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
   const fleet = useFleet()
   const connected = host.state.kind === 'connected'
   const stale = useListsStale()
+  const current = useCurrentRoute(connected, host.state)
   /** A computer's lists are not live: the active one's by the link, another's until it connects. */
-  const staleOn = (computer: string) =>
-    computer === activeId ? stale : fleet.get(computer)?.state !== 'connected'
+  const staleOn = useCallback(
+    (computer: string) =>
+      computer === activeId ? stale : fleet.get(computer)?.state !== 'connected',
+    [activeId, stale, fleet],
+  )
 
   /** The link of a computer other than the active one; undefined for the active one's sessions. */
   const linkFor = useCallback(
@@ -508,20 +513,21 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
   placedOf.current = placedMap
 
   // The archived page lists the active computer's, so the count is of those alone.
-  const archivedCount = useMemo(
-    () => placedAll.filter((p) => p.computer === activeId && p.session.archivedAt !== null).length,
-    [placedAll, activeId],
-  )
-  const listed = useMemo(
-    () =>
-      placedAll.filter(
-        (p) =>
-          (prefs.homeShowArchived || p.session.archivedAt === null) &&
-          inFilter(shell.filter, sessionFilterItem(p.session)),
-      ),
-    [placedAll, prefs.homeShowArchived, shell.filter],
-  )
-  const live = useMemo(() => listed.filter((p) => p.session.archivedAt === null), [listed])
+  const { archivedCount, listed, live } = useMemo(() => {
+    let archivedCount = 0
+    const listed: Placed[] = []
+    const live: Placed[] = []
+    for (const p of placedAll) {
+      const archived = p.session.archivedAt !== null
+      if (archived && p.computer === activeId) archivedCount++
+      if (archived && !prefs.homeShowArchived) continue
+      if (shell.filter.kind !== 'all' && !inFilter(shell.filter, sessionFilterItem(p.session)))
+        continue
+      listed.push(p)
+      if (!archived) live.push(p)
+    }
+    return { archivedCount, listed, live }
+  }, [activeId, placedAll, prefs.homeShowArchived, shell.filter])
 
   const projectNames = useMemo(() => {
     const out = new Map<string, string>()
@@ -551,36 +557,45 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
   const needingTasks = useMemo(() => tasks.filter(needsAttention), [tasks])
   const needingTaskIds = useMemo(() => new Set(needingTasks.map((t) => t.id)), [needingTasks])
 
-  const waiting =
-    live.filter(
-      (p) => needsYou(p.session) && !(p.session.task && needingTaskIds.has(p.session.task.taskId)),
-    ).length + needingTasks.length
-  // Only what is known to run now: a list not live says what ran when last heard of.
-  const runningNow = live.filter(
-    (p) => !needsYou(p.session) && turnRuns(p.session) && !staleOn(p.computer),
-  )
+  const { waiting, waitingAgents, runningNow } = useMemo(() => {
+    const waitingAgents: SessionSummary[] = []
+    const runningNow: SessionSummary[] = []
+    let waiting = needingTasks.length
+    for (const { session, computer } of live) {
+      if (needsYou(session)) {
+        waitingAgents.push(session)
+        if (!session.task || !needingTaskIds.has(session.task.taskId)) waiting++
+      } else if (turnRuns(session) && !staleOn(computer)) runningNow.push(session)
+    }
+    return { waiting, waitingAgents, runningNow }
+  }, [live, needingTasks, needingTaskIds, staleOn])
   const subagents = useMemo(
     () => subagentCounts([...byComputer.values()].flatMap((v) => [...v.sessions.values()])),
     [byComputer],
   )
   const problem = linkProblem(host.state)
   const collapsed = useMemo(() => new Set(prefs.homeCollapsed), [prefs.homeCollapsed])
-  const foldersOf = useMemo(
-    () => new Map([...byComputer].map(([id, v]) => [id, v.folders])),
-    [byComputer],
+  const foldersOf = useMemo(() => {
+    const out = new Map<string, readonly SessionFolder[]>([[activeId, ownFolders]])
+    if (allComputers) for (const [id, f] of fleet) out.set(id, f.folders)
+    return out
+  }, [activeId, ownFolders, allComputers, fleet])
+  const filteredTasks = useMemo(
+    () =>
+      needingTasks.filter((t) => inFilter(shell.filter, { scratch: false, path: t.projectPath })),
+    [needingTasks, shell.filter],
   )
+  const buildRows = useMemo(homeRows, [])
 
   // Selecting, the sessions that wait are rows again, to be checked as the others are.
   const needsCard = selection === null
   const items = useMemo<HomeItem[]>(
     () =>
-      homeItems({
+      buildRows({
         sessions: listed,
         folders: foldersOf,
         projectNames,
-        tasks: needingTasks.filter((t) =>
-          inFilter(shell.filter, { scratch: false, path: t.projectPath }),
-        ),
+        tasks: filteredTasks,
         taskIds: needingTaskIds,
         grouping: prefs.homeGrouping,
         collapsed,
@@ -595,7 +610,8 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
       listed,
       foldersOf,
       projectNames,
-      needingTasks,
+      filteredTasks,
+      buildRows,
       needingTaskIds,
       prefs.homeGrouping,
       collapsed,
@@ -891,7 +907,9 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
   const computerItems = (h: SavedHost): MenuNode => {
     const isActive = h.id === activeId
     const status = isActive
-      ? linkStatusOf(host.state, host.unreachable).text
+      ? connected && current
+        ? routeName(current)
+        : linkStatusOf(host.state, host.unreachable).text
       : fleet.get(h.id)?.state === 'connected'
         ? '已连接'
         : fleet.get(h.id)?.state === 'offline'
@@ -1190,7 +1208,7 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
             {waiting > 0 ? (
               <>
                 {' '}
-                <Inline agents={live.map((p) => p.session).filter(needsYou)} />
+                <Inline agents={waitingAgents} />
                 <Text style={{ color: c.text }}> {waiting} 个在等你</Text>
               </>
             ) : null}
@@ -1198,7 +1216,7 @@ function SessionList(props: { selected: string | null; onOpen(id: string): void 
             {runningNow.length > 0 ? (
               <>
                 {' '}
-                <Inline agents={runningNow.map((p) => p.session)} />
+                <Inline agents={runningNow} />
                 <Text style={{ color: c.text }}> {runningNow.length} 个运行中</Text>
               </>
             ) : null}

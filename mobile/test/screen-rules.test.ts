@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { SessionSummary } from '@shared/agent-host'
 import { caretAfter, editText, mentionAt } from '../src/composerText'
 import { parseDraft, restoredMentions, savedMentions } from '../src/draftFormat'
-import { homeItems, type HomeInput, type Placed } from '../src/homeList'
+import { homeItems, homeRows, type HomeInput, type Placed } from '../src/homeList'
 import { sessionKey } from '../src/sessionMentions'
 import { RETRY_FIRST, RETRY_MOST, readRetryWait } from '../src/threadRetry'
 
@@ -51,6 +51,44 @@ function runningOrder(sessions: Placed[]): string[] {
 }
 
 describe('the home list', () => {
+  it('reuses section and unaffected rows on heartbeats and regroups on changes', () => {
+    const build = homeRows()
+    const a = running('a', 100, 200)
+    const b = running('b', 200, 400)
+    const input: HomeInput = {
+      sessions: [a, b],
+      folders: new Map(),
+      projectNames: new Map(),
+      tasks: [],
+      taskIds: new Set(),
+      grouping: 'project',
+      collapsed: new Set(),
+      expanded: new Set(),
+      showEmptyFolders: false,
+    }
+    const first = build(input)
+    const beat = { ...input, sessions: [running('a', 100, 900), b] }
+    const second = build(beat)
+    expect(second).toEqual(homeItems(beat))
+    expect(second[0]).toBe(first[0])
+    expect(second[1]).toBe(first[1])
+    expect(second[2]).not.toBe(first[2])
+    for (const patch of [
+      { permissionCount: 1 },
+      { pinnedAt: 2 },
+      { archivedAt: 3 },
+      { turnStartedAt: 500 },
+      { task: { taskId: 't' } },
+      { projectPath: 'other' },
+    ]) {
+      const next = {
+        ...input,
+        sessions: [{ ...a, session: { ...a.session, ...patch } as SessionSummary }, b],
+      }
+      expect(build(next)).toEqual(homeItems(next))
+      expect(build(input)).toEqual(homeItems(input))
+    }
+  })
   it('keeps running sessions still while they stream, newest turn first', () => {
     const before = runningOrder([running('a', 100, 500), running('b', 200, 400)])
     // a streams a step: its updatedAt passes b's, and the rows stay where they were.

@@ -27,6 +27,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } 
 import {
   ActivityIndicator,
   Keyboard,
+  Platform,
   Pressable,
   StyleSheet,
   Text,
@@ -56,6 +57,7 @@ import { rowBuilder, type Row } from '../ui/session/turns'
 import { zenRows, type ZenRow } from '../ui/session/zenRows'
 import { useThreadViewOf } from '../threadView'
 import { HiddenSteps } from './HiddenSteps'
+import { distanceFromEnd } from '../scrollPosition'
 import { observeTools } from '../ui/session/work'
 import { MarksShown, ToBottomButton } from '../ui/session/Working'
 import { SubSessionStart } from './entries/NoteEntries'
@@ -109,12 +111,6 @@ function rowOf(rows: readonly ZenRow[], entryId: string): number {
       ? row.entries.some((entry) => entry.id === entryId)
       : (row.type === 'entry' || row.type === 'reply') && row.entry.id === entryId,
   )
-}
-
-/** How far the conversation is scrolled up from its end, which the dock and keyboard inset. */
-function distanceFromEnd(event: NativeSyntheticEvent<NativeScrollEvent>): number {
-  const { contentInset, contentOffset, contentSize, layoutMeasurement } = event.nativeEvent
-  return contentSize.height + contentInset.bottom - layoutMeasurement.height - contentOffset.y
 }
 
 export function Conversation(props: {
@@ -204,31 +200,39 @@ export function Conversation(props: {
   // A fling: what floats over the conversation's top steps aside until it settles.
   const { scrolling } = props
   const last = useRef({ y: 0, at: 0 })
+  const flingUntil = useRef(0)
   const settle = useRef<ReturnType<typeof setTimeout> | null>(null)
   useEffect(
     () => () => {
-      if (settle.current) clearTimeout(settle.current)
+      if (settle.current) {
+        clearTimeout(settle.current)
+        settle.current = null
+        scrolling?.set(false)
+      }
     },
-    [],
+    [scrolling],
   )
   // With the keyboard up the view is short, so the way back shows as soon as the newest row, the
   // working line, scrolls out of it.
   const keyboardUp = useRef(false)
   const fromEnd = useRef(0)
+  const showing = useRef(false)
   const place = useCallback((distance: number) => {
     fromEnd.current = distance
     const next = distance > (keyboardUp.current ? AWAY_TYPING : AWAY)
-    setAway((was) => (was === next ? was : next))
+    if (next === showing.current) return
+    showing.current = next
+    setAway(next)
     if (!next) setFresh(false)
   }, [])
   useEffect(() => {
     const shown = Keyboard.addListener('keyboardDidShow', () => {
       keyboardUp.current = true
-      place(fromEnd.current)
+      place(list.current?.getState().distanceFromEnd ?? fromEnd.current)
     })
     const hidden = Keyboard.addListener('keyboardDidHide', () => {
       keyboardUp.current = false
-      place(fromEnd.current)
+      place(list.current?.getState().distanceFromEnd ?? fromEnd.current)
     })
     return () => {
       shown.remove()
@@ -237,16 +241,32 @@ export function Conversation(props: {
   }, [place])
   const onScroll = useCallback(
     (event: NativeSyntheticEvent<NativeScrollEvent>) => {
-      place(distanceFromEnd(event))
+      const metrics = Platform.OS === 'android' ? list.current?.getState() : undefined
+      place(
+        distanceFromEnd(
+          event.nativeEvent,
+          metrics?.scrollLength ? metrics.distanceFromEnd : undefined,
+        ),
+      )
       if (!scrolling) return
       const y = event.nativeEvent.contentOffset.y
       const now = Date.now()
       const speed = Math.abs(y - last.current.y) / Math.max(1, now - last.current.at)
       last.current = { y, at: now }
       if (speed < FLING) return
+      flingUntil.current = now + 450
+      if (settle.current) return
       scrolling.set(true)
-      if (settle.current) clearTimeout(settle.current)
-      settle.current = setTimeout(() => scrolling.set(false), 450)
+      const finish = () => {
+        const left = flingUntil.current - Date.now()
+        if (left > 0) {
+          settle.current = setTimeout(finish, left)
+          return
+        }
+        settle.current = null
+        scrolling.set(false)
+      }
+      settle.current = setTimeout(finish, 450)
     },
     [scrolling, place],
   )

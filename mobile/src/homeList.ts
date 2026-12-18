@@ -223,7 +223,9 @@ export function homeItems(input: HomeInput): HomeItem[] {
   for (const p of rest) {
     const f = folderOf.get(placedKey(p))
     if (!f) continue
-    inFolder.set(f, [...(inFolder.get(f) ?? []), p])
+    const members = inFolder.get(f)
+    if (members) members.push(p)
+    else inFolder.set(f, [p])
   }
   const folderGroups: { group: Omit<Group, 'count'>; members: Placed[] }[] = []
   for (const [computer, folders] of input.folders) {
@@ -251,20 +253,20 @@ export function homeItems(input: HomeInput): HomeItem[] {
   }
 
   // Projects: the latest active first, 无项目 among them by its own latest.
-  const byProject = new Map<string, { computer: string; path: string | null; list: Placed[] }>()
+  const byProject = new Map<
+    string,
+    { computer: string; path: string | null; list: Placed[]; latest: number }
+  >()
   for (const p of rest) {
     if (folderOf.has(placedKey(p))) continue
     const path = p.session.scratch ? null : p.session.projectPath
     const key = path === null ? `scratch:${p.computer}` : `project:${projectKey(p.computer, path)}`
-    const entry = byProject.get(key) ?? { computer: p.computer, path, list: [] }
+    const entry = byProject.get(key) ?? { computer: p.computer, path, list: [], latest: -Infinity }
+    entry.latest = Math.max(entry.latest, p.session.updatedAt)
     entry.list.push(p)
     byProject.set(key, entry)
   }
-  const projects = [...byProject.entries()].sort(
-    (a, b) =>
-      Math.max(...b[1].list.map((p) => p.session.updatedAt)) -
-      Math.max(...a[1].list.map((p) => p.session.updatedAt)),
-  )
+  const projects = [...byProject.entries()].sort((a, b) => b[1].latest - a[1].latest)
   if (projects.length > 0) {
     out.push({
       kind: 'section',
@@ -292,4 +294,74 @@ export function homeItems(input: HomeInput): HomeItem[] {
   }
   pushParked()
   return out
+}
+
+// A running row is sorted by turn start, not its constantly moving updatedAt.
+// Keep section/group rows and sort order on heartbeats, but always deliver the
+// new summary to the row, menus and the needs card.
+function samePosition(a: SessionSummary, b: SessionSummary): boolean {
+  if (
+    a.id !== b.id ||
+    a.scratch !== b.scratch ||
+    a.projectPath !== b.projectPath ||
+    a.archivedAt !== b.archivedAt ||
+    a.pinnedAt !== b.pinnedAt ||
+    a.snooze?.until !== b.snooze?.until ||
+    a.settled?.at !== b.settled?.at ||
+    a.task?.taskId !== b.task?.taskId ||
+    needsYou(a) !== needsYou(b) ||
+    turnRuns(a) !== turnRuns(b) ||
+    a.status !== b.status ||
+    a.attention !== b.attention ||
+    a.turnStartedAt !== b.turnStartedAt ||
+    a.createdAt !== b.createdAt
+  )
+    return false
+  return (
+    a.updatedAt === b.updatedAt ||
+    (a.archivedAt === null && !parked(a) && !needsYou(a) && turnRuns(a))
+  )
+}
+
+export function homeRows() {
+  let previous: HomeInput | undefined
+  let rows: HomeItem[] = []
+  return (input: HomeInput): HomeItem[] => {
+    const old = previous
+    previous = input
+    if (
+      !old ||
+      old.sessions.length !== input.sessions.length ||
+      old.folders !== input.folders ||
+      old.projectNames !== input.projectNames ||
+      old.tasks !== input.tasks ||
+      old.taskIds !== input.taskIds ||
+      old.grouping !== input.grouping ||
+      old.collapsed !== input.collapsed ||
+      old.expanded !== input.expanded ||
+      old.showEmptyFolders !== input.showEmptyFolders ||
+      old.projectOrders !== input.projectOrders ||
+      old.needsCard !== input.needsCard
+    ) {
+      return (rows = homeItems(input))
+    }
+    const changed = new Map<string, Placed>()
+    for (let i = 0; i < input.sessions.length; i++) {
+      const a = old.sessions[i]!,
+        b = input.sessions[i]!
+      if (a.computer !== b.computer) return (rows = homeItems(input))
+      if (a.session === b.session) continue
+      if (!samePosition(a.session, b.session)) return (rows = homeItems(input))
+      changed.set(placedKey(b), b)
+    }
+    if (!changed.size) return rows
+    rows = rows.map((row) => {
+      if (row.kind === 'session' && changed.has(row.key))
+        return { ...row, placed: changed.get(row.key)! }
+      if (row.kind === 'needs')
+        return { ...row, items: row.items.map((p) => changed.get(placedKey(p)) ?? p) }
+      return row
+    })
+    return rows
+  }
 }

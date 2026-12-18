@@ -3868,6 +3868,11 @@ export function shareEntries(before: ThreadState | null, next: ThreadState): Thr
   return changed ? { session: next.session, order: next.order, byId } : before
 }
 
+/** The same ordered wire entries, sharing the snapshot comparison above. */
+export function sameEntries(a: readonly ThreadEntry[], b: readonly ThreadEntry[]): boolean {
+  return sameData(a, b)
+}
+
 export function threadEntries(state: ThreadState): ThreadEntry[] {
   return state.order.map((id) => state.byId[id]!)
 }

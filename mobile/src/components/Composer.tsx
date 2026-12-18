@@ -307,7 +307,6 @@ export function Composer(props: ComposerProps) {
   const latestMentions = useRef<Mention[]>([])
   // Huli: other sessions in the `@` list (@ a session), and the titles they were put in with.
   const sessionMentionsOn = useEntryOn('phone.sessionMention')
-  const allSessions = useSessions()
   const sessionTitles = useRef(new Map<string, string>())
   const latest = useRef<PendingAttachment[]>([])
   const mounted = useRef(true)
@@ -431,22 +430,27 @@ export function Composer(props: ComposerProps) {
       .catch(() => {})
   }, [restored, connected, link])
 
-  // Every change goes to the draft: the text, the attachments the computer holds, their mentions.
-  useEffect(() => {
-    if (!restored || !draftKey || !computer) return
+  // A keystroke changes neither attachment records nor the key-to-id lookup.
+  const draftItems = useMemo(() => {
     const ready = items.filter((item) => item.status === 'ready' && item.attachment)
-    const ids = new Map(ready.map((item) => [item.key, item.attachment!.id]))
-    writeDraft(computer, draftKey, {
-      text,
+    return {
+      ids: new Map(ready.map((item) => [item.key, item.attachment!.id])),
       attachments: ready.map((item) => ({
         attachment: item.attachment!,
         kind: item.source.kind,
         uri: item.source.uri,
         ...(item.source.projectPath ? { projectPath: item.source.projectPath } : {}),
       })),
-      mentions: savedMentions(mentions, ids, sessionTitles.current),
+    }
+  }, [items])
+  useEffect(() => {
+    if (!restored || !draftKey || !computer) return
+    writeDraft(computer, draftKey, {
+      text,
+      attachments: draftItems.attachments,
+      mentions: savedMentions(mentions, draftItems.ids, sessionTitles.current),
     })
-  }, [restored, draftKey, computer, text, items, mentions])
+  }, [restored, draftKey, computer, text, draftItems, mentions])
 
   const holds = text.trim().length > 0 || items.length > 0
   const { onCountChange } = props
@@ -659,6 +663,14 @@ export function Composer(props: ComposerProps) {
     }
     setOpened(item.key)
   }
+
+  const tileActions = useRef({ pressItem, remove })
+  tileActions.current = { pressItem, remove }
+  const pressTile = useCallback(
+    (item: PendingAttachment) => tileActions.current.pressItem(item),
+    [],
+  )
+  const removeTile = useCallback((key: string) => tileActions.current.remove(key), [])
 
   const room = () => {
     const left = ATTACHMENT_LIMIT - latest.current.length
@@ -1097,11 +1109,8 @@ export function Composer(props: ComposerProps) {
             query={mentionQuery.query}
             used={props.usedFiles ?? []}
             onPick={(path) => props.folder && mention(props.folder, path, mentionQuery)}
-            sessions={
-              sessionMentionsOn
-                ? matchSessions(allSessions.values(), mentionQuery.query, props.sessionId ?? null)
-                : NO_SESSIONS
-            }
+            sessionsEnabled={sessionMentionsOn}
+            sessionId={props.sessionId ?? null}
             onPickSession={(session) => mentionSession(session, mentionQuery)}
           />
         )}
@@ -1123,8 +1132,8 @@ export function Composer(props: ComposerProps) {
                   key={item.key}
                   item={item}
                   note={sentNote(item, props.takes ?? null, agent)}
-                  onPress={() => pressItem(item)}
-                  onRemove={() => remove(item.key)}
+                  onPress={pressTile}
+                  onRemove={removeTile}
                 />
               ))}
             </ScrollView>
@@ -1428,15 +1437,14 @@ function SlashList(props: { commands: SlashCommand[]; onPick(name: string): void
   )
 }
 
-const NO_SESSIONS: SessionSummary[] = []
-
 function MentionList(props: {
   folder: string | null
   query: string
   used: readonly string[]
   onPick(path: string): void
   /** Huli: the sessions whose title has the query, listed over the files. */
-  sessions: readonly SessionSummary[]
+  sessionsEnabled: boolean
+  sessionId: string | null
   onPickSession(session: SessionSummary): void
 }) {
   const link = useLink()
@@ -1491,27 +1499,42 @@ function MentionList(props: {
         </>
       )
   }
-  // Huli: the sessions over the files, each with its agent and project.
-  const sessions =
-    props.sessions.length > 0 ? (
-      <>
-        <Text style={[styles.pickerHead, { color: c.textTertiary }]}>会话</Text>
-        {props.sessions.map((session) => (
-          <PickerRow
-            key={session.id}
-            lead={<AgentGlyph agentId={session.agentId} size={16} />}
-            label={sessionTitle(session)}
-            subtitle={session.scratch ? '无项目' : folderName(session.projectPath)}
-            onPress={() => props.onPickSession(session)}
-          />
-        ))}
-      </>
-    ) : null
   return (
     <Picker label="提及文件">
-      {sessions}
+      {props.sessionsEnabled && (
+        <SessionMatches query={deferred} sessionId={props.sessionId} onPick={props.onPickSession} />
+      )}
       {body}
     </Picker>
+  )
+}
+
+// Only an open, enabled picker follows unrelated sessions.
+function SessionMatches(props: {
+  query: string
+  sessionId: string | null
+  onPick(session: SessionSummary): void
+}) {
+  const { c } = useSessionTokens()
+  const sessions = useSessions()
+  const matches = useMemo(
+    () => matchSessions(sessions.values(), props.query, props.sessionId),
+    [sessions, props.query, props.sessionId],
+  )
+  if (!matches.length) return null
+  return (
+    <>
+      <Text style={[styles.pickerHead, { color: c.textTertiary }]}>会话</Text>
+      {matches.map((session) => (
+        <PickerRow
+          key={session.id}
+          lead={<AgentGlyph agentId={session.agentId} size={16} />}
+          label={sessionTitle(session)}
+          subtitle={session.scratch ? '无项目' : folderName(session.projectPath)}
+          onPress={() => props.onPick(session)}
+        />
+      ))}
+    </>
   )
 }
 
@@ -1547,7 +1570,12 @@ function PasteRow(props: { onPaste(data: string): void; onPress(): void }) {
   )
 }
 
-function Tile(props: { item: PendingAttachment; note: string; onPress(): void; onRemove(): void }) {
+const Tile = memo(function Tile(props: {
+  item: PendingAttachment
+  note: string
+  onPress(item: PendingAttachment): void
+  onRemove(key: string): void
+}) {
   const { c, s } = useSessionTokens()
   const { item } = props
   const textThumb = readTextThumb(item.thumb ?? item.attachment?.thumb ?? null)
@@ -1578,7 +1606,7 @@ function Tile(props: { item: PendingAttachment; note: string; onPress(): void; o
     <View style={styles.tileSlot}>
       <PressScale
         scale={0.97}
-        onPress={props.onPress}
+        onPress={() => props.onPress(item)}
         accessibilityRole="button"
         accessibilityLabel={item.source.name}
         accessibilityHint={props.note}
@@ -1643,7 +1671,7 @@ function Tile(props: { item: PendingAttachment; note: string; onPress(): void; o
         )}
       </PressScale>
       <Pressable
-        onPress={props.onRemove}
+        onPress={() => props.onRemove(item.key)}
         hitSlop={REMOVE_SLOP}
         accessibilityRole="button"
         accessibilityLabel={
@@ -1655,7 +1683,7 @@ function Tile(props: { item: PendingAttachment; note: string; onPress(): void; o
       </Pressable>
     </View>
   )
-}
+})
 
 const RING = 26
 const RING_STROKE = 2.5
