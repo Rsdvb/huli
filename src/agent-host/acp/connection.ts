@@ -1615,6 +1615,7 @@ export class AcpConnection implements AgentConnection {
           if (typeof elicitationId === 'string') this.signInPages.set(elicitationId, signIn)
           return { action: 'accept' }
         }
+        if (this.omp && ctx.params.mode === 'url') return { action: 'decline' }
         return this.elicit(ctx.params, ctx.signal)
       })
       // A sign-in's own `authenticate` answers once it is done; a session's page is done here.
@@ -4099,7 +4100,7 @@ export class AcpConnection implements AgentConnection {
     const agyStoreMeta = this.agy ? await this.agySessionArgsMeta(sessionId, true) : undefined
     const agyStoreDir = this.agy ? (this.agyAppDataDirs.get(sessionId) ?? null) : null
     if (this.agy && options.hidden) {
-      if (!this.hiddenSessions) {
+      if (!this.promptsHiddenFor(options.hidden)) {
         throw new SideQuestionUnsupported('Antigravity hidden sessions require agy 1.5.19 or later')
       }
       if (agyStoreDir !== null && agyStoreDir !== DEFAULT_AGY_APP_DATA_DIR) {

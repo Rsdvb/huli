@@ -120,6 +120,8 @@ describe('workflow step title fallback (#6823)', () => {
         refreshLimits: async () => {},
       } as unknown as AgentManager,
       projects: {
+        sandbox: () => null,
+        presentFolders: () => [],
         list: () => [],
         resolveDirectory: async (folder: string) => folder,
         add: async () => {},

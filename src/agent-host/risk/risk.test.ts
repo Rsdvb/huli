@@ -145,7 +145,6 @@ const POSIX_MEDIUM = [
   'ls | xargs wc -l',
   'ping example.com',
   'gh pr view 12',
-  'sed -i "s/a/b/g" src/a.ts',
   'cd /tmp && pnpm test',
   'make run',
   'make test CC=gcc',
@@ -207,6 +206,7 @@ const POSIX_HIGH = [
   'tee /etc/hosts',
   'mv a.ts ~/Desktop',
   'sed -i "s/a/b/" /etc/hosts',
+  'sed -i "s/a/b/g" src/a.ts',
   'echo x > .git/hooks/pre-commit',
   'curl -o /tmp/x https://example.com',
   // Keys and the system's files

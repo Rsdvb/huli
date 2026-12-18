@@ -417,6 +417,7 @@ export class ConfigSyncService {
   private syncing = false
   private enableFreshInFlight = false
   private saveQueue: Promise<void> = Promise.resolve()
+  private reconcileQueue: Promise<void> = Promise.resolve()
 
   constructor(private readonly deps: ConfigSyncServiceDeps) {
     this.syncDir = join(deps.userDataPath, 'sync')
@@ -458,9 +459,10 @@ export class ConfigSyncService {
   /** 退出应用时停止监听、拒绝未决密钥转交并清理定时器。 */
   stop(): void {
     this.stopped = true
-    this.manager?.stopPeerListening()
+    const prev = this.manager
     this.manager = null
     this.managerKey = null
+    void prev?.dispose()
     if (this.pendingIncoming) {
       clearTimeout(this.pendingIncoming.timer)
       this.deps.answerRemoteKeyHandoffConfirm?.(this.pendingIncoming.confirmId, false)
@@ -721,7 +723,7 @@ export class ConfigSyncService {
     this.reconcilePeerListening(manager)
     await this.saveConfig()
 
-    await this.runSyncInternal(manager)
+    await this.runSyncInternal(manager, { acceptGenerationReset: true })
     return this.emitChanged()
   }
 
@@ -811,7 +813,7 @@ export class ConfigSyncService {
         this.reconcilePeerListening(manager)
         await this.saveConfig()
         this.activeHandoff = { ...this.activeHandoff, status: 'completed' }
-        await this.runSyncInternal(manager)
+        await this.runSyncInternal(manager, { acceptGenerationReset: true })
         await this.emitChanged()
       })
       .catch(async (error: unknown) => {
@@ -1110,9 +1112,7 @@ export class ConfigSyncService {
     this.activeHandoff = null
     this.lastError = null
     await this.saveConfig()
-    this.manager?.stopPeerListening()
-    this.manager = null
-    this.managerKey = null
+    await this.disposeActiveManager()
     return this.emitChanged()
   }
 
@@ -1184,7 +1184,6 @@ export class ConfigSyncService {
       kind: 'official',
       requiresPro: false,
     }
-    // Huli: Kettu Cloud's backend is never offered while `officialBackend` is false.
     const out: ConfigSyncBackendOption[] = this.deps.officialBackend === false ? [] : [official]
     const seen = new Set<string>([official.id])
     if (this.deps.listOwnRelaySyncConfigs) {
@@ -1290,109 +1289,140 @@ export class ConfigSyncService {
     }
   }
 
-  private async reconcileManager(forceRebuild = false): Promise<ConfigSyncManager | null> {
-    const accountId = this.storageAccountId()
-    const backendId = this.config.backendId
-    const targetsOwnRelay = isOwnRelaySyncBackendId(backendId)
-    const ownRelay = targetsOwnRelay ? this.resolveOwnRelayForBackend(backendId) : null
-    if (
-      targetsOwnRelay &&
-      (this.deps.listOwnRelaySyncConfigs || this.deps.getOwnRelaySyncConfig) &&
-      !ownRelay?.supportsSync
-    ) {
-      this.manager?.stopPeerListening()
-      this.manager = null
-      this.managerKey = null
-      return null
-    }
-    const normalizedOwnRelayUrl =
-      targetsOwnRelay && ownRelay ? normalizeSyncEndpointUrl(ownRelay.url) : ''
-    const ownRelaySuffix =
-      targetsOwnRelay && ownRelay
-        ? `\0${ownRelay.id ?? 'default'}\0${normalizedOwnRelayUrl}\0${ownRelay.pin ?? ''}`
-        : ''
-    const key = `${accountId}\0${backendId}${ownRelaySuffix}`
-    if (!forceRebuild && this.manager && this.managerKey === key) {
-      this.manager.updateDomainConfig(
-        enabledDomainsFromConfig(this.config),
-        this.config.optionalDomains,
-      )
-      this.reconcilePeerListening(this.manager)
-      return this.manager
-    }
-
-    this.manager?.stopPeerListening()
-    if (backendId === OFFICIAL_BACKEND_ID && this.deps.officialBackend === false) {
-      this.manager = null
-      this.managerKey = null
-      return null
-    }
-    const backend: SyncStorageBackend = this.deps.createBackend
-      ? this.deps.createBackend(backendId, accountId)
-      : targetsOwnRelay && ownRelay?.supportsSync
-        ? new KettuCloudSyncBackend({
-            id: backendId,
-            syncBaseUrl: `${ownRelay.url.replace(/\/+$/, '')}/v1/sync`,
-            getAccessToken: () => ownRelay.getAccessKey(),
-            deviceId: this.deps.getDeviceId(),
-            ...((ownRelay.fetch ?? this.deps.fetch)
-              ? { fetch: ownRelay.fetch ?? this.deps.fetch }
-              : {}),
-          })
-        : new KettuCloudSyncBackend({
-            accountUrl: this.deps.accountBaseUrl ?? ACCOUNT_URL,
-            getAccessToken: () => this.deps.getAccessToken(),
-            deviceId: this.deps.getDeviceId(),
-            ...(this.deps.fetch ? { fetch: this.deps.fetch } : {}),
-          })
-
-    const accountDir = join(
-      this.syncDir,
-      accountId === LOCAL_ACCOUNT_FALLBACK ? 'local' : accountId,
+  private runReconcile<T>(fn: () => Promise<T>): Promise<T> {
+    const next = this.reconcileQueue.then(fn, fn)
+    this.reconcileQueue = next.then(
+      () => undefined,
+      () => undefined,
     )
-    // Isolate cursor, ETag, and backup state per storage endpoint so editing a self-hosted relay's
-    // URL under the same relay ID never reuses a stale cursor against a different vault.
-    const backendIdentity =
-      targetsOwnRelay && normalizedOwnRelayUrl
-        ? `${backendId}\0${normalizedOwnRelayUrl}`
-        : backendId
-    const backendDir =
-      backendId === OFFICIAL_BACKEND_ID
-        ? accountDir
-        : join(
-            accountDir,
-            'backends',
-            createHash('sha256').update(backendIdentity).digest('hex').slice(0, 16),
-          )
-    if (backendId !== OFFICIAL_BACKEND_ID && backendIdentity !== backendId) {
-      const legacyDir = join(
-        accountDir,
-        'backends',
-        createHash('sha256').update(backendId).digest('hex').slice(0, 16),
-      )
-      await this.migrateLegacyBackendDirIfNeeded(legacyDir, backendDir)
-    }
-    const nextManager = new ConfigSyncManager({
-      accountId,
-      deviceId: this.deps.getDeviceId(),
-      dataDir: backendDir,
-      keyStore: this.keyStore,
-      backend,
-      adapter: this.deps.adapter,
-      peerNotifier: this.createPeerNotifier(),
-      enabledDomains: enabledDomainsFromConfig(this.config),
-      optionalDomains: this.config.optionalDomains,
-      requireExecutableGate: this.config.requireExecutableGate,
-      isSyncEnabled: () => !this.stopped && this.config.enabled,
-      maxBackups: SYNC_MAX_BACKUPS,
-      now: this.now,
+    return next
+  }
+
+  private disposeActiveManager(): Promise<void> {
+    return this.runReconcile(async () => {
+      const prev = this.manager
+      this.manager = null
+      this.managerKey = null
+      await prev?.dispose()
     })
+  }
 
-    this.reconcilePeerListening(nextManager)
+  private reconcileManager(forceRebuild = false): Promise<ConfigSyncManager | null> {
+    return this.runReconcile(async () => {
+      if (this.stopped) {
+        const prev = this.manager
+        this.manager = null
+        this.managerKey = null
+        await prev?.dispose()
+        return null
+      }
+      const accountId = this.storageAccountId()
+      const backendId = this.config.backendId
+      const targetsOwnRelay = isOwnRelaySyncBackendId(backendId)
+      const ownRelay = targetsOwnRelay ? this.resolveOwnRelayForBackend(backendId) : null
+      if (
+        targetsOwnRelay &&
+        (this.deps.listOwnRelaySyncConfigs || this.deps.getOwnRelaySyncConfig) &&
+        !ownRelay?.supportsSync
+      ) {
+        const prev = this.manager
+        this.manager = null
+        this.managerKey = null
+        await prev?.dispose()
+        return null
+      }
+      const normalizedOwnRelayUrl =
+        targetsOwnRelay && ownRelay ? normalizeSyncEndpointUrl(ownRelay.url) : ''
+      const ownRelaySuffix =
+        targetsOwnRelay && ownRelay
+          ? `\0${ownRelay.id ?? 'default'}\0${normalizedOwnRelayUrl}\0${ownRelay.pin ?? ''}`
+          : ''
+      const key = `${accountId}\0${backendId}${ownRelaySuffix}`
+      if (!forceRebuild && this.manager && this.managerKey === key) {
+        this.manager.updateDomainConfig(
+          enabledDomainsFromConfig(this.config),
+          this.config.optionalDomains,
+        )
+        this.reconcilePeerListening(this.manager)
+        return this.manager
+      }
 
-    this.manager = nextManager
-    this.managerKey = key
-    return nextManager
+      const prev = this.manager
+      this.manager = null
+      this.managerKey = null
+      await prev?.dispose()
+      if (this.stopped) return null
+
+      if (backendId === OFFICIAL_BACKEND_ID && this.deps.officialBackend === false) return null
+      const backend: SyncStorageBackend = this.deps.createBackend
+        ? this.deps.createBackend(backendId, accountId)
+        : targetsOwnRelay && ownRelay?.supportsSync
+          ? new KettuCloudSyncBackend({
+              id: backendId,
+              syncBaseUrl: `${ownRelay.url.replace(/\/+$/, '')}/v1/sync`,
+              getAccessToken: () => ownRelay.getAccessKey(),
+              deviceId: this.deps.getDeviceId(),
+              ...((ownRelay.fetch ?? this.deps.fetch)
+                ? { fetch: ownRelay.fetch ?? this.deps.fetch }
+                : {}),
+            })
+          : new KettuCloudSyncBackend({
+              accountUrl: this.deps.accountBaseUrl ?? ACCOUNT_URL,
+              getAccessToken: () => this.deps.getAccessToken(),
+              deviceId: this.deps.getDeviceId(),
+              ...(this.deps.fetch ? { fetch: this.deps.fetch } : {}),
+            })
+
+      const accountDir = join(
+        this.syncDir,
+        accountId === LOCAL_ACCOUNT_FALLBACK ? 'local' : accountId,
+      )
+      // Isolate cursor, ETag, and backup state per storage endpoint so editing a self-hosted relay's
+      // URL under the same relay ID never reuses a stale cursor against a different vault.
+      const backendIdentity =
+        targetsOwnRelay && normalizedOwnRelayUrl
+          ? `${backendId}\0${normalizedOwnRelayUrl}`
+          : backendId
+      const backendDir =
+        backendId === OFFICIAL_BACKEND_ID
+          ? accountDir
+          : join(
+              accountDir,
+              'backends',
+              createHash('sha256').update(backendIdentity).digest('hex').slice(0, 16),
+            )
+      if (backendId !== OFFICIAL_BACKEND_ID && backendIdentity !== backendId) {
+        const legacyDir = join(
+          accountDir,
+          'backends',
+          createHash('sha256').update(backendId).digest('hex').slice(0, 16),
+        )
+        await this.migrateLegacyBackendDirIfNeeded(legacyDir, backendDir)
+      }
+      if (this.stopped) return null
+
+      const nextManager = new ConfigSyncManager({
+        accountId,
+        deviceId: this.deps.getDeviceId(),
+        dataDir: backendDir,
+        keyStore: this.keyStore,
+        backend,
+        adapter: this.deps.adapter,
+        peerNotifier: this.createPeerNotifier(),
+        enabledDomains: enabledDomainsFromConfig(this.config),
+        optionalDomains: this.config.optionalDomains,
+        requireExecutableGate: this.config.requireExecutableGate,
+        isSyncEnabled: () => !this.stopped && this.config.enabled,
+        maxBackups: SYNC_MAX_BACKUPS,
+        now: this.now,
+      })
+
+      this.reconcilePeerListening(nextManager)
+
+      this.manager = nextManager
+      this.managerKey = key
+      return nextManager
+    })
   }
 
   private async migrateLegacyBackendDirIfNeeded(
@@ -1429,22 +1459,25 @@ export class ConfigSyncService {
 
   private async runSyncInternal(
     manager: ConfigSyncManager,
-    options?: SyncRunOptions,
+    options: SyncRunOptions = {},
   ): Promise<void> {
     if (this.stopped || !this.config.enabled || this.syncing) return
     this.syncing = true
     await this.emitChanged()
     try {
       const result = await manager.sync(options)
+      if (this.manager !== manager || this.stopped) return
       if (result.status === 'error') {
         this.lastError = result.error ?? 'Config sync failed'
       } else if (result.status === 'pro_required') {
         this.lastError = 'pro_required'
-      } else {
+      } else if (result.status !== 'disabled') {
         this.lastError = null
       }
     } catch (error) {
-      this.lastError = error instanceof Error ? error.message : String(error)
+      if (this.manager === manager && !this.stopped) {
+        this.lastError = error instanceof Error ? error.message : String(error)
+      }
     } finally {
       this.syncing = false
     }

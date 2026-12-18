@@ -78,9 +78,19 @@ describe('networkPrint (#6520)', () => {
         utun0: [v6('fe80::2222')],
       }
 
+      const hosts = await HostStore.load(dir, () => {})
+      const peer = await generateKeyPair()
+      await hosts.add({
+        publicKey: Buffer.from(peer.publicKey).toString('base64'),
+        name: 'Studio',
+        platform: 'darwin',
+        version: '0.1.78',
+        addresses: [],
+        deviceName: 'Test Mac',
+      })
       client = new HostClient({
         key: await generateKeyPair(),
-        hosts: await HostStore.load(dir, () => {}),
+        hosts,
         client: { kind: 'desktop', version: '0.1.78', platform: 'darwin' },
         name: () => 'Test Mac',
         changed: () => {},

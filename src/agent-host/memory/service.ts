@@ -1813,6 +1813,10 @@ export class MemoryService {
       String(this.overviewVersion),
       projects.map((project) => `${project.path}\0${project.name}`).join('\n'),
       agents.map((agent) => `${agent.agentId}\0${agent.configDir}`).join('\n'),
+      this.deps
+        .codexAgents?.()
+        .map((agent) => `${agent.agentId}\0${agent.home}`)
+        .join('\n'),
     ].join('\u0001')
     if (this.importScanInFlight && this.importScanInFlight.key === key) {
       return this.importScanInFlight.promise
@@ -1835,7 +1839,6 @@ export class MemoryService {
         folder: claudeMemoryDir(agent.configDir, project.path),
       })),
     )
-    if (pairs.length === 0) return { sources: [] }
 
     // Probe candidate memory folders with bounded concurrency and drop missing folders early.
     const probed = await mapBounded(pairs, IMPORT_SCAN_CONCURRENCY, async (pair) => {
@@ -1860,14 +1863,12 @@ export class MemoryService {
       seenReal.add(entry.real)
       targets.push(entry)
     }
-    if (targets.length === 0) return { sources: [] }
 
     const scanned = await mapBounded(targets, IMPORT_SCAN_CONCURRENCY, async (target) => ({
       target,
       memories: await readClaudeMemory(target.folder, this.deps.log, this.claudeCache),
     }))
     const nonEmpty = scanned.filter((item) => item.memories.length > 0)
-    if (nonEmpty.length === 0) return { sources: [] }
 
     // Read global builtin memory once and each referenced project layer once with bounded concurrency.
     const uniqueProjects = new Map<string, { path: string; name: string }>()

@@ -2538,7 +2538,7 @@ describe('content text fallback for clients that ignore structuredContent', () =
     const t = new SessionTools(deps)
 
     const got = await t.call(caller, 'get_session', {})
-    expect(text(got)).toContain('Starter (id: starter, agent: codex)')
+    expect(text(got)).toContain('Starter (id: starter, agent: codex, context: unknown)')
     expect(got.structuredContent).toMatchObject({ id: 'starter' })
 
     const renamed = await t.call(caller, 'rename_session', { id: 'child-1', title: 'Renamed' })

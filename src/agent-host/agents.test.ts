@@ -4661,7 +4661,7 @@ describe('Windows Codex npm update lifecycle & WindowsApps app-managed detection
       await vi.waitFor(() => {
         expect(agents.status('codex').cli?.update).toEqual({
           version: '0.178.0',
-          command: `npm install -g --prefix ${npmPrefix} '@openai/codex@latest'`,
+          command: `npm.cmd install -g --prefix ${npmPrefix} '@openai/codex@latest'`,
         })
       })
 

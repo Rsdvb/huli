@@ -480,7 +480,9 @@ function fetchSnapshot(
  */
 function readAgain(sessionId: string): Promise<void> {
   const inFlight = snapshotsInFlight.get(sessionId)
-  if (!inFlight) return fetchSnapshot(sessionId, 'sessions.snapshot')
+  if (!inFlight || !isCurrentReplicaGen(sessionId, inFlight.gen)) {
+    return fetchSnapshot(sessionId, 'sessions.snapshot')
+  }
   readAfter.add(sessionId)
   return inFlight.run.then(() => snapshotsInFlight.get(sessionId)?.run)
 }

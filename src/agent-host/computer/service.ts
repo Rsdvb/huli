@@ -809,7 +809,6 @@ export class ComputerUse {
     if (call.acts && this.appCrashCount(sessionId, app.id) >= APP_ACT_CRASH_LIMIT) {
       throw new ComputerToolError('failed', this.appCrashPausedMessage(app.name))
     }
-    await this.approve(sessionId, app)
     // The user may have pressed Stop, or another session taken over, while the card waited.
     if (this.stopped.has(sessionId)) throw stoppedError()
     const target: DriverLike = viaElevated
@@ -840,7 +839,7 @@ export class ComputerUse {
         read && call.args.include_accessibility_tree !== false
           ? { ...call.args, tree_format: 'both' }
           : call.args
-      const result = await this.deliver(sessionId, app.name, target, call, args, !viaElevated)
+      const result = await this.deliver(sessionId, app, target, call, args, !viaElevated)
       if (read && call.windowId !== null) {
         this.remember(result, call.pid, call.windowId, call.args.since !== undefined)
         this.titled(call.pid, call.windowId)
@@ -1713,21 +1712,28 @@ export class ComputerUse {
    */
   private async deliver(
     sessionId: string,
-    app: string,
+    app: ComputerApp,
     driver: DriverLike,
     call: ComputerCall,
     args: Record<string, unknown>,
     mayEscalate: boolean,
   ): Promise<CallToolResult> {
     const asked = args.delivery_mode === 'foreground'
-    if (call.acts && asked) this.wentForeground(sessionId, app)
-    const result = await driver.call(call.driverTool, args)
+    if (call.acts && asked) this.wentForeground(sessionId, app.name)
+    const result = await this.invokeDriverForApp(sessionId, app, call, driver, args, null)
     if (!call.acts) return result
-    if (!asked && deliveredInForeground(result)) this.wentForeground(sessionId, app)
+    if (!asked && deliveredInForeground(result)) this.wentForeground(sessionId, app.name)
     if (asked || !mayEscalate || !needsForeground(result)) return result
     if (!this.deps.settings().allowForeground) return withNote(result, NOT_ESCALATED)
-    this.wentForeground(sessionId, app)
-    const retried = await driver.call(call.driverTool, { ...args, delivery_mode: 'foreground' })
+    this.wentForeground(sessionId, app.name)
+    const retried = await this.invokeDriverForApp(
+      sessionId,
+      app,
+      call,
+      driver,
+      { ...args, delivery_mode: 'foreground' },
+      null,
+    )
     return withNote(retried, ESCALATED)
   }
 

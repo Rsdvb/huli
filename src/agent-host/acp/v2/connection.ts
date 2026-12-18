@@ -151,6 +151,7 @@ import {
   hiddenRemoval,
   offersSessionFlag,
   promptsHidden,
+  wipesHidden,
   sessionMeta,
   type Removal,
 } from '../hidden-sessions'
@@ -510,6 +511,7 @@ export class AcpV2Connection implements AgentConnection {
   private readonly unprompted = new Set<string>()
   private readonly agyHidden = new Set<string>()
   private readonly agyDirtyHidden = new Set<string>()
+  private readonly wiped = new Set<string>()
   private readonly cursorBooleanSelects = new Map<string, CursorBooleanSelectEncoding>()
   private readonly agyCleaner: AgySessionCleaner | null = null
   private readonly agyAppDataDirs = new Map<string, string>()
@@ -1957,7 +1959,8 @@ export class AcpV2Connection implements AgentConnection {
     this.recordSessionProcess(response.sessionId, response._meta)
     if (options.hidden) {
       this.hiddenCwds.set(response.sessionId, cwd)
-      if (!this.hiddenSessions) this.unprompted.add(response.sessionId)
+      if (!this.promptsHiddenFor(options.hidden)) this.unprompted.add(response.sessionId)
+      this.keptHidden(response.sessionId, options)
       if (this.agy) this.agyHidden.add(response.sessionId)
     }
     // In v2, setup responses carry the authoritative `availableCommands` (omitted means none).
@@ -2074,7 +2077,7 @@ export class AcpV2Connection implements AgentConnection {
     const agyStoreMeta = this.agy ? await this.agySessionArgsMeta(sessionId, true) : undefined
     const agyStoreDir = this.agy ? (this.agyAppDataDirs.get(sessionId) ?? null) : null
     if (this.agy && options.hidden) {
-      if (!this.hiddenSessions) {
+      if (!this.promptsHiddenFor(options.hidden)) {
         throw new SideQuestionUnsupported('Antigravity hidden sessions require agy 1.5.19 or later')
       }
       if (agyStoreDir !== null && agyStoreDir !== DEFAULT_AGY_APP_DATA_DIR) {
@@ -2155,6 +2158,7 @@ export class AcpV2Connection implements AgentConnection {
     }
     this.recordSessionProcess(response.sessionId, response._meta)
     if (options.hidden) this.hiddenCwds.set(response.sessionId, cwd)
+    this.keptHidden(response.sessionId, options)
     if (this.agy) {
       if (options.hidden) {
         this.agyHidden.add(response.sessionId)
@@ -2888,9 +2892,24 @@ export class AcpV2Connection implements AgentConnection {
     return this.call(() => this.connection.agent.request(method, params ?? {})) as Promise<T>
   }
 
-  get hiddenSessions(): boolean {
+  private keptHidden(sessionId: string, options: SessionOptions): void {
+    if (!options.hidden || !wipesHidden(this.removal) || !this.promptsHiddenFor(options.hidden))
+      return
+    this.wiped.add(sessionId)
+    this.hooks.keptHidden?.(sessionId, 'opened')
+  }
+
+  private promptsHiddenFor(purpose?: SessionOptions['hidden']): boolean {
     if (this.removal === 'close-and-clean') return this.agyCleaner !== null
-    return promptsHidden(this.removal)
+    return promptsHidden(this.removal, purpose)
+  }
+
+  get hiddenSessions(): boolean {
+    return this.promptsHiddenFor()
+  }
+
+  get sideSessions(): boolean {
+    return this.promptsHiddenFor('side')
   }
 
   get unpromptedSessions(): boolean {
@@ -2899,7 +2918,8 @@ export class AcpV2Connection implements AgentConnection {
 
   async removeHidden(sessionId: string, log: (message: string) => void): Promise<void> {
     const removal = this.removal
-    const needsAgyClean = removal === 'close-and-clean' && this.agyDirtyHidden.has(sessionId)
+    const dirty = this.agyDirtyHidden.has(sessionId)
+    const needsAgyClean = removal === 'close-and-clean' && dirty
     this.unregister(sessionId)
     this.unprompted.delete(sessionId)
     if (!removal) return
@@ -2913,8 +2933,19 @@ export class AcpV2Connection implements AgentConnection {
       }
       return
     }
-    if (removal === 'close' || removal === 'close-unprompted' || removal === 'close-and-clean') {
+    if (removal === 'close-wipe' && dirty) {
+      await this.closeSession(sessionId, { waitExit: true }).catch(failed)
+      if (this.wiped.delete(sessionId)) this.hooks.keptHidden?.(sessionId, 'removed')
+      return
+    }
+    if (
+      removal === 'close' ||
+      removal === 'close-unprompted' ||
+      removal === 'close-and-clean' ||
+      removal === 'close-wipe'
+    ) {
       await this.closeSession(sessionId).catch(failed)
+      if (this.wiped.delete(sessionId)) this.hooks.keptHidden?.(sessionId, 'removed')
       return
     }
     await this.deleteSession(sessionId).catch(failed)

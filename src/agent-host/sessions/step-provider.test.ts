@@ -1242,6 +1242,8 @@ describe('Explicit bare model provider resolution and runtime config sync (#6703
       agentProviders,
       options: optionsStore,
       projects: {
+        sandbox: () => null,
+        presentFolders: () => [],
         list: () => [],
         find: () => null,
         resolveDirectory: async (folder: string) => folder,

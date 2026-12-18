@@ -901,7 +901,13 @@ describe('CODEX Windows npm shim, hoisted/stale platform packages, and standalon
     })
 
     expect(found).toEqual({
-      installed: { path: hoistedExe, version: '0.178.0', variable: null, problem: null },
+      installed: {
+        path: hoistedExe,
+        launcher: codexCmd,
+        version: '0.178.0',
+        variable: null,
+        problem: null,
+      },
       env: { CODEX_MANAGED_BY_NPM: '1', CODEX_MANAGED_PACKAGE_ROOT: codexPkgRoot },
     })
   })

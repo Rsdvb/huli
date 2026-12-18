@@ -124,6 +124,7 @@ vi.mock('./update-http', () => ({
 vi.mock('@shared/updates', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@shared/updates')>()),
   UPDATE_CHANNEL_READY: true,
+  releaseChannel: (chosen: unknown) => (chosen === 'beta' ? 'beta' : 'stable'),
 }))
 
 vi.mock('./events', () => ({
@@ -334,7 +335,8 @@ function createHarness(options: HarnessOptions = {}) {
       refs.quit!.cancelPendingUpdate(requestId, code),
     flushRemoteEvents,
     runWindowsInstaller: options.runWindowsInstaller,
-    checkWindowsLockedFiles: options.checkWindowsLockedFiles,
+    checkWindowsLockedFiles:
+      options.checkWindowsLockedFiles ?? (async () => ({ checkedFiles: [], locks: [] })),
     userDataDir: options.userDataDir,
     now: options.now,
     changed: (status) => {

@@ -6,7 +6,10 @@ import { planAccountKey } from './plan-accounts'
 import { laterReading, windowParts } from './plan-limits'
 
 /** What picking an account's newest plan limit reading inspects on each agent. */
-export type PlanReadingAgent = Pick<AgentStatus, 'harnessId' | 'account' | 'limits'>
+export type PlanReadingAgent = Pick<
+  AgentStatus,
+  'harnessId' | 'account' | 'limits' | 'officialDisabled'
+>
 
 /** A computer's agents, null being this computer. */
 export interface HostAgentList {
@@ -51,6 +54,7 @@ export function newestReadings(hosts: readonly HostPlanList[]): Map<string, Plan
   const all = new Map<string, PlanReading[]>()
   for (const { hostId, agents } of hosts) {
     for (const agent of agents) {
+      if (agent.officialDisabled) continue
       const key = accountKey(agent)
       const readAt = readAtOf(agent.limits)
       if (key === null || readAt === null) continue
@@ -94,6 +98,7 @@ export function newestLimits(
   readings: ReadonlyMap<string, PlanReading>,
   agent: PlanReadingAgent,
 ): PlanLimit[] {
+  if (agent.officialDisabled) return []
   const key = accountKey(agent)
   return (key === null ? undefined : readings.get(key)?.limits) ?? agent.limits
 }

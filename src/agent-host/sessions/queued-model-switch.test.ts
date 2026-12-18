@@ -979,6 +979,8 @@ describe('SessionManager 运行中预约模型与同协议服务商切换 (#4809
       } as unknown as AgentManager,
       options: optionsStore,
       projects: {
+        sandbox: () => null,
+        presentFolders: () => [],
         list: () => [],
         find: () => null,
         resolveDirectory: async (folder: string) => folder,

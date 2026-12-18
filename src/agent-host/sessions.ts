@@ -37790,10 +37790,6 @@ export class SessionManager {
         throw new HostError('busy', t('rewind.starting'))
       }
       const agent = this.deps.agents.name(live.record.agentId)
-      if (!this.deps.agents.status(live.record.agentId).capabilities.rewind) {
-        throw new HostError('restricted', t('rewind.unsupported', { agent }))
-      }
-      if (live.record.noRewind) throw new HostError('restricted', t('rewind.olderThread'))
       const isAgy = harnessOf(live.record.agentId) === 'antigravity'
       const editable = (): boolean => {
         const at = live!.thread.order.indexOf(entryId)

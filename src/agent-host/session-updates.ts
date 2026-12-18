@@ -249,7 +249,7 @@ export function repeatsFirstMessage(title: string, message: string | null): bool
  * it; Huli: also the note naming the project's further folders.
  */
 const AHEAD_BLOCK =
-  /^\s*<(?:kettu-guide>[\s\S]*?<\/kettu-guide>|kettu-memory>[\s\S]*?<\/kettu-memory>|kettu-bot-memory(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-bot-memory>|kettu-role(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-role>|kettu-workspace>[\s\S]*?<\/kettu-workspace>|kettu-bot-context>[\s\S]*?<\/kettu-bot-context>|kettu-bot-mention>[\s\S]*?<\/kettu-bot-mention>)(?:[ \t]*\r?\n)*/
+  /^\s*<(?:kite-project-folders>[\s\S]*?<\/kite-project-folders>|kettu-guide>[\s\S]*?<\/kettu-guide>|kettu-memory>[\s\S]*?<\/kettu-memory>|kettu-bot-memory(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-bot-memory>|kettu-role(?:\s+[^<>]*)?>[\s\S]*?<\/kettu-role>|kettu-workspace>[\s\S]*?<\/kettu-workspace>|kettu-bot-context>[\s\S]*?<\/kettu-bot-context>|kettu-bot-mention>[\s\S]*?<\/kettu-bot-mention>)(?:[ \t]*\r?\n)*/
 
 /** A replayed user message's text without any internal Kettu preamble blocks sent ahead of it. */
 export function withoutAhead(text: string): string {
@@ -265,7 +265,7 @@ export function withoutAhead(text: string): string {
 }
 
 const AHEAD_TAG =
-  /^\s*(?:<kettu-(?:guide|memory|workspace|bot-context|bot-mention)>|<kettu-(?:bot-memory|role)(?:[\s>]|$))/
+  /^\s*(?:<kite-project-folders>|<kettu-(?:guide|memory|workspace|bot-context|bot-mention)>|<kettu-(?:bot-memory|role)(?:[\s>]|$))/
 
 /**
  * A title an agent made from the first prompt, without what Kettu sent ahead of it. Empty when

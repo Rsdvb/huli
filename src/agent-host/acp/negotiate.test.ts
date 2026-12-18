@@ -80,6 +80,7 @@ describe('DualAcpConnection initialize capability parity (#6419)', () => {
       const params = dualInitializeParams('1.0.0', agentId)
       expect((params.capabilities as Record<string, unknown>).elicitation).toEqual({ url: {} })
       expect((params.clientCapabilities as Record<string, unknown>).elicitation).toEqual({
+        form: {},
         url: {},
       })
     }

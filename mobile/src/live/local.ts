@@ -51,6 +51,7 @@ type Phase =
 /** What the summary says the turn does, as the activity names it. */
 const WORK_PHASES: Record<TurnPhaseName, Phase> = {
   thinking: 'thinking',
+  waiting_model: 'running',
   execute: 'command',
   read: 'read',
   search: 'search',
@@ -243,7 +244,8 @@ async function stateOf(
   } else {
     // A host too old to say what the turn does leaves it running.
     if (s.working) phase = WORK_PHASES[s.working.phase]
-    if (s.working?.step) doing = s.working.step
+    if (s.working?.phase === 'waiting_model') doing = '等待模型响应'
+    else if (s.working?.step) doing = s.working.step
     else if (s.plan?.current) doing = `正在：${s.plan.current.text}`
   }
   let subagents = 0

@@ -122,6 +122,7 @@ async function claude() {
   await driver.load?.()
   const connection = driver.connect({
     def: CLAUDE_CODE,
+    claudeSettingsDir: dir,
     hooks: { traffic: () => {}, account: () => {}, ignored: () => {}, log: () => {} },
     spec: {
       command: entry,

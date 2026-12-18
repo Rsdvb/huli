@@ -3567,7 +3567,7 @@
         "own": "经你自己的中转（{{where}}）。",
         "ssh": "经 SSH 连到 {{where}}。"
       },
-      "communityRelay": "社区赞助池",
+      "communityRelay": "赞助中继池",
       "communityAt": "社区赞助池 · {{region}}",
       "communityShort": "社区池 · {{region}}",
       "ownRelayShort": "自建 · {{name}}",
@@ -3906,8 +3906,8 @@
         "label": "端口",
         "note": "把 {{name}} 上的开发服务器转发到这台电脑，就能在这里打开。走纸鸢和 {{name}} 已有的连接，连接断开时转发也停止。"
       },
-      "channelOfficialPro": "官方中继（Pro）",
-      "channelCommunity": "社区赞助池",
+      "channelOfficialPro": "优质中继池",
+      "channelCommunity": "赞助中继池",
       "failoverBadge": "已故障切换",
       "failoverFrom": "已从 #1 {{primary}} 自动切换",
       "rdPath": {

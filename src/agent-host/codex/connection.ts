@@ -4207,8 +4207,9 @@ export class CodexConnection implements AgentConnection {
     if (command) return this.runCommand(record, command)
     const shell = parseShell(prompt)
     if (shell) return this.runShell(record, shell)
-    return this.runTurn(record, async () => {
+    return this.runTurn(record, async (prompting) => {
       await Promise.all([this.listModels(), this.readWorkspace()])
+      if (this.cancelPendingTurn(record, prompting)) return null
       const mode = modeOf(record.settings.mode) ?? modeOf(DEFAULT_MODE)!
       record.activeTurnSandbox = record.sandboxConstrained
         ? 'workspaceWrite'
@@ -5041,6 +5042,7 @@ export class CodexConnection implements AgentConnection {
   ): Promise<PromptResult> {
     return this.runTurn(record, async (prompting) => {
       await Promise.all([this.listModels(), this.readWorkspace()])
+      if (this.cancelPendingTurn(record, prompting)) return null
       await this.call('thread/settings/update', this.settingsParams(record))
       if (this.cancelPendingTurn(record, prompting)) return null
       return start(prompting)

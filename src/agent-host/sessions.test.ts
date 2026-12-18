@@ -41673,7 +41673,7 @@ describe('startValues normalization and pre-start validation before SDK launch (
     expect(regularOpen.session.queuePaused).toBe(false)
     expect(regularOpen.session.config.find((o) => o.id === 'effort')?.value).toBe('xhigh')
     expect(setCalls).toEqual([{ id: 'effort', value: 'xhigh' }])
-    expect(prompts).toHaveLength(2)
+    await vi.waitFor(() => expect(prompts).toHaveLength(2))
   })
 
   it('rejects invalid model or uncarriable effort on non-interactive starts before calling ensureReady or newSession', async () => {

@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest'
+import { SHORT_PAIRING } from '@shared/remote/short-pairing'
 import {
   browserPairingLink,
   DIRECT_PAIRING_VERSION,
@@ -107,6 +108,12 @@ describe('web pairing copy keys and short-code cloud isolation', () => {
     const pairedPayloads: PairingPayload[] = []
     const hostedRedeemer = shortCodeRedeemerFor('https://account.test/', fetchMock)
     expect(hostedRedeemer).toBeDefined()
+    if (!SHORT_PAIRING) {
+      const answer = await hostedRedeemer!('K7M9-P4X2', new AbortController().signal)
+      expect(answer).toEqual({ ok: false, reason: 'unreachable' })
+      expect(fetchMock).not.toHaveBeenCalled()
+      return
+    }
     const controller = new PairingController({
       initial: null,
       onPair: async (next) => {

@@ -153,6 +153,8 @@ describe('unified child session and delegation nesting rules (#6826)', () => {
         refreshLimits: async () => {},
       } as unknown as AgentManager,
       projects: {
+        sandbox: () => null,
+        presentFolders: () => [],
         list: () => [],
         find: (folder: string) =>
           archivedProjects.has(folder) ? { path: folder, archivedAt: 1700000000 } : undefined,

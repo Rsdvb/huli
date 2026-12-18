@@ -448,6 +448,8 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
       platform,
       agents,
       projects: {
+        sandbox: () => null,
+        presentFolders: () => [],
         list: () => [],
         find: () => null,
         resolveDirectory: async (folder: string) => folder,

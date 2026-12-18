@@ -176,6 +176,7 @@ function resolveSenderBrowserTarget(
 ): BrowserTarget {
   if (!sender?.device) return { kind: 'main' }
   if (!sender.device.browser) return { kind: 'main' }
+  if (hasMainBrowser && !ports.browserPort(sender.device.id)) return { kind: 'main' }
   const direct = ports.deviceOf(sender.portId)
   if (direct?.browser && direct.id === sender.device.id) {
     return { kind: 'device', portId: sender.portId }

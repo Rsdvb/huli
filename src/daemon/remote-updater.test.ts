@@ -10,6 +10,11 @@ import { DaemonUpdater } from './remote-updater'
 import { keyPair, releasesFetch, signedFiles } from './testing/releases'
 import { daemonPackageFile, RELEASES_ENV } from './update'
 
+vi.mock('@shared/updates', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/updates')>()),
+  releaseChannel: (chosen: unknown) => (chosen === 'beta' ? 'beta' : 'stable'),
+}))
+
 const BASE = 'https://releases.test'
 const cleanupDirs: string[] = []
 const activeUpdaters: DaemonUpdater[] = []

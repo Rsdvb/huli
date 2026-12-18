@@ -85,9 +85,7 @@ function deferred<T>(): Deferred<T> {
 }
 
 const flushMicrotasks = async (): Promise<void> => {
-  await Promise.resolve()
-  await Promise.resolve()
-  await Promise.resolve()
+  for (let tick = 0; tick < 12; tick++) await Promise.resolve()
 }
 
 function createMemoryStorage(): Storage {

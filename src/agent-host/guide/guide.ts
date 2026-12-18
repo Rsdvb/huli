@@ -574,34 +574,8 @@ export function serviceInstructions(
     ...fileAccess,
     ...(isGuideGroupEnabled('genui', flags)
       ? [
-          'GenUI: render_ui shows or updates an interactive form, calculator, configurator, table ' +
-            'or chart in the thread, passive or waiting for submit. Topic genui.',
-        ]
-      : []),
-    ...(isGuideGroupEnabled('sessions', flags)
-      ? [
-          sessionScopeNote ??
-            "Sessions: start_session hands work to another Kettu session, on another of the user's " +
-              'agents (list_agents) if it fits, e.g. a read-only review, when the user asks for a ' +
-              'review or parallel work; offer one after a substantial change. Kettu tells you when ' +
-              'its turn ends: never wait in a loop; stop_session halts one and its subagents. Page ' +
-              "long replies with get_session's next_reply_offset; never ask for a resend. " +
-              'request_decision lets the user pick between 2-4 visual previews; post_inbox posts ' +
-              'non-blocking review items to Overview. Topic sessions.' +
-              (flags.board
-                ? ' Done work for the user to check: set_board_status moves you to review.'
-                : ''),
-        ]
-      : []),
-    ...(isGuideGroupEnabled('workflows', flags)
-      ? [
-          'Workflows: ' +
-            (flags.suggest
-              ? 'for work in stages or across platforms or modules, find one with list_workflows ' +
-                '(library or Marketplace) and suggest_workflow. '
-              : '') +
-            "create_workflow only when asked for one to keep. A step's session follows its " +
-            'first message and reports with report_step. Topic workflows.',
+          'In-session GenUI: render_ui renders interactive configurators, calculators, tables, charts or ' +
+            `forms inline in the thread (passive or blocking until submit).${topicSuffix('genui')}`,
         ]
       : []),
     ...(sessionsOn ? [sessionsLine()] : []),
@@ -620,18 +594,10 @@ export function serviceInstructions(
             "Kettu's browser for the user's app.",
         ]
       : []),
-    ...(isGuideGroupEnabled('devices', flags)
+    ...(devicesOn
       ? [
-          'Devices: device_* tools run and check phone apps on iOS simulators, Android emulators ' +
-            'and phones. Topic devices.',
-        ]
-      : []),
-    ...(isGuideGroupEnabled('terminal', flags)
-      ? [
-          'Terminals: terminal_run runs servers, watchers, long or password commands visibly (use your ' +
-            'own shell tool for one-shot commands; reuse idle terminals instead of opening new tabs, ' +
-            'keep user-facing terminals open, and close temporary ones with terminal_stop close: true). ' +
-            'Topic terminals.',
+          'Devices: the device_* tools run and check a phone app on iOS simulators, Android emulators ' +
+            `and connected phones.${topicSuffix('devices')}`,
         ]
       : []),
     ...(terminalOn ? [terminalLine()] : []),

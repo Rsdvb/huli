@@ -52,6 +52,11 @@ const mockState = vi.hoisted(() => ({
   broadcast: vi.fn(),
 }))
 
+vi.mock('@shared/updates', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@shared/updates')>()),
+  UPDATE_CHANNEL_READY: true,
+}))
+
 vi.mock('electron', async () => {
   const { EventEmitter: Emitter } = await import('node:events')
   const emitter = (mockState.appEmitter ??= new Emitter())
@@ -84,6 +89,11 @@ vi.mock('./auto-updater', () => ({
     CancellationError,
     Provider: class {},
   }),
+}))
+
+vi.mock('./update-sources', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./update-sources')>()),
+  sourceChoiceFor: () => 'auto',
 }))
 
 vi.mock('./update-provider', () => ({
@@ -218,7 +228,7 @@ describe('Updater download cancellation and zombie-attempt isolation (#6780)', (
     await vi.advanceTimersByTimeAsync(15_100)
     await download
 
-    expect(sourcesTried).toEqual(['kettu', 'github'])
+    expect(sourcesTried).toEqual(['kettu', GITHUB_SOURCE.id])
     expect(updater.getStatus().state).toEqual({ kind: 'ready', version: '0.1.82' })
     expect(requestRestart).toHaveBeenCalledTimes(1)
   })

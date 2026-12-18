@@ -3620,7 +3620,7 @@
         "own": "Through your own relay ({{where}}).",
         "ssh": "Over SSH to {{where}}."
       },
-      "communityRelay": "Community Sponsored Pool",
+      "communityRelay": "Sponsor Relay Pool",
       "communityAt": "Community Sponsored Pool · {{region}}",
       "communityShort": "Community · {{region}}",
       "ownRelayShort": "Self-hosted · {{name}}",
@@ -3961,8 +3961,8 @@
         "label": "Ports",
         "note": "Forward a dev server of {{name}} to this computer to open it here. It goes over the connection Kite already has to {{name}}, and stops when that connection ends."
       },
-      "channelOfficialPro": "Official Relay (Pro)",
-      "channelCommunity": "Community Sponsored Pool",
+      "channelOfficialPro": "Quality Relay Pool",
+      "channelCommunity": "Sponsor Relay Pool",
       "failoverBadge": "Failover",
       "failoverFrom": "Failed over from #1 {{primary}}",
       "rdPath": {

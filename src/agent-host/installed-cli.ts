@@ -1149,9 +1149,11 @@ async function askCli(
   const answer = runner
     ? await probeForCli(cli, ctx, runner, env, [...(runnerArgs ?? []), resolved.path])
     : await probeForCli(cli, ctx, resolved.path, env)
+  const installed = answered({ path: resolved.path, variable: null }, answer)
+  if (found !== resolved.path) installed.launcher = found
   return {
     found: {
-      installed: answered({ path: resolved.path, variable: null }, answer),
+      installed,
       env: resolved.env,
       ...(runner ? { runner } : {}),
       ...(runnerArgs ? { runnerArgs } : {}),

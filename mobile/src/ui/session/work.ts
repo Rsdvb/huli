@@ -501,6 +501,8 @@ export function phaseText(phase: Phase, count: number): string {
   switch (phase) {
     case 'thinking':
       return '正在思考'
+    case 'waiting_model':
+      return '等待模型响应'
     case 'execute':
       return `正在运行 ${count} 条命令`
     case 'read':

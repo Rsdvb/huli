@@ -1000,7 +1000,7 @@ describe('ACP v2 connection end-to-end', () => {
       .onRequest(v2Methods.agent.initialize, () => ({
         protocolVersion: 2,
         info: { name: 'Antigravity ACP Server', version: '1.6.0' },
-        capabilities: { session: { fork: {} } },
+        capabilities: { session: { close: {}, fork: {} } },
       }))
       .onRequest(v2Methods.agent.session.new, () => ({ sessionId: 'v2-main' }))
       .onRequest(v2Methods.agent.session.fork, () => ({ sessionId: 'v2-fork' }))

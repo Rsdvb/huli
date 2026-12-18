@@ -467,11 +467,11 @@ describe('ProviderLibrary security, persistence, local gateways, and sync', () =
   })
 })
 
-describe('bundled 46-provider catalog, single-address detection, and protocol error kinds', () => {
-  it('loads the bundled 46-entry catalog across all five groups including partner and local loopback presets', () => {
+describe('bundled 47-provider catalog, single-address detection, and protocol error kinds', () => {
+  it('loads the bundled 47-entry catalog across all five groups including partner and local loopback presets', () => {
     const manifest = loadBundledProviderManifest()
-    // Huli: Kite adds BytePlus's Coding Plan beside Kettu's 45.
-    expect(manifest.presets.length).toBe(46)
+    // Huli: Kite adds BytePlus's Coding Plan beside Kettu's 46.
+    expect(manifest.presets.length).toBe(47)
     const yuyu = manifest.presets.find((p) => p.id === 'yuyu')
     expect(yuyu?.category).toBe('partner')
     expect(yuyu?.balance).toEqual({ reader: 'new-api' })

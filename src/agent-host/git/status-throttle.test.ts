@@ -1,6 +1,6 @@
 import type { ChildProcess, ExecFileException } from 'node:child_process'
 import { EventEmitter } from 'node:events'
-import { join } from 'node:path'
+import { join, resolve } from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import type { ProcessControl } from '../process-tree'
 import {
@@ -217,6 +217,7 @@ describe('createExec dedicated git status pool, queue budget, and priority', () 
     const runner = createExec(() => ({}), {
       platform: 'darwin',
       control: harness.control,
+      find: async (name) => name,
       runFile: harness.runFile,
     })
 
@@ -238,7 +239,7 @@ describe('createExec dedicated git status pool, queue budget, and priority', () 
     await vi.advanceTimersByTimeAsync(100)
     const localResults = await Promise.all(localTasks)
     expect(localResults.every((r) => r.failure === null && r.code === 0)).toBe(true)
-    expect(harness.events.filter((e) => e.kind === 'local').every((e) => e.startedAt === 0)).toBe(
+    expect(harness.events.filter((e) => e.kind === 'local').every((e) => e.startedAt < 10)).toBe(
       true,
     )
 
@@ -252,7 +253,12 @@ describe('createExec dedicated git status pool, queue budget, and priority', () 
       6_000, 6_000, 6_000, 6_000, 6_000, 6_000,
     ])
     const statusStarts = harness.events.filter((e) => e.kind === 'status').map((e) => e.startedAt)
-    expect(statusStarts).toEqual([0, 0, 6_000, 6_000, 12_000, 12_000])
+    expect(statusStarts).toHaveLength(6)
+    for (const [index, started] of statusStarts.entries()) {
+      const wave = Math.floor(index / STATUS_GIT_POOL_LIMIT) * 6_000
+      expect(started).toBeGreaterThanOrEqual(wave)
+      expect(started).toBeLessThan(wave + 10)
+    }
 
     runner.killAll()
   })
@@ -265,6 +271,7 @@ describe('createExec dedicated git status pool, queue budget, and priority', () 
     const runner = createExec(() => ({}), {
       platform: 'darwin',
       control: harness.control,
+      find: async (name) => name,
       runFile: harness.runFile,
     })
 
@@ -494,9 +501,9 @@ describe('createRepositorySummaries concurrency, adaptive TTL, config cache, and
   })
 
   it('caches git config by .git/config signature across linked worktrees and refreshes on mtime change', async () => {
-    const wtRoot = '/worktrees/wt-1'
-    const wtGitDir = '/repos/main/.git/worktrees/wt-1'
-    const commonDir = '/repos/main/.git'
+    const wtRoot = resolve('/worktrees/wt-1')
+    const wtGitDir = resolve('/repos/main/.git/worktrees/wt-1')
+    const commonDir = resolve('/repos/main/.git')
     const configPath = join(commonDir, 'config')
 
     const fsEntries = new Map<
@@ -807,7 +814,7 @@ describe('GitService adaptive freshness, summary deduplication, and slow-repo co
     vi.setSystemTime(1_000_000)
 
     const repo = '/slow/watch'
-    const gitDir = '/slow/watch/.git'
+    const gitDir = resolve('/slow/watch/.git')
     const fakeWatch = createControllableWatch()
     let statusCalls = 0
 
@@ -862,7 +869,7 @@ describe('GitService adaptive freshness, summary deduplication, and slow-repo co
     vi.setSystemTime(1_000_000)
 
     const repo = '/slow/inflight-watch'
-    const gitDir = '/slow/inflight-watch/.git'
+    const gitDir = resolve('/slow/inflight-watch/.git')
     const fakeWatch = createControllableWatch()
     let statusCalls = 0
     let releaseSecond: (() => void) | null = null

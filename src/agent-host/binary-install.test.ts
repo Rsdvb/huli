@@ -598,7 +598,7 @@ describe('CODEX Windows install plans, hoisted packages, and app-managed bundles
     expect(plans[0]?.run?.args.at(-1)).toContain('https://chatgpt.com/codex/install.ps1')
     expect(plans[1]).toMatchObject({
       id: 'npm',
-      command: "npm install -g '@openai/codex'",
+      command: "npm.cmd install -g '@openai/codex'",
       available: true,
     })
   })

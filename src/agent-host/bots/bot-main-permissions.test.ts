@@ -2259,6 +2259,8 @@ describe('Bot report silent stall and idle release guards (#4714, #4723, #4604)'
         refreshLimits: async () => {},
       } as unknown as AgentManager,
       projects: {
+        sandbox: () => null,
+        presentFolders: () => [],
         list: () => [],
         resolveDirectory: async (folder: string) => folder,
         add: async () => {},

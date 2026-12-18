@@ -2988,6 +2988,8 @@ describe('BotTools work-request MCP tools and shared schema (#3901)', () => {
       platform: process.platform,
       agents,
       projects: {
+        sandbox: () => null,
+        presentFolders: () => [],
         has: (folder: string) => folder === proj,
         list: () => [{ path: proj, name: 'proj', missing: false, lastOpenedAt: 1 }],
         find: (folder: string) =>
