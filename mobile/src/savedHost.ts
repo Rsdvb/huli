@@ -21,6 +21,8 @@ export interface SavedHost {
   lastSeen?: number
   /** The address the link last connected on, tried first the next time. */
   lastAddress?: DirectAddress
+  /** Last welcomed route, independent of the manual pick. */
+  lastRoute?: RoutePick
   /** The id its notifications carry (its relay host id), once it said. */
   pushId?: string
   /** The APNs token it was last given, so a new token reaches it while another computer shows. */

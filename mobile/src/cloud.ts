@@ -5,6 +5,10 @@
 
 import { useEffect, useSyncExternalStore } from 'react'
 import { AppState } from 'react-native'
+import { requireOptionalNativeModule } from 'expo'
+import { File, Paths } from 'expo-file-system'
+import type { PinnedSockets } from './pinnedSocket'
+import { RelayRegions } from './relayRegions'
 import * as Device from 'expo-device'
 import * as SecureStore from 'expo-secure-store'
 import * as WebBrowser from 'expo-web-browser'
@@ -19,7 +23,7 @@ import { CloudSession, type CloudStatus, type SignInResult } from '@shared/huli-
 import { currentPrimitives } from '@shared/remote/primitives'
 import { APP_VERSION } from './connection'
 import { CLOUD_REVOKED_AT_LAUNCH } from './dev/launchReset'
-import { relayTokens } from './relay'
+import { relayTokens, configureRegions } from './relay'
 import { createStore, useSelector } from './select'
 import { DEVICE, DEVICE_NAME, SYSTEM_VERSION } from './system/device'
 import { fromBase64Url, toBase64, type SavedHost } from './store'
@@ -78,7 +82,13 @@ let status: CloudStatus = { state: 'signed-out', reason: null }
 let loaded = false
 const listeners = new Set<() => void>()
 
+const regions = new RelayRegions({
+  read: () => new File(Paths.document, 'relay-regions.json').text(),
+  write: (text) => new File(Paths.document, 'relay-regions.json').write(text),
+})
+
 session.onChanged((next) => {
+  if (next.state === 'signed-in') void regions.refresh()
   status = next
   for (const listener of listeners) listener()
 })
@@ -87,6 +97,7 @@ session.onChanged((next) => {
 export function startCloud(): void {
   if (loaded) return
   loaded = true
+  configureRegions(regions, requireOptionalNativeModule<PinnedSockets>('HuliRelay'))
   relayTokens(
     () => session.relayToken(),
     () => session.status().state === 'signed-in',
@@ -106,7 +117,10 @@ export function startCloud(): void {
   // A Keychain that could not be read at launch, as before the first unlock, is read again once
   // the app comes to the front.
   AppState.addEventListener('change', (next) => {
-    if (next === 'active') void session.retryLoad()
+    if (next === 'active') {
+      void session.retryLoad()
+      if (status.state === 'signed-in') void regions.refresh()
+    }
   })
 }
 

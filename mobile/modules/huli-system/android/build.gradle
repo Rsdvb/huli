@@ -13,3 +13,7 @@ android {
     versionName '1.0.0'
   }
 }
+// Use the same OkHttp as React Native.
+dependencies {
+  implementation 'com.facebook.react:react-android'
+}

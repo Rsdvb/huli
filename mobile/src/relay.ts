@@ -5,7 +5,9 @@
 // connect. Where the token comes from is the phone's Huli Cloud sign-in, which sets `relayTokens`;
 // until it does, the relay is never dialed.
 
-import { RELAY_URL, trustedRelay, type HostRelay } from '@shared/remote/relay'
+import { RELAY_URL, relayIpAlias, type HostRelay } from '@shared/remote/relay'
+import { pinnedSocket, type PinnedSockets } from './pinnedSocket'
+import { regionUrls, type RelayRegions } from './relayRegions'
 import { dialRelay, type RelayDialResult } from '@shared/remote/relay-device'
 import type { Transport } from '@shared/remote/transport'
 import { webSocketTransport } from '@shared/remote/websocket-transport'
@@ -44,9 +46,27 @@ async function relayToken(): Promise<string | RelayUnavailable> {
   return new RelayUnavailable(signedIn() ? 'no_token' : 'signed_out')
 }
 
-/** The relays a computer named that may get the account's token: Huli Cloud's own alone. */
+let catalog: RelayRegions | undefined
+let native: PinnedSockets | null = null
+const timings = new Map<string, { ms: number; at: number }>()
+
+export function configureRegions(
+  regions: RelayRegions | undefined,
+  sockets: PinnedSockets | null,
+): void {
+  timings.clear()
+  catalog = regions
+  native = sockets
+}
+
+/** The order is advisory. The first actual join wins, including on a new network. */
 export function relayUrls(relay: HostRelay): string[] {
-  return [...new Set([...relay.urls, RELAY_URL])].filter((url) => trustedRelay(url, RELAY_URL))
+  const times = new Map<string, number>()
+  for (const [url, sample] of timings) {
+    if (Date.now() - sample.at < 10 * 60_000) times.set(url, sample.ms)
+    else timings.delete(url)
+  }
+  return regionUrls(relay, catalog?.current() ?? [], times)
 }
 
 export class RelayUnavailable extends Error {
@@ -69,14 +89,27 @@ async function dialWatched(
   const startedAt = Date.now()
   const watched: { socket: WebSocket; watch: ReturnType<typeof watchSocket> }[] = []
   const result = await dialRelay({
-    relays: urls,
+    relays: urls.map((url) => {
+      const region = catalog?.current().find((r) => r.url === url)
+      return region?.pin ? { url, pin: region.pin } : { url }
+    }),
+    staggerMs: 80,
     id,
     token,
-    openSocket: (url) => {
-      const socket = new WebSocket(url)
-      const entry = urls.some((name) => url.startsWith(name.replace(/^http/, 'ws')))
-        ? 'name'
-        : 'address'
+    openSocket: (url, pin) => {
+      // Recheck on each staggered/hedged attempt, including after a list rotation.
+      const origin = new URL(url.replace(/^wss:/, 'https:')).origin
+      const region = catalog?.current().find((r) => r.url === origin)
+      const alias = origin === relayIpAlias(RELAY_URL)
+      if (origin !== RELAY_URL && !alias && (!region || (region.pin ?? undefined) !== pin)) {
+        throw new Error('Unlisted relay')
+      }
+      const socket = pin ? pinnedSocket(native, url, pin) : new WebSocket(url)
+      const entry = alias || pin ? 'address' : 'name'
+      const start = Date.now()
+      socket.addEventListener('open', () => {
+        if (!alias) timings.set(origin, { ms: Date.now() - start, at: Date.now() })
+      })
       watched.push({ socket, watch: watchSocket(socket as never, entry) })
       return socket
     },
@@ -108,7 +141,7 @@ export async function dialRelayTo(
   relay: HostRelay,
   signal?: AbortSignal,
   note?: (attempt: RouteAttempt) => void,
-): Promise<Transport> {
+): Promise<Transport & { region?: string }> {
   const startedAt = Date.now()
   const token = await relayToken()
   if (typeof token !== 'string') {
@@ -123,6 +156,7 @@ export async function dialRelayTo(
     note?.(token.attempt)
     throw token
   }
+  await catalog?.ready()
   const { result, attempt } = await dialWatched(relayUrls(relay), relay.id, token, {
     ...(signal ? { signal } : {}),
   })
@@ -140,7 +174,47 @@ export async function dialRelayTo(
   }
   const transport = await webSocketTransport(socket, true)
   // The connection log says when the relay was reached at its address.
-  return result.entry === 'address' ? { ...transport, via: 'address' } : transport
+  const region = catalog?.current().find((r) => r.url === result.relay)
+  return {
+    ...transport,
+    ...(result.entry === 'address' || region?.pin ? { via: 'address' as const } : {}),
+    ...(region ? { region: region.names?.['zh-CN'] ?? region.name } : {}),
+  }
+}
+
+/** One race only. HostLink may omit cooling-down addresses, so count actual
+ * starts, not saved addresses. An open socket may yet fail its handshake. */
+export class DirectAttempts {
+  private pending = 0
+  private openCount = 0
+  private readonly empty = new AbortController()
+
+  async run(open: () => Promise<Transport>): Promise<Transport> {
+    this.pending++
+    const ended = () => {
+      if (--this.pending === 0) this.empty.abort()
+    }
+    try {
+      const transport = await open()
+      this.openCount++
+      transport.onClose(() => {
+        this.openCount--
+        ended()
+      })
+      return transport
+    } catch (error) {
+      ended()
+      throw error
+    }
+  }
+
+  get opened(): boolean {
+    return this.openCount > 0
+  }
+
+  get waiting(): AbortSignal | undefined {
+    return this.pending ? this.empty.signal : undefined
+  }
 }
 
 /**
@@ -149,10 +223,23 @@ export async function dialRelayTo(
  */
 export function afterGrace(
   dial: (signal?: AbortSignal) => Promise<Transport>,
-  options: { now: boolean; direct: () => boolean },
+  options: { now: boolean; direct: () => boolean; attempts?: DirectAttempts },
 ): (signal?: AbortSignal) => Promise<Transport> {
   return async (signal) => {
-    if (!options.now) await new Promise((resolve) => setTimeout(resolve, RELAY_GRACE_MS))
+    const waiting = options.attempts?.waiting
+    if (!signal?.aborted && !options.now && (!options.attempts || waiting)) {
+      await new Promise<void>((resolve) => {
+        const finish = () => {
+          clearTimeout(timer)
+          signal?.removeEventListener('abort', finish)
+          waiting?.removeEventListener('abort', finish)
+          resolve()
+        }
+        const timer = setTimeout(finish, RELAY_GRACE_MS)
+        signal?.addEventListener('abort', finish, { once: true })
+        waiting?.addEventListener('abort', finish, { once: true })
+      })
+    }
     if (signal?.aborted) throw new RelayUnavailable('aborted')
     if (options.direct()) throw new RelayUnavailable('direct')
     return dial(signal)
@@ -174,11 +261,21 @@ export async function testRelay(relay: HostRelay): Promise<RelayTest> {
   if (typeof token !== 'string') {
     return { token: token.reason === 'no_token' ? 'no_token' : 'signed_out', entries: [] }
   }
+  await catalog?.ready()
+  const urls = relayUrls(relay)
   const entries = await Promise.all(
-    relayEntries(relay, RELAY_URL).map(async ({ entry, url }) => {
+    relayEntries({ ...relay, urls }, RELAY_URL, urls).map(async ({ entry, url }) => {
       const { result, attempt } = await dialWatched([url], relay.id, token, { addressPin: null })
       if (result.kind === 'joined') result.socket.close(1000)
-      return { ...attempt, key: url, entries: attempt.entries?.map((e) => ({ ...e, entry })) }
+      const region = catalog?.current().find((r) => r.url === url)
+      return {
+        ...attempt,
+        key: url,
+        entries: attempt.entries?.map((e) => ({
+          ...e,
+          entry: region?.pin ? ('address' as const) : entry,
+        })),
+      }
     }),
   )
   return { token: 'ok', entries }

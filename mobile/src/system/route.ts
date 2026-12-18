@@ -11,7 +11,8 @@ const EVERY_MS = 2000
 
 function same(a: CurrentRoute | null, b: CurrentRoute | null): boolean {
   if (a === null || b === null) return a === b
-  if (a.kind === 'relay' || b.kind === 'relay') return a.kind === b.kind
+  if (a.kind === 'relay' || b.kind === 'relay')
+    return a.kind === 'relay' && b.kind === 'relay' && a.region === b.region
   return a.address.host === b.address.host && a.address.port === b.address.port
 }
 

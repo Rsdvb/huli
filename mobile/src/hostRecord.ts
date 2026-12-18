@@ -45,6 +45,7 @@ export function welcomePatch(
     addresses: welcome.addresses.length > 0 ? welcome.addresses : saved.addresses,
     ...(welcome.relay ? { relay: welcome.relay } : {}),
     lastSeen: now,
+    lastRoute: reached ? 'direct' : 'relay',
     ...(reached ? { lastAddress: reached } : {}),
   }
 }

@@ -1,10 +1,13 @@
 {
   "platforms": ["apple", "android"],
   "apple": {
-    "modules": ["HuliSystemModule"],
+    "modules": ["HuliSystemModule", "HuliRelayModule"],
     "appDelegateSubscribers": ["HuliSystemAppDelegate"]
   },
   "android": {
-    "modules": ["io.github.rsdvb.huli.system.HuliShareModule"]
+    "modules": [
+      "io.github.rsdvb.huli.system.HuliShareModule",
+      "io.github.rsdvb.huli.system.HuliRelayModule"
+    ]
   }
 }

@@ -110,12 +110,13 @@ export function watchSocket(
 export function relayEntries(
   relay: HostRelay,
   main: string,
+  listed: readonly string[] = [],
 ): { entry: 'name' | 'address'; url: string }[] {
-  const names = [...new Set([...relay.urls, main])].filter((url) => trustedRelay(url, main))
+  const names = [...new Set([...relay.urls, main])].filter((url) => trustedRelay(url, main, listed))
   const out: { entry: 'name' | 'address'; url: string }[] = []
   for (const url of names) {
     out.push({ entry: 'name', url })
-    const address = relayIpAlias(url)
+    const address = url === main ? relayIpAlias(url) : null
     if (address && !out.some((known) => known.url === address)) {
       out.push({ entry: 'address', url: address })
     }

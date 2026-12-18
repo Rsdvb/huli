@@ -29,7 +29,8 @@ export function SyncNote() {
   // A link down only a moment, as on coming back to the front, says nothing yet.
   const connected = live || !host.down
   if (connected && !host.fromCache) return null
-  const away = !connected && host.unreachable
+  const stopped = host.state.kind === 'stopped'
+  const away = !connected && host.unreachable && !stopped
   // Connected, yet the lists are still the cache's: the computer did not answer them in time.
   const failed = live && host.syncFailed
   const state = live
@@ -37,14 +38,14 @@ export function SyncNote() {
       ? '没能同步'
       : '正在同步…'
     : away
-      ? '未连接'
+      ? '电脑暂时不可达，正在重连'
       : (linkProblem(host.state) ?? '')
   const since = host.syncedAt ? `上次同步 ${momentText(host.syncedAt)}` : null
-  const canRetry = failed || (away && host.state.kind !== 'stopped')
+  const canRetry = failed || away
   const queued = !connected && host.state.kind !== 'stopped' ? '发出的消息会在连上后送达' : null
   return (
     <NoteRow
-      busy={!(away || failed)}
+      busy={!(away || failed || stopped)}
       first={`${state}${since ? ` · ${since}` : ''}`}
       second={queued}
       label={[state, since, queued].filter(Boolean).join('，')}
@@ -75,8 +76,8 @@ export function OfflineNote(props: {
   const host = useHostSelector(pick, sameFields)
   const { retry } = useHostActions()
   if (host.state.kind === 'connected' || !host.down) return null
-  const away = host.unreachable
-  const state = away ? '未连接' : (linkProblem(host.state) ?? '未连接')
+  const away = host.unreachable && host.state.kind !== 'stopped'
+  const state = away ? '电脑暂时不可达，正在重连' : (linkProblem(host.state) ?? '未连接')
   const second = `连上后才能${props.what}`
   return (
     <NoteRow
@@ -84,7 +85,7 @@ export function OfflineNote(props: {
       first={state}
       second={second}
       label={`${state}，${second}`}
-      retry={away && host.state.kind !== 'stopped' ? { label: '重试连接', onPress: retry } : null}
+      retry={away ? { label: '重试连接', onPress: retry } : null}
     />
   )
 }
@@ -168,11 +169,13 @@ function NoteRow(props: {
             haptic.tap()
             props.retry?.onPress()
           }}
-          hitSlop={10}
+          hitSlop={12}
           accessibilityRole="button"
           accessibilityLabel={props.retry.label}
         >
-          <Text style={[typeScale.footnote, { color: c.tint, fontWeight: '600' }]}>重试</Text>
+          <Text style={[typeScale.footnote, { color: c.tint, fontWeight: '600' }]}>
+            {props.retry.label}
+          </Text>
         </Press>
       ) : null}
     </View>

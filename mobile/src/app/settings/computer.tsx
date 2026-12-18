@@ -188,7 +188,13 @@ export default function Computer() {
             <ListRow
               key="relay"
               title="中转"
-              subtitle={signedIn ? 'Kite Cloud' : 'Kite Cloud · 手机没登录，不会走中转'}
+              subtitle={
+                signedIn
+                  ? connected && route?.kind === 'relay'
+                    ? 'Kite Cloud · ' + (route.region ?? '主站')
+                    : 'Kite Cloud'
+                  : 'Kite Cloud · 手机没登录，不会走中转'
+              }
               trailing={
                 connected && route?.kind === 'relay' ? (
                   <Text style={[typeScale.footnote, { color: c.success }]}>当前线路</Text>

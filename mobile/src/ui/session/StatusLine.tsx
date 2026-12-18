@@ -151,7 +151,9 @@ export function StatusLine(props: {
       ? '已连接'
       : props.state.kind === 'stopped'
         ? '已断开'
-        : '正在连接'
+        : props.state.kind === 'reconnecting'
+          ? '重连中'
+          : '正在连接'
   return (
     <View style={styles.row}>
       <View style={styles.host} accessibilityLabel={`${props.hostName}，${connection}`}>
@@ -160,7 +162,7 @@ export function StatusLine(props: {
           <View style={[styles.dot, { backgroundColor: dot, borderColor: c.bg }]} />
         </View>
         <Text style={[styles.text, styles.shrink, { color: c.textSecondary }]} numberOfLines={1}>
-          {props.hostName}
+          {props.state.kind === 'connected' ? props.hostName : connection}
         </Text>
       </View>
       {props.folder !== null && (

@@ -2,8 +2,8 @@
 
 import type { LinkState } from '@shared/remote/link'
 import type { DirectAddress } from '@shared/remote/protocol'
-import { routeKind, type CurrentRoute } from './connection'
-import type { RoutePick } from './store'
+import { routeKind, type CurrentRoute } from './connectionRoutes'
+import type { RoutePick } from './savedHost'
 
 /** `off`: not connected for a while, the computer likely off or Huli not running there. */
 export type LinkTone = 'ok' | 'busy' | 'down' | 'off'
@@ -67,7 +67,9 @@ export const ROUTE_NAMES = { tailscale: 'Tailscale', lan: '局域网', other: '�
 
 /** A link's route in words: the kind of address, or 中转 through Kite Cloud's relay. */
 export function routeName(route: CurrentRoute): string {
-  return route.kind === 'relay' ? '中转' : ROUTE_NAMES[routeKind(route.address)]
+  if (route.kind === 'relay') return route.region ? '中转 · ' + route.region : '中转 · 主站'
+  const kind = routeKind(route.address)
+  return kind === 'other' ? '直连' : '直连 · ' + ROUTE_NAMES[kind]
 }
 
 /** The ways the user can pick to reach a computer, as Settings lists them. */
@@ -86,7 +88,7 @@ export function routesNote(relay: boolean, pick: RoutePick | null = null): strin
     return '只试 Tailscale 和局域网地址，连上哪个用哪个，都连不上时不经中转。内容在两端之间端到端加密。'
   }
   return relay
-    ? '手机先试 Tailscale 地址，再试局域网地址，连上哪个用哪个；都连不上时经 Kite Cloud 中转。内容在两端之间端到端加密，中转服务器也看不到。'
+    ? '优先尝试直连，上次经中转连接时也会同时尝试 Kite Cloud。内容在两端之间端到端加密，中转服务器也看不到。'
     : '手机先试 Tailscale 地址，再试局域网地址，连上哪个用哪个。内容在两端之间端到端加密，不经过任何中转服务器。'
 }
 

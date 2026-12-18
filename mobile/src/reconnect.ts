@@ -11,7 +11,8 @@ import { AppState } from 'react-native'
 import * as Network from 'expo-network'
 import * as Notifications from 'expo-notifications'
 
-export type WakeReason = 'foreground' | 'network' | 'push' | 'retry'
+import { listenForWakeups, type WakeReason } from './wakeups'
+export type { WakeReason } from './wakeups'
 
 /** The phone's address now, or null when it has none or cannot tell. */
 async function address(): Promise<string | null> {
@@ -25,57 +26,12 @@ async function address(): Promise<string | null> {
 
 /** Calls `wake` on each of them while the app is in front; returns what stops listening. */
 export function watchWakeups(wake: (reason: WakeReason) => void): () => void {
-  const inFront = () => AppState.currentState === 'active'
-  // A listener may hear the state it started in; only a change of network counts.
-  let network: string | null = null
-  let ip: string | null = null
-  // Each look at the address, so one that answers late gives way to a newer one.
-  let looks = 0
-  const seen = (state: Network.NetworkState) =>
-    `${state.type}:${String(state.isConnected)}:${String(state.isInternetReachable)}`
-  void Promise.all([Network.getNetworkStateAsync(), address()]).then(
-    ([state, first]) => {
-      network ??= seen(state)
-      ip ??= first
-    },
-    () => {},
-  )
-  /** Whether the address moved since the last look; the first look only notes it. */
-  const moved = async (): Promise<boolean | null> => {
-    const look = ++looks
-    const now = await address()
-    if (look !== looks) return null
-    const before = ip
-    if (now !== null) ip = now
-    return now !== null && before !== null && now !== before
-  }
-  const app = AppState.addEventListener('change', (status) => {
-    if (status !== 'active') return
-    wake('foreground')
-    void moved().then((changed) => {
-      if (changed && inFront()) wake('network')
-    })
+  return listenForWakeups(wake, {
+    inFront: () => AppState.currentState === 'active',
+    address,
+    network: () => Network.getNetworkStateAsync(),
+    onApp: (listener) => AppState.addEventListener('change', listener),
+    onNetwork: (listener) => Network.addNetworkStateListener(listener),
+    onPush: (listener) => Notifications.addNotificationReceivedListener(listener),
   })
-  const net = Network.addNetworkStateListener((state) => {
-    const now = seen(state)
-    const kind = now !== network
-    network = now
-    if (state.isConnected === false) return
-    if (kind) {
-      if (inFront()) wake('network')
-      // Noted for the next look, which then sees no change.
-      return void moved()
-    }
-    void moved().then((changed) => {
-      if (changed && inFront()) wake('network')
-    })
-  })
-  const push = Notifications.addNotificationReceivedListener(() => {
-    if (inFront()) wake('push')
-  })
-  return () => {
-    app.remove()
-    net.remove()
-    push.remove()
-  }
 }
