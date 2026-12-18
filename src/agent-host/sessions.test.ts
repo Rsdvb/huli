@@ -29688,6 +29688,7 @@ describe('sessions.retry switchAgent & auto-switch backup account on plan limit 
             statuses: () => registeredAgents.map((id) => statusOf(id)),
             runtime: (id: AgentId) => getRuntime(id),
             ensureReady: async (id: AgentId) => getRuntime(id),
+            hasLimits: (id: AgentId) => registeredAgents.includes(id) && !disabledAgents.has(id),
             refreshLimits: async (id: AgentId) => {
               refreshLimitCalls.push(id)
             },
