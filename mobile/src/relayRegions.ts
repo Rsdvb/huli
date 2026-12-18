@@ -66,7 +66,7 @@ export class RelayRegions {
 
   private async restore(): Promise<void> {
     const text = await this.storage.read()
-    if (text.length > MAX_BYTES) return
+    if (!text || text.length > MAX_BYTES) return
     const { signed, checked } = JSON.parse(text)
     // Keep even an expired list's verified serial as a rollback floor.
     await this.accept(

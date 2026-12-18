@@ -54,10 +54,11 @@ class HuliRelayModule : Module() {
             }.isSuccess
           }.build()
         synchronized(sockets) {
+          sockets.remove(id)?.cancel()
           sockets[id] = pinned.newWebSocket(request, listener(id))
         }
       } catch (_: Exception) {
-        closed(id, 1006)
+        closed(id, 1006, force = true)
       }
     }
 
@@ -79,8 +80,9 @@ class HuliRelayModule : Module() {
     }
   }
 
-  private fun closed(id: String, code: Int) {
-    synchronized(sockets) { sockets.remove(id) }
+  private fun closed(id: String, code: Int, force: Boolean = false) {
+    val removed = synchronized(sockets) { sockets.remove(id) }
+    if (removed == null && !force) return
     sendEvent("socket", mapOf("id" to id, "type" to "close", "code" to code))
   }
 

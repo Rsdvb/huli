@@ -122,6 +122,7 @@ public final class HuliRelayModule: Module {
       let session = URLSession(configuration: config, delegate: peer, delegateQueue: nil)
       let task = session.webSocketTask(with: url)
       task.maximumMessageSize = 65536
+      self.peers.removeValue(forKey: id)?.0.invalidateAndCancel()
       self.peers[id] = (session, task)
       task.resume()
     }.runOnQueue(queue)

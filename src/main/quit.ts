@@ -280,6 +280,7 @@ export class QuitFlow {
       this.unsavedGuards.delete(id)
     }
     window.webContents.on('render-process-gone', forgetEdits)
+    window.webContents.on('did-navigate', forgetEdits)
     window.once('closed', forgetEdits)
     const confirmUnsaved = (event: Electron.Event): void => {
       if (this.hasUnsavedForWindow(window.webContents.id)) {

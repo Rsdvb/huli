@@ -83,8 +83,15 @@ let loaded = false
 const listeners = new Set<() => void>()
 
 const regions = new RelayRegions({
-  read: () => new File(Paths.document, 'relay-regions.json').text(),
-  write: (text) => new File(Paths.document, 'relay-regions.json').write(text),
+  read: async () => {
+    const file = new File(Paths.document, 'relay-regions.json')
+    return file.exists ? file.text() : ''
+  },
+  write: async (text) => {
+    const file = new File(Paths.document, 'relay-regions.json')
+    if (!file.exists) file.create({ intermediates: true })
+    await file.write(text)
+  },
 })
 
 session.onChanged((next) => {
