@@ -598,6 +598,36 @@ export class Store {
 
   // ---- Sign-ins ---------------------------------------------------------------------------------
 
+  /** Explicit field allowlist. Never serialize a state row onto the edge connection. */
+  relaySnapshot() {
+    const now = this.now()
+    const accounts = this.state.accounts.map(({ id, username }) => ({
+      id,
+      username,
+      disabled: !this.activeAccount(id),
+    }))
+    const active = new Set(accounts.filter((a) => !a.disabled).map((a) => a.id))
+    const families = this.state.families
+      .filter((f) => f.refreshExpiresAt > now && active.has(f.account))
+      .map(({ id, account, clientId }) => ({ id, account, clientId }))
+    const live = new Map(families.map((f) => [f.id, f.account]))
+    const accessTokens = this.state.access
+      .filter((t) => t.expiresAt > now && live.has(t.family))
+      .map(({ hash, family, expiresAt }) => ({ hash, family, expiresAt }))
+    const computers = this.state.computers
+      .filter((c) => live.get(c.family) === c.account)
+      .map(({ id, account, family, signKey }) => ({ id, account, family, signKey }))
+    const owners = new Map(computers.map((c) => [c.id, c.account]))
+    const shares: Record<string, string[]> = Object.create(null)
+    for (const { computer, owner, guest } of this.shareList()) {
+      if (owners.get(computer) === owner && active.has(guest)) {
+        const guests = (shares[computer] ??= [])
+        guests.push(guest)
+      }
+    }
+    return { accounts, families, accessTokens, computers, shares }
+  }
+
   /** An account's signed-in clients, the one used last first, whatever the account's state. */
   families(account: string): Family[] {
     const now = this.now()

@@ -8,7 +8,14 @@ import { createHmac, randomBytes } from 'node:crypto'
 import { readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
 import { sameText } from './secrets'
-import type { Store } from './store'
+import type { Family } from './store'
+
+type RelayFamily = Pick<Family, 'id' | 'account' | 'clientId'>
+
+interface RelayTokenStore {
+  family(id: string): RelayFamily | null
+  accessEntry(token: string): { family: RelayFamily; expiresAt: number } | null
+}
 
 export const RELAY_TOKEN_TTL_MS = 60 * 60 * 1000
 const PREFIX = 'hr1.'
@@ -43,7 +50,7 @@ export function loadRelayTokenKey(dataDir: string): Buffer {
 
 export class RelayTokens {
   constructor(
-    private readonly store: Store,
+    private readonly store: RelayTokenStore,
     private readonly key: Buffer,
     private readonly now: () => number = Date.now,
   ) {}

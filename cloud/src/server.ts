@@ -18,6 +18,7 @@ import { adminSocketPath, listenAdmin, runAdmin, type AdminContext } from './adm
 import type { ApnsSender } from './apns'
 import { Auth } from './auth'
 import { DEMO_ACCOUNT, type Config } from './config'
+import { makeEdgeApi } from './edge-api'
 import { errorTrace, sendError, sendHtml, sendJson, TooBig } from './http'
 import { OwnerPage } from './owner'
 import { messagePage, SERVICE_NAME, STYLE } from './pages'
@@ -38,6 +39,7 @@ const PAGE_FORMS = new Set([
 
 export interface ServerParts {
   server: Server
+  edgeServer: Server | null
   store: Store
   auth: Auth
   relay: Relay
@@ -62,7 +64,7 @@ export function regionIdOf(regions: string | null, origin: string): string {
 
 export function makeServer(
   config: Pick<Config, 'origin' | 'dataDir' | 'trustProxy'> &
-    Partial<Pick<Config, 'webOrigin' | 'regions' | 'demoAccounts'>>,
+    Partial<Pick<Config, 'webOrigin' | 'regions' | 'demoAccounts' | 'edgeListen'>>,
   apns: { send: ApnsSender; topic: string } | null,
   options: {
     now?: () => number
@@ -94,7 +96,8 @@ export function makeServer(
     apns,
     ...options,
   })
-  const tokens = new RelayTokens(store, loadRelayTokenKey(config.dataDir), options.now)
+  const key = loadRelayTokenKey(config.dataDir)
+  const tokens = new RelayTokens(store, key, options.now)
   const demo = new Set(config.demoAccounts ?? [DEMO_ACCOUNT])
   const relay = new Relay({
     origin: config.origin,
@@ -279,12 +282,20 @@ export function makeServer(
   const adminServer = socketPath
     ? listenAdmin(socketPath, (request) => runAdmin(admin, request), log)
     : null
+  const listen = config.edgeListen
+  const edgeServer = listen ? makeEdgeApi(store, listen.secret, key, [...demo], regions) : null
+  if (edgeServer && listen) {
+    edgeServer.listen(listen.port, listen.host, () => {
+      log(`huli-cloud: edge sync listening on ${listen.host}:${listen.port}`)
+    })
+  }
   server.on('close', () => {
+    edgeServer?.close()
     relay.close()
     auth.close()
     adminServer?.close()
   })
   server.headersTimeout = 15_000
   server.requestTimeout = 30_000
-  return { server, store, auth, relay, admin, adminServer }
+  return { server, edgeServer, store, auth, relay, admin, adminServer }
 }

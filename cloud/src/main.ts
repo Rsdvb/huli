@@ -18,6 +18,7 @@ import { Apns } from './apns'
 import { MIN_PASSWORD } from './auth'
 import { parseCommand, USAGE } from './cli'
 import { loadConfig } from './config'
+import { makeEdgeServer } from './edge'
 import { errorTrace } from './http'
 import {
   checkTotp,
@@ -208,6 +209,9 @@ async function run(): Promise<void> {
     process.exitCode = 2
     return
   }
+  if (command.name !== 'serve' && process.env.HULI_EDGE_PRIMARY?.trim()) {
+    throw new Error('Manage accounts on the primary server')
+  }
   switch (command.name) {
     case 'serve':
       return serve()
@@ -271,6 +275,22 @@ function serve(): void {
     console.error(`huli-cloud: unhandled rejection: ${errorTrace(reason)}`)
   })
   const config = loadConfig()
+  if ('primary' in config) {
+    const edge = makeEdgeServer(config)
+    edge.server.listen(config.port, config.host, () => {
+      console.warn(
+        `huli-cloud: edge listening on ${config.host}:${config.port} for ${config.origin}`,
+      )
+    })
+    const stop = () => {
+      edge.close()
+      edge.server.close(() => process.exit(0))
+      setTimeout(() => process.exit(0), 5000).unref()
+    }
+    process.on('SIGTERM', stop)
+    process.on('SIGINT', stop)
+    return
+  }
   const apns = config.apns ? new Apns(config.apns) : null
   const { server, relay } = makeServer(config, apns ? { send: apns.send, topic: apns.topic } : null)
   server.listen(config.port, config.host, () => {
