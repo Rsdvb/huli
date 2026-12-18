@@ -11,6 +11,7 @@ import {
   type KeyboardEvent as ReactKeyboardEvent,
   type PointerEvent as ReactPointerEvent,
   type RefObject,
+  type WheelEvent as ReactWheelEvent,
 } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
@@ -34,7 +35,13 @@ import { useFindStore } from '@renderer/stores/find'
 import { REVEAL_TTL_MS, useRevealStore } from '@renderer/stores/reveal'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { isThreadWidthDragging, onThreadWidthDragEnd } from '@renderer/stores/thread-width'
-import { loadOlder, loadThrough, useThreadsStore } from '@renderer/stores/threads'
+import {
+  collapseHistoryGap,
+  loadForJump,
+  loadGap,
+  loadOlder,
+  useThreadsStore,
+} from '@renderer/stores/threads'
 import { useViewStore } from '@renderer/stores/view'
 import { createShellResizeDeferrer, isShellResizing } from '@renderer/features/shell/shell-resize'
 import { allPanes } from '@renderer/features/split/layout'
@@ -56,6 +63,7 @@ import { SubSessionStart } from './subagent/sub-session-start'
 import {
   attachReturnAnchor,
   distanceFromEnd,
+  isLoadOlderAutoPaused,
   itemAtTop,
   leaveThread,
   nearStartAction,
@@ -77,6 +85,7 @@ import {
   buildItems,
   estimateOf,
   findItemForEntry,
+  gapSplitIndex,
   lastSent,
   replyKeys,
   signatureOf,
@@ -225,6 +234,8 @@ function sameItem(a: Item, b: Item): boolean {
       const o = b as Extract<Item, { type: 'hidden' }>
       return a.turn === o.turn && a.count === o.count
     }
+    case 'history_gap':
+      return true
   }
 }
 
@@ -278,6 +289,17 @@ const ThreadItem = memo(function ThreadItem({
   openTurn,
   isReturnTarget,
 }: ThreadItemProps) {
+  if (item.type === 'history_gap') {
+    return (
+      <MessageScrollerItem
+        messageId={item.key}
+        data-history-gap=""
+        className={spacingClass || undefined}
+      >
+        <HistoryGapRow sessionId={sessionId} />
+      </MessageScrollerItem>
+    )
+  }
   if (gapPlaceholder) {
     return (
       <MessageScrollerItem
@@ -628,6 +650,71 @@ function OlderLoading({ sessionId }: { sessionId: string }) {
   )
 }
 
+/** At the top when automatic older-page loading paused (e.g. folded giant turn); lets the user load on demand. */
+function OlderLoadMore({ sessionId }: { sessionId: string }) {
+  const { t } = useTranslation('session')
+  const show = useThreadsStore((s) => {
+    const replica = s.replicas[sessionId]
+    return Boolean(
+      replica && replica.older !== null && !replica.loadingOlder && !replica.olderFailure,
+    )
+  })
+  if (!show) return null
+  return (
+    <div className="flex items-center justify-center pb-4">
+      <Button size="xs" variant="ghost" onClick={() => void loadOlder(sessionId, true)}>
+        {t('thread.loadOlder')}
+      </Button>
+    </div>
+  )
+}
+
+/** Between an earlier jumped window and the live tail: loads skipped history on demand or retries. */
+function HistoryGapRow({ sessionId }: { sessionId: string }) {
+  const { t } = useTranslation(['session', 'common'])
+  const gap = useThreadsStore((s) => s.replicas[sessionId]?.gap ?? null)
+  if (!gap) return null
+  if (gap.loading) {
+    return (
+      <div
+        role="status"
+        aria-label={t('thread.outline.loading')}
+        className="flex items-center justify-center gap-3 py-2 text-small text-muted-foreground"
+      >
+        <span aria-hidden className="h-px flex-1 bg-border" />
+        <Spinner className="size-3.5 text-muted-foreground" />
+        <span aria-hidden className="h-px flex-1 bg-border" />
+      </div>
+    )
+  }
+  if (gap.failure) {
+    return (
+      <div
+        role="alert"
+        className="flex animate-in items-center justify-center gap-2 py-2 text-small text-muted-foreground fade-in animation-duration-(--duration-base)"
+      >
+        <span aria-hidden className="h-px flex-1 bg-border" />
+        <span className="min-w-0 truncate" title={gap.failure.message}>
+          {t('thread.gapFailed')}
+        </span>
+        <Button size="xs" variant="outline" onClick={() => void loadGap(sessionId, 'after', true)}>
+          {t('common:actions.retry')}
+        </Button>
+        <span aria-hidden className="h-px flex-1 bg-border" />
+      </div>
+    )
+  }
+  return (
+    <div className="flex items-center justify-center gap-3 py-2">
+      <span aria-hidden className="h-px flex-1 bg-border" />
+      <Button size="xs" variant="ghost" onClick={() => void loadGap(sessionId, 'after', true)}>
+        {t('thread.loadMore')}
+      </Button>
+      <span aria-hidden className="h-px flex-1 bg-border" />
+    </div>
+  )
+}
+
 /** At the top when the page before failed to load: what failed, and Retry. */
 function OlderFailed({ sessionId }: { sessionId: string }) {
   const { t } = useTranslation(['session', 'common'])
@@ -678,6 +765,7 @@ const NO_TURNS: ReadonlySet<string> = new Set()
  */
 function spacing(item: Item, previous: Item): string {
   if (item.type === 'status') return ''
+  if (item.type === 'history_gap' || previous.type === 'history_gap') return 'pt-4'
   if (item.type === 'entry' && item.turnStart) return 'pt-[22px]'
   if (item.type === 'reply') return 'pt-1.5'
   if (isSent(previous) || (item.type === 'entry' && item.char === 's')) return 'pt-[22px]'
@@ -712,13 +800,19 @@ export const Thread = memo(function Thread({
   }, [autoCollapseAfterTurn])
   const allOrder = useThreadsStore((s) => s.replicas[sessionId]?.state?.order)
   const allSignature = useThreadsStore((s) => signatureOf(s.replicas[sessionId]?.state))
+  const gapBeforeId = useThreadsStore((s) => s.replicas[sessionId]?.gap?.beforeEntryId ?? null)
+  const hasHistoryGap = gapBeforeId !== null
   const { order, signature } = useMemo(
     () => withoutHidden(allOrder ?? [], allSignature),
     [allOrder, allSignature],
   )
+  const gapIndex = useMemo(
+    () => gapSplitIndex(allOrder ?? [], allSignature, gapBeforeId),
+    [allOrder, allSignature, gapBeforeId],
+  )
   const built = useMemo(
-    () => buildItems(order, signature, working, autoCollapseAfterTurn),
-    [order, signature, working, autoCollapseAfterTurn],
+    () => buildItems(order, signature, working, autoCollapseAfterTurn, gapIndex),
+    [order, signature, working, autoCollapseAfterTurn, gapIndex],
   )
   // Huli: the 简洁视图, a view of the built items; Find shows every step while it is open.
   const [findOpen, setFindOpen] = useState(false)
@@ -867,17 +961,23 @@ export const Thread = memo(function Thread({
   const [pagesLoaded, setPagesLoaded] = useState(false)
   const loadTo = returnTo?.older ?? 0
   const needsPages =
-    returnTo !== null && returnAt < 0 && !pagesLoaded && older !== null && older > loadTo
+    returnTo !== null &&
+    returnAt < 0 &&
+    !pagesLoaded &&
+    ((older !== null && older > loadTo) || hasHistoryGap)
   useEffect(() => {
-    if (!needsPages) return
+    if (!needsPages || !returnTo) return
     let live = true
-    void loadThrough(sessionId, loadTo).then(() => {
+    void loadForJump(sessionId, {
+      pos: returnTo.entry ? null : loadTo,
+      entryId: returnTo.entry ?? undefined,
+    }).then(() => {
       if (live) setPagesLoaded(true)
     })
     return () => {
       live = false
     }
-  }, [needsPages, sessionId, loadTo])
+  }, [needsPages, sessionId, loadTo, returnTo])
   const prepareReturnWindow = useCallback(
     (position: ReadingPosition, at: number) => {
       const byId = useThreadsStore.getState().replicas[sessionId]?.state?.byId
@@ -902,6 +1002,7 @@ export const Thread = memo(function Thread({
     setReturnTo(null)
   }, [])
   const resumeFollowBottom = useCallback(() => {
+    collapseHistoryGap(sessionId)
     detachedRef.current = false
     userScrolledRef.current = false
     returnToRef.current = null
@@ -909,7 +1010,7 @@ export const Thread = memo(function Thread({
     setReturnTo(null)
     setReturnPositioned(true)
     setFollowBottom(true)
-  }, [])
+  }, [sessionId])
   const viewport = useRef<HTMLDivElement | null>(null)
   const content = useRef<HTMLDivElement | null>(null)
   const selected = useSelectedText(viewport)
@@ -1002,7 +1103,51 @@ export const Thread = memo(function Thread({
     if (Math.abs(delta) > 0.5) {
       view.scrollTop = Math.max(0, view.scrollTop + delta)
     }
-  }, [windowState])
+  }, [windowState, gapBeforeId])
+  useEffect(() => {
+    void revealTick
+    const waiting = revealing.current
+    if (!waiting) return
+    const index = findItemForEntry(items, waiting.key)
+    if (index < 0) {
+      if (allOrder?.includes(waiting.key)) {
+        revealing.current = null
+        waiting.resolve(undefined)
+      }
+      return
+    }
+    const itemKey = items[index]!.key
+    if (pinnedKey !== itemKey) {
+      setPinnedKey(itemKey)
+      return
+    }
+    if (shownFrom > index) {
+      setWindowState(null)
+      revealFrom(index)
+      return
+    }
+    if (gapOpen && index >= gapStart && index < gapEnd) {
+      setGap(null)
+      return
+    }
+    if (windowState !== null && (index < windowState.start || index > windowState.end)) {
+      setWindowState(null)
+      return
+    }
+    revealing.current = null
+    waiting.resolve(itemKey)
+  }, [
+    items,
+    pinnedKey,
+    shownFrom,
+    allOrder,
+    revealFrom,
+    revealTick,
+    gapOpen,
+    gapStart,
+    gapEnd,
+    windowState,
+  ])
   const windowFrame = useRef(0)
   const idleTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const idleHandle = useRef<number | null>(null)
@@ -1355,25 +1500,147 @@ export const Thread = memo(function Thread({
     scheduleIdleEvict,
   ])
 
-  const hasMoreHistory = shownFrom > 0 || hasOlder
+  const hasMoreHistory = shownFrom > 0 || hasOlder || hasHistoryGap
   const canCheckNearStart = hasMoreHistory && !held && !returnPending
   const needsWindowSync =
     gapOpen || items.length - shownFrom > windowConfig.windowThreshold || windowState !== null
   const pendingCheckStart = useRef(false)
+  const restingAutoLoadsRef = useRef(0)
+  const lastAutoLoadRef = useRef<{
+    older: number | null
+    scrollHeight: number
+    resting: boolean
+  } | null>(null)
+  const stalledWithoutScrollRef = useRef(false)
+  const lastGapAutoLoadRef = useRef<{
+    from: number
+    before: number
+    scrollHeight: number
+  } | null>(null)
+  const stalledGapRef = useRef(false)
+  const [olderAutoPausedSession, setOlderAutoPausedSession] = useState<string | null>(null)
+  const olderAutoPaused = olderAutoPausedSession === sessionId
+
+  useEffect(() => {
+    restingAutoLoadsRef.current = 0
+    lastAutoLoadRef.current = null
+    stalledWithoutScrollRef.current = false
+    lastGapAutoLoadRef.current = null
+    stalledGapRef.current = false
+  }, [sessionId])
 
   const checkNearStart = useCallback(() => {
+    const view = viewport.current
+    const replica = useThreadsStore.getState().replicas[sessionId]
+    const loadedEntries = replica?.state?.order.length ?? order.length
     const restingAtBottom =
       followBottomRef.current && !detachedRef.current && !userScrolledRef.current
-    const action = nearStartAction(viewport.current, {
+
+    const lastLoad = lastAutoLoadRef.current
+    if (lastLoad && view && !replica?.loadingOlder && replica?.older !== lastLoad.older) {
+      if (!lastLoad.resting && view.scrollHeight - lastLoad.scrollHeight < 80) {
+        stalledWithoutScrollRef.current = true
+      }
+      lastAutoLoadRef.current = null
+    }
+
+    const nearOptions = {
       held,
       returnPending,
       shownFrom,
       hasOlder,
       restingAtBottom,
-    })
-    if (action === 'show-more') startTransition(() => showFrom(shownFrom - MORE_ITEMS))
-    else if (action === 'load-older') loadOlder(sessionId)
-  }, [sessionId, held, returnPending, hasOlder, shownFrom, showFrom])
+      restingAutoLoads: restingAutoLoadsRef.current,
+      loadedEntries,
+      stalledWithoutScroll: stalledWithoutScrollRef.current,
+    }
+    const action = nearStartAction(view, nearOptions)
+    const nextPaused =
+      action === 'none' && isLoadOlderAutoPaused(view, nearOptions) ? sessionId : null
+    setOlderAutoPausedSession((prev) => (prev === nextPaused ? prev : nextPaused))
+
+    if (action === 'show-more') {
+      startTransition(() => showFrom(shownFrom - MORE_ITEMS))
+    } else if (action === 'load-older') {
+      if (replica?.loadingOlder) return
+      const started = loadOlder(sessionId)
+      if (started) {
+        if (restingAtBottom) restingAutoLoadsRef.current += 1
+        if (view) {
+          lastAutoLoadRef.current = {
+            older: replica?.older ?? null,
+            scrollHeight: view.scrollHeight,
+            resting: restingAtBottom,
+          }
+        }
+      }
+    }
+
+    const gap = replica?.gap
+    const lastGapLoad = lastGapAutoLoadRef.current
+    if (
+      lastGapLoad &&
+      view &&
+      (!gap ||
+        (!gap.loading && (gap.from !== lastGapLoad.from || gap.before !== lastGapLoad.before)))
+    ) {
+      if (view.scrollHeight - lastGapLoad.scrollHeight < 80) {
+        stalledGapRef.current = true
+      }
+      lastGapAutoLoadRef.current = null
+    }
+    const column = content.current
+    if (
+      hasHistoryGap &&
+      gap &&
+      !gap.loading &&
+      !gap.failure &&
+      !held &&
+      !returnPending &&
+      userScrolledRef.current &&
+      !stalledGapRef.current &&
+      view &&
+      column
+    ) {
+      const gapEl = column.querySelector<HTMLElement>(':scope > [data-history-gap]')
+      if (gapEl) {
+        const viewRect = view.getBoundingClientRect()
+        const gapRect = gapEl.getBoundingClientRect()
+        const threshold = Math.min(view.clientHeight * 0.85, 720)
+        if (gapRect.top <= viewRect.bottom + threshold && gapRect.bottom >= viewRect.top - 120) {
+          const started = loadGap(sessionId, 'after')
+          if (started) {
+            lastGapAutoLoadRef.current = {
+              from: gap.from,
+              before: gap.before,
+              scrollHeight: view.scrollHeight,
+            }
+          }
+        } else if (gapRect.bottom >= viewRect.top - threshold && gapRect.bottom < viewRect.top) {
+          captureScrollAnchor(view, column)
+          if (windowStateRef.current !== null) setWindowState(null)
+          const started = loadGap(sessionId, 'before')
+          if (started) {
+            lastGapAutoLoadRef.current = {
+              from: gap.from,
+              before: gap.before,
+              scrollHeight: view.scrollHeight,
+            }
+          }
+        }
+      }
+    }
+  }, [
+    sessionId,
+    order.length,
+    held,
+    returnPending,
+    hasOlder,
+    hasHistoryGap,
+    shownFrom,
+    showFrom,
+    captureScrollAnchor,
+  ])
 
   const scheduleScrollSync = useCallback(
     (options?: { checkStart?: boolean }) => {
@@ -1391,19 +1658,73 @@ export const Thread = memo(function Thread({
     [canCheckNearStart, needsWindowSync, syncWindowActive, checkNearStart],
   )
 
+  const stepOlderAtNonScrollableTop = useCallback((): boolean => {
+    const view = viewport.current
+    if (!view || view.scrollTop > 0 || view.scrollHeight > view.clientHeight + 80) return false
+    if (held || returnPending) return true
+    if (shownFrom > 0) {
+      startTransition(() => showFrom(shownFrom - MORE_ITEMS))
+      return true
+    }
+    if (hasOlder) {
+      const replica = useThreadsStore.getState().replicas[sessionId]
+      if (!replica?.loadingOlder) void loadOlder(sessionId)
+      return true
+    }
+    return false
+  }, [sessionId, held, returnPending, shownFrom, showFrom, hasOlder])
+
   const markUserScroll = useCallback(() => {
     userScrolledRef.current = true
+    restingAutoLoadsRef.current = 0
+    stalledWithoutScrollRef.current = false
+    lastAutoLoadRef.current = null
+    stalledGapRef.current = false
+    lastGapAutoLoadRef.current = null
   }, [])
+
+  const onViewportWheel = useCallback(
+    (event: ReactWheelEvent<HTMLDivElement>) => {
+      const wasStalled = stalledWithoutScrollRef.current || stalledGapRef.current
+      stalledWithoutScrollRef.current = false
+      lastAutoLoadRef.current = null
+      stalledGapRef.current = false
+      lastGapAutoLoadRef.current = null
+      if (event.deltaY < 0 && stepOlderAtNonScrollableTop()) return
+      userScrolledRef.current = true
+      restingAutoLoadsRef.current = 0
+      if (wasStalled) scheduleScrollSync()
+    },
+    [stepOlderAtNonScrollableTop, scheduleScrollSync],
+  )
 
   const onViewportPointerDown = useCallback((event: ReactPointerEvent<HTMLDivElement>) => {
     if (event.button === 0 && event.target === event.currentTarget) {
       userScrolledRef.current = true
+      restingAutoLoadsRef.current = 0
+      stalledWithoutScrollRef.current = false
+      lastAutoLoadRef.current = null
+      stalledGapRef.current = false
+      lastGapAutoLoadRef.current = null
     }
   }, [])
 
-  const onViewportKeyDown = useCallback((event: ReactKeyboardEvent<HTMLDivElement>) => {
-    if (SCROLL_INTENT_KEYS.has(event.key)) userScrolledRef.current = true
-  }, [])
+  const onViewportKeyDown = useCallback(
+    (event: ReactKeyboardEvent<HTMLDivElement>) => {
+      if (!SCROLL_INTENT_KEYS.has(event.key)) return
+      const wasStalled = stalledWithoutScrollRef.current || stalledGapRef.current
+      stalledWithoutScrollRef.current = false
+      lastAutoLoadRef.current = null
+      stalledGapRef.current = false
+      lastGapAutoLoadRef.current = null
+      const upward = event.key === 'ArrowUp' || event.key === 'PageUp' || event.key === 'Home'
+      if (upward && stepOlderAtNonScrollableTop()) return
+      userScrolledRef.current = true
+      restingAutoLoadsRef.current = 0
+      if (wasStalled) scheduleScrollSync()
+    },
+    [stepOlderAtNonScrollableTop, scheduleScrollSync],
+  )
 
   const onViewportScroll = useCallback(() => {
     const anchor = pendingScrollAnchor.current
@@ -1543,7 +1864,7 @@ export const Thread = memo(function Thread({
         <MessageScrollerViewport
           ref={viewport}
           onScroll={onViewportScroll}
-          onWheel={markUserScroll}
+          onWheel={onViewportWheel}
           onTouchMove={markUserScroll}
           onPointerDown={onViewportPointerDown}
           onKeyDown={onViewportKeyDown}
@@ -1566,6 +1887,9 @@ export const Thread = memo(function Thread({
               {shownFrom === 0 && !hasOlder && <SubSessionStart sessionId={sessionId} />}
               {shownFrom === 0 && !hasOlder && <GroupChatIntro sessionId={sessionId} />}
               {shownFrom === 0 && hasOlder && <OlderFailed sessionId={sessionId} />}
+              {shownFrom === 0 && hasOlder && olderAutoPaused && (
+                <OlderLoadMore sessionId={sessionId} />
+              )}
               {items.slice(shownFrom).map((item, shownIndex) => {
                 const index = shownFrom + shownIndex
                 const estimate = estimateOf(item, byId)

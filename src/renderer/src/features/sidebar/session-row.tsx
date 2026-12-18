@@ -845,8 +845,14 @@ export const SessionRow = memo(function SessionRow({
           <SessionIndicator
             status={status}
             expiring={expiring}
+            label={
+              status.running && node.summary.phase === 'waiting_model'
+                ? node.summary.modelWait?.attempt !== undefined
+                  ? t('indicator.retryingModel', { attempt: node.summary.modelWait.attempt })
+                  : t('indicator.waitingModel')
+                : undefined
+            }
             collapseEmpty
-            waitingApart={waiting}
           />
         )}
       </RowEnd>

@@ -46,6 +46,7 @@ import { RefusalEnd } from './refusal-end'
 import { useEntry as useFeatureEntry } from '@renderer/lib/features'
 import { errorMessage, host } from '@renderer/lib/host'
 import { cn } from '@renderer/lib/utils'
+import { useBotWorkReadOnly } from '@renderer/stores/bots'
 import { useFindRevealNonce } from '@renderer/stores/find'
 import { useRoutinesStore } from '@renderer/stores/routines'
 import { hostOfSession, sessionTitle, useSessionsStore } from '@renderer/stores/sessions'
@@ -119,17 +120,14 @@ export const UserEntry = memo(function UserEntry({
         : null
     }),
   )
-  const fallbackBotSummary = useSessionsStore(
+  const botWorkSummary = useSessionsStore(
     useShallow((s) => {
       const summary = s.byId[sessionId]
       if (summary?.origin !== 'bot_work' || !summary.bot) return null
-      return {
-        id: summary.bot.botId,
-        name: summary.bot.botName ?? summary.bot.botHandle ?? summary.bot.botId,
-        level: 'commands' as const,
-      }
+      return { origin: summary.origin, bot: summary.bot }
     }),
   )
+  const botWorkReadOnly = useBotWorkReadOnly(botWorkSummary)
   // The prompt of a routine's run is the thread's very first entry, once its first page is here.
   const first = useThreadsStore((s) => {
     const replica = s.replicas[sessionId]
@@ -170,8 +168,18 @@ export const UserEntry = memo(function UserEntry({
       </div>
     )
   }
-  // Persisted Bot work prompts created before `from` was stamped still belong to the Bot, not the user.
-  const fallbackBot = !entry.from && !entry.kettu ? fallbackBotSummary : null
+  // Persisted Bot work prompts created before `from` was stamped still belong to the Bot, not the
+  // user. In collaborative (`visibility: 'project'`) work sessions, only the opening prompt falls
+  // back to the Bot so user-authored follow-up messages keep regular user bubbles.
+  const fallbackBot =
+    !entry.from && !entry.kettu && botWorkSummary && (first || botWorkReadOnly)
+      ? {
+          id: botWorkSummary.bot.botId,
+          name:
+            botWorkSummary.bot.botName ?? botWorkSummary.bot.botHandle ?? botWorkSummary.bot.botId,
+          level: 'commands' as const,
+        }
+      : null
   const externalInput = Boolean(entry.from || entry.kettu || fallbackBot)
   return (
     <div data-kettu-slot="message-user" className={cn('ks-user', animation)}>
@@ -187,11 +195,11 @@ export const UserEntry = memo(function UserEntry({
       {rest.length > 0 &&
         (entry.from ? (
           // A prompt sent by another session's agent or Bot: right-aligned quoted card with sender header.
-          <FromSessionCard from={entry.from}>
+          <FromSessionCard from={entry.from} sessionId={sessionId}>
             <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
           </FromSessionCard>
         ) : fallbackBot ? (
-          <FromBotCard bot={fallbackBot}>
+          <FromBotCard bot={fallbackBot} sessionId={sessionId}>
             <UserContentView content={rest} sessionId={sessionId} entryId={entryId} markdown />
           </FromBotCard>
         ) : entry.kettu ? (

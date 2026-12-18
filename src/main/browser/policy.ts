@@ -78,6 +78,7 @@ const NEVER_OPENED = new Set([
   'data:',
   'blob:',
   'chrome:',
+  'chrome-extension:',
   'devtools:',
   'view-source:',
 ])

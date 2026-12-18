@@ -1,3 +1,4 @@
+import { isPointWithinSortableDropBounds } from '@shared/sidebar-sortable'
 import {
   createContext,
   useContext,
@@ -66,23 +67,28 @@ export function SortableList({
     if (isSortable(source) && source.type === type) onPreview?.(null)
     if (event.canceled || !isSortable(source) || source.type !== type) return
     const { initial, current } = event.operation.position
+    const eventType = event.nativeEvent?.type ?? ''
+    const isPointerEvent = eventType.startsWith('pointer') || eventType.startsWith('mouse')
     if (source.index === source.initialIndex) {
       const travel = Math.hypot(current.x - initial.x, current.y - initial.y)
-      if (event.nativeEvent?.type.startsWith('pointer') && travel < PRESS_TRAVEL) {
+      if (isPointerEvent && travel < PRESS_TRAVEL) {
         onPress?.(String(source.id))
       }
       return
     }
-    const box = list.current?.getBoundingClientRect()
+    const listBox = list.current?.getBoundingClientRect() ?? null
+    const sidebarBox = list.current?.closest('.ui-as-side')?.getBoundingClientRect() ?? null
     if (
-      !box ||
-      current.x < box.left ||
-      current.x > box.right ||
-      current.y < box.top ||
-      current.y > box.bottom
+      !isPointWithinSortableDropBounds({
+        point: current,
+        listRect: listBox,
+        containerRect: sidebarBox,
+        isPointerEvent,
+      })
     ) {
-      // The groups' elements were moved while dragging; drawn afresh, they are back in place.
-      setDrawn((count) => count + 1)
+      // Tear down both the list DOM and DragDropProvider together so active drop animations cannot
+      // leave the fresh DOM out of sync with store order.
+      setDrawn((value) => value + 1)
       return
     }
     onMove(source.initialIndex, source.index)

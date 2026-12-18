@@ -268,6 +268,8 @@ const onSavedStates = subscribe('browser:saved-states')
 const onHostForwards = subscribe('hosts:forwards')
 const onBrowserExternalState = subscribe('browser:external-state')
 const onBrowserExternalNotice = subscribe('browser:external-notice')
+const onBrowserExtensionUpdateChanged = subscribe('browser:extension-update-changed')
+const onBrowserOpenExtensionUpdateDialog = subscribe('browser:open-extension-update-dialog')
 const onBrowserOpened = subscribe('browser:opened')
 const onBrowserAnnotated = subscribe('browser:annotated')
 const onBrowserFindResult = subscribe('browser:find-result')
@@ -592,6 +594,8 @@ const api: KettuApi = {
     chooseAgentBinary: (harnessId) => invoke('dialog:choose-agent-binary', harnessId),
     chooseAgentFolder: () => invoke('dialog:choose-agent-folder'),
     chooseMcpbFile: () => invoke('dialog:choose-mcpb-file'),
+    chooseExtensionFile: () => invoke('dialog:choose-extension-file'),
+    choosePublishZip: () => invoke('dialog:choose-publish-zip'),
     chooseShell: () => invoke('dialog:choose-shell'),
     chooseHistoryFolder: () => invoke('dialog:choose-history-folder'),
     chooseProjectFolder: () => invoke('dialog:choose-project-folder'),
@@ -637,6 +641,7 @@ const api: KettuApi = {
   editors: {
     list: () => invoke('editors:list'),
     open: (editorId, path) => invoke('editors:open', editorId, path),
+    openDefault: (path) => invoke('editors:open-default', path),
     choose: (path) => invoke('editors:choose', path),
   },
   media: {
@@ -647,7 +652,8 @@ const api: KettuApi = {
   },
   notifications: {
     test: () => invoke('notifications:test'),
-    previewSound: (sound) => invoke('notifications:preview-sound', sound),
+    previewSound: (sound, scenario) =>
+      invoke('notifications:preview-sound', sound, scenario ?? null),
   },
   island: {
     status: () => invoke('island:status'),
@@ -703,6 +709,8 @@ const api: KettuApi = {
     clearConsoleErrors: (id) => invoke('browser:clear-console-errors', id),
     freeze: (id) => invoke('browser:freeze', id),
     thaw: (id) => invoke('browser:thaw', id),
+    freezeDevTools: (id) => invoke('browser:freeze-devtools', id),
+    thawDevTools: (id) => invoke('browser:thaw-devtools', id),
     capture: (id) => invoke('browser:capture', id),
     takeOver: (id) => invoke('browser:take-over', id),
     handBack: (id) => invoke('browser:hand-back', id),
@@ -753,6 +761,14 @@ const api: KettuApi = {
     setActiveSession: (active) => send('browser:active-session', active),
     onExternalState: onBrowserExternalState,
     onExternalNotice: onBrowserExternalNotice,
+    extensionUpdateStatus: () => invoke('browser:extension-update-status'),
+    checkExtensionUpdates: () => invoke('browser:check-extension-updates'),
+    downloadExtensionUpdate: (target) =>
+      invoke('browser:download-extension-update', target ?? null),
+    revealExtensionDownload: () => invoke('browser:reveal-extension-download'),
+    dismissExtensionUpdate: (version) => invoke('browser:dismiss-extension-update', version),
+    onExtensionUpdateChanged: onBrowserExtensionUpdateChanged,
+    onOpenExtensionUpdateDialog: onBrowserOpenExtensionUpdateDialog,
   },
   signIns: {
     sources: () => invoke('sign-ins:sources'),
@@ -796,6 +812,7 @@ const api: KettuApi = {
     betaStatus: (revalidate) => invoke('update:beta-status', revalidate),
     betaVote: (input) => invoke('update:beta-vote', input),
     dismissBetaPrompt: () => invoke('update:dismiss-beta-prompt'),
+    snoozeBetaPrompt: () => invoke('update:snooze-beta-prompt'),
     onChanged: onUpdateChanged,
     onBetaChanged,
   },

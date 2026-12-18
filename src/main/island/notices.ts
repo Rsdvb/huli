@@ -169,7 +169,9 @@ function limitNotice(
   } | null = null
   for (const state of hosts) {
     for (const status of state.agents.values()) {
-      if (status.disabled || status.registered === false) continue
+      if (status.disabled || status.registered === false || status.officialDisabled === true) {
+        continue
+      }
       const summary = summarizeAgentPlanLimits(newestLimits(readings, status), {
         harnessId: status.harnessId,
         now,

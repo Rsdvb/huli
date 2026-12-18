@@ -146,6 +146,7 @@ export const HOST_SETTING_KEYS = {
   supervisor: 'all',
   workflow: 'all',
   startedSessions: 'all',
+  bots: 'all',
   updates: 'all',
   diagnostics: 'all',
   // Huli: the elevated helper and the foreground are the host's too, read-only to a paired device
@@ -276,6 +277,8 @@ export interface HostSettingsPart {
     /** Optional unarchived child limit; absent from older hosts, which fall back to default (null). */
     unarchived?: SettingsFile['startedSessions']['unarchived']
   }
+  /** Host-wide Bot concurrency cap and agent handoff toggle; absent from older hosts. */
+  bots?: SettingsFile['bots']
   updates: SettingsFile['updates']
   /** Detailed records window of the host; absent from older hosts, which default to off. */
   diagnostics?: SettingsFile['diagnostics']
@@ -656,7 +659,10 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
       // A host older than a section or newer field works with defaults for missing keys.
       const fallback = DEFAULT_SETTINGS[section as keyof SettingsFile]
       if (
-        (section === 'git' || section === 'workflow' || section === 'startedSessions') &&
+        (section === 'git' ||
+          section === 'workflow' ||
+          section === 'startedSessions' ||
+          section === 'bots') &&
         typeof value === 'object' &&
         value !== null &&
         !Array.isArray(value)
@@ -693,6 +699,9 @@ export function withHostSettings(file: SettingsFile, part: HostSettingsPart): Se
         autoArchiveFinishedSessions:
           hostGeneral.autoArchiveFinishedSessions ??
           DEFAULT_SETTINGS.general.autoArchiveFinishedSessions,
+        autoArchiveFinishedBotWork:
+          hostGeneral.autoArchiveFinishedBotWork ??
+          DEFAULT_SETTINGS.general.autoArchiveFinishedBotWork,
         localizeUpstreamTitles:
           hostGeneral.localizeUpstreamTitles ?? DEFAULT_SETTINGS.general.localizeUpstreamTitles,
         sessionTitleConstraints:

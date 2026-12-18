@@ -113,6 +113,8 @@ import { BrowserViews } from './browser/views'
 import { placeOf } from './browser/place'
 import { SavedStates, savedStatesFile } from './browser/saved-states'
 import { StateTools } from './browser/state-tools'
+import { inferExtensionDownloadTarget } from '@shared/browser-extension-updates'
+import { BrowserExtensionUpdater } from './browser/extension-updates'
 import { ExternalBrowserManager } from './browser/external'
 import { BrowserTools } from './browser/tools'
 import { BrowserOriginStore } from './browser/origins'
@@ -916,6 +918,9 @@ async function start(): Promise<void> {
     createDevToolsWindow: (title) => createDevToolsWindow(title),
   })
   browserViewsRef.current = browserViews
+  const extensionUpdatesSession = session.fromPartition('kite-extension-updates', { cache: false })
+  let extensionUpdatesProxy = extensionUpdatesSession.setProxy(sessionProxy(settings.get().proxy))
+  let browserExtensionUpdater: BrowserExtensionUpdater | null = null
   const externalBrowser = new ExternalBrowserManager({
     env: {
       platform: process.platform,
@@ -951,6 +956,16 @@ async function start(): Promise<void> {
         win.focus()
       }
     },
+    extensionUpdateFor: (conn) => browserExtensionUpdater?.extensionUpdateFor(conn) ?? null,
+    onExtensionConnectionsChanged: (reason) => {
+      browserExtensionUpdater?.handleConnectionsChanged(reason)
+    },
+    onOpenExtensionUpdate: (conn) => {
+      showMainWindow()
+      if (process.platform === 'darwin') app.focus({ steal: true })
+      const target = inferExtensionDownloadTarget(conn.browserId, conn.browserName)
+      broadcast('browser:open-extension-update-dialog', { target })
+    },
     onSessionState: (state) => {
       if (state.engine === 'builtin') {
         browserViews.reattachVisibleWindow(state.sessionId)
@@ -959,6 +974,33 @@ async function start(): Promise<void> {
     },
     onExternalNotice: (notice) => broadcast('browser:external-notice', notice),
     log: (level, message) => log[level](`external-browser: ${message}`),
+  })
+  let lastNotifiedExtensionLatestVersion: string | null = null
+  browserExtensionUpdater = new BrowserExtensionUpdater({
+    appVersion: app.getVersion(),
+    platform: process.platform,
+    arch: process.arch,
+    fetch: async (url, init) => {
+      await extensionUpdatesProxy
+      return extensionUpdatesSession.fetch(url, init) as unknown as Promise<Response>
+    },
+    settings: () => ({
+      cloud: settings.get().cloud,
+      updates: { ...settings.get().updates, source: 'github' },
+    }),
+    appState,
+    listInstances: () => externalBrowser.listExtensionInstances(),
+    downloadsDir: () => app.getPath('downloads'),
+    revealPath: (filePath) => shell.showItemInFolder(filePath),
+    onChanged: (status) => {
+      broadcast('browser:extension-update-changed', status)
+      const latestVersion = status.latest?.version ?? null
+      if (latestVersion !== lastNotifiedExtensionLatestVersion) {
+        lastNotifiedExtensionLatestVersion = latestVersion
+        externalBrowser.notifyExtensionUpdateChanged()
+      }
+    },
+    log: (level, message) => log[level](`browser-extension-updates: ${message}`),
   })
   // Huli: Kite writes the Native Messaging manifests and registry keys (its own host's) only on
   // Settings' Register. An agent's test copy starts no host, whose connect file would replace the
@@ -3338,6 +3380,7 @@ async function start(): Promise<void> {
         target.setProxy(nextProxy).then(() => target.clearAuthCache().catch(() => {}))
       void applySessionProxy(sharingSession)
       avatarsProxy = applySessionProxy(avatarsSession)
+      extensionUpdatesProxy = applySessionProxy(extensionUpdatesSession)
       releaseNotesProxy = applySessionProxy(releaseNotesSession)
       accountProxy = applySessionProxy(accountSession)
       kettuMarketProxy = applySessionProxy(kettuMarketSession)
@@ -3393,6 +3436,7 @@ async function start(): Promise<void> {
     artifacts,
     genUiFrames,
     browserViews,
+    browserExtensionUpdater,
     externalBrowser,
     siteIcons,
     mediaGrants,
@@ -3496,6 +3540,7 @@ async function start(): Promise<void> {
     stopWindowVisibilityWatch = null
     idleSleepBlocker.dispose()
     windowsSessionEnd?.stop()
+    browserExtensionUpdater.stop()
     void externalBrowser.shutdown()
     browserViews.closeAll()
   })
@@ -3735,6 +3780,7 @@ async function start(): Promise<void> {
     hiddenShortcutSyncTimer.unref?.()
   }
   window.once('show', () => {
+    browserExtensionUpdater.start()
     updater.start()
     scheduleShortcutSync()
     void nativePluginsReady.finally(() => island.firstWindowShown())

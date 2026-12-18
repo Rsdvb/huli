@@ -87,7 +87,11 @@ export default defineConfig({
         // run, at one byte a character only when all of it is ASCII, else at two. So the Chinese
         // copy is escaped and the doc comments, some of them not ASCII, are left out. The hosts'
         // `?modulePath` builds inherit this.
-        output: { charset: 'ascii', comments: { legal: true, annotation: true, jsdoc: false } },
+        output: {
+          chunkFileNames: 'chunks/[name]-[hash].cjs',
+          charset: 'ascii',
+          comments: { legal: true, annotation: true, jsdoc: false },
+        },
       },
     },
   },

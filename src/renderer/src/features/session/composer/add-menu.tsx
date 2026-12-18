@@ -11,6 +11,10 @@ import {
   StackStarIcon,
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
+import {
+  filterAddSectionsForAttachmentPolicy,
+  isAttachmentAddAction,
+} from '@shared/composer-attachments'
 import type { SlashCommand } from '@shared/thread'
 import type { ComposerAddSection } from '@renderer/components/affect/chat-composer'
 import { formatShortcut, isWeb } from '@renderer/lib/platform'
@@ -55,7 +59,8 @@ export function useAddMenu({
 }): { sections: ComposerAddSection[]; onAttach: (id: string) => void; disabled?: string } {
   const { t } = useTranslation('composer')
   const phone = usePhoneWindow()
-  const { disabled, full, hostId, remote, source, editor, update, sidePanel } = box
+  const { disabled, attachmentsDisabled, full, hostId, remote, source, editor, update, sidePanel } =
+    box
   const isRemoteTarget = isWeb || remote
   const otherHost = useOtherHost(hostId)
   const webHost = useWebHostStore((s) => s.host)
@@ -118,7 +123,7 @@ export function useAddMenu({
       : !pageShown
         ? t('attachments.openBrowser')
         : undefined
-  const sections: ComposerAddSection[] = [
+  const rawSections: ComposerAddSection[] = [
     {
       rows: [
         ...(isRemoteTarget
@@ -236,6 +241,7 @@ export function useAddMenu({
         ]
       : []),
   ]
+  const sections = filterAddSectionsForAttachmentPolicy(rawSections, attachmentsDisabled)
   /** Types `sign` at the caret, as a word of its own, which opens its list. */
   const startWord = (sign: '@' | '/') => {
     const current = editor.current?.text() ?? source.text
@@ -244,6 +250,7 @@ export function useAddMenu({
     update(next.text, next.caret)
   }
   const onAttach = (id: string) => {
+    if (attachmentsDisabled && isAttachmentAddAction(id)) return
     if (id === 'files' || id === 'folder') box.pick(id)
     else if (id === 'remote-files') box.openRemoteFilePicker()
     else if (id === 'artifact') box.openArtifactPicker()

@@ -35,7 +35,7 @@ import {
 } from '@shared/thread'
 import {
   estimateSessionCostFromTurns,
-  hasValidSessionCost,
+  hasReportedSessionCost,
   resolveSessionUsageCost,
   type TurnCostSample,
 } from '@shared/turn-usage'
@@ -74,6 +74,7 @@ import {
   parseStoredSession,
   turnOf,
   type OutlineRow,
+  type PageWindowOptions,
   type PositionedEntry,
   type StoredBlob,
   type StoredEntry,
@@ -85,6 +86,7 @@ import {
   type StoredThread,
   type ThreadHead,
   type ThreadPage,
+  type ThreadPageWindow,
   type ThreadWrite,
   WINDOW_TURNS,
 } from './model'
@@ -109,11 +111,11 @@ import {
 export const SCHEMA_VERSION = 18
 
 /**
- * Minimum JSON character length before settled tool, thought, and agent entries without stored
- * blob references use transparent gzip+base64 storage (`KTGZ:` prefix), compatible with STRICT
- * TEXT columns and legacy plaintext rows.
+ * Minimum JSON character length (SQLite's 4 KB page size) before settled tool, thought, and agent
+ * entries without stored blob references use transparent gzip+base64 storage (`KTGZ:` prefix),
+ * compatible with STRICT TEXT columns and legacy plaintext rows.
  */
-const COMPRESS_ENTRY_MIN_CHARS = 16 * 1024
+export const COMPRESS_ENTRY_MIN_CHARS = 4 * 1024
 const ENTRY_GZIP_PREFIX = 'KTGZ:'
 
 function isRefWithStoredBlob(ref: Record<string, unknown>): boolean {
@@ -709,6 +711,7 @@ export interface ClearedImages {
   images: number
   bytes: number
 }
+export type CompressibleEntryKind = 'tool' | 'thought' | 'agent'
 
 export interface DiffCompactionBatchResult {
   scanned: number
@@ -716,6 +719,14 @@ export interface DiffCompactionBatchResult {
   lastPos: number | null
   doneSession: boolean
   rawBytesSaved: number
+  storedBytesSaved: number
+}
+
+export interface KtgzBackfillBatchResult {
+  scanned: number
+  compressed: number
+  lastPos: number | null
+  doneKind: boolean
   storedBytesSaved: number
 }
 
@@ -862,6 +873,9 @@ function prepareAll(db: DatabaseSync) {
     range: sql(
       'SELECT pos, json FROM entries WHERE session_id = ? AND pos >= ? AND pos < ? ORDER BY pos',
     ),
+    forwardTurns: sql(
+      'SELECT pos, turn FROM entries WHERE session_id = ? AND pos >= ? AND pos < ? ORDER BY pos ASC LIMIT ?',
+    ),
     tailTurns: sql('SELECT turn FROM entries WHERE session_id = ? ORDER BY pos DESC'),
     lightBefore: sql(
       "SELECT pos, json FROM entries WHERE session_id = ? AND pos < ? AND kind NOT IN ('agent', 'thought', 'tool') ORDER BY pos",
@@ -871,11 +885,13 @@ function prepareAll(db: DatabaseSync) {
     ),
     reverseKinds: sql('SELECT pos, kind, json FROM entries WHERE session_id = ? ORDER BY pos DESC'),
     ofKind: sql(
-      'SELECT pos, json FROM entries WHERE session_id = ? AND kind = ? ORDER BY pos DESC',
+      'SELECT pos, json FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = ? ORDER BY pos DESC',
     ),
-    turnStarts: sql(
-      "SELECT pos, json FROM entries WHERE session_id = ? AND kind IN ('user', 'takeover') ORDER BY pos",
-    ),
+    turnStarts: sql(`
+      SELECT pos, json FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = 'user'
+      UNION ALL
+      SELECT pos, json FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = 'takeover'
+      ORDER BY pos`),
     firstConversationTurn: sql(
       "SELECT turn FROM entries WHERE session_id = ? AND kind IN ('user', 'agent') ORDER BY pos ASC LIMIT 1",
     ),
@@ -889,7 +905,7 @@ function prepareAll(db: DatabaseSync) {
       'SELECT pos, kind, turn FROM entries WHERE session_id = ? AND pos < ? ORDER BY pos DESC LIMIT 1',
     ),
     latestPlan: sql(
-      "SELECT pos, json FROM entries WHERE session_id = ? AND kind = 'plan' ORDER BY pos DESC LIMIT 1",
+      "SELECT pos, json FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = 'plan' ORDER BY pos DESC LIMIT 1",
     ),
     byId: sql('SELECT pos FROM entries WHERE session_id = ? AND entry_id = ?'),
     entryById: sql('SELECT pos, json FROM entries WHERE session_id = ? AND entry_id = ?'),
@@ -914,7 +930,7 @@ function prepareAll(db: DatabaseSync) {
             json_extract(part.value, '$.ref.name')), ', ')
           FROM json_each(e.json, '$.content') AS part
           WHERE json_extract(part.value, '$.type') = 'ref') AS names
-      FROM entries e LEFT JOIN outline_titles t ON t.session_id = e.session_id AND t.pos = e.pos
+      FROM entries e INDEXED BY entries_by_kind LEFT JOIN outline_titles t ON t.session_id = e.session_id AND t.pos = e.pos
       WHERE e.session_id = ? AND e.kind = 'user'
         AND json_extract(e.json, '$.from') IS NULL
         AND json_extract(e.json, '$.approval') IS NULL
@@ -932,7 +948,7 @@ function prepareAll(db: DatabaseSync) {
     artifactWrites: sql(`
       SELECT json_extract(json, '$.artifactId') AS id, json_extract(json, '$.title') AS title,
         json_extract(json, '$.action') AS action
-      FROM entries WHERE session_id = ? AND kind = 'artifact' ORDER BY pos DESC`),
+      FROM entries INDEXED BY entries_by_kind WHERE session_id = ? AND kind = 'artifact' ORDER BY pos DESC`),
     linkingReplies: sql(`
       SELECT
         CASE
@@ -966,7 +982,7 @@ function prepareAll(db: DatabaseSync) {
         )
       ORDER BY pos DESC`),
     lastTurnMs: sql(`
-      SELECT json_extract(json, '$.durationMs') AS ms FROM entries
+      SELECT json_extract(json, '$.durationMs') AS ms FROM entries INDEXED BY entries_by_kind
       WHERE session_id = ? AND kind = 'turn_end' ORDER BY pos DESC LIMIT 1`),
     toolCount: sql("SELECT count(*) AS n FROM entries WHERE session_id = ? AND kind = 'tool'"),
     lastTurnEnd: sql(`
@@ -1328,6 +1344,14 @@ function prepareAll(db: DatabaseSync) {
         AND (octet_length(json) > ? OR substr(json, 1, 5) = 'KTGZ:')
       ORDER BY pos ASC
       LIMIT ?`),
+    uncompressedEntries: sql(`
+      SELECT pos, json
+      FROM entries INDEXED BY entries_by_kind
+      WHERE session_id = ? AND kind = ? AND pos > ?
+        AND substr(json, 1, 5) <> 'KTGZ:'
+        AND octet_length(json) >= ?
+      ORDER BY pos ASC
+      LIMIT ?`),
     updateEntryExact: sql(
       'UPDATE entries SET json = ? WHERE session_id = ? AND pos = ? AND json = ?',
     ),
@@ -1427,6 +1451,16 @@ export class ThreadDb {
       throw error
     }
     return store
+  }
+
+  /** Returns SQLite `EXPLAIN QUERY PLAN` detail rows for a prepared statement. */
+  explainQueryPlan(name: keyof Statements): string[] {
+    if (!this.db || !this.sql) return []
+    const statement = this.sql[name]
+    return this.db
+      .prepare(`EXPLAIN QUERY PLAN ${statement.sourceSQL}`)
+      .all()
+      .map((row) => String(row.detail))
   }
 
   private connect(): void {
@@ -1718,9 +1752,10 @@ export class ThreadDb {
   /**
    * The page that ends below `before`, or the latest page when it is null: at least
    * `PAGE_ENTRIES` entries back to the start of their turn, cut at `PAGE_LIMIT`. With `reach`, it
-   * goes back to the start of the turn holding that position instead, uncut. Null when the
-   * session has no stored thread, or a part of it does not parse. Images are references unless
-   * `images` is `inline`, for a client that reads only the bytes.
+   * reaches back toward the start of the turn holding that position, still cut at `PAGE_LIMIT` so
+   * one request never loads an unbounded span of history. Null when the session has no stored
+   * thread, or a part of it does not parse. Images are references unless `images` is `inline`, for
+   * a client that reads only the bytes.
    */
   page(
     sessionId: string,
@@ -1733,8 +1768,10 @@ export class ThreadDb {
       const bound = before ?? END
       if (reach !== null && reach < bound) {
         const turn = sql.turnFrom.get(sessionId, reach)?.turn
-        const start = turn === undefined || turn === null ? reach : Math.min(Number(turn), reach)
-        return this.pageOf(sql, sessionId, start, bound, images, digest)
+        let from = turn === undefined || turn === null ? reach : Math.min(Number(turn), reach)
+        const floor = sql.pageFloor.get(sessionId, bound, PAGE_LIMIT - 1)?.pos
+        if (floor !== undefined && floor !== null && Number(floor) > from) from = Number(floor)
+        return this.pageOf(sql, sessionId, from, bound, images, digest)
       }
       const start = sql.pageStart.get(sessionId, bound, PAGE_ENTRIES)?.start
       if (start === null || start === undefined) {
@@ -1756,6 +1793,104 @@ export class ThreadDb {
       const floor = sql.pageFloor.get(sessionId, bound, PAGE_LIMIT - 1)?.pos
       if (floor !== undefined && floor !== null && Number(floor) > from) from = Number(floor)
       return this.pageOf(sql, sessionId, from, bound, images, digest)
+    }, null)
+  }
+
+  /**
+   * A bounded window of entries starting at or around `options.from` / `options.entryId` and
+   * strictly below `before`, capped at `PAGE_LIMIT` entries. When `alignTurn` is not false, aligns
+   * back to the target entry's turn start while keeping the target inside the window with room
+   * after it. `newer` is the position of the next unloaded entry below `before`, or null when the
+   * window reaches `before`.
+   */
+  pageWindow(
+    sessionId: string,
+    before: number,
+    options: PageWindowOptions,
+    images: ImageMode = 'refs',
+    digest = false,
+  ): ThreadPageWindow | null {
+    return this.guard((sql) => {
+      const emptyWindow = (cursor: number): ThreadPageWindow | null => {
+        const head = this.headOf(sql, sessionId)
+        if (!head) return null
+        const { session, ...rest } = head
+        const older = sql.previous.get(sessionId, cursor) ? cursor : null
+        return {
+          head: rest,
+          session,
+          entries: [],
+          from: cursor,
+          older,
+          newer: null,
+          plan: null,
+          ...(digest ? { digested: true as const } : {}),
+        }
+      }
+
+      let targetPos: number
+      if (options.from !== undefined) {
+        targetPos = options.from
+      } else if (options.entryId !== undefined) {
+        const row = sql.byId.get(sessionId, options.entryId)
+        if (!row) return emptyWindow(before)
+        targetPos = Number(row.pos)
+      } else {
+        return emptyWindow(before)
+      }
+
+      if (targetPos >= before) return emptyWindow(before)
+
+      let start = targetPos
+      if (options.alignTurn !== false) {
+        const turn = sql.turnFrom.get(sessionId, targetPos)?.turn
+        if (turn !== undefined && turn !== null) {
+          start = Math.min(Number(turn), targetPos)
+        }
+        // Keep enough budget inside PAGE_LIMIT for the target entry and PAGE_ENTRIES after it.
+        const maxBeforeTarget = Math.max(1, PAGE_LIMIT - PAGE_ENTRIES)
+        const floor = sql.pageFloor.get(sessionId, targetPos, maxBeforeTarget - 1)?.pos
+        if (floor !== undefined && floor !== null && Number(floor) > start) {
+          start = Number(floor)
+        }
+      }
+
+      const meta = sql.forwardTurns.all(sessionId, start, before, PAGE_LIMIT + 1)
+      if (meta.length === 0) return emptyWindow(start)
+
+      const hasMoreAfterCap = meta.length > PAGE_LIMIT
+      const capped = hasMoreAfterCap ? meta.slice(0, PAGE_LIMIT) : meta
+      let targetIdx = 0
+      if (targetPos > start) {
+        const foundIdx = capped.findIndex((row) => Number(row.pos) >= targetPos)
+        if (foundIdx >= 0) targetIdx = foundIdx
+      }
+
+      let endIdx = Math.min(capped.length, Math.max(PAGE_ENTRIES, targetIdx + PAGE_ENTRIES))
+      const lastTurn = Number(capped[endIdx - 1]!.turn)
+      while (endIdx < capped.length && Number(capped[endIdx]!.turn) === lastTurn) endIdx++
+      // Avoid leaving a tiny trailing gap when the remaining entries before `before` fit easily.
+      if (!hasMoreAfterCap && capped.length - endIdx <= PAGE_ENTRIES) {
+        endIdx = capped.length
+      }
+
+      let endBound: number
+      let newer: number | null
+      if (endIdx < capped.length) {
+        endBound = Number(capped[endIdx]!.pos)
+        newer = endBound
+      } else if (hasMoreAfterCap) {
+        endBound = Number(meta[PAGE_LIMIT]!.pos)
+        newer = endBound
+      } else {
+        endBound = before
+        newer = null
+      }
+
+      const actualFrom = Number(capped[0]!.pos)
+      const page = this.pageOf(sql, sessionId, actualFrom, endBound, images, digest)
+      if (!page) return null
+      return { ...page, newer }
     }, null)
   }
 
@@ -1811,12 +1946,12 @@ export class ThreadDb {
           continue
         }
         const usage = head.session.usage
-        if (usage && hasValidSessionCost(usage.cost) && usage.cost.source !== 'estimated') {
-          out[sessionId] = resolveSessionUsageCost(usage, null)
+        if (usage && hasReportedSessionCost(usage.cost, head.agentId)) {
+          out[sessionId] = resolveSessionUsageCost(usage, null, { agentId: head.agentId })
           continue
         }
         const estimated = this.estimatedCostOf(sql, sessionId)
-        out[sessionId] = resolveSessionUsageCost(usage, estimated)
+        out[sessionId] = resolveSessionUsageCost(usage, estimated, { agentId: head.agentId })
       }
       return out
     }, {})
@@ -2129,7 +2264,7 @@ export class ThreadDb {
       const end = cutRow ? Number(cutRow.pos) : END
       const starts: number[] = []
       const takeovers: { pos: number; agentId: AgentId }[] = []
-      for (const row of sql.turnStarts.iterate(sessionId)) {
+      for (const row of sql.turnStarts.iterate(sessionId, sessionId)) {
         const pos = Number(row.pos)
         if (pos >= end) break
         const entry = this.entryOf(sql, sessionId, row, 'refs')
@@ -4059,6 +4194,84 @@ export class ThreadDb {
             lastPos,
             doneSession: rows.length < batchLimit,
             rawBytesSaved,
+            storedBytesSaved,
+          }
+          const maintenance = saveMaintenance?.(result)
+          if (maintenance) {
+            sql.putMaintenance.run(maintenance.key, maintenance.value, this.now())
+          }
+          return result
+        }),
+      empty,
+    )
+  }
+
+  /**
+   * Scans up to `limit` legacy uncompressed rows of one compressible `kind` (`tool`, `thought`,
+   * or `agent`) for `sessionId` after `afterPos`, backfilling `KTGZ:` compression while preserving
+   * `isCompressibleEntry()`, `!hasStoredBlobRef()`, `COMPRESS_ENTRY_MIN_CHARS`, and the `< 85%`
+   * ratio guard, and optionally persists the updated `maintenance_state` cursor atomically.
+   */
+  backfillKtgzBatch(
+    sessionId: string,
+    kind: CompressibleEntryKind,
+    afterPos: number,
+    limit: number,
+    saveMaintenance?: (result: KtgzBackfillBatchResult) => { key: string; value: string } | null,
+  ): KtgzBackfillBatchResult {
+    const empty: KtgzBackfillBatchResult = {
+      scanned: 0,
+      compressed: 0,
+      lastPos: null,
+      doneKind: true,
+      storedBytesSaved: 0,
+    }
+    if (this.reader) return empty
+    const batchLimit = Math.max(1, Math.floor(limit))
+    return this.guard(
+      (sql, db) =>
+        this.transaction(db, () => {
+          const rows = sql.uncompressedEntries.all(
+            sessionId,
+            kind,
+            afterPos,
+            COMPRESS_ENTRY_MIN_CHARS,
+            batchLimit,
+          )
+          let compressed = 0
+          let storedBytesSaved = 0
+          let lastPos: number | null = null
+
+          for (const row of rows) {
+            const pos = Number(row.pos)
+            lastPos = pos
+            const storedBefore = typeof row.json === 'string' ? row.json : null
+            if (storedBefore === null || storedBefore.startsWith(ENTRY_GZIP_PREFIX)) continue
+            let parsed: unknown
+            try {
+              parsed = JSON.parse(storedBefore)
+            } catch {
+              continue
+            }
+            if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) continue
+            const entry = parsed as Record<string, unknown>
+            if (!isCompressibleEntry(entry) || hasStoredBlobRef(entry)) continue
+            const storedAfter = encodeStoredEntryJson(entry, storedBefore, false)
+            if (storedAfter === storedBefore || storedAfter.length >= storedBefore.length) {
+              continue
+            }
+            const changed = sql.updateEntryExact.run(storedAfter, sessionId, pos, storedBefore)
+            if (Number(changed.changes ?? 0) > 0) {
+              compressed++
+              storedBytesSaved += storedBefore.length - storedAfter.length
+            }
+          }
+
+          const result: KtgzBackfillBatchResult = {
+            scanned: rows.length,
+            compressed,
+            lastPos,
+            doneKind: rows.length < batchLimit,
             storedBytesSaved,
           }
           const maintenance = saveMaintenance?.(result)

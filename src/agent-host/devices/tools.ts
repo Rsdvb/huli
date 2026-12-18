@@ -33,6 +33,7 @@ import {
 } from '@shared/device-agent'
 import type { DeviceInfo } from '@shared/device-host'
 import type { Caller } from '../artifacts/tools'
+import { imageType } from '../media'
 
 type Schema = Record<string, unknown>
 
@@ -1411,7 +1412,14 @@ export class DeviceTools {
     if ('error' in answer) return failure(answer.error.code, answer.error.message)
     const { text, image, structured, file } = answer.result
     const content: CallToolResult['content'] = [{ type: 'text', text }]
-    if (image) content.push({ type: 'image', data: image, mimeType: 'image/png' })
+    if (image) {
+      const format = imageType(Buffer.from(image.trimStart().slice(0, 24), 'base64'))
+      const mimeType =
+        format === 'image/jpeg' || format === 'image/png'
+          ? format
+          : (answer.result.imageMimeType ?? 'image/png')
+      content.push({ type: 'image', data: image, mimeType })
+    }
     if (file) {
       const name = file.path.split(/[\\/]/).pop() ?? file.path
       content.push({

@@ -472,18 +472,6 @@ export function configLocations(
         { id: 'instructions', candidates: [p.join(folder, 'AGENTS.md')], env: null },
       ]
     }
-    case 'kiro': {
-      // Kiro CLI's settings reference: KIRO_HOME, an absolute path other than the home folder or
-      // above it, else `~/.kiro`, whose `settings/cli.json` holds its settings.
-      const value = getEnv('KIRO_HOME')
-      const rel = value && p.isAbsolute(value) ? p.relative(value, home) : null
-      const moved = rel !== null && (rel.startsWith('..') || p.isAbsolute(rel)) ? value! : null
-      const folder = moved ?? p.join(home, '.kiro')
-      return [
-        { id: 'folder', candidates: [folder], env: moved ? 'KIRO_HOME' : null },
-        { id: 'settings', candidates: [p.join(folder, 'settings', 'cli.json')], env: null },
-      ]
-    }
     case 'fx': {
       // fx's docs: its profile, settings and MCP servers in `~/.fx`.
       const folder = p.join(home, '.fx')
@@ -679,6 +667,29 @@ export function configLocations(
           env: null,
         },
       ]
+    case 'kiro': {
+      // KIRO_HOME replaces ~/.kiro whole; settings and steering live under it.
+      const moved = chosen ?? variable('KIRO_HOME')
+      const folder = moved ?? p.join(home, '.kiro')
+      return [
+        chosen !== null && folder === chosen
+          ? { id: 'folder', candidates: [folder], env: null, chosen: true }
+          : { id: 'folder', candidates: [folder], env: moved ? 'KIRO_HOME' : null },
+        { id: 'settings', candidates: [p.join(folder, 'settings', 'cli.json')], env: null },
+        { id: 'instructions', candidates: [p.join(folder, 'steering', 'AGENTS.md')], env: null },
+      ]
+    }
+    case 'trae': {
+      // TRAE_HOME holds the main config, skills and rules, and the CLI's own folder under `cli`.
+      const moved = chosen ?? variable('TRAE_HOME')
+      const folder = moved ?? p.join(home, '.trae')
+      return layout(
+        folder,
+        moved ? 'TRAE_HOME' : null,
+        { id: 'settings', candidates: [p.join(folder, 'traecli.toml')], env: null },
+        'AGENTS.md',
+      )
+    }
     case 'fake-agent':
       return []
   }
@@ -855,6 +866,26 @@ export async function mcpLocation(
         env: xdg ? 'XDG_CONFIG_HOME' : null,
         chosen: false,
         exists: found !== null,
+      }
+    }
+    case 'kiro': {
+      const env = variable('KIRO_HOME')
+      const file = p.join(chosen ?? env ?? p.join(home, '.kiro'), 'settings', 'mcp.json')
+      return {
+        path: file,
+        env: chosen ? null : env ? 'KIRO_HOME' : null,
+        chosen: chosen !== null,
+        exists: await exists(file, 'file', log),
+      }
+    }
+    case 'trae': {
+      const env = variable('TRAE_HOME')
+      const file = p.join(chosen ?? env ?? p.join(home, '.trae'), 'traecli.toml')
+      return {
+        path: file,
+        env: chosen ? null : env ? 'TRAE_HOME' : null,
+        chosen: chosen !== null,
+        exists: await exists(file, 'file', log),
       }
     }
     default:

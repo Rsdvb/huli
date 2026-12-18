@@ -322,6 +322,8 @@ export interface TestHostOptions {
   pluginHost?: boolean
   /** Optional mock OS system proxy resolver for proxy-fallback integration tests. */
   resolveSystemProxy?: HostOptions['resolveSystemProxy']
+  /** Whether the test host models a desktop app with its own local main browser. */
+  hasMainBrowser?: boolean
   /** The limits on the sessions agents start, the defaults unless given. */
   startedSessions?: HostSettings['startedSessions']
   /** Huli: runs as the review demo computer, its project the test's. */
@@ -426,6 +428,7 @@ export async function startTestHost(options: TestHostOptions = {}): Promise<Test
       startedSessions: options.startedSessions ?? DEFAULT_SETTINGS.startedSessions,
     },
     baseEnv: { ...process.env, ...options.agentEnv },
+    ...(options.hasMainBrowser !== undefined ? { hasMainBrowser: options.hasMainBrowser } : {}),
     ...(options.resolveSystemProxy ? { resolveSystemProxy: options.resolveSystemProxy } : {}),
     send: (message) => {
       sent.push(structuredClone(message))

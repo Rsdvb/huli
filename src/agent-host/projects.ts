@@ -707,7 +707,6 @@ export class Projects {
       }
 
       const coveredByShallow =
-        kind === 'directory' &&
         relative.split('/').length <= 2 &&
         beforeScan.discovery.repositories.some(
           (entry) => (this.deps.platform === 'win32' ? entry.toLowerCase() : entry) === relKey,
@@ -1024,20 +1023,34 @@ export class Projects {
     return canonical
   }
 
-  /**
-   * Adds a folder, or marks an existing project (its own folder or a further one) as opened now.
-   * Huli: one whose record waits in the recycle bin comes back with its settings; the sessions its
-   * removal took stay in the bin.
-   */
-  async add(value: string): Promise<Project> {
+  /** Adds a folder, or marks an existing project (primary or additional folder) as opened now. */
+  async add(value: string, options?: { name?: string }): Promise<Project> {
+    let trimmedName: string | undefined
+    if (options?.name !== undefined) {
+      trimmedName = options.name.trim()
+      if (trimmedName.length > PROJECT_NAME_MAX) {
+        throw invalidParams(t('project.nameTooLong', { max: PROJECT_NAME_MAX }))
+      }
+    }
     const canonical = await this.resolveDirectory(value)
     const binned = this.binnedRecord(canonical)
     if (binned) this.unbinRecord(binned)
     const existing = this.find(canonical)
     if (existing) {
+      const wasArchived = existing.archivedAt !== undefined
       existing.lastOpenedAt = this.now()
       // Re-opening an archived project restores it to the sidebar while keeping its settings.
       delete existing.archivedAt
+      if (wasArchived && trimmedName !== undefined && trimmedName !== '') {
+        const fallback = folderName(existing.path, this.deps.platform)
+        if (trimmedName === fallback) {
+          existing.name = fallback
+          delete existing.customName
+        } else {
+          existing.name = trimmedName
+          existing.customName = true
+        }
+      }
       this.missing.set(this.key(canonical), false)
       await this.scan([existing])
       this.changed()
@@ -1045,9 +1058,12 @@ export class Projects {
     }
     const now = this.now()
     const places = this.records.flatMap((record) => record.order ?? [])
+    const fallback = folderName(canonical, this.deps.platform)
+    const useCustom = trimmedName !== undefined && trimmedName !== '' && trimmedName !== fallback
     const created: ProjectRecord = {
       path: canonical,
-      name: folderName(canonical, this.deps.platform),
+      name: useCustom ? trimmedName! : fallback,
+      ...(useCustom ? { customName: true } : {}),
       addedAt: now,
       lastOpenedAt: now,
       // Once the user has an order, a new project goes to its end.

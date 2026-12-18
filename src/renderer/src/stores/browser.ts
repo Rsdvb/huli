@@ -66,6 +66,8 @@ interface BrowserStore {
   externalTabOpen: Record<string, true>
   /** A still of the page, shown in its place while an overlay would cover the view. */
   stills: Record<string, string>
+  /** A still of the docked DevTools view, shown while an overlay covers the dock slot. */
+  devtoolsStills: Record<string, string>
   /** Sessions whose page an agent opened while the pane showed something else. */
   unseen: Record<string, true>
   /** Captured console errors for each session's selected browser tab. */
@@ -75,6 +77,7 @@ interface BrowserStore {
   setExternalTabOpen(sessionId: string, open: boolean): void
   setConsoleErrors(sessionId: string, tabId: string | null, items: BrowserConsoleError[]): void
   setStill(sessionId: string, still: string | null): void
+  setDevToolsStill(sessionId: string, still: string | null): void
   /** The pane shows the page now, so the toggle's dot is no longer needed. */
   seen(sessionId: string): void
   forget(sessionId: string): void
@@ -85,6 +88,7 @@ export const useBrowserStore = create<BrowserStore>()((set) => ({
   externalBySession: {},
   externalTabOpen: {},
   stills: {},
+  devtoolsStills: {},
   unseen: {},
   consoleErrors: {},
   receive(state) {
@@ -129,6 +133,16 @@ export const useBrowserStore = create<BrowserStore>()((set) => ({
       return { stills }
     })
   },
+  setDevToolsStill(sessionId, still) {
+    set((s) => {
+      if (!still && !(sessionId in s.devtoolsStills)) return s
+      if (still && s.devtoolsStills[sessionId] === still) return s
+      const devtoolsStills = { ...s.devtoolsStills }
+      if (still) devtoolsStills[sessionId] = still
+      else delete devtoolsStills[sessionId]
+      return { devtoolsStills }
+    })
+  },
   seen(sessionId) {
     set((s) => {
       if (!s.unseen[sessionId]) return s
@@ -143,15 +157,25 @@ export const useBrowserStore = create<BrowserStore>()((set) => ({
       const externalBySession = { ...s.externalBySession }
       const externalTabOpen = { ...s.externalTabOpen }
       const stills = { ...s.stills }
+      const devtoolsStills = { ...s.devtoolsStills }
       const unseen = { ...s.unseen }
       const consoleErrors = { ...s.consoleErrors }
       delete bySession[sessionId]
       delete externalBySession[sessionId]
       delete externalTabOpen[sessionId]
       delete stills[sessionId]
+      delete devtoolsStills[sessionId]
       delete unseen[sessionId]
       delete consoleErrors[sessionId]
-      return { bySession, externalBySession, externalTabOpen, stills, unseen, consoleErrors }
+      return {
+        bySession,
+        externalBySession,
+        externalTabOpen,
+        stills,
+        devtoolsStills,
+        unseen,
+        consoleErrors,
+      }
     })
   },
 }))
@@ -306,6 +330,7 @@ export function commitDraftBrowserTransfer(fromPanel: string, toSessionId: strin
     const externalBySession = { ...s.externalBySession }
     const externalTabOpen = { ...s.externalTabOpen }
     const stills = { ...s.stills }
+    const devtoolsStills = { ...s.devtoolsStills }
     const unseen = { ...s.unseen }
     const consoleErrors = { ...s.consoleErrors }
 
@@ -331,6 +356,11 @@ export function commitDraftBrowserTransfer(fromPanel: string, toSessionId: strin
     }
     delete stills[fromPanel]
 
+    if (devtoolsStills[fromPanel] && !devtoolsStills[toSessionId]) {
+      devtoolsStills[toSessionId] = devtoolsStills[fromPanel]
+    }
+    delete devtoolsStills[fromPanel]
+
     if (unseen[fromPanel]) {
       unseen[toSessionId] = true
     }
@@ -341,7 +371,15 @@ export function commitDraftBrowserTransfer(fromPanel: string, toSessionId: strin
     }
     delete consoleErrors[fromPanel]
 
-    return { bySession, externalBySession, externalTabOpen, stills, unseen, consoleErrors }
+    return {
+      bySession,
+      externalBySession,
+      externalTabOpen,
+      stills,
+      devtoolsStills,
+      unseen,
+      consoleErrors,
+    }
   })
 }
 

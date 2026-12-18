@@ -162,6 +162,7 @@ import type {
   HostFsListDirResult,
   HostFsRootsResult,
   HostFsStatResult,
+  ProjectPathStat,
 } from './files'
 import type { ArtifactContentFile, BackgroundWork } from './host-control'
 import type {
@@ -197,7 +198,7 @@ export type {
 import type { ProjectScript } from './project-scripts'
 import type { ProtocolBridgeStatus } from './protocol-bridge'
 export type { ProjectScript, ProjectScriptIcon } from './project-scripts'
-export type { SessionInterrupted, SessionInterruptedReason } from './thread'
+export type { SessionInterrupted, SessionInterruptedReason, TurnWaitState } from './thread'
 import type {
   AgentHistoryPage,
   HistoryCopyOutcome,
@@ -232,6 +233,25 @@ import type {
   SkillSource,
   SkillUpdatesResult,
 } from './marketplace'
+import type {
+  LocalThemePublishCandidate,
+  MarketInspectGithubResult,
+  MarketInspectItem,
+  MarketInspectLocalResult,
+  MarketInspectSummary,
+  PublishCandidate,
+  PublishThemeCheckSummary,
+} from './market-inspect'
+export type {
+  LocalThemePublishCandidate,
+  MarketInspectGithubResult,
+  MarketInspectItem,
+  MarketInspectLocalResult,
+  MarketInspectSummary,
+  PublishCandidate,
+  PublishThemeCheckSummary,
+}
+import type { ThemeInstallResult } from './themes'
 import type {
   ListingChange,
   MarketAccount,
@@ -270,7 +290,9 @@ import type {
 } from './plugin-views'
 import type {
   InstalledKettuPlugin,
+  PluginLogEntry,
   PluginPlan,
+  PluginProjectAddAsk,
   PluginResource,
   PluginSource,
   PluginTemplateSummary,
@@ -416,8 +438,10 @@ import type {
   Attachment,
   ConfigOption,
   DigestedPage,
+  DigestedPageWindow,
   DigestedSnapshot,
   OlderPage,
+  PageWindow,
   PatchBatch,
   PlanItem,
   PromptCache,
@@ -443,6 +467,7 @@ import type {
   ThreadEntry,
   ToolEntry,
   ToolKind,
+  TurnWaitState,
   UserContent,
   WorkflowAgentDetail,
 } from './thread'
@@ -1042,6 +1067,10 @@ export interface AgentStatus {
   limitsReason?: LimitsReason
   /** Legacy flag sent by older hosts when per-agent Antigravity plan-limit reading was turned off. */
   limitsOff?: boolean
+  /** True when the agent's official/native source is disabled in Model Providers settings. */
+  officialDisabled?: boolean
+  /** True when the agent has at least one routable bound Model API provider. */
+  hasUsableProvider?: boolean
   /** Its sign-in and session history are shared with the vendor's own apps (Antigravity). */
   sharesSignIn?: boolean
   /** Antigravity account isolation state and fallback CLI commands; absent for other harnesses. */
@@ -1393,6 +1422,21 @@ export interface PublishPlan {
   problems: MarketProblem[]
   /** The folder is a plugin of this harness, which converts into a Kettu plugin. */
   convertible?: ConvertFrom
+  /** Multi-package root folder or GitHub repo: valid publishable subpackages to choose from. */
+  candidates?: PublishCandidate[]
+  /** Managed temp folder staged from a GitHub snapshot or `.zip` archive; passed to `publishFolder`. */
+  stagedPath?: string
+  /** Human-readable origin label for staged snapshots (e.g. `github.com/owner/repo@a4f91c2`). */
+  sourceLabel?: string
+  /** GitHub repository metadata when checked via `market.checkGithubPublish`. */
+  github?: {
+    owner: string
+    repo: string
+    ref: string | null
+    commit: string | null
+    canonicalUrl: string
+    subpath: string
+  }
 }
 
 /** For Marketplace › Installed: Kettu's own server, and where each agent keeps its own servers. */
@@ -1861,6 +1905,9 @@ export interface SessionSummary {
   // What its running turn does now, as the thread's nine dots act it out; null between turns;
   // absent from older hosts
   phase?: TurnPhase['phase'] | null
+  // Live model-wait / stream-retry progress when the running turn waits silently or retries;
+  // null otherwise; absent from older hosts
+  modelWait?: TurnWaitState | null
   // How its last turn ended; null while a turn runs and before any ended; absent from older hosts
   lastTurn?: LastTurn | null
   // Background work currently running for this session (between turns and during active turns);
@@ -2723,6 +2770,34 @@ export interface HostContract {
   // From a folder: the check and what to confirm, then the publish once the user confirmed it, as
   // a session's card does; a draft's own notes, visibility and session go with it.
   'market.checkFolder': { params: { path: string; draftId?: string }; result: PublishPlan }
+  // Inspects a public GitHub repo/branch/tag/subpath for single or multi-package install candidates.
+  'market.inspectGithub': { params: { url: string }; result: MarketInspectGithubResult }
+  // Inspects a local folder or file (.zip/.json/.yaml/.mcpb) to identify its asset kind(s).
+  'market.inspectLocal': { params: { path: string }; result: MarketInspectLocalResult }
+  // Installs a validated theme package or single JSON theme directly from a GitHub URL.
+  'market.installGithubTheme': {
+    params: { url: string; use?: boolean }
+    result: ThemeInstallResult
+  }
+  // Installs a validated theme folder, .zip, or .json file at an absolute path on this host.
+  'market.installLocalTheme': {
+    params: { path: string; use?: boolean }
+    result: ThemeInstallResult
+  }
+  // Lists local user-installed themes on this host with their publishable paths.
+  'market.localThemes': { params: void; result: { themes: LocalThemePublishCandidate[] } }
+  // Downloads a public GitHub repo/ref/subpath snapshot into managed temp staging and checks it for publish.
+  'market.checkGithubPublish': {
+    params: { url: string; subpath?: string }
+    result: PublishPlan
+  }
+  // Safely unpacks an uploaded .zip archive into managed temp staging and checks it for publish.
+  'market.checkZipPublish': {
+    params: { fileName: string; dataBase64: string }
+    result: PublishPlan
+  }
+  // Removes a previously staged publish temp directory when the user cancels or steps back.
+  'market.discardPublishStaging': { params: { path: string }; result: void }
   // A Claude Code or Codex plugin's folder, or one of the account's own listings of such a plugin,
   // written as a Kettu plugin into a new folder; the original is not changed.
   'market.convertFolder': { params: { path: string }; result: PluginConverted }
@@ -3083,7 +3158,10 @@ export interface HostContract {
     result: BotView
   }
   'bots.readAvatar': { params: { botId: string }; result: { dataUrl: string } | null }
-  'bots.listTargets': { params: { botId?: string } | void; result: { targets: BotHostTarget[] } }
+  'bots.listTargets': {
+    params: { botId?: string; force?: boolean } | void
+    result: { targets: BotHostTarget[] }
+  }
   /** Validates a local or remote extra folder path for safety and existence without adding it to sidebar projects. */
   'bots.checkFolder': {
     params: { hostId: string | null; path: string }
@@ -3314,6 +3392,17 @@ export interface HostContract {
   }
   // Validated artifact templates provided by enabled plugins.
   'plugins.templates': { params: void; result: { templates: PluginTemplateSummary[] } }
+  // Recent redacted runtime and lifecycle log entries buffered in memory for one plugin.
+  'plugins.logs': {
+    params: { pluginId: string }
+    result: { logs: PluginLogEntry[]; limit: number }
+  }
+  // Clears the in-memory runtime log buffer for one plugin.
+  'plugins.clearLogs': { params: { pluginId: string }; result: void }
+  // Currently pending `projects.add` confirmation cards waiting for the user on this host.
+  'plugins.pendingProjectAdds': { params: void; result: { asks: PluginProjectAddAsk[] } }
+  // The user's answer to a `plugins.projectAddAsked` card; the first answer settles it everywhere.
+  'plugins.answerProjectAdd': { params: { requestId: string; allow: boolean }; result: void }
   // Kettu's commands that the plugins that are on and the user's own folder hold, for the slash list.
   'commands.list': { params: void; result: { commands: KettuCommand[] } }
   // Kettu's roles that the plugins that are on and the user's own folder hold, for New session and sessions.
@@ -3344,6 +3433,8 @@ export interface HostContract {
   'workflows.save': { params: WorkflowSaveParams; result: WorkflowSaveResult }
   // Generates or refines a format: 2 workflow YAML in place for Stage 1 planning.
   'workflows.plan': { params: WorkflowPlanParams; result: WorkflowPlanResult }
+  // Cancels an in-flight `workflows.plan` request identified by its client-provided `planId`.
+  'workflows.cancelPlan': { params: { planId: string }; result: { cancelled: boolean } }
   // Reads a GitHub workflow again; a changed file waits for approval again.
   'workflows.update': {
     params: { workflowId: string }
@@ -3561,7 +3652,7 @@ export interface HostContract {
     result: SessionSnapshot
     deviceResult: SessionSnapshot | DigestedSnapshot
   }
-  // With `from`, reaching back to the turn holding that position, for a jump in the outline.
+  // With `from`, reaching back toward the turn holding that position (bounded by PAGE_LIMIT).
   'sessions.page': {
     params: { sessionId: string; before: number; from?: number; lean?: boolean }
     result: OlderPage
@@ -3573,6 +3664,19 @@ export interface HostContract {
   'sessions.stats': {
     params: { sessionIds: string[] }
     result: Record<string, SessionStats>
+  }
+  // A bounded window around `from` or `entryId` strictly below `before`, for outline/search jumps
+  // and on-demand gap loading without pulling the entire intervening history.
+  'sessions.pageWindow': {
+    params: {
+      sessionId: string
+      before: number
+      from?: number
+      entryId?: string
+      alignTurn?: boolean
+    }
+    result: PageWindow
+    deviceResult: PageWindow | DigestedPageWindow
   }
   // One entry whole, as a device whose page held its tool output as a digest opens it.
   'sessions.entry': { params: { sessionId: string; entryId: string }; result: ThreadEntry }
@@ -4378,6 +4482,8 @@ export interface HostContract {
   'files.unwatch': { params: { projectPath: string }; result: void }
   // A folder's direct children, for an ignored folder that `files.list` leaves unread.
   'files.listFolder': { params: { projectPath: string; path: string }; result: FolderList }
+  // Lightweight existence and kind check for a relative path strictly inside the project root.
+  'files.stat': { params: { projectPath: string; path: string }; result: ProjectPathStat | null }
   // `asText` reads a media file as any other file, as an SVG's source.
   'files.read': {
     params: { projectPath: string; path: string; asText?: boolean }
@@ -4862,6 +4968,8 @@ export interface HostContract {
       level?: BotGrantLevel
       /** When true with `allow_permanent` on an unregistered local folder, registers it as a sidebar project. */
       registerProject?: boolean
+      /** When true with `allow_permanent` on an unregister-project card, unregisters the selected sidebar projects. */
+      unregisterProject?: boolean
     }
     result: void
   }
@@ -4909,6 +5017,7 @@ export interface HostContract {
   'memory.moveToGlobal': { params: { project: string; id: string }; result: MemoryEntry }
   // Off: no index and no memory tools, and each harness keeps its own memory as it had it.
   'memory.setEnabled': { params: { enabled: boolean }; result: void }
+  'memory.setBotEnabled': { params: { enabled: boolean }; result: void }
   // Updates per-layer memory backend routing (`defaultBackend` + optional `layerOverrides`).
   'memory.setProviders': { params: MemoryProvidersConfig; result: MemoryProvidersConfig }
   // Probes live health, counts, and quota for `'builtin'` or an installed memory backend plugin.
@@ -5432,6 +5541,14 @@ export const HOST_METHODS = [
   'market.deleteListing',
   'market.versionFiles',
   'market.checkFolder',
+  'market.inspectGithub',
+  'market.inspectLocal',
+  'market.installGithubTheme',
+  'market.installLocalTheme',
+  'market.localThemes',
+  'market.checkGithubPublish',
+  'market.checkZipPublish',
+  'market.discardPublishStaging',
   'market.convertFolder',
   'market.convertListing',
   'market.publishFolder',
@@ -5486,6 +5603,7 @@ export const HOST_METHODS = [
   'sessions.open',
   'sessions.snapshot',
   'sessions.page',
+  'sessions.pageWindow',
   'sessions.entry',
   'sessions.stats',
   'sessions.requests',
@@ -5716,6 +5834,10 @@ export const HOST_METHODS = [
   'links.preview',
   'plugins.resources',
   'plugins.templates',
+  'plugins.logs',
+  'plugins.clearLogs',
+  'plugins.pendingProjectAdds',
+  'plugins.answerProjectAdd',
   'commands.list',
   'roles.list',
   'roles.listEditable',
@@ -5726,6 +5848,7 @@ export const HOST_METHODS = [
   'workflows.add',
   'workflows.save',
   'workflows.plan',
+  'workflows.cancelPlan',
   'workflows.update',
   'workflows.approve',
   'workflows.remove',
@@ -5816,6 +5939,7 @@ export const HOST_METHODS = [
   'files.watch',
   'files.unwatch',
   'files.listFolder',
+  'files.stat',
   'files.read',
   'files.search',
   'files.agentFolder',
@@ -5937,6 +6061,7 @@ export const HOST_METHODS = [
   'memory.remove',
   'memory.moveToGlobal',
   'memory.setEnabled',
+  'memory.setBotEnabled',
   'memory.setProviders',
   'memory.backendStatus',
   'memory.importScan',
@@ -6132,6 +6257,8 @@ export type HostEvent =
   // To the windows showing a session: its agent's open_settings, Settings at a row.
   | { type: 'settings.open'; section: CatalogSection; item: string | null; row: string }
   | { type: 'plugins.changed' } // an installed plugin changed; a page showing them reads again
+  | { type: 'plugins.projectAddAsked'; ask: PluginProjectAddAsk }
+  | { type: 'plugins.projectAddSettled'; requestId: string }
   | { type: 'memory.changed' } // Kettu's memory or its switch changed; a page showing it reads again
   // A server's sign-in changed; `loginId` and `error` close a Connect the window started.
   | {

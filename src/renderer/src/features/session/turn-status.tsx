@@ -31,6 +31,7 @@ const QUIET_PHASES = new Set([
   'approval',
   'question',
   'waiting_background',
+  'waiting_model',
 ])
 
 /** The `thread.doing` copy for a phase that names what it works on. */
@@ -149,6 +150,7 @@ export const TurnStatus = memo(function TurnStatus({
   const { phase, count, detail, quoted } = useThreadsStore(
     useShallow((s) => replicaTurnDoing(s.replicas[sessionId])),
   )
+  const modelWait = useThreadsStore((s) => s.replicas[sessionId]?.state?.session.modelWait ?? null)
   const writing = useThreadsStore((s) => replicaWritingId(s.replicas[sessionId]) !== null)
   const asked = useThreadsStore((s) => askedStep(s.replicas[sessionId]?.state))
   // The session's page on this computer: the user holds it, or a call of the agent's acts on it.
@@ -203,26 +205,48 @@ export const TurnStatus = memo(function TurnStatus({
   // Huli: a turn last seen before its host went away still says so.
   if (!stale && !waiting && (writing || phase === 'writing')) return null
   const separator = <i aria-hidden>·</i>
-  const text = asked
-    ? t(`control:status.asks.${asked}`)
-    : page === 'you'
-      ? t('control:status.you.tab')
-      : appHeld
-        ? t('control:status.you.app', { target: app ?? t('control:held.computer') })
-        : holding !== null
-          ? t('control:status.you.app', { target: holding })
-          : subagentHolds
-            ? t('thread.phase.subagent')
-            : page === 'using'
-              ? t('control:status.using.browser')
-              : appUsed
-                ? t('control:status.using.app', { target: app })
-                : device.state === 'using'
-                  ? t('control:status.using.app', { target: device.name })
-                  : detail === null
-                    ? t(`thread.phase.${phase}`, { count })
-                    : t(`thread.doing.${doingKey(phase, count, quoted)}`, { count, detail })
-  return (
+  const showsModelWait =
+    phase === 'waiting_model' &&
+    modelWait !== null &&
+    asked === null &&
+    page === null &&
+    !appHeld &&
+    holding === null &&
+    !appUsed &&
+    device.state !== 'using'
+  const modelWaitLabel = showsModelWait
+    ? modelWait.attempt !== undefined
+      ? modelWait.maxAttempts !== undefined
+        ? t('thread.modelWait.retryingOf', {
+            attempt: modelWait.attempt,
+            max: modelWait.maxAttempts,
+          })
+        : t('thread.modelWait.retrying', { attempt: modelWait.attempt })
+      : t('thread.phase.waiting_model')
+    : null
+  const modelWaitError = showsModelWait ? modelWait.error : undefined
+  const text =
+    modelWaitLabel ??
+    (asked
+      ? t(`control:status.asks.${asked}`)
+      : page === 'you'
+        ? t('control:status.you.tab')
+        : appHeld
+          ? t('control:status.you.app', { target: app ?? t('control:held.computer') })
+          : holding !== null
+            ? t('control:status.you.app', { target: holding })
+            : subagentHolds
+              ? t('thread.phase.subagent')
+              : page === 'using'
+                ? t('control:status.using.browser')
+                : appUsed
+                  ? t('control:status.using.app', { target: app })
+                  : device.state === 'using'
+                    ? t('control:status.using.app', { target: device.name })
+                    : detail === null
+                      ? t(`thread.phase.${phase}`, { count })
+                      : t(`thread.doing.${doingKey(phase, count, quoted)}`, { count, detail }))
+  const statusLine = (
     <div
       role="status"
       className="ks-status"
@@ -269,7 +293,7 @@ export const TurnStatus = memo(function TurnStatus({
                 : appUsed
                   ? 'app'
                   : device.state) ??
-          phase
+          (showsModelWait ? `waiting_model:${modelWait.attempt ?? 0}` : phase)
         }
         title={text}
         className="ks-status__label min-w-0 truncate"
@@ -294,6 +318,26 @@ export const TurnStatus = memo(function TurnStatus({
               </span>
             </>
           )}
+      {showsModelWait && (
+        <>
+          {separator}
+          <span aria-live="off" className="shrink-0 tabular">
+            {t('thread.modelWait.waitedPrefix')}
+            <TurnClock since={modelWait.since} />
+          </span>
+        </>
+      )}
+    </div>
+  )
+  if (!modelWaitError) return statusLine
+  return (
+    <div className="flex min-w-0 flex-col gap-1">
+      {statusLine}
+      <div className="min-w-0 pl-5">
+        <span className="block truncate font-mono text-meta text-tertiary" title={modelWaitError}>
+          {t('thread.modelWait.lastError', { error: modelWaitError })}
+        </span>
+      </div>
     </div>
   )
 })

@@ -204,7 +204,7 @@ export function usageCards(
   const agentsByAccount = new Map<string, { hostId: string | null; agent: AgentStatus }[]>()
   for (const { hostId, agents } of hosts) {
     for (const agent of agents) {
-      if (agent.disabled || agent.registered === false) continue
+      if (agent.disabled || agent.registered === false || agent.officialDisabled === true) continue
       const account = accountKey(agent)
       if (account === null) continue
       const list = agentsByAccount.get(account)
@@ -215,6 +215,7 @@ export function usageCards(
   for (const { hostId, agents } of hosts) {
     const usedHere = used[hostId ?? ''] ?? []
     for (const agent of agents) {
+      if (agent.officialDisabled === true) continue
       const place = { hostId, agentId: agent.id, agentName: agent.name }
       // Huli: what each API profile's key has left, from its vendor, as a card of its own.
       for (const read of agent.profileBalances ?? []) {

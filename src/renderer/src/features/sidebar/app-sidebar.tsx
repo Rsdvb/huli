@@ -42,6 +42,8 @@ import { collectFinishedArchivableIds } from '@shared/session-auto-archive'
 import { isGloballyPinned } from '@shared/session-pin'
 import { countDraftedRows, draftedIdsKeyForRows, prioritizeDraftRows } from '@shared/sidebar-drafts'
 import { resetSidebarScrollForHostFilter } from '@shared/sidebar-glide'
+import { resolveSidebarPinsPlacement } from '@shared/sidebar-pins'
+import { computeManualProjectMove } from '@shared/sidebar-sortable'
 import { archiveSession, newSession, unarchiveSession } from '@renderer/app/actions'
 import { retryHostState } from '@renderer/app/bootstrap'
 import { RemoteDesktopMenuItem } from '@renderer/features/remote-desktop/remote-desktop-entry'
@@ -310,7 +312,9 @@ export function SidebarList() {
   )
   const shownBotKey = useBotsStore((s) => shownProjectBotIdsKey(s.byId))
   const shownBotIds = useMemo(() => parseShownProjectBotIds(shownBotKey), [shownBotKey])
-  const globalPins = useSettingsStore((s) => s.settings.appearance.sidebarPins === 'global')
+  const sidebarPins = useSettingsStore((s) => s.settings.appearance.sidebarPins)
+  const pinsPlacement = resolveSidebarPinsPlacement({ hosts, sidebarPins })
+  const globalPins = sidebarPins === 'global'
   // One dialog each serves every project; they mount the first time a project asks for them.
   const [importing, setImporting] = useState<{ project: Project; open: boolean } | null>(null)
   const [editing, setEditing] = useState<{ path: string; open: boolean } | null>(null)
@@ -450,7 +454,7 @@ export function SidebarList() {
               </>
             ) : (
               <>
-                {globalPins && (
+                {pinsPlacement === 'top' && (
                   <PinnedGroup
                     projects={visibleProjects}
                     allProjects={projects}
@@ -479,7 +483,7 @@ export function SidebarList() {
                       allProjects={projects}
                       nameHints={nameHints}
                       shownBotIds={shownBotIds}
-                      includePins={!globalPins}
+                      includePins={pinsPlacement === 'byHost'}
                       onEdit={editProject}
                       onImport={importSessions}
                       onArchive={archiveProject}
@@ -828,12 +832,15 @@ const ProjectList = memo(function ProjectList({
   )
   const move = useCallback(
     (from: number, to: number) => {
-      const order = shown.map((project) => project.path)
-      const [path] = order.splice(from, 1)
-      order.splice(to, 0, path!)
+      const next = computeManualProjectMove(
+        shown.map((project) => project.path),
+        from,
+        to,
+      )
+      if (!next) return
       useProjectsStore
         .getState()
-        .move(path!, order[to + 1] ?? null)
+        .move(next.path, next.before)
         .catch((error: unknown) => toast(errorMessage(error), undefined, { tone: 'warning' }))
     },
     [shown],
@@ -1107,11 +1114,19 @@ const HostSection = memo(function HostSection({
   const pinned = useProjectsStore((s) => noProjectPinned(s.noProjects, hostId))
   const pinnedRows = useSessionsStore((s) =>
     pinnedSummaries(s.byId).some(
-      (summary) => isGloballyPinned(summary) && hostOfSession(summary) === hostId,
+      (summary) =>
+        summary.archivedAt == null &&
+        isGloballyPinned(summary) &&
+        hostOfSession(summary) === hostId &&
+        !isSessionInArchivedProject(summary, allProjects),
     ),
   )
   const pinnedTaskRows = useTasksStore((s) =>
-    pinnedTasks(s.summaries).some((task) => hostOfPath(task.projectPath) === hostId),
+    pinnedTasks(s.summaries).some((task) => {
+      if (hostOfPath(task.projectPath) !== hostId) return false
+      const owner = findProjectForPath(allProjects, task.projectPath)
+      return !(owner && isProjectArchived(owner))
+    }),
   )
   const remoteBotBackups = useConfigSyncStore((s) => s.state?.remoteBotBackups)
   const botCount = useBotsStore((s) =>
@@ -2413,6 +2428,7 @@ function moveRowFocus(event: KeyboardEvent<HTMLDivElement>): void {
  * The cards over the account row: the web client's insecure page, agents that need sign-in, the
  * offer to turn remote access on and one update card for Kettu and the harnesses, never stacked.
  */
+
 export function SidebarNotices() {
   const { signIn } = useNotices()
   const { card, items, batch } = useUpdates()

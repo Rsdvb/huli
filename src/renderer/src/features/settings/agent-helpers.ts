@@ -41,6 +41,7 @@ export const VENDORS: Partial<Record<HarnessId, string>> = {
   deepseek: 'DeepSeek',
   doubao: 'ByteDance',
   zcode: 'Z.ai',
+  trae: 'ByteDance',
 }
 
 /** A button's request: run it, whether it runs, its error, and putting that error away. */

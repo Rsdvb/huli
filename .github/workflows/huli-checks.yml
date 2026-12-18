@@ -106,6 +106,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
       # Huli Cloud's tests are the cloud job's.
       - run: pnpm exec vitest run --exclude 'cloud/**'
 
@@ -159,6 +161,8 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm typecheck:node
+        env:
+          NODE_OPTIONS: --max-old-space-size=6144
       - run: pnpm exec vitest run mobile/test
 
   # As the release's iOS and Android jobs check it: mobile/'s own packages, freshly installed, and

@@ -3,13 +3,20 @@
 
 import type { TFunction } from 'i18next'
 import {
+  deriveBrowserExtensionUpdateOffer,
+  type BrowserExtensionDownloadTarget,
+} from '@shared/browser-extension-updates'
+import {
   fleetHarnessHostKey,
   fleetTaskRowId,
   type FleetHarnessItem,
   type FleetHarnessRoute,
 } from '@shared/fleet-harness-updates'
 import {
+  canAnswerUpdateConfirmation,
   compareFleetVersions,
+  FLEET_CONFIRM_NOT_APPLIED_ERROR,
+  FLEET_CONFIRM_TIMEOUT_ERROR,
   FLEET_RESTART_INCOMPLETE_ERROR,
   type FleetNodeSnapshot,
 } from '@shared/fleet-updates'
@@ -20,10 +27,14 @@ import type { FleetSidebarState } from '@renderer/stores/fleet-updates'
 export type FleetCardState = 'available' | 'updating' | 'attention' | 'done'
 
 export interface FleetProgramDetail {
-  id: 'kettu' | HarnessId
+  id: 'kettu' | 'browser-extension' | HarnessId
   agentId: AgentId | null
   name: string
   version: string | null
+  /** Optional version transition label (e.g. `0.1.1 → 0.1.3`) for browser extension rows. */
+  versionsText?: string | null
+  /** Optional browser package target for opening the extension update dialog. */
+  extensionTarget?: BrowserExtensionDownloadTarget
   hosts: string[]
 }
 
@@ -106,6 +117,16 @@ function cleanCause(text: string | null | undefined): string {
   return (text ?? '').trim().replace(/[\u3002.]+$/, '')
 }
 
+/** Resolves a machine-readable or raw fleet node error into localized user-facing text. */
+export function fleetErrorCause(error: string | null | undefined, t: TFunction<'updates'>): string {
+  if (!error) return t('fleet.failedCauseGeneric')
+  if (error === 'update_foreground') return t('fleet.failedCauseForeground')
+  if (error === FLEET_RESTART_INCOMPLETE_ERROR) return t('fleet.failedCauseRestartIncomplete')
+  if (error === FLEET_CONFIRM_TIMEOUT_ERROR) return t('fleet.failedCauseConfirmTimeout')
+  if (error === FLEET_CONFIRM_NOT_APPLIED_ERROR) return t('fleet.failedCauseConfirmNotApplied')
+  return error
+}
+
 function formatFailedSub(
   cause: string,
   version: string | null | undefined,
@@ -185,6 +206,20 @@ function collectPrograms(
     appendHost(entry.hosts, item.isSelf, item.hostName, t)
   }
 
+  const extOffer = deriveBrowserExtensionUpdateOffer(fleet.browserExtension)
+  if (extOffer && !extOffer.skipped) {
+    involvedHosts.add(hostKeyOf(null))
+    programs.push({
+      id: 'browser-extension',
+      agentId: null,
+      name: t('browserExtension.name'),
+      version: extOffer.version,
+      versionsText: extOffer.versionsText,
+      extensionTarget: extOffer.primaryTarget,
+      hosts: [t('fleet.thisComputer')],
+    })
+  }
+
   return { programs, hostCount: Math.max(1, involvedHosts.size) }
 }
 
@@ -256,11 +291,7 @@ function buildTasks(
     if (node.phase !== 'failed') continue
     const host = hostLabelOf(node.isSelf, node.name, t)
     const isForeground = node.error === 'update_foreground'
-    const cause = isForeground
-      ? t('fleet.failedCauseForeground')
-      : node.error === FLEET_RESTART_INCOMPLETE_ERROR
-        ? t('fleet.failedCauseRestartIncomplete')
-        : node.error || t('fleet.failedCauseGeneric')
+    const cause = fleetErrorCause(node.error, t)
     const id = `fail-client:${hostKeyOf(node.id)}`
     badTasks.push({
       id,
@@ -388,16 +419,20 @@ function buildTasks(
 
     if (node.phase === 'awaiting_confirmation') {
       const conf = node.confirmation
-      const canAnswer = Boolean(conf && conf.initiator.kind === 'remote')
+      const canAnswer = canAnswerUpdateConfirmation(conf, fleet.selfDeviceId)
+      const confirmError = node.error ? cleanCause(fleetErrorCause(node.error, t)) : null
+      const taskTone: 'bad' | 'warn' = confirmError ? 'bad' : 'warn'
       if (!canAnswer) {
         const id = `confirm-other:${node.id}`
-        const sub = t('fleet.taskOtherInitiatorSub', {
-          initiator: conf?.initiator.deviceName || host,
-          host,
-        })
+        const sub =
+          confirmError ??
+          t('fleet.taskOtherInitiatorSub', {
+            initiator: conf?.initiator.deviceName || host,
+            host,
+          })
         warnTasks.push({
           id,
-          tone: 'warn',
+          tone: taskTone,
           hostLabel: host,
           hostId: node.id,
           title: t('fleet.taskOtherInitiatorTitle', { host }),
@@ -415,13 +450,13 @@ function buildTasks(
         const id = `confirm-unsaved:${node.id}`
         warnTasks.push({
           id,
-          tone: 'warn',
+          tone: taskTone,
           hostLabel: host,
           hostId: node.id,
           title: t('fleet.taskUnsavedTitle', { host, count: node.unsavedFiles }),
-          sub: t('fleet.taskUnsavedSub'),
+          sub: confirmError ?? t('fleet.taskUnsavedSub'),
           cardTitle: t('fleet.cardSingleUnsavedTitle', { host }),
-          cardSub: t('fleet.cardSingleUnsavedSub', { count: node.unsavedFiles }),
+          cardSub: confirmError ?? t('fleet.cardSingleUnsavedSub', { count: node.unsavedFiles }),
           cardActionLabel: t('fleet.cardSingleActionResolve'),
           directOnCard: false,
           focusRow: fleetTaskRowId(id),
@@ -434,15 +469,18 @@ function buildTasks(
         const id = `confirm-bg:${node.id}`
         warnTasks.push({
           id,
-          tone: 'warn',
+          tone: taskTone,
           hostLabel: host,
           hostId: node.id,
           title: t('fleet.taskBackgroundTitle', { host, count: node.backgroundTerminals }),
-          sub: node.systemdCgroupKill
-            ? t('fleet.taskBackgroundCgroupSub')
-            : t('fleet.taskBackgroundSub'),
+          sub:
+            confirmError ??
+            (node.systemdCgroupKill
+              ? t('fleet.taskBackgroundCgroupSub')
+              : t('fleet.taskBackgroundSub')),
           cardTitle: t('fleet.cardSingleBackgroundTitle', { host }),
-          cardSub: t('fleet.cardSingleBackgroundSub', { count: node.backgroundTerminals }),
+          cardSub:
+            confirmError ?? t('fleet.cardSingleBackgroundSub', { count: node.backgroundTerminals }),
           cardActionLabel: t('fleet.cardSingleActionResolve'),
           directOnCard: false,
           focusRow: fleetTaskRowId(id),
@@ -456,13 +494,15 @@ function buildTasks(
         const id = `confirm-busy:${node.id}`
         warnTasks.push({
           id,
-          tone: 'warn',
+          tone: taskTone,
           hostLabel: host,
           hostId: node.id,
           title: t('fleet.taskBusyTitle', { host }),
-          sub: hasTerminals ? t('fleet.taskBusyTerminalsSub') : t('fleet.taskBusySub'),
+          sub:
+            confirmError ??
+            (hasTerminals ? t('fleet.taskBusyTerminalsSub') : t('fleet.taskBusySub')),
           cardTitle: t('fleet.cardSingleBusyTitle', { host }),
-          cardSub: t('fleet.cardSingleBusySub'),
+          cardSub: confirmError ?? t('fleet.cardSingleBusySub'),
           cardActionLabel: t('fleet.cardSingleActionResolve'),
           directOnCard: false,
           focusRow: fleetTaskRowId(id),
@@ -734,7 +774,9 @@ export function deriveFleetViewModel(
   const { programs, hostCount } = collectPrograms(fleet, false, t)
   if (programs.length > 0 && canUpdateAll) {
     const hasKettu = programs.some((p) => p.id === 'kettu')
-    const harnessCount = programs.length - (hasKettu ? 1 : 0)
+    const harnessCount = programs.filter(
+      (p) => p.id !== 'kettu' && p.id !== 'browser-extension',
+    ).length
     const computers = t('fleet.computers', { count: hostCount })
     const sub =
       hasKettu && harnessCount > 0

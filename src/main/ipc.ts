@@ -73,12 +73,19 @@ import {
   type PanePageSizeMode,
   type SessionBrowserEngine,
 } from '@shared/browser'
+import {
+  isBrowserExtensionDownloadTarget,
+  normalizeExtensionVersion,
+  type BrowserExtensionDownloadTarget,
+} from '@shared/browser-extension-updates'
 import { isAgentId } from '@shared/agents'
 import { isControlOutcome, type ControlAgent } from '@shared/control'
 import { featureOn, type FeatureId } from '@shared/features'
 import {
   isNotificationSoundPreset,
+  isNotificationSoundScenario,
   type NotificationSoundPreset,
+  type NotificationSoundScenario,
 } from '@shared/notification-sounds'
 import { isAgentColor } from '@shared/settings'
 import { isComputerPermissionKind } from '@shared/computer-use'
@@ -203,6 +210,7 @@ import type { ThemeStore } from './themes'
 import type { HuliAccountDevices } from './huli-account'
 import { guestIdArg, lanGuestName, type ComputerGuests } from './computer-guests'
 import type { BetaVerificationService } from './beta-verification'
+import type { BrowserExtensionUpdater } from './browser/extension-updates'
 import type { Updater } from './updater'
 import {
   isComputerOverlay,
@@ -243,6 +251,8 @@ export interface IpcDeps {
   genUiFrames: GenUiFrames
   browserViews: BrowserViews
   externalBrowser: ExternalBrowserManager
+  onLocalBrowserBound?(sessionId: string): void
+  browserExtensionUpdater: BrowserExtensionUpdater
   siteIcons: SiteIcons
   mediaGrants: MediaGrants
   sharing: Sharing
@@ -857,6 +867,17 @@ export function notificationSoundPresetArg(value: unknown): NotificationSoundPre
   return value
 }
 
+/** Optional notification scenario sent with sound previews so theme overrides can be resolved. */
+export function optionalNotificationSoundScenarioArg(
+  value: unknown,
+): NotificationSoundScenario | undefined {
+  if (value === null || value === undefined) return undefined
+  if (!isNotificationSoundScenario(value)) {
+    throw new Error(`Unknown notification sound scenario "${String(value)}"`)
+  }
+  return value
+}
+
 /**
  * Routes a session link open across built-in views, external desktop browsers (Desktop extension
  * or Chrome direct), and the system browser fallback when the external browser is unavailable.
@@ -933,6 +954,8 @@ export function registerIpcHandlers({
   genUiFrames,
   browserViews,
   externalBrowser,
+  onLocalBrowserBound,
+  browserExtensionUpdater,
   siteIcons,
   mediaGrants,
   sharing,
@@ -1216,6 +1239,35 @@ export function registerIpcHandlers({
     return result.canceled ? null : (result.filePaths[0] ?? null)
   })
 
+  handle('dialog:choose-extension-file', 0, async ({ window }) => {
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.chooseExtensionFile'),
+      filters: [
+        {
+          name: 'Extensions (.zip, .json, .yaml, .mcpb)',
+          extensions: ['zip', 'json', 'yaml', 'yml', 'mcpb'],
+        },
+      ],
+      properties: ['openFile', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
+  handle('dialog:choose-publish-zip', 0, async ({ window }) => {
+    const options: Electron.OpenDialogOptions = {
+      title: t('dialogs.choosePublishZip'),
+      filters: [{ name: 'Archive (.zip)', extensions: ['zip'] }],
+      properties: ['openFile', 'dontAddToRecent'],
+    }
+    const result = window
+      ? await dialog.showOpenDialog(window, options)
+      : await dialog.showOpenDialog(options)
+    return result.canceled ? null : (result.filePaths[0] ?? null)
+  })
+
   handle('dialog:choose-shell', 0, async ({ window }) => {
     const path = await chooseProgram(window, t('dialogs.chooseShell'))
     if (path) settings.setShellPath(path)
@@ -1342,6 +1394,7 @@ export function registerIpcHandlers({
   const editors = new Editors({ file: join(app.getPath('userData'), 'editors.json') })
   handle('editors:list', 0, () => editors.list())
   handle('editors:open', 2, (_, editorId, target) => editors.open(editorId, target))
+  handle('editors:open-default', 1, ({ window }, target) => editors.openDefault(window, target))
   handle('editors:choose', 1, ({ window }, target) => editors.choose(window, target))
 
   handle('media:copy-image', 1, (_, source) => copyImage(source, mediaGrants, hostMedia))
@@ -1357,8 +1410,11 @@ export function registerIpcHandlers({
   })
 
   handle('notifications:test', 0, () => notifyTest(settings.get()))
-  handle('notifications:preview-sound', 1, (_, sound) =>
-    previewNotificationSound(notificationSoundPresetArg(sound)),
+  handle('notifications:preview-sound', 2, (_, sound, scenario) =>
+    previewNotificationSound(
+      notificationSoundPresetArg(sound),
+      optionalNotificationSoundScenarioArg(scenario),
+    ),
   )
   handle('island:status', 0, () => island.state())
   handle('island:retry', 0, () => island.retry())
@@ -1395,6 +1451,7 @@ export function registerIpcHandlers({
   })
   handle('update:beta-vote', 1, (_, input) => betaVerification.vote(input))
   handle('update:dismiss-beta-prompt', 0, () => betaVerification.dismissPrompt())
+  handle('update:snooze-beta-prompt', 0, () => betaVerification.snoozePrompt())
 
   handle('agent-host:restart', 0, () => {
     agentHost.restart()
@@ -2076,9 +2133,12 @@ export function registerIpcHandlers({
     if (browserViews.paneControl(page)) browserViews.navigate(page, address)
   })
   // Opening a link from the thread selects a matching tab or opens a tab without disturbing the agent's.
-  handle('browser:open-link', 2, (_, id, url) =>
-    openSessionBrowserLink(id, url, { browserViews, externalBrowser }),
-  )
+  handle('browser:open-link', 2, async (_, id, url) => {
+    const page = sessionId(id)
+    const outcome = await openSessionBrowserLink(page, url, { browserViews, externalBrowser })
+    if (outcome === 'external' || outcome === 'builtin') onLocalBrowserBound?.(page)
+    return outcome
+  })
   handle('browser:back', 1, (_, id) => {
     if (browserViews.paneControl(sessionId(id))) browserViews.back(sessionId(id))
   })
@@ -2129,6 +2189,8 @@ export function registerIpcHandlers({
   )
   handle('browser:freeze', 1, (_, id) => browserViews.freeze(sessionId(id)))
   handle('browser:thaw', 1, (_, id) => browserViews.thaw(sessionId(id)))
+  handle('browser:freeze-devtools', 1, (_, id) => browserViews.freezeDevTools(sessionId(id)))
+  handle('browser:thaw-devtools', 1, (_, id) => browserViews.thawDevTools(sessionId(id)))
   handle('browser:capture', 1, (_, id) => browserViews.capture(sessionId(id)))
   handle('browser:take-over', 1, (_, id) =>
     browserViews.controlRequest(sessionId(id), { type: 'take-over' }),
@@ -2149,6 +2211,7 @@ export function registerIpcHandlers({
     const resolvedProject = projectPath === null ? null : projectPathArg(projectPath)
     const movedBuiltIn = browserViews.transferSession(source, target, resolvedProject)
     const movedExternal = externalBrowser.transferSession(source, target)
+    if (movedBuiltIn || movedExternal) onLocalBrowserBound?.(target)
     return movedBuiltIn || movedExternal
   })
   handle('browser:answer-ask', 2, (_, id, outcome) => {
@@ -2204,6 +2267,7 @@ export function registerIpcHandlers({
     if (state.engine === 'builtin') {
       browserViews.reattachVisibleWindow(page)
     }
+    onLocalBrowserBound?.(page)
     return state
   })
   handle('browser:set-session-extension-instance', 2, (_, id, instanceId) => {
@@ -2211,15 +2275,21 @@ export function registerIpcHandlers({
     if (browserViews.isReadOnly(page)) {
       throw new Error('Isolated Bot sessions must use Kettu built-in browser')
     }
-    return externalBrowser.setSessionExtensionInstance(page, externalInstanceId(instanceId))
+    const state = externalBrowser.setSessionExtensionInstance(page, externalInstanceId(instanceId))
+    onLocalBrowserBound?.(page)
+    return state
   })
   handle('browser:external-chrome-tabs', 1, (_, id) =>
     externalBrowser.listUserChromeTabs(sessionId(id)),
   )
-  handle('browser:external-share-tab', 2, (_, id, targetId) => {
+  handle('browser:external-share-tab', 2, async (_, id, targetId) => {
     const page = sessionId(id)
     if (browserViews.isReadOnly(page)) return externalBrowser.sessionState(page)
-    return externalBrowser.shareTab(page, externalTargetId(targetId), { makeActive: true })
+    const state = await externalBrowser.shareTab(page, externalTargetId(targetId), {
+      makeActive: true,
+    })
+    onLocalBrowserBound?.(page)
+    return state
   })
   handle('browser:external-revoke-tab', 2, (_, id, targetId) => {
     const page = sessionId(id)
@@ -2241,6 +2311,30 @@ export function registerIpcHandlers({
   handle('browser:external-ping-instance', 1, (_, instanceId) =>
     externalBrowser.pingExtensionInstance(externalInstanceId(instanceId)),
   )
+  handle('browser:extension-update-status', 0, () => browserExtensionUpdater.getStatus())
+  handle('browser:check-extension-updates', 0, () =>
+    browserExtensionUpdater.check({ manual: true }),
+  )
+  handle('browser:download-extension-update', 1, (_, target) => {
+    let parsedTarget: BrowserExtensionDownloadTarget | undefined
+    if (target !== null && target !== undefined) {
+      if (!isBrowserExtensionDownloadTarget(target)) {
+        throw new Error('"browser:download-extension-update" takes "chrome", "edge" or null')
+      }
+      parsedTarget = target
+    }
+    return browserExtensionUpdater.downloadUpdate(parsedTarget)
+  })
+  handle('browser:reveal-extension-download', 0, () => browserExtensionUpdater.revealDownload())
+  handle('browser:dismiss-extension-update', 1, (_, version) => {
+    if (version !== null && typeof version !== 'string') {
+      throw new Error('"browser:dismiss-extension-update" takes a version string or null')
+    }
+    if (version !== null && normalizeExtensionVersion(version) === null) {
+      throw new Error('"browser:dismiss-extension-update" takes a valid semver version or null')
+    }
+    return browserExtensionUpdater.dismiss(version)
+  })
 
   on('agent-host:connect', (event) => agentHost.connect(event.sender))
   on('terminal-host:connect', (event) => terminalHost.connect(event.sender))

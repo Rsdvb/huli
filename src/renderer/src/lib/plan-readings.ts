@@ -9,7 +9,7 @@ import {
   type HostAgentList,
   type PlanReading,
 } from '@shared/plan-readings'
-import { summarizeAgentPlanLimits } from '@shared/plan-limits'
+import { isLimitExhausted, summarizeAgentPlanLimits } from '@shared/plan-limits'
 import type { AgentId } from '@shared/thread'
 
 export {
@@ -44,6 +44,7 @@ export interface CardResets {
 
 /** What an agent read of its account's reset credits; null when it holds and reports none. */
 export function resetsOf(agent: AgentStatus, hostId: string | null): CardResets | null {
+  if (agent.officialDisabled === true) return null
   const held = agent.resets && agent.resets.count > 0 ? agent.resets : null
   if (!held && !agent.resetsError) return null
   return {
@@ -91,6 +92,7 @@ export function accountAgents(
   const names = new Map<string, Set<string>>()
   for (const { hostId, agents } of hosts) {
     for (const agent of agents) {
+      if (agent.officialDisabled === true) continue
       const account = accountKey(agent)
       const key = account === null ? ownKey(hostId, agent.id) : accountCardKey(account)
       names.set(key, (names.get(key) ?? new Set()).add(agent.name))
@@ -207,7 +209,8 @@ export function tightestAccountOf(
   for (const account of focused) {
     const limit = summaryOf(account)
     if (!limit || limit.usedPercent === null) continue
-    const rank = (l: PlanLimit) => (l.state === 'reached' ? 1000 : 0) + (l.usedPercent ?? 0)
+    const rank = (l: PlanLimit) =>
+      (isLimitExhausted(l, now) ? 1000 : 0) + (l.extraUsage ? 0 : (l.usedPercent ?? 0))
     if (!best || rank(limit) > rank(best.limit)) best = { account, limit }
   }
   return best
@@ -232,7 +235,7 @@ export function limitWays(
   for (const { hostId, agents } of hosts) {
     if (!reachable(hostId)) continue
     for (const agent of agents) {
-      if (agent.disabled || agent.registered === false) continue
+      if (agent.disabled || agent.registered === false || agent.officialDisabled === true) continue
       const running = agent.state === 'ready'
       const account = accountKey(agent)
       if (agent.providers !== undefined) {

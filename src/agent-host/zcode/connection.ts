@@ -14,6 +14,7 @@ import {
   AgentRequestError,
   type AgentConnection,
   type AgentInit,
+  type CollectOptions,
   type ListedSession,
   type OpenedSession,
   type PromptBlock,
@@ -181,6 +182,7 @@ export class ZCodeConnection implements AgentConnection {
   readonly unpromptedSessions = true
   private resolveClosed!: () => void
   private _isClosed = false
+  private cli: string
   private readonly platform: Platform
   private readonly home: string
   private readonly cacheFile: string | null
@@ -188,6 +190,7 @@ export class ZCodeConnection implements AgentConnection {
   private readonly targets = new Map<string, SessionTarget>()
 
   constructor(private readonly context: HostedContext) {
+    this.cli = context.spec.command
     this.platform = context.platform ?? (process.platform as Platform)
     this.home =
       context.home ??
@@ -222,9 +225,8 @@ export class ZCodeConnection implements AgentConnection {
   }
 
   private async resolveProgram(): Promise<{ command: string; baseArgs: readonly string[] }> {
-    const command = this.context.currentCli
-      ? await this.context.currentCli(this.context.spec.command)
-      : this.context.spec.command
+    const command = this.context.currentCli ? await this.context.currentCli(this.cli) : this.cli
+    this.cli = command
     // 若 spec.command 是 node / Electron runner（例如运行 zcode.cjs / zcode.mjs），保留其入口参数。
     return { command, baseArgs: this.context.spec.args }
   }
@@ -595,7 +597,11 @@ export class ZCodeConnection implements AgentConnection {
     }
   }
 
-  async collect(sessionId: string, prompt: string | readonly PromptBlock[]): Promise<string[]> {
+  async collect(
+    sessionId: string,
+    prompt: string | readonly PromptBlock[],
+    options?: CollectOptions,
+  ): Promise<string[]> {
     this.assertOpen()
     const session = this.sessions.get(sessionId)
     if (!session) return []
@@ -628,6 +634,7 @@ export class ZCodeConnection implements AgentConnection {
         child.stdin?.end()
         child.stdout?.on('data', (chunk: Buffer | string) => {
           stdout += typeof chunk === 'string' ? chunk : chunk.toString('utf8')
+          options?.onActivity?.()
         })
         child.stderr?.on('data', (chunk: Buffer | string) => {
           stderr += typeof chunk === 'string' ? chunk : chunk.toString('utf8')

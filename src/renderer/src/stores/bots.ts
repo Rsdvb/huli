@@ -45,6 +45,7 @@ import {
   type BotWorkspaceFileContent,
   type BotWorkspaceList,
 } from '@shared/bots'
+import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
 import type { BotDeliveryAction } from '@shared/bot-delivery'
 import {
   botEmptyPromptStashScopeKey,
@@ -340,7 +341,7 @@ interface BotsStore {
   /** Reads the Bots of the host named, null being this computer. */
   load(hostId?: string | null): Promise<void>
   /** Reads the computers a Bot can work on, as the home host named sees them. */
-  refreshTargets(home?: string | null): Promise<BotHostTarget[]>
+  refreshTargets(home?: string | null, options?: { force?: boolean }): Promise<BotHostTarget[]>
   /** Updates cached target display names in place when the matching home host's names change. */
   syncTargetNames(home: string | null, names: ReadonlyMap<string | null, string>): void
   checkFolder(
@@ -985,10 +986,14 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
     else set((state) => ({ remoteChannels: { ...state.remoteChannels, [hostId]: nextChannels } }))
   },
 
-  async refreshTargets(home = null) {
+  async refreshTargets(home = null, options) {
     const seq = ++targetsSeq
     try {
-      const res = await hostAt(home, 'bots.listTargets', undefined)
+      const res = await hostAt(
+        home,
+        'bots.listTargets',
+        options?.force ? { force: true } : undefined,
+      )
       // Lazy-load `./hosts` so importing `stores/bots` in Node unit tests does not pull in
       // `@renderer/lib/platform` (which reads `window.kettu.platform` at module load).
       const { resolveHostLabel } = await import('./hosts')
@@ -1823,14 +1828,9 @@ export const useBotsStore = create<BotsStore>()((set, get) => ({
   },
 }))
 
-/** Returns Bots sorted by priority: needs_you > running > idle > paused, then name. */
+/** Returns Bots sorted by priority: needs_you > running > idle > paused, then recency. */
 export function sortedBots(byId: Record<string, BotView>): BotView[] {
-  const rank = { needs_you: 0, running: 1, idle: 2, paused: 3 } as const
-  return Object.values(byId).sort((a, b) => {
-    const r = rank[a.status] - rank[b.status]
-    if (r !== 0) return r
-    return (b.lastActivityAt ?? b.createdAt) - (a.lastActivityAt ?? a.createdAt)
-  })
+  return sortBotsByPriority(Object.values(byId))
 }
 
 /**

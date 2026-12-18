@@ -2,6 +2,7 @@ import type { KeyboardEvent } from 'react'
 import type { BaseUIEvent } from '@base-ui/react/types'
 import type { SessionPinScope, SessionSummary } from '@shared/agent-host'
 import type { BotWorkVisibility } from '@shared/bots'
+import { canCreateChildSession } from '@shared/delegation'
 import {
   archiveWavesForAlone,
   canArchiveSession,
@@ -11,7 +12,13 @@ import {
 import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
 import { entryShown } from '@renderer/lib/features'
 
-export { archiveWavesForAlone, canArchiveSession, isBotWorkSessionActive, rootSessionIds }
+export {
+  archiveWavesForAlone,
+  canArchiveSession,
+  canCreateChildSession,
+  isBotWorkSessionActive,
+  rootSessionIds,
+}
 
 export type SessionMenuItem =
   | 'stop'

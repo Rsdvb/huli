@@ -26,6 +26,26 @@ export function withoutHidden(
   return { order: shown, signature: signature.replace(HIDDEN, '') }
 }
 
+/**
+ * Returns the index in the visible `withoutHidden` arrays where a history gap sitting immediately
+ * before `gapBeforeId` falls, even if `gapBeforeId` itself is hidden (such as a `plan` entry).
+ * Returns null when `gapBeforeId` is absent or at the start of `order`.
+ */
+export function gapSplitIndex(
+  order: readonly string[],
+  signature: string,
+  gapBeforeId: string | null | undefined,
+): number | null {
+  if (!gapBeforeId) return null
+  const rawIdx = order.indexOf(gapBeforeId)
+  if (rawIdx <= 0) return null
+  let visibleBefore = 0
+  for (let i = 0; i < rawIdx; i++) {
+    if (!'nvxd'.includes(signature[i]!)) visibleBefore++
+  }
+  return visibleBefore
+}
+
 /** Work, as opposed to what an agent says: what a reply's answer comes after. */
 const isWork = (char: string | undefined): boolean =>
   char === 'h' ||
@@ -100,6 +120,8 @@ export type Item =
   | { key: string; type: 'status'; afterSent: boolean }
   // Huli: the 简洁视图's line for a turn's hidden steps, which opens the turn (zen-items.ts).
   | { key: string; type: 'hidden'; turn: string; count: number }
+  // Unloaded history between an earlier jumped window and the live tail.
+  | { key: 'history-gap'; type: 'history_gap' }
 
 interface RangedItem {
   start: number
@@ -123,7 +145,12 @@ function toTurnStepChild(item: Item): TurnStepChild | null {
   return null
 }
 
-function collapseCompletedTurns(signature: string, live: boolean, ranged: RangedItem[]): Item[] {
+function collapseCompletedTurns(
+  signature: string,
+  live: boolean,
+  ranged: RangedItem[],
+  isTailSegment: boolean,
+): Item[] {
   const turns = turnsOf(signature)
   const out: Item[] = []
   let cursor = 0
@@ -135,7 +162,7 @@ function collapseCompletedTurns(signature: string, live: boolean, ranged: Ranged
     }
     if (turnItems.length === 0) continue
 
-    const latest = turnEnd === signature.length
+    const latest = isTailSegment && turnEnd === signature.length
     let endAt = -1
     let lastWork = -1
     let hasWaiting = false
@@ -218,6 +245,37 @@ export function buildItems(
   signature: string,
   live = false,
   autoCollapseAfterTurn = false,
+  gapIndex: number | null = null,
+): Item[] {
+  if (gapIndex !== null && gapIndex >= 0 && gapIndex <= order.length) {
+    const prefix =
+      gapIndex > 0
+        ? buildSegmentItems(
+            order.slice(0, gapIndex),
+            signature.slice(0, gapIndex),
+            false,
+            autoCollapseAfterTurn,
+            false,
+          )
+        : []
+    const tail = buildSegmentItems(
+      order.slice(gapIndex),
+      signature.slice(gapIndex),
+      live,
+      autoCollapseAfterTurn,
+      true,
+    )
+    return [...prefix, { key: 'history-gap', type: 'history_gap' }, ...tail]
+  }
+  return buildSegmentItems(order, signature, live, autoCollapseAfterTurn, true)
+}
+
+function buildSegmentItems(
+  order: string[],
+  signature: string,
+  live: boolean,
+  autoCollapseAfterTurn: boolean,
+  isTailSegment: boolean,
 ): Item[] {
   const items: Item[] = []
   const ranged: RangedItem[] | null = autoCollapseAfterTurn ? [] : null
@@ -225,7 +283,7 @@ export function buildItems(
     items.push(item)
     ranged?.push({ start, end, item })
   }
-  const { replacing, after, skipped } = replyFooters(order, signature, live)
+  const { replacing, after, skipped } = replyFooters(order, signature, live, isTailSegment)
   for (let i = 0; i < order.length; i++) {
     if (skipped.has(i)) continue
     const footer = replacing.get(i)
@@ -284,7 +342,7 @@ export function buildItems(
   if (live) {
     push({ key: 'status', type: 'status', afterSent: sentItem(last) }, order.length, order.length)
   }
-  return ranged ? collapseCompletedTurns(signature, live, ranged) : items
+  return ranged ? collapseCompletedTurns(signature, live, ranged, isTailSegment) : items
 }
 
 /**
@@ -330,7 +388,7 @@ export function replyKeys(items: Item[]): (string | null)[] {
   for (let i = items.length - 1; i >= 0; i--) {
     const item = items[i]!
     if (item.type === 'reply') reply = item.key
-    else if (item.type === 'entry' && item.turnStart) {
+    else if (item.type === 'history_gap' || (item.type === 'entry' && item.turnStart)) {
       reply = null
       continue
     }
@@ -349,12 +407,13 @@ function replyFooters(
   order: string[],
   signature: string,
   live: boolean,
+  isTailSegment: boolean,
 ): { replacing: Map<number, Item>; after: Map<number, Item>; skipped: Set<number> } {
   const replacing = new Map<number, Item>()
   const after = new Map<number, Item>()
   const skipped = new Set<number>()
   for (const [start, end] of turnsOf(signature)) {
-    const latest = end === signature.length
+    const latest = isTailSegment && end === signature.length
     const messageIds: string[] = []
     const answerIds: string[] = []
     const toolIds: string[] = []

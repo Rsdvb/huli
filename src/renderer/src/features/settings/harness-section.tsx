@@ -22,7 +22,7 @@ import type {
 } from '@shared/agent-host'
 import { updateOffer } from '@shared/agent-update-offer'
 import { OWN_INTERFACE_HARNESSES } from '@shared/agents'
-import { fleetHarnessKey } from '@shared/fleet-harness-updates'
+import { fleetHarnessKey, resolveHarnessListUpdateAction } from '@shared/fleet-harness-updates'
 import { isHarnessInstalled } from '@shared/harness-install-state'
 import { harnessOf, type HarnessId } from '@shared/thread'
 import { AgentTile } from '@renderer/components/agents/agent-mark'
@@ -316,10 +316,11 @@ function HarnessState({ status }: { status: AgentStatus }) {
       </SetButton>
     )
   }
+  const updateAction = resolveHarnessListUpdateAction(status, hostId)
   const cliUpdate = status.cli?.update
   // The version the page names: the program's, or the package's alone when only it moves.
   const offer = updateOffer(status)
-  if (cliUpdate || status.update) {
+  if (updateAction) {
     return (
       <>
         {offer && (
@@ -339,10 +340,12 @@ function HarnessState({ status }: { status: AgentStatus }) {
         <SetButton
           variant="primary"
           title={cliUpdate?.command}
-          // The user's own CLI changes outside Kettu, so its update runs from the page that shows
-          // the command; Kettu's own package updates here.
+          // Self-installed CLIs confirm their exact update command via the fleet update flow;
+          // Kettu's own package updates directly here.
           onClick={() =>
-            cliUpdate ? openHarnessSettings(harness) : startUpdate(useAgentsStore, harness)
+            updateAction.kind === 'cli'
+              ? void requestFleetHarnessUpdates([updateAction.target])
+              : startUpdate(useAgentsStore, updateAction.harnessId)
           }
         >
           {t('agents.update.button')}
@@ -1485,6 +1488,11 @@ function NodeNotice({ status }: { status: AgentStatus }) {
 
 /** The versions an npm range covers, as the page says them: `~0.2.2` is 0.2.x. */
 function rangeText(t: SettingsT, range: string): string {
+  const branches = range
+    .split(/\s*\|\|\s*/)
+    .map((part) => part.trim())
+    .filter(Boolean)
+  if (branches.length > 1) return branches.map((part) => rangeText(t, part)).join(' / ')
   const tilde = /^~(\d+)\.(\d+)\.\S+$/.exec(range)
   if (tilde) return `${tilde[1]}.${tilde[2]}.x`
   const from = /^>=\s*(\S+)$/.exec(range)

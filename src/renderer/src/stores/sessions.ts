@@ -25,6 +25,7 @@ import {
 } from '@shared/session-pin'
 import { collectVisibleSidebarOrder } from '@shared/sidebar-collapsed'
 import { prioritizeDraftRows } from '@shared/sidebar-drafts'
+import { hasMultiHostHeadings, pinsUnderHostHeadings } from '@shared/sidebar-pins'
 import type { TaskSummary } from '@shared/workflow'
 import { rankBy } from '@shared/session-order'
 import { isParked } from '@shared/session-tidy'
@@ -3479,13 +3480,13 @@ export function hostGroup(hostId: string | null): string {
   return `host:${hostId ?? THIS_COMPUTER}`
 }
 
-/** 仅在多机分组视图（展示 2 台及以上主机）时渲染可折叠的主机分组头。 */
+/** Render collapsible host headings only in multi-host views (2 or more shown hosts). */
 function hasHostHeadings(view: SidebarView): boolean {
-  return (view.hosts?.length ?? 0) > 1
+  return hasMultiHostHeadings(view.hosts)
 }
 
 function pinsUnderHost(view: SidebarView): boolean {
-  return hasHostHeadings(view) && !view.globalPins
+  return pinsUnderHostHeadings(view.hosts, view.globalPins)
 }
 
 interface SessionProjectPathIndex {

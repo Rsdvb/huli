@@ -51,6 +51,7 @@ const {
   isValidBrowserSessionId,
   mayUse,
   notificationSoundPresetArg,
+  optionalNotificationSoundScenarioArg,
   openSessionBrowserLink,
   openSshConfigFile,
   registerTrayIpc,
@@ -377,6 +378,7 @@ describe('mayUse', () => {
     for (const channel of [
       'settings:update',
       'shell:open-file',
+      'editors:open-default',
       'terminal-host:connect',
       'host-sessions:connect',
       'hosts:status',
@@ -647,6 +649,8 @@ describe('browser find and DevTools IPC validation', () => {
     windows.set(contents, dtWindow)
     expect(mayUse(eventFrom(contents), 'settings:get')).toBe(false)
     expect(mayUse(eventFrom(contents), 'browser:set-devtools')).toBe(false)
+    expect(mayUse(eventFrom(contents), 'browser:freeze-devtools')).toBe(false)
+    expect(mayUse(eventFrom(contents), 'browser:thaw-devtools')).toBe(false)
     expect(mayUse(eventFrom(contents), 'window:color-mode')).toBe(false)
     expect(mayUse(eventFrom(contents), 'app:quit-shortcut')).toBe(false)
   })
@@ -677,6 +681,19 @@ describe('notificationSoundPresetArg', () => {
     }
     for (const bad of [undefined, null, '', 'Glass', '../glass.wav', 'beep', 42, {}]) {
       expect(() => notificationSoundPresetArg(bad)).toThrow()
+    }
+  })
+})
+
+describe('optionalNotificationSoundScenarioArg', () => {
+  it('accepts null/undefined and valid scenarios, rejecting arbitrary values', () => {
+    expect(optionalNotificationSoundScenarioArg(null)).toBeUndefined()
+    expect(optionalNotificationSoundScenarioArg(undefined)).toBeUndefined()
+    for (const scenario of ['approval', 'turnEnded', 'bot', 'subtask', 'error'] as const) {
+      expect(optionalNotificationSoundScenarioArg(scenario)).toBe(scenario)
+    }
+    for (const bad of ['', 'Approval', '../approval', 'other', 42, {}]) {
+      expect(() => optionalNotificationSoundScenarioArg(bad)).toThrow()
     }
   })
 })

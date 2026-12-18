@@ -10,7 +10,11 @@ import {
   pushedAttention,
   type AttentionNotice,
 } from '@shared/attention'
-import { resolveNotificationSound } from '@shared/notification-sounds'
+import { emptyBrowserExtensionUpdateStatus } from '@shared/browser-extension-updates'
+import {
+  isPlayableNotificationSoundPreset,
+  resolveNotificationSound,
+} from '@shared/notification-sounds'
 import type { DeviceEvent } from '@shared/device-host'
 import {
   encodeRemoteDesktopControlMessage,
@@ -816,6 +820,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       // Huli: a browser picks among the folders the host offers instead; see new-project-dialog.
       chooseNewProjectParent: (defaultPath) => askPath('project', defaultPath),
       chooseMcpbFile: () => Promise.resolve(null),
+      chooseExtensionFile: () => Promise.resolve(null),
+      choosePublishZip: () => Promise.resolve(null),
       chooseAgentBinary: (harnessId) =>
         askPath(
           'agentProgram',
@@ -878,6 +884,7 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
     editors: {
       list: async () => ({ editors: [], last: null }),
       open: () => unsupported('open files in another app'),
+      openDefault: () => unsupported('open files in another app'),
       choose: () => unsupported('open files in another app'),
     },
     media: {
@@ -908,7 +915,11 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       test: async () => {
         const { i18n } = await import('@renderer/lib/i18n')
         const shown = await notifyTest(
-          { notifications: browserNotifications(), settings: () => settings.current() },
+          {
+            notifications: browserNotifications(),
+            settings: () => settings.current(),
+            playThemeSound: (scenario) => tryPlayWebThemeSound(scenario, settings.current()),
+          },
           {
             title: i18n.t('web:notifications.testTitle'),
             body: i18n.t(
@@ -920,7 +931,12 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         if (shown) void context.push?.sync()
         return shown
       },
-      previewSound: (sound) => playWebNotificationSound(sound),
+      previewSound: async (sound, scenario) => {
+        if (scenario && isPlayableNotificationSoundPreset(sound)) {
+          if (await tryPlayWebThemeSound(scenario, settings.current())) return true
+        }
+        return playWebNotificationSound(sound)
+      },
     },
     // A browser has no notch island: its switch shows only in the macOS app.
     island: {
@@ -1020,6 +1036,16 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
         version: '',
         activeMinutes: 0,
         dismissedPrompt: true,
+        snoozedUntilMinutes: null,
+        signedIn: false,
+        cloudEnabled: false,
+        status: null,
+      }),
+      snoozeBetaPrompt: async () => ({
+        version: '',
+        activeMinutes: 0,
+        dismissedPrompt: false,
+        snoozedUntilMinutes: null,
         signedIn: false,
         cloudEnabled: false,
         status: null,
@@ -1067,6 +1093,8 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       freeze: async () => null,
       capture: async () => null,
       thaw: async () => {},
+      freezeDevTools: async () => null,
+      thawDevTools: async () => {},
       takeOver: () => unsupported('show the browser'),
       handBack: () => unsupported('show the browser'),
       releaseTakeover: async () => {},
@@ -1138,6 +1166,13 @@ export function webApi(link: HostLink, settings: WebSettings, context: WebHostCo
       setActiveSession: () => {},
       onExternalState: never,
       onExternalNotice: never,
+      extensionUpdateStatus: async () => emptyBrowserExtensionUpdateStatus(),
+      checkExtensionUpdates: async () => emptyBrowserExtensionUpdateStatus(),
+      downloadExtensionUpdate: () => unsupported('download browser extension updates'),
+      revealExtensionDownload: async () => false,
+      dismissExtensionUpdate: async () => emptyBrowserExtensionUpdateStatus(),
+      onExtensionUpdateChanged: never,
+      onOpenExtensionUpdateDialog: never,
     },
     // Kettu's browser runs in the desktop app, so there is nothing to bring sign-ins into.
     signIns: {

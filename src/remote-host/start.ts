@@ -32,6 +32,7 @@ import { isPortError, PortRequestError } from '@shared/port-rpc'
 import type { LaneTarget } from '@shared/remote/data-lane'
 import {
   DEVICE_ID,
+  deviceId,
   isLanGuest,
   parseDeviceGuest,
   type DeviceGuest,
@@ -268,6 +269,8 @@ export interface StartedRemoteHost {
 }
 
 interface Serving {
+  /** This computer's host ID (`deviceId(server.options.staticKey.publicKey)`). */
+  hostId: string
   server: RemoteServer
   direct: DirectListener
   /** Paid official-tier Kettu relay switch (never falls back to `main`). */
@@ -402,6 +405,7 @@ export function startRemoteHost(
   // Serving starts and stops in the order main asks, each after the one before.
   let serving: Promise<Serving | null> = Promise.resolve(null)
   let client: HostClient | null = null
+  let clientDeviceId: string | null = null
   let rtcFactory: RtcFactory | null = null
   const peersReady = loadPeers(log).then((factory) => {
     rtcFactory = factory
@@ -833,6 +837,10 @@ export function startRemoteHost(
   const remoteBridge = new PluginRemoteBridge({
     openDataStream,
     ...(deps.pluginPermissions ? { externalPermissions: deps.pluginPermissions } : {}),
+    getOwnHostIdentity: () =>
+      live ? { hostId: live.hostId, keyPair: live.server.options.staticKey } : null,
+    getOwnDeviceId: () => clientDeviceId,
+    listKnownHosts: () => client?.list() ?? [],
     getInboxSnapshot: () => ({
       resolvedDir: inbox.getResolvedDir(),
       config: deps.inboxConfig?.() ?? inboxConfig,
@@ -924,6 +932,7 @@ export function startRemoteHost(
     const { userDataPath, platform, appVersion } = init!
     await peersReady
     const staticKey = await importKeyPair(Buffer.from(options.privateKey, 'base64'))
+    const hostId = await deviceId(staticKey.publicKey)
     const uploads = path.join(userDataPath, 'remote', 'uploads')
     const [devices, activity] = await Promise.all([
       DeviceStore.load(userDataPath, log),
@@ -1434,6 +1443,7 @@ export function startRemoteHost(
       }
     }
     const started: Serving = {
+      hostId,
       server,
       direct,
       officialSwitch,
@@ -1634,10 +1644,11 @@ export function startRemoteHost(
 
   async function connectOut(
     device: NonNullable<Init['device']>,
-  ): Promise<{ client: HostClient; report(): void }> {
+  ): Promise<{ client: HostClient; deviceId: string; report(): void }> {
     const { userDataPath, appVersion } = init!
     await peersReady
     const key = await importKeyPair(Buffer.from(device.privateKey, 'base64'))
+    const ownDeviceId = await deviceId(key.publicKey)
     const hosts = await HostStore.load(userDataPath, log)
     let ready = false
     const started: HostClient = new HostClient({
@@ -1727,7 +1738,7 @@ export function startRemoteHost(
         relayNodes,
       })
     }
-    return { client: started, report }
+    return { client: started, deviceId: ownDeviceId, report }
   }
 
   async function begin(message: Init): Promise<void> {
@@ -1818,6 +1829,7 @@ export function startRemoteHost(
       try {
         const out = await connectOut(message.device)
         client = out.client
+        clientDeviceId = out.deviceId
         reportHosts = out.report
       } catch (error) {
         log('error', `Cannot connect to other hosts: ${(error as Error).message}`)
@@ -1830,8 +1842,8 @@ export function startRemoteHost(
     const first = await started
     send({ type: 'remote-host:ready' })
     first?.report()
-    reportHosts?.()
     regions?.update()
+    reportHosts?.()
   }
 
   async function loadRegions(message: Init, main: string): Promise<RemoteRegions | null> {
@@ -2089,7 +2101,10 @@ export function startRemoteHost(
         // Only broadcast relayMoved when cloud pool availability actually toggled, never on routine token refreshes.
         const cloudAvailabilityChanged =
           hadOfficial !== nowOfficial || hadCommunity !== nowCommunity
-        withRunning(() => regions?.update())
+        withRunning(() => {
+          regions?.update()
+          if (Boolean(had) !== Boolean(now)) notifyRelayNodes()
+        })
         withServing((current) => {
           const credential = relayCredential()
           const officialActive = officialPoolActive()

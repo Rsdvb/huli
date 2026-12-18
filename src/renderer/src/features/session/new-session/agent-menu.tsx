@@ -1,13 +1,14 @@
 import {
-  Fragment,
   useEffect,
   useId,
   useLayoutEffect,
   useMemo,
   useRef,
   useState,
+  Fragment,
   type ReactElement,
   type ReactNode,
+  type RefObject,
 } from 'react'
 import { Combobox as ComboboxPrimitive } from '@base-ui/react/combobox'
 import { ArrowRight01Icon, Search01Icon } from '@hugeicons/core-free-icons'
@@ -16,6 +17,7 @@ import { useShallow } from 'zustand/react/shallow'
 import type { AgentStatus } from '@shared/agent-host'
 import { limitHolds } from '@shared/plan-limits'
 import { planQuota, type PlanQuota } from '@shared/plan-quota'
+import { nextModelPickerFillState, type ModelPickerFillState } from '@shared/model-picker-fill'
 import {
   decodeProviderModelChoice,
   encodeProviderModelChoice,
@@ -60,6 +62,7 @@ import {
 import {
   defaultUses,
   modelLists,
+  moreInOrder,
   resolveProviderModelName,
   shownChoice,
   shownValue,
@@ -234,6 +237,19 @@ export function AgentMenu({
   const { contains } = useComboboxFilter()
   const body = useRef<HTMLDivElement>(null)
   const rail = useRef<HTMLDivElement>(null)
+  const paneRef = useRef<HTMLDivElement>(null)
+  const paneListRef = useRef<HTMLDivElement>(null)
+  const paneSpringRef = useRef<HTMLDivElement>(null)
+  const fillBaselineRef = useRef(0)
+  const fillPhaseRef = useRef<ModelPickerFillState['phase']>('done')
+  const settledPaneBudgetRef = useRef<{ body: number; pane: number } | null>(null)
+  const [openGen, setOpenGen] = useState(0)
+  const [fillLayoutGen, setFillLayoutGen] = useState(0)
+  const [fillState, setFillState] = useState<ModelPickerFillState>({
+    sig: '',
+    count: 0,
+    phase: 'done',
+  })
   const [size, setSize] = useState<{ rail: number; height: number } | null>(null)
 
   const liveOwn = liveConfig && liveConfig.length > 0 ? liveConfig : undefined
@@ -532,7 +548,22 @@ export function AgentMenu({
       choosable: canStart(status) && !info?.noModelSources,
     }
   })
-  const groups = menuGroups(agents, shown, query, contains, expanded)
+  const searching = query.trim().length > 0
+  const shownAgent = shown ? agents.find((a) => a.agentId === shown) : undefined
+  const shownOfficial = shownAgent ? officialAgentLists(shownAgent) : null
+  const shownOfficialMainIds = shownOfficial?.main.map((r) => r.value).join('\n') ?? ''
+  const shownOfficialMoreIds = shownOfficial
+    ? moreInOrder(shownOfficial.more)
+        .map((r) => r.value)
+        .join('\n')
+    : ''
+  const fillSig = `${openGen}:${shown ?? ''}:${modelOnly ? 1 : 0}:${fillLayoutGen}:${shownOfficialMainIds}:${shownOfficialMoreIds}`
+  const promoted =
+    open && !modelOnly && !searching && shownOfficial && fillState.sig === fillSig
+      ? Math.min(fillState.count, shownOfficial.more.length)
+      : 0
+  const remainingMoreCount = shownOfficial ? Math.max(0, shownOfficial.more.length - promoted) : 0
+  const groups = menuGroups(agents, shown, query, contains, expanded, promoted)
   // Every item, so the chosen one's label resolves while the list shows another agent.
   const allGroups = useMemo<MenuGroup[]>(
     () =>
@@ -562,7 +593,6 @@ export function AgentMenu({
           : null,
       )
     : null
-  const searching = query.trim().length > 0
   const visibleRail = searching
     ? statuses.filter((s) => groups.some((g) => g.agentId === s.id))
     : statuses
@@ -598,6 +628,7 @@ export function AgentMenu({
       onClose?.(details?.reason)
       return
     }
+    setOpenGen((g) => g + 1)
     setShown(agentsRead ? firstShown(statuses, agentId) : null)
     // A chosen model the main list leaves out shows under More models, opened.
     const hidden =
@@ -641,6 +672,114 @@ export function AgentMenu({
     openedAtMount.current = true
     onOpenChange(true)
   })
+
+  // Fill spare pane height left by the agent rail with leading overflow models before More models.
+  const canFillPane =
+    open &&
+    agentsRead &&
+    loaded &&
+    !modelOnly &&
+    !searching &&
+    expanded !== shown &&
+    Boolean(shownOfficial && shownOfficial.more.length > 0)
+
+  useLayoutEffect(() => {
+    if (!open) {
+      fillBaselineRef.current = 0
+      settledPaneBudgetRef.current = null
+      fillPhaseRef.current = 'done'
+      return
+    }
+    const bodyEl = body.current
+    const paneEl = paneRef.current
+    const listEl = paneListRef.current
+    if (!canFillPane || !bodyEl || !paneEl || !listEl) {
+      settledPaneBudgetRef.current = null
+      fillPhaseRef.current = 'done'
+      return
+    }
+
+    if (fillState.sig !== fillSig) {
+      settledPaneBudgetRef.current = null
+      fillBaselineRef.current = bodyEl.offsetHeight
+    }
+
+    const moreEl = listEl.querySelector<HTMLElement>('[data-more-row]')
+    let rowHeight: number | undefined
+    const optionEls = listEl.querySelectorAll<HTMLElement>('[data-slot="combobox-item"]')
+    for (let i = optionEls.length - 1; i >= 0; i -= 1) {
+      const el = optionEls[i]!
+      if (el.hasAttribute('data-more-row')) continue
+      if (el.offsetHeight > 0) {
+        rowHeight = el.offsetHeight
+        break
+      }
+    }
+    const springHeight = paneSpringRef.current?.offsetHeight ?? 0
+    const listMaxHeight = Number.parseFloat(getComputedStyle(listEl).maxHeight)
+    const listHeadroom = Number.isFinite(listMaxHeight)
+      ? Math.max(0, listMaxHeight - listEl.scrollHeight)
+      : Infinity
+    const spareHeight = Math.min(springHeight, listHeadroom)
+    const moreHeight = moreEl?.offsetHeight ?? 0
+    const cardOverflow =
+      listEl.scrollHeight > listEl.clientHeight + 1 || paneEl.scrollHeight > paneEl.clientHeight + 1
+
+    const next = nextModelPickerFillState({
+      state: fillState,
+      sig: fillSig,
+      promoted,
+      remainingMoreCount,
+      spareHeight,
+      moreHeight,
+      popHeight: bodyEl.offsetHeight,
+      baselineHeight: fillBaselineRef.current,
+      cardOverflow,
+      rowHeight,
+    })
+    if (next) {
+      fillPhaseRef.current = next.phase
+      setFillState(next)
+      return
+    }
+    fillPhaseRef.current = 'done'
+    settledPaneBudgetRef.current = {
+      body: bodyEl.clientHeight,
+      pane: paneEl.clientHeight,
+    }
+  }, [open, canFillPane, fillSig, fillState, promoted, remainingMoreCount])
+
+  useEffect(() => {
+    if (!canFillPane || typeof ResizeObserver === 'undefined') return
+    const bodyEl = body.current
+    const paneEl = paneRef.current
+    if (!bodyEl || !paneEl) return
+    let rafId = 0
+    const check = () => {
+      rafId = 0
+      if (fillPhaseRef.current !== 'done') return
+      const settled = settledPaneBudgetRef.current
+      if (!settled) return
+      if (
+        Math.abs(bodyEl.clientHeight - settled.body) >= 2 ||
+        Math.abs(paneEl.clientHeight - settled.pane) >= 2
+      ) {
+        settledPaneBudgetRef.current = null
+        setFillLayoutGen((g) => g + 1)
+      }
+    }
+    const schedule = () => {
+      if (rafId) return
+      rafId = window.requestAnimationFrame(check)
+    }
+    const observer = new ResizeObserver(schedule)
+    observer.observe(bodyEl)
+    observer.observe(paneEl)
+    return () => {
+      if (rafId) window.cancelAnimationFrame(rafId)
+      observer.disconnect()
+    }
+  }, [canFillPane, shown])
 
   // A caller that keeps the values itself hears of the changes to its own agent; another agent's
   // changes are only a look at it until one of its models is chosen.
@@ -815,6 +954,7 @@ export function AgentMenu({
                 )}
                 {!modelOnly && <Separator orientation="vertical" className="bg-border-soft" />}
                 <TabsContent
+                  ref={paneRef}
                   value={shown ?? undefined}
                   tabIndex={-1}
                   keepMounted={false}
@@ -856,6 +996,9 @@ export function AgentMenu({
                     }
                     searching={searching}
                     expanded={expanded}
+                    promotedCount={promoted}
+                    listRef={paneListRef}
+                    springRef={modelOnly ? undefined : paneSpringRef}
                     groups={groups}
                     agents={agents}
                     onLeave={close}
@@ -1280,6 +1423,9 @@ function Pane({
   onRetry,
   searching,
   expanded,
+  promotedCount,
+  listRef,
+  springRef,
   groups,
   agents,
   onLeave,
@@ -1304,6 +1450,10 @@ function Pane({
   searching: boolean
   /** The agent whose older models are shown. */
   expanded: AgentId | null
+  /** Number of overflow official models promoted into the primary list to fill spare pane height. */
+  promotedCount: number
+  listRef: RefObject<HTMLDivElement | null>
+  springRef?: RefObject<HTMLDivElement | null>
   groups: MenuGroup[]
   agents: MenuAgent[]
   onLeave: () => void
@@ -1526,7 +1676,10 @@ function Pane({
         </div>
       ) : (
         <div className="relative min-h-0 scroll-fade-y-overlay [--scroll-fade-bg:var(--popover)]">
-          <ComboboxList className="max-h-72 scroll-py-0 p-0 [scroll-timeline:--scroll-fade-y_y]">
+          <ComboboxList
+            ref={listRef}
+            className="max-h-72 scroll-py-0 p-0 [scroll-timeline:--scroll-fade-y_y]"
+          >
             {(group: MenuGroup) => (
               <ModelGroup
                 key={group.agentId}
@@ -1535,6 +1688,7 @@ function Pane({
                 providerById={providerById}
                 searching={searching}
                 expanded={expanded === group.agentId}
+                promotedCount={promotedCount}
               />
             )}
           </ComboboxList>
@@ -1584,6 +1738,7 @@ function Pane({
             />
           </div>
         )}
+      {!searching && springRef && <div ref={springRef} className="min-h-0 flex-1" aria-hidden />}
     </>
   )
 }
@@ -1655,6 +1810,7 @@ export function ModelGroup({
   providerById,
   searching,
   expanded,
+  promotedCount = 0,
 }: {
   group: MenuGroup
   agent: MenuAgent | undefined
@@ -1662,6 +1818,8 @@ export function ModelGroup({
   searching: boolean
   /** Whether the models the main list leaves out are shown under More models. */
   expanded: boolean
+  /** Number of overflow official models already shown ahead of More models. */
+  promotedCount?: number
 }) {
   const { t } = useTranslation('session')
   const { t: tc } = useTranslation('composer')
@@ -1669,6 +1827,7 @@ export function ModelGroup({
   const lists = agentLists(agent)
   const officialLists = officialAgentLists(agent)
   const moreIndex = !searching && expanded ? group.items.findIndex(isMoreKey) : -1
+  const remainingMoreCount = Math.max(0, (officialLists?.more.length ?? 0) - promotedCount)
   return (
     <ComboboxGroup items={group.items}>
       {searching ? (
@@ -1682,14 +1841,7 @@ export function ModelGroup({
       <ComboboxCollection>
         {(key: string, index: number) => {
           if (isMoreKey(key)) {
-            return (
-              <MoreRow
-                key={key}
-                value={key}
-                count={officialLists?.more.length ?? 0}
-                expanded={expanded}
-              />
-            )
+            return <MoreRow key={key} value={key} count={remainingMoreCount} expanded={expanded} />
           }
           const { model } = parseItemKey(key)
           const read = lists?.all.find((r) => r.value === model)
@@ -1787,6 +1939,7 @@ function MoreRow({ value, count, expanded }: { value: string; count: number; exp
     <ComboboxItem
       ref={row}
       value={value}
+      data-more-row=""
       aria-expanded={expanded}
       className="items-center text-secondary"
     >

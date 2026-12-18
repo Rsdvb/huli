@@ -190,6 +190,14 @@
     }
   }
 }
+@custom-variant hover-from-bot {
+  @media (hover: hover) {
+    :where(.group\/from-bot):hover & {
+      @slot;
+    }
+  }
+}
+@custom-variant focus-visible-from-bot (:where(.group\/from-bot):focus-visible &);
 @custom-variant hover-end {
   @media (hover: hover) {
     :where(.group\/end):hover & {

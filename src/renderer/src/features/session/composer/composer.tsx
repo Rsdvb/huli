@@ -1710,9 +1710,9 @@ function ComposerInner({
   const reachedLimitKey = useClock((now) => {
     if (activeRunning || !limits || limits.length === 0) return ''
     const held = holdingLimit(limits, limitModel, now)
-    if (!held?.reached || !held.limit.resetsAt) return ''
+    if (!held?.reached || (!held.limit.resetsAt && !held.limit.extraUsage)) return ''
     const at = typeof continuesAt === 'number' ? continuesAt : held.limit.resetsAt
-    return `${limits.indexOf(held.limit)}:${resetTime(at, now)}`
+    return `${limits.indexOf(held.limit)}:${at ? resetTime(at, now) : ''}`
   })
   const reachedSep = reachedLimitKey.indexOf(':')
   const reached =
@@ -2944,7 +2944,7 @@ function ComposerInner({
         ? t('prompt.placeholder.pickAgent')
         : awaiting
           ? t(asked ? 'prompt.placeholder.awaitingAnswer' : 'prompt.placeholder.awaiting')
-          : !activeRunning && reached?.resetsAt
+          : !activeRunning && reached && (reached.resetsAt || reached.extraUsage)
             ? t(
                 reached.extraUsage
                   ? 'prompt.placeholder.limitExtraUsage'
@@ -3043,15 +3043,6 @@ function ComposerInner({
       label={t('prompt.send')}
       onClick={() => send()}
     />
-  )
-  const sendWithStash = (
-    <span className="kettu-send-group">
-      <PromptStashTrigger
-        visible={stash.canStash && !stash.disabled}
-        onStash={stash.stashCurrent}
-      />
-      {sendControl}
-    </span>
   )
   const shownError =
     error ??
@@ -3520,13 +3511,16 @@ function ComposerInner({
           )
         }
         extra={
-          !starting && rightOthers.length > 0 ? (
-            <>
-              {rightOthers.map((o) => (
+          <>
+            <PromptStashTrigger
+              visible={stash.canStash && !stash.disabled}
+              onStash={stash.stashCurrent}
+            />
+            {!starting &&
+              rightOthers.map((o) => (
                 <OptionMenu key={o.id} option={o} onSelect={stableChangeOption} align="end" />
               ))}
-            </>
-          ) : undefined
+          </>
         }
         modelSlot={
           !starting &&
@@ -3578,7 +3572,7 @@ function ComposerInner({
         }
         models={[]}
         voice={false}
-        send={sendWithStash}
+        send={sendControl}
         labels={{
           composer: swarmWorker
             ? tSession('swarm.workerBar.inputLabel', { name: swarmWorker.name })

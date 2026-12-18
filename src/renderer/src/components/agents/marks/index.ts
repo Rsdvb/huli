@@ -50,6 +50,7 @@ import * as qoder from './qoder'
 import * as qwen from './qwen'
 import * as sigit from './sigit'
 import * as stakpak from './stakpak'
+import * as trae from './trae'
 import * as vtcode from './vtcode'
 import * as zcode from './zcode'
 
@@ -117,5 +118,6 @@ export const AGENT_MARKS: Record<HarnessId, AgentMarkModule> = {
   minion,
   doubao,
   zcode,
+  trae,
   'fake-agent': fakeAgent,
 }

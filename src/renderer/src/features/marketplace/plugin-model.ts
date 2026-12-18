@@ -19,6 +19,7 @@ import {
   describePermission,
   pluginItem,
   pluginText,
+  settingTitle,
   type InstalledKettuPlugin,
   type PermissionRisk,
   type PluginContents,
@@ -346,6 +347,6 @@ function inSentence(title: string, locale: string): string {
 export function missingWords(settings: readonly PluginSetting[]): string {
   const locale = currentLocale()
   return new Intl.ListFormat(locale, { type: 'conjunction' }).format(
-    settings.map((setting) => inSentence(setting.title, locale)),
+    settings.map((setting) => inSentence(settingTitle(setting, locale), locale)),
   )
 }

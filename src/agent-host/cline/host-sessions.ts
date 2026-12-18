@@ -5,6 +5,7 @@
 
 import { createHash, randomBytes } from 'node:crypto'
 import path from 'node:path'
+import { hasQuotaOrRateLimitJsonError } from '../errors'
 import { SERVICE_NAME } from '../service-name'
 import { GATEWAY_TOOL } from '../tool-gateway'
 import {
@@ -162,6 +163,7 @@ function firstLine(prompt: string | undefined): string | null {
 }
 
 function isAuthError(message: string): boolean {
+  if (hasQuotaOrRateLimitJsonError(message)) return false
   const text = message.toLowerCase()
   return AUTH_ERRORS.some((pattern) => text.includes(pattern))
 }

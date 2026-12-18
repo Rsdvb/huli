@@ -68,6 +68,7 @@ export function ProjectMenu({
   onChoose,
   chip = false,
   host,
+  disabled = false,
 }: {
   project: Project | null
   noProject: boolean
@@ -77,6 +78,7 @@ export function ProjectMenu({
   chip?: boolean
   /** Lists only this host's projects, null being this computer, as the chosen host's. */
   host?: string | null
+  disabled?: boolean
 }) {
   const { t } = useTranslation(['session', 'sidebar'])
   const choose = onChoose ?? chooseNewSessionProject
@@ -99,7 +101,10 @@ export function ProjectMenu({
     listed.length === 0 &&
     !hosts.some((h) => h.id === host && h.connection.state === 'online')
   const Trigger = chip ? ComboboxPrimitive.Trigger : ComboboxTrigger
+  const [open, setOpen] = useState(false)
+  if (disabled && open) setOpen(false)
   const [browsing, setBrowsing] = useState<{ hostId: string; open: boolean } | null>(null)
+  if (disabled && browsing?.open) setBrowsing((b) => (b ? { ...b, open: false } : b))
   const hostName = (hostId: string | null) =>
     hostId === null
       ? t('newSession.thisComputer')
@@ -125,6 +130,7 @@ export function ProjectMenu({
                 : t('newSession.openProject')
               : (byPath.get(value)?.name ?? value)
   const add = async () => {
+    if (disabled) return
     onError(null)
     try {
       const path = await addProjectFromDialog()
@@ -152,9 +158,13 @@ export function ProjectMenu({
 
   return (
     <Combobox
+      disabled={disabled}
+      open={!disabled && open}
+      onOpenChange={(next) => setOpen(!disabled && next)}
       items={groups}
       value={noProject ? NO_PROJECT : (project?.path ?? null)}
       onValueChange={(value: string | null) => {
+        if (disabled) return
         if (value === OPEN_PROJECT) void add()
         else if (value === CLONE_PROJECT || value === EMPTY_PROJECT) {
           onError(null)
@@ -364,18 +374,20 @@ export function ProjectMenu({
       </ComboboxContent>
       <HostFolderDialog
         hostId={browsing?.hostId ?? null}
-        open={browsing?.open ?? false}
-        onOpenChange={(open) => setBrowsing((b) => (b ? { ...b, open } : b))}
+        open={!disabled && (browsing?.open ?? false)}
+        onOpenChange={(nextOpen) =>
+          setBrowsing((b) => (b ? { ...b, open: !disabled && nextOpen } : b))
+        }
         onOpened={(path) => {
           setBrowsing((b) => (b ? { ...b, open: false } : b))
-          choose(path)
+          if (!disabled) choose(path)
         }}
         onNoProject={
           !onChoose || host !== undefined
             ? () => {
                 const targetHost = browsing?.hostId ?? host ?? null
                 setBrowsing((b) => (b ? { ...b, open: false } : b))
-                selectNoProject(targetHost)
+                if (!disabled) selectNoProject(targetHost)
               }
             : undefined
         }

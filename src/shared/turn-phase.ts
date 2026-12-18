@@ -14,6 +14,7 @@ export type TurnPhaseName =
   | 'writing'
   | 'compacting'
   | 'approval'
+  | 'waiting_model'
   | 'working'
 
 /**
@@ -86,6 +87,10 @@ function readTurn(state: ThreadState | null | undefined): TurnRead {
   if (state.session.status === 'awaiting_permission') {
     return quiet({ phase: 'approval', count: 1, step: null })
   }
+  const modelWait = state.session.status === 'running' ? (state.session.modelWait ?? null) : null
+  const waitingModel: TurnWork | null = modelWait
+    ? { phase: 'waiting_model', count: modelWait.attempt ?? 1, step: null }
+    : null
   // Waiting only on background work, the turn does nothing of its own: work for the summary.
   if (state.session.waitingBackground) return quiet(WORKING)
   const { order, byId } = state
@@ -100,7 +105,8 @@ function readTurn(state: ThreadState | null | undefined): TurnRead {
       continue
     }
     // A subagent's card after the message: the agent waits on it rather than writes.
-    if (entry.kind === 'subagent' && !tools) return quiet(WORKING)
+    if (entry.kind === 'subagent' && !tools)
+      return quiet(waitingModel ? { ...waitingModel, step: null } : WORKING)
     // A pending control request waits for the user instead of continuing an earlier writing phase.
     if (entry.kind === 'control_ask' && entry.outcome === null && !tools) return quiet(WORKING)
     // A blocking GenUI card waits for the user instead of continuing an earlier writing phase.
@@ -125,6 +131,7 @@ function readTurn(state: ThreadState | null | undefined): TurnRead {
       continue
     }
     if (tools) break
+    if (waitingModel && entry.kind !== 'compaction') return quiet({ ...waitingModel, step: null })
     if (entry.kind === 'thought') {
       return entry.streaming
         ? { work: { phase: 'thinking', count: 1, step: null }, tool: null, thought: entry.markdown }
@@ -141,7 +148,7 @@ function readTurn(state: ThreadState | null | undefined): TurnRead {
   }
   const latest = running[0]
   const phase = latest && TOOL_PHASES[latest.toolKind]
-  if (!phase) return quiet(WORKING)
+  if (!phase) return quiet(latest ? WORKING : (waitingModel ?? WORKING))
   const work = {
     phase,
     count: running.filter((tool) => TOOL_PHASES[tool.toolKind] === phase).length,
@@ -259,7 +266,13 @@ export function turnPhase(state: ThreadState | null | undefined): TurnPhase {
  */
 export function writingEntryId(state: ThreadState | null | undefined): string | null {
   if (!state) return null
-  if (state.session.status !== 'running' || state.session.waitingBackground) return null
+  if (
+    state.session.status !== 'running' ||
+    state.session.waitingBackground ||
+    state.session.modelWait != null
+  ) {
+    return null
+  }
   const { order, byId } = state
   for (let i = order.length - 1; i >= Math.max(0, order.length - LOOKBACK); i--) {
     const entry = byId[order[i]!]

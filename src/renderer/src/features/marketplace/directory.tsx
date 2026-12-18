@@ -18,26 +18,25 @@ import {
 } from 'react'
 import {
   Add01Icon,
-  ArrowDown01Icon,
   ArrowLeft01Icon,
   ArrowRight01Icon,
-  ComputerIcon,
-  Folder01Icon,
-  GithubIcon,
   InformationCircleIcon,
-  Link01Icon,
   RefreshIcon,
   Search01Icon,
 } from '@hugeicons/core-free-icons'
 import type { TFunction } from 'i18next'
 import { useTranslation } from 'react-i18next'
 import type { BundlePlan } from '@shared/market-community'
+import type { MarketInspectItem } from '@shared/market-inspect'
 import type { PublishableKind } from '@shared/market-publish'
 import { PROTOCOL_BRIDGE_PLUGIN_ID } from '@shared/native-plugins'
-import { Dropdown, EmptyState, Icon, SearchField } from '@renderer/components/affect/app-shell'
+import type { ThemeInstallResult } from '@shared/themes'
+import { EmptyState, Icon, SearchField } from '@renderer/components/affect/app-shell'
 import { Button } from '@renderer/components/affect/button'
 import { toast } from '@renderer/components/ui/toast'
-import { mediumAgo } from '@renderer/lib/format'
+import { ReplaceDialog, type Conflict } from '@renderer/features/settings/theme-section'
+import { useReason } from '@renderer/features/settings/theme-reason'
+import { basename, mediumAgo } from '@renderer/lib/format'
 import { errorMessage } from '@renderer/lib/host'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
@@ -45,8 +44,7 @@ import { useCloudOffHere } from '@renderer/features/settings/use-cloud-off-here'
 import { useEntry } from '@renderer/lib/features'
 import { reloadToast } from '@renderer/features/session/mcp/mcp-panel'
 import { useAccountStore } from '@renderer/stores/account'
-import { useHostScope } from '@renderer/stores/host-scope'
-import { isAway, useOtherHosts } from '@renderer/stores/hosts'
+import { HostScopeContext, scopeOfHost, useHostScope } from '@renderer/stores/host-scope'
 import {
   COMMUNITY_MARKETPLACE,
   COMMUNITY_PUBLISHING,
@@ -55,14 +53,17 @@ import {
   communityScopeKey,
   type CommunityScope,
 } from '@renderer/stores/marketplace'
+import { receiveThemes } from '@renderer/stores/themes'
 import {
-  setMarketplaceHost,
+  openMarketplace,
   setMarketplaceSubtab,
   setMarketplaceTab,
   type MarketplaceInstalledTab,
   type MarketplaceTab,
 } from '@renderer/stores/view'
-import { useHostName } from '@renderer/stores/window-host'
+import { useHostAway, useHostName } from '@renderer/stores/window-host'
+import { installSkill } from './actions'
+import type { SmartAddTab } from './add-dialogs'
 import {
   buildDiscoverAllSections,
   buildKindDiscoverSections,
@@ -76,14 +77,17 @@ import { useAgentName } from './hooks'
 import { buildAgentImportSummary, formatSourceList } from './import-model'
 import { DiscoverCard, MarketCardSkeleton } from './market-card'
 import { MarketShellHeader, type MarketSpace } from './market-shell'
+import { itemKey } from './model'
+import { useMarketplaceScopeInfo, useMultiHostUpdateCheck } from './multi-host'
 import { useNativePlugins, useNativePluginsStore } from './native-plugin-hooks'
 import { MarketAway } from './parts'
 import { DirectoryNote } from './plugin-directory'
 import { PluginInstallContext } from './plugin-directory-model'
 import { usePluginInstall } from './plugin-hooks'
+import type { ZipPublishChoice } from './publish-dialogs'
+import { useCanPublishNow, type FolderChoice } from './published-hooks'
 import { QuietNote, SkeletonSection } from './rows'
 import { addWorkflowFromFile, retryWorkflows, useWorkflows } from './workflow-actions'
-import { AddWorkflowDialog } from './workflows'
 
 const loadInstalledView = () => import('./installed')
 const loadPublishedView = () => import('./published')
@@ -97,26 +101,20 @@ const PublishedView = lazy(() =>
 const McpAddDialog = lazy(() =>
   import('./mcp-review').then((module) => ({ default: module.McpAddDialog })),
 )
-const AddSkillDialog = lazy(() =>
-  import('./dialogs').then((module) => ({ default: module.AddSkillDialog })),
-)
 const LocalSkillPreviewDialog = lazy(() =>
   import('./local-skill-dialog').then((module) => ({ default: module.LocalSkillPreviewDialog })),
 )
 const LocalBundleInstallDialog = lazy(() =>
   import('./bundle-install').then((module) => ({ default: module.LocalBundleInstallDialog })),
 )
-const AddPluginGithubDialog = lazy(() =>
-  import('./plugin-install').then((module) => ({ default: module.AddPluginGithubDialog })),
-)
 const ImportFromAgentsDialog = lazy(() =>
   import('./import-dialog').then((module) => ({ default: module.ImportFromAgentsDialog })),
 )
-const AddFromGithubChooserDialog = lazy(() =>
-  import('./add-dialogs').then((module) => ({ default: module.AddFromGithubChooserDialog })),
+const SmartAddDialog = lazy(() =>
+  import('./add-dialogs').then((module) => ({ default: module.SmartAddDialog })),
 )
-const AddFromLocalChooserDialog = lazy(() =>
-  import('./add-dialogs').then((module) => ({ default: module.AddFromLocalChooserDialog })),
+const PublishWizardDialog = lazy(() =>
+  import('./publish-dialogs').then((module) => ({ default: module.PublishWizardDialog })),
 )
 // Huli: Agent sync's page and its parsers' views load only when its space opens.
 const SyncView = lazy(() => import('./sync/sync-view'))
@@ -205,53 +203,6 @@ function useDiscoverSources(): DiscoverSources {
   )
 }
 
-function HostSwitcherPill() {
-  const { t } = useTranslation('marketplace')
-  const scope = useHostScope()
-  const others = useOtherHosts()
-  const hostName = useHostName()
-  if (others.length === 0) return null
-  const currentAway =
-    scope.hostId !== null &&
-    isAway(others.find((host) => host.id === scope.hostId)?.connection ?? null)
-  const items = [
-    { label: t('v2.hostMenuHeading'), heading: true as const },
-    {
-      label: hostName(null),
-      icon: ComputerIcon,
-      checked: scope.hostId === null,
-      onSelect: () => setMarketplaceHost(null),
-    },
-    ...others.map((host) => ({
-      label: host.name,
-      description: isAway(host.connection) ? t('v2.hostOffline') : undefined,
-      icon: ComputerIcon,
-      checked: scope.hostId === host.id,
-      onSelect: () => setMarketplaceHost(host.id),
-    })),
-  ]
-  return (
-    <Dropdown
-      align="end"
-      items={items}
-      trigger={({ open, toggle }) => (
-        <button
-          type="button"
-          className="k-v2-host-pill"
-          aria-expanded={open}
-          aria-haspopup="menu"
-          aria-label={t('v2.switchHost')}
-          onClick={toggle}
-        >
-          <span className="k-v2-host-dot" data-away={currentAway ? '' : undefined} aria-hidden />
-          <span>{hostName(scope.hostId)}</span>
-          <Icon icon={ArrowDown01Icon} size={13} />
-        </button>
-      )}
-    />
-  )
-}
-
 export function Directory({
   tab: asked,
   subtab,
@@ -268,13 +219,29 @@ export function Directory({
       ? 'all'
       : asked
   const scope = useHostScope()
+  const { isMultiHost } = useMarketplaceScopeInfo()
+  const hostAway = useHostAway(scope.hostId)
+  const singleHostAway = !isMultiHost && hostAway !== null
   const { useMarketplaceStore } = scope
   const query = useMarketplaceStore((s) => s.query)
-  const [dialog, setDialog] = useState<
-    'mcp' | 'skill' | 'workflow' | 'plugin' | 'github' | 'local' | 'import' | null
-  >(null)
+  const canPublish = useCanPublishNow()
+  const themeReason = useReason()
+  const [smartAddTab, setSmartAddTab] = useState<SmartAddTab | null>(null)
+  const [mcpDialog, setMcpDialog] = useState<{ open: boolean; initialText: string }>({
+    open: false,
+    initialText: '',
+  })
+  const [importHostId, setImportHostId] = useState<string | null | undefined>(undefined)
   const [localSkillFolder, setLocalSkillFolder] = useState<string | null>(null)
   const [localBundlePlan, setLocalBundlePlan] = useState<BundlePlan | null>(null)
+  const [themeConflict, setThemeConflict] = useState<Conflict | null>(null)
+  const [publishHintOpen, setPublishHintOpen] = useState(false)
+  const [publishWizard, setPublishWizard] = useState<{
+    open: boolean
+    choice?: FolderChoice | null
+    githubUrl?: string | null
+    zip?: ZipPublishChoice | null
+  }>({ open: false })
   const [expanded, setExpanded] = useState<{ scopeKey: string; id: string } | null>(null)
   const pluginInstall = usePluginInstall()
   const hostName = useHostName()
@@ -420,87 +387,211 @@ export function Directory({
     return () => store.dropPluginCatalog()
   }, [tab, useMarketplaceStore])
 
-  const pickLocalSkillFolder = async () => {
-    const picked = await scope.api.dialogs.openProject()
-    if (picked) setLocalSkillFolder(picked)
-  }
-
-  const pickLocalMcpbFile = async () => {
-    const picked = await scope.api.dialogs.chooseMcpbFile()
-    if (!picked) return
-    try {
-      const staged = await scope.request('market.bundlePrepareLocal', { path: picked })
-      setLocalBundlePlan(staged)
-    } catch (error) {
-      toast(t('toast.installFailed', { name: picked, error: errorMessage(error) }), undefined, {
-        tone: 'warning',
+  const openPublishWizard = useCallback(
+    (init?: {
+      choice?: FolderChoice | null
+      githubUrl?: string | null
+      zip?: ZipPublishChoice | null
+    }) => {
+      if (!canPublish) {
+        setPublishHintOpen(true)
+        return
+      }
+      setPublishHintOpen(false)
+      setPublishWizard({
+        open: true,
+        choice: init?.choice ?? null,
+        githubUrl: init?.githubUrl ?? null,
+        zip: init?.zip ?? null,
       })
-    }
-  }
+    },
+    [canPublish],
+  )
 
-  const addPluginFolder = async () => {
-    const path = await scope.api.dialogs.openProject()
-    if (path) {
-      void pluginInstall.start(
-        { kind: 'local', path },
-        { onInstalled: () => setMarketplaceTab('installed', 'plugins') },
-      )
+  const refreshLocalThemes = useCallback(async () => {
+    if (scope.hostId === null) {
+      receiveThemes(await window.kettu.themes.get())
     }
-  }
+  }, [scope.hostId])
+
+  const handleThemeInstallResult = useCallback(
+    async (name: string, result: ThemeInstallResult) => {
+      if (result.status === 'conflict') {
+        setThemeConflict(result)
+        return
+      }
+      if (result.status === 'failed') {
+        toast(t('toast.installFailed', { name, error: themeReason(result.error) }), undefined, {
+          tone: 'warning',
+        })
+        return
+      }
+      if (result.status === 'installed') {
+        await refreshLocalThemes()
+        toast(t('redesign.smartAdd.themeInstalled', { name }), undefined, { tone: 'success' })
+      }
+    },
+    [refreshLocalThemes, t, themeReason],
+  )
+
+  const handleInstallGithubItems = useCallback(
+    (items: MarketInspectItem[], canonicalUrl: string) => {
+      void (async () => {
+        const single = items.length === 1
+        for (const item of items) {
+          const url = item.githubUrl ?? canonicalUrl
+          if (item.kind === 'agent-plugin') {
+            await pluginInstall.start(
+              { kind: 'github', url },
+              {
+                onInstalled: () => {
+                  if (single) setMarketplaceTab('installed', 'plugins')
+                },
+              },
+            )
+          } else if (item.kind === 'theme') {
+            try {
+              const res = await scope.request('market.installGithubTheme', { url, use: true })
+              await handleThemeInstallResult(item.name, res)
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          } else if (item.kind === 'skill') {
+            await installSkill(scope, { kind: 'github', url }, 'all', url)
+          } else if (item.kind === 'workflow') {
+            try {
+              const entry = await scope.request('workflows.add', { kind: 'url', url })
+              await retryWorkflows(scope)
+              toast(t('redesign.smartAdd.workflowAdded', { name: item.name }), undefined, {
+                tone: 'success',
+              })
+              if (single) {
+                openMarketplace({
+                  item: itemKey({ kind: 'workflow', id: entry.id }),
+                  tab: 'installed',
+                })
+              }
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          } else if (item.kind === 'mcp-server') {
+            setMcpDialog({ open: true, initialText: url })
+          }
+        }
+      })()
+    },
+    [handleThemeInstallResult, pluginInstall, scope, t],
+  )
+
+  const handleInstallLocalItems = useCallback(
+    (items: MarketInspectItem[]) => {
+      void (async () => {
+        const single = items.length === 1
+        for (const item of items) {
+          const target = item.localPath
+          if (!target) continue
+          if (item.kind === 'agent-plugin') {
+            await pluginInstall.start(
+              { kind: 'local', path: target },
+              {
+                onInstalled: () => {
+                  if (single) setMarketplaceTab('installed', 'plugins')
+                },
+              },
+            )
+          } else if (item.kind === 'theme') {
+            try {
+              const res = await scope.request('market.installLocalTheme', {
+                path: target,
+                use: true,
+              })
+              await handleThemeInstallResult(item.name, res)
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          } else if (item.kind === 'skill') {
+            setLocalSkillFolder(target)
+          } else if (item.kind === 'workflow' && item.workflowText) {
+            try {
+              const entry = await scope.request('workflows.add', {
+                kind: 'file',
+                name: basename(target) || `${item.slug ?? 'workflow'}.yaml`,
+                text: item.workflowText,
+              })
+              await retryWorkflows(scope)
+              toast(t('redesign.smartAdd.workflowAdded', { name: item.name }), undefined, {
+                tone: 'success',
+              })
+              if (single) {
+                openMarketplace({
+                  item: itemKey({ kind: 'workflow', id: entry.id }),
+                  tab: 'installed',
+                })
+              }
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          } else if (item.kind === 'mcp-server' && target.toLowerCase().endsWith('.mcpb')) {
+            try {
+              const staged = await scope.request('market.bundlePrepareLocal', { path: target })
+              setLocalBundlePlan(staged)
+            } catch (error) {
+              toast(
+                t('toast.installFailed', { name: item.name, error: errorMessage(error) }),
+                undefined,
+                { tone: 'warning' },
+              )
+            }
+          }
+        }
+      })()
+    },
+    [handleThemeInstallResult, pluginInstall, scope, t],
+  )
 
   const computerLabel =
     scope.hostId === null ? t('redesign.add.thisComputer') : hostName(scope.hostId)
   const importAgentsText = formatSourceList(importSummary.sourceNames, locale)
-  const importDescription =
-    importSummary.total > 0
-      ? importAgentsText
-        ? t('redesign.add.importFound', { count: importSummary.total, agents: importAgentsText })
-        : t('redesign.add.importFoundGeneric', { count: importSummary.total })
-      : t('redesign.add.importNone')
 
-  const manualAddItems = [
-    {
-      label: t('redesign.add.mcp'),
-      description: t('redesign.add.mcpDesc'),
-      icon: Link01Icon,
-      onSelect: () => setDialog('mcp'),
-    },
-    {
-      label: t('redesign.add.github'),
-      description: t('redesign.add.githubDesc'),
-      icon: GithubIcon,
-      onSelect: () => setDialog('github'),
-    },
-    {
-      label: t('redesign.add.folder', { computer: computerLabel }),
-      description: t('redesign.add.folderDesc'),
-      icon: Folder01Icon,
-      onSelect: () => setDialog('local'),
-    },
-    {
-      label: t('redesign.add.import'),
-      description: importDescription,
-      icon: Search01Icon,
-      divider: true,
-      onSelect: () => setDialog('import'),
-    },
-  ]
-
-  const checkingUpdates = useMarketplaceStore((s) => s.checkingUpdates)
-  const lastCheckedAt = useMarketplaceStore((s) => s.lastCheckedAt)
+  const singleCheckingUpdates = useMarketplaceStore((s) => s.checkingUpdates)
+  const singleLastCheckedAt = useMarketplaceStore((s) => s.lastCheckedAt)
+  const multiUpdateCheck = useMultiHostUpdateCheck()
   const nativePlugins = useNativePluginsStore((s) => s.plugins)
   const localDesktop = scope.hostId === null && !isWeb
-  const latestCheckedAt = useMemo(() => {
-    let latest = lastCheckedAt ?? 0
+  const singleLatestCheckedAt = useMemo(() => {
+    let latest = singleLastCheckedAt ?? 0
     if (localDesktop) {
       for (const np of nativePlugins) {
         if (np.lastCheckedAt && np.lastCheckedAt > latest) latest = np.lastCheckedAt
       }
     }
     return latest > 0 ? latest : null
-  }, [lastCheckedAt, localDesktop, nativePlugins])
+  }, [singleLastCheckedAt, localDesktop, nativePlugins])
+
+  const checkingUpdates = isMultiHost ? multiUpdateCheck.checkingUpdates : singleCheckingUpdates
+  const latestCheckedAt = isMultiHost ? multiUpdateCheck.latestCheckedAt : singleLatestCheckedAt
 
   const handleCheckAllUpdates = () => {
+    if (isMultiHost) {
+      multiUpdateCheck.checkAllOnline()
+      return
+    }
     const hasSkills = scope.useSettingsStore.getState().settings.marketplace.skills.length > 0
     void useMarketplaceStore.getState().checkAllUpdates({
       hasSkills,
@@ -523,7 +614,6 @@ export function Directory({
       </>
     ) : space === 'installed' ? (
       <>
-        <HostSwitcherPill />
         <ReloadButton />
         <span className="mx-check-meta">
           {latestCheckedAt && !checkingUpdates && (
@@ -534,7 +624,7 @@ export function Directory({
           <Button
             size="sm"
             variant="secondary"
-            disabled={checkingUpdates}
+            disabled={checkingUpdates || singleHostAway}
             className="mx-check-btn"
             icon={
               <span className={checkingUpdates ? 'mx-spin inline-flex' : 'inline-flex'}>
@@ -546,37 +636,32 @@ export function Directory({
             {checkingUpdates ? t('updates.checking') : t('updates.checkUpdates')}
           </Button>
         </span>
-        <Dropdown
-          align="end"
-          className="k-mkt-add"
-          items={manualAddItems}
-          trigger={({ open, toggle }) => (
-            <Button
-              size="sm"
-              variant="secondary"
-              icon={<Icon icon={Add01Icon} size={14} />}
-              aria-expanded={open}
-              aria-haspopup="menu"
-              onClick={toggle}
-            >
-              {t('add.button')}
-            </Button>
-          )}
-        />
+        <Button
+          size="sm"
+          variant="secondary"
+          disabled={singleHostAway}
+          icon={<Icon icon={Add01Icon} size={14} />}
+          onClick={() => setSmartAddTab('github')}
+        >
+          {t('add.button')}
+        </Button>
       </>
     ) : null
 
   return (
     <div className="ui-as-integrations k-mkt mx">
-      <MarketAway>
-        <MarketShellHeader
-          space={space}
-          end={barEnd}
-          syncOn={syncOn}
-          onPrefetchInstalled={prefetchInstalled}
-          onPrefetchYou={prefetchYou}
-        />
+      <MarketShellHeader
+        space={space}
+        end={barEnd}
+        syncOn={syncOn}
+        onPrefetchInstalled={prefetchInstalled}
+        onPublish={COMMUNITY_PUBLISHING ? () => openPublishWizard() : undefined}
+        publishHintOpen={COMMUNITY_PUBLISHING && publishHintOpen}
+        onPublishHintOpenChange={setPublishHintOpen}
+        onPrefetchYou={prefetchYou}
+      />
 
+      <MarketAway>
         <div ref={stageRef} className="mx-space-panel">
           {space === 'sync' ? (
             <div key="sync">
@@ -597,8 +682,11 @@ export function Directory({
                   query=""
                   subtab={subtab}
                   onSubtabChange={(next) => setMarketplaceSubtab(next)}
-                  onOpenImport={() => setDialog('import')}
+                  onOpenImport={(targetHostId) =>
+                    setImportHostId(targetHostId !== undefined ? targetHostId : scope.hostId)
+                  }
                   onOpenDiscover={() => setMarketplaceTab('all')}
+                  onPublishPath={(path) => openPublishWizard({ choice: { path, draftId: null } })}
                 />
               </Suspense>
             </div>
@@ -610,58 +698,75 @@ export function Directory({
                 registry={registry}
                 expandedSectionId={expandedSectionId}
                 onExpandSection={onExpandSection}
-                manualAddItems={manualAddItems}
+                onOpenSmartAdd={() => setSmartAddTab('github')}
+                onOpenPublish={() => openPublishWizard()}
               />
             </PluginInstallContext.Provider>
           )}
         </div>
 
-        {dialog === 'github' && (
+        {smartAddTab !== null && (
           <Suspense fallback={null}>
-            <AddFromGithubChooserDialog
+            <SmartAddDialog
               open
-              onOpenChange={(open) => setDialog(open ? 'github' : null)}
-              onPick={(kind) => setDialog(kind)}
-            />
-          </Suspense>
-        )}
-        {dialog === 'local' && (
-          <Suspense fallback={null}>
-            <AddFromLocalChooserDialog
-              open
-              onOpenChange={(open) => setDialog(open ? 'local' : null)}
+              initialTab={smartAddTab}
+              onOpenChange={(open) => setSmartAddTab(open ? smartAddTab : null)}
               computerName={computerLabel}
-              allowMcpb={!isWeb && scope.hostId === null}
-              allowFolders={!isWeb}
-              onPickSkillFolder={() => void pickLocalSkillFolder()}
-              onPickPluginFolder={() => void addPluginFolder()}
-              onPickWorkflowFile={() => addWorkflowFromFile(scope)}
-              onPickMcpbFile={() => void pickLocalMcpbFile()}
-              onPickTheme={() => setMarketplaceTab('installed', 'themes')}
-            />
-          </Suspense>
-        )}
-        {dialog === 'import' && (
-          <Suspense fallback={null}>
-            <ImportFromAgentsDialog
-              open
-              onOpenChange={(open) => setDialog(open ? 'import' : null)}
+              importCount={importSummary.total}
+              importAgentsText={importAgentsText}
+              onInstallGithubItems={handleInstallGithubItems}
+              onInstallLocalItems={handleInstallLocalItems}
+              onSwitchToPublishGithub={(url) => openPublishWizard({ githubUrl: url })}
+              onOpenMcpPaste={(initialText) => setMcpDialog({ open: true, initialText })}
+              onOpenImport={() => setImportHostId(scope.hostId)}
+              onPickWebTheme={
+                isWeb
+                  ? () =>
+                      void window.kettu.themes
+                        .install()
+                        .then((res) => handleThemeInstallResult('theme', res))
+                  : undefined
+              }
+              onPickWebWorkflow={isWeb ? () => addWorkflowFromFile(scope) : undefined}
             />
           </Suspense>
         )}
 
-        {dialog === 'mcp' && (
+        {publishWizard.open && (
           <Suspense fallback={null}>
-            <McpAddDialog
+            <PublishWizardDialog
               open
-              onOpenChange={(open) => setDialog(open ? 'mcp' : null)}
-              onAdded={() => setMarketplaceTab('installed', 'mcp')}
+              initialChoice={publishWizard.choice}
+              initialGithubUrl={publishWizard.githubUrl}
+              initialZip={publishWizard.zip}
+              onOpenChange={(open) => {
+                if (!open) setPublishWizard({ open: false })
+              }}
             />
           </Suspense>
         )}
-        {dialog === 'skill' && (
+
+        {importHostId !== undefined && (
           <Suspense fallback={null}>
-            <AddSkillDialog open onOpenChange={(open) => setDialog(open ? 'skill' : null)} />
+            <HostScopeContext.Provider value={scopeOfHost(importHostId)}>
+              <ImportFromAgentsDialog
+                open
+                onOpenChange={(open) => {
+                  if (!open) setImportHostId(undefined)
+                }}
+              />
+            </HostScopeContext.Provider>
+          </Suspense>
+        )}
+
+        {mcpDialog.open && (
+          <Suspense fallback={null}>
+            <McpAddDialog
+              open
+              initialText={mcpDialog.initialText}
+              onOpenChange={(open) => setMcpDialog((prev) => ({ ...prev, open }))}
+              onAdded={() => setMarketplaceTab('installed', 'mcp')}
+            />
           </Suspense>
         )}
         {localSkillFolder !== null && (
@@ -682,18 +787,20 @@ export function Directory({
             />
           </Suspense>
         )}
-        {dialog === 'workflow' && (
-          <AddWorkflowDialog open onOpenChange={(open) => setDialog(open ? 'workflow' : null)} />
-        )}
-        {dialog === 'plugin' && (
-          <Suspense fallback={null}>
-            <AddPluginGithubDialog
-              open
-              onOpenChange={(open) => setDialog(open ? 'plugin' : null)}
-              install={pluginInstall}
-            />
-          </Suspense>
-        )}
+        <ReplaceDialog
+          conflict={themeConflict}
+          open={themeConflict !== null}
+          onOpenChange={(open) => {
+            if (!open) setThemeConflict(null)
+          }}
+          onReplace={(token) => {
+            const name = themeConflict?.name ?? 'theme'
+            setThemeConflict(null)
+            void window.kettu.themes
+              .replace(token)
+              .then((res) => handleThemeInstallResult(name, res))
+          }}
+        />
         {pluginInstall.dialogs}
       </MarketAway>
     </div>
@@ -706,19 +813,16 @@ function DiscoverBody({
   registry,
   expandedSectionId,
   onExpandSection,
-  manualAddItems,
+  onOpenSmartAdd,
+  onOpenPublish,
 }: {
   kind: DiscoverKind
   query: string
   registry: string | null
   expandedSectionId: string | null
   onExpandSection: (id: string | null) => void
-  manualAddItems: {
-    label: string
-    description?: string
-    icon?: typeof Link01Icon
-    onSelect: () => void
-  }[]
+  onOpenSmartAdd: () => void
+  onOpenPublish: () => void
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
@@ -776,7 +880,7 @@ function DiscoverBody({
           kind={kind}
           query={query}
           buckets={searchBuckets}
-          manualAddItems={manualAddItems}
+          onOpenSmartAdd={onOpenSmartAdd}
         />
       ) : expandedSection ? (
         <section className="mx-sec">
@@ -871,14 +975,29 @@ function DiscoverBody({
               />
             </div>
           ) : (
-            sections.map((section) => (
-              <DiscoverSection
-                key={section.id}
-                section={section}
-                kind={kind}
-                onSeeAll={() => onExpandSection(section.id)}
-              />
-            ))
+            <>
+              {sections.map((section) => (
+                <DiscoverSection
+                  key={section.id}
+                  section={section}
+                  kind={kind}
+                  onSeeAll={() => onExpandSection(section.id)}
+                />
+              ))}
+              {COMMUNITY_PUBLISHING && (
+                <div className="mx-quiet-banner mx-discover-cta">
+                  <span>{t('redesign.discover.creatorBanner')}</span>
+                  <div className="mx-quiet-banner__acts">
+                    <Button size="sm" variant="secondary" onClick={onOpenSmartAdd}>
+                      {t('redesign.discover.creatorAdd')}
+                    </Button>
+                    <Button size="sm" variant="primary" onClick={onOpenPublish}>
+                      {t('redesign.discover.creatorPublish')}
+                    </Button>
+                  </div>
+                </div>
+              )}
+            </>
           )}
         </>
       )}
@@ -968,17 +1087,12 @@ function SearchResultsView({
   kind,
   query,
   buckets,
-  manualAddItems,
+  onOpenSmartAdd,
 }: {
   kind: DiscoverKind
   query: string
   buckets: ReturnType<typeof buildSearchBuckets>
-  manualAddItems: {
-    label: string
-    description?: string
-    icon?: typeof Link01Icon
-    onSelect: () => void
-  }[]
+  onOpenSmartAdd: () => void
 }) {
   const { t } = useTranslation('marketplace')
   const entries = kind === 'all' ? buckets.all : buckets.byKind[kind]
@@ -1012,22 +1126,9 @@ function SearchResultsView({
       <div className="mx-note">
         <Icon icon={Search01Icon} size={16} />
         <span className="mx-note__text">{t('redesign.search.addManuallyPrompt')}</span>
-        <Dropdown
-          align="end"
-          className="k-mkt-add"
-          items={manualAddItems}
-          trigger={({ open, toggle }) => (
-            <Button
-              size="sm"
-              variant="secondary"
-              aria-expanded={open}
-              aria-haspopup="menu"
-              onClick={toggle}
-            >
-              {t('redesign.search.addManually')}
-            </Button>
-          )}
-        />
+        <Button size="sm" variant="secondary" onClick={onOpenSmartAdd}>
+          {t('redesign.search.addManually')}
+        </Button>
       </div>
     </section>
   )

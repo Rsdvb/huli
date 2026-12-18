@@ -136,6 +136,7 @@ export const BY_PHASE: Record<RunningPhase, TurnDotPatternName> = {
   writing: 'write',
   compacting: 'compact',
   waiting_background: 'think',
+  waiting_model: 'think',
   working: 'chase',
 }
 

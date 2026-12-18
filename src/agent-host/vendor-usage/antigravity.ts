@@ -253,6 +253,8 @@ export interface AntigravityAcpUsageReport {
   usage: VendorUsage
   context: { used: number; size: number } | null
   totalTokens: number | null
+  /** Whether the reply included a `### Quota` section (false for session-only gateway replies). */
+  hasQuotaSection: boolean
 }
 
 const ACP_CONTEXT_RE = /^-\s*Context:\s*([\d,]+)\s*\/\s*([\d,]+)\s*tokens\b/i
@@ -686,5 +688,99 @@ export function parseAntigravityAcpUsage(
 
   if (!sawSessionHeading && !sawQuotaHeading) return null
   if (limits.length === 0 && context === null && totalTokens === null) return null
-  return { usage: { limits, balances: [] }, context, totalTokens }
+  return {
+    usage: { limits, balances: [] },
+    context,
+    totalTokens,
+    hasQuotaSection: sawQuotaHeading,
+  }
+}
+
+/** Extracts the normalized quota group key (e.g. `gemini_models`, `claude_and_gpt_models`) from a window id. */
+export function antigravityQuotaGroupKey(window: string): string {
+  return window
+    .trim()
+    .toLowerCase()
+    .replace(/^(?:five_hour|seven_day)_/, '')
+}
+
+function antigravityQuotaGroupKeys(limits: readonly PlanLimit[]): string[] {
+  const keys = new Set<string>()
+  for (const limit of limits) {
+    const key = antigravityQuotaGroupKey(limit.window)
+    if (key) keys.add(key)
+  }
+  return [...keys].sort()
+}
+
+function antigravityQuotaModels(limits: readonly PlanLimit[]): string[] {
+  const models = new Set<string>()
+  for (const limit of limits) {
+    for (const model of limit.models ?? []) {
+      const normalized = model.trim().toLowerCase()
+      if (normalized) models.add(normalized)
+    }
+  }
+  return [...models].sort()
+}
+
+function sameStringArray(a: readonly string[], b: readonly string[]): boolean {
+  return a.length === b.length && a.every((value, index) => value === b[index])
+}
+
+/** Stable signature of an Antigravity account's quota groups and listed models. */
+export function antigravityQuotaSignature(limits: readonly PlanLimit[]): string {
+  const groups = antigravityQuotaGroupKeys(limits)
+  const models = antigravityQuotaModels(limits)
+  return `groups:${groups.join(',')}|models:${models.join(',')}`
+}
+
+/**
+ * Returns true when Antigravity's reported quota groups or listed models changed between two
+ * non-empty readings (for example, when upgrading adds a Claude/GPT group or expands Gemini models).
+ */
+export function antigravityQuotaGroupsChanged(
+  before: readonly PlanLimit[],
+  after: readonly PlanLimit[],
+): boolean {
+  if (before.length === 0 || after.length === 0) return false
+  const beforeGroups = antigravityQuotaGroupKeys(before)
+  const afterGroups = antigravityQuotaGroupKeys(after)
+  if (!sameStringArray(beforeGroups, afterGroups)) return true
+  const beforeModels = antigravityQuotaModels(before)
+  const afterModels = antigravityQuotaModels(after)
+  if (
+    beforeModels.length > 0 &&
+    afterModels.length > 0 &&
+    !sameStringArray(beforeModels, afterModels)
+  ) {
+    return true
+  }
+  return false
+}
+
+/**
+ * Returns true when Antigravity's reported quota shrank from a multi-group or multi-model tier
+ * down to a single quota group with at most one listed model (indicating a plan downgrade).
+ */
+export function antigravityQuotaGroupsShrank(
+  before: readonly PlanLimit[],
+  after: readonly PlanLimit[],
+): boolean {
+  if (before.length === 0 || after.length === 0) return false
+  const beforeGroups = antigravityQuotaGroupKeys(before)
+  const afterGroups = antigravityQuotaGroupKeys(after)
+  const beforeModels = antigravityQuotaModels(before)
+  const afterModels = antigravityQuotaModels(after)
+  if (beforeGroups.length >= 2 && afterGroups.length === 1 && afterModels.length <= 1) return true
+  if (beforeModels.length >= 2 && afterModels.length === 1 && afterGroups.length <= 1) return true
+  return false
+}
+
+/**
+ * Returns true when Antigravity's quota limits prove the account has access to more than one model
+ * (either 2+ distinct quota groups such as Gemini + Claude/GPT, or 2+ distinct listed model names).
+ */
+export function antigravityLimitsExpectMultipleModels(limits: readonly PlanLimit[]): boolean {
+  return antigravityQuotaGroupKeys(limits).length >= 2 || antigravityQuotaModels(limits).length >= 2
 }

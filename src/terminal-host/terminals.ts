@@ -23,6 +23,7 @@ import type {
   TerminalCommand,
   TerminalInfo,
   TerminalParams,
+  TerminalWaitingSource,
 } from '@shared/terminal-host'
 import { MAX_TERMINAL_NAME, TERMINAL_FLOW, terminalName } from '@shared/terminal-host'
 import {
@@ -204,6 +205,16 @@ const ECHO_PROBE_CHARS = 40
 // An agent's command and text are typed as they are; a control character could act as a key.
 // eslint-disable-next-line no-control-regex
 const AGENT_CONTROL = /[\x00-\x08\x0a-\x1f\x7f]/
+// Terminal protocol replies emitted by xterm.js (focus, DSR/CPR, DA, window/OSC/DCS queries),
+// which must not be treated as a user typing a new command.
+/* eslint-disable no-control-regex */
+const TERMINAL_REPORT_SEQ =
+  /\x1b\[(?:[IO]|\??\d+(?:;\d+)*[Rn]|[?>=][\d;]*c|[1-9]\d*(?:;\d+)*t)|\x1b\]\d+;[^\x07\x1b]*(?:\x07|\x1b\\)|\x1bP[^\x1b]*\x1b\\/g
+/* eslint-enable no-control-regex */
+
+function hasUserKeystroke(data: string): boolean {
+  return data.replace(TERMINAL_REPORT_SEQ, '').length > 0
+}
 
 interface Terminal {
   info: TerminalInfo
@@ -231,6 +242,8 @@ interface Terminal {
   program: string | null // the foreground program the title names, while it runs
   command: TerminalCommand | null // typed once the shell is ready
   agentCommand: boolean // the command is an agent's, which runs: Enter follows it
+  /** Who initiated or currently awaits the active command in this terminal. */
+  commandSource: TerminalWaitingSource
   /** 是否经由受控主通道下发并允许自动回车执行（Agent 工具、回复代码块或已持久化项目脚本）。 */
   autoRun: boolean
   /** 是否为 Kettu 发起的 Agent 登录命令终端（用于代理透传与 Windows 登录结束追踪）。 */
@@ -518,6 +531,7 @@ export class TerminalManager {
           agentAllowed: false,
           control: { kind: 'idle' },
           waiting: null,
+          waitingSource: null,
           localUrl: null,
         },
         cwd,
@@ -543,6 +557,7 @@ export class TerminalManager {
         program: null,
         command: params.command ?? null,
         agentCommand: owner !== null && params.command !== undefined,
+        commandSource: owner !== null && !owner.fromReply ? 'agent' : 'user',
         autoRun: (owner !== null || naming.autoRun === true) && params.command !== undefined,
         authCommand,
         watchWindowsBusy: false,
@@ -626,16 +641,22 @@ export class TerminalManager {
     }
   }
 
-  /** The output so far, and from now on the terminal's data events, for `port`. */
-  attach(port: string, id: string): { replay: string } {
+  /** The output so far, current PTY size, and subsequent data events, for `port`. */
+  attach(port: string, id: string): { replay: string; cols: number; rows: number } {
     const terminal = this.get(id)
     terminal.lastUsedAt = this.now()
-    this.flush(terminal)
+    // Exclude `port` while flushing pending bytes into `replay` so a port already subscribed at
+    // `create()` does not receive the same chunk both as `terminal.data` and in `replay`.
+    this.flush(terminal, port)
     if (!this.options.isPortOpen || this.options.isPortOpen(port)) {
       terminal.ports.add(port)
       if (this.isDevice(port)) terminal.devices.reset(port)
     }
-    return { replay: terminal.replay.snapshot() }
+    return {
+      replay: terminal.replay.snapshot(),
+      cols: terminal.cols,
+      rows: terminal.rows,
+    }
   }
 
   /** 取消指定端口对单个终端的订阅并释放流控水位，供前端离屏 xterm 回收时调用。 */
@@ -664,9 +685,10 @@ export class TerminalManager {
     if (inTakeover || isPasswordPrompt) {
       terminal.sensitive.recordUserInput(data, { inTakeover, isPasswordPrompt, now })
     }
-    if (isTyping(data)) {
+    if (!isPasswordPrompt && data !== CTRL_C && hasUserKeystroke(data)) {
       terminal.userTyped = true
       this.touch(terminal)
+      terminal.commandSource = 'user'
     }
     // User input may trigger a fresh password prompt with identical text (e.g. wrong password retry).
     terminal.lastPasswordCheckKey = null
@@ -759,6 +781,8 @@ export class TerminalManager {
             if (!terminal.pty) throw new TerminalError('internal', t('terminal.shellExited'))
             this.touch(terminal)
             terminal.lastUsedAt = this.now()
+            terminal.commandSource = 'agent'
+            terminal.lastPasswordCheckKey = null
             if (call.enter) {
               terminal.commandTypedAt = this.now()
               terminal.commandCompleted = false
@@ -817,7 +841,11 @@ export class TerminalManager {
       info.agentAllowed = call.allowed
       delete info.agentAsks
       // Taken back while the agent's turn uses it: the user has it again at once.
-      if (!call.allowed) this.controls.turnEnded(info.id)
+      if (!call.allowed) {
+        terminal.commandSource = 'user'
+        if (info.waiting === 'password') info.waitingSource = 'user'
+        this.controls.turnEnded(info.id)
+      }
       this.options.sink.info(this.view(terminal))
     }
     return agentView(terminal)
@@ -1083,6 +1111,7 @@ export class TerminalManager {
   ): Extract<TerminalCallAnswer, { result: unknown }>['result'] {
     const now = this.now()
     terminal.lastUsedAt = now
+    terminal.commandSource = 'agent'
     terminal.commandTypedAt = now
     terminal.commandCompleted = false
     terminal.lastPasswordCheckKey = null
@@ -1343,6 +1372,13 @@ export class TerminalManager {
           await new Promise((resolve) => setTimeout(resolve, WAIT_POLL_MS))
           continue
         }
+        if (reason === 'password') {
+          terminal.commandSource = 'agent'
+          if (info.waiting === 'password' && info.waitingSource !== 'agent') {
+            info.waitingSource = 'agent'
+            this.options.sink.info(this.view(terminal))
+          }
+        }
         if (reason === 'ended' || reason === 'idle') {
           terminal.commandCompleted = true
           this.releaseIdleAgentControl(terminal)
@@ -1498,6 +1534,8 @@ export class TerminalManager {
           terminal.info.exitCode = 1
           terminal.info.busy = false
           terminal.info.waiting = null
+          terminal.info.waitingSource = null
+          terminal.commandSource = 'user'
           terminal.info.title = terminal.shell.name
           terminal.lastResizeAt = null
           terminal.commandCompleted = true
@@ -1523,6 +1561,7 @@ export class TerminalManager {
         owner: null,
         agentAllowed: false,
         waiting: null,
+        waitingSource: null,
         localUrl: null,
       })
       delete terminal.info.agentAsks
@@ -1535,6 +1574,7 @@ export class TerminalManager {
       terminal.checked = null
       terminal.promptMark = null
       terminal.echo = null
+      terminal.commandSource = 'user'
       terminal.autoRun = false
       terminal.authCommand = false
       terminal.shellProcess = null
@@ -2032,7 +2072,7 @@ export class TerminalManager {
     }
   }
 
-  private flush(terminal: Terminal): void {
+  private flush(terminal: Terminal, excludePort?: string): void {
     if (terminal.batchTimer) clearTimeout(terminal.batchTimer)
     terminal.batchTimer = null
     const data = terminal.pending
@@ -2066,7 +2106,10 @@ export class TerminalManager {
     if (terminal.ports.size > 0) {
       const windows: string[] = []
       const devices: string[] = []
-      for (const port of terminal.ports) (this.isDevice(port) ? devices : windows).push(port)
+      for (const port of terminal.ports) {
+        if (port === excludePort) continue
+        ;(this.isDevice(port) ? devices : windows).push(port)
+      }
       const receiving = [...windows, ...terminal.devices.sent(devices, data.length)]
       if (receiving.length > 0) this.options.sink.data(terminal.info.id, data, receiving)
       this.applyFlow(terminal, terminal.flow.sent(windows, data.length))
@@ -2098,6 +2141,7 @@ export class TerminalManager {
     }
     terminal.quietSeq++
     terminal.info.waiting = null
+    terminal.info.waitingSource = null
     this.options.sink.info(this.view(terminal))
   }
 
@@ -2119,6 +2163,7 @@ export class TerminalManager {
       // checkPassword can verify whether the screen still ends on a password prompt.
       if (!(terminal.info.waiting === 'password' && inResizeRedraw)) {
         terminal.info.waiting = null
+        terminal.info.waitingSource = null
         this.options.sink.info(this.view(terminal))
       }
     }
@@ -2171,7 +2216,15 @@ export class TerminalManager {
       return
     }
     if (!waits) return
+    const control = this.controls.state(terminal.info.id)
+    const waitingSource: TerminalWaitingSource =
+      control.kind === 'you'
+        ? 'user'
+        : terminal.commandSource === 'agent' || terminal.waiters > 0
+          ? 'agent'
+          : 'user'
     terminal.info.waiting = 'password'
+    terminal.info.waitingSource = waitingSource
     this.options.sink.info(this.view(terminal))
   }
 
@@ -2331,6 +2384,8 @@ export class TerminalManager {
     terminal.info.exitCode = signal ? 128 + signal : exitCode
     terminal.info.busy = false
     terminal.info.waiting = null
+    terminal.info.waitingSource = null
+    terminal.commandSource = 'user'
     terminal.lastResizeAt = null
     terminal.info.title = terminal.commandTitle ?? terminal.shell.name
     terminal.commandCompleted = true
