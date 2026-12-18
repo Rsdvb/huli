@@ -419,6 +419,20 @@ export class PortHub {
     return this.ports.has(portId) && !this.takes.has(portId)
   }
 
+  /** Huli: open full client ports of the owner alone (never a guest's paired device). */
+  ownerInteractivePorts(): string[] {
+    const out: string[] = []
+    for (const portId of this.ports.keys()) {
+      if (!this.takes.has(portId) && !this.devices.get(portId)?.guest) out.push(portId)
+    }
+    return out
+  }
+
+  /** Huli: whether `portId` is an open full client port of the owner alone. */
+  isOwnerInteractivePort(portId: string): boolean {
+    return this.isInteractivePort(portId) && !this.devices.get(portId)?.guest
+  }
+
   /** The latest open port of `deviceId` that runs browser calls, or null when it has none. */
   browserPort(deviceId: string): string | null {
     let found: string | null = null

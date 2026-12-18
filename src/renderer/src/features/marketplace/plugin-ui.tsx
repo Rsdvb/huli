@@ -30,6 +30,7 @@ import { mediumAgo } from '@renderer/lib/format'
 import { currentLocale } from '@renderer/lib/i18n'
 import { isWeb } from '@renderer/lib/platform'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { COMMUNITY_PUBLISHING } from '@renderer/stores/marketplace'
 import { setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
 import { ConfirmDialog } from './dialogs'
 import { useBusy, useChoosableAgents } from './hooks'
@@ -263,7 +264,7 @@ export function PluginControls({
   return (
     <>
       <PluginStateMark plugin={plugin} />
-      {localPath && !isWeb && (
+      {COMMUNITY_PUBLISHING && localPath && !isWeb && (
         <Button
           size="sm"
           variant={isPublished ? 'secondary' : 'primary'}
@@ -334,7 +335,7 @@ export function PluginControls({
         onOpenChange={setRemoving}
         onRemoved={onRemoved}
       />
-      {publishOpen && localPath && (
+      {COMMUNITY_PUBLISHING && publishOpen && localPath && (
         <Suspense fallback={null}>
           <PublishWizardDialog
             open

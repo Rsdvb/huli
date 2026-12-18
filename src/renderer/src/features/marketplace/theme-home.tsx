@@ -96,6 +96,7 @@ import { errorMessage } from '@renderer/lib/host'
 import { fileManagerName, isWeb } from '@renderer/lib/platform'
 import { isPackageCodeThemeAsset } from '@renderer/lib/theme-code-registry'
 import { useHostScope } from '@renderer/stores/host-scope'
+import { COMMUNITY_PUBLISHING } from '@renderer/stores/marketplace'
 import { useSettingsStore } from '@renderer/stores/settings'
 import { receiveThemes, useThemesStore } from '@renderer/stores/themes'
 import { openMarketplace, setMarketplaceTab, type MarketplaceTab } from '@renderer/stores/view'
@@ -1075,17 +1076,19 @@ function ThemeHomeInner({
               {t('marketplace:themes.home.resetDefaults')}
             </Button>
           )}
-          <Button
-            size="sm"
-            variant="secondary"
-            loading={resolvingPublish}
-            icon={<Icon icon={Upload01Icon} size={14} />}
-            onClick={() => void handleHeaderPublish()}
-          >
-            {isLocalTheme && !isTweaked
-              ? t('marketplace:themes.home.publishToMarket')
-              : t('marketplace:themes.home.exportAndPublish')}
-          </Button>
+          {COMMUNITY_PUBLISHING && (
+            <Button
+              size="sm"
+              variant="secondary"
+              loading={resolvingPublish}
+              icon={<Icon icon={Upload01Icon} size={14} />}
+              onClick={() => void handleHeaderPublish()}
+            >
+              {isLocalTheme && !isTweaked
+                ? t('marketplace:themes.home.publishToMarket')
+                : t('marketplace:themes.home.exportAndPublish')}
+            </Button>
+          )}
           {overflowItems.length > 0 && (
             <Dropdown
               align="end"
@@ -1806,10 +1809,10 @@ function ThemeHomeInner({
         themeId={id}
         baseTheme={baseTheme}
         onBeforeExport={runQueue}
-        onPublishExported={launchPublishSource}
+        onPublishExported={COMMUNITY_PUBLISHING ? launchPublishSource : undefined}
       />
 
-      {publishSource && (
+      {COMMUNITY_PUBLISHING && publishSource && (
         <Suspense fallback={null}>
           <PublishWizardDialog
             open

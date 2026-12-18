@@ -3526,7 +3526,7 @@ conflict, someone on a branch:
   `harnesses`.
 - `git grep` for Kettu's domain (`kettu` dot `sh`) must find no more lines than
   before: 185 after the 2026-11-23 merge and again after the 2026-11-24 and 2026-11-25 ones, 184
-  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones, 181 while Kettu's public Marketplace was read (`KETTU_MARKET_URL`), 179 after the 2026-12-10 one (190 when the pattern leaves its dot unescaped, which also matches `window.kettu.shell` and `.sharing`), 170 after the 2026-12-12 one (182 unescaped), 221 after the 2026-12-15 one (236 unescaped, 112 outside tests; only the latter must not grow since, see that merge's notes) and 245 after the 2026-12-16 one (265 unescaped, 113 outside tests, the new one a `window.kettu.shell` call), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
+  after the 2026-11-26 one and 185 after the 2026-11-28, 2026-11-29, 2026-12-04 and 2026-12-05 ones and 180 after the 2026-12-06 and 2026-12-09 ones, 181 while Kettu's public Marketplace was read (`KETTU_MARKET_URL`), 179 after the 2026-12-10 one (190 when the pattern leaves its dot unescaped, which also matches `window.kettu.shell` and `.sharing`), 170 after the 2026-12-12 one (182 unescaped), 221 after the 2026-12-15 one (236 unescaped, 112 outside tests; only the latter must not grow since, see that merge's notes), 245 after the 2026-12-16 one (265 unescaped, 113 outside tests, the new one a `window.kettu.shell` call) and 279 after the 2026-12-18 one (299 unescaped, 122 outside tests: two partner links for `hrouter`, two unused `sourceMetaMirror` locale strings, two `COMMUNITY_PUBLISHING`-gated publish URLs, and one `window.kettu.shell` call), its dot also matching the code's `window.kettu` shell calls and names such as the sharing partition's. New code that calls
   Kettu's services points at Kite Cloud or stays off, except what the owner opened on 2026-12-15
   (the provider presets, the partner links) and the public Marketplace reads below; a test that spells out its download service
   as a place of its own takes one of its own (`downloads.example`); Kettu's own Android download
@@ -3551,6 +3551,15 @@ conflict, someone on a branch:
   missing, so a Kite 3 to 7 file and a Kettu 4 to 8 file all upgrade.
 - Code of Kettu's that lists the kinds of a union Kite extended drops Kite's: `coalescePatches`
   dropped Kite's `entry.remove` until it got its case. Read such switches in a merge's diff.
+- `src/main/index.ts` ↔ `src/main/app.ts` parity: Kite keeps `src/main/index.ts` as a thin
+  `import('./app')` wrapper and puts desktop startup in `src/main/app.ts`. After every merge, diff
+  upstream's `src/main/index.ts` across the merged range and propagate every new optional callback,
+  guard or startup hook into `src/main/app.ts` (except Kettu-only `betaVerification.start()`),
+  since optional deps fail silently when omitted.
+- `HostContract` / `HostEvent` ↔ guest & demo parity: audit every new host method and event against
+  `src/shared/remote/guest.ts`, `src/agent-host/guests.ts`, `src/shared/remote/demo.ts`, and any
+  new interactive confirmation service (owner-only cards must use `PortHub.ownerInteractivePorts()`
+  and `isOwnerInteractivePort()` rather than generic `interactivePorts()`).
 
 Where both had built the same thing, as the 2026-11-23 merge settled it:
 
@@ -4151,8 +4160,9 @@ which merged cleanly) settled it:
     keys, which Kite does not trust, so main's fetcher still refuses and the island and the protocol
     bridge install from the copies the app ships. Kettu's new Remote Desktop is such a plugin, so
     `REMOTE_DESKTOP_OFFERED` (`shared/native-plugins.ts`) is false: the Marketplace, Settings and
-    settings search leave it out, and its sidebar entry stays hidden. P2P connections (WebRTC,
-    `node-datachannel`) serve Remote Desktop alone, so Kite opens none. Themes come from the
+    settings search leave it out, and its sidebar entry stays hidden. P2P data lanes (WebRTC,
+    `node-datachannel`) use only the relay's own `regions?.stun()` (never hardcoded Kettu STUN
+    servers) and remain blocked for guests and demo devices (`remote-host/server.ts`). Themes come from the
     community Marketplace alone, so Discover has no Themes filter (Installed keeps it). Kite Cloud's token reaches no
     Kettu service: the daemon's new Marketplace and theme calls go through `runPublicMarketCall`.
 - The `kettu.sh` count: 221 lines (236 unescaped), 112 outside tests. The new ones are the providers
@@ -4242,6 +4252,41 @@ And as the 2026-12-16 merge (Kettu v0.1.75 to v0.1.77, `e403713c7`) settled it, 
   A new SessionManager test needs `presentFolders`, `sandbox` and `autoApprove` in its `projects`.
 - Thread database 18, usage database 8 (no migrations). New patch: `react-resizable-panels@4.14.7`.
   Run `pnpm install` after this merge.
+
+And as the 2026-12-18 merge (Kettu v0.1.78 to v0.1.83, `40236dba9`) settled it:
+
+- Desktop chunk paths: `src/main/desktop-output.ts` (`desktopOutputDir` / `desktopFile`) resolves
+  `out/preload/*`, `out/renderer/*`, `out/web` and `out/viewers` from either `out/main` or
+  `out/main/chunks`, preventing the white screen introduced when `app.ts` was bundled into
+  `out/main/chunks/app-*.cjs`.
+- Main & daemon parity (`app.ts`, `daemon.ts`): propagated from upstream's `src/main/index.ts`:
+  `SiteIcons` uses `createNetIconFetch` (SSRF/DNS-pinning guard via `browserSession` and
+  `browserProxy.ready()`), `ExternalBrowserManager` receives `needsOriginApproval`, `BrowserTools`
+  receives `askAnswered`, `AgentHost` receives `browserBoundSessions` and IPC `onLocalBrowserBound`,
+  `hostsStatus().self` includes `deviceId`, `RemoteDesktopHostService` checks
+  `REMOTE_DESKTOP_OFFERED` plus `permissions`/`hasPermission`, `settings.onChange` notifies
+  `browserExtensionUpdater.settingsChanged()`, `startDeferredServices()` adds the 10 s hidden-launch
+  fallback (still omitting `betaVerification.start()`), and `ThemeStore`'s `market.signedIn` uses
+  `marketAccount() !== null` in both `app.ts` and `daemon.ts`.
+- Guests & demo: `agents.pinModel`, `plugins.logs`, `plugins.clearLogs`,
+  `plugins.pendingProjectAdds`, `plugins.answerProjectAdd` and `workflows.cancelPlan` are refused
+  to guests (`shared/remote/guest.ts`); `plugins.projectAddAsked` and `plugins.projectAddSettled`
+  are dropped for guests (`agent-host/guests.ts`); `PluginProjectAddService` uses
+  `PortHub.ownerInteractivePorts()` / `isOwnerInteractivePort()` so guests cannot see, answer or
+  keep alive owner project-add cards; `sessions.pageWindow` is allowed in `DEMO_METHODS` so demo
+  outline jumps work.
+- Brand & feature regressions fixed: `tools/huli/brand-text.mjs` updated for `card-model.ts`,
+  `browser-extension-update-dialog.tsx` gates `useMirror` with `!CHANNEL_ONLY`, `PublishWizardDialog`
+  entry points in `directory.tsx`, `add-dialogs.tsx`, `plugin-ui.tsx` and `theme-home.tsx` are gated
+  with `COMMUNITY_PUBLISHING`, `windows-locked-files.ts` prioritizes `Kite.exe` and checks
+  `Uninstall Kite.exe`, `routines/tools.ts` keeps `schedule: null` for webhook/GitHub triggers,
+  `agents/kiro.ts` keeps `terminal: { args: ['chat'] }`, `usage/plan-limits.tsx` restores reactive
+  `selectPlanLimitReads` alongside `readLimitsThrough(ways, true)` and reactive `profileReads`, and
+  `mobile/src/app/session/[id].tsx` checks `isEditablePrompt` and `isForkRewindBlockedAt` (with
+  `view.hasOlder` and `summary.archivedAt`) before opening `RewindDialog`.
+- Thread database 18, usage database 8 (no migrations). Outside tests the `kettu.sh` count grew by
+  7 lines (`122` total): two `hrouter` partner links, two `COMMUNITY_PUBLISHING`-gated publish
+  URLs, two unused `sourceMetaMirror` locale strings, and one `window.kettu.shell` call.
 
 ### Kettu's public Marketplace (社区市场)
 

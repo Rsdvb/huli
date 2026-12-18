@@ -12,6 +12,7 @@ describe('Huli: what a device of the review demo computer may ask', () => {
     }
     expect(demoAllows('no.such', {}, PROJECT)).toBe(false)
     expect(demoAllows('constructor', {}, PROJECT)).toBe(false)
+    expect(demoAllows('sessions.pageWindow', { sessionId: 's', limit: 20 }, PROJECT)).toBe(true)
   })
 
   it('refuses whatever runs, installs or changes the computer', () => {

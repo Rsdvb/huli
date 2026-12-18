@@ -544,4 +544,23 @@ describe('structured-diff capability negotiation and legacy fallback', () => {
       },
     ])
   })
+
+  it('excludes guest paired devices and panel-only ports from ownerInteractivePorts', () => {
+    const h = hubWithResults({})
+    const winId = h.add(new FakePort())
+    const panelId = h.add(new FakePort(), null, ['session.summary'])
+    const ownerPhoneId = h.add(new FakePort(), { id: '1'.repeat(32), name: 'Owner phone' })
+    const guestPhoneId = h.add(new FakePort(), {
+      id: '2'.repeat(32),
+      name: 'Guest phone',
+      guest: { id: 'guest-1', name: 'Guest' },
+    })
+
+    expect(h.interactivePorts()).toEqual([winId, ownerPhoneId, guestPhoneId])
+    expect(h.ownerInteractivePorts()).toEqual([winId, ownerPhoneId])
+    expect(h.isOwnerInteractivePort(winId)).toBe(true)
+    expect(h.isOwnerInteractivePort(ownerPhoneId)).toBe(true)
+    expect(h.isOwnerInteractivePort(panelId)).toBe(false)
+    expect(h.isOwnerInteractivePort(guestPhoneId)).toBe(false)
+  })
 })

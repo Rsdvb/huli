@@ -686,7 +686,11 @@ export function Directory({
                     setImportHostId(targetHostId !== undefined ? targetHostId : scope.hostId)
                   }
                   onOpenDiscover={() => setMarketplaceTab('all')}
-                  onPublishPath={(path) => openPublishWizard({ choice: { path, draftId: null } })}
+                  onPublishPath={
+                    COMMUNITY_PUBLISHING
+                      ? (path) => openPublishWizard({ choice: { path, draftId: null } })
+                      : undefined
+                  }
                 />
               </Suspense>
             </div>
@@ -699,7 +703,7 @@ export function Directory({
                 expandedSectionId={expandedSectionId}
                 onExpandSection={onExpandSection}
                 onOpenSmartAdd={() => setSmartAddTab('github')}
-                onOpenPublish={() => openPublishWizard()}
+                onOpenPublish={COMMUNITY_PUBLISHING ? () => openPublishWizard() : undefined}
               />
             </PluginInstallContext.Provider>
           )}
@@ -716,7 +720,9 @@ export function Directory({
               importAgentsText={importAgentsText}
               onInstallGithubItems={handleInstallGithubItems}
               onInstallLocalItems={handleInstallLocalItems}
-              onSwitchToPublishGithub={(url) => openPublishWizard({ githubUrl: url })}
+              onSwitchToPublishGithub={
+                COMMUNITY_PUBLISHING ? (url) => openPublishWizard({ githubUrl: url }) : undefined
+              }
               onOpenMcpPaste={(initialText) => setMcpDialog({ open: true, initialText })}
               onOpenImport={() => setImportHostId(scope.hostId)}
               onPickWebTheme={
@@ -732,7 +738,7 @@ export function Directory({
           </Suspense>
         )}
 
-        {publishWizard.open && (
+        {COMMUNITY_PUBLISHING && publishWizard.open && (
           <Suspense fallback={null}>
             <PublishWizardDialog
               open
@@ -822,7 +828,7 @@ function DiscoverBody({
   expandedSectionId: string | null
   onExpandSection: (id: string | null) => void
   onOpenSmartAdd: () => void
-  onOpenPublish: () => void
+  onOpenPublish?: () => void
 }) {
   const { t, i18n } = useTranslation('marketplace')
   const locale = i18n.language
@@ -984,7 +990,7 @@ function DiscoverBody({
                   onSeeAll={() => onExpandSection(section.id)}
                 />
               ))}
-              {COMMUNITY_PUBLISHING && (
+              {COMMUNITY_PUBLISHING && onOpenPublish && (
                 <div className="mx-quiet-banner mx-discover-cta">
                   <span>{t('redesign.discover.creatorBanner')}</span>
                   <div className="mx-quiet-banner__acts">

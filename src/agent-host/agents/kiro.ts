@@ -46,5 +46,8 @@ export const KIRO: AgentDefinition = {
     KIRO_TEST_DB_PATH: path.join(folder, 'data', 'data.sqlite3'),
   }),
   mcpConfig: { project: '.kiro/settings/mcp.json' },
+  // Huli: `kiro-cli chat`, its own UI, as its CLI reference starts it; no source ties the ids it
+  // resumes to its ACP sessions', so none resumes there.
+  terminal: { args: ['chat'] },
   limitsReason: 'not-yet-supported',
 }

@@ -10,6 +10,7 @@ import {
   globalShortcut,
   MessageChannelMain,
   nativeTheme,
+  net,
   powerMonitor,
   powerSaveBlocker,
   protocol,
@@ -118,7 +119,7 @@ import { BrowserExtensionUpdater } from './browser/extension-updates'
 import { ExternalBrowserManager } from './browser/external'
 import { BrowserTools } from './browser/tools'
 import { BrowserOriginStore } from './browser/origins'
-import { SiteIcons } from './browser/site-icons'
+import { createNetIconFetch, SiteIcons } from './browser/site-icons'
 import { startSignIns } from './browser/signins'
 import { BackupService } from './backup/service'
 import {
@@ -618,7 +619,12 @@ async function start(): Promise<void> {
       initialTweaks: themeTweaks,
       sourcesFile: themeSourcesFile,
       pluginFile: pluginThemesFile,
-      market: { call: callMarket, cloudEnabled: cloudOn },
+      market: {
+        call: callMarket,
+        cloudEnabled: cloudOn,
+        // Huli: Marketplace sign-in is Kettu's alone, never Kite Cloud's (`marketAccount()` is null).
+        signedIn: () => marketAccount() !== null,
+      },
       select: (id) => settings.update({ appearance: { colorTheme: id } }),
       changed: (state, chosen) => {
         if (!themes.isSafeMode() && state.chosen !== trackedThemeId) {
@@ -827,10 +833,11 @@ async function start(): Promise<void> {
   })
   void browserProxy.sync(settings.get().proxy, settings.get().browser.proxy)
   const siteIcons = SiteIcons.open(userDataPath, {
-    fetch: async (url, init) => {
-      await browserProxy.ready()
-      return browserSession.fetch(url, init) as unknown as Promise<Response>
-    },
+    fetch: createNetIconFetch({
+      request: (options) => net.request(options),
+      session: browserSession,
+      beforeRequest: () => browserProxy.ready(),
+    }),
     changed: (event) => broadcast('browser:site-icon', event),
   })
   const signIns = await startSignIns(userDataPath, browserSession.cookies, (sites) =>
@@ -850,11 +857,10 @@ async function start(): Promise<void> {
   const hostRef: { current: AgentHost | null } = { current: null }
   const hostSessionsRef: { current: HostSessions | null } = { current: null }
   let remoteBrowserRef: RemoteBrowser | null = null
+  const browserSessionHostOf = (sessionId: string): string | null =>
+    remoteBrowserRef?.hostOf(sessionId) ?? hostSessionsRef.current?.hostOfSession(sessionId) ?? null
   const browserTabsReporter = new BrowserTabsReporter({
-    hostOf: (sessionId) =>
-      remoteBrowserRef?.hostOf(sessionId) ??
-      hostSessionsRef.current?.hostOfSession(sessionId) ??
-      null,
+    hostOf: browserSessionHostOf,
     reportLocal: (sessionId, tabs) => hostRef.current?.browserTabs(sessionId, tabs),
     syncLocal: (sessions) => hostRef.current?.syncBrowserTabs(sessions),
     reportRemote: (hostId, sessionId, tabs) =>
@@ -941,6 +947,7 @@ async function start(): Promise<void> {
     isInjecting: (tabId) => browserTools?.isInjecting(tabId) ?? false,
     gateControl: (sessionId) => browserTools?.gateControl(sessionId) ?? Promise.resolve(),
     checkOrigin: (sessionId, url) => browserViews.checkOrigin(sessionId, url),
+    needsOriginApproval: (sessionId, url) => browserViews.needsOriginApproval(sessionId, url),
     watchTarget: (tabId, target) => browserTools?.watch(tabId, target),
     reattachedTarget: (tabId, target) => browserTools?.reattached(tabId, target),
     forgetTarget: (tabId) => browserTools?.forgetTab(tabId),
@@ -1017,6 +1024,10 @@ async function start(): Promise<void> {
     handedBack: (sessionId, ms) => {
       if (!remoteBrowser.handedBack(sessionId, ms))
         hostRef.current?.browserHandedBack(sessionId, ms)
+    },
+    askAnswered: (sessionId, outcome) => {
+      if (!remoteBrowser.askAnswered(sessionId, outcome))
+        hostRef.current?.browserAskAnswered(sessionId, outcome)
     },
     opened: (sessionId) => broadcast('browser:opened', { sessionId }),
     log: (level, message) => log[level](`browser: ${message}`),
@@ -1351,7 +1362,8 @@ async function start(): Promise<void> {
     },
   })
   registerProtocolBridge(nativePlugins, { appVersion: app.getVersion() })
-  const remoteDesktopSupported = process.platform === 'darwin' || process.platform === 'win32'
+  const remoteDesktopSupported =
+    REMOTE_DESKTOP_OFFERED && (process.platform === 'darwin' || process.platform === 'win32')
   const remoteDesktop = new RemoteDesktopHostService({
     supported: remoteDesktopSupported,
     platform: process.platform,
@@ -1372,8 +1384,11 @@ async function start(): Promise<void> {
         enabled: nativePlugins.isEnabled(REMOTE_DESKTOP_PLUGIN_ID),
         binaryPath,
         version: record?.installedVersion ?? undefined,
+        permissions: record?.manifest.permissions,
       }
     },
+    hasPermission: (permission) =>
+      nativePlugins.hasPermission(REMOTE_DESKTOP_PLUGIN_ID, permission),
     getComputerHold: () => computerHold,
     pauseComputerUse: (sessionId) => {
       agentHost.computerControl(sessionId, 'take-over')
@@ -1543,6 +1558,10 @@ async function start(): Promise<void> {
     onSshProbeResults: (results) => void sshVault.applyProbeResults(results),
     onBattery: () => (process.platform === 'win32' ? powerMonitor.isOnBatteryPower() : null),
     browserTabs: () => browserTabsReporter.takeLocalSnapshot(),
+    browserBoundSessions: () =>
+      externalBrowser
+        .boundSessionIds()
+        .filter((id) => !isDraftBrowserSession(id) && browserSessionHostOf(id) === null),
     onMarketOAuth: (serverId, state) => void marketKeys.setOAuth(serverId, state),
     onProjectSecrets: (project, values) =>
       void marketKeys.setProjectSecrets(project, values).catch((error: unknown) => {
@@ -2017,6 +2036,7 @@ async function start(): Promise<void> {
     self: {
       name: hostName(),
       systemName: hostname(),
+      ...(remoteHost.deviceId ? { deviceId: remoteHost.deviceId } : {}),
       platform: process.platform,
       version: app.getVersion(),
       model: computerModel,
@@ -3407,6 +3427,9 @@ async function start(): Promise<void> {
       }
     }
     updater.settingsChanged(next, changed)
+    if (changed.has('updates') || changed.has('cloud')) {
+      browserExtensionUpdater.settingsChanged()
+    }
     if (changed.has('backup')) backup.settingsChanged()
   })
 
@@ -3439,6 +3462,11 @@ async function start(): Promise<void> {
     browserViews,
     browserExtensionUpdater,
     externalBrowser,
+    onLocalBrowserBound: (sessionId) => {
+      if (!isDraftBrowserSession(sessionId) && browserSessionHostOf(sessionId) === null) {
+        hostRef.current?.browserBound([sessionId])
+      }
+    },
     siteIcons,
     mediaGrants,
     sharing,
@@ -3773,6 +3801,19 @@ async function start(): Promise<void> {
     }
     setImmediate(() => syncAppIconShortcuts())
   }
+  let deferredServicesStarted = false
+  let deferredServicesTimer: ReturnType<typeof setTimeout> | null = null
+  const startDeferredServices = (): void => {
+    if (deferredServicesStarted || isAppQuitting()) return
+    deferredServicesStarted = true
+    if (deferredServicesTimer !== null) {
+      clearTimeout(deferredServicesTimer)
+      deferredServicesTimer = null
+    }
+    updater.start()
+    browserExtensionUpdater.start()
+    scheduleShortcutSync()
+  }
   if (start === 'hidden') {
     hiddenShortcutSyncTimer = setTimeout(() => {
       hiddenShortcutSyncTimer = null
@@ -3780,10 +3821,18 @@ async function start(): Promise<void> {
     }, 5_000)
     hiddenShortcutSyncTimer.unref?.()
   }
+  // Background launches and auto-restarts while locked or hidden may not emit `show` right away;
+  // start Kite's update checks after a brief fallback (BetaVerification stays off in Kite).
+  deferredServicesTimer = setTimeout(() => {
+    deferredServicesTimer = null
+    startDeferredServices()
+  }, 10_000)
+  deferredServicesTimer.unref?.()
+  if (window.isVisible()) {
+    startDeferredServices()
+  }
   window.once('show', () => {
-    browserExtensionUpdater.start()
-    updater.start()
-    scheduleShortcutSync()
+    startDeferredServices()
     void nativePluginsReady.finally(() => island.firstWindowShown())
   })
   ready = true

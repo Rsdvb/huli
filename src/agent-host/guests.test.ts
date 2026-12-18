@@ -289,6 +289,8 @@ describe('Huli: what else a guest sees and may do', () => {
       { type: 'projectConfig.consentsChanged', projectId: 'p' },
       { type: 'protocolBridge.changed' },
       { type: 'agentInbox.changed' },
+      { type: 'plugins.projectAddAsked', request: {} },
+      { type: 'plugins.projectAddSettled', requestId: 'r' },
     ] as unknown as HostEvent[]
     for (const event of dropped) {
       expect(t.guests.viewEvent(event, guestPhone), event.type).toBeNull()
@@ -439,6 +441,12 @@ describe('Huli: what a guest may not change of the computer', () => {
       ['workflows.pin', { workflowId: 'w' }],
       ['workflows.setEnabled', { workflowId: 'w', enabled: true }],
       ['workflows.setSettings', {}],
+      ['workflows.cancelPlan', { sessionId: 'mine' }],
+      ['agents.pinModel', { agentId: 'claude-code', model: 'opus', pinned: true }],
+      ['plugins.logs', { pluginId: 'p' }],
+      ['plugins.clearLogs', { pluginId: 'p' }],
+      ['plugins.pendingProjectAdds', undefined],
+      ['plugins.answerProjectAdd', { requestId: 'r', approved: true }],
       ['tasks.start', {}],
       ['tasks.retry', { taskId: 't' }],
       ['tasks.runLocal', { taskId: 't' }],

@@ -783,8 +783,9 @@ export class RoutineTools {
   ): { line: string; data: Record<string, unknown> } {
     const bot = view.botId ? (bots.get(view.botId) ?? null) : null
     const card = this.cardOf(view, bots)
-    const schedule = view.trigger.schedule
+    // Huli: a webhook's or GitHub event's Routine keeps a schedule only for a switch back.
     const runsOn = triggerText(view.trigger)
+    const schedule = runsOn === null ? view.trigger.schedule : null
     const state =
       view.state === 'paused'
         ? `paused at ${this.agentName(card.agentId)}'s plan limit`

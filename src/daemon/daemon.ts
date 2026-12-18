@@ -1349,7 +1349,8 @@ export async function startDaemon(options: DaemonOptions): Promise<RunningDaemon
       market: {
         call: daemonMarketCall,
         cloudEnabled: () => settings.get().cloud.enabled,
-        signedIn: () => account?.status().state === 'signed-in',
+        // Huli: Marketplace sign-in is Kettu's alone, never Kite Cloud's (`marketAccount()` is null).
+        signedIn: () => marketAccount() !== null,
       },
       // The daemon has no window to show a theme in; each device shows the one it chose.
       select: () => {},

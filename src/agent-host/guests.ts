@@ -70,7 +70,12 @@ const OWNER_EVENT_GROUPS: readonly string[] = [
   // What every session's agents asked or reported.
   'agentInbox.',
 ]
-const OWNER_EVENTS: ReadonlySet<string> = new Set(['agents.signInLink', 'agents.signInImage'])
+const OWNER_EVENTS: ReadonlySet<string> = new Set([
+  'agents.signInLink',
+  'agents.signInImage',
+  'plugins.projectAddAsked',
+  'plugins.projectAddSettled',
+])
 
 /** Methods whose answer is a list of agents' statuses. */
 const AGENT_LISTS: ReadonlySet<string> = new Set([

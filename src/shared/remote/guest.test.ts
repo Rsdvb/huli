@@ -105,6 +105,12 @@ describe('Huli: what a guest may call', () => {
       'tasks.completeStep',
       'tasks.retriggerStep',
       'agentInbox.archiveReports',
+      'agents.pinModel',
+      'plugins.logs',
+      'plugins.clearLogs',
+      'plugins.pendingProjectAdds',
+      'plugins.answerProjectAdd',
+      'workflows.cancelPlan',
     ]) {
       expect(guestRefusesMethod(method)).toBe(true)
     }

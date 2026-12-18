@@ -16,6 +16,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import { browserExtensionDownloadUrl } from '@shared/browser'
+import { CHANNEL_ONLY } from '@shared/updates'
 import {
   BROWSER_EXTENSION_RELEASES_URL,
   browserExtensionManageUrl,
@@ -162,7 +163,8 @@ export function BrowserExtensionUpdateDialog() {
   const downloadError = !completed && download?.state === 'error' ? download.error : null
 
   const activeAsset = release?.assets[activeTarget] ?? null
-  const useMirror = cloudEnabled && updateSource === 'auto'
+  // Huli: Kite downloads its own browser extension from GitHub Releases alone (`CHANNEL_ONLY`).
+  const useMirror = !CHANNEL_ONLY && cloudEnabled && updateSource === 'auto'
   const sourceMetaText = activeAsset?.sha256
     ? useMirror
       ? t('browserExtension.dialog.sourceMetaMirror')

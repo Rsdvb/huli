@@ -400,4 +400,33 @@ describe('RoutineTools Bot binding, filtering, and Bot-chat defaults (#6588)', (
     expect(store.get(createdId)?.agentId).toBe('claude-code')
     expect(store.get(createdId)?.inheritBotAgent).toBeUndefined()
   })
+
+  it('lists webhook and GitHub routines with runs on text and null schedule', async () => {
+    const fallbackSchedule = { kind: 'every' as const, minutes: 60, from: 1_700_000_000_000 }
+    const webhookRoutine = makeRoutine({
+      id: 'r-444444444444',
+      name: 'Deploy Hook',
+      trigger: { kind: 'webhook', schedule: fallbackSchedule },
+      nextRunAt: null,
+    })
+    const githubRoutine = makeRoutine({
+      id: 'r-555555555555',
+      name: 'PR Watcher',
+      trigger: {
+        kind: 'github',
+        event: { kind: 'pr_opened' },
+        schedule: fallbackSchedule,
+      },
+      nextRunAt: null,
+    })
+    const { tools } = buildTools({ initial: [webhookRoutine, githubRoutine] })
+    const res = await tools.call({ sessionId: 'sess-1', project: '/repo/app' }, LIST_ROUTINES, {})
+    expect(res.isError).toBeUndefined()
+    const text = (res.content[0] as { text: string }).text
+    expect(text).toContain('runs on: its webhook, a request to Kite on this computer')
+    expect(text).toContain('runs on: a new pull request in its project')
+    const items = (res.structuredContent as { routines: Array<Record<string, unknown>> }).routines
+    expect(items.find((r) => r.id === 'r-444444444444')?.schedule).toBeNull()
+    expect(items.find((r) => r.id === 'r-555555555555')?.schedule).toBeNull()
+  })
 })

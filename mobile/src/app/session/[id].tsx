@@ -103,6 +103,7 @@ import {
 } from '../../components/entries/Waiting'
 import { PlanUsageSheet } from '../../components/PlanUsageSheet'
 import { RewindDialog, type RewindDone } from '../../components/RewindDialog'
+import { isEditablePrompt, isForkRewindBlockedAt, lastSwitchAt } from '@shared/rewind'
 import { rewindTarget } from '@shared/rewind-target'
 import { WorktreeLine } from '../../components/git/WorktreeCard'
 import { useSessionActions } from '../../components/SessionActions'
@@ -679,6 +680,8 @@ function Session() {
   } | null>(null)
   const between = useRef(false)
   between.current = status === 'ready' || status === 'closed'
+  const hasOlderRef = useRef(false)
+  hasOlderRef.current = view.hasOlder
   const openRewind = useCallback(
     (entryId: string, mode: 'edit' | 'rewind') => {
       if (!between.current) {
@@ -687,11 +690,21 @@ function Session() {
       }
       const thread = view.store.get()
       const target = thread ? rewindTarget(thread, entryId, mode) : null
-      if (target === null) {
+      if (!thread || target === null) {
         Alert.alert('不能回退到这里', '这条消息之后没有别的内容。')
         return
       }
-      const entry = thread?.byId[entryId]
+      const at = thread.order.indexOf(target)
+      const switchAt = lastSwitchAt(thread)
+      if (at < 0 || !isEditablePrompt(thread, at, switchAt)) {
+        Alert.alert('不能回退到这里', '这条消息在切换 Agent 之前，不能回退。')
+        return
+      }
+      if (isForkRewindBlockedAt(thread, at, switchAt, hasOlderRef.current)) {
+        Alert.alert('不能回退到这里', '这个会话调用过子智能体，Antigravity 不支持回到更早的消息。')
+        return
+      }
+      const entry = thread.byId[entryId]
       const text =
         entry?.kind === 'user'
           ? entry.content.flatMap((c) => (c.type === 'text' ? [c.text] : [])).join('\n\n')
@@ -700,7 +713,7 @@ function Session() {
     },
     [view.store],
   )
-  const rewind = summary?.origin === 'user' ? openRewind : null
+  const rewind = summary?.origin === 'user' && !summary.archivedAt ? openRewind : null
   const rewound = (done: RewindDone) => {
     const asked = rewinding
     setRewinding(null)

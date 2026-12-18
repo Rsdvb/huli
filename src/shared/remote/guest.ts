@@ -134,6 +134,7 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   'agents.setCodexSetting',
   'agents.refreshAccount',
   'agents.readSignIn',
+  'agents.pinModel',
   'agents.setPinnedModels',
   // The agents' own session lists, the owner's conversations outside Kite.
   'agents.listSessions',
@@ -166,6 +167,10 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   'plugins.applyUpdate',
   'plugins.declineUpdate',
   'plugins.rollBack',
+  'plugins.logs',
+  'plugins.clearLogs',
+  'plugins.pendingProjectAdds',
+  'plugins.answerProjectAdd',
   // The workflow library and its settings, which every session's suggestions and tasks use.
   'workflows.add',
   'workflows.save',
@@ -177,6 +182,7 @@ const OWNER_METHODS: ReadonlySet<string> = new Set([
   'workflows.setSettings',
   // Plans a workflow with the owner's agent, for a task a guest cannot start.
   'workflows.plan',
+  'workflows.cancelPlan',
   // The owner's own roles, with their whole instructions and where they lie on the computer; a
   // guest picks from `roles.list`.
   'roles.listEditable',

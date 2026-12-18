@@ -301,6 +301,50 @@ describe('collectWindowsUpdateTargetFiles', () => {
       await rm(dir, { recursive: true, force: true })
     }
   })
+
+  it('prioritizes Kite.exe and includes Uninstall Kite.exe for branded installs', async () => {
+    const dir = await mkdtemp(join(tmpdir(), 'kite-win-locks-'))
+    try {
+      await mkdir(join(dir, 'resources'), { recursive: true })
+      await writeFile(join(dir, 'Kite.exe'), 'exe')
+      await writeFile(join(dir, 'Uninstall Kite.exe'), 'uninst')
+      await writeFile(join(dir, 'resources', 'app.asar'), 'asar')
+      await writeFile(join(dir, 'ffmpeg.dll'), 'dll')
+
+      const files = await collectWindowsUpdateTargetFiles(dir, join(dir, 'Kite.exe'))
+      expect(files[0]).toBe(join(dir, 'Kite.exe'))
+      expect(files[1]).toBe(join(dir, 'resources', 'app.asar'))
+      expect(files).toContain(join(dir, 'Uninstall Kite.exe'))
+
+      const filtered = filterExternalFileLocks(
+        [
+          {
+            file: join(dir, 'resources', 'app.asar'),
+            pid: 9001,
+            processName: 'scanner.exe',
+            appName: null,
+            serviceName: null,
+            executablePath: null,
+          },
+          {
+            file: join(dir, 'Kite.exe'),
+            pid: 9002,
+            processName: 'game.exe',
+            appName: null,
+            serviceName: null,
+            executablePath: null,
+          },
+        ],
+        { installDir: dir },
+      )
+      expect(filtered.map((lock) => lock.file)).toEqual([
+        join(dir, 'Kite.exe'),
+        join(dir, 'resources', 'app.asar'),
+      ])
+    } finally {
+      await rm(dir, { recursive: true, force: true })
+    }
+  })
 })
 
 describe('detectWindowsLockedFiles', () => {

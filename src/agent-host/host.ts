@@ -1330,8 +1330,8 @@ export class AgentHost {
     projects: () => this.projects.list(),
     addProject: (canonicalPath, options) => this.projects.add(canonicalPath, options),
     pluginInfo: (pluginId) => this.plugins.infoOf(pluginId, this.settings.locale),
-    interactivePorts: () => this.hub.interactivePorts(),
-    isInteractivePort: (portId) => this.hub.isInteractivePort(portId),
+    interactivePorts: () => this.hub.ownerInteractivePorts(),
+    isInteractivePort: (portId) => this.hub.isOwnerInteractivePort(portId),
     broadcast: (event) => this.hub.broadcast(event),
     log: (level, message) => writeLog(level, 'plugins', message),
   })

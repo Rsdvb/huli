@@ -40,7 +40,7 @@ export interface SmartAddDialogProps {
   importAgentsText: string
   onInstallGithubItems: (items: MarketInspectItem[], canonicalUrl: string) => void
   onInstallLocalItems: (items: MarketInspectItem[]) => void
-  onSwitchToPublishGithub: (url: string) => void
+  onSwitchToPublishGithub?: (url: string) => void
   onOpenMcpPaste: (initialText: string) => void
   onOpenImport: () => void
   onPickWebTheme?: () => void
@@ -506,21 +506,23 @@ function SmartAddBody({
               </>
             )}
 
-            <div className="mx-quiet-banner">
-              <span>{t('marketplace:redesign.smartAdd.authorBanner')}</span>
-              <SetButton
-                size="sm"
-                variant="ghost"
-                className="mx-quiet-banner__link"
-                onClick={() => {
-                  const url = githubResult?.canonicalUrl || githubInput.trim()
-                  close()
-                  onSwitchToPublishGithub(url)
-                }}
-              >
-                {t('marketplace:redesign.smartAdd.switchToPublish')}
-              </SetButton>
-            </div>
+            {onSwitchToPublishGithub && (
+              <div className="mx-quiet-banner">
+                <span>{t('marketplace:redesign.smartAdd.authorBanner')}</span>
+                <SetButton
+                  size="sm"
+                  variant="ghost"
+                  className="mx-quiet-banner__link"
+                  onClick={() => {
+                    const url = githubResult?.canonicalUrl || githubInput.trim()
+                    close()
+                    onSwitchToPublishGithub(url)
+                  }}
+                >
+                  {t('marketplace:redesign.smartAdd.switchToPublish')}
+                </SetButton>
+              </div>
+            )}
           </div>
         )}
 

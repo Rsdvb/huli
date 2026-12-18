@@ -78,6 +78,7 @@ const DEMO_METHODS: Partial<Record<HostMethod, Check>> = {
   'sessions.open': ANY,
   'sessions.snapshot': ANY,
   'sessions.page': ANY,
+  'sessions.pageWindow': ANY,
   'sessions.entry': ANY,
   'sessions.stats': ANY,
   'sessions.requests': ANY,
