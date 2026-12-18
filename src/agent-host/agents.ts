@@ -7318,7 +7318,15 @@ export class AgentManager {
       if (!inCooldown && slot.def.id === 'antigravity' && !this.ownHome(slot)) {
         await this.syncAntigravityIdentity(slot)
         if (slot.limitsRun) return slot.limitsRun
-        if (slot.signIn === 'required' || this.antigravityHasNoPlan(slot)) {
+        const syncedNow = Date.now()
+        const syncedExpired = this.hasExpiredLimits(slot, syncedNow)
+        if (
+          slot.signIn === 'required' ||
+          this.antigravityHasNoPlan(slot) ||
+          slot.limitsUnsupported ||
+          this.isLimitsInBackoff(slot, syncedNow, syncedExpired || skipCooldown) ||
+          syncedNow - slot.limitsReadAt < minGapOf(syncedExpired)
+        ) {
           this.clearAntigravityLimitsDeferred(slot)
           return
         }
