@@ -61,7 +61,7 @@
   },
   "dependencies": {
     "@electron-toolkit/utils": "^4.0.0",
-    "agent-device": "0.21.41",
+    "agent-device": "0.22.6",
     "decompress": "4.2.1",
     "electron-updater": "6.8.9",
     "node-datachannel": "0.33.6",

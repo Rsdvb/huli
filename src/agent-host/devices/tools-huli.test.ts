@@ -71,6 +71,25 @@ describe('the agent-device commands the tools pass on', () => {
     }
   })
 
+  it('accepts both agent-device 0.22+ (-sN) and legacy (~sN) pinned snapshot refs', () => {
+    expect(actionOf('device_tap', { ref: '@e12-s4' })).toEqual({
+      type: 'tap',
+      ref: '@e12-s4',
+      long: false,
+    })
+    expect(actionOf('device_tap', { ref: 'e12-s4' })).toEqual({
+      type: 'tap',
+      ref: '@e12-s4',
+      long: false,
+    })
+    expect(actionOf('device_tap', { ref: '@e12~s4' })).toEqual({
+      type: 'tap',
+      ref: '@e12~s4',
+      long: false,
+    })
+    expect(() => actionOf('device_tap', { ref: '@e12--flag' })).toThrow(DeviceArgsError)
+  })
+
   it('rebuilds each batch step from the keys its command takes', () => {
     expect(
       actionOf('device_batch', {

@@ -678,10 +678,10 @@ function flag(value: unknown, key: string): boolean | undefined {
   return value
 }
 
-/** A reference from a snapshot, as agent-device writes it: @e3, or @e12~s4 pinned to its frame. */
+/** A reference from a snapshot, as agent-device writes it: @e3, or @e12-s4 / @e12~s4 pinned to its frame. */
 function deviceRef(value: unknown, key = 'ref'): string {
   const ref = text(value, key, 32)
-  if (!/^@?e\d+(~s\d+)?$/.test(ref))
+  if (!/^@?e\d+([~-]s\d+)?$/.test(ref))
     throw new DeviceArgsError(`"${key}" must be a reference such as @e3`)
   return ref.startsWith('@') ? ref : `@${ref}`
 }
