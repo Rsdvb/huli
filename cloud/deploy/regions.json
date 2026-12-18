@@ -4,9 +4,23 @@
     {
       "id": "ash",
       "name": "Ashburn",
+      "names": { "zh-CN": "阿什本", "en": "Ashburn" },
       "country": "US",
       "url": "https://huli.132-145-200-0.sslip.io",
-      "state": "active"
+      "state": "active",
+      "bulk": true,
+      "group": "official"
+    },
+    {
+      "id": "hk",
+      "name": "Hong Kong",
+      "names": { "zh-CN": "香港", "en": "Hong Kong" },
+      "country": "HK",
+      "url": "https://23.145.92.222:9443",
+      "pin": "as8S1XmcvzKCNTKW6yno52C1NP90w3pmEX7G0Qzyw4A",
+      "state": "active",
+      "bulk": true,
+      "group": "official"
     }
   ],
   "stun": []
