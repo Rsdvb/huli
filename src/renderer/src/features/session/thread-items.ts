@@ -30,10 +30,20 @@ export {
 
 interface SignatureSlot {
   value?: string
+  zen?: string
 }
 
 const stateSlots = new WeakMap<ThreadState, SignatureSlot>()
 const entryChars = new WeakMap<ThreadEntry, string>()
+
+export function signatureSlot(state: ThreadState): SignatureSlot {
+  let slot = stateSlots.get(state)
+  if (!slot) {
+    slot = {}
+    stateSlots.set(state, slot)
+  }
+  return slot
+}
 
 interface CachedStructuralEstimate {
   ids: readonly string[]
@@ -79,12 +89,7 @@ export function shareSignatureSlot(previous: ThreadState, next: ThreadState): vo
   ) {
     return
   }
-  let slot = stateSlots.get(previous)
-  if (!slot) {
-    slot = {}
-    stateSlots.set(previous, slot)
-  }
-  stateSlots.set(next, slot)
+  stateSlots.set(next, signatureSlot(previous))
   if (previous.byId !== next.byId) {
     byIdEstimateCaches.set(next.byId, estimateCacheFor(previous.byId))
   }
@@ -103,8 +108,8 @@ export function shareSignatureSlot(previous: ThreadState, next: ThreadState): vo
 // question and a proposed write to global or Bot memory are: of their own, never folded into a run.
 export function signatureOf(state: ThreadState | null | undefined): string {
   if (!state) return ''
-  const slot = stateSlots.get(state)
-  if (slot?.value !== undefined) return slot.value
+  const slot = signatureSlot(state)
+  if (slot.value !== undefined) return slot.value
   // Huli: a request that waits behind an older one is left out until its turn comes.
   const queue = threadQueue(state)
   const behind = queue.length > 1 ? new Set(queue.slice(1).map((entry) => entry.id)) : null
@@ -126,8 +131,7 @@ export function signatureOf(state: ThreadState | null | undefined): string {
     }
     signature += ch
   }
-  if (slot) slot.value = signature
-  else stateSlots.set(state, { value: signature })
+  slot.value = signature
   return signature
 }
 

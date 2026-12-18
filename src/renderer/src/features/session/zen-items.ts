@@ -6,7 +6,7 @@
 
 import type { ThreadEntry, ThreadState } from '@shared/thread'
 import type { ToolCallView } from '@shared/zen-view'
-import type { Item } from './thread-items'
+import { signatureSlot, type Item } from './thread-items'
 
 /** Kite's own records that tell rather than ask, which only conclusions hide. */
 const TELLING: ReadonlySet<ThreadEntry['kind']> = new Set([
@@ -22,6 +22,10 @@ const TELLING: ReadonlySet<ThreadEntry['kind']> = new Set([
  */
 export function zenSignatureOf(state: ThreadState | null | undefined): string {
   if (!state) return ''
+  // The same text/output deltas that preserve the thread's shape leave
+  // completion, permission and notice classifications intact as well.
+  const slot = signatureSlot(state)
+  if (slot.zen !== undefined) return slot.zen
   let out = ''
   for (const id of state.order) {
     const entry = state.byId[id]
@@ -39,6 +43,7 @@ export function zenSignatureOf(state: ThreadState | null | undefined): string {
       out += 'i'
     } else out += '.'
   }
+  slot.zen = out
   return out
 }
 

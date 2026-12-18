@@ -162,21 +162,7 @@ export const RunGroup = memo(function RunGroup({
   const animation = useEntryAnimation(sessionId, entryIds[0]!)
   const snapshot = useRunSnapshot(sessionId, projectPath, entryIds, latest)
   // Huli: calls the host allowed by itself say so on the folded line, so none goes unseen.
-  const autoApproved = useThreadsStore((s) => {
-    const byId = s.replicas[sessionId]?.state?.byId
-    let count = 0
-    for (const id of entryIds) {
-      const entry = byId?.[id]
-      if (
-        entry?.kind === 'tool' &&
-        typeof entry.permissionResult === 'object' &&
-        entry.permissionResult?.by === 'risk'
-      ) {
-        count++
-      }
-    }
-    return count
-  })
+  const autoApproved = snapshot.autoApproved
   // Loads the counts of every edit's diffs, which the line then reads from the cache.
   useDiffStats(snapshot.diffs)
   const prefs = useThreadExpandPrefs()

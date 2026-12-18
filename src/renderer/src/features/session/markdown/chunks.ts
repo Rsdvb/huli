@@ -202,9 +202,12 @@ export function splitIntoChunks(
   previous?: Chunks,
   appended?: string,
 ): Chunks {
+  if (appended === undefined && previous?.markdown === text && previous.live === live)
+    return previous
   const grown = previous !== undefined && appended !== undefined
   const kept = grown || (previous !== undefined && keepsSettled(text, previous))
-  let settled = kept ? previous!.settled : NONE
+  const settled = kept ? previous!.settled : NONE
+  let extended: string[] | undefined
   let offset = kept ? previous!.settledLength : 0
   let rewrites = kept ? previous!.rewrites : START
   let rest = grown ? previous!.rest + appended : text.slice(offset)
@@ -237,7 +240,9 @@ export function splitIntoChunks(
       return chunk.open ? null : chunk
     })
     if (!cut) break
-    settled = [...settled, own(cut.chunk.text)]
+    // Copy the previous immutable prefix only once when opening a long reply.
+    extended ??= [...settled]
+    extended.push(own(cut.chunk.text))
     offset += cut.length
     rewrites = cut.chunk.rewrites
     rest = rest.slice(cut.length)
@@ -245,7 +250,7 @@ export function splitIntoChunks(
   return {
     markdown: text,
     live,
-    settled,
+    settled: extended ?? settled,
     settledLength: offset,
     rewrites,
     rest,

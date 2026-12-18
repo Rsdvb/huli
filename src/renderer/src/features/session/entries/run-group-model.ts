@@ -32,6 +32,7 @@ export interface RunSnapshot {
   diffs: readonly AnyToolContent[]
   pictures: readonly RowPicture[]
   generatedPictures: readonly RowPicture[]
+  autoApproved: number
   lastThoughtTitle: string | null
 }
 
@@ -104,6 +105,7 @@ function sameRunStep(a: RunStep | null, b: RunStep | null): boolean {
 export function sameRunSnapshot(a: RunSnapshot, b: RunSnapshot): boolean {
   if (a === b) return true
   if (
+    a.autoApproved !== b.autoApproved ||
     a.lastThoughtTitle !== b.lastThoughtTitle ||
     a.items.length !== b.items.length ||
     !sameDiffs(a.diffs, b.diffs) ||
@@ -139,6 +141,7 @@ export function buildRunSnapshot(
   }
   const items: RunItemSnapshot[] = []
   let running = false
+  let autoApproved = 0
   for (const entry of shown) {
     const facts = stepFacts(sessionId, entry)
     let step: RunStep | null = null
@@ -147,6 +150,9 @@ export function buildRunSnapshot(
       if (entry.streaming) running = true
     } else if (entry.kind === 'tool') {
       step = toolStep(entry)
+      if (typeof entry.permissionResult === 'object' && entry.permissionResult?.by === 'risk') {
+        autoApproved++
+      }
       if (entry.status === 'pending' || entry.status === 'in_progress') running = true
     } else if (entry.kind === 'memory' && isMemoryStep(entry)) {
       step = { kind: 'memory' }
@@ -163,6 +169,7 @@ export function buildRunSnapshot(
       diffs: EMPTY_DIFFS,
       pictures: pictures.length > 0 ? pictures : EMPTY_PICTURES,
       generatedPictures,
+      autoApproved,
       lastThoughtTitle: null,
     }
   }
@@ -188,6 +195,7 @@ export function buildRunSnapshot(
     diffs: diffs.length > 0 ? diffs : EMPTY_DIFFS,
     pictures: pictures.length > 0 ? pictures : EMPTY_PICTURES,
     generatedPictures,
+    autoApproved,
     lastThoughtTitle,
   }
 }
@@ -198,9 +206,21 @@ export interface CachedRunSelection {
   projectPath: string
   latest: boolean
   entryIds: readonly string[]
-  byId: Readonly<Record<string, ThreadEntry>> | undefined
+  revision: object | undefined
   rawEntries: (ThreadEntry | undefined)[]
   snapshot: RunSnapshot
+}
+
+// The cross-mount cache must not pin a whole historical thread per run.
+const revisions = new WeakMap<Readonly<Record<string, ThreadEntry>>, object>()
+function revisionOf(byId: Readonly<Record<string, ThreadEntry>> | undefined): object | undefined {
+  if (!byId) return undefined
+  let revision = revisions.get(byId)
+  if (!revision) {
+    revision = {}
+    revisions.set(byId, revision)
+  }
+  return revision
 }
 
 const runSnapshotCache = new Map<string, CachedRunSelection>()
@@ -262,6 +282,7 @@ export function selectCachedRunSnapshot(params: {
   localPrev?: CachedRunSelection
 }): CachedRunSelection {
   const { key, sessionId, projectPath, entryIds, latest, byId, localPrev } = params
+  const revision = revisionOf(byId)
   const exact = localPrev?.key === key ? localPrev : readCachedRunSelection(key)
   const exactMatchesIds =
     exact !== undefined &&
@@ -270,7 +291,7 @@ export function selectCachedRunSnapshot(params: {
     exact.latest === latest &&
     sameStrings(exact.entryIds, entryIds)
   if (exactMatchesIds) {
-    if (exact.byId === byId) return exact
+    if (exact.revision === revision) return exact
     let unchanged = true
     for (let i = 0; i < entryIds.length; i++) {
       const id = entryIds[i]!
@@ -280,7 +301,7 @@ export function selectCachedRunSnapshot(params: {
       }
     }
     if (unchanged) {
-      const refreshed: CachedRunSelection = { ...exact, entryIds, byId }
+      const refreshed: CachedRunSelection = { ...exact, entryIds, revision }
       if (byId) writeCachedRunSelection(refreshed)
       return refreshed
     }
@@ -296,7 +317,7 @@ export function selectCachedRunSnapshot(params: {
       projectPath,
       latest,
       entryIds,
-      byId,
+      revision,
       rawEntries,
       snapshot: prevSnapshot,
     }
@@ -316,6 +337,7 @@ export function selectCachedRunSnapshot(params: {
         generatedPictures: samePictures(prevSnapshot.generatedPictures, candidate.generatedPictures)
           ? prevSnapshot.generatedPictures
           : candidate.generatedPictures,
+        autoApproved: candidate.autoApproved,
         lastThoughtTitle: candidate.lastThoughtTitle,
       }
     : candidate
@@ -325,7 +347,7 @@ export function selectCachedRunSnapshot(params: {
     projectPath,
     latest,
     entryIds,
-    byId,
+    revision,
     rawEntries,
     snapshot,
   }

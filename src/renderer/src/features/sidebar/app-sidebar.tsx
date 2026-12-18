@@ -2047,7 +2047,7 @@ const ProjectGroup = memo(function ProjectGroup({
               {parts
                 ? parts.map((part) =>
                     part.kind === 'row' ? (
-                      <GroupRow key={part.row.id} row={part.row} indent />
+                      groupRow(part.row, true)
                     ) : (
                       <li
                         key={part.key}
@@ -2057,7 +2057,7 @@ const ProjectGroup = memo(function ProjectGroup({
                       />
                     ),
                   )
-                : shownRows.map((row) => <GroupRow key={row.id} row={row} indent />)}
+                : shownRows.map((row) => groupRow(row, true))}
             </AnimatePresence>
           </RenameScope>
           {collapsible && rows.length > ROWS_SHOWN && (
@@ -2086,21 +2086,15 @@ const ProjectGroup = memo(function ProjectGroup({
 /** A session's row or a task's, as a group lists it. */
 const NO_ROWS: SidebarRow[] = []
 
-const GroupRow = memo(function GroupRow({
-  row,
-  indent,
-  showHost,
-}: {
-  row: SidebarRow
-  indent?: boolean
-  showHost?: boolean
-}) {
+// Sorting rebuilds the wrapper for every row, even when useKeptNodes
+// retained its contents. Pass the stable props directly to the memoized rows.
+function groupRow(row: SidebarRow, indent?: boolean, showHost?: boolean) {
   return row.kind === 'session' ? (
-    <SessionRow node={row.node} indent={indent} showHost={showHost} />
+    <SessionRow key={row.id} node={row.node} indent={indent} showHost={showHost} />
   ) : (
-    <TaskRow task={row.task} origin={row.origin} indent={indent} showHost={showHost} />
+    <TaskRow key={row.id} task={row.task} origin={row.origin} indent={indent} showHost={showHost} />
   )
-})
+}
 
 /** `next`, with the nodes of rows that did not change kept from before, so those rows skip a render. */
 function useKeptNodes(next: SessionNode[]): SessionNode[] {
@@ -2332,9 +2326,7 @@ const PinnedGroup = memo(function PinnedGroup({
       <ul className="flex flex-col">
         <RenameScope value={groupKey}>
           <AnimatePresence initial={false}>
-            {rows.map((row) => (
-              <GroupRow key={row.id} row={row} showHost={showHost} />
-            ))}
+            {rows.map((row) => groupRow(row, undefined, showHost))}
           </AnimatePresence>
         </RenameScope>
         <GroupRenameHints scope={groupKey} />

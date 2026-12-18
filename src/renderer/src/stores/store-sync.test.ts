@@ -3941,6 +3941,37 @@ describe('renderer store async synchronization races', { timeout: 20_000 }, () =
       expect(afterRetry.state?.byId['e-80']).toBeUndefined()
     })
 
+    it('shares the compact view classification only across shape-preserving stream patches', async () => {
+      const { shareSignatureSlot } = await import('@renderer/features/session/thread-items')
+      const { zenSignatureOf } = await import('@renderer/features/session/zen-items')
+      let reads = 0
+      const tool: ToolEntry = {
+        id: 't',
+        kind: 'tool',
+        toolKind: 'other',
+        title: 'Run',
+        get status() {
+          reads++
+          return 'completed' as const
+        },
+        locations: [],
+        content: [],
+        permission: null,
+        permissionResult: null,
+      }
+      const state: ThreadState = {
+        session: makeSnapshot('s-zen', 1).session,
+        order: ['t'],
+        byId: { t: tool },
+      }
+      expect(zenSignatureOf(state)).toBe('S')
+      const streamed = { ...state, byId: { ...state.byId } }
+      shareSignatureSlot(state, streamed)
+      expect(zenSignatureOf(streamed)).toBe('S')
+      expect(reads).toBe(1)
+      expect(zenSignatureOf({ ...streamed, byId: { t: { ...tool, status: 'failed' } } })).toBe('.')
+    })
+
     it('caches estimateOf across identical and shareSignatureSlot-linked byId snapshots', async () => {
       const { estimateOf, shareSignatureSlot } =
         await import('@renderer/features/session/thread-items')

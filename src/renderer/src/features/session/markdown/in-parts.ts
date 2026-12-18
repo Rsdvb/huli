@@ -48,6 +48,9 @@ export interface SavedParts extends Chunks {
 
 // The longest replies of a few sessions; one dropped only lays out at estimated heights again.
 const SAVED_KEPT = 40
+// Count source characters as well as messages: a single reply can span megabytes.
+const SAVED_CHARS = 8 * 1024 * 1024
+let savedChars = 0
 const saved = new Map<string, SavedParts>()
 
 /**
@@ -62,9 +65,16 @@ export function savedParts(key: string | null, markdown: string): SavedParts | n
 
 export function saveParts(key: string | null, parts: SavedParts): void {
   if (key === null) return
+  savedChars -= saved.get(key)?.markdown.length ?? 0
   saved.delete(key)
+  if (parts.markdown.length > SAVED_CHARS) return
   saved.set(key, parts)
-  if (saved.size > SAVED_KEPT) saved.delete(saved.keys().next().value!)
+  savedChars += parts.markdown.length
+  while (saved.size > SAVED_KEPT || savedChars > SAVED_CHARS) {
+    const oldest = saved.keys().next().value!
+    savedChars -= saved.get(oldest)!.markdown.length
+    saved.delete(oldest)
+  }
 }
 
 /** The box that scrolls `el`, or null when only the page does. */

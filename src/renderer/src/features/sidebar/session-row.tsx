@@ -70,7 +70,7 @@ import {
   useSessionDragSource,
   useSessionDragStore,
 } from '@renderer/features/split/session-drag-model'
-import { allPanes, paneWithSession } from '@renderer/features/split/layout'
+import { allPanes, type Layout } from '@renderer/features/split/layout'
 import { shownProjectBotIdsKey, parseShownProjectBotIds, useBotsStore } from '@renderer/stores/bots'
 import { useThreadsStore } from '@renderer/stores/threads'
 import { useSettingsStore } from '@renderer/stores/settings'
@@ -144,6 +144,19 @@ const BADGE_SUBAGENT = 4
  */
 const fromRow = (event: SyntheticEvent<HTMLElement>): boolean =>
   event.currentTarget.contains(event.target as Node)
+
+// Every visible row asks the same question on a view update. Walk the pane tree
+// once per layout/visibility change, including when another pane takes focus.
+let visible: { layout: Layout; panes: readonly string[]; sessions: Set<string> } | undefined
+function visibleSessions(layout: Layout, panes: readonly string[]): ReadonlySet<string> {
+  if (visible?.layout === layout && visible.panes === panes) return visible.sessions
+  const sessions = new Set<string>()
+  for (const pane of allPanes(layout)) {
+    if (pane.view.kind === 'session' && panes.includes(pane.id)) sessions.add(pane.view.sessionId)
+  }
+  visible = { layout, panes, sessions }
+  return sessions
+}
 
 interface SessionRowProps {
   node: SessionNode
@@ -255,13 +268,7 @@ export const SessionRow = memo(function SessionRow({
       !s.settings.open &&
       s.main.kind === 'session' &&
       s.main.sessionId !== summary.id &&
-      !!paneWithSession(s.layout, summary.id) &&
-      allPanes(s.layout).some(
-        (pane) =>
-          s.visiblePanes.includes(pane.id) &&
-          pane.view.kind === 'session' &&
-          pane.view.sessionId === summary.id,
-      ),
+      visibleSessions(s.layout, s.visiblePanes).has(summary.id),
   )
   const tabStop = useIsSessionTabStop(summary.id, !tabStopDisabled)
   const picked = useSessionSelection((s) => selectionFor(summary.id, s.ids))
@@ -326,7 +333,14 @@ export const SessionRow = memo(function SessionRow({
   // cost more than the rest of its rows together.
   const [buttonEl, setButtonEl] = useState<HTMLButtonElement | null>(null)
   const [armed, setArmed] = useState(false)
-  const arm = armed ? undefined : () => setArmed(true)
+  // The initial ref assignment must not schedule a second render for every
+  // unvisited row. Track button replacements (rename) only after arming.
+  const arm = armed
+    ? undefined
+    : () => {
+        setButtonEl(buttonRef.current)
+        setArmed(true)
+      }
   const setButtonRef = useCallback((element: HTMLButtonElement | null) => {
     buttonRef.current = element
     setButtonEl(element)
@@ -870,7 +884,7 @@ export const SessionRow = memo(function SessionRow({
 
   const button = (
     <button
-      ref={setButtonRef}
+      ref={armed ? setButtonRef : buttonRef}
       type="button"
       aria-description={inSplit ? t('row.inSplitView') : undefined}
       // The other panes' rows take the current row's fill.
