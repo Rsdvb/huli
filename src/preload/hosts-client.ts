@@ -19,6 +19,8 @@ export interface HostsTransport {
   onPort(listener: (port: ClientPort) => void): void
   /** Optional direct MessagePort to remote-host for live events and eligible direct RPCs. */
   onEventPort?(listener: (port: ClientPort) => void): void
+  /** How long a request waits for its answer before it fails with `timeout`; null for no limit. */
+  limitMs?(method: string): number | null
 }
 
 interface Pending {
@@ -77,15 +79,16 @@ export class HostsClient {
       ...(typeof key === 'string' ? { key } : {}),
     }
     return new Promise((resolve, reject) => {
+      const pending = this.limited(method, { resolve, reject })
       // Huli: main forwards an upload's progress and cancel, so a request that names either goes
       // through it.
       const direct = Object.keys(follow).length === 0 && isDirectRemoteMethod(method)
       if (this.eventPort && this.openHosts.has(hostId) && direct) {
-        this.post(this.eventPort, 'direct', hostId, method, params, { resolve, reject })
+        this.post(this.eventPort, 'direct', hostId, method, params, pending)
       } else if (this.port) {
-        this.post(this.port, 'main', hostId, method, params, { resolve, reject, ...follow })
+        this.post(this.port, 'main', hostId, method, params, { ...pending, ...follow })
       } else {
-        this.queued.push({ hostId, method, params, resolve, reject, ...follow })
+        this.queued.push({ hostId, method, params, ...pending, ...follow })
       }
     })
   }
@@ -100,6 +103,43 @@ export class HostsClient {
     const named = this.keyed.get(key)
     if (!named || !this.port) return
     this.port.postMessage({ hostId: named.hostId, message: { type: 'cancel', id: named.id } })
+  }
+
+  /**
+   * The request's callbacks, failing it with `timeout` once its limit passes without an answer,
+   * queued or in flight; an answer that comes later is dropped.
+   */
+  private limited(method: string, pending: Pending): Pending {
+    const limitMs = this.transport.limitMs?.(method) ?? null
+    if (limitMs === null) return pending
+    let settled = false
+    const timer = setTimeout(() => {
+      if (settled) return
+      settled = true
+      for (const [id, entry] of this.inFlight) {
+        if (entry.resolve === limited.resolve) this.settle(id, entry)
+      }
+      this.queued = this.queued.filter((entry) => entry.resolve !== limited.resolve)
+      const seconds = Math.round(limitMs / 1000)
+      pending.reject(
+        portError('timeout', `The remote host did not answer ${method} in ${seconds} s`),
+      )
+    }, limitMs)
+    const limited: Pending = {
+      resolve: (value) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        pending.resolve(value)
+      },
+      reject: (error) => {
+        if (settled) return
+        settled = true
+        clearTimeout(timer)
+        pending.reject(error)
+      },
+    }
+    return limited
   }
 
   onSession(listener: (hostId: string, change: HostSessionChange) => void): () => void {

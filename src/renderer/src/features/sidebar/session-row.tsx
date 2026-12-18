@@ -25,6 +25,16 @@ import { botSessionTitle } from '@shared/bots'
 import { subagentRunning } from '@shared/session-groups'
 import { sessionPinScope, supportsProjectPin } from '@shared/session-pin'
 import { resolveParentRowExpansion } from '@shared/sidebar-collapsed'
+import {
+  INDENT_PAD,
+  NESTED_STEP,
+  nestedChildTreeLeft,
+  ROW_PAD,
+  sidebarRowLayout,
+  TREE_TICK_END,
+  usesInlineChildToggle,
+  type SidebarTreeBranch,
+} from '@shared/sidebar-tree'
 import { pinSession } from '@renderer/app/actions'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { BotAvatar } from '@renderer/features/bots/bot-avatar'
@@ -96,21 +106,14 @@ import { onBoard } from '@shared/session-board'
 import { useEntry } from '@renderer/lib/features'
 import { SubagentBadge } from './subagent-badge'
 import { useIsSessionTabStop } from './tab-stop-store'
+import { TreeLine } from './tree-line'
 import { useHoverOutputsPrefetch } from './use-hover-prefetch'
 import { useRenaming } from './use-renaming'
 import { moveRow } from './row-drag'
 import { WaitingMark } from './waiting-mark'
 import { QuickAllowTools, type QuickAllowRoom } from './quick-allow'
 
-/**
- * A row's padding before its mark, as App Shell's chat rows: a session in a project's folder lines
- * up with the folder's name; a sub-session's row starts past its parent's tree line.
- */
-export const ROW_PAD = 6
-export const INDENT_PAD = 30
-export const NESTED_STEP = 22
-// Where TreeLine's tick ends past the row's base padding: it sits at base + 7 and is 9px wide.
-const TREE_TICK_END = 16
+export { INDENT_PAD, NESTED_STEP, ROW_PAD, TreeLine }
 
 // Window to swallow the synthesized click WebKit/mobile browsers emit after touch long-press opens
 // the row context menu.
@@ -161,7 +164,9 @@ interface SessionRowProps {
   /** In a project's folder, so the row lines up with the folder's name. */
   indent?: boolean
   /** A sub-session's place under its parent, which the tree line follows. */
-  branch?: 'middle' | 'last'
+  branch?: SidebarTreeBranch
+  /** Nesting depth (1 for direct sub-sessions, 2 for children under Started here or sub-sessions). */
+  depth?: number
   /** A Bot's session shows as the Bot's, its avatar and "Dev · title", in a list across Bots. */
   asBot?: boolean
 }
@@ -177,6 +182,7 @@ export const SessionRow = memo(function SessionRow({
   onOpen,
   indent = false,
   branch,
+  depth = 0,
   asBot = false,
 }: SessionRowProps) {
   const { t } = useTranslation('sidebar')
@@ -479,8 +485,7 @@ export const SessionRow = memo(function SessionRow({
 
   const menuFinalFocus = () => (rename.menu.finalFocus() ? (buttonRef.current ?? true) : false)
   const ownHints = useRenameHints(rename.renaming)
-  const base = indent ? INDENT_PAD : ROW_PAD
-  const pad = branch ? base + NESTED_STEP : base
+  const { level, pad, treeBase, treeLeft } = sidebarRowLayout({ indent, branch, depth })
   const cache = useSessionCache(summary)
   const gone = useGoneLabel(cache)
   const expiring = cache?.state === 'ending' ? cache.cache : null
@@ -633,19 +638,21 @@ export const SessionRow = memo(function SessionRow({
     return false
   }
 
-  // 无项目文件夹缩进的顶层行（paddingLeft 仅 6px，如置顶分组与活动视图）左伸的折角箭头会被侧栏滚动盒裁切，
-  // 因此将子会话折叠入口改为标题右侧的轻折叠标（N ⌄ / N ›），保持左侧图标槽垂直对齐且不溢出左边界。
-  const inlineChildToggle = !indent && !branch && hasChildren
+  // 无项目文件夹缩进的顶层行（paddingLeft 仅 6px）左伸的折角箭头会被侧栏裁切，带树线的子会话行左伸的折角箭头会与
+  // 父级树线重叠；两者均改为标题右侧的「N ⌄」计数展开/收起开关，避免裁切与重叠。
+  const inlineChildToggle = usesInlineChildToggle({ indent, branch, hasChildren })
   const caret = hasChildren && !inlineChildToggle && (
     <span
       role="button"
       tabIndex={-1}
       aria-label={expanded ? t('row.collapse') : t('row.expand')}
+      onMouseDown={(event) => event.preventDefault()}
       onClick={(event) => {
         event.stopPropagation()
         setExpanded(!expanded)
       }}
-      className="-mr-1.5 -ml-4 grid size-3.5 shrink-0 place-items-center rounded-sm text-(--faint) hover:text-(--ink)"
+      onDoubleClick={(event) => event.stopPropagation()}
+      className="kettu-row-fold-toggle -mr-1.5 -ml-4 grid size-3.5 shrink-0 place-items-center rounded-sm text-(--faint) outline-none hover:text-(--ink)"
     >
       <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={12} />
     </span>
@@ -748,11 +755,13 @@ export const SessionRow = memo(function SessionRow({
           role="button"
           tabIndex={-1}
           aria-label={expanded ? t('row.collapse') : t('row.expand')}
+          onMouseDown={(event) => event.preventDefault()}
           onClick={(event) => {
             event.stopPropagation()
             setExpanded(!expanded)
           }}
-          className="inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-[11.5px] font-normal text-(--faint) tabular-nums hover:bg-(--hover) hover:text-(--ink)"
+          onDoubleClick={(event) => event.stopPropagation()}
+          className="kettu-row-fold-toggle inline-flex shrink-0 items-center gap-0.5 rounded px-1 text-[11.5px] font-normal text-(--faint) tabular-nums outline-none hover:bg-(--hover) hover:text-(--ink)"
         >
           <span>{nestedCount}</span>
           <Glyph icon={expanded ? ArrowDown01Icon : ArrowRight01Icon} size={11} />
@@ -1103,7 +1112,7 @@ export const SessionRow = memo(function SessionRow({
   return (
     <motion.li
       className={cn(
-        'flex shrink-0 flex-col',
+        'relative flex shrink-0 flex-col',
         deferPaint && [
           '[content-visibility:auto] focus-within:[content-visibility:visible] hover:[content-visibility:visible]',
           context
@@ -1131,19 +1140,18 @@ export const SessionRow = memo(function SessionRow({
         data-has-badges={hasBadges || inlineChildToggle ? '' : undefined}
         data-badge-open={badgeOpen ? '' : undefined}
       >
-        {branch && <TreeLine last={branch === 'last'} left={base + 7} />}
         {rename.renaming ? (
           <>
             {/* A field cannot sit inside the row's button, so the row is a plain box while renaming. */}
             <div
               className="ui-as-chat-row__rename flex items-center gap-2"
               style={
-                branch
+                treeBase !== null
                   ? {
                       // A sub-session's field starts where its tree line's tick ends, so the
                       // line and the parent's indent stay uncovered; the title does not move.
-                      marginLeft: base + TREE_TICK_END,
-                      width: `calc(100% - ${base + TREE_TICK_END}px)`,
+                      marginLeft: treeBase + TREE_TICK_END,
+                      width: `calc(100% - ${treeBase + TREE_TICK_END}px)`,
                       paddingLeft: NESTED_STEP - TREE_TICK_END - 1,
                     }
                   : { paddingLeft: pad - 1 }
@@ -1324,6 +1332,8 @@ export const SessionRow = memo(function SessionRow({
               swarmId={swarmSnapshot?.swarmId ?? summary.id}
               members={swarmMembers}
               pad={pad + NESTED_STEP}
+              treeLeft={nestedChildTreeLeft(pad)}
+              hasFollowingSiblings={children.length > 0}
               onOpen={onOpen}
             />
           )}
@@ -1335,12 +1345,14 @@ export const SessionRow = memo(function SessionRow({
                 tabStopDisabled={tabStopDisabled}
                 onOpen={onOpen}
                 indent={indent}
+                depth={level + 1}
                 branch={i === children.length - 1 ? 'last' : 'middle'}
               />
             ))}
           </AnimatePresence>
         </ul>
       )}
+      {treeLeft !== null && <TreeLine last={branch === 'last'} left={treeLeft} />}
       {deleting !== null && (
         <DeleteSessionDialog
           sessionId={summary.id}
@@ -1366,24 +1378,4 @@ function RowDragSource({
 }) {
   useSessionDragSource(sessionId, disabled, element)
   return null
-}
-
-/**
- * The line from a parent down along its sub-sessions, with a tick to each; on the last it turns
- * with a short curve and stops.
- */
-export function TreeLine({ last, left }: { last: boolean; left: number }) {
-  return (
-    <span
-      aria-hidden
-      data-last={last ? '' : undefined}
-      style={{ left }}
-      className={cn(
-        'kettu-tree-line pointer-events-none absolute w-[9px] border-l border-(--line-strong)',
-        last
-          ? 'rounded-bl-[4px] border-b'
-          : 'before:absolute before:-left-px before:w-[9px] before:border-t before:border-(--line-strong)',
-      )}
-    />
-  )
 }

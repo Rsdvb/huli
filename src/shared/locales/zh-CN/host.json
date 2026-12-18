@@ -1042,6 +1042,11 @@
     "document": "文档：{{name}}",
     "sessionRef": "[参考会话「{{name}}」: id {{id}}，用 read_session_history 读取]"
   },
+  "codebuddy": {
+    "model": {
+      "syncFailed": "发送前未能将所选模型（{{model}}）同步到 {{agent}}（{{error}}）。请重试发送。"
+    }
+  },
   "antigravity": {
     "model": {
       "invalid": "Google Antigravity 模型参数无效（\"{{model}}\"）：不允许传入空字符串或未解析的占位模型 ID。",

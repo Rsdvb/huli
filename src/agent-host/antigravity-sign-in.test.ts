@@ -107,9 +107,12 @@ function running(transport: unknown = {}) {
  * sign-in when `holds`, and refuses the session otherwise; signing the running agy in with it
  * hands over a page to open when `opensPage`. The running agy refuses its first session.
  */
-async function manager(holds: boolean, { opensPage = false } = {}) {
+async function manager(
+  holds: boolean,
+  { opensPage = false, tier }: { opensPage?: boolean; tier?: { name: string; id: string } } = {},
+) {
   const root = await tempFolder('kettu-agy-sign-in-')
-  const program = path.join(root, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+  const program = path.join(root, process.platform === 'win32' ? 'agy.exe' : 'agy')
   await writeFile(program, '')
   await chmod(program, 0o755)
   const platform = process.platform === 'win32' ? 'win32' : process.platform
@@ -173,7 +176,11 @@ async function manager(holds: boolean, { opensPage = false } = {}) {
         const server = new FakeAppServer()
           .on('initialize', () => ({ protocolVersion: 1, agentCapabilities: {} }))
           .on('session/new', () => {
-            if (holds) return sessionNew
+            if (holds) {
+              return tier
+                ? { ...sessionNew, _meta: { antigravity: { tier: { ...tier, upgradeUri: '' } } } }
+                : sessionNew
+            }
             throw new FakeRpcError(-32000, 'Authentication required')
           })
         checks.push({ spec, server })
@@ -258,6 +265,19 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
     await vi.waitFor(() => expect(access(folder)).rejects.toThrow())
   })
 
+  it('recognizes a Google Workspace Team tier in scratch agy and re-authenticates with oauth-personal (#7264)', async () => {
+    const { agents, authenticated, signedIn, signIn } = await manager(true, {
+      tier: { id: 'ws-gemini-teams-premium-tier', name: 'Team Premium' },
+    })
+    await agents.ensureReady('antigravity')
+
+    agents.authRequired('antigravity')
+
+    await vi.waitFor(() => expect(authenticated).toEqual(['oauth-personal']))
+    await vi.waitFor(() => expect(signedIn).toEqual(['antigravity']))
+    expect(await signIn()).toBe('signed-in')
+  })
+
   it('asks for a sign-in when agy holds none, without signing in', async () => {
     const { agents, authenticated, checks, signIn } = await manager(false)
     await agents.ensureReady('antigravity')
@@ -338,7 +358,7 @@ describe('Google Antigravity refusing a session though agy holds a Google sign-i
       }),
     )
 
-    const program = path.join(root, process.platform === 'win32' ? 'agy.cmd' : 'agy')
+    const program = path.join(root, process.platform === 'win32' ? 'agy.exe' : 'agy')
     await writeFile(program, '')
     await chmod(program, 0o755)
     const platform = process.platform === 'win32' ? 'win32' : process.platform

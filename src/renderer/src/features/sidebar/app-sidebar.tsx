@@ -2205,18 +2205,26 @@ const PinnedGroup = memo(function PinnedGroup({
     [],
   )
 
+  const readGlobalPinnedRowIds = useCallback(() => {
+    const allTree = pinnedTree(useSessionsStore.getState().byId).filter(
+      (node) => !isSessionInArchivedProject(node.summary, allProjects),
+    )
+    const allTasks = pinnedTasks(useTasksStore.getState().summaries).filter((task) => {
+      const owner = findProjectForPath(allProjects, task.projectPath)
+      return !(owner && isProjectArchived(owner))
+    })
+    return sortedSidebarRows(allTree, allTasks, sortMode, customOrder, 'bottom').map((r) => r.id)
+  }, [allProjects, customOrder, sortMode])
+
   const handlePinnedSortChange = useCallback(
     (nextSort: PinnedSessionSortMode) => {
       if (nextSort === 'custom' && (!customOrder || customOrder.length === 0)) {
-        persistPinnedSort(
-          'custom',
-          rows.map((r) => r.id),
-        )
+        persistPinnedSort('custom', readGlobalPinnedRowIds())
       } else {
         persistPinnedSort(nextSort)
       }
     },
-    [customOrder, persistPinnedSort, rows],
+    [customOrder, persistPinnedSort, readGlobalPinnedRowIds],
   )
 
   // A No project group shows only while it has sessions, pinned or not.
@@ -2233,11 +2241,14 @@ const PinnedGroup = memo(function PinnedGroup({
   const canReorderFolders = canReorderPinnedProjects(localNoProject) && folders.length > 1
   const handlePinnedFolderMove = useCallback(
     (from: number, to: number) => {
+      const { projects: allHostProjects, noProjects: allNoProjects } = useProjectsStore.getState()
+      const globalOrder = pinnedFolders(allHostProjects, allNoProjects, null).map(pinnedFolderKey)
       const nextOrder = reorderPinnedProjectOrder(
         localNoProject?.pinnedProjectOrder,
         folders.map(pinnedFolderKey),
         from,
         to,
+        globalOrder,
       )
       if (!nextOrder) return
       useProjectsStore

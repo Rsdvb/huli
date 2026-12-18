@@ -317,7 +317,7 @@ export function usageCards(
         state:
           read === 'failed'
             ? 'failed'
-            : rings.length > 0
+            : rings.length > 0 || balances.length > 0
               ? 'ready'
               : read === 'reading'
                 ? 'reading'
@@ -510,11 +510,8 @@ export function planCardResetPlan(rings: readonly CardRing[], now: number): Plan
     .sort((a, b) => a.ring.limit.resetsAt! - b.ring.limit.resetsAt!)
 
   if (upcoming.length === 0) {
-    const allUnlimited = windows.every(
-      (slot) =>
-        slot.ring.limit.window === 'unlimited' || slot.ring.limit.window.endsWith('_unlimited'),
-    )
-    return { windows, footerReset: allUnlimited ? { kind: 'none' } : { kind: 'not-started' } }
+    const allUntimed = windows.every((slot) => windowLength(slot.ring.limit.window) === null)
+    return { windows, footerReset: allUntimed ? { kind: 'none' } : { kind: 'not-started' } }
   }
 
   const earliest = upcoming[0]!

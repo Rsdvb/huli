@@ -23,6 +23,7 @@ import {
 } from '@hugeicons/core-free-icons'
 import { useTranslation } from 'react-i18next'
 import type { Project } from '@shared/agent-host'
+import { sortBotsByPriority } from '@shared/bot-sidebar-dedupe'
 import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import {
   activeRoutineEditingError,
@@ -83,7 +84,7 @@ import {
 import { TurnDots } from '@renderer/features/session/turn-dots'
 import { AwayContent, WindowHostAway } from '@renderer/features/shell/window-host-away'
 import { basename } from '@renderer/lib/format'
-import { errorMessage, routineHost } from '@renderer/lib/host'
+import { botHost, botKey, errorMessage, hostOfBotKey, routineHost } from '@renderer/lib/host'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { useNow } from '@renderer/lib/use-now'
 import { cn } from '@renderer/lib/utils'
@@ -94,7 +95,7 @@ import {
   type OptionValues,
 } from '@renderer/stores/agent-options'
 import { agentName, useAgentsStore } from '@renderer/stores/agents'
-import { sortedBots, useBotsStore } from '@renderer/stores/bots'
+import { botsOn, useBotsStore } from '@renderer/stores/bots'
 import { useHostDefaultAgent } from '@renderer/stores/host-scope'
 import { useProjectsStore } from '@renderer/stores/projects'
 import {
@@ -736,9 +737,13 @@ function NewRoutine({
   const [allowSubsessions, setAllowSubsessions] = useState(
     restoredDraft ? restoredDraft.allowSubsessions : copy?.draft.allowSubsessions === true,
   )
-  const [botId, setBotId] = useState<string | null>(
-    restoredDraft ? restoredDraft.botId : (copy?.draft.botId ?? bot),
-  )
+  const [botId, setBotId] = useState<string | null>(() => {
+    if (restoredDraft) return restoredDraft.botId
+    if (copy) return copy.hostId === hostId ? (copy.draft.botId ?? null) : null
+    if (!bot) return null
+    const botHome = useBotsStore.getState().homes[bot] ?? botHost(bot)
+    return botHome === hostId ? bot : null
+  })
   const [schedule, setSchedule] = useState<Schedule>(() =>
     restoredDraft
       ? cloneSchedule(restoredDraft.schedule)
@@ -846,7 +851,7 @@ function NewRoutine({
           scope,
           ...(permissionMode !== null ? { permissionMode } : {}),
           ...(allowSubsessions ? { allowSubsessions: true } : {}),
-          ...(hostId === null && botId ? { botId } : {}),
+          ...(botId ? { botId } : {}),
           timeLimitMinutes: timeLimit,
           keptRunSessions: kept,
           onLimit,
@@ -950,6 +955,7 @@ function NewRoutine({
                 setAgentId(start)
                 setValues(initialValues(start, on))
                 setReadRoots([])
+                setBotId(null)
               }
             }}
             onProjectError={setError}
@@ -989,7 +995,7 @@ function NewRoutine({
             onPermissionMode={setPermissionMode}
             allowSubsessions={allowSubsessions}
             onAllowSubsessions={setAllowSubsessions}
-            botId={hostId === null ? botId : null}
+            botId={botId}
             onBotId={setBotId}
             schedule={schedule}
             savedSchedule={null}
@@ -1172,7 +1178,32 @@ function RoutineFields({
   const triggerOn = useEntry('routine.trigger')
   const projects = useProjectsStore((s) => s.projects)
   const botsById = useBotsStore((s) => s.byId)
-  const localBots = hostId === null ? sortedBots(botsById) : []
+  const botHomes = useBotsStore((s) => s.homes)
+  const botsKnown = useBotsStore((s) => (hostId ?? '') in s.syncedAt)
+  useEffect(() => {
+    const state = useBotsStore.getState()
+    if ((hostId ?? '') in state.syncedAt) return
+    void state.load(hostId)
+  }, [hostId])
+  const hostBots = sortBotsByPriority(botsOn(botsById, botHomes, hostId))
+  const scopedBotId =
+    botId === null ? null : hostOfBotKey(botId) === null ? botKey(hostId, botId) : botId
+  const hasSelectedBot = scopedBotId !== null && hostBots.some((bot) => bot.id === scopedBotId)
+  const botOptions = [
+    { value: '', label: tBots('channels.routineAssignNone') },
+    ...(scopedBotId !== null && !hasSelectedBot
+      ? [
+          {
+            value: scopedBotId,
+            label: botsKnown ? t('row.missingBot') : tBots('work.botFallback'),
+          },
+        ]
+      : []),
+    ...hostBots.map((bot) => ({
+      value: bot.id,
+      label: `${bot.name} (@${bot.handle})`,
+    })),
+  ]
   const project: Project | null =
     projectPath === null
       ? null
@@ -1231,21 +1262,15 @@ function RoutineFields({
             />
           </span>
         </Row>
-        {localBots.length > 0 && (
+        {(hostBots.length > 0 || scopedBotId !== null) && (
           <Row
             title={tBots('channels.routineAssignTitle')}
             note={tBots('channels.routineAssignHint')}
           >
             <Select
               label={tBots('channels.routineAssignTitle')}
-              value={botId ?? ''}
-              options={[
-                { value: '', label: tBots('channels.routineAssignNone') },
-                ...localBots.map((bot) => ({
-                  value: bot.id,
-                  label: `${bot.name} (@${bot.handle})`,
-                })),
-              ]}
+              value={scopedBotId ?? ''}
+              options={botOptions}
               onChange={(value) => onBotId(value ? value : null)}
             />
           </Row>

@@ -114,6 +114,8 @@ export type RequeuedMessage =
 
 /** What a live session gives the connection; Kettu types only. */
 export interface SessionTarget {
+  /** The live session policy takes precedence over a harness's cached permission mode. */
+  isFullAccess?(): boolean
   context(): MapperContext
   apply(output: MapperOutput): void
   /** Resolves with the user's answer; rejects with `signal.reason` once the agent withdraws it. */

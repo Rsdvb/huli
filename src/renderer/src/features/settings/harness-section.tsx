@@ -103,6 +103,7 @@ import {
   ControlError,
   CopyAction,
   DangerButton,
+  FindField,
   LoadingDots,
   Pill,
   SetButton,
@@ -558,6 +559,27 @@ export function HarnessGroupActions() {
         </SetButton>
       )}
     </>
+  )
+}
+
+/** Compact search field for the Not installed group header; filters live while deferring IME preedit. */
+export function HarnessMissingSearch({
+  value,
+  onChange,
+}: {
+  value: string
+  onChange: (value: string) => void
+}) {
+  const { t } = useTranslation('settings')
+  return (
+    <FindField
+      value={value}
+      onChange={onChange}
+      label={t('harnesses.searchPlaceholder')}
+      clearLabel={t('page.clearSearch')}
+      className="k-find--compact"
+      deferComposing
+    />
   )
 }
 

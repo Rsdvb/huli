@@ -36,6 +36,7 @@ import {
 } from '@renderer/components/affect/permission-request'
 import { AgentMark } from '@renderer/components/agents/agent-mark'
 import { ProtectedSurface } from '@renderer/components/ui/protected-surface'
+import { Spinner } from '@renderer/components/ui/spinner'
 import { basename, shownPath } from '@renderer/lib/format'
 import { hostOfPath } from '@renderer/lib/host-paths'
 import { containsActiveElement } from '@renderer/lib/protected-surface'
@@ -383,13 +384,21 @@ export function PermissionEntry({
     risk: (risk) => t(`permission.card.${risk}`),
     allow: (s) => (
       <>
-        <Icon icon={Tick02Icon} size={14} />
+        {answering !== null && answering === answers.allows[s]?.id ? (
+          <Spinner aria-hidden role={undefined} aria-label={undefined} className="size-3.5" />
+        ) : (
+          <Icon icon={Tick02Icon} size={14} />
+        )}
         {allowWords(s)}
       </>
     ),
     deny: answers.deny ? (
       <>
-        <Icon icon={Cancel01Icon} size={14} />
+        {answering === answers.deny.id ? (
+          <Spinner aria-hidden role={undefined} aria-label={undefined} className="size-3.5" />
+        ) : (
+          <Icon icon={Cancel01Icon} size={14} />
+        )}
         {t('permission.card.deny')}
       </>
     ) : (
@@ -552,7 +561,17 @@ export function PermissionEntry({
                 title={otherNote(option)}
                 onClick={() => void respond(option)}
               >
-                {!isAllow(option) && <Icon icon={UnavailableIcon} size={14} />}
+                {answering === option.id && (
+                  <Spinner
+                    aria-hidden
+                    role={undefined}
+                    aria-label={undefined}
+                    className="size-3.5"
+                  />
+                )}
+                {answering !== option.id && !isAllow(option) && (
+                  <Icon icon={UnavailableIcon} size={14} />
+                )}
                 {otherWords(option)}
               </button>
             ))}
@@ -565,7 +584,16 @@ export function PermissionEntry({
                 title={allowNote(s)}
                 onClick={() => void respond(answers.allows[s])}
               >
-                <Icon icon={TickDouble02Icon} size={14} />
+                {answering !== null && answering === answers.allows[s]?.id ? (
+                  <Spinner
+                    aria-hidden
+                    role={undefined}
+                    aria-label={undefined}
+                    className="size-3.5"
+                  />
+                ) : (
+                  <Icon icon={TickDouble02Icon} size={14} />
+                )}
                 {allowWords(s)}
               </button>
             ))}

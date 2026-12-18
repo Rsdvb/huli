@@ -27,6 +27,7 @@ import { useHostWorkflows, useWorkflowsStore } from '@renderer/stores/workflows'
 import { WorkflowBlueprint } from './workflow-blueprint'
 import {
   chooseWorkflowSelection,
+  getWorkflowDraftOverrides,
   resetWorkflowAiPlan,
   resolveWorkflowSelection,
   runWorkflowAiPlan,
@@ -35,6 +36,7 @@ import {
   sortLibraryWorkflows,
   toggleWorkflowAiPref,
   useWorkflowChoice,
+  workflowDraftScopeKey,
 } from './workflow-choice'
 import { stepChain, WORKFLOW_ICON, workflowBlocked, workflowName } from './workflow-picks'
 import { WorkflowSwitcher } from './workflow-switcher'
@@ -69,7 +71,6 @@ export function WorkflowLaunchCard({
   const workflows = useHostWorkflows(hostId)
   const storedSelection = useWorkflowChoice((s) => s.selections[projectPath])
   const recentIds = useWorkflowChoice((s) => s.recentIds)
-  const draftStepPins = useWorkflowChoice((s) => s.stepPins)
   const aiPrefs = useWorkflowChoice((s) => s.aiPrefs)
   const aiPlan = useWorkflowChoice((s) => s.aiPlans[projectPath])
   const aiDraft = aiPlan?.draft ?? null
@@ -82,6 +83,13 @@ export function WorkflowLaunchCard({
   const selection = useMemo(
     () => resolveWorkflowSelection(storedSelection, workflows.entries),
     [storedSelection, workflows.entries],
+  )
+  const draftScopeKey = useMemo(
+    () => workflowDraftScopeKey(projectPath, selection, hostId),
+    [projectPath, selection, hostId],
+  )
+  const draftStepPins = useWorkflowChoice(
+    (s) => getWorkflowDraftOverrides(s.draftOverrides, draftScopeKey).stepPins,
   )
   const sortedLibrary = useMemo(
     () => sortLibraryWorkflows(workflows.entries, recentIds),
@@ -414,6 +422,7 @@ export function WorkflowLaunchCard({
             workflowId={null}
             workflowLabel={aiDraft.workflow.name}
             hostId={hostId}
+            draftScopeKey={draftScopeKey}
             sessionPick={sessionPick}
             workflowPins={{}}
             draftPins={draftStepPins}
@@ -532,6 +541,7 @@ export function WorkflowLaunchCard({
         workflowId={selection.kind === 'library' ? selection.workflowId : null}
         workflowLabel={workflowLabel}
         hostId={hostId}
+        draftScopeKey={draftScopeKey}
         sessionPick={sessionPick}
         workflowPins={libraryEntry?.pins ?? {}}
         draftPins={draftStepPins}

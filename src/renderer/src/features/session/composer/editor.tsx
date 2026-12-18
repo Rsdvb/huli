@@ -14,6 +14,7 @@ import {
 import { history, redo, standardKeymap, undo, undoDepth } from '@codemirror/commands'
 import { Annotation, Compartment, EditorState, Prec, type Extension } from '@codemirror/state'
 import { EditorView, keymap, placeholder as placeholderText } from '@codemirror/view'
+import { COMPOSER_PLACEHOLDER_THEME } from '@shared/composer-placeholder-style'
 import { composerBoxHeightStyle, useComposerHeight } from '@renderer/stores/composer-height'
 import { cjkWordKeymap, cjkWordMouseSelection } from './cjk-words'
 import { ARTIFACT_DRAG_TYPE } from './artifact-attachments'
@@ -146,19 +147,9 @@ const theme = EditorView.theme({
     width: '100%',
   },
   '.cm-line': { padding: '0' },
-  // One line, cut with an ellipsis, so a long placeholder does not make the caret two lines tall.
-  '.cm-placeholder': {
-    maxWidth: '100%',
-    overflow: 'hidden',
-    textOverflow: 'ellipsis',
-    whiteSpace: 'nowrap',
-    color: 'var(--text-placeholder)',
-    // Let right-clicks on the placeholder hit the editable `.cm-content` underneath so an empty
-    // composer stays editable for the native context menu.
-    pointerEvents: 'none',
-  },
+  ...COMPOSER_PLACEHOLDER_THEME,
   // A predicted prompt is cut on its line too, but its key stays in view, its edge too.
-  '.cm-placeholder:has(.cm-ghost)': { overflow: 'visible' },
+  '.cm-placeholder:has(.cm-ghost)': { position: 'static', overflow: 'visible' },
   '.cm-ghost': {
     display: 'inline-flex',
     maxWidth: '100%',

@@ -23,7 +23,10 @@ import { useShallow } from 'zustand/react/shallow'
 import type { ArtifactConsentRow } from '@shared/artifact-capabilities'
 import { originLabel } from '@shared/browser'
 import { deriveBrowserExtensionUpdateOffer } from '@shared/browser-extension-updates'
+import { isActionableManualSkipReason } from '@shared/fleet-updates'
 import { isHarnessInstalled } from '@shared/harness-install-state'
+import { matchesHarnessQuery, sortHarnessesByName } from '@shared/harness-list'
+import { localizeUpstreamTitlesState, orderAgentSessionRows } from '@shared/session-title-settings'
 import type { AgentId, HarnessId } from '@shared/thread'
 import { useFormattedShortcut } from '@renderer/lib/shortcuts'
 import { basename, mediumAgo } from '@renderer/lib/format'
@@ -92,6 +95,7 @@ import {
   HarnessesFooter,
   HarnessGroupActions,
   HarnessListItemById,
+  HarnessMissingSearch,
   HarnessPage,
 } from './harness-section'
 import { ArchivedSection } from './archived-section'
@@ -1064,7 +1068,10 @@ export function useUsageSection(): SectionDef {
 export function useAgentsSection(): SectionDef {
   const { t } = useTranslation('settings')
   const onHost = useHostContext()
-  const { useAgentsStore } = useHostScope()
+  const { useAgentsStore, useSettingsStore } = useHostScope()
+  const sessionTitles = useSettingsStore(
+    (s) => s.settings.general.sessionTitles ?? DEFAULT_SETTINGS.general.sessionTitles,
+  )
   const agentMetaKey = useAgentsStore((s) =>
     usableAgents(s.order, s.byId)
       .map(
@@ -1098,14 +1105,15 @@ export function useAgentsSection(): SectionDef {
         })
       : []
     const sessions = group('sessions', t('agents.groups.sessions'))
-    const sessionRows: RowDef[] = [
-      {
+    const localizeUpstreamTitles = localizeUpstreamTitlesState({ sessionTitles })
+    const sessionRows: RowDef[] = orderAgentSessionRows<RowDef>({
+      'default-agent': {
         id: 'default-agent',
         setting: 'general.default-agent',
         group: sessions,
         render: () => <DefaultAgent />,
       },
-      {
+      'session-titles': {
         id: 'session-titles',
         setting: 'general.session-titles',
         group: sessions,
@@ -1113,7 +1121,22 @@ export function useAgentsSection(): SectionDef {
           <GeneralSwitch field="sessionTitles" label={t('general.sessionTitles.name')} />
         ),
       },
-      {
+      'localize-upstream-titles': {
+        id: 'localize-upstream-titles',
+        setting: 'general.localize-upstream-titles',
+        description: localizeUpstreamTitles.descriptionKey
+          ? t(localizeUpstreamTitles.descriptionKey)
+          : undefined,
+        group: sessions,
+        render: () => (
+          <GeneralSwitch
+            field="localizeUpstreamTitles"
+            label={t('general.localizeUpstreamTitles.name')}
+            disabled={localizeUpstreamTitles.disabled}
+          />
+        ),
+      },
+      'prompt-suggestions': {
         id: 'prompt-suggestions',
         setting: 'general.prompt-suggestions',
         group: sessions,
@@ -1121,13 +1144,13 @@ export function useAgentsSection(): SectionDef {
           <GeneralSwitch field="promptSuggestions" label={t('general.promptSuggestions.name')} />
         ),
       },
-      {
+      'other-agent-suggestions': {
         id: 'other-agent-suggestions',
         setting: 'general.other-agent-suggestions',
         group: sessions,
         render: () => <OtherAgentSuggestions label={t('general.otherAgentSuggestions.name')} />,
       },
-      {
+      'strict-permissions': {
         id: 'strict-permissions',
         setting: 'general.strict-permissions',
         group: sessions,
@@ -1135,7 +1158,7 @@ export function useAgentsSection(): SectionDef {
           <GeneralSwitch field="strictPermissions" label={t('general.strictPermissions.name')} />
         ),
       },
-      {
+      'agent-passwords': {
         id: 'agent-passwords',
         setting: 'general.agent-passwords',
         group: sessions,
@@ -1143,24 +1166,13 @@ export function useAgentsSection(): SectionDef {
           <GeneralSwitch field="agentPasswords" label={t('general.agentPasswords.name')} />
         ),
       },
-      {
+      'light-model': {
         id: 'light-model',
         setting: 'general.light-model',
         group: sessions,
         render: () => <LightModelChoice label={t('general.lightModel.name')} />,
       },
-      {
-        id: 'localize-upstream-titles',
-        setting: 'general.localize-upstream-titles',
-        group: sessions,
-        render: () => (
-          <GeneralSwitch
-            field="localizeUpstreamTitles"
-            label={t('general.localizeUpstreamTitles.name')}
-          />
-        ),
-      },
-      {
+      'session-title-constraints': {
         id: 'session-title-constraints',
         setting: 'general.session-title-constraints',
         group: sessions,
@@ -1172,7 +1184,7 @@ export function useAgentsSection(): SectionDef {
           />
         ),
       },
-      {
+      'thinking-translation-model': {
         id: 'thinking-translation-model',
         setting: 'general.thinking-translation-model',
         group: sessions,
@@ -1180,7 +1192,7 @@ export function useAgentsSection(): SectionDef {
           <ThinkingTranslationModelChoice label={t('general.thinkingTranslationModel.name')} />
         ),
       },
-    ]
+    })
     // The footer goes under the list, so the workflow groups after it keep their own notes.
     const list: GroupDef =
       agentMeta.length === 0
@@ -1268,6 +1280,7 @@ export function useAgentsSection(): SectionDef {
     approvalRows,
     sandboxOn,
     sandboxRows,
+    sessionTitles,
     idleRows,
     startedRows,
     workflowRows,
@@ -1277,8 +1290,19 @@ export function useAgentsSection(): SectionDef {
 }
 
 export function useHarnessesSection(): SectionDef {
-  const { t } = useTranslation('settings')
-  const { useAgentsStore } = useHostScope()
+  const { t, i18n } = useTranslation('settings')
+  const locale = i18n.resolvedLanguage ?? i18n.language
+  const { hostId, useAgentsStore } = useHostScope()
+  const onHarnessesSection = useViewStore(
+    (s) => s.settings.open && s.settings.section === 'harnesses',
+  )
+  const resetKey = onHarnessesSection ? `harnesses@${hostId ?? ''}` : null
+  const [missingQuery, setMissingQuery] = useState('')
+  const [prevResetKey, setPrevResetKey] = useState(resetKey)
+  if (prevResetKey !== resetKey) {
+    setPrevResetKey(resetKey)
+    if (missingQuery !== '') setMissingQuery('')
+  }
   const harnessMetaKey = useAgentsStore((s) =>
     harnessStatuses(s.order, s.byId)
       .map(
@@ -1303,8 +1327,20 @@ export function useHarnessesSection(): SectionDef {
           }
         })
       : []
-    const installed = items.filter((h) => h.installed)
-    const missing = items.filter((h) => !h.installed)
+    const installed = sortHarnessesByName(
+      items.filter((h) => h.installed),
+      locale,
+    )
+    const missing = sortHarnessesByName(
+      items.filter((h) => !h.installed),
+      locale,
+    )
+    const trimmedQuery = missingQuery.trim()
+    const filteringMissing = trimmedQuery.length > 0
+    const matchedMissing = filteringMissing
+      ? missing.filter((h) => matchesHarnessQuery(h, trimmedQuery))
+      : missing
+    const matchedMissingIds = new Set(matchedMissing.map((h) => h.harnessId))
     const groups = {
       installed: {
         id: 'installed',
@@ -1312,7 +1348,12 @@ export function useHarnessesSection(): SectionDef {
         count: installed.length,
         actions: <HarnessGroupActions />,
       },
-      missing: { id: 'missing', label: t('harnesses.groups.notInstalled'), count: missing.length },
+      missing: {
+        id: 'missing',
+        label: t('harnesses.groups.notInstalled'),
+        count: filteringMissing ? `${matchedMissing.length} / ${missing.length}` : missing.length,
+        actions: <HarnessMissingSearch value={missingQuery} onChange={setMissingQuery} />,
+      },
     }
     const row = (item: (typeof items)[number], grp: GroupDef): RowDef => ({
       id: item.harnessId,
@@ -1323,6 +1364,22 @@ export function useHarnessesSection(): SectionDef {
       render: () => <HarnessListItemById harnessId={item.harnessId} />,
       open: () => openHarnessSettings(item.harnessId),
     })
+    // Filtered-out harnesses stay in section.rows as searchOnly so global Settings search still finds them.
+    const missingRows: RowDef[] = missing.map((h) =>
+      matchedMissingIds.has(h.harnessId)
+        ? row(h, groups.missing)
+        : { ...row(h, groups.missing), searchOnly: true, render: () => null },
+    )
+    if (missing.length > 0 && matchedMissing.length === 0) {
+      missingRows.push({
+        id: 'missing-no-matches',
+        setting: 'harnesses.installed',
+        unsearched: true,
+        group: groups.missing,
+        layout: 'custom',
+        render: () => <p className="ui-ss-empty">{t('harnesses.noMatches')}</p>,
+      })
+    }
     const updates = items.filter((h) => h.hasUpdate)
     return {
       id: 'harnesses',
@@ -1331,7 +1388,7 @@ export function useHarnessesSection(): SectionDef {
       icon: PackageIcon,
       rows: [
         ...installed.map((h) => row(h, groups.installed)),
-        ...missing.map((h) => row(h, groups.missing)),
+        ...missingRows,
         {
           id: 'environment',
           setting: 'harnesses.environment',
@@ -1347,7 +1404,7 @@ export function useHarnessesSection(): SectionDef {
           ? t('agents.update.mark', { names: updates.map((h) => h.harnessName).join(', ') })
           : undefined,
     }
-  }, [harnessMetaKey, environment, t])
+  }, [harnessMetaKey, environment, locale, missingQuery, t])
 }
 
 export function useTerminalSection(): SectionDef {
@@ -1686,7 +1743,7 @@ export function useUpdatesSection(): SectionDef {
     ? fleet.combined.totalAttention +
       fleet.harnesses.counts.manual +
       fleet.summary.skippedNodes.filter(
-        (n) => (n.skipReason === 'old_daemon' || n.skipReason === 'link_only') && n.targetVersion,
+        (n) => isActionableManualSkipReason(n.skipReason) && n.targetVersion,
       ).length
     : 0
   const availableCount = !isWeb

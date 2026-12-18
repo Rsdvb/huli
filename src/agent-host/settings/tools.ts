@@ -192,6 +192,8 @@ export interface SettingsToolsDeps {
    * user session or personal Bot main chat not in read-only or plan mode.
    */
   directAccess(sessionId: string): boolean
+  /** True when the session is in Full access mode (applies all settings directly, including asksAlways). */
+  fullAccess?(sessionId: string): boolean
   /** True when the caller is a Bot work session (which cannot present settings confirmation cards). */
   isBotWork?(sessionId: string): boolean
   /** Adds the card to the thread; null for a session Kettu holds no thread for. */
@@ -719,7 +721,7 @@ export class SettingsTools {
   }
 
   private async change(caller: Caller, input: unknown, deadline: number): Promise<CallToolResult> {
-    if (this.deps.isBotWork?.(caller.sessionId)) {
+    if (this.deps.isBotWork?.(caller.sessionId) && !this.deps.fullAccess?.(caller.sessionId)) {
       throw new Refusal(
         'A Bot work session cannot change Kettu settings or show settings confirmation cards. ' +
           'Report the requested setting change back to the Bot main conversation so it can handle it with the user.',
@@ -818,7 +820,10 @@ export class SettingsTools {
     }
     const already = unchanged.length > 0 ? ` ${unchanged.join(', ')} already had that value.` : ''
     const askAlways = items.some(({ row, from, to }) => asksAlways(row.entry, from, to))
-    if (this.deps.directAccess(caller.sessionId) && !askAlways) {
+    if (
+      this.deps.fullAccess?.(caller.sessionId) ||
+      (this.deps.directAccess(caller.sessionId) && !askAlways)
+    ) {
       try {
         await this.applyItems(items, snapshot)
       } catch (error) {

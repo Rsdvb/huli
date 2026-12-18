@@ -313,6 +313,8 @@ export interface AdminThemes {
 
 export interface AdminUpdates {
   getStatus(): UpdateStatus
+  /** Re-evaluates a pending `awaiting_confirmation` state against live busy work and expiry. */
+  refreshConfirmation?(): Promise<UpdateStatus>
   runningWork?(): Promise<RunningWork>
   check(): Promise<UpdateStatus>
   download(initiator?: UpdateInitiator): Promise<void>
@@ -1080,8 +1082,13 @@ export class HostAdmin {
         return this.sharing().unpublish(fields(params).id)
       case 'sharing.setAuto':
         return this.sharing().setAuto(fields(params).enabled)
-      case 'updates.status':
-        return this.updates().getStatus()
+      case 'updates.status': {
+        const updates = this.updates()
+        if (updates.getStatus().phase === 'awaiting_confirmation' && updates.refreshConfirmation) {
+          return updates.refreshConfirmation()
+        }
+        return updates.getStatus()
+      }
       case 'updates.runningWork': {
         if (this.deps.runningWork) return this.deps.runningWork()
         if (this.deps.updates?.runningWork) return this.deps.updates.runningWork()
@@ -1091,6 +1098,9 @@ export class HostAdmin {
         return this.updates().check()
       case 'updates.download': {
         const updates = this.requireUpdatePermission(deviceId)
+        if (updates.getStatus().phase === 'awaiting_confirmation' && updates.refreshConfirmation) {
+          await updates.refreshConfirmation()
+        }
         const initiator = this.remoteUpdateInitiator(deviceId)
         if (updates.startRemoteDownload) {
           return updates.startRemoteDownload(initiator)
@@ -1101,7 +1111,15 @@ export class HostAdmin {
       }
       case 'updates.cancel': {
         const updates = this.requireUpdatePermission(deviceId)
-        const status = updates.getStatus()
+        let status = updates.getStatus()
+        if (
+          status.confirmation &&
+          (status.confirmation.initiator.kind !== 'remote' ||
+            status.confirmation.initiator.deviceId !== deviceId) &&
+          updates.refreshConfirmation
+        ) {
+          status = await updates.refreshConfirmation()
+        }
         if (status.confirmation) {
           if (
             status.confirmation.initiator.kind !== 'remote' ||
@@ -1126,6 +1144,9 @@ export class HostAdmin {
       }
       case 'updates.restart': {
         const updates = this.requireUpdatePermission(deviceId)
+        if (updates.getStatus().phase === 'awaiting_confirmation' && updates.refreshConfirmation) {
+          await updates.refreshConfirmation()
+        }
         const initiator = this.remoteUpdateInitiator(deviceId)
         return updates.restart(initiator) ?? updates.getStatus()
       }
@@ -1142,8 +1163,18 @@ export class HostAdmin {
           throw invalid('"action" must be "now", "whenIdle", or "cancel"')
         }
         const updates = this.requireUpdatePermission(deviceId)
-        const status = updates.getStatus()
-        const confirmation = status.confirmation
+        let status = updates.getStatus()
+        let confirmation = status.confirmation
+        if (
+          confirmation &&
+          (confirmation.requestId !== requestId ||
+            confirmation.initiator.kind !== 'remote' ||
+            confirmation.initiator.deviceId !== deviceId) &&
+          updates.refreshConfirmation
+        ) {
+          status = await updates.refreshConfirmation()
+          confirmation = status.confirmation
+        }
         if (!confirmation || confirmation.requestId !== requestId) {
           log.warn(
             `Rejected updates.confirm from ${deviceId} (conflict): requestId=${requestId}, active=${confirmation?.requestId ?? 'none'}, phase=${status.phase ?? status.state.kind}`,

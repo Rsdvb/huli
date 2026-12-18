@@ -545,7 +545,7 @@ function PlanCard({ card, named, now }: { card: UsageCard; named: boolean; now: 
         <div className="k-u-plan__body">
           <span aria-hidden className="k-u-rings--empty" />
           <span className="flex min-w-0 flex-1 flex-col gap-1">
-            {(!card.balanceOnly || failed) && (
+            {(failed || balanceRows.length === 0) && (
               <span className="k-u-plan__none" data-failed={failed || undefined}>
                 {failed ? t('limits.neverRead') : t('limits.notYet')}
               </span>

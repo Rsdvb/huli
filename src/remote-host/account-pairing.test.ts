@@ -4,7 +4,7 @@
 import { mkdtempSync, rmSync } from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it } from 'vitest'
 import { Channel } from '@shared/remote/channel'
 import {
   accountComputers,
@@ -42,7 +42,6 @@ import { memoryPorts, memoryTransports } from './testing/memory'
 
 const MAIN = 'https://relay.test'
 // A busy machine takes seconds over a handshake; a poll ends as soon as it holds.
-vi.setConfig({ testTimeout: 60_000 })
 const POLL = { timeout: 15_000 }
 
 const log = (): void => {}
@@ -104,7 +103,7 @@ async function setup(
       openSocket: relays.openSocket,
       fetchJson: relays.fetchJson,
     },
-    timeoutMs: 5000,
+    timeoutMs: 15_000,
   })
   cleanups.push(() => studioClient.stop())
   const server: RemoteServer = new RemoteServer({
@@ -192,7 +191,7 @@ async function setup(
       openSocket: relays.openSocket,
       fetchJson: relays.fetchJson,
     },
-    timeoutMs: 5000,
+    timeoutMs: 15_000,
   })
   cleanups.push(() => client.stop())
   await expect.poll(() => relays.relay(MAIN).hosts.get(relayId)?.profile, POLL).toBeTruthy()
@@ -213,7 +212,7 @@ async function setup(
   }
 }
 
-describe('pairing with a host of the account through the relay', () => {
+describe('pairing with a host of the account through the relay', { timeout: 60_000 }, () => {
   it('lists the host, shows the same code on both sides, and adds it once both say yes', async () => {
     const t = await setup()
     const publicKey = Buffer.from(t.hostKey.publicKey).toString('base64')
@@ -290,6 +289,7 @@ describe('pairing with a host of the account through the relay', () => {
     const t = await setup()
     t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
+    await expect.poll(() => t.events.length, POLL).toBe(1)
     t.client.matchPairing(1, false)
     expect(t.states.at(-1)).toEqual({ state: 'failed', reason: 'void' })
     await expect
@@ -321,8 +321,9 @@ describe('pairing with a host of the account through the relay', () => {
     const t = await setup('laptop-token', { reverse: true })
     t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
+    await expect.poll(() => t.events.length, POLL).toBe(1)
     t.client.matchPairing(1, true, true)
-    t.discovery.answer(1, true, 'Laptop')
+    expect(t.discovery.answer(1, true, 'Laptop')).toBe(true)
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('added')
     expect(t.states.at(-1)).toMatchObject({ state: 'added', reverse: 'added' })
     expect(t.grants).toEqual([
@@ -342,8 +343,9 @@ describe('pairing with a host of the account through the relay', () => {
     const t = await setup()
     t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
+    await expect.poll(() => t.events.length, POLL).toBe(1)
     t.client.matchPairing(1, true, true)
-    t.discovery.answer(1, true, 'Laptop')
+    expect(t.discovery.answer(1, true, 'Laptop')).toBe(true)
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('added')
     expect(t.states.at(-1)).toMatchObject({ state: 'added', reverse: 'unsupported' })
     expect(t.grants).toEqual([])
@@ -356,8 +358,9 @@ describe('pairing with a host of the account through the relay', () => {
     const t = await setup('laptop-token', { reverse: true, laptopRelay: { urls: [own], pin } })
     t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
+    await expect.poll(() => t.events.length, POLL).toBe(1)
     t.client.matchPairing(1, true, true)
-    t.discovery.answer(1, true, 'Laptop')
+    expect(t.discovery.answer(1, true, 'Laptop')).toBe(true)
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('added')
     expect(t.states.at(-1)).toMatchObject({ state: 'added', reverse: 'added' })
     expect(t.studioHosts.list()).toEqual([
@@ -377,8 +380,9 @@ describe('pairing with a host of the account through the relay', () => {
     })
     t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
+    await expect.poll(() => t.events.length, POLL).toBe(1)
     t.client.matchPairing(1, true)
-    t.discovery.answer(1, true, 'Laptop')
+    expect(t.discovery.answer(1, true, 'Laptop')).toBe(true)
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('added')
 
     // Host renames itself and refreshes its relay profile while connected.
@@ -426,8 +430,9 @@ describe('pairing with a host of the account through the relay', () => {
     })
     t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
+    await expect.poll(() => t.events.length, POLL).toBe(1)
     t.client.matchPairing(1, true)
-    t.discovery.answer(1, true, 'Laptop')
+    expect(t.discovery.answer(1, true, 'Laptop')).toBe(true)
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('added')
 
     const hostId = t.client.list()[0].id
@@ -458,8 +463,9 @@ describe('pairing with a host of the account through the relay', () => {
     })
     t.client.pairDiscovered(1, t.relayId, null, 'MacBook Air')
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('compare')
+    await expect.poll(() => t.events.length, POLL).toBe(1)
     t.client.matchPairing(1, true)
-    t.discovery.answer(1, true, 'Laptop')
+    expect(t.discovery.answer(1, true, 'Laptop')).toBe(true)
     await expect.poll(() => t.states.at(-1)?.state, POLL).toBe('added')
 
     const known = t.client.list().filter((host) => !host.removed)
@@ -568,7 +574,7 @@ describe('pairing with a host of the account through the relay', () => {
         openSocket: relays.openSocket,
         fetchJson: relays.fetchJson,
       },
-      timeoutMs: 5000,
+      timeoutMs: 15_000,
     })
     cleanups.push(() => daemonClient.stop())
 
@@ -661,7 +667,7 @@ describe('pairing with a host of the account through the relay', () => {
         openSocket: relays.openSocket,
         fetchJson: relays.fetchJson,
       },
-      timeoutMs: 5000,
+      timeoutMs: 15_000,
     })
     cleanups.push(() => desktopClient.stop())
     expect(desktopClient.hello().features).toContain(BROWSER_FEATURE)
@@ -770,7 +776,7 @@ describe('pairing with a host of the account through the relay', () => {
         fetchJson: relays.fetchJson,
         unauthorized: (tok) => unauthorizedCalls.push(tok),
       },
-      timeoutMs: 5000,
+      timeoutMs: 15_000,
     })
     cleanups.push(() => client.stop())
 

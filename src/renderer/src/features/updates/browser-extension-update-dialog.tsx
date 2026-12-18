@@ -160,9 +160,21 @@ export function BrowserExtensionUpdateDialog() {
     Boolean(download.filePath || download.fileName) &&
     (!displayVersion || download.version === displayVersion) &&
     (!download.target || download.target === activeTarget)
-  const downloadError = !completed && download?.state === 'error' ? download.error : null
-
   const activeAsset = release?.assets[activeTarget] ?? null
+  const missingTargetAsset = !completed && release !== null && activeAsset === null
+  const activeTargetLabel =
+    activeTarget === 'edge'
+      ? t('browserExtension.dialog.targetEdge')
+      : t('browserExtension.dialog.targetChrome')
+  const downloadError = !completed
+    ? missingTargetAsset
+      ? t('browserExtension.dialog.missingPackageError', { target: activeTargetLabel })
+      : download?.state === 'error' &&
+          (!displayVersion || !download.version || download.version === displayVersion) &&
+          (!download.target || download.target === activeTarget)
+        ? download.error
+        : null
+    : null
   // Huli: Kite downloads its own browser extension from GitHub Releases alone (`CHANNEL_ONLY`).
   const useMirror = !CHANNEL_ONLY && cloudEnabled && updateSource === 'auto'
   const sourceMetaText = activeAsset?.sha256
@@ -187,6 +199,7 @@ export function BrowserExtensionUpdateDialog() {
   }
 
   const handleDownload = (): void => {
+    if (!activeAsset) return
     void downloadBrowserExtensionUpdate(activeTarget)
   }
 
@@ -502,7 +515,7 @@ export function BrowserExtensionUpdateDialog() {
                 </Button>
                 <Button
                   size="sm"
-                  disabled={isDownloading || !release}
+                  disabled={isDownloading || !release || !activeAsset}
                   onClick={handleDownload}
                   className="gap-1.5"
                 >
@@ -511,7 +524,7 @@ export function BrowserExtensionUpdateDialog() {
                       <RingSpinner aria-hidden />
                       <span>{t('browserExtension.dialog.downloading')}</span>
                     </>
-                  ) : downloadError ? (
+                  ) : downloadError && !missingTargetAsset ? (
                     <>
                       <Glyph icon={RefreshIcon} size={14} />
                       <span>{t('browserExtension.dialog.retry')}</span>

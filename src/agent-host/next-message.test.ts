@@ -477,19 +477,19 @@ describe('AgySuggestionStripper', () => {
     })
   })
 
-  it('flushes non-trailing markers and ordinary prose immediately when prose follows', () => {
-    // Inline occurrence on a prose line is never stripped.
+  it('strips inline and mid-reply markers and streams ordinary prose immediately', () => {
+    // #7127: outside literal code even an inline marker is hidden.
     const inline = 'Append <!--kettu-next: MESSAGE--> at the end.'
     expect(runStreaming(inline, 1)).toEqual({
-      text: inline,
-      suggestion: null,
-      status: 'miss',
+      text: 'Append at the end.',
+      suggestion: 'MESSAGE',
+      status: 'hit',
     })
 
-    // Marker followed by more prose on the next line is flushed as prose; trailing marker is stripped.
+    // Both markers are hidden and the final one supplies the suggestion.
     const proseAfter = 'Format:\n<!--kettu-next: example-->\nMore details.\n<!--kettu-next: Real-->'
     expect(runStreaming(proseAfter, 1)).toEqual({
-      text: 'Format:\n<!--kettu-next: example-->\nMore details.',
+      text: 'Format:\nMore details.',
       suggestion: 'Real',
       status: 'hit',
     })

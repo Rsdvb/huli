@@ -76,7 +76,7 @@ export function ListMeter({
   now?: number
   reading?: boolean
 }) {
-  const { t } = useTranslation(['settings', 'composer'])
+  const { t } = useTranslation(['settings', 'composer', 'usage'])
   const view = useLimitView()
   const liveNow = useNow()
   const summary = summarizeAgentPlanLimits(limits, {
@@ -669,7 +669,7 @@ export function UsageGroup({
   running: boolean
 }) {
   const { request } = useHostScope()
-  const { t } = useTranslation(['settings', 'composer'])
+  const { t } = useTranslation(['settings', 'composer', 'usage'])
   const view = useLimitView()
   const now = useNow()
   const [checkingFor, setCheckingFor] = useState<string | null>(null)
@@ -691,7 +691,7 @@ export function UsageGroup({
   const limits = status.readingSignIn ? [] : newestLimits(readings, status)
   // A balance alone shows too, as Junie's credits do without a plan window.
   const balances = status.readingSignIn ? [] : (status.balances ?? [])
-  const shown = limits.length > 0 || balances.length > 0
+  const hasUsage = limits.length > 0 || balances.length > 0
   const observed =
     Math.max(
       0,
@@ -756,7 +756,7 @@ export function UsageGroup({
   const readError = localError ?? status.limitsError ?? null
   const verifyAction = resolveLimitsErrorAction(status, readError, localError)
   const actions =
-    shown && readable ? (
+    hasUsage && readable ? (
       <>
         {observed && (
           <span className="k-muted">
@@ -859,19 +859,19 @@ export function UsageGroup({
   )
 
   const showCheckRow =
-    limits.length === 0 &&
+    !hasUsage &&
     !limitsReason &&
     !(reading && status.capabilities.reports) &&
     !(status.signIn === 'required' && status.capabilities.reports) &&
     limitsReadable(status) &&
     // Huli: a harness whose sessions do not report their limits offers the read while it runs.
     (!running || Boolean(readError) || !LIMITS_FROM_SESSIONS.has(harnessOf(status.id)))
-  const showReadError = Boolean(readError) && (limits.length > 0 || showCheckRow)
+  const showReadError = Boolean(readError) && (hasUsage || showCheckRow)
 
   return (
     <section className="k-group" aria-label={t('agents.usage')}>
       <GroupLabel group={{ id: 'usage', label: t('agents.usage'), actions }} />
-      {shown ? (
+      {hasUsage ? (
         <RowGroup>
           {limitRows}
           <BalanceRows status={status} />
@@ -929,7 +929,11 @@ function BalanceRows({ status }: { status: AgentStatus }) {
         {planBalance(
           balance.amount,
           balance.currency,
-          balance.currency === 'credits' ? t('usage:limits.units.credits') : balance.currency,
+          balance.currency === 'credits'
+            ? t('usage:limits.units.credits')
+            : balance.currency === 'requests'
+              ? t('usage:limits.units.premiumRequests')
+              : balance.currency,
         )}
       </span>
     </RowFrame>

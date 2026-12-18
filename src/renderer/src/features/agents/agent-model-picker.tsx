@@ -58,6 +58,10 @@ import {
 } from '@shared/agent-providers'
 import type { ModelProvider, ProviderProtocol } from '@shared/providers'
 import {
+  resolveModelDisambiguators,
+  type ModelDisambiguationItem,
+} from '@shared/provider-model-display'
+import {
   booleanConfigValue,
   type AgentId,
   type ConfigOption,
@@ -87,8 +91,9 @@ import { usesModelProviders } from '@renderer/features/agents/readiness'
 import { dialStops, type SelectOption } from '@renderer/features/session/composer/levels'
 import {
   MAIN_MODELS,
-  matchesModel,
+  modelHaystack,
   modelLists,
+  rawChoiceModelId,
   resolveProviderModelName,
 } from '@renderer/features/session/composer/model-list'
 import { ProviderModelMark } from '@renderer/features/session/composer/model-mark'
@@ -278,7 +283,7 @@ export interface AgentModelPickerProps {
   className?: string
   /** Show warning dot and label on trigger when current model is out of credit. */
   outOfCredit?: boolean
-  /** Tint trigger model name in accent color while an agent switch is pending. */
+  /** Whether an agent switch is pending (drives the "stay on X" caption for the original agent). */
   pendingSwitch?: boolean
   /** Session's original agent while a pending switch is active (for "stay on X" caption). */
   originalAgentId?: AgentId | null
@@ -1217,6 +1222,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
       return { direct: basePicker.models, more: basePicker.more, sources: new Map() }
     }
     const allRows: PickerModel[] = []
+    const disambiguationItems: ModelDisambiguationItem[] = []
     // Where each row's model comes from: told in the card head, not by headings in the list.
     const sources = new Map<string, RowSource>()
     const turnsApply = !isBotMode && viewingCurrent && hasTurns
@@ -1256,19 +1262,36 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         currentHasReasoning: currentReasoning,
       })
       for (const m of officialRows) {
+        const read = basePicker.byValue.get(m.id)
+        const rawId = read ? rawChoiceModelId(read.choice) : m.id
         const caption =
           officialMode.kind === 'handoff'
             ? t('providers.handoffToOfficialCaption', {
                 plan: officialAccountLabel ?? officialGroup,
               })
             : (m.description ?? m.name)
+        const flyCaption =
+          rawId && !read?.isDefault
+            ? caption.toLowerCase().includes(rawId.toLowerCase())
+              ? caption
+              : `${rawId} · ${caption}`
+            : undefined
         allRows.push({
           ...m,
           group: undefined,
           tag: undefined,
           separated: undefined,
+          flyDetail: undefined,
           hideUnratedLabel: true,
           caption,
+          ...(flyCaption ? { flyCaption } : {}),
+        })
+        disambiguationItems.push({
+          key: m.id,
+          displayName: m.name,
+          modelId: rawId,
+          sourceId: '',
+          sourceName: officialSource.title,
         })
         sources.set(m.id, officialSource)
       }
@@ -1353,7 +1376,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
               output: formatModelPriceAmount(entry.price.output, entry.price.currency),
             })
           : null
-        const infoParts = [provider.name, ctx, priceInfo].filter(Boolean).join(' · ')
+        const infoParts = [provider.name, entry.id, ctx, priceInfo].filter(Boolean).join(' · ')
         const caption = downCaption
           ? downCaption
           : switchMode.kind === 'handoff'
@@ -1361,6 +1384,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             : switchMode.kind === 'same-protocol'
               ? t('providers.nextTurnCaption', { info: infoParts })
               : infoParts
+        const flyCaption = downCaption ? `${entry.id} · ${downCaption}` : undefined
 
         const rowId = encodeProviderModelChoice(provider.id, entry.id)
         allRows.push({
@@ -1382,6 +1406,15 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           hideUnratedLabel: true,
           ...(isDown ? { disabled: true } : {}),
           caption,
+          ...(flyCaption ? { flyCaption } : {}),
+        })
+        disambiguationItems.push({
+          key: rowId,
+          displayName,
+          modelId: entry.id,
+          sourceId: provider.id,
+          sourceName: provider.name,
+          ...(host ? { sourceHint: host } : {}),
         })
         sources.set(rowId, providerSource)
       }
@@ -1416,6 +1449,12 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         shownActiveProvider.providerId,
         shownActiveProvider.model,
       )
+      const activeCaption = [activeName, shownActiveProvider.model, activeCtx]
+        .filter(Boolean)
+        .join(' · ')
+      const activeHost = shownActiveProviderRecord
+        ? hostOfEndpoints(shownActiveProviderRecord.endpoints)
+        : ''
       sources.set(activeId, {
         key: shownActiveProvider.providerId,
         title: activeName,
@@ -1438,7 +1477,25 @@ export const AgentModelPicker = memo(function AgentModelPicker({
         ),
         ...(rating ?? {}),
         hideUnratedLabel: true,
+        caption: activeCaption,
       })
+      disambiguationItems.push({
+        key: activeId,
+        displayName: activeDisplayName,
+        modelId: shownActiveProvider.model,
+        sourceId: shownActiveProvider.providerId,
+        sourceName: activeName,
+        ...(activeHost ? { sourceHint: activeHost } : {}),
+      })
+    }
+
+    const disambiguators = resolveModelDisambiguators(disambiguationItems)
+    if (disambiguators.size > 0) {
+      for (let i = 0; i < allRows.length; i++) {
+        const row = allRows[i]!
+        const detail = disambiguators.get(row.id)
+        if (detail) allRows[i] = { ...row, flyDetail: detail }
+      }
     }
 
     // Honor the agent's pinned favorites first when set; otherwise rank by active model,
@@ -1497,6 +1554,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     shownOfficialDisabled,
     basePicker.models,
     basePicker.more,
+    basePicker.byValue,
     shownLists.all,
     viewingCurrent,
     hasTurns,
@@ -2201,6 +2259,17 @@ export const AgentModelPicker = memo(function AgentModelPicker({
     return shownRole ? `${shownRole.title} · ${base}` : base
   })()
 
+  const triggerTitle = (() => {
+    if (!activeAgentId) return tSession('newSession.chooseAgentShort')
+    if (triggerEffortLabel) {
+      return t('controls.modelTriggerTitle', {
+        model: triggerModelName,
+        effort: triggerEffortLabel,
+      })
+    }
+    return triggerModelName
+  })()
+
   const focusRail = useCallback(() => {
     railRef.current
       ?.querySelector<HTMLElement>(`[data-slot-id="${CSS.escape(viewed)}"]`)
@@ -2223,7 +2292,6 @@ export const AgentModelPicker = memo(function AgentModelPicker({
           order={useGroupedMenu ? groupedSplit.order : undefined}
           allowReselect={isRolesView}
           triggerMorphKey={triggerMorphKey}
-          triggerPending={pendingSwitch}
           focusListToken={focusListToken}
           onFocusRail={focusRail}
           triggerLead={outOfCredit ? <span aria-hidden className="kettu-model-warn" /> : undefined}
@@ -2256,7 +2324,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
                     {activeProviderRecord?.name ?? effectiveActiveProvider.providerId}
                   </span>
                 )}
-                <span className="ui-mdpc__name" title={triggerModelName}>
+                <span className="ui-mdpc__name" data-accent={outOfCredit ? undefined : ''}>
                   <Swap id={`${activeAgentId}:${triggerModelName}`}>{triggerModelName}</Swap>
                 </span>
                 {triggerFlags.map((flag) => (
@@ -2307,6 +2375,7 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             )
           }
           triggerLabel={triggerAriaLabel}
+          triggerTitle={triggerTitle}
           rail={
             <UnifiedRail
               railRef={railRef}
@@ -2355,13 +2424,25 @@ export const AgentModelPicker = memo(function AgentModelPicker({
             isRolesView || reading || cardBody ? [] : useGroupedMenu ? groupedMore : basePicker.more
           }
           moreFilter={(m, query) => {
+            const words = query.trim().toLocaleLowerCase().split(/\s+/).filter(Boolean)
+            if (words.length === 0) return true
             const read = basePicker.byValue.get(m.id)
-            if (read && matchesModel(read, query)) return true
-            const hay = `${m.group ?? ''} ${m.name} ${m.id}`.toLowerCase()
-            return query
-              .toLowerCase()
-              .split(/\s+/)
-              .every((word) => hay.includes(word))
+            const source = rowSources.get(m.id)
+            const decoded = decodeProviderModelChoice(m.id)
+            const hay = [
+              source?.title,
+              source?.key === '' ? t('providers.officialGroup') : '',
+              m.group,
+              m.flyDetail,
+              m.name,
+              decoded?.modelId ?? m.id,
+              m.description,
+              read ? modelHaystack(read) : '',
+            ]
+              .filter(Boolean)
+              .join(' ')
+              .toLocaleLowerCase()
+            return words.every((word) => hay.includes(word))
           }}
           value={selectedListValue}
           onChange={handlePick}
