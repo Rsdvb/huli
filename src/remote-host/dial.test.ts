@@ -5,7 +5,7 @@ import { describe, expect, it } from 'vitest'
 import type { DeviceChannel } from '@shared/remote/device-channel'
 import type { Transport } from '@shared/remote/transport'
 import type { RouteTry } from '@shared/remote/route-diag'
-import { dial, RelayMissed } from './dial'
+import { dial, probe, RelayMissed } from './dial'
 
 interface Route {
   transport: Transport
@@ -50,6 +50,35 @@ function channelOf(kept: Route): DeviceChannel {
     close: () => (kept.closed = true),
   }
 }
+
+describe('probe', () => {
+  it('closes open and pending transports without reporting failures on cancellation', async () => {
+    const abort = new AbortController()
+    const opened = route()
+    const pending = route()
+    const via = { relay: 'https://relay.example.test' }
+    const result = probe(
+      [opened, pending].map((item, i) => ({
+        key: String(i),
+        open: async () => ({ transport: item.transport, via }),
+      })),
+      async (transport) => ({
+        opened:
+          transport === opened.transport
+            ? Promise.resolve(channelOf(opened))
+            : new Promise<DeviceChannel>(() => {}),
+      }),
+      10000,
+      abort.signal,
+    )
+    await new Promise<void>((resolve) => setImmediate(resolve))
+    expect(opened.closed).toBe(false)
+    abort.abort()
+    expect(await result).toEqual([])
+    expect(opened.closed).toBe(true)
+    expect(pending.closed).toBe(true)
+  })
+})
 
 describe('dial', () => {
   it('says hello on the winner alone when two handshakes finish together', async () => {

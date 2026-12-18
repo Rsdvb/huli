@@ -230,6 +230,7 @@ export function probe(
   candidates: readonly Candidate[],
   start: DialOptions['start'],
   timeoutMs: number,
+  signal?: AbortSignal,
 ): Promise<Probed[]> {
   return new Promise((resolve) => {
     const aborting = new AbortController()
@@ -243,8 +244,14 @@ export function probe(
       if (done) return
       done = true
       clearTimeout(timer)
+      signal?.removeEventListener('abort', finish)
       aborting.abort(new Error('Probing is over'))
       for (const transport of waiting) transport.close()
+      if (signal?.aborted) {
+        // A superseded comparison owns no winners and records no route failures.
+        for (const result of results.values()) result?.channel.close()
+        return resolve([])
+      }
       resolve(
         candidates.map((candidate) => {
           const opened = results.get(candidate)
@@ -274,7 +281,8 @@ export function probe(
       if (results.size === candidates.length) finish()
     }
     const timer = setTimeout(finish, timeoutMs)
-    if (candidates.length === 0) return finish()
+    if (signal?.aborted || candidates.length === 0) return finish()
+    signal?.addEventListener('abort', finish, { once: true })
     for (const candidate of candidates) {
       void (async () => {
         let transport: Transport

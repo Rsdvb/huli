@@ -429,6 +429,26 @@ describe('HostClient relay preference routing and credential isolation', () => {
   })
 
   it(
+    'discards a pending regional probe when the preference switches to Hong Kong',
+    { timeout: 15000 },
+    async () => {
+      const t = await setupMultiRelay({
+        initialPreference: 'official:main',
+        latencyMs: { [SH]: 650 },
+      })
+      t.client.start()
+      await expect.poll(() => t.connection()).toMatchObject({ state: 'online', relay: MAIN })
+      const before = t.relays.relay(SH).deviceTokens.length
+      t.client.setRelayPreference('official:sh-1')
+      await expect.poll(() => t.relays.relay(SH).deviceTokens.length).toBeGreaterThan(before)
+      t.client.setRelayPreference('official:hk-1')
+      await expect
+        .poll(() => t.connection(), { timeout: 3500 })
+        .toMatchObject({ state: 'online', relay: HK })
+    },
+  )
+
+  it(
     'switches immediately on setRelayPreference, locks against slower/faster background relays, never leaks tokens to own relay, and lets LAN win',
     { timeout: 30_000 },
     async () => {

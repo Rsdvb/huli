@@ -886,7 +886,8 @@ class HostLink {
   /** The last patch pace (ms) sent to the host on the current resumable session. */
   private sentPaceMs = 0
   private comparing: Promise<boolean> | null = null
-  private joining = false
+  private comparison: AbortController | null = null
+  private joining: AbortController | null = null
   private readonly compares = new CompareTimer(() => void this.compare())
   private joinTimer: ReturnType<typeof setTimeout> | null = null
   /** A large upload's look for a direct address under way, which the others asking share. */
@@ -1122,11 +1123,15 @@ class HostLink {
     if (this.closed) return
     const session = this.session
     if (session?.open) {
+      this.cancelComparison()
       session.pingNow(NETWORK_ANSWER_MS)
       return this.compareSoon(0)
     }
     if (this.stoppedFor('removed', 'update_client', 'other_account')) return
     if (this.client.asleep) return void (this.due = true)
+    // After the handshake, cancel() has no dial to abort but a pending welcome
+    // still blocks connect(). Retire the old transport, keeping any resume window.
+    if (session) this.suspend()
     this.failures = 0
     this.cancel()
     void this.connect()
@@ -1257,10 +1262,9 @@ class HostLink {
     if (!('relay' in session.via) || host.addresses.length === 0) return
     if (!this.resumable || this.resumeToken === null || this.comparing) return
     if (Date.now() - this.directMissedAt < DIRECT_AGAIN_MS) return
-    const comparing = this.compareDirect(session, host, deadline).finally(() => {
-      this.comparing = null
-    })
-    this.comparing = comparing
+    const comparing = this.startComparison((signal) =>
+      this.compareDirect(session, host, deadline, signal),
+    )
     if (await comparing) await this.settled(deadline)
   }
 
@@ -1269,6 +1273,7 @@ class HostLink {
     session: HostSession,
     host: KnownHost,
     deadline: number,
+    signal: AbortSignal,
   ): Promise<boolean> {
     const { options } = this.client
     const hostKey = publicKeyBytes(host.publicKey)!
@@ -1277,7 +1282,12 @@ class HostLink {
       this.addressCandidates(host, session.via),
       (transport) => startDeviceChannel({ transport, hostKey, key: options.key, hello: null }),
       Math.max(0, Math.min(PROBE_TIMEOUT_MS, deadline - Date.now())),
+      signal,
     )
+    if (signal.aborted) {
+      for (const result of probed) result.channel?.close()
+      return false
+    }
     for (const { via, key, channel } of probed) {
       if (channel && via) this.times.sample(pathKey(via), channel.handshakeMs)
       else this.times.failed(key)
@@ -1384,9 +1394,6 @@ class HostLink {
     const held = session !== null && (session.open || session === this.taking)
     if (this.timer) this.due = true
     this.cancel()
-    this.compares.stop()
-    if (this.joinTimer) clearTimeout(this.joinTimer)
-    this.joinTimer = null
     this.forwards.dropConnections()
     this.drop()
     if (!session || !held) return
@@ -1400,11 +1407,6 @@ class HostLink {
   close(): void {
     this.closed = true
     this.cancel()
-    this.compares.stop()
-    if (this.joinTimer) clearTimeout(this.joinTimer)
-    this.joinTimer = null
-    this.clearFailbackTimer()
-    this.clearDaemonAttachTimer()
     this.drop()
     this.lose()
   }
@@ -1420,8 +1422,22 @@ class HostLink {
     this.trying = null
   }
 
+  private clearSessionWork(): void {
+    this.compares.stop()
+    if (this.joinTimer) clearTimeout(this.joinTimer)
+    this.joinTimer = null
+    this.cancelComparison()
+    this.joining?.abort()
+    this.joining = null
+    if (this.stableTimer) clearTimeout(this.stableTimer)
+    this.stableTimer = null
+    this.clearFailbackTimer()
+    this.clearDaemonAttachTimer()
+  }
+
   /** Ends the session without its end counting as the host's. */
   private drop(): void {
+    this.clearSessionWork()
     const session = this.session
     this.session = null
     this.taking = null
@@ -1529,7 +1545,21 @@ class HostLink {
   /** One comparison at a time: one asked while another runs gets false. */
   private compare(failing = false, earlySession?: HostSession): Promise<boolean> {
     if (this.comparing) return Promise.resolve(false)
-    const comparing = this.compareNow(failing, earlySession).finally(() => {
+    return this.startComparison((signal) => this.compareNow(signal, failing, earlySession))
+  }
+
+  private cancelComparison(): void {
+    this.comparison?.abort()
+    this.comparison = null
+    this.comparing = null
+  }
+
+  private startComparison(run: (signal: AbortSignal) => Promise<boolean>): Promise<boolean> {
+    const controller = (this.comparison = new AbortController())
+    const comparing = run(controller.signal).finally(() => {
+      // A previous probe can finish after its replacement has started.
+      if (this.comparison !== controller) return
+      this.comparison = null
       this.comparing = null
     })
     this.comparing = comparing
@@ -1546,7 +1576,11 @@ class HostLink {
    * when it is clearly better by composite score. Respects manual relay preference while always
    * allowing direct LAN routes to win over relays.
    */
-  private async compareNow(failing: boolean, earlySession?: HostSession): Promise<boolean> {
+  private async compareNow(
+    signal: AbortSignal,
+    failing: boolean,
+    earlySession?: HostSession,
+  ): Promise<boolean> {
     const session = this.session
     const host = this.host
     if (this.closed || this.taking || !session?.open || !host || host.ssh) return false
@@ -1563,7 +1597,12 @@ class HostLink {
       candidates,
       (transport) => startDeviceChannel({ transport, hostKey, key: options.key, hello: null }),
       PROBE_TIMEOUT_MS,
+      signal,
     )
+    if (signal.aborted) {
+      for (const result of probed) result.channel?.close()
+      return false
+    }
     for (const { via, key, channel } of probed) {
       if (channel && via) this.times.sample(pathKey(via), channel.handshakeMs)
       else this.times.failed(key)
@@ -1866,6 +1905,7 @@ class HostLink {
     const session = this.session
     if (session?.open) {
       if ('relay' in session.via) {
+        this.cancelComparison()
         this.compareSoon(0)
         return
       }
@@ -2063,7 +2103,7 @@ class HostLink {
     if (!host || host.ssh || 'relay' in session.via) return
     const relay = this.relayRoute(host)
     if (typeof relay !== 'function') return
-    this.joining = true
+    const joining = (this.joining = new AbortController())
     const { options } = this.client
     const hostKey = publicKeyBytes(host.publicKey)!
     const result = await dial({
@@ -2078,8 +2118,13 @@ class HostLink {
         standby: 'join',
       } satisfies Hello,
       timeoutMs: this.client.timeoutMs,
+      signal: joining.signal,
     })
-    this.joining = false
+    if (this.joining !== joining) {
+      if (result.kind === 'open') result.channel.close()
+      return
+    }
+    this.joining = null
     if (result.kind !== 'open') return
     if (this.closed || this.session !== session || !session.open || this.standby || this.aside) {
       return result.channel.close()
@@ -2570,8 +2615,7 @@ class HostLink {
 
   private ended(session: HostSession, { welcomed, reason }: SessionEnd): void {
     this.forwards.dropConnections()
-    if (this.stableTimer) clearTimeout(this.stableTimer)
-    this.stableTimer = null
+    this.clearSessionWork()
     if (this.closed) return
     if (welcomed && this.taking !== session) {
       const now = (this.client.options.now ?? Date.now)()
@@ -6281,8 +6325,15 @@ export class HostClient {
       this.options.log('info', 'Awake; trying the hosts again')
     }
     this.sleeping = false
-    if (this.networkTimer) this.network = this.readNetworkPrint()
-    else this.watchNetwork()
+    // A resume without a preceding suspend can beat the next network poll.
+    if (this.networkTimer) {
+      const network = this.readNetworkPrint()
+      if (network !== this.network) {
+        this.network = network
+        for (const link of this.links.values()) link.networkChanged()
+        return
+      }
+    } else this.watchNetwork()
     for (const link of this.links.values()) link.wake()
   }
 

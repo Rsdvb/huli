@@ -26,53 +26,132 @@ function tempDir(prefix: string): string {
   return dir
 }
 
-describe('HostClient kept-session expiry during stalled reconnect', () => {
-  it('closes the kept host port and aborts the stale-resume dial when resumeMs elapses while trying', async () => {
-    const hostDir = tempDir('kettu-resume-host-')
-    const clientDir = tempDir('kettu-resume-client-')
-    const hostKey = await generateKeyPair()
-    const deviceKey = await generateKeyPair()
+async function directHost() {
+  const hostDir = tempDir('kettu-resume-host-')
+  const clientDir = tempDir('kettu-resume-client-')
+  const hostKey = await generateKeyPair()
+  const deviceKey = await generateKeyPair()
 
-    const devices = await DeviceStore.load(hostDir, log)
-    await devices.add({
-      publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
-      name: 'Laptop',
-      kind: 'desktop',
-      platform: 'darwin',
-      model: '',
-    })
+  const devices = await DeviceStore.load(hostDir, log)
+  await devices.add({
+    publicKey: Buffer.from(deviceKey.publicKey).toString('base64'),
+    name: 'Laptop',
+    kind: 'desktop',
+    platform: 'darwin',
+    model: '',
+  })
 
-    const server = new RemoteServer({
-      staticKey: hostKey,
-      devices,
-      activity: await ActivityLog.load(hostDir, log),
-      pairing: new PairingCodes({
-        hostKey: hostKey.publicKey,
-        addresses: () => [{ host: '127.0.0.1', port: 19999 }],
-        relay: () => null,
-        send: () => {},
-      }),
-      discovery: new DiscoveryRequests({ send: () => {} }),
-      host: { name: 'Studio', platform: 'darwin', version: '0.1.82' },
-      uploads: path.join(hostDir, 'uploads'),
-      openAgentPort: async () => memoryPorts()[0],
+  const server = new RemoteServer({
+    staticKey: hostKey,
+    devices,
+    activity: await ActivityLog.load(hostDir, log),
+    pairing: new PairingCodes({
+      hostKey: hostKey.publicKey,
+      addresses: () => [{ host: '127.0.0.1', port: 19999 }],
       relay: () => null,
+      send: () => {},
+    }),
+    discovery: new DiscoveryRequests({ send: () => {} }),
+    host: { name: 'Studio', platform: 'darwin', version: '0.1.82' },
+    uploads: path.join(hostDir, 'uploads'),
+    openAgentPort: async () => memoryPorts()[0],
+    relay: () => null,
+    changed: () => {},
+    log,
+    resumeMs: 120,
+  })
+  cleanups.push(() => server.stop('stopping'))
+
+  const hosts = await HostStore.load(clientDir, log)
+  const known = (await hosts.add({
+    publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
+    name: 'Studio',
+    platform: 'darwin',
+    version: '0.1.82',
+    deviceName: 'Laptop',
+    addresses: [{ host: '127.0.0.1', port: 19999 }],
+  }))!
+
+  return { server, hosts, known, deviceKey }
+}
+
+describe('HostClient kept-session expiry during stalled reconnect', () => {
+  it('redials on a network change after the handshake but before welcome', async () => {
+    const { server, hosts, known, deviceKey } = await directHost()
+    let network = '192.168.1.10'
+    let attempts = 0
+    let blocked = false
+    let closed = false
+    const opened: string[] = []
+    const client = new HostClient({
+      key: deviceKey,
+      hosts,
+      client: { kind: 'desktop', version: '0.1.82', platform: 'macOS' },
+      name: () => 'Laptop',
+      openMainPort: async (id) => {
+        opened.push(id)
+        return memoryPorts()[0]
+      },
       changed: () => {},
+      pairing: () => {},
+      connect: async () => {
+        const [a, b] = memoryTransports()
+        if (++attempts === 1) {
+          let handshake = true
+          a.onClose(() => {
+            closed = true
+          })
+          server.accept(
+            {
+              ...b,
+              send: (bytes) => {
+                if (handshake) b.send(bytes)
+                else blocked = true
+                handshake = false
+              },
+            },
+            'direct',
+          )
+        } else server.accept(b, 'direct')
+        return a
+      },
+      networkCheckMs: 20,
+      networkInterfaces: () => ({
+        Ethernet: [
+          {
+            address: network,
+            internal: false,
+            family: 'IPv4',
+            netmask: '255.255.255.0',
+            mac: '00:00:00:00:00:00',
+            cidr: network + '/24',
+          },
+        ],
+      }),
       log,
-      resumeMs: 120,
     })
-    cleanups.push(() => server.stop('stopping'))
+    cleanups.push(() => client.stop())
+    client.start()
+    await vi.waitFor(() => expect(blocked).toBe(true), { timeout: 3000 })
+    network = '192.168.2.10'
+    await vi.waitFor(() => expect(client.statusOf(known.id)?.connection.state).toBe('online'), {
+      timeout: 3000,
+    })
+    expect(closed).toBe(true)
+    expect(attempts).toBe(2)
+    expect(opened).toEqual([known.id])
+    client.suspend()
+    network = '192.168.3.10'
+    expect(client.statusOf(known.id)?.connection.state).toBe('connecting')
+    client.resume()
+    await vi.waitFor(() => expect(client.statusOf(known.id)?.connection.state).toBe('online'), {
+      timeout: 3000,
+    })
+    expect(attempts).toBe(3)
+  })
 
-    const hosts = await HostStore.load(clientDir, log)
-    const known = (await hosts.add({
-      publicKey: Buffer.from(hostKey.publicKey).toString('base64'),
-      name: 'Studio',
-      platform: 'darwin',
-      version: '0.1.82',
-      deviceName: 'Laptop',
-      addresses: [{ host: '127.0.0.1', port: 19999 }],
-    }))!
-
+  it('closes the kept host port and aborts the stale-resume dial when resumeMs elapses while trying', async () => {
+    const { server, hosts, known, deviceKey } = await directHost()
     let attempt = 0
     let activeClientTransport: Transport | null = null
     let stalledAborted = false
