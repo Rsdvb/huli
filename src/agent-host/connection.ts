@@ -1,6 +1,7 @@
 // A connection to a running agent, whatever protocol it speaks, and the Kettu types that cross
 // it. The session, agent and report code use only this; each protocol's driver implements it.
 
+import type { WorkflowPermissionMode } from '@shared/permission-modes'
 import { t } from './i18n'
 import type {
   AgentAccount,
@@ -782,10 +783,19 @@ export interface SessionOptions {
   /** Native branch leaf id to restore when reopening or reconnecting the session (Pi). */
   branchLeafId?: string | null
   /**
-   * Enforce Kettu's permission gate on every tool call (used for Routines and workflow steps on
-   * harnesses such as Pi that enforce tool permissions through Kettu's extension hook).
+   * Enforce Kettu's permission gate on every tool call (used for Routines, workflow steps, Bot
+   * work sessions, and delegated sub-sessions on harnesses such as Pi that enforce tool
+   * permissions through Kettu's extension hook).
    */
   enforcePermissions?: boolean
+  /**
+   * Authoritative permission tier Kettu enforces inside the adapter's permission gate when
+   * `enforcePermissions` is true and opt-in interactive permission modes are off (such as Pi
+   * `bot_work`, routines, workflow steps, and delegated sub-sessions). Omitted for scope-gated
+   * sessions (`routineScope !== null`), which defer every tool call to `SessionsManager`'s outer
+   * scope check.
+   */
+  enforcedPermissionMode?: WorkflowPermissionMode
   /**
    * Set when attaching after Kettu's own clean idle release (with no local turns, commands, or
    * subagents running) so adapters can distinguish an expected idle recycle from a crash.

@@ -57,7 +57,9 @@ import {
 } from '../connection'
 import type { HostedContext } from '../driver'
 import { formFields, isWebUrl } from '../elicitation'
-import type { Env } from '../find-command'
+import type { Platform } from '@shared/platform'
+import type { AuthMethodInfo } from '../connection'
+import { getEnv, type Env } from '../find-command'
 import { t } from '../i18n'
 import { frontmatter } from '../marketplace/frontmatter'
 import { claudeSandbox } from '../sandbox/native'
@@ -762,6 +764,53 @@ export interface ClaudeConnectionOptions {
   wakeupHandoffMs?: number
 }
 
+export function claudeAuthMethods(
+  env: Env,
+  command?: string | null,
+  platform: Platform = process.platform === 'win32'
+    ? 'win32'
+    : process.platform === 'linux'
+      ? 'linux'
+      : 'darwin',
+): AuthMethodInfo[] {
+  const remote = Boolean(
+    getEnv(env, 'NO_BROWSER', platform) ||
+    getEnv(env, 'SSH_CONNECTION', platform) ||
+    getEnv(env, 'SSH_CLIENT', platform) ||
+    getEnv(env, 'SSH_TTY', platform),
+  )
+  const cli = command?.trim() || 'claude'
+  const terminal = (
+    id: string,
+    name: string,
+    description: string,
+    args: string[],
+  ): AuthMethodInfo => ({
+    id,
+    name,
+    description,
+    type: 'terminal',
+    command: cli,
+    args,
+    env: {},
+  })
+  return remote
+    ? [terminal('claude-login', t('claude.auth.login'), t('claude.auth.loginDescription'), [])]
+    : [
+        terminal(
+          'claude-ai-login',
+          t('claude.auth.subscription'),
+          t('claude.auth.subscriptionDescription'),
+          ['auth', 'login', '--claudeai'],
+        ),
+        terminal('console-login', t('claude.auth.console'), t('claude.auth.consoleDescription'), [
+          'auth',
+          'login',
+          '--console',
+        ]),
+      ]
+}
+
 export class ClaudeConnection implements AgentConnection {
   readonly closed: Promise<void>
   private resolveClosed!: () => void
@@ -892,7 +941,13 @@ export class ClaudeConnection implements AgentConnection {
         ])
       : loading)
     this.sdk = sdk
-    this.cli = this.context.spec.cli ?? this.env[CLI_VARIABLE] ?? bundledCli(entry)
+    const platform: Platform =
+      this.context.platform ??
+      (process.platform === 'win32' ? 'win32' : process.platform === 'linux' ? 'linux' : 'darwin')
+    this.cli =
+      this.context.spec.cli?.trim() ||
+      getEnv(this.env, CLI_VARIABLE, platform)?.trim() ||
+      bundledCli(entry, platform)
     await this.terminalCommands.load()
     let version: string | null = null
     try {
@@ -904,17 +959,6 @@ export class ClaudeConnection implements AgentConnection {
       // The version is only shown.
     }
     const env = this.env
-    const remote = !!(env.NO_BROWSER || env.SSH_CONNECTION || env.SSH_CLIENT || env.SSH_TTY)
-    const command = this.cli ?? undefined
-    const terminal = (id: string, name: string, description: string, args: string[]) => ({
-      id,
-      name,
-      description,
-      type: 'terminal' as const,
-      ...(command ? { command } : {}),
-      args,
-      env: {},
-    })
     return {
       name: 'Claude Agent SDK',
       version,
@@ -937,22 +981,7 @@ export class ClaudeConnection implements AgentConnection {
         prompt: { image: true, audio: false, embeddedContext: true },
       },
       // A browser on another machine cannot finish the sign-in, so there Claude Code's own runs.
-      authMethods: remote
-        ? [terminal('claude-login', t('claude.auth.login'), t('claude.auth.loginDescription'), [])]
-        : [
-            terminal(
-              'claude-ai-login',
-              t('claude.auth.subscription'),
-              t('claude.auth.subscriptionDescription'),
-              ['auth', 'login', '--claudeai'],
-            ),
-            terminal(
-              'console-login',
-              t('claude.auth.console'),
-              t('claude.auth.consoleDescription'),
-              ['auth', 'login', '--console'],
-            ),
-          ],
+      authMethods: claudeAuthMethods(env, this.cli, platform),
       raw: { sdk: version, cli: this.cli },
     }
   }

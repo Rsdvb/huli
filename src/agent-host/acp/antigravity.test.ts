@@ -7531,111 +7531,118 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
   it('forwards autoReview metadata and enforces hard escalations in Auto mode', async () => {
     const requestsSeen: PermissionRequest[] = []
     const outcomes: Record<string, unknown> = {}
-    const { connection } = connect('1.5.28', async (client, sessionId) => {
-      // 1. Auto-approved tool_call carries autoReview decision onto ToolEntry without prompting.
-      await client.notify(
-        methods.client.session.update,
-        update(sessionId, {
-          sessionUpdate: 'tool_call',
-          toolCallId: 'tc-auto-approved',
-          name: 'read_file',
-          kind: 'read',
-          status: 'completed',
-          title: 'Read README.md',
-          _meta: {
+    const { connection } = connect(
+      '1.5.28',
+      async (client, sessionId) => {
+        // 1. Auto-approved tool_call carries autoReview decision onto ToolEntry without prompting.
+        await client.notify(
+          methods.client.session.update,
+          update(sessionId, {
+            sessionUpdate: 'tool_call',
+            toolCallId: 'tc-auto-approved',
+            name: 'read_file',
+            kind: 'read',
+            status: 'completed',
+            title: 'Read README.md',
+            _meta: {
+              antigravity: {
+                autoReview: {
+                  decision: 'approved',
+                  mode: 'auto',
+                  trigger: { type: 'default_grant' },
+                },
+              },
+            },
+          } as never),
+        )
+
+        const ask = async (
+          toolCallId: string,
+          rawInput: Record<string, unknown>,
+          paramsMeta?: Record<string, unknown>,
+          toolMeta?: Record<string, unknown>,
+        ) => {
+          const tc = {
+            sessionUpdate: 'tool_call',
+            toolCallId,
+            name: 'edit_file',
+            kind: 'edit',
+            status: 'pending',
+            title: 'Run edit_file',
+            rawInput,
+            ...(toolMeta ? { _meta: toolMeta } : {}),
+          }
+          await client.notify(methods.client.session.update, update(sessionId, tc as never))
+          outcomes[toolCallId] = await client.request(methods.client.session.requestPermission, {
+            sessionId,
+            toolCall: tc,
+            options: autoReviewOptions,
+            ...(paramsMeta ? { _meta: paramsMeta } : {}),
+          } as never)
+        }
+
+        // 2. Soft default_fallback in managed Auto mode still auto-allows a safe workspace edit.
+        await ask(
+          'tc-soft-default',
+          { Path: '/repo/src/safe.ts' },
+          {
             antigravity: {
               autoReview: {
-                decision: 'approved',
-                mode: 'auto',
-                trigger: { type: 'default_grant' },
+                decision: 'escalated',
+                mode: 'default',
+                trigger: { type: 'default_fallback' },
               },
             },
           },
-        } as never),
-      )
+        )
 
-      const ask = async (
-        toolCallId: string,
-        rawInput: Record<string, unknown>,
-        paramsMeta?: Record<string, unknown>,
-        toolMeta?: Record<string, unknown>,
-      ) => {
-        const tc = {
-          sessionUpdate: 'tool_call',
-          toolCallId,
-          name: 'edit_file',
-          kind: 'edit',
-          status: 'pending',
-          title: 'Run edit_file',
-          rawInput,
-          ...(toolMeta ? { _meta: toolMeta } : {}),
-        }
-        await client.notify(methods.client.session.update, update(sessionId, tc as never))
-        outcomes[toolCallId] = await client.request(methods.client.session.requestPermission, {
-          sessionId,
-          toolCall: tc,
-          options: autoReviewOptions,
-          ...(paramsMeta ? { _meta: paramsMeta } : {}),
-        } as never)
-      }
-
-      // 2. Soft default_fallback in managed Auto mode still auto-allows a safe workspace edit.
-      await ask(
-        'tc-soft-default',
-        { Path: '/repo/src/safe.ts' },
-        {
-          antigravity: {
-            autoReview: {
-              decision: 'escalated',
-              mode: 'default',
-              trigger: { type: 'default_fallback' },
+        // 3. Hard force_ask_hook escalation on a workspace edit MUST prompt (never silently bypassed)
+        //    and must not synthesize a session-wide allow option.
+        await ask(
+          'tc-hook-ask',
+          { Path: '/repo/src/deploy.ts' },
+          {
+            antigravity: {
+              autoReview: {
+                decision: 'escalated',
+                mode: 'auto',
+                trigger: { type: 'force_ask_hook', detail: 'deploy-guard: confirm prod edit' },
+              },
             },
           },
-        },
-      )
+        )
 
-      // 3. Hard force_ask_hook escalation on a workspace edit MUST prompt (never silently bypassed)
-      //    and must not synthesize a session-wide allow option.
-      await ask(
-        'tc-hook-ask',
-        { Path: '/repo/src/deploy.ts' },
-        {
+        // 4. Hard secure_mode escalation carried only on toolCall._meta is still read and enforced.
+        await ask('tc-secure-mode', { Path: '/repo/src/config.ts' }, undefined, {
           antigravity: {
             autoReview: {
               decision: 'escalated',
               mode: 'auto',
-              trigger: { type: 'force_ask_hook', detail: 'deploy-guard: confirm prod edit' },
+              trigger: { type: 'secure_mode' },
             },
           },
-        },
-      )
+        })
 
-      // 4. Hard secure_mode escalation carried only on toolCall._meta is still read and enforced.
-      await ask('tc-secure-mode', { Path: '/repo/src/config.ts' }, undefined, {
-        antigravity: {
-          autoReview: {
-            decision: 'escalated',
-            mode: 'auto',
-            trigger: { type: 'secure_mode' },
-          },
-        },
-      })
-
-      // 5. Hard cross_project_isolation escalation prompts and retains autoReview metadata.
-      await ask(
-        'tc-cross-project',
-        { Path: '/repo/src/symlinked.ts' },
-        {
-          antigravity: {
-            autoReview: {
-              decision: 'escalated',
-              mode: 'accept-edits',
-              trigger: { type: 'cross_project_isolation', detail: '/other-repo/file.ts' },
+        // 5. Hard cross_project_isolation escalation prompts and retains autoReview metadata.
+        await ask(
+          'tc-cross-project',
+          { Path: '/repo/src/symlinked.ts' },
+          {
+            antigravity: {
+              autoReview: {
+                decision: 'escalated',
+                mode: 'accept-edits',
+                trigger: { type: 'cross_project_isolation', detail: '/other-repo/file.ts' },
+              },
             },
           },
-        },
-      )
-    })
+        )
+      },
+      [],
+      true,
+      'end_turn',
+      { platform: 'linux' },
+    )
 
     await connection.initialize('1.0.0')
     const { sessionId, config } = await connection.newSession('/repo')
@@ -7706,6 +7713,149 @@ describe('agy 1.5.25+ autoReview approval metadata', () => {
       },
     })
 
+    connection.close()
+  })
+
+  it('self-heals an unloaded subagent when live ACP updates keep streaming instead of dropping them (#6392)', async () => {
+    let activeClient: AgentContext | null = null
+    let finishPrompt: (() => void) | null = null
+    const storeRows: Array<{
+      id: string
+      parentId: string
+      status: string
+      killed: boolean
+      agent: string
+      title: string
+    }> = [
+      {
+        id: 'child-heal-1',
+        parentId: 's-parent-heal',
+        status: 'CASCADE_RUN_STATUS_RUNNING',
+        killed: false,
+        agent: 'research',
+        title: 'Worker 1',
+      },
+    ]
+
+    const app = agent({ name: 'agy-subagent-heal' })
+      .onRequest(methods.agent.initialize, () => ({
+        protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { resume: {}, close: {} } },
+        agentInfo: { name: 'Antigravity ACP Server', version: '1.5.31' },
+        authMethods: [],
+      }))
+      .onRequest(methods.agent.session.new, () => ({ sessionId: 's-parent-heal' }))
+      .onRequest(methods.agent.session.load, () => ({}))
+      .onRequest(methods.agent.session.prompt, async (ctx) => {
+        activeClient = ctx.client
+        await new Promise<void>((resolve) => {
+          finishPrompt = resolve
+        })
+        return { stopReason: 'end_turn' as const }
+      })
+
+    const ignored: Array<{ sessionId: string | null; what: string }> = []
+    const connection = AcpConnection.connect(inProcessTransport(app), {
+      agentId: 'antigravity',
+      name: 'Google Antigravity',
+      traffic: () => {},
+      account: () => {},
+      ignored: (sessionId, what) => ignored.push({ sessionId, what }),
+      log: () => {},
+      agyStore: async (parents) => storeRows.filter((row) => parents.includes(row.parentId)),
+    })
+
+    await connection.initialize('1.0.0')
+    const { sessionId } = await connection.newSession('/repo')
+
+    const parent = threadTarget()
+    const child = threadTarget()
+    const subagentEffects: Array<Extract<MapperEffect, { kind: 'subagent' }>> = []
+    let prepareCalls = 0
+    const origApply = parent.target.apply
+    const parentTarget: SessionTarget = {
+      ...parent.target,
+      apply: (output) => {
+        for (const effect of output.effects) {
+          if (effect.kind === 'subagent') subagentEffects.push(effect)
+        }
+        origApply(output)
+      },
+      hasSubagent: (childId) => childId === 'child-heal-1',
+      prepareSubagent: async (childId) => {
+        if (childId !== 'child-heal-1') return
+        prepareCalls += 1
+        // Simulate async threads.db hydration before re-registering the child target.
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        connection.register(childId, child.target)
+      },
+    }
+
+    connection.register(sessionId, parentTarget)
+    connection.register('child-heal-1', child.target)
+
+    const turn = connection.prompt(sessionId, text('spawn child'))
+    await vi.waitFor(() => expect(activeClient).not.toBeNull())
+
+    await activeClient!.notify(
+      methods.client.session.update,
+      update(sessionId, {
+        sessionUpdate: 'tool_call',
+        toolCallId: 'tc-sub-heal',
+        name: 'invoke_subagent',
+        title: 'Run invoke_subagent',
+        kind: 'other',
+        status: 'completed',
+        rawInput: { TypeName: 'research', Role: 'Worker 1', Prompt: 'Keep streaming' },
+      } as unknown as SessionUpdate),
+    )
+
+    await vi.waitFor(
+      () =>
+        expect(
+          subagentEffects.some(
+            (e) => e.sessionId === 'child-heal-1' && e.state?.kind === 'running',
+          ),
+        ).toBe(true),
+      { timeout: 2_000 },
+    )
+
+    // Simulate child being unloaded from active memory while agy keeps streaming live updates.
+    prepareCalls = 0
+    connection.unregister('child-heal-1', child.target, { unload: true })
+    subagentEffects.length = 0
+
+    await activeClient!.notify(
+      methods.client.session.update,
+      update('child-heal-1', {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'chunk-1 ' },
+      }),
+    )
+    await activeClient!.notify(
+      methods.client.session.update,
+      update('child-heal-1', {
+        sessionUpdate: 'agent_message_chunk',
+        content: { type: 'text', text: 'chunk-2' },
+      }),
+    )
+
+    // Self-heal triggers prepareSubagent once, replays all buffered updates in order, and drops nothing.
+    await vi.waitFor(
+      () => {
+        expect(prepareCalls).toBe(1)
+        const texts = child
+          .entries()
+          .filter((e): e is Extract<typeof e, { kind: 'agent' }> => e.kind === 'agent')
+          .map((e) => e.markdown)
+        expect(texts).toEqual(['chunk-1 chunk-2'])
+      },
+      { timeout: 2_000 },
+    )
+    expect(ignored).toEqual([])
+
+    finishPrompt!()
+    await turn
     connection.close()
   })
 })

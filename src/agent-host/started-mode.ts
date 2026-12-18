@@ -8,7 +8,12 @@
 //   workflows, or unranked harnesses), Full access is never inherited automatically and the child
 //   stays capped to STARTED_MAX (3) and the target agent's configured start mode.
 
-import { ANTIGRAVITY_FULL_ACCESS, isFullAccessMode, type HarnessId } from '@shared/agents'
+import {
+  ANTIGRAVITY_FULL_ACCESS,
+  FULL_ACCESS_MODES,
+  isFullAccessMode,
+  type HarnessId,
+} from '@shared/agents'
 import {
   FULL_ACCESS_RANK,
   fullAccessModeId,
@@ -93,6 +98,58 @@ const OFFERED: Record<RankedHarness, readonly string[]> = {
 
 // A plan mode ends its turn waiting for the user to approve the plan.
 const PLAN_MODE = 'plan'
+
+// Unranked asking/read-only mode ids considered safe below Full access, ordered by clamping priority
+// (preferring non-plan asking modes over plan when both are offered).
+const SAFE_UNRANKED_ASKING_MODES: readonly string[] = [
+  'default',
+  'ask',
+  'read-only',
+  'read_only',
+  'readonly',
+]
+const SAFE_UNRANKED_MODES: readonly string[] = [...SAFE_UNRANKED_ASKING_MODES, PLAN_MODE]
+
+const UNRANKED_FULL_ACCESS_ALIASES: ReadonlySet<string> = new Set([
+  ...FULL_ACCESS_MODES.map((mode) => mode.toLowerCase()),
+  'full_access',
+  'fullaccess',
+  'full access',
+  'always-approve',
+  'always_approve',
+  'bypass',
+])
+
+export function unrankedCeiling(
+  starter: ModeRank | null,
+  scope: StartedScope = 'cross-scope',
+): ModeRank {
+  const maxRank: ModeRank = scope === 'same-scope' ? FULL_ACCESS_RANK : STARTED_MAX
+  return Math.min(starter ?? maxRank, maxRank) as ModeRank
+}
+
+export function isUnrankedFullAccessMode(mode: string): boolean {
+  const trimmed = mode.trim()
+  return isFullAccessMode(trimmed) || UNRANKED_FULL_ACCESS_ALIASES.has(trimmed.toLowerCase())
+}
+
+export function isSafeUnrankedMode(mode: string): boolean {
+  return SAFE_UNRANKED_MODES.includes(mode.trim().toLowerCase())
+}
+
+export function unrankedModeAllowed(mode: string, ceiling: ModeRank): boolean {
+  if (ceiling >= FULL_ACCESS_RANK) return true
+  if (isUnrankedFullAccessMode(mode)) return false
+  return isSafeUnrankedMode(mode)
+}
+
+export function safeUnrankedModeFrom(choices: readonly string[]): string | null {
+  for (const preferred of SAFE_UNRANKED_MODES) {
+    const matched = choices.find((choice) => choice.trim().toLowerCase() === preferred)
+    if (matched !== undefined) return matched
+  }
+  return null
+}
 
 export function isRanked(harness: HarnessId): harness is RankedHarness {
   return isRankedHarness(harness)

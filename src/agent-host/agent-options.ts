@@ -19,6 +19,7 @@ import {
   type AgentId,
   type ConfigChoice,
   type ConfigOption,
+  type SlashCommand,
 } from '@shared/thread'
 import { resolveClaudeModelChoiceValue } from './claude/config'
 import { peerSpeedOptionId, resolveCrossSpeedOption } from './codex/config'
@@ -27,6 +28,13 @@ import { t } from './i18n'
 import { SYNTHETIC_MODE_ID } from './session-updates'
 import { JsonFile, type LogFn } from './storage'
 
+export interface CachedAgentCommands {
+  /** Last observed agent-native slash commands for this agent (fallback for new/scratch folders). */
+  latest: SlashCommand[]
+  /** Last observed agent-native slash commands by normalized folder key, newest last. */
+  byFolder?: Record<string, SlashCommand[]>
+}
+
 export interface AgentOptionsFile {
   version: 1
   agents: Partial<Record<AgentId, AgentOptions>>
@@ -34,6 +42,8 @@ export interface AgentOptionsFile {
   profiles?: Record<string, ProfileOptions>
   /** Last observed external config fingerprint per agent (host-only, never broadcast). */
   configFingerprints?: Partial<Record<AgentId, string>>
+  /** Last observed agent-native slash commands per agent and folder (host-only, never broadcast). */
+  commands?: Partial<Record<AgentId, CachedAgentCommands>>
 }
 
 /**
@@ -69,6 +79,76 @@ const FOLDER_DEFAULT_CATEGORIES: ReadonlySet<ConfigOption['category']> = new Set
 const MAX_LEVELS = 200
 // Folders whose own values are kept per agent, the latest first to stay.
 const MAX_FOLDERS = 50
+// Folders whose observed slash commands are kept per agent, newest last.
+const MAX_COMMAND_FOLDERS = 8
+
+/** Removes Kettu-injected `read_skill` tool skills so only agent-native commands are cached. */
+export function stripKettuToolSkills(commands: readonly SlashCommand[]): SlashCommand[] {
+  const out: SlashCommand[] = []
+  for (const command of commands) {
+    if (command.kind === 'skill' && command.source?.kind === 'kettu') continue
+    out.push({
+      name: command.name,
+      description: command.description,
+      ...(command.inputHint !== undefined ? { inputHint: command.inputHint } : {}),
+      ...(command.kind !== undefined ? { kind: command.kind } : {}),
+      ...(command.source !== undefined ? { source: { ...command.source } } : {}),
+    })
+  }
+  return out
+}
+
+/** Updates an agent's cached slash commands map in place; returns true when the entry changed. */
+export function updateCachedCommandsEntry(
+  cache: Map<AgentId, CachedAgentCommands>,
+  agentId: AgentId,
+  commands: readonly SlashCommand[],
+  folderKey?: string,
+  options?: { onlyIfMissing?: boolean },
+): boolean {
+  const native = stripKettuToolSkills(commands)
+  if (native.length === 0) return false
+  const existing = cache.get(agentId)
+  if (options?.onlyIfMissing) {
+    if (folderKey !== undefined && existing?.byFolder?.[folderKey]?.length) return false
+    if (folderKey === undefined && existing && existing.latest.length > 0) return false
+  }
+  const beforeJson = existing ? JSON.stringify(existing) : null
+  const nextByFolder: Record<string, SlashCommand[]> | undefined =
+    folderKey !== undefined
+      ? (() => {
+          const map = { ...(existing?.byFolder ?? {}) }
+          delete map[folderKey]
+          map[folderKey] = native
+          const keys = Object.keys(map)
+          for (const key of keys.slice(0, Math.max(0, keys.length - MAX_COMMAND_FOLDERS))) {
+            delete map[key]
+          }
+          return map
+        })()
+      : existing?.byFolder
+  const next: CachedAgentCommands = {
+    latest: options?.onlyIfMissing && existing?.latest.length ? existing.latest : native,
+    ...(nextByFolder && Object.keys(nextByFolder).length > 0 ? { byFolder: nextByFolder } : {}),
+  }
+  if (beforeJson === JSON.stringify(next)) return false
+  cache.set(agentId, next)
+  return true
+}
+
+/** Reads cached agent-native slash commands for `(agentId, folderKey)`, falling back to `latest`. */
+export function readCachedCommandsEntry(
+  cache: ReadonlyMap<AgentId, CachedAgentCommands>,
+  agentId: AgentId,
+  folderKey?: string,
+): SlashCommand[] | null {
+  const entry = cache.get(agentId)
+  if (!entry) return null
+  const found =
+    (folderKey !== undefined ? entry.byFolder?.[folderKey] : undefined) ?? entry.latest ?? null
+  if (!found || found.length === 0) return null
+  return stripKettuToolSkills(found)
+}
 
 /** The start mode the settings name for the agent, when it takes one. */
 export function startModeIn(
@@ -335,6 +415,7 @@ export class AgentOptionsStore {
   private readonly byAgent = new Map<AgentId, AgentOptions>()
   private readonly byProfile = new Map<string, ProfileOptions>()
   private readonly fingerprints = new Map<AgentId, string>()
+  private readonly commands = new Map<AgentId, CachedAgentCommands>()
 
   constructor(
     private readonly deps: {
@@ -356,6 +437,14 @@ export class AgentOptionsStore {
     ][]) {
       if (typeof fingerprint === 'string' && fingerprint.length > 0) {
         this.fingerprints.set(agentId, fingerprint)
+      }
+    }
+    for (const [agentId, entry] of Object.entries(file.commands ?? {}) as [
+      AgentId,
+      CachedAgentCommands,
+    ][]) {
+      if (entry && entry.latest.length > 0) {
+        this.commands.set(agentId, entry)
       }
     }
   }
@@ -384,6 +473,23 @@ export class AgentOptionsStore {
     if (fingerprint === null) this.fingerprints.delete(agentId)
     else this.fingerprints.set(agentId, fingerprint)
     this.save()
+  }
+
+  /** Returns cached agent-native slash commands for `(agentId, folderKey)` with per-agent fallback. */
+  commandsOf(agentId: AgentId, folderKey?: string): SlashCommand[] | null {
+    return readCachedCommandsEntry(this.commands, agentId, folderKey)
+  }
+
+  /** Records non-empty agent-native slash commands for `(agentId, folderKey)` without broadcasting. */
+  commandsSeen(
+    agentId: AgentId,
+    commands: readonly SlashCommand[],
+    folderKey?: string,
+    options?: { onlyIfMissing?: boolean },
+  ): void {
+    if (updateCachedCommandsEntry(this.commands, agentId, commands, folderKey, options)) {
+      this.save()
+    }
   }
 
   /**
@@ -758,6 +864,7 @@ export class AgentOptionsStore {
       ...(this.fingerprints.size > 0
         ? { configFingerprints: Object.fromEntries(this.fingerprints) }
         : {}),
+      ...(this.commands.size > 0 ? { commands: Object.fromEntries(this.commands) } : {}),
     })
   }
 
@@ -1018,6 +1125,46 @@ function modelList(value: unknown, max: number): string[] {
   return [...new Set(values)].slice(0, max)
 }
 
+function slashCommandOf(value: unknown): SlashCommand | null {
+  if (!isRecord(value)) return null
+  if (typeof value.name !== 'string' || value.name.length === 0) return null
+  if (typeof value.description !== 'string') return null
+  const kind = value.kind === 'command' || value.kind === 'skill' ? value.kind : undefined
+  let source: SlashCommand['source']
+  if (isRecord(value.source)) {
+    if (value.source.kind === 'user') {
+      source = { kind: 'user' }
+    } else if (
+      value.source.kind === 'plugin' &&
+      typeof value.source.id === 'string' &&
+      typeof value.source.name === 'string' &&
+      typeof value.source.title === 'string'
+    ) {
+      source = {
+        kind: 'plugin',
+        id: value.source.id,
+        name: value.source.name,
+        title: value.source.title,
+      }
+    } else if (value.source.kind === 'kettu') {
+      if (kind === 'skill') return null
+      source = { kind: 'kettu' }
+    }
+  }
+  return {
+    name: value.name,
+    description: value.description,
+    ...(typeof value.inputHint === 'string' ? { inputHint: value.inputHint } : {}),
+    ...(kind !== undefined ? { kind } : {}),
+    ...(source !== undefined ? { source } : {}),
+  }
+}
+
+function slashCommandList(value: unknown): SlashCommand[] {
+  if (!Array.isArray(value)) return []
+  return value.map(slashCommandOf).filter((entry): entry is SlashCommand => entry !== null)
+}
+
 // A cache of what the agents offered: an entry that does not parse is dropped, not the file.
 export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptionsFile | string {
   if (!isRecord(data.agents)) return 'agents is not an object'
@@ -1097,11 +1244,36 @@ export function parseAgentOptionsFile(data: Record<string, unknown>): AgentOptio
       if (typeof value === 'string' && value.length > 0) configFingerprints[agentId] = value
     }
   }
+  const commands: Partial<Record<AgentId, CachedAgentCommands>> = {}
+  if (isRecord(data.commands)) {
+    for (const agentId of Object.keys(data.commands).filter(isAgentId)) {
+      const entry = data.commands[agentId]
+      if (!isRecord(entry)) continue
+      const latest = slashCommandList(entry.latest)
+      if (latest.length === 0) continue
+      const byFolder: Record<string, SlashCommand[]> = {}
+      if (isRecord(entry.byFolder)) {
+        for (const [folder, rawList] of Object.entries(entry.byFolder)) {
+          const parsed = slashCommandList(rawList)
+          if (parsed.length > 0) byFolder[folder] = parsed
+        }
+      }
+      const folderKeys = Object.keys(byFolder)
+      for (const key of folderKeys.slice(0, Math.max(0, folderKeys.length - MAX_COMMAND_FOLDERS))) {
+        delete byFolder[key]
+      }
+      commands[agentId] = {
+        latest,
+        ...(Object.keys(byFolder).length > 0 ? { byFolder } : {}),
+      }
+    }
+  }
   return {
     version: 1,
     agents,
     ...(Object.keys(profiles).length > 0 ? { profiles } : {}),
     ...(Object.keys(configFingerprints).length > 0 ? { configFingerprints } : {}),
+    ...(Object.keys(commands).length > 0 ? { commands } : {}),
   }
 }
 

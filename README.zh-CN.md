@@ -206,6 +206,7 @@ Kettu 通过官方原生 SDK 或专属服务接口深度驱动 Claude Code、Cod
   <a href="https://github.com/novcky" title="@novcky"><img src="https://avatars.githubusercontent.com/u/3379345?v=4&amp;s=96" width="48" height="48" alt="@novcky"></a>
   <a href="https://github.com/akatsukiro" title="@akatsukiro"><img src="https://avatars.githubusercontent.com/u/69096852?v=4&amp;s=96" width="48" height="48" alt="@akatsukiro"></a>
   <a href="https://github.com/kinhangliew-debug" title="@kinhangliew-debug"><img src="https://avatars.githubusercontent.com/u/278300695?v=4&amp;s=96" width="48" height="48" alt="@kinhangliew-debug"></a>
+  <a href="https://github.com/hsjgsjs" title="@hsjgsjs"><img src="https://avatars.githubusercontent.com/u/79089421?v=4&amp;s=96" width="48" height="48" alt="@hsjgsjs"></a>
   <a href="https://github.com/jintongxu" title="@jintongxu"><img src="https://avatars.githubusercontent.com/u/103946808?v=4&amp;s=96" width="48" height="48" alt="@jintongxu"></a>
   <a href="https://github.com/4xian" title="@4xian"><img src="https://avatars.githubusercontent.com/u/31609500?v=4&amp;s=96" width="48" height="48" alt="@4xian"></a>
   <a href="https://github.com/deepfry666" title="@deepfry666"><img src="https://avatars.githubusercontent.com/u/70996072?v=4&amp;s=96" width="48" height="48" alt="@deepfry666"></a>
@@ -285,6 +286,7 @@ Kettu 通过官方原生 SDK 或专属服务接口深度驱动 Claude Code、Cod
   <a href="https://github.com/AlkaidSTART" title="@AlkaidSTART"><img src="https://avatars.githubusercontent.com/u/187945480?v=4&amp;s=96" width="48" height="48" alt="@AlkaidSTART"></a>
   <a href="https://github.com/oDaiSuno" title="@oDaiSuno"><img src="https://avatars.githubusercontent.com/u/157346420?v=4&amp;s=96" width="48" height="48" alt="@oDaiSuno"></a>
   <a href="https://github.com/PPKunOfficial" title="@PPKunOfficial"><img src="https://avatars.githubusercontent.com/u/40565728?v=4&amp;s=96" width="48" height="48" alt="@PPKunOfficial"></a>
+  <a href="https://github.com/protosse" title="@protosse"><img src="https://avatars.githubusercontent.com/u/30048222?v=4&amp;s=96" width="48" height="48" alt="@protosse"></a>
   <a href="https://github.com/RainGoal" title="@RainGoal"><img src="https://avatars.githubusercontent.com/u/60003677?v=4&amp;s=96" width="48" height="48" alt="@RainGoal"></a>
   <a href="https://github.com/w-bytes" title="@w-bytes"><img src="https://avatars.githubusercontent.com/u/85439665?v=4&amp;s=96" width="48" height="48" alt="@w-bytes"></a>
   <a href="https://github.com/wjhere2024" title="@wjhere2024"><img src="https://avatars.githubusercontent.com/u/157949732?v=4&amp;s=96" width="48" height="48" alt="@wjhere2024"></a>
@@ -372,6 +374,7 @@ Kettu 通过官方原生 SDK 或专属服务接口深度驱动 Claude Code、Cod
   <a href="https://github.com/Victor-Zhao7" title="@Victor-Zhao7"><img src="https://avatars.githubusercontent.com/u/361987642?v=4&amp;s=96" width="48" height="48" alt="@Victor-Zhao7"></a>
   <a href="https://github.com/XingXiaoWu" title="@XingXiaoWu"><img src="https://avatars.githubusercontent.com/u/22769131?v=4&amp;s=96" width="48" height="48" alt="@XingXiaoWu"></a>
   <a href="https://github.com/YanleiZhao-lab" title="@YanleiZhao-lab"><img src="https://avatars.githubusercontent.com/u/176263247?v=4&amp;s=96" width="48" height="48" alt="@YanleiZhao-lab"></a>
+  <a href="https://github.com/yiuon" title="@yiuon"><img src="https://avatars.githubusercontent.com/u/13315589?v=4&amp;s=96" width="48" height="48" alt="@yiuon"></a>
   <a href="https://github.com/yiyyiyyiy" title="@yiyyiyyiy"><img src="https://avatars.githubusercontent.com/u/77224773?v=4&amp;s=96" width="48" height="48" alt="@yiyyiyyiy"></a>
   <a href="https://github.com/zhheo" title="@zhheo"><img src="https://avatars.githubusercontent.com/u/33177975?v=4&amp;s=96" width="48" height="48" alt="@zhheo"></a>
   <a href="https://github.com/zxn091651" title="@zxn091651"><img src="https://avatars.githubusercontent.com/u/64999856?v=4&amp;s=96" width="48" height="48" alt="@zxn091651"></a>
