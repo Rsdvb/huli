@@ -410,6 +410,28 @@ describe('ACP v2 mapper', () => {
     )
     expect(state.thread().session.usage?.cost).toBeNull()
 
+    // Omitted used/size preserves prior context values without triggering a spurious request effect.
+    const costOnly = mapV2SessionUpdate(
+      { sessionUpdate: 'usage_update', cost: { amount: 1.25, currency: 'USD' } },
+      state.context(),
+    )
+    expect(costOnly.effects.some((effect) => effect.kind === 'request')).toBe(false)
+    state.target.apply(costOnly)
+    expect(state.thread().session.usage?.used).toBe(2000)
+    expect(state.thread().session.usage?.size).toBe(100000)
+    expect(state.thread().session.usage?.cost).toEqual({ amount: 1.25, currency: 'USD' })
+
+    // Explicit null used/size clears them to 0 without emitting a request effect.
+    const clearedContext = mapV2SessionUpdate(
+      { sessionUpdate: 'usage_update', used: null, size: null },
+      state.context(),
+    )
+    expect(clearedContext.effects.some((effect) => effect.kind === 'request')).toBe(false)
+    state.target.apply(clearedContext)
+    expect(state.thread().session.usage?.used).toBe(0)
+    expect(state.thread().session.usage?.size).toBe(0)
+    expect(state.thread().session.usage?.cost).toEqual({ amount: 1.25, currency: 'USD' })
+
     // Plans (items + markdown + removed).
     state.target.apply(
       mapV2SessionUpdate(

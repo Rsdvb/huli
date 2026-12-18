@@ -1178,8 +1178,20 @@ export function mapV2SessionUpdate(
   if (acp.SessionUpdate.isUsageUpdate(update)) {
     const previous = ctx.thread.session.usage
     const rateLimit = update._meta?.['_claude/rateLimit']
-    const request = isRequest(ctx, update.used, rateLimit !== undefined)
-    const keepPending = Boolean(previous?.pending && update.used === 0 && !request)
+    // ACP v2 (`@agentclientprotocol/sdk` 2.15+) 中 `used`/`size` 与 `cost` 同样具备三态语义：
+    // 省略沿用旧值、null 显式清空为 0、有限数字按实更新，避免仅上报费用的帧把上下文清零或误判新请求。
+    const usedValue =
+      typeof update.used === 'number' && Number.isFinite(update.used) ? update.used : null
+    const sizeValue =
+      typeof update.size === 'number' && Number.isFinite(update.size) ? update.size : null
+    const hasUsed = usedValue !== null
+    const nextUsed = hasUsed ? usedValue : update.used === null ? 0 : (previous?.used ?? 0)
+    const nextSize =
+      sizeValue !== null ? sizeValue : update.size === null ? 0 : (previous?.size ?? 0)
+    const request = hasUsed
+      ? isRequest(ctx, nextUsed, rateLimit !== undefined)
+      : rateLimit !== undefined && !ctx.replaying
+    const keepPending = Boolean(previous?.pending && nextUsed === 0 && !request)
     const cache = keepPending
       ? undefined
       : request
@@ -1191,8 +1203,8 @@ export function mapV2SessionUpdate(
       op: 'session.update',
       changes: {
         usage: {
-          used: keepPending ? 0 : update.used,
-          size: update.size,
+          used: keepPending ? 0 : nextUsed,
+          size: nextSize,
           cost,
           tokens: previous?.tokens ?? null,
           ...(cache ? { cache } : {}),

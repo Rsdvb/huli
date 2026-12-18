@@ -74,19 +74,19 @@ export const CODEX: AgentDefinition = {
       note: 'Small and fast; enough for mechanical steps.',
     },
     {
-      match: ['gpt-5.6-terra'],
+      match: ['gpt-6.1-terra', 'gpt-5.6-terra'],
       name: 'Terra',
       rank: 2,
       note: 'Mid-size; fits routine coding.',
     },
     {
-      match: ['gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.5', 'gpt-6'],
+      match: ['gpt-6.2-sol', 'gpt-6.1-sol', 'gpt-6-sol', 'gpt-5.6-sol', 'gpt-5.5', 'gpt-6'],
       name: 'Sol',
       rank: 3,
       note: 'Strong general coder; fits most building and reviewing.',
     },
     {
-      match: ['gpt-6-astra', 'gpt-5.5-pro'],
+      match: ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6-astra', 'gpt-5.5-pro'],
       name: 'Astra',
       rank: 4,
       note: 'The strongest and slowest; keep it for the hardest steps.',
