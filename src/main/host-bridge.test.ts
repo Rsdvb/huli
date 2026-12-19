@@ -600,7 +600,7 @@ describe('main host-bridge', () => {
           online: true,
           projects: [{ path: 'C:\\repo', name: 'repo' }],
           agents: [],
-          load: { cpuPct: null, memPct: null, workingSessions: 0 },
+          load: { cpuPct: null, memPct: null, workingSessions: null },
         })
       }
 

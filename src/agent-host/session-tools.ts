@@ -2996,7 +2996,7 @@ export class SessionTools {
       const lines = botTargets.map((t) => {
         const idLabel = t.hostId ?? 'local'
         const tag = t.self ? 'this computer' : 'paired remote'
-        const load = t.load ? `, working: ${t.load.workingSessions}` : ''
+        const load = t.load ? `, working: ${t.load.workingSessions ?? 'unknown'}` : ''
         const projects =
           t.projects.length > 0
             ? t.projects.map((p) => `${p.name} (${p.path})`).join(', ')
@@ -3059,7 +3059,7 @@ export class SessionTools {
           self: true,
           projects: [],
           agents,
-          load: { cpuPct: null, memPct: null, workingSessions: 0 },
+          load: null,
         },
       ]
     }
@@ -3081,7 +3081,7 @@ export class SessionTools {
     const lines = targets.map((t) => {
       const idLabel = t.hostId ?? 'local'
       const tag = t.self ? 'this computer' : 'paired remote'
-      const load = t.load ? `, working: ${t.load.workingSessions}` : ''
+      const load = t.load ? `, working: ${t.load.workingSessions ?? 'unknown'}` : ''
       const projects =
         t.projects.length > 0 ? t.projects.map((p) => `${p.name} (${p.path})`).join(', ') : '(none)'
       const agents =

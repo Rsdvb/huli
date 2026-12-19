@@ -700,7 +700,10 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
         }
         if (hostId === partialHost.id) {
           if (method === 'projects.list') {
-            return Promise.resolve([{ path: '/srv/partial', name: 'partial', missing: false }])
+            return Promise.resolve([
+              { path: '/srv/partial', name: 'partial', missing: false },
+              { path: '/old', name: 'old', archivedAt: 42 },
+            ])
           }
           if (method === 'agents.list') {
             return Promise.resolve([
@@ -778,7 +781,7 @@ describe('listRemoteBotTargets workingSessions consistency (#3272)', () => {
         online: true,
         projects: [{ path: '/srv/partial', name: 'partial' }],
         agents: [{ id: 'codex', name: 'Codex', ready: true, mcp: true }],
-        load: { cpuPct: null, memPct: null, workingSessions: 0 },
+        load: { cpuPct: null, memPct: null, workingSessions: null },
       })
 
       // Late rejection after timeout must be safely absorbed without unhandled rejection.

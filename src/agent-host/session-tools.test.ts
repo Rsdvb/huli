@@ -4307,10 +4307,16 @@ describe('SESSION_TOOLS outputSchema validation', () => {
     const normalOut = await t.call(caller, 'list_targets', {})
     expect(normalOut.isError).toBeUndefined()
     expectValidOutput('list_targets', normalOut)
+    expect(normalOut.structuredContent).toMatchObject({ targets: [{ working_sessions: null }] })
+    expect(text(normalOut)).not.toContain('working: 0')
 
     const botOut = await t.call({ sessionId: 'bot-main', project: '/bot' }, 'list_targets', {})
     expect(botOut.isError).toBeUndefined()
     expectValidOutput('list_targets', botOut)
+    Object.assign(botTargets[0]!.load!, { workingSessions: null })
+    const partial = await t.call({ sessionId: 'bot-main', project: '/bot' }, 'list_targets', {})
+    expect(partial.structuredContent).toMatchObject({ targets: [{ working_sessions: null }] })
+    expect(text(partial)).toContain('working: unknown')
   })
 
   it('validates list_agents structured output including service_tiers with descriptions', async () => {

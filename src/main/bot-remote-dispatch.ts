@@ -3,6 +3,7 @@
 // 并借助 TypeScript 穷尽检查防止桌面端与 Daemon 再次出现分支漂移。
 
 import path from 'node:path'
+import type { DiscoveredTarget } from '@shared/remote/discovery'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import {
   botProjectBasename,
@@ -110,7 +111,7 @@ export async function listRemoteBotTargets(params: {
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
   /** Per-host timeout (ms) for discovery probes; defaults to `REMOTE_HOST_DISCOVERY_TIMEOUT_MS`. */
   perHostTimeoutMs?: number
-}): Promise<BotHostTarget[]> {
+}): Promise<DiscoveredTarget<BotHostTarget>[]> {
   const {
     hosts,
     openHostIds,
@@ -119,7 +120,7 @@ export async function listRemoteBotTargets(params: {
   } = params
   const known = hosts.filter((h) => !h.removed)
   return Promise.all(
-    known.map(async (h): Promise<BotHostTarget> => {
+    known.map(async (h): Promise<DiscoveredTarget<BotHostTarget>> => {
       const online = openHostIds.has(h.id)
       if (!online) {
         return {
@@ -159,7 +160,9 @@ export async function listRemoteBotTargets(params: {
       }
       const projects =
         projRes.status === 'fulfilled' && Array.isArray(projRes.value)
-          ? projRes.value.filter((p) => !p.missing).map((p) => ({ path: p.path, name: p.name }))
+          ? projRes.value
+              .filter((p) => !p.missing && !p.archivedAt)
+              .map((p) => ({ path: p.path, name: p.name }))
           : []
       const agents =
         agentRes.status === 'fulfilled' && Array.isArray(agentRes.value)
@@ -177,7 +180,7 @@ export async function listRemoteBotTargets(params: {
       const workingSessions =
         sessRes.status === 'fulfilled' && Array.isArray(sessRes.value)
           ? countHostWorkingSessions(sessRes.value)
-          : 0
+          : null
       return {
         hostId: h.id,
         name: hostDisplayName(h),

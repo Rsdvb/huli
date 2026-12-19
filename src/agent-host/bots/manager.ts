@@ -6745,7 +6745,7 @@ export class BotManager {
       self: true,
       projects: this.deps
         .projects()
-        .filter((p) => !p.missing)
+        .filter((p) => !p.missing && !p.archivedAt)
         .map((p) => ({ path: p.path, name: p.name })),
       agents: this.deps
         .agents()

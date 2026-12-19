@@ -1,3 +1,8 @@
+/** A partial discovery may know the host and projects but have no session count. */
+export type DiscoveredTarget<T extends { load: object | null }> = Omit<T, 'load'> & {
+  load:
+    (Omit<NonNullable<T['load']>, 'workingSessions'> & { workingSessions: number | null }) | null
+}
 // Pairing with a host of the same Kettu account without a code: the relay lists the account's
 // hosts, the device runs Noise IK with the discovery prologue to the listed key, and both sides
 // show a six-digit code built from a commit-then-reveal exchange. The device's user confirms the

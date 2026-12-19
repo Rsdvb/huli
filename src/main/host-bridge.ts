@@ -1,6 +1,7 @@
 // Electron 主进程通用跨机调度桥：将 AgentHost 发起的跨主机发现、新建、追发/插话、
 // 分页历史、停止、归档与重命名调用经 HostSessions 路由到已配对远端主机，并对旧版目标机自动降级。
 
+import type { DiscoveredTarget } from '@shared/remote/discovery'
 import type { AgentStatus, Project, SessionSummary } from '@shared/agent-host'
 import { countHostWorkingSessions } from '@shared/bots'
 import {
@@ -121,7 +122,7 @@ export async function listBridgeTargets(params: {
   callHost(hostId: string, method: string, payload: unknown): Promise<unknown>
   /** Per-host timeout (ms) for discovery probes; defaults to `REMOTE_HOST_DISCOVERY_TIMEOUT_MS`. */
   perHostTimeoutMs?: number
-}): Promise<HostBridgeTarget[]> {
+}): Promise<DiscoveredTarget<HostBridgeTarget>[]> {
   const {
     hosts,
     openHostIds,
@@ -137,7 +138,7 @@ export async function listBridgeTargets(params: {
       ),
   )
   return Promise.all(
-    known.map(async (host): Promise<HostBridgeTarget> => {
+    known.map(async (host): Promise<DiscoveredTarget<HostBridgeTarget>> => {
       const online = openHostIds.has(host.id)
       if (!online) {
         return {
@@ -202,7 +203,7 @@ export async function listBridgeTargets(params: {
       const workingSessions =
         sessRes.status === 'fulfilled' && Array.isArray(sessRes.value)
           ? countHostWorkingSessions(sessRes.value)
-          : 0
+          : null
       return {
         hostId: host.id,
         name: hostDisplayName(host),
