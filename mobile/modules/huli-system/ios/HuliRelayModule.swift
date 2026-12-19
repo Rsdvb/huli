@@ -3,6 +3,58 @@ import ExpoModulesCore
 import Foundation
 import Security
 
+// Security exports public EC keys as X9.63 points and RSA keys as PKCS#1.
+// The signed pin covers the entire SubjectPublicKeyInfo, including its algorithm.
+private func relaySPKI(_ key: SecKey) -> Data? {
+  guard let attributes = SecKeyCopyAttributes(key) as? [String: Any],
+    let type = attributes[kSecAttrKeyType as String] as? String,
+    let bits = attributes[kSecAttrKeySizeInBits as String] as? Int,
+    let bytes = SecKeyCopyExternalRepresentation(key, nil) as Data?
+  else { return nil }
+
+  if type == kSecAttrKeyTypeRSA as String {
+    return rsaSPKI(bytes)
+  }
+  guard type == kSecAttrKeyTypeECSECPrimeRandom as String else { return nil }
+  switch bits {
+  case 256:
+    return try? P256.Signing.PublicKey(x963Representation: bytes).derRepresentation
+  case 384:
+    return try? P384.Signing.PublicKey(x963Representation: bytes).derRepresentation
+  case 521:
+    return try? P521.Signing.PublicKey(x963Representation: bytes).derRepresentation
+  default:
+    return nil
+  }
+}
+
+// Definite, minimal DER lengths. Reject anything outside the supported range.
+private func der(_ tag: UInt8, _ value: Data) -> Data? {
+  let count = value.count
+  var result = Data([tag])
+  switch count {
+  case 0..<128:
+    result.append(UInt8(count))
+  case 128...255:
+    result.append(contentsOf: [0x81, UInt8(count)])
+  case 256...65535:
+    result.append(contentsOf: [0x82, UInt8(count >> 8), UInt8(count & 0xff)])
+  default:
+    return nil
+  }
+  result.append(value)
+  return result
+}
+
+private func rsaSPKI(_ publicKey: Data) -> Data? {
+  // rsaEncryption (1.2.840.113549.1.1.1), NULL parameters, zero unused bits.
+  let algorithm = Data([
+    0x30, 0x0d, 0x06, 0x09, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x01, 0x01, 0x01, 0x05, 0x00,
+  ])
+  guard publicKey.first == 0x30, let bits = der(0x03, Data([0]) + publicKey) else { return nil }
+  return der(0x30, algorithm + bits)
+}
+
 // One ephemeral session per pinned connection. No redirects, shared cookies,
 // or changes to ATS or to trust evaluation for other requests.
 private final class RelayPeer: NSObject, URLSessionWebSocketDelegate, @unchecked Sendable {
@@ -22,15 +74,13 @@ private final class RelayPeer: NSObject, URLSessionWebSocketDelegate, @unchecked
     completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
   ) {
     let space = challenge.protectionSpace
-    // HK uses P-256. Re-encode the X9.63 point as SubjectPublicKeyInfo
-    // (SecKeyCopyExternalRepresentation alone is not SPKI). Fail closed for other keys.
+    verified = false
     guard space.authenticationMethod == NSURLAuthenticationMethodServerTrust,
       space.host == host, let trust = space.serverTrust,
       let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
       let leaf = chain.first, let key = SecCertificateCopyKey(leaf),
-      let bytes = SecKeyCopyExternalRepresentation(key, nil) as Data?,
-      let publicKey = try? P256.Signing.PublicKey(x963Representation: bytes),
-      Data(SHA256.hash(data: publicKey.derRepresentation)).base64EncodedString()
+      let spki = relaySPKI(key),
+      Data(SHA256.hash(data: spki)).base64EncodedString()
         .replacingOccurrences(of: "+", with: "-")
         .replacingOccurrences(of: "/", with: "_")
         .replacingOccurrences(of: "=", with: "") == pin
