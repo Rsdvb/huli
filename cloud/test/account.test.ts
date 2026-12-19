@@ -7,7 +7,7 @@ import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { createServer as createNetServer, type AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AccountApi, DAEMON_CLIENT, DESKTOP_CLIENT, WEB_CLIENT } from '@shared/account-api'
 import {
   ACCOUNT_DEVICES_PATH,
@@ -224,9 +224,11 @@ describe('the account API and the relay with the registry', () => {
     for (const host of hosts.splice(0)) host.stop()
   })
 
-  afterAll(() => {
+  afterAll(async () => {
     parts.relay.close()
-    parts.server.close()
+    await new Promise<void>((resolve) => parts.server.close(() => resolve()))
+    // WebSocket close handlers persist a final heartbeat even after HTTP has stopped.
+    await vi.waitFor(() => expect(parts.relay.counts().sockets).toBe(0))
   })
 
   const signIn = (client: string, info: HuliClientInfo | null = null) =>
