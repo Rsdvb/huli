@@ -1,3 +1,4 @@
+import path from 'node:path'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
@@ -3037,7 +3038,7 @@ describe('browser_upload_file 工具目录、首屏预算、强制审批卡与�
                 url: 'https://gemini.google.com/app',
                 files: paths.map((p) => ({
                   path: p,
-                  name: p.split('/').pop() ?? p,
+                  name: path.basename(p),
                   size: 2048,
                 })),
               },
@@ -3053,7 +3054,7 @@ describe('browser_upload_file 工具目录、首屏预算、强制审批卡与�
               snapshot: '- Page: Gemini (https://gemini.google.com/app)',
               files: ((req.args.paths as string[]) ?? []).map((p) => ({
                 path: p,
-                name: p.split('/').pop() ?? p,
+                name: path.basename(p),
                 size: 2048,
               })),
             },
@@ -3129,7 +3130,13 @@ describe('browser_upload_file 工具目录、首屏预算、强制审批卡与�
       id: 'up-1',
       site: 'gemini.google.com',
       url: 'https://gemini.google.com/app',
-      files: [{ path: '/worktree/demo/docs/report.docx', name: 'report.docx', size: 2048 }],
+      files: [
+        {
+          path: path.resolve('/worktree/demo', 'docs/report.docx'),
+          name: 'report.docx',
+          size: 2048,
+        },
+      ],
     })
     expect(seenRequests.slice(-2)).toEqual([
       expect.objectContaining({ sessionId: 'user-1', allowUpload: undefined }),
