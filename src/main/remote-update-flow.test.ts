@@ -239,7 +239,7 @@ function makeFakeWindow(options?: { fullScreen?: boolean; id?: number }) {
     id: options?.id ?? 101,
     isDestroyed: () => false,
     isLoadingMainFrame: () => false,
-    isCrashed: () => false,
+    isCrashed: (): boolean => false,
   })
   let visible = true
   const hide = vi.fn(() => {
