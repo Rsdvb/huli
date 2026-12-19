@@ -90,6 +90,24 @@ jobs:
             fi
           }
 
+          check_regions() {
+            fetch "$CLOUD/v1/regions"
+            if [ "$curl_exit" -ne 0 ] || [ "$status" != 200 ]; then failure hide; return 1; fi
+            if ! node - "$body" 2>/dev/null <<'NODE'
+          const { key, payload, signature } = JSON.parse(require('node:fs').readFileSync(process.argv[2], 'utf8'))
+          if (!key || !signature || typeof payload !== 'string') process.exit(1)
+          const bytes = Buffer.from(payload, 'base64url')
+          if (bytes.toString('base64url') !== payload) process.exit(1)
+          const { serial, regions } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+          if (!Number.isSafeInteger(serial) || serial < 2 || !Array.isArray(regions) ||
+              !regions.some(r => r?.id === 'hk' && r.state === 'active')) process.exit(1)
+          NODE
+            then
+              reason='/v1/regions 清单无效、序号低于 2 或香港节点未启用'
+              return 1
+            fi
+          }
+
           # The page, and the script it loads, so a deploy that lost its assets counts as down.
           check_web() {
             fetch "$WEB/"
@@ -122,11 +140,11 @@ jobs:
             return 1
           }
 
-          names=(cloud relay web channel)
-          declare -A label=([cloud]='Kite Cloud' [relay]='中转' [web]='网页版' [channel]='更新渠道'
-            [rehearsal]='演练')
-          declare -A where=([cloud]="$CLOUD/healthz" [relay]="$CLOUD/v1" [web]="$WEB/"
-            [channel]='latest/download/latest.yml' [rehearsal]='')
+          names=(cloud relay regions web channel)
+          declare -A label=([cloud]='Kite Cloud' [relay]='中转' [regions]='区域清单'
+            [web]='网页版' [channel]='更新渠道' [rehearsal]='演练')
+          declare -A where=([cloud]="$CLOUD/healthz" [relay]="$CLOUD/v1" [regions]="$CLOUD/v1/regions"
+            [web]="$WEB/" [channel]='latest/download/latest.yml' [rehearsal]='')
           declare -A reasons=()
           if [ "$REHEARSE" = true ]; then names+=(rehearsal); fi
 

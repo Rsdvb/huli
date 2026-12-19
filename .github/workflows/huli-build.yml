@@ -327,7 +327,10 @@ jobs:
         shell: bash
         env:
           HULI_ARTIFACT_KEY: ${{ secrets.HULI_ARTIFACT_KEY }}
-        run: node tools/huli/seal-artifacts.mjs seal "sealed/huli-cloud.sealed" 'cloud/dist/huli-cloud.mjs' 'cloud/deploy/install.sh'
+        run: |
+          test -s cloud/deploy/regions.signed.json
+          node tools/huli/seal-artifacts.mjs seal "sealed/huli-cloud.sealed" \
+            'cloud/dist/huli-cloud.mjs' 'cloud/deploy/install.sh' 'cloud/deploy/regions.signed.json'
       - uses: actions/upload-artifact@v7
         with:
           name: huli-cloud
@@ -561,7 +564,8 @@ jobs:
           mkdir release
           find artifacts -type f \( -name '*-setup.exe' -o -name '*-setup.exe.blockmap' \
             -o -name '*.AppImage' -o -name '*.dmg' -o -name '*-mac.zip' -o -name '*-mac.zip.blockmap'             -o -name 'latest*.yml' \
-            -o -name 'huli-cloud.mjs' -o -name 'install.sh' -o -name '*.apk' -o -name '*.ipa' \) \
+            -o -name 'huli-cloud.mjs' -o -name 'install.sh' -o -name 'regions.signed.json' \
+            -o -name '*.apk' -o -name '*.ipa' \) \
             -exec cp {} release/ \;
           node tools/workflow/sign-update-files.mjs release/latest*.yml
           # Beside release/, not in it: the sums go into the release's notes, never as a file.

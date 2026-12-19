@@ -1,11 +1,12 @@
 #!/usr/bin/env bash
 # Installs or upgrades Huli Cloud on oracle-relay (Ubuntu 24.04, arm64): the account service, the
-# push gateway, the relay and the hosted web client. Run as root, as `install.sh [folder]`, with
+# push gateway, the relay and the hosted web client. Run as root, as
+# `install.sh [folder] [--allow-downgrade]`, with
 # the folder (/tmp by default) holding huli-cloud.mjs and, when they are to be installed too,
 # regions.signed.json (the signed relay region list) and huli-web.tar.gz with
 # huli-web.tar.gz.sha256 (the hosted web client). tools/huli/deploy-cloud.ps1 uploads them and runs
 # this. Safe to run again: it replaces the program, the unit, the region list and the web client,
-# keeping the program and the web client before as .prev, and keeps the data, the environment file
+# keeping their previous versions as .prev, and keeps the data, the environment file
 # (adding only settings it lacks), the certificates and the account.
 set -euo pipefail
 
@@ -15,7 +16,18 @@ APP_DOMAIN=app.huli.132-145-200-0.sslip.io
 # sslip.io's DNS abroad. Served only once its certificate is in place (step 8c).
 ADDRESS=132.145.200.0
 ADDRESS_CERT_DIR=/etc/letsencrypt/live/$ADDRESS
-FROM="${1:-/tmp}"
+FROM=''
+allow_downgrade=${HULI_ALLOW_REGION_DOWNGRADE:-0}
+for arg in "$@"; do
+  case "$arg" in
+    --allow-downgrade) allow_downgrade=1 ;;
+    -*) echo "Unknown option: $arg" >&2; exit 2 ;;
+    *)
+      if [ -n "$FROM" ]; then echo 'Expected one deployment folder' >&2; exit 2; fi
+      FROM=$arg ;;
+  esac
+done
+FROM=${FROM:-/tmp}
 
 # 1. User and folders.
 id huli >/dev/null 2>&1 ||
@@ -36,15 +48,52 @@ if [ ! -x /opt/huli-cloud/node/bin/node ]; then
 fi
 /opt/huli-cloud/node/bin/node --version
 
-# 3. The program, the one before kept as huli-cloud.mjs.prev, and the signed region list.
-if [ -f /opt/huli-cloud/huli-cloud.mjs ] &&
-  ! cmp -s "$FROM/huli-cloud.mjs" /opt/huli-cloud/huli-cloud.mjs; then
-  cp -p /opt/huli-cloud/huli-cloud.mjs /opt/huli-cloud/huli-cloud.mjs.prev
-fi
-install -o root -g root -m 644 "$FROM/huli-cloud.mjs" /opt/huli-cloud/huli-cloud.mjs
-if [ -f "$FROM/regions.signed.json" ]; then
-  install -o root -g root -m 644 "$FROM/regions.signed.json" /opt/huli-cloud/regions.signed.json
-fi
+# 3. Check the staged bytes before replacing either file. Serialize concurrent installers so
+# each compares against the list the preceding installer actually published.
+region_serial() {
+  /opt/huli-cloud/node/bin/node - "$1" <<'NODE'
+const file = process.argv[2]
+try {
+  const { payload } = JSON.parse(require('node:fs').readFileSync(file, 'utf8'))
+  if (typeof payload !== 'string') throw new Error()
+  const bytes = Buffer.from(payload, 'base64url')
+  if (bytes.toString('base64url') !== payload) throw new Error()
+  const { serial } = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+  if (!Number.isSafeInteger(serial) || serial < 1) throw new Error()
+  console.log(serial)
+} catch {
+  console.error('Invalid region list or serial in ' + file)
+  process.exit(1)
+}
+NODE
+}
+(
+  flock -x 9
+  program=/opt/huli-cloud/huli-cloud.mjs
+  regions=/opt/huli-cloud/regions.signed.json
+  staged=''
+  if [ -f "$FROM/regions.signed.json" ]; then
+    staged=$(mktemp "$regions.XXXXXXXX")
+    trap 'rm -f "$staged"' EXIT
+    install -o root -g root -m 644 "$FROM/regions.signed.json" "$staged"
+    incoming=$(region_serial "$staged")
+    if [ -f "$regions" ]; then
+      current=$(region_serial "$regions")
+      if (( incoming < current )) && [ "$allow_downgrade" != 1 ]; then
+        echo "Refusing region list downgrade ($current -> $incoming). Use --allow-downgrade to override." >&2
+        exit 1
+      fi
+    fi
+  fi
+  if [ -f "$program" ] && ! cmp -s "$FROM/huli-cloud.mjs" "$program"; then
+    cp -p "$program" "$program.prev"
+  fi
+  install -o root -g root -m 644 "$FROM/huli-cloud.mjs" "$program"
+  if [ -n "$staged" ] && ! cmp -s "$staged" "$regions"; then
+    if [ -f "$regions" ]; then cp -p "$regions" "$regions.prev"; fi
+    mv -f "$staged" "$regions"
+  fi
+) 9>/opt/huli-cloud/.install.lock
 
 # 4. Settings, readable by root and huli only; never overwritten, only given what they lack.
 if [ ! -f /etc/huli-cloud.env ]; then
@@ -122,12 +171,21 @@ EOF
 systemctl daemon-reload
 systemctl enable huli-cloud >/dev/null
 systemctl restart huli-cloud
-for _ in 1 2 3 4 5 6 7 8 9 10; do
-  curl -fsS http://127.0.0.1:3010/healthz >/dev/null 2>&1 && break
+check_http() {
+  local status expected=${2:-200}
+  status=$(curl -fsS --max-time 15 -o /dev/null -w '%{http_code}' "$1") || return 1
+  if [ "$status" != "$expected" ]; then
+    echo "Expected HTTP $expected from $1, got $status" >&2
+    return 1
+  fi
+  echo "$status <- $1"
+}
+for attempt in {1..10}; do
+  if check_http http://127.0.0.1:3010/healthz; then break; fi
+  if [ "$attempt" = 10 ]; then exit 1; fi
   sleep 1
 done
-curl -fsS http://127.0.0.1:3010/healthz && echo ' <- huli-cloud'
-curl -fsS http://127.0.0.1:3010/v1 && echo ' <- relay'
+check_http http://127.0.0.1:3010/v1
 
 # 6. Certificates through the shared ACME webroot that port 80 already serves: the service's, and
 # the hosted web client's on a name of its own, so its pages share no origin with the sign-in's.
@@ -423,12 +481,12 @@ EOF
 fail2ban-client reload >/dev/null
 fail2ban-client status huli-cloud | head -3
 
-curl -fsS "https://$DOMAIN/healthz" && echo " <- https://$DOMAIN"
+check_http "https://$DOMAIN/healthz"
 if [ -L /etc/nginx/sites-enabled/huli-address ]; then
-  curl -fsS -o /dev/null -w '%{http_code}' "https://$ADDRESS/v1/ping" && echo " <- https://$ADDRESS/v1/ping"
+  check_http "https://$ADDRESS/v1/ping" 204
 fi
-curl -fsS "https://$DOMAIN/v1" && echo " <- https://$DOMAIN/v1"
-curl -fsS -o /dev/null -w '%{http_code}' "https://$DOMAIN/v1/regions" && echo " <- /v1/regions"
+check_http "https://$DOMAIN/v1"
+check_http "https://$DOMAIN/v1/regions"
 if [ -n "$app_site" ]; then
-  curl -fsS -o /dev/null -w '%{http_code}' "https://$APP_DOMAIN/" && echo " <- https://$APP_DOMAIN"
+  check_http "https://$APP_DOMAIN/"
 fi

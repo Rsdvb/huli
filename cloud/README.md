@@ -148,7 +148,11 @@ $H totp                      # 重新绑定机主的两步验证并换恢复码
 
 测试：`cloud/test/relay-data-lane.test.ts`（准入、配对、转发、名额、拆除、慢设备和限速下控制连接不受影响），`src/remote-host/cloud-data-lane.test.ts`（同一进程里的 Huli Cloud、主机和另一台电脑：端口隧道和收件箱只经中转；中转没说 `data-lane` 时不开）。
 
-区域列表：只有一个区域 Ashburn（就是主站）。签名私钥只在机主电脑 `%USERPROFILE%\.huli-keys\region-list-{current,next}.pem`，公钥写在 `src/shared/remote/relay-regions.ts` 的 `REGION_KEYS`（r1 现用、r2 备用）。改列表：编辑 `cloud/deploy/regions.json`，运行 `node tools/huli/region-list.mjs sign`（序号自动加 1），提交 `regions.signed.json` 再部署。
+区域列表：Ashburn（`ash`，主站）、Hong Kong（`hk`，边缘节点）。签名私钥只在机主电脑 `%USERPROFILE%\.huli-keys\region-list-{current,next}.pem`，公钥写在 `src/shared/remote/relay-regions.ts` 的 `REGION_KEYS`（r1 现用、r2 备用）。改列表：编辑 `cloud/deploy/regions.json`，运行 `node tools/huli/region-list.mjs sign`（序号自动加 1），提交 `regions.signed.json` 再部署。
+
+主站用 `HULI_EDGE_LISTEN` 在 Tailnet 或回环地址单独监听。边缘节点设置自己的 `HULI_ORIGIN`，通过 `HULI_EDGE_PRIMARY` 指定主站的内网 HTTP 地址。两端都要配置相同的 `HULI_EDGE_SECRET`（至少 32 个字符）。同步接口不能对公网开放。
+
+边缘每次同步后等待 `HULI_EDGE_POLL_MS`（默认 5000 毫秒）再拉取快照。`/healthz` 的 `snapshotSerial` 是快照中区域清单的序号。首次同步前或距上次成功同步超过 `HULI_EDGE_MAX_STALE_MS`（默认 15 分钟）时，`stale` 为 `true`，健康检查和新 WebSocket 升级返回 503。此时暂停新授权和续期，已配对的连接可以继续传输。下次同步成功后立即复查已有授权并清零连续失败计数。
 
 客户端（桌面端、手机、网页版）只把账号令牌和中转令牌发给主中转本身（`RELAY_URL`）和签名区域列表里的区域；配对码、welcome 或保存的主机里写的其他地址，哪怕在同一个域名下也不认：sslip.io 的任何 `a-b-c-d.132-145-200-0.sslip.io` 都解析到 a.b.c.d，谁都能起一个指向自己服务器的名字。要加区域，就加进签名列表。唯一的例外是主中转名字本身拼出的 IP（`relayIpAlias`）：名字只会解析到它，发过去不比发给名字多信任任何人。
 
@@ -203,7 +207,7 @@ powershell -ExecutionPolicy Bypass -File tools\huli\deploy-cloud.ps1 -BuildOnly 
 
 脚本从当前提交（HEAD）导出一份干净代码、跑 rebrand、构建 `huli-cloud.mjs` 和网页版 `huli-web.tar.gz`（附 SHA-256），连同 `regions.signed.json`、`install.sh` 传到服务器 `/tmp/huli-deploy-<提交>/`，执行 `sudo bash install.sh <那个目录>`，最后删掉临时目录。`install.sh` 可以重复运行，它会：
 
-1. 把旧程序存成 `/opt/huli-cloud/huli-cloud.mjs.prev`，装新程序和 `/opt/huli-cloud/regions.signed.json`；
+1. 在替换程序前校验区域清单序号。序号降低时中止，确需降级时可给 `install.sh` 传 `--allow-downgrade` 或设置 `HULI_ALLOW_REGION_DOWNGRADE=1`。变更前将旧程序和旧清单分别备份为 `/opt/huli-cloud/huli-cloud.mjs.prev` 和 `/opt/huli-cloud/regions.signed.json.prev`。
 2. 在 `/etc/huli-cloud.env` 里**只补缺的行**：`HULI_WEB_ORIGIN=https://app.huli.132-145-200-0.sslip.io`、`HULI_REGIONS_FILE=/opt/huli-cloud/regions.signed.json`（其余配置、APNs 密钥不动）；
 3. 校验并解开网页版到 `/var/www/huli-app`（旧的存成 `/var/www/huli-app.prev`）；
 4. 重写 systemd 单元（加了 `LimitNOFILE=4096`）并重启 `huli-cloud`，检查 `/healthz` 和 `/v1`；
